@@ -565,7 +565,7 @@
       }
     },
     {
-      "id": "ooba-url-localhost-port-fails",
+      "id": "ooba-url-invalid-declines",
       "model": "ooba",
       "messages": [
         {
@@ -577,12 +577,13 @@
           "content": "Hello"
         }
       ],
+      "declines": "url-form",
       "db": {
         "textgenWebUIBlockingURL": "localhost:5000"
       }
     },
     {
-      "id": "ooba-url-userinfo-fails",
+      "id": "ooba-url-userinfo-declines",
       "model": "ooba",
       "messages": [
         {
@@ -594,25 +595,9 @@
           "content": "Hello"
         }
       ],
+      "declines": "url-form",
       "db": {
         "textgenWebUIBlockingURL": "http://a:b@ooba.example.test/api"
-      }
-    },
-    {
-      "id": "ooba-url-relative-throws",
-      "model": "ooba",
-      "messages": [
-        {
-          "role": "system",
-          "content": "Be brief."
-        },
-        {
-          "role": "user",
-          "content": "Hello"
-        }
-      ],
-      "db": {
-        "textgenWebUIBlockingURL": "/api"
       }
     },
     {
@@ -1303,7 +1288,7 @@
       }
     },
     {
-      "id": "legacy-url-invalid-fails",
+      "id": "legacy-url-invalid-declines",
       "model": "mancer",
       "messages": [
         {
@@ -1315,6 +1300,7 @@
           "content": "Hello"
         }
       ],
+      "declines": "url-form",
       "db": {
         "textgenWebUIBlockingURL": "mancer.example.test/api"
       }

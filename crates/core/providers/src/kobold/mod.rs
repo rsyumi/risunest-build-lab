@@ -1,16 +1,16 @@
 //! `LLMFormat.Kobold` (`requestKobold`, `src/ts/process/request/request.ts`): a buffered KoboldAI `generate` request
 //! with the rendered chat template as its prompt, and `results[0].text` as its reply.
 
-use crate::common::built::{finish, url_text, BuiltRequest};
+use crate::common::built::{finish, utf8, BuiltRequest};
 use crate::common::js::{self, J};
 use crate::common::jsprop::{read, stringify, Failed};
 use crate::common::owner::{bound_message, buffered_failure, classify, BufferedReply};
 use crate::common::params;
 use crate::common::settings::SamplingSettings;
+use crate::common::url::href;
 use crate::common::BuildError;
 use risunest_ir::provider::{FailureCategory, LlmFormat, ProviderCall, ProviderFailure};
 use risunest_ir::{Budget, Text};
-use risunest_url::Url;
 
 #[cfg(test)]
 mod replay;
@@ -38,19 +38,21 @@ pub struct KoboldInputs<'a> {
     pub settings: &'a KoboldSettings,
 }
 
-/// `new URL(db.koboldURL)` with `pathname = 'api/v1/generate'` when its pathname is shorter than three units. An invalid
-/// URL throws.
-fn generate_url(source: &Text, budget: &Budget) -> Result<String, BuildError> {
-    let Ok(mut url) = Url::parse_in(&url_text(source), None, budget)? else { return Err(BuildError::Thrown(js::text("Invalid URL", budget)?)) };
-    if url.pathname().encode_utf16().count() < 3 { url.set_pathname("api/v1/generate")?; }
-    Ok(url.href().to_owned())
+/// `new URL(db.koboldURL)` with `pathname = 'api/v1/generate'` when its path is shorter than three units.
+fn generate_url(source: &Text) -> Result<String, BuildError> {
+    let parsed = href(&utf8(source)?)?;
+    let authority = parsed.find("://").map(|at| at + 3).ok_or(BuildError::Unsupported("url-form"))?;
+    let path_start = parsed[authority..].find('/').map(|at| authority + at).ok_or(BuildError::Unsupported("url-form"))?;
+    let path_end = parsed[path_start..].find(['?', '#']).map_or(parsed.len(), |at| path_start + at);
+    if path_end - path_start >= 3 { return Ok(parsed); }
+    Ok(format!("{}/api/v1/generate{}", &parsed[..path_start], &parsed[path_end..]))
 }
 
 /// Builds the request `requestKobold` sends. `call.messages` are only read by the template stage; `call.stream` is not
 /// read, the request is always buffered.
 pub fn build_request(call: &ProviderCall, inputs: &KoboldInputs<'_>, budget: &Budget) -> Result<BuiltRequest, BuildError> {
     if call.model.format != LlmFormat::Kobold { return Err(BuildError::Unsupported("format")); }
-    let url = generate_url(&inputs.settings.kobold_url, budget)?;
+    let url = generate_url(&inputs.settings.kobold_url)?;
     let mut body = js::new_object();
     js::set_str(&mut body, "prompt", J::Str(inputs.prompt.copy(budget)?), budget)?;
     js::set_str(&mut body, "max_length", J::Num(inputs.max_tokens), budget)?;

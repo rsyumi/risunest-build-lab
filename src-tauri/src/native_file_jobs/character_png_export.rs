@@ -29,7 +29,7 @@ const PNG_SIGNATURE: &[u8; 8] = b"\x89PNG\r\n\x1a\n";
 const MAX_PNG_CHUNK_BYTES: usize = i32::MAX as usize;
 
 #[derive(Clone, Copy)]
-struct PngExportLimits {
+pub(crate) struct PngExportLimits {
     max_input_bytes: usize,
     max_dimension: u32,
     max_pixels: u64,
@@ -128,7 +128,7 @@ fn parse_chunks(bytes: &[u8]) -> Result<Vec<ParsedPngChunk<'_>>, NativeJobError>
     Ok(chunks)
 }
 
-fn prepare_png_portrait(
+pub(crate) fn prepare_png_portrait(
     bytes: Vec<u8>,
     limits: PngExportLimits,
     is_cancelled: impl Fn() -> bool,

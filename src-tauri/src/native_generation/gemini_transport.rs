@@ -148,9 +148,8 @@ async fn execute(messages: Vec<PromptMessage>, config: &mut GeminiConfig, limits
     let (wire, charge) = match config.retry_request.take() {
         Some(prepared) => prepared,
         None => {
-            let built = config.build(messages, budget).map_err(|error| provider_error(error, Stage::Request, None, &secrets, budget))?;
-            http::fetch_refusal(&built)?;
-            http::prepare_request(built.spec, limits, budget)?
+            let spec = config.build(messages, budget).map_err(|error| provider_error(error, Stage::Request, None, &secrets, budget))?.spec;
+            http::prepare_request(spec, limits, budget)?
         }
     };
     let retry_wire = config.projected.settings.anti_server_overloads.then(|| wire.try_clone().expect("reusable Gemini JSON body"));

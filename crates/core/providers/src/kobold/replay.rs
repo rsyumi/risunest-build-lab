@@ -4,8 +4,8 @@
 
 use super::{build_request, read_buffered, KoboldInputs, KoboldOutcome, KoboldSettings};
 use crate::common::js::tests::budget;
-use crate::common::owner::{settle, BufferedReply, Progress, Settled};
-use crate::common::replay_kit::{parse, same_hash, t, Jv};
+use crate::common::owner::{settle, Progress, Settled};
+use crate::common::replay_kit::{parse, same_hash, Jv};
 use crate::common::BuildError;
 use crate::text_completion::testkit::{assert_request, assert_thrown, common, ids_of, messages, reply, s};
 use risunest_ir::provider::{FailureStage, ProviderCall, ResponseKind};
@@ -34,8 +34,8 @@ fn build(fixture: &Jv, entry: &Jv, result: &Jv, b: &Budget) -> Result<crate::com
     build_request(&call, &KoboldInputs { ai_model: &common.ai_model, prompt: &prompt, max_tokens, sampling: &common.sampling, settings: &settings }, b)
 }
 
-/// Builds every case and compares it with the TS request; returns `(sent, thrown, declined, replies, refused)`.
-fn replay(set: usize, check_reply: bool) -> (usize, usize, usize, usize, usize) {
+/// Builds every case and compares it with the TS request; returns `(sent, thrown, declined)`.
+fn replay(set: usize, check_reply: bool) -> (usize, usize, usize, usize) {
     let b = budget();
     let fixture = parse(CASES[set], &b);
     let expected = parse(EXPECTED[set], &b);
@@ -43,7 +43,7 @@ fn replay(set: usize, check_reply: bool) -> (usize, usize, usize, usize, usize) 
     let cases = fixture.need("cases").list();
     let records = expected.need("cases").list();
     assert_eq!(cases.len(), records.len());
-    let (mut sent, mut thrown, mut declined, mut replies, mut refused) = (0, 0, 0, 0, 0);
+    let (mut sent, mut thrown, mut declined, mut replies) = (0, 0, 0, 0);
     for (entry, record) in cases.iter().zip(records) {
         let id = entry.need("id").string();
         assert_eq!(record.need("id").string(), id);
@@ -62,20 +62,10 @@ fn replay(set: usize, check_reply: bool) -> (usize, usize, usize, usize, usize) 
             Err(other) => panic!("{id}: {other:?}"),
             Ok(built) => built,
         };
-        assert_eq!(s(&built.preview(&b).unwrap()), result.need("preview").need("result").string(), "{id}: preview");
-        if let Some(error) = built.fetch_error {
-            // `fetch` throws before any request, so `globalFetch` fails.
-            assert!(requests.is_empty(), "{id}");
-            let read = read_buffered(&BufferedReply::Transport { error: &t(error.error_text(), &b) }, &b).unwrap();
-            assert!(matches!(read.result, KoboldOutcome::Fail(_)) && read.failure.is_some(), "{id}: {read:?}");
-            assert_eq!(outcome.need("type").string(), "fail", "{id}");
-            assert!(outcome.need("noRetry").flag(), "{id}: noRetry");
-            refused += 1;
-            continue;
-        }
         assert_eq!(requests.len(), 1, "{id}");
         assert_request(&id, &built.spec, &requests[0]);
         assert_eq!(built.spec.response, ResponseKind::Buffered, "{id}");
+        assert_eq!(s(&built.preview(&b).unwrap()), result.need("preview").need("result").string(), "{id}: preview");
         sent += 1;
         if !check_reply { continue; }
         let scripted = reply(&entry.need("replies").list()[0], &b);
@@ -99,15 +89,15 @@ fn replay(set: usize, check_reply: bool) -> (usize, usize, usize, usize, usize) 
         }
         replies += 1;
     }
-    (sent, thrown, declined, replies, refused)
+    (sent, thrown, declined, replies)
 }
 
 #[test]
 fn request_bytes_match_the_typescript_requests() {
     let b = budget();
     let fixture = parse(CASES[0], &b);
-    assert!(ids_of(fixture.need("cases").list(), "declines").is_empty());
-    assert_eq!(replay(0, false), (33, 4, 0, 0, 2));
+    assert_eq!(ids_of(fixture.need("cases").list(), "declines"), ["url-userinfo-declines", "url-invalid-declines"]);
+    assert_eq!(replay(0, false), (32, 2, 2, 0));
 }
 
 #[test]
@@ -116,5 +106,5 @@ fn buffered_replies_match_the_typescript_outcomes() {
     let fixture = parse(CASES[1], &b);
     assert_eq!(ids_of(fixture.need("cases").list(), "declines"),
         ["text-number-declines", "text-missing-declines", "results-missing-throws", "results-empty-throws", "json-null-throws"]);
-    assert_eq!(replay(1, true), (17, 0, 5, 12, 0));
+    assert_eq!(replay(1, true), (17, 0, 5, 12));
 }

@@ -113,7 +113,7 @@ pub fn build_request(call: &ProviderCall, inputs: &HordeInputs<'_>, budget: &Bud
     // The plain `fetch` receives the headers as built.
     let wire = wire_headers(&headers, ResponseKind::Sse)?;
     let spec = HttpRequestSpec { method: HttpMethod::Post, url: CREATE_URL.to_owned(), headers: wire, body: bytes, response: ResponseKind::Buffered };
-    Ok(BuiltRequest { spec, raw_url: CREATE_URL.to_owned(), fetch_error: None, body, headers })
+    Ok(BuiltRequest { spec, raw_url: CREATE_URL.to_owned(), body, headers })
 }
 
 /// A request of the machine. `abortable` is whether TS passes the abort signal to `fetch`.

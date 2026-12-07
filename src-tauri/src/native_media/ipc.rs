@@ -19,6 +19,7 @@ const MAX_TOTAL_NATIVE_MEDIA_TRANSFER_BYTES: u64 = 1024 * 1024 * 1024;
 enum EncodeRequest {
     Inlay { id: String, name: String, options: Option<InlayEncodeOptions> },
     CanvasWebp { width: u32, height: u32, quality: f32 },
+    CanvasPng,
 }
 
 impl EncodeRequest {
@@ -26,6 +27,7 @@ impl EncodeRequest {
         match self {
             Self::Inlay { .. } => "Inlay",
             Self::CanvasWebp { .. } => "canvas WebP",
+            Self::CanvasPng => "canvas PNG",
         }
     }
 
@@ -33,6 +35,7 @@ impl EncodeRequest {
         match self {
             Self::Inlay { id, name, options } => encode_inlay_image(&id, data, &name, options),
             Self::CanvasWebp { width, height, quality } => super::canvas::encode_webp(data, width, height, quality),
+            Self::CanvasPng => super::canvas::reencode_png(data),
         }
     }
 }
@@ -815,6 +818,36 @@ pub(crate) async fn native_media_encode_canvas_webp(
     }.await)
 }
 
+/// A picture the canvas has to draw is routine, so declining it is not a failure.
+fn logged_unless_declined(command: &str, result: Result<EncodedInlayIpcResult, String>) -> Result<EncodedInlayIpcResult, String> {
+    match result {
+        Err(code) if code == super::canvas::PNG_DECLINED => Err(code),
+        result => logged(command, result),
+    }
+}
+
+#[tauri::command(async)]
+pub(crate) async fn native_media_reencode_png_finish(
+    app: AppHandle, upload_id: String,
+) -> Result<EncodedInlayIpcResult, String> {
+    logged_unless_declined("native_media_reencode_png_finish", encode_uploaded(app, upload_id, EncodeRequest::CanvasPng).await)
+}
+
+#[tauri::command(async)]
+pub(crate) async fn native_media_reencode_png(
+    app: AppHandle, data: Vec<u8>, document: Option<String>,
+) -> Result<EncodedInlayIpcResult, String> {
+    logged_unless_declined("native_media_reencode_png", async move {
+        tauri::async_runtime::spawn_blocking(move || {
+            let store = app.state::<PersistentStoreState>();
+            let _operation = store.admit_renderer_operation()
+                .map_err(|error| error.to_string())?;
+            let requester = TransferRequester { store: &store, document };
+            encode_direct_request(&app.state::<NativeMediaIpcState>(), &data, EncodeRequest::CanvasPng, Some(requester))
+        }).await.map_err(|error| format!("failed to join native canvas PNG encoder: {error}"))?
+    }.await)
+}
+
 async fn encode_uploaded(
     app: AppHandle, upload_id: String, request: EncodeRequest,
 ) -> Result<EncodedInlayIpcResult, String> {
@@ -1040,6 +1073,23 @@ mod tests {
         assert_eq!(decoded.dimensions(), (1, 1));
         assert_eq!(decoded.get_pixel(0, 0)[3], 128);
         assert!(super::encode_direct_request(&state, &[0; 3], request(), None).is_err());
+        assert!(state.pool.lock().unwrap().transfers.is_empty());
+        assert_eq!(state.pool.lock().unwrap().reserved_bytes, 0);
+    }
+
+    #[test]
+    fn canvas_png_encoding_returns_png_and_releases_declined_inputs() {
+        let state = super::NativeMediaIpcState::default();
+        let jpeg = super::super::tests::encoded_fixture(image::ImageFormat::Jpeg, 6, 4);
+        let result = super::encode_direct_request(&state, &jpeg, super::EncodeRequest::CanvasPng, None).unwrap();
+        let png = result.data.as_ref().unwrap();
+        assert_eq!(image::guess_format(png).unwrap(), image::ImageFormat::Png);
+        assert_eq!(image::load_from_memory(png).unwrap().into_rgba8().dimensions(), (6, 4));
+        let gif = super::super::tests::encoded_fixture(image::ImageFormat::Gif, 6, 4);
+        assert_eq!(
+            super::encode_direct_request(&state, &gif, super::EncodeRequest::CanvasPng, None).err().as_deref(),
+            Some(super::super::canvas::PNG_DECLINED),
+        );
         assert!(state.pool.lock().unwrap().transfers.is_empty());
         assert_eq!(state.pool.lock().unwrap().reserved_bytes, 0);
     }

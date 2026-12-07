@@ -1,6 +1,6 @@
 //! Stored database values for a direct Google AI Studio text request.
 
-use super::{request::RequestInputs, settings::Settings, BuildError};
+use super::{request::{raw_key, RequestInputs}, settings::Settings, BuildError};
 use crate::catalog::{self, Source};
 use crate::common::attempts::{AttemptRule, DEFAULT_REQUEST_RETRYS};
 use crate::common::reformat::SystemReplacement;
@@ -66,6 +66,7 @@ pub fn project(source: &dyn Source, budget: &Budget) -> Result<Projected, BuildE
         Some(token) => token,
         None => empty()?,
     };
+    raw_key(&access_token)?;
     // Direct AI Studio always uses the fixed Gemini URL. Additional parameters can replace the body or set headers.
     if reader.flag("applyAdditionalParamsToAll")
         && reader.pair_list("additionalParams")?.iter().any(|(key, value)| key.len_units() != 0 && value.len_units() != 0) {

@@ -3,7 +3,6 @@ import 'fake-indexeddb/auto'
 import { readFileSync } from 'node:fs'
 import { isDeepStrictEqual } from 'node:util'
 import { readOracleCases, settleOracle, type OracleCase } from './oracleFile'
-import { fetchTarget } from './providerFetch'
 
 // This oracle has no mounted UI. Application startup effects remain suspended.
 vi.mock('svelte/internal/client', async (original) => {
@@ -195,11 +194,9 @@ beforeEach(() => {
     vi.spyOn(console, 'error').mockImplementation(() => {})
     vi.spyOn(console, 'debug').mockImplementation(() => {})
     vi.stubGlobal('fetch', async (input: unknown, init: RequestInit = {}) => {
-        const target = await fetchTarget(input)
         const body = init.body
         const text = body === undefined || body === null ? null : typeof body === 'string' ? body : new TextDecoder('utf-8', { fatal: true }).decode(body as Uint8Array)
-        captured.push({ url: target.url, method: String(init.method ?? 'GET'), headers: headerPairs(init.headers), body: text })
-        if (target.data) return target.data
+        captured.push({ url: String(input), method: String(init.method ?? 'GET'), headers: headerPairs(init.headers), body: text })
         const next = replyQueue.shift()
         if (next?.throws !== undefined) throw new TypeError(next.throws)
         return makeResponse(next, text !== null && (JSON.parse(text) as { stream?: boolean }).stream === true)
@@ -236,12 +233,8 @@ async function observe(fixture: Fixture, entry: Case, wire: boolean) {
     replyQueue = structuredClone(wire ? entry.replies ?? (entry.reply ? [entry.reply] : []) : [])
     captured.length = 0
     toolTape.calls.length = 0
-    let outcome: Awaited<ReturnType<typeof drain>> | { type: 'thrown'; error: string }
-    try {
-        outcome = await drain(await requestChatDataMain(requestArgument(entry, !wire) as never, entry.mode ?? 'model'))
-    } catch (error) {
-        outcome = { type: 'thrown', error: String(error) }
-    }
+    const response = await requestChatDataMain(requestArgument(entry, !wire) as never, entry.mode ?? 'model')
+    const outcome = await drain(response)
     return { outcome, requests: captured.splice(0), toolCalls: structuredClone(toolTape.calls) }
 }
 

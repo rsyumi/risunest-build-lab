@@ -11,6 +11,7 @@ const live = vi.hoisted(() => ({
     popup: { openId: 0, children: null as unknown, mouseX: 0, mouseY: 0 },
     selection: { selId: 0 },
     resolvePosition: vi.fn(async (_characterId: string, _conversationId: string | null) => ({ characterIndex: 0, chatIndex: 0 })),
+    userIcon: '',
 }))
 
 vi.mock('./ChatBody.svelte', async () => ({
@@ -44,7 +45,7 @@ vi.mock('src/ts/process/triggers', () => ({ runTrigger: vi.fn() }))
 vi.mock('src/ts/process/tts', () => ({ sayTTS: vi.fn() }))
 vi.mock('src/ts/util', () => ({
     capitalize: (value: string) => value,
-    getUserIcon: () => '',
+    getUserIcon: () => live.userIcon,
     getUserName: () => 'Live User',
     sleep: () => Promise.resolve(),
 }))
@@ -58,6 +59,11 @@ vi.mock('src/ts/process/files/inlayRenderSource', () => ({
     DeferredInlayMarkerRegistry: class {}, withResolvedDeferredInlaySources: vi.fn(),
 }))
 vi.mock('src/ts/process/files/chatCopyInlays', () => ({ copyImageSourceToDataUrl: vi.fn() }))
+// The copied message passes through as it is shown.
+vi.mock('src/ts/parser/parser.svelte', async importOriginal => ({
+    ...await importOriginal<typeof import('src/ts/parser/parser.svelte')>(),
+    ParseMarkdown: async (value: string) => value,
+}))
 vi.mock('src/ts/plugins/pinnedConversationPosition', () => ({ resolvePinnedConversationPosition: live.resolvePosition }))
 vi.mock('../../ts/storage/persistentDataRuntime.svelte', () => ({
     acquireDestructiveReplacementFence: vi.fn(),
@@ -73,6 +79,8 @@ import { createMetadataOnlySelectedConversation } from 'src/ts/storage/selectedC
 import { language } from 'src/lang'
 import { alertCheckboxConfirm } from '../../ts/alert'
 import { getLLMCache } from '../../ts/translator/translator'
+import { withResolvedDeferredInlaySources } from 'src/ts/process/files/inlayRenderSource'
+import { copyImageSourceToDataUrl } from 'src/ts/process/files/chatCopyInlays'
 
 const messages: Message[] = [
     { role: 'user', data: 'question', chatId: 'm-0' },
@@ -251,6 +259,42 @@ describe('plugin message buttons in the message action row', () => {
         document.body.append(bare)
         await mountChat(greeting, bare)
         expect(actions(bare)).toEqual(['button-icon-translate'])
+    })
+
+    test('copies the character and user icons as the shared image copy draws them', async () => {
+        const clipboard = Object.getOwnPropertyDescriptor(navigator, 'clipboard')
+        const html: Blob[] = []
+        Object.defineProperty(navigator, 'clipboard', { configurable: true, value: {
+            write: vi.fn(async (items: { items: Record<string, Blob> }[]) => { html.push(...items.map((item) => item.items['text/html'])) }),
+            writeText: vi.fn(async () => {}),
+        } })
+        vi.stubGlobal('ClipboardItem', class { constructor(readonly items: Record<string, Blob>) {} })
+        vi.mocked(withResolvedDeferredInlaySources).mockImplementation(async (_root, _registry, run) => run())
+        vi.mocked(copyImageSourceToDataUrl).mockImplementation(async (url, quality) => `data:image/jpeg;base64,${btoa(`${url} ${quality}`)}`)
+        Object.assign(live.db, { useChatCopy: true })
+        live.db.characters[0].image = 'http://media.test/character.png'
+        live.userIcon = 'http://media.test/user.png'
+        try {
+            await mountChat({ message: 'answer', role: 'char', idx: 1, totalLength: 3 })
+            target.querySelector<HTMLButtonElement>('.button-icon-copy')!.click()
+            await vi.waitFor(() => expect(html).toHaveLength(1))
+            expect(await html[0].text()).toContain(`src="data:image/jpeg;base64,${btoa('http://media.test/character.png 0.9')}"`)
+
+            const userRow = document.createElement('div')
+            document.body.append(userRow)
+            await mountChat({ message: 'question', role: 'user', idx: 0, totalLength: 3 }, userRow)
+            userRow.querySelector<HTMLButtonElement>('.button-icon-copy')!.click()
+            await vi.waitFor(() => expect(html).toHaveLength(2))
+            expect(await html[1].text()).toContain(`src="data:image/jpeg;base64,${btoa('http://media.test/user.png 0.9')}"`)
+        }
+        finally {
+            if (clipboard) Object.defineProperty(navigator, 'clipboard', clipboard)
+            else delete (navigator as { clipboard?: Clipboard }).clipboard
+            vi.unstubAllGlobals()
+            vi.mocked(withResolvedDeferredInlaySources).mockReset()
+            vi.mocked(copyImageSourceToDataUrl).mockReset()
+            live.userIcon = ''
+        }
     })
 
     test('moves the buttons between the row and the popup when the window is resized', async () => {
