@@ -755,7 +755,7 @@ fn native_mcp_answers_a_data_url_as_the_plugin_does() {
         let client = reqwest::Client::builder().no_proxy().build().unwrap();
         let http = Arc::new(Ok(Http::for_tests(client, http::IDLE, |url| Err(format!("sent {url}")))));
         let (out, mut inbox) = mpsc::channel(8);
-        let recorded = crate::native_services::http::recorded_data_answers();
+        let recorded = crate::native_services::http::recorded::mcp_data();
         assert!(!recorded.is_empty());
         for (request, row) in (1..).zip(&recorded) {
             tokio::spawn(http::run(http.clone(), request, need(row.url.clone()), out.clone()));

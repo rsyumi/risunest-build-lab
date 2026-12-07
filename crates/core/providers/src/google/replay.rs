@@ -101,7 +101,7 @@ fn prepare(fixture: &Jv, entry: &Jv, model: &Jv, b: &Budget) -> Result<Prepared,
     };
     let messages = reformat(messages, &descriptor.flags, &SystemReplacement { content: replacement.as_ref(), role }, b)?;
     let tools: Vec<ToolSpec> = entry.get("tools").map(|items| items.list().iter().map(|tool| ToolSpec {
-        name: risunest_ir::Value::Text(tool.need("name").text(b)), description: risunest_ir::Value::Text(tool.need("description").text(b)), input_schema: to_value(tool.need("inputSchema"), b),
+        name: tool.need("name").text(b), description: tool.need("description").text(b), input_schema: to_value(tool.need("inputSchema"), b),
     }).collect()).unwrap_or_default();
     let schema = entry.get("schema").map(|value| to_value(value, b));
     let decodings = entry.get("decodings").map(|table| table.entries().to_vec()).unwrap_or_default();
@@ -187,13 +187,12 @@ fn assert_request(id: &str, which: &str, spec: &HttpRequestSpec, want: &Jv) {
     assert_eq!(text_of(&spec.body), want.need("body").string(), "{id}: {which} body");
 }
 
-const REQUEST_CASES: usize = 175;
-const REQUEST_DECLINED: [&str; 17] = [
+const REQUEST_CASES: usize = 154;
+const REQUEST_DECLINED: [&str; 14] = [
     "signature-with-setting-declines", "json-schema-enabled-declines", "schema-argument-declines", "project-with-unsafe-character-declines",
     "region-with-unsafe-character-declines", "key-with-ampersand-declines", "key-with-space-declines", "custom-model-url-with-query-declines",
-    "custom-model-url-with-fragment-declines", "custom-model-unsafe-id-declines", "reverse-proxy-url-with-query-declines",
-    "reverse-proxy-unsafe-model-declines", "reverse-proxy-no-url-key-with-ampersand-declines", "token-key-not-base64-declines",
-    "token-key-bad-length-declines", "token-key-not-der-declines", "token-reply-number-token-declines",
+    "custom-model-url-with-fragment-declines", "custom-model-unsafe-id-declines", "token-key-not-base64-declines", "token-key-bad-length-declines",
+    "token-key-not-der-declines", "token-reply-number-token-declines",
 ];
 
 #[test]
@@ -328,7 +327,7 @@ fn chunk_bytes(chunk: &Jv) -> Vec<u8> {
 
 fn stringified(value: &Value, b: &Budget) -> String { s(&json::stringify(value, b).unwrap().expect("a value")) }
 
-const RESPONSE_CASES: usize = 59;
+const RESPONSE_CASES: usize = 57;
 const RESPONSE_DECLINED: [&str; 6] = [
     "text-number-declines", "text-object-declines", "parts-object-declines", "function-call-declines", "signature-with-setting-declines",
     "inline-audio-declines",
@@ -403,7 +402,7 @@ fn buffered_replies_match_the_typescript_outcomes() {
     assert_eq!(compared, RESPONSE_CASES - RESPONSE_DECLINED.len());
 }
 
-const STREAM_CASES: usize = 68;
+const STREAM_CASES: usize = 66;
 const STREAM_DECLINED: [&str; 5] = ["text-number-declines", "text-after-text-object-declines", "function-call-after-text-declines", "function-call-first-declines", "signature-with-setting-declines"];
 
 #[test]

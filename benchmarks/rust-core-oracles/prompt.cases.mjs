@@ -342,36 +342,6 @@ function writeSend() {
         { id: 'history-window-at-zero', historyWindow: { start: 0, endedAtAllBefore: false },
             character: windowScripts, preset: { maxContext: 256 }, messages: windowMessages },
     )
-
-    // A Lua `editRequest` listener gives the first or last user entry `multimodals`, which `tokenizeMultiModal` counts
-    // from the main model's image input and `gptVisionQuality`. The Rust machine declines the Lua trigger.
-    const media = (target, ...entries) => ({ triggerscript: startTrigger({ type: 'triggerlua', code:
-        `listenEdit("editRequest", function(id, value)\n  for i = ${target === 'first' ? '1, #value' : '#value, 1, -1'} do\n`
-        + `    if value[i].role == "user" then\n      value[i].multimodals = { ${entries.join(', ')} }\n      return value\n    end\n`
-        + '  end\n  return value\nend)\n' }) })
-    const item = (type, base64, width, height) => `{ type = "${type}", base64 = "${base64}"`
-        + (width === undefined ? '' : `, width = ${width}`) + (height === undefined ? '' : `, height = ${height}`) + ' }'
-    const png = 'data:image/png;base64,AAAA'
-    const wide = item('image', png, 4096, 2048)
-    // Each image counts differently with and without the 768 clamp; a missing dimension counts as 0.
-    const allMedia = media('last', item('image', png, 2048, 2048), wide, item('image', png, 1100, 4096), item('image', png),
-        item('image', png, 700), item('video', 'data:video/mp4;base64,AAAA', 600, 400), item('audio', 'data:audio/mp3;base64,AAAA'),
-        item('signature', 'synthetic-signature'))
-    const mediaCase = (id, values) => ({ id, tokenizer: 'none', capture: 'replacer', decline: 'trigger-effect-triggerlua', ...values })
-    const high = { gptVisionQuality: 'high' }
-    const recheck = { aiModel: 'gpt4o', maxContext: 150, maxResponse: 0 }
-    cases.push(
-        mediaCase('multimodal-image-high', { root: high, preset: { aiModel: 'openrouter' }, character: allMedia }),
-        mediaCase('multimodal-image-auto', { root: { gptVisionQuality: 'auto' }, preset: { aiModel: 'openrouter' }, character: allMedia }),
-        mediaCase('multimodal-image-low', { root: { gptVisionQuality: 'low' }, preset: { aiModel: 'openrouter' }, character: allMedia }),
-        mediaCase('multimodal-no-image-input', { root: high, preset: proxy, character: allMedia }),
-        mediaCase('multimodal-gpt-image-high', { root: high, preset: { aiModel: 'gpt4o' }, character: allMedia }),
-        mediaCase('multimodal-gpt-no-image-input', { root: high, preset: { aiModel: 'gpt4_turbo' }, character: allMedia }),
-        // Only the media exceed the context. The recheck empties removable entries from the front, subtracting the media
-        // of a history entry, which stays with empty content; media on the last chat cannot be removed.
-        mediaCase('multimodal-recheck-trim', { root: high, preset: recheck, character: media('first', wide) }),
-        mediaCase('multimodal-recheck-failure', { root: high, preset: recheck, character: media('last', wide) }),
-    )
     write('send', { schema: 1, base, cases })
     return cases.length
 }

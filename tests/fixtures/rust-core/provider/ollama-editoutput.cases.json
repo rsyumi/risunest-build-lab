@@ -12,12 +12,6 @@
     { "id": "continue", "handlers": ["edit"], "continue": true },
     { "id": "continue-throw", "handlers": ["throw-second"], "continue": true },
     { "id": "after-non-text", "handlers": ["edit"], "afterRequest": "number" },
-    { "id": "stop", "handlers": ["stop"] },
-    { "id": "deferred-cbs", "handlers": ["screen"] },
-    { "id": "stream", "handlers": ["edit"], "stream": ["Synthetic", " streamed", " reply."] },
-    { "id": "stream-stop", "handlers": ["stop-second"], "stream": ["Synthetic", " streamed", " reply."] },
-    { "id": "stream-throw", "handlers": ["throw-second-snapshot"], "stream": ["Synthetic", " streamed", " reply."] },
-    { "id": "stream-throw-last", "handlers": ["throw-last-snapshot"], "stream": ["Synthetic", " streamed", " reply."] },
-    { "id": "stream-cut", "handlers": ["edit"], "stream": ["Synthetic", " streamed"], "cut": true }
+    { "id": "stop", "handlers": ["stop"] }
   ]
 }

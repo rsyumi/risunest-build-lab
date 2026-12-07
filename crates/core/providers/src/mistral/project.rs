@@ -99,11 +99,6 @@ fn mistral_key(value: Option<&Value>, budget: &Budget) -> Result<(Text, bool), E
 /// Projects the stored settings onto a main-model Mistral request. Any other model declines as `model`, and a
 /// `reverse_proxy` whose `customAPIFormat` is not `LLMFormat.Mistral` as `format`.
 pub fn project(source: &dyn Source, budget: &Budget) -> Result<Projected, BuildError> {
-    project_in_mode(source, &Text::from_str("model", budget)?, budget)
-}
-
-/// [`project`] for a request in the model mode `mode` (`model`, `memory`, ...), which selects the separate parameters.
-pub fn project_in_mode(source: &dyn Source, mode: &Text, budget: &Budget) -> Result<Projected, BuildError> {
     let reader = Reader { source, budget };
     let ai_model = reader.text("aiModel")?;
     let reverse_proxy = ai_model.equals_ascii(b"reverse_proxy");
@@ -126,7 +121,7 @@ pub fn project_in_mode(source: &dyn Source, mode: &Text, budget: &Budget) -> Res
     let sampling = reader.sampling_settings()?;
     // `applyParameters` throws for a missing model-specific set before any request is made.
     let names = PARAMETERS.iter().map(|name| Text::from_str(name, budget)).collect::<Result<Vec<_>, _>>()?;
-    params::apply_parameters(&names, &sampling, mode, &descriptor.id, budget)?;
+    params::apply_parameters(&names, &sampling, &Text::from_str("model", budget)?, &descriptor.id, budget)?;
 
     let reverse_proxy_ooba_mode = reader.flag("reverseProxyOobaMode");
     let label = if reverse_proxy {

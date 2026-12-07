@@ -39,10 +39,8 @@ import { runTrigger } from '../../src/ts/process/triggers'
 import { captureConversationMutationTarget, isConversationMutationTargetCurrent } from '../../src/ts/conversationMutations'
 import { appendDefaultChatInput } from '../../src/lib/ChatScreens/defaultChatInput'
 import { createSelectedConversationOperations } from '../../src/ts/selectedConversationOperations'
-import { pluginV2 } from '../../src/ts/plugins/plugins.svelte'
 
 type RecordValue = Record<string, unknown>
-type Handler = { name: string; append?: string; throws?: string; result?: 'null' | 'undefined' }
 type Base = { root: RecordValue; preset: RecordValue; character: RecordValue; conversation: RecordValue; messages: Message[] }
 type Case = {
     id: string
@@ -52,9 +50,6 @@ type Case = {
     // The history window of a send with the loading limit on; without it the stage reads the complete conversation.
     window?: { multiplier: number }
     decline?: string
-    // `editinput` plugin handlers registered before the submit, and once the stage has started.
-    plugins?: Handler[]
-    latePlugins?: Handler[]
 }
 
 // The case file comes from input-stage.cases.mjs.
@@ -111,19 +106,9 @@ const selectedConversation = () => {
     return character && conversation ? { character, conversation } : null
 }
 
-// A registered handler records its call in `calls`.
-function handler(spec: Handler, calls: string[]) {
-    return async (text: string) => {
-        calls.push(spec.name)
-        if (spec.throws !== undefined) throw new Error(spec.throws)
-        if (spec.append !== undefined) return text + spec.append
-        return spec.result === 'null' ? null : undefined
-    }
-}
-
 // What `sendMainComplete` does for a nonblank input over the complete conversation the chat screen acquires: the input
-// trigger, `processScript` in `editinput` mode, then the append. `started` runs once the stage has started.
-async function completeStage(runtime: ReturnType<typeof getPersistentDataRuntime>, text: string, started = () => {}) {
+// trigger, `processScript` in `editinput` mode, then the append.
+async function completeStage(runtime: ReturnType<typeof getPersistentDataRuntime>, text: string) {
     const operations = createSelectedConversationOperations({
         captureSelectedConversationTarget: () => runtime.captureSelectedConversationTarget(),
         acquireCompleteConversation: (reason, target) => runtime.acquireCompleteConversation(reason, target),
@@ -142,10 +127,7 @@ async function completeStage(runtime: ReturnType<typeof getPersistentDataRuntime
         return appendDefaultChatInput({
             target,
             recaptureTarget: require,
-            runInputTrigger: (onConversationCommit) => {
-                started()
-                return runTrigger(target.character as never, 'input', { chat: target.conversation, onConversationCommit })
-            },
+            runInputTrigger: (onConversationCommit) => runTrigger(target.character as never, 'input', { chat: target.conversation, onConversationCommit }),
             processInput: (onConversationCommit) => processScript(target.character as never, text, 'editinput', {}, { onConversationCommit }),
             isTargetCurrent: (current) => {
                 context.requireCurrent()
@@ -228,23 +210,10 @@ it('records what the TypeScript input stage stores for each synthetic submit', a
         if (entry.window) updateDeviceSettings({ generationHistoryLimitEnabled: true, generationHistoryLimitMultiplier: entry.window.multiplier })
         const clock = vi.spyOn(Date, 'now').mockReturnValue(now)
         let start: number | null = null
-        const calls: string[] = []
-        let rejected: string | undefined
-        for (const spec of entry.plugins ?? []) pluginV2.editinput.add(handler(spec, calls))
-        const late = () => { for (const spec of entry.latePlugins ?? []) pluginV2.editinput.add(handler(spec, calls)) }
         try {
             if (entry.window) start = await windowedStage(entry.text, view.conversation.message.length)
-            else {
-                const appended = await completeStage(runtime, entry.text, late).catch((error: unknown) => {
-                    rejected = error instanceof Error ? error.message : String(error)
-                    return null
-                })
-                // Only a throwing handler rejects the stage.
-                expect(rejected === undefined ? appended : rejected, entry.id)
-                    .toBe(entry.plugins?.find(spec => spec.throws !== undefined)?.throws ?? true)
-            }
+            else expect(await completeStage(runtime, entry.text), entry.id).toBe(true)
         } finally {
-            pluginV2.editinput.clear()
             clock.mockRestore()
             updateStartupExclusions([])
             updateDeviceSettings({ generationHistoryLimitEnabled: previous.generationHistoryLimitEnabled,
@@ -256,11 +225,8 @@ it('records what the TypeScript input stage stores for each synthetic submit', a
             database: view, window: start === null ? null : { start },
             rows: saved.message.map(row => storedRow(row, given)),
             scriptstate: saved.scriptstate ?? null,
-            note: saved.note ?? null,
             emotions: (get(CharEmotion).character ?? []).map(([name, image]) => [name, image]),
             errors: [...errors],
-            ...(entry.plugins || entry.latePlugins ? { calls } : {}),
-            ...(rejected === undefined ? {} : { rejected }),
         }))
     }
     expect(settleOracle(set, compactRoots(results), {
@@ -269,46 +235,6 @@ it('records what the TypeScript input stage stores for each synthetic submit', a
             'src/lib/ChatScreens/defaultChatInput.ts', 'src/ts/conversationMutations.ts', 'src/ts/process/scripts.ts',
             'src/ts/process/regexExecutionPlan.ts', 'src/ts/process/triggers.ts', 'src/ts/parser/parser.svelte.ts', 'src/ts/cbs.ts',
             'src/ts/process/index.svelte.ts', 'src/ts/process/historyWindowSelection.ts', 'src/ts/storage/database.svelte.ts',
-            'src/ts/plugins/plugins.svelte.ts',
         ],
     })).toMatch(/written|matched/)
-}, 600_000)
-
-// A script step that throws after the `input` trigger wrote: what the next save of the TypeScript stage stores. The
-// native command stores nothing in that case.
-it('records what TypeScript stores when the script step throws after the input trigger', async () => {
-    vi.spyOn(console, 'log').mockImplementation(() => {})
-    vi.spyOn(console, 'debug').mockImplementation(() => {})
-    vi.spyOn(console, 'error').mockImplementation(() => {})
-    const entry: Case = { id: 'script-step-throws', text: 'Hello.', character: { triggerscript: [{ comment: '', type: 'input', conditions: [], effect: [
-        { type: 'setvar', operator: '=', var: 'a', value: '1' }, { type: 'modifychat', index: '0', value: 'Edited.' },
-    ] }] } }
-    const failure = () => { throw new Error('Synthetic script step failure') }
-    const observed: Record<string, unknown> = {}
-    pluginV2.editinput.add(failure)
-    try {
-        for (const windowed of [false, true]) {
-            const label = `input-stage-throws-${windowed}`
-            await activate(prepared(databaseFor(entry)), label)
-            const { store, runtime } = await activate(await getPersistentDataStore().materializeDatabase(), `${label}-reload`)
-            const total = (await store.readConversation('character', 'conversation'))!.value.message.length
-            const previous = getDeviceSettings()
-            if (windowed) updateDeviceSettings({ generationHistoryLimitEnabled: true, generationHistoryLimitMultiplier: 1 })
-            try {
-                const stage = windowed ? windowedStage(entry.text, total) : completeStage(runtime, entry.text)
-                await expect(stage).rejects.toThrow('Synthetic script step failure')
-            } finally {
-                updateDeviceSettings({ generationHistoryLimitEnabled: previous.generationHistoryLimitEnabled,
-                    generationHistoryLimitMultiplier: previous.generationHistoryLimitMultiplier })
-            }
-            await runtime.flushPendingDataLocally(`${label}-after`)
-            const saved = (await store.readConversation('character', 'conversation'))!.value
-            observed[windowed ? 'windowed' : 'complete'] = json({ rows: saved.message.map((row: Message) => row.data), scriptstate: saved.scriptstate ?? null })
-        }
-    } finally {
-        pluginV2.editinput.delete(failure)
-    }
-    // The trigger's row edit and variable write are stored without the user row on both paths.
-    const kept = { rows: ['Edited.', 'First answer.'], scriptstate: { $a: '1' } }
-    expect(observed).toEqual({ complete: kept, windowed: kept })
 }, 600_000)

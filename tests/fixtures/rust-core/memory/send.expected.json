@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "generator": "benchmarks/generation-send/ollama-memory-send.oracle.test.ts",
-  "fixtureSha256": "0f70cd55a50b8b6b3cad276d676644b4afe78a27bfff82781f64460175941360",
+  "fixtureSha256": "032e568586d83f48045e4c04b9aeafb9f3554f0b777025f9d915b8990b0b850a",
   "tsSourceSha256": {
     "src/ts/process/index.svelte.ts": "0190774043c32db038207c6afeb08db4a99f39a791eb98a2bd82cb30bd4cb1ea",
     "src/ts/process/memory/supaMemory.ts": "6bb15d32e97c79bd61358143453702a058192685337baf32ea8d91bbd7329c5d",
@@ -17,9 +17,9 @@
     "src/ts/tokenizer.ts": "9e4abd538edf4fca9e94e70870325d89d1092300cb0b39e354c17829e662f550",
     "src/ts/storage/database.svelte.ts": "87aa782b096bc613499728516c3d6e8226e6a1f14497fd627bf10bcaa1b94f1b",
     "src/ts/storage/effectiveIdentityState.ts": "342cd2036608a533e4d00eed778ce0af390c9857af5f1a6e7dcb46efbc5606c0",
-    "src/ts/storage/persistentDataRuntime.svelte.ts": "208483a1e65a87b95e7a604d7e0f53ef287a226934652629e757e6f3900e8ccc",
+    "src/ts/storage/persistentDataRuntime.svelte.ts": "d484851ef584a95274db867482b51378dbcccc2060cbae6b211eba40e7b36b5b",
     "src/ts/model/modellist.ts": "ec0625ca2f00e68d00309d7d581fdcf0bc801e32afaef40a1615b992f9edd58b",
-    "benchmarks/generation-send/ollama-memory-send.oracle.test.ts": "11fe869b98929a671892eacec19ddadc177400253ff4873f8b54638110789a29"
+    "benchmarks/generation-send/ollama-memory-send.oracle.test.ts": "04c8aa7129820407eb4a9cf66de6b963d85c725eba1e89e9efd7fcdb281e69b8"
   },
   "node": "v24.12.0",
   "unicode": "16.0",

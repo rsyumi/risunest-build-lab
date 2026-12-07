@@ -120,7 +120,9 @@ fn now() -> u64 {
 // Inputs the route refuses, with the refusal name.
 fn route_refusals() -> Vec<(Value, &'static str)> {
     vec![
-        (json!({"preset":{"aiModel":"ollama-cloud"},"root":{"ollamaRequestFormat":18,"ollamaApiKey":"synthetic-ollama-key"}}), "ollamaRequestFormat"),
+        (json!({"preset":{"aiModel":"ollama-cloud"},"root":{"ollamaRequestFormat":0}}), "ollamaRequestFormat"),
+        (json!({"preset":{"aiModel":"ollama-cloud"},"root":{"ollamaRequestFormat":2}}), "ollamaRequestFormat"),
+        (json!({"preset":{"aiModel":"ollama-cloud"},"root":{"ollamaRequestFormat":18}}), "ollamaRequestFormat"),
         (json!({"root":{"presetChain":"other"}}), "presetChain"),
         (json!({"preset":{"regex":[{"type":"editoutput","in":"x","out":"y"}]}}), "regex.host"),
         // The host records whether to include preset and module regex.
@@ -147,6 +149,7 @@ fn route_refusals() -> Vec<(Value, &'static str)> {
         (json!({"root":{"removeIncompleteResponse":true,"useStreaming":true}}), "removeIncompleteResponse"),
         (json!({"root":{"autoContinueChat":true,"useStreaming":true}}), "autoContinueChat"),
         (json!({"root":{"autoTranslate":true}}), "autoTranslate"),
+        (json!({"root":{"inlayErrorResponse":true}}), "inlayErrorResponse"),
         (json!({"root":{"banCharacterset":["Latin"]}}), "banCharacterset"),
         (json!({"messages":[{"role":"user","data":"missing ID"}]}), "messageIdNormalization"),
         (json!({"messages":[{"role":"char","data":"Foreign speaker.","chatId":"speaker","saying":"other-character"}]}), "historySpeakerLookup"),
@@ -934,54 +937,11 @@ fn openrouter_declines_out_of_scope_presets_before_dispatch() {
     }
 }
 
-// `requestOllama` sends Ollama Cloud in the Messages and the OpenAI-compatible format from the provider prompt, and any
-// value it does not compare equal to one of its formats in the Ollama format. An empty Ollama key is served in every
-// format; the Responses format stays with TS.
-#[test]
-fn ollama_cloud_request_formats_are_admitted_or_refused_before_reservation() {
-    use crate::native_generation::service::{self, GenerationError};
-    for (format, key, refusal, provider_prompt) in [
-        (json!(2), "synthetic-ollama-key", None, true),
-        (json!(0), "synthetic-ollama-key", None, true),
-        // `arg.key ?? db.openAIKey` keeps the empty Ollama key.
-        (json!(0), "", None, true),
-        (json!(15), "", None, false),
-        (json!(4), "", None, false),
-        (json!("2"), "", None, false),
-        (json!(2), "", None, true),
-        (json!(18), "synthetic-ollama-key", Some("ollamaRequestFormat"), false),
-    ] {
-        let card = database(&json!({"preset":{"aiModel":"ollama-cloud"}, "root":{"ollamaRequestFormat":format,"ollamaApiKey":key,
-            "claudeAPIKey":"synthetic-claude-key","openAIKey":"synthetic-openai-key","ollamaCloudModel":"synthetic-cloud"}}));
-        let (_directory, mut store, intent) = stored(&card);
-        let snapshot = store.generation_preparation_snapshot(&intent).unwrap();
-        let Some(name) = refusal else {
-            assert_eq!(admitted(&snapshot), Ok(()), "{format} {key:?}");
-            // The Messages and chat formats leave the provider prompt to their family's transport; the Ollama format lowers it.
-            assert_eq!(prepare_ollama(&snapshot).unwrap().messages.is_empty(), provider_prompt, "{format} {key:?}");
-            continue;
-        };
-        let refusal = PreparationError::Unsupported(name.into());
-        assert_eq!(admitted(&snapshot), Err(refusal.clone()), "{format} {key:?}");
-        assert!(matches!(service::reserve_ollama(&mut store, &intent), Err(GenerationError::Preparation(error)) if error == refusal), "{format}");
-        assert!(service::active_generations(&store).unwrap().is_empty(), "{format}");
-    }
-}
-
 #[test]
 fn direct_gemini_declines_out_of_scope_options_before_dispatch() {
     use crate::native_generation::service::{self, GenerationError};
-    let custom = |preset: Value, mut patch: Value| {
-        patch["preset"] = json!({"customAPIFormat":5,"customProxyRequestModel":"gemini-2.5-pro","forceReplaceUrl":"https://proxy.example.test/gemini"});
-        for (key, value) in preset.as_object().unwrap() { patch["preset"][key] = value.clone(); }
-        patch
-    };
     for (model, patch, field) in [
-        // The Custom API in the Gemini format falls under the same static declines.
-        ("reverse_proxy", custom(json!({"customProxyRequestModel":"gem ini/x"}), json!({})), "url-form"),
-        ("reverse_proxy", custom(json!({"customAPIFormat":6}), json!({})), "model"),
-        // The count API prints the stored key into its URL.
-        ("gemini-flash-latest", json!({"root":{"googleClaudeTokenizing":true,"google":{"accessToken":7}}}), "tokenizer"),
+        ("gemini-flash-latest", json!({"root":{"googleClaudeTokenizing":true}}), "tokenizer"),
         ("gemini-flash-lite-latest", json!({"preset":{"outputImageModal":true}}), "outputImageModal"),
         ("gemini-2.5-flash-lite", json!({"preset":{"jsonSchemaEnabled":true}}), "jsonSchema"),
         ("gemini-2.5-flash", json!({"root":{"applyAdditionalParamsToAll":true,"additionalParams":[["temperature","1"]]}}), "additionalParams"),
@@ -1001,15 +961,6 @@ fn direct_gemini_declines_out_of_scope_options_before_dispatch() {
         assert!(matches!(service::reserve_ollama(&mut store, &intent), Err(GenerationError::Preparation(error)) if error == refusal));
         assert!(service::active_generations(&store).unwrap().is_empty());
         assert_eq!(store.revision().unwrap(), intent.target.expected_revision);
-    }
-    // TypeScript counts a Custom API send with its own tokenizer setting, and a stock model through the count API.
-    for (model, patch) in [("reverse_proxy", custom(json!({}), json!({"root":{"googleClaudeTokenizing":true}}))),
-        ("gemini-flash-latest", json!({"root":{"googleClaudeTokenizing":true}}))] {
-        let mut card = database(&patch);
-        card["google"] = json!({"accessToken":"synthetic"});
-        card["botPresets"][0]["aiModel"] = json!(model);
-        let (_directory, mut store, intent) = stored(&card);
-        assert_eq!(admitted(&store.generation_preparation_snapshot(&intent).unwrap()), Ok(()), "{model}");
     }
 }
 
@@ -1152,7 +1103,7 @@ fn plugin_participation_uses_the_reservation_capture() {
         ("still starting", false, Some(Some(PluginCapture { settled: false, ..empty.clone() })), Some("plugins.starting")),
         ("editprocess", false, Some(Some(PluginCapture { edit_process: 1, ..empty.clone() })), None),
         ("editoutput", false, Some(Some(PluginCapture { edit_output: 1, ..empty.clone() })), None),
-        ("streamed editoutput", false, Some(Some(PluginCapture { edit_output: 1, ..empty.clone() })), None),
+        ("streamed editoutput", false, Some(Some(PluginCapture { edit_output: 1, ..empty.clone() })), Some("plugins.editOutput")),
         ("before request", false, Some(Some(PluginCapture { replacer_before_request: 1, ..empty.clone() })), None),
         ("after request", false, Some(Some(PluginCapture { replacer_after_request: 1, ..empty.clone() })), None),
         ("chat output", false, Some(Some(PluginCapture { chat_output: 1, ..empty.clone() })), None),
@@ -1357,7 +1308,7 @@ fn every_admission_refusal_is_in_the_ledger() {
     // `lua-host` and `lua-std` stand for the `lua-host:<name>` and `lua-std:<name>` declines of the Lua screen; `lua-host`
     // also for the Lua host's failures without a label of their own.
     // The provider projectors and request builds also forward reachable core errors for authorization and parameter overrides.
-    const BUILT: [&str; 17] = ["ttsAutoSpeech", "removeIncompleteResponse", "autoTranslate",
+    const BUILT: [&str; 18] = ["ttsAutoSpeech", "removeIncompleteResponse", "autoTranslate", "inlayErrorResponse",
         "lua", "plugins", "hostRequest", "regex-pattern-units", "regex-alternation-depth",
         "regex-compiled-bytes", "unicode_sets", "regex_nesting_depth", "lua-host", "lua-std", "header-name-non-ascii", "max-tokens-form",
         "memory-local-embedding", "google-key-form"];
@@ -1577,12 +1528,9 @@ fn supa_admission_checks_summary_capabilities_whenever_memory_is_active() {
     assert!(snapshot.history.window.is_none());
     let refuse = |name: &str| Err(PreparationError::Unsupported(name.to_owned()));
 
-    // A preset without a sub-model keeps the root's, and a root without one has the default Gemini model TS loads;
-    // an unwired one refuses below the summary threshold as well.
+    // A missing or inherited default sub-model refuses below the summary threshold as well.
     snapshot.preset.as_object_mut().unwrap().remove("subModel");
     snapshot.root.as_object_mut().unwrap().remove("subModel");
-    assert_eq!(admitted(&snapshot), Ok(()));
-    snapshot.root["subModel"] = json!("novelai");
     assert_eq!(admitted(&snapshot), refuse("memory-model"));
     snapshot.preset["maxContext"] = json!(280);
     assert_eq!(admitted(&snapshot), refuse("memory-model"));
@@ -1590,7 +1538,7 @@ fn supa_admission_checks_summary_capabilities_whenever_memory_is_active() {
     assert_eq!(admitted(&snapshot), Ok(()));
 
     snapshot.preset["seperateModelsForAxModels"] = json!(true);
-    snapshot.preset["seperateModels"]["memory"] = json!("novelai");
+    snapshot.preset["seperateModels"]["memory"] = json!("gpt4om");
     assert_eq!(admitted(&snapshot), refuse("memory-model"));
     snapshot.preset["maxContext"] = json!(4000);
     assert_eq!(admitted(&snapshot), refuse("memory-model"));
@@ -1608,11 +1556,7 @@ fn supa_admission_checks_summary_capabilities_whenever_memory_is_active() {
     snapshot.root["additionalParams"] = json!([["temperature","1"]]);
     snapshot.preset["aiModel"] = json!("reverse_proxy");
     snapshot.preset["forceReplaceUrl"] = json!("http://127.0.0.1:1/v1/chat/completions");
-    assert_eq!(admitted(&snapshot), refuse("additionalParams"));
-    // The parameters are sent with a summary from a model whose request takes them.
-    snapshot.preset["seperateModels"]["memory"] = json!("reverse_proxy");
-    assert_eq!(admitted(&snapshot), Ok(()));
-    snapshot.preset["seperateModels"]["memory"] = json!("ollama-hosted");
+    assert_eq!(admitted(&snapshot), Err(PreparationError::Unsupported("memory".into())));
     snapshot.preset["aiModel"] = json!("ollama-hosted");
     snapshot.root["applyAdditionalParamsToAll"] = json!(false);
 
@@ -1648,7 +1592,7 @@ fn admission_screens_memory_cards_without_serving_memory_requests() {
         if mode == "HypaV2" {
             // The summary model and its hooks refuse whether or not the history reaches a summary.
             snapshot.preset["maxContext"] = json!(280);
-            snapshot.preset["subModel"] = json!("novelai");
+            snapshot.preset["subModel"] = json!("gpt4om");
             assert_eq!(admitted(&snapshot), Err(PreparationError::Unsupported("memory-model".into())));
             snapshot.preset["maxContext"] = json!(4000);
             assert_eq!(admitted(&snapshot), Err(PreparationError::Unsupported("memory-model".into())));
@@ -1819,72 +1763,6 @@ fn every_ollama_case_prepares_what_the_recorded_send_sent() {
         assert_eq!(json!(prepared.last_memory), result["lastMemory"], "{}", case["id"]);
     }
     assert_eq!(refused, 6);
-}
-
-// The `multimodal-*` rows of the Send oracle (`benchmarks/rust-core-oracles/prompt.oracle.test.ts`): a start trigger's Lua
-// `editRequest` listener gives a user entry `multimodals`, which the route admits and counts as `tokenizeMultiModal` does,
-// in the token total and in the final recheck, which empties removable entries or fails the send.
-#[test]
-fn lua_request_multimodals_count_as_the_recorded_send_counted_them() {
-    use risunest_ir::chat::{MultimodalData, MultimodalKind, PromptMessage, Role};
-    crate::native_generation::commands::host_init("Mozilla/5.0 (Synthetic) RisuNest-command-test").unwrap();
-    let cases: Value = serde_json::from_str(include_str!("../../../tests/fixtures/rust-core/prompt/send.cases.json")).unwrap();
-    let expected: Value = serde_json::from_str(include_str!("../../../tests/fixtures/rust-core/prompt/send.expected.json")).unwrap();
-    let recorded = expected["cases"].as_array().unwrap();
-    let base = &recorded[0]["result"]["database"]["root"];
-    let number = |value: &Value| value.as_f64().map_or(Value::Null, |value| json!(value));
-    // Role, content and each entry's type, data and dimensions, as the request array holds them.
-    let sent = |message: &Value| json!([message["role"], message["content"], message["multimodals"].as_array().map(|entries| entries.iter()
-        .map(|entry| json!([entry["type"], entry["base64"], number(&entry["width"]), number(&entry["height"])])).collect::<Vec<_>>())]);
-    let prepared = |message: &PromptMessage| {
-        let role = match message.role { Role::System => "system", Role::User => "user", Role::Assistant => "assistant", Role::Function => "function" };
-        let entries = message.multimodals.as_ref().map(|entries| entries.iter().map(|entry| {
-            let kind = match entry.kind {
-                MultimodalKind::Image => "image", MultimodalKind::Video => "video", MultimodalKind::Audio => "audio", MultimodalKind::Signature => "signature",
-            };
-            let MultimodalData::Inline(data) = &entry.data else { panic!("an asset entry") };
-            json!([kind, data.as_unicode(), entry.width.map_or(Value::Null, |width| json!(width)), entry.height.map_or(Value::Null, |height| json!(height))])
-        }).collect::<Vec<_>>());
-        json!([role, message.content.as_unicode(), entries])
-    };
-    let (mut rows, mut media, mut failures) = (0, 0, Vec::new());
-    for (case, recorded) in cases["cases"].as_array().unwrap().iter().zip(recorded) {
-        assert_eq!(case["id"], recorded["id"]);
-        let id = case["id"].as_str().unwrap();
-        if !id.starts_with("multimodal-") { continue; }
-        rows += 1;
-        let (result, view) = (&recorded["result"], &recorded["result"]["database"]);
-        let mut root = view.get("root").cloned().unwrap_or_else(|| {
-            let mut root = base.clone();
-            for (key, value) in view["rootChanges"]["set"].as_object().unwrap() { root[key] = value.clone(); }
-            for key in view["rootChanges"]["removed"].as_array().unwrap() { root.as_object_mut().unwrap().remove(key.as_str().unwrap()); }
-            root
-        });
-        let mut character = view["character"].clone();
-        character["chats"] = json!([view["conversation"]]);
-        root["characters"] = json!([character]);
-        root["botPresets"] = json!([view["preset"]]);
-        let (_directory, mut store, intent) = stored(&root);
-        let snapshot = store.generation_preparation_snapshot(&intent).unwrap();
-        if let Err(error) = admitted(&snapshot) { failures.push(format!("{id}: admission {error:?}")); continue; }
-        match prepare_ollama(&snapshot) {
-            Ok(turn) => {
-                let messages: Vec<Value> = turn.buffered_messages().unwrap().iter().map(prepared).collect();
-                media += turn.buffered_messages().unwrap().iter().filter(|message| message.multimodals.as_ref().is_some_and(|entries| !entries.is_empty())).count();
-                let got = json!({"sent": true, "messages": messages,
-                    "generation": {"inputTokens": turn.input_tokens, "outputTokens": turn.output_tokens, "maxContext": turn.max_context}});
-                let want = json!({"sent": result["sent"], "messages": result["request"]["prompt_chat"].as_array().map(|messages| messages.iter().map(sent).collect::<Vec<_>>()),
-                    "generation": result["generation"]});
-                if got != want { failures.push(format!("{id}:\n  want {want}\n  got  {got}")); }
-            }
-            Err(PreparationError::ContextLimit) if result["sent"] == false
-                && result["errors"][0].as_str().is_some_and(|error| error.contains("At token rechecking")) => {}
-            Err(error) => failures.push(format!("{id}: {error:?}, recorded sent {} with errors {}", result["sent"], result["errors"])),
-        }
-    }
-    assert!(failures.is_empty(), "{}", failures.join("\n"));
-    // Every sent row carries its media into the request.
-    assert_eq!((rows, media), (8, 7));
 }
 
 // The conversation's `scriptstate` and `note` once the send stores `plan`, as its Variables effect writes them.

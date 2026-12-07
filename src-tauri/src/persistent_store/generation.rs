@@ -188,7 +188,6 @@ pub(crate) struct SendEffectKeys {
     hypa_v2_data: UnitKey,
     hypa_v3_data: UnitKey,
     reroll_recovery: UnitKey,
-    tool_calls: UnitKey,
     messages: UnitKey,
 }
 
@@ -213,17 +212,8 @@ pub(crate) fn send_effect_unit_keys(target: &Target) -> StoreResult<SendEffectKe
         hypa_v2_data: key(&["conversation", &target.character_id, &target.conversation_id, "hypaV2Data"])?,
         hypa_v3_data: key(&["conversation", &target.character_id, &target.conversation_id, "hypaV3Data"])?,
         reroll_recovery: key(&["conversation", &target.character_id, &target.conversation_id, "rerollRecovery"])?,
-        tool_calls: key(&["conversation", &target.character_id, &target.conversation_id, "toolCalls"])?,
         messages: key(&["messages", &target.character_id, &target.conversation_id])?,
     })
-}
-
-/// `chat.toolCalls ??= {}` and `chat.toolCalls[key] = record` for each record in order. A stored value that is not an
-/// object is replaced by a fresh one.
-fn with_tool_calls(stored: &Value, records: &[(String, Value)]) -> Value {
-    let mut calls = match stored { Value::Object(calls) => calls.clone(), _ => serde_json::Map::new() };
-    for (key, record) in records { calls.insert(key.clone(), record.clone()); }
-    Value::Object(calls)
 }
 
 /// Whether the store reads `messages` back as a whole history, as a reservation requires of the stored one.
@@ -364,10 +354,6 @@ pub(crate) struct OutputInfo {
     // `promptInfo` as the send started; `None` writes `{}`. A partial saved without it reads as `None`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) prompt_info: Option<serde_json::Value>,
-    // The records `encodeToolCall` stored during the send, each under its key in order; the first output row writes
-    // them into the chat's `toolCalls`.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub(crate) tool_calls: Vec<(String, serde_json::Value)>,
 }
 
 #[derive(Clone)]
@@ -523,10 +509,6 @@ pub(crate) enum DispatchClaim {
     Issued { dispatch_id: String, status: Status },
     Refused(Status),
 }
-
-/// Which request a dispatch claim issues, with the dispatch it replaces.
-#[derive(Clone, Copy)]
-enum AttemptClaim<'a> { First, Retry(&'a str), FollowUp(&'a str) }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum OutputResolution {
@@ -1837,7 +1819,7 @@ impl PersistentStore {
         Ok(ticket)
     }
 
-    pub(crate) fn generation_reserve_ollama(&mut self, intent: &OllamaIntent, parent_ticket: Option<&Ticket>) -> Result<(Ticket, bool, Option<LocalEmbedding>, bool), GenerationError> {
+    pub(crate) fn generation_reserve_ollama(&mut self, intent: &OllamaIntent, parent_ticket: Option<&Ticket>) -> Result<(Ticket, bool, Option<LocalEmbedding>), GenerationError> {
         self.generation_reserve_ollama_limited(intent, parent_ticket, MAX_HISTORY_MESSAGES, MAX_HISTORY_BYTES).map_err(|error| match error {
             GenerationError::Store(error) if error == invalid("journal-newer") => PreparationError::Unsupported("generationJournalVersion".into()).into(),
             error => error,
@@ -1866,7 +1848,7 @@ impl PersistentStore {
     }
 
     fn generation_reserve_ollama_limited(&mut self, intent: &OllamaIntent, parent_ticket: Option<&Ticket>, max_messages: i64, max_bytes: usize)
-        -> Result<(Ticket, bool, Option<LocalEmbedding>, bool), GenerationError> {
+        -> Result<(Ticket, bool, Option<LocalEmbedding>), GenerationError> {
         let (snapshot, fence, hypa_v3_window) = self.generation_reservation_snapshot(intent, max_messages, max_bytes).map_err(|error| match error {
             GenerationError::Store(error) => history_read_decline(error),
             error => error,
@@ -1890,11 +1872,10 @@ impl PersistentStore {
             host: intent.host.clone().map(|mut host| {
                 host.local_mini_lm = admission.local_embedding.is_some();
                 host.finish_local_embedding_on_stop = admission.local_embedding == Some(LocalEmbedding::FinishOnStop);
-                host.page_calls = admission.page_calls;
                 host
             }), edited_count: None, supa_memory_written: false, hypa_v2_written: false, hypa_v3_written: false, stopped: false,
         }), parent_ticket)?;
-        Ok((ticket, admission.streaming, admission.local_embedding, admission.page_calls))
+        Ok((ticket, admission.streaming, admission.local_embedding))
     }
 
     // The reservation's reads and static admission for a preview, which writes nothing: the snapshot an owned run of
@@ -3078,11 +3059,6 @@ impl PersistentStore {
                     key: keys.reroll_recovery.clone(), value: std::mem::take(recovery),
                 });
             }
-            if let Some(info) = info.filter(|info| !info.tool_calls.is_empty()) {
-                units.get_or_insert_with(Vec::new).push(UnitMutation::Set {
-                    key: keys.tool_calls.clone(), value: with_tool_calls(&snapshot.conversation["toolCalls"], &info.tool_calls),
-                });
-            }
             rows.push(message);
             let request_id = uuid::Uuid::new_v4().to_string();
             let commit = WorkingSetCommit {
@@ -3290,58 +3266,56 @@ impl PersistentStore {
     /// Drops the attempt of an earlier process's record that can no longer resolve: same library and binding,
     /// neither an intent nor a receipt for its request, and an Effect attempt or a HistoryIds attempt whose target
     /// changed or no longer reads. Nothing is settled or reissued and no library row changes; a record that has not
-    /// ended ends Stale. Only the first renderer open of a process calls this, after the reset. A record that
-    /// fails is logged and the next one is still checked.
+    /// ended ends Stale. Only the first renderer open of a process calls this, after the reset.
     pub(super) fn generation_drop_unresolvable_attempts(&mut self) -> StoreResult<()> {
-        let Some(journal) = read_journal(self.device_store()?.connection())? else { return Ok(()) };
+        let journal = match read_journal(self.device_store()?.connection()) {
+            Ok(Some(journal)) => journal,
+            Ok(None) => return Ok(()),
+            Err(error) if error == invalid("journal-newer") => return Ok(()),
+            Err(error) => return Err(error),
+        };
         let (library_identity, authority) = (self.library_identity()?, self.lww_binding_authority()?);
-        let mut dropped = Vec::new();
+        let mut unresolvable = Vec::new();
         for (sequence, record) in journal.records {
             let Some(attempt) = &record.attempt else { continue };
             if record.session.as_deref() == Some(runtime_session_id())
                 || record.target.library_identity != library_identity || record.target.binding_authority != authority {
                 continue;
             }
-            let request = risunest_sync_wire::hash(attempt.request_id.as_bytes());
             let changed = match attempt.kind {
-                AttemptKind::Effect { .. } => Ok(true),
+                AttemptKind::Effect { .. } => true,
                 AttemptKind::HistoryIds => match self.generation_snapshot(&record.target, false) {
-                    Ok((_, fence)) => Ok(fence != record.fence),
-                    Err(StoreError::Validation { .. }) => Ok(true),
-                    Err(error) => Err(error),
+                    Ok((_, fence)) => fence != record.fence,
+                    Err(StoreError::Validation { .. }) => true,
+                    Err(error) => return Err(error),
                 },
-                AttemptKind::Output { .. } => Ok(false),
+                AttemptKind::Output { .. } => false,
             };
-            match changed.and_then(|changed| if changed { self.generation_drop_unresolvable_attempt(sequence, &record) } else { Ok(false) }) {
-                Ok(true) => dropped.push(request),
-                Ok(false) => {}
-                Err(error) => crate::nlog!("warn", "native generation attempt with request id sha256 {request} was not checked at the first store open: {error}"),
-            }
+            if changed { unresolvable.push((sequence, record)); }
         }
-        if !dropped.is_empty() {
-            crate::nlog!("warn", "native generation attempts dropped at the first store open: {}, sha256 of their request ids {}",
-                dropped.len(), dropped.join(","));
-        }
-        Ok(())
-    }
-
-    // One device transaction per record: its intent, its receipt and the record itself are read again under the lock.
-    fn generation_drop_unresolvable_attempt(&mut self, sequence: u64, previous: &Record) -> StoreResult<bool> {
-        let Some(attempt) = &previous.attempt else { return Ok(false) };
+        if unresolvable.is_empty() { return Ok(()); }
         let library = &self.connection;
         let tx = self.device_store.as_mut().map_err(|error| super::unavailable_device_store(error))?.transaction()?;
-        let Some(mut journal) = read_journal(&tx)? else { return Ok(false) };
-        let intent: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM lww_intents WHERE request_id=?1)",
-            [&attempt.request_id], |row| row.get(0))?;
-        let receipt: bool = library.query_row("SELECT EXISTS(SELECT 1 FROM lww_requests WHERE request_id=?1)",
-            [&attempt.request_id], |row| row.get(0))?;
-        if intent || receipt || journal.records.get(&sequence) != Some(previous) { return Ok(false); }
-        let mut next = previous.clone();
-        next.attempt = None;
-        if !next.phase.terminal() { next.phase = Phase::Stale; }
-        store_record(&tx, &mut journal, sequence, &next)?;
+        let Some(mut journal) = read_journal(&tx)? else { return Ok(()) };
+        let mut dropped = Vec::new();
+        for (sequence, previous) in unresolvable {
+            let Some(attempt) = &previous.attempt else { continue };
+            let intent: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM lww_intents WHERE request_id=?1)",
+                [&attempt.request_id], |row| row.get(0))?;
+            let receipt: bool = library.query_row("SELECT EXISTS(SELECT 1 FROM lww_requests WHERE request_id=?1)",
+                [&attempt.request_id], |row| row.get(0))?;
+            if intent || receipt || journal.records.get(&sequence) != Some(&previous) { continue; }
+            let mut next = previous.clone();
+            next.attempt = None;
+            if !next.phase.terminal() { next.phase = Phase::Stale; }
+            store_record(&tx, &mut journal, sequence, &next)?;
+            dropped.push(risunest_sync_wire::hash(attempt.request_id.as_bytes()));
+        }
+        if dropped.is_empty() { return Ok(()); }
         tx.commit()?;
-        Ok(true)
+        crate::nlog!("warn", "native generation attempts dropped at the first store open: {}, sha256 of their request ids {}",
+            dropped.len(), dropped.join(","));
+        Ok(())
     }
 
     pub(crate) fn generation_recover(&mut self, ticket: &Ticket) -> StoreResult<Status> {
@@ -3395,22 +3369,15 @@ impl PersistentStore {
     // Compare-and-replace from ReadyOwned to Issued. Only a call that returns Issued may send a request.
     #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn generation_claim_dispatch(&mut self, owner: &Owner, lifecycle_id: &str) -> StoreResult<DispatchClaim> {
-        self.generation_claim_attempt(owner, lifecycle_id, AttemptClaim::First)
+        self.generation_claim_attempt(owner, lifecycle_id, None)
     }
 
     // The failed dispatch is the compare operand. A repeated or unacknowledged claim cannot issue another attempt.
     pub(crate) fn generation_claim_retry(&mut self, owner: &Owner, lifecycle_id: &str, failed_dispatch_id: &str) -> StoreResult<DispatchClaim> {
-        self.generation_claim_attempt(owner, lifecycle_id, AttemptClaim::Retry(failed_dispatch_id))
+        self.generation_claim_attempt(owner, lifecycle_id, Some(failed_dispatch_id))
     }
 
-    // A tool round's follow-up request inside the attempt of `dispatch_id`, which is the compare operand: it neither
-    // counts as an attempt nor needs the attempt to be without output.
-    pub(crate) fn generation_claim_follow_up(&mut self, owner: &Owner, lifecycle_id: &str, dispatch_id: &str) -> StoreResult<DispatchClaim> {
-        self.generation_claim_attempt(owner, lifecycle_id, AttemptClaim::FollowUp(dispatch_id))
-    }
-
-    fn generation_claim_attempt(&mut self, owner: &Owner, lifecycle_id: &str, claim: AttemptClaim<'_>) -> StoreResult<DispatchClaim> {
-        let retry_of = match claim { AttemptClaim::First => None, AttemptClaim::Retry(id) | AttemptClaim::FollowUp(id) => Some(id) };
+    fn generation_claim_attempt(&mut self, owner: &Owner, lifecycle_id: &str, retry_of: Option<&str>) -> StoreResult<DispatchClaim> {
         let gate = segment_gate(&owner.ticket)?;
         let _segment = gate.lock().map_err(|_| invalid("segment-poisoned"))?;
         let previous = self.generation_record(&owner.ticket)?;
@@ -3421,7 +3388,7 @@ impl PersistentStore {
             return Err(invalid(if retry_of.is_some() { "stale-dispatch" } else { "dispatch-claimed" }));
         }
         // Test before resolving an output attempt. Even an unacknowledged offer closes the retry path.
-        if matches!(claim, AttemptClaim::Retry(_)) && (previous.attempt.is_some() || previous.checkpoint != 0
+        if retry_of.is_some() && (previous.attempt.is_some() || previous.checkpoint != 0
             || previous.output_hash.is_some() || execution.output_receipt.is_some()) {
             return Err(invalid("retry-output-offered"));
         }
@@ -3454,11 +3421,9 @@ impl PersistentStore {
         if let Some(preparation) = next.preparation.as_mut() { preparation.continued_message_id = continued_message_id; }
         if let Some(execution) = next.execution.as_mut() {
             // A journal written before attempt counts were recorded already issued its first dispatch.
-            execution.dispatch_attempts = match claim {
-                AttemptClaim::Retry(_) => execution.dispatch_attempts.max(1).checked_add(1).ok_or_else(|| invalid("dispatch-attempts"))?,
-                AttemptClaim::FollowUp(_) => execution.dispatch_attempts.max(1),
-                AttemptClaim::First => 1,
-            };
+            execution.dispatch_attempts = if retry_of.is_some() {
+                execution.dispatch_attempts.max(1).checked_add(1).ok_or_else(|| invalid("dispatch-attempts"))?
+            } else { 1 };
             execution.dispatch_id = Some(dispatch_id.clone());
         }
         self.generation_replace_record(&owner.ticket, &previous, &next)?;
@@ -3638,20 +3603,17 @@ impl PersistentStore {
 
     pub(crate) fn generation_reconcile_orphans(&mut self) -> StoreResult<Vec<Status>> {
         let Some(journal) = read_journal(self.device_store()?.connection())? else { return Ok(Vec::new()) };
-        let orphans: Vec<_> = journal.records.into_iter().filter(|(_, record)| {
+        let tickets: Vec<_> = journal.records.iter().filter(|(_, record)| {
             record.phase == Phase::Running && record.session.as_deref() != Some(runtime_session_id())
-        }).map(|(sequence, record)| (Ticket { epoch: journal.epoch.clone(), sequence: sequence.into() }, record)).collect();
+        }).map(|(sequence, _)| Ticket { epoch: journal.epoch.clone(), sequence: (*sequence).into() }).collect();
         let mut recovered = Vec::new();
         let mut failure = None;
-        for (ticket, record) in orphans {
+        for ticket in tickets {
             match self.generation_recover(&ticket) {
                 Ok(status) => recovered.push(status),
                 // A record whose attempt cannot resolve stays as it is, protected, and holds back no other run.
                 Err(StoreError::Validation { message }) if message == "native-generation:expired-ticket"
                     || message == "native-generation:receipt-missing" => {},
-                // So does a HistoryIds attempt whose target no longer reads.
-                Err(StoreError::Validation { .. }) if matches!(record.attempt.as_ref().map(|attempt| &attempt.kind), Some(AttemptKind::HistoryIds))
-                    && matches!(self.generation_snapshot(&record.target, false), Err(StoreError::Validation { .. })) => {},
                 Err(error) => if failure.is_none() { failure = Some(error); },
             }
         }

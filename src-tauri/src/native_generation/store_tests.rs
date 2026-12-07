@@ -177,47 +177,32 @@ fn protected_target_retains_pending_id_and_output_proof_across_phase_and_runtime
     }
 }
 
-// A dead session's record whose attempt can never resolve stays protected, and a native send elsewhere still begins:
-// an Effect attempt without its receipt, or a HistoryIds attempt whose conversation is gone.
+// A dead session's record whose attempt can never resolve stays protected, and a native send elsewhere still begins.
 #[test]
 fn a_stuck_record_of_a_dead_session_does_not_block_a_send_to_another_conversation() {
-    for stuck_on in ["effect", "gone-history-ids"] {
-        let mut database = super::preparation_tests::database(&json!({"messages": super::preparation_tests::cases()["effectMessages"].clone()}));
-        let mut elsewhere = database["characters"][0]["chats"][0].clone();
-        elsewhere["id"] = json!("other-conversation");
-        database["characters"][0]["chats"].as_array_mut().unwrap().push(elsewhere);
-        let (_directory, mut store, intent) = super::preparation_tests::stored(&database);
-        let owner = effects_owner(&mut store, &intent);
-        if stuck_on == "effect" {
-            lww::AFTER_INTENT_RESERVED.with(|hook| *hook.borrow_mut() = Some(Box::new(|| panic!("synthetic kill after the reservation"))));
-            assert!(catch_unwind(AssertUnwindSafe(|| store.generation_ensure_history_ids(&owner))).is_err());
-        } else {
-            interrupt_ids_after_intent(&mut store, &owner);
-        }
-        // The intent row removed outside the product, then its session ended.
-        let attempt = store.generation_record(&owner.ticket).unwrap().attempt.unwrap();
-        store.device_store().unwrap().connection().execute("DELETE FROM lww_intents WHERE request_id=?1", [&attempt.request_id]).unwrap();
-        let mut journal = read_journal(store.device_store().unwrap().connection()).unwrap().unwrap();
-        journal.records.get_mut(&owner.ticket.sequence.0).unwrap().session = Some(uuid::Uuid::new_v4().to_string());
-        write_journal(store.device_store().unwrap().connection(), &journal).unwrap();
-        if stuck_on == "effect" {
-            assert_error(store.generation_recover(&owner.ticket), "receipt-missing");
-        } else {
-            store.commit(&WorkingSetCommit { expected_revision: store.revision().unwrap(),
-                conversations: Some(vec![ConversationMutation::Delete { character_id: "character".into(), conversation_id: "conversation".into() }]),
-                ..Default::default() }).unwrap();
-            assert!(matches!(store.generation_recover(&owner.ticket), Err(StoreError::Validation { .. })));
-        }
-        let stuck = store.generation_record(&owner.ticket).unwrap();
-        let mut other = intent.clone();
-        other.target.conversation_id = "other-conversation".into();
-        other.target.expected_revision = store.revision().unwrap();
-        let ticket = service::reserve_ollama(&mut store, &other).unwrap();
-        let sender = Owner { ticket, session: runtime_session_id().into(), token: uuid::Uuid::new_v4().to_string() };
-        assert!(matches!(store.generation_begin_preparing(&sender, &uuid::Uuid::new_v4().to_string()), Ok(Start::Started { .. })), "{stuck_on}");
-        assert_eq!(store.generation_record(&owner.ticket).unwrap(), stuck, "{stuck_on}");
-        assert!(protected(&store, NativeGenerationTarget::Conversation { character_id: "character", conversation_id: "conversation" }).unwrap());
-    }
+    let mut database = super::preparation_tests::database(&json!({"messages": super::preparation_tests::cases()["effectMessages"].clone()}));
+    let mut elsewhere = database["characters"][0]["chats"][0].clone();
+    elsewhere["id"] = json!("other-conversation");
+    database["characters"][0]["chats"].as_array_mut().unwrap().push(elsewhere);
+    let (_directory, mut store, intent) = super::preparation_tests::stored(&database);
+    let owner = effects_owner(&mut store, &intent);
+    lww::AFTER_INTENT_RESERVED.with(|hook| *hook.borrow_mut() = Some(Box::new(|| panic!("synthetic kill after the reservation"))));
+    assert!(catch_unwind(AssertUnwindSafe(|| store.generation_ensure_history_ids(&owner))).is_err());
+    // The intent row removed outside the product, then its session ended.
+    let attempt = store.generation_record(&owner.ticket).unwrap().attempt.unwrap();
+    store.device_store().unwrap().connection().execute("DELETE FROM lww_intents WHERE request_id=?1", [&attempt.request_id]).unwrap();
+    let mut journal = read_journal(store.device_store().unwrap().connection()).unwrap().unwrap();
+    journal.records.get_mut(&owner.ticket.sequence.0).unwrap().session = Some(uuid::Uuid::new_v4().to_string());
+    write_journal(store.device_store().unwrap().connection(), &journal).unwrap();
+    assert_error(store.generation_recover(&owner.ticket), "receipt-missing");
+    let stuck = store.generation_record(&owner.ticket).unwrap();
+    let mut other = intent.clone();
+    other.target.conversation_id = "other-conversation".into();
+    let ticket = service::reserve_ollama(&mut store, &other).unwrap();
+    let sender = Owner { ticket, session: runtime_session_id().into(), token: uuid::Uuid::new_v4().to_string() };
+    assert!(matches!(store.generation_begin_preparing(&sender, &uuid::Uuid::new_v4().to_string()), Ok(Start::Started { .. })));
+    assert_eq!(store.generation_record(&owner.ticket).unwrap(), stuck);
+    assert!(protected(&store, NativeGenerationTarget::Conversation { character_id: "character", conversation_id: "conversation" }).unwrap());
 }
 
 #[test]
@@ -2415,7 +2400,7 @@ fn a_send_over_a_prepared_reroll_record_commits_without_tracking_the_reply() {
     let status = store.generation_status(&owner.ticket).unwrap();
     let before = effects_conversation(&store)["message"].as_array().unwrap().clone();
     let info = OutputInfo { model: "Synthetic model".into(), input_tokens: 3.into(), output_tokens: 2.into(),
-        max_context: 200.into(), stage3: 0, stage4_started: None, prompt_info: None, tool_calls: Vec::new() };
+        max_context: 200.into(), stage3: 0, stage4_started: None, prompt_info: None };
     let output = checkpoint(1, "Synthetic reply.");
     assert_eq!(store.generation_output_commit(&owner, &output, &PreparedVariablePlan::default(), &info).unwrap().checkpoint.0, 1);
     assert_eq!(store.generation_settle_owned(&owner, normal(1, &output.text)).unwrap().phase, Phase::Completed);
@@ -2444,7 +2429,7 @@ fn buffered_reroll_commits_the_exact_reply_and_protects_the_attempt_across_a_rev
         {"role":"user","data":"Question.","chatId":"anchor"}
     ]);
     let info = OutputInfo { model: "Synthetic model".into(), input_tokens: 3.into(), output_tokens: 2.into(),
-        max_context: 200.into(), stage3: 0, stage4_started: None, prompt_info: None, tool_calls: Vec::new() };
+        max_context: 200.into(), stage3: 0, stage4_started: None, prompt_info: None };
     let output = checkpoint(1, "Final candidate.");
     for (model, windowed, replaced) in [
         ("ollama-hosted", false, false), ("ollama-hosted", true, false), ("ollama-hosted", true, true),
@@ -2531,7 +2516,7 @@ fn automatic_continue_replaces_the_tracked_reroll_candidate_through_stop_and_los
     }));
     let (directory, mut store, mut intent) = super::preparation_tests::stored(&database);
     let info = OutputInfo { model: "Synthetic model".into(), input_tokens: 4.into(), output_tokens: 7.into(),
-        max_context: 200.into(), stage3: 1, stage4_started: None, prompt_info: None, tool_calls: Vec::new() };
+        max_context: 200.into(), stage3: 1, stage4_started: None, prompt_info: None };
     let (mut owner, _) = issued(&mut store, &intent);
     let mut text = "Initial.";
     store.generation_checkpoint_with(&owner, &checkpoint(1, text), Some(&info)).unwrap();
@@ -2835,7 +2820,7 @@ fn first_renderer_open_of_a_process_resets_only_a_journal_that_does_not_decode()
 #[test]
 fn the_first_renderer_open_drops_only_an_attempt_that_can_no_longer_resolve() {
     let cases = ["changed-history-ids", "gone-history-ids", "this-process", "intent", "output", "unchanged-history-ids",
-        "other-library", "other-binding"];
+        "other-library", "other-binding", "newer-journal"];
     let mut dropped = Vec::new();
     for case in cases {
         let (directory, mut store, ticket) = if case == "output" {
@@ -2869,6 +2854,8 @@ fn the_first_renderer_open_drops_only_an_attempt_that_can_no_longer_resolve() {
         write_journal(store.device_store().unwrap().connection(), &journal).unwrap();
         let conversation = |store: &PersistentStore| store.read_conversation("character", "conversation", None).unwrap().map(|value| value.value);
         match case {
+            "newer-journal" => write_body(&store, &journal_body(&store).unwrap().replacen(
+                &format!("\"version\":{JOURNAL_VERSION}"), &format!("\"version\":{}", JOURNAL_VERSION + 1), 1)),
             "changed-history-ids" => {
                 let mut row = conversation(&store).unwrap()["message"][0].clone();
                 row["data"] = json!("edited after the interruption");
@@ -2900,39 +2887,6 @@ fn the_first_renderer_open_drops_only_an_attempt_that_can_no_longer_resolve() {
         }
     }
     assert_eq!(dropped, ["changed-history-ids", "gone-history-ids"]);
-}
-
-// A record whose drop fails stays as it was, and the next one is still dropped.
-#[test]
-fn dropping_unresolvable_attempts_goes_on_past_one_that_fails() {
-    let (_directory, mut store, intent) = effects_fixture(json!({}));
-    let owner = effects_owner(&mut store, &intent);
-    lww::AFTER_INTENT_RESERVED.with(|hook| *hook.borrow_mut() = Some(Box::new(|| panic!("synthetic kill after the reservation"))));
-    assert!(catch_unwind(AssertUnwindSafe(|| store.generation_ensure_history_ids(&owner))).is_err());
-    let first = store.generation_record(&owner.ticket).unwrap().attempt.unwrap();
-    store.device_store().unwrap().connection().execute("DELETE FROM lww_intents WHERE request_id=?1", [&first.request_id]).unwrap();
-    // A second record of the same earlier process waits on another request that left nothing either.
-    let mut journal = read_journal(store.device_store().unwrap().connection()).unwrap().unwrap();
-    let record = journal.records.get_mut(&owner.ticket.sequence.0).unwrap();
-    record.session = Some(uuid::Uuid::new_v4().to_string());
-    let mut second = record.clone();
-    second.attempt.as_mut().unwrap().request_id = uuid::Uuid::new_v4().to_string();
-    journal.high_water += 1;
-    let sequence = journal.high_water;
-    journal.records.insert(sequence, second);
-    write_journal(store.device_store().unwrap().connection(), &journal).unwrap();
-    // The device store refuses the write that drops the first attempt, and only that one. A device store that holds a
-    // trigger of its own does not open, so the trigger lives on this connection and the drop that the first renderer
-    // open runs is run on it.
-    store.device_store().unwrap().connection().execute_batch(&format!(
-        "CREATE TEMP TRIGGER synthetic_refused_drop BEFORE UPDATE ON device_settings WHEN NEW.key='{JOURNAL_KEY}' AND instr(OLD.value,'{id}')>0
-            AND instr(NEW.value,'{id}')=0 BEGIN SELECT RAISE(ABORT,'synthetic device write failure'); END;", id = first.request_id)).unwrap();
-    let kept = store.generation_record(&owner.ticket).unwrap();
-    store.generation_drop_unresolvable_attempts().unwrap();
-    store.device_store().unwrap().connection().execute_batch("DROP TRIGGER synthetic_refused_drop").unwrap();
-    assert_eq!(store.generation_record(&owner.ticket).unwrap(), kept);
-    let next = store.generation_record(&Ticket { epoch: journal.epoch.clone(), sequence: sequence.into() }).unwrap();
-    assert_eq!((next.attempt, next.phase), (None, Phase::Stale));
 }
 
 #[test]
@@ -3297,7 +3251,7 @@ fn windowed_continue_recovers_the_replacement_and_only_maps_retained_normalized_
     let prior = effects_conversation(&store);
     assert_eq!(prior["message"][3]["chatId"], continued);
     let info = OutputInfo { model: "Synthetic model".into(), input_tokens: 4.into(), output_tokens: 7.into(),
-        max_context: 200.into(), stage3: 1, stage4_started: None, prompt_info: None, tool_calls: Vec::new() };
+        max_context: 200.into(), stage3: 1, stage4_started: None, prompt_info: None };
     let output = checkpoint(1, "Original. More.");
     let committed = checkpoint_with_lagging_journal_and_info(&mut store, &owner, &output, Some(&info));
     assert!(store.generation_status(&owner.ticket).unwrap().pending_commit);
@@ -3393,7 +3347,7 @@ fn streamed_closing_and_final_effects_follow_ticket_gate_order() {
         let before = effects_conversation(&store);
         let same_text = "Same visible text.";
         let info = OutputInfo { model: "Synthetic model".into(), input_tokens: 3.into(), output_tokens: 2.into(),
-            max_context: 200.into(), stage3: 0, stage4_started: None, prompt_info: None, tool_calls: Vec::new() };
+            max_context: 200.into(), stage3: 0, stage4_started: None, prompt_info: None };
         let closing = StreamClosing { output: Some(ClosingOutput { text: same_text.into(), info: info.clone() }) };
         let first_store = store.open_native_job_store().unwrap();
         let second_store = store.open_native_job_store().unwrap();
@@ -3467,7 +3421,7 @@ fn streamed_closing_partial_receipt_alone_closes_the_late_terminal_offer() {
         let revision = store.revision().unwrap();
         let same_text = "Same visible text.";
         let info = OutputInfo { model: "Synthetic model".into(), input_tokens: 3.into(), output_tokens: 2.into(),
-            max_context: 200.into(), stage3: 0, stage4_started: None, prompt_info: None, tool_calls: Vec::new() };
+            max_context: 200.into(), stage3: 0, stage4_started: None, prompt_info: None };
         let closing = ClosingOutput { text: same_text.into(), info: info.clone() };
         let checkpoint = checkpoint(1, same_text);
         if lost_acknowledgement {
@@ -3508,7 +3462,7 @@ fn streamed_closing_resolves_an_unsubmitted_terminal_attempt_before_saving() {
     store.generation_replace_record(&owner.ticket, &previous, &pending).unwrap();
 
     let info = OutputInfo { model: "Synthetic model".into(), input_tokens: 3.into(), output_tokens: 2.into(),
-        max_context: 200.into(), stage3: 0, stage4_started: None, prompt_info: None, tool_calls: Vec::new() };
+        max_context: 200.into(), stage3: 0, stage4_started: None, prompt_info: None };
     let preview = "Last published text.";
     let status = store.generation_cancel_with_output(&owner.ticket, CancelReason::Edit, Some(&(owner.clone(),
         StreamClosing { output: Some(ClosingOutput { text: preview.into(), info }) }))).unwrap();
@@ -3549,7 +3503,7 @@ fn streamed_closing_acknowledged_stop_recovers_cancelled_in_a_fresh_process() {
     }
     let (directory, mut store, intents) = owned_fixture(2);
     let info = OutputInfo { model: "Synthetic model".into(), input_tokens: 3.into(), output_tokens: 2.into(),
-        max_context: 200.into(), stage3: 0, stage4_started: None, prompt_info: None, tool_calls: Vec::new() };
+        max_context: 200.into(), stage3: 0, stage4_started: None, prompt_info: None };
     for (index, intent) in intents.iter().enumerate() {
         let (owner, _) = issued(&mut store, intent);
         let revision = store.revision().unwrap();
@@ -3566,7 +3520,7 @@ fn streamed_closing_acknowledged_stop_recovers_cancelled_in_a_fresh_process() {
 fn partial_output(text: &str) -> ClosingOutput {
     ClosingOutput { text: text.into(), info: OutputInfo { model: "Synthetic stream model".into(),
         input_tokens: 3.into(), output_tokens: 2.into(), max_context: 200.into(), stage3: 13, stage4_started: None,
-        prompt_info: Some(partial_prompt_info()), tool_calls: Vec::new() } }
+        prompt_info: Some(partial_prompt_info()) } }
 }
 
 fn partial_prompt_info() -> Value { json!({"promptName":"Synthetic preset","promptToggles":[{"key":"Flag","value":"ON"}]}) }
@@ -4085,79 +4039,6 @@ fn refused_hold_or_definitely_unapplied_effect_commit_clears_its_attempt_with_it
         assert!(!store.generation_recover(&owner.ticket).unwrap().pending_commit);
         store.generation_ensure_history_ids(&owner).unwrap();
         assert_eq!(statics(&store), json!({"messages":1,"imports":0}));
-    }
-}
-
-// A commit that failed definitively, or whose hold was refused, and whose completion then failed on the device store, is
-// completed at the next replay as the live call would have: nothing applies and its attempt clears, whatever the revision.
-#[test]
-fn an_unapplied_commit_whose_completion_failed_clears_its_attempt_at_the_next_replay() {
-    for case in ["effect", "history-ids", "hold"] {
-        let mut database = super::preparation_tests::database(&json!({"messages": super::preparation_tests::cases()["effectMessages"].clone()}));
-        let mut elsewhere = database["characters"][0]["chats"][0].clone();
-        elsewhere["id"] = json!("other-conversation");
-        database["characters"][0]["chats"].as_array_mut().unwrap().push(elsewhere);
-        let (directory, mut store, intent) = super::preparation_tests::stored(&database);
-        let owner = effects_owner(&mut store, &intent);
-        let revision = store.revision().unwrap();
-        let path = store.device_store().unwrap().connection().path().unwrap().to_owned();
-        let sequence = owner.ticket.sequence.0;
-        // The device store refuses the completion that removes the intent. For "hold", another owner takes the record
-        // first, so the barrier refuses the hold.
-        let refuse_completion: Box<dyn FnOnce()> = Box::new(move || {
-            let db = Connection::open(&path).unwrap();
-            if case == "hold" {
-                db.execute(&format!("UPDATE device_settings SET value=json_set(value,'$.journal.records.\"{sequence}\".owner',?2) WHERE key=?1"),
-                    params![JOURNAL_KEY, uuid::Uuid::new_v4().to_string()]).unwrap();
-            }
-            db.execute_batch("CREATE TRIGGER synthetic_failed_completion BEFORE DELETE ON lww_intents BEGIN SELECT RAISE(ABORT,'synthetic device store failure'); END;").unwrap();
-        });
-        // Another connection commits just before, so the commit meets a later revision: another conversation for the
-        // interaction effect, its own target for the ID commit. It commits on its own thread, so the hooks armed on
-        // this one stay for the owner's commit.
-        let library = directory.path().to_owned();
-        let moved = if case == "history-ids" { "conversation" } else { "other-conversation" };
-        let move_revision = move |_: &WorkingSetCommit| thread::spawn(move || {
-            let mut other = PersistentStore::open(&library).unwrap();
-            let mut row = other.read_conversation("character", moved, None).unwrap().unwrap().value["message"][0].clone();
-            row["data"] = json!("edited on another connection");
-            other.commit(&WorkingSetCommit { expected_revision: other.revision().unwrap(),
-                conversations: Some(vec![ConversationMutation::ReplaceRange { character_id: "character".into(), conversation_id: moved.into(),
-                    start: 0, delete_count: 1, messages: vec![row], conversation: None, configured_index: None }]), ..Default::default() }).unwrap();
-        }).join().unwrap();
-        match case {
-            "effect" => {
-                lww::BEFORE_COMMIT_ADMISSION.with(|hook| *hook.borrow_mut() = Some(Box::new(move_revision)));
-                lww::AFTER_INTENT_RESERVED.with(|hook| *hook.borrow_mut() = Some(refuse_completion));
-            }
-            "history-ids" => {
-                lww::BEFORE_COMMIT_ADMISSION.with(|hook| *hook.borrow_mut() = Some(Box::new(move |_| {
-                    lww::BEFORE_COMMIT_ADMISSION.with(|hook| *hook.borrow_mut() = Some(Box::new(move_revision)));
-                })));
-                at_id_reservation(&lww::AFTER_INTENT_RESERVED, refuse_completion);
-            }
-            _ => lww::AFTER_INTENT_RESERVED.with(|hook| *hook.borrow_mut() = Some(refuse_completion)),
-        }
-        assert!(store.generation_ensure_history_ids(&owner).is_err(), "{case}");
-        let attempt = store.generation_record(&owner.ticket).unwrap().attempt.expect(case);
-        assert_eq!(pending_intents(&store), 1, "{case}");
-        store.device_store().unwrap().connection().execute_batch("DROP TRIGGER synthetic_failed_completion").unwrap();
-        let status = store.generation_recover(&owner.ticket);
-        assert!(status.as_ref().is_ok_and(|status| !status.pending_commit), "{case}: {status:?}");
-        assert_eq!(store.generation_record(&owner.ticket).unwrap().attempt, None, "{case}");
-        assert_eq!(pending_intents(&store), 0, "{case}");
-        let receipt: bool = store.connection.query_row("SELECT EXISTS(SELECT 1 FROM lww_requests WHERE request_id=?1)",
-            [&attempt.request_id], |row| row.get(0)).unwrap();
-        assert!(!receipt, "{case}");
-        // Only the other connection's commit and, before the ID commit, the interaction effect moved the revision.
-        let moved_by = match case { "effect" => 1, "history-ids" => 2, _ => 0 };
-        assert_eq!(store.revision().unwrap(), revision + moved_by, "{case}");
-        if case == "effect" {
-            assert_eq!(statics(&store), Value::Null);
-            store.generation_ensure_history_ids(&owner).unwrap();
-            assert_eq!(statics(&store), json!({"messages":1,"imports":0}));
-        }
-        if case == "hold" { assert_eq!(statics(&store), Value::Null); }
     }
 }
 
@@ -4696,7 +4577,7 @@ fn output_metadata_measures_completion_until_the_store_ownership_check() {
     let start = std::time::Instant::now() - Duration::from_millis(1234);
     let info = OutputInfo { model: "Synthetic timing model".into(), input_tokens: 3.into(), output_tokens: serde_json::Number::from_f64(7.5).unwrap(),
         max_context: serde_json::Number::from_f64(100.25).unwrap(),
-        stage3: 17, stage4_started: Some(start), prompt_info: Some(json!({"promptName":7,"promptToggles":[{"key":"Mode","value":"High"},{"key":"Unset"}]})), tool_calls: Vec::new() };
+        stage3: 17, stage4_started: Some(start), prompt_info: Some(json!({"promptName":7,"promptToggles":[{"key":"Mode","value":"High"},{"key":"Unset"}]})) };
     store.generation_checkpoint_with(&owner, &checkpoint(1, "Synthetic timing output."), Some(&info)).unwrap();
     let end = u64::try_from(start.elapsed().as_millis()).unwrap();
     let row = effects_conversation(&store)["message"].as_array().unwrap().last().unwrap().clone();
@@ -6448,7 +6329,7 @@ fn buffered_output_rewrites_older_rows_and_variables_under_one_receipt() {
                 }]), ..Default::default() }).unwrap();
         })));
         let info = OutputInfo { model: "Synthetic model".into(), input_tokens: 3.into(), output_tokens: 2.into(),
-            max_context: 200.into(), stage3: 0, stage4_started: None, prompt_info: None, tool_calls: Vec::new() };
+            max_context: 200.into(), stage3: 0, stage4_started: None, prompt_info: None };
         let checkpoint = checkpoint(1, "Visible reply.");
         let revision = store.revision().unwrap();
         let status = store.generation_output_commit(&owner, &checkpoint, &plan, &info).unwrap();

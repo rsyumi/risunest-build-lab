@@ -301,8 +301,7 @@ it('captures prompt preparation from real sendChat for the Rust prompt machine',
     vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
         const luaAsset = luaAssetResponse(input)
         if (luaAsset) return luaAsset
-        // wasmoon reads its module from disk when the fetch of that path fails.
-        if (!fetchHandler || !/^https?:/.test(String(input))) throw new Error(`Unexpected request to ${String(input)}`)
+        if (!fetchHandler) throw new Error(`Unexpected request to ${String(input)}`)
         return fetchHandler(input, init)
     }))
 

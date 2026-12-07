@@ -30,8 +30,7 @@ use risunest_ir::chat::MessageRole;
 use risunest_ir::json::parse_json;
 use risunest_ir::provider::{FailureCategory, OutputShape, ProviderFailure, ProviderOutput};
 use risunest_ir::stage::{
-    Effect, HostReply, HostRequest, LuaDeadline, LuaReply, LuaTrigger, LuaView, MessageEdit, PageCall, StageError, TriggerMode,
-    TriggerRunner,
+    Effect, HostReply, HostRequest, LuaDeadline, LuaReply, LuaTrigger, LuaView, MessageEdit, StageError, TriggerMode, TriggerRunner,
 };
 use risunest_ir::text::Text;
 use risunest_ir::value::Value;
@@ -226,9 +225,8 @@ fn lua_reply(call: &Value, view: &LuaView, written: &[&Effect], database: &Value
 }
 
 /// A request as the oracle records the call: `['llm', model, formated, the other requestChatData arguments]`,
-/// `['similarity', the added texts, the query]` from the embedding request `ReversedSimilarity` makes,
-/// `['lua', code, mode, lowLevelAccess, userStarted, the reads]` with the next of `reads`, the `alert*` function and its
-/// arguments for a page call, and `['sleep', ms]`.
+/// `['similarity', the added texts, the query]` from the embedding request `ReversedSimilarity` makes, and
+/// `['lua', code, mode, lowLevelAccess, userStarted, the reads]` with the next of `reads`.
 fn host_call(host: &HostRequest, reads: &mut std::vec::IntoIter<serde_json::Value>, budget: &risunest_ir::budget::Budget) -> serde_json::Value {
     let text = |text: &Text| serde_json::Value::String(string(text));
     match host {
@@ -242,17 +240,6 @@ fn host_call(host: &HostRequest, reads: &mut std::vec::IntoIter<serde_json::Valu
             let (query, documents) = request.texts.split_last().unwrap();
             serde_json::json!(["similarity", documents.iter().map(text).collect::<Vec<_>>(), text(query)])
         }
-        HostRequest::Page(PageCall::Normal(value)) => serde_json::json!(["alert", recorded(value, budget)]),
-        HostRequest::Page(PageCall::Error(value)) => serde_json::json!(["alertError", recorded(value, budget)]),
-        HostRequest::Page(PageCall::Input(value)) => serde_json::json!(["alertInput", recorded(value, budget)]),
-        HostRequest::Page(PageCall::Select { options, display }) => {
-            let options: Vec<_> = options.iter().map(|option| recorded(option, budget)).collect();
-            match display {
-                Value::Undefined => serde_json::json!(["alertSelect", options]),
-                display => serde_json::json!(["alertSelect", options, recorded(display, budget)]),
-            }
-        }
-        HostRequest::Wait { milliseconds } => serde_json::json!(["sleep", milliseconds]),
         other => panic!("unexpected host request {other:?}"),
     }
 }
@@ -485,15 +472,7 @@ fn replays_the_typescript_trigger_oracle() {
         let script = field(case, "llm", &budget).and_then(Value::array).unwrap_or(&[]);
         let mut replies = script.iter();
         let (mut calls, mut lua_reads) = (lua.unwrap_or(&[]).iter(), Vec::new());
-        // Each dialog takes the case's next scripted answer; a notice and a wait answer once made.
-        let mut dialogs = field(case, "dialog", &budget).and_then(Value::array).unwrap_or(&[]).iter();
         let driven = drive_with(&mut run, request, &mut |host: &HostRequest, delivered: &[Effect]| match host {
-            HostRequest::Page(PageCall::Input(_) | PageCall::Select { .. }) => match dialogs.next() {
-                Some(Value::Text(answer)) => HostReply::Value(Value::Text(answer.copy(&budget).unwrap())),
-                Some(other) => panic!("{id}: a dialog answer is text, not {other:?}"),
-                None => HostReply::Failed { message: Text::from_str("dialog-script exhausted", &budget).unwrap() },
-            },
-            HostRequest::Page(_) | HostRequest::Wait { .. } => HostReply::Value(Value::Undefined),
             HostRequest::Llm(_) => replies.next().map_or_else(|| HostReply::Failed { message: Text::from_str("llm-script exhausted", &budget).unwrap() },
                 |reply| llm_reply(reply, &budget)),
             HostRequest::Lua { view, .. } => {
@@ -506,7 +485,6 @@ fn replays_the_typescript_trigger_oracle() {
             other => panic!("{id}: unexpected host request {other:?}"),
         }, &budget);
         if calls.next().is_some() { differ("lua", "a scripted Lua call was not made".into()); }
-        if dialogs.next().is_some() { differ("dialog", "a scripted dialog answer was not used".into()); }
 
         if let Some(native) = &native {
             let name = native.strip_prefix("unsupported-").expect("native names a decline");

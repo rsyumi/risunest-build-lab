@@ -239,12 +239,6 @@ fn reply_room(accepts: u64) -> usize {
     text.saturating_add(text / 4 * 3)
 }
 
-/// What a waiting session's reply may hold when the page sends its body raw: one byte past the body its need accepts.
-/// The frame the IPC delivers is not the session's, and a reply that comes as base64 instead leaves its text uncharged.
-fn raw_room(accepts: u64) -> usize {
-    usize::try_from(accepts.saturating_add(1)).unwrap_or(usize::MAX)
-}
-
 /// What a waiting session waits for.
 enum Waits {
     /// A response to a fetch, with the room its reply was given before it was sent.
@@ -305,11 +299,12 @@ fn raw_session(frame: &[u8]) -> Option<u32> {
     Some(u32::from_le_bytes(frame.get(..4)?.try_into().ok()?))
 }
 
-/// The head's JSON and the body of a raw reply.
-fn raw_parts(frame: &[u8]) -> Option<(&[u8], &[u8])> {
+/// The head and the body of a raw reply.
+fn raw_head(frame: &[u8]) -> Option<(RawHead, &[u8])> {
     let length = usize::try_from(u32::from_le_bytes(frame.get(4..8)?.try_into().ok()?)).ok()?;
     let end = length.checked_add(8)?;
-    Some((frame.get(8..end)?, &frame[end..]))
+    let head = serde_json::from_slice(frame.get(8..end)?).ok()?;
+    Some((head, &frame[end..]))
 }
 
 /// The rejection of a raw resume whose body did not arrive raw, as on Android, made before any session is touched: the
@@ -553,8 +548,6 @@ pub(crate) struct Driver<M: Machine> {
     server: Arc<dyn NeedServer>,
     /// Takes the bytes the driver keeps out of a result.
     keep: Option<fn(&mut M::Output) -> Option<Vec<u8>>>,
-    /// Whether the page sends a response body raw, which sizes a parked fetch's room.
-    raw_replies: bool,
 }
 
 /// A session that runs now. It leaves `running` however it ends.
@@ -640,13 +633,13 @@ where
         Self::over(&Shared::new(context), http, caps, pool)
     }
 
-    /// A driver whose machines run over `shared`, with the [`Policy::FIXED_IDLE`] policy, no needs of its own, no kept
-    /// bytes and replies in base64.
+    /// A driver whose machines run over `shared`, with the [`Policy::FIXED_IDLE`] policy, no needs of its own and no
+    /// kept bytes.
     pub(crate) fn over(shared: &Arc<Shared<M::Context>>, http: NativeHttp, caps: Caps, pool: Arc<Pool>) -> Self {
         let sessions: Arc<Mutex<Sessions<M>>> = Arc::default();
         let ending = Arc::downgrade(&sessions);
         lock(&shared.drivers).push(ending);
-        Self { caps, policy: Policy::FIXED_IDLE, pool, sessions, shared: shared.clone(), http, server: Arc::new(Unserved), keep: None, raw_replies: false }
+        Self { caps, policy: Policy::FIXED_IDLE, pool, sessions, shared: shared.clone(), http, server: Arc::new(Unserved), keep: None }
     }
 
     /// Ends every session of every driver over this one's context and replaces the context, for a page that has
@@ -826,8 +819,7 @@ where
         let (need, waits) = match asked {
             Asked::Fetch(http) => {
                 let accepts = http.max_response_bytes;
-                let room = if self.raw_replies { raw_room(accepts) } else { reply_room(accepts) };
-                match run.slot().budget.reserve_owned(room) {
+                match run.slot().budget.reserve_owned(reply_room(accepts)) {
                     Ok(room) => (fetch_need(http), Waits::Fetch { accepts, room }),
                     Err(error) => return self.leave(run, stopped(error.into(), sent)),
                 }
@@ -867,12 +859,6 @@ where
         Self { keep: Some(keep), ..self }
     }
 
-    /// For a family whose page sends response bodies to [`Self::resume_raw`]. Android's IPC carries no raw body, so its
-    /// page sends them in base64 and keeps the room for that there.
-    pub(crate) fn replying_raw(self) -> Self {
-        Self { raw_replies: !cfg!(target_os = "android"), ..self }
-    }
-
     /// The context this driver runs over, for a driver of another family that shares it ([`Self::over`]).
     pub(crate) fn shared(&self) -> &Arc<Shared<M::Context>> {
         &self.shared
@@ -884,7 +870,7 @@ where
     }
 
     /// [`Self::resume`] with a response whose body arrived as raw IPC bytes, in the frame [`RawHead`] describes. The
-    /// head is read and the body copied once, both after the body's length is checked against the need.
+    /// body is copied once, after its length is checked against the need.
     pub(crate) async fn resume_raw(&self, frame: &[u8]) -> Driven<M::Output> {
         let Some(id) = raw_session(frame) else {
             return Driven::Failed("services-reply");
@@ -892,16 +878,12 @@ where
         let Some((run, machine, waits)) = self.unpark(id) else {
             return Driven::Failed("services-session");
         };
-        let read = match (&waits, raw_parts(frame)) {
-            (Waits::Fetch { accepts, .. }, Some((head, body))) if body.len() as u64 <= accepts.saturating_add(1) => {
-                serde_json::from_slice::<RawHead>(head).ok().map(|head| (head, body))
+        let reply = match (&waits, raw_head(frame)) {
+            (Waits::Fetch { accepts, .. }, Some((RawHead { status, headers }, body))) if body.len() as u64 <= accepts.saturating_add(1) => {
+                WireReply::Bytes { status, headers, body: body.to_vec() }
             }
-            _ => None,
+            _ => return self.leave(run, Driven::Failed("services-reply")),
         };
-        let Some((RawHead { status, headers }, body)) = read else {
-            return self.leave(run, Driven::Failed("services-reply"));
-        };
-        let reply = WireReply::Bytes { status, headers, body: body.to_vec() };
         self.answer(run, machine, waits, reply).await
     }
 }

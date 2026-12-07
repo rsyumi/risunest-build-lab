@@ -16,12 +16,11 @@ use risunest_memory::supa::LEGACY_QUERY_MEMO;
 use risunest_prompt::accounting::{message_accounting, MessageAccounting};
 use risunest_prompt::machine::{PromptFailure, PromptInput, PromptMachine, PromptOutcome, PromptOutput, PromptPolicy, PromptStages};
 use risunest_records::{character::Character, preset::Preset, root::Root, settings::Settings};
-use risunest_tokenizer::counter::google::{Answer, GoogleCloud};
 use serde::Serialize;
 use serde_json::{json, Number, Value};
 use std::borrow::Cow;
-use std::collections::{BTreeSet, VecDeque};
-use std::sync::{atomic::{AtomicBool, Ordering}, Arc, Mutex, PoisonError};
+use std::collections::BTreeSet;
+use std::sync::{atomic::AtomicBool, Arc, Mutex, PoisonError};
 
 // One send's stored records; the store already bounds the history to 4096 messages and 8 MiB.
 pub(crate) const PREPARATION_LIMITS: Limits = Limits { max_owned_bytes: 1 << 30, max_json_bytes: 1 << 26, max_text_units: 1 << 26,
@@ -69,9 +68,6 @@ pub(crate) struct PreparedOllamaTurn {
     /// The response row's `promptInfo` from the start of the send; `None` keeps `{}`.
     #[serde(skip)]
     pub(super) prompt_info: Option<Value>,
-    /// The selection the send's tool owner lists from.
-    #[serde(skip)]
-    pub(super) tools: super::tool_entries::ToolSelection,
 }
 
 #[cfg(test)]
@@ -98,10 +94,9 @@ pub(crate) struct PreparationAttempt {
     pub(super) stoppable_embedding_failure: bool,
 }
 
-/// The admission that reserves a send: whether it streams, the local embedding its memory needs, and whether its start
-/// trigger can show a dialog the page answers.
+/// The admission that reserves a send: whether it streams, and the local embedding its memory needs.
 #[derive(Debug)]
-pub(crate) struct Admission { pub streaming: bool, pub local_embedding: Option<LocalEmbedding>, pub page_calls: bool }
+pub(crate) struct Admission { pub streaming: bool, pub local_embedding: Option<LocalEmbedding> }
 
 // Request and streamed output triggers stay on the TS route, as does a trigger whose first
 // effect is `triggercode`, which TS runs in every mode (it has no effect case for `triggercode`, so that effect does
@@ -120,9 +115,13 @@ fn active_triggers(value: &Value, streaming: bool) -> bool {
     })
 }
 
-fn plugin_participation(db: &Value, host: Option<&HostCapture>, uses_body_interceptors: bool, live_display: bool) -> Result<(), PreparationError> {
+fn plugin_participation(db: &Value, host: Option<&HostCapture>, uses_body_interceptors: bool, live_display: bool,
+    streaming: bool) -> Result<(), PreparationError> {
     match host.and_then(|host| host.plugins.as_ref()) {
         Some(report) if !report.settled => Err(unsupported("plugins.starting")),
+        // A buffered reply calls the handlers once at its end. A stream would call them for partial text, which needs
+        // to know whether the WebView is reading it.
+        Some(report) if streaming && report.edit_output != 0 => Err(unsupported("plugins.editOutput")),
         Some(report) if live_display && report.edit_display != 0 => Err(unsupported("plugins.editDisplay")),
         Some(report) if uses_body_interceptors && report.body_intercepters != 0 => Err(unsupported("plugins")),
         None if array(&db["plugins"]).iter().any(|plugin| truth(&plugin["enabled"]) && plugin["version"] == "3.0") =>
@@ -183,7 +182,7 @@ fn admit<'a>(snapshot: &'a PreparationSnapshot, db: &'a Value, allow_nullish_ids
     super::lua_admission::screen(chara)?;
     super::lua_admission::screen_output(chara, !streaming && snapshot.mode.is_ordinary())?;
     super::lua_admission::screen_history(chara, &snapshot.history.messages)?;
-    plugin_participation(db, snapshot.host.as_ref(), profile.uses_body_interceptors(), live_display)?;
+    plugin_participation(db, snapshot.host.as_ref(), profile.uses_body_interceptors(), live_display, streaming)?;
     if live_display { super::lua_admission::screen_live_display(chara)?; }
     super::memory::eligibility(snapshot, db)?;
     admit_view_screen(chara)?;
@@ -198,7 +197,7 @@ fn admit<'a>(snapshot: &'a PreparationSnapshot, db: &'a Value, allow_nullish_ids
     }
     if array(&db["fallbackModels"]["model"]).iter().any(truth) { return Err(unsupported("fallbackModels")); }
     // A streamed reply trims each snapshot it shows, which this route does not do.
-    for field in ["ttsAutoSpeech", "removeIncompleteResponse", "autoTranslate"] {
+    for field in ["ttsAutoSpeech", "removeIncompleteResponse", "autoTranslate", "inlayErrorResponse"] {
         if truth(&db[field]) && (streaming || field != "removeIncompleteResponse") { return Err(unsupported(field)); }
     }
     if !array(&db["banCharacterset"]).is_empty() { return Err(unsupported("banCharacterset")); }
@@ -218,8 +217,7 @@ fn admit<'a>(snapshot: &'a PreparationSnapshot, db: &'a Value, allow_nullish_ids
     Ok((scripts, streaming))
 }
 
-pub(super) struct Names { pub(super) character_name: String, pub(super) user_name: String, pub(super) prompt_info: Option<Value>,
-    pub(super) tools: super::tool_entries::ToolSelection }
+pub(super) struct Names { pub(super) character_name: String, pub(super) user_name: String, pub(super) prompt_info: Option<Value> }
 
 // The greeting index after `characterFormatUpdate`, which sets `chat.fmIndex ??= cha.firstMsgIndex ?? -1`.
 fn greeting_index(snapshot: &PreparationSnapshot) -> Value {
@@ -252,7 +250,7 @@ pub(super) fn names(snapshot: &PreparationSnapshot, db: &Value, budget: &Budget)
         Some(bound) => marker(&bound["name"], "")?,
         None => marker(&db["username"], "User")?,
     };
-    Ok(Names { character_name, user_name, prompt_info: None, tools: Default::default() })
+    Ok(Names { character_name, user_name, prompt_info: None })
 }
 
 // `promptInfo`, which `sendChat` builds before it prepares the request, from the records the send started with.
@@ -341,78 +339,20 @@ type TokenizerFailure = Arc<Mutex<Option<String>>>;
 /// `tokenizeChat` under the profile's counter; a tokenizer error leaves its code in `failure`. A run whose lore, start
 /// trigger or memory reads the counts also screens the counter's input limits. Text counts have no message overhead, and
 /// supported tokenizer failures retain their production-boundary identity.
-struct Tokens { accounting: risunest_tokenizer::counter::ChatAccounting, counter: GenerationCounter, screen: bool, failure: TokenizerFailure, google: Option<GoogleCount> }
-
-/// `tokenizeGoogleCloud`: each text the session's answers do not cover asks the count API, and a reply other than 200
-/// counts that text with the profile's Gemma counter. `waiting` tells the owner the machine's request is this count.
-struct GoogleCount { cloud: Arc<GoogleCloud>, pending: Option<CountQueue>, waiting: Arc<AtomicBool> }
-
-// The texts of one count, each with the tokens TS adds after it; the front one is with the host once requested. `media`
-// holds the `tokenizeMultiModal` terms TS adds after the text counts.
-struct CountQueue { texts: VecDeque<(Text, u32)>, total: u32, media: Vec<f64> }
-
-fn tokenizer_failure(failure: &TokenizerFailure, code: String) -> StageError {
-    *failure.lock().unwrap_or_else(PoisonError::into_inner) = Some(code);
-    invalid("tokenizer")
-}
-
-// `total` with the `media` terms added in f64, in order, as TS adds them. A total a count cannot hold, below 0 or above
-// `u32::MAX`, is `Invalid("token-count")`.
-fn with_media(total: u32, media: impl IntoIterator<Item = f64>) -> Result<u32, StageError> {
-    let total = media.into_iter().fold(f64::from(total), |total, term| total + term);
-    if (0.0..=f64::from(u32::MAX)).contains(&total) { Ok(total as u32) } else { Err(invalid("token-count")) }
-}
-
+struct Tokens { accounting: MessageAccounting, counter: GenerationCounter, screen: bool, failure: TokenizerFailure }
 impl Tokens {
     fn encode(&self, text: &Text, budget: &Budget) -> Result<u32, StageError> {
         self.counter.evaluate(text, budget, self.screen).map_err(|error| match error {
             GenerationCountError::Stage(error) => error,
-            GenerationCountError::Tokenizer(code) => tokenizer_failure(&self.failure, code),
+            GenerationCountError::Tokenizer(code) => {
+                *self.failure.lock().unwrap_or_else(PoisonError::into_inner) = Some(code);
+                invalid("tokenizer")
+            }
         })
-    }
-
-    // `tokenizeMultiModal` of each of the message's `multimodals`, in order.
-    fn media<'a>(&'a self, message: &'a PromptMessage) -> impl Iterator<Item = f64> + 'a {
-        message.multimodals.iter().flatten().map(move |data| risunest_tokenizer::counter::multimodal_tokens(&self.accounting, data))
-    }
-
-    // Counts the queued texts until one needs the count API.
-    fn advance(&mut self, mut queue: CountQueue, budget: &Budget) -> Result<Step<u32>, StageError> {
-        let google = self.google.as_mut().ok_or_else(|| invalid("resume"))?;
-        while let Some((text, extra)) = queue.texts.front() {
-            budget.work(1)?;
-            let Some(total) = google.cloud.cached(text, budget)? else {
-                let request = google.cloud.request(text, budget)?;
-                google.pending = Some(queue);
-                google.waiting.store(true, Ordering::Release);
-                return Ok(Step::NeedsHost(request));
-            };
-            let count = u32::try_from(total.length()?).map_err(|_| invalid("token-count"))?;
-            queue.total = queue.total.saturating_add(count).saturating_add(*extra);
-            queue.texts.pop_front();
-        }
-        with_media(queue.total, queue.media).map(Step::Done)
     }
 }
 impl TokenCounter for Tokens {
     fn count(&mut self, input: TokenInput<'_>, budget: &Budget) -> Result<Step<u32>, StageError> {
-        if let Some(google) = &self.google {
-            if google.pending.is_some() { return Err(invalid("token-counter-busy")); }
-            let mut queue = CountQueue { texts: VecDeque::new(), total: 0, media: Vec::new() };
-            match input {
-                TokenInput::Text(text) => queue.texts.push_back((text.copy(budget)?, 0)),
-                TokenInput::Message(message) => {
-                    queue.total = self.accounting.additional_tokens;
-                    queue.texts.push_back((message.content.copy(budget)?, 0));
-                    if let Some(name) = message.name.as_ref().filter(|name| self.accounting.use_name && name.len_units() != 0) {
-                        queue.texts.push_back((name.copy(budget)?, 1));
-                    }
-                    queue.media = self.media(message).collect();
-                }
-                TokenInput::Messages(_) => return Err(invalid("token-input")),
-            }
-            return self.advance(queue, budget);
-        }
         let message = match input {
             TokenInput::Text(text) => return self.encode(text, budget).map(Step::Done),
             TokenInput::Message(message) => message,
@@ -422,23 +362,9 @@ impl TokenCounter for Tokens {
         if let Some(name) = message.name.as_ref().filter(|name| self.accounting.use_name && name.len_units() != 0) {
             total = total.saturating_add(self.encode(name, budget)?).saturating_add(1);
         }
-        with_media(total, self.media(message)).map(Step::Done)
+        Ok(Step::Done(total))
     }
-    fn resume(&mut self, reply: HostReply, budget: &Budget) -> Result<Step<u32>, StageError> {
-        let google = self.google.as_mut().ok_or_else(|| invalid("resume"))?;
-        let mut queue = google.pending.take().ok_or_else(|| invalid("resume"))?;
-        google.waiting.store(false, Ordering::Release);
-        let (text, extra) = queue.texts.pop_front().ok_or_else(|| invalid("resume"))?;
-        let count = match google.cloud.answer(&text, reply, budget) {
-            Ok(Answer::Api(total)) => u32::try_from(total.length()?).map_err(|_| invalid("token-count"))?,
-            Ok(Answer::Gemma) => self.encode(&text, budget)?,
-            // A failed `fetch` throws out of `encode`.
-            Err(StageError::Host(_)) => return Err(tokenizer_failure(&self.failure, "google_count_failed".into())),
-            Err(error) => return Err(error),
-        };
-        queue.total = queue.total.saturating_add(count).saturating_add(extra);
-        self.advance(queue, budget)
-    }
+    fn resume(&mut self, _: HostReply, _: &Budget) -> Result<Step<u32>, StageError> { Err(invalid("resume")) }
 }
 
 // The owner runs no plugin callback but the `editprocess` hooks, nor Lua outside the start trigger and the `editRequest`
@@ -503,10 +429,10 @@ pub(super) fn admit_response(snapshot: &PreparationSnapshot, issued_preset: &Val
             super::lua_admission::screen_history(chara, &snapshot.history.messages)?;
             super::lua_admission::require_thread(chara, false)?;
         }
-        plugin_participation(&db, snapshot.host.as_ref(), false, false)?;
+        plugin_participation(&db, snapshot.host.as_ref(), false, false, streaming)?;
         admit_view_screen(chara)?;
         admit_response_prompts(snapshot, &db, issued_preset, streaming)?;
-        for field in ["ttsAutoSpeech", "removeIncompleteResponse", "autoTranslate"] {
+        for field in ["ttsAutoSpeech", "removeIncompleteResponse", "autoTranslate", "inlayErrorResponse"] {
             if truth(&db[field]) && (streaming || field != "removeIncompleteResponse") { return Err(unsupported(field)); }
         }
         let (budget, evaluation) = evaluation(snapshot)?;
@@ -579,24 +505,23 @@ fn admit_output_scripts(snapshot: &PreparationSnapshot, db: &Value, evaluation: 
 // The declines the prompt machine gives from the stored records, checked without running it and in the order a run
 // meets them: building its stages, the records and messages it reads before its first host request, then the
 // `editprocess` rules and the memory summary policy, which a run checks only where it uses them. Returns whether the
-// start trigger can reach a MiniLM similarity search, and whether it can show a dialog, which the host capture must say
-// the page answers.
+// start trigger can reach a MiniLM similarity search.
 fn admit_stored(snapshot: &PreparationSnapshot, db: &Value, scripts: &[&Value], evaluation: &Evaluation, budget: &Budget)
-    -> Result<(bool, bool), PreparationError> {
+    -> Result<bool, PreparationError> {
     profile::route_counter(&snapshot.preset["aiModel"], snapshot.root["customTokenizer"].as_str(), budget)?;
-    let check = || -> Result<(bool, bool), StageError> {
+    let check = || -> Result<bool, StageError> {
         let (input, modules) = (&evaluation.input, &evaluation.modules);
         super::lore::admit(input, modules, &snapshot.history.messages, &snapshot.history.character, budget)?;
         let trigger = super::triggers::input(input, modules, budget)?;
         super::triggers::reaches_counts(&trigger, budget)?;
         risunest_prompt::machine::admit_records(input, modules, budget)?;
         admit_stored_messages(snapshot, input, budget)?;
-        let page_calls = super::triggers::admit_start(&trigger, page_calls(snapshot), budget)?;
+        super::triggers::admit_start(&trigger, budget)?;
         let search = super::trigger_similarity::admit(snapshot, db, &trigger, budget)?;
         risunest_prompt::machine::admit_template(input, budget)?;
         let scripts = super::scripts::with_modules(snapshot, scripts, modules, "editprocess", budget)?;
         RouteScripts::admit_process(&scripts, &input.character, budget)?;
-        super::memory::admit_summary(snapshot, db, budget).map(|()| (search == Some(super::trigger_similarity::Model::MiniLm), page_calls))
+        super::memory::admit_summary(snapshot, db, budget).map(|()| search == Some(super::trigger_similarity::Model::MiniLm))
     };
     check().map_err(|error| preparation_error(error, &TokenizerFailure::default()))
 }
@@ -651,8 +576,6 @@ struct MachineTrace {
     memory_cut: super::rng::DependencyCut,
     /// Why the plugin call this core yielded last failed, and whether its message is shown.
     plugin_failure: Option<(&'static str, bool)>,
-    /// Set while a counter waits on the Google count API.
-    count_http: Arc<AtomicBool>,
 }
 
 impl MachineTrace {
@@ -712,7 +635,6 @@ impl MachineCore {
             || self.waiting_on_hypa_v3_embedding() || self.waiting_on_trigger_search()
     }
     pub(super) fn waiting_on_trigger_search(&self) -> bool { self.trace.memory_cut.pending(Dependency::TriggerSearch) }
-    pub(super) fn waiting_on_count(&self) -> bool { self.trace.count_http.load(Ordering::Acquire) }
 
     /// Records that the owned run's Lua thread answered the request this core yielded last.
     pub(super) fn served_lua(&mut self, reply: &HostReply) {
@@ -785,79 +707,6 @@ impl RawMachineCompletion {
     }
 }
 
-/// The `ChatTokenizer` of the send with what its `tokenizeMultiModal` reads: whether the main model (`db.aiModel`,
-/// with the custom flags when they are on) takes image input, and whether `gptVisionQuality` is `'low'`, which is also
-/// the load default of a missing or null field.
-fn chat_accounting(settings: &Settings<'_>, budget: &Budget) -> Result<risunest_tokenizer::counter::ChatAccounting, StageError> {
-    let MessageAccounting { additional_tokens, use_name } = message_accounting(settings, budget)?;
-    let model = match settings.text("aiModel", budget)? { Some(model) => model, None => Text::from_str("gemini-3-flash-preview", budget)? };
-    let source = profile::ProviderSource::new(settings, &["enableCustomFlags", "customFlags"], budget)?;
-    let model = risunest_providers::catalog::describe(&model, &source, budget).map_err(|error| match error {
-        risunest_providers::openai_compatible::BuildError::Budget(error) => StageError::from(error),
-        _ => StageError::Unsupported(Cow::Borrowed("model")),
-    })?;
-    let low_vision_quality = match settings.get("gptVisionQuality", budget)? {
-        None | Some(Ir::Null) => true,
-        Some(Ir::Text(quality)) => quality.equals_ascii(b"low"),
-        Some(_) => false,
-    };
-    Ok(risunest_tokenizer::counter::ChatAccounting { additional_tokens, use_name, low_vision_quality,
-        inlay_images: model.flags.contains(&risunest_ir::provider::LlmFlag::HasImageInput) })
-}
-
-#[cfg(test)]
-#[test]
-fn the_multimodal_term_reads_the_main_model_flags_and_the_vision_quality() {
-    let budget = Budget::new(PREPARATION_LIMITS, Arc::default()).unwrap();
-    let read = |root: Value, preset: Value| {
-        let (root, preset) = (ir_value(&root, 0, &budget).unwrap(), ir_value(&preset, 0, &budget).unwrap());
-        let settings = Settings::derive(Root::new(&root).unwrap(), Some(Preset::new(&preset).unwrap()), &budget).unwrap();
-        chat_accounting(&settings, &budget).map(|read| (read.additional_tokens, read.use_name, read.inlay_images, read.low_vision_quality))
-    };
-    let model = |id: &str| json!({"aiModel": id});
-    // A missing or null quality reads as the load default `'low'`; any other value, text or not, is not low.
-    assert_eq!(read(json!({}), model("openrouter")), Ok((3, true, true, true)));
-    assert_eq!(read(json!({"gptVisionQuality": null}), model("reverse_proxy")), Ok((3, true, false, true)));
-    assert_eq!(read(json!({"gptVisionQuality": "high"}), model("gpt4o")), Ok((5, false, true, false)));
-    assert_eq!(read(json!({"gptVisionQuality": "auto"}), model("gpt4_turbo")), Ok((5, false, false, false)));
-    assert_eq!(read(json!({"gptVisionQuality": "low"}), model("ollama-hosted")), Ok((3, true, false, true)));
-    assert_eq!(read(json!({"gptVisionQuality": 1}), model("openrouter")), Ok((3, true, true, false)));
-    // The custom flags replace the catalog's only when they are on.
-    let flags = |id: &str, on: bool, flags: Value| json!({"aiModel": id, "enableCustomFlags": on, "customFlags": flags});
-    assert_eq!(read(json!({}), flags("reverse_proxy", true, json!([6, 0]))), Ok((3, true, true, true)));
-    assert_eq!(read(json!({}), flags("openrouter", true, json!([6, 8]))), Ok((3, true, false, true)));
-    assert_eq!(read(json!({}), flags("reverse_proxy", false, json!([0]))), Ok((3, true, false, true)));
-    assert_eq!(read(json!({}), flags("openrouter", false, json!([]))), Ok((3, true, true, true)));
-    // A model the catalog does not hold cannot say whether it takes images, so the send does not run.
-    assert_eq!(read(json!({}), model("custom")), Err(StageError::Unsupported(Cow::Borrowed("model"))));
-}
-
-// `tokenizeGoogleCloud` asks the count API for the texts only; TS adds each `tokenizeMultiModal` term after the text
-// counts whatever the tokenizer, an entry of any type included.
-#[cfg(test)]
-#[test]
-fn the_google_count_adds_the_multimodal_terms_after_the_api_counts() {
-    use risunest_ir::chat::{Multimodal, MultimodalData, MultimodalKind};
-    let budget = Budget::new(PREPARATION_LIMITS, Arc::default()).unwrap();
-    let text = |value: &str| Text::from_str(value, &budget).unwrap();
-    let cloud = GoogleCloud { internal_id: text("gemini-2.0-flash"), access_token: None,
-        memo: risunest_tokenizer::counter::google::GoogleCloudMemo::new() };
-    let accounting = risunest_tokenizer::counter::ChatAccounting { additional_tokens: 3, use_name: true, inlay_images: true, low_vision_quality: false };
-    let mut tokens = Tokens { accounting, counter: profile::route_counter(&json!("gemini-2.0-flash"), None, &budget).unwrap(), screen: false,
-        failure: TokenizerFailure::default(), google: Some(GoogleCount { cloud: Arc::new(cloud), pending: None, waiting: Arc::default() }) };
-    let entry = |kind, side: Option<f64>| Multimodal { kind, data: MultimodalData::Inline(text("data:image/png;base64,AAAA")),
-        width: side, height: side, extra: Vec::new() };
-    let mut message = PromptMessage::new(Role::User, text("Synthetic pictured question."));
-    message.multimodals = Some(vec![entry(MultimodalKind::Image, Some(2048.0)), entry(MultimodalKind::Audio, None)]);
-    // The square image clamps to 768: 3 + 2 * 2 * 2 + 85. The audio entry has no dimensions: 3 + 0 + 85.
-    let expected = 3 + 7 + (3 + 8 + 85) + (3 + 85);
-    let done = |step: Result<Step<u32>, StageError>| match step { Ok(Step::Done(total)) => Some(total), _ => None };
-    assert!(matches!(tokens.count(TokenInput::Message(&message), &budget), Ok(Step::NeedsHost(HostRequest::Http(_)))));
-    assert_eq!(done(tokens.resume(HostReply::Http { status: 200, body: br#"{"totalTokens":7}"#.to_vec() }, &budget)), Some(expected));
-    // The kept answer counts the same message again without a request.
-    assert_eq!(done(tokens.count(TokenInput::Message(&message), &budget)), Some(expected));
-}
-
 fn build_machine(snapshot: &PreparationSnapshot, db: &Value, scripts: &[&Value], evaluation: Evaluation, budget: &Budget,
     draws: &Draws, memory: Option<Box<dyn MemoryStage + Send>>, cache: Option<(&Operation, NativeCache)>)
     -> Result<MachineCore, RawMachineCompletion> {
@@ -869,9 +718,8 @@ fn build_machine(snapshot: &PreparationSnapshot, db: &Value, scripts: &[&Value],
             _ => invalid("provider-profile"),
         };
         let counter = profile::route_counter(&snapshot.preset["aiModel"], snapshot.root["customTokenizer"].as_str(), budget).map_err(to_stage)?;
-        let google = profile::google_count(&snapshot.preset["aiModel"], db, budget).map_err(to_stage)?.map(Arc::new);
         let preset = input.preset.as_ref().map(Preset::new).transpose()?;
-        let accounting = chat_accounting(&Settings::derive(Root::new(&input.root)?, preset, budget)?, budget)?;
+        let accounting = message_accounting(&Settings::derive(Root::new(&input.root)?, preset, budget)?, budget)?;
         let capture = super::lore::capture(&input, &modules, &snapshot.history.messages, &snapshot.history.character, budget)?;
         let trigger = super::triggers::input(&input, &modules, budget)?;
         let trigger_counts = super::triggers::reaches_counts(&trigger, budget)?;
@@ -884,12 +732,11 @@ fn build_machine(snapshot: &PreparationSnapshot, db: &Value, scripts: &[&Value],
         let scoped = super::cbs::scoped_processor(&input, budget, runtime.rng.clone(), runtime.clock, snapshot.host.as_ref())?;
         let scripts = super::scripts::with_modules(snapshot, scripts, &modules, "editprocess", budget)?;
         let scripts = RouteScripts::new(&scripts, &input.character, text.clone(), budget)?.with_process_hooks(snapshot.host.as_ref());
-        let tokens = || Tokens { accounting, counter: counter.clone(), screen, failure: trace.failure.clone(),
-            google: google.clone().map(|cloud| GoogleCount { cloud, pending: None, waiting: trace.count_http.clone() }) };
+        let tokens = || Tokens { accounting, counter: counter.clone(), screen, failure: trace.failure.clone() };
         let lore = super::lore::stage(capture, text.clone(), tokens(), runtime.rng.clone());
         let search = super::trigger_similarity::stage(snapshot, db, &trigger, runtime.cut.clone(),
             cache.as_ref().map(|(operation, cache)| (*operation, cache.clone())), budget)?;
-        let triggers = super::triggers::stage(trigger, scoped, tokens(), runtime.rng.clone(), search, page_calls(snapshot));
+        let triggers = super::triggers::stage(trigger, scoped, tokens(), runtime.rng.clone(), search);
         let prompt_tokens = tokens();
         let memory = match memory {
             Some(stage) => stage,
@@ -1014,7 +861,7 @@ fn prepared_turn(output: PromptOutput, variables: &PreparedVariablePlan, names: 
     Ok(PreparedOllamaTurn { messages, before_request, buffered_messages, input_tokens: finite_metadata(output.input_tokens, "inputTokens")?,
         output_tokens: finite_metadata(output.output_tokens, "outputTokens")?, max_context: finite_metadata(output.max_context, "maxContext")?,
         last_memory: variables.last_memory.as_ref().map(|memory| memory.value.clone()),
-        character_name: names.character_name, user_name: names.user_name, prompt_info: names.prompt_info, tools: names.tools })
+        character_name: names.character_name, user_name: names.user_name, prompt_info: names.prompt_info })
 }
 
 // A machine refusal found after its first host request ends the run as a failed outcome; both forms refuse here.
@@ -1038,10 +885,10 @@ pub(crate) fn admit_ollama(snapshot: &PreparationSnapshot) -> Result<Admission, 
     Profile::select(&snapshot.preset)?.capture_provider(snapshot)?;
     names(snapshot, &db, &budget)?;
     admit_output_scripts(snapshot, &db, &evaluation, &budget, streaming)?;
-    let (local_search, page_calls) = admit_stored(snapshot, &db, &scripts, &evaluation, &budget)?;
+    let local_search = admit_stored(snapshot, &db, &scripts, &evaluation, &budget)?;
     // A memory policy keeps its own Stop rule for the page's embedding calls; a trigger search alone finishes on Stop.
     let local_embedding = super::memory::local_embedding(snapshot, &db).or(local_search.then_some(LocalEmbedding::FinishOnStop));
-    Ok(Admission { streaming, local_embedding, page_calls })
+    Ok(Admission { streaming, local_embedding })
 }
 
 // A preview cannot fill nullish history IDs before its run, so it refuses them as the owned start does.
@@ -1051,11 +898,6 @@ pub(crate) fn admit_preview(snapshot: &PreparationSnapshot) -> Result<Admission,
     Ok(admission)
 }
 
-/// Whether the page that captured the host state answers page calls.
-fn page_calls(snapshot: &PreparationSnapshot) -> bool {
-    snapshot.host.as_ref().is_some_and(|host| host.page_calls)
-}
-
 pub(super) struct OwnedStart { pub(super) names: Names, #[cfg_attr(not(test), allow(dead_code))] pub(super) budget: Budget, pub(super) progress: CoreYield }
 
 fn start_owned_with(snapshot: &PreparationSnapshot, draws: &Draws, cache: Option<(&Operation, NativeCache)>,
@@ -1063,10 +905,10 @@ fn start_owned_with(snapshot: &PreparationSnapshot, draws: &Draws, cache: Option
     let db = effective_settings(snapshot)?;
     let (scripts, streaming) = admit(snapshot, &db, false)?;
     let (budget, evaluation) = evaluation()?;
-    let tools = super::tool_entries::admit(snapshot, &evaluation.modules, &budget)?;
+    super::tool_entries::admit(snapshot, &evaluation.modules, &budget)?;
     admit_module_start(snapshot, &evaluation, streaming)?;
     let names = names(snapshot, &db, &budget)?;
-    let names = Names { prompt_info: prompt_info(&evaluation, &budget)?, tools, ..names };
+    let names = Names { prompt_info: prompt_info(&evaluation, &budget)?, ..names };
     admit_output_scripts(snapshot, &db, &evaluation, &budget, streaming)?;
     let progress = start_machine(snapshot, &db, &scripts, evaluation, &budget, draws, cache);
     Ok(OwnedStart { names, budget, progress })
@@ -1105,7 +947,7 @@ fn finish_preparation(snapshot: &PreparationSnapshot, machine: Machine, names: N
             conversion?;
             qualify_continue_edits(snapshot, variables)?;
             let before_request = snapshot.host.as_ref().is_some_and(HostCapture::has_before_request);
-            let profile = Profile::select(&snapshot.preset)?.transport(&snapshot.root);
+            let profile = Profile::select(&snapshot.preset)?;
             prepared_turn(output, variables, names, profile, before_request).map(PreparedSend::Turn)
         }
         PromptOutcome::Failed { reason: PromptFailure::StopSending, .. } => { conversion?; Ok(PreparedSend::Stopped) }
