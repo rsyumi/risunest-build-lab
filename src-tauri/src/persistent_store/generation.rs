@@ -21,7 +21,7 @@ const MAX_RESERVED: usize = 64;
 const MAX_ACTIVE: usize = 16;
 const MAX_TERMINAL: usize = 64;
 const MAX_HISTORY_MESSAGES: i64 = 4096;
-pub(crate) const MAX_HISTORY_BYTES: usize = 8 * 1024 * 1024;
+const MAX_HISTORY_BYTES: usize = 8 * 1024 * 1024;
 const MAX_WINDOW_MESSAGES: usize = 4096;
 const MAX_WINDOW_BYTES: usize = 8 * 1024 * 1024;
 
@@ -1862,21 +1862,6 @@ impl PersistentStore {
             }), edited_count: None, supa_memory_written: false, hypa_v2_written: false, hypa_v3_written: false, stopped: false,
         }), parent_ticket)?;
         Ok((ticket, admission.streaming, admission.local_embedding))
-    }
-
-    // The reservation's reads and static admission for a preview, which writes nothing: the snapshot an owned run of
-    // the same send would prepare from.
-    pub(crate) fn generation_preview_snapshot(&mut self, intent: &OllamaIntent) -> Result<PreparationSnapshot, GenerationError> {
-        let (mut snapshot, _, _) = self.generation_reservation_snapshot(intent, MAX_HISTORY_MESSAGES, MAX_HISTORY_BYTES).map_err(|error| match error {
-            GenerationError::Store(error) => history_read_decline(error),
-            error => error,
-        })?;
-        send_mode::admit(&snapshot, intent.mode, false)?;
-        normalized_history_fits(&snapshot.history.messages, MAX_HISTORY_BYTES).map_err(history_read_decline)?;
-        let admission = crate::native_generation::prepare::admit_preview(&snapshot)?;
-        snapshot.streaming = Some(admission.streaming);
-        snapshot.defer_streaming_display = Some(admission.streaming && snapshot.streaming_display_deferred());
-        Ok(snapshot)
     }
 
     // The service registers this exact owner/lifecycle before this Reserved-only acknowledgement.

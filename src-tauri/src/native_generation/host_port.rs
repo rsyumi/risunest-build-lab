@@ -16,6 +16,7 @@ pub(crate) enum HostCall {
     ReplacerBefore { mode: Text, messages: Value },
     ReplacerAfter { mode: Text, text: Text },
     Embed { model: Text, texts: Vec<Text> },
+    BodyIntercepter { label: Text, body: Value },
 }
 
 impl fmt::Debug for HostCall {
@@ -26,6 +27,7 @@ impl fmt::Debug for HostCall {
             Self::ReplacerAfter { mode, text } => f.debug_struct("ReplacerAfter")
                 .field("mode_units", &mode.len_units()).field("text_units", &text.len_units()).finish(),
             Self::Embed { texts, .. } => f.debug_struct("Embed").field("texts", &texts.len()).finish(),
+            Self::BodyIntercepter { label, .. } => f.debug_struct("BodyIntercepter").field("label_units", &label.len_units()).finish(),
         }
     }
 }
@@ -268,6 +270,7 @@ impl HostPort {
                 for text in texts { inputs.push(Value::Text(text))?; }
                 ("embed", "model", model, "texts", Value::Array(inputs))
             }
+            HostCall::BodyIntercepter { label, body } => ("bodyIntercepter", "label", label, "body", body),
         };
         let mut payload = Value::Object(OwnedVec::new(budget)?);
         payload.define(Text::from_str("kind", budget)?, Value::Text(Text::from_str(kind, budget)?), budget)?;

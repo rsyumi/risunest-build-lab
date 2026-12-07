@@ -10,10 +10,8 @@ import {
     nativeGenerationHostInit, nativeGenerationReserveOllama, nativeGenerationExecute,
     nativeGenerationStatus, nativeGenerationCancel, nativeGenerationCaptureWitness,
     nativeGenerationProof, nativeGenerationFailureMessage, retryNativeGenerationRead, observeNativeGenerationStatus,
-    nativeGenerationPreview,
     type NativeGenerationTicket, type NativeGenerationStatus, type NativeGenerationLease,
     type NativeGenerationWitness, type NativeSendIntent, type NativeGenerationReserveRequest,
-    type NativeGenerationPreview,
 } from '../storage/nativeGeneration'
 import { captureNativeHost } from './nativeHostCapture'
 import type { startNativeEmbeddingHost, startNativePluginHost } from './nativePluginHost'
@@ -36,7 +34,7 @@ function leaseDto(lease: PersistentRevisionLease): NativeGenerationLease {
     if (!hasNativePersistentRevisionLease(lease)) throw new Error('Native generation requires a native revision lease')
     return { token: lease[nativePersistentRevisionLease], revision: lease.revision }
 }
-function failureMessage(status: Pick<NativeGenerationStatus, 'phase' | 'failure' | 'preparationError'>): string {
+function failureMessage(status: NativeGenerationStatus): string {
     if (status.phase === 'stale') return language.generationConversationChanged
     if (status.failure) {
         if (status.failure.category === 'invalid' && status.failure.field === emptyContinueCode) return emptyContinueMessage
@@ -99,6 +97,7 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
     let cancellation: Promise<NativeGenerationStatus> | undefined
     let serveBeforeRequest = false
     let serveAfterRequest = false
+    let serveBodyIntercepters = false
     let chatOutputSampled = false
     const reportedLuaNotices = new Set<'editRequest' | 'editOutput' | 'onOutput'>()
     let pluginHost: ReturnType<typeof startNativePluginHost> | undefined
@@ -186,6 +185,7 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
             }
             serveBeforeRequest = (host.plugins?.replacerBeforeRequest ?? 0) > 0
             serveAfterRequest = (host.plugins?.replacerAfterRequest ?? 0) > 0
+            serveBodyIntercepters = (host.plugins?.bodyIntercepters ?? 0) > 0
             chatOutputSampled = (host.plugins?.chatOutput ?? 0) > 0
             const reservation = await nativeGenerationReserveOllama({
                 ...target, expectedRevision: token.revision, libraryIdentity,
@@ -254,7 +254,7 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
         if (!ticket) return { completed: false }
         if (!status) status = await readStatus()
         runtime.followNativeGenerationStream(status)
-        if ((serveBeforeRequest || (serveAfterRequest && !status.streaming)) && !terminal(status) && !signal?.aborted) {
+        if ((serveBeforeRequest || serveBodyIntercepters || (serveAfterRequest && !status.streaming)) && !terminal(status) && !signal?.aborted) {
             const { startNativePluginHost } = await import('./nativePluginHost')
             pluginHost = startNativePluginHost(ticket, signal)
             // A transport error must end the owner's wait as well.
@@ -309,55 +309,4 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
         signal?.removeEventListener('abort', abort)
         if (original) await releasePersistentRevisionLease(original)
     }
-}
-
-export interface NativeOllamaPreviewOptions {
-    runtime: PersistentDataRuntime
-    target: { characterId: string; conversationId: string }
-    effectivePresetId: string
-    intent: NativeSendIntent
-    kind: 'prompt' | 'body'
-    authorityEpoch: number
-    isPreparationTargetCurrent(): boolean
-}
-
-/**
- * Prepares the send the native route would make and returns its formatted prompt or request body; nothing is stored.
- * A refusal returns `refused`, so the preview takes the JS route. `stopped` marks a preview its start trigger stopped.
- */
-export async function runNativeOllamaPreview(options: NativeOllamaPreviewOptions): Promise<
-    Exclude<NativeGenerationPreview, { failure: unknown } | { unsupported: string }> | { refused: string }
-> {
-    const { runtime, target } = options
-    const store = runtime.store
-    let reply: NativeGenerationPreview
-    try {
-        reply = await runtime.withPausedPersistentWrites('native-ollama-preview', async token => {
-            runtime.assertPersistentMutationAllowed(options.authorityEpoch)
-            if (!options.isPreparationTargetCurrent()) throw new PersistentMutationFencedError()
-            if (!store.readLibraryIdentity || !store.lwwBindingState) throw new Error('Native generation storage is unavailable')
-            const libraryIdentity = await store.readLibraryIdentity()
-            const binding = await store.lwwBindingState()
-            await initializeHost()
-            runtime.assertNativeGenerationPreparationCurrent(token)
-            if (!options.isPreparationTargetCurrent()) throw new PersistentMutationFencedError()
-            return nativeGenerationPreview({
-                ...target, expectedRevision: token.revision, libraryIdentity,
-                bindingAuthority: binding.targetAuthority, effectivePresetId: options.effectivePresetId,
-                intent: options.intent, kind: options.kind,
-                host: {
-                    ...captureNativeHost(),
-                    displayRecovery: isDisplayRecoveryMarked(target) || undefined,
-                    hanuraiContextLimitError: language.errors.toomuchtoken,
-                },
-            })
-        })
-    } catch (error) {
-        if (error && typeof error === 'object' && 'code' in error && error.code === 'validation' && 'message' in error
-            && error.message === `native-generation:invalid:${emptyContinueCode}`) throw new RangeError(emptyContinueMessage)
-        throw error
-    }
-    if ('unsupported' in reply) return { refused: reply.unsupported }
-    if ('failure' in reply) throw new Error(failureMessage({ phase: 'failed', failure: reply.failure, preparationError: null }))
-    return reply
 }

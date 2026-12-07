@@ -113,8 +113,12 @@ impl HostCapture {
         !streaming && self.plugins.as_ref().is_some_and(|report| report.settled && report.replacer_after_request != 0)
     }
 
+    pub(super) fn has_body_intercepters(&self) -> bool {
+        self.plugins.as_ref().is_some_and(|report| report.settled && report.body_intercepters != 0)
+    }
+
     pub(super) fn needs_exchange(&self, streaming: bool) -> bool {
-        self.has_before_request() || self.has_after_request(streaming)
+        self.has_before_request() || self.has_after_request(streaming) || self.has_body_intercepters()
     }
 }
 
