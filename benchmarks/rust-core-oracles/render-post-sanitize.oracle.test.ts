@@ -95,7 +95,6 @@ function renderStyle(entry: PostSanitizeCase) {
     const payload = entry.payload ?? PolyfillBuffer.from(text).toString('hex')
     const from = vi.spyOn(PolyfillBuffer, 'from')
     const parse = vi.spyOn(css, 'parse')
-    const stringify = vi.spyOn(css, 'stringify')
     const sanitize = vi.spyOn(DOMPurify, 'sanitize')
     trimMarkdown(`<p>x</p><risu-style>${payload}</risu-style><p>y</p>`, { returnCSSError: entry.returnCSSError ?? true })
     // `Buffer.from(hex, 'hex')` calls, whose encoding argument the spy's overload type leaves out.
@@ -103,7 +102,6 @@ function renderStyle(entry: PostSanitizeCase) {
     expect(hexes, entry.id).toEqual([payload])
     expect(parse.mock.calls.length, entry.id).toBe(1)
     const parsed = parse.mock.calls[0][0]
-    const stringified = stringify.mock.results.length ? stringify.mock.results[0] : null
     // The sanitized body `trimMarkdown` swapped the element in, read after the swap. In the harness the paragraph that
     // opens the text comes out of the sanitizer as its bare text.
     const root = sanitize.mock.results[0].value as HTMLElement
@@ -118,7 +116,6 @@ function renderStyle(entry: PostSanitizeCase) {
     return {
         payload: encodeText(hexes[0]),
         decoded: encodeText(parsed),
-        stringified: stringified?.type === 'return' ? encodeText(stringified.value as string) : null,
         outcome,
         text: encodeText(value),
         ...(engine ? { engine } : {}),

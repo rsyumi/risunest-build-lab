@@ -187,6 +187,19 @@ fn wire_request(built: BuiltRequest, _config: &OpenAiConfig) -> HttpRequestSpec 
     built.spec
 }
 
+pub(super) fn dry_check(mut messages: Vec<PromptMessage>, config: &OpenAiConfig) -> Result<(), super::inputs::PreparationError> {
+    use super::profile::build_error;
+    let limits = super::owner::OwnerLimits::production();
+    let budget = Budget::new(limits.compat, std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)))
+        .map_err(|error| build_error(error.into()))?;
+    super::prepare::unescape_messages(&mut messages, &budget).map_err(|error| build_error(error.into()))?;
+    let request = build(messages, config, &budget).map_err(build_error)?;
+    if request.spec.body.len() > limits.transport.max_request_bytes || request.spec.url.len() > limits.transport.max_url_bytes {
+        return Err(super::inputs::unsupported("requestBudget"));
+    }
+    Ok(())
+}
+
 fn build_failure(failure: BuildError) -> Failure {
     match failure {
         BuildError::Unsupported(name) => http::diagnostic("unsupported", Stage::Request, Some(name), None, None),

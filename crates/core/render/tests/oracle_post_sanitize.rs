@@ -5,7 +5,8 @@
 //! A `style` case runs its payload through `style_table` and the CSS `css.parse` received through `scope_style`: the
 //! decoded text, the kind of node that replaced the element and its text must be what JS left on the DOM, and a
 //! payload whose CSS holds CBS syntax must get no table outcome. An error
-//! the JS engine raised itself (`TypeError`, `RangeError`) only has to be an error. A `hints` case runs
+//! the JS engine raised itself (`TypeError`, `RangeError`) only has to be an error, in the cases
+//! [`ENGINE_CASES`] names and no others. A `hints` case runs
 //! `asset_image_hints` and applies the table the way the WebView sink does, one `<img>` after another: the attributes,
 //! the reservation properties and the registered inlay must be what JS left.
 
@@ -85,7 +86,13 @@ struct ExpectedCase { id: String, result: Value }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct StyleResult { payload: Units, decoded: Units, #[allow(dead_code)] stringified: Option<Units>, outcome: String, text: Units, engine: Option<String> }
+struct StyleResult { payload: Units, decoded: Units, outcome: String, text: Units, engine: Option<String> }
+
+/// The cases whose recorded error the JS engine raised itself, which the replay only checks to be errors.
+const ENGINE_CASES: [&str; 8] = [
+    "selector-engine-star", "selector-engine-caret", "selector-engine-tilde", "selector-engine-pipe", "selector-engine-dollar",
+    "selector-engine-value-star", "selector-engine-open-paren", "selector-engine-open-paren-alone",
+];
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
@@ -270,13 +277,14 @@ fn replay() {
     assert_eq!(expected.fixture_sha256, digest, "regenerate the expected file");
     assert_eq!(expected.cases.len(), cases.cases.len());
     let mut failures = Vec::new();
-    let (mut styles, mut cbs, mut engine, mut hints) = (0, 0, 0, 0);
+    let (mut styles, mut cbs, mut hints) = (0, 0, 0);
+    let mut engine = Vec::new();
     for (case, recorded) in cases.cases.iter().zip(&expected.cases) {
         assert_eq!(case.id, recorded.id);
         let outcome = match case.kind.as_str() {
             "style" => {
                 styles += 1;
-                if recorded.result.get("engine").is_some() { engine += 1; }
+                if recorded.result.get("engine").is_some() { engine.push(case.id.as_str()); }
                 replay_style(case, &recorded.result).map(|without| if without { cbs += 1 })
             }
             "hints" => {
@@ -287,7 +295,8 @@ fn replay() {
         };
         if let Err(error) = outcome { failures.push(format!("{}: {error}", case.id)); }
     }
+    if engine != ENGINE_CASES { failures.push(format!("engine-cases: recorded {engine:?}")); }
     assert!(failures.is_empty(), "{} cases differ:\n{}", failures.len(), failures.join("\n"));
     assert!(cbs > 0, "no case covers a payload with CBS syntax");
-    println!("post-sanitize oracle: {styles} style cases ({cbs} without an outcome for CBS, {engine} engine errors), {hints} hint cases");
+    println!("post-sanitize oracle: {styles} style cases ({cbs} without an outcome for CBS, {} engine errors), {hints} hint cases", engine.len());
 }

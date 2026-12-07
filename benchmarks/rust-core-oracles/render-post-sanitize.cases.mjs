@@ -83,6 +83,19 @@ style('selector-pseudo-nesting', `.a${':not('.repeat(40)}.b${')'.repeat(40)}{x:1
 // postcss-selector-parser's own nesting limit (`util/maxNestingDepth.js`).
 for (const depth of [127, 128, 129, 254, 255, 256, 257, 400]) style(`selector-depth-${depth}`, `.d${':is('.repeat(depth)}.e${')'.repeat(depth)}{x:${depth}}`)
 style('selector-depth-plain-parens', `.d:not(${'('.repeat(300)}${')'.repeat(300)}){x:1}`)
+// Namespace chains, which postcss-selector-parser follows with one call per `|`.
+for (const pipes of [3, 1000]) {
+    style(`selector-namespace-chain-${pipes}`, `${'a|'.repeat(pipes)}a{x:1}`)
+    style(`selector-universal-chain-${pipes}`, `${'*|'.repeat(pipes)}*{x:1}`)
+}
+// Selectors that open with a comment, which css-tools leaves when removing one comment joins `/` to the next `*`.
+style('selector-comment-led', '//*x*/*c*/ a b{x:1}')
+style('selector-comment-led-compound', '//*x*/*c*/a b{x:1}')
+style('selector-comment-led-two', '//*x*/*c*/ //*y*/*d*/ a b{x:1}')
+style('selector-comment-led-pseudo', 'a:is(//*x*/*c*/b ,c){x:1}')
+// A parenthesis that ends the selector, left behind when the comment css-tools removes held its `)`.
+style('selector-engine-open-paren', '.e:is(/*)*/{padding:0}')
+style('selector-engine-open-paren-alone', '(/*)*/{padding:0}')
 
 // --- selector errors ---
 const selectorErrors = {

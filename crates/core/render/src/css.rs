@@ -38,6 +38,8 @@ const MAX_LOOP: usize = 10000;
 /// a block nested deeper than this fails here with its own message.
 const MAX_CSS_DEPTH: usize = 256;
 const NONE: u32 = u32::MAX;
+const ITEM_BYTES: usize = std::mem::size_of::<Item>();
+const UNITS_BYTES: usize = std::mem::size_of::<Units>();
 
 const OPEN_BRACE: u16 = 0x7b;
 const CLOSE_BRACE: u16 = 0x7d;
@@ -258,6 +260,12 @@ impl<'a, 'b> Parser<'a, 'b> {
 
     fn fail(&self, reason: &str) -> Fail { self.error(&s(reason)) }
 
+    /// A copy of `units` the sheet keeps until it is printed, charged as owned memory.
+    fn keep(&self, units: &[u16]) -> R<Units> {
+        self.meter.alloc(2 * units.len() + UNITS_BYTES)?;
+        Ok(units.to_vec())
+    }
+
     fn enter(&mut self) -> R<()> {
         self.depth += 1;
         if self.depth > MAX_CSS_DEPTH {
@@ -306,6 +314,7 @@ impl<'a, 'b> Parser<'a, 'b> {
         let Some(end) = find_units(self.src, &[0x2a, 0x2f], self.pos + 2) else { return Err(self.fail("End of comment missing")) };
         self.consume(end + 2 - self.pos)?;
         self.ws()?;
+        self.meter.alloc(ITEM_BYTES)?;
         Ok(Some(Item::Comment))
     }
 
@@ -507,7 +516,7 @@ impl<'a, 'b> Parser<'a, 'b> {
         let mut end = None;
         for length in (1..=run).rev() {
             if starts(src, at + 1 + length, "keyframes") {
-                vendor = src[at + 1..at + 1 + length].to_vec();
+                vendor = self.keep(&src[at + 1..at + 1 + length])?;
                 end = Some(at + 1 + length + 9);
                 break;
             }
@@ -518,7 +527,7 @@ impl<'a, 'b> Parser<'a, 'b> {
         self.ws()?;
         let name_length = count(src, self.pos, is_word_or_dash);
         if name_length == 0 { return Err(self.fail("@keyframes missing name")); }
-        let name = src[self.pos..self.pos + name_length].to_vec();
+        let name = self.keep(&src[self.pos..self.pos + name_length])?;
         self.consume(name_length)?;
         self.ws()?;
         if !self.open()? { return Err(self.fail("@keyframes missing '{'")); }
@@ -562,7 +571,7 @@ impl<'a, 'b> Parser<'a, 'b> {
     fn keyframe(&mut self) -> R<Option<Item>> {
         let mut values = Vec::new();
         while let Some((value, length)) = self.keyframe_value() {
-            values.push(self.src[self.pos..self.pos + value].to_vec());
+            values.push(self.keep(&self.src[self.pos..self.pos + value])?);
             self.consume(length)?;
             if self.cur() == Some(0x2c) {
                 self.consume(1)?;
@@ -579,7 +588,7 @@ impl<'a, 'b> Parser<'a, 'b> {
     fn at_conditional(&mut self, name: &'static str) -> R<Option<Item>> {
         if !starts(self.src, self.pos + 1, name) { return Ok(None); }
         let Some((start, end)) = self.space_prelude(self.pos + 1 + name.len(), |unit| unit == OPEN_BRACE) else { return Ok(None) };
-        let prelude = js_trim(&self.src[start..end]).to_vec();
+        let prelude = self.keep(js_trim(&self.src[start..end]))?;
         self.consume(end - self.pos)?;
         let rules = self.rules_block(&s(&format!("@{name}")))?;
         self.ws()?;
@@ -600,7 +609,7 @@ impl<'a, 'b> Parser<'a, 'b> {
         if tail == 0 || gap == 0 || media >= src.len() || matches!(src[media], OPEN_BRACE | SEMICOLON) { return Ok(None); }
         let end = media + 1 + count(src, media + 1, |unit| unit != OPEN_BRACE && unit != SEMICOLON);
         if src.get(end) != Some(&SEMICOLON) { return Ok(None); }
-        let item = Item::CustomMedia { name: js_trim(&src[name..name + 2 + tail]).to_vec(), media: js_trim(&src[media..end]).to_vec() };
+        let item = Item::CustomMedia { name: self.keep(js_trim(&src[name..name + 2 + tail]))?, media: self.keep(js_trim(&src[media..end]))? };
         self.consume(end + 1 - self.pos)?;
         self.ws()?;
         Ok(Some(item))
@@ -622,7 +631,7 @@ impl<'a, 'b> Parser<'a, 'b> {
         } else {
             return Ok(None);
         };
-        let value = js_trim(&src[start..end]).to_vec();
+        let value = self.keep(js_trim(&src[start..end]))?;
         let matched = if end < src.len() { end + 1 } else { end };
         self.consume(matched - self.pos)?;
         self.ws()?;
@@ -646,8 +655,8 @@ impl<'a, 'b> Parser<'a, 'b> {
             found = self.space_prelude(at + 9, |unit| unit == OPEN_BRACE).map(|group| (Units::new(), group));
         }
         let Some((vendor, (start, end))) = found else { return Ok(None) };
-        let vendor = js_trim(&vendor).to_vec();
-        let document = js_trim(&src[start..end]).to_vec();
+        let vendor = self.keep(js_trim(&vendor))?;
+        let document = self.keep(js_trim(&src[start..end]))?;
         self.consume(end - at)?;
         let rules = self.rules_block(&s("@document"))?;
         self.ws()?;
@@ -695,7 +704,7 @@ impl<'a, 'b> Parser<'a, 'b> {
         if !starts(self.src, self.pos, prefix) { return Ok(None); }
         self.consume(prefix.len())?;
         self.ws()?;
-        let label = s(prefix);
+        let label = self.keep(&s(prefix))?;
         let declarations = self.named_declarations(&label)?;
         self.ws()?;
         Ok(Some(Item::Declarations { prefix: label, declarations }))
@@ -712,12 +721,12 @@ impl<'a, 'b> Parser<'a, 'b> {
         if gap == 0 || (dashed && !starts(src, name, "--")) { return Ok(None); }
         let run = count(src, name + head, is_word_or_dash);
         if run == 0 { return Ok(None); }
-        let name_text = src[name..name + head + run].to_vec();
+        let prefix_text = self.keep(&[&s(prefix)[..], &s(" "), &src[name..name + head + run]].concat())?;
         self.consume(name + head + run - self.pos)?;
         self.ws()?;
         let declarations = self.named_declarations(&s(prefix))?;
         self.ws()?;
-        Ok(Some(Item::Declarations { prefix: [s(prefix), s(" "), name_text].concat(), declarations }))
+        Ok(Some(Item::Declarations { prefix: prefix_text, declarations }))
     }
 
     /// `/^@font-feature-values\s+([^{]+)/`.
@@ -733,7 +742,7 @@ impl<'a, 'b> Parser<'a, 'b> {
             _ if gap >= 2 => (group - 1, group),
             _ => return Ok(None),
         };
-        let family = js_trim(&src[start..end]).to_vec();
+        let family = self.keep(js_trim(&src[start..end]))?;
         self.consume(end - self.pos)?;
         let rules = self.rules_block(&s("@font-feature-values"))?;
         self.ws()?;
@@ -753,7 +762,7 @@ impl<'a, 'b> Parser<'a, 'b> {
     fn at_layer(&mut self) -> R<Option<Item>> {
         if !starts(self.src, self.pos + 1, "layer") { return Ok(None); }
         let Some((start, end)) = self.space_prelude(self.pos + 6, |unit| matches!(unit, OPEN_BRACE | SEMICOLON | 0x40)) else { return Ok(None) };
-        let layer = js_trim(&self.src[start..end]).to_vec();
+        let layer = self.keep(js_trim(&self.src[start..end]))?;
         self.consume(end - self.pos)?;
         if !self.open()? {
             self.consume(count(self.src, self.pos, |unit| unit == SEMICOLON || is_js_space(unit)))?;
@@ -773,7 +782,7 @@ impl<'a, 'b> Parser<'a, 'b> {
         let after = self.pos + 6;
         let start = after + count(src, after, is_js_space);
         let end = start + count(src, start, |unit| unit != OPEN_BRACE);
-        let scope = js_trim(&src[start..end]).to_vec();
+        let scope = self.keep(js_trim(&src[start..end]))?;
         self.consume(end - self.pos)?;
         let rules = self.rules_block(&s("@scope"))?;
         self.ws()?;
@@ -787,11 +796,11 @@ impl<'a, 'b> Parser<'a, 'b> {
             "bottom-right", "bottom-right-corner", "left-top", "left-middle", "left-bottom", "right-top", "right-middle", "right-bottom",
         ];
         let run = count(self.src, self.pos + 1, is_word_or_dash);
-        let name = self.src[self.pos + 1..self.pos + 1 + run].to_vec();
+        let name = &self.src[self.pos + 1..self.pos + 1 + run];
         if !NAMES.iter().any(|candidate| s(candidate) == name) { return Ok(None); }
+        let label = self.keep(&[&s("@")[..], name].concat())?;
         self.consume(1 + run)?;
         self.ws()?;
-        let label = [s("@"), name].concat();
         let declarations = self.named_declarations(&label)?;
         self.ws()?;
         Ok(Some(Item::Declarations { prefix: label, declarations }))
@@ -800,13 +809,13 @@ impl<'a, 'b> Parser<'a, 'b> {
     fn at_generic(&mut self) -> R<Option<Item>> {
         let run = count(self.src, self.pos + 1, is_word_or_dash);
         if run == 0 { return Ok(None); }
-        let name = self.src[self.pos + 1..self.pos + 1 + run].to_vec();
+        let name = self.keep(&self.src[self.pos + 1..self.pos + 1 + run])?;
         self.consume(1 + run)?;
         self.ws()?;
         let rest = &self.src[self.pos..];
         let mut prelude = Units::new();
         if let Some(end) = index_bracketed(rest, &[OPEN_BRACE, SEMICOLON], 0, self.meter)?.filter(|&end| end > 0) {
-            prelude = js_trim(&rest[..end]).to_vec();
+            prelude = self.keep(js_trim(&rest[..end]))?;
             self.consume(end)?;
         }
         if self.open()? {
@@ -854,7 +863,9 @@ fn print_item(item: &Item, scoped: bool, meter: &Meter, out: &mut Units) -> R<()
         Item::Rule { selectors, declarations } => {
             let mut printed = Vec::with_capacity(selectors.len());
             for selector in selectors {
-                printed.push(if scoped && !selector.is_empty() { scoped_selector(selector, meter)? } else { selector.clone() });
+                let selector = if scoped && !selector.is_empty() { scoped_selector(selector, meter)? } else { selector.clone() };
+                meter.alloc(2 * selector.len() + UNITS_BYTES)?;
+                printed.push(selector);
             }
             if declarations.is_empty() { return Ok(()); }
             join(&printed, &[0x2c], out);
@@ -985,13 +996,15 @@ mod tests {
     use risunest_ir::budget::{Budget, Limits};
     use std::sync::{atomic::AtomicBool, Arc};
 
-    fn scope(css: &str) -> Result<Units, Units> {
-        let limits = Limits { max_owned_bytes: 1 << 30, max_json_bytes: 1 << 24, max_text_units: 1 << 24, max_values: 1 << 22, max_depth: 128,
+    fn scope_owning(css: &str, max_owned_bytes: usize) -> Result<Result<Units, Units>, RenderError> {
+        let limits = Limits { max_owned_bytes, max_json_bytes: 1 << 24, max_text_units: 1 << 24, max_values: 1 << 22, max_depth: 128,
             max_work: 1 << 30 };
         let budget = Budget::new(limits, Arc::new(AtomicBool::new(false))).expect("limits");
         let meter = Meter::new(&budget);
-        scope_css(&s(css), &meter).expect("within the budget")
+        scope_css(&s(css), &meter)
     }
+
+    fn scope(css: &str) -> Result<Units, Units> { scope_owning(css, 1 << 30).expect("within the budget") }
 
     /// The library nests one call per block and stops only at the JS stack; the port parses blocks 256 deep and
     /// answers a deeper sheet with its own error. It runs on a thread with the 8 MiB stack of a stage thread.
@@ -1011,5 +1024,28 @@ mod tests {
     fn deep_parentheses_in_a_value_need_no_recursion() {
         let value = format!("{}{}", "(".repeat(100_000), ")".repeat(100_000));
         assert_eq!(scope(&format!("b{{x:{value}}}")), Ok(s(&format!(".chattext b{{x:{value};}}"))));
+    }
+
+    /// The selector parser follows a namespace chain such as `a|a|a` with one call per `|`; the port loops, so a chain
+    /// far longer than the JS stack allows scopes on the 8 MiB stack of a stage thread.
+    #[test]
+    fn namespace_chains_need_no_recursion() {
+        std::thread::Builder::new().stack_size(8 << 20).spawn(|| {
+            assert_eq!(scope(&format!("{}a{{x:1}}", "a|".repeat(200_000))), Ok(s(".chattext a|a{x:1;}")));
+            assert_eq!(scope(&format!("{}*{{x:1}}", "*|".repeat(200_000))), Ok(s(".chattext *|*{x:1;}")));
+        }).unwrap().join().unwrap();
+    }
+
+    /// The comments a sheet keeps are owned memory: a sheet of comments fails the owned-memory limit that a sheet of
+    /// the same length without them meets.
+    #[test]
+    fn kept_comments_count_against_the_owned_memory_limit() {
+        let comments = "/**/".repeat(50_000);
+        let plain = format!("b{{x:{}}}", "a".repeat(comments.len() - 5));
+        assert_eq!(plain.len(), comments.len());
+        let limit = 6 * 2 * comments.len();
+        assert!(matches!(scope_owning(&plain, limit), Ok(Ok(_))));
+        assert_eq!(scope_owning(&comments, 1 << 30), Ok(Ok(Units::new())));
+        assert_eq!(scope_owning(&comments, limit), Err(RenderError::Budget(risunest_ir::Error::Limit("owned-bytes"))));
     }
 }

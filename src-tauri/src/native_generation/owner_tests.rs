@@ -959,12 +959,9 @@ async fn buffered_openai_reserved_send_matches_the_typescript_owner_oracle() {
         let server = serve(replies).await;
         let mut harness = setup_database(buffered_oracle_database(first, result, &server.origin));
         if id == "empty-url" {
-            // The builder refuses the empty URL when the owner dispatches, and no request leaves.
-            let ready = harness.ready().await;
-            let ticket = ready.ticket().clone();
-            let execution = finish(harness.execute(ready)).await;
-            assert_eq!(phase(&execution), Phase::Failed);
-            assert_eq!(harness.evidence(&ticket).failure, failure("unsupported", Some("url-form"), Some("request")));
+            assert!(matches!(service::reserve_ollama(&mut harness.store, &harness.intent),
+                Err(GenerationError::Preparation(PreparationError::Unsupported(ref field))) if field == "url-form"));
+            assert!(service::active_generations(&harness.store).unwrap().is_empty());
             assert!(server.requests().is_empty());
             continue;
         }
@@ -2032,28 +2029,15 @@ async fn buffered_anthropic_reserved_send_matches_the_typescript_request_oracle(
             database["botPresets"][0]["promptTemplate"] = template;
         }
         let mut harness = setup_database(database);
-        // A setting the route does not serve refuses the reservation; a request the builder cannot form fails the send
-        // when the owner dispatches it. Neither sends a request.
-        let (refusal, unbuilt) = match id {
-            "cache-card-one-hour" | "automatic-cache-one-hour" => (Some("promptCache"), None),
-            "adaptive-opus" | "budget-thinking" => (None, Some("thinking")),
-            "cache-card" | "automatic-cache" => (None, Some("promptCache")),
-            _ => (None, None),
+        let refusal = match id {
+            "adaptive-opus" | "budget-thinking" => Some("thinking"),
+            "cache-card" | "cache-card-one-hour" | "automatic-cache" | "automatic-cache-one-hour" => Some("promptCache"),
+            _ => None,
         };
         if let Some(name) = refusal {
             let actual = service::reserve_ollama(&mut harness.store, &harness.intent);
             assert!(matches!(actual, Err(GenerationError::Preparation(PreparationError::Unsupported(actual))) if actual == name), "{id}");
             assert!(service::active_generations(&harness.store).unwrap().is_empty(), "{id}");
-            assert!(server.requests().is_empty(), "{id}");
-            continue;
-        }
-        if let Some(name) = unbuilt {
-            let mut ready = harness.ready().await;
-            let ticket = ready.ticket().clone();
-            if !proxy { ready.set_anthropic_test_url(format!("{}/v1/messages", server.origin)); }
-            let execution = finish(harness.execute(ready)).await;
-            assert_eq!(phase(&execution), Phase::Failed, "{id}");
-            assert_eq!(harness.evidence(&ticket).failure, failure("unsupported", Some(name), Some("request")), "{id}");
             assert!(server.requests().is_empty(), "{id}");
             continue;
         }
@@ -2089,63 +2073,6 @@ async fn buffered_anthropic_reserved_send_matches_the_typescript_request_oracle(
             assert_eq!(harness.conversation()["lastMemory"], *last_memory, "{id}");
         }
     }
-}
-
-// A request its provider's builder or the HTTP layer cannot form fails the reserved send when the owner dispatches it,
-// with their reason, and no request leaves.
-#[tokio::test]
-async fn a_request_the_provider_cannot_build_fails_at_dispatch_without_a_request() {
-    use crate::persistent_store::generation::preparation_tests::database;
-    let server = serve(Vec::new()).await;
-    let completions = format!("{}/v1/chat/completions", server.origin);
-    let fixture = format!("{}/fixture", server.origin);
-    let userinfo = server.origin.replacen("http://", "http://user:password@", 1);
-    let openai = |extra: Value| {
-        let mut data = database(&json!({"root":{"additionalParams":extra}}));
-        data["botPresets"][0]["aiModel"] = json!("reverse_proxy");
-        data["botPresets"][0]["forceReplaceUrl"] = json!(completions);
-        data
-    };
-    // A reverse proxy in the Anthropic format, whose model and format the bound preset owns.
-    let proxy = |extra: Value, url: &str, messages: Option<Value>| {
-        let mut patch = json!({
-            "root":{"aiModel":"ollama-hosted","customAPIFormat":0,"additionalParams":extra},
-            "preset":{"aiModel":"reverse_proxy","customAPIFormat":2,"forceReplaceUrl":url,"customProxyRequestModel":"synthetic-proxy-claude"},
-        });
-        if let Some(messages) = messages { patch["messages"] = messages; }
-        database(&patch)
-    };
-    let custom = |extra: Value, url: &str| proxy(extra, url, None);
-    let tool_history = proxy(json!([]), &fixture, Some(json!([{"role":"char","chatId":"m","data":"<tool_call>synthetic</tool_call>"},
-        {"role":"user","chatId":"u","data":"What happened?"}])));
-    let unsupported = |name: &str| failure("unsupported", Some(name), Some("request"));
-    let cases = [
-        ("openai prototype key", openai(json!([["constructor.x","true"]])), unsupported("additional-parameter-prototype-key")),
-        ("openai receiver", openai(json!([["model.x","true"]])), unsupported("additional-parameter-receiver")),
-        ("custom tool history", tool_history, unsupported("toolCallHistory")),
-        ("custom prototype key", custom(json!([["constructor.flag","true"]]), &fixture), unsupported("additional-parameter-prototype-key")),
-        ("custom receiver", custom(json!([["model.label","true"]]), &fixture), unsupported("additional-parameter-receiver")),
-        ("custom header name", custom(json!([["header::x-\u{e9}","text"]]), &fixture), unsupported("header-name-non-ascii")),
-        ("custom header token", custom(json!([["header::x invalid","text"]]), &fixture), failure("type", Some("header-name"), Some("request"))),
-        ("custom header value", custom(json!([["header::x-trace","first\nsecond"]]), &fixture), failure("type", Some("header-value"), Some("request"))),
-        ("custom header size", custom(json!([["header::x-trace", "a".repeat(64 * 1024)]]), &fixture), failure("limit", Some("request-header-bytes"), None)),
-        ("custom max tokens", custom(json!([["max_tokens", "json::{}"]]), &fixture), unsupported("max-tokens-form")),
-        ("custom thinking", custom(json!([["thinking.type","adaptive"]]), &fixture), unsupported("thinking")),
-        ("custom streaming", custom(json!([["stream","true"]]), &fixture), unsupported("useStreaming")),
-        ("custom tools", custom(json!([["tools", r#"json::[{"name":"synthetic"}]"#]]), &fixture), unsupported("tools")),
-        ("custom url", custom(json!([]), &format!("{userinfo}/")), unsupported("url-form")),
-    ];
-    let mut observed = Vec::new();
-    for (label, data, expected) in cases {
-        let mut harness = setup_database(data);
-        let ready = harness.ready().await;
-        let ticket = ready.ticket().clone();
-        let execution = finish(harness.execute(ready)).await;
-        observed.push((label, phase(&execution), harness.evidence(&ticket).failure, expected));
-    }
-    let mismatched: Vec<_> = observed.iter().filter(|(_, phase, failure, expected)| *phase != Phase::Failed || failure != expected).collect();
-    assert!(mismatched.is_empty(), "{mismatched:#?}");
-    assert!(server.requests().is_empty());
 }
 
 #[tokio::test]
@@ -3368,14 +3295,14 @@ async fn the_dispatch_claim_waits_within_its_bound_for_device_admission_a_render
 }
 
 #[tokio::test]
-async fn prompt_info_inside_chat_refuses_the_reservation_and_fails_a_run_it_was_enabled_for_later() {
+async fn prompt_info_inside_chat_is_refused_before_any_send_effect() {
     let server = serve(Vec::new()).await;
     let mut harness = setup(&server.origin, json!({"promptInfoInsideChat": true}), None);
     let (revision, root) = (harness.store.revision().unwrap(), harness.store.read_root(None).unwrap().value);
     assert!(matches!(service::reserve_ollama(&mut harness.store, &harness.intent),
         Err(GenerationError::Preparation(PreparationError::Unsupported(field))) if field == "promptInfoInsideChat"));
     assert_eq!((harness.store.revision().unwrap(), harness.store.read_root(None).unwrap().value), (revision, root));
-    // Enabled after reservation, it fails the run, which keeps the interaction count it committed first.
+    // Enabled after reservation, it is refused by the admission that precedes the interaction effect.
     let setting = |value: bool| WorkingSetCommit { root_mutations: Some(vec![RootMutation::Set { key: "promptInfoInsideChat".into(), value: json!(value) }]), ..Default::default() };
     harness.commit(setting(false));
     let ticket = harness.reserve();
@@ -3383,8 +3310,8 @@ async fn prompt_info_inside_chat_refuses_the_reservation_and_fails_a_run_it_was_
     let revision = harness.store.revision().unwrap();
     assert!(matches!(harness.prepare(&ticket).await.unwrap(),
         ReadyPreparation::Failed { error: PreparationError::Unsupported(field), status } if field == "promptInfoInsideChat" && status.phase == Phase::Failed));
-    assert_eq!(harness.store.revision().unwrap(), revision + 1);
-    assert!(harness.store.read_root(None).unwrap().value.get("statics").is_some());
+    assert_eq!(harness.store.revision().unwrap(), revision);
+    assert!(harness.store.read_root(None).unwrap().value.get("statics").is_none());
     assert_eq!(server.requests().len(), 0);
 }
 
@@ -5379,27 +5306,56 @@ async fn async_preparing_diagnostics_survive_store_access_acknowledgement_and_ta
     }
 }
 
-// A setting changed after the reservation that the route does not serve fails the run when it starts, which keeps
-// the interaction count it committed first and writes no variable.
 #[tokio::test]
-async fn async_preparing_a_setting_changed_after_the_reservation_fails_the_run_with_its_name() {
-    let server = serve(Vec::new()).await;
-    let mut harness = setup_database(owned_prefix_database(&server.origin, "set"));
-    let ticket = harness.reserve();
-    let before = harness.conversation();
-    harness.faults(vec![Some(Fault::After(Box::new(move |store| {
-        store.commit(&WorkingSetCommit { expected_revision: store.revision().unwrap(), root_mutations: Some(vec![RootMutation::Set {
-            key: "ttsAutoSpeech".into(), value: json!(true),
-        }]), ..Default::default() }).unwrap();
-    })))]);
-    let original = PreparationError::Unsupported("ttsAutoSpeech".into());
-    let ReadyPreparation::Failed { error, status } = prepared(harness.preparing(&ticket)).await.unwrap() else { panic!("the run must report the setting") };
-    assert_eq!((error, status.phase, status.preparation_error), (original.clone(), Phase::Failed, Some(original)));
-    let evidence = harness.store.generation_effects_evidence(&ticket).unwrap().unwrap();
-    assert_eq!(evidence.affected_unit_keys, [r#"["root","statics"]"#, r#"["character","character","lastInteraction"]"#]);
-    assert_eq!(harness.conversation(), before);
-    assert!(harness.store.generation_execution(&ticket).unwrap().is_none());
-    assert!(server.requests().is_empty());
+async fn async_preparing_real_early_normalization_error_keeps_original_failure_and_empty_prefix() {
+    for cut in ["success", "settlement", "acknowledgement"] {
+        let server = serve(Vec::new()).await;
+        let mut harness = setup_database(owned_prefix_database(&server.origin, "set"));
+        let ticket = harness.reserve();
+        let phase = format!("$.journal.records.\"{}\".phase", ticket.sequence.0);
+        let (revision, before) = (harness.store.revision().unwrap(), harness.conversation());
+        let change = Fault::After(Box::new(move |store| {
+            store.commit(&WorkingSetCommit { expected_revision: store.revision().unwrap(), root_mutations: Some(vec![RootMutation::Set {
+                key: "ttsAutoSpeech".into(), value: json!(true),
+            }]), ..Default::default() }).unwrap();
+        }));
+        let settlement = match cut {
+            "settlement" => Some(Fault::Before(Box::new(move |store| {
+                store.device_store().unwrap().connection().execute_batch(&format!(
+                    "CREATE TEMP TRIGGER deny_early_failure BEFORE UPDATE ON device_settings
+                     WHEN OLD.key='native-generation-journal-v1' AND json_extract(NEW.value,'{phase}')='failed'
+                     BEGIN SELECT RAISE(ABORT,'synthetic early failure settlement error'); END;"
+                )).unwrap();
+            }))),
+            "acknowledgement" => Some(Fault::LoseAcknowledgement),
+            _ => None,
+        };
+        harness.faults(vec![Some(change), settlement]);
+        let result = prepared(harness.preparing(&ticket)).await;
+        let original = PreparationError::Unsupported("ttsAutoSpeech".into());
+        if cut == "success" {
+            let ReadyPreparation::Failed { error, status } = result.unwrap() else { panic!("actual normalization admission must report the original input error") };
+            assert_eq!(error, original); assert_eq!(status.phase, Phase::Failed); assert_eq!(status.preparation_error, Some(original));
+        } else {
+            let failure = result.unwrap_err();
+            assert_eq!(failure.diagnostic, Some(original.clone()), "{cut}");
+            if cut == "settlement" { assert!(format!("{:?}", failure.source).contains("synthetic early failure settlement error")); }
+            else { assert!(matches!(failure.source, StoreError::Validation { .. })); }
+            if cut == "settlement" {
+                harness.access.store.lock().unwrap().device_store().unwrap().connection().execute_batch("DROP TRIGGER deny_early_failure").unwrap();
+                assert_eq!(service::resolve_owner(&mut harness.store, &ticket).unwrap().phase, Phase::Interrupted);
+            } else {
+                let status = service::resolve_owner(&mut harness.store, &ticket).unwrap();
+                assert_eq!(status.phase, Phase::Failed); assert_eq!(status.preparation_error, Some(original));
+            }
+        }
+        let evidence = harness.store.generation_effects_evidence(&ticket).unwrap().unwrap();
+        assert!(evidence.receipts.is_empty(), "no Interaction, HistoryIds or Variables was admitted");
+        assert_eq!(harness.store.revision().unwrap(), revision + 1, "{cut}");
+        assert_eq!(harness.conversation(), before, "{cut}");
+        assert!(harness.store.generation_execution(&ticket).unwrap().is_none());
+        assert!(server.requests().is_empty());
+    }
 }
 
 #[tokio::test]

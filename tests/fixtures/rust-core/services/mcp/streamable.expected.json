@@ -1,0 +1,5451 @@
+{
+  "schema": 1,
+  "generator": "benchmarks/rust-core-oracles/services-mcp.oracle.test.ts",
+  "fixtureSha256": "f289397c31ed668fe34dd08cc5cf5d74000b2e2c103ba03a51d1f18834ef37ab",
+  "tsSourceSha256": {
+    "src/ts/process/mcp/mcplib.ts": "4ed11c84026f457ecf216eed9c3a2a489b24cf0100f9dbccffe8c6b0ddee8863",
+    "src/ts/process/mcp/mcp.ts": "a5d0acd79e3ecf5d9b6303f5d5eb8eabe2bea8bf15bd7a000ea369259908bc06",
+    "src/ts/process/mcp/stdio.ts": "eef5863e2b83afc43e21f63fc94d425c19b1f84379f3fb7054f87aec14414128",
+    "src/ts/globalApi.svelte.ts": "035a378fac987ad12c9907b57b2f97a11551e0d14b604c42943212813a23437d",
+    "src/ts/network/tauriHttpStream.ts": "4733e3138406501526ecf908111544f621f74afbcbb1962b81f111350b853b49"
+  },
+  "node": "v24.12.0",
+  "unicode": "16.0",
+  "vitest": "4.1.11",
+  "cases": [
+    {
+      "id": "connect-json",
+      "result": {
+        "steps": [
+          {
+            "sent": [
+              {
+                "request": 1,
+                "method": "POST",
+                "url": "https://mcp.synthetic.test/mcp",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Accept",
+                    "application/json, text/event-stream"
+                  ]
+                ],
+                "body": "{\"jsonrpc\":\"2.0\",\"id\":\"00000002-0000-4000-8000-000000000002\",\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{},\"clientInfo\":{\"name\":\"RS-MCP-CLIENT\",\"version\":\"1.0.0\"}}}"
+              }
+            ]
+          },
+          {},
+          {},
+          {
+            "sent": [
+              {
+                "request": 2,
+                "method": "POST",
+                "url": "https://mcp.synthetic.test/mcp",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Accept",
+                    "application/json, text/event-stream"
+                  ],
+                  [
+                    "Mcp-Session-Id",
+                    "session-1"
+                  ]
+                ],
+                "body": "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}"
+              }
+            ]
+          },
+          {
+            "settled": [
+              {
+                "op": "c",
+                "value": {
+                  "protocolVersion": "2025-03-26",
+                  "capabilities": {
+                    "tools": {
+                      "listChanged": true
+                    }
+                  },
+                  "serverInfo": {
+                    "name": "Synthetic MCP",
+                    "version": "1.0.0"
+                  },
+                  "instructions": "Synthetic instructions."
+                }
+              }
+            ]
+          }
+        ],
+        "pending": [],
+        "uuids": 3
+      }
+    },
+    {
+      "id": "connect-twice-resolves-from-memory",
+      "result": {
+        "steps": [
+          {
+            "sent": [
+              {
+                "request": 1,
+                "method": "POST",
+                "url": "https://mcp.synthetic.test/mcp",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Accept",
+                    "application/json, text/event-stream"
+                  ]
+                ],
+                "body": "{\"jsonrpc\":\"2.0\",\"id\":\"00000002-0000-4000-8000-000000000002\",\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{},\"clientInfo\":{\"name\":\"RS-MCP-CLIENT\",\"version\":\"1.0.0\"}}}"
+              }
+            ]
+          },
+          {},
+          {},
+          {
+            "sent": [
+              {
+                "request": 2,
+                "method": "POST",
+                "url": "https://mcp.synthetic.test/mcp",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Accept",
+                    "application/json, text/event-stream"
+                  ]
+                ],
+                "body": "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}"
+              }
+            ]
+          },
+          {
+            "settled": [
+              {
+                "op": "c",
+                "value": {
+                  "protocolVersion": "2025-03-26",
+                  "capabilities": {
+                    "tools": {
+                      "listChanged": true
+                    }
+                  },
+                  "serverInfo": {
+                    "name": "Synthetic MCP",
+                    "version": "1.0.0"
+                  },
+                  "instructions": "Synthetic instructions."
+                }
+              }
+            ]
+          },
+          {
+            "settled": [
+              {
+                "op": "again",
+                "value": {
+                  "protocolVersion": "2025-03-26",
+                  "capabilities": {
+                    "tools": {
+                      "listChanged": true
+                    }
+                  },
+                  "serverInfo": {
+                    "name": "Synthetic MCP",
+                    "version": "1.0.0"
+                  },
+                  "instructions": "Synthetic instructions."
+                }
+              }
+            ]
+          }
+        ],
+        "pending": [],
+        "uuids": 3
+      }
+    },
+    {
+      "id": "connect-concurrent-sends-two-initializes",
+      "result": {
+        "steps": [
+          {
+            "sent": [
+              {
+                "request": 1,
+                "method": "POST",
+                "url": "https://mcp.synthetic.test/mcp",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Accept",
+                    "application/json, text/event-stream"
+                  ]
+                ],
+                "body": "{\"jsonrpc\":\"2.0\",\"id\":\"00000002-0000-4000-8000-000000000002\",\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{},\"clientInfo\":{\"name\":\"RS-MCP-CLIENT\",\"version\":\"1.0.0\"}}}"
+              }
+            ]
+          },
+          {
+            "sent": [
+              {
+                "request": 2,
+                "method": "POST",
+                "url": "https://mcp.synthetic.test/mcp",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Accept",
+                    "application/json, text/event-stream"
+                  ]
+                ],
+                "body": "{\"jsonrpc\":\"2.0\",\"id\":\"00000003-0000-4000-8000-000000000003\",\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{},\"clientInfo\":{\"name\":\"RS-MCP-CLIENT\",\"version\":\"1.0.0\"}}}"
+              }
+            ]
+          },
+          {},
+          {},
+          {
+            "sent": [
+              {
+                "request": 3,
+                "method": "POST",
+                "url": "https://mcp.synthetic.test/mcp",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Accept",
+                    "application/json, text/event-stream"
+                  ]
+                ],
+                "body": "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}"
+              }
+            ]
+          },
+          {
+            "settled": [
+              {
+                "op": "b",
+                "value": {
+                  "protocolVersion": "2025-03-26",
+                  "capabilities": {
+                    "tools": {
+                      "listChanged": true
+                    }
+                  },
+                  "serverInfo": {
+                    "name": "Second",
+                    "version": "2"
+                  },
+                  "instructions": "Synthetic instructions."
+                }
+              }
+            ]
+          },
+          {},
+          {},
+          {
+            "sent": [
+              {
+                "request": 4,
+                "method": "POST",
+                "url": "https://mcp.synthetic.test/mcp",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Accept",
+                    "application/json, text/event-stream"
+                  ]
+                ],
+                "body": "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}"
+              }
+            ]
+          },
+          {
+            "settled": [
+              {
+                "op": "a",
+                "value": {
+                  "protocolVersion": "2025-03-26",
+                  "capabilities": {
+                    "tools": {
+                      "listChanged": true
+                    }
+                  },
+                  "serverInfo": {
+                    "name": "Synthetic MCP",
+                    "version": "1.0.0"
+                  },
+                  "instructions": "Synthetic instructions."
+                }
+              }
+            ]
+          }
+        ],
+        "pending": [],
+        "uuids": 5
+      }
+    },
+    {
+      "id": "connect-concurrent-returns-latest-server-info",
+      "result": {
+        "steps": [
+          {
+            "sent": [
+              {
+                "request": 1,
+                "method": "POST",
+                "url": "https://mcp.synthetic.test/mcp",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Accept",
+                    "application/json, text/event-stream"
+                  ]
+                ],
+                "body": "{\"jsonrpc\":\"2.0\",\"id\":\"00000002-0000-4000-8000-000000000002\",\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{},\"clientInfo\":{\"name\":\"RS-MCP-CLIENT\",\"version\":\"1.0.0\"}}}"
+              }
+            ]
+          },
+          {
+            "sent": [
+              {
+                "request": 2,
+                "method": "POST",
+                "url": "https://mcp.synthetic.test/mcp",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Accept",
+                    "application/json, text/event-stream"
+                  ]
+                ],
+                "body": "{\"jsonrpc\":\"2.0\",\"id\":\"00000003-0000-4000-8000-000000000003\",\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{},\"clientInfo\":{\"name\":\"RS-MCP-CLIENT\",\"version\":\"1.0.0\"}}}"
+              }
+            ]
+          },
+          {},
+          {},
+          {
+            "sent": [
+              {
+                "request": 3,
+                "method": "POST",
+                "url": "https://mcp.synthetic.test/mcp",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Accept",
+                    "application/json, text/event-stream"
+                  ]
+                ],
+                "body": "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}"
+              }
+            ]
+          },
+          {},
+          {},
+          {
+            "sent": [
+              {
+                "request": 4,
+                "method": "POST",
+                "url": "https://mcp.synthetic.test/mcp",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Accept",
+                    "application/json, text/event-stream"
+                  ]
+                ],
+                "body": "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}"
+              }
+            ]
+          },
+          {
+            "settled": [
+              {
+                "op": "a",
+                "value": {
+                  "protocolVersion": "2025-03-26",
+                  "capabilities": {
+                    "tools": {
+                      "listChanged": true
+                    }
+                  },
+                  "serverInfo": {
+                    "name": "Second",
+                    "version": "2"
+                  },
+                  "instructions": "Synthetic instructions."
+                }
+              }
+            ]
+          },
+          {
+            "settled": [
+              {
+                "op": "b",
+                "value": {
+                  "protocolVersion": "2025-03-26",
+                  "capabilities": {
+                    "tools": {
+                      "listChanged": true
+                    }
+                  },
+                  "serverInfo": {
+                    "name": "Second",
+                    "version": "2"
+                  },
+                  "instructions": "Synthetic instructions."
+                }
+              }
+            ]
+          }
+        ],
+        "pending": [],
+        "uuids": 5
+      }
+    },
+    {
+      "id": "connect-without-server-info-fails",
+      "result": {
+        "steps": [
+          {
+            "sent": [
+              {
+                "request": 1,
+                "method": "POST",
+                "url": "https://mcp.synthetic.test/mcp",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Accept",
+                    "application/json, text/event-stream"
+                  ]
+                ],
+                "body": "{\"jsonrpc\":\"2.0\",\"id\":\"00000002-0000-4000-8000-000000000002\",\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{},\"clientInfo\":{\"name\":\"RS-MCP-CLIENT\",\"version\":\"1.0.0\"}}}"
+              }
+            ]
+          },
+          {},
+          {},
+          {
+            "settled": [
+              {
+                "op": "c",
+                "thrown": "MCP Handshake Failed"
+              }
+            ]
+          }
+        ],
+        "pending": [],
+        "uuids": 2
+      }
+    },
+    {
+      "id": "connect-rpc-error-fails",
+      "result": {
+        "steps": [
+          {
+            "sent": [
+              {
+                "request": 1,
+                "method": "POST",
+                "url": "https://mcp.synthetic.test/mcp",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Accept",
+                    "application/json, text/event-stream"
+                  ]
+                ],
+                "body": "{\"jsonrpc\":\"2.0\",\"id\":\"00000002-0000-4000-8000-000000000002\",\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{},\"clientInfo\":{\"name\":\"RS-MCP-CLIENT\",\"version\":\"1.0.0\"}}}"
+              }
+            ]
+          },
+          {},
+          {},
+          {
+            "settled": [
+              {
+                "op": "c",
+                "thrown": "MCP Handshake Failed"
+              }
+            ]
+          }
+        ],
+        "pending": [],
+        "uuids": 2
+      }
+    },
+    {
+      "id": "connect-fetch-throws",
+      "result": {
+        "steps": [
+          {
+            "sent": [
+              {
+                "request": 1,
+                "method": "POST",
+                "url": "https://mcp.synthetic.test/mcp",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Accept",
+                    "application/json, text/event-stream"
+                  ]
+                ],
+                "body": "{\"jsonrpc\":\"2.0\",\"id\":\"00000002-0000-4000-8000-000000000002\",\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{},\"clientInfo\":{\"name\":\"RS-MCP-CLIENT\",\"version\":\"1.0.0\"}}}"
+              }
+            ]
+          },
+          {
+            "settled": [
+              {
+                "op": "c",
+                "thrown": "MCP Handshake Failed"
+              }
+            ]
+          }
+        ],
+        "pending": [],
+        "uuids": 2
+      }
+    },
+    {
+      "id": "connect-body-not-json",
+      "result": {
+        "steps": [
+          {
+            "sent": [
+              {
+                "request": 1,
+                "method": "POST",
+                "url": "https://mcp.synthetic.test/mcp",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Accept",
+                    "application/json, text/event-stream"
+                  ]
+                ],
+                "body": "{\"jsonrpc\":\"2.0\",\"id\":\"00000002-0000-4000-8000-000000000002\",\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{},\"clientInfo\":{\"name\":\"RS-MCP-CLIENT\",\"version\":\"1.0.0\"}}}"
+              }
+            ]
+          },
+          {},
+          {},
+          {
+            "settled": [
+              {
+                "op": "c",
+                "thrown": "MCP Handshake Failed"
+              }
+            ]
+          }
+        ],
+        "pending": [],
+        "uuids": 2
+      }
+    },
+    {
+      "id": "connect-body-read-fails",
+      "result": {
+        "steps": [
+          {
+            "sent": [
+              {
+                "request": 1,
+                "method": "POST",
+                "url": "https://mcp.synthetic.test/mcp",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Accept",
+                    "application/json, text/event-stream"
+                  ]
+                ],
+                "body": "{\"jsonrpc\":\"2.0\",\"id\":\"00000002-0000-4000-8000-000000000002\",\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{},\"clientInfo\":{\"name\":\"RS-MCP-CLIENT\",\"version\":\"1.0.0\"}}}"
+              }
+            ]
+          },
+          {},
+          {},
+          {
+            "settled": [
+              {
+                "op": "c",
+                "thrown": "MCP Handshake Failed"
+              }
+            ]
+          }
+        ],
+        "pending": [],
+        "uuids": 2
+      }
+    },
+    {
+      "id": "connect-content-type-text",
+      "result": {
+        "steps": [
+          {
+            "sent": [
+              {
+                "request": 1,
+                "method": "POST",
+                "url": "https://mcp.synthetic.test/mcp",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Accept",
+                    "application/json, text/event-stream"
+                  ]
+                ],
+                "body": "{\"jsonrpc\":\"2.0\",\"id\":\"00000002-0000-4000-8000-000000000002\",\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{},\"clientInfo\":{\"name\":\"RS-MCP-CLIENT\",\"version\":\"1.0.0\"}}}"
+              }
+            ]
+          },
+          {
+            "settled": [
+              {
+                "op": "c",
+                "thrown": "MCP Handshake Failed"
+              }
+            ]
+          }
+        ],
+        "pending": [],
+        "uuids": 2
+      }
+    },
+    {
+      "id": "connect-content-type-is-case-sensitive",
+      "result": {
+        "steps": [
+          {
+            "sent": [
+              {
+                "request": 1,
+                "method": "POST",
+                "url": "https://mcp.synthetic.test/mcp",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Accept",
+                    "application/json, text/event-stream"
+                  ]
+                ],
+                "body": "{\"jsonrpc\":\"2.0\",\"id\":\"00000002-0000-4000-8000-000000000002\",\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{},\"clientInfo\":{\"name\":\"RS-MCP-CLIENT\",\"version\":\"1.0.0\"}}}"
+              }
+            ]
+          },
+          {
+            "settled": [
+              {
+                "op": "c",
+                "thrown": "MCP Handshake Failed"
+              }
+            ]
+          }
+        ],
+        "pending": [],
+        "uuids": 2
+      }
+    },
+    {
+      "id": "connect-content-type-with-charset",
+      "result": {
+        "steps": [
+          {
+            "sent": [
+              {
+                "request": 1,
+                "method": "POST",
+                "url": "https://mcp.synthetic.test/mcp",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Accept",
+                    "application/json, text/event-stream"
+                  ]
+                ],
+                "body": "{\"jsonrpc\":\"2.0\",\"id\":\"00000002-0000-4000-8000-000000000002\",\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{},\"clientInfo\":{\"name\":\"RS-MCP-CLIENT\",\"version\":\"1.0.0\"}}}"
+              }
+            ]
+          },
+          {},
+          {},
+          {
+            "sent": [
+              {
+                "request": 2,
+                "method": "POST",
+                "url": "https://mcp.synthetic.test/mcp",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Accept",
+                    "application/json, text/event-stream"
+                  ],
+                  [
+                    "Mcp-Session-Id",
+                    "session-2"
+                  ]
+                ],
+                "body": "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}"
+              }
+            ]
+          },
+          {
+            "settled": [
+              {
+                "op": "c",
+                "value": {
+                  "protocolVersion": "2025-03-26",
+                  "capabilities": {
+                    "tools": {
+                      "listChanged": true
+                    }
+                  },
+                  "serverInfo": {
+                    "name": "Synthetic MCP",
+                    "version": "1.0.0"
+                  },
+                  "instructions": "Synthetic instructions."
+                }
+              }
+            ]
+          }
+        ],
+        "pending": [],
+        "uuids": 3
+      }
+    },
+    {
+      "id": "connect-session-from-event-stream-ignored",
+      "result": {
+        "steps": [
+          {
+            "sent": [
+              {
+                "request": 1,
+                "method": "POST",
+                "url": "https://mcp.synthetic.test/mcp",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Accept",
+                    "application/json, text/event-stream"
+                  ]
+                ],
+                "body": "{\"jsonrpc\":\"2.0\",\"id\":\"00000002-0000-4000-8000-000000000002\",\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{},\"clientInfo\":{\"name\":\"RS-MCP-CLIENT\",\"version\":\"1.0.0\"}}}"
+              }
+            ]
+          },
+          {},
+          {
+            "sent": [
+              {
+                "request": 2,
+                "method": "POST",
+                "url": "https://mcp.synthetic.test/mcp",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Accept",
+                    "application/json, text/event-stream"
+                  ]
+                ],
+                "body": "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}"
+              }
+            ]
+          },
+          {
+            "settled": [
+              {
+                "op": "c",
+                "value": {
+                  "protocolVersion": "2025-03-26",
+                  "capabilities": {
+                    "tools": {
+                      "listChanged": true
+                    }
+                  },
+                  "serverInfo": {
+                    "name": "Synthetic MCP",
+                    "version": "1.0.0"
+                  },
+                  "instructions": "Synthetic instructions."
+                }
+              }
+            ]
+          }
+        ],
+        "pending": [],
+        "uuids": 3
+      }
+    },
+    {
+      "id": "connect-body-split-in-utf8-with-bom",
+      "result": {
+        "steps": [
+          {
+            "sent": [
+              {
+                "request": 1,
+                "method": "POST",
+                "url": "https://mcp.synthetic.test/mcp",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Accept",
+                    "application/json, text/event-stream"
+                  ]
+                ],
+                "body": "{\"jsonrpc\":\"2.0\",\"id\":\"00000002-0000-4000-8000-000000000002\",\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{},\"clientInfo\":{\"name\":\"RS-MCP-CLIENT\",\"version\":\"1.0.0\"}}}"
+              }
+            ]
+          },
+          {},
+          {},
+          {},
+          {},
+          {
+            "sent": [
+              {
+                "request": 2,
+                "method": "POST",
+                "url": "https://mcp.synthetic.test/mcp",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Accept",
+                    "application/json, text/event-stream"
+                  ]
+                ],
+                "body": "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}"
+              }
+            ]
+          },
+          {
+            "settled": [
+              {
+                "op": "c",
+                "value": {
+                  "protocolVersion": "2025-03-26",
+                  "capabilities": {
+                    "tools": {
+                      "listChanged": true
+                    }
+                  },
+                  "serverInfo": {
+                    "name": "합성 서버 😀",
+                    "version": "1"
+                  },
+                  "instructions": "Synthetic instructions."
+                }
+              }
+            ]
+          }
+        ],
+        "pending": [],
+        "uuids": 3
+      }
+    },
+    {
+      "id": "connect-unsupported-protocol-version",
+      "result": {
+        "steps": [
+          {
+            "sent": [
+              {
+                "request": 1,
+                "method": "POST",
+                "url": "https://mcp.synthetic.test/mcp",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Accept",
+                    "application/json, text/event-stream"
+                  ]
+                ],
+                "body": "{\"jsonrpc\":\"2.0\",\"id\":\"00000002-0000-4000-8000-000000000002\",\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{},\"clientInfo\":{\"name\":\"RS-MCP-CLIENT\",\"version\":\"1.0.0\"}}}"
+              }
+            ]
+          },
+          {},
+          {},
+          {
+            "sent": [
+              {
+                "request": 2,
+                "method": "POST",
+                "url": "https://mcp.synthetic.test/mcp",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Accept",
+                    "application/json, text/event-stream"
+                  ]
+                ],
+                "body": "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}"
+              }
+            ]
+          },
+          {
+            "settled": [
+              {
+                "op": "c",
+                "value": {
+                  "protocolVersion": "2099-01-01",
+                  "capabilities": {
+                    "tools": {
+                      "listChanged": true
+                    }
+                  },
+                  "serverInfo": {
+                    "name": "Synthetic MCP",
+                    "version": "1.0.0"
+                  },
+                  "instructions": "Synthetic instructions."
+                }
+              }
+            ]
+          }
+        ],
+        "pending": [],
+        "uuids": 3
+      }
+    },
+    {
+      "id": "connect-initialized-answered-as-event-stream",
+      "result": {
+        "steps": [
+          {
+            "sent": [
+              {
+                "request": 1,
+                "method": "POST",
+                "url": "https://mcp.synthetic.test/mcp",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Accept",
+                    "application/json, text/event-stream"
+                  ]
+                ],
+                "body": "{\"jsonrpc\":\"2.0\",\"id\":\"00000002-0000-4000-8000-000000000002\",\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{},\"clientInfo\":{\"name\":\"RS-MCP-CLIENT\",\"version\":\"1.0.0\"}}}"
+              }
+            ]
+          },
+          {},
+          {},
+          {
+            "sent": [
+              {
+                "request": 2,
+                "method": "POST",
+                "url": "https://mcp.synthetic.test/mcp",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Accept",
+                    "application/json, text/event-stream"
+                  ]
+                ],
+                "body": "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}"
+              }
+            ]
+          },
+          {},
+          {},
+          {
+            "settled": [
+              {
+                "op": "c",
+                "value": {
+                  "protocolVersion": "2025-03-26",
+                  "capabilities": {
+                    "tools": {
+                      "listChanged": true
+                    }
+                  },
+                  "serverInfo": {
+                    "name": "Synthetic MCP",
+                    "version": "1.0.0"
+                  },
+                  "instructions": "Synthetic instructions."
+                }
+              }
+            ]
+          }
+        ],
+        "pending": [],
+        "uuids": 3
+      }
+    },
+    {
+      "id": "connect-initialized-event-stream-ends-quietly",
+      "result": {
+        "steps": [
+          {
+            "sent": [
+              {
+                "request": 1,
+                "method": "POST",
+                "url": "https://mcp.synthetic.test/mcp",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Accept",
+                    "application/json, text/event-stream"
+                  ]
+                ],
+                "body": "{\"jsonrpc\":\"2.0\",\"id\":\"00000002-0000-4000-8000-000000000002\",\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{},\"clientInfo\":{\"name\":\"RS-MCP-CLIENT\",\"version\":\"1.0.0\"}}}"
+              }
+            ]
+          },
+          {},
+          {},
+          {
+            "sent": [
+              {
+                "request": 2,
+                "method": "POST",
+                "url": "https://mcp.synthetic.test/mcp",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Accept",
+                    "application/json, text/event-stream"
+                  ]
+                ],
+                "body": "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}"
+              }
+            ]
+          },
+          {},
+          {},
+          {}
+        ],
+        "pending": [
+          "c"
+        ],
+        "uuids": 3
+      }
+    },
+    {
+      "id": "list-tools-connects-first",
+      "result": {
+        "steps": [
+          {
+            "sent": [
+              {
+                "request": 1,
+                "method": "POST",
+                "url": "https://mcp.synthetic.test/mcp",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Accept",
+                    "application/json, text/event-stream"
+                  ]
+                ],
+                "body": "{\"jsonrpc\":\"2.0\",\"id\":\"00000002-0000-4000-8000-000000000002\",\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{},\"clientInfo\":{\"name\":\"RS-MCP-CLIENT\",\"version\":\"1.0.0\"}}}"
+              }
+            ]
+          },
+          {},
+          {},
+          {
+            "sent": [
+              {
+                "request": 2,
+                "method": "POST",
+                "url": "https://mcp.synthetic.test/mcp",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Accept",
+                    "application/json, text/event-stream"
+                  ]
+                ],
+                "body": "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}"
+              }
+            ]
+          },
+          {
+            "sent": [
+              {
+                "request": 3,
+                "method": "POST",
+                "url": "https://mcp.synthetic.test/mcp",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Accept",
+                    "application/json, text/event-stream"
+                  ]
+                ],
+                "body": "{\"jsonrpc\":\"2.0\",\"id\":\"00000004-0000-4000-8000-000000000004\",\"method\":\"tools/list\",\"params\":{}}"
+              }
+            ]
+          },
+          {},
+          {},
+          {
+            "settled": [
+              {
+                "op": "l",
+                "value": [
+                  {
+                    "name": "echo",
+                    "description": "Echoes text.",
+                    "inputSchema": {
+                      "type": "object",
+                      "properties": {
+                        "text": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "text"
+                      ]
+                    }
+                  }
+                ]
+              }
+            ]
+          }
+        ],
+        "pending": [],
+        "uuids": 4
+      }
+    },
+    {
+      "id": "list-tools-follows-cursors",
+      "result": {
+        "steps": [
+          {
+            "sent": [
+              {
+                "request": 1,
+                "method": "POST",
+                "url": "https://mcp.synthetic.test/mcp",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Accept",
+                    "application/json, text/event-stream"
+                  ]
+                ],
+                "body": "{\"jsonrpc\":\"2.0\",\"id\":\"00000002-0000-4000-8000-000000000002\",\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{},\"clientInfo\":{\"name\":\"RS-MCP-CLIENT\",\"version\":\"1.0.0\"}}}"
+              }
+            ]
+          },
+          {},
+          {},
+          {
+            "sent": [
+              {
+                "request": 2,
+                "method": "POST",
+                "url": "https://mcp.synthetic.test/mcp",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Accept",
+                    "application/json, text/event-stream"
+                  ]
+                ],
+                "body": "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}"
+              }
+            ]
+          },
+          {
+            "settled": [
+              {
+                "op": "c",
+                "value": {
+                  "protocolVersion": "2025-03-26",
+                  "capabilities": {
+                    "tools": {
+                      "listChanged": true
+                    }
+                  },
+                  "serverInfo": {
+                    "name": "Synthetic MCP",
+                    "version": "1.0.0"
+                  },
+                  "instructions": "Synthetic instructions."
+                }
+              }
+            ]
+          },
+          {
+            "sent": [
+              {
+                "request": 3,
+                "method": "POST",
+                "url": "https://mcp.synthetic.test/mcp",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Accept",
+                    "application/json, text/event-stream"
+                  ]
+                ],
+                "body": "{\"jsonrpc\":\"2.0\",\"id\":\"00000004-0000-4000-8000-000000000004\",\"method\":\"tools/list\",\"params\":{}}"
+              }
+            ]
+          },
+          {},
+          {},
+          {
+            "sent": [
+              {
+                "request": 4,
+                "method": "POST",
+                "url": "https://mcp.synthetic.test/mcp",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Accept",
+                    "application/json, text/event-stream"
+                  ]
+                ],
+                "body": "{\"jsonrpc\":\"2.0\",\"id\":\"00000005-0000-4000-8000-000000000005\",\"method\":\"tools/list\",\"params\":{\"cursor\":\"page-2\"}}"
+              }
+            ]
+          },
+          {},
+          {},
+          {
+            "settled": [
+              {
+                "op": "l",
+                "value": [
+                  {
+                    "name": "echo",
+                    "description": "Echoes text.",
+                    "inputSchema": {
+                      "type": "object",
+                      "properties": {
+                        "text": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "text"
+                      ]
+                    }
+                  },
+                  {
+                    "name": "shout",
+                    "description": "Upper-cases text.",
+                    "inputSchema": {
+                      "type": "object",
+                      "properties": {
+                        "text": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "text"
+                      ]
+                    }
+                  }
+                ]
+              }
+            ]
+          }
+        ],
+        "pending": [],
+        "uuids": 5
+      }
+    },
+    {
+      "id": "list-tools-cached-after-first-list",
+      "result": {
+        "steps": [
+          {
+            "sent": [
+              {
+                "request": 1,
+                "method": "POST",
+                "url": "https://mcp.synthetic.test/mcp",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Accept",
+                    "application/json, text/event-stream"
+                  ]
+                ],
+                "body": "{\"jsonrpc\":\"2.0\",\"id\":\"00000002-0000-4000-8000-000000000002\",\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{},\"clientInfo\":{\"name\":\"RS-MCP-CLIENT\",\"version\":\"1.0.0\"}}}"
+              }
+            ]
+          },
+          {},
+          {},
+          {
+            "sent": [
+              {
+                "request": 2,
+                "method": "POST",
+                "url": "https://mcp.synthetic.test/mcp",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Accept",
+                    "application/json, text/event-stream"
+                  ]
+                ],
+                "body": "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}"
+              }
+            ]
+          },
+          {
+            "settled": [
+              {
+                "op": "c",
+                "value": {
+                  "protocolVersion": "2025-03-26",
+                  "capabilities": {
+                    "tools": {
+                      "listChanged": true
+                    }
+                  },
+                  "serverInfo": {
+                    "name": "Synthetic MCP",
+                    "version": "1.0.0"
+                  },
+                  "instructions": "Synthetic instructions."
+                }
+              }
+            ]
+          },
+          {
+            "sent": [
+              {
+                "request": 3,
+                "method": "POST",
+                "url": "https://mcp.synthetic.test/mcp",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Accept",
+                    "application/json, text/event-stream"
+                  ]
+                ],
+                "body": "{\"jsonrpc\":\"2.0\",\"id\":\"00000004-0000-4000-8000-000000000004\",\"method\":\"tools/list\",\"params\":{}}"
+              }
+            ]
+          },
+          {},
+          {},
+          {
+            "settled": [
+              {
+                "op": "l",
+                "value": [
+                  {
+                    "name": "echo",
+                    "description": "Echoes text.",
+                    "inputSchema": {
+                      "type": "object",
+                      "properties": {
+                        "text": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "text"
+                      ]
+                    }
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "settled": [
+              {
+                "op": "again",
+                "value": [
+                  {
+                    "name": "echo",
+                    "description": "Echoes text.",
+                    "inputSchema": {
+                      "type": "object",
+                      "properties": {
+                        "text": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "text"
+                      ]
+                    }
+                  }
+                ]
+              }
+            ]
+          }
+        ],
+        "pending": [],
+        "uuids": 4
+      }
+    },
+    {
+      "id": "list-tools-empty-list-not-cached",
+      "result": {
+        "steps": [
+          {
+            "sent": [
+              {
+                "request": 1,
+                "method": "POST",
+                "url": "https://mcp.synthetic.test/mcp",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Accept",
+                    "application/json, text/event-stream"
+                  ]
+                ],
+                "body": "{\"jsonrpc\":\"2.0\",\"id\":\"00000002-0000-4000-8000-000000000002\",\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{},\"clientInfo\":{\"name\":\"RS-MCP-CLIENT\",\"version\":\"1.0.0\"}}}"
+              }
+            ]
+          },
+          {},
+          {},
+          {
+            "sent": [
+              {
+                "request": 2,
+                "method": "POST",
+                "url": "https://mcp.synthetic.test/mcp",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Accept",
+                    "application/json, text/event-stream"
+                  ]
+                ],
+                "body": "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}"
+              }
+            ]
+          },
+          {
+            "settled": [
+              {
+                "op": "c",
+                "value": {
+                  "protocolVersion": "2025-03-26",
+                  "capabilities": {
+                    "tools": {
+                      "listChanged": true
+                    }
+                  },
+                  "serverInfo": {
+                    "name": "Synthetic MCP",
+                    "version": "1.0.0"
+                  },
+                  "instructions": "Synthetic instructions."
+                }
+              }
+            ]
+          },
+          {
+            "sent": [
+              {
+                "request": 3,
+                "method": "POST",
+                "url": "https://mcp.synthetic.test/mcp",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Accept",
+                    "application/json, text/event-stream"
+                  ]
+                ],
+                "body": "{\"jsonrpc\":\"2.0\",\"id\":\"00000004-0000-4000-8000-000000000004\",\"method\":\"tools/list\",\"params\":{}}"
+              }
+            ]
+          },
+          {},
+          {},
+          {
+            "settled": [
+              {
+                "op": "l",
+                "value": []
+              }
+            ]
+          },
+          {
+            "sent": [
+              {
+                "request": 4,
+                "method": "POST",
+                "url": "https://mcp.synthetic.test/mcp",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Accept",
+                    "application/json, text/event-stream"
+                  ]
+                ],
+                "body": "{\"jsonrpc\":\"2.0\",\"id\":\"00000005-0000-4000-8000-000000000005\",\"method\":\"tools/list\",\"params\":{}}"
+              }
+            ]
+          },
+          {},
+          {},
+          {
+            "settled": [
+              {
+                "op": "again",
+                "value": [
+                  {
+                    "name": "shout",
+                    "description": "Upper-cases text.",
+                    "inputSchema": {
+                      "type": "object",
+                      "properties": {
+                        "text": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "text"
+                      ]
+                    }
+                  }
+                ]
+              }
+            ]
+          }
+        ],
+        "pending": [],
+        "uuids": 5
+      }
+    },
+    {
+      "id": "list-tools-without-capability",
+      "result": {
+        "steps": [
+          {
+            "sent": [
+              {
+                "request": 1,
+                "method": "POST",
+                "url": "https://mcp.synthetic.test/mcp",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Accept",
+                    "application/json, text/event-stream"
+                  ]
+                ],
+                "body": "{\"jsonrpc\":\"2.0\",\"id\":\"00000002-0000-4000-8000-000000000002\",\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{},\"clientInfo\":{\"name\":\"RS-MCP-CLIENT\",\"version\":\"1.0.0\"}}}"
+              }
+            ]
+          },
+          {},
+          {},
+          {
+            "sent": [
+              {
+                "request": 2,
+                "method": "POST",
+                "url": "https://mcp.synthetic.test/mcp",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Accept",
+                    "application/json, text/event-stream"
+                  ]
+                ],
+                "body": "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}"
+              }
+            ]
+          },
+          {
+            "settled": [
+              {
+                "op": "c",
+                "value": {
+                  "protocolVersion": "2025-03-26",
+                  "capabilities": {
+                    "prompts": {}
+                  },
+                  "serverInfo": {
+                    "name": "Synthetic MCP",
+                    "version": "1.0.0"
+                  },
+                  "instructions": "Synthetic instructions."
+                }
+              }
+            ]
+          },
+          {
+            "settled": [
+              {
+                "op": "l",
+                "value": []
+              }
+            ]
+          }
+        ],
+        "pending": [],
+        "uuids": 3
+      }
+    },
+    {
+      "id": "list-tools-error-ends-list",
+      "result": {
+        "steps": [
+          {
+            "sent": [
+              {
+                "request": 1,
+                "method": "POST",
+                "url": "https://mcp.synthetic.test/mcp",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Accept",
+                    "application/json, text/event-stream"
+                  ]
+                ],
+                "body": "{\"jsonrpc\":\"2.0\",\"id\":\"00000002-0000-4000-8000-000000000002\",\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{},\"clientInfo\":{\"name\":\"RS-MCP-CLIENT\",\"version\":\"1.0.0\"}}}"
+              }
+            ]
+          },
+          {},
+          {},
+          {
+            "sent": [
+              {
+                "request": 2,
+                "method": "POST",
+                "url": "https://mcp.synthetic.test/mcp",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Accept",
+                    "application/json, text/event-stream"
+                  ]
+                ],
+                "body": "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}"
+              }
+            ]
+          },
+          {
+            "settled": [
+              {
+                "op": "c",
+                "value": {
+                  "protocolVersion": "2025-03-26",
+                  "capabilities": {
+                    "tools": {
+                      "listChanged": true
+                    }
+                  },
+                  "serverInfo": {
+                    "name": "Synthetic MCP",
+                    "version": "1.0.0"
+                  },
+                  "instructions": "Synthetic instructions."
+                }
+              }
+            ]
+          },
+          {
+            "sent": [
+              {
+                "request": 3,
+                "method": "POST",
+                "url": "https://mcp.synthetic.test/mcp",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Accept",
+                    "application/json, text/event-stream"
+                  ]
+                ],
+                "body": "{\"jsonrpc\":\"2.0\",\"id\":\"00000004-0000-4000-8000-000000000004\",\"method\":\"tools/list\",\"params\":{}}"
+              }
+            ]
+          },
+          {},
+          {},
+          {
+            "sent": [
+              {
+                "request": 4,
+                "method": "POST",
+                "url": "https://mcp.synthetic.test/mcp",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Accept",
+                    "application/json, text/event-stream"
+                  ]
+                ],
+                "body": "{\"jsonrpc\":\"2.0\",\"id\":\"00000005-0000-4000-8000-000000000005\",\"method\":\"tools/list\",\"params\":{\"cursor\":\"page-2\"}}"
+              }
+            ]
+          },
+          {},
+          {},
+          {
+            "settled": [
+              {
+                "op": "l",
+                "value": [
+                  {
+                    "name": "echo",
+                    "description": "Echoes text.",
+                    "inputSchema": {
+                      "type": "object",
+                      "properties": {
+                        "text": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "text"
+                      ]
+                    }
+                  }
+                ]
+              }
+            ]
+          }
+        ],
+        "pending": [],
+        "uuids": 5
+      }
+    },
+    {
+      "id": "list-tools-string-spreads-code-points",
+      "result": {
+        "steps": [
+          {
+            "sent": [
+              {
+                "request": 1,
+                "method": "POST",
+                "url": "https://mcp.synthetic.test/mcp",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Accept",
+                    "application/json, text/event-stream"
+                  ]
+                ],
+                "body": "{\"jsonrpc\":\"2.0\",\"id\":\"00000002-0000-4000-8000-000000000002\",\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{},\"clientInfo\":{\"name\":\"RS-MCP-CLIENT\",\"version\":\"1.0.0\"}}}"
+              }
+            ]
+          },
+          {},
+          {},
+          {
+            "sent": [
+              {
+                "request": 2,
+                "method": "POST",
+                "url": "https://mcp.synthetic.test/mcp",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Accept",
+                    "application/json, text/event-stream"
+                  ]
+                ],
+                "body": "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}"
+              }
+            ]
+          },
+          {
+            "settled": [
+              {
+                "op": "c",
+                "value": {
+                  "protocolVersion": "2025-03-26",
+                  "capabilities": {
+                    "tools": {
+                      "listChanged": true
+                    }
+                  },
+                  "serverInfo": {
+                    "name": "Synthetic MCP",
+                    "version": "1.0.0"
+                  },
+                  "instructions": "Synthetic instructions."
+                }
+              }
+            ]
+          },
+          {
+            "sent": [
+              {
+                "request": 3,
+                "method": "POST",
+                "url": "https://mcp.synthetic.test/mcp",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Accept",
+                    "application/json, text/event-stream"
+                  ]
+                ],
+                "body": "{\"jsonrpc\":\"2.0\",\"id\":\"00000004-0000-4000-8000-000000000004\",\"method\":\"tools/list\",\"params\":{}}"
+              }
+            ]
+          },
+          {},
+          {},
+          {
+            "settled": [
+              {
+                "op": "l",
+                "value": [
+                  "a",
+                  "😀"
+                ]
+              }
+            ]
+          }
+        ],
+        "pending": [],
+        "uuids": 4
+      }
+    },
+    {
+      "id": "list-tools-object-not-iterable",
+      "result": {
+        "steps": [
+          {
+            "sent": [
+              {
+                "request": 1,
+                "method": "POST",
+                "url": "https://mcp.synthetic.test/mcp",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Accept",
+                    "application/json, text/event-stream"
+                  ]
+                ],
+                "body": "{\"jsonrpc\":\"2.0\",\"id\":\"00000002-0000-4000-8000-000000000002\",\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{},\"clientInfo\":{\"name\":\"RS-MCP-CLIENT\",\"version\":\"1.0.0\"}}}"
+              }
+            ]
+          },
+          {},
+          {},
+          {
+            "sent": [
+              {
+                "request": 2,
+                "method": "POST",
+                "url": "https://mcp.synthetic.test/mcp",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Accept",
+                    "application/json, text/event-stream"
+                  ]
+                ],
+                "body": "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}"
+              }
+            ]
+          },
+          {
+            "settled": [
+              {
+                "op": "c",
+                "value": {
+                  "protocolVersion": "2025-03-26",
+                  "capabilities": {
+                    "tools": {
+                      "listChanged": true
+                    }
+                  },
+                  "serverInfo": {
+                    "name": "Synthetic MCP",
+                    "version": "1.0.0"
+                  },
+                  "instructions": "Synthetic instructions."
+                }
+              }
+            ]
+          },
+          {
+            "sent": [
+              {
+                "request": 3,
+                "method": "POST",
+                "url": "https://mcp.synthetic.test/mcp",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Accept",
+                    "application/json, text/event-stream"
+                  ]
+                ],
+                "body": "{\"jsonrpc\":\"2.0\",\"id\":\"00000004-0000-4000-8000-000000000004\",\"method\":\"tools/list\",\"params\":{}}"
+              }
+            ]
+          },
+          {},
+          {},
+          {
+            "settled": [
+              {
+                "op": "l",
+                "thrown": "TypeError: Spread syntax requires ...iterable[Symbol.iterator] to be a function"
+              }
+            ]
+          }
+        ],
+        "pending": [],
+        "uuids": 4
+      }
+    },
+    {
+      "id": "list-tools-null-body",
+      "result": {
+        "steps": [
+          {
+            "sent": [
+              {
+                "request": 1,
+                "method": "POST",
+                "url": "https://mcp.synthetic.test/mcp",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Accept",
+                    "application/json, text/event-stream"
+                  ]
+                ],
+                "body": "{\"jsonrpc\":\"2.0\",\"id\":\"00000002-0000-4000-8000-000000000002\",\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{},\"clientInfo\":{\"name\":\"RS-MCP-CLIENT\",\"version\":\"1.0.0\"}}}"
+              }
+            ]
+          },
+          {},
+          {},
+          {
+            "sent": [
+              {
+                "request": 2,
+                "method": "POST",
+                "url": "https://mcp.synthetic.test/mcp",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Accept",
+                    "application/json, text/event-stream"
+                  ]
+                ],
+                "body": "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}"
+              }
+            ]
+          },
+          {
+            "settled": [
+              {
+                "op": "c",
+                "value": {
+                  "protocolVersion": "2025-03-26",
+                  "capabilities": {
+                    "tools": {
+                      "listChanged": true
+                    }
+                  },
+                  "serverInfo": {
+                    "name": "Synthetic MCP",
+                    "version": "1.0.0"
+                  },
+                  "instructions": "Synthetic instructions."
+                }
+              }
+            ]
+          },
+          {
+            "sent": [
+              {
+                "request": 3,
+                "method": "POST",
+                "url": "https://mcp.synthetic.test/mcp",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Accept",
+                    "application/json, text/event-stream"
+                  ]
+                ],
+                "body": "{\"jsonrpc\":\"2.0\",\"id\":\"00000004-0000-4000-8000-000000000004\",\"method\":\"tools/list\",\"params\":{}}"
+              }
+            ]
+          },
+          {},
+          {},
+          {
+            "settled": [
+              {
+                "op": "l",
+                "thrown": "TypeError: Cannot read properties of null (reading 'result')"
+              }
+            ]
+          }
+        ],
+        "pending": [],
+        "uuids": 4
+      }
+    },
+    {
+      "id": "list-tools-as-event-stream-with-server-request",
+      "result": {
+        "steps": [
+          {
+            "sent": [
+              {
+                "request": 1,
+                "method": "POST",
+                "url": "https://mcp.synthetic.test/mcp",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Accept",
+                    "application/json, text/event-stream"
+                  ]
+                ],
+                "body": "{\"jsonrpc\":\"2.0\",\"id\":\"00000002-0000-4000-8000-000000000002\",\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{},\"clientInfo\":{\"name\":\"RS-MCP-CLIENT\",\"version\":\"1.0.0\"}}}"
+              }
+            ]
+          },
+          {},
+          {},
+          {
+            "sent": [
+              {
+                "request": 2,
+                "method": "POST",
+                "url": "https://mcp.synthetic.test/mcp",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Accept",
+                    "application/json, text/event-stream"
+                  ]
+                ],
+                "body": "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}"
+              }
+            ]
+          },
+          {
+            "settled": [
+              {
+                "op": "c",
+                "value": {
+                  "protocolVersion": "2025-03-26",
+                  "capabilities": {
+                    "tools": {
+                      "listChanged": true
+                    }
+                  },
+                  "serverInfo": {
+                    "name": "Synthetic MCP",
+                    "version": "1.0.0"
+                  },
+                  "instructions": "Synthetic instructions."
+                }
+              }
+            ]
+          },
+          {
+            "sent": [
+              {
+                "request": 3,
+                "method": "POST",
+                "url": "https://mcp.synthetic.test/mcp",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Accept",
+                    "application/json, text/event-stream"
+                  ]
+                ],
+                "body": "{\"jsonrpc\":\"2.0\",\"id\":\"00000004-0000-4000-8000-000000000004\",\"method\":\"tools/list\",\"params\":{}}"
+              }
+            ]
+          },
+          {},
+          {},
+          {
+            "settled": [
+              {
+                "op": "l",
+                "value": [
+                  {
+                    "name": "echo",
+                    "description": "Echoes text.",
+                    "inputSchema": {
+                      "type": "object",
+                      "properties": {
+                        "text": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "text"
+                      ]
+                    }
+                  },
+                  {
+                    "name": "shout",
+                    "description": "Upper-cases text.",
+                    "inputSchema": {
+                      "type": "object",
+                      "properties": {
+                        "text": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "text"
+                      ]
+                    }
+                  }
+                ]
+              }
+            ]
+          }
+        ],
+        "pending": [],
+        "uuids": 4
+      }
+    },
+    {
+      "id": "call-tool-text",
+      "result": {
+        "steps": [
+          {
+            "sent": [
+              {
+                "request": 1,
+                "method": "POST",
+                "url": "https://mcp.synthetic.test/mcp",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Accept",
+                    "application/json, text/event-stream"
+                  ]
+                ],
+                "body": "{\"jsonrpc\":\"2.0\",\"id\":\"00000002-0000-4000-8000-000000000002\",\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{},\"clientInfo\":{\"name\":\"RS-MCP-CLIENT\",\"version\":\"1.0.0\"}}}"
+              }
+            ]
+          },
+          {},
+          {},
+          {
+            "sent": [
+              {
+                "request": 2,
+                "method": "POST",
+                "url": "https://mcp.synthetic.test/mcp",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Accept",
+                    "application/json, text/event-stream"
+                  ]
+                ],
+                "body": "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}"
+              }
+            ]
+          },
+          {
+            "settled": [
+              {
+                "op": "c",
+                "value": {
+                  "protocolVersion": "2025-03-26",
+                  "capabilities": {
+                    "tools": {
+                      "listChanged": true
+                    }
+                  },
+                  "serverInfo": {
+                    "name": "Synthetic MCP",
+                    "version": "1.0.0"
+                  },
+                  "instructions": "Synthetic instructions."
+                }
+              }
+            ]
+          },
+          {
+            "sent": [
+              {
+                "request": 3,
+                "method": "POST",
+                "url": "https://mcp.synthetic.test/mcp",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Accept",
+                    "application/json, text/event-stream"
+                  ]
+                ],
+                "body": "{\"jsonrpc\":\"2.0\",\"id\":\"00000004-0000-4000-8000-000000000004\",\"method\":\"tools/call\",\"params\":{\"name\":\"echo\",\"arguments\":{\"text\":\"hello\"}}}"
+              }
+            ]
+          },
+          {},
+          {},
+          {
+            "settled": [
+              {
+                "op": "t",
+                "value": [
+                  {
+                    "type": "text",
+                    "text": "hello back"
+                  }
+                ]
+              }
+            ]
+          }
+        ],
+        "pending": [],
+        "uuids": 4
+      }
+    },
+    {
+      "id": "call-tool-image",
+      "result": {
+        "steps": [
+          {
+            "sent": [
+              {
+                "request": 1,
+                "method": "POST",
+                "url": "https://mcp.synthetic.test/mcp",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Accept",
+                    "application/json, text/event-stream"
+                  ]
+                ],
+                "body": "{\"jsonrpc\":\"2.0\",\"id\":\"00000002-0000-4000-8000-000000000002\",\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{},\"clientInfo\":{\"name\":\"RS-MCP-CLIENT\",\"version\":\"1.0.0\"}}}"
+              }
+            ]
+          },
+          {},
+          {},
+          {
+            "sent": [
+              {
+                "request": 2,
+                "method": "POST",
+                "url": "https://mcp.synthetic.test/mcp",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Accept",
+                    "application/json, text/event-stream"
+                  ]
+                ],
+                "body": "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}"
+              }
+            ]
+          },
+          {
+            "settled": [
+              {
+                "op": "c",
+                "value": {
+                  "protocolVersion": "2025-03-26",
+                  "capabilities": {
+                    "tools": {
+                      "listChanged": true
+                    }
+                  },
+                  "serverInfo": {
+                    "name": "Synthetic MCP",
+                    "version": "1.0.0"
+                  },
+                  "instructions": "Synthetic instructions."
+                }
+              }
+            ]
+          },
+          {
+            "sent": [
+              {
+                "request": 3,
+                "method": "POST",
+                "url": "https://mcp.synthetic.test/mcp",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Accept",
+                    "application/json, text/event-stream"
+                  ]
+                ],
+                "body": "{\"jsonrpc\":\"2.0\",\"id\":\"00000004-0000-4000-8000-000000000004\",\"method\":\"tools/call\",\"params\":{\"name\":\"echo\",\"arguments\":{\"text\":\"hello\"}}}"
+              }
+            ]
+          },
+          {},
+          {},
+          {
+            "settled": [
+              {
+                "op": "t",
+                "value": [
+                  {
+                    "type": "image",
+                    "data": "iVBORw0KGgo=",
+                    "mimeType": "image/png"
+                  }
+                ]
+              }
+            ]
+          }
+        ],
+        "pending": [],
+        "uuids": 4
+      }
+    },
+    {
+      "id": "call-tool-resource-and-audio",
+      "result": {
+        "steps": [
+          {
+            "sent": [
+              {
+                "request": 1,
+                "method": "POST",
+                "url": "https://mcp.synthetic.test/mcp",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Accept",
+                    "application/json, text/event-stream"
+                  ]
+                ],
+                "body": "{\"jsonrpc\":\"2.0\",\"id\":\"00000002-0000-4000-8000-000000000002\",\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{},\"clientInfo\":{\"name\":\"RS-MCP-CLIENT\",\"version\":\"1.0.0\"}}}"
+              }
+            ]
+          },
+          {},
+          {},
+          {
+            "sent": [
+              {
+                "request": 2,
+                "method": "POST",
+                "url": "https://mcp.synthetic.test/mcp",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Accept",
+                    "application/json, text/event-stream"
+                  ]
+                ],
+                "body": "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}"
+              }
+            ]
+          },
+          {
+            "settled": [
+              {
+                "op": "c",
+                "value": {
+                  "protocolVersion": "2025-03-26",
+                  "capabilities": {
+                    "tools": {
+                      "listChanged": true
+                    }
+                  },
+                  "serverInfo": {
+                    "name": "Synthetic MCP",
+                    "version": "1.0.0"
+                  },
+                  "instructions": "Synthetic instructions."
+                }
+              }
+            ]
+          },
+          {
+            "sent": [
+              {
+                "request": 3,
+                "method": "POST",
+                "url": "https://mcp.synthetic.test/mcp",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Accept",
+                    "application/json, text/event-stream"
+                  ]
+                ],
+                "body": "{\"jsonrpc\":\"2.0\",\"id\":\"00000004-0000-4000-8000-000000000004\",\"method\":\"tools/call\",\"params\":{\"name\":\"echo\",\"arguments\":{\"text\":\"hello\"}}}"
+              }
+            ]
+          },
+          {},
+          {},
+          {
+            "settled": [
+              {
+                "op": "t",
+                "value": [
+                  {
+                    "type": "resource",
+                    "resource": {
+                      "uri": "file:///synthetic/notes.txt",
+                      "mimeType": "text/plain",
+                      "text": "notes"
+                    }
+                  },
+                  {
+                    "type": "audio",
+                    "data": "UklGRg==",
+                    "mimeType": "audio/wav"
+                  },
+                  {
+                    "type": "text",
+                    "text": "done"
+                  }
+                ]
+              }
+            ]
+          }
+        ],
+        "pending": [],
+        "uuids": 4
+      }
+    },
+    {
+      "id": "call-tool-error-result-keeps-content",
+      "result": {
+        "steps": [
+          {
+            "sent": [
+              {
+                "request": 1,
+                "method": "POST",
+                "url": "https://mcp.synthetic.test/mcp",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Accept",
+                    "application/json, text/event-stream"
+                  ]
+                ],
+                "body": "{\"jsonrpc\":\"2.0\",\"id\":\"00000002-0000-4000-8000-000000000002\",\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{},\"clientInfo\":{\"name\":\"RS-MCP-CLIENT\",\"version\":\"1.0.0\"}}}"
+              }
+            ]
+          },
+          {},
+          {},
+          {
+            "sent": [
+              {
+                "request": 2,
+                "method": "POST",
+                "url": "https://mcp.synthetic.test/mcp",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Accept",
+                    "application/json, text/event-stream"
+                  ]
+                ],
+                "body": "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}"
+              }
+            ]
+          },
+          {
+            "settled": [
+              {
+                "op": "c",
+                "value": {
+                  "protocolVersion": "2025-03-26",
+                  "capabilities": {
+                    "tools": {
+                      "listChanged": true
+                    }
+                  },
+                  "serverInfo": {
+                    "name": "Synthetic MCP",
+                    "version": "1.0.0"
+                  },
+                  "instructions": "Synthetic instructions."
+                }
+              }
+            ]
+          },
+          {
+            "sent": [
+              {
+                "request": 3,
+                "method": "POST",
+                "url": "https://mcp.synthetic.test/mcp",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Accept",
+                    "application/json, text/event-stream"
+                  ]
+                ],
+                "body": "{\"jsonrpc\":\"2.0\",\"id\":\"00000004-0000-4000-8000-000000000004\",\"method\":\"tools/call\",\"params\":{\"name\":\"echo\",\"arguments\":{\"text\":\"hello\"}}}"
+              }
+            ]
+          },
+          {},
+          {},
+          {
+            "settled": [
+              {
+                "op": "t",
+                "value": [
+                  {
+                    "type": "text",
+                    "text": "the tool failed"
+                  }
+                ]
+              }
+            ]
+          }
+        ],
+        "pending": [],
+        "uuids": 4
+      }
+    },
+    {
+      "id": "call-tool-without-content",
+      "result": {
+        "steps": [
+          {
+            "sent": [
+              {
+                "request": 1,
+                "method": "POST",
+                "url": "https://mcp.synthetic.test/mcp",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Accept",
+                    "application/json, text/event-stream"
+                  ]
+                ],
+                "body": "{\"jsonrpc\":\"2.0\",\"id\":\"00000002-0000-4000-8000-000000000002\",\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{},\"clientInfo\":{\"name\":\"RS-MCP-CLIENT\",\"version\":\"1.0.0\"}}}"
+              }
+            ]
+          },
+          {},
+          {},
+          {
+            "sent": [
+              {
+                "request": 2,
+                "method": "POST",
+                "url": "https://mcp.synthetic.test/mcp",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Accept",
+                    "application/json, text/event-stream"
+                  ]
+                ],
+                "body": "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}"
+              }
+            ]
+          },
+          {
+            "settled": [
+              {
+                "op": "c",
+                "value": {
+                  "protocolVersion": "2025-03-26",
+                  "capabilities": {
+                    "tools": {
+                      "listChanged": true
+                    }
+                  },
+                  "serverInfo": {
+                    "name": "Synthetic MCP",
+                    "version": "1.0.0"
+                  },
+                  "instructions": "Synthetic instructions."
+                }
+              }
+            ]
+          },
+          {
+            "sent": [
+              {
+                "request": 3,
+                "method": "POST",
+                "url": "https://mcp.synthetic.test/mcp",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Accept",
+                    "application/json, text/event-stream"
+                  ]
+                ],
+                "body": "{\"jsonrpc\":\"2.0\",\"id\":\"00000004-0000-4000-8000-000000000004\",\"method\":\"tools/call\",\"params\":{\"name\":\"echo\",\"arguments\":{\"text\":\"hello\"}}}"
+              }
+            ]
+          },
+          {},
+          {},
+          {
+            "settled": [
+              {
+                "op": "t",
+                "undefined": true
+              }
+            ]
+          }
+        ],
+        "pending": [],
+        "uuids": 4
+      }
+    },
+    {
+      "id": "call-tool-rpc-error",
+      "result": {
+        "steps": [
+          {
+            "sent": [
+              {
+                "request": 1,
+                "method": "POST",
+                "url": "https://mcp.synthetic.test/mcp",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Accept",
+                    "application/json, text/event-stream"
+                  ]
+                ],
+                "body": "{\"jsonrpc\":\"2.0\",\"id\":\"00000002-0000-4000-8000-000000000002\",\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{},\"clientInfo\":{\"name\":\"RS-MCP-CLIENT\",\"version\":\"1.0.0\"}}}"
+              }
+            ]
+          },
+          {},
+          {},
+          {
+            "sent": [
+              {
+                "request": 2,
+                "method": "POST",
+                "url": "https://mcp.synthetic.test/mcp",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Accept",
+                    "application/json, text/event-stream"
+                  ]
+                ],
+                "body": "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}"
+              }
+            ]
+          },
+          {
+            "settled": [
+              {
+                "op": "c",
+                "value": {
+                  "protocolVersion": "2025-03-26",
+                  "capabilities": {
+                    "tools": {
+                      "listChanged": true
+                    }
+                  },
+                  "serverInfo": {
+                    "name": "Synthetic MCP",
+                    "version": "1.0.0"
+                  },
+                  "instructions": "Synthetic instructions."
+                }
+              }
+            ]
+          },
+          {
+            "sent": [
+              {
+                "request": 3,
+                "method": "POST",
+                "url": "https://mcp.synthetic.test/mcp",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Accept",
+                    "application/json, text/event-stream"
+                  ]
+                ],
+                "body": "{\"jsonrpc\":\"2.0\",\"id\":\"00000004-0000-4000-8000-000000000004\",\"method\":\"tools/call\",\"params\":{\"name\":\"echo\",\"arguments\":{\"text\":\"hello\"}}}"
+              }
+            ]
+          },
+          {},
+          {},
+          {
+            "settled": [
+              {
+                "op": "t",
+                "value": [
+                  {
+                    "type": "text",
+                    "text": "Error calling echo: {\"code\":-32602,\"message\":\"Unknown tool\",\"data\":{\"tool\":\"echo\",\"note\":\"\\\"quoted\\\"\"}}"
+                  }
+                ]
+              }
+            ]
+          }
+        ],
+        "pending": [],
+        "uuids": 4
+      }
+    },
+    {
+      "id": "call-tool-without-capability",
+      "result": {
+        "steps": [
+          {
+            "sent": [
+              {
+                "request": 1,
+                "method": "POST",
+                "url": "https://mcp.synthetic.test/mcp",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Accept",
+                    "application/json, text/event-stream"
+                  ]
+                ],
+                "body": "{\"jsonrpc\":\"2.0\",\"id\":\"00000002-0000-4000-8000-000000000002\",\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{},\"clientInfo\":{\"name\":\"RS-MCP-CLIENT\",\"version\":\"1.0.0\"}}}"
+              }
+            ]
+          },
+          {},
+          {},
+          {
+            "sent": [
+              {
+                "request": 2,
+                "method": "POST",
+                "url": "https://mcp.synthetic.test/mcp",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Accept",
+                    "application/json, text/event-stream"
+                  ]
+                ],
+                "body": "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}"
+              }
+            ]
+          },
+          {
+            "settled": [
+              {
+                "op": "c",
+                "value": {
+                  "protocolVersion": "2025-03-26",
+                  "capabilities": {},
+                  "serverInfo": {
+                    "name": "Synthetic MCP",
+                    "version": "1.0.0"
+                  },
+                  "instructions": "Synthetic instructions."
+                }
+              }
+            ]
+          },
+          {
+            "settled": [
+              {
+                "op": "t",
+                "thrown": "Error: MCP Server does not support tools"
+              }
+            ]
+          }
+        ],
+        "pending": [],
+        "uuids": 3
+      }
+    },
+    {
+      "id": "call-tool-fetch-throws",
+      "result": {
+        "steps": [
+          {
+            "sent": [
+              {
+                "request": 1,
+                "method": "POST",
+                "url": "https://mcp.synthetic.test/mcp",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Accept",
+                    "application/json, text/event-stream"
+                  ]
+                ],
+                "body": "{\"jsonrpc\":\"2.0\",\"id\":\"00000002-0000-4000-8000-000000000002\",\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{},\"clientInfo\":{\"name\":\"RS-MCP-CLIENT\",\"version\":\"1.0.0\"}}}"
+              }
+            ]
+          },
+          {},
+          {},
+          {
+            "sent": [
+              {
+                "request": 2,
+                "method": "POST",
+                "url": "https://mcp.synthetic.test/mcp",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Accept",
+                    "application/json, text/event-stream"
+                  ]
+                ],
+                "body": "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}"
+              }
+            ]
+          },
+          {
+            "settled": [
+              {
+                "op": "c",
+                "value": {
+                  "protocolVersion": "2025-03-26",
+                  "capabilities": {
+                    "tools": {
+                      "listChanged": true
+                    }
+                  },
+                  "serverInfo": {
+                    "name": "Synthetic MCP",
+                    "version": "1.0.0"
+                  },
+                  "instructions": "Synthetic instructions."
+                }
+              }
+            ]
+          },
+          {
+            "sent": [
+              {
+                "request": 3,
+                "method": "POST",
+                "url": "https://mcp.synthetic.test/mcp",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Accept",
+                    "application/json, text/event-stream"
+                  ]
+                ],
+                "body": "{\"jsonrpc\":\"2.0\",\"id\":\"00000004-0000-4000-8000-000000000004\",\"method\":\"tools/call\",\"params\":{\"name\":\"echo\",\"arguments\":{\"text\":\"hello\"}}}"
+              }
+            ]
+          },
+          {
+            "settled": [
+              {
+                "op": "t",
+                "value": [
+                  {
+                    "type": "text",
+                    "text": "Error calling echo: {\"code\":500,\"message\":\"Internal Error\"}"
+                  }
+                ]
+              }
+            ]
+          }
+        ],
+        "pending": [],
+        "uuids": 4
+      }
+    },
+    {
+      "id": "call-tool-non-ascii-and-json-looking",
+      "result": {
+        "steps": [
+          {
+            "sent": [
+              {
+                "request": 1,
+                "method": "POST",
+                "url": "https://mcp.synthetic.test/mcp",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Accept",
+                    "application/json, text/event-stream"
+                  ]
+                ],
+                "body": "{\"jsonrpc\":\"2.0\",\"id\":\"00000002-0000-4000-8000-000000000002\",\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{},\"clientInfo\":{\"name\":\"RS-MCP-CLIENT\",\"version\":\"1.0.0\"}}}"
+              }
+            ]
+          },
+          {},
+          {},
+          {
+            "sent": [
+              {
+                "request": 2,
+                "method": "POST",
+                "url": "https://mcp.synthetic.test/mcp",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Accept",
+                    "application/json, text/event-stream"
+                  ]
+                ],
+                "body": "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}"
+              }
+            ]
+          },
+          {
+            "settled": [
+              {
+                "op": "c",
+                "value": {
+                  "protocolVersion": "2025-03-26",
+                  "capabilities": {
+                    "tools": {
+                      "listChanged": true
+                    }
+                  },
+                  "serverInfo": {
+                    "name": "Synthetic MCP",
+                    "version": "1.0.0"
+                  },
+                  "instructions": "Synthetic instructions."
+                }
+              }
+            ]
+          },
+          {
+            "sent": [
+              {
+                "request": 3,
+                "method": "POST",
+                "url": "https://mcp.synthetic.test/mcp",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Accept",
+                    "application/json, text/event-stream"
+                  ]
+                ],
+                "body": "{\"jsonrpc\":\"2.0\",\"id\":\"00000004-0000-4000-8000-000000000004\",\"method\":\"tools/call\",\"params\":{\"name\":\"도구\",\"arguments\":{\"query\":\"한국어 \\\"quoted\\\" {\\\"a\\\":1}\\n\\ttab\",\"nested\":{\"emoji\":\"😀\",\"lone\":\"\\ud800\",\"list\":[1,null,true]}}}}"
+              }
+            ]
+          },
+          {},
+          {},
+          {
+            "settled": [
+              {
+                "op": "t",
+                "value": [
+                  {
+                    "type": "text",
+                    "text": "{\"looks\":\"like json\"} 응답 \\n \"quote\""
+                  }
+                ]
+              }
+            ]
+          }
+        ],
+        "pending": [],
+        "uuids": 4
+      }
+    },
+    {
+      "id": "calls-answered-out-of-order",
+      "result": {
+        "steps": [
+          {
+            "sent": [
+              {
+                "request": 1,
+                "method": "POST",
+                "url": "https://mcp.synthetic.test/mcp",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Accept",
+                    "application/json, text/event-stream"
+                  ]
+                ],
+                "body": "{\"jsonrpc\":\"2.0\",\"id\":\"00000002-0000-4000-8000-000000000002\",\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{},\"clientInfo\":{\"name\":\"RS-MCP-CLIENT\",\"version\":\"1.0.0\"}}}"
+              }
+            ]
+          },
+          {},
+          {},
+          {
+            "sent": [
+              {
+                "request": 2,
+                "method": "POST",
+                "url": "https://mcp.synthetic.test/mcp",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Accept",
+                    "application/json, text/event-stream"
+                  ]
+                ],
+                "body": "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}"
+              }
+            ]
+          },
+          {
+            "settled": [
+              {
+                "op": "c",
+                "value": {
+                  "protocolVersion": "2025-03-26",
+                  "capabilities": {
+                    "tools": {
+                      "listChanged": true
+                    }
+                  },
+                  "serverInfo": {
+                    "name": "Synthetic MCP",
+                    "version": "1.0.0"
+                  },
+                  "instructions": "Synthetic instructions."
+                }
+              }
+            ]
+          },
+          {
+            "sent": [
+              {
+                "request": 3,
+                "method": "POST",
+                "url": "https://mcp.synthetic.test/mcp",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Accept",
+                    "application/json, text/event-stream"
+                  ]
+                ],
+                "body": "{\"jsonrpc\":\"2.0\",\"id\":\"00000004-0000-4000-8000-000000000004\",\"method\":\"tools/call\",\"params\":{\"name\":\"echo\",\"arguments\":{\"text\":\"first\"}}}"
+              }
+            ]
+          },
+          {
+            "sent": [
+              {
+                "request": 4,
+                "method": "POST",
+                "url": "https://mcp.synthetic.test/mcp",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Accept",
+                    "application/json, text/event-stream"
+                  ]
+                ],
+                "body": "{\"jsonrpc\":\"2.0\",\"id\":\"00000005-0000-4000-8000-000000000005\",\"method\":\"tools/call\",\"params\":{\"name\":\"shout\",\"arguments\":{\"text\":\"second\"}}}"
+              }
+            ]
+          },
+          {},
+          {},
+          {
+            "settled": [
+              {
+                "op": "b",
+                "value": [
+                  {
+                    "type": "text",
+                    "text": "SECOND"
+                  }
+                ]
+              }
+            ]
+          },
+          {},
+          {},
+          {
+            "settled": [
+              {
+                "op": "a",
+                "value": [
+                  {
+                    "type": "text",
+                    "text": "first"
+                  }
+                ]
+              }
+            ]
+          }
+        ],
+        "pending": [],
+        "uuids": 5
+      }
+    },
+    {
+      "id": "calls-answered-on-each-others-streams",
+      "result": {
+        "steps": [
+          {
+            "sent": [
+              {
+                "request": 1,
+                "method": "POST",
+                "url": "https://mcp.synthetic.test/mcp",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Accept",
+                    "application/json, text/event-stream"
+                  ]
+                ],
+                "body": "{\"jsonrpc\":\"2.0\",\"id\":\"00000002-0000-4000-8000-000000000002\",\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{},\"clientInfo\":{\"name\":\"RS-MCP-CLIENT\",\"version\":\"1.0.0\"}}}"
+              }
+            ]
+          },
+          {},
+          {},
+          {
+            "sent": [
+              {
+                "request": 2,
+                "method": "POST",
+                "url": "https://mcp.synthetic.test/mcp",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Accept",
+                    "application/json, text/event-stream"
+                  ]
+                ],
+                "body": "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}"
+              }
+            ]
+          },
+          {
+            "settled": [
+              {
+                "op": "c",
+                "value": {
+                  "protocolVersion": "2025-03-26",
+                  "capabilities": {
+                    "tools": {
+                      "listChanged": true
+                    }
+                  },
+                  "serverInfo": {
+                    "name": "Synthetic MCP",
+                    "version": "1.0.0"
+                  },
+                  "instructions": "Synthetic instructions."
+                }
+              }
+            ]
+          },
+          {
+            "sent": [
+              {
+                "request": 3,
+                "method": "POST",
+                "url": "https://mcp.synthetic.test/mcp",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Accept",
+                    "application/json, text/event-stream"
+                  ]
+                ],
+                "body": "{\"jsonrpc\":\"2.0\",\"id\":\"00000004-0000-4000-8000-000000000004\",\"method\":\"tools/call\",\"params\":{\"name\":\"echo\",\"arguments\":{\"text\":\"first\"}}}"
+              }
+            ]
+          },
+          {
+            "sent": [
+              {
+                "request": 4,
+                "method": "POST",
+                "url": "https://mcp.synthetic.test/mcp",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Accept",
+                    "application/json, text/event-stream"
+                  ]
+                ],
+                "body": "{\"jsonrpc\":\"2.0\",\"id\":\"00000005-0000-4000-8000-000000000005\",\"method\":\"tools/call\",\"params\":{\"name\":\"echo\",\"arguments\":{\"text\":\"second\"}}}"
+              }
+            ]
+          },
+          {},
+          {},
+          {
+            "settled": [
+              {
+                "op": "b",
+                "value": [
+                  {
+                    "type": "text",
+                    "text": "for b"
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "settled": [
+              {
+                "op": "a",
+                "value": [
+                  {
+                    "type": "text",
+                    "text": "for a"
+                  }
+                ]
+              }
+            ]
+          }
+        ],
+        "pending": [],
+        "uuids": 5
+      }
+    },
+    {
+      "id": "call-stream-cut-and-answered-on-another-stream",
+      "result": {
+        "steps": [
+          {
+            "sent": [
+              {
+                "request": 1,
+                "method": "POST",
+                "url": "https://mcp.synthetic.test/mcp",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Accept",
+                    "application/json, text/event-stream"
+                  ]
+                ],
+                "body": "{\"jsonrpc\":\"2.0\",\"id\":\"00000002-0000-4000-8000-000000000002\",\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{},\"clientInfo\":{\"name\":\"RS-MCP-CLIENT\",\"version\":\"1.0.0\"}}}"
+              }
+            ]
+          },
+          {},
+          {},
+          {
+            "sent": [
+              {
+                "request": 2,
+                "method": "POST",
+                "url": "https://mcp.synthetic.test/mcp",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Accept",
+                    "application/json, text/event-stream"
+                  ]
+                ],
+                "body": "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}"
+              }
+            ]
+          },
+          {
+            "settled": [
+              {
+                "op": "c",
+                "value": {
+                  "protocolVersion": "2025-03-26",
+                  "capabilities": {
+                    "tools": {
+                      "listChanged": true
+                    }
+                  },
+                  "serverInfo": {
+                    "name": "Synthetic MCP",
+                    "version": "1.0.0"
+                  },
+                  "instructions": "Synthetic instructions."
+                }
+              }
+            ]
+          },
+          {
+            "sent": [
+              {
+                "request": 3,
+                "method": "POST",
+                "url": "https://mcp.synthetic.test/mcp",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Accept",
+                    "application/json, text/event-stream"
+                  ]
+                ],
+                "body": "{\"jsonrpc\":\"2.0\",\"id\":\"00000004-0000-4000-8000-000000000004\",\"method\":\"tools/call\",\"params\":{\"name\":\"echo\",\"arguments\":{\"text\":\"first\"}}}"
+              }
+            ]
+          },
+          {},
+          {},
+          {
+            "unhandled": [
+              "TypeError: network changed"
+            ]
+          },
+          {
+            "sent": [
+              {
+                "request": 4,
+                "method": "POST",
+                "url": "https://mcp.synthetic.test/mcp",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Accept",
+                    "application/json, text/event-stream"
+                  ]
+                ],
+                "body": "{\"jsonrpc\":\"2.0\",\"id\":\"00000005-0000-4000-8000-000000000005\",\"method\":\"tools/call\",\"params\":{\"name\":\"echo\",\"arguments\":{\"text\":\"second\"}}}"
+              }
+            ]
+          },
+          {},
+          {
+            "settled": [
+              {
+                "op": "a",
+                "value": [
+                  {
+                    "type": "text",
+                    "text": "first, late"
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "settled": [
+              {
+                "op": "b",
+                "value": [
+                  {
+                    "type": "text",
+                    "text": "second"
+                  }
+                ]
+              }
+            ]
+          }
+        ],
+        "pending": [],
+        "uuids": 5
+      }
+    },
+    {
+      "id": "call-stream-ends-before-answer",
+      "result": {
+        "steps": [
+          {
+            "sent": [
+              {
+                "request": 1,
+                "method": "POST",
+                "url": "https://mcp.synthetic.test/mcp",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Accept",
+                    "application/json, text/event-stream"
+                  ]
+                ],
+                "body": "{\"jsonrpc\":\"2.0\",\"id\":\"00000002-0000-4000-8000-000000000002\",\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{},\"clientInfo\":{\"name\":\"RS-MCP-CLIENT\",\"version\":\"1.0.0\"}}}"
+              }
+            ]
+          },
+          {},
+          {},
+          {
+            "sent": [
+              {
+                "request": 2,
+                "method": "POST",
+                "url": "https://mcp.synthetic.test/mcp",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Accept",
+                    "application/json, text/event-stream"
+                  ]
+                ],
+                "body": "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}"
+              }
+            ]
+          },
+          {
+            "settled": [
+              {
+                "op": "c",
+                "value": {
+                  "protocolVersion": "2025-03-26",
+                  "capabilities": {
+                    "tools": {
+                      "listChanged": true
+                    }
+                  },
+                  "serverInfo": {
+                    "name": "Synthetic MCP",
+                    "version": "1.0.0"
+                  },
+                  "instructions": "Synthetic instructions."
+                }
+              }
+            ]
+          },
+          {
+            "sent": [
+              {
+                "request": 3,
+                "method": "POST",
+                "url": "https://mcp.synthetic.test/mcp",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Accept",
+                    "application/json, text/event-stream"
+                  ]
+                ],
+                "body": "{\"jsonrpc\":\"2.0\",\"id\":\"00000004-0000-4000-8000-000000000004\",\"method\":\"tools/call\",\"params\":{\"name\":\"echo\",\"arguments\":{\"text\":\"hello\"}}}"
+              }
+            ]
+          },
+          {},
+          {},
+          {}
+        ],
+        "pending": [
+          "a"
+        ],
+        "uuids": 4
+      }
+    },
+    {
+      "id": "event-data-on-several-lines",
+      "result": {
+        "steps": [
+          {
+            "sent": [
+              {
+                "request": 1,
+                "method": "POST",
+                "url": "https://mcp.synthetic.test/mcp",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Accept",
+                    "application/json, text/event-stream"
+                  ]
+                ],
+                "body": "{\"jsonrpc\":\"2.0\",\"id\":\"00000002-0000-4000-8000-000000000002\",\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{},\"clientInfo\":{\"name\":\"RS-MCP-CLIENT\",\"version\":\"1.0.0\"}}}"
+              }
+            ]
+          },
+          {},
+          {},
+          {
+            "sent": [
+              {
+                "request": 2,
+                "method": "POST",
+                "url": "https://mcp.synthetic.test/mcp",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Accept",
+                    "application/json, text/event-stream"
+                  ]
+                ],
+                "body": "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}"
+              }
+            ]
+          },
+          {
+            "settled": [
+              {
+                "op": "c",
+                "value": {
+                  "protocolVersion": "2025-03-26",
+                  "capabilities": {
+                    "tools": {
+                      "listChanged": true
+                    }
+                  },
+                  "serverInfo": {
+                    "name": "Synthetic MCP",
+                    "version": "1.0.0"
+                  },
+                  "instructions": "Synthetic instructions."
+                }
+              }
+            ]
+          },
+          {
+            "sent": [
+              {
+                "request": 3,
+                "method": "POST",
+                "url": "https://mcp.synthetic.test/mcp",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Accept",
+                    "application/json, text/event-stream"
+                  ]
+                ],
+                "body": "{\"jsonrpc\":\"2.0\",\"id\":\"00000004-0000-4000-8000-000000000004\",\"method\":\"tools/call\",\"params\":{\"name\":\"echo\",\"arguments\":{\"text\":\"hello\"}}}"
+              }
+            ]
+          },
+          {},
+          {
+            "settled": [
+              {
+                "op": "a",
+                "value": [
+                  {
+                    "type": "text",
+                    "text": "joined"
+                  }
+                ]
+              }
+            ]
+          }
+        ],
+        "pending": [],
+        "uuids": 4
+      }
+    },
+    {
+      "id": "event-data-without-space-ignored",
+      "result": {
+        "steps": [
+          {
+            "sent": [
+              {
+                "request": 1,
+                "method": "POST",
+                "url": "https://mcp.synthetic.test/mcp",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Accept",
+                    "application/json, text/event-stream"
+                  ]
+                ],
+                "body": "{\"jsonrpc\":\"2.0\",\"id\":\"00000002-0000-4000-8000-000000000002\",\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{},\"clientInfo\":{\"name\":\"RS-MCP-CLIENT\",\"version\":\"1.0.0\"}}}"
+              }
+            ]
+          },
+          {},
+          {},
+          {
+            "sent": [
+              {
+                "request": 2,
+                "method": "POST",
+                "url": "https://mcp.synthetic.test/mcp",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Accept",
+                    "application/json, text/event-stream"
+                  ]
+                ],
+                "body": "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}"
+              }
+            ]
+          },
+          {
+            "settled": [
+              {
+                "op": "c",
+                "value": {
+                  "protocolVersion": "2025-03-26",
+                  "capabilities": {
+                    "tools": {
+                      "listChanged": true
+                    }
+                  },
+                  "serverInfo": {
+                    "name": "Synthetic MCP",
+                    "version": "1.0.0"
+                  },
+                  "instructions": "Synthetic instructions."
+                }
+              }
+            ]
+          },
+          {
+            "sent": [
+              {
+                "request": 3,
+                "method": "POST",
+                "url": "https://mcp.synthetic.test/mcp",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Accept",
+                    "application/json, text/event-stream"
+                  ]
+                ],
+                "body": "{\"jsonrpc\":\"2.0\",\"id\":\"00000004-0000-4000-8000-000000000004\",\"method\":\"tools/call\",\"params\":{\"name\":\"echo\",\"arguments\":{\"text\":\"hello\"}}}"
+              }
+            ]
+          },
+          {},
+          {},
+          {
+            "settled": [
+              {
+                "op": "a",
+                "value": [
+                  {
+                    "type": "text",
+                    "text": "with space"
+                  }
+                ]
+              }
+            ]
+          }
+        ],
+        "pending": [],
+        "uuids": 4
+      }
+    },
+    {
+      "id": "event-stream-with-crlf-never-dispatches",
+      "result": {
+        "steps": [
+          {
+            "sent": [
+              {
+                "request": 1,
+                "method": "POST",
+                "url": "https://mcp.synthetic.test/mcp",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Accept",
+                    "application/json, text/event-stream"
+                  ]
+                ],
+                "body": "{\"jsonrpc\":\"2.0\",\"id\":\"00000002-0000-4000-8000-000000000002\",\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{},\"clientInfo\":{\"name\":\"RS-MCP-CLIENT\",\"version\":\"1.0.0\"}}}"
+              }
+            ]
+          },
+          {},
+          {},
+          {
+            "sent": [
+              {
+                "request": 2,
+                "method": "POST",
+                "url": "https://mcp.synthetic.test/mcp",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Accept",
+                    "application/json, text/event-stream"
+                  ]
+                ],
+                "body": "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}"
+              }
+            ]
+          },
+          {
+            "settled": [
+              {
+                "op": "c",
+                "value": {
+                  "protocolVersion": "2025-03-26",
+                  "capabilities": {
+                    "tools": {
+                      "listChanged": true
+                    }
+                  },
+                  "serverInfo": {
+                    "name": "Synthetic MCP",
+                    "version": "1.0.0"
+                  },
+                  "instructions": "Synthetic instructions."
+                }
+              }
+            ]
+          },
+          {
+            "sent": [
+              {
+                "request": 3,
+                "method": "POST",
+                "url": "https://mcp.synthetic.test/mcp",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Accept",
+                    "application/json, text/event-stream"
+                  ]
+                ],
+                "body": "{\"jsonrpc\":\"2.0\",\"id\":\"00000004-0000-4000-8000-000000000004\",\"method\":\"tools/call\",\"params\":{\"name\":\"echo\",\"arguments\":{\"text\":\"hello\"}}}"
+              }
+            ]
+          },
+          {},
+          {},
+          {}
+        ],
+        "pending": [
+          "a"
+        ],
+        "uuids": 4
+      }
+    },
+    {
+      "id": "event-split-anywhere",
+      "result": {
+        "steps": [
+          {
+            "sent": [
+              {
+                "request": 1,
+                "method": "POST",
+                "url": "https://mcp.synthetic.test/mcp",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Accept",
+                    "application/json, text/event-stream"
+                  ]
+                ],
+                "body": "{\"jsonrpc\":\"2.0\",\"id\":\"00000002-0000-4000-8000-000000000002\",\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{},\"clientInfo\":{\"name\":\"RS-MCP-CLIENT\",\"version\":\"1.0.0\"}}}"
+              }
+            ]
+          },
+          {},
+          {},
+          {
+            "sent": [
+              {
+                "request": 2,
+                "method": "POST",
+                "url": "https://mcp.synthetic.test/mcp",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Accept",
+                    "application/json, text/event-stream"
+                  ]
+                ],
+                "body": "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}"
+              }
+            ]
+          },
+          {
+            "settled": [
+              {
+                "op": "c",
+                "value": {
+                  "protocolVersion": "2025-03-26",
+                  "capabilities": {
+                    "tools": {
+                      "listChanged": true
+                    }
+                  },
+                  "serverInfo": {
+                    "name": "Synthetic MCP",
+                    "version": "1.0.0"
+                  },
+                  "instructions": "Synthetic instructions."
+                }
+              }
+            ]
+          },
+          {
+            "sent": [
+              {
+                "request": 3,
+                "method": "POST",
+                "url": "https://mcp.synthetic.test/mcp",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Accept",
+                    "application/json, text/event-stream"
+                  ]
+                ],
+                "body": "{\"jsonrpc\":\"2.0\",\"id\":\"00000004-0000-4000-8000-000000000004\",\"method\":\"tools/call\",\"params\":{\"name\":\"echo\",\"arguments\":{\"text\":\"hello\"}}}"
+              }
+            ]
+          },
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {
+            "settled": [
+              {
+                "op": "a",
+                "value": [
+                  {
+                    "type": "text",
+                    "text": "분할 😀 split"
+                  }
+                ]
+              }
+            ]
+          }
+        ],
+        "pending": [],
+        "uuids": 4
+      }
+    },
+    {
+      "id": "event-null-and-invalid-json-skipped",
+      "result": {
+        "steps": [
+          {
+            "sent": [
+              {
+                "request": 1,
+                "method": "POST",
+                "url": "https://mcp.synthetic.test/mcp",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Accept",
+                    "application/json, text/event-stream"
+                  ]
+                ],
+                "body": "{\"jsonrpc\":\"2.0\",\"id\":\"00000002-0000-4000-8000-000000000002\",\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{},\"clientInfo\":{\"name\":\"RS-MCP-CLIENT\",\"version\":\"1.0.0\"}}}"
+              }
+            ]
+          },
+          {},
+          {},
+          {
+            "sent": [
+              {
+                "request": 2,
+                "method": "POST",
+                "url": "https://mcp.synthetic.test/mcp",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Accept",
+                    "application/json, text/event-stream"
+                  ]
+                ],
+                "body": "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}"
+              }
+            ]
+          },
+          {
+            "settled": [
+              {
+                "op": "c",
+                "value": {
+                  "protocolVersion": "2025-03-26",
+                  "capabilities": {
+                    "tools": {
+                      "listChanged": true
+                    }
+                  },
+                  "serverInfo": {
+                    "name": "Synthetic MCP",
+                    "version": "1.0.0"
+                  },
+                  "instructions": "Synthetic instructions."
+                }
+              }
+            ]
+          },
+          {
+            "sent": [
+              {
+                "request": 3,
+                "method": "POST",
+                "url": "https://mcp.synthetic.test/mcp",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Accept",
+                    "application/json, text/event-stream"
+                  ]
+                ],
+                "body": "{\"jsonrpc\":\"2.0\",\"id\":\"00000004-0000-4000-8000-000000000004\",\"method\":\"tools/call\",\"params\":{\"name\":\"echo\",\"arguments\":{\"text\":\"hello\"}}}"
+              }
+            ]
+          },
+          {},
+          {
+            "settled": [
+              {
+                "op": "a",
+                "value": [
+                  {
+                    "type": "text",
+                    "text": "after junk"
+                  }
+                ]
+              }
+            ]
+          }
+        ],
+        "pending": [],
+        "uuids": 4
+      }
+    },
+    {
+      "id": "event-without-blank-line-dropped-at-end",
+      "result": {
+        "steps": [
+          {
+            "sent": [
+              {
+                "request": 1,
+                "method": "POST",
+                "url": "https://mcp.synthetic.test/mcp",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Accept",
+                    "application/json, text/event-stream"
+                  ]
+                ],
+                "body": "{\"jsonrpc\":\"2.0\",\"id\":\"00000002-0000-4000-8000-000000000002\",\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{},\"clientInfo\":{\"name\":\"RS-MCP-CLIENT\",\"version\":\"1.0.0\"}}}"
+              }
+            ]
+          },
+          {},
+          {},
+          {
+            "sent": [
+              {
+                "request": 2,
+                "method": "POST",
+                "url": "https://mcp.synthetic.test/mcp",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Accept",
+                    "application/json, text/event-stream"
+                  ]
+                ],
+                "body": "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}"
+              }
+            ]
+          },
+          {
+            "settled": [
+              {
+                "op": "c",
+                "value": {
+                  "protocolVersion": "2025-03-26",
+                  "capabilities": {
+                    "tools": {
+                      "listChanged": true
+                    }
+                  },
+                  "serverInfo": {
+                    "name": "Synthetic MCP",
+                    "version": "1.0.0"
+                  },
+                  "instructions": "Synthetic instructions."
+                }
+              }
+            ]
+          },
+          {
+            "sent": [
+              {
+                "request": 3,
+                "method": "POST",
+                "url": "https://mcp.synthetic.test/mcp",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Accept",
+                    "application/json, text/event-stream"
+                  ]
+                ],
+                "body": "{\"jsonrpc\":\"2.0\",\"id\":\"00000004-0000-4000-8000-000000000004\",\"method\":\"tools/call\",\"params\":{\"name\":\"echo\",\"arguments\":{\"text\":\"hello\"}}}"
+              }
+            ]
+          },
+          {},
+          {},
+          {}
+        ],
+        "pending": [
+          "a"
+        ],
+        "uuids": 4
+      }
+    },
+    {
+      "id": "event-stream-with-bom",
+      "result": {
+        "steps": [
+          {
+            "sent": [
+              {
+                "request": 1,
+                "method": "POST",
+                "url": "https://mcp.synthetic.test/mcp",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Accept",
+                    "application/json, text/event-stream"
+                  ]
+                ],
+                "body": "{\"jsonrpc\":\"2.0\",\"id\":\"00000002-0000-4000-8000-000000000002\",\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{},\"clientInfo\":{\"name\":\"RS-MCP-CLIENT\",\"version\":\"1.0.0\"}}}"
+              }
+            ]
+          },
+          {},
+          {},
+          {
+            "sent": [
+              {
+                "request": 2,
+                "method": "POST",
+                "url": "https://mcp.synthetic.test/mcp",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Accept",
+                    "application/json, text/event-stream"
+                  ]
+                ],
+                "body": "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}"
+              }
+            ]
+          },
+          {
+            "settled": [
+              {
+                "op": "c",
+                "value": {
+                  "protocolVersion": "2025-03-26",
+                  "capabilities": {
+                    "tools": {
+                      "listChanged": true
+                    }
+                  },
+                  "serverInfo": {
+                    "name": "Synthetic MCP",
+                    "version": "1.0.0"
+                  },
+                  "instructions": "Synthetic instructions."
+                }
+              }
+            ]
+          },
+          {
+            "sent": [
+              {
+                "request": 3,
+                "method": "POST",
+                "url": "https://mcp.synthetic.test/mcp",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Accept",
+                    "application/json, text/event-stream"
+                  ]
+                ],
+                "body": "{\"jsonrpc\":\"2.0\",\"id\":\"00000004-0000-4000-8000-000000000004\",\"method\":\"tools/call\",\"params\":{\"name\":\"echo\",\"arguments\":{\"text\":\"hello\"}}}"
+              }
+            ]
+          },
+          {},
+          {
+            "settled": [
+              {
+                "op": "a",
+                "value": [
+                  {
+                    "type": "text",
+                    "text": "bom"
+                  }
+                ]
+              }
+            ]
+          }
+        ],
+        "pending": [],
+        "uuids": 4
+      }
+    },
+    {
+      "id": "ping-on-response-stream-holds-later-events",
+      "result": {
+        "steps": [
+          {
+            "sent": [
+              {
+                "request": 1,
+                "method": "POST",
+                "url": "https://mcp.synthetic.test/mcp",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Accept",
+                    "application/json, text/event-stream"
+                  ]
+                ],
+                "body": "{\"jsonrpc\":\"2.0\",\"id\":\"00000002-0000-4000-8000-000000000002\",\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{},\"clientInfo\":{\"name\":\"RS-MCP-CLIENT\",\"version\":\"1.0.0\"}}}"
+              }
+            ]
+          },
+          {},
+          {},
+          {
+            "sent": [
+              {
+                "request": 2,
+                "method": "POST",
+                "url": "https://mcp.synthetic.test/mcp",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Accept",
+                    "application/json, text/event-stream"
+                  ],
+                  [
+                    "Mcp-Session-Id",
+                    "session-1"
+                  ]
+                ],
+                "body": "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}"
+              }
+            ]
+          },
+          {
+            "settled": [
+              {
+                "op": "c",
+                "value": {
+                  "protocolVersion": "2025-03-26",
+                  "capabilities": {
+                    "tools": {
+                      "listChanged": true
+                    }
+                  },
+                  "serverInfo": {
+                    "name": "Synthetic MCP",
+                    "version": "1.0.0"
+                  },
+                  "instructions": "Synthetic instructions."
+                }
+              }
+            ]
+          },
+          {
+            "sent": [
+              {
+                "request": 3,
+                "method": "POST",
+                "url": "https://mcp.synthetic.test/mcp",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Accept",
+                    "application/json, text/event-stream"
+                  ],
+                  [
+                    "Mcp-Session-Id",
+                    "session-1"
+                  ]
+                ],
+                "body": "{\"jsonrpc\":\"2.0\",\"id\":\"00000004-0000-4000-8000-000000000004\",\"method\":\"tools/call\",\"params\":{\"name\":\"echo\",\"arguments\":{\"text\":\"hello\"}}}"
+              }
+            ]
+          },
+          {},
+          {
+            "sent": [
+              {
+                "request": 4,
+                "method": "POST",
+                "url": "https://mcp.synthetic.test/mcp",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Accept",
+                    "application/json, text/event-stream"
+                  ],
+                  [
+                    "Mcp-Session-Id",
+                    "session-1"
+                  ]
+                ],
+                "body": "{\"jsonrpc\":\"2.0\",\"id\":\"ping-1\",\"result\":{}}"
+              }
+            ]
+          },
+          {
+            "settled": [
+              {
+                "op": "a",
+                "value": [
+                  {
+                    "type": "text",
+                    "text": "after ping"
+                  }
+                ]
+              }
+            ]
+          }
+        ],
+        "pending": [],
+        "uuids": 4
+      }
+    },
+    {
+      "id": "ping-repeated-id-answered-once",
+      "result": {
+        "steps": [
+          {
+            "sent": [
+              {
+                "request": 1,
+                "method": "POST",
+                "url": "https://mcp.synthetic.test/mcp",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Accept",
+                    "application/json, text/event-stream"
+                  ]
+                ],
+                "body": "{\"jsonrpc\":\"2.0\",\"id\":\"00000002-0000-4000-8000-000000000002\",\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{},\"clientInfo\":{\"name\":\"RS-MCP-CLIENT\",\"version\":\"1.0.0\"}}}"
+              }
+            ]
+          },
+          {},
+          {},
+          {
+            "sent": [
+              {
+                "request": 2,
+                "method": "POST",
+                "url": "https://mcp.synthetic.test/mcp",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Accept",
+                    "application/json, text/event-stream"
+                  ]
+                ],
+                "body": "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}"
+              }
+            ]
+          },
+          {
+            "settled": [
+              {
+                "op": "c",
+                "value": {
+                  "protocolVersion": "2025-03-26",
+                  "capabilities": {
+                    "tools": {
+                      "listChanged": true
+                    }
+                  },
+                  "serverInfo": {
+                    "name": "Synthetic MCP",
+                    "version": "1.0.0"
+                  },
+                  "instructions": "Synthetic instructions."
+                }
+              }
+            ]
+          },
+          {
+            "sent": [
+              {
+                "request": 3,
+                "method": "POST",
+                "url": "https://mcp.synthetic.test/mcp",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Accept",
+                    "application/json, text/event-stream"
+                  ]
+                ],
+                "body": "{\"jsonrpc\":\"2.0\",\"id\":\"00000004-0000-4000-8000-000000000004\",\"method\":\"tools/call\",\"params\":{\"name\":\"echo\",\"arguments\":{\"text\":\"hello\"}}}"
+              }
+            ]
+          },
+          {},
+          {
+            "sent": [
+              {
+                "request": 4,
+                "method": "POST",
+                "url": "https://mcp.synthetic.test/mcp",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Accept",
+                    "application/json, text/event-stream"
+                  ]
+                ],
+                "body": "{\"jsonrpc\":\"2.0\",\"id\":9,\"result\":{}}"
+              }
+            ]
+          },
+          {},
+          {},
+          {
+            "sent": [
+              {
+                "request": 5,
+                "method": "POST",
+                "url": "https://mcp.synthetic.test/mcp",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Accept",
+                    "application/json, text/event-stream"
+                  ]
+                ],
+                "body": "{\"jsonrpc\":\"2.0\",\"id\":\"9\",\"result\":{}}"
+              }
+            ]
+          },
+          {},
+          {
+            "settled": [
+              {
+                "op": "a",
+                "value": [
+                  {
+                    "type": "text",
+                    "text": "done"
+                  }
+                ]
+              }
+            ]
+          }
+        ],
+        "pending": [],
+        "uuids": 4
+      }
+    },
+    {
+      "id": "ping-reply-fails-and-stream-goes-on",
+      "result": {
+        "steps": [
+          {
+            "sent": [
+              {
+                "request": 1,
+                "method": "POST",
+                "url": "https://mcp.synthetic.test/mcp",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Accept",
+                    "application/json, text/event-stream"
+                  ]
+                ],
+                "body": "{\"jsonrpc\":\"2.0\",\"id\":\"00000002-0000-4000-8000-000000000002\",\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{},\"clientInfo\":{\"name\":\"RS-MCP-CLIENT\",\"version\":\"1.0.0\"}}}"
+              }
+            ]
+          },
+          {},
+          {},
+          {
+            "sent": [
+              {
+                "request": 2,
+                "method": "POST",
+                "url": "https://mcp.synthetic.test/mcp",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Accept",
+                    "application/json, text/event-stream"
+                  ]
+                ],
+                "body": "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}"
+              }
+            ]
+          },
+          {
+            "settled": [
+              {
+                "op": "c",
+                "value": {
+                  "protocolVersion": "2025-03-26",
+                  "capabilities": {
+                    "tools": {
+                      "listChanged": true
+                    }
+                  },
+                  "serverInfo": {
+                    "name": "Synthetic MCP",
+                    "version": "1.0.0"
+                  },
+                  "instructions": "Synthetic instructions."
+                }
+              }
+            ]
+          },
+          {
+            "sent": [
+              {
+                "request": 3,
+                "method": "POST",
+                "url": "https://mcp.synthetic.test/mcp",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Accept",
+                    "application/json, text/event-stream"
+                  ]
+                ],
+                "body": "{\"jsonrpc\":\"2.0\",\"id\":\"00000004-0000-4000-8000-000000000004\",\"method\":\"tools/call\",\"params\":{\"name\":\"echo\",\"arguments\":{\"text\":\"hello\"}}}"
+              }
+            ]
+          },
+          {},
+          {
+            "sent": [
+              {
+                "request": 4,
+                "method": "POST",
+                "url": "https://mcp.synthetic.test/mcp",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Accept",
+                    "application/json, text/event-stream"
+                  ]
+                ],
+                "body": "{\"jsonrpc\":\"2.0\",\"id\":\"ping-2\",\"result\":{}}"
+              }
+            ]
+          },
+          {
+            "settled": [
+              {
+                "op": "a",
+                "value": [
+                  {
+                    "type": "text",
+                    "text": "still here"
+                  }
+                ]
+              }
+            ]
+          }
+        ],
+        "pending": [],
+        "uuids": 4
+      }
+    },
+    {
+      "id": "session-404-retries-without-session",
+      "result": {
+        "steps": [
+          {
+            "sent": [
+              {
+                "request": 1,
+                "method": "POST",
+                "url": "https://mcp.synthetic.test/mcp",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Accept",
+                    "application/json, text/event-stream"
+                  ]
+                ],
+                "body": "{\"jsonrpc\":\"2.0\",\"id\":\"00000002-0000-4000-8000-000000000002\",\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{},\"clientInfo\":{\"name\":\"RS-MCP-CLIENT\",\"version\":\"1.0.0\"}}}"
+              }
+            ]
+          },
+          {},
+          {},
+          {
+            "sent": [
+              {
+                "request": 2,
+                "method": "POST",
+                "url": "https://mcp.synthetic.test/mcp",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Accept",
+                    "application/json, text/event-stream"
+                  ],
+                  [
+                    "Mcp-Session-Id",
+                    "session-1"
+                  ]
+                ],
+                "body": "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}"
+              }
+            ]
+          },
+          {
+            "settled": [
+              {
+                "op": "c",
+                "value": {
+                  "protocolVersion": "2025-03-26",
+                  "capabilities": {
+                    "tools": {
+                      "listChanged": true
+                    }
+                  },
+                  "serverInfo": {
+                    "name": "Synthetic MCP",
+                    "version": "1.0.0"
+                  },
+                  "instructions": "Synthetic instructions."
+                }
+              }
+            ]
+          },
+          {
+            "sent": [
+              {
+                "request": 3,
+                "method": "POST",
+                "url": "https://mcp.synthetic.test/mcp",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Accept",
+                    "application/json, text/event-stream"
+                  ],
+                  [
+                    "Mcp-Session-Id",
+                    "session-1"
+                  ]
+                ],
+                "body": "{\"jsonrpc\":\"2.0\",\"id\":\"00000004-0000-4000-8000-000000000004\",\"method\":\"tools/list\",\"params\":{}}"
+              }
+            ]
+          },
+          {},
+          {},
+          {
+            "sent": [
+              {
+                "request": 4,
+                "method": "POST",
+                "url": "https://mcp.synthetic.test/mcp",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Accept",
+                    "application/json, text/event-stream"
+                  ],
+                  [
+                    "Mcp-Session-Id",
+                    "session-1"
+                  ]
+                ],
+                "body": "{\"jsonrpc\":\"2.0\",\"id\":\"00000005-0000-4000-8000-000000000005\",\"method\":\"tools/call\",\"params\":{\"name\":\"echo\",\"arguments\":{\"text\":\"hello\"}}}"
+              }
+            ]
+          },
+          {
+            "sent": [
+              {
+                "request": 5,
+                "method": "POST",
+                "url": "https://mcp.synthetic.test/mcp",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Accept",
+                    "application/json, text/event-stream"
+                  ]
+                ],
+                "body": "{\"jsonrpc\":\"2.0\",\"id\":\"00000006-0000-4000-8000-000000000006\",\"method\":\"tools/call\",\"params\":{\"name\":\"echo\",\"arguments\":{\"text\":\"hello\"}}}"
+              }
+            ],
+            "aborted": [
+              3
+            ],
+            "unhandled": [
+              "Request cancelled"
+            ]
+          },
+          {},
+          {},
+          {
+            "settled": [
+              {
+                "op": "t",
+                "value": [
+                  {
+                    "type": "text",
+                    "text": "retried"
+                  }
+                ]
+              }
+            ]
+          }
+        ],
+        "pending": [
+          "l"
+        ],
+        "uuids": 6
+      }
+    },
+    {
+      "id": "close-aborts-response-streams",
+      "result": {
+        "steps": [
+          {
+            "sent": [
+              {
+                "request": 1,
+                "method": "POST",
+                "url": "https://mcp.synthetic.test/mcp",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Accept",
+                    "application/json, text/event-stream"
+                  ]
+                ],
+                "body": "{\"jsonrpc\":\"2.0\",\"id\":\"00000002-0000-4000-8000-000000000002\",\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{},\"clientInfo\":{\"name\":\"RS-MCP-CLIENT\",\"version\":\"1.0.0\"}}}"
+              }
+            ]
+          },
+          {},
+          {},
+          {
+            "sent": [
+              {
+                "request": 2,
+                "method": "POST",
+                "url": "https://mcp.synthetic.test/mcp",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Accept",
+                    "application/json, text/event-stream"
+                  ]
+                ],
+                "body": "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}"
+              }
+            ]
+          },
+          {
+            "settled": [
+              {
+                "op": "c",
+                "value": {
+                  "protocolVersion": "2025-03-26",
+                  "capabilities": {
+                    "tools": {
+                      "listChanged": true
+                    }
+                  },
+                  "serverInfo": {
+                    "name": "Synthetic MCP",
+                    "version": "1.0.0"
+                  },
+                  "instructions": "Synthetic instructions."
+                }
+              }
+            ]
+          },
+          {
+            "sent": [
+              {
+                "request": 3,
+                "method": "POST",
+                "url": "https://mcp.synthetic.test/mcp",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Accept",
+                    "application/json, text/event-stream"
+                  ]
+                ],
+                "body": "{\"jsonrpc\":\"2.0\",\"id\":\"00000004-0000-4000-8000-000000000004\",\"method\":\"tools/list\",\"params\":{}}"
+              }
+            ]
+          },
+          {},
+          {
+            "settled": [
+              {
+                "op": "l",
+                "value": [
+                  {
+                    "name": "echo",
+                    "description": "Echoes text.",
+                    "inputSchema": {
+                      "type": "object",
+                      "properties": {
+                        "text": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "text"
+                      ]
+                    }
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "aborted": [
+              3
+            ],
+            "settled": [
+              {
+                "op": "x",
+                "undefined": true
+              }
+            ],
+            "unhandled": [
+              "Request cancelled"
+            ]
+          },
+          {
+            "sent": [
+              {
+                "request": 4,
+                "method": "POST",
+                "url": "https://mcp.synthetic.test/mcp",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Accept",
+                    "application/json, text/event-stream"
+                  ]
+                ],
+                "body": "{\"jsonrpc\":\"2.0\",\"id\":\"00000005-0000-4000-8000-000000000005\",\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{},\"clientInfo\":{\"name\":\"RS-MCP-CLIENT\",\"version\":\"1.0.0\"}}}"
+              }
+            ]
+          },
+          {},
+          {},
+          {
+            "sent": [
+              {
+                "request": 5,
+                "method": "POST",
+                "url": "https://mcp.synthetic.test/mcp",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Accept",
+                    "application/json, text/event-stream"
+                  ]
+                ],
+                "body": "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}"
+              }
+            ]
+          },
+          {
+            "settled": [
+              {
+                "op": "again",
+                "value": [
+                  {
+                    "name": "echo",
+                    "description": "Echoes text.",
+                    "inputSchema": {
+                      "type": "object",
+                      "properties": {
+                        "text": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "text"
+                      ]
+                    }
+                  }
+                ]
+              }
+            ]
+          }
+        ],
+        "pending": [],
+        "uuids": 6
+      }
+    },
+    {
+      "id": "close-then-call-connects-again",
+      "result": {
+        "steps": [
+          {
+            "sent": [
+              {
+                "request": 1,
+                "method": "POST",
+                "url": "https://mcp.synthetic.test/mcp",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Accept",
+                    "application/json, text/event-stream"
+                  ]
+                ],
+                "body": "{\"jsonrpc\":\"2.0\",\"id\":\"00000002-0000-4000-8000-000000000002\",\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{},\"clientInfo\":{\"name\":\"RS-MCP-CLIENT\",\"version\":\"1.0.0\"}}}"
+              }
+            ]
+          },
+          {},
+          {},
+          {
+            "sent": [
+              {
+                "request": 2,
+                "method": "POST",
+                "url": "https://mcp.synthetic.test/mcp",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Accept",
+                    "application/json, text/event-stream"
+                  ]
+                ],
+                "body": "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}"
+              }
+            ]
+          },
+          {
+            "settled": [
+              {
+                "op": "c",
+                "value": {
+                  "protocolVersion": "2025-03-26",
+                  "capabilities": {
+                    "tools": {
+                      "listChanged": true
+                    }
+                  },
+                  "serverInfo": {
+                    "name": "Synthetic MCP",
+                    "version": "1.0.0"
+                  },
+                  "instructions": "Synthetic instructions."
+                }
+              }
+            ]
+          },
+          {
+            "settled": [
+              {
+                "op": "x",
+                "undefined": true
+              }
+            ]
+          },
+          {
+            "sent": [
+              {
+                "request": 3,
+                "method": "POST",
+                "url": "https://mcp.synthetic.test/mcp",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Accept",
+                    "application/json, text/event-stream"
+                  ]
+                ],
+                "body": "{\"jsonrpc\":\"2.0\",\"id\":\"00000004-0000-4000-8000-000000000004\",\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{},\"clientInfo\":{\"name\":\"RS-MCP-CLIENT\",\"version\":\"1.0.0\"}}}"
+              }
+            ]
+          },
+          {},
+          {},
+          {
+            "sent": [
+              {
+                "request": 4,
+                "method": "POST",
+                "url": "https://mcp.synthetic.test/mcp",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Accept",
+                    "application/json, text/event-stream"
+                  ]
+                ],
+                "body": "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}"
+              }
+            ]
+          },
+          {
+            "sent": [
+              {
+                "request": 5,
+                "method": "POST",
+                "url": "https://mcp.synthetic.test/mcp",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Accept",
+                    "application/json, text/event-stream"
+                  ]
+                ],
+                "body": "{\"jsonrpc\":\"2.0\",\"id\":\"00000006-0000-4000-8000-000000000006\",\"method\":\"tools/call\",\"params\":{\"name\":\"echo\",\"arguments\":{\"text\":\"hello\"}}}"
+              }
+            ]
+          },
+          {},
+          {},
+          {
+            "settled": [
+              {
+                "op": "t",
+                "value": [
+                  {
+                    "type": "text",
+                    "text": "again"
+                  }
+                ]
+              }
+            ]
+          }
+        ],
+        "pending": [],
+        "uuids": 6
+      }
+    },
+    {
+      "id": "url-with-credentials-never-sends",
+      "result": {
+        "steps": [
+          {
+            "settled": [
+              {
+                "op": "c",
+                "thrown": "MCP Handshake Failed"
+              }
+            ]
+          }
+        ],
+        "pending": [],
+        "uuids": 2
+      }
+    }
+  ]
+}

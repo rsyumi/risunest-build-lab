@@ -1,0 +1,1654 @@
+{
+  "schema": 1,
+  "generator": "benchmarks/rust-core-oracles/services-mcp.oracle.test.ts",
+  "fixtureSha256": "be68ed1b483c8f2d04367c84d3da1687d5f3f7ce7544d4a49f80a8fc91b09569",
+  "tsSourceSha256": {
+    "src/ts/process/mcp/mcplib.ts": "4ed11c84026f457ecf216eed9c3a2a489b24cf0100f9dbccffe8c6b0ddee8863",
+    "src/ts/process/mcp/mcp.ts": "a5d0acd79e3ecf5d9b6303f5d5eb8eabe2bea8bf15bd7a000ea369259908bc06",
+    "src/ts/process/mcp/stdio.ts": "eef5863e2b83afc43e21f63fc94d425c19b1f84379f3fb7054f87aec14414128",
+    "src/ts/globalApi.svelte.ts": "035a378fac987ad12c9907b57b2f97a11551e0d14b604c42943212813a23437d",
+    "src/ts/network/tauriHttpStream.ts": "4733e3138406501526ecf908111544f621f74afbcbb1962b81f111350b853b49"
+  },
+  "node": "v24.12.0",
+  "unicode": "16.0",
+  "vitest": "4.1.11",
+  "cases": [
+    {
+      "id": "oauth-full-flow",
+      "result": {
+        "steps": [
+          {
+            "sent": [
+              {
+                "request": 1,
+                "method": "POST",
+                "url": "https://mcp.synthetic.test/mcp",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Accept",
+                    "application/json, text/event-stream"
+                  ]
+                ],
+                "body": "{\"jsonrpc\":\"2.0\",\"id\":\"00000002-0000-4000-8000-000000000002\",\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{},\"clientInfo\":{\"name\":\"RS-MCP-CLIENT\",\"version\":\"1.0.0\"}}}"
+              }
+            ]
+          },
+          {
+            "loads": [
+              1
+            ]
+          },
+          {
+            "sent": [
+              {
+                "request": 2,
+                "method": "GET",
+                "url": "https://mcp.synthetic.test/.well-known/oauth-authorization-server",
+                "headers": [
+                  [
+                    "Accept",
+                    "application/json"
+                  ]
+                ],
+                "body": null
+              }
+            ]
+          },
+          {},
+          {},
+          {
+            "sent": [
+              {
+                "request": 3,
+                "method": "POST",
+                "url": "https://auth.synthetic.test/register",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Accept",
+                    "application/json"
+                  ]
+                ],
+                "body": "{\"client_name\":\"RS-MCP-CLIENT\",\"redirect_uris\":[\"https://account.sionyw.com/oauthhelper\"],\"response_types\":[\"code\"],\"grant_types\":[\"authorization_code\"],\"token_endpoint_auth_method\":\"client_secret_basic\"}"
+              }
+            ]
+          },
+          {},
+          {},
+          {
+            "opened": [
+              "https://auth.synthetic.test/authorize?client_id=client-1&response_type=code&redirect_uri=https%3A%2F%2Faccount.sionyw.com%2Foauthhelper&scope=&state=00000005-0000-4000-8000-000000000005&code_challenge=ptBxn4Sr5JN61XRz3xB6qrre04dl7xVk8XIEJtywF4M&code_challenge_method=S256"
+            ],
+            "asked": [
+              "Input Authorization Code"
+            ]
+          },
+          {
+            "sent": [
+              {
+                "request": 4,
+                "method": "POST",
+                "url": "https://account.sionyw.com/oauthhelper/api",
+                "headers": [
+                  [
+                    "Accept",
+                    "application/json"
+                  ]
+                ],
+                "body": "{\"code\":\"synthetic-code\"}"
+              }
+            ]
+          },
+          {},
+          {},
+          {
+            "sent": [
+              {
+                "request": 5,
+                "method": "POST",
+                "url": "https://auth.synthetic.test/token",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/x-www-form-urlencoded"
+                  ]
+                ],
+                "body": "grant_type=authorization_code&code=auth-code-1&redirect_uri=https%3A%2F%2Faccount.sionyw.com%2Foauthhelper&client_id=client-1&client_secret=secret-1&code_verifier=0000000300004000800000000000000300000004000040008000000000000004"
+              }
+            ]
+          },
+          {},
+          {},
+          {
+            "sent": [
+              {
+                "request": 6,
+                "method": "POST",
+                "url": "https://mcp.synthetic.test/mcp",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Accept",
+                    "application/json, text/event-stream"
+                  ],
+                  [
+                    "Authorization",
+                    "Bearer token-1"
+                  ]
+                ],
+                "body": "{\"jsonrpc\":\"2.0\",\"id\":\"00000006-0000-4000-8000-000000000006\",\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{},\"clientInfo\":{\"name\":\"RS-MCP-CLIENT\",\"version\":\"1.0.0\"}}}"
+              }
+            ],
+            "stored": [
+              {
+                "clientId": {
+                  "value": "client-1"
+                },
+                "clientSecret": {
+                  "value": "secret-1"
+                },
+                "refreshToken": {
+                  "value": "refresh-1"
+                },
+                "tokenUrl": {
+                  "value": "https://auth.synthetic.test/token"
+                }
+              }
+            ]
+          },
+          {},
+          {},
+          {
+            "sent": [
+              {
+                "request": 7,
+                "method": "POST",
+                "url": "https://mcp.synthetic.test/mcp",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Accept",
+                    "application/json, text/event-stream"
+                  ],
+                  [
+                    "Authorization",
+                    "Bearer token-1"
+                  ]
+                ],
+                "body": "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}"
+              }
+            ]
+          },
+          {
+            "settled": [
+              {
+                "op": "c",
+                "value": {
+                  "protocolVersion": "2025-03-26",
+                  "capabilities": {
+                    "tools": {
+                      "listChanged": true
+                    }
+                  },
+                  "serverInfo": {
+                    "name": "Synthetic MCP",
+                    "version": "1.0.0"
+                  },
+                  "instructions": "Synthetic instructions."
+                }
+              }
+            ]
+          }
+        ],
+        "pending": [],
+        "uuids": 7
+      }
+    },
+    {
+      "id": "oauth-discovery-defaults",
+      "result": {
+        "steps": [
+          {
+            "sent": [
+              {
+                "request": 1,
+                "method": "POST",
+                "url": "https://mcp.synthetic.test:8443/mcp",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Accept",
+                    "application/json, text/event-stream"
+                  ]
+                ],
+                "body": "{\"jsonrpc\":\"2.0\",\"id\":\"00000002-0000-4000-8000-000000000002\",\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{},\"clientInfo\":{\"name\":\"RS-MCP-CLIENT\",\"version\":\"1.0.0\"}}}"
+              }
+            ]
+          },
+          {
+            "loads": [
+              1
+            ]
+          },
+          {
+            "sent": [
+              {
+                "request": 2,
+                "method": "GET",
+                "url": "https://mcp.synthetic.test:8443/.well-known/oauth-authorization-server",
+                "headers": [
+                  [
+                    "Accept",
+                    "application/json"
+                  ]
+                ],
+                "body": null
+              }
+            ]
+          },
+          {
+            "sent": [
+              {
+                "request": 3,
+                "method": "POST",
+                "url": "https://mcp.synthetic.test:8443/register",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Accept",
+                    "application/json"
+                  ]
+                ],
+                "body": "{\"client_name\":\"RS-MCP-CLIENT\",\"redirect_uris\":[\"https://account.sionyw.com/oauthhelper\"],\"response_types\":[\"code\"],\"grant_types\":[\"authorization_code\"],\"token_endpoint_auth_method\":\"client_secret_basic\"}"
+              }
+            ]
+          },
+          {},
+          {},
+          {
+            "opened": [
+              "https://mcp.synthetic.test:8443/authorize?client_id=42&response_type=code&redirect_uri=https%3A%2F%2Faccount.sionyw.com%2Foauthhelper&scope=&state=00000005-0000-4000-8000-000000000005&code_challenge=ptBxn4Sr5JN61XRz3xB6qrre04dl7xVk8XIEJtywF4M&code_challenge_method=S256"
+            ],
+            "asked": [
+              "Input Authorization Code"
+            ]
+          }
+        ],
+        "pending": [
+          "c"
+        ],
+        "uuids": 5
+      }
+    },
+    {
+      "id": "oauth-discovery-keeps-query-and-fragment",
+      "result": {
+        "steps": [
+          {
+            "sent": [
+              {
+                "request": 1,
+                "method": "POST",
+                "url": "https://mcp.synthetic.test/tenant/mcp?tenant=a%20b&x=1#frag",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Accept",
+                    "application/json, text/event-stream"
+                  ]
+                ],
+                "body": "{\"jsonrpc\":\"2.0\",\"id\":\"00000002-0000-4000-8000-000000000002\",\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{},\"clientInfo\":{\"name\":\"RS-MCP-CLIENT\",\"version\":\"1.0.0\"}}}"
+              }
+            ]
+          },
+          {
+            "loads": [
+              1
+            ]
+          },
+          {
+            "sent": [
+              {
+                "request": 2,
+                "method": "GET",
+                "url": "https://mcp.synthetic.test/.well-known/oauth-authorization-server?tenant=a%20b&x=1#frag",
+                "headers": [
+                  [
+                    "Accept",
+                    "application/json"
+                  ]
+                ],
+                "body": null
+              }
+            ]
+          },
+          {
+            "settled": [
+              {
+                "op": "c",
+                "thrown": "TypeError: fetch failed"
+              }
+            ]
+          }
+        ],
+        "pending": [],
+        "uuids": 2
+      }
+    },
+    {
+      "id": "oauth-registration-refused",
+      "result": {
+        "steps": [
+          {
+            "sent": [
+              {
+                "request": 1,
+                "method": "POST",
+                "url": "https://mcp.synthetic.test/mcp",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Accept",
+                    "application/json, text/event-stream"
+                  ]
+                ],
+                "body": "{\"jsonrpc\":\"2.0\",\"id\":\"00000002-0000-4000-8000-000000000002\",\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{},\"clientInfo\":{\"name\":\"RS-MCP-CLIENT\",\"version\":\"1.0.0\"}}}"
+              }
+            ]
+          },
+          {
+            "loads": [
+              1
+            ]
+          },
+          {
+            "sent": [
+              {
+                "request": 2,
+                "method": "GET",
+                "url": "https://mcp.synthetic.test/.well-known/oauth-authorization-server",
+                "headers": [
+                  [
+                    "Accept",
+                    "application/json"
+                  ]
+                ],
+                "body": null
+              }
+            ]
+          },
+          {},
+          {},
+          {
+            "sent": [
+              {
+                "request": 3,
+                "method": "POST",
+                "url": "https://auth.synthetic.test/register",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Accept",
+                    "application/json"
+                  ]
+                ],
+                "body": "{\"client_name\":\"RS-MCP-CLIENT\",\"redirect_uris\":[\"https://account.sionyw.com/oauthhelper\"],\"response_types\":[\"code\"],\"grant_types\":[\"authorization_code\"],\"token_endpoint_auth_method\":\"client_secret_basic\"}"
+              }
+            ]
+          },
+          {
+            "settled": [
+              {
+                "op": "c",
+                "thrown": "Error: Failed to register client with OAuth server"
+              }
+            ]
+          }
+        ],
+        "pending": [],
+        "uuids": 2
+      }
+    },
+    {
+      "id": "oauth-auth-url-replaces-query",
+      "result": {
+        "steps": [
+          {
+            "sent": [
+              {
+                "request": 1,
+                "method": "POST",
+                "url": "https://mcp.synthetic.test/mcp",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Accept",
+                    "application/json, text/event-stream"
+                  ]
+                ],
+                "body": "{\"jsonrpc\":\"2.0\",\"id\":\"00000002-0000-4000-8000-000000000002\",\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{},\"clientInfo\":{\"name\":\"RS-MCP-CLIENT\",\"version\":\"1.0.0\"}}}"
+              }
+            ]
+          },
+          {
+            "loads": [
+              1
+            ]
+          },
+          {
+            "sent": [
+              {
+                "request": 2,
+                "method": "GET",
+                "url": "https://mcp.synthetic.test/.well-known/oauth-authorization-server",
+                "headers": [
+                  [
+                    "Accept",
+                    "application/json"
+                  ]
+                ],
+                "body": null
+              }
+            ]
+          },
+          {},
+          {},
+          {
+            "sent": [
+              {
+                "request": 3,
+                "method": "POST",
+                "url": "https://auth.synthetic.test/register",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Accept",
+                    "application/json"
+                  ]
+                ],
+                "body": "{\"client_name\":\"RS-MCP-CLIENT\",\"redirect_uris\":[\"https://account.sionyw.com/oauthhelper\"],\"response_types\":[\"code\"],\"grant_types\":[\"authorization_code\"],\"token_endpoint_auth_method\":\"client_secret_basic\"}"
+              }
+            ]
+          },
+          {},
+          {},
+          {
+            "opened": [
+              "https://auth.synthetic.test/authorize?client_id=client+1%2F%C3%A9&x=a+b&y=%7E%7E&scope=&response_type=code&redirect_uri=https%3A%2F%2Faccount.sionyw.com%2Foauthhelper&state=00000005-0000-4000-8000-000000000005&code_challenge=ptBxn4Sr5JN61XRz3xB6qrre04dl7xVk8XIEJtywF4M&code_challenge_method=S256#top"
+            ],
+            "asked": [
+              "Input Authorization Code"
+            ]
+          }
+        ],
+        "pending": [
+          "c"
+        ],
+        "uuids": 5
+      }
+    },
+    {
+      "id": "oauth-helper-refuses",
+      "result": {
+        "steps": [
+          {
+            "sent": [
+              {
+                "request": 1,
+                "method": "POST",
+                "url": "https://mcp.synthetic.test/mcp",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Accept",
+                    "application/json, text/event-stream"
+                  ]
+                ],
+                "body": "{\"jsonrpc\":\"2.0\",\"id\":\"00000002-0000-4000-8000-000000000002\",\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{},\"clientInfo\":{\"name\":\"RS-MCP-CLIENT\",\"version\":\"1.0.0\"}}}"
+              }
+            ]
+          },
+          {
+            "loads": [
+              1
+            ]
+          },
+          {
+            "sent": [
+              {
+                "request": 2,
+                "method": "GET",
+                "url": "https://mcp.synthetic.test/.well-known/oauth-authorization-server",
+                "headers": [
+                  [
+                    "Accept",
+                    "application/json"
+                  ]
+                ],
+                "body": null
+              }
+            ]
+          },
+          {},
+          {},
+          {
+            "sent": [
+              {
+                "request": 3,
+                "method": "POST",
+                "url": "https://auth.synthetic.test/register",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Accept",
+                    "application/json"
+                  ]
+                ],
+                "body": "{\"client_name\":\"RS-MCP-CLIENT\",\"redirect_uris\":[\"https://account.sionyw.com/oauthhelper\"],\"response_types\":[\"code\"],\"grant_types\":[\"authorization_code\"],\"token_endpoint_auth_method\":\"client_secret_basic\"}"
+              }
+            ]
+          },
+          {},
+          {},
+          {
+            "opened": [
+              "https://auth.synthetic.test/authorize?client_id=client-1&response_type=code&redirect_uri=https%3A%2F%2Faccount.sionyw.com%2Foauthhelper&scope=&state=00000005-0000-4000-8000-000000000005&code_challenge=ptBxn4Sr5JN61XRz3xB6qrre04dl7xVk8XIEJtywF4M&code_challenge_method=S256"
+            ],
+            "asked": [
+              "Input Authorization Code"
+            ]
+          },
+          {
+            "sent": [
+              {
+                "request": 4,
+                "method": "POST",
+                "url": "https://account.sionyw.com/oauthhelper/api",
+                "headers": [
+                  [
+                    "Accept",
+                    "application/json"
+                  ]
+                ],
+                "body": "{\"code\":\"\"}"
+              }
+            ]
+          },
+          {},
+          {},
+          {
+            "settled": [
+              {
+                "op": "c",
+                "thrown": "Error: Failed to get authorization code from helper"
+              }
+            ]
+          }
+        ],
+        "pending": [],
+        "uuids": 5
+      }
+    },
+    {
+      "id": "oauth-helper-not-json",
+      "result": {
+        "steps": [
+          {
+            "sent": [
+              {
+                "request": 1,
+                "method": "POST",
+                "url": "https://mcp.synthetic.test/mcp",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Accept",
+                    "application/json, text/event-stream"
+                  ]
+                ],
+                "body": "{\"jsonrpc\":\"2.0\",\"id\":\"00000002-0000-4000-8000-000000000002\",\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{},\"clientInfo\":{\"name\":\"RS-MCP-CLIENT\",\"version\":\"1.0.0\"}}}"
+              }
+            ]
+          },
+          {
+            "loads": [
+              1
+            ]
+          },
+          {
+            "sent": [
+              {
+                "request": 2,
+                "method": "GET",
+                "url": "https://mcp.synthetic.test/.well-known/oauth-authorization-server",
+                "headers": [
+                  [
+                    "Accept",
+                    "application/json"
+                  ]
+                ],
+                "body": null
+              }
+            ]
+          },
+          {},
+          {},
+          {
+            "sent": [
+              {
+                "request": 3,
+                "method": "POST",
+                "url": "https://auth.synthetic.test/register",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Accept",
+                    "application/json"
+                  ]
+                ],
+                "body": "{\"client_name\":\"RS-MCP-CLIENT\",\"redirect_uris\":[\"https://account.sionyw.com/oauthhelper\"],\"response_types\":[\"code\"],\"grant_types\":[\"authorization_code\"],\"token_endpoint_auth_method\":\"client_secret_basic\"}"
+              }
+            ]
+          },
+          {},
+          {},
+          {
+            "opened": [
+              "https://auth.synthetic.test/authorize?client_id=client-1&response_type=code&redirect_uri=https%3A%2F%2Faccount.sionyw.com%2Foauthhelper&scope=&state=00000005-0000-4000-8000-000000000005&code_challenge=ptBxn4Sr5JN61XRz3xB6qrre04dl7xVk8XIEJtywF4M&code_challenge_method=S256"
+            ],
+            "asked": [
+              "Input Authorization Code"
+            ]
+          },
+          {
+            "sent": [
+              {
+                "request": 4,
+                "method": "POST",
+                "url": "https://account.sionyw.com/oauthhelper/api",
+                "headers": [
+                  [
+                    "Accept",
+                    "application/json"
+                  ]
+                ],
+                "body": "{\"code\":\"code\"}"
+              }
+            ]
+          },
+          {},
+          {},
+          {
+            "settled": [
+              {
+                "op": "c",
+                "thrown": "SyntaxError: Unexpected token 'B', \"Bad gateway\" is not valid JSON"
+              }
+            ]
+          }
+        ],
+        "pending": [],
+        "uuids": 5
+      }
+    },
+    {
+      "id": "oauth-token-refused",
+      "result": {
+        "steps": [
+          {
+            "sent": [
+              {
+                "request": 1,
+                "method": "POST",
+                "url": "https://mcp.synthetic.test/mcp",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Accept",
+                    "application/json, text/event-stream"
+                  ]
+                ],
+                "body": "{\"jsonrpc\":\"2.0\",\"id\":\"00000002-0000-4000-8000-000000000002\",\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{},\"clientInfo\":{\"name\":\"RS-MCP-CLIENT\",\"version\":\"1.0.0\"}}}"
+              }
+            ]
+          },
+          {
+            "loads": [
+              1
+            ]
+          },
+          {
+            "sent": [
+              {
+                "request": 2,
+                "method": "GET",
+                "url": "https://mcp.synthetic.test/.well-known/oauth-authorization-server",
+                "headers": [
+                  [
+                    "Accept",
+                    "application/json"
+                  ]
+                ],
+                "body": null
+              }
+            ]
+          },
+          {},
+          {},
+          {
+            "sent": [
+              {
+                "request": 3,
+                "method": "POST",
+                "url": "https://auth.synthetic.test/register",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Accept",
+                    "application/json"
+                  ]
+                ],
+                "body": "{\"client_name\":\"RS-MCP-CLIENT\",\"redirect_uris\":[\"https://account.sionyw.com/oauthhelper\"],\"response_types\":[\"code\"],\"grant_types\":[\"authorization_code\"],\"token_endpoint_auth_method\":\"client_secret_basic\"}"
+              }
+            ]
+          },
+          {},
+          {},
+          {
+            "opened": [
+              "https://auth.synthetic.test/authorize?client_id=client-1&response_type=code&redirect_uri=https%3A%2F%2Faccount.sionyw.com%2Foauthhelper&scope=&state=00000005-0000-4000-8000-000000000005&code_challenge=ptBxn4Sr5JN61XRz3xB6qrre04dl7xVk8XIEJtywF4M&code_challenge_method=S256"
+            ],
+            "asked": [
+              "Input Authorization Code"
+            ]
+          },
+          {
+            "sent": [
+              {
+                "request": 4,
+                "method": "POST",
+                "url": "https://account.sionyw.com/oauthhelper/api",
+                "headers": [
+                  [
+                    "Accept",
+                    "application/json"
+                  ]
+                ],
+                "body": "{\"code\":\"코드 & =\"}"
+              }
+            ]
+          },
+          {},
+          {},
+          {
+            "sent": [
+              {
+                "request": 5,
+                "method": "POST",
+                "url": "https://auth.synthetic.test/token",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/x-www-form-urlencoded"
+                  ]
+                ],
+                "body": "grant_type=authorization_code&code=&redirect_uri=https%3A%2F%2Faccount.sionyw.com%2Foauthhelper&client_id=client-1&client_secret=secret-1&code_verifier=0000000300004000800000000000000300000004000040008000000000000004"
+              }
+            ]
+          },
+          {
+            "settled": [
+              {
+                "op": "c",
+                "thrown": "Error: Failed to exchange authorization code for access token"
+              }
+            ]
+          }
+        ],
+        "pending": [],
+        "uuids": 5
+      }
+    },
+    {
+      "id": "oauth-token-without-refresh-token",
+      "result": {
+        "steps": [
+          {
+            "sent": [
+              {
+                "request": 1,
+                "method": "POST",
+                "url": "https://mcp.synthetic.test/mcp",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Accept",
+                    "application/json, text/event-stream"
+                  ]
+                ],
+                "body": "{\"jsonrpc\":\"2.0\",\"id\":\"00000002-0000-4000-8000-000000000002\",\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{},\"clientInfo\":{\"name\":\"RS-MCP-CLIENT\",\"version\":\"1.0.0\"}}}"
+              }
+            ]
+          },
+          {
+            "loads": [
+              1
+            ]
+          },
+          {
+            "sent": [
+              {
+                "request": 2,
+                "method": "GET",
+                "url": "https://mcp.synthetic.test/.well-known/oauth-authorization-server",
+                "headers": [
+                  [
+                    "Accept",
+                    "application/json"
+                  ]
+                ],
+                "body": null
+              }
+            ]
+          },
+          {},
+          {},
+          {
+            "sent": [
+              {
+                "request": 3,
+                "method": "POST",
+                "url": "https://auth.synthetic.test/register",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Accept",
+                    "application/json"
+                  ]
+                ],
+                "body": "{\"client_name\":\"RS-MCP-CLIENT\",\"redirect_uris\":[\"https://account.sionyw.com/oauthhelper\"],\"response_types\":[\"code\"],\"grant_types\":[\"authorization_code\"],\"token_endpoint_auth_method\":\"client_secret_basic\"}"
+              }
+            ]
+          },
+          {},
+          {},
+          {
+            "opened": [
+              "https://auth.synthetic.test/authorize?client_id=client-2&response_type=code&redirect_uri=https%3A%2F%2Faccount.sionyw.com%2Foauthhelper&scope=&state=00000005-0000-4000-8000-000000000005&code_challenge=ptBxn4Sr5JN61XRz3xB6qrre04dl7xVk8XIEJtywF4M&code_challenge_method=S256"
+            ],
+            "asked": [
+              "Input Authorization Code"
+            ]
+          },
+          {
+            "sent": [
+              {
+                "request": 4,
+                "method": "POST",
+                "url": "https://account.sionyw.com/oauthhelper/api",
+                "headers": [
+                  [
+                    "Accept",
+                    "application/json"
+                  ]
+                ],
+                "body": "{\"code\":\"code\"}"
+              }
+            ]
+          },
+          {},
+          {},
+          {
+            "sent": [
+              {
+                "request": 5,
+                "method": "POST",
+                "url": "https://auth.synthetic.test/token",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/x-www-form-urlencoded"
+                  ]
+                ],
+                "body": "grant_type=authorization_code&code=auth-code-1&redirect_uri=https%3A%2F%2Faccount.sionyw.com%2Foauthhelper&client_id=client-2&client_secret=undefined&code_verifier=0000000300004000800000000000000300000004000040008000000000000004"
+              }
+            ]
+          },
+          {},
+          {},
+          {
+            "sent": [
+              {
+                "request": 6,
+                "method": "POST",
+                "url": "https://mcp.synthetic.test/mcp",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Accept",
+                    "application/json, text/event-stream"
+                  ],
+                  [
+                    "Authorization",
+                    "Bearer token-2"
+                  ]
+                ],
+                "body": "{\"jsonrpc\":\"2.0\",\"id\":\"00000006-0000-4000-8000-000000000006\",\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{},\"clientInfo\":{\"name\":\"RS-MCP-CLIENT\",\"version\":\"1.0.0\"}}}"
+              }
+            ],
+            "stored": [
+              {
+                "clientId": {
+                  "value": "client-2"
+                },
+                "clientSecret": {
+                  "undefined": true
+                },
+                "refreshToken": {
+                  "undefined": true
+                },
+                "tokenUrl": {
+                  "value": "https://auth.synthetic.test/token"
+                }
+              }
+            ]
+          },
+          {},
+          {},
+          {
+            "sent": [
+              {
+                "request": 7,
+                "method": "POST",
+                "url": "https://mcp.synthetic.test/mcp",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Accept",
+                    "application/json, text/event-stream"
+                  ],
+                  [
+                    "Authorization",
+                    "Bearer token-2"
+                  ]
+                ],
+                "body": "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}"
+              }
+            ]
+          },
+          {
+            "settled": [
+              {
+                "op": "c",
+                "value": {
+                  "protocolVersion": "2025-03-26",
+                  "capabilities": {
+                    "tools": {
+                      "listChanged": true
+                    }
+                  },
+                  "serverInfo": {
+                    "name": "Synthetic MCP",
+                    "version": "1.0.0"
+                  },
+                  "instructions": "Synthetic instructions."
+                }
+              }
+            ]
+          }
+        ],
+        "pending": [],
+        "uuids": 7
+      }
+    },
+    {
+      "id": "oauth-refresh-non-200-sets-token",
+      "result": {
+        "steps": [
+          {
+            "sent": [
+              {
+                "request": 1,
+                "method": "POST",
+                "url": "https://mcp.synthetic.test/mcp",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Accept",
+                    "application/json, text/event-stream"
+                  ]
+                ],
+                "body": "{\"jsonrpc\":\"2.0\",\"id\":\"00000002-0000-4000-8000-000000000002\",\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{},\"clientInfo\":{\"name\":\"RS-MCP-CLIENT\",\"version\":\"1.0.0\"}}}"
+              }
+            ]
+          },
+          {
+            "loads": [
+              1
+            ]
+          },
+          {
+            "sent": [
+              {
+                "request": 2,
+                "method": "POST",
+                "url": "https://auth.synthetic.test/token",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/x-www-form-urlencoded"
+                  ]
+                ],
+                "body": "grant_type=refresh_token&refresh_token=refresh-1&client_id=client-1&client_secret=secret-1"
+              }
+            ]
+          },
+          {},
+          {},
+          {
+            "sent": [
+              {
+                "request": 3,
+                "method": "POST",
+                "url": "https://mcp.synthetic.test/mcp",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Accept",
+                    "application/json, text/event-stream"
+                  ],
+                  [
+                    "Authorization",
+                    "Bearer refreshed"
+                  ]
+                ],
+                "body": "{\"jsonrpc\":\"2.0\",\"id\":\"00000003-0000-4000-8000-000000000003\",\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{},\"clientInfo\":{\"name\":\"RS-MCP-CLIENT\",\"version\":\"1.0.0\"}}}"
+              }
+            ]
+          },
+          {},
+          {},
+          {
+            "sent": [
+              {
+                "request": 4,
+                "method": "POST",
+                "url": "https://mcp.synthetic.test/mcp",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Accept",
+                    "application/json, text/event-stream"
+                  ],
+                  [
+                    "Authorization",
+                    "Bearer refreshed"
+                  ]
+                ],
+                "body": "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}"
+              }
+            ]
+          },
+          {
+            "settled": [
+              {
+                "op": "c",
+                "value": {
+                  "protocolVersion": "2025-03-26",
+                  "capabilities": {
+                    "tools": {
+                      "listChanged": true
+                    }
+                  },
+                  "serverInfo": {
+                    "name": "Synthetic MCP",
+                    "version": "1.0.0"
+                  },
+                  "instructions": "Synthetic instructions."
+                }
+              }
+            ]
+          }
+        ],
+        "pending": [],
+        "uuids": 4
+      }
+    },
+    {
+      "id": "oauth-refresh-200-runs-full-flow",
+      "result": {
+        "steps": [
+          {
+            "sent": [
+              {
+                "request": 1,
+                "method": "POST",
+                "url": "https://mcp.synthetic.test/mcp",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Accept",
+                    "application/json, text/event-stream"
+                  ]
+                ],
+                "body": "{\"jsonrpc\":\"2.0\",\"id\":\"00000002-0000-4000-8000-000000000002\",\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{},\"clientInfo\":{\"name\":\"RS-MCP-CLIENT\",\"version\":\"1.0.0\"}}}"
+              }
+            ]
+          },
+          {
+            "loads": [
+              1
+            ]
+          },
+          {
+            "sent": [
+              {
+                "request": 2,
+                "method": "POST",
+                "url": "https://auth.synthetic.test/token",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/x-www-form-urlencoded"
+                  ]
+                ],
+                "body": "grant_type=refresh_token&refresh_token=refresh%2B1&client_id=client-1&client_secret=secret+1"
+              }
+            ]
+          },
+          {
+            "sent": [
+              {
+                "request": 3,
+                "method": "GET",
+                "url": "https://mcp.synthetic.test/.well-known/oauth-authorization-server",
+                "headers": [
+                  [
+                    "Accept",
+                    "application/json"
+                  ]
+                ],
+                "body": null
+              }
+            ]
+          },
+          {},
+          {},
+          {
+            "settled": [
+              {
+                "op": "c",
+                "thrown": "TypeError: fetch failed"
+              }
+            ]
+          }
+        ],
+        "pending": [],
+        "uuids": 2
+      }
+    },
+    {
+      "id": "oauth-token-401-clears-token-and-starts-again",
+      "result": {
+        "steps": [
+          {
+            "sent": [
+              {
+                "request": 1,
+                "method": "POST",
+                "url": "https://mcp.synthetic.test/mcp",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Accept",
+                    "application/json, text/event-stream"
+                  ]
+                ],
+                "body": "{\"jsonrpc\":\"2.0\",\"id\":\"00000002-0000-4000-8000-000000000002\",\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{},\"clientInfo\":{\"name\":\"RS-MCP-CLIENT\",\"version\":\"1.0.0\"}}}"
+              }
+            ]
+          },
+          {
+            "loads": [
+              1
+            ]
+          },
+          {
+            "sent": [
+              {
+                "request": 2,
+                "method": "GET",
+                "url": "https://mcp.synthetic.test/.well-known/oauth-authorization-server",
+                "headers": [
+                  [
+                    "Accept",
+                    "application/json"
+                  ]
+                ],
+                "body": null
+              }
+            ]
+          },
+          {},
+          {},
+          {
+            "sent": [
+              {
+                "request": 3,
+                "method": "POST",
+                "url": "https://auth.synthetic.test/register",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Accept",
+                    "application/json"
+                  ]
+                ],
+                "body": "{\"client_name\":\"RS-MCP-CLIENT\",\"redirect_uris\":[\"https://account.sionyw.com/oauthhelper\"],\"response_types\":[\"code\"],\"grant_types\":[\"authorization_code\"],\"token_endpoint_auth_method\":\"client_secret_basic\"}"
+              }
+            ]
+          },
+          {},
+          {},
+          {
+            "opened": [
+              "https://auth.synthetic.test/authorize?client_id=client-1&response_type=code&redirect_uri=https%3A%2F%2Faccount.sionyw.com%2Foauthhelper&scope=&state=00000005-0000-4000-8000-000000000005&code_challenge=ptBxn4Sr5JN61XRz3xB6qrre04dl7xVk8XIEJtywF4M&code_challenge_method=S256"
+            ],
+            "asked": [
+              "Input Authorization Code"
+            ]
+          },
+          {
+            "sent": [
+              {
+                "request": 4,
+                "method": "POST",
+                "url": "https://account.sionyw.com/oauthhelper/api",
+                "headers": [
+                  [
+                    "Accept",
+                    "application/json"
+                  ]
+                ],
+                "body": "{\"code\":\"code\"}"
+              }
+            ]
+          },
+          {},
+          {},
+          {
+            "sent": [
+              {
+                "request": 5,
+                "method": "POST",
+                "url": "https://auth.synthetic.test/token",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/x-www-form-urlencoded"
+                  ]
+                ],
+                "body": "grant_type=authorization_code&code=auth-code-1&redirect_uri=https%3A%2F%2Faccount.sionyw.com%2Foauthhelper&client_id=client-1&client_secret=secret-1&code_verifier=0000000300004000800000000000000300000004000040008000000000000004"
+              }
+            ]
+          },
+          {},
+          {},
+          {
+            "sent": [
+              {
+                "request": 6,
+                "method": "POST",
+                "url": "https://mcp.synthetic.test/mcp",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Accept",
+                    "application/json, text/event-stream"
+                  ],
+                  [
+                    "Authorization",
+                    "Bearer token-1"
+                  ]
+                ],
+                "body": "{\"jsonrpc\":\"2.0\",\"id\":\"00000006-0000-4000-8000-000000000006\",\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{},\"clientInfo\":{\"name\":\"RS-MCP-CLIENT\",\"version\":\"1.0.0\"}}}"
+              }
+            ],
+            "stored": [
+              {
+                "clientId": {
+                  "value": "client-1"
+                },
+                "clientSecret": {
+                  "value": "secret-1"
+                },
+                "refreshToken": {
+                  "value": "refresh-1"
+                },
+                "tokenUrl": {
+                  "value": "https://auth.synthetic.test/token"
+                }
+              }
+            ]
+          },
+          {
+            "sent": [
+              {
+                "request": 7,
+                "method": "POST",
+                "url": "https://mcp.synthetic.test/mcp",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Accept",
+                    "application/json, text/event-stream"
+                  ]
+                ],
+                "body": "{\"jsonrpc\":\"2.0\",\"id\":\"00000007-0000-4000-8000-000000000007\",\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{},\"clientInfo\":{\"name\":\"RS-MCP-CLIENT\",\"version\":\"1.0.0\"}}}"
+              }
+            ]
+          },
+          {
+            "loads": [
+              2
+            ]
+          }
+        ],
+        "pending": [
+          "c"
+        ],
+        "uuids": 7
+      }
+    },
+    {
+      "id": "oauth-token-outside-latin1-fails-requests",
+      "result": {
+        "steps": [
+          {
+            "sent": [
+              {
+                "request": 1,
+                "method": "POST",
+                "url": "https://mcp.synthetic.test/mcp",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Accept",
+                    "application/json, text/event-stream"
+                  ]
+                ],
+                "body": "{\"jsonrpc\":\"2.0\",\"id\":\"00000002-0000-4000-8000-000000000002\",\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{},\"clientInfo\":{\"name\":\"RS-MCP-CLIENT\",\"version\":\"1.0.0\"}}}"
+              }
+            ]
+          },
+          {
+            "loads": [
+              1
+            ]
+          },
+          {
+            "sent": [
+              {
+                "request": 2,
+                "method": "GET",
+                "url": "https://mcp.synthetic.test/.well-known/oauth-authorization-server",
+                "headers": [
+                  [
+                    "Accept",
+                    "application/json"
+                  ]
+                ],
+                "body": null
+              }
+            ]
+          },
+          {},
+          {},
+          {
+            "sent": [
+              {
+                "request": 3,
+                "method": "POST",
+                "url": "https://auth.synthetic.test/register",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Accept",
+                    "application/json"
+                  ]
+                ],
+                "body": "{\"client_name\":\"RS-MCP-CLIENT\",\"redirect_uris\":[\"https://account.sionyw.com/oauthhelper\"],\"response_types\":[\"code\"],\"grant_types\":[\"authorization_code\"],\"token_endpoint_auth_method\":\"client_secret_basic\"}"
+              }
+            ]
+          },
+          {},
+          {},
+          {
+            "opened": [
+              "https://auth.synthetic.test/authorize?client_id=client-1&response_type=code&redirect_uri=https%3A%2F%2Faccount.sionyw.com%2Foauthhelper&scope=&state=00000005-0000-4000-8000-000000000005&code_challenge=ptBxn4Sr5JN61XRz3xB6qrre04dl7xVk8XIEJtywF4M&code_challenge_method=S256"
+            ],
+            "asked": [
+              "Input Authorization Code"
+            ]
+          },
+          {
+            "sent": [
+              {
+                "request": 4,
+                "method": "POST",
+                "url": "https://account.sionyw.com/oauthhelper/api",
+                "headers": [
+                  [
+                    "Accept",
+                    "application/json"
+                  ]
+                ],
+                "body": "{\"code\":\"code\"}"
+              }
+            ]
+          },
+          {},
+          {},
+          {
+            "sent": [
+              {
+                "request": 5,
+                "method": "POST",
+                "url": "https://auth.synthetic.test/token",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/x-www-form-urlencoded"
+                  ]
+                ],
+                "body": "grant_type=authorization_code&code=auth-code-1&redirect_uri=https%3A%2F%2Faccount.sionyw.com%2Foauthhelper&client_id=client-1&client_secret=secret-1&code_verifier=0000000300004000800000000000000300000004000040008000000000000004"
+              }
+            ]
+          },
+          {},
+          {},
+          {
+            "settled": [
+              {
+                "op": "c",
+                "thrown": "MCP Handshake Failed"
+              }
+            ],
+            "stored": [
+              {
+                "clientId": {
+                  "value": "client-1"
+                },
+                "clientSecret": {
+                  "value": "secret-1"
+                },
+                "refreshToken": {
+                  "undefined": true
+                },
+                "tokenUrl": {
+                  "value": "https://auth.synthetic.test/token"
+                }
+              }
+            ]
+          }
+        ],
+        "pending": [],
+        "uuids": 6
+      }
+    },
+    {
+      "id": "oauth-registration-endpoint-missing",
+      "result": {
+        "steps": [
+          {
+            "sent": [
+              {
+                "request": 1,
+                "method": "POST",
+                "url": "https://mcp.synthetic.test/mcp",
+                "headers": [
+                  [
+                    "Content-Type",
+                    "application/json"
+                  ],
+                  [
+                    "Accept",
+                    "application/json, text/event-stream"
+                  ]
+                ],
+                "body": "{\"jsonrpc\":\"2.0\",\"id\":\"00000002-0000-4000-8000-000000000002\",\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{},\"clientInfo\":{\"name\":\"RS-MCP-CLIENT\",\"version\":\"1.0.0\"}}}"
+              }
+            ]
+          },
+          {
+            "loads": [
+              1
+            ]
+          },
+          {
+            "sent": [
+              {
+                "request": 2,
+                "method": "GET",
+                "url": "https://mcp.synthetic.test/.well-known/oauth-authorization-server",
+                "headers": [
+                  [
+                    "Accept",
+                    "application/json"
+                  ]
+                ],
+                "body": null
+              }
+            ]
+          },
+          {},
+          {},
+          {
+            "settled": [
+              {
+                "op": "c",
+                "thrown": "TypeError: Failed to parse URL from undefined"
+              }
+            ]
+          }
+        ],
+        "pending": [],
+        "uuids": 2
+      }
+    }
+  ]
+}
