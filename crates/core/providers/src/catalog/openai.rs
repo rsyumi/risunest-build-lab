@@ -95,10 +95,3 @@ pub(super) const CHAT: &[Entry] = &[
     CLASSIC_CHAT.entry("gpt35_0301", "GPT-3.5 Turbo 0301", Some("gpt-3.5-turbo-0301")),
     CLASSIC_CHAT.entry("gpt35", "GPT-3.5", Some("gpt-3.5-turbo")),
 ];
-
-/// The stock `OpenAIModels` row with the legacy Completions format.
-pub(super) const LEGACY_INSTRUCT: &[Entry] = &[Entry {
-    id: "instructgpt35", name: "InstructGPT-3.5", short_name: None, internal_id: Some("gpt-3.5-turbo-instruct"), tokenizer: 1,
-    provider: Provider::OpenAI, format: LlmFormat::OpenAILegacyInstruct, flags: &[HasFullSystemPrompt, HasStreaming], parameters: OPENAI,
-    key_identifier: None,
-}];
