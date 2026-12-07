@@ -414,6 +414,511 @@
       "window": {
         "multiplier": 1
       }
+    },
+    {
+      "id": "trigger-variables",
+      "text": "[{{getvar::a}}] [{{getvar::b}}]",
+      "character": {
+        "triggerscript": [
+          {
+            "comment": "",
+            "type": "input",
+            "conditions": [],
+            "effect": [
+              {
+                "type": "setvar",
+                "operator": "=",
+                "var": "a",
+                "value": "1"
+              },
+              {
+                "type": "setvar",
+                "operator": "=",
+                "var": "b",
+                "value": "{{getvar::a}}2"
+              },
+              {
+                "type": "v2SetAuthorNote",
+                "value": "Trigger note.",
+                "valueType": "value",
+                "indent": 0
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "trigger-chat-edits",
+      "text": "After edits.",
+      "character": {
+        "triggerscript": [
+          {
+            "comment": "",
+            "type": "input",
+            "conditions": [],
+            "effect": [
+              {
+                "type": "impersonate",
+                "role": "char",
+                "value": "Impersonated."
+              },
+              {
+                "type": "cutchat",
+                "start": "1",
+                "end": "3"
+              },
+              {
+                "type": "modifychat",
+                "index": "0",
+                "value": "Edited."
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "trigger-start-not-run",
+      "text": "[{{getvar::s}}] [{{getvar::i}}]",
+      "character": {
+        "triggerscript": [
+          {
+            "comment": "",
+            "type": "start",
+            "conditions": [],
+            "effect": [
+              {
+                "type": "setvar",
+                "operator": "=",
+                "var": "s",
+                "value": "start"
+              }
+            ]
+          },
+          {
+            "comment": "",
+            "type": "input",
+            "conditions": [],
+            "effect": [
+              {
+                "type": "setvar",
+                "operator": "=",
+                "var": "i",
+                "value": "input"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "trigger-code-first",
+      "text": "[{{getvar::c}}]",
+      "character": {
+        "triggerscript": [
+          {
+            "comment": "",
+            "type": "output",
+            "conditions": [],
+            "effect": [
+              {
+                "type": "triggercode",
+                "code": ""
+              },
+              {
+                "type": "setvar",
+                "operator": "=",
+                "var": "c",
+                "value": "code"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "trigger-stop-sending",
+      "text": "[{{getvar::after}}]",
+      "character": {
+        "triggerscript": [
+          {
+            "comment": "",
+            "type": "input",
+            "conditions": [],
+            "effect": [
+              {
+                "type": "v2StopPromptSending",
+                "indent": 0
+              },
+              {
+                "type": "setvar",
+                "operator": "=",
+                "var": "after",
+                "value": "yes"
+              },
+              {
+                "type": "stop"
+              },
+              {
+                "type": "setvar",
+                "operator": "=",
+                "var": "later",
+                "value": "too"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "trigger-module",
+      "text": "[{{getvar::m}}]",
+      "root": {
+        "modules": [
+          {
+            "name": "Synthetic module-b",
+            "description": "",
+            "id": "module-b",
+            "regex": [],
+            "lorebook": [],
+            "trigger": [
+              {
+                "comment": "",
+                "type": "input",
+                "conditions": [],
+                "effect": [
+                  {
+                    "type": "setvar",
+                    "operator": "=",
+                    "var": "m",
+                    "value": "module"
+                  }
+                ]
+              }
+            ]
+          }
+        ],
+        "enabledModules": [
+          "module-b"
+        ]
+      }
+    },
+    {
+      "id": "trigger-model-calls-noop",
+      "text": "[{{getvar::out}}] [{{getvar::after}}]",
+      "character": {
+        "triggerscript": [
+          {
+            "comment": "",
+            "type": "input",
+            "conditions": [],
+            "effect": [
+              {
+                "type": "runLLM",
+                "value": "Prompt.",
+                "inputVar": "out"
+              },
+              {
+                "type": "v2RunLLM",
+                "value": "Prompt.",
+                "valueType": "value",
+                "model": "model",
+                "outputVar": "out",
+                "indent": 0
+              },
+              {
+                "type": "checkSimilarity",
+                "source": "a",
+                "value": "b",
+                "inputVar": "out"
+              },
+              {
+                "type": "systemprompt",
+                "location": "start",
+                "value": "Discarded."
+              },
+              {
+                "type": "setvar",
+                "operator": "=",
+                "var": "after",
+                "value": "continued"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "trigger-record-write",
+      "text": "Hello.",
+      "character": {
+        "triggerscript": [
+          {
+            "comment": "",
+            "type": "input",
+            "conditions": [],
+            "effect": [
+              {
+                "type": "v2SetCharacterDesc",
+                "value": "Written.",
+                "valueType": "value",
+                "indent": 0
+              }
+            ]
+          }
+        ]
+      },
+      "decline": "trigger-effect-v2SetCharacterDesc"
+    },
+    {
+      "id": "trigger-history-option-off",
+      "text": "[{{getvar::count}}] [{{getvar::first}}] [{{getvar::last}}]",
+      "messages": [
+        {
+          "role": "user",
+          "data": "Old question. word word word word word word word word word word word word word word word word word word word word word word word word",
+          "chatId": "history-a"
+        },
+        {
+          "role": "char",
+          "data": "Old answer. word word word word word word word word word word word word word word word word word word word word word word word word"
+        },
+        {
+          "role": "user",
+          "data": "Middle question. word word word word word word word word word word word word word word word word word word word word word word word word",
+          "chatId": "history-c"
+        },
+        {
+          "role": "char",
+          "data": "Middle answer. word word word word word word word word word word word word word word word word word word word word word word word word"
+        },
+        {
+          "role": "user",
+          "data": "Recent question. word word word word word word word word word word word word word word word word word word word word word word word word",
+          "chatId": "history-e"
+        },
+        {
+          "role": "char",
+          "data": "Recent answer. word word word word word word word word word word word word word word word word word word word word word word word word"
+        }
+      ],
+      "character": {
+        "triggerscript": [
+          {
+            "comment": "",
+            "type": "input",
+            "conditions": [],
+            "effect": [
+              {
+                "type": "v2GetMessageCount",
+                "outputVar": "count",
+                "indent": 0
+              },
+              {
+                "type": "v2GetMessageAtIndex",
+                "index": "0",
+                "indexType": "value",
+                "outputVar": "first",
+                "indent": 0
+              },
+              {
+                "type": "v2GetLastMessage",
+                "outputVar": "last",
+                "indent": 0
+              },
+              {
+                "type": "modifychat",
+                "index": "5",
+                "value": "Edited recent answer."
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "trigger-history-option-on",
+      "text": "[{{getvar::count}}] [{{getvar::first}}] [{{getvar::last}}]",
+      "messages": [
+        {
+          "role": "user",
+          "data": "Old question. word word word word word word word word word word word word word word word word word word word word word word word word",
+          "chatId": "history-a"
+        },
+        {
+          "role": "char",
+          "data": "Old answer. word word word word word word word word word word word word word word word word word word word word word word word word"
+        },
+        {
+          "role": "user",
+          "data": "Middle question. word word word word word word word word word word word word word word word word word word word word word word word word",
+          "chatId": "history-c"
+        },
+        {
+          "role": "char",
+          "data": "Middle answer. word word word word word word word word word word word word word word word word word word word word word word word word"
+        },
+        {
+          "role": "user",
+          "data": "Recent question. word word word word word word word word word word word word word word word word word word word word word word word word",
+          "chatId": "history-e"
+        },
+        {
+          "role": "char",
+          "data": "Recent answer. word word word word word word word word word word word word word word word word word word word word word word word word"
+        }
+      ],
+      "character": {
+        "triggerscript": [
+          {
+            "comment": "",
+            "type": "input",
+            "conditions": [],
+            "effect": [
+              {
+                "type": "v2GetMessageCount",
+                "outputVar": "count",
+                "indent": 0
+              },
+              {
+                "type": "v2GetMessageAtIndex",
+                "index": "0",
+                "indexType": "value",
+                "outputVar": "first",
+                "indent": 0
+              },
+              {
+                "type": "v2GetLastMessage",
+                "outputVar": "last",
+                "indent": 0
+              },
+              {
+                "type": "modifychat",
+                "index": "5",
+                "value": "Edited recent answer."
+              }
+            ]
+          }
+        ]
+      },
+      "preset": {
+        "maxContext": 100
+      },
+      "window": {
+        "multiplier": 1
+      }
+    },
+    {
+      "id": "plugin-changes",
+      "text": "Hello there.",
+      "plugins": [
+        {
+          "name": "first",
+          "append": " [first]"
+        }
+      ]
+    },
+    {
+      "id": "plugin-nullish",
+      "text": "Hello there.",
+      "plugins": [
+        {
+          "name": "null",
+          "result": "null"
+        },
+        {
+          "name": "undefined",
+          "result": "undefined"
+        }
+      ]
+    },
+    {
+      "id": "plugin-throws",
+      "text": "Hello there.",
+      "plugins": [
+        {
+          "name": "thrower",
+          "throws": "Synthetic handler failure."
+        },
+        {
+          "name": "after",
+          "append": " [after]"
+        }
+      ]
+    },
+    {
+      "id": "plugin-before-regex",
+      "text": "Hello",
+      "plugins": [
+        {
+          "name": "first",
+          "append": " [plugin {{char}}]"
+        }
+      ],
+      "character": {
+        "customscript": [
+          {
+            "comment": "",
+            "in": "plugin",
+            "out": "regex",
+            "type": "editinput",
+            "flag": "g",
+            "ableFlag": true
+          }
+        ]
+      }
+    },
+    {
+      "id": "plugin-order",
+      "text": "Hello",
+      "plugins": [
+        {
+          "name": "first",
+          "append": " [first]"
+        },
+        {
+          "name": "second",
+          "append": " [second]"
+        }
+      ]
+    },
+    {
+      "id": "plugin-late",
+      "text": "Hello",
+      "latePlugins": [
+        {
+          "name": "late",
+          "append": " [late]"
+        }
+      ]
+    },
+    {
+      "id": "plugin-after-trigger",
+      "text": "Hello",
+      "plugins": [
+        {
+          "name": "first",
+          "append": " [{{getvar::a}}]"
+        }
+      ],
+      "character": {
+        "triggerscript": [
+          {
+            "comment": "",
+            "type": "input",
+            "conditions": [],
+            "effect": [
+              {
+                "type": "setvar",
+                "operator": "=",
+                "var": "a",
+                "value": "1"
+              }
+            ]
+          }
+        ]
+      }
     }
   ]
 }

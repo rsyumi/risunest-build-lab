@@ -1765,6 +1765,63 @@
           "throws": "fetch failed"
         }
       ]
+    },
+    {
+      "id": "wavespeed-model-dot-segments",
+      "db": {
+        "sdProvider": "wavespeed",
+        "wavespeedImage": {
+          "key": "k",
+          "model": "a/../b",
+          "loras": [],
+          "reference_mode": "character",
+          "reference_image": "",
+          "reference_base64image": ""
+        }
+      },
+      "character": {
+        "image": "synthetic/character.png"
+      },
+      "asset": {
+        "base64": "iVBORw0KGgo="
+      },
+      "call": {
+        "prompt": "a castle on a hill",
+        "neg": "blurry",
+        "returnSdData": "inlay"
+      },
+      "replies": [
+        {
+          "json": {
+            "code": 200,
+            "message": "success",
+            "data": {
+              "id": "synthetic-task-0001",
+              "status": "created"
+            }
+          }
+        },
+        {
+          "json": {
+            "code": 200,
+            "message": "success",
+            "data": {
+              "id": "synthetic-task-0001",
+              "status": "completed",
+              "outputs": [
+                "https://cdn.wavespeed.example.test/outputs/synthetic-task-0001.png"
+              ]
+            }
+          }
+        },
+        {
+          "status": 200,
+          "headers": {
+            "content-type": "image/png"
+          },
+          "base64": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNgYGD4DwABBAEAwS2OUAAAAABJRU5ErkJggg=="
+        }
+      ]
     }
   ]
 }

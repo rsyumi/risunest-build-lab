@@ -147,7 +147,6 @@ fn route_refusals() -> Vec<(Value, &'static str)> {
         (json!({"root":{"removeIncompleteResponse":true,"useStreaming":true}}), "removeIncompleteResponse"),
         (json!({"root":{"autoContinueChat":true,"useStreaming":true}}), "autoContinueChat"),
         (json!({"root":{"autoTranslate":true}}), "autoTranslate"),
-        (json!({"root":{"inlayErrorResponse":true}}), "inlayErrorResponse"),
         (json!({"root":{"banCharacterset":["Latin"]}}), "banCharacterset"),
         (json!({"messages":[{"role":"user","data":"missing ID"}]}), "messageIdNormalization"),
         (json!({"messages":[{"role":"char","data":"Foreign speaker.","chatId":"speaker","saying":"other-character"}]}), "historySpeakerLookup"),
@@ -972,8 +971,17 @@ fn ollama_cloud_request_formats_are_admitted_or_refused_before_reservation() {
 #[test]
 fn direct_gemini_declines_out_of_scope_options_before_dispatch() {
     use crate::native_generation::service::{self, GenerationError};
+    let custom = |preset: Value, mut patch: Value| {
+        patch["preset"] = json!({"customAPIFormat":5,"customProxyRequestModel":"gemini-2.5-pro","forceReplaceUrl":"https://proxy.example.test/gemini"});
+        for (key, value) in preset.as_object().unwrap() { patch["preset"][key] = value.clone(); }
+        patch
+    };
     for (model, patch, field) in [
-        ("gemini-flash-latest", json!({"root":{"googleClaudeTokenizing":true}}), "tokenizer"),
+        // The Custom API in the Gemini format falls under the same static declines.
+        ("reverse_proxy", custom(json!({"customProxyRequestModel":"gem ini/x"}), json!({})), "url-form"),
+        ("reverse_proxy", custom(json!({"customAPIFormat":6}), json!({})), "model"),
+        // The count API prints the stored key into its URL.
+        ("gemini-flash-latest", json!({"root":{"googleClaudeTokenizing":true,"google":{"accessToken":7}}}), "tokenizer"),
         ("gemini-flash-lite-latest", json!({"preset":{"outputImageModal":true}}), "outputImageModal"),
         ("gemini-2.5-flash-lite", json!({"preset":{"jsonSchemaEnabled":true}}), "jsonSchema"),
         ("gemini-2.5-flash", json!({"root":{"applyAdditionalParamsToAll":true,"additionalParams":[["temperature","1"]]}}), "additionalParams"),
@@ -993,6 +1001,15 @@ fn direct_gemini_declines_out_of_scope_options_before_dispatch() {
         assert!(matches!(service::reserve_ollama(&mut store, &intent), Err(GenerationError::Preparation(error)) if error == refusal));
         assert!(service::active_generations(&store).unwrap().is_empty());
         assert_eq!(store.revision().unwrap(), intent.target.expected_revision);
+    }
+    // TypeScript counts a Custom API send with its own tokenizer setting, and a stock model through the count API.
+    for (model, patch) in [("reverse_proxy", custom(json!({}), json!({"root":{"googleClaudeTokenizing":true}}))),
+        ("gemini-flash-latest", json!({"root":{"googleClaudeTokenizing":true}}))] {
+        let mut card = database(&patch);
+        card["google"] = json!({"accessToken":"synthetic"});
+        card["botPresets"][0]["aiModel"] = json!(model);
+        let (_directory, mut store, intent) = stored(&card);
+        assert_eq!(admitted(&store.generation_preparation_snapshot(&intent).unwrap()), Ok(()), "{model}");
     }
 }
 
@@ -1135,7 +1152,7 @@ fn plugin_participation_uses_the_reservation_capture() {
         ("still starting", false, Some(Some(PluginCapture { settled: false, ..empty.clone() })), Some("plugins.starting")),
         ("editprocess", false, Some(Some(PluginCapture { edit_process: 1, ..empty.clone() })), None),
         ("editoutput", false, Some(Some(PluginCapture { edit_output: 1, ..empty.clone() })), None),
-        ("streamed editoutput", false, Some(Some(PluginCapture { edit_output: 1, ..empty.clone() })), Some("plugins.editOutput")),
+        ("streamed editoutput", false, Some(Some(PluginCapture { edit_output: 1, ..empty.clone() })), None),
         ("before request", false, Some(Some(PluginCapture { replacer_before_request: 1, ..empty.clone() })), None),
         ("after request", false, Some(Some(PluginCapture { replacer_after_request: 1, ..empty.clone() })), None),
         ("chat output", false, Some(Some(PluginCapture { chat_output: 1, ..empty.clone() })), None),
@@ -1340,7 +1357,7 @@ fn every_admission_refusal_is_in_the_ledger() {
     // `lua-host` and `lua-std` stand for the `lua-host:<name>` and `lua-std:<name>` declines of the Lua screen; `lua-host`
     // also for the Lua host's failures without a label of their own.
     // The provider projectors and request builds also forward reachable core errors for authorization and parameter overrides.
-    const BUILT: [&str; 18] = ["ttsAutoSpeech", "removeIncompleteResponse", "autoTranslate", "inlayErrorResponse",
+    const BUILT: [&str; 17] = ["ttsAutoSpeech", "removeIncompleteResponse", "autoTranslate",
         "lua", "plugins", "hostRequest", "regex-pattern-units", "regex-alternation-depth",
         "regex-compiled-bytes", "unicode_sets", "regex_nesting_depth", "lua-host", "lua-std", "header-name-non-ascii", "max-tokens-form",
         "memory-local-embedding", "google-key-form"];
@@ -1802,6 +1819,72 @@ fn every_ollama_case_prepares_what_the_recorded_send_sent() {
         assert_eq!(json!(prepared.last_memory), result["lastMemory"], "{}", case["id"]);
     }
     assert_eq!(refused, 6);
+}
+
+// The `multimodal-*` rows of the Send oracle (`benchmarks/rust-core-oracles/prompt.oracle.test.ts`): a start trigger's Lua
+// `editRequest` listener gives a user entry `multimodals`, which the route admits and counts as `tokenizeMultiModal` does,
+// in the token total and in the final recheck, which empties removable entries or fails the send.
+#[test]
+fn lua_request_multimodals_count_as_the_recorded_send_counted_them() {
+    use risunest_ir::chat::{MultimodalData, MultimodalKind, PromptMessage, Role};
+    crate::native_generation::commands::host_init("Mozilla/5.0 (Synthetic) RisuNest-command-test").unwrap();
+    let cases: Value = serde_json::from_str(include_str!("../../../tests/fixtures/rust-core/prompt/send.cases.json")).unwrap();
+    let expected: Value = serde_json::from_str(include_str!("../../../tests/fixtures/rust-core/prompt/send.expected.json")).unwrap();
+    let recorded = expected["cases"].as_array().unwrap();
+    let base = &recorded[0]["result"]["database"]["root"];
+    let number = |value: &Value| value.as_f64().map_or(Value::Null, |value| json!(value));
+    // Role, content and each entry's type, data and dimensions, as the request array holds them.
+    let sent = |message: &Value| json!([message["role"], message["content"], message["multimodals"].as_array().map(|entries| entries.iter()
+        .map(|entry| json!([entry["type"], entry["base64"], number(&entry["width"]), number(&entry["height"])])).collect::<Vec<_>>())]);
+    let prepared = |message: &PromptMessage| {
+        let role = match message.role { Role::System => "system", Role::User => "user", Role::Assistant => "assistant", Role::Function => "function" };
+        let entries = message.multimodals.as_ref().map(|entries| entries.iter().map(|entry| {
+            let kind = match entry.kind {
+                MultimodalKind::Image => "image", MultimodalKind::Video => "video", MultimodalKind::Audio => "audio", MultimodalKind::Signature => "signature",
+            };
+            let MultimodalData::Inline(data) = &entry.data else { panic!("an asset entry") };
+            json!([kind, data.as_unicode(), entry.width.map_or(Value::Null, |width| json!(width)), entry.height.map_or(Value::Null, |height| json!(height))])
+        }).collect::<Vec<_>>());
+        json!([role, message.content.as_unicode(), entries])
+    };
+    let (mut rows, mut media, mut failures) = (0, 0, Vec::new());
+    for (case, recorded) in cases["cases"].as_array().unwrap().iter().zip(recorded) {
+        assert_eq!(case["id"], recorded["id"]);
+        let id = case["id"].as_str().unwrap();
+        if !id.starts_with("multimodal-") { continue; }
+        rows += 1;
+        let (result, view) = (&recorded["result"], &recorded["result"]["database"]);
+        let mut root = view.get("root").cloned().unwrap_or_else(|| {
+            let mut root = base.clone();
+            for (key, value) in view["rootChanges"]["set"].as_object().unwrap() { root[key] = value.clone(); }
+            for key in view["rootChanges"]["removed"].as_array().unwrap() { root.as_object_mut().unwrap().remove(key.as_str().unwrap()); }
+            root
+        });
+        let mut character = view["character"].clone();
+        character["chats"] = json!([view["conversation"]]);
+        root["characters"] = json!([character]);
+        root["botPresets"] = json!([view["preset"]]);
+        let (_directory, mut store, intent) = stored(&root);
+        let snapshot = store.generation_preparation_snapshot(&intent).unwrap();
+        if let Err(error) = admitted(&snapshot) { failures.push(format!("{id}: admission {error:?}")); continue; }
+        match prepare_ollama(&snapshot) {
+            Ok(turn) => {
+                let messages: Vec<Value> = turn.buffered_messages().unwrap().iter().map(prepared).collect();
+                media += turn.buffered_messages().unwrap().iter().filter(|message| message.multimodals.as_ref().is_some_and(|entries| !entries.is_empty())).count();
+                let got = json!({"sent": true, "messages": messages,
+                    "generation": {"inputTokens": turn.input_tokens, "outputTokens": turn.output_tokens, "maxContext": turn.max_context}});
+                let want = json!({"sent": result["sent"], "messages": result["request"]["prompt_chat"].as_array().map(|messages| messages.iter().map(sent).collect::<Vec<_>>()),
+                    "generation": result["generation"]});
+                if got != want { failures.push(format!("{id}:\n  want {want}\n  got  {got}")); }
+            }
+            Err(PreparationError::ContextLimit) if result["sent"] == false
+                && result["errors"][0].as_str().is_some_and(|error| error.contains("At token rechecking")) => {}
+            Err(error) => failures.push(format!("{id}: {error:?}, recorded sent {} with errors {}", result["sent"], result["errors"])),
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+    // Every sent row carries its media into the request.
+    assert_eq!((rows, media), (8, 7));
 }
 
 // The conversation's `scriptstate` and `note` once the send stores `plan`, as its Variables effect writes them.

@@ -366,7 +366,7 @@ it('sends a natively stored input under the reserved generation without the Type
     send()
     await vi.waitFor(() => expect(mocks.generate).toHaveBeenCalledOnce())
     expect(mocks.nativeInput).toHaveBeenCalledWith(expect.anything(), { target: mocks.target, character: DBState.db.characters[0],
-        text: '{{user}} says hi', historyWindow: false })
+        text: '{{user}} says hi', historyWindow: false, signal: expect.any(AbortSignal), stopped: expect.any(Function) })
     expect(mocks.generate).toHaveBeenCalledWith(expect.objectContaining({ nativeIntent: 'ordinary', continue: false }), expect.objectContaining({ isCurrent: expect.any(Function) }))
     expect(mocks.trigger).not.toHaveBeenCalled()
     expect(mocks.process).not.toHaveBeenCalled()
@@ -391,6 +391,32 @@ it.each([
     expect(mocks.generate).not.toHaveBeenCalled()
     expect(mocks.trigger).not.toHaveBeenCalled()
     expect(mocks.process).not.toHaveBeenCalled()
+})
+
+it('lets the native input stage see the Stop and a conversation change of its send', async () => {
+    mocks.bounded = true
+    mocks.nativeInputAvailable = true
+    const seen: [boolean, boolean][] = []
+    mocks.nativeInput.mockImplementation(async (_runtime, submit: { signal: AbortSignal; stopped: () => boolean }) => {
+        const observe = () => seen.push([submit.signal.aborted, submit.stopped()])
+        observe()
+        const target = mocks.target
+        mocks.target = { ...target, navigationGeneration: 2 }
+        observe()
+        mocks.target = target
+        await domSettled()
+        document.querySelector<HTMLButtonElement>('button[aria-labelledby="cancel"]')!.click()
+        observe()
+        return { kind: 'ended', stored: false, message: null }
+    })
+    const input = type('{{user}} says hi')
+    send()
+    await vi.waitFor(() => expect(seen).toHaveLength(3))
+    expect(seen).toEqual([[false, false], [false, true], [true, true]])
+    await vi.waitFor(() => expect(get(doingChat)).toBe(false))
+    expect(input.value).toBe('{{user}} says hi')
+    expect(mocks.error).not.toHaveBeenCalled()
+    expect(mocks.generate).not.toHaveBeenCalled()
 })
 
 it('runs the TypeScript input stage over the window when native declines the input', async () => {

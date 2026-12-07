@@ -65,7 +65,7 @@ export type NativeHostCall =
     | { kind: 'replacerBeforeRequest'; mode: string; messages: OpenAIChat[] }
     | { kind: 'replacerAfterRequest'; mode: string; text: string }
     | { kind: 'embed'; model: 'MiniLM'; texts: string[]; finishOnStop?: true }
-    | { kind: 'script'; mode: 'editprocess' | 'editoutput'; text: string }
+    | { kind: 'script'; mode: 'editprocess' | 'editoutput' | 'editinput'; text: string }
     | { kind: 'bodyIntercepter'; label: string; body: unknown }
     | { kind: 'dialog'; type: 'normal' | 'error' | 'input' | 'confirm'; msg: unknown }
     | { kind: 'dialog'; type: 'select'; msg: unknown[]; display?: unknown }

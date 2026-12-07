@@ -12,9 +12,10 @@ const MAX_INDEX: f64 = 9_007_199_254_740_991.0;
 
 /// What `new Uint32Array(totalTokens)` makes of one answer: the array's length, or the `RangeError` it throws.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Total { Length(u64), Invalid }
+pub enum Total { Length(u64), Invalid }
 impl Total {
-    pub(crate) fn length(self) -> Result<u64, StageError> {
+    /// The array's length, or the error TS throws for it.
+    pub fn length(self) -> Result<u64, StageError> {
         match self {
             Self::Length(length) => Ok(length),
             Self::Invalid => Err(StageError::Invalid(Cow::Borrowed("google-cloud-token-length"))),
@@ -22,8 +23,9 @@ impl Total {
     }
 }
 
+/// What TS counts one text with after its request: the API's total, or Gemma.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Answer { Api(Total), Gemma }
+pub enum Answer { Api(Total), Gemma }
 
 /// The `googleCloudTokenizedCache` of `tokenizeGoogleCloud`: parsed HTTP 200 `totalTokens`, keyed by the text
 /// followed by the model's `internalID`, as TS concatenates them. TS consults it before every request whether or not
@@ -95,7 +97,7 @@ impl GoogleCloud {
     }
 
     /// The memo's answer for `text`, or `None` when TS would ask the API.
-    pub(crate) fn cached(&self, text: &Text, budget: &Budget) -> Result<Option<Total>, StageError> {
+    pub fn cached(&self, text: &Text, budget: &Budget) -> Result<Option<Total>, StageError> {
         let mut memo = self.memo.0.lock().unwrap_or_else(PoisonError::into_inner);
         if !memo.keeps(text.len_units().saturating_add(self.internal_id.len_units())) { return Ok(None); }
         let key = self.key(text, budget)?;
@@ -104,7 +106,7 @@ impl GoogleCloud {
 
     /// The `countTokens` POST: the URL as the template literal builds it, no header but `Content-Type`, and the body
     /// `JSON.stringify({contents: [{parts: [{text}]}]})`.
-    pub(crate) fn request(&self, text: &Text, budget: &Budget) -> Result<HostRequest, StageError> {
+    pub fn request(&self, text: &Text, budget: &Budget) -> Result<HostRequest, StageError> {
         let model = usv(&self.internal_id, budget)?;
         let key = match self.access_token.as_ref() { Some(token) => usv(token, budget)?, None => "undefined".to_owned() };
         let url = format!("https://generativelanguage.googleapis.com/v1beta/models/{model}:countTokens?key={key}");
@@ -126,7 +128,7 @@ impl GoogleCloud {
 
     /// What TS makes of the reply to [`GoogleCloud::request`] for `text`: a 200 reads `totalTokens` from `res.json()`
     /// into the memo, any other status takes the Gemma path, and a thrown `fetch` is the error TS throws.
-    pub(crate) fn answer(&self, text: &Text, reply: HostReply, budget: &Budget) -> Result<Answer, StageError> {
+    pub fn answer(&self, text: &Text, reply: HostReply, budget: &Budget) -> Result<Answer, StageError> {
         let body = match reply {
             HostReply::Http { status: 200, body } => body,
             HostReply::Http { .. } => return Ok(Answer::Gemma),

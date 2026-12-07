@@ -252,9 +252,9 @@ async fn execute_streamed(messages: Vec<PromptMessage>, config: &AnthropicConfig
         let part = {
             let pull = body.pull(&context.cancel);
             tokio::pin!(pull);
-            if let Some(ready_at) = delivery.stream_ready_at().filter(|_| pending) {
+            if let Some(ready) = pending.then(|| delivery.stream_ready()).flatten() {
                 tokio::select! { biased;
-                    _ = tokio::time::sleep_until(ready_at) => {
+                    _ = ready => {
                         publish_streamed(session.snapshot(budget).map_err(at)?, &reply_keys, delivery, limits, budget, false).await?;
                         pending = false;
                         pull.await

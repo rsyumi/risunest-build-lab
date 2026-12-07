@@ -120,6 +120,24 @@ pub(super) async fn run(http: Arc<Result<Http, String>>, request: u64, need: Htt
         let out = out.clone();
         async move { out.send(Msg::Http { request, transfer }).await.is_ok() }
     };
+    if let Some(answer) = crate::native_services::http::data_answer(&need.request.url) {
+        // The plugin reads a `data:` URL itself: a `200` head with its MIME type, then the decoded body.
+        let answer = match answer {
+            Ok(answer) => answer,
+            Err(error) => {
+                report(Transfer::Failed(error)).await;
+                return;
+            }
+        };
+        let headers = vec![("content-type".to_owned(), answer.content_type)];
+        if !report(Transfer::Head { status: 200, status_text: "OK".to_owned(), headers }).await { return; }
+        if answer.body.len() as u64 > need.max_response_bytes {
+            report(Transfer::Failed(TOO_LARGE.to_owned())).await;
+        } else if answer.body.is_empty() || report(Transfer::Chunk(answer.body)).await {
+            report(Transfer::End).await;
+        }
+        return;
+    }
     let http = match http.as_ref() {
         Ok(http) => http,
         Err(error) => {

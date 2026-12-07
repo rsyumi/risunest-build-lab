@@ -9,6 +9,8 @@ pub mod token;
 pub mod tool_loop;
 
 #[cfg(test)]
+mod project_replay;
+#[cfg(test)]
 mod replay;
 
 pub use crate::common::BuildError;

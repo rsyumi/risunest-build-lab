@@ -39,7 +39,8 @@ async fn stored_tool_calls_replay_matches_the_typescript_oracle_on_every_direct_
             "openrouter" => { ready.set_openrouter_test_origin(&origin); "https://openrouter.ai" }
             "nanogpt" => { ready.set_nanogpt_test_origin(&origin); "https://nano-gpt.com" }
             "deepseek" => { ready.set_deepseek_test_origin(&origin); "https://api.deepseek.com" }
-            "gemini" => { ready.set_gemini_test_origin(&origin); "https://generativelanguage.googleapis.com" }
+            "gemini" | "gemini-legacy" => { ready.set_gemini_test_origin(&origin); "https://generativelanguage.googleapis.com" }
+            "gemini-custom" => { ready.set_gemini_test_origin(&origin); "https://synthetic-gemini-proxy.invalid" }
             "deepinfra" => { ready.set_deepinfra_test_origin(&origin); "https://api.deepinfra.com" }
             "mistral" => { ready.set_mistral_test_origin(&origin); "https://api.mistral.ai" }
             "mistral-custom" => { ready.set_mistral_test_origin(&origin); "https://synthetic-mistral-proxy.invalid" }
