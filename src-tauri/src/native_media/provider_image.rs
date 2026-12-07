@@ -29,9 +29,15 @@ const PIXEL_BUDGET: f64 = 1_048_576.0;
 /// What one call holds at its peak: the stored file and every buffer the
 /// conversion keeps alive at once, estimated from the header before decoding.
 /// Calls run one at a time, behind every other native image encoder.
-const MEMORY_BUDGET_BYTES: u64 = 512 * 1024 * 1024;
+pub(super) const MEMORY_BUDGET_BYTES: u64 = 512 * 1024 * 1024;
 /// libwebp's working memory per output pixel, with room to spare.
 const ENCODER_BYTES_PER_PIXEL: u64 = 48;
+/// What the JPEG encoder adds per output pixel: the picture on black it reads, and the
+/// JPEG it writes, under about 4 bytes a pixel for a photo at quality 100 and held up to
+/// three times while its buffer grows.
+const JPEG_BYTES_PER_PIXEL: u64 = 3 + 12;
+/// The longest side a Chromium canvas draws; past it the canvas holds nothing to encode.
+const MAX_CANVAS_SIDE: u32 = 32_767;
 /// Rows a color profile converts at a time, through a copy of those rows.
 const COLOR_STRIP_ROWS: usize = 64;
 
@@ -213,6 +219,31 @@ pub(super) enum Decision {
     /// The reason is for logs and tests; the page only runs its canvas path.
     Unsupported(&'static str),
     Convert(Conversion),
+}
+
+/// What a conversion draws for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Target {
+    /// A still WebP within the provider pixel budget.
+    Provider,
+    /// A JPEG of the chat copy, at the picture's own size.
+    Copy,
+}
+
+impl Target {
+    fn max_side(self) -> u32 {
+        match self {
+            Self::Provider => MAX_WEBP_SIDE,
+            Self::Copy => MAX_CANVAS_SIDE,
+        }
+    }
+
+    fn encoder_bytes_per_pixel(self) -> u64 {
+        match self {
+            Self::Provider => ENCODER_BYTES_PER_PIXEL,
+            Self::Copy => JPEG_BYTES_PER_PIXEL,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -397,13 +428,13 @@ pub(super) fn decide(request: &Request<'_>) -> Decision {
     if !animated && readable && f64::from(width) * f64::from(height) <= PIXEL_BUDGET {
         return Decision::Stored;
     }
-    match header.conversion(bytes, animated) {
+    match header.conversion(bytes, animated, Target::Provider) {
         Ok(conversion) => Decision::Convert(conversion),
         Err(reason) => Decision::Unsupported(reason),
     }
 }
 
-struct Header {
+pub(super) struct Header {
     format: ImageFormat,
     frames: FrameSource,
     width: u32,
@@ -414,7 +445,7 @@ struct Header {
 }
 
 impl Header {
-    fn read(bytes: &[u8]) -> Result<Self, &'static str> {
+    pub(super) fn read(bytes: &[u8]) -> Result<Self, &'static str> {
         let format = image::guess_format(bytes).map_err(|_| "format")?;
         if !matches!(format, ImageFormat::Png | ImageFormat::Jpeg | ImageFormat::WebP | ImageFormat::Gif) {
             return Err("format");
@@ -456,7 +487,46 @@ impl Header {
         }
     }
 
-    fn conversion(self, bytes: &[u8], animated: bool) -> Result<Conversion, &'static str> {
+    pub(super) fn dimensions(&self) -> (u32, u32) {
+        (self.width, self.height)
+    }
+
+    /// What decoding the picture and writing it again as 8-bit RGBA holds at its peak,
+    /// the file and one copy of it included, when the canvas draws it exactly as the
+    /// decoder reads it: an upright, opaque JPEG or WebP still without a color profile.
+    /// `None` for every other picture.
+    pub(super) fn plain_rgba_peak(&self, bytes: &[u8]) -> Option<u64> {
+        // CMYK and other component counts convert differently everywhere.
+        let plain_format = match self.format {
+            ImageFormat::Jpeg => jpeg_frame(bytes).is_some_and(|frame| matches!(frame.sampling.len(), 1 | 3)),
+            ImageFormat::WebP => true,
+            _ => false,
+        };
+        // The canvas draws only the first frame, turns the picture upright, converts a
+        // profile's colors and premultiplies alpha; the re-encoder does none of these.
+        if !plain_format
+            || self.frames != FrameSource::Still
+            || self.orientation != Orientation::NoTransforms
+            || self.icc.is_some()
+            || self.color.has_alpha()
+        {
+            return None;
+        }
+        let decoded = (self.width, self.height);
+        let decoding = match self.format {
+            ImageFormat::Jpeg => jpeg_decoder_bytes(bytes, decoded)?,
+            _ => webp_decoder_bytes(bytes, decoded, self.frames, false)?,
+        };
+        let pixels = u64::from(self.width).checked_mul(u64::from(self.height))?;
+        let picture = pixels.checked_mul(self.color.bytes_per_pixel().into())?;
+        let rgba = pixels.checked_mul(4)?;
+        // The PNG written from the RGBA copy, held up to twice while its buffer grows.
+        let encoded = rgba.checked_mul(2)?;
+        let files = (bytes.len() as u64).checked_mul(2)?;
+        [decoding, picture, rgba, encoded].into_iter().try_fold(files, u64::checked_add)
+    }
+
+    pub(super) fn conversion(self, bytes: &[u8], animated: bool, target: Target) -> Result<Conversion, &'static str> {
         // The page's sniffing and the decoder have to agree on what is drawn.
         if animated != (self.frames != FrameSource::Still) {
             return Err("animation");
@@ -487,8 +557,11 @@ impl Header {
             Some((_, source, target)) => source != target,
             None => false,
         };
-        let output = provider_target(width, height).unwrap_or((width, height));
-        if output.0.max(output.1) > MAX_WEBP_SIDE {
+        let output = match target {
+            Target::Provider => provider_target(width, height).unwrap_or((width, height)),
+            Target::Copy => (width, height),
+        };
+        if output.0.max(output.1) > target.max_side() {
             return Err("dimensions");
         }
         let scaled = if turns_sideways(self.orientation) { (output.1, output.0) } else { output };
@@ -499,7 +572,8 @@ impl Header {
             _ => Some(0),
         };
         let peak = decoding.and_then(|decoding| {
-            peak_bytes(bytes.len() as u64, decoding, decoded, self.color, self.frames, scaled, gray_profile)
+            let encoder = target.encoder_bytes_per_pixel();
+            peak_bytes(bytes.len() as u64, decoding, decoded, self.color, self.frames, scaled, gray_profile, encoder)
         });
         if peak.is_none_or(|peak| peak > MEMORY_BUDGET_BYTES) {
             return Err("memory");
@@ -691,7 +765,9 @@ fn srgb_transform(
 }
 
 /// The most a conversion holds at once, or `None` past `u64`. `decoding` is what the
-/// decoder holds beside the picture it writes.
+/// decoder holds beside the picture it writes, and `encoder` what the encoder holds
+/// per output pixel beside the picture it reads.
+#[allow(clippy::too_many_arguments)]
 fn peak_bytes(
     source: u64,
     decoding: u64,
@@ -700,6 +776,7 @@ fn peak_bytes(
     frames: FrameSource,
     (scaled_width, scaled_height): (u32, u32),
     gray_profile: bool,
+    encoder: u64,
 ) -> Option<u64> {
     let pixels = u64::from(width).checked_mul(u64::from(height))?;
     let decoded = pixels.checked_mul(color.bytes_per_pixel().into())?;
@@ -722,7 +799,7 @@ fn peak_bytes(
             .checked_mul(16)?
             .checked_add(output.checked_mul(4)?)?
     };
-    let encoding = output.checked_mul(4 + ENCODER_BYTES_PER_PIXEL)?;
+    let encoding = output.checked_mul(4 + encoder)?;
     [decoding, decoded, compositing, eight_bit, color_strip, scaling, encoding]
         .into_iter()
         .try_fold(source, u64::checked_add)
@@ -736,6 +813,13 @@ pub(super) struct Converted {
 }
 
 pub(super) fn convert(bytes: &[u8], conversion: &Conversion, quality: u8) -> Result<Converted, &'static str> {
+    let data = encode_webp(&draw(bytes, conversion)?, quality)?;
+    Ok(Converted { data, width: conversion.output.0, height: conversion.output.1 })
+}
+
+/// The picture as the canvas holds it once drawn: 8-bit RGB or RGBA in sRGB, at the
+/// size the conversion scales it to, upright.
+pub(super) fn draw(bytes: &[u8], conversion: &Conversion) -> Result<DynamicImage, &'static str> {
     let decoded = decode(bytes, conversion)?;
     if (decoded.width(), decoded.height()) != conversion.decoded {
         return Err("decode");
@@ -753,8 +837,7 @@ pub(super) fn convert(bytes: &[u8], conversion: &Conversion, quality: u8) -> Res
         image = scale(image, conversion.scaled);
     }
     image.apply_orientation(conversion.orientation);
-    let data = encode_webp(&image, quality)?;
-    Ok(Converted { data, width: conversion.output.0, height: conversion.output.1 })
+    Ok(image)
 }
 
 fn first_frame(mut frames: Frames<'_>) -> Result<DynamicImage, &'static str> {

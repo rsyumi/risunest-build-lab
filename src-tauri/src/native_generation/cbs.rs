@@ -112,11 +112,16 @@ impl HostCapture {
 
     pub(super) fn needs_exchange(&self, streaming: bool) -> bool {
         self.has_before_request() || self.has_after_request(streaming) || self.has_edit_process() || self.has_edit_output(streaming)
+            || self.has_body_intercepters()
     }
 
     /// `editoutput` handlers a buffered reply runs; a streamed send with them is refused before it starts.
     pub(super) fn has_edit_output(&self, streaming: bool) -> bool {
         !streaming && self.plugins.as_ref().is_some_and(|report| report.settled && report.edit_output != 0)
+    }
+
+    pub(super) fn has_body_intercepters(&self) -> bool {
+        self.plugins.as_ref().is_some_and(|report| report.settled && report.body_intercepters != 0)
     }
 }
 

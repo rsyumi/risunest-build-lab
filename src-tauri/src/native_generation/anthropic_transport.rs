@@ -1,6 +1,7 @@
 use super::{
     ollama_transport::{self as transport, Delivery, Failure, Outcome, OutputSink, Stage, TransportContext, TransportLimits},
     provider_http::{self as http, BufferedResponse, DiagnosticSecrets},
+    tool_records::ToolRecords,
 };
 use risunest_ir::{chat::PromptMessage, provider::{FailureCategory, ProviderCall}, Budget, Text, Value};
 use risunest_providers::{
@@ -20,6 +21,7 @@ pub(super) struct AnthropicConfig {
     extract_json: Option<Text>,
     streaming: bool,
     retrieval_caching: bool,
+    tool_records: ToolRecords,
     #[cfg(test)]
     direct_url: Option<String>,
 }
@@ -33,10 +35,12 @@ impl std::fmt::Debug for AnthropicConfig {
 impl AnthropicConfig {
     pub(super) fn new(mut projected: Projected, extract_json: Option<Text>) -> Self {
         projected.settings.use_plain_fetch = false;
-        Self { projected, extract_json, streaming: false, retrieval_caching: false, #[cfg(test)] direct_url: None }
+        Self { projected, extract_json, streaming: false, retrieval_caching: false, tool_records: ToolRecords::default(), #[cfg(test)] direct_url: None }
     }
 
     pub(super) fn with_streaming(mut self, streaming: bool) -> Self { self.streaming = streaming; self }
+
+    pub(super) fn with_tool_records(mut self, records: ToolRecords) -> Self { self.tool_records = records; self }
 
     pub(super) fn is_streaming(&self) -> bool { self.streaming }
 
@@ -62,6 +66,15 @@ impl AnthropicConfig {
 
     #[cfg(test)]
     pub(super) fn set_direct_test_url(&mut self, url: String) { self.direct_url = Some(url); }
+
+    #[cfg(test)]
+    pub(super) fn set_cloud_test_origin(&mut self, origin: &str) {
+        let url = self.projected.custom_url.as_mut().expect("an Ollama Cloud request URL");
+        assert_eq!(url.as_unicode(), Some("https://ollama.com/v1/messages"));
+        assert!(origin.starts_with("http://127.0.0.1:"));
+        let budget = Budget::new(super::prepare::PREPARATION_LIMITS, std::sync::Arc::default()).unwrap();
+        *url = Text::from_str(&format!("{origin}/v1/messages"), &budget).unwrap();
+    }
 
     fn key(&self) -> impl Iterator<Item = &str> {
         self.projected.key.as_ref().and_then(Text::as_unicode).into_iter().flat_map(raw_and_trimmed)
@@ -115,12 +128,8 @@ fn build(messages: Vec<PromptMessage>, config: &AnthropicConfig, budget: &Budget
         model: projected.model_copy(budget)?, messages, sampling: projected.sampling_copy(budget)?,
         bias: Vec::new(), tools: Vec::new(), schema: None, stream: config.is_streaming(), mode: Text::from_str("model", budget)?,
     };
-    let mut tool_call = false;
-    let request = build_request(&call, &projected.http_inputs(), &mut |_| {
-        tool_call = true;
-        Ok(None)
-    }, budget)?;
-    if tool_call { return Err(BuildError::Unsupported("toolCallHistory")); }
+    let records = &config.tool_records;
+    let request = build_request(&call, &projected.http_inputs(), &mut |marker| records.anthropic(marker, budget), budget)?;
     if requests_streaming(&request) != config.is_streaming() { return Err(BuildError::Unsupported("useStreaming")); }
     if requests_tools(&request) { return Err(BuildError::Unsupported("tools")); }
     #[cfg(test)]
@@ -131,6 +140,12 @@ fn build(messages: Vec<PromptMessage>, config: &AnthropicConfig, budget: &Budget
         request
     } else { request };
     Ok(request)
+}
+
+// A test sends Ollama Cloud requests only to its loopback origin; a preview may show the ollama.com URL.
+#[cfg(test)]
+fn assert_test_origin(built: &BuiltRequest) {
+    assert!(!built.spec.url.starts_with("https://ollama.com/"), "a test sends Ollama Cloud requests to its loopback origin");
 }
 
 fn build_failure(error: BuildError, config: &AnthropicConfig, budget: &Budget) -> Failure {
@@ -154,9 +169,12 @@ pub(super) fn preview(messages: Vec<PromptMessage>, config: &AnthropicConfig, bu
 async fn execute(messages: Vec<PromptMessage>, config: &AnthropicConfig, limits: TransportLimits, context: &TransportContext,
     overloaded: &mut bool) -> Result<Text, Failure> {
     let budget = &context.budget;
-    let built = build(messages, config, budget).map_err(|error| build_failure(error, config, budget))?;
+    let mut built = build(messages, config, budget).map_err(|error| build_failure(error, config, budget))?;
+    #[cfg(test)]
+    assert_test_origin(&built);
     config.keep_alive(&built, limits);
     let reply_keys = config.reply_keys(&built.spec.headers, budget)?;
+    http::intercept(&mut built.spec, "anthropic_http", http::BodyForm::Object, context).await?;
     let opened = http::exchange(built.spec, limits, context, "native-generation-anthropic").await?;
     let stage = Stage::BufferedJson;
     let at = |error| transport::at(stage, error);
@@ -207,9 +225,12 @@ async fn publish_streamed(text: Text, reply_keys: &DiagnosticSecrets, delivery: 
 async fn execute_streamed(messages: Vec<PromptMessage>, config: &AnthropicConfig, limits: TransportLimits,
     context: &TransportContext, delivery: &mut Delivery<'_>, allow_retry: &mut bool) -> Result<(), Failure> {
     let budget = &context.budget;
-    let built = build(messages, config, budget).map_err(|error| build_failure(error, config, budget))?;
+    let mut built = build(messages, config, budget).map_err(|error| build_failure(error, config, budget))?;
+    #[cfg(test)]
+    assert_test_origin(&built);
     config.keep_alive(&built, limits);
     let reply_keys = config.reply_keys(&built.spec.headers, budget)?;
+    http::intercept(&mut built.spec, "anthropic_streaming", http::BodyForm::Text, context).await?;
     let opened = http::exchange_streamed(built.spec, limits, context, "native-generation-anthropic", None).await?;
     let status = opened.status;
     if status != 200 {

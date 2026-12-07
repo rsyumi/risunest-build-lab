@@ -830,7 +830,7 @@ fn validate_protection_journal(journal: &Journal) -> StoreResult<()> {
         }
         if let Some(preparation) = &record.preparation {
             if preparation.reroll_attempt.as_ref().is_some_and(|id| id.is_empty() || id.len() > 512
-                || preparation.streaming || preparation.mode.is_continue() && preparation.continued_message_id.is_none()) {
+                || preparation.mode.is_continue() && preparation.continued_message_id.is_none()) {
                 return Err(invalid("protection-preparation"));
             }
             if preparation.continued_message_id.as_ref().is_some_and(|id| !preparation.mode.is_continue() || preparation.streaming
@@ -1106,7 +1106,10 @@ fn same_generation_target(left: &Target, right: &Target) -> bool {
 fn reroll_matches(record: &Record, conversation: &Value) -> bool {
     record.preparation.as_ref().is_none_or(|preparation| match preparation.reroll_attempt.as_deref() {
         Some(attempt) => send_mode::generating_reroll(conversation) == Some(attempt),
-        None => conversation["rerollRecovery"].is_null(),
+        None => {
+            let recovery = &conversation["rerollRecovery"];
+            recovery.is_null() || recovery["phase"] == "prepared"
+        }
     })
 }
 
@@ -3263,56 +3266,58 @@ impl PersistentStore {
     /// Drops the attempt of an earlier process's record that can no longer resolve: same library and binding,
     /// neither an intent nor a receipt for its request, and an Effect attempt or a HistoryIds attempt whose target
     /// changed or no longer reads. Nothing is settled or reissued and no library row changes; a record that has not
-    /// ended ends Stale. Only the first renderer open of a process calls this, after the reset.
+    /// ended ends Stale. Only the first renderer open of a process calls this, after the reset. A record that
+    /// fails is logged and the next one is still checked.
     pub(super) fn generation_drop_unresolvable_attempts(&mut self) -> StoreResult<()> {
-        let journal = match read_journal(self.device_store()?.connection()) {
-            Ok(Some(journal)) => journal,
-            Ok(None) => return Ok(()),
-            Err(error) if error == invalid("journal-newer") => return Ok(()),
-            Err(error) => return Err(error),
-        };
+        let Some(journal) = read_journal(self.device_store()?.connection())? else { return Ok(()) };
         let (library_identity, authority) = (self.library_identity()?, self.lww_binding_authority()?);
-        let mut unresolvable = Vec::new();
+        let mut dropped = Vec::new();
         for (sequence, record) in journal.records {
             let Some(attempt) = &record.attempt else { continue };
             if record.session.as_deref() == Some(runtime_session_id())
                 || record.target.library_identity != library_identity || record.target.binding_authority != authority {
                 continue;
             }
+            let request = risunest_sync_wire::hash(attempt.request_id.as_bytes());
             let changed = match attempt.kind {
-                AttemptKind::Effect { .. } => true,
+                AttemptKind::Effect { .. } => Ok(true),
                 AttemptKind::HistoryIds => match self.generation_snapshot(&record.target, false) {
-                    Ok((_, fence)) => fence != record.fence,
-                    Err(StoreError::Validation { .. }) => true,
-                    Err(error) => return Err(error),
+                    Ok((_, fence)) => Ok(fence != record.fence),
+                    Err(StoreError::Validation { .. }) => Ok(true),
+                    Err(error) => Err(error),
                 },
-                AttemptKind::Output { .. } => false,
+                AttemptKind::Output { .. } => Ok(false),
             };
-            if changed { unresolvable.push((sequence, record)); }
+            match changed.and_then(|changed| if changed { self.generation_drop_unresolvable_attempt(sequence, &record) } else { Ok(false) }) {
+                Ok(true) => dropped.push(request),
+                Ok(false) => {}
+                Err(error) => crate::nlog!("warn", "native generation attempt with request id sha256 {request} was not checked at the first store open: {error}"),
+            }
         }
-        if unresolvable.is_empty() { return Ok(()); }
+        if !dropped.is_empty() {
+            crate::nlog!("warn", "native generation attempts dropped at the first store open: {}, sha256 of their request ids {}",
+                dropped.len(), dropped.join(","));
+        }
+        Ok(())
+    }
+
+    // One device transaction per record: its intent, its receipt and the record itself are read again under the lock.
+    fn generation_drop_unresolvable_attempt(&mut self, sequence: u64, previous: &Record) -> StoreResult<bool> {
+        let Some(attempt) = &previous.attempt else { return Ok(false) };
         let library = &self.connection;
         let tx = self.device_store.as_mut().map_err(|error| super::unavailable_device_store(error))?.transaction()?;
-        let Some(mut journal) = read_journal(&tx)? else { return Ok(()) };
-        let mut dropped = Vec::new();
-        for (sequence, previous) in unresolvable {
-            let Some(attempt) = &previous.attempt else { continue };
-            let intent: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM lww_intents WHERE request_id=?1)",
-                [&attempt.request_id], |row| row.get(0))?;
-            let receipt: bool = library.query_row("SELECT EXISTS(SELECT 1 FROM lww_requests WHERE request_id=?1)",
-                [&attempt.request_id], |row| row.get(0))?;
-            if intent || receipt || journal.records.get(&sequence) != Some(&previous) { continue; }
-            let mut next = previous.clone();
-            next.attempt = None;
-            if !next.phase.terminal() { next.phase = Phase::Stale; }
-            store_record(&tx, &mut journal, sequence, &next)?;
-            dropped.push(risunest_sync_wire::hash(attempt.request_id.as_bytes()));
-        }
-        if dropped.is_empty() { return Ok(()); }
+        let Some(mut journal) = read_journal(&tx)? else { return Ok(false) };
+        let intent: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM lww_intents WHERE request_id=?1)",
+            [&attempt.request_id], |row| row.get(0))?;
+        let receipt: bool = library.query_row("SELECT EXISTS(SELECT 1 FROM lww_requests WHERE request_id=?1)",
+            [&attempt.request_id], |row| row.get(0))?;
+        if intent || receipt || journal.records.get(&sequence) != Some(previous) { return Ok(false); }
+        let mut next = previous.clone();
+        next.attempt = None;
+        if !next.phase.terminal() { next.phase = Phase::Stale; }
+        store_record(&tx, &mut journal, sequence, &next)?;
         tx.commit()?;
-        crate::nlog!("warn", "native generation attempts dropped at the first store open: {}, sha256 of their request ids {}",
-            dropped.len(), dropped.join(","));
-        Ok(())
+        Ok(true)
     }
 
     pub(crate) fn generation_recover(&mut self, ticket: &Ticket) -> StoreResult<Status> {
@@ -3600,17 +3605,20 @@ impl PersistentStore {
 
     pub(crate) fn generation_reconcile_orphans(&mut self) -> StoreResult<Vec<Status>> {
         let Some(journal) = read_journal(self.device_store()?.connection())? else { return Ok(Vec::new()) };
-        let tickets: Vec<_> = journal.records.iter().filter(|(_, record)| {
+        let orphans: Vec<_> = journal.records.into_iter().filter(|(_, record)| {
             record.phase == Phase::Running && record.session.as_deref() != Some(runtime_session_id())
-        }).map(|(sequence, _)| Ticket { epoch: journal.epoch.clone(), sequence: (*sequence).into() }).collect();
+        }).map(|(sequence, record)| (Ticket { epoch: journal.epoch.clone(), sequence: sequence.into() }, record)).collect();
         let mut recovered = Vec::new();
         let mut failure = None;
-        for ticket in tickets {
+        for (ticket, record) in orphans {
             match self.generation_recover(&ticket) {
                 Ok(status) => recovered.push(status),
                 // A record whose attempt cannot resolve stays as it is, protected, and holds back no other run.
                 Err(StoreError::Validation { message }) if message == "native-generation:expired-ticket"
                     || message == "native-generation:receipt-missing" => {},
+                // So does a HistoryIds attempt whose target no longer reads.
+                Err(StoreError::Validation { .. }) if matches!(record.attempt.as_ref().map(|attempt| &attempt.kind), Some(AttemptKind::HistoryIds))
+                    && matches!(self.generation_snapshot(&record.target, false), Err(StoreError::Validation { .. })) => {},
                 Err(error) => if failure.is_none() { failure = Some(error); },
             }
         }

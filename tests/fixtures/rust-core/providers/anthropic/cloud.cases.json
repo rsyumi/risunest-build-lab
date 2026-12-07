@@ -1,0 +1,796 @@
+{
+  "schema": 1,
+  "fields": {
+    "messages": [
+      "aiModel",
+      "enableCustomFlags",
+      "customFlags",
+      "ollamaApiKey",
+      "ollamaCloudModel",
+      "ollamaModel",
+      "ollamaModelName",
+      "maxResponse",
+      "temperature",
+      "top_k",
+      "top_p",
+      "frequencyPenalty",
+      "PresensePenalty",
+      "repetition_penalty",
+      "min_p",
+      "top_a",
+      "thinkingTokens",
+      "reasoningEffort",
+      "verbosity",
+      "seperateParametersEnabled",
+      "seperateParametersByModel",
+      "seperateParameters",
+      "claude1HourCaching",
+      "thinkingType",
+      "adaptiveThinkingEffort",
+      "usePlainFetch",
+      "additionalParams",
+      "applyAdditionalParamsToAll",
+      "requestRetrys",
+      "antiServerOverloads",
+      "systemContentReplacement",
+      "systemRoleReplacement"
+    ],
+    "chat": [
+      "aiModel",
+      "enableCustomFlags",
+      "customFlags",
+      "customAPIFormat",
+      "forceReplaceUrl",
+      "proxyKey",
+      "proxyRequestModel",
+      "customProxyRequestModel",
+      "reverseProxyOobaMode",
+      "reverseProxyOobaArgs",
+      "newOAIHandle",
+      "gptVisionQuality",
+      "openrouterRequestModel",
+      "generationSeed",
+      "jsonSchemaEnabled",
+      "strictJsonSchema",
+      "extractJson",
+      "OAIPrediction",
+      "openrouterFallback",
+      "openrouterMiddleOut",
+      "openrouterProvider",
+      "useInstructPrompt",
+      "deepseekThinkingType",
+      "deepseekReasoningEffort",
+      "autofillRequestUrl",
+      "openAIFlexProcessing",
+      "openAIKey",
+      "openrouterKey",
+      "nanogptKey",
+      "nanogptRequestModel",
+      "nanogptRequestModelName",
+      "nanogptUseSubscriptionEndpoint",
+      "nanogptProvider",
+      "OaiCompAPIKeys",
+      "genTime",
+      "additionalParams",
+      "applyAdditionalParamsToAll",
+      "systemContentReplacement",
+      "systemRoleReplacement",
+      "maxResponse",
+      "temperature",
+      "top_k",
+      "repetition_penalty",
+      "min_p",
+      "top_a",
+      "top_p",
+      "frequencyPenalty",
+      "PresensePenalty",
+      "thinkingTokens",
+      "reasoningEffort",
+      "verbosity",
+      "seperateParametersEnabled",
+      "seperateParametersByModel",
+      "seperateParameters",
+      "ollamaApiKey",
+      "ollamaCloudModel",
+      "ollamaModel",
+      "ollamaModelName"
+    ],
+    "offered": [
+      "claudeAPIKey",
+      "openAIKey"
+    ]
+  },
+  "baseDb": {
+    "usePlainFetch": true,
+    "claudeAPIKey": "sk-ant-synthetic",
+    "proxyKey": "sk-proxy-synthetic",
+    "requestRetrys": 0,
+    "genTime": 1,
+    "useStreaming": false,
+    "applyAdditionalParamsToAll": false,
+    "additionalParams": [],
+    "maxResponse": 300,
+    "temperature": 80,
+    "top_k": 40,
+    "repetition_penalty": 1.1,
+    "min_p": 0.05,
+    "top_a": 0.2,
+    "top_p": 0.9,
+    "frequencyPenalty": 20,
+    "PresensePenalty": 30,
+    "thinkingTokens": 1024,
+    "reasoningEffort": 1,
+    "verbosity": 1,
+    "thinkingType": "budget",
+    "adaptiveThinkingEffort": "high",
+    "claude1HourCaching": false,
+    "claudeBatching": false,
+    "claudeRetrivalCaching": false,
+    "antiServerOverloads": false,
+    "jsonSchemaEnabled": false,
+    "jsonSchema": "answer",
+    "extractJson": "",
+    "seperateParametersEnabled": false,
+    "seperateParametersByModel": false,
+    "simplifiedToolUse": false,
+    "autofillRequestUrl": false,
+    "systemContentReplacement": "",
+    "systemRoleReplacement": "",
+    "forceReplaceUrl": "",
+    "customProxyRequestModel": "claude-proxy-model",
+    "customAPIFormat": 2,
+    "enableCustomFlags": false,
+    "customFlags": [],
+    "localNetworkMode": false,
+    "openAIKey": "sk-openai-synthetic",
+    "ollamaApiKey": "synthetic-ollama-cloud-key",
+    "ollamaCloudModel": "synthetic-cloud:latest",
+    "ollamaCloudModelName": "Synthetic Cloud",
+    "ollamaModel": "synthetic-local:latest",
+    "ollamaModelName": ""
+  },
+  "cases": [
+    {
+      "id": "messages-basic",
+      "model": "ollama-cloud",
+      "format": 2,
+      "messages": [
+        {
+          "role": "system",
+          "content": "Be brief."
+        },
+        {
+          "role": "user",
+          "content": "Hello"
+        }
+      ],
+      "db": {
+        "ollamaRequestFormat": 2
+      }
+    },
+    {
+      "id": "messages-stream",
+      "model": "ollama-cloud",
+      "format": 2,
+      "messages": [
+        {
+          "role": "system",
+          "content": "Be brief."
+        },
+        {
+          "role": "user",
+          "content": "Hello"
+        }
+      ],
+      "db": {
+        "ollamaRequestFormat": 2
+      },
+      "stream": true
+    },
+    {
+      "id": "messages-multi-turn",
+      "model": "ollama-cloud",
+      "format": 2,
+      "messages": [
+        {
+          "role": "system",
+          "content": "You are a narrator."
+        },
+        {
+          "role": "user",
+          "content": "Open the door."
+        },
+        {
+          "role": "assistant",
+          "content": "The door creaks open."
+        },
+        {
+          "role": "user",
+          "content": "Walk in."
+        }
+      ],
+      "db": {
+        "ollamaRequestFormat": 2
+      }
+    },
+    {
+      "id": "messages-system-after-chat",
+      "model": "ollama-cloud",
+      "format": 2,
+      "messages": [
+        {
+          "role": "system",
+          "content": "Be brief."
+        },
+        {
+          "role": "user",
+          "content": "One"
+        },
+        {
+          "role": "system",
+          "content": "Reminder"
+        },
+        {
+          "role": "assistant",
+          "content": "Two"
+        }
+      ],
+      "db": {
+        "ollamaRequestFormat": 2
+      }
+    },
+    {
+      "id": "messages-large-max-tokens-beta",
+      "model": "ollama-cloud",
+      "format": 2,
+      "messages": [
+        {
+          "role": "system",
+          "content": "Be brief."
+        },
+        {
+          "role": "user",
+          "content": "Hello"
+        }
+      ],
+      "db": {
+        "ollamaRequestFormat": 2,
+        "maxResponse": 20000
+      }
+    },
+    {
+      "id": "messages-one-hour-cache",
+      "model": "ollama-cloud",
+      "format": 2,
+      "messages": [
+        {
+          "role": "system",
+          "content": "Be brief."
+        },
+        {
+          "role": "user",
+          "content": "Hello",
+          "cachePoint": true
+        }
+      ],
+      "db": {
+        "ollamaRequestFormat": 2,
+        "claude1HourCaching": true
+      }
+    },
+    {
+      "id": "messages-thinking-settings-are-unused",
+      "model": "ollama-cloud",
+      "format": 2,
+      "messages": [
+        {
+          "role": "system",
+          "content": "Be brief."
+        },
+        {
+          "role": "user",
+          "content": "Hello"
+        }
+      ],
+      "db": {
+        "ollamaRequestFormat": 2,
+        "thinkingTokens": 4096,
+        "thinkingType": "adaptive",
+        "reasoningEffort": 3
+      }
+    },
+    {
+      "id": "messages-custom-flags",
+      "model": "ollama-cloud",
+      "format": 2,
+      "messages": [
+        {
+          "role": "system",
+          "content": "You are a narrator."
+        },
+        {
+          "role": "user",
+          "content": "Open the door."
+        },
+        {
+          "role": "assistant",
+          "content": "The door creaks open."
+        },
+        {
+          "role": "user",
+          "content": "Walk in."
+        }
+      ],
+      "db": {
+        "ollamaRequestFormat": 2,
+        "enableCustomFlags": true,
+        "customFlags": [
+          7,
+          8
+        ]
+      }
+    },
+    {
+      "id": "messages-separate-parameters",
+      "model": "ollama-cloud",
+      "format": 2,
+      "messages": [
+        {
+          "role": "system",
+          "content": "Be brief."
+        },
+        {
+          "role": "user",
+          "content": "Hello"
+        }
+      ],
+      "db": {
+        "ollamaRequestFormat": 2,
+        "seperateParametersEnabled": true,
+        "seperateParameters": {
+          "model": {
+            "temperature": 50,
+            "top_k": 10,
+            "repetition_penalty": 1,
+            "min_p": 0,
+            "top_a": 0,
+            "top_p": 0.5,
+            "frequency_penalty": 10,
+            "presence_penalty": 10,
+            "thinking_tokens": 2048,
+            "reasoning_effort": 0,
+            "verbosity": 0
+          },
+          "submodel": {
+            "temperature": 60,
+            "top_k": 11,
+            "repetition_penalty": 1,
+            "min_p": 0,
+            "top_a": 0,
+            "top_p": 0.6,
+            "frequency_penalty": 11,
+            "presence_penalty": 11,
+            "thinking_tokens": 0,
+            "reasoning_effort": 0,
+            "verbosity": 0
+          },
+          "memory": {
+            "temperature": 61,
+            "top_k": 11,
+            "repetition_penalty": 1,
+            "min_p": 0,
+            "top_a": 0,
+            "top_p": 0.6,
+            "frequency_penalty": 11,
+            "presence_penalty": 11,
+            "thinking_tokens": 0,
+            "reasoning_effort": 0,
+            "verbosity": 0
+          },
+          "emotion": {
+            "temperature": 62,
+            "top_k": 11,
+            "repetition_penalty": 1,
+            "min_p": 0,
+            "top_a": 0,
+            "top_p": 0.6,
+            "frequency_penalty": 11,
+            "presence_penalty": 11,
+            "thinking_tokens": 0,
+            "reasoning_effort": 0,
+            "verbosity": 0
+          },
+          "translate": {
+            "temperature": 63,
+            "top_k": 11,
+            "repetition_penalty": 1,
+            "min_p": 0,
+            "top_a": 0,
+            "top_p": 0.6,
+            "frequency_penalty": 11,
+            "presence_penalty": 11,
+            "thinking_tokens": 0,
+            "reasoning_effort": 0,
+            "verbosity": 0
+          },
+          "otherAx": {
+            "temperature": 70,
+            "top_k": 12,
+            "repetition_penalty": 1,
+            "min_p": 0,
+            "top_a": 0,
+            "top_p": 0.7,
+            "frequency_penalty": 12,
+            "presence_penalty": 12,
+            "thinking_tokens": 0,
+            "reasoning_effort": 0,
+            "verbosity": 0
+          },
+          "overrides": {
+            "claude-opus-4-6": {
+              "temperature": 30,
+              "top_k": 5,
+              "repetition_penalty": 1,
+              "min_p": 0,
+              "top_a": 0,
+              "top_p": 0.3,
+              "frequency_penalty": 5,
+              "presence_penalty": 5,
+              "thinking_tokens": 4096,
+              "reasoning_effort": 0,
+              "verbosity": 0
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "messages-local-model-name-label",
+      "model": "ollama-cloud",
+      "format": 2,
+      "messages": [
+        {
+          "role": "system",
+          "content": "Be brief."
+        },
+        {
+          "role": "user",
+          "content": "Hello"
+        }
+      ],
+      "db": {
+        "ollamaRequestFormat": 2,
+        "ollamaModelName": "Synthetic Local"
+      }
+    },
+    {
+      "id": "messages-empty-model",
+      "model": "ollama-cloud",
+      "format": 2,
+      "messages": [
+        {
+          "role": "system",
+          "content": "Be brief."
+        },
+        {
+          "role": "user",
+          "content": "Hello"
+        }
+      ],
+      "db": {
+        "ollamaRequestFormat": 2,
+        "ollamaCloudModel": ""
+      }
+    },
+    {
+      "id": "messages-additional-params",
+      "model": "ollama-cloud",
+      "format": 2,
+      "messages": [
+        {
+          "role": "system",
+          "content": "Be brief."
+        },
+        {
+          "role": "user",
+          "content": "Hello"
+        }
+      ],
+      "db": {
+        "ollamaRequestFormat": 2,
+        "applyAdditionalParamsToAll": true,
+        "additionalParams": [
+          [
+            "top_k",
+            "7"
+          ],
+          [
+            "header::x-route",
+            "r"
+          ]
+        ]
+      }
+    },
+    {
+      "id": "messages-batching-is-ignored",
+      "model": "ollama-cloud",
+      "format": 2,
+      "messages": [
+        {
+          "role": "system",
+          "content": "Be brief."
+        },
+        {
+          "role": "user",
+          "content": "Hello"
+        }
+      ],
+      "db": {
+        "ollamaRequestFormat": 2,
+        "claudeBatching": true
+      }
+    },
+    {
+      "id": "messages-empty-key-sends-the-claude-key",
+      "model": "ollama-cloud",
+      "format": 2,
+      "messages": [
+        {
+          "role": "system",
+          "content": "Be brief."
+        },
+        {
+          "role": "user",
+          "content": "Hello"
+        }
+      ],
+      "db": {
+        "ollamaRequestFormat": 2,
+        "ollamaApiKey": ""
+      },
+      "difference": "cloud-anthropic-key",
+      "twin": "messages-both-keys-empty"
+    },
+    {
+      "id": "messages-both-keys-empty",
+      "model": "ollama-cloud",
+      "format": 2,
+      "messages": [
+        {
+          "role": "system",
+          "content": "Be brief."
+        },
+        {
+          "role": "user",
+          "content": "Hello"
+        }
+      ],
+      "db": {
+        "ollamaRequestFormat": 2,
+        "ollamaApiKey": "",
+        "claudeAPIKey": ""
+      }
+    },
+    {
+      "id": "chat-basic",
+      "model": "ollama-cloud",
+      "format": 0,
+      "messages": [
+        {
+          "role": "system",
+          "content": "Be brief."
+        },
+        {
+          "role": "user",
+          "content": "Hello"
+        }
+      ],
+      "db": {
+        "ollamaRequestFormat": 0
+      },
+      "reply": {
+        "json": {
+          "choices": [
+            {
+              "message": {
+                "role": "assistant",
+                "content": "ok"
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "chat-stream",
+      "model": "ollama-cloud",
+      "format": 0,
+      "messages": [
+        {
+          "role": "system",
+          "content": "Be brief."
+        },
+        {
+          "role": "user",
+          "content": "Hello"
+        }
+      ],
+      "db": {
+        "ollamaRequestFormat": 0
+      },
+      "stream": true
+    },
+    {
+      "id": "chat-multi-turn",
+      "model": "ollama-cloud",
+      "format": 0,
+      "messages": [
+        {
+          "role": "system",
+          "content": "You are a narrator."
+        },
+        {
+          "role": "user",
+          "content": "Open the door."
+        },
+        {
+          "role": "assistant",
+          "content": "The door creaks open."
+        },
+        {
+          "role": "user",
+          "content": "Walk in."
+        }
+      ],
+      "db": {
+        "ollamaRequestFormat": 0
+      },
+      "reply": {
+        "json": {
+          "choices": [
+            {
+              "message": {
+                "role": "assistant",
+                "content": "ok"
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "chat-empty-key",
+      "model": "ollama-cloud",
+      "format": 0,
+      "messages": [
+        {
+          "role": "system",
+          "content": "Be brief."
+        },
+        {
+          "role": "user",
+          "content": "Hello"
+        }
+      ],
+      "db": {
+        "ollamaRequestFormat": 0,
+        "ollamaApiKey": ""
+      },
+      "reply": {
+        "json": {
+          "choices": [
+            {
+              "message": {
+                "role": "assistant",
+                "content": "ok"
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "chat-empty-model-uses-the-id",
+      "model": "ollama-cloud",
+      "format": 0,
+      "messages": [
+        {
+          "role": "system",
+          "content": "Be brief."
+        },
+        {
+          "role": "user",
+          "content": "Hello"
+        }
+      ],
+      "db": {
+        "ollamaRequestFormat": 0,
+        "ollamaCloudModel": ""
+      },
+      "reply": {
+        "json": {
+          "choices": [
+            {
+              "message": {
+                "role": "assistant",
+                "content": "ok"
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "chat-local-model-name-label",
+      "model": "ollama-cloud",
+      "format": 0,
+      "messages": [
+        {
+          "role": "system",
+          "content": "Be brief."
+        },
+        {
+          "role": "user",
+          "content": "Hello"
+        }
+      ],
+      "db": {
+        "ollamaRequestFormat": 0,
+        "ollamaModelName": "Synthetic Local"
+      },
+      "reply": {
+        "json": {
+          "choices": [
+            {
+              "message": {
+                "role": "assistant",
+                "content": "ok"
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "chat-additional-params",
+      "model": "ollama-cloud",
+      "format": 0,
+      "messages": [
+        {
+          "role": "system",
+          "content": "Be brief."
+        },
+        {
+          "role": "user",
+          "content": "Hello"
+        }
+      ],
+      "db": {
+        "ollamaRequestFormat": 0,
+        "applyAdditionalParamsToAll": true,
+        "additionalParams": [
+          [
+            "top_k",
+            "7"
+          ],
+          [
+            "header::x-route",
+            "r"
+          ]
+        ]
+      },
+      "reply": {
+        "json": {
+          "choices": [
+            {
+              "message": {
+                "role": "assistant",
+                "content": "ok"
+              }
+            }
+          ]
+        }
+      }
+    }
+  ]
+}

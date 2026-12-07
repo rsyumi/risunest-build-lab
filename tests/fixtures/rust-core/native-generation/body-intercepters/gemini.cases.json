@@ -1,0 +1,9 @@
+{
+  "schema": 1,
+  "cases": [
+    { "id": "base", "reply": "content" },
+    { "id": "base-empty", "reply": "empty" },
+    { "id": "base-overload", "reply": ["quota", "content"], "root": { "antiServerOverloads": true } },
+    { "id": "base-stream", "reply": "stream", "streaming": true }
+  ]
+}

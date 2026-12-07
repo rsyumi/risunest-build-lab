@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "generator": "benchmarks/generation-send/openai-oracle.test.ts",
-  "fixtureSha256": "20b7125eca2fe67a8fadb500e9a6c82d9ef3d16e248c32104094a021b56fbf34",
+  "fixtureSha256": "fdcbaef69bebc34ae2987f0da4ed29b8a31d6b697c712697089a722552ab70b2",
   "tsSourceSha256": {
     "src/ts/process/index.svelte.ts": "0190774043c32db038207c6afeb08db4a99f39a791eb98a2bd82cb30bd4cb1ea",
     "src/ts/process/request/request.ts": "3e1f7e935f2a5ef19f5fcff2a470d3fc28e5a1be051a981f74bb3435a28ccef4",
@@ -13,7 +13,7 @@
     "src/ts/process/generationResponseApplication.ts": "56781c5257b3cd42560539a195c86a6c2165ac8e24604a856737adc16457f153",
     "src/ts/alert.ts": "acd9d9c8472a249ecef9a2b0b1d3fac23696abb6ecadf197ec095336242d625a",
     "src/ts/model/modellist.ts": "ec0625ca2f00e68d00309d7d581fdcf0bc801e32afaef40a1615b992f9edd58b",
-    "src/ts/storage/database.svelte.ts": "35b23859685495d633cf41a8e27f4c2fbd8ea799bbc0027c33a188abebcf9223",
+    "src/ts/storage/database.svelte.ts": "87aa782b096bc613499728516c3d6e8226e6a1f14497fd627bf10bcaa1b94f1b",
     "src/ts/storage/effectiveIdentityState.ts": "342cd2036608a533e4d00eed778ce0af390c9857af5f1a6e7dcb46efbc5606c0"
   },
   "node": "v24.12.0",
@@ -4495,6 +4495,571 @@
             ],
             "model": "custom-synthetic-proxy-model",
             "inputTokens": 91,
+            "outputTokens": 64,
+            "maxContext": 4000,
+            "stageTimingKeys": [
+              "stage1",
+              "stage2",
+              "stage3",
+              "stage4"
+            ],
+            "stageTimingWholeMilliseconds": true
+          }
+        }
+      }
+    },
+    {
+      "id": "stored-tool-calls",
+      "result": {
+        "database": {
+          "preset": {
+            "id": "preset-a",
+            "name": "Synthetic preset",
+            "aiModel": "reverse_proxy",
+            "forceReplaceUrl": "{origin}/v1/chat/completions",
+            "proxyKey": "sk-synthetic-oracle-proxy-key-7f3a",
+            "mainPrompt": "Synthetic main.",
+            "jailbreak": "",
+            "globalNote": "",
+            "maxContext": 4000,
+            "maxResponse": 64,
+            "promptTemplate": null,
+            "promptPreprocess": false,
+            "formatingOrder": [
+              "main",
+              "description",
+              "personaPrompt",
+              "chats",
+              "lastChat",
+              "jailbreak",
+              "lorebook",
+              "globalNote",
+              "authorNote"
+            ],
+            "localNetworkMode": false,
+            "localNetworkTimeoutSec": 600
+          },
+          "character": {
+            "type": "character",
+            "chaId": "character",
+            "name": "Synthetic character",
+            "chatPage": 0,
+            "desc": "Synthetic description.",
+            "firstMessage": "Synthetic greeting.",
+            "bias": [],
+            "globalLore": [],
+            "customscript": [],
+            "triggerscript": [],
+            "sdData": [
+              [
+                "always",
+                "solo, 1girl"
+              ],
+              [
+                "negative",
+                ""
+              ],
+              [
+                "|character's appearance",
+                ""
+              ],
+              [
+                "current situation",
+                ""
+              ],
+              [
+                "$character's pose",
+                ""
+              ],
+              [
+                "$character's emotion",
+                ""
+              ],
+              [
+                "current location",
+                ""
+              ]
+            ],
+            "utilityBot": false,
+            "alternateGreetings": [],
+            "exampleMessage": "",
+            "creatorNotes": "",
+            "systemPrompt": "",
+            "tags": [],
+            "creator": "",
+            "characterVersion": "",
+            "personality": "",
+            "scenario": "",
+            "firstMsgIndex": -1,
+            "additionalData": {
+              "tag": [],
+              "creator": "",
+              "character_version": ""
+            },
+            "voicevoxConfig": {
+              "SPEED_SCALE": 1,
+              "PITCH_SCALE": 0,
+              "INTONATION_SCALE": 1,
+              "VOLUME_SCALE": 1
+            },
+            "additionalText": "",
+            "depth_prompt": {
+              "depth": 0,
+              "prompt": ""
+            },
+            "hfTTS": {
+              "model": "",
+              "language": "en"
+            },
+            "backgroundHTML": "",
+            "backgroundCSS": "",
+            "creation_date": 1767225600000,
+            "viewScreen": "none",
+            "emotionImages": [],
+            "newGenData": {
+              "prompt": "",
+              "negative": "",
+              "instructions": "",
+              "emotionInstructions": ""
+            },
+            "ttsMode": "",
+            "lastInteraction": 1767225600000,
+            "chats": [
+              {
+                "id": "conversation",
+                "name": "Synthetic conversation",
+                "note": "",
+                "fmIndex": -1,
+                "localLore": [],
+                "scriptstate": {},
+                "toolCalls": {
+                  "call_text": {
+                    "call": {
+                      "id": "call_text",
+                      "name": "synthetic_lookup",
+                      "arg": "{\"query\":\"cats\"}"
+                    },
+                    "response": [
+                      {
+                        "type": "text",
+                        "text": "Synthetic fact."
+                      },
+                      {
+                        "type": "text",
+                        "text": "Second line 한글."
+                      }
+                    ]
+                  },
+                  "stored_image": {
+                    "call": {
+                      "id": "call_image",
+                      "name": "synthetic_picture",
+                      "arg": {
+                        "query": "picture",
+                        "size": 2
+                      }
+                    },
+                    "response": [
+                      {
+                        "type": "image",
+                        "mimeType": "image/png",
+                        "data": "c3ludGhldGlj"
+                      },
+                      {
+                        "type": "text",
+                        "text": "Image caption."
+                      },
+                      {
+                        "type": "resource",
+                        "uri": "synthetic://resource"
+                      }
+                    ]
+                  }
+                },
+                "isStreaming": false,
+                "message": [
+                  {
+                    "role": "user",
+                    "data": "Find facts.",
+                    "chatId": "message-a"
+                  },
+                  {
+                    "role": "char",
+                    "data": "Before.<tool_call>call_textsynthetic_lookup</tool_call>\n\nMiddle.<tool_call>stored_imagesynthetic_picture</tool_call>\n\nAfter.",
+                    "chatId": "message-b"
+                  },
+                  {
+                    "role": "user",
+                    "data": "Second question.",
+                    "chatId": "message-c"
+                  },
+                  {
+                    "role": "char",
+                    "data": "<tool_call>call_missingsynthetic_lookup</tool_call>\n\nUnknown marker text.",
+                    "chatId": "message-d"
+                  },
+                  {
+                    "role": "user",
+                    "data": "Third question.",
+                    "chatId": "message-e"
+                  },
+                  {
+                    "role": "char",
+                    "data": "<tool_call><tool_call>call_textsynthetic_lookup</tool_call>Quirk text.",
+                    "chatId": "message-f"
+                  },
+                  {
+                    "role": "user",
+                    "data": "Last question.",
+                    "chatId": "message-g"
+                  }
+                ]
+              }
+            ]
+          },
+          "rootChanges": {
+            "set": {},
+            "removed": []
+          }
+        },
+        "request": {
+          "url": "{origin}/v1/chat/completions",
+          "method": "POST",
+          "headers": [
+            [
+              "Content-Type",
+              "application/json"
+            ],
+            [
+              "Authorization",
+              "Bearer sk-synthetic-oracle-proxy-key-7f3a"
+            ]
+          ],
+          "body": "{\"model\":\"gpt-3.5-turbo\",\"messages\":[{\"role\":\"system\",\"content\":\"Synthetic main.\\n\\nSynthetic description.\\n\\nSynthetic persona.\"},{\"role\":\"assistant\",\"content\":\"Synthetic greeting.\"},{\"role\":\"user\",\"content\":\"Find facts.\"},{\"role\":\"assistant\",\"content\":\"Before.\",\"tool_calls\":[{\"id\":\"call_text\",\"type\":\"function\",\"function\":{\"name\":\"synthetic_lookup\",\"arguments\":\"{\\\"query\\\":\\\"cats\\\"}\"}}]},{\"role\":\"tool\",\"content\":\"Synthetic fact.\\nSecond line 한글.\",\"tool_call_id\":\"call_text\"},{\"role\":\"assistant\",\"content\":\"\\n\\nMiddle.\",\"tool_calls\":[{\"id\":\"call_image\",\"type\":\"function\",\"function\":{\"name\":\"synthetic_picture\",\"arguments\":{\"query\":\"picture\",\"size\":2}}}]},{\"role\":\"tool\",\"content\":\"Image caption.\",\"tool_call_id\":\"call_image\"},{\"role\":\"assistant\",\"content\":\"\\n\\nAfter.\"},{\"role\":\"user\",\"content\":\"Second question.\"},{\"role\":\"assistant\",\"content\":\"\\n\\nUnknown marker text.\"},{\"role\":\"user\",\"content\":\"Third question.\"},{\"role\":\"assistant\",\"content\":\"Quirk text.\"},{\"role\":\"user\",\"content\":\"Last question.\"}],\"max_tokens\":64,\"stream\":false,\"temperature\":0.8,\"top_p\":1,\"frequency_penalty\":0.7,\"presence_penalty\":0.7,\"top_k\":0,\"thinking_tokens\":null}"
+        },
+        "wire": {
+          "origin": "primary",
+          "method": "POST",
+          "path": "/v1/chat/completions",
+          "body": "{\"model\":\"gpt-3.5-turbo\",\"messages\":[{\"role\":\"system\",\"content\":\"Synthetic main.\\n\\nSynthetic description.\\n\\nSynthetic persona.\"},{\"role\":\"assistant\",\"content\":\"Synthetic greeting.\"},{\"role\":\"user\",\"content\":\"Find facts.\"},{\"role\":\"assistant\",\"content\":\"Before.\",\"tool_calls\":[{\"id\":\"call_text\",\"type\":\"function\",\"function\":{\"name\":\"synthetic_lookup\",\"arguments\":\"{\\\"query\\\":\\\"cats\\\"}\"}}]},{\"role\":\"tool\",\"content\":\"Synthetic fact.\\nSecond line 한글.\",\"tool_call_id\":\"call_text\"},{\"role\":\"assistant\",\"content\":\"\\n\\nMiddle.\",\"tool_calls\":[{\"id\":\"call_image\",\"type\":\"function\",\"function\":{\"name\":\"synthetic_picture\",\"arguments\":{\"query\":\"picture\",\"size\":2}}}]},{\"role\":\"tool\",\"content\":\"Image caption.\",\"tool_call_id\":\"call_image\"},{\"role\":\"assistant\",\"content\":\"\\n\\nAfter.\"},{\"role\":\"user\",\"content\":\"Second question.\"},{\"role\":\"assistant\",\"content\":\"\\n\\nUnknown marker text.\"},{\"role\":\"user\",\"content\":\"Third question.\"},{\"role\":\"assistant\",\"content\":\"Quirk text.\"},{\"role\":\"user\",\"content\":\"Last question.\"}],\"max_tokens\":64,\"stream\":false,\"temperature\":0.8,\"top_p\":1,\"frequency_penalty\":0.7,\"presence_penalty\":0.7,\"top_k\":0,\"thinking_tokens\":null}",
+          "headers": [
+            [
+              "content-type",
+              "application/json"
+            ],
+            [
+              "authorization",
+              "Bearer sk-synthetic-oracle-proxy-key-7f3a"
+            ]
+          ],
+          "emulatorHeaderNames": [
+            "accept",
+            "accept-encoding",
+            "connection",
+            "content-length",
+            "host",
+            "origin",
+            "referer",
+            "user-agent"
+          ]
+        },
+        "preflights": [
+          {
+            "origin": "primary",
+            "path": "/v1/chat/completions",
+            "requestedMethod": "POST",
+            "requestedHeaders": [
+              "authorization",
+              "content-type"
+            ]
+          }
+        ],
+        "output": {
+          "text": "Synthetic reply.",
+          "keys": [
+            "chatId",
+            "data",
+            "generationInfo",
+            "promptInfo",
+            "role",
+            "saying",
+            "time"
+          ],
+          "role": "char",
+          "saying": "character",
+          "timeWithinSend": true,
+          "chatIdIsGenerationId": true,
+          "promptInfo": {},
+          "generationInfo": {
+            "keys": [
+              "generationId",
+              "inputTokens",
+              "maxContext",
+              "model",
+              "outputTokens",
+              "stageTiming"
+            ],
+            "model": "custom-",
+            "inputTokens": 139,
+            "outputTokens": 64,
+            "maxContext": 4000,
+            "stageTimingKeys": [
+              "stage1",
+              "stage2",
+              "stage3",
+              "stage4"
+            ],
+            "stageTimingWholeMilliseconds": true
+          }
+        }
+      }
+    },
+    {
+      "id": "stored-tool-calls-simplified",
+      "result": {
+        "database": {
+          "preset": {
+            "id": "preset-a",
+            "name": "Synthetic preset",
+            "aiModel": "reverse_proxy",
+            "forceReplaceUrl": "{origin}/v1/chat/completions",
+            "proxyKey": "sk-synthetic-oracle-proxy-key-7f3a",
+            "mainPrompt": "Synthetic main.",
+            "jailbreak": "",
+            "globalNote": "",
+            "maxContext": 4000,
+            "maxResponse": 64,
+            "promptTemplate": null,
+            "promptPreprocess": false,
+            "formatingOrder": [
+              "main",
+              "description",
+              "personaPrompt",
+              "chats",
+              "lastChat",
+              "jailbreak",
+              "lorebook",
+              "globalNote",
+              "authorNote"
+            ],
+            "localNetworkMode": false,
+            "localNetworkTimeoutSec": 600
+          },
+          "character": {
+            "type": "character",
+            "chaId": "character",
+            "name": "Synthetic character",
+            "chatPage": 0,
+            "desc": "Synthetic description.",
+            "firstMessage": "Synthetic greeting.",
+            "bias": [],
+            "globalLore": [],
+            "customscript": [],
+            "triggerscript": [],
+            "sdData": [
+              [
+                "always",
+                "solo, 1girl"
+              ],
+              [
+                "negative",
+                ""
+              ],
+              [
+                "|character's appearance",
+                ""
+              ],
+              [
+                "current situation",
+                ""
+              ],
+              [
+                "$character's pose",
+                ""
+              ],
+              [
+                "$character's emotion",
+                ""
+              ],
+              [
+                "current location",
+                ""
+              ]
+            ],
+            "utilityBot": false,
+            "alternateGreetings": [],
+            "exampleMessage": "",
+            "creatorNotes": "",
+            "systemPrompt": "",
+            "tags": [],
+            "creator": "",
+            "characterVersion": "",
+            "personality": "",
+            "scenario": "",
+            "firstMsgIndex": -1,
+            "additionalData": {
+              "tag": [],
+              "creator": "",
+              "character_version": ""
+            },
+            "voicevoxConfig": {
+              "SPEED_SCALE": 1,
+              "PITCH_SCALE": 0,
+              "INTONATION_SCALE": 1,
+              "VOLUME_SCALE": 1
+            },
+            "additionalText": "",
+            "depth_prompt": {
+              "depth": 0,
+              "prompt": ""
+            },
+            "hfTTS": {
+              "model": "",
+              "language": "en"
+            },
+            "backgroundHTML": "",
+            "backgroundCSS": "",
+            "creation_date": 1767225600000,
+            "viewScreen": "none",
+            "emotionImages": [],
+            "newGenData": {
+              "prompt": "",
+              "negative": "",
+              "instructions": "",
+              "emotionInstructions": ""
+            },
+            "ttsMode": "",
+            "lastInteraction": 1767225600000,
+            "chats": [
+              {
+                "id": "conversation",
+                "name": "Synthetic conversation",
+                "note": "",
+                "fmIndex": -1,
+                "localLore": [],
+                "scriptstate": {},
+                "toolCalls": {
+                  "call_text": {
+                    "call": {
+                      "id": "call_text",
+                      "name": "synthetic_lookup",
+                      "arg": "{\"query\":\"cats\"}"
+                    },
+                    "response": [
+                      {
+                        "type": "text",
+                        "text": "Synthetic fact."
+                      }
+                    ]
+                  }
+                },
+                "isStreaming": false,
+                "message": [
+                  {
+                    "role": "user",
+                    "data": "Find facts.",
+                    "chatId": "message-a"
+                  },
+                  {
+                    "role": "char",
+                    "data": "Looking.<tool_call>call_textsynthetic_lookup</tool_call>\n\nFound it.",
+                    "chatId": "message-b"
+                  },
+                  {
+                    "role": "user",
+                    "data": "Second question.",
+                    "chatId": "message-c"
+                  }
+                ]
+              }
+            ]
+          },
+          "rootChanges": {
+            "set": {
+              "simplifiedToolUse": true
+            },
+            "removed": []
+          }
+        },
+        "request": {
+          "url": "{origin}/v1/chat/completions",
+          "method": "POST",
+          "headers": [
+            [
+              "Content-Type",
+              "application/json"
+            ],
+            [
+              "Authorization",
+              "Bearer sk-synthetic-oracle-proxy-key-7f3a"
+            ]
+          ],
+          "body": "{\"model\":\"gpt-3.5-turbo\",\"messages\":[{\"role\":\"system\",\"content\":\"Synthetic main.\\n\\nSynthetic description.\\n\\nSynthetic persona.\"},{\"role\":\"assistant\",\"content\":\"Synthetic greeting.\"},{\"role\":\"user\",\"content\":\"Find facts.\"},{\"role\":\"assistant\",\"content\":\"Looking.\",\"tool_calls\":[{\"id\":\"call_text\",\"type\":\"function\",\"function\":{\"name\":\"synthetic_lookup\",\"arguments\":\"{\\\"query\\\":\\\"cats\\\"}\"}}]},{\"role\":\"tool\",\"content\":\"Synthetic fact.\",\"tool_call_id\":\"call_text\"},{\"role\":\"assistant\",\"content\":\"\\n\\nFound it.\"},{\"role\":\"user\",\"content\":\"Second question.\"}],\"max_tokens\":64,\"stream\":false,\"temperature\":0.8,\"top_p\":1,\"frequency_penalty\":0.7,\"presence_penalty\":0.7,\"top_k\":0,\"thinking_tokens\":null}"
+        },
+        "wire": {
+          "origin": "primary",
+          "method": "POST",
+          "path": "/v1/chat/completions",
+          "body": "{\"model\":\"gpt-3.5-turbo\",\"messages\":[{\"role\":\"system\",\"content\":\"Synthetic main.\\n\\nSynthetic description.\\n\\nSynthetic persona.\"},{\"role\":\"assistant\",\"content\":\"Synthetic greeting.\"},{\"role\":\"user\",\"content\":\"Find facts.\"},{\"role\":\"assistant\",\"content\":\"Looking.\",\"tool_calls\":[{\"id\":\"call_text\",\"type\":\"function\",\"function\":{\"name\":\"synthetic_lookup\",\"arguments\":\"{\\\"query\\\":\\\"cats\\\"}\"}}]},{\"role\":\"tool\",\"content\":\"Synthetic fact.\",\"tool_call_id\":\"call_text\"},{\"role\":\"assistant\",\"content\":\"\\n\\nFound it.\"},{\"role\":\"user\",\"content\":\"Second question.\"}],\"max_tokens\":64,\"stream\":false,\"temperature\":0.8,\"top_p\":1,\"frequency_penalty\":0.7,\"presence_penalty\":0.7,\"top_k\":0,\"thinking_tokens\":null}",
+          "headers": [
+            [
+              "content-type",
+              "application/json"
+            ],
+            [
+              "authorization",
+              "Bearer sk-synthetic-oracle-proxy-key-7f3a"
+            ]
+          ],
+          "emulatorHeaderNames": [
+            "accept",
+            "accept-encoding",
+            "connection",
+            "content-length",
+            "host",
+            "origin",
+            "referer",
+            "user-agent"
+          ]
+        },
+        "preflights": [
+          {
+            "origin": "primary",
+            "path": "/v1/chat/completions",
+            "requestedMethod": "POST",
+            "requestedHeaders": [
+              "authorization",
+              "content-type"
+            ]
+          }
+        ],
+        "output": {
+          "text": "Synthetic reply.",
+          "keys": [
+            "chatId",
+            "data",
+            "generationInfo",
+            "promptInfo",
+            "role",
+            "saying",
+            "time"
+          ],
+          "role": "char",
+          "saying": "character",
+          "timeWithinSend": true,
+          "chatIdIsGenerationId": true,
+          "promptInfo": {},
+          "generationInfo": {
+            "keys": [
+              "generationId",
+              "inputTokens",
+              "maxContext",
+              "model",
+              "outputTokens",
+              "stageTiming"
+            ],
+            "model": "custom-",
+            "inputTokens": 62,
             "outputTokens": 64,
             "maxContext": 4000,
             "stageTimingKeys": [
