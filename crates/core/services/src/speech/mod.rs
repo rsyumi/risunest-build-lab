@@ -29,9 +29,10 @@ use crate::exchange::{HttpNeed, HttpResponse, Machine, Need, Reply, ServiceError
 use crate::js::{self, encode_uri_component, lossy, read, response_json, response_text, thrown, to_string, trim, units, utf16, Fault, Held, Js, Units};
 use crate::translation::{self, header_value, Call, Entry, ErrorMode, Translation};
 use crate::url::{href, Href, Unmodeled};
+use risunest_ir::budget::Charge;
 use risunest_ir::chat::AssetRef;
 use risunest_ir::provider::{HttpMethod, HttpRequestSpec, ResponseKind};
-use risunest_ir::{json, num, Budget, Text, Value};
+use risunest_ir::{json, num, Budget, Error, Text, Value};
 
 /// The largest audio body a request accepts.
 const MAX_AUDIO_BYTES: u64 = 256 << 20;
@@ -351,7 +352,9 @@ enum Flow {
 pub struct Speech {
     settings: Settings,
     mode: Mode,
+    /// The text to speak, with its own charge: a translation replaces both, so a Hugging Face loop keeps one text.
     text: Units,
+    text_charge: Charge,
     alerts: Vec<Units>,
     waiting: Waiting,
     held: Held,
@@ -359,11 +362,33 @@ pub struct Speech {
     translation: Option<Units>,
 }
 
+/// The owned-byte charge of a kept copy of `units` code units, taken before the copy is made.
+fn charge_text(units: usize, budget: &Budget) -> Result<Charge, Error> {
+    budget.work(units + 1)?;
+    budget.reserve_owned(units.saturating_mul(2))
+}
+
 impl Speech {
     pub fn new(settings: Settings, text: &Text, budget: &Budget) -> Result<Self, ServiceError> {
-        let mut held = Held::default();
-        let text = held.text(text, budget)?;
-        Ok(Self { mode: mode(&settings.mode), settings, text, alerts: Vec::new(), waiting: Waiting::Nothing, held, translation: None })
+        let text_charge = charge_text(text.len_units(), budget)?;
+        let text = units(text);
+        Ok(Self {
+            mode: mode(&settings.mode),
+            settings,
+            text,
+            text_charge,
+            alerts: Vec::new(),
+            waiting: Waiting::Nothing,
+            held: Held::default(),
+            translation: None,
+        })
+    }
+
+    /// Replaces the text to speak, releasing the charge of the one it replaces.
+    fn speak_text(&mut self, text: &[u16], budget: &Budget) -> Result<(), Fault> {
+        self.text_charge = charge_text(text.len(), budget)?;
+        self.text = text.to_vec();
+        Ok(())
     }
 
     /// Speaks `translated` where the mode translates (VOICEVOX, and Hugging Face for a language other than `en`): the
@@ -379,6 +404,14 @@ impl Speech {
     fn alert(&mut self, message: Units, budget: &Budget) -> Result<Flow, Fault> {
         self.held.charge(message.len(), budget)?;
         self.alerts.push(message);
+        Ok(Flow::Done(None))
+    }
+
+    /// The alert `message` makes of a response body, charged before the body is decoded: `extra` units besides the
+    /// body, whose decoders give at most one code unit per byte.
+    fn alert_body(&mut self, body: &[u8], extra: usize, message: impl FnOnce(&[u8]) -> Result<Units, Fault>, budget: &Budget) -> Result<Flow, Fault> {
+        self.held.charge(extra + body.len(), budget)?;
+        self.alerts.push(message(body)?);
         Ok(Flow::Done(None))
     }
 
@@ -405,9 +438,10 @@ impl Speech {
 
     /// `runTranslator(text, reverse, 'en', target)` on the live chat, alerting its errors.
     fn translate(&mut self, session: &mut Session, target: Units, reverse: bool, budget: &Budget) -> Result<Flow, Fault> {
-        if let Some(translated) = self.translation.clone() {
-            self.held.charge(translated.len(), budget)?;
-            self.text = translated;
+        if let Some(translated) = self.translation.take() {
+            let spoken = self.speak_text(&translated, budget);
+            self.translation = Some(translated);
+            spoken?;
             return self.speak_translated(budget);
         }
         let call = Call {
@@ -431,7 +465,7 @@ impl Speech {
             Step::Done(translation::Outcome::Threw(error)) => Err(Fault::Thrown(units(&error))),
             Step::Done(translation::Outcome::Returned { text, alert }) => {
                 if let Some(alert) = alert { self.alert(units(&alert), budget)?; }
-                self.text = self.held.text(&text, budget)?;
+                self.speak_text(&units(&text), budget)?;
                 self.speak_translated(budget)
             }
         }
@@ -458,8 +492,7 @@ impl Speech {
             let mime = response.header("content-type").filter(|mime| !mime.is_empty()).unwrap_or_else(|| "audio/mpeg".to_owned());
             return self.play(response.body, &mime, None, budget);
         }
-        let message = utf16(&response_text(&response.body, budget)?);
-        self.alert(message, budget)
+        self.alert_body(&response.body, 0, |body| Ok(utf16(&response_text(body, budget)?)), budget)
     }
 
     fn vox_url(&self, path: &str, budget: &Budget) -> Result<Units, Fault> {
@@ -557,8 +590,8 @@ impl Speech {
             }
             Reply::Http(response) => {
                 budget.work(response.body.len() + 1)?;
-                let message = joined(&[&units(&self.settings.http_error), &buffer_text(&response.body)]);
-                self.alert(message, budget)
+                let prefix = units(&self.settings.http_error);
+                self.alert_body(&response.body, prefix.len(), |body| Ok(joined(&[&prefix, &buffer_text(body)])), budget)
             }
             Reply::Failed { error } => self.openai_failed(units(&error), budget),
             _ => Err(ServiceError::Protocol("speech-reply").into()),
@@ -622,8 +655,8 @@ impl Speech {
             return Ok(Flow::Need(Need::Wait { ms }));
         }
         if response.status >= 400 {
-            let message = joined(&[&units(&self.settings.http_error), &utf16(&response_text(&response.body, budget)?)]);
-            return self.alert(message, budget);
+            let prefix = units(&self.settings.http_error);
+            return self.alert_body(&response.body, prefix.len(), |body| Ok(joined(&[&prefix, &utf16(&response_text(body, budget)?)])), budget);
         }
         if response.status == 200 {
             let mime = response.header("content-type").filter(|mime| !mime.is_empty()).unwrap_or_else(|| "audio/wav".to_owned());
@@ -747,14 +780,19 @@ impl Speech {
         })
     }
 
-    /// The `/tts` answer of GPT-SoVITS and Fish Audio: audio for a success; otherwise TypeScript throws the body decoded
-    /// as text, or, for a request that failed, the error of `Buffer.from(undefined)`.
+    /// The `/tts` answer of GPT-SoVITS and Fish Audio: audio for a success; otherwise TypeScript throws `new Error` of the
+    /// body decoded as text, whose `String` is `Error` alone for an empty text, or, for a request that failed, the error
+    /// of `Buffer.from(undefined)`.
     fn synthesis_replied(&mut self, reply: Reply, mime: &str, gain: Option<f64>, budget: &Budget) -> Result<Flow, Fault> {
+        const THROWN: &str = "TTS Error: Error";
         match reply {
             Reply::Http(response) => {
                 budget.work(response.body.len() + 1)?;
                 if ok(&response) { return self.play(response.body, mime, gain, budget); }
-                Err(Fault::Thrown(joined(&[&utf16("Error: "), &buffer_text(&response.body)])))
+                self.alert_body(&response.body, THROWN.len() + 2, |body| {
+                    let text = buffer_text(body);
+                    Ok(if text.is_empty() { utf16(THROWN) } else { joined(&[&utf16(THROWN), &utf16(": "), &text]) })
+                }, budget)
             }
             Reply::Failed { .. } => Err(thrown(BUFFER_OF_UNDEFINED)),
             _ => Err(ServiceError::Protocol("speech-reply").into()),

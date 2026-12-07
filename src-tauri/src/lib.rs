@@ -51,6 +51,7 @@ mod diagnostics;
 mod generation_diagnostics;
 mod native_generation;
 mod native_script;
+mod native_services;
 mod network_log;
 mod native_media;
 mod native_tokenizer;
@@ -341,6 +342,9 @@ fn ipc_read_guard_script() -> String {
 /// outgoing document's operations elsewhere and holds new ones until then.
 fn reset_renderer_sessions<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
     use persistent_store::commands::RendererReset;
+    if let Some(state) = app.try_state::<native_services::translation::TranslationState>() {
+        state.reset();
+    }
     let persistent_reset = app
         .try_state::<persistent_store::PersistentStoreState>()
         .and_then(|state| match state.begin_renderer_reset() {
@@ -738,6 +742,7 @@ fn builder_with_main_window(
         .manage(persistent_store::commands::data_health::DataHealthState::default())
         .manage(server_sync::commands::ServerSyncCommandState::default())
         .manage(render_display::RenderDisplaySessions::default())
+        .manage(native_services::translation::TranslationState::default())
         .manage(external_storage::connection_commands::ConnectionCommandState::default())
         .manage(external_storage::job_store::JobCommandState::default())
         .plugin(tauri_plugin_http::init_with_client_builder(platform_tls::apply))
@@ -917,6 +922,10 @@ pub fn invoke_handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Sen
         render_display::render_display_start,
         render_display::render_display_resume,
         render_display::render_display_cancel,
+        native_services::translation::translation_start,
+        native_services::translation::translation_resume,
+        native_services::translation::translation_cancel,
+        native_services::translation::translation_cached,
         native_media::native_media_encode_inlay_image,
         native_media::ipc::native_media_encode_canvas_webp,
         native_media::ipc::native_media_encode_canvas_webp_finish,

@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "generator": "benchmarks/rust-core-oracles/services-speech.oracle.test.ts",
-  "fixtureSha256": "f579bc0756378f827775ff37ca6c8061ec20f0299b7cf6fd767a45cf3a7a1f75",
+  "fixtureSha256": "6d779629e1d1c9844aa55ec1950484370a6b0837d9f07baa8ca517ac04489b9c",
   "tsSourceSha256": {
     "src/ts/process/tts.ts": "933f4f7428e670ed0f0b049dc4dce92a1178196c3517980f87f983b59688d811",
     "src/ts/process/ttsHooks.ts": "a2336e06faddacb10bdc67851c596428269983d9d82ae7edf0e9271add464a70",
@@ -3934,6 +3934,35 @@
       }
     },
     {
+      "id": "gpt-status-empty",
+      "result": {
+        "hookText": "Empty error",
+        "requests": [
+          {
+            "transport": "native",
+            "method": "POST",
+            "url": "http://127.0.0.1:9880/tts",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ]
+            ],
+            "body": "{\"text\":\"Empty error\",\"text_lang\":\"auto\",\"ref_audio_path\":\"C:/GPT-SoVITS/public/audio/reference.wav\",\"ref_audio_name\":\"reference.wav\",\"ref_audio_data\":\"UklGRgD/EIB/Pw==\",\"prompt_lang\":\"en\",\"top_p\":1,\"temperature\":0.7,\"speed_factor\":1,\"top_k\":5,\"text_split_method\":\"cut0\",\"parallel_infer\":true,\"ref_free\":true}"
+          }
+        ],
+        "sleeps": [],
+        "assets": [
+          "assets/reference-voice.wav"
+        ],
+        "cache": [],
+        "alerts": [
+          "TTS Error: Error"
+        ],
+        "playbacks": []
+      }
+    },
+    {
       "id": "gpt-status-invalid-utf8",
       "result": {
         "hookText": "Bytes",
@@ -4287,6 +4316,37 @@
         "cache": [],
         "alerts": [
           "TTS Error: Error: {\"status\":402,\"message\":\"No credit\"}"
+        ],
+        "playbacks": []
+      }
+    },
+    {
+      "id": "fish-status-empty",
+      "result": {
+        "hookText": "Empty error",
+        "requests": [
+          {
+            "transport": "native",
+            "method": "POST",
+            "url": "https://api.fish.audio/v1/tts",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ],
+              [
+                "Authorization",
+                "Bearer synthetic-fish-key"
+              ]
+            ],
+            "body": "{\"text\":\"Empty error\",\"reference_id\":\"synthetic-model-id\",\"chunk_length\":200,\"normalize\":false,\"format\":\"mp3\",\"mp3_bitrate\":192}"
+          }
+        ],
+        "sleeps": [],
+        "assets": [],
+        "cache": [],
+        "alerts": [
+          "TTS Error: Error"
         ],
         "playbacks": []
       }

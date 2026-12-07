@@ -1071,8 +1071,7 @@
           ],
           "json": null
         }
-      ],
-      "engine": "TTS Error: "
+      ]
     },
     {
       "id": "vox-translation-alert",
@@ -1247,7 +1246,6 @@
           }
         }
       ],
-      "engine": "TTS Error: ",
       "unset": [
         "voicevoxConfig"
       ]
@@ -1900,7 +1898,6 @@
       },
       "text": "No config",
       "replies": [],
-      "engine": "TTS Error: ",
       "unset": [
         "naittsConfig"
       ]
@@ -2347,7 +2344,6 @@
       },
       "text": "No config",
       "replies": [],
-      "engine": "TTS Error: ",
       "unset": [
         "hfTTS"
       ]
@@ -2852,6 +2848,43 @@
       ]
     },
     {
+      "id": "gpt-status-empty",
+      "character": {
+        "ttsMode": "gptsovits",
+        "gptSoVitsConfig": {
+          "url": "http://127.0.0.1:9880",
+          "use_auto_path": false,
+          "ref_audio_path": "C:/GPT-SoVITS",
+          "use_long_audio": false,
+          "ref_audio_data": {
+            "fileName": "reference.wav",
+            "assetId": "assets/reference-voice.wav"
+          },
+          "volume": 1,
+          "text_lang": "auto",
+          "text": "en",
+          "use_prompt": false,
+          "prompt_lang": "en",
+          "top_p": 1,
+          "temperature": 0.7,
+          "speed": 1,
+          "top_k": 5,
+          "text_split_method": "cut0"
+        }
+      },
+      "assets": {
+        "assets/reference-voice.wav": "UklGRgD/EIB/Pw=="
+      },
+      "text": "Empty error",
+      "replies": [
+        {
+          "status": 502,
+          "headers": [],
+          "text": ""
+        }
+      ]
+    },
+    {
       "id": "gpt-status-invalid-utf8",
       "character": {
         "ttsMode": "gptsovits",
@@ -2961,7 +2994,6 @@
       },
       "text": "No config",
       "replies": [],
-      "engine": "TTS Error: ",
       "unset": [
         "gptSoVitsConfig"
       ]
@@ -3178,8 +3210,7 @@
         }
       },
       "text": "Missing model",
-      "replies": [],
-      "engine": "TTS Error: "
+      "replies": []
     },
     {
       "id": "fish-config-missing",
@@ -3188,7 +3219,6 @@
       },
       "text": "No config",
       "replies": [],
-      "engine": "TTS Error: ",
       "unset": [
         "fishSpeechConfig"
       ]
@@ -3244,6 +3274,29 @@
             "status": 402,
             "message": "No credit"
           }
+        }
+      ]
+    },
+    {
+      "id": "fish-status-empty",
+      "character": {
+        "ttsMode": "fishspeech",
+        "fishSpeechConfig": {
+          "model": {
+            "_id": "synthetic-model-id",
+            "title": "Synthetic",
+            "description": ""
+          },
+          "chunk_length": 200,
+          "normalize": false
+        }
+      },
+      "text": "Empty error",
+      "replies": [
+        {
+          "status": 401,
+          "headers": [],
+          "text": ""
         }
       ]
     },

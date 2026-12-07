@@ -33,9 +33,22 @@ const VOICES: (&[u8], &[u8]) = (
 /// `undefined`.
 const STORED_RULE: &[(&str, usize, &str, &str)] = &[("novelai-version-missing", 0, "&version=undefined", "&version=")];
 
-fn budget() -> Budget {
-    Budget::new(Limits { max_owned_bytes: 1 << 30, max_json_bytes: 1 << 28, max_text_units: 1 << 28, max_values: 1 << 26, max_depth: 100, max_work: 1 << 40 },
+fn budget() -> Budget { owned_budget(1 << 30) }
+
+/// A budget whose only tight limit is `max_owned_bytes`.
+fn owned_budget(max_owned_bytes: usize) -> Budget {
+    Budget::new(Limits { max_owned_bytes, max_json_bytes: 1 << 28, max_text_units: 1 << 28, max_values: 1 << 26, max_depth: 100, max_work: 1 << 40 },
         Arc::new(AtomicBool::new(false))).unwrap()
+}
+
+/// The `max_response_bytes` a request of the outstanding need accepts: JSON for the translation, the VOICEVOX query and
+/// the GPT-SoVITS path, audio for the rest.
+fn bound(waiting: &Waiting) -> u64 {
+    match waiting {
+        Waiting::Translation(_) | Waiting::VoxQuery | Waiting::GptPath { .. } => 16 << 20,
+        Waiting::Eleven | Waiting::VoxSynthesis | Waiting::OpenAi | Waiting::NovelAi | Waiting::HfInference | Waiting::GptSpeech | Waiting::Fish => 256 << 20,
+        Waiting::Nothing | Waiting::HfWait | Waiting::GptAsset | Waiting::Finished => panic!("no request is outstanding"),
+    }
 }
 
 fn parse(bytes: &[u8], b: &Budget) -> Value {
@@ -169,12 +182,14 @@ fn same_message(id: &str, expected: &[u16], actual: &[u16], engine: Option<&[u16
     }
 }
 
-/// Checks the requests and returns how many [`STORED_RULE`] entries applied.
-fn check_requests(id: &str, requests: &[HttpNeed], expected: &Value, b: &Budget) -> usize {
+/// Checks the requests, each against the `max_response_bytes` in `bounds`, and returns how many [`STORED_RULE`] entries
+/// applied.
+fn check_requests(id: &str, requests: &[HttpNeed], bounds: &[u64], expected: &Value, b: &Budget) -> usize {
     let sent = list(need(expected, "requests", b));
     assert_eq!(requests.len(), sent.len(), "{id}: request count");
     let mut applied = 0;
     for (index, (actual, wanted)) in requests.iter().zip(sent).enumerate() {
+        assert_eq!(actual.max_response_bytes, bounds[index], "{id}: request {index} max_response_bytes");
         let transport = match lossy(&string(need(wanted, "transport", b))).as_str() { "webview" => Transport::WebView, "native" => Transport::Native, other => panic!("{other}") };
         assert_eq!(actual.transport, transport, "{id}: request {index} transport");
         let method = match lossy(&string(need(wanted, "method", b))).as_str() { "POST" => HttpMethod::Post, "GET" => HttpMethod::Get, other => panic!("{other}") };
@@ -245,6 +260,8 @@ fn digest_matches(cases: &[u8], expected: &Value, b: &Budget) {
 /// embedded translation sent, and `spoken` is the text the machine held at the end.
 struct Run {
     requests: Vec<HttpNeed>,
+    /// The `max_response_bytes` each request's kind calls for.
+    bounds: Vec<u64>,
     translation_requests: usize,
     waits: Vec<f64>,
     reads: Vec<String>,
@@ -262,6 +279,7 @@ fn run_say(id: &str, fixture: &Value, entry: &Value, spoken: Option<Text>, trans
     let mut replies = replies.iter();
     let mut run = Run {
         requests: Vec::new(),
+        bounds: Vec::new(),
         translation_requests: 0,
         waits: Vec::new(),
         reads: Vec::new(),
@@ -278,6 +296,7 @@ fn run_say(id: &str, fixture: &Value, entry: &Value, spoken: Option<Text>, trans
             let answer = match step {
                 Step::Need(Need::Http(need)) => {
                     if matches!(machine.waiting, Waiting::Translation(_)) { run.translation_requests += 1; }
+                    run.bounds.push(bound(&machine.waiting));
                     run.requests.push(need);
                     match replies.next() {
                         Some(entry) => reply(entry, b),
@@ -322,7 +341,7 @@ fn oracle_say() {
     digest_matches(SAY.0, &expected, &b);
     let entries = list(need(&fixture, "cases", &b));
     let results = list(need(&expected, "cases", &b));
-    assert_eq!(entries.len(), results.len());
+    assert_eq!((entries.len(), results.len()), (124, 124), "say case count");
     let mut applied = 0;
     for (entry, result) in entries.iter().zip(results) {
         let id = lossy(&string(need(entry, "id", &b)));
@@ -342,7 +361,7 @@ fn oracle_say() {
         };
         let run = run_say(&id, &fixture, entry, spoken, None, list(need(entry, "replies", &b)), &b);
         assert_eq!(run.replies_left, 0, "{id}: replies left over");
-        applied += check_requests(&id, &run.requests, result, &b);
+        applied += check_requests(&id, &run.requests, &run.bounds, result, &b);
         let sleeps: Vec<f64> = list(need(result, "sleeps", &b)).iter().map(number).collect();
         assert_eq!(run.waits, sleeps, "{id}: waits");
         let assets: Vec<String> = list(need(result, "assets", &b)).iter().map(|asset| lossy(&string(asset))).collect();
@@ -437,7 +456,7 @@ fn oracle_voices() {
     digest_matches(VOICES.0, &expected, &b);
     let entries = list(need(&fixture, "cases", &b));
     let results = list(need(&expected, "cases", &b));
-    assert_eq!(entries.len(), results.len());
+    assert_eq!((entries.len(), results.len()), (23, 23), "voices case count");
     for (entry, result) in entries.iter().zip(results) {
         let id = lossy(&string(need(entry, "id", &b)));
         assert_eq!(lossy(&string(need(result, "id", &b))), id);
@@ -452,7 +471,8 @@ fn oracle_voices() {
         let mut replies = list(need(entry, "replies", &b)).iter().map(|entry| reply(entry, &b)).collect::<Vec<_>>().into_iter();
         let (requests, outcome) = run_list(kind, voice_settings(&fixture, get(entry, "db", &b), &b), &mut replies, &b);
         assert!(replies.next().is_none(), "{id}: replies left over");
-        assert_eq!(check_requests(&id, &requests, result, &b), 0);
+        // Every list answers with JSON.
+        assert_eq!(check_requests(&id, &requests, &vec![16 << 20; requests.len()], result, &b), 0);
         let wanted = need(result, "outcome", &b);
         match outcome {
             VoiceOutcome::Returned(value) => {
@@ -589,4 +609,66 @@ fn replies_follow_the_outstanding_need() {
     let mut machine = Speech::new(settings_with(layers, &b), &Text::from_str("Hello", &b).unwrap(), &b).unwrap();
     let _ = machine.start(&mut session, &b).unwrap();
     assert_eq!(machine.resume(&mut session, Reply::Cancelled, &b).unwrap_err(), ServiceError::Cancelled);
+}
+
+fn respond(status: u16, mime: &str, body: &[u8]) -> Reply {
+    Reply::Http(HttpResponse { status, headers: vec![("content-type".to_owned(), mime.to_owned())], body: body.to_vec() })
+}
+
+// An error body an alert quotes is charged, two bytes a code unit, before it is decoded: a 4 MiB body ends the call at a
+// 6 MiB owned-byte limit that the finished alert, kept as UTF-8 text, would fit.
+#[test]
+fn error_bodies_are_charged_before_they_are_decoded() {
+    let b = budget();
+    let small = owned_budget(6 << 20);
+    let body = vec![b'x'; 4 << 20];
+    for layers in [
+        r#"{"character":{"ttsMode":"elevenlab"}}"#,
+        r#"{"character":{"ttsMode":"openai"}}"#,
+        r#"{"character":{"ttsMode":"huggingface","hfTTS":{"model":"m","language":"en"}}}"#,
+        r#"{"character":{"ttsMode":"fishspeech","fishSpeechConfig":{"model":{"_id":"m"}}}}"#,
+    ] {
+        let mut session = Session::new(Box::new(ByteBudgetCache::new(1024)));
+        let mut machine = Speech::new(settings_with(layers, &b), &Text::from_str("Hello", &small).unwrap(), &small).unwrap();
+        assert!(matches!(machine.start(&mut session, &small), Ok(Step::Need(Need::Http(_)))), "{layers}");
+        let ended = machine.resume(&mut session, respond(500, "text/plain", &body), &small);
+        assert!(matches!(ended, Err(ServiceError::Limit(_))), "{layers}: {:?}", ended.map(|_| ()));
+    }
+}
+
+// A Hugging Face 503 loop keeps one text and releases each round's response, through the embedded translation and with
+// the caller's: many rounds run within an owned-byte limit that a few dozen texts would fill.
+#[test]
+fn a_long_hugging_face_wait_keeps_one_text() {
+    const ROUNDS: usize = 200;
+    let b = budget();
+    let long = "a".repeat(2000);
+    let google = format!(r#"[[["{long}","source",null,null,10]],null,"en"]"#);
+    let layers = r#"{"character":{"ttsMode":"huggingface","hfTTS":{"model":"m","language":"ko"}}}"#;
+    for supplied in [false, true] {
+        let small = owned_budget(128 << 10);
+        let mut session = Session::new(Box::new(ByteBudgetCache::new(1 << 20)));
+        let mut machine = Speech::new(settings_with(layers, &b), &Text::from_str("Hello", &small).unwrap(), &small).unwrap();
+        if supplied { machine = machine.with_translation(&Text::from_str(&long, &small).unwrap(), &small).unwrap(); }
+        let mut rounds = 0;
+        let mut step = machine.start(&mut session, &small);
+        let ended = loop {
+            let reply = match step {
+                Err(error) => break Err(error),
+                Ok(Step::Done(outcome)) => break Ok(outcome),
+                Ok(Step::Need(Need::Wait { .. })) => Reply::Waited,
+                Ok(Step::Need(Need::Http(_))) if matches!(machine.waiting, Waiting::Translation(_)) => respond(200, "application/json", google.as_bytes()),
+                Ok(Step::Need(Need::Http(_))) if rounds < ROUNDS => {
+                    rounds += 1;
+                    respond(503, "application/json", br#"{"estimated_time":1}"#)
+                }
+                Ok(Step::Need(Need::Http(_))) => respond(200, "audio/wav", b"RIFF"),
+                Ok(Step::Need(other)) => panic!("unexpected need {other:?}"),
+            };
+            step = machine.resume(&mut session, reply, &small);
+        };
+        assert!(ended.as_ref().is_ok_and(|outcome| outcome.playback.is_some() && outcome.alerts.is_empty()),
+            "supplied {supplied}: {:?} after {rounds} rounds", ended.map(|outcome| outcome.alerts.len()));
+        assert_eq!(rounds, ROUNDS);
+    }
 }
