@@ -98,6 +98,7 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
     let serveBeforeRequest = false
     let serveAfterRequest = false
     let serveEditProcess = false
+    let servePageCalls = false
     let executing: Promise<NativeGenerationStatus> | undefined
     let openRequestPhase: (() => void) | undefined
     let chatOutputSampled = false
@@ -184,6 +185,7 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
                 displayRecovery: isDisplayRecoveryMarked(target) || undefined,
                 hanuraiContextLimitError: language.errors.toomuchtoken,
                 ...(options.intent.kind === 'ordinary' && { localMiniLM: true as const }),
+                pageCalls: true as const,
             }
             serveBeforeRequest = (host.plugins?.replacerBeforeRequest ?? 0) > 0
             serveAfterRequest = (host.plugins?.replacerAfterRequest ?? 0) > 0
@@ -200,6 +202,7 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
                 return
             }
             ticket = reservation.ticket
+            servePageCalls = reservation.pageCalls === true
             runtime.assertNativeGenerationPreparationCurrent(token)
             if (!options.isPreparationTargetCurrent()) throw new PersistentMutationFencedError()
             const effectKeys = [
@@ -248,11 +251,12 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
         if (refused !== undefined) return { refused }
         if (!ticket) return { completed: false }
         if (executing) {
-            if (serveEditProcess && !signal?.aborted) {
+            if ((serveEditProcess && !signal?.aborted) || servePageCalls) {
                 const { startNativePluginHost } = await import('./nativePluginHost')
                 // Request-phase calls wait until the preparation's commit is adopted, as they run after it in TS.
                 const requestPhase = new Promise<void>(resolve => { openRequestPhase = resolve })
-                pluginHost = startNativePluginHost(ticket, signal, { requestPhase })
+                // Stop leaves a trigger's dialog open, as TS keeps awaiting it; native cancels the other calls on Stop.
+                pluginHost = startNativePluginHost(ticket, servePageCalls ? undefined : signal, { requestPhase })
                 void pluginHost.finished.catch(() => cancel('authority')).catch(() => {})
             }
             // TS holds the conversation's compatibility pin while `editprocess` handlers build the prompt.

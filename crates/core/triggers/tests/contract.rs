@@ -18,7 +18,7 @@ use risunest_regex::engine::JsPatternEngine;
 use risunest_tokenizer::counter::{ChatAccounting, Counter};
 use risunest_tokenizer::id::TokenizerId;
 use risunest_triggers::input::{MessageIds, RandomIds, TriggerInput};
-use risunest_triggers::runner::{admit, admit_buffered_output, reaches_counts, Dependencies, TriggerRun};
+use risunest_triggers::runner::{admit, admit_buffered_output, reaches_counts, reaches_page_calls, Dependencies, TriggerRun};
 use sha2::{Digest, Sha256};
 use std::borrow::Cow;
 use support::*;
@@ -651,8 +651,8 @@ fn token_counts_are_reachable_through_the_program_admission_compiles() {
     assert_eq!(reaches(trigger("output", "o", tokenize), TriggerMode::Start), Ok(false));
     assert_eq!(reaches(trigger("output", "o", tokenize), TriggerMode::Output), Ok(true));
     // What the stored triggers alone decline is that decline.
-    assert_eq!(reaches(trigger("start", "t", r#"{"type":"v2UpdateGUI","indent":0}"#), TriggerMode::Start),
-        Err(StageError::Unsupported(Cow::Borrowed("trigger-effect-v2UpdateGUI"))));
+    assert_eq!(reaches(trigger("start", "t", r#"{"type":"v2Command","indent":0}"#), TriggerMode::Start),
+        Err(StageError::Unsupported(Cow::Borrowed("trigger-effect-v2Command"))));
 }
 
 /// A run of a route contract case. With `off` the case's switches are off, as the route owner sets them; otherwise the
@@ -948,4 +948,78 @@ fn lua_message_edits_change_the_conversation_the_run_reads() {
     assert!(driven.result.is_ok(), "{:?}", driven.result.as_ref().err());
     assert_eq!(writes(&driven), pairs(&[("count", "3"), ("first", "inserted"), ("last", "appended")]));
     assert_eq!(kinds(&driven).iter().filter(|kind| **kind == "message").count(), 6);
+}
+
+#[test]
+fn page_calls_decline_in_admission_exactly_where_they_are_reachable() {
+    // An owner that cannot show a dialog learns it from the stored triggers before the run starts, and
+    // `reaches_page_calls` names exactly the runs that decline. A wait and a display refresh need no page.
+    let budget = budget();
+    let declined = |triggers: String, low_level: bool| -> Option<String> {
+        let database = case_database(&format!(r#"{{"character":{{"lowLevelAccess":{low_level},"triggerscript":[{triggers}]}}}}"#), &budget);
+        let record = character(&database, &budget);
+        let input = TriggerInput::from_records(&database, record, conversation(record, &budget), &budget).unwrap();
+        let event = request(TriggerMode::Start, None, None, &budget);
+        assert_eq!(admit(&input, &event, Dependencies { page: true, ..Dependencies::default() }, &budget), Ok(()), "{triggers}");
+        let declined = admit(&input, &event, Dependencies::default(), &budget).err().map(|error| match error {
+            StageError::Unsupported(name) => name.into_owned(),
+            other => panic!("{triggers}: {other:?}"),
+        });
+        assert_eq!(reaches_page_calls(&input, &event, &budget), Ok(declined.is_some()), "{triggers}");
+        declined
+    };
+    let effect = |kind: &str| format!(r#"{{"type":"{kind}","valueType":"value","value":"a|b","displayType":"value","display":"d","outputVar":"o","indent":0}}"#);
+    let start = |effects: &str| trigger("start", "t", effects);
+    for kind in ["v2ShowAlert", "v2GetAlertInput", "v2GetAlertSelect"] {
+        assert_eq!(declined(start(&effect(kind)), false), Some(format!("trigger-effect-{kind}")));
+    }
+    for kind in ["v2Wait", "v2UpdateGUI", "v2UpdateChatAt"] { assert_eq!(declined(start(&effect(kind)), false), None, "{kind}"); }
+    let show = |alert: &str| format!(r#"{{"type":"showAlert","alertType":"{alert}","value":"v","inputVar":"o","indent":0}}"#);
+    for alert in ["normal", "error", "input", "select"] {
+        assert_eq!(declined(start(&show(alert)), true).as_deref(), Some("trigger-effect-showAlert"), "{alert}");
+        assert_eq!(declined(start(&show(alert)), false), None, "without low-level access `showAlert` is a `break`");
+    }
+    assert_eq!(declined(start(&show("Normal")), true), None, "an alert type TS has no case for shows nothing");
+    // Through a called trigger, and not through another event's.
+    let call = r#"{"type":"v2RunTrigger","target":"sub","indent":0}"#;
+    assert_eq!(declined(format!("{},{}", start(call), trigger("manual", "sub", &effect("v2ShowAlert"))), false).as_deref(),
+        Some("trigger-effect-v2ShowAlert"));
+    assert_eq!(declined(trigger("output", "o", &effect("v2ShowAlert")), false), None);
+}
+
+#[test]
+fn a_dialog_commits_the_run_and_a_wait_does_not() {
+    let budget = budget();
+    let parsed_return = r#"{"$n":"[x]"}"#;
+    let wait = r#"{"type":"v2Wait","valueType":"value","value":"0","indent":0}"#;
+    let notice = r#"{"type":"v2ShowAlert","valueType":"value","value":"hi","indent":0}"#;
+    let run = |effects: String| {
+        let database = case_database(&format!(r#"{{"character":{{"triggerscript":[{}]}},"chat":{{"scriptstate":{parsed_return}}}}}"#,
+            trigger("start", "t", &effects)), &budget);
+        let record = character(&database, &budget);
+        let input = TriggerInput::from_records(&database, record, conversation(record, &budget), &budget).unwrap();
+        let mut run = runner(&database, input, &SharedTape::new(Vec::new()), &budget);
+        drive_with(&mut run, request(TriggerMode::Start, None, None, &budget), &mut |_, _| HostReply::Value(Value::Undefined), &budget)
+    };
+    // A decline the run reaches after a wait still leaves the run to TS; after a shown notice it is a failure.
+    assert_eq!(run(format!("{SET_A},{wait},{MAKE_PARSED}")).result.unwrap_err(), StageError::Unsupported(Cow::Borrowed("trigger-early-return")));
+    assert_eq!(run(format!("{SET_A},{notice},{MAKE_PARSED}")).result.unwrap_err(), StageError::Invalid(Cow::Borrowed("trigger-early-return")));
+}
+
+#[test]
+fn wait_delays_as_set_timeout_converts_its_milliseconds() {
+    // `setTimeout` reads its delay as a WebIDL `long`, and a negative one as 0.
+    let budget = budget();
+    for (seconds, expected) in [("1.5", 1500), ("0.0015", 1), ("-1", 0), ("x", 0), ("Infinity", 0), ("2147483.647", 2_147_483_647),
+        ("2147483.648", 0), ("4294968.296", 1000), ("4294967.2955", 0)] {
+        let wait = format!(r#"{{"type":"v2Wait","valueType":"value","value":"{seconds}","indent":0}}"#);
+        let database = case_database(&format!(r#"{{"character":{{"triggerscript":[{}]}}}}"#, trigger("start", "t", &wait)), &budget);
+        let record = character(&database, &budget);
+        let input = TriggerInput::from_records(&database, record, conversation(record, &budget), &budget).unwrap();
+        let mut run = runner(&database, input, &SharedTape::new(Vec::new()), &budget);
+        let driven = drive_with(&mut run, request(TriggerMode::Start, None, None, &budget), &mut |_, _| HostReply::Value(Value::Undefined), &budget);
+        assert!(driven.result.is_ok(), "{seconds}: {:?}", driven.result.as_ref().err());
+        let [HostRequest::Wait { milliseconds }] = driven.hosts.as_slice() else { panic!("{seconds}: {:?}", driven.hosts) };
+        assert_eq!(*milliseconds, expected, "{seconds}");
+    }
 }

@@ -94,9 +94,10 @@ pub(crate) struct PreparationAttempt {
     pub(super) stoppable_embedding_failure: bool,
 }
 
-/// The admission that reserves a send: whether it streams, and the local embedding its memory needs.
+/// The admission that reserves a send: whether it streams, the local embedding its memory needs, and whether its start
+/// trigger can show a dialog the page answers.
 #[derive(Debug)]
-pub(crate) struct Admission { pub streaming: bool, pub local_embedding: Option<LocalEmbedding> }
+pub(crate) struct Admission { pub streaming: bool, pub local_embedding: Option<LocalEmbedding>, pub page_calls: bool }
 
 // Request and streamed output triggers stay on the TS route, as does a trigger whose first
 // effect is `triggercode`, which TS runs in every mode (it has no effect case for `triggercode`, so that effect does
@@ -499,22 +500,24 @@ fn admit_output_scripts(snapshot: &PreparationSnapshot, db: &Value, evaluation: 
 
 // The declines the prompt machine gives from the stored records, checked without running it and in the order a run
 // meets them: building its stages, the records and messages it reads before its first host request, then the
-// `editprocess` rules and the memory summary policy, which a run checks only where it uses them.
+// `editprocess` rules and the memory summary policy, which a run checks only where it uses them. `Ok(true)` when the
+// start trigger can show a dialog, which the host capture must say the page answers.
 fn admit_stored(snapshot: &PreparationSnapshot, db: &Value, scripts: &[&Value], evaluation: &Evaluation, budget: &Budget)
-    -> Result<(), PreparationError> {
+    -> Result<bool, PreparationError> {
     profile::route_counter(&snapshot.preset["aiModel"], snapshot.root["customTokenizer"].as_str(), budget)?;
-    let check = || -> Result<(), StageError> {
+    let check = || -> Result<bool, StageError> {
         let (input, modules) = (&evaluation.input, &evaluation.modules);
         super::lore::admit(input, modules, &snapshot.history.messages, &snapshot.history.character, budget)?;
         let trigger = super::triggers::input(input, modules, budget)?;
         super::triggers::reaches_counts(&trigger, budget)?;
         risunest_prompt::machine::admit_records(input, modules, budget)?;
         admit_stored_messages(snapshot, input, budget)?;
-        super::triggers::admit_start(&trigger, budget)?;
+        let page_calls = super::triggers::admit_start(&trigger, page_calls(snapshot), budget)?;
         risunest_prompt::machine::admit_template(input, budget)?;
         let scripts = super::scripts::with_modules(snapshot, scripts, modules, "editprocess", budget)?;
         RouteScripts::admit_process(&scripts, &input.character, budget)?;
-        super::memory::admit_summary(snapshot, db, budget)
+        super::memory::admit_summary(snapshot, db, budget)?;
+        Ok(page_calls)
     };
     check().map_err(|error| preparation_error(error, &TokenizerFailure::default()))
 }
@@ -725,7 +728,7 @@ fn build_machine(snapshot: &PreparationSnapshot, db: &Value, scripts: &[&Value],
         let scripts = RouteScripts::new(&scripts, &input.character, text.clone(), budget)?.with_process_hooks(snapshot.host.as_ref());
         let tokens = || Tokens { accounting, counter: counter.clone(), screen, failure: trace.failure.clone() };
         let lore = super::lore::stage(capture, text.clone(), tokens(), runtime.rng.clone());
-        let triggers = super::triggers::stage(trigger, scoped, tokens(), runtime.rng.clone());
+        let triggers = super::triggers::stage(trigger, scoped, tokens(), runtime.rng.clone(), page_calls(snapshot));
         let prompt_tokens = tokens();
         let memory = match memory {
             Some(stage) => stage,
@@ -873,8 +876,13 @@ pub(crate) fn admit_ollama(snapshot: &PreparationSnapshot) -> Result<Admission, 
     Profile::select(&snapshot.preset)?.capture_provider(snapshot)?;
     names(snapshot, &db, &budget)?;
     admit_output_scripts(snapshot, &db, &evaluation, &budget)?;
-    admit_stored(snapshot, &db, &scripts, &evaluation, &budget)?;
-    Ok(Admission { streaming, local_embedding: super::memory::local_embedding(snapshot, &db) })
+    let page_calls = admit_stored(snapshot, &db, &scripts, &evaluation, &budget)?;
+    Ok(Admission { streaming, local_embedding: super::memory::local_embedding(snapshot, &db), page_calls })
+}
+
+/// Whether the page that captured the host state answers page calls.
+fn page_calls(snapshot: &PreparationSnapshot) -> bool {
+    snapshot.host.as_ref().is_some_and(|host| host.page_calls)
 }
 
 pub(super) struct OwnedStart { pub(super) names: Names, #[cfg_attr(not(test), allow(dead_code))] pub(super) budget: Budget, pub(super) progress: CoreYield }

@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "generator": "benchmarks/rust-core-oracles/triggers.oracle.test.ts",
-  "fixtureSha256": "13fb34d38d5dacb0b1dcfa4b88860846a7ac125cd1c2c985706bfb724074d9ba",
+  "fixtureSha256": "257002ed8993c93230e6d1f4dc540ca2ea3d6dadf500b8e09b6a585361c2a2d3",
   "tsSourceSha256": {
     "src/ts/process/triggers.ts": "83429733997250ec05722b0cecc8e6b1fe54924608e237071185a95bf1b862db",
     "src/ts/process/scriptConversationAccess.ts": "97e3056490e53cf7a2e8245ec775054c8bf12c5e322ec82ce26e37c4921cdbfa",
@@ -25565,6 +25565,766 @@
       }
     },
     {
+      "id": "alert-notice-then-input-in-order",
+      "result": {
+        "returned": "result",
+        "systemPrompt": {
+          "start": "",
+          "historyend": "",
+          "promptend": ""
+        },
+        "tokens": 0,
+        "stopSending": false,
+        "sendAIprompt": false,
+        "writes": [
+          [
+            "a",
+            "1"
+          ],
+          [
+            "in_1",
+            "typed"
+          ],
+          [
+            "after",
+            "[typed]"
+          ]
+        ],
+        "messages": [
+          [
+            "user",
+            "hello world",
+            "m0"
+          ],
+          [
+            "char",
+            "Hi! How are you?",
+            "m1"
+          ],
+          [
+            "user",
+            "I am Fine, thanks",
+            "m2"
+          ],
+          [
+            "char",
+            "Great to hear",
+            "m3"
+          ]
+        ],
+        "note": "base note",
+        "scriptstate": [
+          [
+            "$hp",
+            "10"
+          ],
+          [
+            "$name",
+            "Bob"
+          ],
+          [
+            "$arr",
+            "[\"a\",\"b\",\"c\"]"
+          ],
+          [
+            "$dict",
+            "{\"k\":\"v\",\"2\":\"two\"}"
+          ],
+          [
+            "$flag",
+            "true"
+          ],
+          [
+            "$num",
+            "1.0"
+          ],
+          [
+            "$a",
+            "1"
+          ],
+          [
+            "$in_1",
+            "typed"
+          ],
+          [
+            "$after",
+            "[typed]"
+          ]
+        ],
+        "triggerId": null,
+        "random": 0,
+        "tokenizer": [],
+        "console": [],
+        "hosts": [
+          [
+            "alert",
+            "hi Bob"
+          ],
+          [
+            "alertInput",
+            "name?"
+          ]
+        ]
+      }
+    },
+    {
+      "id": "alert-show-and-input-read-variables",
+      "result": {
+        "returned": "result",
+        "systemPrompt": {
+          "start": "",
+          "historyend": "",
+          "promptend": ""
+        },
+        "tokens": 0,
+        "stopSending": false,
+        "sendAIprompt": false,
+        "writes": [
+          [
+            "out",
+            ""
+          ]
+        ],
+        "messages": [
+          [
+            "user",
+            "hello world",
+            "m0"
+          ],
+          [
+            "char",
+            "Hi! How are you?",
+            "m1"
+          ],
+          [
+            "user",
+            "I am Fine, thanks",
+            "m2"
+          ],
+          [
+            "char",
+            "Great to hear",
+            "m3"
+          ]
+        ],
+        "note": "base note",
+        "scriptstate": [
+          [
+            "$hp",
+            "10"
+          ],
+          [
+            "$name",
+            "Bob"
+          ],
+          [
+            "$arr",
+            "[\"a\",\"b\",\"c\"]"
+          ],
+          [
+            "$dict",
+            "{\"k\":\"v\",\"2\":\"two\"}"
+          ],
+          [
+            "$flag",
+            "true"
+          ],
+          [
+            "$num",
+            "1.0"
+          ],
+          [
+            "$out",
+            ""
+          ]
+        ],
+        "triggerId": null,
+        "random": 0,
+        "tokenizer": [],
+        "console": [],
+        "hosts": [
+          [
+            "alert",
+            "Bob"
+          ],
+          [
+            "alertInput",
+            "10"
+          ]
+        ]
+      }
+    },
+    {
+      "id": "alert-select-splits-on-pipes-with-display",
+      "result": {
+        "returned": "result",
+        "systemPrompt": {
+          "start": "",
+          "historyend": "",
+          "promptend": ""
+        },
+        "tokens": 0,
+        "stopSending": false,
+        "sendAIprompt": false,
+        "writes": [
+          [
+            "pick",
+            "2"
+          ],
+          [
+            "second",
+            "0"
+          ]
+        ],
+        "messages": [
+          [
+            "user",
+            "hello world",
+            "m0"
+          ],
+          [
+            "char",
+            "Hi! How are you?",
+            "m1"
+          ],
+          [
+            "user",
+            "I am Fine, thanks",
+            "m2"
+          ],
+          [
+            "char",
+            "Great to hear",
+            "m3"
+          ]
+        ],
+        "note": "base note",
+        "scriptstate": [
+          [
+            "$hp",
+            "10"
+          ],
+          [
+            "$name",
+            "Bob"
+          ],
+          [
+            "$arr",
+            "[\"a\",\"b\",\"c\"]"
+          ],
+          [
+            "$dict",
+            "{\"k\":\"v\",\"2\":\"two\"}"
+          ],
+          [
+            "$flag",
+            "true"
+          ],
+          [
+            "$num",
+            "1.0"
+          ],
+          [
+            "$pick",
+            "2"
+          ],
+          [
+            "$second",
+            "0"
+          ]
+        ],
+        "triggerId": null,
+        "random": 0,
+        "tokenizer": [],
+        "console": [],
+        "hosts": [
+          [
+            "alertSelect",
+            [
+              "x",
+              "y",
+              "",
+              "z"
+            ],
+            "Pick Bob"
+          ],
+          [
+            "alertSelect",
+            [
+              "[\"a\",\"b\",\"c\"]"
+            ],
+            "Bob"
+          ]
+        ]
+      }
+    },
+    {
+      "id": "alert-select-of-a-non-string-throws",
+      "result": {
+        "returned": "undefined",
+        "writes": [
+          [
+            "a",
+            "1"
+          ],
+          [
+            "out",
+            5
+          ]
+        ],
+        "messages": [
+          [
+            "user",
+            "hello world",
+            "m0"
+          ],
+          [
+            "char",
+            "Hi! How are you?",
+            "m1"
+          ],
+          [
+            "user",
+            "I am Fine, thanks",
+            "m2"
+          ],
+          [
+            "char",
+            "Great to hear",
+            "m3"
+          ]
+        ],
+        "note": "base note",
+        "scriptstate": [
+          [
+            "$hp",
+            "10"
+          ],
+          [
+            "$name",
+            "Bob"
+          ],
+          [
+            "$arr",
+            "[\"a\",\"b\",\"c\"]"
+          ],
+          [
+            "$dict",
+            "{\"k\":\"v\",\"2\":\"two\"}"
+          ],
+          [
+            "$flag",
+            "true"
+          ],
+          [
+            "$num",
+            "1.0"
+          ],
+          [
+            "$a",
+            "1"
+          ],
+          [
+            "$out",
+            5
+          ]
+        ],
+        "triggerId": null,
+        "random": 0,
+        "tokenizer": [],
+        "console": [],
+        "hosts": [
+          [
+            "alert",
+            5
+          ]
+        ],
+        "error": {
+          "name": "TypeError",
+          "message": "value.split is not a function"
+        }
+      }
+    },
+    {
+      "id": "alert-dialog-that-throws-fails-the-run",
+      "result": {
+        "returned": "undefined",
+        "writes": [
+          [
+            "a",
+            "1"
+          ]
+        ],
+        "messages": [
+          [
+            "user",
+            "hello world",
+            "m0"
+          ],
+          [
+            "char",
+            "Hi! How are you?",
+            "m1"
+          ],
+          [
+            "user",
+            "I am Fine, thanks",
+            "m2"
+          ],
+          [
+            "char",
+            "Great to hear",
+            "m3"
+          ]
+        ],
+        "note": "base note",
+        "scriptstate": [
+          [
+            "$hp",
+            "10"
+          ],
+          [
+            "$name",
+            "Bob"
+          ],
+          [
+            "$arr",
+            "[\"a\",\"b\",\"c\"]"
+          ],
+          [
+            "$dict",
+            "{\"k\":\"v\",\"2\":\"two\"}"
+          ],
+          [
+            "$flag",
+            "true"
+          ],
+          [
+            "$num",
+            "1.0"
+          ],
+          [
+            "$a",
+            "1"
+          ]
+        ],
+        "triggerId": null,
+        "random": 0,
+        "tokenizer": [],
+        "console": [],
+        "hosts": [
+          [
+            "alertInput",
+            "q"
+          ]
+        ],
+        "error": {
+          "name": "Error",
+          "message": "dialog-script exhausted"
+        }
+      }
+    },
+    {
+      "id": "v1-show-alert-low-level",
+      "result": {
+        "returned": "result",
+        "systemPrompt": {
+          "start": "",
+          "historyend": "",
+          "promptend": ""
+        },
+        "tokens": 0,
+        "stopSending": false,
+        "sendAIprompt": false,
+        "writes": [
+          [
+            "in_10",
+            "typed"
+          ],
+          [
+            "sel",
+            "1"
+          ],
+          [
+            "after",
+            "typed/1"
+          ]
+        ],
+        "messages": [
+          [
+            "user",
+            "hello world",
+            "m0"
+          ],
+          [
+            "char",
+            "Hi! How are you?",
+            "m1"
+          ],
+          [
+            "user",
+            "I am Fine, thanks",
+            "m2"
+          ],
+          [
+            "char",
+            "Great to hear",
+            "m3"
+          ]
+        ],
+        "note": "base note",
+        "scriptstate": [
+          [
+            "$hp",
+            "10"
+          ],
+          [
+            "$name",
+            "Bob"
+          ],
+          [
+            "$arr",
+            "[\"a\",\"b\",\"c\"]"
+          ],
+          [
+            "$dict",
+            "{\"k\":\"v\",\"2\":\"two\"}"
+          ],
+          [
+            "$flag",
+            "true"
+          ],
+          [
+            "$num",
+            "1.0"
+          ],
+          [
+            "$in_10",
+            "typed"
+          ],
+          [
+            "$sel",
+            "1"
+          ],
+          [
+            "$after",
+            "typed/1"
+          ]
+        ],
+        "triggerId": null,
+        "random": 0,
+        "tokenizer": [],
+        "console": [],
+        "hosts": [
+          [
+            "alert",
+            "n Bob"
+          ],
+          [
+            "alertError",
+            "e"
+          ],
+          [
+            "alertInput",
+            "ask"
+          ],
+          [
+            "alertSelect",
+            [
+              "a",
+              "b",
+              ""
+            ]
+          ]
+        ]
+      }
+    },
+    {
+      "id": "wait-sleeps-the-seconds-as-milliseconds",
+      "result": {
+        "returned": "result",
+        "systemPrompt": {
+          "start": "",
+          "historyend": "",
+          "promptend": ""
+        },
+        "tokens": 0,
+        "stopSending": false,
+        "sendAIprompt": false,
+        "writes": [
+          [
+            "a",
+            "1"
+          ],
+          [
+            "b",
+            "1"
+          ]
+        ],
+        "messages": [
+          [
+            "user",
+            "hello world",
+            "m0"
+          ],
+          [
+            "char",
+            "Hi! How are you?",
+            "m1"
+          ],
+          [
+            "user",
+            "I am Fine, thanks",
+            "m2"
+          ],
+          [
+            "char",
+            "Great to hear",
+            "m3"
+          ]
+        ],
+        "note": "base note",
+        "scriptstate": [
+          [
+            "$hp",
+            "10"
+          ],
+          [
+            "$name",
+            "Bob"
+          ],
+          [
+            "$arr",
+            "[\"a\",\"b\",\"c\"]"
+          ],
+          [
+            "$dict",
+            "{\"k\":\"v\",\"2\":\"two\"}"
+          ],
+          [
+            "$flag",
+            "true"
+          ],
+          [
+            "$num",
+            "1.0"
+          ],
+          [
+            "$w",
+            "2"
+          ],
+          [
+            "$a",
+            "1"
+          ],
+          [
+            "$b",
+            "1"
+          ]
+        ],
+        "triggerId": null,
+        "random": 0,
+        "tokenizer": [],
+        "console": [],
+        "hosts": [
+          [
+            "sleep",
+            250
+          ],
+          [
+            "sleep",
+            2000
+          ]
+        ]
+      }
+    },
+    {
+      "id": "update-gui-and-chat-at-refresh-nothing",
+      "result": {
+        "returned": "result",
+        "systemPrompt": {
+          "start": "",
+          "historyend": "",
+          "promptend": ""
+        },
+        "tokens": 0,
+        "stopSending": false,
+        "sendAIprompt": false,
+        "writes": [
+          [
+            "a",
+            "1"
+          ],
+          [
+            "b",
+            "2"
+          ]
+        ],
+        "messages": [
+          [
+            "user",
+            "hello world",
+            "m0"
+          ],
+          [
+            "char",
+            "Hi! How are you?",
+            "m1"
+          ],
+          [
+            "user",
+            "I am Fine, thanks",
+            "m2"
+          ],
+          [
+            "char",
+            "Great to hear",
+            "m3"
+          ]
+        ],
+        "note": "base note",
+        "scriptstate": [
+          [
+            "$hp",
+            "10"
+          ],
+          [
+            "$name",
+            "Bob"
+          ],
+          [
+            "$arr",
+            "[\"a\",\"b\",\"c\"]"
+          ],
+          [
+            "$dict",
+            "{\"k\":\"v\",\"2\":\"two\"}"
+          ],
+          [
+            "$flag",
+            "true"
+          ],
+          [
+            "$num",
+            "1.0"
+          ],
+          [
+            "$a",
+            "1"
+          ],
+          [
+            "$b",
+            "2"
+          ]
+        ],
+        "triggerId": null,
+        "random": 0,
+        "tokenizer": [],
+        "console": [],
+        "hosts": []
+      }
+    },
+    {
       "id": "decline-v1-command",
       "result": {
         "returned": "result",
@@ -25869,144 +26629,6 @@
       }
     },
     {
-      "id": "decline-wait",
-      "result": {
-        "returned": "result",
-        "systemPrompt": {
-          "start": "",
-          "historyend": "",
-          "promptend": ""
-        },
-        "tokens": 0,
-        "stopSending": false,
-        "sendAIprompt": false,
-        "writes": [],
-        "messages": [
-          [
-            "user",
-            "hello world",
-            "m0"
-          ],
-          [
-            "char",
-            "Hi! How are you?",
-            "m1"
-          ],
-          [
-            "user",
-            "I am Fine, thanks",
-            "m2"
-          ],
-          [
-            "char",
-            "Great to hear",
-            "m3"
-          ]
-        ],
-        "note": "base note",
-        "scriptstate": [
-          [
-            "$hp",
-            "10"
-          ],
-          [
-            "$name",
-            "Bob"
-          ],
-          [
-            "$arr",
-            "[\"a\",\"b\",\"c\"]"
-          ],
-          [
-            "$dict",
-            "{\"k\":\"v\",\"2\":\"two\"}"
-          ],
-          [
-            "$flag",
-            "true"
-          ],
-          [
-            "$num",
-            "1.0"
-          ]
-        ],
-        "triggerId": null,
-        "random": 0,
-        "tokenizer": [],
-        "console": [],
-        "hosts": []
-      }
-    },
-    {
-      "id": "decline-update-gui",
-      "result": {
-        "returned": "result",
-        "systemPrompt": {
-          "start": "",
-          "historyend": "",
-          "promptend": ""
-        },
-        "tokens": 0,
-        "stopSending": false,
-        "sendAIprompt": false,
-        "writes": [],
-        "messages": [
-          [
-            "user",
-            "hello world",
-            "m0"
-          ],
-          [
-            "char",
-            "Hi! How are you?",
-            "m1"
-          ],
-          [
-            "user",
-            "I am Fine, thanks",
-            "m2"
-          ],
-          [
-            "char",
-            "Great to hear",
-            "m3"
-          ]
-        ],
-        "note": "base note",
-        "scriptstate": [
-          [
-            "$hp",
-            "10"
-          ],
-          [
-            "$name",
-            "Bob"
-          ],
-          [
-            "$arr",
-            "[\"a\",\"b\",\"c\"]"
-          ],
-          [
-            "$dict",
-            "{\"k\":\"v\",\"2\":\"two\"}"
-          ],
-          [
-            "$flag",
-            "true"
-          ],
-          [
-            "$num",
-            "1.0"
-          ]
-        ],
-        "triggerId": null,
-        "random": 0,
-        "tokenizer": [],
-        "console": [],
-        "hosts": []
-      }
-    },
-    {
       "id": "decline-command",
       "result": {
         "returned": "result",
@@ -26076,80 +26698,6 @@
           [
             "command",
             "/pass x"
-          ]
-        ]
-      }
-    },
-    {
-      "id": "decline-show-alert",
-      "result": {
-        "returned": "result",
-        "systemPrompt": {
-          "start": "",
-          "historyend": "",
-          "promptend": ""
-        },
-        "tokens": 0,
-        "stopSending": false,
-        "sendAIprompt": false,
-        "writes": [],
-        "messages": [
-          [
-            "user",
-            "hello world",
-            "m0"
-          ],
-          [
-            "char",
-            "Hi! How are you?",
-            "m1"
-          ],
-          [
-            "user",
-            "I am Fine, thanks",
-            "m2"
-          ],
-          [
-            "char",
-            "Great to hear",
-            "m3"
-          ]
-        ],
-        "note": "base note",
-        "scriptstate": [
-          [
-            "$hp",
-            "10"
-          ],
-          [
-            "$name",
-            "Bob"
-          ],
-          [
-            "$arr",
-            "[\"a\",\"b\",\"c\"]"
-          ],
-          [
-            "$dict",
-            "{\"k\":\"v\",\"2\":\"two\"}"
-          ],
-          [
-            "$flag",
-            "true"
-          ],
-          [
-            "$num",
-            "1.0"
-          ]
-        ],
-        "triggerId": null,
-        "random": 0,
-        "tokenizer": [],
-        "console": [],
-        "hosts": [
-          [
-            "alert",
-            "hi"
           ]
         ]
       }
@@ -26515,7 +27063,12 @@
         "random": 0,
         "tokenizer": [],
         "console": [],
-        "hosts": []
+        "hosts": [
+          [
+            "command",
+            "/pass x"
+          ]
+        ]
       }
     },
     {
@@ -27268,7 +27821,12 @@
         "random": 0,
         "tokenizer": [],
         "console": [],
-        "hosts": []
+        "hosts": [
+          [
+            "command",
+            "/pass x"
+          ]
+        ]
       }
     },
     {

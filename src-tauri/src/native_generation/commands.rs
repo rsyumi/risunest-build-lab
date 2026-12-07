@@ -77,6 +77,9 @@ pub(crate) enum Reservation {
         local_embedding: bool,
         #[serde(rename = "finishLocalEmbeddingOnStop", skip_serializing_if = "std::ops::Not::not")]
         finish_local_embedding_on_stop: bool,
+        /// The start trigger can show a dialog, so the page serves the send's page calls.
+        #[serde(rename = "pageCalls", skip_serializing_if = "std::ops::Not::not")]
+        page_calls: bool,
     },
     Unsupported { unsupported: String },
 }
@@ -708,21 +711,21 @@ pub(crate) async fn reserve<R: Runtime>(app: AppHandle<R>, request: ReserveReque
         let ReserveRequest { character_id, conversation_id, expected_revision, library_identity, binding_authority, effective_preset_id, host, history_window, .. } = request;
         let target = TargetIds { character_id: character_id.clone(), conversation_id: conversation_id.clone(), library_identity: library_identity.clone() };
         let intent = OllamaIntent { effective_preset_id, mode, host, history_window, target: Target { character_id, conversation_id, expected_revision, library_identity, binding_authority } };
-        let (ticket, streaming, local_embedding) = match service::reserve_ollama_with_route(store, &intent, parent_ticket.as_ref()) {
+        let (ticket, streaming, local_embedding, page_calls) = match service::reserve_ollama_with_route(store, &intent, parent_ticket.as_ref()) {
             Ok(reservation) => reservation,
             Err(error) => return reservation_error(error),
         };
         let scope = owner::scope(store)?;
         let mut registry = registry();
         let operation = registry.insert(&scope, &ticket, Some(target), Run::Reserved)?;
-        if intent.host.as_ref().is_some_and(|host| host.needs_exchange(streaming)) {
+        if page_calls || intent.host.as_ref().is_some_and(|host| host.needs_exchange(streaming)) {
             operation.host_port = Some(Arc::default());
         }
         if local_embedding.is_some() {
             operation.preparation_host_port = Some(PreparationPort { port: Arc::default(), renderer_reset });
         }
         Ok(Reservation::Ticket { ticket, local_embedding: local_embedding.is_some(),
-            finish_local_embedding_on_stop: local_embedding == Some(LocalEmbedding::FinishOnStop) })
+            finish_local_embedding_on_stop: local_embedding == Some(LocalEmbedding::FinishOnStop), page_calls })
     }).await
 }
 

@@ -337,6 +337,11 @@ impl Lifecycle {
     }
     pub(super) fn defer_preparing_hard(self) { self.defer(Pending::PreparingHard); }
     pub(super) fn defer_decision(self, decision: TerminalDecision) { self.defer(Pending::Decision(decision)); }
+    /// Stops this lifecycle hard for `reason` while its driver holds it, as a caller's cancellation does.
+    pub(super) fn hard_stopper(&self, reason: CancelReason) -> impl Fn() + Send + Sync + 'static {
+        let (scope, ticket) = (self.scope.clone(), self.ticket.clone());
+        move || { signal_live(&scope, &ticket, reason); }
+    }
     fn defer(mut self, pending: Pending) {
         if let Some(entry) = registry().entries.iter_mut().find(|entry| self.owns(entry)) {
             entry.pending = Some(pending);

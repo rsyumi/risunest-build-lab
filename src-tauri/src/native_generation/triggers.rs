@@ -157,19 +157,23 @@ pub(super) fn reaches_counts(input: &TriggerInput, budget: &Budget) -> Result<bo
 }
 
 /// The declines the machine's admission of the start trigger gives before the run, with the dependencies [`stage`]
-/// wires: Lua, and no search or model host.
-pub(super) fn admit_start(input: &TriggerInput, budget: &Budget) -> Result<(), StageError> {
-    runner::admit(input, &start(), Dependencies { lua: true, ..Dependencies::default() }, budget).map_err(route_error)
+/// wires: Lua, the page's dialogs when `page_calls` says the page answers them, and no search or model host. `Ok(true)`
+/// when the run can reach a dialog.
+pub(super) fn admit_start(input: &TriggerInput, page_calls: bool, budget: &Budget) -> Result<bool, StageError> {
+    runner::admit(input, &start(), Dependencies { lua: true, page: page_calls, ..Dependencies::default() }, budget).map_err(route_error)?;
+    runner::reaches_page_calls(input, &start(), budget).map_err(route_error)
 }
 
 /// The start trigger stage: CBS through the prompt's snapshot under the trigger's variables, `Math.random()` from the
 /// prompt's draws, the route's token counts, and appended message IDs from operating-system entropy, as TS draws them
 /// with `v4()`. The route answers no model or embedding request, so a run that can reach a low-level model call or a
-/// similarity search declines before it starts. A `triggerlua` effect asks the owner for its Lua call. A run that sets
+/// similarity search declines before it starts. A `triggerlua` effect asks the owner for its Lua call, an alert effect
+/// asks the page for its dialog when `page_calls` is set, and `v2Wait` asks the owner for its timer. A run that sets
 /// `stopSending` ends the send with its writes stored.
-pub(super) fn stage<C: TokenCounter + Send + 'static>(input: TriggerInput, text: ScopedText, counter: C, rng: SharedRng)
-    -> Box<dyn TriggerRunner + Send> {
+pub(super) fn stage<C: TokenCounter + Send + 'static>(input: TriggerInput, text: ScopedText, counter: C, rng: SharedRng,
+    page_calls: bool) -> Box<dyn TriggerRunner + Send> {
     let run = TriggerRun::new(input, text, counter, JsPatternEngine::default(), rng, RandomIds(OsEntropy)).with_lua();
+    let run = if page_calls { run.with_page_calls() } else { run };
     Box::new(StartTrigger { run })
 }
 

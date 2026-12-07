@@ -159,7 +159,7 @@ pub(crate) fn reserve_ollama(store: &mut PersistentStore, intent: &OllamaIntent)
 }
 
 pub(super) fn reserve_ollama_with_route(store: &mut PersistentStore, intent: &OllamaIntent,
-    parent_ticket: Option<&Ticket>) -> Result<(Ticket, bool, Option<LocalEmbedding>), GenerationError> {
+    parent_ticket: Option<&Ticket>) -> Result<(Ticket, bool, Option<LocalEmbedding>, bool), GenerationError> {
     owner::reconcile(store)?;
     store.generation_reserve_ollama(intent, parent_ticket)
 }
@@ -735,7 +735,10 @@ async fn prepare_started_ollama(session: PreparingSession, host: OwnerHost, acce
             return preparing_segment(&access, Some(error.clone()), move |store, diagnostic| finish_initial_failure(store, session, error, diagnostic)).await;
         }
     };
-    let (value, retention) = super::preparation_owner::prepare(snapshot, resources.with_embedding_port(embedding).with_plugin_port(plugins)).await.into_parts();
+    // A document change loses the page's dialog; the send then ends as when the page gives up its authority.
+    let page_lost = Arc::new(session.lifecycle.hard_stopper(CancelReason::Authority));
+    let resources = resources.with_embedding_port(embedding).with_plugin_port(plugins).with_page_loss(page_lost);
+    let (value, retention) = super::preparation_owner::prepare(snapshot, resources).await.into_parts();
     let payload = PreparationPayload { value, retention };
     let diagnostic = completion_diagnostic(&payload.value);
     let completed = preparing_segment(&access, diagnostic, move |store, diagnostic| store.waiting_for_admission(|store| finish_completion(store, session, payload, diagnostic))).await?;

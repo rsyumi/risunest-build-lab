@@ -105,7 +105,7 @@
     "tokenizer-regex-limit": { "lane": "route", "reason": "A whitespace run longer than 900,000 code points, which the selected native encoder cannot finish." },
     "toolCallHistory": { "lane": "L17/L18", "reason": "An Anthropic prompt contains a tool call marker from the conversation history, or a direct Gemini, stock OpenAI Responses, OpenRouter, NanoGPT or direct DeepSeek prompt references a stored tool call." },
     "tools": { "lane": "L18", "reason": "Model tools." },
-    "triggers": { "lane": "L10/L11", "reason": "Request triggers, streamed output triggers, a trigger led by triggercode, Lua with other effects, or a start or buffered output trigger action the native route cannot run or save." },
+    "triggers": { "lane": "L10/L11", "reason": "Request triggers, streamed output triggers, a trigger led by triggercode, Lua with other effects, a start or buffered output trigger action the native route cannot run or save, an output trigger dialog or wait, or a start trigger dialog the reserving page does not answer." },
     "ttsAutoSpeech": { "lane": "L21", "reason": "Automatic speech of the response." },
     "unicode_sets": { "lane": "L04/L05", "reason": "A consumed lore regular expression uses the v flag, whose Unicode sets the native engine does not support." },
     "url-form": { "lane": "L06", "reason": "The buffered Custom API request URL falls outside the native URL builder's supported forms." },
