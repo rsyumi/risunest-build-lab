@@ -474,7 +474,7 @@ async fn compare_hypav2_send(base: &Value, entry: &Value, observation: &Value, f
     assert_eq!(harness.conversation(), before);
     let origin = url::Url::parse(&server.origin).unwrap();
     let preparing = tokio::spawn(OPENAI_MEMORY_LOOPBACK.scope(origin,
-        service::prepare_ready_ollama_async(ticket.clone(), harness.host.clone(), harness.access.clone(), Arc::default(), None, None)));
+        service::prepare_ready_ollama_async(ticket.clone(), harness.host.clone(), harness.access.clone(), Arc::default(), None)));
     for index in 0..auxiliary {
         while server.requests().len() <= index { server.seen().await; }
         assert_eq!(harness.evidence(&ticket).dispatch, DispatchState::None);
