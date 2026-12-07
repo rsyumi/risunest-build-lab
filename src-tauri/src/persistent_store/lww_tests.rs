@@ -5792,7 +5792,7 @@ fn journal_protection_fails_closed_on_an_unreadable_journal() {
     let language = unit_key(&["root", "language"]).unwrap();
     for (body, code) in [
         ("{".to_owned(), "journal-format"),
-        (serde_json::json!({"version": 0, "journal": {"epoch": epoch, "high_water": 0, "records": {}}}).to_string(), "journal-version"),
+        (serde_json::json!({"version": 2, "journal": {"epoch": epoch, "high_water": 0, "records": {}}}).to_string(), "journal-version"),
         (serde_json::json!({"version": 1, "journal": {"epoch": "not-an-epoch", "high_water": 0, "records": {}}}).to_string(), "protection-journal"),
     ] {
         let (_dir, mut store) = store();

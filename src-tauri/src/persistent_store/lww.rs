@@ -648,10 +648,6 @@ std::thread_local! {
     static AFTER_REPAIR_LIBRARY: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
     static BEFORE_SWITCH_ADMISSION: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
     pub(crate) static BEFORE_HELD_COMMIT: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
-    pub(crate) static BEFORE_INTENT_RESERVE_COMMIT: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
-    pub(crate) static AFTER_INTENT_RESERVED: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
-    pub(crate) static FAIL_INTENT_COMMIT: std::cell::RefCell<Option<Box<dyn FnOnce() -> StoreError>>> = const { std::cell::RefCell::new(None) };
-    pub(crate) static AFTER_INTENT_COMPLETED: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
 }
 
 fn device_revision(db: &Connection) -> StoreResult<i64> {
@@ -1575,17 +1571,6 @@ impl PersistentStore {
         self.reserve_intent_holding(&admission, header, intent)
     }
     fn reserve_intent_holding(&mut self, admission: &IntentAdmissionGuard, header: &Header, intent: &Intent) -> StoreResult<(Stamp, String)> {
-        self.reserve_intent_holding_with(admission, header, intent, None)
-    }
-    /// Reserves the intent; `on_reserve` writes in the same device transaction, so a kill or a
-    /// refusal before the reservation commits leaves neither its write nor the intent.
-    fn reserve_intent_holding_with(
-        &mut self,
-        admission: &IntentAdmissionGuard,
-        header: &Header,
-        intent: &Intent,
-        on_reserve: Option<&dyn Fn(&Connection) -> StoreResult<()>>,
-    ) -> StoreResult<(Stamp, String)> {
         admission.require(self.device_store()?.connection())?;
         validate_header(header)?;
         let body = serde_json::to_string(intent)?;
@@ -1632,26 +1617,14 @@ impl PersistentStore {
             record_intent_identity(&tx, &header.request_id)?;
             stamp
         };
-        if let Some(on_reserve) = on_reserve { on_reserve(&tx)?; }
-        #[cfg(test)]
-        BEFORE_INTENT_RESERVE_COMMIT.with(|hook| hook.borrow_mut().take()).map(|hook| hook());
         library.commit()?;
         admission.require_identity()?;
         tx.commit()?;
         Ok((stamp, digest))
     }
     fn complete_intent_holding(&mut self, admission: &IntentAdmissionGuard, header: &Header, keep: bool) -> StoreResult<()> {
-        self.complete_intent_inner(admission, header, keep, false)
-    }
-    /// Completes an intent that is known to have applied nothing, and clears a native generation
-    /// attempt that waits on it in the same device transaction.
-    fn complete_unapplied_intent_holding(&mut self, admission: &IntentAdmissionGuard, header: &Header, keep: bool) -> StoreResult<()> {
-        self.complete_intent_inner(admission, header, keep, true)
-    }
-    fn complete_intent_inner(&mut self, admission: &IntentAdmissionGuard, header: &Header, keep: bool, unapplied: bool) -> StoreResult<()> {
         admission.require(self.device_store()?.connection())?;
-        let library = &self.connection;
-        let tx = self.device_store.as_mut().map_err(|failure| error(failure))?.transaction()?;
+        let tx = self.device_store_mut()?.transaction()?;
         verify(&tx, header.binding_authority)?;
         if keep {
             tx.execute(
@@ -1664,7 +1637,6 @@ impl PersistentStore {
         tx.execute("DELETE FROM lww_intent_rows WHERE request_id=?1", [&header.request_id])?;
         tx.execute("DELETE FROM lww_intent_failures WHERE request_id=?1", [&header.request_id])?;
         tx.execute("DELETE FROM lww_intent_proofs WHERE request_id=?1", [&header.request_id])?;
-        if unapplied { super::generation::settle_unapplied_attempt(&tx, library, &header.request_id, false)?; }
         admission.require_identity()?;
         tx.commit()?;
         Ok(())
@@ -1718,19 +1690,17 @@ impl PersistentStore {
         aliases: &[super::AssetAlias],
         committed_revision: &mut Option<i64>,
     ) -> StoreResult<RevisionResult> {
-        self.lww_commit_holding(input, aliases, committed_revision, None, None, |_| Ok(()))
+        self.lww_commit_holding(input, aliases, committed_revision, None, |_| Ok(()))
     }
     /// Takes `hold` once the intent is reserved and keeps it until the library commit ends, so a
     /// check of state other connections write still holds when the commit lands. A failed hold
-    /// completes the intent, so recovery never applies it unchecked. `on_reserve` writes in the
-    /// device transaction that reserves the intent.
+    /// completes the intent, so recovery never applies it unchecked.
     pub(super) fn lww_commit_holding<G>(
         &mut self,
         input: &WorkingSetCommit,
         aliases: &[super::AssetAlias],
         committed_revision: &mut Option<i64>,
         before_reserve: Option<&dyn Fn() -> StoreResult<()>>,
-        on_reserve: Option<&dyn Fn(&Connection) -> StoreResult<()>>,
         hold: impl FnOnce(&Self) -> StoreResult<G>,
     ) -> StoreResult<RevisionResult> {
         #[cfg(test)]
@@ -1751,34 +1721,25 @@ impl PersistentStore {
             // Exact applied requests remain acknowledgements, even after external invalidation.
             if !self.lww_request_recorded(&header.request_id)? { check()?; }
         }
-        let (stamp, digest) = self.reserve_intent_holding_with(&admission, &header, &intent, on_reserve)?;
-        #[cfg(test)]
-        AFTER_INTENT_RESERVED.with(|hook| hook.borrow_mut().take()).map(|hook| hook());
+        let (stamp, digest) = self.reserve_intent_holding(&admission,&header, &intent)?;
         let held = match hold(self) {
             Ok(held) => held,
             Err(error) => {
                 if !admission_failure(&error) {
-                    self.complete_unapplied_intent_holding(&admission,&header, intent.kept_after_completion())?;
-                    #[cfg(test)]
-                    AFTER_INTENT_COMPLETED.with(|hook| hook.borrow_mut().take()).map(|hook| hook());
+                    self.complete_intent_holding(&admission,&header, intent.kept_after_completion())?;
                 }
                 return Err(error);
             }
         };
         #[cfg(test)]
         BEFORE_HELD_COMMIT.with(|hook| hook.borrow_mut().take()).map(|hook| hook());
-        let result = admission.require(self.device_store()?.connection()).and_then(|()| {
-            #[cfg(test)]
-            if let Some(failure) = FAIL_INTENT_COMMIT.with(|hook| hook.borrow_mut().take()) { return Err(failure()); }
-            commit::commit_lww(&mut self.connection, input, aliases, &header, &stamp, &digest)
-        });
+        let result = admission.require(self.device_store()?.connection()).and_then(|()| commit::commit_lww(
+            &mut self.connection, input, aliases, &header, &stamp, &digest,
+        ));
         drop(held);
         *committed_revision = result.as_ref().ok().map(|value| value.revision);
         if intent_can_complete(&result) {
-            // The library commit is one transaction, so a failed one applied nothing.
-            self.complete_intent_inner(&admission, &header, intent.kept_after_completion(), result.is_err())?;
-            #[cfg(test)]
-            AFTER_INTENT_COMPLETED.with(|hook| hook.borrow_mut().take()).map(|hook| hook());
+            self.complete_intent_holding(&admission,&header, intent.kept_after_completion())?;
         }
         result
     }
@@ -2019,10 +1980,6 @@ impl PersistentStore {
         // call closes it, unless part of it already committed or its frozen
         // inputs no longer match.
         let closable = !matches!(&intent, Intent::Repair { .. });
-        let expected_revision = match &intent {
-            Intent::Commit { commit, .. } | Intent::GuardedGalleryDelete { commit, .. } => Some(commit.expected_revision),
-            _ => None,
-        };
         match self.replay_intent(admission,&header, &stamp, digest, intent) {
             Ok(()) => {}
             Err(failure @ (StoreError::Validation { .. } | StoreError::RevisionConflict { .. }))
@@ -2032,10 +1989,6 @@ impl PersistentStore {
                     && !self.lww_request_recorded(&header.request_id)? =>
             {
                 crate::nlog!("warn", "unfinished intent {} closed without changes: {}", header.request_id, failure);
-                // At the revision the intent expected, no earlier run of it can have committed.
-                if expected_revision.is_some() && expected_revision == Some(current_revision(&self.connection)?) {
-                    return self.complete_unapplied_intent_holding(admission, &header, keep);
-                }
             }
             Err(failure) => return Err(failure),
         }
@@ -2113,7 +2066,6 @@ impl PersistentStore {
             tx.execute("UPDATE lww_intents SET complete=1 WHERE request_id=?1", [request_id])?;
         } else {
             tx.execute("DELETE FROM lww_intents WHERE request_id=?1", [request_id])?;
-            super::generation::settle_unapplied_attempt(&tx, library, request_id, true)?;
         }
         tx.commit()?;
         self.invalidate_message_object_roots();
@@ -2151,8 +2103,6 @@ impl PersistentStore {
                     }
                     None => None,
                 };
-                #[cfg(test)]
-                if let Some(failure) = FAIL_INTENT_COMMIT.with(|hook| hook.borrow_mut().take()) { return Err(failure()); }
                 commit::commit_lww(
                     &mut self.connection,
                     &input,

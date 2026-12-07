@@ -2,7 +2,7 @@ import { ConversationJournalConflictError, rebaseConversationJournal } from './c
 import type { WindowedConversationOverlay } from './windowedConversationOverlay'
 import type { PluginStorageWriteCheck } from '../plugins/pluginStorageProtection'
 import type { ConversationRowsRewrite } from '../conversationViewportSource'
-import { captureMaterializedCharacter, diffMaterializedCharacter, diffRecordCollection, recordCollections, diffFields, rebaseMaterializedCharacter } from './persistentUnitCapture'
+import { captureMaterializedCharacter, diffMaterializedCharacter, diffRecordCollection, recordCollections, diffFields } from './persistentUnitCapture'
 import { isTauri } from '../platform'
 import { Mutex } from '../mutex'
 import { diffRootMutations } from './rootMutation'
@@ -2046,9 +2046,7 @@ export class SaveCoordinator {
                 owner: { kind: 'root-module-assets', moduleId: input.module.id },
                 ...input.ownerHead,
             } as AssetOwnerHead
-            // A projected commit never reads the live root, so its captures keep no root texts.
-            const publishesRoot = !this.dependencies.onRoutineUnitsCommitted
-            const liveBeforeCommit = this.capture(publishesRoot)
+            const liveBeforeCommit = this.capture(true)
             signal?.throwIfAborted()
             commitStarted = true
             let committed: { revision: DataRevision }
@@ -2069,18 +2067,18 @@ export class SaveCoordinator {
                 }
                 throw error
             }
-            const liveAfterCommit = this.capture(publishesRoot)
+            const liveAfterCommit = this.capture(true)
+            const publishedRoot = rebaseRootMutation(
+                liveBeforeCommit.root,
+                liveAfterCommit.root,
+                snapshot.root,
+            )
             this.currentRevision = committed.revision
             this.dirtyGeneration++
             if (this.dependencies.onRoutineUnitsCommitted) {
                 try { await this.dependencies.onRoutineUnitsCommitted(committed.revision, [JSON.stringify(['record', 'modules', input.module.id]), JSON.stringify(['order', 'modules'])]) }
                 catch (error) { this.markCommittedWorkingSetRefreshRequired(committed.revision, error); throw error }
             } else {
-                const publishedRoot = rebaseRootMutation(
-                    liveBeforeCommit.root,
-                    liveAfterCommit.root,
-                    snapshot.root,
-                )
                 this.rootBaseline = PersistentRootBaseline.fromRoot(snapshot.root, [liveAfterCommit.rootCapture, liveBeforeCommit.rootCapture])
                 this.dependencies.publishRootWorkingSet?.(publishedRoot)
             }
@@ -3503,8 +3501,6 @@ export class SaveCoordinator {
                 commit.unitMutations = [...(commit.unitMutations ?? []), ...diffFields(['preset', id], previous, next, new Set(['id']))]
                 presetRecords.set(id, next)
             }
-            // The capture kept texts only for the fields that differed from the baseline it was taken against.
-            if (captured.rootAgainst !== this.rootBaseline) continue
             if (!this.rootBaseline?.matches(captured.rootCapture.digests)) {
                 if (this.rootBaseline === null) commit.root = captured.root
                 else commit.rootMutations = diffRootCapture(this.rootBaseline, captured.rootCapture)
@@ -6341,19 +6337,10 @@ export class SaveCoordinator {
         // A summarized preset keeps no baseline, so reading its body later compares with the stored body.
         const resident = new Set((this.dependencies.capturePresetRecords?.() ?? []).map((value) => value['id']))
         for (const id of this.presetRecordBaselines.keys()) if (!resident.has(id)) this.presetRecordBaselines.delete(id)
-        // A character the applied units left as it was keeps the baseline it had, which the capture may share.
-        const kept = new Set<string>()
-        for (const character of characters) {
-            const previous = this.materializedBaselines.get(character.chaId)
-            const baseline = rebaseMaterializedCharacter(previous, character)
-            if (baseline === previous) kept.add(character.chaId)
-            this.materializedBaselines.set(character.chaId, baseline)
-        }
+        for (const character of characters) this.materializedBaselines.set(character.chaId, captureMaterializedCharacter(character))
         const selected = this.dependencies.captureSelectedCharacter()
         const persisted = characters.find((value) => value.chaId === selected?.chaId)
-        const keepsSelectedBaseline = persisted !== undefined && kept.has(persisted.chaId) &&
-            this.characterBaseline === null && this.characterBaselineId === persisted.chaId
-        if (persisted && !this.windowedCharacterBaseline && !keepsSelectedBaseline) {
+        if (persisted && !this.windowedCharacterBaseline) {
             this.characterBaseline = canonicalJson(persisted)
             this.characterBaselineId = persisted.chaId
         }

@@ -103,6 +103,68 @@
       ]
     },
     {
+      "id": "exp-1206-text",
+      "model": "gemini-exp-1206",
+      "clock": "2026-01-02T03:04:05Z",
+      "stream": true,
+      "messages": [
+        {
+          "role": "system",
+          "content": "Be brief."
+        },
+        {
+          "role": "user",
+          "content": "Hello"
+        }
+      ],
+      "replies": [
+        {
+          "chunks": [
+            {
+              "utf8": "data: {\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\"Exp\"}]}}]}\n\n"
+            },
+            {
+              "utf8": "data: {\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\" answer\"}]}}]}\n\n"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "reverse-proxy-thought-and-text",
+      "model": "reverse_proxy",
+      "clock": "2026-01-02T03:04:05Z",
+      "stream": true,
+      "messages": [
+        {
+          "role": "system",
+          "content": "Be brief."
+        },
+        {
+          "role": "user",
+          "content": "Hello"
+        }
+      ],
+      "db": {
+        "forceReplaceUrl": "https://proxy.example.test/gemini"
+      },
+      "replies": [
+        {
+          "chunks": [
+            {
+              "utf8": "data: {\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\"Proxied thought.\",\"thought\":true}]}}]}\n\n"
+            },
+            {
+              "utf8": "data: {\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\"Proxied\"}]}}]}\n\n"
+            },
+            {
+              "utf8": "data: {\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\" answer\"}]}}]}\n\n"
+            }
+          ]
+        }
+      ]
+    },
+    {
       "id": "text-split-mid-line",
       "model": "gemini-2.5-pro",
       "clock": "2026-01-02T03:04:05Z",

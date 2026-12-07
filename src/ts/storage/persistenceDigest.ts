@@ -5,9 +5,6 @@ const INLINE_LENGTH = 40
 
 const HEX = Array.from({ length: 256 }, (_, byte) => byte.toString(16).padStart(2, '0'))
 
-// The hash would encode a string through the global Buffer, which the WebView polyfills slowly.
-const encoder = new TextEncoder()
-
 /**
  * Identifies a canonical JSON text: a short text is kept as it is, a longer one by its length and the
  * first 128 bits of its SHA-256 hash. A JSON text never starts with `#`, so the two forms never meet.
@@ -16,7 +13,7 @@ const encoder = new TextEncoder()
 export function canonicalJsonDigest(json: string): string {
     if (json.length <= INLINE_LENGTH) return json
     const hash = new Sha256()
-    hash.update(encoder.encode(json))
+    hash.update(json)
     const bytes = hash.digestSync()
     let digest = `#${json.length.toString(36)}:`
     for (let index = 0; index < 16; index++) digest += HEX[bytes[index]]

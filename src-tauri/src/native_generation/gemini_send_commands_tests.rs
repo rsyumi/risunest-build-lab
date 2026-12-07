@@ -1,7 +1,8 @@
-use super::{finish, journal, loopback, owner, phase, service, setup_database, wait_for_live_text,
-    GenerationError, Phase, PreparationError, ReadyPreparation, Reply};
+use super::{assert_labeled_output_row, finish, journal, loopback, owner, phase, service, setup_database, text_fixture, wait_for_live_text,
+    Harness, Phase, PreparationError, ReadyPreparation, Reply};
+use crate::native_generation::memory_http::OPENAI_MEMORY_LOOPBACK;
 use serde_json::{json, Value};
-use std::sync::Arc;
+use std::{collections::BTreeSet, sync::Arc};
 use tokio::sync::Notify;
 
 fn replay_reply(reply: &Value) -> Reply {
@@ -53,26 +54,30 @@ async fn live_gemini_send_matches_fresh_typescript_oracle() {
         let before = harness.messages();
         assert_eq!(json!(before), db["character"]["chats"][0]["message"], "{id}");
         let expected_requests = result["requests"].as_array().unwrap();
-        if result["tokenizer"]["kind"] == "google-count-api" {
-            assert!(result["tokenizer"]["counts"].as_array().is_some_and(|counts| !counts.is_empty()));
-            assert_eq!(result["returned"], true);
-            let revision = harness.store.revision().unwrap();
-            assert!(matches!(service::reserve_ollama(&mut harness.store, &harness.intent),
-                Err(GenerationError::Preparation(PreparationError::Unsupported(field))) if field == "tokenizer"));
-            assert_eq!(harness.store.revision().unwrap(), revision);
-            assert_eq!(harness.messages(), before);
-            assert!(service::active_generations(&harness.store).unwrap().is_empty());
-            continue;
-        }
-        assert_eq!(result["tokenizer"]["kind"], "gemma", "{id}");
+        assert_eq!(result["tokenizer"]["kind"], if id == "flash-latest-count-api" { "google-count-api" } else { "gemma" }, "{id}");
+        // The count API answers each request with the total TS received for it, in the order TS asked.
+        let counts = result["tokenizer"]["counts"].as_array().unwrap();
+        let count_server = loopback::serve(counts.iter().map(|count| Reply::Respond { status: "200 OK",
+            body: json!({"totalTokens": count["totalTokens"]}).to_string().into_bytes() }).collect()).await;
         let server = loopback::serve(expected_requests.iter().map(|request| replay_reply(&request["reply"])).collect()).await;
         let ticket = service::reserve_ollama(&mut harness.store, &harness.intent)
             .unwrap_or_else(|error| panic!("{id}: admission failed: {error:?}"));
-        let mut ready = match harness.prepare(&ticket).await {
+        let origin = url::Url::parse(&count_server.origin).unwrap();
+        let mut ready = match OPENAI_MEMORY_LOOPBACK.scope(origin, harness.prepare(&ticket)).await {
             Ok(ReadyPreparation::Ready(ready)) => ready,
             other => panic!("{id}: preparation did not become ready: {other:?}"),
         };
         assert!(server.requests().is_empty(), "{id}: send dispatched before the owner accepted it");
+        let asked = count_server.requests();
+        assert_eq!(asked.len(), counts.len(), "{id}: count requests");
+        for (request, count) in asked.iter().zip(counts) {
+            let path = count["url"].as_str().unwrap().strip_prefix("https://generativelanguage.googleapis.com").unwrap();
+            assert_eq!(request.path, path, "{id}");
+            assert_eq!(Some(request.method.as_str()), count["method"].as_str(), "{id}");
+            assert_eq!(request.header("content-type"), Some("application/json"), "{id}");
+            assert_eq!(request.header("authorization"), None, "{id}");
+            assert_eq!(std::str::from_utf8(&request.body).unwrap(), count["body"].as_str().unwrap(), "{id}");
+        }
         ready.set_gemini_test_origin(&server.origin);
         let running = harness.execute(ready);
         let stopped = result["stopped"] == true;
@@ -143,4 +148,144 @@ async fn live_gemini_send_matches_fresh_typescript_oracle() {
         assert!(!stored.to_string().contains(key), "{id}");
         assert!(!format!("{execution:?}").contains(key), "{id}");
     }
+}
+
+const KEY: &str = "synthetic-gemini-widen-key";
+const PROXY_KEY: &str = "synthetic-gemini-widen-proxy-key";
+
+// The synthetic text conversation, sent with the bound preset's and the root's fields replaced.
+fn widened_harness(preset: Value, root: Value) -> Harness {
+    let fixture = text_fixture();
+    let mut database = fixture["root"].clone();
+    database["google"] = json!({"accessToken": KEY});
+    database["useStreaming"] = json!(false);
+    database["requestRetrys"] = json!(0);
+    for (key, value) in root.as_object().unwrap() { database[key] = value.clone(); }
+    let mut conversation = fixture["conversation"].clone();
+    conversation["message"] = fixture["messages"].clone();
+    let mut character = fixture["character"].clone();
+    character["chats"] = json!([conversation]);
+    database["characters"] = json!([character]);
+    let mut stored = fixture["preset"].clone();
+    for (key, value) in preset.as_object().unwrap() { stored[key] = value.clone(); }
+    database["botPresets"] = json!([stored]);
+    setup_database(database)
+}
+
+#[tokio::test]
+async fn widened_gemini_routes_send_through_the_owner_with_their_url_key_and_label() {
+    let text = "Synthetic widened reply.";
+    for (id, custom, successful) in [("pro", false, true), ("custom-format", true, true), ("custom-format-rejected", true, false)] {
+        let reply = if successful {
+            Reply::Respond { status: "200 OK", body: json!({"candidates":[{"content":{"parts":[{"text":text}]}}]}).to_string().into_bytes() }
+        } else { Reply::Respond { status: "403 Forbidden", body: format!("Rejected {PROXY_KEY}").into_bytes() } };
+        let server = loopback::serve(vec![reply]).await;
+        let preset = if custom {
+            json!({"aiModel":"reverse_proxy", "customAPIFormat":5, "customProxyRequestModel":"gemini-synthetic-proxy",
+                "forceReplaceUrl":format!("{}/gemini", server.origin), "proxyKey":PROXY_KEY})
+        } else { json!({"aiModel":"gemini-2.5-pro"}) };
+        let mut harness = widened_harness(preset, json!({}));
+        let original = harness.messages();
+        let mut ready = harness.ready().await;
+        let ticket = ready.ticket().clone();
+        if !custom { ready.set_gemini_test_origin(&server.origin); }
+        let execution = finish(harness.execute(ready)).await;
+        let requests = server.requests();
+        assert_eq!(requests.len(), 1, "{id}: {execution:?}");
+        let path = if custom { format!("/gemini/models/gemini-synthetic-proxy:generateContent?key={PROXY_KEY}") }
+            else { format!("/v1beta/models/gemini-2.5-pro:generateContent?key={KEY}") };
+        assert_eq!(requests[0].path, path, "{id}");
+        let body: Value = serde_json::from_slice(&requests[0].body).unwrap();
+        assert_eq!(body["generation_config"]["maxOutputTokens"], 64, "{id}");
+        if successful {
+            assert_eq!(phase(&execution), Phase::Completed, "{id}: {execution:?}");
+            let label = if custom { "custom-gemini-synthetic-proxy" } else { "gemini-2.5-pro" };
+            assert_labeled_output_row(&harness, &ticket, &execution, text, label);
+        } else {
+            assert_eq!(phase(&execution), Phase::Failed, "{id}");
+            assert_eq!(harness.messages(), original, "{id}");
+            let message = execution.diagnostic.as_ref().unwrap().message.as_ref().unwrap();
+            assert_eq!(String::from_utf16_lossy(message), "\"Rejected [redacted]\" (status: 403)", "{id}");
+        }
+        let journal = journal(&harness.store);
+        assert!(!journal.contains(KEY) && !journal.contains(PROXY_KEY), "{id}");
+    }
+}
+
+const COUNTED_REPLY: &str = "Synthetic counted reply.";
+
+// Enough count replies for every text one Send counts.
+fn count_replies(reply: impl Fn() -> Reply) -> Vec<Reply> { (0..64).map(|_| reply()).collect() }
+
+// One Send of the stock `model` from a fresh conversation, its count requests answered in turn by `counts`: the stored
+// reply's input tokens or the preparation's failure, and the count requests, each checked against the TS request.
+async fn counted_send(model: &str, count_api: bool, counts: Vec<Reply>) -> (Result<Value, PreparationError>, Vec<loopback::Request>) {
+    let count_server = loopback::serve(counts).await;
+    let server = loopback::serve(vec![Reply::Respond { status: "200 OK",
+        body: json!({"candidates":[{"content":{"parts":[{"text":COUNTED_REPLY}]}}]}).to_string().into_bytes() }]).await;
+    let mut harness = widened_harness(json!({"aiModel": model}), json!({"googleClaudeTokenizing": count_api}));
+    let ticket = harness.reserve();
+    let origin = url::Url::parse(&count_server.origin).unwrap();
+    let outcome = match OPENAI_MEMORY_LOOPBACK.scope(origin, harness.prepare(&ticket)).await.unwrap() {
+        ReadyPreparation::Ready(mut ready) => {
+            ready.set_gemini_test_origin(&server.origin);
+            let execution = finish(harness.execute(ready)).await;
+            assert_eq!(phase(&execution), Phase::Completed, "{model}: {execution:?}");
+            let row = harness.messages().pop().unwrap();
+            assert_eq!(row["data"], COUNTED_REPLY, "{model}");
+            Ok(row["generationInfo"]["inputTokens"].clone())
+        }
+        ReadyPreparation::Failed { error, .. } => {
+            assert!(server.requests().is_empty(), "{model}");
+            assert!(!format!("{error:?}").contains(KEY), "{model}");
+            Err(error)
+        }
+        other => panic!("{model}: {other:?}"),
+    };
+    assert!(!journal(&harness.store).contains(KEY), "{model}");
+    let requests = count_server.requests();
+    for request in &requests {
+        assert_eq!(request.method, "POST", "{model}");
+        assert_eq!(request.path, format!("/v1beta/models/{model}:countTokens?key={KEY}"), "{model}");
+        assert_eq!(request.header("content-type"), Some("application/json"), "{model}");
+        assert_eq!(request.header("authorization"), None, "{model}");
+        let body: Value = serde_json::from_slice(&request.body).unwrap();
+        let text = body["contents"][0]["parts"][0]["text"].as_str().unwrap();
+        assert_eq!(body, json!({"contents":[{"parts":[{"text":text}]}]}), "{model}");
+    }
+    (outcome, requests)
+}
+
+#[tokio::test]
+async fn gemini_counts_fall_back_to_gemma_or_fail_as_typescript_does() {
+    // No reply here is a 200, so no answer of this model is kept for the session.
+    let model = "gemini-2.5-flash-lite";
+    let (gemma, asked) = counted_send(model, false, Vec::new()).await;
+    assert!(gemma.as_ref().is_ok_and(Value::is_u64) && asked.is_empty(), "{gemma:?}");
+    // A count request that fails throws before the Send.
+    let (failed, asked) = counted_send(model, true, Vec::new()).await;
+    assert_eq!(failed, Err(PreparationError::Tokenizer("google_count_failed".into())));
+    assert_eq!(asked.len(), 1);
+    // Any other status counts that text with Gemma and is asked again next time.
+    let unavailable = || Reply::Respond { status: "500 Internal Server Error", body: br#"{"error":"Synthetic unavailable."}"#.to_vec() };
+    let (fallback, asked) = counted_send(model, true, count_replies(unavailable)).await;
+    assert!(!asked.is_empty());
+    assert_eq!(fallback, gemma);
+    let (again, asked_again) = counted_send(model, true, count_replies(unavailable)).await;
+    assert_eq!((again, asked_again.len()), (gemma, asked.len()));
+}
+
+#[tokio::test]
+async fn gemini_counts_through_the_google_count_api_and_keeps_its_answers() {
+    let model = "gemini-2.0-flash";
+    let (gemma, _) = counted_send(model, false, Vec::new()).await;
+    let one = || Reply::Respond { status: "200 OK", body: br#"{"totalTokens":1}"#.to_vec() };
+    let (counted, asked) = counted_send(model, true, count_replies(one)).await;
+    assert!(!asked.is_empty());
+    assert_eq!(asked.iter().map(|request| request.body.clone()).collect::<BTreeSet<_>>().len(), asked.len(), "each text is asked once");
+    let (counted, gemma) = (counted.unwrap().as_u64().unwrap(), gemma.unwrap().as_u64().unwrap());
+    assert!(counted < gemma, "{counted} API tokens, {gemma} Gemma tokens");
+    // The answers outlive the Send, as TS keeps its count cache for the session.
+    let (remembered, asked) = counted_send(model, true, Vec::new()).await;
+    assert_eq!((remembered, asked.len()), (Ok(json!(counted)), 0));
 }

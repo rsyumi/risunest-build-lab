@@ -429,7 +429,7 @@ async fn drive(mut work: Work, mut resources: Resources) -> Completion {
                         }
                     }
                     HostRequest::Http(request) if resources.host.is_none() && resources.executor.is_some()
-                        || resources.host.is_some() && core.waiting_on_memory_http() => {
+                        || resources.host.is_some() && (core.waiting_on_memory_http() || core.waiting_on_count()) => {
                         let mut executor = match resources.memory_http() {
                             Ok(executor) => executor,
                             Err(error) => return Completion::failed(error.into(), FailureState::Core(core), resources),

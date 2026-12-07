@@ -33,43 +33,6 @@
       ]
     },
     {
-      "id": "stdio-connect-twice-handshakes-only",
-      "client": {
-        "stdio": {
-          "command": "synthetic-mcp",
-          "args": [
-            "--stdio"
-          ]
-        }
-      },
-      "steps": [
-        {
-          "start": {
-            "op": "c",
-            "call": "connect"
-          }
-        },
-        {
-          "stdout": "{\"jsonrpc\":\"2.0\",\"id\":\"00000002-0000-4000-8000-000000000002\",\"result\":{}}\n"
-        },
-        {
-          "timer": 1
-        },
-        {
-          "stdout": "{\"jsonrpc\":\"2.0\",\"id\":\"00000003-0000-4000-8000-000000000003\",\"result\":{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{\"tools\":{\"listChanged\":true}},\"serverInfo\":{\"name\":\"Synthetic MCP\",\"version\":\"1.0.0\"},\"instructions\":\"Synthetic instructions.\"}}\n"
-        },
-        {
-          "stdout": "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/message\",\"params\":{\"level\":\"info\",\"data\":\"ready\"}}\n"
-        },
-        {
-          "start": {
-            "op": "again",
-            "call": "connect"
-          }
-        }
-      ]
-    },
-    {
       "id": "stdio-quiet-server-leaves-connect-pending",
       "client": {
         "stdio": {

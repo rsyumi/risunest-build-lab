@@ -1,7 +1,7 @@
 //! `oauthLogin()`: the stored refresh token, then discovery, client registration and the authorization code flow.
 //! The browser, the code prompt and the refresh token store are the owner's.
 
-use super::client::{fetch, object, read_json, stringify, text_units, owned, url_form, Response};
+use super::client::{fetch, object, read_json, stringify, text_units, owned, Response};
 use super::runtime::{Ctx, Delivery, State};
 use super::{Action, RefreshRecord};
 use crate::exchange::ServiceError;
@@ -30,13 +30,12 @@ pub(super) struct UrlParts {
 }
 
 impl UrlParts {
-    /// `new URL(String(value))`. A URL `new URL` accepts but the URL model does not cover ends the call that needs it
-    /// ([`url_form`]).
+    /// `new URL(String(value))`. A URL `new URL` accepts but the URL model does not cover stops the client.
     pub(super) fn parse(url: &[u16]) -> Result<Self, Fault> {
         match href(&lossy(url)) {
             Ok(Href::Valid(href)) => Ok(Self::split(&href)),
             Ok(Href::Invalid) => Err(thrown("TypeError: Invalid URL")),
-            Ok(Href::Credentials | Href::Scheme) | Err(_) => Err(url_form()),
+            Ok(Href::Credentials | Href::Scheme) | Err(_) => Err(ServiceError::Unsupported("mcp-url-form").into()),
         }
     }
 

@@ -132,7 +132,7 @@ fn direct_responses_entry(id: &str) -> Option<&'static Entry> {
 }
 
 pub(crate) fn entry(id: &Text) -> Option<&'static Entry> {
-    ENTRIES.iter().chain(anthropic::ENTRIES).chain(deepseek::ENTRIES).chain(google::FLASH).chain(openai::CHAT)
+    ENTRIES.iter().chain(anthropic::ENTRIES).chain(deepseek::ENTRIES).chain(google::ENTRIES).chain(openai::CHAT)
         .find(|entry| id.equals_ascii(entry.id.as_bytes()))
         .or_else(|| id.as_unicode().and_then(direct_responses_entry))
 }
@@ -151,8 +151,8 @@ pub fn is_direct_anthropic(id: &str) -> bool {
     anthropic::ENTRIES.iter().any(|entry| entry.id == id && entry.provider == Provider::Anthropic && entry.format == LlmFormat::Anthropic)
 }
 
-/// Stock ordinary Flash and Flash Lite models of Google AI Studio.
-pub fn is_direct_gemini(id: &str) -> bool { google::FLASH.iter().any(|entry| entry.id == id) }
+/// Stock Google AI Studio Gemini models that answer with text only.
+pub fn is_direct_gemini(id: &str) -> bool { google::ENTRIES.iter().any(|entry| entry.id == id) }
 
 /// The static model's `LLMTokenizer` number.
 pub fn model_tokenizer(id: &Text) -> Option<u8> { entry(id).map(|entry| entry.tokenizer) }

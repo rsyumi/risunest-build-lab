@@ -10,7 +10,6 @@ import { PersistentMutationFencedError, SaveCoordinator } from './saveCoordinato
 import { capturePersistentRoot, createPersistentDataRuntime, type PersistentDataRuntime, type PersistentDataRuntimeStateAdapter } from './persistentDataRuntime'
 import type { NativeGenerationPort, NativeGenerationProof, NativeGenerationRouteStatus } from './nativeGenerationPort'
 import { applyLwwWorkingSetUnits, captureLwwWorkingSetBaseline } from './lwwWorkingSetApply'
-import { captureRootFields } from './persistentRootBaseline'
 import { createGeneratingConversationRegistry } from './generatingConversationRegistry'
 import { diffRecordCollection } from './persistentUnitCapture'
 import { createConversationSummaryStubFromChat } from './conversationResidency'
@@ -431,19 +430,6 @@ describe('LWW renderer save path', () => {
         expect(baseline.root.selectedPersona).toBe('two')
     })
 
-    it('describes the selections of a receive baseline by the captured root instead of the live digests', async () => {
-        const { database } = await harness()
-        database.personas = [{ id: 'one', name: 'One' }, { id: 'two', name: 'Two' }] as Database['personas']
-        database.selectedPersona = 1
-        const root = capturePersistentRoot(database)
-        const own = captureRootFields(root, null).digests
-        // The live capture resolves the selections through the working set, which may still name other records.
-        const stale = captureRootFields({ botPresetsId: 'stale-preset', selectedPersona: 'one' }, null).digests
-        const live = new Map([...own, ...stale])
-        const baseline = captureLwwWorkingSetBaseline(database, root, database.botPresets, [], [], live)
-        expect(Object.fromEntries(baseline.rootDigests)).toEqual(Object.fromEntries(own))
-    })
-
     it.each([true, false])('keeps an inactive preset unloaded on a native rename and reorder (rename first=%s)', async (renameFirst) => {
         const { database, store } = await harness()
         const initial = await store.queryPresets()
@@ -544,9 +530,6 @@ describe('LWW renderer save path', () => {
         await receive('colorSchemeName', 'remote-custom', () => { database.colorSchemeName = 'local-custom' })
         expect(database.colorSchemeName).toBe('local-custom')
         expect(afterRemoteRootChange).not.toHaveBeenCalled()
-        // The unsaved local value is still saved over the received one.
-        await runtime.flushPendingDataLocally('after-local-root-edit')
-        expect((await store.readRoot()).value.colorSchemeName).toBe('local-custom')
     })
 
     it('commits plugin units once if their pinned projection loses its revision', async () => {
