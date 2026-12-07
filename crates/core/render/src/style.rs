@@ -1,11 +1,78 @@
 //! The string steps around a `<risu-style>` element that `trimMarkdown` (`src/ts/parser/parser.svelte.ts`) swaps for a
-//! `<style>` after DOMPurify: `decodeStyleContent` turns the element's hex text back into CSS, the WebView runs CBS and
+//! `<style>` after DOMPurify: `decodeStyleContent` turns the element's hex text back into CSS, runs CBS on it and
 //! scopes the CSS, and the scoped CSS is escaped before it becomes the `<style>` text.
 
+use crate::css::scope_css;
 use crate::error::Result;
 use crate::meter::Meter;
-use crate::utils::{find_unit, is_ascii_alnum, is_js_space, starts_with_ignore_case, units_of, Units};
+use crate::utils::{find_unit, is_ascii_alnum, is_js_space, s, starts_with_ignore_case, units_of, Units};
 use risunest_ir::{Budget, Text};
+use std::collections::HashSet;
+
+/// What `trimMarkdown` (`src/ts/parser/parser.svelte.ts:1105-1117`) puts in place of one `<risu-style>` element.
+#[derive(Debug)]
+pub enum StyleOutcome {
+    /// The text of the `<style>` element: the scoped CSS after [`escape_style_close`].
+    Style(Text),
+    /// The text node that takes the element's place when the CSS does not parse: `CSS ERROR: ` and the error with
+    /// `returnCSSError`, the empty string without it.
+    Fallback(Text),
+}
+
+/// One distinct `<risu-style>` payload of a render.
+#[derive(Debug)]
+pub struct StyleEntry {
+    /// The element's text, the hex the sink reads back from the element.
+    pub payload: Text,
+    /// The CSS the payload decodes to, before CBS.
+    pub decoded: Text,
+    /// What replaces the element, or `None` when `decoded` holds CBS syntax ([`has_cbs_syntax`]): its outcome is
+    /// [`scope_style`] on `decoded` after CBS.
+    pub outcome: Option<StyleOutcome>,
+}
+
+/// `decodeStyleContent` (`src/ts/parser/parser.svelte.ts:1285-1335`) from the CSS after CBS on: the scoped CSS, or the
+/// fallback for the error the parser or the selector parser throws. The scoping container is the `.chattext ` prefix
+/// `decodeStyleRule` writes (`parser.svelte.ts:1247`).
+pub fn scope_style(text: &Text, return_css_error: bool, budget: &Budget) -> Result<StyleOutcome> {
+    let meter = Meter::new(budget);
+    let src: Units = units_of(text);
+    let outcome = match scope_css(&src, &meter)? {
+        Ok(css) => {
+            meter.text(css.len())?;
+            let css = Text::from_units(&css, budget)?;
+            StyleOutcome::Style(escape_style_close(&css, budget)?)
+        }
+        Err(error) if return_css_error => {
+            let fallback = [s("CSS ERROR: "), error].concat();
+            meter.text(fallback.len())?;
+            StyleOutcome::Fallback(Text::from_units(&fallback, budget)?)
+        }
+        Err(_) => StyleOutcome::Fallback(Text::from_str("", budget)?),
+    };
+    meter.finish()?;
+    Ok(outcome)
+}
+
+/// The outcome of every distinct payload among `payloads`, in the order each first appears: the table the WebView
+/// looks a surviving `<risu-style>` element up in by its text. A payload whose CSS holds CBS syntax gets no outcome.
+pub fn style_table(payloads: &[Text], return_css_error: bool, budget: &Budget) -> Result<Vec<StyleEntry>> {
+    let meter = Meter::new(budget);
+    let mut seen: HashSet<Units> = HashSet::new();
+    let mut table = Vec::new();
+    for payload in payloads {
+        let key: Units = units_of(payload);
+        meter.work(key.len())?;
+        if seen.contains(&key) { continue; }
+        meter.alloc(2 * key.len() + 64)?;
+        seen.insert(key);
+        let decoded = decode_style_hex(payload, budget)?;
+        let outcome = if has_cbs_syntax(&decoded) { None } else { Some(scope_style(&decoded, return_css_error, budget)?) };
+        table.push(StyleEntry { payload: payload.copy(budget)?, decoded, outcome });
+    }
+    meter.finish()?;
+    Ok(table)
+}
 
 /// `parseInt(pair, 16)` for a string of at most two units: leading whitespace, a sign, a `0x` prefix, then the hex
 /// digits up to the first other unit, or `None` for NaN.
