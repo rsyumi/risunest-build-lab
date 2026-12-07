@@ -23997,8 +23997,8 @@
     {
       "path": "src/ts/storage/lwwSavePath.test.ts",
       "mode": "100644",
-      "bytes": 82740,
-      "sha256": "d87ee238f4a45bef0504c75ccdf765552654562208b9ab86f8b4485352703f76"
+      "bytes": 93231,
+      "sha256": "0cc6e97f117795590da9cf13942aa7d8048acd1d47b8c6b909697caceccf6aac"
     },
     {
       "path": "src/ts/storage/lwwWorkingSetApply.ts",
@@ -24615,8 +24615,8 @@
     {
       "path": "src/ts/storage/persistentDataRuntime.ts",
       "mode": "100644",
-      "bytes": 166368,
-      "sha256": "1145759e93074c5448fba6e0f35942347c65a3c5853de9945acfd1ef9726a973"
+      "bytes": 168185,
+      "sha256": "23a87d443f970bacba2836813887e76cafb82271390888050c89839f57150b97"
     },
     {
       "path": "src/ts/storage/persistentDataRuntime.upstreamImport.test.ts",

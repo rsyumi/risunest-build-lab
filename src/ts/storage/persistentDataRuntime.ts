@@ -1486,9 +1486,15 @@ export function createPersistentDataRuntime(
         })
     }
     let deferredContentPending = false
+    /** The startup drain failed; a refresh retry reloads the working set and drains again. */
+    let startupDrainFailure: { error: unknown } | null = null
     const commitContentCursor = async (revision: DataRevision, strict = false): Promise<void> => {
         const commit = dependencies.store.commitWorkingSetChangeCursor
         if (!commit) return
+        // After a failed startup drain the library can hold rows the working set lacks, so
+        // the cursor stays behind them until the retry's refresh has reread them.
+        // A whole-library install (strict) still moves it.
+        if (startupDrainFailure && !strict) return
         try {
             await commit.call(dependencies.store, revision)
         } catch (error) {
@@ -2451,12 +2457,20 @@ export function createPersistentDataRuntime(
             const result = await workingSet.initializeActiveWorkingSet(database)
             // The loaded working set must not overwrite what a ticket that outlived the old one commits.
             const reinstalled = await reinstallNativeGenerations()
-            await drainLwwDeferred()
+            startupDrainFailure = null
+            try {
+                await drainLwwDeferred()
+            } catch (error) {
+                if (error instanceof PersistentMutationFencedError) throw error
+                startupDrainFailure = { error }
+            }
             // A recreated WebView starts from a projection of the current
-            // revision, so the cursor is realigned with it.
+            // revision, so the cursor is realigned with it, unless the drain failed.
             await commitContentCursor(coordinator.revision)
             // Without native's list a surviving ticket is unguarded, so editing waits for a refresh retry.
-            if (!reinstalled) coordinator.markCommittedWorkingSetRefreshRequired(coordinator.revision, nativeReinstallFailure?.error)
+            if (!reinstalled || startupDrainFailure) {
+                coordinator.markCommittedWorkingSetRefreshRequired(coordinator.revision, nativeReinstallFailure?.error ?? startupDrainFailure?.error)
+            }
             return result
         },
         async refreshActiveWorkingSetFromStore(revision) {
@@ -2479,7 +2493,8 @@ export function createPersistentDataRuntime(
                 // A fenced native adoption keeps the edits it held until adopting again clears it. A
                 // ticket that cannot be adopted stops guarding, and its target reloads below.
                 const adopted = nativeRecoveries.size > 0 ? await retryNativeAdoptions() : null
-                if (adopted && adopted !== 'reload') return adopted
+                // An adoption that clears the refresh still leaves a failed startup drain's reload below.
+                if (adopted && adopted !== 'reload' && !(startupDrainFailure && adopted.projection === 'applied')) return adopted
                 const revision = coordinator.pendingWorkingSetRefreshRevision ?? (adopted ? coordinator.revision : null)
                 if (revision === null) return null
                 const changes = pendingRefreshChangeSet
@@ -2507,6 +2522,19 @@ export function createPersistentDataRuntime(
                         catch (error) {
                             if (coordinator.storageAuthorityEpoch !== adoptedEpoch) throw error
                             return requireCommittedRefresh(outcome.revision, error)
+                        }
+                    }
+                    // A drain cannot run while the refresh is pending, so the startup drain follows it.
+                    if (startupDrainFailure && outcome.projection === 'applied') {
+                        // The refresh reread every row the failed drain committed, so the cursor may pass them.
+                        startupDrainFailure = null
+                        if (!deferredContentPending) await commitContentCursor(outcome.revision)
+                        try {
+                            await drainLwwDeferred()
+                        } catch (error) {
+                            startupDrainFailure = { error }
+                            if (error instanceof PersistentMutationFencedError) throw error
+                            return requireCommittedRefresh(coordinator.revision, error)
                         }
                     }
                     return outcome
