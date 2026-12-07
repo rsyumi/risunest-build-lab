@@ -81,22 +81,40 @@ const realSetTimeout = globalThis.setTimeout
 // The bodies the HTTP plugin gives no stream for.
 const nullBodyStatus = [101, 103, 204, 205, 304]
 
-// Node's own `Request`, which the happy-dom environment replaces, decides whether the plugin's `new Request` and
-// `new Headers` accept a request, so a refused request throws what the platform throws before anything is sent.
+// Node's own `Request` and `fetch`, which the happy-dom environment replaces, decide whether the plugin's `new Request`
+// and `new Headers` accept a request and whether the plugin fetches its scheme, so a refused request throws what the
+// platform throws before anything is sent. The plugin answers a `data:` URL itself, so Node's data URL processor reads
+// it too, and the case's head and body for that request must be what it gives.
 const platformSource = `
 const { parentPort } = require('node:worker_threads')
-parentPort.on('message', ({ id, url, method, names, values }) => {
+const readable = new Set(['ws:', 'wss:', 'blob:', 'file:', 'about:'])
+parentPort.on('message', async ({ id, url, method, names, values }) => {
     try {
         const request = new Request(url, { method, headers: names.map((name, index) => [name, values[index]]) })
         const protocol = new URL(url).protocol
-        if (protocol !== 'http:' && protocol !== 'https:') { parentPort.postMessage({ id, harness: 'a case asks for a ' + protocol + ' URL' }); return }
-        parentPort.postMessage({ id, values: names.map(name => request.headers.get(name)) })
+        const sent = names.map(name => request.headers.get(name))
+        if (protocol === 'data:') {
+            let response
+            try { response = await fetch(request) } catch { parentPort.postMessage({ id, harness: 'the data URL processor refuses ' + url }); return }
+            const body = Buffer.from(await response.arrayBuffer()).toString('base64')
+            parentPort.postMessage({ id, values: sent, data: { status: response.status, statusText: response.statusText, contentType: response.headers.get('content-type'), body } })
+            return
+        }
+        if (protocol !== 'http:' && protocol !== 'https:') {
+            if (readable.has(protocol)) { parentPort.postMessage({ id, harness: 'a case asks for a ' + protocol + ' URL' }); return }
+            await fetch(request)
+            parentPort.postMessage({ id, harness: 'fetch accepted ' + protocol })
+            return
+        }
+        parentPort.postMessage({ id, values: sent })
     } catch (error) {
         parentPort.postMessage({ id, error: { name: error.name, message: error.message } })
     }
 })
 `
-type PlatformAnswer = { id: number; values?: string[]; error?: { name: string; message: string }; harness?: string }
+// What the data URL processor gives for a `data:` URL: the status, its text, the content type and the body (base64).
+type DataAnswer = { status: number; statusText: string; contentType: string; body: string }
+type PlatformAnswer = { id: number; values?: string[]; data?: DataAnswer; error?: { name: string; message: string }; harness?: string }
 let platform: Worker
 const answers = new Map<number, (answer: PlatformAnswer) => void>()
 let nextAnswer = 0
@@ -136,6 +154,8 @@ type Exchange = {
     resolve: (response: Response) => void
     reject: (error: unknown) => void
     controller?: ReadableStreamDefaultController<Uint8Array>
+    // For a `data:` URL, what the data URL processor gives and the body bytes the case has sent so far.
+    data?: { answer: DataAnswer; sent: Buffer }
 }
 
 async function observe(entry: Case) {
@@ -197,6 +217,7 @@ async function observe(entry: Case) {
         current.sent.push({ request, method, url, headers: given.map(([name], index) => [name, verdict.values![index]]), body })
         return new Promise<Response>((resolve, reject) => {
             const exchange: Exchange = { request, state: 'waiting', resolve, reject }
+            if (verdict.data !== undefined) exchange.data = { answer: verdict.data, sent: Buffer.alloc(0) }
             exchanges.push(exchange)
             // The plugin rejects a request aborted before its head and errors the body of one aborted after it.
             ;(options.signal as AbortSignal | undefined)?.addEventListener('abort', () => {
@@ -321,6 +342,14 @@ async function observe(entry: Case) {
             const found = exchange(step.head.request)
             if (found?.state !== 'waiting') harness.push(`request ${step.head.request} is not waiting for its head`)
             else {
+                if (found.data !== undefined) {
+                    const { answer } = found.data
+                    const headers = (step.head.headers ?? []).map(([name, value]) => [name.toLowerCase(), value])
+                    if (step.head.status !== answer.status || (step.head.statusText ?? '') !== answer.statusText
+                        || JSON.stringify(headers) !== JSON.stringify([['content-type', answer.contentType]])) {
+                        harness.push(`the head of request ${step.head.request} is not what the data URL processor gives`)
+                    }
+                }
                 const status = step.head.status
                 const body = nullBodyStatus.includes(status) ? null : new ReadableStream<Uint8Array>({ start: controller => { found.controller = controller } })
                 found.state = body === null ? 'closed' : 'open'
@@ -330,15 +359,31 @@ async function observe(entry: Case) {
         else if ('chunk' in step) {
             const found = exchange(step.chunk.request)
             if (found?.state !== 'open') harness.push(`request ${step.chunk.request} has no open body`)
-            else found.controller!.enqueue(step.chunk.base64 !== undefined ? new Uint8Array(Buffer.from(step.chunk.base64, 'base64')) : new TextEncoder().encode(step.chunk.text!))
+            else {
+                const bytes = step.chunk.base64 !== undefined ? new Uint8Array(Buffer.from(step.chunk.base64, 'base64')) : new TextEncoder().encode(step.chunk.text!)
+                if (found.data !== undefined) {
+                    found.data.sent = Buffer.concat([found.data.sent, bytes])
+                    if (!Buffer.from(found.data.answer.body, 'base64').subarray(0, found.data.sent.length).equals(found.data.sent)) {
+                        harness.push(`the body of request ${step.chunk.request} is not what the data URL processor gives`)
+                    }
+                }
+                found.controller!.enqueue(bytes)
+            }
         }
         else if ('end' in step) {
             const found = exchange(step.end.request)
             if (found?.state !== 'open') harness.push(`request ${step.end.request} has no open body`)
-            else { found.controller!.close(); found.state = 'closed' }
+            else {
+                if (found.data !== undefined && found.data.sent.toString('base64') !== found.data.answer.body) {
+                    harness.push(`the body of request ${step.end.request} is not what the data URL processor gives`)
+                }
+                found.controller!.close()
+                found.state = 'closed'
+            }
         }
         else if ('fail' in step) {
             const found = exchange(step.fail.request)
+            if (found?.data !== undefined) harness.push(`request ${step.fail.request} reads a data: URL, which does not fail`)
             if (found?.state === 'waiting') found.reject(new TypeError(step.fail.error))
             else if (found?.state === 'open') found.controller!.error(new TypeError(step.fail.error))
             else harness.push(`request ${step.fail.request} cannot fail`)

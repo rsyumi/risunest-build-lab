@@ -9,8 +9,7 @@ pub(super) struct DependencyCut(Arc<CutState>);
 
 #[repr(u8)]
 #[derive(Clone, Copy)]
-pub(super) enum Dependency { Summary = 1, HypaV3Summary, Embedding, HypaV3Embedding, LocalEmbedding, StoppableEmbeddingFailure,
-    TriggerSearch }
+pub(super) enum Dependency { Summary = 1, HypaV3Summary, Embedding, HypaV3Embedding, LocalEmbedding, StoppableEmbeddingFailure }
 
 #[derive(Default)]
 struct CutState { started: AtomicBool, pending: AtomicU8 }

@@ -6,8 +6,7 @@
 //! TS makes a string of it (a URL, a header, a form field) a primitive is its string form and an array or object is
 //! empty text. It returns what `generateAIImage` resolved to or the error it rejected with, the messages `alertError`
 //! received, and the emotion image it set for the character. It stores nothing: the callers that keep the image write
-//! the inlay themselves, and the host applies the `account` write kei makes. A request URL in a form the URL model does
-//! not cover is declined (`image-url-form`) before any request.
+//! the inlay themselves, and the host applies the `account` write kei makes.
 
 mod comfy;
 mod kei;
@@ -19,11 +18,11 @@ mod wire;
 
 use crate::exchange::{Machine, Need, Reply, ServiceError, Step};
 use crate::js::{self, lossy, read, starts_with, thrown, to_string, units, utf16, Fault, Held, Js, Units};
-use crate::url::{href, Href};
 use risunest_ir::budget::OwnedVec;
 use risunest_ir::clock::Clock;
 use risunest_ir::rng::Rng;
 use risunest_ir::{Budget, Error, Text, Value};
+use risunest_url::Url;
 use wire::{base64, buffer_text, bytes_text, form_fetch, global_fetch, json_text, Body, Fetched, Request};
 
 /// The stored database fields image generation reads.
@@ -34,9 +33,6 @@ pub const DATABASE_KEYS: [&str; 31] = [
     "NAIImgUrl", "NAIApiKey", "NAIImgModel", "NAII2I", "NAIImgConfig",
     "comfyUiUrl", "comfyConfig", "wavespeedImage", "keiServerURL", "account",
 ];
-
-/// The decline for a request URL the URL model does not cover: TypeScript sends it, or rejects it with its own text.
-const URL_FORM: &str = "image-url-form";
 
 /// The fields of [`DATABASE_KEYS`] the stored database holds, as stored.
 pub struct Settings {
@@ -233,30 +229,6 @@ fn optional<'a>(mut value: Js<'a>, path: &[&str], budget: &Budget) -> Result<Js<
 
 fn concat(parts: &[&[u16]]) -> Units { parts.concat() }
 
-/// `uri.pathname = path` on `new URL(source)`, as a URL string the URL parser reads to the same URL: a special scheme's
-/// slashes and backslashes before the host are one `//`, and the query and fragment stay as written. A URL of another
-/// scheme without a host whose path starts with `/`, such as `foo:/x`, takes the path the same way; an opaque path,
-/// which the setter leaves alone, keeps the whole URL.
-fn with_path(source: &str, path: &str) -> String {
-    let cleaned: String = source.trim_matches(|character: char| character <= ' ').chars().filter(|character| !matches!(character, '\t' | '\n' | '\r')).collect();
-    let Some(colon) = cleaned.find(':') else { return cleaned };
-    let scheme = cleaned[..colon].to_ascii_lowercase();
-    let rest = &cleaned[colon + 1..];
-    let (authority, tail) = if matches!(scheme.as_str(), "http" | "https" | "ws" | "wss" | "ftp") {
-        let rest = rest.trim_start_matches(['/', '\\']);
-        rest.split_at(rest.find(['/', '\\', '?', '#']).unwrap_or(rest.len()))
-    } else if let Some(rest) = rest.strip_prefix("//") {
-        rest.split_at(rest.find(['/', '?', '#']).unwrap_or(rest.len()))
-    } else if rest.starts_with('/') {
-        let kept = rest.find(['?', '#']).map_or("", |at| &rest[at..]);
-        return format!("{scheme}:{path}{kept}");
-    } else {
-        return cleaned;
-    };
-    let kept = tail.find(['?', '#']).map_or("", |at| &tail[at..]);
-    format!("{scheme}://{authority}{path}{kept}")
-}
-
 /// One `generateAIImage` call.
 pub struct Generation {
     settings: Settings,
@@ -311,12 +283,11 @@ impl Generation {
         }
     }
 
-    /// `globalFetch(url, { body, headers })`, and its result handled at once when it failed before sending. A URL form
-    /// the URL model does not cover is declined.
+    /// `globalFetch(url, { body, headers })`, and its result handled at once when it failed before sending.
     fn send(&mut self, session: &mut Session, provider: Provider, url: &str, headers: &[(&str, Units)], body: &[u16], budget: &Budget) -> Result<Flow, Fault> {
         budget.work(url.len() + body.len() + 1)?;
         let plain_fetch = self.settings.get("usePlainFetch", budget)?.truthy();
-        match global_fetch(url, headers, body, plain_fetch) {
+        match global_fetch(url, headers, body, plain_fetch, budget)? {
             Request::Need(need) => {
                 self.waiting = Waiting::Fetch(provider);
                 Ok(Flow::Need(need))
@@ -325,7 +296,6 @@ impl Generation {
                 let data = Value::Text(js::text(&data, budget)?);
                 self.fetched(session, provider, Fetched { ok: false, data }, budget)
             }
-            Request::Unmodeled => Err(ServiceError::Unsupported(URL_FORM).into()),
         }
     }
 
@@ -351,11 +321,10 @@ impl Generation {
 
     fn webui(&mut self, session: &mut Session, budget: &Budget) -> Result<Flow, Fault> {
         let source = lossy(&stored_string(self.settings.get("webUiUrl", budget)?, budget)?);
-        // `new URL(db.webUiUrl)` comes before the `try`.
-        if href(&source) == Ok(Href::Invalid) { return Err(thrown("TypeError: Invalid URL")); }
-        let url = with_path(&source, "/sdapi/v1/txt2img");
-        // A form the URL model does not cover may be one `new URL` rejects, so the decline also comes first.
-        if href(&url).is_err() { return Err(ServiceError::Unsupported(URL_FORM).into()); }
+        // `new URL(db.webUiUrl)` and the `pathname` assignment come before the `try`.
+        let Ok(mut uri) = Url::parse_in(&source, None, budget)? else { return Err(thrown("TypeError: Invalid URL")) };
+        uri.set_pathname("/sdapi/v1/txt2img")?;
+        let url = uri.href().to_owned();
         let body = match self.webui_body(budget) {
             Ok(body) => body,
             Err(Fault::Thrown(error)) => return Ok(Flow::Done(Finish::falsy().error(error))),

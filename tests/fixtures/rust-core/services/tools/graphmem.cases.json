@@ -1,0 +1,5405 @@
+{
+  "schema": 1,
+  "cases": [
+    {
+      "id": "server-info",
+      "ops": [
+        {
+          "op": "serverInfo"
+        }
+      ]
+    },
+    {
+      "id": "list",
+      "ops": [
+        {
+          "op": "listTools"
+        }
+      ]
+    },
+    {
+      "id": "handshake",
+      "ops": [
+        {
+          "op": "connect"
+        }
+      ]
+    },
+    {
+      "id": "close",
+      "ops": [
+        {
+          "op": "close"
+        }
+      ]
+    },
+    {
+      "id": "unknown-tool",
+      "variable": "[{\"name\":\"Alice\",\"summary\":\"Summary of Alice.\",\"connections\":[]},{\"name\":\"Bob\",\"summary\":\"Summary of Bob.\",\"connections\":[\"Alice\"]}]",
+      "ops": [
+        {
+          "op": "callTool",
+          "name": "deleteMemory",
+          "args": {
+            "name": "Alice"
+          }
+        }
+      ]
+    },
+    {
+      "id": "unknown-tool-empty-name",
+      "ops": [
+        {
+          "op": "callTool",
+          "name": ""
+        }
+      ]
+    },
+    {
+      "id": "write-first",
+      "ops": [
+        {
+          "op": "callTool",
+          "name": "writeMemory",
+          "args": {
+            "name": "Alice",
+            "summary": "A friend from school.",
+            "connections": [
+              "Bob"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "write-append",
+      "variable": "[{\"name\":\"Alice\",\"summary\":\"Summary of Alice.\",\"connections\":[]},{\"name\":\"Bob\",\"summary\":\"Summary of Bob.\",\"connections\":[\"Alice\"]}]",
+      "ops": [
+        {
+          "op": "callTool",
+          "name": "writeMemory",
+          "args": {
+            "name": "Carol",
+            "summary": "A neighbour.",
+            "connections": [
+              "Alice",
+              "Bob"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "write-default-connections",
+      "variable": "[{\"name\":\"Alice\",\"summary\":\"Summary of Alice.\",\"connections\":[]},{\"name\":\"Bob\",\"summary\":\"Summary of Bob.\",\"connections\":[\"Alice\"]}]",
+      "ops": [
+        {
+          "op": "callTool",
+          "name": "writeMemory",
+          "args": {
+            "summary": "No connections given.",
+            "name": "Dana"
+          }
+        }
+      ]
+    },
+    {
+      "id": "write-null-connections",
+      "ops": [
+        {
+          "op": "callTool",
+          "name": "writeMemory",
+          "args": {
+            "name": "Dana",
+            "summary": "s",
+            "connections": null
+          }
+        }
+      ]
+    },
+    {
+      "id": "write-missing-name",
+      "ops": [
+        {
+          "op": "callTool",
+          "name": "writeMemory",
+          "args": {
+            "summary": "Unnamed."
+          }
+        }
+      ]
+    },
+    {
+      "id": "write-extra-keys",
+      "ops": [
+        {
+          "op": "callTool",
+          "name": "writeMemory",
+          "args": {
+            "extra": 1,
+            "name": "Eve",
+            "summary": "s",
+            "connections": [],
+            "nested": {
+              "name": "x"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": "write-args-undefined",
+      "variable": "[{\"name\":\"Alice\",\"summary\":\"Summary of Alice.\",\"connections\":[]},{\"name\":\"Bob\",\"summary\":\"Summary of Bob.\",\"connections\":[\"Alice\"]}]",
+      "ops": [
+        {
+          "op": "callTool",
+          "name": "writeMemory",
+          "engine": "Error: "
+        }
+      ]
+    },
+    {
+      "id": "write-args-null",
+      "variable": "[{\"name\":\"Alice\",\"summary\":\"Summary of Alice.\",\"connections\":[]},{\"name\":\"Bob\",\"summary\":\"Summary of Bob.\",\"connections\":[\"Alice\"]}]",
+      "ops": [
+        {
+          "op": "callTool",
+          "name": "writeMemory",
+          "args": null,
+          "engine": "Error: "
+        }
+      ]
+    },
+    {
+      "id": "write-args-string",
+      "ops": [
+        {
+          "op": "callTool",
+          "name": "writeMemory",
+          "args": "Alice"
+        }
+      ]
+    },
+    {
+      "id": "write-args-array",
+      "ops": [
+        {
+          "op": "callTool",
+          "name": "writeMemory",
+          "args": [
+            "Alice"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "write-name-number",
+      "ops": [
+        {
+          "op": "callTool",
+          "name": "writeMemory",
+          "args": {
+            "name": 42,
+            "summary": "s"
+          }
+        }
+      ]
+    },
+    {
+      "id": "write-name-boolean",
+      "ops": [
+        {
+          "op": "callTool",
+          "name": "writeMemory",
+          "args": {
+            "name": true,
+            "summary": "s"
+          }
+        }
+      ]
+    },
+    {
+      "id": "write-name-null",
+      "ops": [
+        {
+          "op": "callTool",
+          "name": "writeMemory",
+          "args": {
+            "name": null,
+            "summary": "s"
+          }
+        }
+      ]
+    },
+    {
+      "id": "write-name-object",
+      "ops": [
+        {
+          "op": "callTool",
+          "name": "writeMemory",
+          "args": {
+            "name": {
+              "first": "A"
+            },
+            "summary": "s"
+          }
+        }
+      ]
+    },
+    {
+      "id": "write-name-array",
+      "ops": [
+        {
+          "op": "callTool",
+          "name": "writeMemory",
+          "args": {
+            "name": [
+              "A",
+              [
+                "B",
+                null
+              ]
+            ],
+            "summary": "s"
+          }
+        }
+      ]
+    },
+    {
+      "id": "write-name-own-tostring",
+      "ops": [
+        {
+          "op": "callTool",
+          "name": "writeMemory",
+          "args": {
+            "name": {
+              "toString": "x"
+            },
+            "summary": "s"
+          },
+          "engine": "Error: "
+        }
+      ]
+    },
+    {
+      "id": "write-isolated-surrogate",
+      "ops": [
+        {
+          "op": "callTool",
+          "name": "writeMemory",
+          "args": {
+            "name": "Ann 😀",
+            "summary": "x\ud800y"
+          }
+        }
+      ]
+    },
+    {
+      "id": "write-variable-object",
+      "variable": "{\"name\":\"Alice\"}",
+      "ops": [
+        {
+          "op": "callTool",
+          "name": "writeMemory",
+          "args": {
+            "name": "Bob",
+            "summary": "s"
+          }
+        }
+      ]
+    },
+    {
+      "id": "write-variable-invalid",
+      "variable": "not json",
+      "ops": [
+        {
+          "op": "callTool",
+          "name": "writeMemory",
+          "args": {
+            "name": "Bob",
+            "summary": "s"
+          }
+        }
+      ]
+    },
+    {
+      "id": "write-variable-empty",
+      "variable": "",
+      "ops": [
+        {
+          "op": "callTool",
+          "name": "writeMemory",
+          "args": {
+            "name": "Bob",
+            "summary": "s"
+          }
+        }
+      ]
+    },
+    {
+      "id": "write-variable-renormalized",
+      "variable": " [ {\"name\":\"a\",\"n\":1.50,\"e\":1E2,\"z\":-0,\"u\":\"\\u0041\",\"s\":\"\\ud800\"}, 7, null ] ",
+      "ops": [
+        {
+          "op": "callTool",
+          "name": "writeMemory",
+          "args": {
+            "name": "b",
+            "summary": "s"
+          }
+        }
+      ]
+    },
+    {
+      "id": "write-variable-duplicate-keys",
+      "variable": "[{\"name\":\"a\",\"summary\":\"x\",\"name\":\"b\"}]",
+      "ops": [
+        {
+          "op": "callTool",
+          "name": "writeMemory",
+          "args": {
+            "name": "c",
+            "summary": "s"
+          }
+        }
+      ]
+    },
+    {
+      "id": "write-variable-key-order",
+      "variable": "[{\"b\":1,\"2\":2,\"1\":3,\"__proto__\":4}]",
+      "ops": [
+        {
+          "op": "callTool",
+          "name": "writeMemory",
+          "args": {
+            "name": "c",
+            "summary": "s"
+          }
+        }
+      ]
+    },
+    {
+      "id": "write-default-character",
+      "defaultVariables": "mood=calm\ngraphmem_graph=[{\"name\":\"Seed\",\"summary\":\"Summary of Seed.\",\"connections\":[]}]\nother=1",
+      "ops": [
+        {
+          "op": "callTool",
+          "name": "writeMemory",
+          "args": {
+            "name": "Next",
+            "summary": "s"
+          }
+        }
+      ]
+    },
+    {
+      "id": "write-default-template",
+      "templateDefaultVariables": "mood=calm\ngraphmem_graph=[{\"name\":\"Template\",\"summary\":\"Summary of Template.\",\"connections\":[]}]\nother=1",
+      "ops": [
+        {
+          "op": "callTool",
+          "name": "writeMemory",
+          "args": {
+            "name": "Next",
+            "summary": "s"
+          }
+        }
+      ]
+    },
+    {
+      "id": "write-default-both",
+      "defaultVariables": "mood=calm\ngraphmem_graph=[{\"name\":\"Seed\",\"summary\":\"Summary of Seed.\",\"connections\":[]}]\nother=1",
+      "templateDefaultVariables": "mood=calm\ngraphmem_graph=[{\"name\":\"Template\",\"summary\":\"Summary of Template.\",\"connections\":[]}]\nother=1",
+      "ops": [
+        {
+          "op": "callTool",
+          "name": "writeMemory",
+          "args": {
+            "name": "Next",
+            "summary": "s"
+          }
+        }
+      ]
+    },
+    {
+      "id": "write-variable-over-default",
+      "variable": "[{\"name\":\"Stored\",\"summary\":\"Summary of Stored.\",\"connections\":[]}]",
+      "defaultVariables": "mood=calm\ngraphmem_graph=[{\"name\":\"Seed\",\"summary\":\"Summary of Seed.\",\"connections\":[]}]\nother=1",
+      "ops": [
+        {
+          "op": "callTool",
+          "name": "writeMemory",
+          "args": {
+            "name": "Next",
+            "summary": "s"
+          }
+        }
+      ]
+    },
+    {
+      "id": "write-variable-null",
+      "variable": null,
+      "templateDefaultVariables": "mood=calm\ngraphmem_graph=[{\"name\":\"Template\",\"summary\":\"Summary of Template.\",\"connections\":[]}]\nother=1",
+      "ops": [
+        {
+          "op": "callTool",
+          "name": "writeMemory",
+          "args": {
+            "name": "Next",
+            "summary": "s"
+          }
+        }
+      ]
+    },
+    {
+      "id": "write-twice-then-read",
+      "settings": {
+        "hypaModel": "MiniLM"
+      },
+      "replies": [
+        {
+          "vectors": 2
+        },
+        {
+          "vectors": 1
+        }
+      ],
+      "ops": [
+        {
+          "op": "callTool",
+          "name": "writeMemory",
+          "args": {
+            "name": "A",
+            "summary": "first"
+          }
+        },
+        {
+          "op": "callTool",
+          "name": "writeMemory",
+          "args": {
+            "name": "B",
+            "summary": "second",
+            "connections": [
+              "A"
+            ]
+          }
+        },
+        {
+          "op": "callTool",
+          "name": "readMemory",
+          "args": {
+            "query": [
+              "A"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "read-args-undefined",
+      "variable": "[{\"name\":\"Alice\",\"summary\":\"Summary of Alice.\",\"connections\":[]},{\"name\":\"Bob\",\"summary\":\"Summary of Bob.\",\"connections\":[\"Alice\"]}]",
+      "ops": [
+        {
+          "op": "callTool",
+          "name": "readMemory",
+          "engine": "Error: "
+        }
+      ]
+    },
+    {
+      "id": "read-args-null",
+      "variable": "[{\"name\":\"Alice\",\"summary\":\"Summary of Alice.\",\"connections\":[]},{\"name\":\"Bob\",\"summary\":\"Summary of Bob.\",\"connections\":[\"Alice\"]}]",
+      "ops": [
+        {
+          "op": "callTool",
+          "name": "readMemory",
+          "args": null,
+          "engine": "Error: "
+        }
+      ]
+    },
+    {
+      "id": "read-args-string",
+      "variable": "[{\"name\":\"Alice\",\"summary\":\"Summary of Alice.\",\"connections\":[]},{\"name\":\"Bob\",\"summary\":\"Summary of Bob.\",\"connections\":[\"Alice\"]}]",
+      "ops": [
+        {
+          "op": "callTool",
+          "name": "readMemory",
+          "args": "Alice"
+        }
+      ]
+    },
+    {
+      "id": "read-query-missing",
+      "variable": "[{\"name\":\"Alice\",\"summary\":\"Summary of Alice.\",\"connections\":[]},{\"name\":\"Bob\",\"summary\":\"Summary of Bob.\",\"connections\":[\"Alice\"]}]",
+      "ops": [
+        {
+          "op": "callTool",
+          "name": "readMemory",
+          "args": {}
+        }
+      ]
+    },
+    {
+      "id": "read-query-string",
+      "variable": "[{\"name\":\"Alice\",\"summary\":\"Summary of Alice.\",\"connections\":[]},{\"name\":\"Bob\",\"summary\":\"Summary of Bob.\",\"connections\":[\"Alice\"]}]",
+      "ops": [
+        {
+          "op": "callTool",
+          "name": "readMemory",
+          "args": {
+            "query": "Alice"
+          }
+        }
+      ]
+    },
+    {
+      "id": "read-query-empty",
+      "variable": "[{\"name\":\"Alice\",\"summary\":\"Summary of Alice.\",\"connections\":[]},{\"name\":\"Bob\",\"summary\":\"Summary of Bob.\",\"connections\":[\"Alice\"]}]",
+      "ops": [
+        {
+          "op": "callTool",
+          "name": "readMemory",
+          "args": {
+            "query": []
+          }
+        }
+      ]
+    },
+    {
+      "id": "read-query-object",
+      "variable": "[{\"name\":\"Alice\",\"summary\":\"Summary of Alice.\",\"connections\":[]},{\"name\":\"Bob\",\"summary\":\"Summary of Bob.\",\"connections\":[\"Alice\"]}]",
+      "ops": [
+        {
+          "op": "callTool",
+          "name": "readMemory",
+          "args": {
+            "query": {
+              "0": "Alice",
+              "length": 1
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": "read-query-null",
+      "ops": [
+        {
+          "op": "callTool",
+          "name": "readMemory",
+          "args": {
+            "query": null
+          }
+        }
+      ]
+    },
+    {
+      "id": "read-no-variable",
+      "ops": [
+        {
+          "op": "callTool",
+          "name": "readMemory",
+          "args": {
+            "query": [
+              "Alice"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "read-variable-empty-array",
+      "variable": "[]",
+      "ops": [
+        {
+          "op": "callTool",
+          "name": "readMemory",
+          "args": {
+            "query": [
+              "Alice"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "read-variable-object",
+      "variable": "{\"0\":{\"name\":\"Alice\"},\"length\":1}",
+      "ops": [
+        {
+          "op": "callTool",
+          "name": "readMemory",
+          "args": {
+            "query": [
+              "Alice"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "read-variable-invalid",
+      "variable": "[{\"name\":",
+      "ops": [
+        {
+          "op": "callTool",
+          "name": "readMemory",
+          "args": {
+            "query": [
+              "Alice"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "read-variable-null-entry",
+      "settings": {
+        "hypaModel": "custom",
+        "hypaCustomSettings": {
+          "url": "https://embeddings.synthetic.test/v1",
+          "key": "synthetic-embedding-key",
+          "model": "synthetic-embedding-model"
+        }
+      },
+      "variable": "[{\"name\":\"Alice\"},null]",
+      "ops": [
+        {
+          "op": "callTool",
+          "name": "readMemory",
+          "args": {
+            "query": [
+              "Alice"
+            ]
+          },
+          "engine": "Error: "
+        }
+      ]
+    },
+    {
+      "id": "read-custom",
+      "settings": {
+        "hypaModel": "custom",
+        "hypaCustomSettings": {
+          "url": "https://embeddings.synthetic.test/v1",
+          "key": "synthetic-embedding-key",
+          "model": "synthetic-embedding-model"
+        }
+      },
+      "variable": "[{\"name\":\"Alice\",\"summary\":\"Summary of Alice.\",\"connections\":[]},{\"name\":\"Bob\",\"summary\":\"Summary of Bob.\",\"connections\":[\"Alice\"]},{\"name\":\"Carol\",\"summary\":\"Summary of Carol.\",\"connections\":[\"Bob\"]}]",
+      "replies": [
+        {
+          "status": 200,
+          "json": {
+            "object": "list",
+            "data": [
+              {
+                "object": "embedding",
+                "index": 0,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  0
+                ]
+              },
+              {
+                "object": "embedding",
+                "index": 1,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  0.125
+                ]
+              },
+              {
+                "object": "embedding",
+                "index": 2,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  0.25
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "status": 200,
+          "json": {
+            "object": "list",
+            "data": [
+              {
+                "object": "embedding",
+                "index": 0,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  0
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "status": 200,
+          "json": {
+            "object": "list",
+            "data": [
+              {
+                "object": "embedding",
+                "index": 0,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  0
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "ops": [
+        {
+          "op": "callTool",
+          "name": "readMemory",
+          "args": {
+            "query": [
+              "Alice",
+              "Bob"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "read-openai3small",
+      "settings": {
+        "hypaModel": "openai3small",
+        "supaMemoryKey": "synthetic-openai-key"
+      },
+      "variable": "[{\"name\":\"Alice\",\"summary\":\"Summary of Alice.\",\"connections\":[]},{\"name\":\"Bob\",\"summary\":\"Summary of Bob.\",\"connections\":[\"Alice\"]},{\"name\":\"Carol\",\"summary\":\"Summary of Carol.\",\"connections\":[\"Bob\"]}]",
+      "replies": [
+        {
+          "status": 200,
+          "json": {
+            "object": "list",
+            "data": [
+              {
+                "object": "embedding",
+                "index": 0,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  0
+                ]
+              },
+              {
+                "object": "embedding",
+                "index": 1,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  0.125
+                ]
+              },
+              {
+                "object": "embedding",
+                "index": 2,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  0.25
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "status": 200,
+          "json": {
+            "object": "list",
+            "data": [
+              {
+                "object": "embedding",
+                "index": 0,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  0
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "status": 200,
+          "json": {
+            "object": "list",
+            "data": [
+              {
+                "object": "embedding",
+                "index": 0,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  0
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "ops": [
+        {
+          "op": "callTool",
+          "name": "readMemory",
+          "args": {
+            "query": [
+              "Alice",
+              "Bob"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "read-minilm",
+      "settings": {
+        "hypaModel": "MiniLM"
+      },
+      "variable": "[{\"name\":\"Alice\",\"summary\":\"Summary of Alice.\",\"connections\":[]},{\"name\":\"Bob\",\"summary\":\"Summary of Bob.\",\"connections\":[\"Alice\"]},{\"name\":\"Carol\",\"summary\":\"Summary of Carol.\",\"connections\":[\"Bob\"]}]",
+      "replies": [
+        {
+          "vectors": 3
+        },
+        {
+          "vectors": 1
+        },
+        {
+          "vectors": 1
+        }
+      ],
+      "ops": [
+        {
+          "op": "callTool",
+          "name": "readMemory",
+          "args": {
+            "query": [
+              "Alice",
+              "Bob"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "read-custom-embeddings-url",
+      "settings": {
+        "hypaModel": "custom",
+        "hypaCustomSettings": {
+          "url": " https://embeddings.synthetic.test/v1/embeddings ",
+          "key": "",
+          "model": " "
+        }
+      },
+      "variable": "[{\"name\":\"Alice\",\"summary\":\"Summary of Alice.\",\"connections\":[]},{\"name\":\"Bob\",\"summary\":\"Summary of Bob.\",\"connections\":[\"Alice\"]}]",
+      "replies": [
+        {
+          "status": 200,
+          "json": {
+            "object": "list",
+            "data": [
+              {
+                "object": "embedding",
+                "index": 0,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  0
+                ]
+              },
+              {
+                "object": "embedding",
+                "index": 1,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  0.125
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "status": 200,
+          "json": {
+            "object": "list",
+            "data": [
+              {
+                "object": "embedding",
+                "index": 0,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  0
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "ops": [
+        {
+          "op": "callTool",
+          "name": "readMemory",
+          "args": {
+            "query": [
+              "Alice"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "read-default-character",
+      "settings": {
+        "hypaModel": "MiniLM"
+      },
+      "defaultVariables": "mood=calm\ngraphmem_graph=[{\"name\":\"Seed\",\"summary\":\"Summary of Seed.\",\"connections\":[]},{\"name\":\"Sprout\",\"summary\":\"Summary of Sprout.\",\"connections\":[\"Seed\"]}]\nother=1",
+      "replies": [
+        {
+          "vectors": 2
+        },
+        {
+          "vectors": 1
+        }
+      ],
+      "ops": [
+        {
+          "op": "callTool",
+          "name": "readMemory",
+          "args": {
+            "query": [
+              "Seed"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "read-default-template",
+      "settings": {
+        "hypaModel": "MiniLM"
+      },
+      "templateDefaultVariables": "mood=calm\ngraphmem_graph=[{\"name\":\"Template\",\"summary\":\"Summary of Template.\",\"connections\":[]}]\nother=1",
+      "replies": [
+        {
+          "vectors": 1
+        },
+        {
+          "vectors": 1
+        }
+      ],
+      "ops": [
+        {
+          "op": "callTool",
+          "name": "readMemory",
+          "args": {
+            "query": [
+              "Template"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "read-query-terms-unicode",
+      "settings": {
+        "hypaModel": "custom",
+        "hypaCustomSettings": {
+          "url": "https://embeddings.synthetic.test/v1",
+          "key": "synthetic-embedding-key",
+          "model": "synthetic-embedding-model"
+        }
+      },
+      "variable": "[{\"name\":\"Alice\",\"summary\":\"Summary of Alice.\",\"connections\":[]},{\"name\":\"Bob\",\"summary\":\"Summary of Bob.\",\"connections\":[\"Alice\"]}]",
+      "replies": [
+        {
+          "status": 200,
+          "json": {
+            "object": "list",
+            "data": [
+              {
+                "object": "embedding",
+                "index": 0,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  0
+                ]
+              },
+              {
+                "object": "embedding",
+                "index": 1,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  0.125
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "status": 200,
+          "json": {
+            "object": "list",
+            "data": [
+              {
+                "object": "embedding",
+                "index": 0,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  0
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "status": 200,
+          "json": {
+            "object": "list",
+            "data": [
+              {
+                "object": "embedding",
+                "index": 0,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  0
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "status": 200,
+          "json": {
+            "object": "list",
+            "data": [
+              {
+                "object": "embedding",
+                "index": 0,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  0
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "ops": [
+        {
+          "op": "callTool",
+          "name": "readMemory",
+          "args": {
+            "query": [
+              "café",
+              "😀",
+              "x\ud800"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "read-50-names",
+      "settings": {
+        "hypaModel": "custom",
+        "hypaCustomSettings": {
+          "url": "https://embeddings.synthetic.test/v1",
+          "key": "synthetic-embedding-key",
+          "model": "synthetic-embedding-model"
+        }
+      },
+      "variable": "[{\"name\":\"Entry 001\",\"summary\":\"Summary of Entry 001.\",\"connections\":[]},{\"name\":\"Entry 002\",\"summary\":\"Summary of Entry 002.\",\"connections\":[\"Entry 001\"]},{\"name\":\"Entry 003\",\"summary\":\"Summary of Entry 003.\",\"connections\":[\"Entry 002\"]},{\"name\":\"Entry 004\",\"summary\":\"Summary of Entry 004.\",\"connections\":[\"Entry 003\"]},{\"name\":\"Entry 005\",\"summary\":\"Summary of Entry 005.\",\"connections\":[\"Entry 004\"]},{\"name\":\"Entry 006\",\"summary\":\"Summary of Entry 006.\",\"connections\":[\"Entry 005\"]},{\"name\":\"Entry 007\",\"summary\":\"Summary of Entry 007.\",\"connections\":[\"Entry 006\"]},{\"name\":\"Entry 008\",\"summary\":\"Summary of Entry 008.\",\"connections\":[\"Entry 007\"]},{\"name\":\"Entry 009\",\"summary\":\"Summary of Entry 009.\",\"connections\":[\"Entry 008\"]},{\"name\":\"Entry 010\",\"summary\":\"Summary of Entry 010.\",\"connections\":[\"Entry 009\"]},{\"name\":\"Entry 011\",\"summary\":\"Summary of Entry 011.\",\"connections\":[\"Entry 010\"]},{\"name\":\"Entry 012\",\"summary\":\"Summary of Entry 012.\",\"connections\":[\"Entry 011\"]},{\"name\":\"Entry 013\",\"summary\":\"Summary of Entry 013.\",\"connections\":[\"Entry 012\"]},{\"name\":\"Entry 014\",\"summary\":\"Summary of Entry 014.\",\"connections\":[\"Entry 013\"]},{\"name\":\"Entry 015\",\"summary\":\"Summary of Entry 015.\",\"connections\":[\"Entry 014\"]},{\"name\":\"Entry 016\",\"summary\":\"Summary of Entry 016.\",\"connections\":[\"Entry 015\"]},{\"name\":\"Entry 017\",\"summary\":\"Summary of Entry 017.\",\"connections\":[\"Entry 016\"]},{\"name\":\"Entry 018\",\"summary\":\"Summary of Entry 018.\",\"connections\":[\"Entry 017\"]},{\"name\":\"Entry 019\",\"summary\":\"Summary of Entry 019.\",\"connections\":[\"Entry 018\"]},{\"name\":\"Entry 020\",\"summary\":\"Summary of Entry 020.\",\"connections\":[\"Entry 019\"]},{\"name\":\"Entry 021\",\"summary\":\"Summary of Entry 021.\",\"connections\":[\"Entry 020\"]},{\"name\":\"Entry 022\",\"summary\":\"Summary of Entry 022.\",\"connections\":[\"Entry 021\"]},{\"name\":\"Entry 023\",\"summary\":\"Summary of Entry 023.\",\"connections\":[\"Entry 022\"]},{\"name\":\"Entry 024\",\"summary\":\"Summary of Entry 024.\",\"connections\":[\"Entry 023\"]},{\"name\":\"Entry 025\",\"summary\":\"Summary of Entry 025.\",\"connections\":[\"Entry 024\"]},{\"name\":\"Entry 026\",\"summary\":\"Summary of Entry 026.\",\"connections\":[\"Entry 025\"]},{\"name\":\"Entry 027\",\"summary\":\"Summary of Entry 027.\",\"connections\":[\"Entry 026\"]},{\"name\":\"Entry 028\",\"summary\":\"Summary of Entry 028.\",\"connections\":[\"Entry 027\"]},{\"name\":\"Entry 029\",\"summary\":\"Summary of Entry 029.\",\"connections\":[\"Entry 028\"]},{\"name\":\"Entry 030\",\"summary\":\"Summary of Entry 030.\",\"connections\":[\"Entry 029\"]},{\"name\":\"Entry 031\",\"summary\":\"Summary of Entry 031.\",\"connections\":[\"Entry 030\"]},{\"name\":\"Entry 032\",\"summary\":\"Summary of Entry 032.\",\"connections\":[\"Entry 031\"]},{\"name\":\"Entry 033\",\"summary\":\"Summary of Entry 033.\",\"connections\":[\"Entry 032\"]},{\"name\":\"Entry 034\",\"summary\":\"Summary of Entry 034.\",\"connections\":[\"Entry 033\"]},{\"name\":\"Entry 035\",\"summary\":\"Summary of Entry 035.\",\"connections\":[\"Entry 034\"]},{\"name\":\"Entry 036\",\"summary\":\"Summary of Entry 036.\",\"connections\":[\"Entry 035\"]},{\"name\":\"Entry 037\",\"summary\":\"Summary of Entry 037.\",\"connections\":[\"Entry 036\"]},{\"name\":\"Entry 038\",\"summary\":\"Summary of Entry 038.\",\"connections\":[\"Entry 037\"]},{\"name\":\"Entry 039\",\"summary\":\"Summary of Entry 039.\",\"connections\":[\"Entry 038\"]},{\"name\":\"Entry 040\",\"summary\":\"Summary of Entry 040.\",\"connections\":[\"Entry 039\"]},{\"name\":\"Entry 041\",\"summary\":\"Summary of Entry 041.\",\"connections\":[\"Entry 040\"]},{\"name\":\"Entry 042\",\"summary\":\"Summary of Entry 042.\",\"connections\":[\"Entry 041\"]},{\"name\":\"Entry 043\",\"summary\":\"Summary of Entry 043.\",\"connections\":[\"Entry 042\"]},{\"name\":\"Entry 044\",\"summary\":\"Summary of Entry 044.\",\"connections\":[\"Entry 043\"]},{\"name\":\"Entry 045\",\"summary\":\"Summary of Entry 045.\",\"connections\":[\"Entry 044\"]},{\"name\":\"Entry 046\",\"summary\":\"Summary of Entry 046.\",\"connections\":[\"Entry 045\"]},{\"name\":\"Entry 047\",\"summary\":\"Summary of Entry 047.\",\"connections\":[\"Entry 046\"]},{\"name\":\"Entry 048\",\"summary\":\"Summary of Entry 048.\",\"connections\":[\"Entry 047\"]},{\"name\":\"Entry 049\",\"summary\":\"Summary of Entry 049.\",\"connections\":[\"Entry 048\"]},{\"name\":\"Entry 050\",\"summary\":\"Summary of Entry 050.\",\"connections\":[\"Entry 049\"]}]",
+      "replies": [
+        {
+          "status": 200,
+          "json": {
+            "object": "list",
+            "data": [
+              {
+                "object": "embedding",
+                "index": 0,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  0
+                ]
+              },
+              {
+                "object": "embedding",
+                "index": 1,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  0.125
+                ]
+              },
+              {
+                "object": "embedding",
+                "index": 2,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  0.25
+                ]
+              },
+              {
+                "object": "embedding",
+                "index": 3,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  0.375
+                ]
+              },
+              {
+                "object": "embedding",
+                "index": 4,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  0.5
+                ]
+              },
+              {
+                "object": "embedding",
+                "index": 5,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  0.625
+                ]
+              },
+              {
+                "object": "embedding",
+                "index": 6,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  0.75
+                ]
+              },
+              {
+                "object": "embedding",
+                "index": 7,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  0.875
+                ]
+              },
+              {
+                "object": "embedding",
+                "index": 8,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  1
+                ]
+              },
+              {
+                "object": "embedding",
+                "index": 9,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  1.125
+                ]
+              },
+              {
+                "object": "embedding",
+                "index": 10,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  1.25
+                ]
+              },
+              {
+                "object": "embedding",
+                "index": 11,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  1.375
+                ]
+              },
+              {
+                "object": "embedding",
+                "index": 12,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  1.5
+                ]
+              },
+              {
+                "object": "embedding",
+                "index": 13,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  1.625
+                ]
+              },
+              {
+                "object": "embedding",
+                "index": 14,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  1.75
+                ]
+              },
+              {
+                "object": "embedding",
+                "index": 15,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  1.875
+                ]
+              },
+              {
+                "object": "embedding",
+                "index": 16,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  2
+                ]
+              },
+              {
+                "object": "embedding",
+                "index": 17,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  2.125
+                ]
+              },
+              {
+                "object": "embedding",
+                "index": 18,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  2.25
+                ]
+              },
+              {
+                "object": "embedding",
+                "index": 19,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  2.375
+                ]
+              },
+              {
+                "object": "embedding",
+                "index": 20,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  2.5
+                ]
+              },
+              {
+                "object": "embedding",
+                "index": 21,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  2.625
+                ]
+              },
+              {
+                "object": "embedding",
+                "index": 22,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  2.75
+                ]
+              },
+              {
+                "object": "embedding",
+                "index": 23,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  2.875
+                ]
+              },
+              {
+                "object": "embedding",
+                "index": 24,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  3
+                ]
+              },
+              {
+                "object": "embedding",
+                "index": 25,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  3.125
+                ]
+              },
+              {
+                "object": "embedding",
+                "index": 26,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  3.25
+                ]
+              },
+              {
+                "object": "embedding",
+                "index": 27,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  3.375
+                ]
+              },
+              {
+                "object": "embedding",
+                "index": 28,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  3.5
+                ]
+              },
+              {
+                "object": "embedding",
+                "index": 29,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  3.625
+                ]
+              },
+              {
+                "object": "embedding",
+                "index": 30,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  3.75
+                ]
+              },
+              {
+                "object": "embedding",
+                "index": 31,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  3.875
+                ]
+              },
+              {
+                "object": "embedding",
+                "index": 32,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  4
+                ]
+              },
+              {
+                "object": "embedding",
+                "index": 33,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  4.125
+                ]
+              },
+              {
+                "object": "embedding",
+                "index": 34,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  4.25
+                ]
+              },
+              {
+                "object": "embedding",
+                "index": 35,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  4.375
+                ]
+              },
+              {
+                "object": "embedding",
+                "index": 36,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  4.5
+                ]
+              },
+              {
+                "object": "embedding",
+                "index": 37,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  4.625
+                ]
+              },
+              {
+                "object": "embedding",
+                "index": 38,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  4.75
+                ]
+              },
+              {
+                "object": "embedding",
+                "index": 39,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  4.875
+                ]
+              },
+              {
+                "object": "embedding",
+                "index": 40,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  5
+                ]
+              },
+              {
+                "object": "embedding",
+                "index": 41,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  5.125
+                ]
+              },
+              {
+                "object": "embedding",
+                "index": 42,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  5.25
+                ]
+              },
+              {
+                "object": "embedding",
+                "index": 43,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  5.375
+                ]
+              },
+              {
+                "object": "embedding",
+                "index": 44,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  5.5
+                ]
+              },
+              {
+                "object": "embedding",
+                "index": 45,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  5.625
+                ]
+              },
+              {
+                "object": "embedding",
+                "index": 46,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  5.75
+                ]
+              },
+              {
+                "object": "embedding",
+                "index": 47,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  5.875
+                ]
+              },
+              {
+                "object": "embedding",
+                "index": 48,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  6
+                ]
+              },
+              {
+                "object": "embedding",
+                "index": 49,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  6.125
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "status": 200,
+          "json": {
+            "object": "list",
+            "data": [
+              {
+                "object": "embedding",
+                "index": 0,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  0
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "ops": [
+        {
+          "op": "callTool",
+          "name": "readMemory",
+          "args": {
+            "query": [
+              "Entry 001"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "read-51-names",
+      "settings": {
+        "hypaModel": "MiniLM"
+      },
+      "variable": "[{\"name\":\"Entry 001\",\"summary\":\"Summary of Entry 001.\",\"connections\":[]},{\"name\":\"Entry 002\",\"summary\":\"Summary of Entry 002.\",\"connections\":[\"Entry 001\"]},{\"name\":\"Entry 003\",\"summary\":\"Summary of Entry 003.\",\"connections\":[\"Entry 002\"]},{\"name\":\"Entry 004\",\"summary\":\"Summary of Entry 004.\",\"connections\":[\"Entry 003\"]},{\"name\":\"Entry 005\",\"summary\":\"Summary of Entry 005.\",\"connections\":[\"Entry 004\"]},{\"name\":\"Entry 006\",\"summary\":\"Summary of Entry 006.\",\"connections\":[\"Entry 005\"]},{\"name\":\"Entry 007\",\"summary\":\"Summary of Entry 007.\",\"connections\":[\"Entry 006\"]},{\"name\":\"Entry 008\",\"summary\":\"Summary of Entry 008.\",\"connections\":[\"Entry 007\"]},{\"name\":\"Entry 009\",\"summary\":\"Summary of Entry 009.\",\"connections\":[\"Entry 008\"]},{\"name\":\"Entry 010\",\"summary\":\"Summary of Entry 010.\",\"connections\":[\"Entry 009\"]},{\"name\":\"Entry 011\",\"summary\":\"Summary of Entry 011.\",\"connections\":[\"Entry 010\"]},{\"name\":\"Entry 012\",\"summary\":\"Summary of Entry 012.\",\"connections\":[\"Entry 011\"]},{\"name\":\"Entry 013\",\"summary\":\"Summary of Entry 013.\",\"connections\":[\"Entry 012\"]},{\"name\":\"Entry 014\",\"summary\":\"Summary of Entry 014.\",\"connections\":[\"Entry 013\"]},{\"name\":\"Entry 015\",\"summary\":\"Summary of Entry 015.\",\"connections\":[\"Entry 014\"]},{\"name\":\"Entry 016\",\"summary\":\"Summary of Entry 016.\",\"connections\":[\"Entry 015\"]},{\"name\":\"Entry 017\",\"summary\":\"Summary of Entry 017.\",\"connections\":[\"Entry 016\"]},{\"name\":\"Entry 018\",\"summary\":\"Summary of Entry 018.\",\"connections\":[\"Entry 017\"]},{\"name\":\"Entry 019\",\"summary\":\"Summary of Entry 019.\",\"connections\":[\"Entry 018\"]},{\"name\":\"Entry 020\",\"summary\":\"Summary of Entry 020.\",\"connections\":[\"Entry 019\"]},{\"name\":\"Entry 021\",\"summary\":\"Summary of Entry 021.\",\"connections\":[\"Entry 020\"]},{\"name\":\"Entry 022\",\"summary\":\"Summary of Entry 022.\",\"connections\":[\"Entry 021\"]},{\"name\":\"Entry 023\",\"summary\":\"Summary of Entry 023.\",\"connections\":[\"Entry 022\"]},{\"name\":\"Entry 024\",\"summary\":\"Summary of Entry 024.\",\"connections\":[\"Entry 023\"]},{\"name\":\"Entry 025\",\"summary\":\"Summary of Entry 025.\",\"connections\":[\"Entry 024\"]},{\"name\":\"Entry 026\",\"summary\":\"Summary of Entry 026.\",\"connections\":[\"Entry 025\"]},{\"name\":\"Entry 027\",\"summary\":\"Summary of Entry 027.\",\"connections\":[\"Entry 026\"]},{\"name\":\"Entry 028\",\"summary\":\"Summary of Entry 028.\",\"connections\":[\"Entry 027\"]},{\"name\":\"Entry 029\",\"summary\":\"Summary of Entry 029.\",\"connections\":[\"Entry 028\"]},{\"name\":\"Entry 030\",\"summary\":\"Summary of Entry 030.\",\"connections\":[\"Entry 029\"]},{\"name\":\"Entry 031\",\"summary\":\"Summary of Entry 031.\",\"connections\":[\"Entry 030\"]},{\"name\":\"Entry 032\",\"summary\":\"Summary of Entry 032.\",\"connections\":[\"Entry 031\"]},{\"name\":\"Entry 033\",\"summary\":\"Summary of Entry 033.\",\"connections\":[\"Entry 032\"]},{\"name\":\"Entry 034\",\"summary\":\"Summary of Entry 034.\",\"connections\":[\"Entry 033\"]},{\"name\":\"Entry 035\",\"summary\":\"Summary of Entry 035.\",\"connections\":[\"Entry 034\"]},{\"name\":\"Entry 036\",\"summary\":\"Summary of Entry 036.\",\"connections\":[\"Entry 035\"]},{\"name\":\"Entry 037\",\"summary\":\"Summary of Entry 037.\",\"connections\":[\"Entry 036\"]},{\"name\":\"Entry 038\",\"summary\":\"Summary of Entry 038.\",\"connections\":[\"Entry 037\"]},{\"name\":\"Entry 039\",\"summary\":\"Summary of Entry 039.\",\"connections\":[\"Entry 038\"]},{\"name\":\"Entry 040\",\"summary\":\"Summary of Entry 040.\",\"connections\":[\"Entry 039\"]},{\"name\":\"Entry 041\",\"summary\":\"Summary of Entry 041.\",\"connections\":[\"Entry 040\"]},{\"name\":\"Entry 042\",\"summary\":\"Summary of Entry 042.\",\"connections\":[\"Entry 041\"]},{\"name\":\"Entry 043\",\"summary\":\"Summary of Entry 043.\",\"connections\":[\"Entry 042\"]},{\"name\":\"Entry 044\",\"summary\":\"Summary of Entry 044.\",\"connections\":[\"Entry 043\"]},{\"name\":\"Entry 045\",\"summary\":\"Summary of Entry 045.\",\"connections\":[\"Entry 044\"]},{\"name\":\"Entry 046\",\"summary\":\"Summary of Entry 046.\",\"connections\":[\"Entry 045\"]},{\"name\":\"Entry 047\",\"summary\":\"Summary of Entry 047.\",\"connections\":[\"Entry 046\"]},{\"name\":\"Entry 048\",\"summary\":\"Summary of Entry 048.\",\"connections\":[\"Entry 047\"]},{\"name\":\"Entry 049\",\"summary\":\"Summary of Entry 049.\",\"connections\":[\"Entry 048\"]},{\"name\":\"Entry 050\",\"summary\":\"Summary of Entry 050.\",\"connections\":[\"Entry 049\"]},{\"name\":\"Entry 051\",\"summary\":\"Summary of Entry 051.\",\"connections\":[\"Entry 050\"]}]",
+      "replies": [
+        {
+          "vectors": 50
+        },
+        {
+          "vectors": 1
+        },
+        {
+          "vectors": 1
+        }
+      ],
+      "ops": [
+        {
+          "op": "callTool",
+          "name": "readMemory",
+          "args": {
+            "query": [
+              "Entry 051"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "read-120-names",
+      "settings": {
+        "hypaModel": "openai3small",
+        "supaMemoryKey": "synthetic-openai-key"
+      },
+      "variable": "[{\"name\":\"Entry 001\",\"summary\":\"Summary of Entry 001.\",\"connections\":[]},{\"name\":\"Entry 002\",\"summary\":\"Summary of Entry 002.\",\"connections\":[\"Entry 001\"]},{\"name\":\"Entry 003\",\"summary\":\"Summary of Entry 003.\",\"connections\":[\"Entry 002\"]},{\"name\":\"Entry 004\",\"summary\":\"Summary of Entry 004.\",\"connections\":[\"Entry 003\"]},{\"name\":\"Entry 005\",\"summary\":\"Summary of Entry 005.\",\"connections\":[\"Entry 004\"]},{\"name\":\"Entry 006\",\"summary\":\"Summary of Entry 006.\",\"connections\":[\"Entry 005\"]},{\"name\":\"Entry 007\",\"summary\":\"Summary of Entry 007.\",\"connections\":[\"Entry 006\"]},{\"name\":\"Entry 008\",\"summary\":\"Summary of Entry 008.\",\"connections\":[\"Entry 007\"]},{\"name\":\"Entry 009\",\"summary\":\"Summary of Entry 009.\",\"connections\":[\"Entry 008\"]},{\"name\":\"Entry 010\",\"summary\":\"Summary of Entry 010.\",\"connections\":[\"Entry 009\"]},{\"name\":\"Entry 011\",\"summary\":\"Summary of Entry 011.\",\"connections\":[\"Entry 010\"]},{\"name\":\"Entry 012\",\"summary\":\"Summary of Entry 012.\",\"connections\":[\"Entry 011\"]},{\"name\":\"Entry 013\",\"summary\":\"Summary of Entry 013.\",\"connections\":[\"Entry 012\"]},{\"name\":\"Entry 014\",\"summary\":\"Summary of Entry 014.\",\"connections\":[\"Entry 013\"]},{\"name\":\"Entry 015\",\"summary\":\"Summary of Entry 015.\",\"connections\":[\"Entry 014\"]},{\"name\":\"Entry 016\",\"summary\":\"Summary of Entry 016.\",\"connections\":[\"Entry 015\"]},{\"name\":\"Entry 017\",\"summary\":\"Summary of Entry 017.\",\"connections\":[\"Entry 016\"]},{\"name\":\"Entry 018\",\"summary\":\"Summary of Entry 018.\",\"connections\":[\"Entry 017\"]},{\"name\":\"Entry 019\",\"summary\":\"Summary of Entry 019.\",\"connections\":[\"Entry 018\"]},{\"name\":\"Entry 020\",\"summary\":\"Summary of Entry 020.\",\"connections\":[\"Entry 019\"]},{\"name\":\"Entry 021\",\"summary\":\"Summary of Entry 021.\",\"connections\":[\"Entry 020\"]},{\"name\":\"Entry 022\",\"summary\":\"Summary of Entry 022.\",\"connections\":[\"Entry 021\"]},{\"name\":\"Entry 023\",\"summary\":\"Summary of Entry 023.\",\"connections\":[\"Entry 022\"]},{\"name\":\"Entry 024\",\"summary\":\"Summary of Entry 024.\",\"connections\":[\"Entry 023\"]},{\"name\":\"Entry 025\",\"summary\":\"Summary of Entry 025.\",\"connections\":[\"Entry 024\"]},{\"name\":\"Entry 026\",\"summary\":\"Summary of Entry 026.\",\"connections\":[\"Entry 025\"]},{\"name\":\"Entry 027\",\"summary\":\"Summary of Entry 027.\",\"connections\":[\"Entry 026\"]},{\"name\":\"Entry 028\",\"summary\":\"Summary of Entry 028.\",\"connections\":[\"Entry 027\"]},{\"name\":\"Entry 029\",\"summary\":\"Summary of Entry 029.\",\"connections\":[\"Entry 028\"]},{\"name\":\"Entry 030\",\"summary\":\"Summary of Entry 030.\",\"connections\":[\"Entry 029\"]},{\"name\":\"Entry 031\",\"summary\":\"Summary of Entry 031.\",\"connections\":[\"Entry 030\"]},{\"name\":\"Entry 032\",\"summary\":\"Summary of Entry 032.\",\"connections\":[\"Entry 031\"]},{\"name\":\"Entry 033\",\"summary\":\"Summary of Entry 033.\",\"connections\":[\"Entry 032\"]},{\"name\":\"Entry 034\",\"summary\":\"Summary of Entry 034.\",\"connections\":[\"Entry 033\"]},{\"name\":\"Entry 035\",\"summary\":\"Summary of Entry 035.\",\"connections\":[\"Entry 034\"]},{\"name\":\"Entry 036\",\"summary\":\"Summary of Entry 036.\",\"connections\":[\"Entry 035\"]},{\"name\":\"Entry 037\",\"summary\":\"Summary of Entry 037.\",\"connections\":[\"Entry 036\"]},{\"name\":\"Entry 038\",\"summary\":\"Summary of Entry 038.\",\"connections\":[\"Entry 037\"]},{\"name\":\"Entry 039\",\"summary\":\"Summary of Entry 039.\",\"connections\":[\"Entry 038\"]},{\"name\":\"Entry 040\",\"summary\":\"Summary of Entry 040.\",\"connections\":[\"Entry 039\"]},{\"name\":\"Entry 041\",\"summary\":\"Summary of Entry 041.\",\"connections\":[\"Entry 040\"]},{\"name\":\"Entry 042\",\"summary\":\"Summary of Entry 042.\",\"connections\":[\"Entry 041\"]},{\"name\":\"Entry 043\",\"summary\":\"Summary of Entry 043.\",\"connections\":[\"Entry 042\"]},{\"name\":\"Entry 044\",\"summary\":\"Summary of Entry 044.\",\"connections\":[\"Entry 043\"]},{\"name\":\"Entry 045\",\"summary\":\"Summary of Entry 045.\",\"connections\":[\"Entry 044\"]},{\"name\":\"Entry 046\",\"summary\":\"Summary of Entry 046.\",\"connections\":[\"Entry 045\"]},{\"name\":\"Entry 047\",\"summary\":\"Summary of Entry 047.\",\"connections\":[\"Entry 046\"]},{\"name\":\"Entry 048\",\"summary\":\"Summary of Entry 048.\",\"connections\":[\"Entry 047\"]},{\"name\":\"Entry 049\",\"summary\":\"Summary of Entry 049.\",\"connections\":[\"Entry 048\"]},{\"name\":\"Entry 050\",\"summary\":\"Summary of Entry 050.\",\"connections\":[\"Entry 049\"]},{\"name\":\"Entry 051\",\"summary\":\"Summary of Entry 051.\",\"connections\":[\"Entry 050\"]},{\"name\":\"Entry 052\",\"summary\":\"Summary of Entry 052.\",\"connections\":[\"Entry 051\"]},{\"name\":\"Entry 053\",\"summary\":\"Summary of Entry 053.\",\"connections\":[\"Entry 052\"]},{\"name\":\"Entry 054\",\"summary\":\"Summary of Entry 054.\",\"connections\":[\"Entry 053\"]},{\"name\":\"Entry 055\",\"summary\":\"Summary of Entry 055.\",\"connections\":[\"Entry 054\"]},{\"name\":\"Entry 056\",\"summary\":\"Summary of Entry 056.\",\"connections\":[\"Entry 055\"]},{\"name\":\"Entry 057\",\"summary\":\"Summary of Entry 057.\",\"connections\":[\"Entry 056\"]},{\"name\":\"Entry 058\",\"summary\":\"Summary of Entry 058.\",\"connections\":[\"Entry 057\"]},{\"name\":\"Entry 059\",\"summary\":\"Summary of Entry 059.\",\"connections\":[\"Entry 058\"]},{\"name\":\"Entry 060\",\"summary\":\"Summary of Entry 060.\",\"connections\":[\"Entry 059\"]},{\"name\":\"Entry 061\",\"summary\":\"Summary of Entry 061.\",\"connections\":[\"Entry 060\"]},{\"name\":\"Entry 062\",\"summary\":\"Summary of Entry 062.\",\"connections\":[\"Entry 061\"]},{\"name\":\"Entry 063\",\"summary\":\"Summary of Entry 063.\",\"connections\":[\"Entry 062\"]},{\"name\":\"Entry 064\",\"summary\":\"Summary of Entry 064.\",\"connections\":[\"Entry 063\"]},{\"name\":\"Entry 065\",\"summary\":\"Summary of Entry 065.\",\"connections\":[\"Entry 064\"]},{\"name\":\"Entry 066\",\"summary\":\"Summary of Entry 066.\",\"connections\":[\"Entry 065\"]},{\"name\":\"Entry 067\",\"summary\":\"Summary of Entry 067.\",\"connections\":[\"Entry 066\"]},{\"name\":\"Entry 068\",\"summary\":\"Summary of Entry 068.\",\"connections\":[\"Entry 067\"]},{\"name\":\"Entry 069\",\"summary\":\"Summary of Entry 069.\",\"connections\":[\"Entry 068\"]},{\"name\":\"Entry 070\",\"summary\":\"Summary of Entry 070.\",\"connections\":[\"Entry 069\"]},{\"name\":\"Entry 071\",\"summary\":\"Summary of Entry 071.\",\"connections\":[\"Entry 070\"]},{\"name\":\"Entry 072\",\"summary\":\"Summary of Entry 072.\",\"connections\":[\"Entry 071\"]},{\"name\":\"Entry 073\",\"summary\":\"Summary of Entry 073.\",\"connections\":[\"Entry 072\"]},{\"name\":\"Entry 074\",\"summary\":\"Summary of Entry 074.\",\"connections\":[\"Entry 073\"]},{\"name\":\"Entry 075\",\"summary\":\"Summary of Entry 075.\",\"connections\":[\"Entry 074\"]},{\"name\":\"Entry 076\",\"summary\":\"Summary of Entry 076.\",\"connections\":[\"Entry 075\"]},{\"name\":\"Entry 077\",\"summary\":\"Summary of Entry 077.\",\"connections\":[\"Entry 076\"]},{\"name\":\"Entry 078\",\"summary\":\"Summary of Entry 078.\",\"connections\":[\"Entry 077\"]},{\"name\":\"Entry 079\",\"summary\":\"Summary of Entry 079.\",\"connections\":[\"Entry 078\"]},{\"name\":\"Entry 080\",\"summary\":\"Summary of Entry 080.\",\"connections\":[\"Entry 079\"]},{\"name\":\"Entry 081\",\"summary\":\"Summary of Entry 081.\",\"connections\":[\"Entry 080\"]},{\"name\":\"Entry 082\",\"summary\":\"Summary of Entry 082.\",\"connections\":[\"Entry 081\"]},{\"name\":\"Entry 083\",\"summary\":\"Summary of Entry 083.\",\"connections\":[\"Entry 082\"]},{\"name\":\"Entry 084\",\"summary\":\"Summary of Entry 084.\",\"connections\":[\"Entry 083\"]},{\"name\":\"Entry 085\",\"summary\":\"Summary of Entry 085.\",\"connections\":[\"Entry 084\"]},{\"name\":\"Entry 086\",\"summary\":\"Summary of Entry 086.\",\"connections\":[\"Entry 085\"]},{\"name\":\"Entry 087\",\"summary\":\"Summary of Entry 087.\",\"connections\":[\"Entry 086\"]},{\"name\":\"Entry 088\",\"summary\":\"Summary of Entry 088.\",\"connections\":[\"Entry 087\"]},{\"name\":\"Entry 089\",\"summary\":\"Summary of Entry 089.\",\"connections\":[\"Entry 088\"]},{\"name\":\"Entry 090\",\"summary\":\"Summary of Entry 090.\",\"connections\":[\"Entry 089\"]},{\"name\":\"Entry 091\",\"summary\":\"Summary of Entry 091.\",\"connections\":[\"Entry 090\"]},{\"name\":\"Entry 092\",\"summary\":\"Summary of Entry 092.\",\"connections\":[\"Entry 091\"]},{\"name\":\"Entry 093\",\"summary\":\"Summary of Entry 093.\",\"connections\":[\"Entry 092\"]},{\"name\":\"Entry 094\",\"summary\":\"Summary of Entry 094.\",\"connections\":[\"Entry 093\"]},{\"name\":\"Entry 095\",\"summary\":\"Summary of Entry 095.\",\"connections\":[\"Entry 094\"]},{\"name\":\"Entry 096\",\"summary\":\"Summary of Entry 096.\",\"connections\":[\"Entry 095\"]},{\"name\":\"Entry 097\",\"summary\":\"Summary of Entry 097.\",\"connections\":[\"Entry 096\"]},{\"name\":\"Entry 098\",\"summary\":\"Summary of Entry 098.\",\"connections\":[\"Entry 097\"]},{\"name\":\"Entry 099\",\"summary\":\"Summary of Entry 099.\",\"connections\":[\"Entry 098\"]},{\"name\":\"Entry 100\",\"summary\":\"Summary of Entry 100.\",\"connections\":[\"Entry 099\"]},{\"name\":\"Entry 101\",\"summary\":\"Summary of Entry 101.\",\"connections\":[\"Entry 100\"]},{\"name\":\"Entry 102\",\"summary\":\"Summary of Entry 102.\",\"connections\":[\"Entry 101\"]},{\"name\":\"Entry 103\",\"summary\":\"Summary of Entry 103.\",\"connections\":[\"Entry 102\"]},{\"name\":\"Entry 104\",\"summary\":\"Summary of Entry 104.\",\"connections\":[\"Entry 103\"]},{\"name\":\"Entry 105\",\"summary\":\"Summary of Entry 105.\",\"connections\":[\"Entry 104\"]},{\"name\":\"Entry 106\",\"summary\":\"Summary of Entry 106.\",\"connections\":[\"Entry 105\"]},{\"name\":\"Entry 107\",\"summary\":\"Summary of Entry 107.\",\"connections\":[\"Entry 106\"]},{\"name\":\"Entry 108\",\"summary\":\"Summary of Entry 108.\",\"connections\":[\"Entry 107\"]},{\"name\":\"Entry 109\",\"summary\":\"Summary of Entry 109.\",\"connections\":[\"Entry 108\"]},{\"name\":\"Entry 110\",\"summary\":\"Summary of Entry 110.\",\"connections\":[\"Entry 109\"]},{\"name\":\"Entry 111\",\"summary\":\"Summary of Entry 111.\",\"connections\":[\"Entry 110\"]},{\"name\":\"Entry 112\",\"summary\":\"Summary of Entry 112.\",\"connections\":[\"Entry 111\"]},{\"name\":\"Entry 113\",\"summary\":\"Summary of Entry 113.\",\"connections\":[\"Entry 112\"]},{\"name\":\"Entry 114\",\"summary\":\"Summary of Entry 114.\",\"connections\":[\"Entry 113\"]},{\"name\":\"Entry 115\",\"summary\":\"Summary of Entry 115.\",\"connections\":[\"Entry 114\"]},{\"name\":\"Entry 116\",\"summary\":\"Summary of Entry 116.\",\"connections\":[\"Entry 115\"]},{\"name\":\"Entry 117\",\"summary\":\"Summary of Entry 117.\",\"connections\":[\"Entry 116\"]},{\"name\":\"Entry 118\",\"summary\":\"Summary of Entry 118.\",\"connections\":[\"Entry 117\"]},{\"name\":\"Entry 119\",\"summary\":\"Summary of Entry 119.\",\"connections\":[\"Entry 118\"]},{\"name\":\"Entry 120\",\"summary\":\"Summary of Entry 120.\",\"connections\":[\"Entry 119\"]}]",
+      "replies": [
+        {
+          "status": 200,
+          "json": {
+            "object": "list",
+            "data": [
+              {
+                "object": "embedding",
+                "index": 0,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  0
+                ]
+              },
+              {
+                "object": "embedding",
+                "index": 1,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  0.125
+                ]
+              },
+              {
+                "object": "embedding",
+                "index": 2,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  0.25
+                ]
+              },
+              {
+                "object": "embedding",
+                "index": 3,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  0.375
+                ]
+              },
+              {
+                "object": "embedding",
+                "index": 4,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  0.5
+                ]
+              },
+              {
+                "object": "embedding",
+                "index": 5,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  0.625
+                ]
+              },
+              {
+                "object": "embedding",
+                "index": 6,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  0.75
+                ]
+              },
+              {
+                "object": "embedding",
+                "index": 7,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  0.875
+                ]
+              },
+              {
+                "object": "embedding",
+                "index": 8,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  1
+                ]
+              },
+              {
+                "object": "embedding",
+                "index": 9,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  1.125
+                ]
+              },
+              {
+                "object": "embedding",
+                "index": 10,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  1.25
+                ]
+              },
+              {
+                "object": "embedding",
+                "index": 11,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  1.375
+                ]
+              },
+              {
+                "object": "embedding",
+                "index": 12,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  1.5
+                ]
+              },
+              {
+                "object": "embedding",
+                "index": 13,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  1.625
+                ]
+              },
+              {
+                "object": "embedding",
+                "index": 14,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  1.75
+                ]
+              },
+              {
+                "object": "embedding",
+                "index": 15,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  1.875
+                ]
+              },
+              {
+                "object": "embedding",
+                "index": 16,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  2
+                ]
+              },
+              {
+                "object": "embedding",
+                "index": 17,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  2.125
+                ]
+              },
+              {
+                "object": "embedding",
+                "index": 18,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  2.25
+                ]
+              },
+              {
+                "object": "embedding",
+                "index": 19,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  2.375
+                ]
+              },
+              {
+                "object": "embedding",
+                "index": 20,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  2.5
+                ]
+              },
+              {
+                "object": "embedding",
+                "index": 21,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  2.625
+                ]
+              },
+              {
+                "object": "embedding",
+                "index": 22,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  2.75
+                ]
+              },
+              {
+                "object": "embedding",
+                "index": 23,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  2.875
+                ]
+              },
+              {
+                "object": "embedding",
+                "index": 24,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  3
+                ]
+              },
+              {
+                "object": "embedding",
+                "index": 25,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  3.125
+                ]
+              },
+              {
+                "object": "embedding",
+                "index": 26,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  3.25
+                ]
+              },
+              {
+                "object": "embedding",
+                "index": 27,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  3.375
+                ]
+              },
+              {
+                "object": "embedding",
+                "index": 28,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  3.5
+                ]
+              },
+              {
+                "object": "embedding",
+                "index": 29,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  3.625
+                ]
+              },
+              {
+                "object": "embedding",
+                "index": 30,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  3.75
+                ]
+              },
+              {
+                "object": "embedding",
+                "index": 31,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  3.875
+                ]
+              },
+              {
+                "object": "embedding",
+                "index": 32,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  4
+                ]
+              },
+              {
+                "object": "embedding",
+                "index": 33,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  4.125
+                ]
+              },
+              {
+                "object": "embedding",
+                "index": 34,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  4.25
+                ]
+              },
+              {
+                "object": "embedding",
+                "index": 35,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  4.375
+                ]
+              },
+              {
+                "object": "embedding",
+                "index": 36,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  4.5
+                ]
+              },
+              {
+                "object": "embedding",
+                "index": 37,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  4.625
+                ]
+              },
+              {
+                "object": "embedding",
+                "index": 38,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  4.75
+                ]
+              },
+              {
+                "object": "embedding",
+                "index": 39,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  4.875
+                ]
+              },
+              {
+                "object": "embedding",
+                "index": 40,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  5
+                ]
+              },
+              {
+                "object": "embedding",
+                "index": 41,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  5.125
+                ]
+              },
+              {
+                "object": "embedding",
+                "index": 42,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  5.25
+                ]
+              },
+              {
+                "object": "embedding",
+                "index": 43,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  5.375
+                ]
+              },
+              {
+                "object": "embedding",
+                "index": 44,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  5.5
+                ]
+              },
+              {
+                "object": "embedding",
+                "index": 45,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  5.625
+                ]
+              },
+              {
+                "object": "embedding",
+                "index": 46,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  5.75
+                ]
+              },
+              {
+                "object": "embedding",
+                "index": 47,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  5.875
+                ]
+              },
+              {
+                "object": "embedding",
+                "index": 48,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  6
+                ]
+              },
+              {
+                "object": "embedding",
+                "index": 49,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  6.125
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "status": 200,
+          "json": {
+            "object": "list",
+            "data": [
+              {
+                "object": "embedding",
+                "index": 0,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  0
+                ]
+              },
+              {
+                "object": "embedding",
+                "index": 1,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  0.125
+                ]
+              },
+              {
+                "object": "embedding",
+                "index": 2,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  0.25
+                ]
+              },
+              {
+                "object": "embedding",
+                "index": 3,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  0.375
+                ]
+              },
+              {
+                "object": "embedding",
+                "index": 4,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  0.5
+                ]
+              },
+              {
+                "object": "embedding",
+                "index": 5,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  0.625
+                ]
+              },
+              {
+                "object": "embedding",
+                "index": 6,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  0.75
+                ]
+              },
+              {
+                "object": "embedding",
+                "index": 7,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  0.875
+                ]
+              },
+              {
+                "object": "embedding",
+                "index": 8,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  1
+                ]
+              },
+              {
+                "object": "embedding",
+                "index": 9,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  1.125
+                ]
+              },
+              {
+                "object": "embedding",
+                "index": 10,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  1.25
+                ]
+              },
+              {
+                "object": "embedding",
+                "index": 11,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  1.375
+                ]
+              },
+              {
+                "object": "embedding",
+                "index": 12,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  1.5
+                ]
+              },
+              {
+                "object": "embedding",
+                "index": 13,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  1.625
+                ]
+              },
+              {
+                "object": "embedding",
+                "index": 14,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  1.75
+                ]
+              },
+              {
+                "object": "embedding",
+                "index": 15,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  1.875
+                ]
+              },
+              {
+                "object": "embedding",
+                "index": 16,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  2
+                ]
+              },
+              {
+                "object": "embedding",
+                "index": 17,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  2.125
+                ]
+              },
+              {
+                "object": "embedding",
+                "index": 18,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  2.25
+                ]
+              },
+              {
+                "object": "embedding",
+                "index": 19,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  2.375
+                ]
+              },
+              {
+                "object": "embedding",
+                "index": 20,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  2.5
+                ]
+              },
+              {
+                "object": "embedding",
+                "index": 21,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  2.625
+                ]
+              },
+              {
+                "object": "embedding",
+                "index": 22,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  2.75
+                ]
+              },
+              {
+                "object": "embedding",
+                "index": 23,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  2.875
+                ]
+              },
+              {
+                "object": "embedding",
+                "index": 24,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  3
+                ]
+              },
+              {
+                "object": "embedding",
+                "index": 25,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  3.125
+                ]
+              },
+              {
+                "object": "embedding",
+                "index": 26,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  3.25
+                ]
+              },
+              {
+                "object": "embedding",
+                "index": 27,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  3.375
+                ]
+              },
+              {
+                "object": "embedding",
+                "index": 28,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  3.5
+                ]
+              },
+              {
+                "object": "embedding",
+                "index": 29,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  3.625
+                ]
+              },
+              {
+                "object": "embedding",
+                "index": 30,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  3.75
+                ]
+              },
+              {
+                "object": "embedding",
+                "index": 31,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  3.875
+                ]
+              },
+              {
+                "object": "embedding",
+                "index": 32,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  4
+                ]
+              },
+              {
+                "object": "embedding",
+                "index": 33,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  4.125
+                ]
+              },
+              {
+                "object": "embedding",
+                "index": 34,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  4.25
+                ]
+              },
+              {
+                "object": "embedding",
+                "index": 35,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  4.375
+                ]
+              },
+              {
+                "object": "embedding",
+                "index": 36,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  4.5
+                ]
+              },
+              {
+                "object": "embedding",
+                "index": 37,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  4.625
+                ]
+              },
+              {
+                "object": "embedding",
+                "index": 38,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  4.75
+                ]
+              },
+              {
+                "object": "embedding",
+                "index": 39,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  4.875
+                ]
+              },
+              {
+                "object": "embedding",
+                "index": 40,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  5
+                ]
+              },
+              {
+                "object": "embedding",
+                "index": 41,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  5.125
+                ]
+              },
+              {
+                "object": "embedding",
+                "index": 42,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  5.25
+                ]
+              },
+              {
+                "object": "embedding",
+                "index": 43,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  5.375
+                ]
+              },
+              {
+                "object": "embedding",
+                "index": 44,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  5.5
+                ]
+              },
+              {
+                "object": "embedding",
+                "index": 45,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  5.625
+                ]
+              },
+              {
+                "object": "embedding",
+                "index": 46,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  5.75
+                ]
+              },
+              {
+                "object": "embedding",
+                "index": 47,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  5.875
+                ]
+              },
+              {
+                "object": "embedding",
+                "index": 48,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  6
+                ]
+              },
+              {
+                "object": "embedding",
+                "index": 49,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  6.125
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "status": 200,
+          "json": {
+            "object": "list",
+            "data": [
+              {
+                "object": "embedding",
+                "index": 0,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  0
+                ]
+              },
+              {
+                "object": "embedding",
+                "index": 1,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  0.125
+                ]
+              },
+              {
+                "object": "embedding",
+                "index": 2,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  0.25
+                ]
+              },
+              {
+                "object": "embedding",
+                "index": 3,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  0.375
+                ]
+              },
+              {
+                "object": "embedding",
+                "index": 4,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  0.5
+                ]
+              },
+              {
+                "object": "embedding",
+                "index": 5,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  0.625
+                ]
+              },
+              {
+                "object": "embedding",
+                "index": 6,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  0.75
+                ]
+              },
+              {
+                "object": "embedding",
+                "index": 7,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  0.875
+                ]
+              },
+              {
+                "object": "embedding",
+                "index": 8,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  1
+                ]
+              },
+              {
+                "object": "embedding",
+                "index": 9,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  1.125
+                ]
+              },
+              {
+                "object": "embedding",
+                "index": 10,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  1.25
+                ]
+              },
+              {
+                "object": "embedding",
+                "index": 11,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  1.375
+                ]
+              },
+              {
+                "object": "embedding",
+                "index": 12,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  1.5
+                ]
+              },
+              {
+                "object": "embedding",
+                "index": 13,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  1.625
+                ]
+              },
+              {
+                "object": "embedding",
+                "index": 14,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  1.75
+                ]
+              },
+              {
+                "object": "embedding",
+                "index": 15,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  1.875
+                ]
+              },
+              {
+                "object": "embedding",
+                "index": 16,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  2
+                ]
+              },
+              {
+                "object": "embedding",
+                "index": 17,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  2.125
+                ]
+              },
+              {
+                "object": "embedding",
+                "index": 18,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  2.25
+                ]
+              },
+              {
+                "object": "embedding",
+                "index": 19,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  2.375
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "status": 200,
+          "json": {
+            "object": "list",
+            "data": [
+              {
+                "object": "embedding",
+                "index": 0,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  0
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "status": 200,
+          "json": {
+            "object": "list",
+            "data": [
+              {
+                "object": "embedding",
+                "index": 0,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  0
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "ops": [
+        {
+          "op": "callTool",
+          "name": "readMemory",
+          "args": {
+            "query": [
+              "Entry 001",
+              "Entry 120"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "depth-zero",
+      "settings": {
+        "hypaModel": "custom",
+        "hypaCustomSettings": {
+          "url": "https://embeddings.synthetic.test/v1",
+          "key": "synthetic-embedding-key",
+          "model": "synthetic-embedding-model"
+        }
+      },
+      "variable": "[{\"name\":\"Alice\",\"summary\":\"Summary of Alice.\",\"connections\":[]},{\"name\":\"Bob\",\"summary\":\"Summary of Bob.\",\"connections\":[\"Alice\"]}]",
+      "replies": [
+        {
+          "status": 200,
+          "json": {
+            "object": "list",
+            "data": [
+              {
+                "object": "embedding",
+                "index": 0,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  0
+                ]
+              },
+              {
+                "object": "embedding",
+                "index": 1,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  0.125
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "ops": [
+        {
+          "op": "callTool",
+          "name": "readMemory",
+          "args": {
+            "query": [
+              "Alice",
+              "Carol"
+            ],
+            "search_depth": 0
+          }
+        }
+      ]
+    },
+    {
+      "id": "depth-negative",
+      "settings": {
+        "hypaModel": "custom",
+        "hypaCustomSettings": {
+          "url": "https://embeddings.synthetic.test/v1",
+          "key": "synthetic-embedding-key",
+          "model": "synthetic-embedding-model"
+        }
+      },
+      "variable": "[{\"name\":\"Alice\",\"summary\":\"Summary of Alice.\",\"connections\":[]},{\"name\":\"Bob\",\"summary\":\"Summary of Bob.\",\"connections\":[\"Alice\"]}]",
+      "replies": [
+        {
+          "status": 200,
+          "json": {
+            "object": "list",
+            "data": [
+              {
+                "object": "embedding",
+                "index": 0,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  0
+                ]
+              },
+              {
+                "object": "embedding",
+                "index": 1,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  0.125
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "ops": [
+        {
+          "op": "callTool",
+          "name": "readMemory",
+          "args": {
+            "query": [
+              "Alice",
+              "Carol"
+            ],
+            "search_depth": -1
+          }
+        }
+      ]
+    },
+    {
+      "id": "depth-one",
+      "settings": {
+        "hypaModel": "custom",
+        "hypaCustomSettings": {
+          "url": "https://embeddings.synthetic.test/v1",
+          "key": "synthetic-embedding-key",
+          "model": "synthetic-embedding-model"
+        }
+      },
+      "variable": "[{\"name\":\"Alice\",\"summary\":\"Summary of Alice.\",\"connections\":[]},{\"name\":\"Bob\",\"summary\":\"Summary of Bob.\",\"connections\":[\"Alice\"]}]",
+      "replies": [
+        {
+          "status": 200,
+          "json": {
+            "object": "list",
+            "data": [
+              {
+                "object": "embedding",
+                "index": 0,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  0
+                ]
+              },
+              {
+                "object": "embedding",
+                "index": 1,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  0.125
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "status": 200,
+          "json": {
+            "object": "list",
+            "data": [
+              {
+                "object": "embedding",
+                "index": 0,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  0
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "status": 200,
+          "json": {
+            "object": "list",
+            "data": [
+              {
+                "object": "embedding",
+                "index": 0,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  0
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "ops": [
+        {
+          "op": "callTool",
+          "name": "readMemory",
+          "args": {
+            "query": [
+              "Alice",
+              "Carol"
+            ],
+            "search_depth": 1
+          }
+        }
+      ]
+    },
+    {
+      "id": "depth-half",
+      "settings": {
+        "hypaModel": "custom",
+        "hypaCustomSettings": {
+          "url": "https://embeddings.synthetic.test/v1",
+          "key": "synthetic-embedding-key",
+          "model": "synthetic-embedding-model"
+        }
+      },
+      "variable": "[{\"name\":\"Alice\",\"summary\":\"Summary of Alice.\",\"connections\":[]},{\"name\":\"Bob\",\"summary\":\"Summary of Bob.\",\"connections\":[\"Alice\"]}]",
+      "replies": [
+        {
+          "status": 200,
+          "json": {
+            "object": "list",
+            "data": [
+              {
+                "object": "embedding",
+                "index": 0,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  0
+                ]
+              },
+              {
+                "object": "embedding",
+                "index": 1,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  0.125
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "status": 200,
+          "json": {
+            "object": "list",
+            "data": [
+              {
+                "object": "embedding",
+                "index": 0,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  0
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "status": 200,
+          "json": {
+            "object": "list",
+            "data": [
+              {
+                "object": "embedding",
+                "index": 0,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  0
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "ops": [
+        {
+          "op": "callTool",
+          "name": "readMemory",
+          "args": {
+            "query": [
+              "Alice",
+              "Carol"
+            ],
+            "search_depth": 0.5
+          }
+        }
+      ]
+    },
+    {
+      "id": "depth-three",
+      "settings": {
+        "hypaModel": "custom",
+        "hypaCustomSettings": {
+          "url": "https://embeddings.synthetic.test/v1",
+          "key": "synthetic-embedding-key",
+          "model": "synthetic-embedding-model"
+        }
+      },
+      "variable": "[{\"name\":\"Alice\",\"summary\":\"Summary of Alice.\",\"connections\":[]},{\"name\":\"Bob\",\"summary\":\"Summary of Bob.\",\"connections\":[\"Alice\"]}]",
+      "replies": [
+        {
+          "status": 200,
+          "json": {
+            "object": "list",
+            "data": [
+              {
+                "object": "embedding",
+                "index": 0,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  0
+                ]
+              },
+              {
+                "object": "embedding",
+                "index": 1,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  0.125
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "status": 200,
+          "json": {
+            "object": "list",
+            "data": [
+              {
+                "object": "embedding",
+                "index": 0,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  0
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "status": 200,
+          "json": {
+            "object": "list",
+            "data": [
+              {
+                "object": "embedding",
+                "index": 0,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  0
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "ops": [
+        {
+          "op": "callTool",
+          "name": "readMemory",
+          "args": {
+            "query": [
+              "Alice",
+              "Carol"
+            ],
+            "search_depth": 3
+          }
+        }
+      ]
+    },
+    {
+      "id": "depth-thousand",
+      "settings": {
+        "hypaModel": "custom",
+        "hypaCustomSettings": {
+          "url": "https://embeddings.synthetic.test/v1",
+          "key": "synthetic-embedding-key",
+          "model": "synthetic-embedding-model"
+        }
+      },
+      "variable": "[{\"name\":\"Alice\",\"summary\":\"Summary of Alice.\",\"connections\":[]},{\"name\":\"Bob\",\"summary\":\"Summary of Bob.\",\"connections\":[\"Alice\"]}]",
+      "replies": [
+        {
+          "status": 200,
+          "json": {
+            "object": "list",
+            "data": [
+              {
+                "object": "embedding",
+                "index": 0,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  0
+                ]
+              },
+              {
+                "object": "embedding",
+                "index": 1,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  0.125
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "status": 200,
+          "json": {
+            "object": "list",
+            "data": [
+              {
+                "object": "embedding",
+                "index": 0,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  0
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "status": 200,
+          "json": {
+            "object": "list",
+            "data": [
+              {
+                "object": "embedding",
+                "index": 0,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  0
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "ops": [
+        {
+          "op": "callTool",
+          "name": "readMemory",
+          "args": {
+            "query": [
+              "Alice",
+              "Carol"
+            ],
+            "search_depth": 1000
+          }
+        }
+      ]
+    },
+    {
+      "id": "depth-string",
+      "settings": {
+        "hypaModel": "custom",
+        "hypaCustomSettings": {
+          "url": "https://embeddings.synthetic.test/v1",
+          "key": "synthetic-embedding-key",
+          "model": "synthetic-embedding-model"
+        }
+      },
+      "variable": "[{\"name\":\"Alice\",\"summary\":\"Summary of Alice.\",\"connections\":[]},{\"name\":\"Bob\",\"summary\":\"Summary of Bob.\",\"connections\":[\"Alice\"]}]",
+      "replies": [
+        {
+          "status": 200,
+          "json": {
+            "object": "list",
+            "data": [
+              {
+                "object": "embedding",
+                "index": 0,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  0
+                ]
+              },
+              {
+                "object": "embedding",
+                "index": 1,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  0.125
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "status": 200,
+          "json": {
+            "object": "list",
+            "data": [
+              {
+                "object": "embedding",
+                "index": 0,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  0
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "status": 200,
+          "json": {
+            "object": "list",
+            "data": [
+              {
+                "object": "embedding",
+                "index": 0,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  0
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "ops": [
+        {
+          "op": "callTool",
+          "name": "readMemory",
+          "args": {
+            "query": [
+              "Alice",
+              "Carol"
+            ],
+            "search_depth": "2"
+          }
+        }
+      ]
+    },
+    {
+      "id": "depth-string-zero",
+      "settings": {
+        "hypaModel": "custom",
+        "hypaCustomSettings": {
+          "url": "https://embeddings.synthetic.test/v1",
+          "key": "synthetic-embedding-key",
+          "model": "synthetic-embedding-model"
+        }
+      },
+      "variable": "[{\"name\":\"Alice\",\"summary\":\"Summary of Alice.\",\"connections\":[]},{\"name\":\"Bob\",\"summary\":\"Summary of Bob.\",\"connections\":[\"Alice\"]}]",
+      "replies": [
+        {
+          "status": 200,
+          "json": {
+            "object": "list",
+            "data": [
+              {
+                "object": "embedding",
+                "index": 0,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  0
+                ]
+              },
+              {
+                "object": "embedding",
+                "index": 1,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  0.125
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "ops": [
+        {
+          "op": "callTool",
+          "name": "readMemory",
+          "args": {
+            "query": [
+              "Alice",
+              "Carol"
+            ],
+            "search_depth": "0"
+          }
+        }
+      ]
+    },
+    {
+      "id": "depth-string-padded",
+      "settings": {
+        "hypaModel": "custom",
+        "hypaCustomSettings": {
+          "url": "https://embeddings.synthetic.test/v1",
+          "key": "synthetic-embedding-key",
+          "model": "synthetic-embedding-model"
+        }
+      },
+      "variable": "[{\"name\":\"Alice\",\"summary\":\"Summary of Alice.\",\"connections\":[]},{\"name\":\"Bob\",\"summary\":\"Summary of Bob.\",\"connections\":[\"Alice\"]}]",
+      "replies": [
+        {
+          "status": 200,
+          "json": {
+            "object": "list",
+            "data": [
+              {
+                "object": "embedding",
+                "index": 0,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  0
+                ]
+              },
+              {
+                "object": "embedding",
+                "index": 1,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  0.125
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "status": 200,
+          "json": {
+            "object": "list",
+            "data": [
+              {
+                "object": "embedding",
+                "index": 0,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  0
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "status": 200,
+          "json": {
+            "object": "list",
+            "data": [
+              {
+                "object": "embedding",
+                "index": 0,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  0
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "ops": [
+        {
+          "op": "callTool",
+          "name": "readMemory",
+          "args": {
+            "query": [
+              "Alice",
+              "Carol"
+            ],
+            "search_depth": " 3 "
+          }
+        }
+      ]
+    },
+    {
+      "id": "depth-string-hex",
+      "settings": {
+        "hypaModel": "custom",
+        "hypaCustomSettings": {
+          "url": "https://embeddings.synthetic.test/v1",
+          "key": "synthetic-embedding-key",
+          "model": "synthetic-embedding-model"
+        }
+      },
+      "variable": "[{\"name\":\"Alice\",\"summary\":\"Summary of Alice.\",\"connections\":[]},{\"name\":\"Bob\",\"summary\":\"Summary of Bob.\",\"connections\":[\"Alice\"]}]",
+      "replies": [
+        {
+          "status": 200,
+          "json": {
+            "object": "list",
+            "data": [
+              {
+                "object": "embedding",
+                "index": 0,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  0
+                ]
+              },
+              {
+                "object": "embedding",
+                "index": 1,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  0.125
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "status": 200,
+          "json": {
+            "object": "list",
+            "data": [
+              {
+                "object": "embedding",
+                "index": 0,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  0
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "status": 200,
+          "json": {
+            "object": "list",
+            "data": [
+              {
+                "object": "embedding",
+                "index": 0,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  0
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "ops": [
+        {
+          "op": "callTool",
+          "name": "readMemory",
+          "args": {
+            "query": [
+              "Alice",
+              "Carol"
+            ],
+            "search_depth": "0x10"
+          }
+        }
+      ]
+    },
+    {
+      "id": "depth-string-text",
+      "settings": {
+        "hypaModel": "custom",
+        "hypaCustomSettings": {
+          "url": "https://embeddings.synthetic.test/v1",
+          "key": "synthetic-embedding-key",
+          "model": "synthetic-embedding-model"
+        }
+      },
+      "variable": "[{\"name\":\"Alice\",\"summary\":\"Summary of Alice.\",\"connections\":[]},{\"name\":\"Bob\",\"summary\":\"Summary of Bob.\",\"connections\":[\"Alice\"]}]",
+      "replies": [
+        {
+          "status": 200,
+          "json": {
+            "object": "list",
+            "data": [
+              {
+                "object": "embedding",
+                "index": 0,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  0
+                ]
+              },
+              {
+                "object": "embedding",
+                "index": 1,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  0.125
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "ops": [
+        {
+          "op": "callTool",
+          "name": "readMemory",
+          "args": {
+            "query": [
+              "Alice",
+              "Carol"
+            ],
+            "search_depth": "deep"
+          }
+        }
+      ]
+    },
+    {
+      "id": "depth-string-empty",
+      "settings": {
+        "hypaModel": "custom",
+        "hypaCustomSettings": {
+          "url": "https://embeddings.synthetic.test/v1",
+          "key": "synthetic-embedding-key",
+          "model": "synthetic-embedding-model"
+        }
+      },
+      "variable": "[{\"name\":\"Alice\",\"summary\":\"Summary of Alice.\",\"connections\":[]},{\"name\":\"Bob\",\"summary\":\"Summary of Bob.\",\"connections\":[\"Alice\"]}]",
+      "replies": [
+        {
+          "status": 200,
+          "json": {
+            "object": "list",
+            "data": [
+              {
+                "object": "embedding",
+                "index": 0,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  0
+                ]
+              },
+              {
+                "object": "embedding",
+                "index": 1,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  0.125
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "ops": [
+        {
+          "op": "callTool",
+          "name": "readMemory",
+          "args": {
+            "query": [
+              "Alice",
+              "Carol"
+            ],
+            "search_depth": ""
+          }
+        }
+      ]
+    },
+    {
+      "id": "depth-null",
+      "settings": {
+        "hypaModel": "custom",
+        "hypaCustomSettings": {
+          "url": "https://embeddings.synthetic.test/v1",
+          "key": "synthetic-embedding-key",
+          "model": "synthetic-embedding-model"
+        }
+      },
+      "variable": "[{\"name\":\"Alice\",\"summary\":\"Summary of Alice.\",\"connections\":[]},{\"name\":\"Bob\",\"summary\":\"Summary of Bob.\",\"connections\":[\"Alice\"]}]",
+      "replies": [
+        {
+          "status": 200,
+          "json": {
+            "object": "list",
+            "data": [
+              {
+                "object": "embedding",
+                "index": 0,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  0
+                ]
+              },
+              {
+                "object": "embedding",
+                "index": 1,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  0.125
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "ops": [
+        {
+          "op": "callTool",
+          "name": "readMemory",
+          "args": {
+            "query": [
+              "Alice",
+              "Carol"
+            ],
+            "search_depth": null
+          }
+        }
+      ]
+    },
+    {
+      "id": "depth-true",
+      "settings": {
+        "hypaModel": "custom",
+        "hypaCustomSettings": {
+          "url": "https://embeddings.synthetic.test/v1",
+          "key": "synthetic-embedding-key",
+          "model": "synthetic-embedding-model"
+        }
+      },
+      "variable": "[{\"name\":\"Alice\",\"summary\":\"Summary of Alice.\",\"connections\":[]},{\"name\":\"Bob\",\"summary\":\"Summary of Bob.\",\"connections\":[\"Alice\"]}]",
+      "replies": [
+        {
+          "status": 200,
+          "json": {
+            "object": "list",
+            "data": [
+              {
+                "object": "embedding",
+                "index": 0,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  0
+                ]
+              },
+              {
+                "object": "embedding",
+                "index": 1,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  0.125
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "status": 200,
+          "json": {
+            "object": "list",
+            "data": [
+              {
+                "object": "embedding",
+                "index": 0,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  0
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "status": 200,
+          "json": {
+            "object": "list",
+            "data": [
+              {
+                "object": "embedding",
+                "index": 0,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  0
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "ops": [
+        {
+          "op": "callTool",
+          "name": "readMemory",
+          "args": {
+            "query": [
+              "Alice",
+              "Carol"
+            ],
+            "search_depth": true
+          }
+        }
+      ]
+    },
+    {
+      "id": "depth-false",
+      "settings": {
+        "hypaModel": "custom",
+        "hypaCustomSettings": {
+          "url": "https://embeddings.synthetic.test/v1",
+          "key": "synthetic-embedding-key",
+          "model": "synthetic-embedding-model"
+        }
+      },
+      "variable": "[{\"name\":\"Alice\",\"summary\":\"Summary of Alice.\",\"connections\":[]},{\"name\":\"Bob\",\"summary\":\"Summary of Bob.\",\"connections\":[\"Alice\"]}]",
+      "replies": [
+        {
+          "status": 200,
+          "json": {
+            "object": "list",
+            "data": [
+              {
+                "object": "embedding",
+                "index": 0,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  0
+                ]
+              },
+              {
+                "object": "embedding",
+                "index": 1,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  0.125
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "ops": [
+        {
+          "op": "callTool",
+          "name": "readMemory",
+          "args": {
+            "query": [
+              "Alice",
+              "Carol"
+            ],
+            "search_depth": false
+          }
+        }
+      ]
+    },
+    {
+      "id": "depth-empty-array",
+      "settings": {
+        "hypaModel": "custom",
+        "hypaCustomSettings": {
+          "url": "https://embeddings.synthetic.test/v1",
+          "key": "synthetic-embedding-key",
+          "model": "synthetic-embedding-model"
+        }
+      },
+      "variable": "[{\"name\":\"Alice\",\"summary\":\"Summary of Alice.\",\"connections\":[]},{\"name\":\"Bob\",\"summary\":\"Summary of Bob.\",\"connections\":[\"Alice\"]}]",
+      "replies": [
+        {
+          "status": 200,
+          "json": {
+            "object": "list",
+            "data": [
+              {
+                "object": "embedding",
+                "index": 0,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  0
+                ]
+              },
+              {
+                "object": "embedding",
+                "index": 1,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  0.125
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "ops": [
+        {
+          "op": "callTool",
+          "name": "readMemory",
+          "args": {
+            "query": [
+              "Alice",
+              "Carol"
+            ],
+            "search_depth": []
+          }
+        }
+      ]
+    },
+    {
+      "id": "depth-array",
+      "settings": {
+        "hypaModel": "custom",
+        "hypaCustomSettings": {
+          "url": "https://embeddings.synthetic.test/v1",
+          "key": "synthetic-embedding-key",
+          "model": "synthetic-embedding-model"
+        }
+      },
+      "variable": "[{\"name\":\"Alice\",\"summary\":\"Summary of Alice.\",\"connections\":[]},{\"name\":\"Bob\",\"summary\":\"Summary of Bob.\",\"connections\":[\"Alice\"]}]",
+      "replies": [
+        {
+          "status": 200,
+          "json": {
+            "object": "list",
+            "data": [
+              {
+                "object": "embedding",
+                "index": 0,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  0
+                ]
+              },
+              {
+                "object": "embedding",
+                "index": 1,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  0.125
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "status": 200,
+          "json": {
+            "object": "list",
+            "data": [
+              {
+                "object": "embedding",
+                "index": 0,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  0
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "status": 200,
+          "json": {
+            "object": "list",
+            "data": [
+              {
+                "object": "embedding",
+                "index": 0,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  0
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "ops": [
+        {
+          "op": "callTool",
+          "name": "readMemory",
+          "args": {
+            "query": [
+              "Alice",
+              "Carol"
+            ],
+            "search_depth": [
+              3
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "depth-array-two",
+      "settings": {
+        "hypaModel": "custom",
+        "hypaCustomSettings": {
+          "url": "https://embeddings.synthetic.test/v1",
+          "key": "synthetic-embedding-key",
+          "model": "synthetic-embedding-model"
+        }
+      },
+      "variable": "[{\"name\":\"Alice\",\"summary\":\"Summary of Alice.\",\"connections\":[]},{\"name\":\"Bob\",\"summary\":\"Summary of Bob.\",\"connections\":[\"Alice\"]}]",
+      "replies": [
+        {
+          "status": 200,
+          "json": {
+            "object": "list",
+            "data": [
+              {
+                "object": "embedding",
+                "index": 0,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  0
+                ]
+              },
+              {
+                "object": "embedding",
+                "index": 1,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  0.125
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "ops": [
+        {
+          "op": "callTool",
+          "name": "readMemory",
+          "args": {
+            "query": [
+              "Alice",
+              "Carol"
+            ],
+            "search_depth": [
+              1,
+              2
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "depth-object",
+      "settings": {
+        "hypaModel": "custom",
+        "hypaCustomSettings": {
+          "url": "https://embeddings.synthetic.test/v1",
+          "key": "synthetic-embedding-key",
+          "model": "synthetic-embedding-model"
+        }
+      },
+      "variable": "[{\"name\":\"Alice\",\"summary\":\"Summary of Alice.\",\"connections\":[]},{\"name\":\"Bob\",\"summary\":\"Summary of Bob.\",\"connections\":[\"Alice\"]}]",
+      "replies": [
+        {
+          "status": 200,
+          "json": {
+            "object": "list",
+            "data": [
+              {
+                "object": "embedding",
+                "index": 0,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  0
+                ]
+              },
+              {
+                "object": "embedding",
+                "index": 1,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  0.125
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "ops": [
+        {
+          "op": "callTool",
+          "name": "readMemory",
+          "args": {
+            "query": [
+              "Alice",
+              "Carol"
+            ],
+            "search_depth": {}
+          }
+        }
+      ]
+    },
+    {
+      "id": "depth-object-value-of",
+      "settings": {
+        "hypaModel": "custom",
+        "hypaCustomSettings": {
+          "url": "https://embeddings.synthetic.test/v1",
+          "key": "synthetic-embedding-key",
+          "model": "synthetic-embedding-model"
+        }
+      },
+      "variable": "[{\"name\":\"Alice\",\"summary\":\"Summary of Alice.\",\"connections\":[]},{\"name\":\"Bob\",\"summary\":\"Summary of Bob.\",\"connections\":[\"Alice\"]}]",
+      "replies": [
+        {
+          "status": 200,
+          "json": {
+            "object": "list",
+            "data": [
+              {
+                "object": "embedding",
+                "index": 0,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  0
+                ]
+              },
+              {
+                "object": "embedding",
+                "index": 1,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  0.125
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "ops": [
+        {
+          "op": "callTool",
+          "name": "readMemory",
+          "args": {
+            "query": [
+              "Alice",
+              "Carol"
+            ],
+            "search_depth": {
+              "valueOf": 2
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": "depth-own-tostring",
+      "settings": {
+        "hypaModel": "custom",
+        "hypaCustomSettings": {
+          "url": "https://embeddings.synthetic.test/v1",
+          "key": "synthetic-embedding-key",
+          "model": "synthetic-embedding-model"
+        }
+      },
+      "variable": "[{\"name\":\"Alice\",\"summary\":\"Summary of Alice.\",\"connections\":[]},{\"name\":\"Bob\",\"summary\":\"Summary of Bob.\",\"connections\":[\"Alice\"]}]",
+      "replies": [
+        {
+          "status": 200,
+          "json": {
+            "object": "list",
+            "data": [
+              {
+                "object": "embedding",
+                "index": 0,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  0
+                ]
+              },
+              {
+                "object": "embedding",
+                "index": 1,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  0.125
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "ops": [
+        {
+          "op": "callTool",
+          "name": "readMemory",
+          "args": {
+            "query": [
+              "Alice",
+              "Carol"
+            ],
+            "search_depth": {
+              "toString": "x"
+            }
+          },
+          "engine": "Error: "
+        }
+      ]
+    },
+    {
+      "id": "fail-custom-no-url",
+      "settings": {
+        "hypaModel": "custom",
+        "hypaCustomSettings": {
+          "url": "",
+          "key": "",
+          "model": ""
+        }
+      },
+      "variable": "[{\"name\":\"Alice\",\"summary\":\"Summary of Alice.\",\"connections\":[]},{\"name\":\"Bob\",\"summary\":\"Summary of Bob.\",\"connections\":[\"Alice\"]}]",
+      "ops": [
+        {
+          "op": "callTool",
+          "name": "readMemory",
+          "args": {
+            "query": [
+              "Alice"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "fail-transport-error",
+      "settings": {
+        "hypaModel": "custom",
+        "hypaCustomSettings": {
+          "url": "https://embeddings.synthetic.test/v1",
+          "key": "synthetic-embedding-key",
+          "model": "synthetic-embedding-model"
+        }
+      },
+      "variable": "[{\"name\":\"Alice\",\"summary\":\"Summary of Alice.\",\"connections\":[]},{\"name\":\"Bob\",\"summary\":\"Summary of Bob.\",\"connections\":[\"Alice\"]}]",
+      "replies": [
+        {
+          "throws": "fetch failed"
+        }
+      ],
+      "ops": [
+        {
+          "op": "callTool",
+          "name": "readMemory",
+          "args": {
+            "query": [
+              "Alice"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "fail-transport-rejection",
+      "settings": {
+        "hypaModel": "custom",
+        "hypaCustomSettings": {
+          "url": "https://embeddings.synthetic.test/v1",
+          "key": "synthetic-embedding-key",
+          "model": "synthetic-embedding-model"
+        }
+      },
+      "variable": "[{\"name\":\"Alice\",\"summary\":\"Summary of Alice.\",\"connections\":[]},{\"name\":\"Bob\",\"summary\":\"Summary of Bob.\",\"connections\":[\"Alice\"]}]",
+      "replies": [
+        {
+          "rejects": "error sending request for url"
+        }
+      ],
+      "ops": [
+        {
+          "op": "callTool",
+          "name": "readMemory",
+          "args": {
+            "query": [
+              "Alice"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "fail-status",
+      "settings": {
+        "hypaModel": "openai3small",
+        "supaMemoryKey": "synthetic-openai-key"
+      },
+      "variable": "[{\"name\":\"Alice\",\"summary\":\"Summary of Alice.\",\"connections\":[]},{\"name\":\"Bob\",\"summary\":\"Summary of Bob.\",\"connections\":[\"Alice\"]}]",
+      "replies": [
+        {
+          "status": 401,
+          "json": {
+            "error": {
+              "message": "Incorrect API key provided.",
+              "type": "invalid_request_error"
+            }
+          }
+        }
+      ],
+      "ops": [
+        {
+          "op": "callTool",
+          "name": "readMemory",
+          "args": {
+            "query": [
+              "Alice"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "fail-body-not-json",
+      "settings": {
+        "hypaModel": "custom",
+        "hypaCustomSettings": {
+          "url": "https://embeddings.synthetic.test/v1",
+          "key": "synthetic-embedding-key",
+          "model": "synthetic-embedding-model"
+        }
+      },
+      "variable": "[{\"name\":\"Alice\",\"summary\":\"Summary of Alice.\",\"connections\":[]},{\"name\":\"Bob\",\"summary\":\"Summary of Bob.\",\"connections\":[\"Alice\"]}]",
+      "replies": [
+        {
+          "status": 200,
+          "text": "not json"
+        }
+      ],
+      "ops": [
+        {
+          "op": "callTool",
+          "name": "readMemory",
+          "args": {
+            "query": [
+              "Alice"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "fail-body-malformed",
+      "settings": {
+        "hypaModel": "custom",
+        "hypaCustomSettings": {
+          "url": "https://embeddings.synthetic.test/v1",
+          "key": "synthetic-embedding-key",
+          "model": "synthetic-embedding-model"
+        }
+      },
+      "variable": "[{\"name\":\"Alice\",\"summary\":\"Summary of Alice.\",\"connections\":[]},{\"name\":\"Bob\",\"summary\":\"Summary of Bob.\",\"connections\":[\"Alice\"]}]",
+      "replies": [
+        {
+          "status": 200,
+          "json": {}
+        }
+      ],
+      "ops": [
+        {
+          "op": "callTool",
+          "name": "readMemory",
+          "args": {
+            "query": [
+              "Alice"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "fail-body-entry-null",
+      "settings": {
+        "hypaModel": "openai3small",
+        "supaMemoryKey": "synthetic-openai-key"
+      },
+      "variable": "[{\"name\":\"Alice\",\"summary\":\"Summary of Alice.\",\"connections\":[]},{\"name\":\"Bob\",\"summary\":\"Summary of Bob.\",\"connections\":[\"Alice\"]}]",
+      "replies": [
+        {
+          "status": 200,
+          "json": {
+            "data": [
+              null,
+              null
+            ]
+          }
+        }
+      ],
+      "ops": [
+        {
+          "op": "callTool",
+          "name": "readMemory",
+          "args": {
+            "query": [
+              "Alice"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "fail-at-query",
+      "settings": {
+        "hypaModel": "custom",
+        "hypaCustomSettings": {
+          "url": "https://embeddings.synthetic.test/v1",
+          "key": "synthetic-embedding-key",
+          "model": "synthetic-embedding-model"
+        }
+      },
+      "variable": "[{\"name\":\"Alice\",\"summary\":\"Summary of Alice.\",\"connections\":[]},{\"name\":\"Bob\",\"summary\":\"Summary of Bob.\",\"connections\":[\"Alice\"]}]",
+      "replies": [
+        {
+          "status": 200,
+          "json": {
+            "object": "list",
+            "data": [
+              {
+                "object": "embedding",
+                "index": 0,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  0
+                ]
+              },
+              {
+                "object": "embedding",
+                "index": 1,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  0.125
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "status": 500,
+          "text": "busy"
+        }
+      ],
+      "ops": [
+        {
+          "op": "callTool",
+          "name": "readMemory",
+          "args": {
+            "query": [
+              "Alice",
+              "Bob"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "fail-at-second-batch",
+      "settings": {
+        "hypaModel": "custom",
+        "hypaCustomSettings": {
+          "url": "https://embeddings.synthetic.test/v1",
+          "key": "synthetic-embedding-key",
+          "model": "synthetic-embedding-model"
+        }
+      },
+      "variable": "[{\"name\":\"Entry 001\",\"summary\":\"Summary of Entry 001.\",\"connections\":[]},{\"name\":\"Entry 002\",\"summary\":\"Summary of Entry 002.\",\"connections\":[\"Entry 001\"]},{\"name\":\"Entry 003\",\"summary\":\"Summary of Entry 003.\",\"connections\":[\"Entry 002\"]},{\"name\":\"Entry 004\",\"summary\":\"Summary of Entry 004.\",\"connections\":[\"Entry 003\"]},{\"name\":\"Entry 005\",\"summary\":\"Summary of Entry 005.\",\"connections\":[\"Entry 004\"]},{\"name\":\"Entry 006\",\"summary\":\"Summary of Entry 006.\",\"connections\":[\"Entry 005\"]},{\"name\":\"Entry 007\",\"summary\":\"Summary of Entry 007.\",\"connections\":[\"Entry 006\"]},{\"name\":\"Entry 008\",\"summary\":\"Summary of Entry 008.\",\"connections\":[\"Entry 007\"]},{\"name\":\"Entry 009\",\"summary\":\"Summary of Entry 009.\",\"connections\":[\"Entry 008\"]},{\"name\":\"Entry 010\",\"summary\":\"Summary of Entry 010.\",\"connections\":[\"Entry 009\"]},{\"name\":\"Entry 011\",\"summary\":\"Summary of Entry 011.\",\"connections\":[\"Entry 010\"]},{\"name\":\"Entry 012\",\"summary\":\"Summary of Entry 012.\",\"connections\":[\"Entry 011\"]},{\"name\":\"Entry 013\",\"summary\":\"Summary of Entry 013.\",\"connections\":[\"Entry 012\"]},{\"name\":\"Entry 014\",\"summary\":\"Summary of Entry 014.\",\"connections\":[\"Entry 013\"]},{\"name\":\"Entry 015\",\"summary\":\"Summary of Entry 015.\",\"connections\":[\"Entry 014\"]},{\"name\":\"Entry 016\",\"summary\":\"Summary of Entry 016.\",\"connections\":[\"Entry 015\"]},{\"name\":\"Entry 017\",\"summary\":\"Summary of Entry 017.\",\"connections\":[\"Entry 016\"]},{\"name\":\"Entry 018\",\"summary\":\"Summary of Entry 018.\",\"connections\":[\"Entry 017\"]},{\"name\":\"Entry 019\",\"summary\":\"Summary of Entry 019.\",\"connections\":[\"Entry 018\"]},{\"name\":\"Entry 020\",\"summary\":\"Summary of Entry 020.\",\"connections\":[\"Entry 019\"]},{\"name\":\"Entry 021\",\"summary\":\"Summary of Entry 021.\",\"connections\":[\"Entry 020\"]},{\"name\":\"Entry 022\",\"summary\":\"Summary of Entry 022.\",\"connections\":[\"Entry 021\"]},{\"name\":\"Entry 023\",\"summary\":\"Summary of Entry 023.\",\"connections\":[\"Entry 022\"]},{\"name\":\"Entry 024\",\"summary\":\"Summary of Entry 024.\",\"connections\":[\"Entry 023\"]},{\"name\":\"Entry 025\",\"summary\":\"Summary of Entry 025.\",\"connections\":[\"Entry 024\"]},{\"name\":\"Entry 026\",\"summary\":\"Summary of Entry 026.\",\"connections\":[\"Entry 025\"]},{\"name\":\"Entry 027\",\"summary\":\"Summary of Entry 027.\",\"connections\":[\"Entry 026\"]},{\"name\":\"Entry 028\",\"summary\":\"Summary of Entry 028.\",\"connections\":[\"Entry 027\"]},{\"name\":\"Entry 029\",\"summary\":\"Summary of Entry 029.\",\"connections\":[\"Entry 028\"]},{\"name\":\"Entry 030\",\"summary\":\"Summary of Entry 030.\",\"connections\":[\"Entry 029\"]},{\"name\":\"Entry 031\",\"summary\":\"Summary of Entry 031.\",\"connections\":[\"Entry 030\"]},{\"name\":\"Entry 032\",\"summary\":\"Summary of Entry 032.\",\"connections\":[\"Entry 031\"]},{\"name\":\"Entry 033\",\"summary\":\"Summary of Entry 033.\",\"connections\":[\"Entry 032\"]},{\"name\":\"Entry 034\",\"summary\":\"Summary of Entry 034.\",\"connections\":[\"Entry 033\"]},{\"name\":\"Entry 035\",\"summary\":\"Summary of Entry 035.\",\"connections\":[\"Entry 034\"]},{\"name\":\"Entry 036\",\"summary\":\"Summary of Entry 036.\",\"connections\":[\"Entry 035\"]},{\"name\":\"Entry 037\",\"summary\":\"Summary of Entry 037.\",\"connections\":[\"Entry 036\"]},{\"name\":\"Entry 038\",\"summary\":\"Summary of Entry 038.\",\"connections\":[\"Entry 037\"]},{\"name\":\"Entry 039\",\"summary\":\"Summary of Entry 039.\",\"connections\":[\"Entry 038\"]},{\"name\":\"Entry 040\",\"summary\":\"Summary of Entry 040.\",\"connections\":[\"Entry 039\"]},{\"name\":\"Entry 041\",\"summary\":\"Summary of Entry 041.\",\"connections\":[\"Entry 040\"]},{\"name\":\"Entry 042\",\"summary\":\"Summary of Entry 042.\",\"connections\":[\"Entry 041\"]},{\"name\":\"Entry 043\",\"summary\":\"Summary of Entry 043.\",\"connections\":[\"Entry 042\"]},{\"name\":\"Entry 044\",\"summary\":\"Summary of Entry 044.\",\"connections\":[\"Entry 043\"]},{\"name\":\"Entry 045\",\"summary\":\"Summary of Entry 045.\",\"connections\":[\"Entry 044\"]},{\"name\":\"Entry 046\",\"summary\":\"Summary of Entry 046.\",\"connections\":[\"Entry 045\"]},{\"name\":\"Entry 047\",\"summary\":\"Summary of Entry 047.\",\"connections\":[\"Entry 046\"]},{\"name\":\"Entry 048\",\"summary\":\"Summary of Entry 048.\",\"connections\":[\"Entry 047\"]},{\"name\":\"Entry 049\",\"summary\":\"Summary of Entry 049.\",\"connections\":[\"Entry 048\"]},{\"name\":\"Entry 050\",\"summary\":\"Summary of Entry 050.\",\"connections\":[\"Entry 049\"]},{\"name\":\"Entry 051\",\"summary\":\"Summary of Entry 051.\",\"connections\":[\"Entry 050\"]},{\"name\":\"Entry 052\",\"summary\":\"Summary of Entry 052.\",\"connections\":[\"Entry 051\"]},{\"name\":\"Entry 053\",\"summary\":\"Summary of Entry 053.\",\"connections\":[\"Entry 052\"]},{\"name\":\"Entry 054\",\"summary\":\"Summary of Entry 054.\",\"connections\":[\"Entry 053\"]},{\"name\":\"Entry 055\",\"summary\":\"Summary of Entry 055.\",\"connections\":[\"Entry 054\"]},{\"name\":\"Entry 056\",\"summary\":\"Summary of Entry 056.\",\"connections\":[\"Entry 055\"]},{\"name\":\"Entry 057\",\"summary\":\"Summary of Entry 057.\",\"connections\":[\"Entry 056\"]},{\"name\":\"Entry 058\",\"summary\":\"Summary of Entry 058.\",\"connections\":[\"Entry 057\"]},{\"name\":\"Entry 059\",\"summary\":\"Summary of Entry 059.\",\"connections\":[\"Entry 058\"]},{\"name\":\"Entry 060\",\"summary\":\"Summary of Entry 060.\",\"connections\":[\"Entry 059\"]}]",
+      "replies": [
+        {
+          "status": 200,
+          "json": {
+            "object": "list",
+            "data": [
+              {
+                "object": "embedding",
+                "index": 0,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  0
+                ]
+              },
+              {
+                "object": "embedding",
+                "index": 1,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  0.125
+                ]
+              },
+              {
+                "object": "embedding",
+                "index": 2,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  0.25
+                ]
+              },
+              {
+                "object": "embedding",
+                "index": 3,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  0.375
+                ]
+              },
+              {
+                "object": "embedding",
+                "index": 4,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  0.5
+                ]
+              },
+              {
+                "object": "embedding",
+                "index": 5,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  0.625
+                ]
+              },
+              {
+                "object": "embedding",
+                "index": 6,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  0.75
+                ]
+              },
+              {
+                "object": "embedding",
+                "index": 7,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  0.875
+                ]
+              },
+              {
+                "object": "embedding",
+                "index": 8,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  1
+                ]
+              },
+              {
+                "object": "embedding",
+                "index": 9,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  1.125
+                ]
+              },
+              {
+                "object": "embedding",
+                "index": 10,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  1.25
+                ]
+              },
+              {
+                "object": "embedding",
+                "index": 11,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  1.375
+                ]
+              },
+              {
+                "object": "embedding",
+                "index": 12,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  1.5
+                ]
+              },
+              {
+                "object": "embedding",
+                "index": 13,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  1.625
+                ]
+              },
+              {
+                "object": "embedding",
+                "index": 14,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  1.75
+                ]
+              },
+              {
+                "object": "embedding",
+                "index": 15,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  1.875
+                ]
+              },
+              {
+                "object": "embedding",
+                "index": 16,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  2
+                ]
+              },
+              {
+                "object": "embedding",
+                "index": 17,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  2.125
+                ]
+              },
+              {
+                "object": "embedding",
+                "index": 18,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  2.25
+                ]
+              },
+              {
+                "object": "embedding",
+                "index": 19,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  2.375
+                ]
+              },
+              {
+                "object": "embedding",
+                "index": 20,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  2.5
+                ]
+              },
+              {
+                "object": "embedding",
+                "index": 21,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  2.625
+                ]
+              },
+              {
+                "object": "embedding",
+                "index": 22,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  2.75
+                ]
+              },
+              {
+                "object": "embedding",
+                "index": 23,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  2.875
+                ]
+              },
+              {
+                "object": "embedding",
+                "index": 24,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  3
+                ]
+              },
+              {
+                "object": "embedding",
+                "index": 25,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  3.125
+                ]
+              },
+              {
+                "object": "embedding",
+                "index": 26,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  3.25
+                ]
+              },
+              {
+                "object": "embedding",
+                "index": 27,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  3.375
+                ]
+              },
+              {
+                "object": "embedding",
+                "index": 28,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  3.5
+                ]
+              },
+              {
+                "object": "embedding",
+                "index": 29,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  3.625
+                ]
+              },
+              {
+                "object": "embedding",
+                "index": 30,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  3.75
+                ]
+              },
+              {
+                "object": "embedding",
+                "index": 31,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  3.875
+                ]
+              },
+              {
+                "object": "embedding",
+                "index": 32,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  4
+                ]
+              },
+              {
+                "object": "embedding",
+                "index": 33,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  4.125
+                ]
+              },
+              {
+                "object": "embedding",
+                "index": 34,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  4.25
+                ]
+              },
+              {
+                "object": "embedding",
+                "index": 35,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  4.375
+                ]
+              },
+              {
+                "object": "embedding",
+                "index": 36,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  4.5
+                ]
+              },
+              {
+                "object": "embedding",
+                "index": 37,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  4.625
+                ]
+              },
+              {
+                "object": "embedding",
+                "index": 38,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  4.75
+                ]
+              },
+              {
+                "object": "embedding",
+                "index": 39,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  4.875
+                ]
+              },
+              {
+                "object": "embedding",
+                "index": 40,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  5
+                ]
+              },
+              {
+                "object": "embedding",
+                "index": 41,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  5.125
+                ]
+              },
+              {
+                "object": "embedding",
+                "index": 42,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  5.25
+                ]
+              },
+              {
+                "object": "embedding",
+                "index": 43,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  5.375
+                ]
+              },
+              {
+                "object": "embedding",
+                "index": 44,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  5.5
+                ]
+              },
+              {
+                "object": "embedding",
+                "index": 45,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  5.625
+                ]
+              },
+              {
+                "object": "embedding",
+                "index": 46,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  5.75
+                ]
+              },
+              {
+                "object": "embedding",
+                "index": 47,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  5.875
+                ]
+              },
+              {
+                "object": "embedding",
+                "index": 48,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  6
+                ]
+              },
+              {
+                "object": "embedding",
+                "index": 49,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  6.125
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "throws": "fetch failed"
+        }
+      ],
+      "ops": [
+        {
+          "op": "callTool",
+          "name": "readMemory",
+          "args": {
+            "query": [
+              "Entry 001"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "fail-local-error",
+      "settings": {
+        "hypaModel": "MiniLM"
+      },
+      "variable": "[{\"name\":\"Alice\",\"summary\":\"Summary of Alice.\",\"connections\":[]},{\"name\":\"Bob\",\"summary\":\"Summary of Bob.\",\"connections\":[\"Alice\"]}]",
+      "replies": [
+        {
+          "throws": "synthetic local model failure"
+        }
+      ],
+      "ops": [
+        {
+          "op": "callTool",
+          "name": "readMemory",
+          "args": {
+            "query": [
+              "Alice"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "fail-local-rejection",
+      "settings": {
+        "hypaModel": "MiniLM"
+      },
+      "variable": "[{\"name\":\"Alice\",\"summary\":\"Summary of Alice.\",\"connections\":[]},{\"name\":\"Bob\",\"summary\":\"Summary of Bob.\",\"connections\":[\"Alice\"]}]",
+      "replies": [
+        {
+          "vectors": 2
+        },
+        {
+          "rejects": "synthetic local rejection"
+        }
+      ],
+      "ops": [
+        {
+          "op": "callTool",
+          "name": "readMemory",
+          "args": {
+            "query": [
+              "Alice"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "read-query-terms-not-strings",
+      "converts": true,
+      "settings": {
+        "hypaModel": "custom",
+        "hypaCustomSettings": {
+          "url": "https://embeddings.synthetic.test/v1",
+          "key": "synthetic-embedding-key",
+          "model": "synthetic-embedding-model"
+        }
+      },
+      "variable": "[{\"name\":\"Alice\",\"summary\":\"Summary of Alice.\",\"connections\":[]},{\"name\":\"Bob\",\"summary\":\"Summary of Bob.\",\"connections\":[\"Alice\"]}]",
+      "replies": [
+        {
+          "status": 200,
+          "json": {
+            "object": "list",
+            "data": [
+              {
+                "object": "embedding",
+                "index": 0,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  0
+                ]
+              },
+              {
+                "object": "embedding",
+                "index": 1,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  0.125
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "status": 200,
+          "json": {
+            "object": "list",
+            "data": [
+              {
+                "object": "embedding",
+                "index": 0,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  0
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "status": 200,
+          "json": {
+            "object": "list",
+            "data": [
+              {
+                "object": "embedding",
+                "index": 0,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  0
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "status": 200,
+          "json": {
+            "object": "list",
+            "data": [
+              {
+                "object": "embedding",
+                "index": 0,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  0
+                ]
+              },
+              {
+                "object": "embedding",
+                "index": 1,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  0.125
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "status": 200,
+          "json": {
+            "object": "list",
+            "data": [
+              {
+                "object": "embedding",
+                "index": 0,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  0
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "status": 200,
+          "json": {
+            "object": "list",
+            "data": [
+              {
+                "object": "embedding",
+                "index": 0,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  0
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "status": 200,
+          "json": {
+            "object": "list",
+            "data": [
+              {
+                "object": "embedding",
+                "index": 0,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  0
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "ops": [
+        {
+          "op": "callTool",
+          "name": "readMemory",
+          "args": {
+            "query": [
+              7,
+              null,
+              [
+                "a",
+                "b"
+              ],
+              {
+                "k": 1
+              },
+              true,
+              "x"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "read-names-not-strings",
+      "converts": true,
+      "settings": {
+        "hypaModel": "custom",
+        "hypaCustomSettings": {
+          "url": "https://embeddings.synthetic.test/v1",
+          "key": "synthetic-embedding-key",
+          "model": "synthetic-embedding-model"
+        }
+      },
+      "replies": [
+        {
+          "status": 200,
+          "json": {
+            "object": "list",
+            "data": [
+              {
+                "object": "embedding",
+                "index": 0,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  0
+                ]
+              },
+              {
+                "object": "embedding",
+                "index": 1,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  0.125
+                ]
+              },
+              {
+                "object": "embedding",
+                "index": 2,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  0.25
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "status": 200,
+          "json": {
+            "object": "list",
+            "data": [
+              {
+                "object": "embedding",
+                "index": 0,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  0
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "ops": [
+        {
+          "op": "callTool",
+          "name": "writeMemory",
+          "args": {
+            "summary": "No name."
+          }
+        },
+        {
+          "op": "callTool",
+          "name": "writeMemory",
+          "args": {
+            "name": 42,
+            "summary": "A number."
+          }
+        },
+        {
+          "op": "callTool",
+          "name": "writeMemory",
+          "args": {
+            "name": "ok",
+            "summary": "Text."
+          }
+        },
+        {
+          "op": "callTool",
+          "name": "readMemory",
+          "args": {
+            "query": [
+              "ok"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "read-entries-not-objects",
+      "converts": true,
+      "settings": {
+        "hypaModel": "custom",
+        "hypaCustomSettings": {
+          "url": "https://embeddings.synthetic.test/v1",
+          "key": "synthetic-embedding-key",
+          "model": "synthetic-embedding-model"
+        }
+      },
+      "variable": "[7,\"s\",true,[1],{\"name\":5},{\"name\":\"Bob\"}]",
+      "replies": [
+        {
+          "status": 200,
+          "json": {
+            "object": "list",
+            "data": [
+              {
+                "object": "embedding",
+                "index": 0,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  0
+                ]
+              },
+              {
+                "object": "embedding",
+                "index": 1,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  0.125
+                ]
+              },
+              {
+                "object": "embedding",
+                "index": 2,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  0.25
+                ]
+              },
+              {
+                "object": "embedding",
+                "index": 3,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  0.375
+                ]
+              },
+              {
+                "object": "embedding",
+                "index": 4,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  0.5
+                ]
+              },
+              {
+                "object": "embedding",
+                "index": 5,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  0.625
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "status": 200,
+          "json": {
+            "object": "list",
+            "data": [
+              {
+                "object": "embedding",
+                "index": 0,
+                "embedding": [
+                  0.25,
+                  -0.5,
+                  0
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "ops": [
+        {
+          "op": "callTool",
+          "name": "readMemory",
+          "args": {
+            "query": [
+              "Bob"
+            ]
+          }
+        }
+      ]
+    }
+  ]
+}

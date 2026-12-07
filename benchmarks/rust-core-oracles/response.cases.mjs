@@ -5,8 +5,9 @@
 // with `genTime` 2 over plain fetch. `hooks` registers that many `editoutput` plugin hooks, answered in call order by `replies`
 // (`{ value }`, `{ suffix }` appended to the input, `{ null }`, `{ undefined }`, `{ throw }`); `listeners` registers
 // `chatOutput` listeners. `decline` names what the Rust stage declines before any host request; TS still runs the case.
-// Add cases here, run `node benchmarks/rust-core-oracles/response.cases.mjs`, then regenerate the expected file with
-// RUST_CORE_ORACLE_WRITE=1.
+// It also writes tests/fixtures/rust-core/response/variants.cases.json, stored messages and values for
+// `precomputedResponseVariants`. Add cases here, run `node benchmarks/rust-core-oracles/response.cases.mjs`, then
+// regenerate the expected files with RUST_CORE_ORACLE_WRITE=1.
 import { writeFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 
@@ -133,6 +134,20 @@ add('multiline-emo', {
     reply: { multiline: ['I smile.', 'I cry.'] },
 })
 add('multiline-hook-throw', { hooks: 1, replies: [{ suffix: ' [1]' }, { throw: 'Second output failure.' }], reply: { multiline: ['First. ', ' Second. '] } })
+// A multiline reply with no results commits nothing and keeps the last message as its output target. The send's start
+// pass leaves `{{getvar::later}}` as the setter it reads, so the stage's current-chat pass writes a row and a variable.
+const later = { scriptstate: { $later: '{{setvar::seen::1}}' } }
+add('multiline-empty-tail', { hooks: 1, replies: [{ suffix: ' [h]' }], reply: { multiline: [] } })
+add('multiline-empty-tail-parsed', {
+    conversation: later, messages: [message('user', 'Q {{getvar::later}}', 'message-a'), message('char', 'Tail.', 'message-b')],
+    reply: { multiline: [] },
+})
+add('multiline-empty-no-rows', { messages: [], reply: { multiline: [] } })
+// The target is found again by its chatId after the pass, so a tail whose chatId an earlier row repeats is lost.
+add('multiline-empty-tail-repeated-id', {
+    conversation: later, messages: [message('user', 'Q {{getvar::later}}', 'repeated'), message('char', 'Tail.', 'repeated')],
+    reply: { multiline: [] },
+})
 // A reroll in progress records every output commit in its recovery outputs.
 add('reroll-recovery-outputs', {
     conversation: { rerollRecovery: { attemptId: 'attempt-a', phase: 'generating', startIndex: 3, anchorId: 'message-c', original: [], responseCount: 1, outputs: {} } },
@@ -182,12 +197,35 @@ add('decline-inlay-imggen', {
     character: { inlayViewScreen: true, viewScreen: 'imggen', newGenData: genData({ prompt: 'best quality, {{slot}}', instructions: 'Describe the scene.' }) }, hooks: 1, replies: [{ suffix: ' [h]' }],
     reply: { content: 'No image tag.' }, decline: 'inlayImageGeneration',
 })
-add('decline-multiline-empty', { hooks: 1, replies: [{ suffix: ' [h]' }], reply: { multiline: [] }, decline: 'multilineEmpty' })
 
-const ids = new Set()
-for (const entry of cases) { if (ids.has(entry.id)) throw new Error(`duplicate case ${entry.id}`); ids.add(entry.id) }
+// `precomputedResponseVariants` over stored messages, called directly: the stage's output message always carries the
+// send's text generation id, so a group id from any other value is reachable only here.
+const variants = []
+const variant = (id, fields, values = ['First.', 'Second.']) =>
+    variants.push({ id, message: { role: 'char', data: 'Stored.', saying: 'character', time: 100, ...fields }, values })
+variant('chat-id-text', { chatId: 'generation' })
+variant('chat-id-number', { chatId: 5 })
+variant('chat-id-fraction', { chatId: 1e-7 })
+variant('chat-id-large', { chatId: 1e21 })
+variant('chat-id-false', { chatId: false })
+variant('chat-id-empty', { chatId: '' })
+variant('chat-id-array', { chatId: [1, null, 'a', [2, 3]] })
+variant('chat-id-object', { chatId: { a: 1 } })
+variant('chat-id-to-string-key', { chatId: { toString: 'x' } })
+variant('chat-id-null', { chatId: null, generationInfo: { generationId: 7 } })
+variant('generation-id', { generationInfo: { generationId: 'from-info' } })
+variant('generation-info-null', { generationInfo: null })
+variant('generation-info-text', { generationInfo: 'info' })
+variant('no-id', {})
+variant('existing-variants', { chatId: 'generation', responseVariants: { groupId: 'old', selectedId: 'old:0', candidates: [] }, extra: true })
+variant('three-values', { chatId: 'generation' }, ['A', 'B', 'C'])
+
 // One case per line keeps the cases readable in review.
-const text = `{"schema":1,"cases":[\n${cases.map((entry) => JSON.stringify(entry)).join(',\n')}\n]}\n`
-JSON.parse(text)
-writeFileSync(fileURLToPath(new URL('../../tests/fixtures/rust-core/response/application.cases.json', import.meta.url)), text)
-console.log(`${cases.length} cases`)
+for (const [name, list] of [['application', cases], ['variants', variants]]) {
+    const ids = new Set()
+    for (const entry of list) { if (ids.has(entry.id)) throw new Error(`duplicate case ${entry.id}`); ids.add(entry.id) }
+    const text = `{"schema":1,"cases":[\n${list.map((entry) => JSON.stringify(entry)).join(',\n')}\n]}\n`
+    JSON.parse(text)
+    writeFileSync(fileURLToPath(new URL(`../../tests/fixtures/rust-core/response/${name}.cases.json`, import.meta.url)), text)
+    console.log(`${name}: ${list.length} cases`)
+}

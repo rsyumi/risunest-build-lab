@@ -14,10 +14,9 @@
 mod replay;
 
 use super::wire::{base64, buffer_text, bytes_text, fetched, global_fetch, raw_fetched, Body, RawData, Request, MAX_RESPONSE_BYTES};
-use super::{is, stored_string, Finish, Flow, Generation, Orientation, Session, Waiting, URL_FORM};
+use super::{is, stored_string, Finish, Flow, Generation, Orientation, Session, Waiting};
 use crate::exchange::{Need, Reply, ServiceError};
 use crate::js::{self, json_string, lossy, read, thrown, to_string, units, utf16, Fault, Js, Units};
-use crate::url::href;
 use risunest_ir::chat::AssetRef;
 use risunest_ir::num::to_number;
 use risunest_ir::{json, Budget, Error, Text, Value};
@@ -316,10 +315,6 @@ fn caught(flow: Result<Flow, Fault>) -> Result<Flow, Fault> {
 
 impl Generation {
     pub(super) fn novelai(&mut self, session: &mut Session, budget: &Budget) -> Result<Flow, Fault> {
-        // The request comes after the needs, so a URL form the URL model does not cover is declined first.
-        if href(&lossy(&stored_string(self.settings.get("NAIImgUrl", budget)?, budget)?)).is_err() {
-            return Err(ServiceError::Unsupported(URL_FORM).into());
-        }
         let config = self.settings.get("NAIImgConfig", budget)?;
         let stored_width = read(config, "width", budget)?;
         let stored_height = read(config, "height", budget)?;
@@ -497,9 +492,9 @@ impl Generation {
             let body = self.novelai_body(&draft, &action, budget)?;
             budget.work(url.len() + body.len() + 1)?;
             let key = [utf16("Bearer "), stored_string(self.settings.get("NAIApiKey", budget)?, budget)?].concat();
-            global_fetch(&url, &[("Authorization", key)], &body, plain_fetch)
+            global_fetch(&url, &[("Authorization", key)], &body, plain_fetch, budget)?
         } else {
-            global_fetch(&url, &[], &[], plain_fetch)
+            global_fetch(&url, &[], &[], plain_fetch, budget)?
         };
         match request {
             Request::Need(need) => {
@@ -510,8 +505,6 @@ impl Generation {
                 let message = self.failure_text(&data, budget)?;
                 self.novelai_failed(message)
             }
-            // `novelai` declined this URL before any need.
-            Request::Unmodeled => Err(ServiceError::Unsupported(URL_FORM).into()),
         }
     }
 

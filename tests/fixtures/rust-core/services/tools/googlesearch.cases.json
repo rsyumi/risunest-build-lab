@@ -1,0 +1,3658 @@
+{
+  "schema": 1,
+  "cases": [
+    {
+      "id": "server-info",
+      "ops": [
+        {
+          "op": "serverInfo"
+        }
+      ]
+    },
+    {
+      "id": "list",
+      "ops": [
+        {
+          "op": "listTools"
+        }
+      ]
+    },
+    {
+      "id": "handshake-stored",
+      "db": {
+        "risunestGoogleSearchApiKey": "synthetic-key",
+        "risunestGoogleSearchEngineId": "synthetic-engine"
+      },
+      "replies": [
+        {
+          "status": 200,
+          "json": {
+            "kind": "customsearch#search",
+            "searchInformation": {
+              "searchTime": 0.25,
+              "formattedSearchTime": "0.25",
+              "totalResults": "1230",
+              "formattedTotalResults": "1,230"
+            },
+            "items": [
+              {
+                "kind": "customsearch#result",
+                "title": "Result 1",
+                "htmlTitle": "<b>Result</b> 1",
+                "link": "https://pages.synthetic.test/1",
+                "displayLink": "pages.synthetic.test",
+                "snippet": "Snippet 1."
+              },
+              {
+                "kind": "customsearch#result",
+                "title": "Result 2",
+                "htmlTitle": "<b>Result</b> 2",
+                "link": "https://pages.synthetic.test/2",
+                "displayLink": "pages.synthetic.test",
+                "snippet": "Snippet 2."
+              }
+            ]
+          }
+        }
+      ],
+      "ops": [
+        {
+          "op": "connect"
+        },
+        {
+          "op": "callTool",
+          "name": "google_search",
+          "args": {
+            "query": "cats"
+          }
+        }
+      ]
+    },
+    {
+      "id": "handshake-stored-untrimmed",
+      "db": {
+        "risunestGoogleSearchApiKey": "  padded-key  ",
+        "risunestGoogleSearchEngineId": "\tpadded-engine "
+      },
+      "replies": [
+        {
+          "status": 200,
+          "json": {
+            "kind": "customsearch#search",
+            "searchInformation": {
+              "searchTime": 0.25,
+              "formattedSearchTime": "0.25",
+              "totalResults": "0",
+              "formattedTotalResults": "1,230"
+            }
+          }
+        }
+      ],
+      "ops": [
+        {
+          "op": "connect"
+        },
+        {
+          "op": "callTool",
+          "name": "google_search",
+          "args": {
+            "query": "dogs"
+          }
+        }
+      ]
+    },
+    {
+      "id": "handshake-prompted",
+      "answers": [
+        "  typed-key  ",
+        "\ttyped-engine\n"
+      ],
+      "replies": [
+        {
+          "status": 200,
+          "json": {
+            "kind": "customsearch#search",
+            "searchInformation": {
+              "searchTime": 0.25,
+              "formattedSearchTime": "0.25",
+              "totalResults": "1230",
+              "formattedTotalResults": "1,230"
+            },
+            "items": [
+              {
+                "kind": "customsearch#result",
+                "title": "Result 1",
+                "htmlTitle": "<b>Result</b> 1",
+                "link": "https://pages.synthetic.test/1",
+                "displayLink": "pages.synthetic.test",
+                "snippet": "Snippet 1."
+              }
+            ]
+          }
+        }
+      ],
+      "ops": [
+        {
+          "op": "connect"
+        },
+        {
+          "op": "callTool",
+          "name": "google_search",
+          "args": {
+            "query": "birds"
+          }
+        }
+      ]
+    },
+    {
+      "id": "handshake-key-only-stored",
+      "db": {
+        "risunestGoogleSearchApiKey": "only-key"
+      },
+      "answers": [
+        "new-key",
+        "new-engine"
+      ],
+      "ops": [
+        {
+          "op": "connect"
+        }
+      ]
+    },
+    {
+      "id": "handshake-engine-only-stored",
+      "db": {
+        "risunestGoogleSearchEngineId": "only-engine"
+      },
+      "answers": [
+        "new-key",
+        "new-engine"
+      ],
+      "ops": [
+        {
+          "op": "connect"
+        }
+      ]
+    },
+    {
+      "id": "handshake-empty-stored",
+      "db": {
+        "risunestGoogleSearchApiKey": "",
+        "risunestGoogleSearchEngineId": ""
+      },
+      "answers": [
+        "new-key",
+        "new-engine"
+      ],
+      "ops": [
+        {
+          "op": "connect"
+        }
+      ]
+    },
+    {
+      "id": "handshake-empty-key-answer",
+      "answers": [
+        ""
+      ],
+      "ops": [
+        {
+          "op": "connect"
+        },
+        {
+          "op": "callTool",
+          "name": "google_search",
+          "args": {
+            "query": "cats"
+          }
+        }
+      ]
+    },
+    {
+      "id": "handshake-blank-key-answer",
+      "answers": [
+        " \t\n　"
+      ],
+      "ops": [
+        {
+          "op": "connect"
+        }
+      ]
+    },
+    {
+      "id": "handshake-empty-engine-answer",
+      "answers": [
+        "typed-key",
+        ""
+      ],
+      "ops": [
+        {
+          "op": "connect"
+        },
+        {
+          "op": "callTool",
+          "name": "google_search",
+          "args": {
+            "query": "cats"
+          }
+        }
+      ]
+    },
+    {
+      "id": "handshake-blank-engine-answer",
+      "db": {
+        "risunestGoogleSearchApiKey": "only-key"
+      },
+      "answers": [
+        "typed-key",
+        "  "
+      ],
+      "ops": [
+        {
+          "op": "connect"
+        }
+      ]
+    },
+    {
+      "id": "handshake-again-after-failure",
+      "answers": [
+        "",
+        " second-key ",
+        " second-engine "
+      ],
+      "replies": [
+        {
+          "status": 200,
+          "json": {
+            "kind": "customsearch#search",
+            "searchInformation": {
+              "searchTime": 0.25,
+              "formattedSearchTime": "0.25",
+              "totalResults": "1230",
+              "formattedTotalResults": "1,230"
+            },
+            "items": [
+              {
+                "kind": "customsearch#result",
+                "title": "Result 1",
+                "htmlTitle": "<b>Result</b> 1",
+                "link": "https://pages.synthetic.test/1",
+                "displayLink": "pages.synthetic.test",
+                "snippet": "Snippet 1."
+              }
+            ]
+          }
+        }
+      ],
+      "ops": [
+        {
+          "op": "connect"
+        },
+        {
+          "op": "connect"
+        },
+        {
+          "op": "callTool",
+          "name": "google_search",
+          "args": {
+            "query": "cats"
+          }
+        }
+      ]
+    },
+    {
+      "id": "handshake-twice",
+      "db": {
+        "risunestGoogleSearchApiKey": "synthetic-key",
+        "risunestGoogleSearchEngineId": "synthetic-engine"
+      },
+      "ops": [
+        {
+          "op": "connect"
+        },
+        {
+          "op": "connect"
+        }
+      ]
+    },
+    {
+      "id": "close-clears-credentials",
+      "db": {
+        "risunestGoogleSearchApiKey": "synthetic-key",
+        "risunestGoogleSearchEngineId": "synthetic-engine"
+      },
+      "ops": [
+        {
+          "op": "connect"
+        },
+        {
+          "op": "close"
+        },
+        {
+          "op": "callTool",
+          "name": "google_search",
+          "args": {
+            "query": "cats"
+          }
+        }
+      ]
+    },
+    {
+      "id": "close-then-handshake",
+      "answers": [
+        "typed-key",
+        "typed-engine"
+      ],
+      "replies": [
+        {
+          "status": 200,
+          "json": {
+            "kind": "customsearch#search",
+            "searchInformation": {
+              "searchTime": 0.25,
+              "formattedSearchTime": "0.25",
+              "totalResults": "1230",
+              "formattedTotalResults": "1,230"
+            },
+            "items": [
+              {
+                "kind": "customsearch#result",
+                "title": "Result 1",
+                "htmlTitle": "<b>Result</b> 1",
+                "link": "https://pages.synthetic.test/1",
+                "displayLink": "pages.synthetic.test",
+                "snippet": "Snippet 1."
+              }
+            ]
+          }
+        }
+      ],
+      "ops": [
+        {
+          "op": "connect"
+        },
+        {
+          "op": "close"
+        },
+        {
+          "op": "connect"
+        },
+        {
+          "op": "callTool",
+          "name": "google_search",
+          "args": {
+            "query": "cats"
+          }
+        }
+      ]
+    },
+    {
+      "id": "call-before-handshake",
+      "db": {
+        "risunestGoogleSearchApiKey": "synthetic-key",
+        "risunestGoogleSearchEngineId": "synthetic-engine"
+      },
+      "ops": [
+        {
+          "op": "callTool",
+          "name": "google_search",
+          "args": {
+            "query": "cats"
+          }
+        },
+        {
+          "op": "callTool",
+          "name": "google_search_images",
+          "args": {
+            "query": "cats"
+          }
+        }
+      ]
+    },
+    {
+      "id": "unknown-tool",
+      "db": {
+        "risunestGoogleSearchApiKey": "synthetic-key",
+        "risunestGoogleSearchEngineId": "synthetic-engine"
+      },
+      "ops": [
+        {
+          "op": "connect"
+        },
+        {
+          "op": "callTool",
+          "name": "google_maps",
+          "args": {
+            "query": "cats"
+          }
+        }
+      ]
+    },
+    {
+      "id": "unknown-tool-empty-name",
+      "ops": [
+        {
+          "op": "callTool",
+          "name": ""
+        }
+      ]
+    },
+    {
+      "id": "args-undefined",
+      "db": {
+        "risunestGoogleSearchApiKey": "synthetic-key",
+        "risunestGoogleSearchEngineId": "synthetic-engine"
+      },
+      "ops": [
+        {
+          "op": "connect"
+        },
+        {
+          "op": "callTool",
+          "name": "google_search",
+          "engine": "Error: "
+        }
+      ]
+    },
+    {
+      "id": "args-null",
+      "db": {
+        "risunestGoogleSearchApiKey": "synthetic-key",
+        "risunestGoogleSearchEngineId": "synthetic-engine"
+      },
+      "replies": [],
+      "ops": [
+        {
+          "op": "connect"
+        },
+        {
+          "op": "callTool",
+          "name": "google_search",
+          "args": null,
+          "engine": "Error: "
+        }
+      ]
+    },
+    {
+      "id": "args-string",
+      "db": {
+        "risunestGoogleSearchApiKey": "synthetic-key",
+        "risunestGoogleSearchEngineId": "synthetic-engine"
+      },
+      "replies": [],
+      "ops": [
+        {
+          "op": "connect"
+        },
+        {
+          "op": "callTool",
+          "name": "google_search",
+          "args": "cats"
+        }
+      ]
+    },
+    {
+      "id": "args-number",
+      "db": {
+        "risunestGoogleSearchApiKey": "synthetic-key",
+        "risunestGoogleSearchEngineId": "synthetic-engine"
+      },
+      "replies": [],
+      "ops": [
+        {
+          "op": "connect"
+        },
+        {
+          "op": "callTool",
+          "name": "google_search",
+          "args": 5
+        }
+      ]
+    },
+    {
+      "id": "args-array",
+      "db": {
+        "risunestGoogleSearchApiKey": "synthetic-key",
+        "risunestGoogleSearchEngineId": "synthetic-engine"
+      },
+      "replies": [],
+      "ops": [
+        {
+          "op": "connect"
+        },
+        {
+          "op": "callTool",
+          "name": "google_search",
+          "args": [
+            "cats"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "args-empty-object",
+      "db": {
+        "risunestGoogleSearchApiKey": "synthetic-key",
+        "risunestGoogleSearchEngineId": "synthetic-engine"
+      },
+      "replies": [],
+      "ops": [
+        {
+          "op": "connect"
+        },
+        {
+          "op": "callTool",
+          "name": "google_search",
+          "args": {}
+        }
+      ]
+    },
+    {
+      "id": "query-empty",
+      "db": {
+        "risunestGoogleSearchApiKey": "synthetic-key",
+        "risunestGoogleSearchEngineId": "synthetic-engine"
+      },
+      "replies": [],
+      "ops": [
+        {
+          "op": "connect"
+        },
+        {
+          "op": "callTool",
+          "name": "google_search",
+          "args": {
+            "query": ""
+          }
+        }
+      ]
+    },
+    {
+      "id": "query-blank",
+      "db": {
+        "risunestGoogleSearchApiKey": "synthetic-key",
+        "risunestGoogleSearchEngineId": "synthetic-engine"
+      },
+      "replies": [],
+      "ops": [
+        {
+          "op": "connect"
+        },
+        {
+          "op": "callTool",
+          "name": "google_search",
+          "args": {
+            "query": " \t\n "
+          }
+        }
+      ]
+    },
+    {
+      "id": "query-null",
+      "db": {
+        "risunestGoogleSearchApiKey": "synthetic-key",
+        "risunestGoogleSearchEngineId": "synthetic-engine"
+      },
+      "replies": [],
+      "ops": [
+        {
+          "op": "connect"
+        },
+        {
+          "op": "callTool",
+          "name": "google_search",
+          "args": {
+            "query": null
+          }
+        }
+      ]
+    },
+    {
+      "id": "query-zero",
+      "db": {
+        "risunestGoogleSearchApiKey": "synthetic-key",
+        "risunestGoogleSearchEngineId": "synthetic-engine"
+      },
+      "replies": [],
+      "ops": [
+        {
+          "op": "connect"
+        },
+        {
+          "op": "callTool",
+          "name": "google_search",
+          "args": {
+            "query": 0
+          }
+        }
+      ]
+    },
+    {
+      "id": "query-false",
+      "db": {
+        "risunestGoogleSearchApiKey": "synthetic-key",
+        "risunestGoogleSearchEngineId": "synthetic-engine"
+      },
+      "replies": [],
+      "ops": [
+        {
+          "op": "connect"
+        },
+        {
+          "op": "callTool",
+          "name": "google_search",
+          "args": {
+            "query": false
+          }
+        }
+      ]
+    },
+    {
+      "id": "query-number",
+      "db": {
+        "risunestGoogleSearchApiKey": "synthetic-key",
+        "risunestGoogleSearchEngineId": "synthetic-engine"
+      },
+      "replies": [],
+      "ops": [
+        {
+          "op": "connect"
+        },
+        {
+          "op": "callTool",
+          "name": "google_search",
+          "args": {
+            "query": 7
+          },
+          "engine": "Error: "
+        }
+      ]
+    },
+    {
+      "id": "query-array",
+      "db": {
+        "risunestGoogleSearchApiKey": "synthetic-key",
+        "risunestGoogleSearchEngineId": "synthetic-engine"
+      },
+      "replies": [],
+      "ops": [
+        {
+          "op": "connect"
+        },
+        {
+          "op": "callTool",
+          "name": "google_search",
+          "args": {
+            "query": [
+              "cats"
+            ]
+          },
+          "engine": "Error: "
+        }
+      ]
+    },
+    {
+      "id": "query-object-with-trim",
+      "db": {
+        "risunestGoogleSearchApiKey": "synthetic-key",
+        "risunestGoogleSearchEngineId": "synthetic-engine"
+      },
+      "replies": [],
+      "ops": [
+        {
+          "op": "connect"
+        },
+        {
+          "op": "callTool",
+          "name": "google_search",
+          "args": {
+            "query": {
+              "trim": "x"
+            }
+          },
+          "engine": "Error: "
+        }
+      ]
+    },
+    {
+      "id": "query-untrimmed",
+      "db": {
+        "risunestGoogleSearchApiKey": "synthetic-key",
+        "risunestGoogleSearchEngineId": "synthetic-engine"
+      },
+      "replies": [
+        {
+          "status": 200,
+          "json": {
+            "kind": "customsearch#search",
+            "searchInformation": {
+              "searchTime": 0.25,
+              "formattedSearchTime": "0.25",
+              "totalResults": "0",
+              "formattedTotalResults": "1,230"
+            }
+          }
+        }
+      ],
+      "ops": [
+        {
+          "op": "connect"
+        },
+        {
+          "op": "callTool",
+          "name": "google_search",
+          "args": {
+            "query": "  big cats  "
+          }
+        }
+      ]
+    },
+    {
+      "id": "query-encoding",
+      "db": {
+        "risunestGoogleSearchApiKey": "synthetic-key",
+        "risunestGoogleSearchEngineId": "synthetic-engine"
+      },
+      "replies": [
+        {
+          "status": 200,
+          "json": {
+            "kind": "customsearch#search",
+            "searchInformation": {
+              "searchTime": 0.25,
+              "formattedSearchTime": "0.25",
+              "totalResults": "0",
+              "formattedTotalResults": "1,230"
+            }
+          }
+        }
+      ],
+      "ops": [
+        {
+          "op": "connect"
+        },
+        {
+          "op": "callTool",
+          "name": "google_search",
+          "args": {
+            "query": "a&b=c+d ~*-._ '!()\"<> café 😀 /?#%"
+          }
+        }
+      ]
+    },
+    {
+      "id": "query-isolated-surrogate",
+      "db": {
+        "risunestGoogleSearchApiKey": "synthetic-key",
+        "risunestGoogleSearchEngineId": "synthetic-engine"
+      },
+      "replies": [
+        {
+          "status": 200,
+          "json": {
+            "kind": "customsearch#search",
+            "searchInformation": {
+              "searchTime": 0.25,
+              "formattedSearchTime": "0.25",
+              "totalResults": "0",
+              "formattedTotalResults": "1,230"
+            }
+          }
+        }
+      ],
+      "ops": [
+        {
+          "op": "connect"
+        },
+        {
+          "op": "callTool",
+          "name": "google_search",
+          "args": {
+            "query": "x\ud800y\udc00"
+          }
+        }
+      ]
+    },
+    {
+      "id": "num-number",
+      "db": {
+        "risunestGoogleSearchApiKey": "synthetic-key",
+        "risunestGoogleSearchEngineId": "synthetic-engine"
+      },
+      "replies": [
+        {
+          "status": 200,
+          "json": {
+            "kind": "customsearch#search",
+            "searchInformation": {
+              "searchTime": 0.25,
+              "formattedSearchTime": "0.25",
+              "totalResults": "0",
+              "formattedTotalResults": "1,230"
+            }
+          }
+        }
+      ],
+      "ops": [
+        {
+          "op": "connect"
+        },
+        {
+          "op": "callTool",
+          "name": "google_search",
+          "args": {
+            "query": "cats",
+            "num": 5
+          }
+        }
+      ]
+    },
+    {
+      "id": "num-string",
+      "db": {
+        "risunestGoogleSearchApiKey": "synthetic-key",
+        "risunestGoogleSearchEngineId": "synthetic-engine"
+      },
+      "replies": [
+        {
+          "status": 200,
+          "json": {
+            "kind": "customsearch#search",
+            "searchInformation": {
+              "searchTime": 0.25,
+              "formattedSearchTime": "0.25",
+              "totalResults": "0",
+              "formattedTotalResults": "1,230"
+            }
+          }
+        }
+      ],
+      "ops": [
+        {
+          "op": "connect"
+        },
+        {
+          "op": "callTool",
+          "name": "google_search",
+          "args": {
+            "query": "cats",
+            "num": "7"
+          }
+        }
+      ]
+    },
+    {
+      "id": "num-fraction",
+      "db": {
+        "risunestGoogleSearchApiKey": "synthetic-key",
+        "risunestGoogleSearchEngineId": "synthetic-engine"
+      },
+      "replies": [
+        {
+          "status": 200,
+          "json": {
+            "kind": "customsearch#search",
+            "searchInformation": {
+              "searchTime": 0.25,
+              "formattedSearchTime": "0.25",
+              "totalResults": "0",
+              "formattedTotalResults": "1,230"
+            }
+          }
+        }
+      ],
+      "ops": [
+        {
+          "op": "connect"
+        },
+        {
+          "op": "callTool",
+          "name": "google_search",
+          "args": {
+            "query": "cats",
+            "num": 1.5
+          }
+        }
+      ]
+    },
+    {
+      "id": "num-large",
+      "db": {
+        "risunestGoogleSearchApiKey": "synthetic-key",
+        "risunestGoogleSearchEngineId": "synthetic-engine"
+      },
+      "replies": [
+        {
+          "status": 200,
+          "json": {
+            "kind": "customsearch#search",
+            "searchInformation": {
+              "searchTime": 0.25,
+              "formattedSearchTime": "0.25",
+              "totalResults": "0",
+              "formattedTotalResults": "1,230"
+            }
+          }
+        }
+      ],
+      "ops": [
+        {
+          "op": "connect"
+        },
+        {
+          "op": "callTool",
+          "name": "google_search",
+          "args": {
+            "query": "cats",
+            "num": 1e+21
+          }
+        }
+      ]
+    },
+    {
+      "id": "num-true",
+      "db": {
+        "risunestGoogleSearchApiKey": "synthetic-key",
+        "risunestGoogleSearchEngineId": "synthetic-engine"
+      },
+      "replies": [
+        {
+          "status": 200,
+          "json": {
+            "kind": "customsearch#search",
+            "searchInformation": {
+              "searchTime": 0.25,
+              "formattedSearchTime": "0.25",
+              "totalResults": "0",
+              "formattedTotalResults": "1,230"
+            }
+          }
+        }
+      ],
+      "ops": [
+        {
+          "op": "connect"
+        },
+        {
+          "op": "callTool",
+          "name": "google_search",
+          "args": {
+            "query": "cats",
+            "num": true
+          }
+        }
+      ]
+    },
+    {
+      "id": "num-array",
+      "db": {
+        "risunestGoogleSearchApiKey": "synthetic-key",
+        "risunestGoogleSearchEngineId": "synthetic-engine"
+      },
+      "replies": [
+        {
+          "status": 200,
+          "json": {
+            "kind": "customsearch#search",
+            "searchInformation": {
+              "searchTime": 0.25,
+              "formattedSearchTime": "0.25",
+              "totalResults": "0",
+              "formattedTotalResults": "1,230"
+            }
+          }
+        }
+      ],
+      "ops": [
+        {
+          "op": "connect"
+        },
+        {
+          "op": "callTool",
+          "name": "google_search",
+          "args": {
+            "query": "cats",
+            "num": [
+              1,
+              [
+                2,
+                null
+              ]
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "num-object",
+      "db": {
+        "risunestGoogleSearchApiKey": "synthetic-key",
+        "risunestGoogleSearchEngineId": "synthetic-engine"
+      },
+      "replies": [
+        {
+          "status": 200,
+          "json": {
+            "kind": "customsearch#search",
+            "searchInformation": {
+              "searchTime": 0.25,
+              "formattedSearchTime": "0.25",
+              "totalResults": "0",
+              "formattedTotalResults": "1,230"
+            }
+          }
+        }
+      ],
+      "ops": [
+        {
+          "op": "connect"
+        },
+        {
+          "op": "callTool",
+          "name": "google_search",
+          "args": {
+            "query": "cats",
+            "num": {}
+          }
+        }
+      ]
+    },
+    {
+      "id": "num-null",
+      "db": {
+        "risunestGoogleSearchApiKey": "synthetic-key",
+        "risunestGoogleSearchEngineId": "synthetic-engine"
+      },
+      "replies": [],
+      "ops": [
+        {
+          "op": "connect"
+        },
+        {
+          "op": "callTool",
+          "name": "google_search",
+          "args": {
+            "query": "cats",
+            "num": null
+          },
+          "engine": "Search failed: "
+        }
+      ]
+    },
+    {
+      "id": "num-own-tostring",
+      "db": {
+        "risunestGoogleSearchApiKey": "synthetic-key",
+        "risunestGoogleSearchEngineId": "synthetic-engine"
+      },
+      "replies": [],
+      "ops": [
+        {
+          "op": "connect"
+        },
+        {
+          "op": "callTool",
+          "name": "google_search",
+          "args": {
+            "query": "cats",
+            "num": {
+              "toString": "x"
+            }
+          },
+          "engine": "Search failed: "
+        }
+      ]
+    },
+    {
+      "id": "num-array-own-tostring",
+      "db": {
+        "risunestGoogleSearchApiKey": "synthetic-key",
+        "risunestGoogleSearchEngineId": "synthetic-engine"
+      },
+      "replies": [],
+      "ops": [
+        {
+          "op": "connect"
+        },
+        {
+          "op": "callTool",
+          "name": "google_search",
+          "args": {
+            "query": "cats",
+            "num": [
+              {
+                "toString": 1
+              }
+            ]
+          },
+          "engine": "Search failed: "
+        }
+      ]
+    },
+    {
+      "id": "start-number",
+      "db": {
+        "risunestGoogleSearchApiKey": "synthetic-key",
+        "risunestGoogleSearchEngineId": "synthetic-engine"
+      },
+      "replies": [
+        {
+          "status": 200,
+          "json": {
+            "kind": "customsearch#search",
+            "searchInformation": {
+              "searchTime": 0.25,
+              "formattedSearchTime": "0.25",
+              "totalResults": "1230",
+              "formattedTotalResults": "1,230"
+            },
+            "items": [
+              {
+                "kind": "customsearch#result",
+                "title": "Result 1",
+                "htmlTitle": "<b>Result</b> 1",
+                "link": "https://pages.synthetic.test/1",
+                "displayLink": "pages.synthetic.test",
+                "snippet": "Snippet 1."
+              },
+              {
+                "kind": "customsearch#result",
+                "title": "Result 2",
+                "htmlTitle": "<b>Result</b> 2",
+                "link": "https://pages.synthetic.test/2",
+                "displayLink": "pages.synthetic.test",
+                "snippet": "Snippet 2."
+              }
+            ]
+          }
+        }
+      ],
+      "ops": [
+        {
+          "op": "connect"
+        },
+        {
+          "op": "callTool",
+          "name": "google_search",
+          "args": {
+            "query": "cats",
+            "start": 3
+          }
+        }
+      ]
+    },
+    {
+      "id": "start-zero",
+      "db": {
+        "risunestGoogleSearchApiKey": "synthetic-key",
+        "risunestGoogleSearchEngineId": "synthetic-engine"
+      },
+      "replies": [
+        {
+          "status": 200,
+          "json": {
+            "kind": "customsearch#search",
+            "searchInformation": {
+              "searchTime": 0.25,
+              "formattedSearchTime": "0.25",
+              "totalResults": "1230",
+              "formattedTotalResults": "1,230"
+            },
+            "items": [
+              {
+                "kind": "customsearch#result",
+                "title": "Result 1",
+                "htmlTitle": "<b>Result</b> 1",
+                "link": "https://pages.synthetic.test/1",
+                "displayLink": "pages.synthetic.test",
+                "snippet": "Snippet 1."
+              },
+              {
+                "kind": "customsearch#result",
+                "title": "Result 2",
+                "htmlTitle": "<b>Result</b> 2",
+                "link": "https://pages.synthetic.test/2",
+                "displayLink": "pages.synthetic.test",
+                "snippet": "Snippet 2."
+              }
+            ]
+          }
+        }
+      ],
+      "ops": [
+        {
+          "op": "connect"
+        },
+        {
+          "op": "callTool",
+          "name": "google_search",
+          "args": {
+            "query": "cats",
+            "start": 0
+          }
+        }
+      ]
+    },
+    {
+      "id": "start-string",
+      "db": {
+        "risunestGoogleSearchApiKey": "synthetic-key",
+        "risunestGoogleSearchEngineId": "synthetic-engine"
+      },
+      "replies": [
+        {
+          "status": 200,
+          "json": {
+            "kind": "customsearch#search",
+            "searchInformation": {
+              "searchTime": 0.25,
+              "formattedSearchTime": "0.25",
+              "totalResults": "1230",
+              "formattedTotalResults": "1,230"
+            },
+            "items": [
+              {
+                "kind": "customsearch#result",
+                "title": "Result 1",
+                "htmlTitle": "<b>Result</b> 1",
+                "link": "https://pages.synthetic.test/1",
+                "displayLink": "pages.synthetic.test",
+                "snippet": "Snippet 1."
+              },
+              {
+                "kind": "customsearch#result",
+                "title": "Result 2",
+                "htmlTitle": "<b>Result</b> 2",
+                "link": "https://pages.synthetic.test/2",
+                "displayLink": "pages.synthetic.test",
+                "snippet": "Snippet 2."
+              }
+            ]
+          }
+        }
+      ],
+      "ops": [
+        {
+          "op": "connect"
+        },
+        {
+          "op": "callTool",
+          "name": "google_search",
+          "args": {
+            "query": "cats",
+            "start": "3"
+          }
+        }
+      ]
+    },
+    {
+      "id": "start-true",
+      "db": {
+        "risunestGoogleSearchApiKey": "synthetic-key",
+        "risunestGoogleSearchEngineId": "synthetic-engine"
+      },
+      "replies": [
+        {
+          "status": 200,
+          "json": {
+            "kind": "customsearch#search",
+            "searchInformation": {
+              "searchTime": 0.25,
+              "formattedSearchTime": "0.25",
+              "totalResults": "1230",
+              "formattedTotalResults": "1,230"
+            },
+            "items": [
+              {
+                "kind": "customsearch#result",
+                "title": "Result 1",
+                "htmlTitle": "<b>Result</b> 1",
+                "link": "https://pages.synthetic.test/1",
+                "displayLink": "pages.synthetic.test",
+                "snippet": "Snippet 1."
+              },
+              {
+                "kind": "customsearch#result",
+                "title": "Result 2",
+                "htmlTitle": "<b>Result</b> 2",
+                "link": "https://pages.synthetic.test/2",
+                "displayLink": "pages.synthetic.test",
+                "snippet": "Snippet 2."
+              }
+            ]
+          }
+        }
+      ],
+      "ops": [
+        {
+          "op": "connect"
+        },
+        {
+          "op": "callTool",
+          "name": "google_search",
+          "args": {
+            "query": "cats",
+            "start": true
+          }
+        }
+      ]
+    },
+    {
+      "id": "start-array",
+      "db": {
+        "risunestGoogleSearchApiKey": "synthetic-key",
+        "risunestGoogleSearchEngineId": "synthetic-engine"
+      },
+      "replies": [
+        {
+          "status": 200,
+          "json": {
+            "kind": "customsearch#search",
+            "searchInformation": {
+              "searchTime": 0.25,
+              "formattedSearchTime": "0.25",
+              "totalResults": "1230",
+              "formattedTotalResults": "1,230"
+            },
+            "items": [
+              {
+                "kind": "customsearch#result",
+                "title": "Result 1",
+                "htmlTitle": "<b>Result</b> 1",
+                "link": "https://pages.synthetic.test/1",
+                "displayLink": "pages.synthetic.test",
+                "snippet": "Snippet 1."
+              },
+              {
+                "kind": "customsearch#result",
+                "title": "Result 2",
+                "htmlTitle": "<b>Result</b> 2",
+                "link": "https://pages.synthetic.test/2",
+                "displayLink": "pages.synthetic.test",
+                "snippet": "Snippet 2."
+              }
+            ]
+          }
+        }
+      ],
+      "ops": [
+        {
+          "op": "connect"
+        },
+        {
+          "op": "callTool",
+          "name": "google_search",
+          "args": {
+            "query": "cats",
+            "start": [
+              2
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "start-object",
+      "db": {
+        "risunestGoogleSearchApiKey": "synthetic-key",
+        "risunestGoogleSearchEngineId": "synthetic-engine"
+      },
+      "replies": [
+        {
+          "status": 200,
+          "json": {
+            "kind": "customsearch#search",
+            "searchInformation": {
+              "searchTime": 0.25,
+              "formattedSearchTime": "0.25",
+              "totalResults": "1230",
+              "formattedTotalResults": "1,230"
+            },
+            "items": [
+              {
+                "kind": "customsearch#result",
+                "title": "Result 1",
+                "htmlTitle": "<b>Result</b> 1",
+                "link": "https://pages.synthetic.test/1",
+                "displayLink": "pages.synthetic.test",
+                "snippet": "Snippet 1."
+              }
+            ]
+          }
+        }
+      ],
+      "ops": [
+        {
+          "op": "connect"
+        },
+        {
+          "op": "callTool",
+          "name": "google_search",
+          "args": {
+            "query": "cats",
+            "start": {}
+          }
+        }
+      ]
+    },
+    {
+      "id": "start-null",
+      "db": {
+        "risunestGoogleSearchApiKey": "synthetic-key",
+        "risunestGoogleSearchEngineId": "synthetic-engine"
+      },
+      "replies": [],
+      "ops": [
+        {
+          "op": "connect"
+        },
+        {
+          "op": "callTool",
+          "name": "google_search",
+          "args": {
+            "query": "cats",
+            "start": null
+          },
+          "engine": "Search failed: "
+        }
+      ]
+    },
+    {
+      "id": "safe-off",
+      "db": {
+        "risunestGoogleSearchApiKey": "synthetic-key",
+        "risunestGoogleSearchEngineId": "synthetic-engine"
+      },
+      "replies": [
+        {
+          "status": 200,
+          "json": {
+            "kind": "customsearch#search",
+            "searchInformation": {
+              "searchTime": 0.25,
+              "formattedSearchTime": "0.25",
+              "totalResults": "0",
+              "formattedTotalResults": "1,230"
+            }
+          }
+        }
+      ],
+      "ops": [
+        {
+          "op": "connect"
+        },
+        {
+          "op": "callTool",
+          "name": "google_search",
+          "args": {
+            "query": "cats",
+            "safe": "off"
+          }
+        }
+      ]
+    },
+    {
+      "id": "safe-null",
+      "db": {
+        "risunestGoogleSearchApiKey": "synthetic-key",
+        "risunestGoogleSearchEngineId": "synthetic-engine"
+      },
+      "replies": [
+        {
+          "status": 200,
+          "json": {
+            "kind": "customsearch#search",
+            "searchInformation": {
+              "searchTime": 0.25,
+              "formattedSearchTime": "0.25",
+              "totalResults": "0",
+              "formattedTotalResults": "1,230"
+            }
+          }
+        }
+      ],
+      "ops": [
+        {
+          "op": "connect"
+        },
+        {
+          "op": "callTool",
+          "name": "google_search",
+          "args": {
+            "query": "cats",
+            "safe": null
+          }
+        }
+      ]
+    },
+    {
+      "id": "safe-zero",
+      "db": {
+        "risunestGoogleSearchApiKey": "synthetic-key",
+        "risunestGoogleSearchEngineId": "synthetic-engine"
+      },
+      "replies": [
+        {
+          "status": 200,
+          "json": {
+            "kind": "customsearch#search",
+            "searchInformation": {
+              "searchTime": 0.25,
+              "formattedSearchTime": "0.25",
+              "totalResults": "0",
+              "formattedTotalResults": "1,230"
+            }
+          }
+        }
+      ],
+      "ops": [
+        {
+          "op": "connect"
+        },
+        {
+          "op": "callTool",
+          "name": "google_search",
+          "args": {
+            "query": "cats",
+            "safe": 0
+          }
+        }
+      ]
+    },
+    {
+      "id": "safe-own-tostring",
+      "db": {
+        "risunestGoogleSearchApiKey": "synthetic-key",
+        "risunestGoogleSearchEngineId": "synthetic-engine"
+      },
+      "replies": [],
+      "ops": [
+        {
+          "op": "connect"
+        },
+        {
+          "op": "callTool",
+          "name": "google_search",
+          "args": {
+            "query": "cats",
+            "safe": {
+              "toString": "x"
+            }
+          },
+          "engine": "Search failed: "
+        }
+      ]
+    },
+    {
+      "id": "optional-all",
+      "db": {
+        "risunestGoogleSearchApiKey": "synthetic-key",
+        "risunestGoogleSearchEngineId": "synthetic-engine"
+      },
+      "replies": [
+        {
+          "status": 200,
+          "json": {
+            "kind": "customsearch#search",
+            "searchInformation": {
+              "searchTime": 0.25,
+              "formattedSearchTime": "0.25",
+              "totalResults": "0",
+              "formattedTotalResults": "1,230"
+            }
+          }
+        }
+      ],
+      "ops": [
+        {
+          "op": "connect"
+        },
+        {
+          "op": "callTool",
+          "name": "google_search",
+          "args": {
+            "language": "ko",
+            "fileType": "pdf",
+            "query": "cats",
+            "siteSearch": "pages.synthetic.test",
+            "dateRestrict": "d7"
+          }
+        }
+      ]
+    },
+    {
+      "id": "optional-falsy",
+      "db": {
+        "risunestGoogleSearchApiKey": "synthetic-key",
+        "risunestGoogleSearchEngineId": "synthetic-engine"
+      },
+      "replies": [
+        {
+          "status": 200,
+          "json": {
+            "kind": "customsearch#search",
+            "searchInformation": {
+              "searchTime": 0.25,
+              "formattedSearchTime": "0.25",
+              "totalResults": "0",
+              "formattedTotalResults": "1,230"
+            }
+          }
+        }
+      ],
+      "ops": [
+        {
+          "op": "connect"
+        },
+        {
+          "op": "callTool",
+          "name": "google_search",
+          "args": {
+            "query": "cats",
+            "dateRestrict": "",
+            "siteSearch": 0,
+            "fileType": null,
+            "language": false
+          }
+        }
+      ]
+    },
+    {
+      "id": "optional-values",
+      "db": {
+        "risunestGoogleSearchApiKey": "synthetic-key",
+        "risunestGoogleSearchEngineId": "synthetic-engine"
+      },
+      "replies": [
+        {
+          "status": 200,
+          "json": {
+            "kind": "customsearch#search",
+            "searchInformation": {
+              "searchTime": 0.25,
+              "formattedSearchTime": "0.25",
+              "totalResults": "0",
+              "formattedTotalResults": "1,230"
+            }
+          }
+        }
+      ],
+      "ops": [
+        {
+          "op": "connect"
+        },
+        {
+          "op": "callTool",
+          "name": "google_search",
+          "args": {
+            "query": "cats",
+            "dateRestrict": 5,
+            "siteSearch": [
+              "a",
+              "b"
+            ],
+            "fileType": true,
+            "language": {}
+          }
+        }
+      ]
+    },
+    {
+      "id": "optional-own-tostring",
+      "db": {
+        "risunestGoogleSearchApiKey": "synthetic-key",
+        "risunestGoogleSearchEngineId": "synthetic-engine"
+      },
+      "replies": [],
+      "ops": [
+        {
+          "op": "connect"
+        },
+        {
+          "op": "callTool",
+          "name": "google_search",
+          "args": {
+            "query": "cats",
+            "fileType": {
+              "toString": "x"
+            }
+          },
+          "engine": "Search failed: "
+        }
+      ]
+    },
+    {
+      "id": "results-two",
+      "db": {
+        "risunestGoogleSearchApiKey": "synthetic-key",
+        "risunestGoogleSearchEngineId": "synthetic-engine"
+      },
+      "replies": [
+        {
+          "status": 200,
+          "json": {
+            "kind": "customsearch#search",
+            "searchInformation": {
+              "searchTime": 0.25,
+              "formattedSearchTime": "0.25",
+              "totalResults": "1230",
+              "formattedTotalResults": "1,230"
+            },
+            "items": [
+              {
+                "kind": "customsearch#result",
+                "title": "Result 1",
+                "htmlTitle": "<b>Result</b> 1",
+                "link": "https://pages.synthetic.test/1",
+                "displayLink": "pages.synthetic.test",
+                "snippet": "Snippet 1."
+              },
+              {
+                "kind": "customsearch#result",
+                "title": "Result 2",
+                "htmlTitle": "<b>Result</b> 2",
+                "link": "https://pages.synthetic.test/2",
+                "displayLink": "pages.synthetic.test",
+                "snippet": "Snippet 2."
+              }
+            ]
+          }
+        }
+      ],
+      "ops": [
+        {
+          "op": "connect"
+        },
+        {
+          "op": "callTool",
+          "name": "google_search",
+          "args": {
+            "query": "cats"
+          }
+        }
+      ]
+    },
+    {
+      "id": "results-ten",
+      "db": {
+        "risunestGoogleSearchApiKey": "synthetic-key",
+        "risunestGoogleSearchEngineId": "synthetic-engine"
+      },
+      "replies": [
+        {
+          "status": 200,
+          "json": {
+            "kind": "customsearch#search",
+            "searchInformation": {
+              "searchTime": 0.25,
+              "formattedSearchTime": "0.25",
+              "totalResults": "1230",
+              "formattedTotalResults": "1,230"
+            },
+            "items": [
+              {
+                "kind": "customsearch#result",
+                "title": "Result 1",
+                "htmlTitle": "<b>Result</b> 1",
+                "link": "https://pages.synthetic.test/1",
+                "displayLink": "pages.synthetic.test",
+                "snippet": "Snippet 1."
+              },
+              {
+                "kind": "customsearch#result",
+                "title": "Result 2",
+                "htmlTitle": "<b>Result</b> 2",
+                "link": "https://pages.synthetic.test/2",
+                "displayLink": "pages.synthetic.test",
+                "snippet": "Snippet 2."
+              },
+              {
+                "kind": "customsearch#result",
+                "title": "Result 3",
+                "htmlTitle": "<b>Result</b> 3",
+                "link": "https://pages.synthetic.test/3",
+                "displayLink": "pages.synthetic.test",
+                "snippet": "Snippet 3."
+              },
+              {
+                "kind": "customsearch#result",
+                "title": "Result 4",
+                "htmlTitle": "<b>Result</b> 4",
+                "link": "https://pages.synthetic.test/4",
+                "displayLink": "pages.synthetic.test",
+                "snippet": "Snippet 4."
+              },
+              {
+                "kind": "customsearch#result",
+                "title": "Result 5",
+                "htmlTitle": "<b>Result</b> 5",
+                "link": "https://pages.synthetic.test/5",
+                "displayLink": "pages.synthetic.test",
+                "snippet": "Snippet 5."
+              },
+              {
+                "kind": "customsearch#result",
+                "title": "Result 6",
+                "htmlTitle": "<b>Result</b> 6",
+                "link": "https://pages.synthetic.test/6",
+                "displayLink": "pages.synthetic.test",
+                "snippet": "Snippet 6."
+              },
+              {
+                "kind": "customsearch#result",
+                "title": "Result 7",
+                "htmlTitle": "<b>Result</b> 7",
+                "link": "https://pages.synthetic.test/7",
+                "displayLink": "pages.synthetic.test",
+                "snippet": "Snippet 7."
+              },
+              {
+                "kind": "customsearch#result",
+                "title": "Result 8",
+                "htmlTitle": "<b>Result</b> 8",
+                "link": "https://pages.synthetic.test/8",
+                "displayLink": "pages.synthetic.test",
+                "snippet": "Snippet 8."
+              },
+              {
+                "kind": "customsearch#result",
+                "title": "Result 9",
+                "htmlTitle": "<b>Result</b> 9",
+                "link": "https://pages.synthetic.test/9",
+                "displayLink": "pages.synthetic.test",
+                "snippet": "Snippet 9."
+              },
+              {
+                "kind": "customsearch#result",
+                "title": "Result 10",
+                "htmlTitle": "<b>Result</b> 10",
+                "link": "https://pages.synthetic.test/10",
+                "displayLink": "pages.synthetic.test",
+                "snippet": "Snippet 10."
+              }
+            ]
+          }
+        }
+      ],
+      "ops": [
+        {
+          "op": "connect"
+        },
+        {
+          "op": "callTool",
+          "name": "google_search",
+          "args": {
+            "query": "cats",
+            "num": 10
+          }
+        }
+      ]
+    },
+    {
+      "id": "results-fallbacks",
+      "db": {
+        "risunestGoogleSearchApiKey": "synthetic-key",
+        "risunestGoogleSearchEngineId": "synthetic-engine"
+      },
+      "replies": [
+        {
+          "status": 200,
+          "json": {
+            "items": [
+              {
+                "link": "https://pages.synthetic.test/a"
+              },
+              {
+                "title": "",
+                "snippet": "",
+                "link": "b",
+                "displayLink": "d"
+              },
+              {
+                "title": 0,
+                "snippet": null,
+                "displayLink": 7
+              }
+            ]
+          }
+        }
+      ],
+      "ops": [
+        {
+          "op": "connect"
+        },
+        {
+          "op": "callTool",
+          "name": "google_search",
+          "args": {
+            "query": "cats"
+          }
+        }
+      ]
+    },
+    {
+      "id": "results-item-primitives",
+      "db": {
+        "risunestGoogleSearchApiKey": "synthetic-key",
+        "risunestGoogleSearchEngineId": "synthetic-engine"
+      },
+      "replies": [
+        {
+          "status": 200,
+          "json": {
+            "items": [
+              "text",
+              5,
+              true,
+              [
+                1
+              ],
+              {}
+            ]
+          }
+        }
+      ],
+      "ops": [
+        {
+          "op": "connect"
+        },
+        {
+          "op": "callTool",
+          "name": "google_search",
+          "args": {
+            "query": "cats"
+          }
+        }
+      ]
+    },
+    {
+      "id": "results-item-null",
+      "db": {
+        "risunestGoogleSearchApiKey": "synthetic-key",
+        "risunestGoogleSearchEngineId": "synthetic-engine"
+      },
+      "replies": [
+        {
+          "status": 200,
+          "json": {
+            "items": [
+              {
+                "kind": "customsearch#result",
+                "title": "Result 1",
+                "htmlTitle": "<b>Result</b> 1",
+                "link": "https://pages.synthetic.test/1",
+                "displayLink": "pages.synthetic.test",
+                "snippet": "Snippet 1."
+              },
+              null
+            ]
+          }
+        }
+      ],
+      "ops": [
+        {
+          "op": "connect"
+        },
+        {
+          "op": "callTool",
+          "name": "google_search",
+          "args": {
+            "query": "cats"
+          },
+          "engine": "Search failed: "
+        }
+      ]
+    },
+    {
+      "id": "results-values-copied",
+      "db": {
+        "risunestGoogleSearchApiKey": "synthetic-key",
+        "risunestGoogleSearchEngineId": "synthetic-engine"
+      },
+      "replies": [
+        {
+          "status": 200,
+          "json": {
+            "items": [
+              {
+                "title": {
+                  "nested": [
+                    1,
+                    "two",
+                    null
+                  ]
+                },
+                "link": [
+                  "x"
+                ],
+                "snippet": "café 😀 \ud800",
+                "displayLink": 1.5e+300
+              }
+            ]
+          }
+        }
+      ],
+      "ops": [
+        {
+          "op": "connect"
+        },
+        {
+          "op": "callTool",
+          "name": "google_search",
+          "args": {
+            "query": "cats"
+          }
+        }
+      ]
+    },
+    {
+      "id": "results-empty-items",
+      "db": {
+        "risunestGoogleSearchApiKey": "synthetic-key",
+        "risunestGoogleSearchEngineId": "synthetic-engine"
+      },
+      "replies": [
+        {
+          "status": 200,
+          "json": {
+            "items": []
+          }
+        }
+      ],
+      "ops": [
+        {
+          "op": "connect"
+        },
+        {
+          "op": "callTool",
+          "name": "google_search",
+          "args": {
+            "query": "cats"
+          }
+        }
+      ]
+    },
+    {
+      "id": "results-no-items",
+      "db": {
+        "risunestGoogleSearchApiKey": "synthetic-key",
+        "risunestGoogleSearchEngineId": "synthetic-engine"
+      },
+      "replies": [
+        {
+          "status": 200,
+          "json": {
+            "kind": "customsearch#search",
+            "searchInformation": {
+              "searchTime": 0.25,
+              "formattedSearchTime": "0.25",
+              "totalResults": "0",
+              "formattedTotalResults": "1,230"
+            }
+          }
+        }
+      ],
+      "ops": [
+        {
+          "op": "connect"
+        },
+        {
+          "op": "callTool",
+          "name": "google_search",
+          "args": {
+            "query": "cats"
+          }
+        }
+      ]
+    },
+    {
+      "id": "results-items-null",
+      "db": {
+        "risunestGoogleSearchApiKey": "synthetic-key",
+        "risunestGoogleSearchEngineId": "synthetic-engine"
+      },
+      "replies": [
+        {
+          "status": 200,
+          "json": {
+            "items": null
+          }
+        }
+      ],
+      "ops": [
+        {
+          "op": "connect"
+        },
+        {
+          "op": "callTool",
+          "name": "google_search",
+          "args": {
+            "query": "cats"
+          }
+        }
+      ]
+    },
+    {
+      "id": "results-items-length-zero",
+      "db": {
+        "risunestGoogleSearchApiKey": "synthetic-key",
+        "risunestGoogleSearchEngineId": "synthetic-engine"
+      },
+      "replies": [
+        {
+          "status": 200,
+          "json": {
+            "items": {
+              "length": 0
+            }
+          }
+        }
+      ],
+      "ops": [
+        {
+          "op": "connect"
+        },
+        {
+          "op": "callTool",
+          "name": "google_search",
+          "args": {
+            "query": "cats"
+          }
+        }
+      ]
+    },
+    {
+      "id": "results-items-string",
+      "db": {
+        "risunestGoogleSearchApiKey": "synthetic-key",
+        "risunestGoogleSearchEngineId": "synthetic-engine"
+      },
+      "replies": [
+        {
+          "status": 200,
+          "json": {
+            "items": "abc"
+          }
+        }
+      ],
+      "ops": [
+        {
+          "op": "connect"
+        },
+        {
+          "op": "callTool",
+          "name": "google_search",
+          "args": {
+            "query": "cats"
+          },
+          "engine": "Search failed: "
+        }
+      ]
+    },
+    {
+      "id": "results-items-object",
+      "db": {
+        "risunestGoogleSearchApiKey": "synthetic-key",
+        "risunestGoogleSearchEngineId": "synthetic-engine"
+      },
+      "replies": [
+        {
+          "status": 200,
+          "json": {
+            "items": {
+              "a": 1
+            }
+          }
+        }
+      ],
+      "ops": [
+        {
+          "op": "connect"
+        },
+        {
+          "op": "callTool",
+          "name": "google_search",
+          "args": {
+            "query": "cats"
+          },
+          "engine": "Search failed: "
+        }
+      ]
+    },
+    {
+      "id": "results-items-number",
+      "db": {
+        "risunestGoogleSearchApiKey": "synthetic-key",
+        "risunestGoogleSearchEngineId": "synthetic-engine"
+      },
+      "replies": [
+        {
+          "status": 200,
+          "json": {
+            "items": 5
+          }
+        }
+      ],
+      "ops": [
+        {
+          "op": "connect"
+        },
+        {
+          "op": "callTool",
+          "name": "google_search",
+          "args": {
+            "query": "cats"
+          },
+          "engine": "Search failed: "
+        }
+      ]
+    },
+    {
+      "id": "results-data-null",
+      "db": {
+        "risunestGoogleSearchApiKey": "synthetic-key",
+        "risunestGoogleSearchEngineId": "synthetic-engine"
+      },
+      "replies": [
+        {
+          "status": 200,
+          "text": "null"
+        }
+      ],
+      "ops": [
+        {
+          "op": "connect"
+        },
+        {
+          "op": "callTool",
+          "name": "google_search",
+          "args": {
+            "query": "cats"
+          },
+          "engine": "Search failed: "
+        }
+      ]
+    },
+    {
+      "id": "results-data-string",
+      "db": {
+        "risunestGoogleSearchApiKey": "synthetic-key",
+        "risunestGoogleSearchEngineId": "synthetic-engine"
+      },
+      "replies": [
+        {
+          "status": 200,
+          "text": "\"text\""
+        }
+      ],
+      "ops": [
+        {
+          "op": "connect"
+        },
+        {
+          "op": "callTool",
+          "name": "google_search",
+          "args": {
+            "query": "cats"
+          }
+        }
+      ]
+    },
+    {
+      "id": "results-data-array",
+      "db": {
+        "risunestGoogleSearchApiKey": "synthetic-key",
+        "risunestGoogleSearchEngineId": "synthetic-engine"
+      },
+      "replies": [
+        {
+          "status": 200,
+          "text": "[1]"
+        }
+      ],
+      "ops": [
+        {
+          "op": "connect"
+        },
+        {
+          "op": "callTool",
+          "name": "google_search",
+          "args": {
+            "query": "cats"
+          }
+        }
+      ]
+    },
+    {
+      "id": "results-not-json",
+      "db": {
+        "risunestGoogleSearchApiKey": "synthetic-key",
+        "risunestGoogleSearchEngineId": "synthetic-engine"
+      },
+      "replies": [
+        {
+          "status": 200,
+          "text": "<html>busy</html>"
+        }
+      ],
+      "ops": [
+        {
+          "op": "connect"
+        },
+        {
+          "op": "callTool",
+          "name": "google_search",
+          "args": {
+            "query": "cats"
+          },
+          "engine": "Search failed: "
+        }
+      ]
+    },
+    {
+      "id": "results-empty-body",
+      "db": {
+        "risunestGoogleSearchApiKey": "synthetic-key",
+        "risunestGoogleSearchEngineId": "synthetic-engine"
+      },
+      "replies": [
+        {
+          "status": 200,
+          "text": ""
+        }
+      ],
+      "ops": [
+        {
+          "op": "connect"
+        },
+        {
+          "op": "callTool",
+          "name": "google_search",
+          "args": {
+            "query": "cats"
+          },
+          "engine": "Search failed: "
+        }
+      ]
+    },
+    {
+      "id": "results-bom",
+      "db": {
+        "risunestGoogleSearchApiKey": "synthetic-key",
+        "risunestGoogleSearchEngineId": "synthetic-engine"
+      },
+      "replies": [
+        {
+          "status": 200,
+          "bytes": [
+            239,
+            187,
+            191,
+            123,
+            34,
+            107,
+            105,
+            110,
+            100,
+            34,
+            58,
+            34,
+            99,
+            117,
+            115,
+            116,
+            111,
+            109,
+            115,
+            101,
+            97,
+            114,
+            99,
+            104,
+            35,
+            115,
+            101,
+            97,
+            114,
+            99,
+            104,
+            34,
+            44,
+            34,
+            115,
+            101,
+            97,
+            114,
+            99,
+            104,
+            73,
+            110,
+            102,
+            111,
+            114,
+            109,
+            97,
+            116,
+            105,
+            111,
+            110,
+            34,
+            58,
+            123,
+            34,
+            115,
+            101,
+            97,
+            114,
+            99,
+            104,
+            84,
+            105,
+            109,
+            101,
+            34,
+            58,
+            48,
+            46,
+            50,
+            53,
+            44,
+            34,
+            102,
+            111,
+            114,
+            109,
+            97,
+            116,
+            116,
+            101,
+            100,
+            83,
+            101,
+            97,
+            114,
+            99,
+            104,
+            84,
+            105,
+            109,
+            101,
+            34,
+            58,
+            34,
+            48,
+            46,
+            50,
+            53,
+            34,
+            44,
+            34,
+            116,
+            111,
+            116,
+            97,
+            108,
+            82,
+            101,
+            115,
+            117,
+            108,
+            116,
+            115,
+            34,
+            58,
+            34,
+            49,
+            50,
+            51,
+            48,
+            34,
+            44,
+            34,
+            102,
+            111,
+            114,
+            109,
+            97,
+            116,
+            116,
+            101,
+            100,
+            84,
+            111,
+            116,
+            97,
+            108,
+            82,
+            101,
+            115,
+            117,
+            108,
+            116,
+            115,
+            34,
+            58,
+            34,
+            49,
+            44,
+            50,
+            51,
+            48,
+            34,
+            125,
+            44,
+            34,
+            105,
+            116,
+            101,
+            109,
+            115,
+            34,
+            58,
+            91,
+            123,
+            34,
+            107,
+            105,
+            110,
+            100,
+            34,
+            58,
+            34,
+            99,
+            117,
+            115,
+            116,
+            111,
+            109,
+            115,
+            101,
+            97,
+            114,
+            99,
+            104,
+            35,
+            114,
+            101,
+            115,
+            117,
+            108,
+            116,
+            34,
+            44,
+            34,
+            116,
+            105,
+            116,
+            108,
+            101,
+            34,
+            58,
+            34,
+            82,
+            101,
+            115,
+            117,
+            108,
+            116,
+            32,
+            49,
+            34,
+            44,
+            34,
+            104,
+            116,
+            109,
+            108,
+            84,
+            105,
+            116,
+            108,
+            101,
+            34,
+            58,
+            34,
+            60,
+            98,
+            62,
+            82,
+            101,
+            115,
+            117,
+            108,
+            116,
+            60,
+            47,
+            98,
+            62,
+            32,
+            49,
+            34,
+            44,
+            34,
+            108,
+            105,
+            110,
+            107,
+            34,
+            58,
+            34,
+            104,
+            116,
+            116,
+            112,
+            115,
+            58,
+            47,
+            47,
+            112,
+            97,
+            103,
+            101,
+            115,
+            46,
+            115,
+            121,
+            110,
+            116,
+            104,
+            101,
+            116,
+            105,
+            99,
+            46,
+            116,
+            101,
+            115,
+            116,
+            47,
+            49,
+            34,
+            44,
+            34,
+            100,
+            105,
+            115,
+            112,
+            108,
+            97,
+            121,
+            76,
+            105,
+            110,
+            107,
+            34,
+            58,
+            34,
+            112,
+            97,
+            103,
+            101,
+            115,
+            46,
+            115,
+            121,
+            110,
+            116,
+            104,
+            101,
+            116,
+            105,
+            99,
+            46,
+            116,
+            101,
+            115,
+            116,
+            34,
+            44,
+            34,
+            115,
+            110,
+            105,
+            112,
+            112,
+            101,
+            116,
+            34,
+            58,
+            34,
+            83,
+            110,
+            105,
+            112,
+            112,
+            101,
+            116,
+            32,
+            49,
+            46,
+            34,
+            125,
+            93,
+            125
+          ]
+        }
+      ],
+      "ops": [
+        {
+          "op": "connect"
+        },
+        {
+          "op": "callTool",
+          "name": "google_search",
+          "args": {
+            "query": "cats"
+          }
+        }
+      ]
+    },
+    {
+      "id": "results-search-information-falsy",
+      "db": {
+        "risunestGoogleSearchApiKey": "synthetic-key",
+        "risunestGoogleSearchEngineId": "synthetic-engine"
+      },
+      "replies": [
+        {
+          "status": 200,
+          "json": {
+            "searchInformation": {
+              "totalResults": 0,
+              "searchTime": ""
+            },
+            "items": [
+              {
+                "kind": "customsearch#result",
+                "title": "Result 1",
+                "htmlTitle": "<b>Result</b> 1",
+                "link": "https://pages.synthetic.test/1",
+                "displayLink": "pages.synthetic.test",
+                "snippet": "Snippet 1."
+              }
+            ]
+          }
+        }
+      ],
+      "ops": [
+        {
+          "op": "connect"
+        },
+        {
+          "op": "callTool",
+          "name": "google_search",
+          "args": {
+            "query": "cats"
+          }
+        }
+      ]
+    },
+    {
+      "id": "results-search-information-values",
+      "db": {
+        "risunestGoogleSearchApiKey": "synthetic-key",
+        "risunestGoogleSearchEngineId": "synthetic-engine"
+      },
+      "replies": [
+        {
+          "status": 200,
+          "json": {
+            "searchInformation": {
+              "totalResults": "0",
+              "searchTime": [
+                0.5
+              ]
+            },
+            "items": [
+              {
+                "kind": "customsearch#result",
+                "title": "Result 1",
+                "htmlTitle": "<b>Result</b> 1",
+                "link": "https://pages.synthetic.test/1",
+                "displayLink": "pages.synthetic.test",
+                "snippet": "Snippet 1."
+              }
+            ]
+          }
+        }
+      ],
+      "ops": [
+        {
+          "op": "connect"
+        },
+        {
+          "op": "callTool",
+          "name": "google_search",
+          "args": {
+            "query": "cats"
+          }
+        }
+      ]
+    },
+    {
+      "id": "results-search-information-string",
+      "db": {
+        "risunestGoogleSearchApiKey": "synthetic-key",
+        "risunestGoogleSearchEngineId": "synthetic-engine"
+      },
+      "replies": [
+        {
+          "status": 200,
+          "json": {
+            "searchInformation": "none",
+            "items": [
+              {
+                "kind": "customsearch#result",
+                "title": "Result 1",
+                "htmlTitle": "<b>Result</b> 1",
+                "link": "https://pages.synthetic.test/1",
+                "displayLink": "pages.synthetic.test",
+                "snippet": "Snippet 1."
+              }
+            ]
+          }
+        }
+      ],
+      "ops": [
+        {
+          "op": "connect"
+        },
+        {
+          "op": "callTool",
+          "name": "google_search",
+          "args": {
+            "query": "cats"
+          }
+        }
+      ]
+    },
+    {
+      "id": "results-search-information-null",
+      "db": {
+        "risunestGoogleSearchApiKey": "synthetic-key",
+        "risunestGoogleSearchEngineId": "synthetic-engine"
+      },
+      "replies": [
+        {
+          "status": 200,
+          "json": {
+            "searchInformation": null,
+            "items": [
+              {
+                "kind": "customsearch#result",
+                "title": "Result 1",
+                "htmlTitle": "<b>Result</b> 1",
+                "link": "https://pages.synthetic.test/1",
+                "displayLink": "pages.synthetic.test",
+                "snippet": "Snippet 1."
+              }
+            ]
+          }
+        }
+      ],
+      "ops": [
+        {
+          "op": "connect"
+        },
+        {
+          "op": "callTool",
+          "name": "google_search",
+          "args": {
+            "query": "cats"
+          }
+        }
+      ]
+    },
+    {
+      "id": "results-status-201",
+      "db": {
+        "risunestGoogleSearchApiKey": "synthetic-key",
+        "risunestGoogleSearchEngineId": "synthetic-engine"
+      },
+      "replies": [
+        {
+          "status": 201,
+          "json": {
+            "kind": "customsearch#search",
+            "searchInformation": {
+              "searchTime": 0.25,
+              "formattedSearchTime": "0.25",
+              "totalResults": "1230",
+              "formattedTotalResults": "1,230"
+            },
+            "items": [
+              {
+                "kind": "customsearch#result",
+                "title": "Result 1",
+                "htmlTitle": "<b>Result</b> 1",
+                "link": "https://pages.synthetic.test/1",
+                "displayLink": "pages.synthetic.test",
+                "snippet": "Snippet 1."
+              }
+            ]
+          }
+        }
+      ],
+      "ops": [
+        {
+          "op": "connect"
+        },
+        {
+          "op": "callTool",
+          "name": "google_search",
+          "args": {
+            "query": "cats"
+          }
+        }
+      ]
+    },
+    {
+      "id": "api-error-text",
+      "db": {
+        "risunestGoogleSearchApiKey": "synthetic-key",
+        "risunestGoogleSearchEngineId": "synthetic-engine"
+      },
+      "replies": [
+        {
+          "status": 403,
+          "text": "Forbidden: the key is not valid."
+        }
+      ],
+      "ops": [
+        {
+          "op": "connect"
+        },
+        {
+          "op": "callTool",
+          "name": "google_search",
+          "args": {
+            "query": "cats"
+          }
+        }
+      ]
+    },
+    {
+      "id": "api-error-json",
+      "db": {
+        "risunestGoogleSearchApiKey": "synthetic-key",
+        "risunestGoogleSearchEngineId": "synthetic-engine"
+      },
+      "replies": [
+        {
+          "status": 429,
+          "json": {
+            "error": {
+              "code": 429,
+              "message": "Quota exceeded."
+            }
+          }
+        }
+      ],
+      "ops": [
+        {
+          "op": "connect"
+        },
+        {
+          "op": "callTool",
+          "name": "google_search",
+          "args": {
+            "query": "cats"
+          }
+        }
+      ]
+    },
+    {
+      "id": "api-error-bytes",
+      "db": {
+        "risunestGoogleSearchApiKey": "synthetic-key",
+        "risunestGoogleSearchEngineId": "synthetic-engine"
+      },
+      "replies": [
+        {
+          "status": 500,
+          "bytes": [
+            239,
+            187,
+            191,
+            97,
+            255,
+            98,
+            226,
+            130
+          ]
+        }
+      ],
+      "ops": [
+        {
+          "op": "connect"
+        },
+        {
+          "op": "callTool",
+          "name": "google_search",
+          "args": {
+            "query": "cats"
+          }
+        }
+      ]
+    },
+    {
+      "id": "api-error-empty",
+      "db": {
+        "risunestGoogleSearchApiKey": "synthetic-key",
+        "risunestGoogleSearchEngineId": "synthetic-engine"
+      },
+      "replies": [
+        {
+          "status": 404,
+          "text": ""
+        }
+      ],
+      "ops": [
+        {
+          "op": "connect"
+        },
+        {
+          "op": "callTool",
+          "name": "google_search",
+          "args": {
+            "query": "cats"
+          }
+        }
+      ]
+    },
+    {
+      "id": "api-error-300",
+      "db": {
+        "risunestGoogleSearchApiKey": "synthetic-key",
+        "risunestGoogleSearchEngineId": "synthetic-engine"
+      },
+      "replies": [
+        {
+          "status": 300,
+          "text": "Choices"
+        }
+      ],
+      "ops": [
+        {
+          "op": "connect"
+        },
+        {
+          "op": "callTool",
+          "name": "google_search",
+          "args": {
+            "query": "cats"
+          }
+        }
+      ]
+    },
+    {
+      "id": "transport-error",
+      "db": {
+        "risunestGoogleSearchApiKey": "synthetic-key",
+        "risunestGoogleSearchEngineId": "synthetic-engine"
+      },
+      "replies": [
+        {
+          "throws": "fetch failed"
+        }
+      ],
+      "ops": [
+        {
+          "op": "connect"
+        },
+        {
+          "op": "callTool",
+          "name": "google_search",
+          "args": {
+            "query": "cats"
+          }
+        }
+      ]
+    },
+    {
+      "id": "transport-error-empty-message",
+      "db": {
+        "risunestGoogleSearchApiKey": "synthetic-key",
+        "risunestGoogleSearchEngineId": "synthetic-engine"
+      },
+      "replies": [
+        {
+          "throws": ""
+        }
+      ],
+      "ops": [
+        {
+          "op": "connect"
+        },
+        {
+          "op": "callTool",
+          "name": "google_search",
+          "args": {
+            "query": "cats"
+          }
+        }
+      ]
+    },
+    {
+      "id": "transport-rejection",
+      "db": {
+        "risunestGoogleSearchApiKey": "synthetic-key",
+        "risunestGoogleSearchEngineId": "synthetic-engine"
+      },
+      "replies": [
+        {
+          "rejects": "error sending request for url"
+        }
+      ],
+      "ops": [
+        {
+          "op": "connect"
+        },
+        {
+          "op": "callTool",
+          "name": "google_search",
+          "args": {
+            "query": "cats"
+          }
+        }
+      ]
+    },
+    {
+      "id": "transport-rejection-error-like",
+      "db": {
+        "risunestGoogleSearchApiKey": "synthetic-key",
+        "risunestGoogleSearchEngineId": "synthetic-engine"
+      },
+      "replies": [
+        {
+          "rejects": "error: connection refused"
+        }
+      ],
+      "ops": [
+        {
+          "op": "connect"
+        },
+        {
+          "op": "callTool",
+          "name": "google_search",
+          "args": {
+            "query": "cats"
+          }
+        }
+      ]
+    },
+    {
+      "id": "image-results",
+      "db": {
+        "risunestGoogleSearchApiKey": "synthetic-key",
+        "risunestGoogleSearchEngineId": "synthetic-engine"
+      },
+      "replies": [
+        {
+          "status": 200,
+          "json": {
+            "kind": "customsearch#search",
+            "searchInformation": {
+              "searchTime": 0.25,
+              "formattedSearchTime": "0.25",
+              "totalResults": "1230",
+              "formattedTotalResults": "1,230"
+            },
+            "items": [
+              {
+                "title": "Image 1",
+                "link": "https://images.synthetic.test/1.png",
+                "displayLink": "images.synthetic.test",
+                "snippet": "Image snippet 1.",
+                "mime": "image/png",
+                "image": {
+                  "contextLink": "https://pages.synthetic.test/gallery/1",
+                  "height": 481,
+                  "width": 641,
+                  "byteSize": 1000,
+                  "thumbnailLink": "https://thumbs.synthetic.test/1.jpg",
+                  "thumbnailHeight": 96,
+                  "thumbnailWidth": 128
+                }
+              },
+              {
+                "title": "Image 2",
+                "link": "https://images.synthetic.test/2.png",
+                "displayLink": "images.synthetic.test",
+                "snippet": "Image snippet 2.",
+                "mime": "image/png",
+                "image": {
+                  "contextLink": "https://pages.synthetic.test/gallery/2",
+                  "height": 482,
+                  "width": 642,
+                  "byteSize": 2000,
+                  "thumbnailLink": "https://thumbs.synthetic.test/2.jpg",
+                  "thumbnailHeight": 96,
+                  "thumbnailWidth": 128
+                }
+              }
+            ]
+          }
+        }
+      ],
+      "ops": [
+        {
+          "op": "connect"
+        },
+        {
+          "op": "callTool",
+          "name": "google_search_images",
+          "args": {
+            "query": "sunset",
+            "num": 2,
+            "imageSize": "large",
+            "imageType": "photo",
+            "imageColorType": "color",
+            "safe": "off"
+          }
+        }
+      ]
+    },
+    {
+      "id": "image-defaults",
+      "db": {
+        "risunestGoogleSearchApiKey": "synthetic-key",
+        "risunestGoogleSearchEngineId": "synthetic-engine"
+      },
+      "replies": [
+        {
+          "status": 200,
+          "json": {
+            "kind": "customsearch#search",
+            "searchInformation": {
+              "searchTime": 0.25,
+              "formattedSearchTime": "0.25",
+              "totalResults": "1230",
+              "formattedTotalResults": "1,230"
+            },
+            "items": [
+              {
+                "title": "Image 1",
+                "link": "https://images.synthetic.test/1.png",
+                "displayLink": "images.synthetic.test",
+                "snippet": "Image snippet 1.",
+                "mime": "image/png",
+                "image": {
+                  "contextLink": "https://pages.synthetic.test/gallery/1",
+                  "height": 481,
+                  "width": 641,
+                  "byteSize": 1000,
+                  "thumbnailLink": "https://thumbs.synthetic.test/1.jpg",
+                  "thumbnailHeight": 96,
+                  "thumbnailWidth": 128
+                }
+              }
+            ]
+          }
+        }
+      ],
+      "ops": [
+        {
+          "op": "connect"
+        },
+        {
+          "op": "callTool",
+          "name": "google_search_images",
+          "args": {
+            "query": "moon"
+          }
+        }
+      ]
+    },
+    {
+      "id": "image-optional-falsy",
+      "db": {
+        "risunestGoogleSearchApiKey": "synthetic-key",
+        "risunestGoogleSearchEngineId": "synthetic-engine"
+      },
+      "replies": [
+        {
+          "status": 200,
+          "json": {
+            "kind": "customsearch#search",
+            "searchInformation": {
+              "searchTime": 0.25,
+              "formattedSearchTime": "0.25",
+              "totalResults": "0",
+              "formattedTotalResults": "1,230"
+            }
+          }
+        }
+      ],
+      "ops": [
+        {
+          "op": "connect"
+        },
+        {
+          "op": "callTool",
+          "name": "google_search_images",
+          "args": {
+            "query": "moon",
+            "imageSize": "",
+            "imageType": null,
+            "imageColorType": 0
+          }
+        }
+      ]
+    },
+    {
+      "id": "image-optional-values",
+      "db": {
+        "risunestGoogleSearchApiKey": "synthetic-key",
+        "risunestGoogleSearchEngineId": "synthetic-engine"
+      },
+      "replies": [
+        {
+          "status": 200,
+          "json": {
+            "kind": "customsearch#search",
+            "searchInformation": {
+              "searchTime": 0.25,
+              "formattedSearchTime": "0.25",
+              "totalResults": "1230",
+              "formattedTotalResults": "1,230"
+            },
+            "items": [
+              {
+                "title": "Image 1",
+                "link": "https://images.synthetic.test/1.png",
+                "displayLink": "images.synthetic.test",
+                "snippet": "Image snippet 1.",
+                "mime": "image/png",
+                "image": {
+                  "contextLink": "https://pages.synthetic.test/gallery/1",
+                  "height": 481,
+                  "width": 641,
+                  "byteSize": 1000,
+                  "thumbnailLink": "https://thumbs.synthetic.test/1.jpg",
+                  "thumbnailHeight": 96,
+                  "thumbnailWidth": 128
+                }
+              },
+              {
+                "title": "Image 2",
+                "link": "https://images.synthetic.test/2.png",
+                "displayLink": "images.synthetic.test",
+                "snippet": "Image snippet 2.",
+                "mime": "image/png",
+                "image": {
+                  "contextLink": "https://pages.synthetic.test/gallery/2",
+                  "height": 482,
+                  "width": 642,
+                  "byteSize": 2000,
+                  "thumbnailLink": "https://thumbs.synthetic.test/2.jpg",
+                  "thumbnailHeight": 96,
+                  "thumbnailWidth": 128
+                }
+              }
+            ]
+          }
+        }
+      ],
+      "ops": [
+        {
+          "op": "connect"
+        },
+        {
+          "op": "callTool",
+          "name": "google_search_images",
+          "args": {
+            "query": "moon",
+            "imageSize": 5,
+            "imageType": [
+              "a"
+            ],
+            "imageColorType": true,
+            "start": "2"
+          }
+        }
+      ]
+    },
+    {
+      "id": "image-fields-missing",
+      "db": {
+        "risunestGoogleSearchApiKey": "synthetic-key",
+        "risunestGoogleSearchEngineId": "synthetic-engine"
+      },
+      "replies": [
+        {
+          "status": 200,
+          "json": {
+            "items": [
+              {
+                "title": "t"
+              },
+              {
+                "image": null
+              },
+              {
+                "image": "x"
+              },
+              {
+                "image": {
+                  "width": 0,
+                  "byteSize": null
+                }
+              },
+              "text"
+            ]
+          }
+        }
+      ],
+      "ops": [
+        {
+          "op": "connect"
+        },
+        {
+          "op": "callTool",
+          "name": "google_search_images",
+          "args": {
+            "query": "moon"
+          }
+        }
+      ]
+    },
+    {
+      "id": "image-no-results",
+      "db": {
+        "risunestGoogleSearchApiKey": "synthetic-key",
+        "risunestGoogleSearchEngineId": "synthetic-engine"
+      },
+      "replies": [
+        {
+          "status": 200,
+          "json": {
+            "kind": "customsearch#search",
+            "searchInformation": {
+              "searchTime": 0.25,
+              "formattedSearchTime": "0.25",
+              "totalResults": "0",
+              "formattedTotalResults": "1,230"
+            }
+          }
+        }
+      ],
+      "ops": [
+        {
+          "op": "connect"
+        },
+        {
+          "op": "callTool",
+          "name": "google_search_images",
+          "args": {
+            "query": "  moon  "
+          }
+        }
+      ]
+    },
+    {
+      "id": "image-api-error",
+      "db": {
+        "risunestGoogleSearchApiKey": "synthetic-key",
+        "risunestGoogleSearchEngineId": "synthetic-engine"
+      },
+      "replies": [
+        {
+          "status": 500,
+          "text": "Backend error"
+        }
+      ],
+      "ops": [
+        {
+          "op": "connect"
+        },
+        {
+          "op": "callTool",
+          "name": "google_search_images",
+          "args": {
+            "query": "moon"
+          }
+        }
+      ]
+    },
+    {
+      "id": "image-transport-error",
+      "db": {
+        "risunestGoogleSearchApiKey": "synthetic-key",
+        "risunestGoogleSearchEngineId": "synthetic-engine"
+      },
+      "replies": [
+        {
+          "throws": "fetch failed"
+        }
+      ],
+      "ops": [
+        {
+          "op": "connect"
+        },
+        {
+          "op": "callTool",
+          "name": "google_search_images",
+          "args": {
+            "query": "moon"
+          }
+        }
+      ]
+    },
+    {
+      "id": "image-transport-rejection",
+      "db": {
+        "risunestGoogleSearchApiKey": "synthetic-key",
+        "risunestGoogleSearchEngineId": "synthetic-engine"
+      },
+      "replies": [
+        {
+          "rejects": "error sending request for url"
+        }
+      ],
+      "ops": [
+        {
+          "op": "connect"
+        },
+        {
+          "op": "callTool",
+          "name": "google_search_images",
+          "args": {
+            "query": "moon"
+          }
+        }
+      ]
+    },
+    {
+      "id": "image-item-null",
+      "db": {
+        "risunestGoogleSearchApiKey": "synthetic-key",
+        "risunestGoogleSearchEngineId": "synthetic-engine"
+      },
+      "replies": [
+        {
+          "status": 200,
+          "json": {
+            "items": [
+              null
+            ]
+          }
+        }
+      ],
+      "ops": [
+        {
+          "op": "connect"
+        },
+        {
+          "op": "callTool",
+          "name": "google_search_images",
+          "args": {
+            "query": "moon"
+          },
+          "engine": "Image search failed: "
+        }
+      ]
+    },
+    {
+      "id": "image-num-null",
+      "db": {
+        "risunestGoogleSearchApiKey": "synthetic-key",
+        "risunestGoogleSearchEngineId": "synthetic-engine"
+      },
+      "replies": [],
+      "ops": [
+        {
+          "op": "connect"
+        },
+        {
+          "op": "callTool",
+          "name": "google_search_images",
+          "args": {
+            "query": "moon",
+            "num": null
+          },
+          "engine": "Image search failed: "
+        }
+      ]
+    },
+    {
+      "id": "image-query-empty",
+      "db": {
+        "risunestGoogleSearchApiKey": "synthetic-key",
+        "risunestGoogleSearchEngineId": "synthetic-engine"
+      },
+      "replies": [],
+      "ops": [
+        {
+          "op": "connect"
+        },
+        {
+          "op": "callTool",
+          "name": "google_search_images",
+          "args": {
+            "query": ""
+          }
+        }
+      ]
+    },
+    {
+      "id": "image-args-null",
+      "db": {
+        "risunestGoogleSearchApiKey": "synthetic-key",
+        "risunestGoogleSearchEngineId": "synthetic-engine"
+      },
+      "replies": [],
+      "ops": [
+        {
+          "op": "connect"
+        },
+        {
+          "op": "callTool",
+          "name": "google_search_images",
+          "args": null,
+          "engine": "Error: "
+        }
+      ]
+    }
+  ]
+}

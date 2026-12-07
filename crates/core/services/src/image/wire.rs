@@ -3,8 +3,7 @@
 
 use crate::exchange::{HttpNeed, Need, Reply, ServiceError, Transport};
 use crate::js::{json_string, lossy, response_json, thrown, to_string, units, utf16, Fault, Held, Js, Units};
-use crate::translation::header_value;
-use crate::url::{href, Href, Unmodeled};
+use crate::translation::{fetch_url, header_value, FetchUrl};
 use risunest_ir::num::{to_int32, to_number};
 use risunest_ir::provider::{HttpMethod, HttpRequestSpec, ResponseKind};
 use risunest_ir::rng::Rng;
@@ -23,34 +22,30 @@ pub(super) struct Fetched {
 pub(super) enum Request {
     Need(Need),
     Failed(Units),
-    /// A URL form the URL model does not serialize.
-    Unmodeled,
 }
 
 /// `globalFetch(url, { body, headers })` on Tauri: a `POST` of `JSON.stringify(body)` through the HTTP plugin, or the
 /// WebView's `fetch` when `usePlainFetch` is set, with `Content-Type: application/json` first and the given headers
 /// over it. A URL `new URL` rejects, credentials or a header value `new Request` rejects, and a scheme `fetch` refuses
 /// end in a failed result.
-pub(super) fn global_fetch(url: &str, headers: &[(&str, Units)], body: &[u16], plain_fetch: bool) -> Request {
-    let url = match href(url) {
-        Ok(Href::Invalid) => return Request::Failed(utf16("TypeError: Invalid URL")),
-        Ok(Href::Credentials) => return Request::Failed(utf16("TypeError: URL includes credentials")),
-        Ok(Href::Scheme) => None,
-        Ok(Href::Valid(url)) => Some(url),
-        Err(Unmodeled) => return Request::Unmodeled,
+pub(super) fn global_fetch(url: &str, headers: &[(&str, Units)], body: &[u16], plain_fetch: bool, budget: &Budget) -> Result<Request, Error> {
+    let url = match fetch_url(url, budget)? {
+        FetchUrl::Failed(error) => return Ok(Request::Failed(utf16(error))),
+        FetchUrl::Refused => None,
+        FetchUrl::Send(url) => Some(url),
     };
     let mut wire: Vec<(String, String)> = vec![("Content-Type".to_owned(), "application/json".to_owned())];
     for (name, value) in headers {
-        let Some(value) = header_value(value) else { return Request::Failed(utf16("TypeError: Invalid header value")) };
+        let Some(value) = header_value(value) else { return Ok(Request::Failed(utf16("TypeError: Invalid header value"))) };
         match wire.iter_mut().find(|(existing, _)| existing == name) {
             Some(entry) => entry.1 = value,
             None => wire.push(((*name).to_owned(), value)),
         }
     }
-    let Some(url) = url else { return Request::Failed(utf16("TypeError: Unsupported URL scheme")) };
+    let Some(url) = url else { return Ok(Request::Failed(utf16("TypeError: Unsupported URL scheme"))) };
     let request = HttpRequestSpec { method: HttpMethod::Post, url, headers: wire, body: lossy(body).into_bytes(), response: ResponseKind::Buffered };
     let transport = if plain_fetch { Transport::WebView } else { Transport::Native };
-    Request::Need(Need::Http(HttpNeed { request, transport, max_response_bytes: MAX_RESPONSE_BYTES }))
+    Ok(Request::Need(Need::Http(HttpNeed { request, transport, max_response_bytes: MAX_RESPONSE_BYTES, read_body: crate::exchange::ReadBody::Always })))
 }
 
 /// The result `globalFetch` resolves to for the reply: a body that is not JSON, or a request that did not complete,
@@ -100,7 +95,7 @@ pub(super) fn form_fetch(url: &str, headers: &[(&str, Units)], entries: &[(&str,
     budget.work(body.len() + 1)?;
     wire.push(("content-type".to_owned(), format!("multipart/form-data; boundary={boundary}")));
     let request = HttpRequestSpec { method: HttpMethod::Post, url: url.to_owned(), headers: wire, body, response: ResponseKind::Buffered };
-    Ok(Need::Http(HttpNeed { request, transport: Transport::WebView, max_response_bytes: MAX_RESPONSE_BYTES }))
+    Ok(Need::Http(HttpNeed { request, transport: Transport::WebView, max_response_bytes: MAX_RESPONSE_BYTES, read_body: crate::exchange::ReadBody::Always }))
 }
 
 /// The characters Blink draws a multipart boundary from; `A` and `B` appear twice, as there.
@@ -390,6 +385,9 @@ mod tests {
     use super::{base64, boundary, global_fetch, multipart, Request};
     use crate::js::{lossy, utf16, Units};
     use risunest_ir::rng::Tape;
+    use risunest_ir::{Budget, Limits};
+    use std::sync::atomic::AtomicBool;
+    use std::sync::Arc;
 
     #[test]
     fn base64_pads_like_buffer() {
@@ -403,17 +401,17 @@ mod tests {
     // `new URL` runs first, then `new Request` checks credentials and header values, then `fetch` refuses the scheme.
     #[test]
     fn global_fetch_fails_in_the_platform_order() {
+        let b = Budget::new(Limits { max_owned_bytes: 1 << 24, max_json_bytes: 1 << 20, max_text_units: 1 << 20, max_values: 1 << 16, max_depth: 64, max_work: 1 << 30 },
+            Arc::new(AtomicBool::new(false))).unwrap();
         let invalid = [("Authorization", utf16("키"))];
-        let outcome = |url: &str, headers: &[(&str, Units)]| match global_fetch(url, headers, &[], false) {
+        let outcome = |url: &str, headers: &[(&str, Units)]| match global_fetch(url, headers, &[], false, &b).unwrap() {
             Request::Failed(message) => lossy(&message),
             Request::Need(_) => "need".to_owned(),
-            Request::Unmodeled => "unmodeled".to_owned(),
         };
         assert_eq!(outcome("not a url", &invalid), "TypeError: Invalid URL");
         assert_eq!(outcome("http://user:pass@127.0.0.1:7860/", &invalid), "TypeError: URL includes credentials");
         assert_eq!(outcome("localhost:7860/sdapi", &invalid), "TypeError: Invalid header value");
         assert_eq!(outcome("localhost:7860/sdapi", &[]), "TypeError: Unsupported URL scheme");
-        assert_eq!(outcome("http://[::1]:7860/", &invalid), "unmodeled");
         assert_eq!(outcome("http://127.0.0.1:7860/", &[]), "need");
     }
 

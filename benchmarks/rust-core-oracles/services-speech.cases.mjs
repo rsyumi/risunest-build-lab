@@ -4,8 +4,8 @@
 //
 // A `say` case calls `sayTTS(character, text)` once on a freshly loaded module, with the case's character fields over
 // `baseCharacter` and its database fields over `baseDb`. `replies` answers every request in order, whichever transport
-// sends it, translation requests included; a request `new Request` or `fetch` refuses throws instead and takes no reply.
-// A reply is `{ status, headers, json | text | bytes (base64) | throws }`. `hook` is what the one registered TTS
+// sends it, translation requests included; a request `new Request` or `fetch` refuses throws instead and takes no reply,
+// and the reply to a `data:` URL is what the data URL processor gives for it. A reply is `{ status, headers, json | text | bytes (base64) | throws }`. `hook` is what the one registered TTS
 // preprocessor returns, `assets` the stored assets by id (base64), `unset` the character fields the call's character
 // lacks, and `decode: 'fail'` makes audio decoding reject.
 // A case's `engine` names the part of its last alert that the TypeScript code writes; what follows it is text of the
@@ -254,6 +254,22 @@ function writeSay() {
     add('fish-non-ascii-text', 'fishspeech', { ...fish(), text: 'こんにちは 😀 "q"', replies: [audio('fish')] })
     add('fish-decode-fails', 'fishspeech', { ...fish(), text: 'Bad audio', decode: 'fail', replies: [audio('fish')] })
     add('fish-empty-after-prepare', 'fishspeech', { ...fish(), text: '**', replies: [audio('fish')] })
+
+    // Base URLs in forms `new URL` accepts and serializes, and ones it refuses.
+    const base = baseURL => oai({ ...custom, baseURL })
+    add('openai-url-ipv6', 'openai', { ...base('http://[::1]:8000/v1'), text: 'IPv6', replies: [audio('oai', 'audio/wav')] })
+    add('openai-url-dot-segments', 'openai', { ...base('https://tts.example.test/a/../v1/./'), text: 'Dots', replies: [audio('oai', 'audio/wav')] })
+    add('openai-url-numeric-host', 'openai', { ...base('http://0x7f.1:8000/v1'), text: 'Numeric', replies: [audio('oai', 'audio/wav')] })
+    add('openai-url-missing-slashes', 'openai', { ...base('https:tts.example.test/v1'), text: 'Slashes', replies: [audio('oai', 'audio/wav')] })
+    add('openai-url-empty-user-info', 'openai', { ...base('https://@tts.example.test/v1'), text: 'User info', replies: [audio('oai', 'audio/wav')] })
+    add('openai-url-punycode-invalid', 'openai', { ...base('https://xn--a.example.test/v1'), text: 'Label', replies: [], engine: httpError })
+    add('openai-url-host-space', 'openai', { ...base('https://tts example.test/v1'), text: 'Space', replies: [], engine: httpError })
+    add('openai-url-relative', 'openai', { ...base('/v1'), text: 'Relative', replies: [], engine: httpError })
+    add('openai-url-refused-scheme', 'openai', { ...base('localhost:8000/v1'), text: 'Scheme', replies: [], engine: httpError })
+    // The plugin reads a `data:` URL itself; the fragment keeps `/audio/speech` out of the body.
+    add('openai-url-data', 'openai', { ...base(`data:audio/mpeg;base64,${sound('data')}#`), text: 'Data', replies: [audio('data', 'audio/mpeg')] })
+    add('gpt-url-ipv6', 'gptsovits', { ...gpt({ url: 'http://[::1]:9880' }), text: 'IPv6', replies: [audio('gpt')] })
+    add('gpt-url-ipv6-auto-path', 'gptsovits', { ...gpt({ url: 'http://[::1]:9880', use_auto_path: 'yes' }), text: 'IPv6 auto', replies: [json({ message: '/srv' }), audio('gpt')] })
 
     write('say', cases, { userAgent, httpError, baseDb, baseCharacter })
     return cases.length

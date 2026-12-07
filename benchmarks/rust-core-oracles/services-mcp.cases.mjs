@@ -6,8 +6,9 @@
 // `listTools`, `callTool`, `close`), answer request `n` (numbered in the order the client sends them) with its head, a
 // body chunk (text, or base64 bytes for a chunk that splits a UTF-8 sequence), its end or a failure, fire the `n`th
 // one-second wait, answer the `n`th prompt, answer the `n`th refresh token lookup, or write one line to the stdio
-// server's standard output. Ids the client draws are numbered: the `n`th draw is `uuid(n)`. `engine` lists the
-// operations whose thrown message is text of the JavaScript engine after its error name.
+// server's standard output. The head and body of a request for a `data:` URL are what the data URL processor gives for
+// it. Ids the client draws are numbered: the `n`th draw is `uuid(n)`. `engine` lists the operations whose thrown message
+// is text of the JavaScript engine after its error name.
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -379,6 +380,8 @@ function streamable() {
             id: 'url-with-credentials-never-sends', client: { url: 'https://user:secret@mcp.synthetic.test/mcp' },
             steps: [start('c', 'connect')],
         },
+        { id: 'url-ipv6', client: { url: 'https://[::1]:8443/mcp' }, steps: connected() },
+        { id: 'url-dot-segments-and-numeric-host', client: { url: 'http://0x7f.1:8808/a/../mcp' }, steps: connected() },
     ]
 }
 
@@ -450,6 +453,15 @@ function legacy() {
                 sseHead(3), sseHead(4), chunk(3, event('/messages?session=first', 'endpoint')),
                 accepted(5), accepted(6), chunk(4, event('/messages?session=second', 'endpoint')),
                 chunk(3, `${event(result(5, serverInfo))}${event(result(4, serverInfo))}`), accepted(7), accepted(8),
+            ],
+        },
+        {
+            // The endpoint is appended to the origin, and `fetch` serializes the dot segments away.
+            id: 'legacy-endpoint-dot-segments', client: { url: LEGACY },
+            steps: [
+                start('c', 'connect'), ...legacyOpen('/a/../messages?session=abc'), accepted(3), chunk(2, event(result(3, serverInfo))), accepted(4),
+                start('l', 'listTools'), accepted(5), chunk(2, event(result(5, { tools: [echo] }))),
+                chunk(2, event({ jsonrpc: '2.0', id: 'srv-ping', method: 'ping' })), accepted(6),
             ],
         },
     ]
@@ -573,6 +585,52 @@ function oauth() {
         {
             id: 'oauth-registration-endpoint-missing', client: { url: URL_ }, engine: ['c'],
             steps: [start('c', 'connect'), unauthorized(1), { refresh: { load: 1, record: null } }, ...answerJson(2, { authorization_endpoint: 'https://auth.synthetic.test/authorize' })],
+        },
+        ...oauthUrls(),
+    ]
+}
+
+// Endpoint and stored `tokenUrl` forms: `fetch` serializes what `new URL` accepts, refuses a scheme it does not fetch
+// and reads a `data:` URL itself; the authorization URL is opened as `new URL` serializes it, whatever its scheme.
+function oauthUrls() {
+    const token = { access_token: 'token-1', refresh_token: 'refresh-1', token_type: 'Bearer' }
+    const fullFlow = found => [
+        start('c', 'connect'), unauthorized(1), ...toPrompt(found), { answer: { prompt: 1, text: 'synthetic-code' } },
+        ...helper(4), ...answerJson(5, token), ...answerJson(6, result(6, serverInfo)), accepted(7),
+    ]
+    const toToken = found => [start('c', 'connect'), unauthorized(1), ...toPrompt(found), { answer: { prompt: 1, text: 'synthetic-code' } }, ...helper(4)]
+    const toRegistration = found => [start('c', 'connect'), unauthorized(1), { refresh: { load: 1, record: null } }, ...answerJson(2, found)]
+    const stored = tokenUrl => ({ refresh: { load: 1, record: { url: URL_, clientId: 'client-1', clientSecret: 'secret-1', refreshToken: 'refresh-1', tokenUrl } } })
+    const refreshed = tokenUrl => [
+        start('c', 'connect'), unauthorized(1), stored(tokenUrl), head(2, 400, 'Bad Request', [['Content-Type', 'application/json']]),
+        ...json(2, { access_token: 'refreshed' }), ...answerJson(3, result(3, serverInfo)), accepted(4),
+    ]
+    const dataToken = `data:application/json,${JSON.stringify(token)}`
+    return [
+        { id: 'oauth-registration-endpoint-dot-segments', client: { url: URL_ }, steps: [start('c', 'connect'), unauthorized(1), ...toPrompt({ ...discovery, registration_endpoint: 'https://auth.synthetic.test/a/../register' })] },
+        { id: 'oauth-registration-endpoint-host-space', client: { url: URL_ }, engine: ['c'], steps: toRegistration({ ...discovery, registration_endpoint: 'https://auth synthetic.test/register' }) },
+        { id: 'oauth-registration-endpoint-relative', client: { url: URL_ }, engine: ['c'], steps: toRegistration({ ...discovery, registration_endpoint: '/register' }) },
+        { id: 'oauth-authorize-ipv6', client: { url: URL_ }, steps: [start('c', 'connect'), unauthorized(1), ...toPrompt({ ...discovery, authorization_endpoint: 'https://[::1]:8443/authorize' })] },
+        { id: 'oauth-authorize-javascript', client: { url: URL_ }, steps: [start('c', 'connect'), unauthorized(1), ...toPrompt({ ...discovery, authorization_endpoint: 'javascript:alert(1)' })] },
+        { id: 'oauth-authorize-custom-scheme', client: { url: URL_ }, steps: [start('c', 'connect'), unauthorized(1), ...toPrompt({ ...discovery, authorization_endpoint: 'myapp://auth/authorize' })] },
+        { id: 'oauth-authorize-credentials', client: { url: URL_ }, steps: [start('c', 'connect'), unauthorized(1), ...toPrompt({ ...discovery, authorization_endpoint: 'https://user:pw@auth.synthetic.test/authorize' })] },
+        { id: 'oauth-authorize-invalid', client: { url: URL_ }, engine: ['c'], steps: [start('c', 'connect'), unauthorized(1), ...toPrompt({ ...discovery, authorization_endpoint: 'not a url' })] },
+        { id: 'oauth-token-endpoint-dot-segment', client: { url: URL_ }, steps: fullFlow({ ...discovery, token_endpoint: 'https://auth.synthetic.test/./token' }) },
+        { id: 'oauth-token-endpoint-data', client: { url: URL_ }, steps: fullFlow({ ...discovery, token_endpoint: dataToken }) },
+        { id: 'oauth-token-endpoint-refused-scheme', client: { url: URL_ }, engine: ['c'], steps: toToken({ ...discovery, token_endpoint: 'myapp://auth/token' }) },
+        { id: 'oauth-token-endpoint-punycode-invalid', client: { url: URL_ }, engine: ['c'], steps: toToken({ ...discovery, token_endpoint: 'https://xn--a.synthetic.test/token' }) },
+        { id: 'oauth-refresh-url-missing-slashes', client: { url: URL_ }, steps: refreshed('https:auth.synthetic.test/token') },
+        { id: 'oauth-refresh-url-backslashes', client: { url: URL_ }, steps: refreshed('https:\\\\auth.synthetic.test\\token') },
+        { id: 'oauth-refresh-url-empty-user-info', client: { url: URL_ }, steps: refreshed('https://@auth.synthetic.test/token') },
+        { id: 'oauth-refresh-url-ipv6', client: { url: URL_ }, steps: refreshed('https://[::1]:8443/token') },
+        { id: 'oauth-refresh-url-non-ascii-host', client: { url: URL_ }, steps: refreshed('https://bücher.synthetic.test/token') },
+        { id: 'oauth-refresh-url-numeric-host', client: { url: URL_ }, steps: refreshed('https://0x7f.1:8443/token') },
+        { id: 'oauth-refresh-url-dot-segments', client: { url: URL_ }, steps: refreshed('https://auth.synthetic.test/a/../token') },
+        { id: 'oauth-refresh-url-non-special', client: { url: URL_ }, engine: ['c'], steps: [start('c', 'connect'), unauthorized(1), stored('myapp://auth/token')] },
+        {
+            // A `data:` answer is a `200`, after which TS starts over with discovery.
+            id: 'oauth-refresh-url-data', client: { url: URL_ },
+            steps: [start('c', 'connect'), unauthorized(1), stored(dataToken), ...answerJson(2, token), fail(3, 'fetch failed')],
         },
     ]
 }

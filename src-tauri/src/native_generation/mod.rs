@@ -11,6 +11,7 @@ pub(crate) mod cbs;
 mod scripts;
 mod lore;
 mod modules;
+mod tool_entries;
 mod rng;
 mod memory;
 mod triggers;
@@ -40,4 +41,3 @@ mod sub_request_tests;
 pub(crate) mod commands;
 #[cfg(test)]
 mod commands_tests;
-mod trigger_similarity;

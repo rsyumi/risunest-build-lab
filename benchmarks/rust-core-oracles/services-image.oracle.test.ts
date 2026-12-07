@@ -125,10 +125,18 @@ const boundaryAlphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz01
 // request throws what the platform throws (`new Request` checks the URL's credentials and the header values; `fetch`
 // refuses a scheme it does not fetch before any network access). A multipart body is encoded by Node's `FormData`
 // encoder, which follows the same HTML algorithm as the WebView's; only its boundary differs, and the caller replaces
-// it. A request that can be made is answered from the case's replies and never fetched.
+// it. A request that can be made is answered from the case's replies and never fetched, except a `data:` URL: the
+// platform reads it itself, so Node's data URL processor reads it too, and the case's reply must be what it gives.
 const platformSource = `
 const { parentPort } = require('node:worker_threads')
-const readable = new Set(['ws:', 'wss:', 'data:', 'blob:', 'file:', 'about:'])
+const readable = new Set(['ws:', 'wss:', 'blob:', 'file:', 'about:'])
+async function readData(request) {
+    try {
+        const response = await fetch(request)
+        const body = Buffer.from(await response.arrayBuffer()).toString('base64')
+        return { status: response.status, contentType: response.headers.get('content-type'), body }
+    } catch { return null }
+}
 parentPort.on('message', async ({ id, url, method, names, values, form, dataUrl }) => {
     if (dataUrl !== undefined) {
         // An image element loads a data URL as \`fetch\` does: the URL parser, then the data URL processor.
@@ -144,22 +152,28 @@ parentPort.on('message', async ({ id, url, method, names, values, form, dataUrl 
         }
         const request = new Request(url, { method, headers: names.map((name, index) => [name, values[index]]), body })
         const protocol = new URL(url).protocol
-        if (protocol !== 'http:' && protocol !== 'https:') {
+        let data
+        if (protocol === 'data:') {
+            data = await readData(request.clone())
+            if (data === null) { parentPort.postMessage({ id, harness: 'the data URL processor refuses ' + url }); return }
+        } else if (protocol !== 'http:' && protocol !== 'https:') {
             if (readable.has(protocol)) { parentPort.postMessage({ id, harness: 'a case asks for a ' + protocol + ' URL' }); return }
             await fetch(request)
             parentPort.postMessage({ id, harness: 'fetch accepted ' + protocol })
             return
         }
         const encoded = form ? { contentType: request.headers.get('content-type'), text: await request.text() } : undefined
-        parentPort.postMessage({ id, values: names.map(name => request.headers.get(name)), encoded })
+        parentPort.postMessage({ id, values: names.map(name => request.headers.get(name)), encoded, data })
     } catch (error) {
         parentPort.postMessage({ id, error: { name: error.name, message: error.message } })
     }
 })
 `
+// What the data URL processor gives for a `data:` URL: the status, the content type and the body (base64).
+type DataAnswer = { status: number; contentType: string; body: string }
 type PlatformAnswer = {
     id: number; values?: string[]; encoded?: { contentType: string; text: string }; error?: { name: string; message: string }; harness?: string
-    bytes?: Uint8Array | null
+    bytes?: Uint8Array | null; data?: DataAnswer
 }
 let platform: Worker
 const answers = new Map<number, (answer: PlatformAnswer) => void>()
@@ -401,6 +415,15 @@ describe('generateAIImage requests and responses', () => {
                     if (next === undefined) {
                         harness.push('a request found no scripted reply')
                         throw new Error('No scripted reply')
+                    }
+                    if (verdict.data !== undefined) {
+                        const body = next.base64 ?? AppBuffer.from(next.text !== undefined ? next.text : JSON.stringify(next.json ?? null)).toString('base64')
+                        const headers = Object.entries(next.headers ?? {}).map(([name, value]) => [name.toLowerCase(), value])
+                        const typed = next.headers === undefined || JSON.stringify(headers) === JSON.stringify([['content-type', verdict.data.contentType]])
+                        if (next.throws !== undefined || (next.status ?? 200) !== verdict.data.status || body !== verdict.data.body || !typed) {
+                            harness.push(`the reply to ${url} is not what the data URL processor gives`)
+                            throw new Error('Harness failure')
+                        }
                     }
                     clock.now += next.elapse ?? 0
                     if (next.throws !== undefined) throw new TypeError(next.throws)

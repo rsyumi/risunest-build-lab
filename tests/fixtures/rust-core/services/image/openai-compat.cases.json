@@ -565,6 +565,26 @@
           "throws": "fetch failed"
         }
       ]
+    },
+    {
+      "id": "compat-url-numeric-invalid",
+      "db": {
+        "sdProvider": "openai-compat",
+        "openaiCompatImage": {
+          "url": "http://256.1.1.1:8080/v1/images",
+          "key": "synthetic-compat-key",
+          "model": "synthetic-image-model",
+          "size": "1024x1024",
+          "quality": "auto"
+        }
+      },
+      "engine": "\"",
+      "call": {
+        "prompt": "a castle on a hill",
+        "neg": "blurry",
+        "returnSdData": "inlay"
+      },
+      "replies": []
     }
   ]
 }

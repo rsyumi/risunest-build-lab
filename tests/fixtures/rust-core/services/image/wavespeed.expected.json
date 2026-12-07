@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "generator": "benchmarks/rust-core-oracles/services-image.oracle.test.ts",
-  "fixtureSha256": "522b31e2cc59c05b92a972866b9d83ea84a226c2f157bb6fcc02ee9c72c56d44",
+  "fixtureSha256": "374a9e5f0b624b83e6abe45fa98366283df8fbfe4a829b6cba1190f14de3bb91",
   "tsSourceSha256": {
     "src/ts/process/stableDiff.ts": "688b299556673b31f95e196c77cd506c1431168e3d33cc137603e6a6b1d8ad66",
     "src/ts/globalApi.svelte.ts": "035a378fac987ad12c9907b57b2f97a11551e0d14b604c42943212813a23437d",
@@ -3897,6 +3897,115 @@
         "waits": [],
         "randomDraws": 0,
         "assetRead": null
+      }
+    },
+    {
+      "id": "wavespeed-model-dot-segments",
+      "result": {
+        "db": {
+          "sdProvider": "wavespeed",
+          "usePlainFetch": false,
+          "webUiUrl": "http://127.0.0.1:7860/",
+          "sdSteps": 30,
+          "sdCFG": 7,
+          "sdConfig": {
+            "width": 512,
+            "height": 512,
+            "sampler_name": "Euler a",
+            "script_name": "",
+            "denoising_strength": 0.7,
+            "enable_hr": false,
+            "hr_scale": 1.25,
+            "hr_upscaler": "Latent"
+          },
+          "openAIKey": "synthetic-openai-key",
+          "dallEQuality": "standard",
+          "stabilityModel": "sd3-large",
+          "stabllityStyle": "",
+          "falModel": "fal-ai/flux/dev",
+          "falLoraScale": 1,
+          "ImagenModel": "imagen-4.0-generate-001",
+          "ImagenImageSize": "1K",
+          "ImagenAspectRatio": "1:1",
+          "ImagenPersonGeneration": "allow_all",
+          "google": {
+            "accessToken": "synthetic-google-key",
+            "projectId": ""
+          },
+          "openaiCompatImage": {
+            "url": "https://images.example.test/v1/images/generations",
+            "key": "synthetic-compat-key",
+            "model": "synthetic-image-model",
+            "size": "1024x1024",
+            "quality": "auto"
+          },
+          "wavespeedImage": {
+            "key": "k",
+            "model": "a/../b",
+            "loras": [],
+            "reference_mode": "character",
+            "reference_image": "",
+            "reference_base64image": ""
+          }
+        },
+        "requests": [
+          {
+            "transport": "native",
+            "method": "POST",
+            "url": "https://api.wavespeed.ai/api/v3/b",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ],
+              [
+                "Authorization",
+                "Bearer k"
+              ]
+            ],
+            "body": "{\"prompt\":\"a castle on a hill\",\"images\":[\"iVBORw0KGgo=\"],\"loras\":[]}"
+          },
+          {
+            "transport": "native",
+            "method": "GET",
+            "url": "https://api.wavespeed.ai/api/v3/predictions/synthetic-task-0001/result",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ],
+              [
+                "Authorization",
+                "Bearer k"
+              ]
+            ],
+            "body": null
+          },
+          {
+            "transport": "native",
+            "method": "GET",
+            "url": "https://cdn.wavespeed.example.test/outputs/synthetic-task-0001.png",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ],
+              [
+                "Authorization",
+                "Bearer k"
+              ]
+            ],
+            "body": null
+          }
+        ],
+        "outcome": {
+          "resolved": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNgYGD4DwABBAEAwS2OUAAAAABJRU5ErkJggg=="
+        },
+        "alerts": [],
+        "emotion": null,
+        "waits": [],
+        "randomDraws": 0,
+        "assetRead": "synthetic/character.png"
       }
     }
   ]
