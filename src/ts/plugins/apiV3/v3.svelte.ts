@@ -1698,18 +1698,23 @@ const makeRisuaiAPIV3 = (
                 throw new Error("A chat is already in progress");
             }
             let appendedMessageId: string | null = null;
+            let appendedCharacter: (typeof DBState.db.characters)[number] | null = null;
+            let appendedChat: (typeof DBState.db.characters)[number]['chats'][number] | null = null;
             const rollbackAppendedMessage = () => {
-                if(!appendedMessageId) return;
+                if(!appendedMessageId || !appendedCharacter || !appendedChat) return;
                 try {
                     assertPersistentMutationAllowed(authorityEpoch);
                 } catch {
                     return;
                 }
-                // A native send publishes a new working copy, so the conversation is found again by its IDs.
-                if(!isCurrentTarget()) return;
                 const currentCharacter = DBState.db.characters[get(selectedCharID)];
-                const currentChat = currentCharacter?.chats[currentCharacter.chatPage];
-                if(!currentChat) return;
+                if(currentCharacter !== appendedCharacter){
+                    return;
+                }
+                const currentChat = currentCharacter.chats[currentCharacter.chatPage];
+                if(currentChat !== appendedChat){
+                    return;
+                }
                 const messageIndex = currentChat.message.findIndex(
                     (candidate) => candidate.chatId === appendedMessageId,
                 );
@@ -1745,6 +1750,8 @@ const makeRisuaiAPIV3 = (
                 }
                 if(message){
                     appendedMessageId = v4();
+                    appendedCharacter = char;
+                    appendedChat = chat;
                     appendCurrentConversationMessage(char, chat, activeSession, {
                         role: 'user',
                         data: message,
@@ -1754,7 +1761,7 @@ const makeRisuaiAPIV3 = (
                 }
 
                 endRun = target ? beginGenerationEndRun(target) : null;
-                const generate = () => processSendChat({ nativeIntent: 'ordinary' }, reservation);
+                const generate = () => processSendChat({}, reservation);
                 const sent = await (endRun ? endRun.capture(generate) : generate());
                 completed = sent;
                 assertPersistentMutationAllowed(authorityEpoch);

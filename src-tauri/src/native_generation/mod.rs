@@ -11,7 +11,6 @@ pub(crate) mod cbs;
 mod scripts;
 mod lore;
 mod modules;
-mod tool_entries;
 mod rng;
 mod memory;
 mod triggers;

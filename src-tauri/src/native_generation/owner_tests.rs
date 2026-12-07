@@ -44,6 +44,8 @@ mod direct_reroll;
 mod sync_bound_send_oracle;
 #[path = "plugin_editprocess_owner_tests.rs"]
 mod plugin_editprocess;
+#[path = "plugin_editoutput_owner_tests.rs"]
+mod plugin_editoutput;
 
 mod loopback {
     use std::{collections::VecDeque, sync::{Arc, Mutex}, time::Duration};
@@ -2069,6 +2071,31 @@ async fn buffered_anthropic_reserved_send_matches_the_typescript_request_oracle(
             database["botPresets"][0]["promptTemplate"] = template;
         }
         let mut harness = setup_database(database);
+        // A setting the route does not serve refuses the reservation; a request the builder cannot form fails the send
+        // when the owner dispatches it. Neither sends a request.
+        let (refusal, unbuilt) = match id {
+            "cache-card-one-hour" | "automatic-cache-one-hour" => (Some("promptCache"), None),
+            "adaptive-opus" | "budget-thinking" => (None, Some("thinking")),
+            "cache-card" | "automatic-cache" => (None, Some("promptCache")),
+            _ => (None, None),
+        };
+        if let Some(name) = refusal {
+            let actual = service::reserve_ollama(&mut harness.store, &harness.intent);
+            assert!(matches!(actual, Err(GenerationError::Preparation(PreparationError::Unsupported(actual))) if actual == name), "{id}");
+            assert!(service::active_generations(&harness.store).unwrap().is_empty(), "{id}");
+            assert!(server.requests().is_empty(), "{id}");
+            continue;
+        }
+        if let Some(name) = unbuilt {
+            let mut ready = harness.ready().await;
+            let ticket = ready.ticket().clone();
+            if !proxy { ready.set_anthropic_test_url(format!("{}/v1/messages", server.origin)); }
+            let execution = finish(harness.execute(ready)).await;
+            assert_eq!(phase(&execution), Phase::Failed, "{id}");
+            assert_eq!(harness.evidence(&ticket).failure, failure("unsupported", Some(name), Some("request")), "{id}");
+            assert!(server.requests().is_empty(), "{id}");
+            continue;
+        }
 
         let key = match definition["credential"].as_str() {
             Some("missing") => "undefined",
@@ -2142,6 +2169,7 @@ async fn a_request_the_provider_cannot_build_fails_at_dispatch_without_a_request
         ("custom header value", custom(json!([["header::x-trace","first\nsecond"]]), &fixture), failure("type", Some("header-value"), Some("request"))),
         ("custom header size", custom(json!([["header::x-trace", "a".repeat(64 * 1024)]]), &fixture), failure("limit", Some("request-header-bytes"), None)),
         ("custom max tokens", custom(json!([["max_tokens", "json::{}"]]), &fixture), unsupported("max-tokens-form")),
+        ("custom thinking", custom(json!([["thinking.type","adaptive"]]), &fixture), unsupported("thinking")),
         ("custom streaming", custom(json!([["stream","true"]]), &fixture), unsupported("useStreaming")),
         ("custom tools", custom(json!([["tools", r#"json::[{"name":"synthetic"}]"#]]), &fixture), unsupported("tools")),
         ("custom url", custom(json!([]), &format!("{userinfo}/")), unsupported("url-form")),

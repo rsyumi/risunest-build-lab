@@ -2272,7 +2272,7 @@ pub(crate) mod tests {
     #[test]
     fn captured_modules_admit_only_supported_contributions_before_lore() {
         use risunest_records::modules::ModuleSources;
-        for contribution in [r#""trigger":[{}]"#, r#""assets":[["name","path","ext"]]"#, r#""mcp":{"url":5}"#] {
+        for contribution in [r#""trigger":[{}]"#, r#""assets":[["name","path","ext"]]"#, r#""mcp":{"url":"https://example.invalid"}"#] {
             let (mut replay, budget) = base_replay(|_, _, _| {});
             set(&mut replay.input.root, "modules", &format!(r#"[{{"id":"selected",{contribution}}}]"#), &budget);
             set(&mut replay.input.character, "modules", r#"["selected"]"#, &budget);
@@ -2284,8 +2284,7 @@ pub(crate) mod tests {
             assert!(matches!(machine.start(&budget).unwrap(), Step::Done(PromptOutcome::Failed { reason: PromptFailure::Unsupported(name), effects }) if name == "modules" && effects.is_empty()));
         }
         let (mut replay, budget) = base_replay(|_, _, _| {});
-        // The app classifies a text MCP URL by tool kind before the machine runs.
-        set(&mut replay.input.root, "modules", r#"[{"id":7,"trigger":{},"assets":true,"customModuleToggle":"toggle=Toggle","mcp":{"url":"https://example.invalid"},"cjs":"unused","lowLevelAccess":true,"hideIcon":true,"backgroundEmbedding":"unused","regex":"excluded"}]"#, &budget);
+        set(&mut replay.input.root, "modules", r#"[{"id":7,"trigger":{},"assets":true,"customModuleToggle":"toggle=Toggle","mcp":{},"cjs":"unused","lowLevelAccess":true,"hideIcon":true,"backgroundEmbedding":"unused","regex":"excluded"}]"#, &budget);
         set(&mut replay.input.character, "modules", "[7]", &budget);
         let sources = ModuleSources::for_conversation(&replay.input.root, &replay.input.character, &replay.input.conversation, &budget).unwrap();
         let modules = SelectedModules::capture(&sources, None, &budget).unwrap();

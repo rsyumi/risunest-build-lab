@@ -93,7 +93,6 @@ import { pluginV2 } from '../../src/ts/plugins/plugins.svelte'
 import { sendChat } from '../../src/ts/process/index.svelte'
 import { resetScriptCache } from '../../src/ts/process/scripts'
 import { isGenerationReserved, reserveGeneration } from '../../src/ts/process/generationState'
-import { precomputedResponseVariants } from '../../src/ts/responseVariants'
 
 type RecordValue = Record<string, unknown>
 type Reply = { value: string } | { suffix: string } | { null: true } | { undefined: true } | { throw: string }
@@ -111,11 +110,9 @@ type Case = {
 type OllamaCase = { id: string; oracleScope: 'provider-envelope' | 'owner-output'; content: unknown; thinking?: string; continue?: boolean }
 type Base = { root: RecordValue; preset: RecordValue; character: RecordValue; conversation: RecordValue; messages: unknown[] }
 type HookCall = { hook: number; data: string; reply: { value: string } | { null: true } | { undefined: true } | { throw: string } }
-type VariantCase = { id: string; message: RecordValue; values: string[] }
 
 const now = 1767225600000
 const applicationSet = readOracleCases<Case>('response', 'application')
-const variantSet = readOracleCases<VariantCase>('response', 'variants')
 const writeOllamaOnly = process.env.RISUNEST_OLLAMA_RESPONSE_ORACLE_WRITE === '1'
 if (writeOllamaOnly && process.env.RUST_CORE_ORACLE_WRITE === '1') throw new Error('Ollama-only response capture requires RUST_CORE_ORACLE_WRITE unset')
 // Fixtures read in place may carry CRLF in a checkout, so their hashes cover LF-normalized text.
@@ -317,18 +314,3 @@ it('records applyGenerationResponse for synthetic replies through real sendChat'
     }
     expect(settleOracle(ollamaSet, ollama, { generator: import.meta.url, tsSources, write: writeOllamaOnly || undefined })).toMatch(/written|matched/)
 }, 600000)
-
-it('records precomputedResponseVariants for synthetic stored messages', () => {
-    type Message = Parameters<typeof precomputedResponseVariants>[0]
-    const results = variantSet.cases.map(({ message, values }) => {
-        try {
-            return { result: precomputedResponseVariants(json(message) as unknown as Message, values) }
-        } catch (error) {
-            return { error: error instanceof Error ? `${error.name}: ${error.message}` : String(error) }
-        }
-    })
-    expect(settleOracle(variantSet, results, {
-        generator: import.meta.url, tsSources: ['src/ts/responseVariants.ts', 'src/ts/safeStructuredClone.ts'],
-        write: writeOllamaOnly ? false : undefined,
-    })).toMatch(/written|matched/)
-})

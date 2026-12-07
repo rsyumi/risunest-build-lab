@@ -16,7 +16,7 @@ async fn live_openrouter_send_matches_fresh_typescript_oracle() {
     let cases = oracle["cases"].as_array().unwrap();
     assert_eq!(
         cases.iter().map(|case| case["id"].as_str().unwrap()).collect::<Vec<_>>(),
-        ["selected-buffered", "auto-stream", "bound-stop", "instruct-fallback", "free-fallback", "glm5-tokenizer-buffered"],
+        ["selected-buffered", "auto-stream", "bound-stop", "instruct-fallback", "free-fallback"],
     );
     for case in cases {
         let id = case["id"].as_str().unwrap();

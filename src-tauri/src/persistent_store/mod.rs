@@ -2233,7 +2233,6 @@ impl PersistentStore {
         self.commit_holding_inner(commit, None, None, hold)
     }
 
-    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn commit_holding_checked<G>(
         &mut self,
         commit: &WorkingSetCommit,

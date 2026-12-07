@@ -31,7 +31,7 @@
 //! HTTP client is the host's (see [`Action::Send`]).
 
 mod client;
-pub(crate) mod oauth;
+mod oauth;
 mod runtime;
 #[cfg(test)]
 mod contract;
