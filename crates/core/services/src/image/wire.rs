@@ -50,7 +50,7 @@ pub(super) fn global_fetch(url: &str, headers: &[(&str, Units)], body: &[u16], p
     let Some(url) = url else { return Request::Failed(utf16("TypeError: Unsupported URL scheme")) };
     let request = HttpRequestSpec { method: HttpMethod::Post, url, headers: wire, body: lossy(body).into_bytes(), response: ResponseKind::Buffered };
     let transport = if plain_fetch { Transport::WebView } else { Transport::Native };
-    Request::Need(Need::Http(HttpNeed { request, transport, max_response_bytes: MAX_RESPONSE_BYTES }))
+    Request::Need(Need::Http(HttpNeed { request, transport, max_response_bytes: MAX_RESPONSE_BYTES, read_body: crate::exchange::ReadBody::Always, idle_timeout_ms: None }))
 }
 
 /// The result `globalFetch` resolves to for the reply: a body that is not JSON, or a request that did not complete,
@@ -100,7 +100,7 @@ pub(super) fn form_fetch(url: &str, headers: &[(&str, Units)], entries: &[(&str,
     budget.work(body.len() + 1)?;
     wire.push(("content-type".to_owned(), format!("multipart/form-data; boundary={boundary}")));
     let request = HttpRequestSpec { method: HttpMethod::Post, url: url.to_owned(), headers: wire, body, response: ResponseKind::Buffered };
-    Ok(Need::Http(HttpNeed { request, transport: Transport::WebView, max_response_bytes: MAX_RESPONSE_BYTES }))
+    Ok(Need::Http(HttpNeed { request, transport: Transport::WebView, max_response_bytes: MAX_RESPONSE_BYTES, read_body: crate::exchange::ReadBody::Always, idle_timeout_ms: None }))
 }
 
 /// The characters Blink draws a multipart boundary from; `A` and `B` appear twice, as there.

@@ -4,7 +4,7 @@
 //! A thrown message of an operation the case marks as engine text matches up to the error name.
 
 use super::{Action, Call, Client, Event, Outcome, RefreshRecord};
-use crate::exchange::{HttpNeed, Transport};
+use crate::exchange::{HttpNeed, ReadBody, Transport};
 use crate::js::{lossy, units};
 use risunest_ir::provider::{HttpMethod, HttpRequestSpec, ResponseKind};
 use risunest_ir::rng::Rng;
@@ -364,7 +364,7 @@ fn debug_output_hides_payloads() {
         body: secret.as_bytes().to_vec(), response: ResponseKind::Sse,
     };
     let actions = [
-        Action::Send { request: 1, need: HttpNeed { request, transport: Transport::Native, max_response_bytes: u64::MAX } },
+        Action::Send { request: 1, need: HttpNeed { request, transport: Transport::Native, max_response_bytes: u64::MAX, read_body: ReadBody::Always, idle_timeout_ms: Some(crate::exchange::FETCH_NATIVE_IDLE_TIMEOUT_MS) } },
         Action::OpenUrl { url: secret.into() },
         Action::Write { write: 1, bytes: secret.as_bytes().to_vec() },
         Action::Unhandled { error: text(secret, &b) },

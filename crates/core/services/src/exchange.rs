@@ -43,6 +43,23 @@ pub struct HttpNeed {
     pub transport: Transport,
     /// The largest response body the machine accepts. The host answers a longer body with [`Reply::Failed`].
     pub max_response_bytes: u64,
+    pub read_body: ReadBody,
+    /// The silence TypeScript allows before it aborts the request, from sending it to the response head and between
+    /// body chunks: [`FETCH_NATIVE_IDLE_TIMEOUT_MS`] where TS sends it with `fetchNative`, `None` where TS sets no time
+    /// rule (`globalFetch`, the WebView's `fetch`).
+    pub idle_timeout_ms: Option<u64>,
+}
+
+/// The inactivity window `fetchNative` gives a request on Tauri.
+pub const FETCH_NATIVE_IDLE_TIMEOUT_MS: u64 = 600_000;
+
+/// The responses whose body a machine reads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ReadBody {
+    Always,
+    /// Only a response with a status from 200 to 299. The host answers any other response with an empty body and
+    /// leaves its body unread, as TypeScript cancels it.
+    WhenOk,
 }
 
 /// What a machine asks of its host.

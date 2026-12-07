@@ -748,10 +748,6 @@ fn stored_record_declines_refuse_the_reservation_without_a_run() {
             "triggers"),
         (json!({"character":{"lowLevelAccess":true,"triggerscript":start(json!({"type":"v2CheckSimilarity","sourceType":"value","source":"a",
             "valueType":"value","value":"a§b","outputVar":"sim","indent":0}))}}), "triggers"),
-        // A lorebook, character, persona or global-note write needs an owner that stores it.
-        (json!({"character":{"triggerscript":start(json!({"type":"v2SetCharacterDesc","valueType":"value","value":"d","indent":0}))}}), "triggers"),
-        (json!({"character":{"globalLore":[],"triggerscript":start(json!({"type":"v2CreateLorebook","nameType":"value","name":"n","keyType":"value",
-            "key":"k","contentType":"value","content":"c","insertOrderType":"value","insertOrder":"100","indent":0}))}}), "triggers"),
         (json!({"character":{"utilityBot":true,"prebuiltAssetCommand":true}}), "prebuiltAssetCommand"),
         // An editprocess rule declines whether or not it matches.
         (json!({"character":{"customscript":[script("Synthetic", "@@repeat_back end", "")]}}), "regex.repeatBack"),
@@ -780,10 +776,6 @@ fn stored_record_declines_refuse_the_reservation_without_a_run() {
         json!({"character":{"globalLore":lore,"chaId":"character"},"messages":[{"role":"user","data":"Q.","chatId":"q","saying":"other-character","name":"Other"},
             {"role":"user","data":"R.","chatId":"r","saying":"character"}]}),
         json!({"character":{"emotionImages":[["sad","assets/sad.png"]],"customscript":[script("greeting", "@@emo happy", "")]}}),
-        // The reads of those records run.
-        json!({"character":{"globalLore":lore,"replaceGlobalNote":"n","triggerscript":[{"comment":"","type":"start","conditions":[],"effect":[
-            {"type":"v2GetCharacterDesc","outputVar":"d","indent":0}, {"type":"v2GetLorebook","targetType":"value","target":"absent","outputVar":"l","indent":0},
-            {"type":"v2GetPersonaDesc","outputVar":"p","indent":0}, {"type":"v2GetReplaceGlobalNote","outputVar":"g","indent":0}]}]}}),
     ];
     for patch in unmet {
         let (_directory, _store, _intent, snapshot) = snapshot_of(&patch);
