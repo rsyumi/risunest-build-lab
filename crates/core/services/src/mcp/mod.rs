@@ -8,7 +8,7 @@
 //! the owner starts with [`Event::Start`] ends with exactly one [`Action::Settled`] for its id, possibly much later or
 //! never: TS leaves some calls waiting forever (a server that never answers, a stream that ended without the answer,
 //! a stdio server that never sends a message without an id after the handshake), and so does the core;
-//! [`Client::pending`] names them.
+//! [`Client::pending`] names them. When the client stops ([`Stopped`]), the owner ends the calls still pending.
 //!
 //! Transports, as TS speaks them:
 //! - Streamable HTTP (2025-03-26): every message is a `POST` to the URL; a JSON answer is read whole, an event stream
@@ -34,6 +34,8 @@ mod client;
 mod oauth;
 mod runtime;
 #[cfg(test)]
+mod contract;
+#[cfg(test)]
 mod replay;
 
 use crate::exchange::{HttpNeed, ServiceError};
@@ -42,9 +44,10 @@ use risunest_ir::{Budget, Text, Value};
 
 /// A call the owner starts: one `MCPClient` method.
 pub enum Call {
-    /// `checkHandshake()`, which resolves with the server's `initialize` result. For a stdio client it is the start
-    /// `initializeMCPs` runs once the process is spawned: up to ten pings a second apart until one is answered, then
-    /// `checkHandshake()`, with a failure thrown as `Failed to initialize stdio MCP: …`; the owner starts it once.
+    /// `checkHandshake()`, which resolves with the server's `initialize` result. The first Connect of a stdio client
+    /// is the start `initializeMCPs` runs once the process is spawned: up to ten pings a second apart until one is
+    /// answered, then `checkHandshake()`, with a failure thrown as `Failed to initialize stdio MCP: …`. A later one is
+    /// `checkHandshake()` alone, as every later use of the client in TS is.
     Connect,
     /// `getToolList()`: the tools, every page of them, as the server listed them.
     ListTools,
@@ -130,6 +133,16 @@ pub enum Action {
     Unhandled { error: Text },
 }
 
+/// Why [`Client::handle`] stopped the client, with the actions the failing step produced before it, in order. The
+/// owner still applies the [`Action::Settled`], [`Action::Unhandled`] and [`Action::StoreRefresh`] among them; the
+/// others ask for work whose answer the stopped client no longer takes. [`Client::pending`] then names the calls left
+/// without a `Settled`, the one whose failure stopped the client included, and the owner rejects them.
+#[derive(Debug)]
+pub struct Stopped {
+    pub error: ServiceError,
+    pub actions: Vec<Action>,
+}
+
 /// One MCP client.
 pub struct Client {
     runtime: runtime::Runtime,
@@ -137,7 +150,8 @@ pub struct Client {
 
 impl Client {
     /// `new MCPClient(url)` for an `http:` or `https:` URL. A URL whose serialization the URL model does not cover is
-    /// declined (`mcp-url-form`); a URL `fetch` refuses is not, and fails each request as TS does.
+    /// declined here (`mcp-url-form`), before the client sends anything, so the owner can run that entry on the
+    /// TypeScript path; a URL `fetch` refuses is not, and fails each request as TS does.
     pub fn http(url: &Text, rng: Box<dyn Rng + Send>, budget: &Budget) -> Result<Self, ServiceError> {
         Ok(Self { runtime: runtime::Runtime::http(url, rng, budget)? })
     }
@@ -148,16 +162,22 @@ impl Client {
     }
 
     /// Applies one event and returns what the owner does next. Pass the client's budget to every call; its owned
-    /// bytes cover what the client keeps between calls. An error stops the client: the URL of an endpoint or an OAuth
-    /// step that the URL model does not cover (`mcp-url-form`, after requests went out, so the owner starts the call
-    /// again on the TypeScript path), a budget limit, cancellation, or an event that answers nothing the core asked
-    /// for (a protocol error).
-    pub fn handle(&mut self, event: Event, budget: &Budget) -> Result<Vec<Action>, ServiceError> {
+    /// bytes cover what the client keeps between calls. An error stops the client: a budget limit, cancellation, or an
+    /// event that answers nothing the core asked for (a protocol error); every later event is refused with
+    /// `mcp-stopped`. A URL the URL model does not cover that a call needs after the client's first request (a legacy
+    /// `endpoint` with dot segments, an OAuth endpoint or stored `tokenUrl` in such a form) is no error: that call
+    /// alone ends with `Threw("Error: mcp-url-form")`, a server ping whose reply would go there gets none, and the
+    /// client serves the others. Nothing is ever run again on the TypeScript path once the client has sent a request.
+    pub fn handle(&mut self, event: Event, budget: &Budget) -> Result<Vec<Action>, Stopped> {
         self.runtime.handle(event, budget)
     }
 
-    /// The calls that have not ended, by id.
+    /// The calls started and not yet given their [`Action::Settled`], by id.
     pub fn pending(&self) -> Vec<u64> { self.runtime.pending() }
+
+    /// `this.serverInfo`: the `initialize` result of the latest handshake whose answer had a `serverInfo`, set as soon
+    /// as that answer arrives and replaced by a later one; [`Value::Undefined`] before the first.
+    pub fn server_info(&self, budget: &Budget) -> Result<Value, ServiceError> { self.runtime.server_info(budget) }
 }
 
 const HIDDEN: &str = "<redacted>";

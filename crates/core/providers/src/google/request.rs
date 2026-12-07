@@ -106,25 +106,6 @@ pub(super) fn raw_key(key: &Text) -> Result<&str, BuildError> {
         .ok_or(BuildError::Unsupported("google-key-form"))
 }
 
-/// The URL of a request that is not sent to Vertex: `arg.customURL` joined with the model path and the form-encoded
-/// key, or the fixed Gemini URL with the key as it is. It reads settings only, so a projection checks it before a
-/// request is built.
-pub(super) fn studio_url(custom_url: Option<&Text>, internal_id: &Text, api_key: &Text, stream: bool) -> Result<String, BuildError> {
-    let endpoint_name = if stream { "streamGenerateContent" } else { "generateContent" };
-    if let Some(custom) = custom_url.filter(|url| url.len_units() != 0) {
-        let mut base = utf8(custom)?;
-        if !base.ends_with('/') { base.push('/'); }
-        if base.contains(['?', '#']) || !safe_segment(internal_id) { return Err(BuildError::Unsupported("google-custom-url")); }
-        let mut url = href(&format!("{base}models/{}:{endpoint_name}", utf8(internal_id)?))?;
-        url.push_str(&format!("?key={}", form_encode(api_key)?));
-        if stream { url.push_str("&alt=sse"); }
-        return Ok(url);
-    }
-    if !safe_segment(internal_id) { return Err(BuildError::Unsupported("google-url-form")); }
-    let suffix = if stream { "&alt=sse" } else { "" };
-    Ok(format!("https://generativelanguage.googleapis.com/v1beta/models/{}:{endpoint_name}?key={}{suffix}", utf8(internal_id)?, raw_key(api_key)?))
-}
-
 fn tool_chat(call: &DecodedToolCall, budget: &Budget) -> Result<(Chat, Chat), BuildError> {
     let mut function_call = js::new_object();
     js::set_str(&mut function_call, "name", J::Str(call.name.copy(budget)?), budget)?;
@@ -391,8 +372,17 @@ pub fn build_request(
     if settings.json_schema_enabled || call.schema.is_some() { return Err(BuildError::Unsupported("json-schema")); }
 
     let api_key = match inputs.key.filter(|key| key.len_units() != 0) { Some(key) => key, None => &settings.access_token };
-    let custom_url = inputs.custom_url.filter(|url| url.len_units() != 0);
-    let url: String = if custom_url.is_none() && vertex {
+    let endpoint_name = if stream { "streamGenerateContent" } else { "generateContent" };
+    let url: String = if let Some(custom) = inputs.custom_url.filter(|url| url.len_units() != 0) {
+        let mut base = utf8(custom)?;
+        if !base.ends_with('/') { base.push('/'); }
+        if base.contains(['?', '#']) || !safe_segment(internal_id) { return Err(BuildError::Unsupported("google-custom-url")); }
+        let joined = href(&format!("{base}models/{}:{endpoint_name}", utf8(internal_id)?))?;
+        let mut url = joined;
+        url.push_str(&format!("?key={}", form_encode(api_key)?));
+        if stream { url.push_str("&alt=sse"); }
+        url
+    } else if vertex {
         let endpoint = if stream { "streamGenerateContent?alt=sse" } else { "generateContent" };
         let region = if vertex_global_only(internal_id) { js::text("global", budget)? } else { settings.vertex_region.copy(budget)? };
         if !safe_segment(&settings.project_id) || !safe_segment(&region) || !safe_segment(internal_id) { return Err(BuildError::Unsupported("google-url-form")); }
@@ -402,8 +392,12 @@ pub fn build_request(
         } else {
             format!("https://{region}-aiplatform.googleapis.com/v1/projects/{project}/locations/{region}/publishers/google/models/{id}:{endpoint}")
         }
+    } else if !safe_segment(internal_id) {
+        return Err(BuildError::Unsupported("google-url-form"));
+    } else if stream {
+        format!("https://generativelanguage.googleapis.com/v1beta/models/{}:streamGenerateContent?key={}&alt=sse", utf8(internal_id)?, raw_key(api_key)?)
     } else {
-        studio_url(custom_url, internal_id, api_key, stream)?
+        format!("https://generativelanguage.googleapis.com/v1beta/models/{}:generateContent?key={}", utf8(internal_id)?, raw_key(api_key)?)
     };
 
     // `will return error if functionDeclarations is empty`

@@ -70,6 +70,23 @@ pub(super) fn fetched(reply: Reply, budget: &Budget) -> Result<Fetched, Fault> {
     }
 }
 
+/// The `data` of a `globalFetch` result with `rawResponse: true`.
+pub(super) enum RawData {
+    /// The body, whatever the status.
+    Bytes(Vec<u8>),
+    /// The text of what failed when no response came.
+    Text(Units),
+}
+
+/// What `globalFetch` with `rawResponse: true` resolves to for the reply.
+pub(super) fn raw_fetched(reply: Reply) -> Result<(bool, RawData), Fault> {
+    match reply {
+        Reply::Http(response) => Ok(((200..=299).contains(&response.status), RawData::Bytes(response.body))),
+        Reply::Failed { error } => Ok((false, RawData::Text(units(&error)))),
+        _ => Err(ServiceError::Protocol("image-reply").into()),
+    }
+}
+
 /// `fetch(url, { body: formData, headers, method: 'POST' })` in the WebView: the header values as `new Request` takes
 /// them, then the multipart body with a boundary drawn as Blink draws one, and the `Content-Type` the body brings.
 pub(super) fn form_fetch(url: &str, headers: &[(&str, Units)], entries: &[(&str, Units)], rng: &mut dyn Rng, budget: &Budget) -> Result<Need, Fault> {

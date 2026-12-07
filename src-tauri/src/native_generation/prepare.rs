@@ -16,11 +16,10 @@ use risunest_memory::supa::LEGACY_QUERY_MEMO;
 use risunest_prompt::accounting::{message_accounting, MessageAccounting};
 use risunest_prompt::machine::{PromptFailure, PromptInput, PromptMachine, PromptOutcome, PromptOutput, PromptPolicy, PromptStages};
 use risunest_records::{character::Character, preset::Preset, root::Root, settings::Settings};
-use risunest_tokenizer::counter::google::{Answer, GoogleCloud};
 use serde::Serialize;
 use serde_json::{json, Number, Value};
 use std::borrow::Cow;
-use std::collections::{BTreeSet, VecDeque};
+use std::collections::BTreeSet;
 use std::sync::{atomic::{AtomicBool, Ordering}, Arc, Mutex, PoisonError};
 
 // One send's stored records; the store already bounds the history to 4096 messages and 8 MiB.
@@ -116,7 +115,6 @@ fn active_triggers(value: &Value, streaming: bool) -> bool {
 fn plugin_participation(db: &Value, host: Option<&HostCapture>, uses_body_interceptors: bool, live_display: bool) -> Result<(), PreparationError> {
     match host.and_then(|host| host.plugins.as_ref()) {
         Some(report) if !report.settled => Err(unsupported("plugins.starting")),
-        Some(report) if report.edit_process != 0 => Err(unsupported("plugins.editProcess")),
         Some(report) if report.edit_output != 0 => Err(unsupported("plugins.editOutput")),
         Some(report) if live_display && report.edit_display != 0 => Err(unsupported("plugins.editDisplay")),
         Some(report) if uses_body_interceptors && report.body_intercepters != 0 => Err(unsupported("plugins")),
@@ -326,64 +324,20 @@ type TokenizerFailure = Arc<Mutex<Option<String>>>;
 /// `tokenizeChat` under the profile's counter; a tokenizer error leaves its code in `failure`. A run whose lore, start
 /// trigger or memory reads the counts also screens the counter's input limits. Text counts have no message overhead, and
 /// supported tokenizer failures retain their production-boundary identity.
-struct Tokens { accounting: MessageAccounting, counter: GenerationCounter, screen: bool, failure: TokenizerFailure, google: Option<GoogleCount> }
-
-/// `tokenizeGoogleCloud`: each text the session's answers do not cover asks the count API, and a reply other than 200
-/// counts that text with the profile's Gemma counter. `waiting` tells the owner the machine's request is this count.
-struct GoogleCount { cloud: Arc<GoogleCloud>, pending: Option<CountQueue>, waiting: Arc<AtomicBool> }
-
-// The texts of one count, each with the tokens TS adds after it; the front one is with the host once requested.
-struct CountQueue { texts: VecDeque<(Text, u32)>, total: u32 }
-
-fn tokenizer_failure(failure: &TokenizerFailure, code: String) -> StageError {
-    *failure.lock().unwrap_or_else(PoisonError::into_inner) = Some(code);
-    invalid("tokenizer")
-}
-
+struct Tokens { accounting: MessageAccounting, counter: GenerationCounter, screen: bool, failure: TokenizerFailure }
 impl Tokens {
     fn encode(&self, text: &Text, budget: &Budget) -> Result<u32, StageError> {
         self.counter.evaluate(text, budget, true, self.screen).map_err(|error| match error {
             GenerationCountError::Stage(error) => error,
-            GenerationCountError::Tokenizer(code) => tokenizer_failure(&self.failure, code),
+            GenerationCountError::Tokenizer(code) => {
+                *self.failure.lock().unwrap_or_else(PoisonError::into_inner) = Some(code);
+                invalid("tokenizer")
+            }
         })
-    }
-
-    // Counts the queued texts until one needs the count API.
-    fn advance(&mut self, mut queue: CountQueue, budget: &Budget) -> Result<Step<u32>, StageError> {
-        let google = self.google.as_mut().ok_or_else(|| invalid("resume"))?;
-        while let Some((text, extra)) = queue.texts.front() {
-            budget.work(1)?;
-            let Some(total) = google.cloud.cached(text, budget)? else {
-                let request = google.cloud.request(text, budget)?;
-                google.pending = Some(queue);
-                google.waiting.store(true, Ordering::Release);
-                return Ok(Step::NeedsHost(request));
-            };
-            let count = u32::try_from(total.length()?).map_err(|_| invalid("token-count"))?;
-            queue.total = queue.total.saturating_add(count).saturating_add(*extra);
-            queue.texts.pop_front();
-        }
-        Ok(Step::Done(queue.total))
     }
 }
 impl TokenCounter for Tokens {
     fn count(&mut self, input: TokenInput<'_>, budget: &Budget) -> Result<Step<u32>, StageError> {
-        if let Some(google) = &self.google {
-            if google.pending.is_some() { return Err(invalid("token-counter-busy")); }
-            let mut queue = CountQueue { texts: VecDeque::new(), total: 0 };
-            match input {
-                TokenInput::Text(text) => queue.texts.push_back((text.copy(budget)?, 0)),
-                TokenInput::Message(message) => {
-                    queue.total = self.accounting.additional_tokens;
-                    queue.texts.push_back((message.content.copy(budget)?, 0));
-                    if let Some(name) = message.name.as_ref().filter(|name| self.accounting.use_name && name.len_units() != 0) {
-                        queue.texts.push_back((name.copy(budget)?, 1));
-                    }
-                }
-                TokenInput::Messages(_) => return Err(invalid("token-input")),
-            }
-            return self.advance(queue, budget);
-        }
         let message = match input {
             TokenInput::Text(text) => return self.encode(text, budget).map(Step::Done),
             TokenInput::Message(message) => message,
@@ -395,25 +349,11 @@ impl TokenCounter for Tokens {
         }
         Ok(Step::Done(total))
     }
-    fn resume(&mut self, reply: HostReply, budget: &Budget) -> Result<Step<u32>, StageError> {
-        let google = self.google.as_mut().ok_or_else(|| invalid("resume"))?;
-        let mut queue = google.pending.take().ok_or_else(|| invalid("resume"))?;
-        google.waiting.store(false, Ordering::Release);
-        let (text, extra) = queue.texts.pop_front().ok_or_else(|| invalid("resume"))?;
-        let count = match google.cloud.answer(&text, reply, budget) {
-            Ok(Answer::Api(total)) => u32::try_from(total.length()?).map_err(|_| invalid("token-count"))?,
-            Ok(Answer::Gemma) => self.encode(&text, budget)?,
-            // A failed `fetch` throws out of `encode`.
-            Err(StageError::Host(_)) => return Err(tokenizer_failure(&self.failure, "google_count_failed".into())),
-            Err(error) => return Err(error),
-        };
-        queue.total = queue.total.saturating_add(count).saturating_add(extra);
-        self.advance(queue, budget)
-    }
+    fn resume(&mut self, _: HostReply, _: &Budget) -> Result<Step<u32>, StageError> { Err(invalid("resume")) }
 }
 
-// The owner does not run plugin callbacks (L25) yet, nor Lua outside the start trigger and the `editRequest` listeners;
-// the machine ends a send that reaches one.
+// The owner runs no plugin callback but the `editprocess` hooks, nor Lua outside the start trigger and the `editRequest`
+// listeners; the machine ends a send that reaches one.
 pub(super) fn host_refusal(request: &HostRequest) -> &'static str {
     match request {
         HostRequest::Lua { .. } => "lua",
@@ -619,13 +559,25 @@ struct MachineTrace {
     lua_served: Arc<AtomicBool>,
     lua_init_failed: bool,
     memory_cut: super::rng::DependencyCut,
-    /// Set while a counter waits on the Google count API.
-    count_http: Arc<AtomicBool>,
+    /// Why the plugin call this core yielded last failed, and whether its message is shown.
+    plugin_failure: Option<(&'static str, bool)>,
 }
 
 impl MachineTrace {
+    // A plugin hook that failed, Stop ended, or whose chain ended with something other than text.
+    fn plugin_error(&self, error: &StageError) -> Option<PreparationError> {
+        let (cause, message) = match (error, self.plugin_failure) {
+            (StageError::Host(message), Some((cause, shown))) => (cause, shown.then(|| String::from_utf16_lossy(message))),
+            (StageError::Cancelled, Some((cause, _))) => (cause, None),
+            (StageError::Invalid(name), _) if name == "plugin-hook-result" => ("result", None),
+            _ => return None,
+        };
+        Some(PreparationError::Plugin { cause: cause.into(), message })
+    }
+
     // An init error of trigger Lua: TS throws out of `runTrigger`, and the send fails with what it stored.
     fn error(&self, error: StageError) -> PreparationError {
+        if let Some(error) = self.plugin_error(&error) { return error; }
         match error {
             StageError::Host(_) if self.lua_init_failed => PreparationError::Invalid("trigger-error".into()),
             StageError::Host(message) if self.memory_cut.started() => PreparationError::Memory(String::from_utf16_lossy(&message)),
@@ -666,12 +618,15 @@ impl MachineCore {
         self.trace.memory_cut.pending(Dependency::Summary) || self.trace.memory_cut.pending(Dependency::Embedding)
             || self.waiting_on_hypa_v3_embedding()
     }
-    pub(super) fn waiting_on_count(&self) -> bool { self.trace.count_http.load(Ordering::Acquire) }
 
     /// Records that the owned run's Lua thread answered the request this core yielded last.
     pub(super) fn served_lua(&mut self, reply: &HostReply) {
         self.trace.lua_served.store(true, Ordering::Release);
         if matches!(reply, HostReply::Failed { .. }) { self.trace.lua_init_failed = true; }
+    }
+    /// Records why the plugin call this core yielded last failed; `shown` keeps the reply's message for the route.
+    pub(super) fn plugin_failed(&mut self, cause: &'static str, shown: bool) {
+        self.trace.plugin_failure = Some((cause, shown));
     }
     pub(super) fn start(mut self, budget: &Budget) -> CoreYield {
         let step = self.machine.start(budget);
@@ -698,6 +653,7 @@ impl MachineCore {
 
 impl RawMachineCompletion {
     pub(super) fn diagnostic(&self) -> Option<PreparationError> {
+        if let Some(error) = self.outcome.as_ref().err().and_then(|error| self.trace.plugin_error(error)) { return Some(error); }
         if self.outcome.is_err() {
             if let Some(error) = self.trace.failure.lock().unwrap_or_else(PoisonError::into_inner).as_ref() {
                 return Some(PreparationError::Tokenizer(error.clone()));
@@ -746,7 +702,6 @@ fn build_machine(snapshot: &PreparationSnapshot, db: &Value, scripts: &[&Value],
             _ => invalid("provider-profile"),
         };
         let counter = profile::route_counter(&snapshot.preset["aiModel"], snapshot.root["customTokenizer"].as_str(), budget).map_err(to_stage)?;
-        let google = profile::google_count(&snapshot.preset["aiModel"], db, budget).map_err(to_stage)?.map(Arc::new);
         let preset = input.preset.as_ref().map(Preset::new).transpose()?;
         let accounting = message_accounting(&Settings::derive(Root::new(&input.root)?, preset, budget)?, budget)?;
         let capture = super::lore::capture(&input, &modules, &snapshot.history.messages, &snapshot.history.character, budget)?;
@@ -760,15 +715,14 @@ fn build_machine(snapshot: &PreparationSnapshot, db: &Value, scripts: &[&Value],
         // The trigger evaluates CBS against its own variables, drawing from the same `Math.random()`.
         let scoped = super::cbs::scoped_processor(&input, budget, runtime.rng.clone(), runtime.clock, snapshot.host.as_ref())?;
         let scripts = super::scripts::with_modules(snapshot, scripts, &modules, "editprocess", budget)?;
-        let scripts = RouteScripts::new(&scripts, &input.character, text.clone(), budget)?;
-        let tokens = || Tokens { accounting, counter: counter.clone(), screen, failure: trace.failure.clone(),
-            google: google.clone().map(|cloud| GoogleCount { cloud, pending: None, waiting: trace.count_http.clone() }) };
+        let scripts = RouteScripts::new(&scripts, &input.character, text.clone(), budget)?.with_process_hooks(snapshot.host.as_ref());
+        let tokens = || Tokens { accounting, counter: counter.clone(), screen, failure: trace.failure.clone() };
         let lore = super::lore::stage(capture, text.clone(), tokens(), runtime.rng.clone());
-        let triggers = super::triggers::stage(trigger, scoped, tokens(), runtime.rng.clone(), false);
+        let triggers = super::triggers::stage(trigger, scoped, tokens(), runtime.rng.clone());
         let prompt_tokens = tokens();
         let memory = match memory {
             Some(stage) => stage,
-            None => super::memory::stage(snapshot, db, tokens(), text.clone(), (runtime.cut, runtime.rng), cache, false, budget)?.0,
+            None => super::memory::stage(snapshot, db, tokens(), text.clone(), (runtime.cut, runtime.rng), cache, budget)?,
         };
         let stages = PromptStages { text: Box::new(text), scripts: Box::new(scripts), lore, triggers,
             memory, tokens: Box::new(prompt_tokens) };

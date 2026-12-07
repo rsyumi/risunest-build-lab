@@ -31,8 +31,9 @@ export interface LwwWorkingSetBaseline {
     characters: CompleteCharacter[]
 }
 
-export function captureLwwWorkingSetBaseline(database: Database, root: PersistentRoot | PersistentRootBaseline, presets: botPreset[] | null, materialized?: CompleteCharacter[], presetRecords: readonly botPreset[] = []): LwwWorkingSetBaseline {
-    return { ...(root instanceof PersistentRootBaseline ? root.detach() : rootBaselineParts(root)), presets: presets && canonicalClone(presets),
+export function captureLwwWorkingSetBaseline(database: Database, root: PersistentRoot | PersistentRootBaseline, presets: botPreset[] | null, materialized?: CompleteCharacter[], presetRecords: readonly botPreset[] = [],
+    liveRootDigests?: ReadonlyMap<string, string>): LwwWorkingSetBaseline {
+    return { ...(root instanceof PersistentRootBaseline ? root.detach() : rootBaselineParts(root, liveRootDigests)), presets: presets && canonicalClone(presets),
         presetRecords: canonicalClone([...presetRecords]),
         characters: materialized ?? database.characters.filter((value) => !isWorkingSetCharacterStub(value)).map(captureMaterializedCharacter) }
 }
