@@ -150,8 +150,6 @@ async function fixture(seed: Parameters<typeof bootChatInteractionApp>[0] = {}) 
         triggerStop: false, cancelBeforeExecution: false, failure: undefined as NativeGenerationFailure | undefined,
         onReserve: undefined as undefined | (() => void | Promise<void>), onExecute: undefined as undefined | (() => void),
         onEmbeddingPreparation: undefined as undefined | (() => Promise<void>),
-        // Runs while the native preparation is in progress, before its commit.
-        onPreparation: undefined as undefined | (() => Promise<void>),
         finishLocalEmbeddingOnStop: false,
         onIssued: undefined as undefined | (() => Promise<void>),
         luaRequestNotice: undefined as NativeGenerationStatus['luaRequestNotice'],
@@ -237,10 +235,6 @@ async function fixture(seed: Parameters<typeof bootChatInteractionApp>[0] = {}) 
                 try {
                     options.onExecute?.()
                     if (options.rejectExecute) throw new Error('Synthetic execute not delivered')
-                    if (options.onPreparation) {
-                        status = { ...status, phase: 'running' }
-                        await options.onPreparation()
-                    }
                     if (options.onEmbeddingPreparation) {
                         status = { ...status, phase: 'running' }
                         await options.onEmbeddingPreparation()
@@ -323,7 +317,7 @@ async function fixture(seed: Parameters<typeof bootChatInteractionApp>[0] = {}) 
         },
         releaseCancellation: () => { for (const release of cancellationWaiters.splice(0)) release() },
         pending: () => vi.waitFor(() => expect(wake.length).toBeGreaterThan(0)),
-        async finish(failed: boolean | 'stale' = false, withOutput = true, content = 'Synthetic native reply', followUp?: NativeGenerationStatus['followUp']) {
+        async finish(failed = false, withOutput = true, content = 'Synthetic native reply', followUp?: NativeGenerationStatus['followUp']) {
             if (withOutput) {
                 const metadata = await current.raw.readConversationMetadata(characterId, conversationId)
                 const count = metadata!.value.totalMessages
@@ -345,11 +339,8 @@ async function fixture(seed: Parameters<typeof bootChatInteractionApp>[0] = {}) 
                 rerollOutputCommitted = recovery?.phase === 'generating'
                 status = { ...status, output: 'committed', committedRevision: revision }
             }
-            // The command reports a stale run with the bare `stale` category.
-            status = failed === 'stale'
-                ? { ...status, phase: 'stale', failure: { category: 'stale', stage: null, field: null, httpStatus: null, sdkMessage: null } }
-                : { ...status, phase: failed ? 'failed' : 'completed', followUp,
-                    failure: failed ? options.failure ?? { category: 'http', stage: 'body', field: null, httpStatus: 503, sdkMessage: 'Synthetic provider failure' } : null }
+            status = { ...status, phase: failed ? 'failed' : 'completed', followUp,
+                failure: failed ? options.failure ?? { category: 'http', stage: 'body', field: null, httpStatus: 503, sdkMessage: 'Synthetic provider failure' } : null }
             publish()
         },
         async visibleReply() {
@@ -1113,7 +1104,7 @@ describe('ordinary native Send', () => {
             const { getSelectedBoundedGenerationFallbackReason } = await import('./index.svelte')
             expect(getSelectedBoundedGenerationFallbackReason()).toBeNull()
         }
-        h.options.unsupported = nativeReply ? '' : historyLimit ? 'memory' : 'fallbackModels'
+        h.options.unsupported = nativeReply ? '' : historyLimit ? 'memory' : 'syncBinding'
         const provider = claude ? stubClaudeProvider() : boundFormat === 'anthropic'
             ? vi.spyOn(globalThis, 'fetch').mockResolvedValue(Response.json({ content: [{ type: 'text', text: 'Unexpected TypeScript reply' }] }))
             : boundFormat
@@ -1720,134 +1711,6 @@ describe('ordinary native Send', () => {
         }
     })
 
-    it('runs editprocess handlers while the native preparation runs, and a handler can read through the save queue', async () => {
-        const h = await fixture({ messageCount: 2 })
-        const api = (await import('../plugins/plugins.svelte')).getV2PluginAPIs()
-        const handler = (text: string) => h.runtime.withPausedPersistentWrites('synthetic-plugin-read', async () => `${text} [edited]`)
-        api.addRisuScriptHandler('editprocess', handler)
-        const answers: NativeHostAnswerPart[] = []
-        const answered = deferred<void>()
-        let executionFinishedAtAnswer: boolean | undefined
-        h.options.onHostExchange = ({ serve, answer }) => {
-            if (!serve) return new Promise(() => {})
-            if (!answer) return { state: 'call', id: '1', call: { kind: 'script', mode: 'editprocess', text: 'Synthetic entry.' } }
-            answers.push(answer)
-            executionFinishedAtAnswer = h.executionFinished()
-            answered.resolve()
-            return { state: 'closed' }
-        }
-        h.options.onPreparation = () => answered.promise
-        try {
-            const sending = h.sendChat({ nativeIntent: 'ordinary' })
-            await h.pending()
-            expect(h.reserveRequests[0].host.plugins.editProcess).toBe(1)
-            expect(answers.map(answer => JSON.parse(answer.text))).toEqual([{ ok: true, value: 'Synthetic entry. [edited]' }])
-            expect(executionFinishedAtAnswer).toBe(false)
-            await h.finish()
-            await expect(sending).resolves.toBe(true)
-            expect(h.cancelReasons).toEqual([])
-            expect(await h.storedReply()).toBe('Synthetic native reply')
-        } finally {
-            api.removeRisuScriptHandler('editprocess', handler)
-        }
-    })
-
-    it('stores an unrelated write flushed while the native preparation runs', async () => {
-        const h = await fixture({ messageCount: 2 })
-        // The write completes before the native commit, while the preparation still runs.
-        h.options.onPreparation = async () => {
-            h.current.database.getDatabase().username = 'Synthetic concurrent writer'
-            h.runtime.markPersistentDataDirty(1)
-            await h.runtime.flushPendingDataLocally('synthetic-concurrent-write')
-        }
-        const sending = h.sendChat({ nativeIntent: 'ordinary' })
-        await h.pending()
-        await h.finish()
-        await expect(sending).resolves.toBe(true)
-        expect(h.cancelReasons).toEqual([])
-        await h.runtime.flushPendingDataLocally('synthetic-after-concurrent-write')
-        const root = (await h.current.raw.readRoot()).value
-        expect([root.username, root.statics.messages]).toEqual(['Synthetic concurrent writer', 73])
-        expect(h.current.database.getDatabase().statics.messages).toBe(73)
-        expect(await h.storedReply()).toBe('Synthetic native reply')
-    })
-
-    it('cancels the native send when a write to its effects lands during preparation', async () => {
-        const h = await fixture({ messageCount: 2 })
-        const provider = h.stubProvider()
-        let flushed: Promise<unknown> | undefined
-        const preparing = deferred<void>()
-        h.options.onPreparation = async () => {
-            const database = h.current.database.getDatabase()
-            database.statics = { ...database.statics, messages: 5 }
-            h.runtime.markPersistentDataDirty(1)
-            flushed = h.runtime.flushPendingDataLocally('synthetic-effect-write').catch((error: unknown) => error)
-            await preparing.promise
-        }
-        const sending = h.sendChat({ nativeIntent: 'ordinary' }).catch((error: unknown) => error)
-        await vi.waitFor(() => expect(h.cancelReasons).toEqual(['edit']))
-        preparing.resolve()
-        expect(await sending).not.toBe(true)
-        await flushed
-        expect(h.cancelReasons).toEqual(['edit'])
-        expect(provider).not.toHaveBeenCalled()
-        expect(await h.storedReply()).toBeUndefined()
-    })
-
-    it.each([
-        ['thrown', 'Synthetic handler failure.'], ['result', null], ['lost', 'Plugin sandbox terminated'], ['limit', null],
-    ] as const)('surfaces an editprocess %s failure from the native preparation without a TypeScript send', async (field, sdkMessage) => {
-        const h = await fixture({ messageCount: 2 })
-        const { language } = await import('src/lang')
-        const api = (await import('../plugins/plugins.svelte')).getV2PluginAPIs()
-        const calls: string[] = []
-        const handler = (text: string) => { calls.push(text); return undefined }
-        api.addRisuScriptHandler('editprocess', handler)
-        const provider = h.stubProvider()
-        h.options.onHostExchange = ({ serve }) => serve ? { state: 'closed' } : new Promise(() => {})
-        h.options.preparationFailure = true
-        h.options.failure = { category: 'plugin', field, stage: 'preparation', httpStatus: null, sdkMessage }
-        try {
-            const message = sdkMessage ?? (field === 'result' ? language.risuNest.plugins.generationTextResult : language.risuNest.plugins.generationFailure)
-            await expect(h.sendChat({ nativeIntent: 'ordinary' })).rejects.toMatchObject({ message })
-            expect(calls).toEqual([])
-            expect(provider).not.toHaveBeenCalled()
-            expect(await h.storedReply()).toBeUndefined()
-        } finally {
-            api.removeRisuScriptHandler('editprocess', handler)
-        }
-    })
-
-    it('fails a send that a later stage declines after an editprocess call without calling the handler again', async () => {
-        const h = await fixture({ messageCount: 2 })
-        const api = (await import('../plugins/plugins.svelte')).getV2PluginAPIs()
-        const calls: string[] = []
-        const handler = (text: string) => { calls.push(text); return `${text} {{screenwidth}}` }
-        api.addRisuScriptHandler('editprocess', handler)
-        const provider = h.stubProvider()
-        const answered = deferred<void>()
-        h.options.onHostExchange = ({ serve, answer }) => {
-            if (!serve) return new Promise(() => {})
-            if (!answer) return { state: 'call', id: '1', call: { kind: 'script', mode: 'editprocess', text: 'Synthetic entry.' } }
-            answered.resolve()
-            return { state: 'closed' }
-        }
-        h.options.onPreparation = () => answered.promise
-        h.options.preparationFailure = true
-        h.options.failure = { category: 'invalid', field: 'cbs.screenwidth-after-host', stage: 'preparation', httpStatus: null, sdkMessage: null }
-        try {
-            const outcome = await h.sendChat({ nativeIntent: 'ordinary' }).then(() => undefined, (error: unknown) => error)
-            // The native failure ends the send: no TypeScript send follows, so the handler ran once.
-            expect(calls).toEqual(['Synthetic entry.'])
-            expect(provider).not.toHaveBeenCalled()
-            expect(outcome).toBeInstanceOf(Error)
-            expect((outcome as Error).message).toContain('Native generation invalid: cbs.screenwidth-after-host')
-            expect(await h.storedReply()).toBeUndefined()
-        } finally {
-            api.removeRisuScriptHandler('editprocess', handler)
-        }
-    })
-
     it.each([false, true])('adopts effects before waiting and the committed reply without JS history loading (lost execute reply=%s)', async lost => {
         const h = await fixture()
         h.options.lostExecuteReply = lost
@@ -1890,7 +1753,7 @@ describe('ordinary native Send', () => {
         expect(await h.visibleReply()).toBe('Synthetic native reply')
         expect(records).toEqual([{ characterId, conversationId, reroll: false, status: 'completed', messageIds: [output.chatId] }])
         expect(h.runtime.getNativeGenerationGuards()).toEqual([])
-        h.options.unsupported = 'fallbackModels'
+        h.options.unsupported = 'syncBinding'
         const provider = h.stubProvider()
         const before = h.commands.length
         await expect(h.sendChat({ nativeIntent: 'ordinary' })).resolves.toBe(true)
@@ -2147,20 +2010,6 @@ describe('ordinary native Send', () => {
         expect(await h.visibleReply()).toBe(withOutput ? 'Synthetic native reply' : undefined)
         expect(h.runtime.getNativeGenerationGuards()).toEqual([])
         expect(events).toEqual([])
-    })
-
-    it('reports a native run that ended stale as a changed conversation without sending again', async () => {
-        const h = await fixture()
-        const { language } = await import('../../lang')
-        const provider = h.stubProvider()
-        const sending = h.sendChat({ nativeIntent: 'ordinary' })
-        const failed = expect(sending).rejects.toMatchObject({ message: language.generationConversationChanged })
-        await h.pending()
-        await h.finish('stale', false)
-        await failed
-        expect(provider).not.toHaveBeenCalled()
-        expect(await h.storedReply()).toBeUndefined()
-        expect(h.runtime.getNativeGenerationGuards()).toEqual([])
     })
 
     it.each([true, false])('Stop cancels without fallback (before execute=%s)', async before => {
@@ -2938,172 +2787,4 @@ describe('ordinary native Send', () => {
         expect((await h.current.raw.readRoot()).value.username).toBe('Held while proof is unavailable')
         expect(h.commands.filter(command => command === 'native_generation_execute')).toHaveLength(1)
     })
-})
-
-describe('native Send from the plugin API and the DevTool autopilot', () => {
-    type Harness = Awaited<ReturnType<typeof fixture>>
-    beforeAll(async () => {
-        await import('../plugins/apiV3/v3.svelte')
-        await import('../../lib/SideBars/DevTool.svelte')
-    }, 180_000)
-
-    /** The stored tail when the reservation is made, and whether it is the revision the reservation names. */
-    async function reservedTail(h: Harness, count: number) {
-        const total = (await h.current.raw.readConversationMetadata(characterId, conversationId))!.value.totalMessages
-        const window = (await h.current.raw.readConversationWindow({ characterId, conversationId, startIndex: total - count, limit: count }))!
-        return { atReservedRevision: window.revision === h.reserveRequests.at(-1)!.expectedRevision, rows: window.value.messages }
-    }
-
-    async function storedRowsAfter(h: Harness, start: number) {
-        await h.runtime.flushPendingDataLocally('native-call-site-rows')
-        const total = (await h.current.raw.readConversationMetadata(characterId, conversationId))!.value.totalMessages
-        if (total <= start) return []
-        return (await h.current.raw.readConversationWindow({ characterId, conversationId, startIndex: start, limit: total - start }))!.value.messages
-    }
-
-    async function loadSendChatPlugin() {
-        const { createLocalPluginPermissionStore, installPluginPermissionStore } = await import('../storage/nativePluginPermissions')
-        const { localforageInstance } = await import('../plugins/localforage.testSupport')
-        const { hasher } = await import('../parser/parser.svelte')
-        const v3 = await import('../plugins/apiV3/v3.svelte')
-        const plugin = {
-            name: 'synthetic-send-chat-plugin', version: '3.0', enabled: true, script: '',
-            realArg: {}, arguments: {}, customLink: [], argMeta: {},
-        } satisfies import('../plugins/plugins.svelte').RisuPlugin
-        const permissions = createLocalPluginPermissionStore(() => localforageInstance(new Map()) as unknown as LocalForage)
-        await permissions.grant(await hasher(new TextEncoder().encode(plugin.script)), 'sendChat')
-        installPluginPermissionStore(permissions)
-        boundary.native = false
-        try { await v3.executePluginV3(plugin) } finally { boundary.native = true }
-        const api = Reflect.get(v3.getV3PluginInstance(plugin.name)!.host, 'apiFactory') as import('../plugins/apiV3/v3.svelte').RisuaiAPIV3
-        return {
-            sendChat: (message: string) => api.sendChat(message),
-            async unload() {
-                boundary.native = false
-                try { await v3.loadV3Plugins([]) } finally { installPluginPermissionStore(null) }
-            },
-        }
-    }
-
-    it('sends a plugin message natively from the revision that holds its row', async () => {
-        const h = await fixture({ messageCount: 2 })
-        const plugin = await loadSendChatPlugin()
-        const end = await import('./generationEnd')
-        const records: GenerationEndRecord[] = []
-        const stop = end.subscribeGenerationEnd(record => { records.push(record) })
-        const provider = h.stubProvider()
-        const reserved: Awaited<ReturnType<typeof reservedTail>>[] = []
-        h.options.onReserve = async () => { reserved.push(await reservedTail(h, 1)) }
-        try {
-            const sending = plugin.sendChat('Synthetic plugin question')
-            await vi.waitFor(() => expect(h.reserveRequests.map(request => request.intent)).toEqual([{ kind: 'ordinary' }]))
-            await h.pending()
-            await h.finish()
-            await expect(sending).resolves.toBe(true)
-            expect(provider).not.toHaveBeenCalled()
-            expect(reserved).toMatchObject([{ atReservedRevision: true,
-                rows: [{ role: 'user', data: 'Synthetic plugin question', chatId: expect.stringMatching(/./) }] }])
-            expect(await storedRowsAfter(h, 2)).toMatchObject([
-                { role: 'user', data: 'Synthetic plugin question', chatId: reserved[0].rows[0].chatId },
-                { role: 'char', data: 'Synthetic native reply', chatId: 'native-answer' },
-            ])
-            expect(records).toEqual([{ characterId, conversationId, reroll: false, status: 'completed', messageIds: ['native-answer'] }])
-        } finally {
-            stop()
-            await plugin.unload()
-        }
-    }, 30_000)
-
-    it('sends a plugin message on the TypeScript route once when the reservation is refused', async () => {
-        const h = await fixture({ messageCount: 2 })
-        const plugin = await loadSendChatPlugin()
-        h.options.unsupported = 'fallbackModels'
-        const provider = h.stubProvider()
-        try {
-            await expect(plugin.sendChat('Synthetic refused question')).resolves.toBe(true)
-            expect(h.reserveRequests.map(request => request.intent)).toEqual([{ kind: 'ordinary' }])
-            expect(h.commands).not.toContain('native_generation_execute')
-            expect(provider).toHaveBeenCalledTimes(1)
-            expect(await storedRowsAfter(h, 2)).toMatchObject([
-                { role: 'user', data: 'Synthetic refused question' }, { role: 'char', data: 'Synthetic TS reply' },
-            ])
-        } finally { await plugin.unload() }
-    }, 30_000)
-
-    for (const withOutput of [false, true]) {
-        it(`removes only the plugin row after a failed native send ${withOutput ? 'that stored a reply' : 'without a reply'}`, async () => {
-            const h = await fixture({ messageCount: 2 })
-            const plugin = await loadSendChatPlugin()
-            const end = await import('./generationEnd')
-            const records: GenerationEndRecord[] = []
-            const stop = end.subscribeGenerationEnd(record => { records.push(record) })
-            try {
-                const failed = expect(plugin.sendChat('Synthetic failing question')).rejects.toThrow('Synthetic provider failure')
-                await h.pending()
-                await h.finish(true, withOutput, 'Synthetic partial reply')
-                await failed
-                expect(await storedRowsAfter(h, 0)).toMatchObject([
-                    { data: 'Synthetic interaction row 0' }, { data: 'Synthetic interaction row 1' },
-                    ...withOutput ? [{ role: 'char', data: 'Synthetic partial reply' }] : [],
-                ])
-                expect(records.map(record => record.status)).toEqual(['failed'])
-            } finally {
-                stop()
-                await plugin.unload()
-            }
-        }, 30_000)
-    }
-
-    it('runs each autopilot entry as an ordinary Send over the conversation the previous send stored', async () => {
-        const h = await fixture({ messageCount: 2 })
-        const reserved: Awaited<ReturnType<typeof reservedTail>>[] = []
-        h.options.onReserve = async () => { reserved.push(await reservedTail(h, 2)) }
-        const { default: DevTool } = await import('../../lib/SideBars/DevTool.svelte')
-        const panel = document.createElement('div')
-        document.body.append(panel)
-        mounted = h.current.svelte.mount(DevTool, { target: panel })
-        const button = (text: string) => [...panel.querySelectorAll('button')].find(candidate => candidate.textContent?.trim() === text)
-        const toggle = await vi.waitFor(() => {
-            const found = button('Autopilot')
-            expect(found).toBeDefined()
-            return found!
-        })
-        toggle.click()
-        const run = await vi.waitFor(() => {
-            const found = button('Run')
-            expect(found).toBeDefined()
-            return found!
-        })
-        const add = run.previousElementSibling!.querySelectorAll('button')[1]
-        add.click()
-        add.click()
-        await h.current.svelte.tick()
-        const entries = [...panel.querySelectorAll('textarea')]
-        expect(entries).toHaveLength(2)
-        for (const [index, entry] of entries.entries()) {
-            entry.value = `Synthetic autopilot ${index === 0 ? 'first' : 'second'}`
-            entry.dispatchEvent(new Event('input', { bubbles: true }))
-        }
-        await h.current.svelte.tick()
-        run.click()
-        await h.pending()
-        // The second entry falls back to the TypeScript route, which reads what the native send stored.
-        h.options.unsupported = 'fallbackModels'
-        const provider = h.stubProvider()
-        await h.finish()
-        await vi.waitFor(async () => expect(await storedRowsAfter(h, 2)).toHaveLength(4), { timeout: 10_000 })
-        expect(h.reserveRequests.map(request => request.intent)).toEqual([{ kind: 'ordinary' }, { kind: 'ordinary' }])
-        expect(reserved).toMatchObject([
-            { atReservedRevision: true, rows: [{ data: 'Synthetic interaction row 1' },
-                { role: 'user', data: 'Synthetic autopilot first', chatId: expect.stringMatching(/./) }] },
-            { atReservedRevision: true, rows: [{ role: 'char', data: 'Synthetic native reply' },
-                { role: 'user', data: 'Synthetic autopilot second', chatId: expect.stringMatching(/./) }] },
-        ])
-        expect(await storedRowsAfter(h, 2)).toMatchObject([
-            { role: 'user', data: 'Synthetic autopilot first' }, { role: 'char', data: 'Synthetic native reply' },
-            { role: 'user', data: 'Synthetic autopilot second' }, { role: 'char', data: 'Synthetic TS reply' },
-        ])
-        expect(provider).toHaveBeenCalledTimes(1)
-        expect(String(provider.mock.calls[0][1]?.body)).toContain('Synthetic native reply')
-    }, 30_000)
 })

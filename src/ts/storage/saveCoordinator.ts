@@ -2,7 +2,7 @@ import { ConversationJournalConflictError, rebaseConversationJournal } from './c
 import type { WindowedConversationOverlay } from './windowedConversationOverlay'
 import type { PluginStorageWriteCheck } from '../plugins/pluginStorageProtection'
 import type { ConversationRowsRewrite } from '../conversationViewportSource'
-import { captureMaterializedCharacter, diffMaterializedCharacter, diffRecordCollection, recordCollections, diffFields, rebaseMaterializedCharacter } from './persistentUnitCapture'
+import { captureMaterializedCharacter, diffMaterializedCharacter, diffRecordCollection, recordCollections, diffFields } from './persistentUnitCapture'
 import { isTauri } from '../platform'
 import { Mutex } from '../mutex'
 import { diffRootMutations } from './rootMutation'
@@ -6341,19 +6341,10 @@ export class SaveCoordinator {
         // A summarized preset keeps no baseline, so reading its body later compares with the stored body.
         const resident = new Set((this.dependencies.capturePresetRecords?.() ?? []).map((value) => value['id']))
         for (const id of this.presetRecordBaselines.keys()) if (!resident.has(id)) this.presetRecordBaselines.delete(id)
-        // A character the applied units left as it was keeps the baseline it had, which the capture may share.
-        const kept = new Set<string>()
-        for (const character of characters) {
-            const previous = this.materializedBaselines.get(character.chaId)
-            const baseline = rebaseMaterializedCharacter(previous, character)
-            if (baseline === previous) kept.add(character.chaId)
-            this.materializedBaselines.set(character.chaId, baseline)
-        }
+        for (const character of characters) this.materializedBaselines.set(character.chaId, captureMaterializedCharacter(character))
         const selected = this.dependencies.captureSelectedCharacter()
         const persisted = characters.find((value) => value.chaId === selected?.chaId)
-        const keepsSelectedBaseline = persisted !== undefined && kept.has(persisted.chaId) &&
-            this.characterBaseline === null && this.characterBaselineId === persisted.chaId
-        if (persisted && !this.windowedCharacterBaseline && !keepsSelectedBaseline) {
+        if (persisted && !this.windowedCharacterBaseline) {
             this.characterBaseline = canonicalJson(persisted)
             this.characterBaselineId = persisted.chaId
         }

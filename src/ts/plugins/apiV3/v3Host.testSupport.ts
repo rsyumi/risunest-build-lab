@@ -137,7 +137,7 @@ export function colorschemeModule() {
 
 export function pluginMcpModule() {
     return {
-        registerMCPModule: vi.fn(), unregisterMCPModule: vi.fn(), registeredCustomPluginMCPs: new Map(),
+        registerMCPModule: vi.fn(), unregisterMCPModule: vi.fn(),
     } satisfies Partial<typeof import('src/ts/process/mcp/pluginmcp')>
 }
 

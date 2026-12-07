@@ -30,7 +30,6 @@ pub(crate) mod ipc;
 mod canvas;
 mod animation_policy;
 mod thumbnail;
-pub(crate) mod provider_image;
 
 const MAX_BODY_BYTES: u64 = 1024 * 1024;
 const EXPOSED_HEADERS: &str = "Accept-Ranges, Content-Length, Content-Range, Content-Type, ETag";
@@ -39,8 +38,6 @@ const MAX_INLAY_ANIMATION_FPS: u32 = 240;
 const MAX_ANIMATION_FRAMES: usize = 600;
 const MAX_ANIMATION_RGBA_BYTES: u64 = 512 * 1024 * 1024;
 const MAX_ANIMATION_CANVAS_SIDE: u32 = 4096;
-/// The longest side libwebp encodes.
-const MAX_WEBP_SIDE: u32 = 16_383;
 /// Browsers play a GIF frame at or under this delay as `SLOW_FRAME_DELAY_MS`.
 const GIF_FAST_FRAME_DELAY_MS: u32 = 10;
 const SLOW_FRAME_DELAY_MS: u32 = 100;
@@ -275,43 +272,6 @@ fn inlay_animation(format: ImageFormat, data: &[u8]) -> Option<InlayAnimation> {
             .then_some(InlayAnimation::Apng),
         _ => None,
     }
-}
-
-/// Visits the chunks of a RIFF WebP, and the chunks inside each animation frame,
-/// with each chunk's kind and the offset just past the payload it declares.
-fn walk_webp_chunks(data: &[u8], mut visit: impl FnMut(&[u8], u64)) {
-    if data.len() < 12 || &data[..4] != b"RIFF" || &data[8..12] != b"WEBP" {
-        return;
-    }
-    // The kind, declared size and payload end of the chunk header at `offset`.
-    fn header(data: &[u8], offset: u64) -> Option<(&[u8], u64, u64)> {
-        let at = usize::try_from(offset).ok().filter(|at| at.checked_add(8).is_some_and(|end| end <= data.len()))?;
-        let size = u64::from(u32::from_le_bytes([data[at + 4], data[at + 5], data[at + 6], data[at + 7]]));
-        Some((&data[at..at + 4], size, offset + 8 + size))
-    }
-    let mut offset = 12u64;
-    while let Some((kind, size, end)) = header(data, offset) {
-        visit(kind, end);
-        if kind == b"ANMF" {
-            // A frame's own chunks follow its 16-byte frame header.
-            let mut inner = offset + 24;
-            while inner + 8 <= end {
-                let Some((inner_kind, inner_size, inner_end)) = header(data, inner) else { break };
-                visit(inner_kind, inner_end);
-                inner = inner_end + inner_size % 2;
-            }
-        }
-        offset = end + size % 2;
-    }
-}
-
-/// Whether a WebP declares a chunk that ends past its bytes. The WebP decoder
-/// reserves a metadata chunk at its declared size before reading it, so a few
-/// bytes could otherwise ask for gigabytes.
-fn webp_declares_past_end(data: &[u8]) -> bool {
-    let mut past = false;
-    walk_webp_chunks(data, |_, end| past |= end > data.len() as u64);
-    past
 }
 
 fn inlay_media_type(format: Option<ImageFormat>, name: &str) -> (String, String) {
@@ -639,10 +599,6 @@ fn encode_inlay_image<'a>(
     let Ok(format) = image::guess_format(data) else {
         return Ok(preserved_inlay_image(id, data, name, None));
     };
-    // Stored as an image no decoder reads, before a decoder reserves what it declares.
-    if format == ImageFormat::WebP && webp_declares_past_end(data) {
-        return Ok(preserved_inlay_image(id, data, name, None));
-    }
     if let Some(source) = inlay_animation(format, data) {
         if let Ok(reader) = ImageReader::new(Cursor::new(data)).with_guessed_format() {
             if let Ok(mut decoder) = reader.into_decoder() {
@@ -701,26 +657,19 @@ fn encode_inlay_image<'a>(
             return Ok(preserved);
         }
     }
-    // Each side rounds on its own, as the canvas encoder rounds it.
-    let (output_width, output_height) = if needs_resize {
-        let scale = options.max_dimension as f64 / width.max(height) as f64;
-        (
-            (width as f64 * scale).round().max(1.0) as u32,
-            (height as f64 * scale).round().max(1.0) as u32,
-        )
-    } else {
-        (width, height)
-    };
-    if options.format == InlayEncodeFormat::Webp && output_width.max(output_height) > MAX_WEBP_SIDE {
-        return Ok(preserved_inlay_image(id, data, name, Some((width, height))));
-    }
     let Ok(mut decoded) = DynamicImage::from_decoder(decoder) else {
         return Ok(preserved_inlay_image(id, data, name, None));
     };
     decoded.apply_orientation(orientation);
     if needs_resize {
-        decoded = decoded.resize_exact(output_width, output_height, FilterType::Lanczos3);
+        let scale = options.max_dimension as f64 / width.max(height) as f64;
+        decoded = decoded.resize(
+            (width as f64 * scale).round().max(1.0) as u32,
+            (height as f64 * scale).round().max(1.0) as u32,
+            FilterType::Lanczos3,
+        );
     }
+    let (output_width, output_height) = (decoded.width(), decoded.height());
     // Encoding the decoded pixels directly avoids holding a converted copy beside them.
     let (encoded, mime, ext) = match options.format {
         InlayEncodeFormat::Original => unreachable!(),
