@@ -48,6 +48,8 @@ mod sync_bound_send_oracle;
 mod plugin_editprocess;
 #[path = "anthropic_keepalive_send_tests.rs"]
 mod anthropic_keepalive_send;
+#[path = "plugin_editoutput_owner_tests.rs"]
+mod plugin_editoutput;
 
 mod loopback {
     use std::{collections::VecDeque, sync::{Arc, Mutex}, time::Duration};

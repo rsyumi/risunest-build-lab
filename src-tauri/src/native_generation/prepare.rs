@@ -115,10 +115,13 @@ fn active_triggers(value: &Value, streaming: bool) -> bool {
     })
 }
 
-fn plugin_participation(db: &Value, host: Option<&HostCapture>, uses_body_interceptors: bool, live_display: bool) -> Result<(), PreparationError> {
+fn plugin_participation(db: &Value, host: Option<&HostCapture>, uses_body_interceptors: bool, live_display: bool,
+    streaming: bool) -> Result<(), PreparationError> {
     match host.and_then(|host| host.plugins.as_ref()) {
         Some(report) if !report.settled => Err(unsupported("plugins.starting")),
-        Some(report) if report.edit_output != 0 => Err(unsupported("plugins.editOutput")),
+        // A buffered reply calls the handlers once at its end. A stream would call them for partial text, which needs
+        // to know whether the WebView is reading it.
+        Some(report) if streaming && report.edit_output != 0 => Err(unsupported("plugins.editOutput")),
         Some(report) if live_display && report.edit_display != 0 => Err(unsupported("plugins.editDisplay")),
         Some(report) if uses_body_interceptors && report.body_intercepters != 0 => Err(unsupported("plugins")),
         None if array(&db["plugins"]).iter().any(|plugin| truth(&plugin["enabled"]) && plugin["version"] == "3.0") =>
@@ -179,7 +182,7 @@ fn admit<'a>(snapshot: &'a PreparationSnapshot, db: &'a Value, allow_nullish_ids
     super::lua_admission::screen(chara)?;
     super::lua_admission::screen_output(chara, !streaming && snapshot.mode.is_ordinary())?;
     super::lua_admission::screen_history(chara, &snapshot.history.messages)?;
-    plugin_participation(db, snapshot.host.as_ref(), profile.uses_body_interceptors(), live_display)?;
+    plugin_participation(db, snapshot.host.as_ref(), profile.uses_body_interceptors(), live_display, streaming)?;
     if live_display { super::lua_admission::screen_live_display(chara)?; }
     super::memory::eligibility(snapshot, db)?;
     admit_view_screen(chara)?;
@@ -424,7 +427,7 @@ pub(super) fn admit_response(snapshot: &PreparationSnapshot, issued_preset: &Val
             super::lua_admission::screen_history(chara, &snapshot.history.messages)?;
             super::lua_admission::require_thread(chara, false)?;
         }
-        plugin_participation(&db, snapshot.host.as_ref(), false, false)?;
+        plugin_participation(&db, snapshot.host.as_ref(), false, false, streaming)?;
         admit_view_screen(chara)?;
         admit_response_prompts(snapshot, &db, issued_preset, streaming)?;
         for field in ["ttsAutoSpeech", "removeIncompleteResponse", "autoTranslate", "inlayErrorResponse"] {

@@ -62,7 +62,7 @@ export type NativeHostCall =
     | { kind: 'replacerBeforeRequest'; mode: string; messages: OpenAIChat[] }
     | { kind: 'replacerAfterRequest'; mode: string; text: string }
     | { kind: 'embed'; model: 'MiniLM'; texts: string[] }
-    | { kind: 'script'; mode: 'editprocess'; text: string }
+    | { kind: 'script'; mode: 'editprocess' | 'editoutput'; text: string }
 
 export interface NativeHostAnswerPart {
     id: NativeGenerationDecimal
@@ -367,8 +367,7 @@ export function createNativeGenerationPort(
         handoffRestoredHost,
         reportRestoredHostFailure: reportError && ((status: NativeGenerationRouteStatus & { failure?: NativeGenerationFailure | null }) => {
             const failure = status.failure
-            if (status.phase !== 'failed' || failure?.category !== 'plugin' || failure.field !== 'lost'
-                || (failure.stage !== 'replacer-before' && failure.stage !== 'replacer-after')) return
+            if (status.phase !== 'failed' || failure?.category !== 'plugin' || failure.field !== 'lost') return
             const message = nativeGenerationFailureMessage(failure)
             if (message) reportError(message)
         }),

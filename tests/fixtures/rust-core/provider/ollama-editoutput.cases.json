@@ -1,0 +1,17 @@
+{
+  "schema": 1,
+  "cases": [
+    { "id": "no-handler", "handlers": [] },
+    { "id": "observe", "handlers": ["observe"] },
+    { "id": "edit", "handlers": ["edit"] },
+    { "id": "chain", "handlers": ["first", "second"] },
+    { "id": "null", "handlers": ["null"] },
+    { "id": "order", "handlers": ["mark"], "afterRequest": "append", "outputRule": true },
+    { "id": "non-text", "handlers": ["number"] },
+    { "id": "throw", "handlers": ["throw"] },
+    { "id": "continue", "handlers": ["edit"], "continue": true },
+    { "id": "continue-throw", "handlers": ["throw-second"], "continue": true },
+    { "id": "after-non-text", "handlers": ["edit"], "afterRequest": "number" },
+    { "id": "stop", "handlers": ["stop"] }
+  ]
+}

@@ -307,6 +307,9 @@ async function fixture(seed: Parameters<typeof bootChatInteractionApp>[0] = {}) 
                     outputMessageId: outputCommitted ? status.messageId : null,
                     receipts: { normalization: null, effects: [], output: null },
                     idDeltas: [], mappingUnavailable: false, failedWithOutput: status.phase === 'failed' && outputCommitted }
+            // The TypeScript input stage stores the submitted text in these sends.
+            case 'native_script_input':
+                return { kind: 'declined', name: 'synthetic' } satisfies import('../storage/nativeInput').NativeInputReply
             default: throw new Error(`Unexpected boundary command: ${command}`)
         }
     })
@@ -1838,6 +1841,7 @@ describe('ordinary native Send', () => {
 
     it('fails a send that a later stage declines after an editprocess call without calling the handler again', async () => {
         const h = await fixture({ messageCount: 2 })
+        const { language } = await import('src/lang')
         const api = (await import('../plugins/plugins.svelte')).getV2PluginAPIs()
         const calls: string[] = []
         const handler = (text: string) => { calls.push(text); return `${text} {{screenwidth}}` }
@@ -1859,10 +1863,76 @@ describe('ordinary native Send', () => {
             expect(calls).toEqual(['Synthetic entry.'])
             expect(provider).not.toHaveBeenCalled()
             expect(outcome).toBeInstanceOf(Error)
-            expect((outcome as Error).message).toContain('Native generation invalid: cbs.screenwidth-after-host')
+            expect((outcome as Error).message).toBe(language.risuNest.nativeGeneration.unsupported)
             expect(await h.storedReply()).toBeUndefined()
         } finally {
             api.removeRisuScriptHandler('editprocess', handler)
+        }
+    })
+
+    it('runs editoutput handlers on a buffered native reply while holding the conversation pin', async () => {
+        const h = await fixture({ messageCount: 2 })
+        // A complete selection has the conversation session that TS pins.
+        const completeLease = await h.runtime.acquireCompleteConversation('test-complete-selection', h.runtime.captureSelectedConversationTarget()!)
+        const session = h.runtime.getActiveConversationSession()!
+        // The lease holds its own pin.
+        const held = session.pinCount('compatibility')
+        const api = (await import('../plugins/plugins.svelte')).getV2PluginAPIs()
+        const pins: number[] = []
+        const handler = (text: string) => {
+            pins.push(session.pinCount('compatibility'))
+            return `${text} [edited]`
+        }
+        api.addRisuScriptHandler('editoutput', handler)
+        const answers: NativeHostAnswerPart[] = []
+        h.options.onHostExchange = ({ serve, answer }) => {
+            if (!serve) return new Promise(() => {})
+            if (answer) { answers.push(answer); return { state: 'closed' } }
+            return { state: 'call', id: '1', call: { kind: 'script', mode: 'editoutput', text: 'Synthetic native reply' } }
+        }
+        const sending = h.sendChat({ nativeIntent: 'ordinary' })
+        try {
+            await h.pending()
+            await vi.waitFor(() => expect(answers).toHaveLength(1))
+            expect(h.reserveRequests[0].host.plugins.editOutput).toBe(1)
+            expect(JSON.parse(answers[0].text)).toEqual({ ok: true, value: 'Synthetic native reply [edited]' })
+            expect(pins).toEqual([held + 1])
+            await h.finish(false, true, 'Synthetic native reply [edited]')
+            await expect(sending).resolves.toBe(true)
+            expect(session.pinCount('compatibility')).toBe(held)
+            expect(h.cancelReasons).toEqual([])
+            expect(await h.storedReply()).toBe('Synthetic native reply [edited]')
+        } finally {
+            if (h.status().phase === 'running') await h.finish(true, false)
+            await sending.catch(() => {})
+            api.removeRisuScriptHandler('editoutput', handler)
+            completeLease.release()
+        }
+    })
+
+    it.each([
+        ['thrown', 'Synthetic handler failure.'], ['result', null], ['lost', 'Plugin sandbox terminated'], ['limit', null],
+    ] as const)('surfaces an editoutput %s failure after the native reply is stored, without a TypeScript send', async (field, sdkMessage) => {
+        const h = await fixture({ messageCount: 2 })
+        const { language } = await import('src/lang')
+        const api = (await import('../plugins/plugins.svelte')).getV2PluginAPIs()
+        const calls: string[] = []
+        const handler = (text: string) => { calls.push(text); return undefined }
+        api.addRisuScriptHandler('editoutput', handler)
+        const provider = h.stubProvider()
+        h.options.onHostExchange = ({ serve }) => serve ? { state: 'closed' } : new Promise(() => {})
+        h.options.failure = { category: 'plugin', field, stage: 'output', httpStatus: null, sdkMessage }
+        try {
+            const message = sdkMessage ?? (field === 'result' ? language.risuNest.plugins.generationTextResult : language.risuNest.plugins.generationFailure)
+            const failure = expect(h.sendChat({ nativeIntent: 'ordinary' })).rejects.toMatchObject({ message })
+            await h.pending()
+            await h.finish(true)
+            await failure
+            expect(calls).toEqual([])
+            expect(provider).not.toHaveBeenCalled()
+            expect(await h.storedReply()).toBe('Synthetic native reply')
+        } finally {
+            api.removeRisuScriptHandler('editoutput', handler)
         }
     })
 

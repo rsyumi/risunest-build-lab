@@ -4,7 +4,7 @@ use super::{
 };
 use risunest_ir::{chat::PromptMessage, provider::{FailureCategory, HttpRequestSpec, ProviderCall}, Budget, Text};
 use risunest_providers::{
-    common::{owner::BufferedReply, reformat::reformat},
+    common::{built::BuiltRequest, owner::BufferedReply, reformat::reformat},
     mistral::{project::Projected, request::build_request, response::{read_buffered, MistralOutcome}, BuildError},
 };
 
@@ -42,7 +42,7 @@ impl MistralConfig {
         self.test_origin = Some(url.origin().ascii_serialization());
     }
 
-    fn build(&self, messages: Vec<PromptMessage>, budget: &Budget) -> Result<HttpRequestSpec, BuildError> {
+    fn built(&self, messages: Vec<PromptMessage>, budget: &Budget) -> Result<BuiltRequest, BuildError> {
         let projected = &self.projected;
         let messages = reformat(messages, &projected.descriptor.flags, &projected.system_replacement(), budget)?;
         let call = ProviderCall {
@@ -50,11 +50,21 @@ impl MistralConfig {
             schema: None, stream: false, mode: Text::from_str("model", budget)?,
         };
         let mut remembered = false;
-        let spec = build_request(&call, &projected.inputs(), &mut |marker| {
+        let built = build_request(&call, &projected.inputs(), &mut |marker| {
             remembered |= super::openai_transport::references_stored_tool(marker, &self.stored_tool_ids);
             Ok(None)
-        }, budget)?.spec;
+        }, budget)?;
         if remembered { return Err(BuildError::Unsupported("toolCallHistory")); }
+        Ok(built)
+    }
+
+    // The `previewBody` result: the request `build` makes for these messages, as TS shows it instead of sending.
+    pub(super) fn preview(&self, messages: Vec<PromptMessage>, budget: &Budget) -> Result<Text, Failure> {
+        self.built(messages, budget).and_then(|built| built.preview(budget)).map_err(build_failure)
+    }
+
+    fn build(&self, messages: Vec<PromptMessage>, budget: &Budget) -> Result<HttpRequestSpec, BuildError> {
+        let spec = self.built(messages, budget)?.spec;
         #[cfg(test)]
         let spec = if let Some(origin) = &self.test_origin {
             let sent = reqwest::Url::parse(&spec.url).expect("request URL").origin().ascii_serialization();

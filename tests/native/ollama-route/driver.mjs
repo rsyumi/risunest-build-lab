@@ -1944,8 +1944,9 @@ async function waitForSyntheticPlugin(driver, expected = {}) {
 }
 
 async function runPluginScenario({ name, driver, fixture, manifest, pluginOracle }) {
-    const native = name === 'PLUGIN-NATIVE'
     const editOutput = name === 'PLUGIN-EDITOUTPUT'
+    // A buffered reply runs its `editoutput` handlers through the native plugin host.
+    const native = name === 'PLUGIN-NATIVE' || editOutput
     const plugin = await waitForSyntheticPlugin(driver, { editOutput: Number(editOutput) })
     const before = await driver.messages()
     const outputText = editOutput ? reply + pluginSuffix : reply
@@ -1980,13 +1981,14 @@ async function runPluginScenario({ name, driver, fixture, manifest, pluginOracle
         verifyNativeEvents(witness)
         verifyTerminalWitness(witness, ticket, 'completed')
         assertNoJsProcessing(snapshot, manifest)
+        if (editOutput) {
+            assert.equal(witness.pluginCalls.count, 1, 'One call serves the entire editoutput chain')
+            const [call] = witness.pluginCalls.delivered
+            assert.deepEqual({ kind: call.kind, mode: call.mode }, { kind: 'script', mode: 'editoutput' })
+        }
     } else {
         verifyJsControl(snapshot, manifest)
-        if (editOutput) {
-            verifyUnsupportedReservation(witness, 'plugins.editOutput', name)
-            verifyNativeEvents(witness, { execute: false })
-            assert.ok(!witness.events.some(event => ['native_generation_capture_witness', 'native_generation_proof'].includes(event.command)))
-        } else assert.deepEqual(witness.events, [], 'Opt-out uses no native generation commands')
+        assert.deepEqual(witness.events, [], 'Opt-out uses no native generation commands')
     }
     // Match generated IDs to their actual rows above, then compare the two independent sends with route timings normalized.
     const normalizedRows = structuredClone(stored)
@@ -1999,7 +2001,12 @@ async function runPluginScenario({ name, driver, fixture, manifest, pluginOracle
     normalizedRows.at(-1).generationInfo.stageTiming = Object.fromEntries(Object.entries(timing).map(([stage, value]) =>
         [stage, stage === 'stage2' ? value : typeof value]))
     const observation = { rows: normalizedRows, generationEnds: witness.generationEnds.map(event => ({ ...event, messageIds: ['output'] })) }
-    if (native) assert.deepEqual(observation, pluginOracle, 'Real TypeScript and native plugin sends persist the same rows and event')
+    if (native) {
+        // The handler's suffix is the only difference from the TypeScript send without it.
+        const expected = structuredClone(pluginOracle)
+        expected.rows.at(-1).data = outputText
+        assert.deepEqual(observation, expected, 'Real TypeScript and native plugin sends persist the same rows and event')
+    }
     return { name, passed: true, witness, snapshot, plugin, observation, requests: fixture.requestCount }
 }
 
