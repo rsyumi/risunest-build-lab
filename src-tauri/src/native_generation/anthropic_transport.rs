@@ -1,6 +1,7 @@
 use super::{
     ollama_transport::{self as transport, Delivery, Failure, Outcome, OutputSink, Stage, TransportContext, TransportLimits},
     provider_http::{self as http, BufferedResponse, DiagnosticSecrets},
+    tool_records::ToolRecords,
 };
 use risunest_ir::{chat::PromptMessage, provider::{FailureCategory, ProviderCall}, Budget, Text, Value};
 use risunest_providers::{
@@ -19,6 +20,7 @@ pub(super) struct AnthropicConfig {
     projected: Projected,
     extract_json: Option<Text>,
     streaming: bool,
+    tool_records: ToolRecords,
     #[cfg(test)]
     direct_url: Option<String>,
 }
@@ -32,10 +34,12 @@ impl std::fmt::Debug for AnthropicConfig {
 impl AnthropicConfig {
     pub(super) fn new(mut projected: Projected, extract_json: Option<Text>) -> Self {
         projected.settings.use_plain_fetch = false;
-        Self { projected, extract_json, streaming: false, #[cfg(test)] direct_url: None }
+        Self { projected, extract_json, streaming: false, tool_records: ToolRecords::default(), #[cfg(test)] direct_url: None }
     }
 
     pub(super) fn with_streaming(mut self, streaming: bool) -> Self { self.streaming = streaming; self }
+
+    pub(super) fn with_tool_records(mut self, records: ToolRecords) -> Self { self.tool_records = records; self }
 
     pub(super) fn is_streaming(&self) -> bool { self.streaming }
 
@@ -110,12 +114,8 @@ fn build(messages: Vec<PromptMessage>, config: &AnthropicConfig, budget: &Budget
         model: projected.model_copy(budget)?, messages, sampling: projected.sampling_copy(budget)?,
         bias: Vec::new(), tools: Vec::new(), schema: None, stream: config.is_streaming(), mode: Text::from_str("model", budget)?,
     };
-    let mut tool_call = false;
-    let request = build_request(&call, &projected.http_inputs(), &mut |_| {
-        tool_call = true;
-        Ok(None)
-    }, budget)?;
-    if tool_call { return Err(BuildError::Unsupported("toolCallHistory")); }
+    let records = &config.tool_records;
+    let request = build_request(&call, &projected.http_inputs(), &mut |marker| records.anthropic(marker, budget), budget)?;
     if !config.is_streaming() && requests_thinking(&request) { return Err(BuildError::Unsupported("thinking")); }
     if requests_streaming(&request) != config.is_streaming() { return Err(BuildError::Unsupported("useStreaming")); }
     if requests_tools(&request) { return Err(BuildError::Unsupported("tools")); }

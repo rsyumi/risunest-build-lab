@@ -1,8 +1,11 @@
 use super::{
     ollama_transport::{self as transport, Delivery, Failure, Outcome, OutputSink, Stage, TransportContext, TransportLimits},
     provider_http::{self as http, DiagnosticSecrets, OpenResponse},
+    tool_records::ToolRecords,
 };
-use risunest_ir::{chat::PromptMessage, provider::{FailureCategory, HttpRequestSpec, ProviderCall, ResponseKind}, Budget, Charge, Text, Value};
+use risunest_ir::{
+    chat::{copy_value, PromptMessage}, provider::{FailureCategory, HttpRequestSpec, ProviderCall, ResponseKind, ToolSpec}, Budget, Charge, Text, Value,
+};
 use risunest_providers::{
     common::{attempts::AttemptRule, reformat::reformat},
     google::{
@@ -17,7 +20,9 @@ use risunest_providers::{
 pub(super) struct GeminiConfig {
     projected: Projected,
     streaming: bool,
-    tool_ids: Vec<String>,
+    tool_records: ToolRecords,
+    // The tools offered with the request; a stored record of a tool not offered is left out of the replay.
+    offered: Vec<ToolSpec>,
     // RESOURCE_EXHAUSTED retries the identical request after the owner obtains a new dispatch claim.
     retry_request: Option<(reqwest::Request, Charge)>,
     #[cfg(test)]
@@ -26,12 +31,17 @@ pub(super) struct GeminiConfig {
 
 impl GeminiConfig {
     pub(super) fn new(projected: Projected, streaming: bool) -> Self {
-        Self { projected, streaming, tool_ids: Vec::new(), retry_request: None, #[cfg(test)] origin: None }
+        Self { projected, streaming, tool_records: ToolRecords::default(), offered: Vec::new(), retry_request: None, #[cfg(test)] origin: None }
     }
 
-    pub(super) fn with_tool_ids(mut self, mut ids: Vec<String>) -> Self {
-        ids.sort_unstable();
-        self.tool_ids = ids;
+    pub(super) fn with_tool_records(mut self, records: ToolRecords) -> Self {
+        self.tool_records = records;
+        self
+    }
+
+    #[cfg(test)]
+    pub(super) fn with_offered_tools(mut self, tools: Vec<ToolSpec>) -> Self {
+        self.offered = tools;
         self
     }
 
@@ -54,16 +64,17 @@ impl GeminiConfig {
         }
         let projected = &self.projected;
         let messages = reformat(messages, &projected.descriptor.flags, &projected.system_replacement(), budget)?;
+        let mut tools = Vec::new();
+        for tool in &self.offered {
+            tools.push(ToolSpec { name: tool.name.copy(budget)?, description: tool.description.copy(budget)?,
+                input_schema: copy_value(&tool.input_schema, 0, budget)? });
+        }
         let call = ProviderCall {
-            model: projected.model_copy(budget)?, messages, sampling: Vec::new(), bias: Vec::new(), tools: Vec::new(),
+            model: projected.model_copy(budget)?, messages, sampling: Vec::new(), bias: Vec::new(), tools,
             schema: None, stream: self.streaming, mode: Text::from_str("model", budget)?,
         };
-        let mut remembered = false;
-        let spec = build_request(&call, &projected.inputs(), &mut |marker| {
-            remembered |= super::openai_transport::references_stored_tool(marker, &self.tool_ids);
-            Ok(None)
-        }, budget)?.spec;
-        if remembered { return Err(BuildError::Unsupported("toolCallHistory")); }
+        let records = &self.tool_records;
+        let spec = build_request(&call, &projected.inputs(), &mut |marker| records.decode(marker, budget), budget)?.spec;
         if (spec.response == ResponseKind::Sse) != self.streaming { return Err(BuildError::Unsupported("useStreaming")); }
         #[cfg(test)]
         let spec = if let Some(origin) = &self.origin {
@@ -226,5 +237,41 @@ mod tests {
             }
             assert!(server.requests()[0].path.contains(&format!("?key={KEY}")));
         }
+    }
+
+    // A stored record replays as a functionCall with its text results only when its tool is offered with the request.
+    #[test]
+    fn gemini_replays_stored_records_only_for_offered_tools() {
+        use risunest_ir::chat::Role;
+        let budget = Budget::new(crate::native_generation::prepare::PREPARATION_LIMITS, std::sync::Arc::default()).unwrap();
+        let fields = serde_json::json!({"aiModel": "gemini-flash-latest", "google": {"accessToken": "synthetic-gemini-key"}});
+        let source = TestSource(risunest_ir::json::parse_json(&fields.to_string(), &budget).unwrap());
+        let records = || ToolRecords::capture(&serde_json::json!({"toolCalls": {
+            "call_text": {"call": {"id": "call_text", "name": "synthetic_lookup", "arg": "{\"query\":\"cats\"}"}, "response": [
+                {"type": "text", "text": "Synthetic fact."}, {"type": "image", "mimeType": "image/png", "data": "c3ludGhldGlj"},
+                {"type": "text", "text": "Second line."}]},
+            "stored_image": {"call": {"id": "call_image", "name": "synthetic_picture", "arg": {}}, "response": [{"type": "text", "text": "Picture."}]},
+        }}));
+        let assistant = "Looking.<tool_call>call_text\u{f100}synthetic_lookup</tool_call>\n\nMiddle.<tool_call>stored_image\u{f100}synthetic_picture</tool_call>\n\nFound it.";
+        let body = |config: GeminiConfig| -> serde_json::Value {
+            let messages = [(Role::User, "Find facts."), (Role::Assistant, assistant), (Role::User, "Second question.")]
+                .into_iter().map(|(role, text)| PromptMessage::new(role, Text::from_str(text, &budget).unwrap())).collect();
+            serde_json::from_slice(&config.build(messages, &budget).unwrap().body).unwrap()
+        };
+        let projected = || risunest_providers::google::project::project(&source, &budget).unwrap();
+        let lookup = ToolSpec { name: Text::from_str("synthetic_lookup", &budget).unwrap(),
+            description: Text::from_str("Synthetic lookup.", &budget).unwrap(),
+            input_schema: risunest_ir::json::parse_json(r#"{"type":"object","properties":{"query":{"type":"string"}}}"#, &budget).unwrap() };
+        let offered = body(GeminiConfig::new(projected(), false).with_tool_records(records()).with_offered_tools(vec![lookup]));
+        assert_eq!(offered["contents"], serde_json::json!([
+            {"role": "user", "parts": [{"text": "Find facts."}]},
+            {"role": "model", "parts": [{"text": "Looking."}, {"functionCall": {"name": "synthetic_lookup", "args": "{\"query\":\"cats\"}"}}]},
+            {"parts": [{"functionResponse": {"name": "synthetic_lookup", "response": {"data": ["Synthetic fact.", "Second line."]}}}]},
+            {"role": "model", "parts": [{"text": "Middle.\n\nFound it."}]},
+            {"role": "user", "parts": [{"text": "Second question."}]},
+        ]));
+        assert_eq!(offered["tools"]["functionDeclarations"][0]["name"], "synthetic_lookup");
+        let not_offered = body(GeminiConfig::new(projected(), false).with_tool_records(records()));
+        assert_eq!(not_offered["contents"][1], serde_json::json!({"role": "model", "parts": [{"text": "Looking.\n\nMiddle.\n\nFound it."}]}));
     }
 }

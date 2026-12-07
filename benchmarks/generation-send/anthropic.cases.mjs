@@ -37,6 +37,30 @@ const cacheTemplate = [plain('Synthetic cache prompt.'), chat]
 const cacheCardTemplate = [...cacheTemplate, { type: 'cache', role: 'user', depth: 1, name: 'Cache' }]
 const proxy = { aiModel: 'reverse_proxy', customAPIFormat: 2, customProxyRequestModel: 'synthetic-proxy-claude' }
 
+// Stored tool call markers: two in one row beside text, a text and an image result, a part of another type, a string
+// and an object arg, an unknown id, an id only the object prototype has, a record without a response, and a marker
+// whose inner text starts with another open tag.
+const marker = (id, name) => `<tool_call>${id}${name}</tool_call>`
+const toolCalls = {
+    call_text: { call: { id: 'call_text', name: 'synthetic_lookup', arg: '{"query":"cats"}' },
+        response: [{ type: 'text', text: 'Synthetic fact.' }, { type: 'text', text: 'Second line 한글.' }] },
+    stored_image: { call: { id: 'call_image', name: 'synthetic_picture', arg: { query: 'picture', size: 2 } },
+        response: [{ type: 'image', mimeType: 'image/png', data: 'c3ludGhldGlj' }, { type: 'text', text: 'Image caption.' },
+            { type: 'resource', uri: 'synthetic://resource' }] },
+    call_no_response: { call: { id: 'call_no_response', name: 'synthetic_lookup', arg: {} } },
+}
+const toolRows = [
+    user('Find facts.', 'message-a'),
+    assistant(`Before.${marker('call_text', 'synthetic_lookup')}\n\nMiddle.${marker('stored_image', 'synthetic_picture')}\n\nAfter.`, 'message-b'),
+    user('Second question.', 'message-c'),
+    assistant(marker('call_missing', 'synthetic_lookup') + marker('constructor', 'synthetic_lookup')
+        + marker('call_no_response', 'synthetic_lookup') + '\n\nUnknown marker text.', 'message-d'),
+    user('Third question.', 'message-e'),
+    assistant(`<tool_call>${marker('call_text', 'synthetic_lookup')}Quirk text.`, 'message-f'),
+    user('Last question.', 'message-g'),
+]
+const toolHistory = { conversation: { toolCalls }, messages: toolRows }
+
 const send = [
     { id: 'default-sonnet', shippedPreset: true },
     { id: 'synthetic-sonnet' },
@@ -65,6 +89,9 @@ const send = [
     { id: 'claude-token-budget', preset: { maxResponse: 64, maxContext: 310 },
         history: { oldQuestion: '오래된 질문입니다. ', oldReply: '오래된 대답입니다. ', repetitions: 18 } },
     { id: 'schema-and-blank-fallback', preset: { jsonSchemaEnabled: true, fallbackWhenBlankResponse: true } },
+    { id: 'stored-tool-calls', ...toolHistory },
+    { id: 'stored-tool-calls-reverse-proxy', preset: { ...proxy, forceReplaceUrl: '{origin}/fixture/v1' },
+        expectPath: '/fixture/v1/messages', ...toolHistory },
 ]
 
 const overloaded = { kind: 'json', status: 529, body: { type: 'error', error: { type: 'overloaded_error', message: 'Synthetic overload.' } } }

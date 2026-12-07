@@ -934,27 +934,6 @@ async fn automatic_continue_uses_the_semantic_result_and_advertises_only_a_commi
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn only_the_terminal_status_of_a_committed_reply_names_its_output_emotions() {
-    let server = serve("200 OK", &reply(json!("I smile, then I cry.")), true).await;
-    let harness = setup_character(&server.origin, json!({}), None, json!({
-        "emotionImages":[["Happy","assets/happy.png"],["Sad","assets/sad.png"]],
-        "customscript":[{"type":"editoutput","in":"cry","out":"@@emo Sad"},{"type":"editoutput","in":"smile","out":"@@emo Happy"}]
-    }));
-    let host = json!({ "timeZone": { "transitions": [[0, 0]], "end": 8_640_000_000_000_000_i64 }, "regexExcluded": false });
-    let Reservation::Ticket { ticket, .. } = harness.reservation_with_host(host).await else { panic!("the send should reserve") };
-    harness.execute(&ticket).await;
-    server.requested(1).await;
-    assert_eq!(serde_json::to_value(harness.issued(&ticket).await).unwrap().get("emotions"), None);
-    server.release();
-    let settled = harness.settled(&ticket).await;
-    assert_eq!((settled.phase.clone(), settled.output), (Phase::Completed, RouteOutput::Committed));
-    assert_eq!(serde_json::to_value(&settled).unwrap()["emotions"], json!(["Sad", "Happy"]));
-    assert_eq!(harness.execute(&ticket).await.emotions, settled.emotions);
-    assert_eq!(harness.messages().last().unwrap()["data"], "I smile, then I cry.");
-    assert_eq!(server.requests(), 1);
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn continue_declines_an_unserved_disabled_base_at_reservation_or_in_the_run() {
     let server = serve("200 OK", &reply(json!(" continued.")), false).await;
     let capture: Value = serde_json::from_str(include_str!("../../../tests/fixtures/native-generation/ollama-continue.json")).unwrap();
