@@ -1,5 +1,6 @@
 //! The buffered response handling of `requestHTTPResponsesAPI` (`responses.ts:378-585`) and the text extraction the stream
-//! shares. A response that asks for tools is declined; the owner runs it through the TS path.
+//! shares. A response that asks for tools is a round for the tool loop ([`read_buffered_round`]) and is declined by
+//! [`read_buffered`].
 
 use super::js::{self, J};
 use super::BuildError;
@@ -133,10 +134,48 @@ fn reason_text(data: Prop<'_>, budget: &Budget) -> Result<Option<Text>, BuildErr
     Ok(Some(shown))
 }
 
-fn fail(text: Text) -> Result<ResponsesOutcome, BuildError> { Ok(ResponsesOutcome::Fail(text)) }
-
 /// The response of `globalFetch`: `ok` is `res.ok`, `data` is `res.data`.
 pub fn parse_buffered(ok: bool, data: &Value, context: &ResponsesContext<'_>, budget: &Budget) -> Result<ResponsesOutcome, BuildError> {
+    match parse_reply(ok, data, context, false, budget)? {
+        Parsed::Outcome(outcome) => Ok(outcome),
+        Parsed::Round(_) => Err(BuildError::Unsupported("tool-round")),
+    }
+}
+
+/// A response that asks for tools (`responses.ts:549-570`).
+#[derive(Debug)]
+pub struct ResponsesRound {
+    /// `data.output ?? []`, which the follow-up request continues from.
+    pub(crate) output: Vec<J>,
+    /// `extractResponsesText(data, arg)`.
+    pub text: Text,
+    /// `extractResponsesFunctionCalls(data)`.
+    pub(crate) calls: Vec<J>,
+}
+
+#[derive(Debug)]
+pub enum ResponsesRead {
+    Done(ResponsesBuffered),
+    Round(ResponsesRound),
+}
+
+enum Parsed {
+    Outcome(ResponsesOutcome),
+    Round(ResponsesRound),
+}
+
+/// `extractResponsesFunctionCalls(data)`.
+pub(crate) fn function_calls(data: Prop<'_>, budget: &Budget) -> Result<Vec<J>, BuildError> {
+    let mut calls = Vec::new();
+    for item in output_items(data)? {
+        if !(is_type(Some(item), "function_call") && truthy(prop(Some(item), "name")) && truthy(prop(Some(item), "call_id"))) { continue; }
+        if let Some(sanitized) = super::responses_request::sanitize_continuation(item, budget)? { calls.push(sanitized); }
+    }
+    Ok(calls)
+}
+
+fn parse_reply(ok: bool, data: &Value, context: &ResponsesContext<'_>, rounds: bool, budget: &Budget) -> Result<Parsed, BuildError> {
+    let fail = |text: Text| -> Result<Parsed, BuildError> { Ok(Parsed::Outcome(ResponsesOutcome::Fail(text))) };
     let dat = js::from_value(data, budget)?;
     if !ok {
         let mut text = context.http_error_prefix.copy(budget)?;
@@ -158,20 +197,40 @@ pub fn parse_buffered(ok: bool, data: &Value, context: &ResponsesContext<'_>, bu
         shown.append(&result)?;
         return fail(shown);
     }
-    if has_function_calls(root)? { return Err(BuildError::Unsupported("tool-round")); }
+    if has_function_calls(root)? {
+        if !rounds { return Ok(Parsed::Round(ResponsesRound { output: Vec::new(), text: js::text("", budget)?, calls: Vec::new() })); }
+        let output = output_items(root)?.iter().map(|item| js::clone_j(item, budget)).collect::<Result<_, _>>()?;
+        let text = extract_text(root, context.extract_json, budget)?;
+        return Ok(Parsed::Round(ResponsesRound { output, text, calls: function_calls(root, budget)? }));
+    }
     let result = extract_text(root, context.extract_json, budget)?;
     if result.len_units() == 0 {
         return fail(match reason_text(root, budget)? { Some(reason) => reason, None => stringify(&dat, budget)? });
     }
-    Ok(ResponsesOutcome::Success(result))
+    Ok(Parsed::Outcome(ResponsesOutcome::Success(result)))
 }
 
 fn is_status(root: Prop<'_>, name: &str) -> bool { matches!(prop(root, "status"), Some(J::Str(status)) if status.equals_ascii(name.as_bytes())) }
 
 /// Reads one buffered reply: classifies it as `globalFetch` reports it, parses it and derives the failure.
 pub fn read_buffered(reply: &BufferedReply<'_>, context: &ResponsesContext<'_>, budget: &Budget) -> Result<ResponsesBuffered, BuildError> {
+    match read_reply(reply, context, false, budget)? {
+        ResponsesRead::Done(read) => Ok(read),
+        ResponsesRead::Round(_) => Err(BuildError::Unsupported("tool-round")),
+    }
+}
+
+/// [`read_buffered`] for the tool loop: a response that asks for tools is a round instead of a decline.
+pub fn read_buffered_round(reply: &BufferedReply<'_>, context: &ResponsesContext<'_>, budget: &Budget) -> Result<ResponsesRead, BuildError> {
+    read_reply(reply, context, true, budget)
+}
+
+fn read_reply(reply: &BufferedReply<'_>, context: &ResponsesContext<'_>, rounds: bool, budget: &Budget) -> Result<ResponsesRead, BuildError> {
     let classified = classify(reply, budget)?;
-    let result = parse_buffered(classified.ok, classified.data(), context, budget)?;
+    let result = match parse_reply(classified.ok, classified.data(), context, rounds, budget)? {
+        Parsed::Round(round) => return Ok(ResponsesRead::Round(round)),
+        Parsed::Outcome(outcome) => outcome,
+    };
     let failure = match &result {
         ResponsesOutcome::Fail(text) => {
             let message = match (&classified.category, &classified.message) {
@@ -183,5 +242,5 @@ pub fn read_buffered(reply: &BufferedReply<'_>, context: &ResponsesContext<'_>, 
         }
         ResponsesOutcome::Success(_) => None,
     };
-    Ok(ResponsesBuffered { result, failure })
+    Ok(ResponsesRead::Done(ResponsesBuffered { result, failure }))
 }

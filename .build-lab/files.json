@@ -1693,6 +1693,18 @@
       "sha256": "c2cdcf12774f2f9b428b6bfd69c855362463938baf2ff7fac953ede13b2d8431"
     },
     {
+      "path": "benchmarks/rust-core-oracles/providers-tools.cases.mjs",
+      "mode": "100644",
+      "bytes": 29905,
+      "sha256": "4bfc3d3f598e2e75758a2d1818b1bcfe3b2f601ec3ef812b6cde28d813809724"
+    },
+    {
+      "path": "benchmarks/rust-core-oracles/providers-tools.oracle.test.ts",
+      "mode": "100644",
+      "bytes": 13363,
+      "sha256": "ecc6768d3cd1877d38dc24fc6a9ed8be3fa2f493322baa88ab26b26db7b9cf58"
+    },
+    {
       "path": "benchmarks/rust-core-oracles/regex-scripts.cases.mjs",
       "mode": "100644",
       "bytes": 36330,
@@ -3591,8 +3603,8 @@
     {
       "path": "crates/core/providers/src/anthropic/mod.rs",
       "mode": "100644",
-      "bytes": 1016,
-      "sha256": "8a02c39338235e1405ada4b3660da4eddd8c3bde739f80e2b8291491956f7fdf"
+      "bytes": 1035,
+      "sha256": "76a04406b1778509c7f15ed9f7931da6eaf8b9e83bf74a76ed3cf0a458b29e2b"
     },
     {
       "path": "crates/core/providers/src/anthropic/owner.rs",
@@ -3615,14 +3627,20 @@
     {
       "path": "crates/core/providers/src/anthropic/replay.rs",
       "mode": "100644",
-      "bytes": 42077,
-      "sha256": "b874b66044d59aaf9916718109e3c9583132e6670a2f515bd277086dc1a7a95f"
+      "bytes": 42297,
+      "sha256": "8cbd6b45e5359a084340c2e5e9f4b97e1025fcc49a52473fb1da296403c59320"
+    },
+    {
+      "path": "crates/core/providers/src/anthropic/replay/tool_loop_replay.rs",
+      "mode": "100644",
+      "bytes": 4425,
+      "sha256": "dd88a9ba587686f8bac83c164ce60aae04ce3c8d5bf1a4ffa9aa91eddd04ece6"
     },
     {
       "path": "crates/core/providers/src/anthropic/request.rs",
       "mode": "100644",
-      "bytes": 23264,
-      "sha256": "fb8ba4ec56d4760ae0a7e1647931457ee0f684dfe9f40479cf206381306afe90"
+      "bytes": 24105,
+      "sha256": "1b2f53c068d2caf6ce6d3d0cff8b491c950808f54534206b2bb3df15502d034d"
     },
     {
       "path": "crates/core/providers/src/anthropic/response.rs",
@@ -3641,6 +3659,12 @@
       "mode": "100644",
       "bytes": 10377,
       "sha256": "690d76a6b3236805782afc1c78296e8050a396a27ef37069ec46518aafab6e35"
+    },
+    {
+      "path": "crates/core/providers/src/anthropic/tool_loop.rs",
+      "mode": "100644",
+      "bytes": 6482,
+      "sha256": "b0aec999a505c1d369dabb9a81ff4e41f0e30b06113e138da32ce02276f98ded"
     },
     {
       "path": "crates/core/providers/src/catalog.rs",
@@ -3723,14 +3747,14 @@
     {
       "path": "crates/core/providers/src/common/mod.rs",
       "mode": "100644",
-      "bytes": 1232,
-      "sha256": "ceac865945395e125fe3c90b6f564e31699ad762319944f018eef6c11492f2ca"
+      "bytes": 1294,
+      "sha256": "58880a2bdab70b7d82196832e54c97b7a1d82bd294fd59e69cd9540f8b568275"
     },
     {
       "path": "crates/core/providers/src/common/owner.rs",
       "mode": "100644",
-      "bytes": 13514,
-      "sha256": "40063a20fa4def21445ae56a400aa698354773376ce3fb49faefc36e576015cb"
+      "bytes": 19964,
+      "sha256": "de5acba4c1578e824c54fd2e4a876c8b1f85d5a1e309bc0a4b27e787ee0ad1e0"
     },
     {
       "path": "crates/core/providers/src/common/params.rs",
@@ -3769,10 +3793,22 @@
       "sha256": "7353e780bda90626fd7581cb001928b4fc3d0aef66634d1fa261cd090cab3645"
     },
     {
+      "path": "crates/core/providers/src/common/tool_loop.rs",
+      "mode": "100644",
+      "bytes": 7855,
+      "sha256": "9fca9aaf971947450b15a1a628960f2f5bc54d2297b06834bce21c3cdbe66eb2"
+    },
+    {
+      "path": "crates/core/providers/src/common/tool_loop_kit.rs",
+      "mode": "100644",
+      "bytes": 16909,
+      "sha256": "5a5e40d9edc742628b7bd4479d3ed9ebf37a396696fb9b9c58c6fa9ce3e34d8a"
+    },
+    {
       "path": "crates/core/providers/src/common/tools.rs",
       "mode": "100644",
-      "bytes": 1701,
-      "sha256": "2987e178c9b632be55011f27473ecdb731e8159c2dfaef51d31c61b94e2ce18b"
+      "bytes": 2434,
+      "sha256": "73ac8e93d1810b62859182e936db41520b19a52429a21736538a737856f2f0d5"
     },
     {
       "path": "crates/core/providers/src/common/url.rs",
@@ -3819,8 +3855,8 @@
     {
       "path": "crates/core/providers/src/google/mod.rs",
       "mode": "100644",
-      "bytes": 266,
-      "sha256": "2a53cb6caf5e9cf3dd620ea1a24e4dbecd8ebf005a5d62a6edb8f3267faaafe9"
+      "bytes": 285,
+      "sha256": "c4f1762fbb0bd1599c867270dd25a67b880d9e92945c83bbb863b371857c6b2d"
     },
     {
       "path": "crates/core/providers/src/google/project.rs",
@@ -3831,8 +3867,14 @@
     {
       "path": "crates/core/providers/src/google/replay.rs",
       "mode": "100644",
-      "bytes": 27601,
-      "sha256": "984d4ea39f30d0b3d3f4e7b3ef84a688377a51f8900fc3c494ed6b9167e3fba9"
+      "bytes": 27852,
+      "sha256": "cbb071e263fa29e391ea8f266da6b48c937b991d8135d7c50bc06ecdfdeefc11"
+    },
+    {
+      "path": "crates/core/providers/src/google/replay/tool_loop_replay.rs",
+      "mode": "100644",
+      "bytes": 4068,
+      "sha256": "4b5bb5a01987af058f64a68667917a80b208163641ff57c1430c6ecc5df21e95"
     },
     {
       "path": "crates/core/providers/src/google/request.rs",
@@ -3843,8 +3885,8 @@
     {
       "path": "crates/core/providers/src/google/response.rs",
       "mode": "100644",
-      "bytes": 8792,
-      "sha256": "f9cf136734267733f7bf2266671de2e6c470b611347217b80d102a6e9f0068f0"
+      "bytes": 10862,
+      "sha256": "38b7072852dc05f87a78ac66e47a0295251b51972c8405af7c257d40ca41319d"
     },
     {
       "path": "crates/core/providers/src/google/settings.rs",
@@ -3855,14 +3897,20 @@
     {
       "path": "crates/core/providers/src/google/stream.rs",
       "mode": "100644",
-      "bytes": 10782,
-      "sha256": "9b2d48a42621291cf48ce7a01cffff4fbcb55024e66dec98cc76ccc5318833ac"
+      "bytes": 14053,
+      "sha256": "acbcc798c2ad9cac65712985b7d0ce6d32082bcd15792178ab682f28772ae27a"
     },
     {
       "path": "crates/core/providers/src/google/token.rs",
       "mode": "100644",
       "bytes": 10140,
       "sha256": "04b40010941b95101d8680e707d66f83f9fe5f8dd502770bff9fb5ced96c3eb6"
+    },
+    {
+      "path": "crates/core/providers/src/google/tool_loop.rs",
+      "mode": "100644",
+      "bytes": 20138,
+      "sha256": "ed12a631b6f5a0331e8f4ad7219d3888f03c401ffce3b3032018e15f589a777c"
     },
     {
       "path": "crates/core/providers/src/horde/mod.rs",
@@ -3975,14 +4023,14 @@
     {
       "path": "crates/core/providers/src/openai_compatible/mod.rs",
       "mode": "100644",
-      "bytes": 806,
-      "sha256": "b0de4b5f8a4d952eecaf561705f1895bf34736805a1f108a882d052078ff50b7"
+      "bytes": 854,
+      "sha256": "c290622009b869b32c6f8e981999cc66ecc24cc343003c056f4dce03f3daa892"
     },
     {
       "path": "crates/core/providers/src/openai_compatible/owner.rs",
       "mode": "100644",
-      "bytes": 6597,
-      "sha256": "e2806bc4f2d475d52d939e4f753bce9fc65ba2cd93b364c140e8fcd3da05aaab"
+      "bytes": 8441,
+      "sha256": "f2d5f6afbb94cbf988a77d386e929e4f1c9638847d8c7af13a87a96993c4ae8f"
     },
     {
       "path": "crates/core/providers/src/openai_compatible/params.rs",
@@ -4011,44 +4059,62 @@
     {
       "path": "crates/core/providers/src/openai_compatible/replay.rs",
       "mode": "100644",
-      "bytes": 41926,
-      "sha256": "6b42c32780b56d422524c160c45ea17d0f63bf11dc0bbe241ef2286173231106"
+      "bytes": 42151,
+      "sha256": "aa314ea5555d3dcc3875b1a7db097d6c236cbb587d48eb056fcf735c4a3d3d50"
+    },
+    {
+      "path": "crates/core/providers/src/openai_compatible/replay/tool_loop_replay.rs",
+      "mode": "100644",
+      "bytes": 4253,
+      "sha256": "df39c8bd3f7c55ea046b964982a39f3190e8bef6059021460ff0cbb58426f23d"
     },
     {
       "path": "crates/core/providers/src/openai_compatible/request.rs",
       "mode": "100644",
-      "bytes": 34485,
-      "sha256": "6201c51234f08e09fad455f46afa8c7a799a8b1d353730813f9fb61e2ed2e07b"
+      "bytes": 34800,
+      "sha256": "6e8aad4da577d29a5e9e8490c02b5efcea4673e999c08d1bf756a0d64489ef93"
     },
     {
       "path": "crates/core/providers/src/openai_compatible/response.rs",
       "mode": "100644",
-      "bytes": 13846,
-      "sha256": "6d2d355857a9063d4677f35711cde924c2a35fe01301a7227102cd9382d8e61d"
+      "bytes": 14065,
+      "sha256": "edec9d10ccf318aba7fc357fa9019cb78a0ddeca211a1311b2eb19be47350178"
     },
     {
       "path": "crates/core/providers/src/openai_compatible/responses_replay.rs",
       "mode": "100644",
-      "bytes": 22737,
-      "sha256": "e2d32a1a58ee36d092acd6ec8538c827eecbd645402e415ee83bb491fb1caff0"
+      "bytes": 22957,
+      "sha256": "152ec40c572f83878582d4fd3fe12e6238a575a3d0f7c78fd93744d2a77c7438"
+    },
+    {
+      "path": "crates/core/providers/src/openai_compatible/responses_replay/tool_loop_replay.rs",
+      "mode": "100644",
+      "bytes": 4815,
+      "sha256": "af4cc230df981a4914dc3298191f711b9c11f6ed0e04f94175f302481c491dfd"
     },
     {
       "path": "crates/core/providers/src/openai_compatible/responses_request.rs",
       "mode": "100644",
-      "bytes": 21464,
-      "sha256": "179dda1ec2a61fb40b4dc23a80f1e2e6385c535d04e565c2bbfa4fd1199ae546"
+      "bytes": 22213,
+      "sha256": "c2b2a2899b7d2b113207e3095bfea0cfe028139b12e5b7f6219833ca732a83e4"
     },
     {
       "path": "crates/core/providers/src/openai_compatible/responses_response.rs",
       "mode": "100644",
-      "bytes": 9005,
-      "sha256": "746492494bcb898c71cd8e091d6c4bcc218d2919863e1d791c003e726290e4a5"
+      "bytes": 11590,
+      "sha256": "8f3bee84aa8cd545a54807b60bba85b7894acc52a5722a0a90add91c1d91b6ef"
     },
     {
       "path": "crates/core/providers/src/openai_compatible/responses_stream.rs",
       "mode": "100644",
-      "bytes": 11336,
-      "sha256": "efc17bd5eb95d84adf976f1028f424c931639f21b61c071a1d105ad5df29fe69"
+      "bytes": 17351,
+      "sha256": "240c432f8ef2462c1244793fd3ececa6ddac276179b5ab04b38e753d30ecc7cc"
+    },
+    {
+      "path": "crates/core/providers/src/openai_compatible/responses_tool_loop.rs",
+      "mode": "100644",
+      "bytes": 18344,
+      "sha256": "577cb540bb9bb598281ec8a7ba39606cb178849d39d5130478c3699eb4a74132"
     },
     {
       "path": "crates/core/providers/src/openai_compatible/settings.rs",
@@ -4061,6 +4127,12 @@
       "mode": "100644",
       "bytes": 26792,
       "sha256": "c94821a7047d0c560e86f597999b1d4fef15dcbd40717ee344dd5fc7ffd9b785"
+    },
+    {
+      "path": "crates/core/providers/src/openai_compatible/tool_loop.rs",
+      "mode": "100644",
+      "bytes": 14480,
+      "sha256": "5905742e204037c7e3fa1351c7cd24a7c494f1db57bf0e9fe0e6ca19dd6fb2b7"
     },
     {
       "path": "crates/core/providers/src/stored.rs",
@@ -28199,6 +28271,54 @@
       "mode": "100644",
       "bytes": 127671,
       "sha256": "ee6242b60107df1fea9f2e9f31837ac94342084e9052a9ac2fb51d9e1ed32067"
+    },
+    {
+      "path": "tests/fixtures/rust-core/providers/tools/anthropic.cases.json",
+      "mode": "100644",
+      "bytes": 60273,
+      "sha256": "7d3a1338762ca678623321eb81d75dea7904bdfd0fb63080fbfb25e9a7a06e82"
+    },
+    {
+      "path": "tests/fixtures/rust-core/providers/tools/anthropic.expected.json",
+      "mode": "100644",
+      "bytes": 126782,
+      "sha256": "8ac1f8b6262adbf813ecc47b0833749d1c8864b5b86b79040fea5db503e96add"
+    },
+    {
+      "path": "tests/fixtures/rust-core/providers/tools/google.cases.json",
+      "mode": "100644",
+      "bytes": 108483,
+      "sha256": "460b515441d66decd70ae9f737fb8885af2002c4ca852e6dfc2a486bbf5fc7db"
+    },
+    {
+      "path": "tests/fixtures/rust-core/providers/tools/google.expected.json",
+      "mode": "100644",
+      "bytes": 252600,
+      "sha256": "ff13a2add0d290869784525702045f07b3f34859509d706fad5188722631397f"
+    },
+    {
+      "path": "tests/fixtures/rust-core/providers/tools/openai.cases.json",
+      "mode": "100644",
+      "bytes": 109664,
+      "sha256": "d8931a8a1f1af3d69b13d1540bd1914dbe672748777ebb23927c86d1be4a44d8"
+    },
+    {
+      "path": "tests/fixtures/rust-core/providers/tools/openai.expected.json",
+      "mode": "100644",
+      "bytes": 211227,
+      "sha256": "13f71165ba362f2531162ba3e93a896467bf95c662825f60f90768dded754ba4"
+    },
+    {
+      "path": "tests/fixtures/rust-core/providers/tools/responses.cases.json",
+      "mode": "100644",
+      "bytes": 131764,
+      "sha256": "b30fc78367618ea54a07b4c6d28a39f43ddd1fd5dfad5d7b365552524fab6198"
+    },
+    {
+      "path": "tests/fixtures/rust-core/providers/tools/responses.expected.json",
+      "mode": "100644",
+      "bytes": 239673,
+      "sha256": "b29a4d80101e337941dc2c82174478a2f7effd8814fab31367348fc34b2e83f6"
     },
     {
       "path": "tests/fixtures/rust-core/regex/scripts.cases.json",

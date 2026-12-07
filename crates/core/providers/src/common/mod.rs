@@ -12,6 +12,9 @@ pub mod reformat;
 #[cfg(test)]
 pub(crate) mod replay_kit;
 pub mod schema;
+pub mod tool_loop;
+#[cfg(test)]
+pub(crate) mod tool_loop_kit;
 pub mod tools;
 pub mod settings;
 pub(crate) mod sha256;
