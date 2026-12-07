@@ -20,14 +20,20 @@ pub(super) struct GeminiConfig {
     tool_ids: Vec<String>,
     // RESOURCE_EXHAUSTED retries the identical request after the owner obtains a new dispatch claim.
     retry_request: Option<(reqwest::Request, Charge)>,
+    mode: &'static str,
     #[cfg(test)]
     origin: Option<String>,
 }
 
 impl GeminiConfig {
     pub(super) fn new(projected: Projected, streaming: bool) -> Self {
-        Self { projected, streaming, tool_ids: Vec::new(), retry_request: None, #[cfg(test)] origin: None }
+        Self { projected, streaming, tool_ids: Vec::new(), retry_request: None, mode: "model", #[cfg(test)] origin: None }
     }
+
+    pub(super) fn with_mode(mut self, mode: &'static str) -> Self { self.mode = mode; self }
+
+    // A configuration that serves several requests starts each without the previous request's repeat.
+    pub(super) fn clear_retry_request(&mut self) { self.retry_request = None; }
 
     pub(super) fn with_tool_ids(mut self, mut ids: Vec<String>) -> Self {
         ids.sort_unstable();
@@ -48,7 +54,7 @@ impl GeminiConfig {
         self.origin = Some(url.origin().ascii_serialization());
     }
 
-    fn build(&self, messages: Vec<PromptMessage>, budget: &Budget) -> Result<BuiltRequest, BuildError> {
+    pub(super) fn build(&self, messages: Vec<PromptMessage>, budget: &Budget) -> Result<BuiltRequest, BuildError> {
         if messages.iter().any(|message| message.multimodals.as_ref().is_some_and(|items| !items.is_empty())) {
             return Err(BuildError::Unsupported("multimodal-asset-reference"));
         }
@@ -56,7 +62,7 @@ impl GeminiConfig {
         let messages = reformat(messages, &projected.descriptor.flags, &projected.system_replacement(), budget)?;
         let call = ProviderCall {
             model: projected.model_copy(budget)?, messages, sampling: Vec::new(), bias: Vec::new(), tools: Vec::new(),
-            schema: None, stream: self.streaming, mode: Text::from_str("model", budget)?,
+            schema: None, stream: self.streaming, mode: Text::from_str(self.mode, budget)?,
         };
         let mut remembered = false;
         let built = build_request(&call, &projected.inputs(), &mut |marker| {

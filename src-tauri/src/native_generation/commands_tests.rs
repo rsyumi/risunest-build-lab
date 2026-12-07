@@ -388,7 +388,7 @@ async fn compare_local_minilm(case_id: &str, no_documents: bool) {
         request["conversationId"] = json!(conversation_id);
         request["host"] = host.clone();
         let reserved = bounded(harness.reserve_request_value(request)).await.unwrap();
-        let Reservation::Ticket { ticket, local_embedding: true, finish_local_embedding_on_stop, .. } = reserved
+        let Reservation::Ticket { ticket, local_embedding: true, finish_local_embedding_on_stop } = reserved
             else { panic!("MiniLM must reserve: {reserved:?}") };
         assert_eq!(finish_local_embedding_on_stop, drains_on_stop);
         let consumer = uuid::Uuid::new_v4().to_string();
@@ -1461,94 +1461,6 @@ async fn assert_editoutput_outcome(outcome: &str) {
         "lost" => Some("Plugin sandbox terminated"),
         _ => None,
     }, "{outcome}");
-}
-
-fn start_trigger(effects: Value) -> Value {
-    json!({"triggerscript":[{"comment":"","type":"start","conditions":[],"effect":effects}]})
-}
-
-fn ask_name() -> Value {
-    json!({"type":"v2GetAlertInput","display":"name?","displayType":"value","outputVar":"name","indent":0})
-}
-
-fn page_host(page_calls: bool) -> Value {
-    let mut host = json!({ "timeZone": { "transitions": [[0, 0]], "end": 8_640_000_000_000_000_i64 }, "regexExcluded": false });
-    if page_calls { host["pageCalls"] = json!(true); }
-    host
-}
-
-// A start trigger that can show a dialog reserves only when the reserving page answers dialogs, so it never fails after
-// the trigger ran; a wait needs no page.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_reachable_dialog_reserves_only_with_a_page_that_answers_it() {
-    let wait = json!({"type":"v2Wait","value":"0","valueType":"value","indent":0});
-    for (effect, host, expected) in [(ask_name(), None, None), (ask_name(), Some(page_host(false)), None),
-        (ask_name(), Some(page_host(true)), Some(true)), (wait, None, Some(false))] {
-        let harness = setup_character("http://127.0.0.1:9", json!({}), None, start_trigger(json!([effect])));
-        let reservation = match host { Some(host) => harness.reservation_with_host(host).await, None => harness.reservation().await };
-        match (reservation, expected) {
-            (Reservation::Ticket { page_calls, .. }, Some(expected)) => assert_eq!(page_calls, expected),
-            (Reservation::Unsupported { unsupported }, None) => assert_eq!(unsupported, "triggers"),
-            (reservation, expected) => panic!("expected {expected:?}: {reservation:?}"),
-        }
-    }
-}
-
-// A start trigger's dialog crosses the host port while the send prepares, after its wait, and the answer is stored as TS
-// stores it. A user Stop leaves the dialog waiting and the send ends Cancelled after the answer; a hard stop, or a new
-// document that loses the dialog, ends the send at once.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn trigger_dialogs_cross_the_host_port_while_the_send_prepares() {
-    for outcome in ["answered", "stop", "edit", "lost"] {
-        assert_dialog_outcome(outcome).await;
-    }
-}
-
-async fn assert_dialog_outcome(outcome: &str) {
-    use super::host_port::HostExchange;
-    let server = serve("200 OK", &reply(json!("Synthetic response.")), false).await;
-    let pause = json!({"type":"v2Wait","value":"0","valueType":"value","indent":0});
-    let harness = setup_character(&server.origin, json!({}), None, start_trigger(json!([pause, ask_name()])));
-    let before = harness.messages();
-    let Reservation::Ticket { ticket, page_calls: true, .. } = harness.reservation_with_host(page_host(true)).await
-        else { panic!("{outcome}: the dialog should reserve with the page"); };
-    let consumer = uuid::Uuid::new_v4().to_string();
-    let exchange = |holding, answer, wait| commands::host_exchange(harness.handle(), ticket.clone(), consumer.clone(), true, holding, answer, wait);
-    let execute = spawn_execute(&harness, &ticket);
-    let call = exchange(None, None, Some(25_000)).await.unwrap();
-    let HostExchange::Call { id, .. } = call else { panic!("{outcome}: expected the dialog: {call:?}"); };
-    assert_eq!(serde_json::to_value(&call).unwrap()["call"], json!({ "kind": "dialog", "type": "input", "msg": "name?" }), "{outcome}");
-    assert_eq!(server.requests(), 0, "{outcome}");
-    let answer = || serde_json::from_value(json!({ "id": id, "index": 0, "last": true, "text": r#"{"ok":true,"value":"Typed name"}"# })).unwrap();
-    match outcome {
-        "answered" => { exchange(Some(id), Some(answer()), None).await.unwrap(); }
-        "stop" => {
-            commands::cancel(harness.handle(), ticket.clone(), CancelReason::User).await.unwrap();
-            let held = exchange(Some(id), None, Some(500)).await.unwrap();
-            assert!(matches!(held, HostExchange::Idle), "Stop leaves the dialog open: {held:?}");
-            exchange(Some(id), Some(answer()), None).await.unwrap();
-        }
-        "edit" => { commands::cancel(harness.handle(), ticket.clone(), CancelReason::Edit).await.unwrap(); }
-        "lost" => {
-            let replacement = uuid::Uuid::new_v4().to_string();
-            commands::host_exchange(harness.handle(), ticket.clone(), replacement, false, None, None, None).await.unwrap();
-        }
-        _ => unreachable!(),
-    }
-    let _ = bounded(execute).await.unwrap();
-    let status = harness.settled(&ticket).await;
-    let name = harness.conversation()["scriptstate"]["$name"].clone();
-    if outcome == "answered" {
-        assert_eq!((status.phase, name, server.requests()), (Phase::Completed, json!("Typed name"), 1));
-        assert_eq!(harness.messages().last().unwrap()["data"], "Synthetic response.");
-        return;
-    }
-    let reason = match outcome { "stop" => CancelReason::User, "edit" => CancelReason::Edit, _ => CancelReason::Authority };
-    assert_eq!((status.phase, status.cancel_decision, status.dispatch, server.requests()),
-        (Phase::Cancelled, Some(reason), RouteDispatch::None, 0), "{outcome}");
-    assert_eq!(harness.messages(), before, "{outcome}");
-    // A Stop keeps what the trigger wrote after the dialog, as TS does.
-    assert_eq!(name, if outcome == "stop" { json!("Typed name") } else { Value::Null }, "{outcome}");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

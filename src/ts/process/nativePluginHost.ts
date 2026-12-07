@@ -1,7 +1,6 @@
 import { get } from 'svelte/store'
 import { Buffer } from 'buffer'
 import { language } from 'src/lang'
-import { alertConfirm, alertError, alertInput, alertNormal, alertSelect } from '../alert'
 import { capturePluginParticipation, pluginV2 } from '../plugins/plugins.svelte'
 import { loadedStore } from '../stores.svelte'
 import {
@@ -133,34 +132,9 @@ async function runScripts(call: Extract<NativeHostCall, { kind: 'script' }>, sig
     return typeof data === 'string' ? replacerAnswer(data) : '{"ok":true,"value":false}'
 }
 
-// The `alert*` call of a native trigger, answered with what that function returns. A notice answers once it is queued,
-// as TS goes on without waiting for it.
-async function runDialog(call: Extract<NativeHostCall, { kind: 'dialog' }>): Promise<string> {
-    try {
-        switch (call.type) {
-            case 'normal':
-                alertNormal(call.msg as string)
-                return '{"ok":true}'
-            case 'error':
-                alertError(call.msg as string)
-                return '{"ok":true}'
-            case 'input': return replacerAnswer(await alertInput(call.msg as string))
-            case 'select': return replacerAnswer(await alertSelect(call.msg as string[], call.display as string | undefined))
-            case 'confirm': return replacerAnswer(await alertConfirm(call.msg as string))
-        }
-    } catch (error) {
-        // The trigger throws what the function threw.
-        let message: string
-        try { message = error instanceof Error ? error.message : String(error) }
-        catch { message = language.risuNest.plugins.generationFailure }
-        return failureAnswer(message)
-    }
-}
-
 function runPluginCall(call: NativeHostCall, signal: AbortSignal): Promise<string> {
     if (call.kind === 'embed') throw new Error('Unexpected embedding on the native plugin host')
     if (call.kind === 'script') return runScripts(call, signal)
-    if (call.kind === 'dialog') return runDialog(call)
     return call.kind === 'replacerBeforeRequest'
         ? runReplacers(pluginV2.replacerbeforeRequest, call.messages, call.mode, signal, replacerAnswer)
         : runReplacers(pluginV2.replacerafterRequest, call.text, call.mode, signal, textReplacerAnswer)
@@ -209,7 +183,7 @@ async function runEmbeddingCall(call: NativeHostCall, signal: AbortSignal, prepa
 }
 
 interface NativePluginHostOptions {
-    /** Settles when calls other than `editprocess` and `dialog` may run; until then such a call waits after it is taken. */
+    /** Settles when calls other than `editprocess` may run; until then such a call waits after it is taken. */
     requestPhase?: Promise<void>
 }
 
@@ -259,7 +233,7 @@ async function pumpHost(ticket: NativeGenerationTicket, controller: AbortControl
             holding = reply.id
             void watchCancellation()
             preparation?.assertCurrent()
-            const preparing = (reply.call.kind === 'script' && reply.call.mode === 'editprocess') || reply.call.kind === 'dialog'
+            const preparing = reply.call.kind === 'script' && reply.call.mode === 'editprocess'
             if (options.requestPhase && !preparing) await waitWhileLive(options.requestPhase, signal)
             const work = preparation ? runEmbeddingCall(reply.call, signal, preparation) : runPluginCall(reply.call, signal)
             const json = await waitWhileLive(work, signal)

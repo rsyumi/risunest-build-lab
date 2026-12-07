@@ -31,6 +31,7 @@ pub(crate) mod ollama_transport;
 mod provider_http;
 mod anthropic_transport;
 mod anthropic_keepalive;
+mod aux_request;
 mod gemini_transport;
 mod mistral_transport;
 mod openai_transport;

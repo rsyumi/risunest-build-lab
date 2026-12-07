@@ -1,0 +1,513 @@
+{
+  "schema": 1,
+  "family": "anthropic",
+  "settings": {
+    "aiModel": "ollama-hosted",
+    "subModel": "claude-sonnet-4-6",
+    "claudeAPIKey": "sk-ant-synthetic-aux-key",
+    "usePlainFetch": true,
+    "useStreaming": true,
+    "thinkingType": "off",
+    "thinkingTokens": 1024,
+    "requestRetrys": 1,
+    "antiServerOverloads": false,
+    "maxResponse": 321,
+    "temperature": 80,
+    "top_p": 0.9,
+    "top_k": 30,
+    "frequencyPenalty": 20,
+    "PresensePenalty": 30
+  },
+  "messages": [
+    {
+      "role": "user",
+      "content": "Synthetic user: The lighthouse keeper found a map.\nSynthetic narrator: The tide rose over the stairs."
+    },
+    {
+      "role": "system",
+      "content": "[Summarize the ongoing role story, It must also remove redundancy and unnecessary text and content from the output.]"
+    }
+  ],
+  "cases": [
+    {
+      "id": "success",
+      "replies": [
+        {
+          "status": 200,
+          "reason": "OK",
+          "contentType": "application/json",
+          "body": "{\"id\":\"msg_synthetic\",\"type\":\"message\",\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"Synthetic Anthropic summary.\"}],\"stop_reason\":\"end_turn\"}"
+        }
+      ],
+      "expected": {
+        "requests": [
+          {
+            "url": "https://api.anthropic.com/v1/messages",
+            "body": {
+              "model": "claude-sonnet-4-6",
+              "messages": [
+                {
+                  "role": "user",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "Synthetic user: The lighthouse keeper found a map.\nSynthetic narrator: The tide rose over the stairs.\n\nsystem: [Summarize the ongoing role story, It must also remove redundancy and unnecessary text and content from the output.]"
+                    }
+                  ]
+                }
+              ],
+              "max_tokens": 321,
+              "stream": false,
+              "temperature": 0.8,
+              "top_k": 30,
+              "top_p": 0.9
+            }
+          }
+        ],
+        "outcome": {
+          "kind": "resolved",
+          "type": "success",
+          "result": "Synthetic Anthropic summary."
+        }
+      }
+    },
+    {
+      "id": "server-error-retries",
+      "replies": [
+        {
+          "status": 529,
+          "reason": "Site Overloaded",
+          "contentType": "application/json",
+          "body": "{\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\",\"message\":\"Synthetic overload\"}}"
+        },
+        {
+          "status": 529,
+          "reason": "Site Overloaded",
+          "contentType": "application/json",
+          "body": "{\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\",\"message\":\"Synthetic overload\"}}"
+        }
+      ],
+      "expected": {
+        "requests": [
+          {
+            "url": "https://api.anthropic.com/v1/messages",
+            "body": {
+              "model": "claude-sonnet-4-6",
+              "messages": [
+                {
+                  "role": "user",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "Synthetic user: The lighthouse keeper found a map.\nSynthetic narrator: The tide rose over the stairs.\n\nsystem: [Summarize the ongoing role story, It must also remove redundancy and unnecessary text and content from the output.]"
+                    }
+                  ]
+                }
+              ],
+              "max_tokens": 321,
+              "stream": false,
+              "temperature": 0.8,
+              "top_k": 30,
+              "top_p": 0.9
+            }
+          },
+          {
+            "url": "https://api.anthropic.com/v1/messages",
+            "body": {
+              "model": "claude-sonnet-4-6",
+              "messages": [
+                {
+                  "role": "user",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "Synthetic user: The lighthouse keeper found a map.\nSynthetic narrator: The tide rose over the stairs.\n\nsystem: [Summarize the ongoing role story, It must also remove redundancy and unnecessary text and content from the output.]"
+                    }
+                  ]
+                }
+              ],
+              "max_tokens": 321,
+              "stream": false,
+              "temperature": 0.8,
+              "top_k": 30,
+              "top_p": 0.9
+            }
+          }
+        ],
+        "outcome": {
+          "kind": "resolved",
+          "type": "fail",
+          "result": "{\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\",\"message\":\"Synthetic overload\"}}"
+        }
+      }
+    },
+    {
+      "id": "malformed-body",
+      "replies": [
+        {
+          "status": 200,
+          "reason": "OK",
+          "contentType": "application/json",
+          "body": "not json"
+        },
+        {
+          "status": 200,
+          "reason": "OK",
+          "contentType": "application/json",
+          "body": "not json"
+        }
+      ],
+      "expected": {
+        "requests": [
+          {
+            "url": "https://api.anthropic.com/v1/messages",
+            "body": {
+              "model": "claude-sonnet-4-6",
+              "messages": [
+                {
+                  "role": "user",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "Synthetic user: The lighthouse keeper found a map.\nSynthetic narrator: The tide rose over the stairs.\n\nsystem: [Summarize the ongoing role story, It must also remove redundancy and unnecessary text and content from the output.]"
+                    }
+                  ]
+                }
+              ],
+              "max_tokens": 321,
+              "stream": false,
+              "temperature": 0.8,
+              "top_k": 30,
+              "top_p": 0.9
+            }
+          },
+          {
+            "url": "https://api.anthropic.com/v1/messages",
+            "body": {
+              "model": "claude-sonnet-4-6",
+              "messages": [
+                {
+                  "role": "user",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "Synthetic user: The lighthouse keeper found a map.\nSynthetic narrator: The tide rose over the stairs.\n\nsystem: [Summarize the ongoing role story, It must also remove redundancy and unnecessary text and content from the output.]"
+                    }
+                  ]
+                }
+              ],
+              "max_tokens": 321,
+              "stream": false,
+              "temperature": 0.8,
+              "top_k": 30,
+              "top_p": 0.9
+            }
+          }
+        ],
+        "outcome": {
+          "kind": "resolved",
+          "type": "fail",
+          "result": "\"SyntaxError: Unexpected token 'o', \\\"not json\\\" is not valid JSON\""
+        }
+      }
+    },
+    {
+      "id": "caller-cancel-inflight",
+      "lifecycle": "caller-cancel-inflight",
+      "replies": [
+        {
+          "status": 200,
+          "reason": "OK",
+          "contentType": "application/json",
+          "body": "{\"id\":\"msg_synthetic\",\"type\":\"message\",\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"Synthetic Anthropic summary.\"}],\"stop_reason\":\"end_turn\"}"
+        }
+      ],
+      "expected": {
+        "requests": [
+          {
+            "url": "https://api.anthropic.com/v1/messages",
+            "body": {
+              "model": "claude-sonnet-4-6",
+              "messages": [
+                {
+                  "role": "user",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "Synthetic user: The lighthouse keeper found a map.\nSynthetic narrator: The tide rose over the stairs.\n\nsystem: [Summarize the ongoing role story, It must also remove redundancy and unnecessary text and content from the output.]"
+                    }
+                  ]
+                }
+              ],
+              "max_tokens": 321,
+              "stream": false,
+              "temperature": 0.8,
+              "top_k": 30,
+              "top_p": 0.9
+            }
+          }
+        ],
+        "outcome": {
+          "kind": "resolved",
+          "type": "fail",
+          "result": "Aborted"
+        }
+      }
+    },
+    {
+      "id": "separate-model",
+      "settings": {
+        "seperateModelsForAxModels": true,
+        "seperateModels": {
+          "memory": "claude-opus-4-5-20251101",
+          "emotion": "",
+          "translate": "",
+          "otherAx": ""
+        }
+      },
+      "replies": [
+        {
+          "status": 200,
+          "reason": "OK",
+          "contentType": "application/json",
+          "body": "{\"id\":\"msg_synthetic\",\"type\":\"message\",\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"Synthetic separate summary.\"}],\"stop_reason\":\"end_turn\"}"
+        }
+      ],
+      "expected": {
+        "requests": [
+          {
+            "url": "https://api.anthropic.com/v1/messages",
+            "body": {
+              "model": "claude-opus-4-5-20251101",
+              "messages": [
+                {
+                  "role": "user",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "Synthetic user: The lighthouse keeper found a map.\nSynthetic narrator: The tide rose over the stairs.\n\nsystem: [Summarize the ongoing role story, It must also remove redundancy and unnecessary text and content from the output.]"
+                    }
+                  ]
+                }
+              ],
+              "max_tokens": 321,
+              "stream": false,
+              "temperature": 0.8,
+              "top_k": 30,
+              "top_p": 0.9
+            }
+          }
+        ],
+        "outcome": {
+          "kind": "resolved",
+          "type": "success",
+          "result": "Synthetic separate summary."
+        }
+      }
+    },
+    {
+      "id": "separate-parameters",
+      "settings": {
+        "seperateParametersEnabled": true,
+        "seperateParameters": {
+          "memory": {
+            "temperature": 35,
+            "top_k": 12,
+            "top_p": 0.6,
+            "frequency_penalty": 15,
+            "presence_penalty": 25,
+            "reasoning_effort": 1,
+            "thinking_tokens": 2048,
+            "verbosity": 1
+          },
+          "emotion": {},
+          "translate": {},
+          "otherAx": {},
+          "overrides": {}
+        }
+      },
+      "replies": [
+        {
+          "status": 200,
+          "reason": "OK",
+          "contentType": "application/json",
+          "body": "{\"id\":\"msg_synthetic\",\"type\":\"message\",\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"Synthetic Anthropic summary.\"}],\"stop_reason\":\"end_turn\"}"
+        }
+      ],
+      "expected": {
+        "requests": [
+          {
+            "url": "https://api.anthropic.com/v1/messages",
+            "body": {
+              "model": "claude-sonnet-4-6",
+              "messages": [
+                {
+                  "role": "user",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "Synthetic user: The lighthouse keeper found a map.\nSynthetic narrator: The tide rose over the stairs.\n\nsystem: [Summarize the ongoing role story, It must also remove redundancy and unnecessary text and content from the output.]"
+                    }
+                  ]
+                }
+              ],
+              "max_tokens": 321,
+              "stream": false,
+              "temperature": 0.35,
+              "top_k": 12,
+              "top_p": 0.6
+            }
+          }
+        ],
+        "outcome": {
+          "kind": "resolved",
+          "type": "success",
+          "result": "Synthetic Anthropic summary."
+        }
+      }
+    },
+    {
+      "id": "parameters-by-model",
+      "settings": {
+        "seperateParametersEnabled": true,
+        "seperateParametersByModel": true,
+        "seperateParameters": {
+          "memory": {
+            "temperature": 5
+          },
+          "emotion": {},
+          "translate": {},
+          "otherAx": {},
+          "overrides": {
+            "claude-sonnet-4-6": {
+              "temperature": 45,
+              "top_k": 9,
+              "top_p": -1000,
+              "thinking_tokens": 0
+            }
+          }
+        }
+      },
+      "replies": [
+        {
+          "status": 200,
+          "reason": "OK",
+          "contentType": "application/json",
+          "body": "{\"id\":\"msg_synthetic\",\"type\":\"message\",\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"Synthetic Anthropic summary.\"}],\"stop_reason\":\"end_turn\"}"
+        }
+      ],
+      "expected": {
+        "requests": [
+          {
+            "url": "https://api.anthropic.com/v1/messages",
+            "body": {
+              "model": "claude-sonnet-4-6",
+              "messages": [
+                {
+                  "role": "user",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "Synthetic user: The lighthouse keeper found a map.\nSynthetic narrator: The tide rose over the stairs.\n\nsystem: [Summarize the ongoing role story, It must also remove redundancy and unnecessary text and content from the output.]"
+                    }
+                  ]
+                }
+              ],
+              "max_tokens": 321,
+              "stream": false,
+              "temperature": 0.45,
+              "top_k": 9
+            }
+          }
+        ],
+        "outcome": {
+          "kind": "resolved",
+          "type": "success",
+          "result": "Synthetic Anthropic summary."
+        }
+      }
+    },
+    {
+      "id": "parameters-by-model-missing",
+      "settings": {
+        "seperateParametersEnabled": true,
+        "seperateParametersByModel": true,
+        "seperateParameters": {
+          "memory": {
+            "temperature": 5
+          },
+          "emotion": {},
+          "translate": {},
+          "otherAx": {},
+          "overrides": {
+            "claude-opus-4-5-20251101": {
+              "temperature": 45
+            }
+          }
+        }
+      },
+      "replies": [],
+      "expected": {
+        "requests": [],
+        "outcome": {
+          "kind": "thrown",
+          "name": "Error",
+          "message": "No seperate parameters found for model claude-sonnet-4-6 in model mode memory. Please set parameters for this model"
+        }
+      }
+    },
+    {
+      "id": "adaptive-thinking-hour-cache",
+      "settings": {
+        "thinkingType": "adaptive",
+        "claude1HourCaching": true
+      },
+      "replies": [
+        {
+          "status": 200,
+          "reason": "OK",
+          "contentType": "application/json",
+          "body": "{\"id\":\"msg_synthetic\",\"type\":\"message\",\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"Synthetic Anthropic summary.\"}],\"stop_reason\":\"end_turn\"}"
+        }
+      ],
+      "expected": {
+        "requests": [
+          {
+            "url": "https://api.anthropic.com/v1/messages",
+            "body": {
+              "model": "claude-sonnet-4-6",
+              "messages": [
+                {
+                  "role": "user",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "Synthetic user: The lighthouse keeper found a map.\nSynthetic narrator: The tide rose over the stairs.\n\nsystem: [Summarize the ongoing role story, It must also remove redundancy and unnecessary text and content from the output.]"
+                    }
+                  ]
+                }
+              ],
+              "max_tokens": 321,
+              "stream": false,
+              "temperature": 0.8,
+              "top_k": 30,
+              "top_p": 0.9,
+              "thinking": {
+                "type": "adaptive",
+                "display": "summarized"
+              },
+              "output_config": {
+                "effort": "high"
+              }
+            }
+          }
+        ],
+        "outcome": {
+          "kind": "resolved",
+          "type": "success",
+          "result": "Synthetic Anthropic summary."
+        }
+      }
+    }
+  ]
+}

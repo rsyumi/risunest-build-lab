@@ -195,19 +195,6 @@ pub(crate) enum Op {
     SetPersona { value: Src },
     GetGlobalNote { output: Text },
     SetGlobalNote { value: Src },
-    /// v1 `showAlert` with low-level access (`:1653-1687`): `value` and `input` are parsed before `alert` picks the
-    /// call, and `None`, an `alertType` TS has no case for, does nothing more.
-    ShowAlert { value: Text, input: Text, alert: Option<Alert> },
-    /// `v2ShowAlert`: `alertNormal(value)`.
-    Notice { value: Src },
-    /// `v2GetAlertInput`: `setVar(risuChatParser(outputVar), await alertInput(display))`.
-    AlertInput { display: Src, output: Text },
-    /// `v2GetAlertSelect`: `display`, then `value` split on `|`, then `alertSelect(options, display)`, stored the same way.
-    AlertSelect { display: Src, value: Src, output: Text },
-    /// `v2Wait`: `sleep(Number(value) * 1000)`.
-    Wait { value: Src },
-    /// `v2UpdateGUI` and `v2UpdateChatAt`, whose display refresh the native run does not make.
-    Refresh,
 }
 
 impl Op {
@@ -228,10 +215,6 @@ impl Op {
     }
 }
 
-/// The `alertType` cases of v1 `showAlert`.
-#[derive(Debug, Clone, Copy)]
-pub(crate) enum Alert { Normal, Error, Input, Select }
-
 #[derive(Debug)]
 pub(crate) struct Program {
     pub triggers: Vec<Trigger>,
@@ -240,9 +223,9 @@ pub(crate) struct Program {
 // Effects that need a host or a record this stage does not run yet. Each declines as `trigger-effect-<type>`;
 // `triggerlua` declines the same way in admission while the owner answers no Lua request (`Dependencies::lua`).
 const DECLINED: &[&str] = &[
-    // Host callbacks.
+    // Host callbacks, waits and display refreshes.
     "command",
-    "v2Command",
+    "v2Command", "v2ShowAlert", "v2GetAlertInput", "v2GetAlertSelect", "v2Wait", "v2UpdateGUI", "v2UpdateChatAt",
 ];
 
 // Effects that return from `runTrigger` outside display mode.
@@ -467,8 +450,7 @@ fn compile_effect(effect: &Value, low_level: bool, display: bool, budget: &Budge
             streaming: false, output: fields.text("inputVar")?, legacy: true },
         "checkSimilarity" if low_level => Op::CheckSimilarity { source: Src::Value(fields.text("source")?),
             value: Src::Value(fields.text("value")?), output: fields.text("inputVar")?, legacy: true },
-        "showAlert" if low_level => Op::ShowAlert { value: fields.text("value")?, input: fields.text("inputVar")?, alert: alert(&fields)? },
-        "runImgGen" if low_level => {
+        "showAlert" | "runImgGen" if low_level => {
             return Err(StageError::Unsupported(Cow::Owned(format!("trigger-effect-{name}"))));
         }
         "showAlert" | "runLLM" | "checkSimilarity" | "runImgGen" | "extractRegex" => Op::Noop,
@@ -571,11 +553,6 @@ fn compile_effect(effect: &Value, low_level: bool, display: bool, budget: &Budge
         "v2SetPersonaDesc" => Op::SetPersona { value: fields.value("value")? },
         "v2GetReplaceGlobalNote" => Op::GetGlobalNote { output: output()? },
         "v2SetReplaceGlobalNote" => Op::SetGlobalNote { value: fields.value("value")? },
-        "v2ShowAlert" => Op::Notice { value: fields.value("value")? },
-        "v2GetAlertInput" => Op::AlertInput { display: src("display", "displayType")?, output: output()? },
-        "v2GetAlertSelect" => Op::AlertSelect { display: src("display", "displayType")?, value: fields.value("value")?, output: output()? },
-        "v2Wait" => Op::Wait { value: fields.value("value")? },
-        "v2UpdateGUI" | "v2UpdateChatAt" => Op::Refresh,
         // `triggercode` and any type TS has no case for.
         _ => Op::Noop,
     };
@@ -621,14 +598,6 @@ fn role(fields: &Fields<'_>) -> Result<Option<MessageRole>, StageError> {
 
 fn var_type(fields: &Fields<'_>) -> Result<VarType, StageError> {
     Ok(if fields.is("varType", "value")? { VarType::Value } else if fields.is("varType", "var")? { VarType::Var } else { VarType::Other })
-}
-
-/// `switch(effect.alertType)`, which matches only the exact strings.
-fn alert(fields: &Fields<'_>) -> Result<Option<Alert>, StageError> {
-    for (name, alert) in [("normal", Alert::Normal), ("error", Alert::Error), ("input", Alert::Input), ("select", Alert::Select)] {
-        if fields.is("alertType", name)? { return Ok(Some(alert)); }
-    }
-    Ok(None)
 }
 
 /// `text.startsWith(open) && text.endsWith(close)`.

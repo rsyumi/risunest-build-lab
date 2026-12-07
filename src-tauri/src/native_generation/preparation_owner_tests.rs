@@ -437,8 +437,8 @@ fn supa_core(snapshot: &PreparationSnapshot, state: Arc<PersistentStoreState>, o
         char_name: Text::from_str("Synthetic character", budget).unwrap(), user_name: Text::from_str("Synthetic user", budget).unwrap() },
         None, counter(), retrieval(state, Arc::new(|| {}), origin, &operation), summary);
     let core = prepare::lower_machine(snapshot, budget, Box::new(stage)).ok().unwrap();
-    let config = MemoryConfig::capture("ollama-hosted", &Text::from_str("Synthetic user", budget).unwrap(), CapturedOllamaConfig {
-        host: origin, model: "owned-submodel", streaming: false, think: None, browser_user_agent: "synthetic owner" }, budget).unwrap();
+    let config = MemoryConfig::new(&Text::from_str("Synthetic user", budget).unwrap(),
+        AuxPlan::ollama(origin, "owned-submodel", "synthetic owner"), budget).unwrap();
     (core, config)
 }
 
@@ -645,15 +645,4 @@ async fn panicked_real_step_is_a_join_failure_without_invented_terminal_result()
     drop(operation);
     assert_eq!(slots.available_permits(), 1);
     assert!(weak.upgrade().is_none());
-}
-
-// A trigger's `v2Wait` sleeps in the owner, and a hard stop ends the sleep at once.
-#[tokio::test]
-async fn a_hard_stop_ends_a_trigger_wait() {
-    let (operation, _slots, _weak) = operation_fixture();
-    let mut sleeping = Box::pin(wait(3_600_000, &operation));
-    pending(sleeping.as_mut()).await;
-    operation.cancel().cancel_as(CancelOrigin::Owner);
-    let ended = tokio::time::timeout(Duration::from_secs(60), sleeping).await.expect("a hard stop ends the wait");
-    assert!(matches!(ended, Err(OwnerError::Http(Failure::Cancelled))));
 }

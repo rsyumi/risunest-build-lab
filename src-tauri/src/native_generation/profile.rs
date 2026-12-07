@@ -25,8 +25,13 @@ pub(super) enum Profile { Ollama, OllamaCloud, OpenAiCompatible, Anthropic, Gemi
 
 impl Profile {
     pub(super) fn select(preset: &Value) -> Result<Self, PreparationError> {
+        Self::select_model(preset["aiModel"].as_str(), preset)
+    }
+
+    /// The profile of `model` read with the effective preset's format and routing settings.
+    pub(super) fn select_model(model: Option<&str>, preset: &Value) -> Result<Self, PreparationError> {
         // A bound preset resets the root's unprotected model and format mirrors before applying its values.
-        match preset["aiModel"].as_str() {
+        match model {
             Some("ollama-hosted") => Ok(Self::Ollama),
             Some("ollama-cloud") => Ok(Self::OllamaCloud),
             Some("reverse_proxy") => match preset["customAPIFormat"].as_f64() {
@@ -169,12 +174,12 @@ impl Profile {
     }
 }
 
-fn stored_tool_ids(snapshot: &PreparationSnapshot) -> Vec<String> {
+pub(super) fn stored_tool_ids(snapshot: &PreparationSnapshot) -> Vec<String> {
     snapshot.history.conversation["toolCalls"].as_object().into_iter().flatten()
         .filter(|(_, call)| truth(call)).map(|(id, _)| id.clone()).collect()
 }
 
-fn has_stored_tool_history(snapshot: &PreparationSnapshot) -> bool {
+pub(super) fn has_stored_tool_history(snapshot: &PreparationSnapshot) -> bool {
     let Some(calls) = snapshot.history.conversation["toolCalls"].as_object() else { return false; };
     let messages = &snapshot.history.messages;
     let start = messages.iter().rposition(|entry| entry["disabled"] == "allBefore").map_or(0, |index| index + 1);
@@ -375,7 +380,7 @@ impl<'a> ProviderSource<'a> {
         Ok(Self { settings: values, defaults: Ir::Undefined })
     }
 
-    fn with_defaults(mut self, budget: &Budget) -> Result<Self, Error> {
+    pub(super) fn with_defaults(mut self, budget: &Budget) -> Result<Self, Error> {
         self.defaults = risunest_ir::parse_json(DEFAULTS, budget)?;
         Ok(self)
     }
@@ -407,12 +412,17 @@ pub(super) fn build_error(error: BuildError) -> PreparationError {
 }
 
 fn openai_config(id: &str, source: &ProviderSource<'_>, raw_root: &Value, budget: &Budget) -> Result<OpenAiConfig, PreparationError> {
-    let id = Text::from_str(id, budget).map_err(|_| unsupported("requestBudget"))?;
-    let mode = Text::from_str("model", budget).map_err(|_| unsupported("requestBudget"))?;
-    let model = catalog::describe(&id, source, budget).map_err(build_error)?;
-    let projected = openai::project(source, model, &mode, budget).map_err(build_error)?;
+    openai_config_in_mode(id, source, raw_root, "model", false, budget).map_err(build_error)
+}
+
+pub(super) fn openai_config_in_mode(id: &str, source: &dyn Source, raw_root: &Value, mode: &'static str, no_multi_gen: bool,
+    budget: &Budget) -> Result<OpenAiConfig, BuildError> {
+    let id = Text::from_str(id, budget)?;
+    let model_mode = Text::from_str(mode, budget)?;
+    let model = catalog::describe(&id, source, budget)?;
+    let projected = openai::project(source, model, &model_mode, budget)?;
     let retry_count = raw_root["requestRetrys"].as_f64().unwrap_or(2.0) as u32;
-    Ok(OpenAiConfig::new(projected, retry_count))
+    Ok(OpenAiConfig::new(projected, retry_count).with_mode(mode, no_multi_gen))
 }
 
 #[cfg(test)]
@@ -443,23 +453,26 @@ fn anthropic_config(source: &ProviderSource<'_>, budget: &Budget) -> Result<Anth
         && source.get("seperateParametersByModel").is_some_and(Ir::truthy) {
         return Err(unsupported("seperateParameters"));
     }
-    let projected = anthropic::project(source, budget).map_err(build_error)?;
+    anthropic_config_in_mode(source, "model", budget).map_err(build_error)
+}
+
+pub(super) fn anthropic_config_in_mode(source: &dyn Source, mode: &'static str, budget: &Budget) -> Result<AnthropicConfig, BuildError> {
+    let projected = anthropic::project_in_mode(source, &Text::from_str(mode, budget)?, budget)?;
     // The Anthropic reply parser tests extractJson but reads the format from jsonSchema.
     let format = if source.get("jsonSchemaEnabled").is_some_and(Ir::truthy)
         && source.get("extractJson").is_some_and(Ir::truthy) {
         let format = source.get("jsonSchema").unwrap_or(&Ir::Undefined).stored_text(budget)
-            .and_then(|format| format.map_or_else(|| Text::from_str("", budget), Ok))
-            .map_err(|_| unsupported("requestBudget"))?;
+            .and_then(|format| format.map_or_else(|| Text::from_str("", budget), Ok))?;
         let units: Vec<_> = format.units().collect();
         if !supports_literal_json_extraction(&format) || risunest_cbs_experimental::cbs::parser::has_cbs_syntax(&units) {
-            return Err(unsupported("jsonSchema"));
+            return Err(BuildError::Unsupported("jsonSchema"));
         }
         Some(format)
     } else { None };
-    Ok(AnthropicConfig::new(projected, format))
+    Ok(AnthropicConfig::new(projected, format).with_mode(mode))
 }
 
-fn provider_record(record: &Value, preset: bool, fields: &[&str], budget: &Budget) -> Result<Ir, Error> {
+pub(super) fn provider_record(record: &Value, preset: bool, fields: &[&str], budget: &Budget) -> Result<Ir, Error> {
     let mut result = Ir::Object(OwnedVec::new(budget)?);
     let protection = ["disableSeperateParameterChangeOnPresetChange", "protectedPresetValues"];
     for &name in fields.iter().chain(protection.iter().take(if preset { 0 } else { protection.len() })) {
