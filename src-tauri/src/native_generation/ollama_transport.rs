@@ -1060,7 +1060,7 @@ mod tests {
     }
     fn prepared() -> PreparedOllamaTurn {
         PreparedOllamaTurn { messages: Vec::new(), before_request: None, buffered_messages: None, input_tokens: 0.into(), output_tokens: 1.into(), max_context: 4096.into(), last_memory: None,
-            character_name: "Synthetic".into(), user_name: "Earlier".into(), prompt_info: None }
+            character_name: "Synthetic".into(), user_name: "Earlier".into() }
     }
     fn parse(input: &str, budget: &Budget) -> Value { ir::parse_json(input, budget).unwrap() }
     fn string(value: &Value) -> Option<&str> { match value { Value::Text(value) => value.as_unicode(), _ => None } }

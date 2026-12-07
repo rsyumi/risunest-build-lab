@@ -8,9 +8,9 @@ use risunest_ir::chat::MessageRole;
 use risunest_ir::stage::{Effect, HostReply, HostRequest, LuaCall, LuaDeadline, LuaMode, LuaReply, LuaTrigger, LuaView, MessageEdit, ScriptMode, TriggerMode};
 use risunest_ir::{json, Budget, Charge, Error as IrError, Limits as IrLimits, OwnedVec, Text, TextBuilder, Value};
 use risunest_native_lua_experimental::{diagnostic, js_string_units, Cancellation, GateArgument, Gated, Limits, LuaError, LuaResult, Runtime,
-    Scalar, ScalarReturn, Step, Terminal, VariableValue, VariableReturn, ValueLimits, ValueVisitor, ValueEvent, PropertyKeyVisitor};
+    Scalar, ScalarReturn, Step, Terminal, TimerCall, VariableValue, VariableReturn, ValueLimits, ValueVisitor, ValueEvent, PropertyKeyVisitor, Waited};
 use std::{borrow::Cow, cell::{Cell, RefCell}, collections::HashMap, panic::{catch_unwind, AssertUnwindSafe}, rc::Rc,
-    sync::{atomic::AtomicBool, Arc}, time::Duration};
+    sync::{atomic::AtomicBool, mpsc, Arc}, time::{Duration, Instant}};
 #[cfg(test)]
 use super::{access::ScriptStoreAccess, lua_view::StoreSource};
 #[cfg(test)]
@@ -281,6 +281,75 @@ pub(super) const RECORD_API: [&str; 9] = ["getGlobalVar", "getName", "getDescrip
 
 /// The record reads that need `LuaJob::processor`; without one they fail as `lua-host-error:<name>`.
 pub(crate) const PROCESSOR_API: [&str; 1] = ["getPersonaDescription"];
+
+/// The host names the owner of a request serves while the Lua thread waits for its answer; without the owner's channel
+/// a call holding the key declines as `lua-host:<name>`.
+pub(crate) const OWNER_API: [&str; 1] = ["sleep"];
+
+/// A call the running Lua makes of the request's owner.
+#[derive(Debug)]
+pub(crate) enum HostCall {
+    /// A `sleep` timer due at this instant.
+    Sleep { due: Instant },
+}
+
+/// The owner's answer to a [`HostCall`].
+#[derive(Debug)]
+pub(crate) enum HostAnswer {
+    /// The timer is due.
+    Elapsed,
+}
+
+/// A host call with where its one answer goes.
+pub(crate) struct NestedCall {
+    pub call: HostCall,
+    pub answer: mpsc::Sender<HostAnswer>,
+}
+
+/// The channel to the owner of a request.
+pub(crate) type HostCalls = mpsc::Sender<NestedCall>;
+
+/// How often a wait for the owner looks for a hard stop of the send or a shutdown.
+const WAIT_POLL: Duration = Duration::from_millis(20);
+
+/// What a run's waits for the owner need: the channel, the shutdown and the send's budget, whose hard stop ends them.
+#[derive(Clone)]
+struct Bridge { calls: HostCalls, shutdown: Cancellation, budget: Budget }
+
+fn bridge(calls: &Option<HostCalls>, shutdown: &Cancellation, budget: &Budget) -> Option<Bridge> {
+    calls.clone().map(|calls| Bridge { calls, shutdown: shutdown.clone(), budget: budget.clone() })
+}
+
+/// The owner's answer to `call`, which the Lua thread waits for; a hard stop of the send, a shutdown or an owner that
+/// stopped waiting ends the wait as cancelled.
+fn ask_owner(bridge: &Rc<RefCell<Option<Bridge>>>, call: HostCall) -> Option<HostAnswer> {
+    let Bridge { calls, shutdown, budget } = bridge.try_borrow().ok()?.clone()?;
+    let (answer, answered) = mpsc::channel();
+    calls.send(NestedCall { call, answer }).ok()?;
+    loop {
+        match answered.recv_timeout(WAIT_POLL) {
+            Ok(answer) => return Some(answer),
+            Err(mpsc::RecvTimeoutError::Timeout) if shutdown.is_cancelled() || matches!(budget.check(), Err(IrError::Cancelled)) => return None,
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
+            Err(mpsc::RecvTimeoutError::Disconnected) => return None,
+        }
+    }
+}
+
+/// `setTimeout(resolve, time)`'s WebIDL `long` timeout: ToNumber, then ToInt32, and 0 for a negative value. A table, a
+/// function or a userdata counts as 0.
+fn sleep_timeout(time: Option<&GateArgument>) -> Duration {
+    let number = match time {
+        None | Some(GateArgument::Nil | GateArgument::Other) => 0.0,
+        Some(GateArgument::Boolean(value)) => f64::from(u8::from(*value)),
+        Some(GateArgument::Number(value)) => *value,
+        Some(GateArgument::String(bytes)) => js_string_units(bytes)
+            .and_then(|units| Budget::new(ir_limits(), Arc::new(AtomicBool::new(false))).ok()
+                .and_then(|budget| risunest_ir::num::to_number(&Text::from_units(&units, &budget).ok()?, &budget).ok()))
+            .unwrap_or(f64::NAN),
+    };
+    Duration::from_millis(u64::try_from(risunest_ir::num::to_int32(number)).unwrap_or(0))
+}
 
 pub(super) fn ir_limits() -> IrLimits {
     IrLimits { max_owned_bytes: 64 << 20, max_json_bytes: 8 << 20, max_text_units: 8 << 20, max_values: 1 << 20, max_depth: 128, max_work: 1 << 36 }
@@ -687,6 +756,8 @@ struct Engine {
     /// `ScriptingEngineState.stopSending`, reset for each call.
     stop: Rc<Cell<bool>>,
     dropped: Dropped,
+    /// The current run's channel to its owner.
+    bridge: Rc<RefCell<Option<Bridge>>>,
     #[cfg(test)]
     unwind: Rc<Cell<bool>>,
     #[cfg(test)]
@@ -729,6 +800,7 @@ impl Engine {
         }
         for name in EDIT_API { runtime.register_values_scalar_owned(name, api.clone()).map_err(failure)?; }
         for (name, asynchronous, gate) in HOST_API {
+            if OWNER_API.contains(name) { continue; }
             let gate_binding = binding.clone();
             let admitted: Admit = match gate {
                 Gate::Served => continue,
@@ -750,6 +822,17 @@ impl Engine {
             };
             runtime.register_unsupported(name, asynchronous, admitted).map_err(failure)?;
         }
+        let bridge: Rc<RefCell<Option<Bridge>>> = Rc::new(RefCell::new(None));
+        // `sleep(id, time)`: with a `ScriptingSafeIds` key, a promise of `true` once the owner's timer is due.
+        let (sleep_binding, sleep_bridge, wait_bridge) = (binding.clone(), bridge.clone(), bridge.clone());
+        runtime.register_timer("sleep", move |arguments| {
+            if !holds_key(&sleep_binding, arguments, false) { return TimerCall::Refused; }
+            if !sleep_bridge.try_borrow().is_ok_and(|bridge| bridge.is_some()) { return TimerCall::Declined; }
+            TimerCall::Start(sleep_timeout(arguments.get(1)))
+        }, move |due| match ask_owner(&wait_bridge, HostCall::Sleep { due }) {
+            Some(HostAnswer::Elapsed) => Waited::Elapsed,
+            None => Waited::Cancelled,
+        }).map_err(failure)?;
         #[cfg(test)]
         runtime.register_values_scalar(TEST_PANIC, |_, _| -> Result<ScalarReturn, String> { panic!("injected Lua host panic") })
             .map_err(failure)?;
@@ -791,17 +874,18 @@ impl Engine {
             }
             Ok(ScalarReturn::NoValues)
         }).map_err(failure)?;
-        Ok(Self { runtime, binding, edits, journal, stop, dropped, #[cfg(test)] unwind, #[cfg(test)] held_budget })
+        Ok(Self { runtime, binding, edits, journal, stop, dropped, bridge, #[cfg(test)] unwind, #[cfg(test)] held_budget })
     }
 
     /// One invocation under its own access key; `start` receives the key. Every runtime call is contained: a host panic
     /// is `Run::Panicked`, after which the caller drops this engine.
     fn run(&mut self, source: &Rc<dyn Conversation>, permissions: Permissions, journal: &Rc<RefCell<Journal>>,
-        start: impl FnOnce(&mut Runtime, &str) -> LuaResult<()>, syntax_fails: bool) -> Result<Run, String> {
+        start: impl FnOnce(&mut Runtime, &str) -> LuaResult<()>, syntax_fails: bool, bridge: Option<Bridge>) -> Result<Run, String> {
         let budget = journal.borrow().budget.clone();
         source.bind_variable_budget(&budget)?;
         source.begin()?;
         *self.journal.borrow_mut() = Some(journal.clone());
+        *self.bridge.borrow_mut() = bridge;
         let key = uuid::Uuid::new_v4().to_string();
         self.stop.set(false);
         self.dropped.borrow_mut().clear();
@@ -830,6 +914,7 @@ impl Engine {
         let run = match run { Ok(run) if !self.runtime.panicked() => run, _ => Run::Panicked };
         self.binding.borrow_mut().take();
         self.journal.borrow_mut().take();
+        self.bridge.borrow_mut().take();
         #[cfg(test)]
         self.held_budget.borrow_mut().take();
         source.end()?;
@@ -978,12 +1063,14 @@ pub(super) struct LuaHost {
     limits: Limits,
     deadlines: Deadlines,
     wrapper: (String, String),
+    /// The current request's channel to its owner, which serves the [`OWNER_API`] calls.
+    pub(super) calls: Option<HostCalls>,
 }
 
 impl LuaHost {
     /// `deadlines` bound the top-level code and each call; `capacity` is the `scriptingEngineCacheEntries` budget.
     pub(super) fn new(limits: Limits, deadlines: Deadlines, capacity: usize) -> Result<Self, String> {
-        Ok(Self { engines: HashMap::new(), uses: 0, capacity, limits, deadlines, wrapper: wrapper()? })
+        Ok(Self { engines: HashMap::new(), uses: 0, capacity, limits, deadlines, wrapper: wrapper()?, calls: None })
     }
 
     // `evictIdleScriptingEngines` after each use: the least recently used engines go first.
@@ -1002,9 +1089,10 @@ impl LuaHost {
         let text = format!("{}{code}{}", self.wrapper.0, self.wrapper.1);
         let limits = Limits { source_bytes: self.limits.source_bytes.saturating_add(text.len() - code.len()), ..self.limits };
         let mut engine = Engine::new(limits)?;
+        let bridge = bridge(&self.calls, cancellation, &journal.borrow().budget);
         let (duration, cancellation) = (self.deadlines.of(key.3), cancellation.clone());
         // Top-level code receives no key, so its writes are refused.
-        let run = engine.run(source, Permissions::Safe, journal, |runtime, _| runtime.start_ignoring_result(&text, duration, cancellation), true);
+        let run = engine.run(source, Permissions::Safe, journal, |runtime, _| runtime.start_ignoring_result(&text, duration, cancellation), true, bridge);
         edits.extend(std::mem::take(&mut *engine.edits.borrow_mut()));
         Ok(match run? {
             Run::Initialized => {
@@ -1072,10 +1160,11 @@ impl LuaHost {
                 };
                 let (timeout, cancellation) = (self.deadlines.listener, batch.cancellation.clone());
                 let permissions = if display { Permissions::EditDisplay } else { Permissions::Safe };
+                let bridge = bridge(&self.calls, batch.cancellation, budget);
                 let engine = self.engine(&key)?;
                 let run = engine.run(batch.source, permissions, &journal, |runtime, access_key| {
                     runtime.start_listener([&mode, &utf16(access_key), &value, &meta], timeout, cancellation)
-                }, false);
+                }, false, bridge);
                 edits.extend(std::mem::take(&mut *engine.edits.borrow_mut()));
                 for code in engine.dropped.take() { note(code, name); }
                 let status = match run? {
@@ -1147,6 +1236,7 @@ impl LuaHost {
             let display = matches!(entry, Entry::Listener { display: true, .. });
             let permissions = if display { Permissions::EditDisplay } else if call.low_level { Permissions::LowLevel } else { Permissions::Safe };
             let (duration, cancellation) = (self.deadlines.of(call.deadline), call.cancellation.clone());
+            let bridge = bridge(&self.calls, call.cancellation, budget);
             let engine = self.engine(&key)?;
             let run = engine.run(call.source, permissions, &journal, |runtime, access_key| {
                 let access_key = utf16(access_key);
@@ -1161,7 +1251,7 @@ impl LuaHost {
                         runtime.start_listener([&utf16(mode), &access_key, &utf16(if display { "" } else { "\"\"" }), &utf16("{}")],
                             duration, cancellation),
                 }
-            }, false);
+            }, false, bridge);
             edits.extend(std::mem::take(&mut *engine.edits.borrow_mut()));
             for code in engine.dropped.take() { note(code, call.entry); }
             // A stop `stopChat` set stays after an error, as `ScriptingEngineState.stopSending` does.

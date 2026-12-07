@@ -43,16 +43,6 @@ pub struct HttpNeed {
     pub transport: Transport,
     /// The largest response body the machine accepts. The host answers a longer body with [`Reply::Failed`].
     pub max_response_bytes: u64,
-    pub read_body: ReadBody,
-}
-
-/// The responses whose body a machine reads.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum ReadBody {
-    Always,
-    /// Only a response with a status from 200 to 299. The host answers any other response with an empty body and
-    /// leaves its body unread, as TypeScript cancels it.
-    WhenOk,
 }
 
 /// What a machine asks of its host.

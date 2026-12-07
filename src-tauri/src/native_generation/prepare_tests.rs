@@ -154,7 +154,7 @@ fn route_refusals() -> Vec<(Value, &'static str)> {
         (json!({"root":{"banCharacterset":["Latin"]}}), "banCharacterset"),
         (json!({"messages":[{"role":"user","data":"missing ID"}]}), "messageIdNormalization"),
         (json!({"messages":[{"role":"char","data":"Foreign speaker.","chatId":"speaker","saying":"other-character"}]}), "historySpeakerLookup"),
-        (json!({"root":{"promptInfoInsideChat":true,"promptTextInfoInsideChat":true}}), "promptInfoInsideChat"),
+        (json!({"root":{"promptInfoInsideChat":true}}), "promptInfoInsideChat"),
 
     ]
 }
@@ -169,7 +169,7 @@ fn machine_refusals() -> Vec<(Value, &'static str)> {
     vec![
         (json!({"root":{"presetChain":"other"}}), "presetChain"),
         (json!({"root":{"presetChain":7}}), "presetChain"),
-        (json!({"root":{"promptInfoInsideChat":true,"promptTextInfoInsideChat":true}}), "promptInfoInsideChat"),
+        (json!({"root":{"promptInfoInsideChat":true}}), "promptInfoInsideChat"),
         (json!({"character":{"additionalText":"embedding text"}}), "additionalText"),
         (json!({"character":{"postHistoryInstructions":"legacy note"}}), "postHistoryInstructions"),
         (json!({"root":{"enabledModules":["plain"],"modules":[{"id":"plain","name":"Plain module","assets":[["synthetic","asset","bin"]]}]}}), "modules"),
@@ -733,7 +733,7 @@ fn stored_record_declines_refuse_the_reservation_without_a_run() {
         (json!({"root":{"customTokenizer":"mistral"},"preset":{"aiModel":"reverse_proxy","forceReplaceUrl":"http://127.0.0.1:1/v1/chat/completions"}}),
             "tokenizer"),
         (json!({"root":{"presetChain":"other"}}), "presetChain"),
-        (json!({"root":{"promptInfoInsideChat":true,"promptTextInfoInsideChat":true}}), "promptInfoInsideChat"),
+        (json!({"root":{"promptInfoInsideChat":true}}), "promptInfoInsideChat"),
         (json!({"character":{"additionalText":"embedding text"}}), "additionalText"),
         (json!({"character":{"postHistoryInstructions":"legacy note"}}), "postHistoryInstructions"),
         (json!({"messages":[row("user", "A {{inlay::synthetic}}")]}), "inlay"),
@@ -776,8 +776,6 @@ fn stored_record_declines_refuse_the_reservation_without_a_run() {
         json!({"character":{"globalLore":lore,"chaId":"character"},"messages":[{"role":"user","data":"Q.","chatId":"q","saying":"other-character","name":"Other"},
             {"role":"user","data":"R.","chatId":"r","saying":"character"}]}),
         json!({"character":{"emotionImages":[["sad","assets/sad.png"]],"customscript":[script("greeting", "@@emo happy", "")]}}),
-        // Only the prompt text variant declines.
-        json!({"root":{"promptInfoInsideChat":true,"promptTextInfoInsideChat":false}}),
     ];
     for patch in unmet {
         let (_directory, _store, _intent, snapshot) = snapshot_of(&patch);
@@ -1070,13 +1068,13 @@ fn plugin_participation_uses_the_reservation_capture() {
         ("no plugin report", true, Some(None), Some("plugins")),
         ("empty report", true, Some(Some(empty.clone())), None),
         ("still starting", false, Some(Some(PluginCapture { settled: false, ..empty.clone() })), Some("plugins.starting")),
-        ("editprocess", false, Some(Some(PluginCapture { edit_process: 1, ..empty.clone() })), None),
+        ("editprocess", false, Some(Some(PluginCapture { edit_process: 1, ..empty.clone() })), Some("plugins.editProcess")),
         ("editoutput", false, Some(Some(PluginCapture { edit_output: 1, ..empty.clone() })), Some("plugins.editOutput")),
         ("before request", false, Some(Some(PluginCapture { replacer_before_request: 1, ..empty.clone() })), None),
         ("after request", false, Some(Some(PluginCapture { replacer_after_request: 1, ..empty.clone() })), None),
         ("chat output", false, Some(Some(PluginCapture { chat_output: 1, ..empty.clone() })), None),
         ("body interceptors", true, Some(Some(PluginCapture { body_intercepters: 1, ..empty.clone() })), None),
-        ("large counts", false, Some(Some(PluginCapture { edit_process: u32::MAX, edit_output: 1, ..empty.clone() })), Some("plugins.editOutput")),
+        ("large counts", false, Some(Some(PluginCapture { edit_process: u32::MAX, edit_output: 1, ..empty.clone() })), Some("plugins.editProcess")),
     ];
     for (name, enabled, plugins, unsupported) in cases {
         let card = database(&json!({"root":{"plugins":[{"name":"synthetic", "enabled":enabled, "version":"3.0"}]}}));
@@ -1882,7 +1880,7 @@ fn start_trigger_rows_run_natively_or_decline_the_reservation() {
             }
         }
     }
-    assert_eq!((native, declined), (41, 6));
+    assert_eq!((native, declined), (43, 6));
 }
 
 // The admission that reserves a send runs no Lua. The owned run serves the start trigger's Lua and keeps its writes, and
@@ -2924,6 +2922,7 @@ fn selected_unsupported_module_contributions_refuse_before_reservation_and_unsel
         (json!({"lowLevelAccess":true,"trigger":[{"type":"start","effect":[
             {"type":"triggerlua","code":"onStart = async(function(id) loadLoreBooksMain(id):await() end)"}]}]}), "lua-host:loadLoreBooksMain"),
         (json!({"assets":[["synthetic","asset","bin"]]}), "modules"),
+        (json!({"customModuleToggle":"synthetic-toggle"}), "modules"),
         (json!({"mcp":{"url":"synthetic"}}), "modules"),
     ] {
         for selected in [false, true] {
@@ -2950,8 +2949,6 @@ fn selected_unsupported_module_contributions_refuse_before_reservation_and_unsel
     for module in [
         json!({"id":"selected","trigger":[],"assets":[],"customModuleToggle":false,"mcp":{}}),
         json!({"id":"selected","trigger":null,"assets":null,"customModuleToggle":null,"mcp":null}),
-        // A send reads module toggles only for `promptInfo`.
-        json!({"id":"selected","customModuleToggle":"synthetic-toggle"}),
     ] {
         let (_directory, mut store, mut intent) = stored(&lore_database(&json!({
             "root":{"modules":[module],"enabledModules":["selected"]},"preset":{"moduleIntergration":""}
