@@ -1,0 +1,359 @@
+{
+  "schema": 1,
+  "cases": [
+    {
+      "id": "off",
+      "promptInfoInsideChat": false,
+      "presets": [
+        {
+          "id": "preset-a",
+          "name": "Synthetic preset",
+          "customPromptTemplateToggle": "flag=Flag"
+        }
+      ],
+      "root": {
+        "explicitGlobalChatVariables": {
+          "toggle_flag": "1"
+        }
+      }
+    },
+    {
+      "id": "no-toggles",
+      "presets": [
+        {
+          "id": "preset-a",
+          "name": "Synthetic preset",
+          "customPromptTemplateToggle": ""
+        }
+      ],
+      "root": {
+        "explicitGlobalChatVariables": {
+          "toggle_flag": "1"
+        }
+      }
+    },
+    {
+      "id": "boolean-on",
+      "presets": [
+        {
+          "id": "preset-a",
+          "name": "Synthetic preset",
+          "customPromptTemplateToggle": "flag=Flag"
+        }
+      ],
+      "root": {
+        "explicitGlobalChatVariables": {
+          "toggle_flag": "1"
+        }
+      }
+    },
+    {
+      "id": "boolean-off",
+      "presets": [
+        {
+          "id": "preset-a",
+          "name": "Synthetic preset",
+          "customPromptTemplateToggle": "flag=Flag\nother=Other\nmissing=Missing"
+        }
+      ],
+      "root": {
+        "explicitGlobalChatVariables": {
+          "toggle_flag": "0",
+          "toggle_other": "true"
+        }
+      }
+    },
+    {
+      "id": "select-and-text",
+      "presets": [
+        {
+          "id": "preset-a",
+          "name": "Synthetic preset",
+          "customPromptTemplateToggle": "mode=Mode=select=Low,High\nname=Name=text=Alpha,Beta\narea=Area=textarea\nbare=Bare=text"
+        }
+      ],
+      "root": {
+        "explicitGlobalChatVariables": {
+          "toggle_mode": "1",
+          "toggle_name": "0",
+          "toggle_area": "1",
+          "toggle_bare": "0"
+        }
+      }
+    },
+    {
+      "id": "module-toggles",
+      "presets": [
+        {
+          "id": "preset-a",
+          "name": "Synthetic preset",
+          "customPromptTemplateToggle": "p_flag=P flag",
+          "moduleIntergration": "ns.c"
+        }
+      ],
+      "root": {
+        "explicitGlobalChatVariables": {
+          "toggle_p_flag": "1",
+          "toggle_a_flag": "1",
+          "toggle_b_mode": "1",
+          "toggle_c_text": "0",
+          "toggle_poison": "1",
+          "toggle_e_flag": "1",
+          "toggle_own": "1"
+        },
+        "modules": [
+          {
+            "id": "module-c",
+            "name": "Module C",
+            "namespace": "ns.c",
+            "customModuleToggle": "c_text=C text=text=Fixed"
+          },
+          {
+            "id": "module-a",
+            "name": "Module A",
+            "customModuleToggle": "a_flag=A flag"
+          },
+          {
+            "id": "module-d",
+            "name": "Module D",
+            "customModuleToggle": "poison=Poison"
+          },
+          {
+            "id": "module-b",
+            "name": "Module B",
+            "customModuleToggle": "b_mode=B mode=select=One,Two"
+          },
+          {
+            "id": "module-empty",
+            "name": "Module without toggles",
+            "customModuleToggle": ""
+          }
+        ],
+        "enabledModules": [
+          "module-a",
+          "module-empty"
+        ],
+        "personas": [
+          {
+            "id": "persona-a",
+            "name": "Synthetic user",
+            "personaPrompt": "Synthetic persona.",
+            "note": "",
+            "icon": ""
+          },
+          {
+            "id": "persona-b",
+            "name": "Bound user",
+            "personaPrompt": "Bound persona.",
+            "note": "",
+            "icon": "",
+            "embeddedModule": {
+              "id": "module-e",
+              "name": "Module E",
+              "customModuleToggle": "e_flag=E flag"
+            }
+          }
+        ]
+      },
+      "character": {
+        "modules": [
+          "module-b"
+        ],
+        "customModuleToggle": "own=Own"
+      },
+      "conversation": {
+        "bindedPersona": "persona-b"
+      }
+    },
+    {
+      "id": "value-outside-options",
+      "presets": [
+        {
+          "id": "preset-a",
+          "name": "Synthetic preset",
+          "customPromptTemplateToggle": "o0=O0=select=A,B\no1=O1=select=A,B\no2=O2=select=A,B\no3=O3=select=A,B\no4=O4=select=A,B\no5=O5=select=A,B\no6=O6=select=A,B\no7=O7=select=A,B\no8=O8=select=A,B\no9=O9=select=A,B\no10=O10=select=A,B\no11=O11=select=A,B\nempty=Empty=select="
+        }
+      ],
+      "root": {
+        "explicitGlobalChatVariables": {
+          "toggle_o0": "5",
+          "toggle_o2": "01",
+          "toggle_o3": "+1",
+          "toggle_o4": "1.0",
+          "toggle_o5": " 1",
+          "toggle_o6": "-0",
+          "toggle_o7": "",
+          "toggle_o8": "length",
+          "toggle_o9": "__proto__",
+          "toggle_o10": "constructor",
+          "toggle_o11": "4294967295",
+          "toggle_empty": "0"
+        }
+      }
+    },
+    {
+      "id": "effective-preset",
+      "presets": [
+        {
+          "id": "preset-a",
+          "name": "Selected",
+          "customPromptTemplateToggle": "sel=Selected toggle"
+        },
+        {
+          "id": "preset-b",
+          "name": "Bound",
+          "customPromptTemplateToggle": "bound=Bound toggle"
+        }
+      ],
+      "root": {
+        "customPromptTemplateToggle": "decoy=Decoy",
+        "explicitGlobalChatVariables": {
+          "toggle_sel": "1",
+          "toggle_bound": "1",
+          "toggle_decoy": "1"
+        }
+      },
+      "conversation": {
+        "promptPresetId": "preset-b"
+      }
+    },
+    {
+      "id": "switched-while-pending",
+      "presets": [
+        {
+          "id": "preset-a",
+          "name": "Synthetic preset",
+          "customPromptTemplateToggle": "flag=Flag\nmode=Mode=select=Low,High"
+        }
+      ],
+      "root": {
+        "explicitGlobalChatVariables": {
+          "toggle_flag": "1",
+          "toggle_mode": "1"
+        }
+      },
+      "switch": {
+        "promptInfoInsideChat": false,
+        "explicitGlobalChatVariables": {
+          "toggle_flag": "0",
+          "toggle_mode": "0"
+        }
+      }
+    },
+    {
+      "id": "enabled-while-pending",
+      "promptInfoInsideChat": false,
+      "presets": [
+        {
+          "id": "preset-a",
+          "name": "Synthetic preset",
+          "customPromptTemplateToggle": "flag=Flag\nmode=Mode=select=Low,High"
+        }
+      ],
+      "root": {
+        "explicitGlobalChatVariables": {
+          "toggle_flag": "1",
+          "toggle_mode": "1"
+        }
+      },
+      "switch": {
+        "promptInfoInsideChat": true
+      }
+    },
+    {
+      "id": "bound-toggles",
+      "presets": [
+        {
+          "id": "preset-a",
+          "name": "Synthetic preset",
+          "customPromptTemplateToggle": "flag=Flag\nshared=Shared"
+        }
+      ],
+      "root": {
+        "explicitGlobalChatVariables": {
+          "toggle_flag": "0",
+          "toggle_shared": "1"
+        }
+      },
+      "conversation": {
+        "savedToggleValues": {
+          "toggle_flag": "1"
+        }
+      }
+    },
+    {
+      "id": "binding-disabled",
+      "presets": [
+        {
+          "id": "preset-a",
+          "name": "Synthetic preset",
+          "customPromptTemplateToggle": "flag=Flag\nshared=Shared"
+        }
+      ],
+      "root": {
+        "disableToggleBinding": true,
+        "explicitGlobalChatVariables": {
+          "toggle_flag": "0",
+          "toggle_shared": "1"
+        }
+      },
+      "conversation": {
+        "savedToggleValues": {
+          "toggle_flag": "1"
+        }
+      }
+    },
+    {
+      "id": "global-variables-fallback",
+      "presets": [
+        {
+          "id": "preset-a",
+          "name": "Synthetic preset",
+          "customPromptTemplateToggle": "flag=Flag"
+        }
+      ],
+      "root": {
+        "globalChatVariables": {
+          "toggle_flag": "1"
+        }
+      }
+    },
+    {
+      "id": "syntax-edges",
+      "presets": [
+        {
+          "id": "preset-a",
+          "name": "Synthetic preset",
+          "customPromptTemplateToggle": "g=Group=group\n=Divider=divider\nx=Caption text=caption\ny==caption\ncrlf=CRLF\r\n=nokey\nnokv\nfive=Five=select=A,B=extra\nge=End=groupEnd\n\nk=Kept"
+        }
+      ],
+      "root": {
+        "explicitGlobalChatVariables": {
+          "toggle_g": "1",
+          "toggle_": "1",
+          "toggle_x": "1",
+          "toggle_y": "1",
+          "toggle_crlf": "1",
+          "toggle_five": "1",
+          "toggle_ge": "0",
+          "toggle_k": "1"
+        }
+      }
+    },
+    {
+      "id": "unnamed-preset",
+      "presets": [
+        {
+          "id": "preset-a",
+          "name": null,
+          "customPromptTemplateToggle": "flag=Flag"
+        }
+      ],
+      "root": {
+        "explicitGlobalChatVariables": {
+          "toggle_flag": "1"
+        }
+      }
+    }
+  ]
+}

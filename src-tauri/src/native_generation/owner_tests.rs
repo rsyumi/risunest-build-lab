@@ -40,6 +40,12 @@ mod nanogpt_send;
 mod deepseek_send;
 #[path = "direct_reroll_commands_tests.rs"]
 mod direct_reroll;
+#[path = "sync_bound_send_oracle_tests.rs"]
+mod sync_bound_send_oracle;
+#[path = "plugin_editprocess_owner_tests.rs"]
+mod plugin_editprocess;
+#[path = "plugin_editoutput_owner_tests.rs"]
+mod plugin_editoutput;
 
 mod loopback {
     use std::{collections::VecDeque, sync::{Arc, Mutex}, time::Duration};
@@ -430,7 +436,7 @@ impl Harness {
     // The command's owned preparation, through the same access as the owner.
     async fn prepare(&self, ticket: &Ticket) -> service::PreparationServiceResult<ReadyPreparation> { self.prepare_limited(ticket, RegistryLimits::PRODUCTION).await }
     async fn prepare_limited(&self, ticket: &Ticket, limits: RegistryLimits) -> service::PreparationServiceResult<ReadyPreparation> {
-        service::prepare_ready_ollama_async_limited(ticket.clone(), self.host.clone(), self.access.clone(), Arc::default(), limits, None).await
+        service::prepare_ready_ollama_async_limited(ticket.clone(), self.host.clone(), self.access.clone(), Arc::default(), limits, None, None).await
     }
     // The unowned compatibility entry, for the Ready records whose send effects the owner still writes.
     fn ready_unowned(&mut self) -> ReadyOllama {
@@ -441,7 +447,7 @@ impl Harness {
         }
     }
     fn preparing(&self, ticket: &Ticket) -> tokio::task::JoinHandle<service::PreparationServiceResult<ReadyPreparation>> {
-        tokio::spawn(service::prepare_ready_ollama_async(ticket.clone(), self.host.clone(), self.access.clone(), Arc::default(), None))
+        tokio::spawn(service::prepare_ready_ollama_async(ticket.clone(), self.host.clone(), self.access.clone(), Arc::default(), None, None))
     }
     fn cache_opens(&self) -> usize { self.access.cache_opens.load(std::sync::atomic::Ordering::SeqCst) }
     fn faults(&self, faults: Vec<Option<Fault>>) { *self.access.faults.lock().unwrap() = faults.into(); }
@@ -1599,6 +1605,39 @@ async fn streamed_send_stop_uses_the_frozen_preview_after_a_deferred_failure() {
     let evidence = harness.evidence(&ticket);
     assert_eq!((evidence.cancel_decision, evidence.dispatch), (Some(CancelReason::Plugin), DispatchState::Issued));
     assert!(matches!(evidence.output, OutputState::Committed(receipt) if receipt.source_sequence == 1));
+    assert_eq!(server.requests().len(), 1);
+}
+
+#[tokio::test]
+async fn streamed_send_stopped_while_its_terminal_offer_is_unresolved_keeps_the_committed_reply() {
+    let terminal = Arc::new(Notify::new());
+    let text = "Committed before the stop.";
+    let server = serve(vec![Reply::Stream(vec![
+        (stream_line(&json!({"message":{"content":text},"done":false})), None),
+        (stream_line(&json!({"done":true})), Some(terminal.clone())),
+    ])]).await;
+    let mut harness = setup(&server.origin, json!({}), None);
+    let mut ready = harness.ready().await;
+    ready.set_streaming();
+    let ticket = ready.ticket().clone();
+    let (entered, reached) = oneshot::channel();
+    let (release, wait) = mpsc::channel();
+    // The terminal write commits and loses its acknowledgement, and its first resolution cannot enter the store.
+    harness.output_faults(vec![None, None, Some(Fault::Retained { after: true, fail: true, entered, release: wait }), Some(Fault::Unavailable)]);
+    let task = harness.execute(ready);
+    server.seen().await;
+    let scope = owner::scope(&harness.store).unwrap();
+    let live = owner::stream_output(&scope, &ticket).unwrap();
+    let revision = harness.store.revision().unwrap();
+    assert_eq!(&*live_text(&live).await, text);
+    terminal.notify_one();
+    tokio::time::timeout(std::time::Duration::from_secs(10), reached).await.unwrap().unwrap();
+    assert_eq!(owner::signal_live(&scope, &ticket, CancelReason::Lifecycle), owner::Presence::Live);
+    release.send(()).unwrap();
+    let execution = finish(task).await;
+    assert_eq!(phase(&execution), Phase::Cancelled, "{:?}", execution.diagnostic);
+    assert_output_row(&harness, &ticket, &execution, text);
+    assert_eq!(harness.store.revision().unwrap(), revision + 1);
     assert_eq!(server.requests().len(), 1);
 }
 
@@ -3002,37 +3041,46 @@ async fn edit_foreign_target_message_change_ends_stale_and_unrelated_variable_ed
 
 #[tokio::test]
 async fn binding_change_during_the_operation_ends_stale() {
-    let release = Arc::new(Notify::new());
-    let server = serve(vec![gated(&release, reply(r#""Reply after binding change.""#, None))]).await;
-    let mut harness = setup(&server.origin, json!({}), None);
-    let ready = harness.ready().await;
-    let ticket = ready.ticket().clone();
-    let task = harness.execute(ready);
-    server.seen().await;
-    let selection = harness.store.external_selection().unwrap();
-    harness.store.lww_switch_target(&lww::Header { binding_authority: harness.store.lww_binding_authority().unwrap(), request_id: uuid::Uuid::new_v4().to_string() },
-        &BindingSelectionChange { expected_epoch: selection.epoch, new_epoch: uuid::Uuid::new_v4().to_string(), target: SyncTarget::None,
-            library_id: None, target_id: None, inspection_id: None, initial_publication: false }).unwrap();
-    release.notify_one();
-    let execution = finish(task).await;
-    assert_eq!((phase(&execution), execution.diagnostic.is_none()), (Phase::Stale, true));
-    assert_eq!((harness.messages().len(), execution.output.is_none()), (3, true));
-    assert_eq!(harness.evidence(&ticket).output, OutputState::None);
-    assert_eq!(server.requests().len(), 1);
+    for start in [SyncTarget::None, SyncTarget::Server("synthetic-server".into()), SyncTarget::External("synthetic-external".into())] {
+        let release = Arc::new(Notify::new());
+        let server = serve(vec![gated(&release, reply(r#""Reply after binding change.""#, None))]).await;
+        let mut harness = setup(&server.origin, json!({}), None);
+        if start != SyncTarget::None { bind(&mut harness.store, start.clone()); }
+        let ready = harness.ready().await;
+        let ticket = ready.ticket().clone();
+        let task = harness.execute(ready);
+        server.seen().await;
+        switch_binding(&mut harness.store);
+        release.notify_one();
+        let execution = finish(task).await;
+        assert_eq!((phase(&execution), execution.diagnostic.is_none()), (Phase::Stale, true), "{start:?}");
+        assert_eq!((harness.messages().len(), execution.output.is_none()), (3, true));
+        assert_eq!(harness.evidence(&ticket).output, OutputState::None);
+        assert_eq!(server.requests().len(), 1);
+    }
 }
 
 #[tokio::test]
-async fn sync_binding_is_refused_before_dispatch() {
-    let server = serve(Vec::new()).await;
-    let mut harness = setup(&server.origin, json!({}), None);
+async fn sync_bound_send_completes_and_queues_its_units_for_the_binding() {
     for target in [SyncTarget::Server("synthetic-server".into()), SyncTarget::External("synthetic-external".into())] {
-        let selection = harness.store.external_selection().unwrap();
-        harness.store.external_select(&selection.epoch, &target).unwrap();
-        assert!(matches!(service::reserve_ollama(&mut harness.store, &harness.intent),
-            Err(GenerationError::Preparation(PreparationError::Unsupported(field))) if field == "syncBinding"));
+        let server = serve(vec![reply(r#""Bound reply.""#, None)]).await;
+        let mut harness = setup(&server.origin, json!({}), None);
+        bind(&mut harness.store, target.clone());
+        let authority = harness.store.lww_binding_authority().unwrap();
+        assert!(harness.store.lww_read_outbox(authority, 1000).unwrap().entries.is_empty());
+        harness.intent.target.expected_revision = harness.store.revision().unwrap();
+        harness.intent.target.binding_authority = authority;
+        let ticket = service::reserve_ollama(&mut harness.store, &harness.intent).expect("a sync-bound device reserves a native send");
+        let ready = harness.ready_for(&ticket, RegistryLimits::PRODUCTION).await;
+        let execution = finish(harness.execute(ready)).await;
+        assert_eq!(phase(&execution), Phase::Completed, "{target:?}");
+        assert_output_row(&harness, &ticket, &execution, "Bound reply.");
+        // A push read under the binding's authority, which a run still protecting its conversation would withhold from.
+        let queued = harness.store.lww_read_outbox_generating(authority, 1000, &[]).unwrap().entries;
+        let keys = queued.into_iter().map(|entry| entry.key).collect::<Vec<_>>();
+        assert!(keys.contains(&UnitKey::new(&["messages", "character", "conversation"]).unwrap()), "{target:?} {keys:?}");
+        assert_eq!(server.requests().len(), 1);
     }
-    assert!(service::active_generations(&harness.store).unwrap().is_empty());
-    assert!(server.requests().is_empty());
 }
 
 #[tokio::test]
@@ -3272,11 +3320,15 @@ async fn active_generations_list_reserved_and_running_records_without_writing() 
     assert_eq!(journal(&harness.store), before);
 }
 
-fn switch_binding(store: &mut PersistentStore) {
+fn switch_binding(store: &mut PersistentStore) { bind(store, SyncTarget::None) }
+
+fn bind(store: &mut PersistentStore, target: SyncTarget) {
+    let identity = |id: &str| (target != SyncTarget::None).then(|| id.to_owned());
+    let (library_id, target_id) = (identity("synthetic-library"), identity("synthetic-target"));
     let selection = store.external_selection().unwrap();
     store.lww_switch_target(&lww::Header { binding_authority: store.lww_binding_authority().unwrap(), request_id: uuid::Uuid::new_v4().to_string() },
-        &BindingSelectionChange { expected_epoch: selection.epoch, new_epoch: uuid::Uuid::new_v4().to_string(), target: SyncTarget::None,
-            library_id: None, target_id: None, inspection_id: None, initial_publication: false }).unwrap();
+        &BindingSelectionChange { expected_epoch: selection.epoch, new_epoch: uuid::Uuid::new_v4().to_string(), target,
+            library_id, target_id, inspection_id: None, initial_publication: false }).unwrap();
 }
 
 #[tokio::test]
@@ -3367,16 +3419,49 @@ async fn the_dispatch_claim_waits_within_its_bound_for_device_admission_a_render
     } }
 }
 
+// `sendChat` builds `promptInfo` before it prepares the request, so the row keeps what the send started with whatever the
+// setting and the toggles become while the reply is pending.
 #[tokio::test]
-async fn prompt_info_inside_chat_refuses_the_reservation_and_fails_a_run_it_was_enabled_for_later() {
+async fn prompt_info_inside_chat_stores_the_prompt_info_the_send_started_with() {
+    let toggles = |value: &str| ["toggle_flag", "toggle_mode"].into_iter().map(|name| lww::UnitMutation::Set {
+        key: UnitKey::new(&["toggle", name]).unwrap(), value: json!(value) }).collect::<Vec<_>>();
+    for enabled in [true, false] {
+        let release = Arc::new(Notify::new());
+        let server = serve(vec![gated(&release, reply(r#""Reply with prompt info.""#, None))]).await;
+        let mut harness = setup(&server.origin, json!({
+            "promptInfoInsideChat": enabled,
+            "explicitGlobalChatVariables": {"toggle_flag": "1", "toggle_mode": "1"},
+            "modules": [{"id": "toggles", "name": "Synthetic toggles", "customModuleToggle": "flag=Flag\nmode=Mode=select=Low,High"}],
+            "enabledModules": ["toggles"],
+        }), None);
+        let ready = harness.ready().await;
+        let task = harness.execute(ready);
+        server.seen().await;
+        harness.commit(WorkingSetCommit { unit_mutations: Some(toggles("0")),
+            root_mutations: Some(vec![RootMutation::Set { key: "promptInfoInsideChat".into(), value: json!(!enabled) }]), ..Default::default() });
+        let root = harness.store.read_root(None).unwrap().value;
+        assert_eq!((&root["promptInfoInsideChat"], &root["explicitGlobalChatVariables"]["toggle_flag"]), (&json!(!enabled), &json!("0")));
+        release.notify_one();
+        let execution = finish(task).await;
+        assert_eq!(phase(&execution), Phase::Completed);
+        let row = harness.messages().last().unwrap().clone();
+        assert_eq!(row["data"], "Reply with prompt info.");
+        let started = json!({"promptName": "Synthetic preset", "promptToggles": [{"key": "Flag", "value": "ON"}, {"key": "Mode", "value": "High"}]});
+        assert_eq!(row["promptInfo"], if enabled { started } else { json!({}) }, "enabled at start: {enabled}");
+        assert_eq!(server.requests().len(), 1);
+    }
+}
+
+#[tokio::test]
+async fn prompt_text_info_inside_chat_refuses_the_reservation_and_fails_a_run_it_was_enabled_for_later() {
     let server = serve(Vec::new()).await;
-    let mut harness = setup(&server.origin, json!({"promptInfoInsideChat": true}), None);
+    let mut harness = setup(&server.origin, json!({"promptInfoInsideChat": true, "promptTextInfoInsideChat": true}), None);
     let (revision, root) = (harness.store.revision().unwrap(), harness.store.read_root(None).unwrap().value);
     assert!(matches!(service::reserve_ollama(&mut harness.store, &harness.intent),
         Err(GenerationError::Preparation(PreparationError::Unsupported(field))) if field == "promptInfoInsideChat"));
     assert_eq!((harness.store.revision().unwrap(), harness.store.read_root(None).unwrap().value), (revision, root));
     // Enabled after reservation, it fails the run, which keeps the interaction count it committed first.
-    let setting = |value: bool| WorkingSetCommit { root_mutations: Some(vec![RootMutation::Set { key: "promptInfoInsideChat".into(), value: json!(value) }]), ..Default::default() };
+    let setting = |value: bool| WorkingSetCommit { root_mutations: Some(vec![RootMutation::Set { key: "promptTextInfoInsideChat".into(), value: json!(value) }]), ..Default::default() };
     harness.commit(setting(false));
     let ticket = harness.reserve();
     harness.commit(setting(true));
