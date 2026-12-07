@@ -44,3 +44,6 @@ pub(crate) mod commands;
 #[cfg(test)]
 mod commands_tests;
 mod trigger_similarity;
+mod preview;
+#[cfg(test)]
+mod preview_tests;

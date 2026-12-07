@@ -2,9 +2,9 @@ use super::{
     ollama_transport::{self as transport, Delivery, Failure, Outcome, OutputSink, Stage, TransportContext, TransportLimits},
     provider_http::{self as http, DiagnosticSecrets, OpenResponse},
 };
-use risunest_ir::{chat::PromptMessage, provider::{FailureCategory, HttpRequestSpec, ProviderCall, ResponseKind}, Budget, Charge, Text, Value};
+use risunest_ir::{chat::PromptMessage, provider::{FailureCategory, ProviderCall, ResponseKind}, Budget, Charge, Text, Value};
 use risunest_providers::{
-    common::{attempts::AttemptRule, reformat::reformat},
+    common::{attempts::AttemptRule, built::BuiltRequest, reformat::reformat},
     google::{
         project::Projected,
         request::build_request,
@@ -48,7 +48,7 @@ impl GeminiConfig {
         self.origin = Some(url.origin().ascii_serialization());
     }
 
-    fn build(&self, messages: Vec<PromptMessage>, budget: &Budget) -> Result<HttpRequestSpec, BuildError> {
+    fn build(&self, messages: Vec<PromptMessage>, budget: &Budget) -> Result<BuiltRequest, BuildError> {
         if messages.iter().any(|message| message.multimodals.as_ref().is_some_and(|items| !items.is_empty())) {
             return Err(BuildError::Unsupported("multimodal-asset-reference"));
         }
@@ -59,18 +59,27 @@ impl GeminiConfig {
             schema: None, stream: self.streaming, mode: Text::from_str("model", budget)?,
         };
         let mut remembered = false;
-        let spec = build_request(&call, &projected.inputs(), &mut |marker| {
+        let built = build_request(&call, &projected.inputs(), &mut |marker| {
             remembered |= super::openai_transport::references_stored_tool(marker, &self.tool_ids);
             Ok(None)
-        }, budget)?.spec;
+        }, budget)?;
         if remembered { return Err(BuildError::Unsupported("toolCallHistory")); }
-        if (spec.response == ResponseKind::Sse) != self.streaming { return Err(BuildError::Unsupported("useStreaming")); }
+        if (built.spec.response == ResponseKind::Sse) != self.streaming { return Err(BuildError::Unsupported("useStreaming")); }
         #[cfg(test)]
-        let spec = if let Some(origin) = &self.origin {
-            let path = spec.url.strip_prefix("https://generativelanguage.googleapis.com/").expect("stock Google AI Studio origin");
-            HttpRequestSpec { url: format!("{origin}/{path}"), ..spec }
-        } else { spec };
-        Ok(spec)
+        let built = if let Some(origin) = &self.origin {
+            let mut built = built;
+            let path = built.spec.url.strip_prefix("https://generativelanguage.googleapis.com/").expect("stock Google AI Studio origin");
+            built.spec.url = format!("{origin}/{path}");
+            built
+        } else { built };
+        Ok(built)
+    }
+
+    // The `previewBody` result: the request `build` makes for these messages, as TS shows it instead of sending.
+    pub(super) fn preview(&self, messages: Vec<PromptMessage>, budget: &Budget) -> Result<Text, Failure> {
+        let secrets = DiagnosticSecrets::for_credential(self.projected.settings.access_token.as_unicode(), budget)?;
+        self.build(messages, budget).and_then(|built| built.preview(budget))
+            .map_err(|error| provider_error(error, Stage::Request, None, &secrets, budget))
     }
 }
 
@@ -139,7 +148,7 @@ async fn execute(messages: Vec<PromptMessage>, config: &mut GeminiConfig, limits
     let (wire, charge) = match config.retry_request.take() {
         Some(prepared) => prepared,
         None => {
-            let spec = config.build(messages, budget).map_err(|error| provider_error(error, Stage::Request, None, &secrets, budget))?;
+            let spec = config.build(messages, budget).map_err(|error| provider_error(error, Stage::Request, None, &secrets, budget))?.spec;
             http::prepare_request(spec, limits, budget)?
         }
     };

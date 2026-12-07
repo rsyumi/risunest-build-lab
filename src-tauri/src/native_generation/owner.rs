@@ -132,6 +132,7 @@ impl ReadyOllamaConfig {
     pub(crate) fn captured(&self) -> CapturedOllamaConfig<'_> {
         CapturedOllamaConfig { host: &self.host, model: &self.model, streaming: self.streaming, think: self.think, browser_user_agent: &self.user_agent }
     }
+    pub(super) fn cloud(&self) -> Option<&CloudRequest> { self.cloud.as_ref() }
 }
 
 // The admitted store access. Each call runs on a blocking thread and holds nothing across HTTP.
@@ -730,7 +731,7 @@ fn decode_detail(error: &DecodeError) -> &'static str {
 fn units(text: &Text) -> Vec<u16> { text.units().take(MAX_DIAGNOSTIC_UNITS).collect() }
 
 // The journal keeps the typed class; the live message stays in this result only.
-fn transport_failure(failure: &Failure) -> Diagnostic {
+pub(super) fn transport_failure(failure: &Failure) -> Diagnostic {
     let classified = |category: &str, detail: Option<&str>, stage: Option<Stage>| FailureDescriptor {
         category: category.into(), detail: detail.and_then(token), stage: stage.map(|stage| stage_token(stage).into()), http_status: None };
     if let Failure::Provider { category, stage, detail, status, message, prefix } = failure {
