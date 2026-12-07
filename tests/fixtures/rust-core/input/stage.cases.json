@@ -1,0 +1,419 @@
+{
+  "schema": 1,
+  "base": {
+    "root": {
+      "formatversion": 3,
+      "botPresetsId": 0,
+      "selectedPersona": 0,
+      "personas": [
+        {
+          "id": "persona-a",
+          "name": "Synthetic user",
+          "personaPrompt": "Synthetic persona.",
+          "note": "",
+          "icon": ""
+        }
+      ],
+      "plugins": [],
+      "modules": [],
+      "enabledModules": [],
+      "useSayNothing": true,
+      "googleClaudeTokenizing": true
+    },
+    "preset": {
+      "id": "preset-a",
+      "name": "Synthetic preset",
+      "aiModel": "ollama-hosted",
+      "mainPrompt": "",
+      "jailbreak": "",
+      "globalNote": "",
+      "maxContext": 4000,
+      "maxResponse": 64,
+      "regex": []
+    },
+    "character": {
+      "type": "character",
+      "chaId": "character",
+      "name": "Synthetic character",
+      "chatPage": 0,
+      "desc": "",
+      "firstMessage": "Synthetic greeting.",
+      "alternateGreetings": [],
+      "bias": [],
+      "globalLore": [],
+      "customscript": [],
+      "triggerscript": [],
+      "emotionImages": []
+    },
+    "conversation": {
+      "id": "conversation",
+      "name": "Synthetic conversation",
+      "note": "",
+      "fmIndex": -1,
+      "localLore": []
+    },
+    "messages": [
+      {
+        "role": "user",
+        "data": "First question.",
+        "chatId": "message-a"
+      },
+      {
+        "role": "char",
+        "data": "First answer.",
+        "chatId": "message-b"
+      }
+    ]
+  },
+  "cases": [
+    {
+      "id": "plain",
+      "text": "Hello there."
+    },
+    {
+      "id": "names",
+      "text": "{{char}} meets {{user}} and <user>."
+    },
+    {
+      "id": "setvar",
+      "text": "before{{setvar::a::1}}after [{{getvar::a}}]"
+    },
+    {
+      "id": "tempvar",
+      "text": "{{settempvar::t::7}}t={{gettempvar::t}}"
+    },
+    {
+      "id": "inlayed",
+      "text": "Look{{inlayed::00000000-0000-4000-8000-00000000abcd}}"
+    },
+    {
+      "id": "regex",
+      "text": "my cat and cat",
+      "character": {
+        "customscript": [
+          {
+            "comment": "",
+            "in": "cat",
+            "out": "dog",
+            "type": "editinput",
+            "flag": "g",
+            "ableFlag": true
+          }
+        ]
+      }
+    },
+    {
+      "id": "cbs-flag",
+      "text": "hi {{user}}",
+      "character": {
+        "customscript": [
+          {
+            "comment": "",
+            "in": "{{user}}",
+            "out": "someone",
+            "type": "editinput",
+            "flag": "g<cbs>",
+            "ableFlag": true
+          }
+        ]
+      }
+    },
+    {
+      "id": "order",
+      "text": "a b c",
+      "preset": {
+        "regex": [
+          {
+            "comment": "",
+            "in": "a",
+            "out": "b",
+            "type": "editinput",
+            "flag": "g",
+            "ableFlag": true
+          }
+        ]
+      },
+      "character": {
+        "customscript": [
+          {
+            "comment": "",
+            "in": "b",
+            "out": "c",
+            "type": "editinput",
+            "flag": "g",
+            "ableFlag": true
+          }
+        ]
+      },
+      "root": {
+        "modules": [
+          {
+            "name": "Synthetic module-a",
+            "description": "",
+            "id": "module-a",
+            "regex": [
+              {
+                "comment": "",
+                "in": "c",
+                "out": "d",
+                "type": "editinput",
+                "flag": "g",
+                "ableFlag": true
+              }
+            ],
+            "lorebook": [],
+            "trigger": []
+          }
+        ],
+        "enabledModules": [
+          "module-a"
+        ]
+      }
+    },
+    {
+      "id": "order-regex-excluded",
+      "text": "a b c",
+      "preset": {
+        "regex": [
+          {
+            "comment": "",
+            "in": "a",
+            "out": "b",
+            "type": "editinput",
+            "flag": "g",
+            "ableFlag": true
+          }
+        ]
+      },
+      "character": {
+        "customscript": [
+          {
+            "comment": "",
+            "in": "b",
+            "out": "c",
+            "type": "editinput",
+            "flag": "g",
+            "ableFlag": true
+          }
+        ]
+      },
+      "root": {
+        "modules": [
+          {
+            "name": "Synthetic module-a",
+            "description": "",
+            "id": "module-a",
+            "regex": [
+              {
+                "comment": "",
+                "in": "c",
+                "out": "d",
+                "type": "editinput",
+                "flag": "g",
+                "ableFlag": true
+              }
+            ],
+            "lorebook": [],
+            "trigger": []
+          }
+        ],
+        "enabledModules": [
+          "module-a"
+        ]
+      },
+      "startupExclusions": [
+        "regex"
+      ]
+    },
+    {
+      "id": "able-flag-off",
+      "text": "Hello hello",
+      "character": {
+        "customscript": [
+          {
+            "comment": "",
+            "in": "hello",
+            "out": "bye",
+            "type": "editinput",
+            "flag": "i",
+            "ableFlag": false
+          }
+        ]
+      }
+    },
+    {
+      "id": "emo",
+      "text": "I smile",
+      "character": {
+        "emotionImages": [
+          [
+            "calm",
+            "calm.png"
+          ],
+          [
+            "happy",
+            "happy.png"
+          ]
+        ],
+        "customscript": [
+          {
+            "comment": "",
+            "in": "smile",
+            "out": "@@emo happy",
+            "type": "editinput",
+            "flag": "g",
+            "ableFlag": true
+          }
+        ]
+      }
+    },
+    {
+      "id": "emo-simple",
+      "text": "I smile",
+      "character": {
+        "emotionImages": [
+          [
+            "calm",
+            "calm.png"
+          ],
+          [
+            "happy",
+            "happy.png"
+          ]
+        ],
+        "customscript": [
+          {
+            "comment": "",
+            "in": "smile",
+            "out": "@@emo happy",
+            "type": "editinput",
+            "flag": "g",
+            "ableFlag": true
+          }
+        ],
+        "type": "simple"
+      },
+      "decline": "character-type"
+    },
+    {
+      "id": "directives",
+      "text": "say top inj back",
+      "character": {
+        "customscript": [
+          {
+            "comment": "",
+            "in": "top",
+            "out": "@@move_top moved",
+            "type": "editinput",
+            "flag": "g",
+            "ableFlag": true
+          },
+          {
+            "comment": "",
+            "in": "inj",
+            "out": "@@inject",
+            "type": "editinput",
+            "flag": "g",
+            "ableFlag": true
+          },
+          {
+            "comment": "",
+            "in": "back",
+            "out": "@@repeat_back",
+            "type": "editinput",
+            "flag": "g",
+            "ableFlag": true
+          }
+        ]
+      }
+    },
+    {
+      "id": "limit-skip",
+      "text": "aaaaaaaaaaaaaaaaaaaaaaaaaaa!",
+      "character": {
+        "customscript": [
+          {
+            "comment": "",
+            "in": "(?:a+)+$",
+            "out": "X",
+            "type": "editinput",
+            "flag": "g",
+            "ableFlag": true
+          }
+        ]
+      }
+    },
+    {
+      "id": "history-option-off",
+      "text": "[{{lastmessage}}] [{{lastmessageid}}] [{{previouscharchat}}] [{{previoususerchat}}] [{{chat_index}}]",
+      "messages": [
+        {
+          "role": "user",
+          "data": "Old question. word word word word word word word word word word word word word word word word word word word word word word word word",
+          "chatId": "history-a"
+        },
+        {
+          "role": "char",
+          "data": "Old answer. word word word word word word word word word word word word word word word word word word word word word word word word"
+        },
+        {
+          "role": "user",
+          "data": "Middle question. word word word word word word word word word word word word word word word word word word word word word word word word",
+          "chatId": "history-c"
+        },
+        {
+          "role": "char",
+          "data": "Middle answer. word word word word word word word word word word word word word word word word word word word word word word word word"
+        },
+        {
+          "role": "user",
+          "data": "Recent question. word word word word word word word word word word word word word word word word word word word word word word word word",
+          "chatId": "history-e"
+        },
+        {
+          "role": "char",
+          "data": "Recent answer. word word word word word word word word word word word word word word word word word word word word word word word word"
+        }
+      ]
+    },
+    {
+      "id": "history-option-on",
+      "text": "[{{lastmessage}}] [{{lastmessageid}}] [{{previouscharchat}}] [{{previoususerchat}}] [{{chat_index}}]",
+      "messages": [
+        {
+          "role": "user",
+          "data": "Old question. word word word word word word word word word word word word word word word word word word word word word word word word",
+          "chatId": "history-a"
+        },
+        {
+          "role": "char",
+          "data": "Old answer. word word word word word word word word word word word word word word word word word word word word word word word word"
+        },
+        {
+          "role": "user",
+          "data": "Middle question. word word word word word word word word word word word word word word word word word word word word word word word word",
+          "chatId": "history-c"
+        },
+        {
+          "role": "char",
+          "data": "Middle answer. word word word word word word word word word word word word word word word word word word word word word word word word"
+        },
+        {
+          "role": "user",
+          "data": "Recent question. word word word word word word word word word word word word word word word word word word word word word word word word",
+          "chatId": "history-e"
+        },
+        {
+          "role": "char",
+          "data": "Recent answer. word word word word word word word word word word word word word word word word word word word word word word word word"
+        }
+      ],
+      "preset": {
+        "maxContext": 100
+      },
+      "window": {
+        "multiplier": 1
+      }
+    }
+  ]
+}

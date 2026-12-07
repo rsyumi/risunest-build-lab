@@ -185,6 +185,21 @@ test('reserve records the ordinary intent and history multiplier without retaini
     assert.equal(JSON.stringify(events).includes('unobserved payload'), false)
 })
 
+test('the native input stage records its text, window and reply apart from the generation events', async () => {
+    const reply = { kind: 'committed', revision: 4, affectedUnitKeys: ['synthetic-unit'], emotions: [] }
+    const { witness } = boundary(async command => {
+        if (command === 'native_script_input') return reply
+        throw new Error('Synthetic lost reply')
+    })
+    await witness.invoke('native_script_input', { request: { text: 'before observation' } })
+    witness.begin()
+    assert.equal(await witness.invoke('native_script_input', { request: { text: 'Synthetic input.', historyWindow: null, omitted: 'unobserved' } }), reply)
+    const { inputCalls, events } = witness.end()
+    assert.deepEqual(inputCalls, [{ text: 'Synthetic input.', historyWindow: null, state: 'resolved', reply }])
+    assert.deepEqual(events, [])
+    assert.equal(JSON.stringify(inputCalls).includes('unobserved'), false)
+})
+
 test('reserve-only mode blocks execution and other IPC before and during observation', async () => {
     const forwarded = []
     const { witness } = boundary(async command => { forwarded.push(command) })
