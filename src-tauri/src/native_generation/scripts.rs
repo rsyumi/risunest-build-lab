@@ -123,7 +123,8 @@ impl RouteScripts {
             if entry.dynamic_pattern { return Err(StageError::Unsupported(Cow::Borrowed("regex.dynamicPattern"))); }
             if directives::repeats_back(entry, chat_index) { return Err(StageError::Unsupported(Cow::Borrowed("regex.repeatBack"))); }
             match directives::on_match(entry, chat_index) {
-                Directive::Emotion => return Err(StageError::Unsupported(Cow::Borrowed("regex.emo"))),
+                // The owner returns the matched names with the terminal status.
+                Directive::Emotion => {}
                 Directive::Inject => return Err(StageError::Unsupported(Cow::Borrowed("regex.inject"))),
                 _ => replacement(&entry.replacement)?,
             }
