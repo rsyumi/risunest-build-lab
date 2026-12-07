@@ -122,6 +122,39 @@
       "family": "ollama-cloud",
       "root": { "ollamaApiKey": "synthetic-preview-ollama-key-8e3b", "ollamaCloudModel": "synthetic-cloud-model", "ollamaThinkingMode": "high" },
       "preset": { "aiModel": "ollama-cloud" }
+    },
+    {
+      "id": "mistral-direct",
+      "family": "mistral",
+      "root": { "mistralKey": "synthetic-preview-mistral-key-5d9c" },
+      "preset": { "aiModel": "mistral-small-latest" }
+    },
+    {
+      "id": "mistral-reverse-proxy",
+      "family": "mistral",
+      "preset": { "customAPIFormat": 4, "customProxyRequestModel": "synthetic-proxy-mistral" }
+    },
+    {
+      "id": "gemini-legacy",
+      "family": "gemini",
+      "root": { "google": { "accessToken": "synthetic-preview-gemini-key-2c7e", "projectId": "" } },
+      "preset": { "aiModel": "gemini-2.0-flash-lite" }
+    },
+    {
+      "id": "gemini-reverse-proxy",
+      "family": "gemini",
+      "preset": {
+        "customAPIFormat": 5,
+        "customProxyRequestModel": "synthetic-proxy-gemini",
+        "forceReplaceUrl": "https://synthetic-preview.invalid/fixture/gemini"
+      }
+    },
+    {
+      "id": "gemini-count-api",
+      "family": "gemini",
+      "note": "The Google count API answers each text from the TypeScript harness; the replay serves the same answers from a loopback server.",
+      "root": { "google": { "accessToken": "synthetic-preview-gemini-key-2c7e", "projectId": "" }, "googleClaudeTokenizing": true },
+      "preset": { "aiModel": "gemini-3-pro-preview" }
     }
   ]
 }

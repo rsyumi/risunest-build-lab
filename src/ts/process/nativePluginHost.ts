@@ -185,11 +185,14 @@ async function runEmbeddingCall(call: NativeHostCall, signal: AbortSignal, prepa
 interface NativePluginHostOptions {
     /** Settles when calls other than `editprocess` may run; until then such a call waits after it is taken. */
     requestPhase?: Promise<void>
+    /** Stops the host during or before a call native does not mark `finishOnStop`. */
+    callStop?: AbortSignal
 }
 
 async function pumpHost(ticket: NativeGenerationTicket, controller: AbortController, preparation?: NativeEmbeddingPreparation,
     options: NativePluginHostOptions = {}): Promise<void> {
     const { signal } = controller
+    const stopHost = () => controller.abort()
     let holding: NativeGenerationDecimal | undefined
     let watching = false
     let watchFailure: { error: unknown } | undefined
@@ -235,8 +238,15 @@ async function pumpHost(ticket: NativeGenerationTicket, controller: AbortControl
             preparation?.assertCurrent()
             const preparing = reply.call.kind === 'script' && reply.call.mode === 'editprocess'
             if (options.requestPhase && !preparing) await waitWhileLive(options.requestPhase, signal)
+            // A call native marks `finishOnStop` (a trigger's similarity search) finishes after Stop; any other stops the host.
+            const { callStop } = options
+            const stops = callStop && !(reply.call.kind === 'embed' && reply.call.finishOnStop) ? callStop : undefined
+            if (stops?.aborted) stopHost()
+            stops?.addEventListener('abort', stopHost, { once: true })
             const work = preparation ? runEmbeddingCall(reply.call, signal, preparation) : runPluginCall(reply.call, signal)
-            const json = await waitWhileLive(work, signal)
+            let json: string
+            try { json = await waitWhileLive(work, signal) }
+            finally { stops?.removeEventListener('abort', stopHost) }
             const parts = encodeAnswer(holding, json)
             for (const part of parts) {
                 reply = await exchange(true, part)
@@ -279,14 +289,17 @@ export function startNativePluginHost(ticket: NativeGenerationTicket, signal?: A
     return startHost(ticket, signal, undefined, options)
 }
 
-/** Serves only the built-in Wasm embedding request while the initiating Send owns preparation. */
+/**
+ * Serves only the built-in Wasm embedding request while the initiating Send owns preparation. `signal` stops the host
+ * during or before a call native does not mark `finishOnStop`.
+ */
 export function startNativeEmbeddingHost(
     ticket: NativeGenerationTicket,
     preparation: NativeEmbeddingPreparation,
     signal?: AbortSignal,
 ): NativeEmbeddingHost {
     return {
-        ...startHost(ticket, signal, preparation),
+        ...startHost(ticket, undefined, preparation, { callStop: signal }),
         async release() {
             await retryNativeGenerationRead(() => nativeGenerationHostExchange({
                 ticket, consumer: documentConsumer(), serve: false, waitMs: 0, preparation: true, releasePreparation: true,

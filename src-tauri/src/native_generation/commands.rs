@@ -77,9 +77,6 @@ pub(crate) enum Reservation {
         local_embedding: bool,
         #[serde(rename = "finishLocalEmbeddingOnStop", skip_serializing_if = "std::ops::Not::not")]
         finish_local_embedding_on_stop: bool,
-        /// The record unit keys the send can write, which the page guards beside the target.
-        #[serde(rename = "recordKeys", skip_serializing_if = "Vec::is_empty")]
-        record_keys: Vec<String>,
     },
     Unsupported { unsupported: String },
 }
@@ -138,6 +135,9 @@ pub(crate) struct RouteStatus {
     pub(crate) defer_streaming_display: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) message_time: Option<u64>,
+    /// The `@@emo` names of the committed reply, in order, for the WebView to record after adoption.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub(crate) emotions: Vec<String>,
 }
 
 #[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
@@ -301,7 +301,7 @@ struct ListenerNotices {
 }
 
 struct Operation { scope: String, ticket: Ticket, target: Option<TargetIds>, run: Run, diagnostic: Option<LiveDiagnostic>, diagnostic_ready: bool, claim_id: u64, order: u64,
-    host_port: Option<Arc<HostPort>>, preparation_host_port: Option<PreparationPort>, lua_notices: ListenerNotices }
+    host_port: Option<Arc<HostPort>>, preparation_host_port: Option<PreparationPort>, lua_notices: ListenerNotices, emotions: Vec<String> }
 
 #[derive(Clone)]
 struct PreparationPort {
@@ -354,7 +354,7 @@ impl Registry {
         self.order += 1;
         let index = self.operations.len();
         self.operations.push(Operation { scope: scope.to_owned(), ticket: ticket.clone(), target, run, diagnostic: None, diagnostic_ready: false, claim_id: 0,
-            order: self.order, host_port: None, preparation_host_port: None, lua_notices: ListenerNotices::default() });
+            order: self.order, host_port: None, preparation_host_port: None, lua_notices: ListenerNotices::default(), emotions: Vec::new() });
         Ok(&mut self.operations[index])
     }
 }
@@ -511,18 +511,19 @@ impl<R: Runtime> OwnerStore for AdmittedStore<R> {
 }
 
 fn known(store: &PersistentStore, scope: &str, ticket: &Ticket, remember: bool)
-    -> StoreResult<(TargetIds, Option<LiveDiagnostic>, ListenerNotices, bool)> {
+    -> StoreResult<(TargetIds, Option<LiveDiagnostic>, ListenerNotices, bool, Vec<String>)> {
     let target = store.generation_target(ticket)?;
     let target = TargetIds { character_id: target.character_id, conversation_id: target.conversation_id, library_identity: target.library_identity };
     let mut registry = registry();
     match registry.find(scope, ticket) {
         Some(operation) => {
             operation.target = Some(target.clone());
-            Ok((target, operation.diagnostic.clone(), operation.lua_notices, operation.run == Run::Running && !operation.diagnostic_ready))
+            Ok((target, operation.diagnostic.clone(), operation.lua_notices, operation.run == Run::Running && !operation.diagnostic_ready,
+                operation.emotions.clone()))
         }
         None => {
             if remember { registry.insert(scope, ticket, Some(target.clone()), Run::Reserved)?; }
-            Ok((target, None, ListenerNotices::default(), false))
+            Ok((target, None, ListenerNotices::default(), false, Vec::new()))
         }
     }
 }
@@ -573,6 +574,7 @@ fn route_failure(status: &Status, descriptor: Option<&FailureDescriptor>, live: 
             "type" => live.and_then(|live| live.sdk_message.clone()).or_else(|| {
                 match descriptor.detail.as_deref() {
                     Some("trim") if descriptor.stage.as_deref() == Some("output") => Some("data.trim is not a function"),
+                    Some("replace") => Some("text.replace is not a function"),
                     Some("indexOf") => Some("text.indexOf is not a function"),
                     Some("substring") => Some("text.substring is not a function"),
                     Some("message-get") => Some("Cannot read properties of null (reading 'message')"),
@@ -594,7 +596,7 @@ fn route_failure(status: &Status, descriptor: Option<&FailureDescriptor>, live: 
 }
 
 fn route_status(evidence: OwnerStatus, execution: Option<&Execution>, target: TargetIds, live: Option<&LiveDiagnostic>, streaming: bool,
-    lua_notices: ListenerNotices) -> RouteStatus {
+    lua_notices: ListenerNotices, emotions: Vec<String>) -> RouteStatus {
     let OwnerStatus { status, dispatch, output, cancel_decision, failure, .. } = evidence;
     // An owner or recovery that settled on a cancellation names its reason even when no caller decision was persisted.
     let cancel_decision = cancel_decision.or_else(|| match execution.and_then(|execution| execution.terminal.as_ref()) {
@@ -604,6 +606,7 @@ fn route_status(evidence: OwnerStatus, execution: Option<&Execution>, target: Ta
     let live = live.filter(|live| live.failure.category != "memory"
         || (status.phase == Phase::Failed && status.preparation_error == Some(PreparationError::MemoryFailed)));
     let failure = route_failure(&status, failure.as_ref(), live);
+    let emotions = if status.phase.terminal() && matches!(&output, OutputState::Committed(_)) { emotions } else { Vec::new() };
     RouteStatus {
         ticket: status.ticket, character_id: target.character_id, conversation_id: target.conversation_id, phase: status.phase,
         message_id: status.message_id, continued_message_id: status.continued_message_id, checkpoint: status.checkpoint,
@@ -617,6 +620,7 @@ fn route_status(evidence: OwnerStatus, execution: Option<&Execution>, target: Ta
         lua_output_notice: lua_notices.output, lua_output_trigger_notice: lua_notices.output_trigger, streaming,
         defer_streaming_display: streaming && status.defer_streaming_display,
         message_time: streaming.then_some(status.message_time),
+        emotions,
     }
 }
 
@@ -629,11 +633,11 @@ fn report(store: &PersistentStore, ticket: &Ticket, remember: bool) -> StoreResu
     let scope = owner::scope(store)?;
     let evidence = service::owner_status(store, ticket)?;
     let execution = store.generation_execution(ticket)?;
-    let (target, live, lua_notices, publishing) = known(store, &scope, ticket, remember)?;
+    let (target, live, lua_notices, publishing, emotions) = known(store, &scope, ticket, remember)?;
     let pending = publishing && evidence.status.phase.terminal();
     let streaming = !evidence.status.phase.terminal()
         && stream_in_library(store, &scope, ticket, &target.library_identity)?.is_some();
-    Ok((route_status(evidence, execution.as_ref(), target, live.as_ref(), streaming, lua_notices), pending))
+    Ok((route_status(evidence, execution.as_ref(), target, live.as_ref(), streaming, lua_notices, emotions), pending))
 }
 
 // Settles a deferred or abandoned owner first, so a waiting record progresses without HTTP; an unresolved offer stays pending.
@@ -724,9 +728,8 @@ pub(crate) async fn reserve<R: Runtime>(app: AppHandle<R>, request: ReserveReque
         if local_embedding.is_some() {
             operation.preparation_host_port = Some(PreparationPort { port: Arc::default(), renderer_reset });
         }
-        let record_keys = store.generation_record_units(&ticket)?;
         Ok(Reservation::Ticket { ticket, local_embedding: local_embedding.is_some(),
-            finish_local_embedding_on_stop: local_embedding == Some(LocalEmbedding::FinishOnStop), record_keys })
+            finish_local_embedding_on_stop: local_embedding == Some(LocalEmbedding::FinishOnStop) })
     }).await
 }
 
@@ -1283,7 +1286,7 @@ async fn supervise_ready<R: Runtime>(app: AppHandle<R>, ticket: Ticket, mut read
         let execution = owner::execute_ready_ollama(ready, access, OwnerLimits::production());
         crate::ollama_ui_verification::adapters::owner_scope(observation, execution).await
     });
-    let execution = loop {
+    let mut execution = loop {
         tokio::select! {
             joined = &mut running => break joined.ok(),
             _ = tokio::time::sleep(MAINTENANCE_POLL), if !lifecycle => {
@@ -1298,9 +1301,15 @@ async fn supervise_ready<R: Runtime>(app: AppHandle<R>, ticket: Ticket, mut read
     };
     drop(maintenance);
     let pending = execution.as_ref().is_none_or(|execution| execution.result.is_err());
+    let emotions = execution.as_mut().filter(|execution| execution.output.is_some())
+        .map(|execution| std::mem::take(&mut execution.emotions)).unwrap_or_default();
     // The phase decides the outcome; the diagnostic only explains a failure and carries the live SDK text.
     let diagnostic = execution.and_then(|execution| execution.diagnostic).map(|diagnostic| LiveDiagnostic {
         failure: diagnostic.failure, sdk_message: diagnostic.message.map(|units| String::from_utf16_lossy(&units)), prefix: diagnostic.prefix });
+    // Readers wait for publication, so the names are in place before any terminal status shows.
+    if !emotions.is_empty() {
+        update_operation(&claim.scope, &claim.ticket, claim.id, |operation| { operation.emotions = emotions; false });
+    }
     publish(&claim, diagnostic.clone()).await;
     if pending || lifecycle {
         settle_later(&app, &ticket, lifecycle).await;

@@ -82,7 +82,7 @@ async fn start_trigger_similarity_replays_the_typescript_oracle_through_the_page
             with_store_mut(harness.state(), |store| store.device_store_mut()?.write_hypa_embeddings(&seeds)).unwrap();
         }
         let reserved = bounded(harness.reservation_with_host(mini_lm_host())).await;
-        let Reservation::Ticket { ticket, local_embedding: true, finish_local_embedding_on_stop: true, .. } = reserved
+        let Reservation::Ticket { ticket, local_embedding: true, finish_local_embedding_on_stop: true } = reserved
             else { panic!("{id}: a MiniLM search reserves the page's MiniLM: {reserved:?}") };
         let consumer = uuid::Uuid::new_v4().to_string();
         let exchange = |holding, answer, wait| commands::preparation_host_exchange(harness.handle(), ticket.clone(),
@@ -94,7 +94,8 @@ async fn start_trigger_similarity_replays_the_typescript_oracle_through_the_page
         for (call, tape) in calls.iter().zip(case["embeddings"].as_array().unwrap()) {
             let offered = exchange(None, None, Some(25_000)).await.unwrap();
             let HostExchange::Call { id: call_id, .. } = offered else { panic!("{id}: expected a MiniLM call: {offered:?}") };
-            assert_eq!(serde_json::to_value(&offered).unwrap()["call"], json!({"kind":"embed","model":"MiniLM","texts":call["texts"]}), "{id}");
+            assert_eq!(serde_json::to_value(&offered).unwrap()["call"],
+                json!({"kind":"embed","model":"MiniLM","texts":call["texts"],"finishOnStop":true}), "{id}");
             let text = match tape["failure"].as_str() {
                 Some(message) => json!({"ok":false,"message":message}),
                 None => answer(&rows(&tape["vectors"])),
@@ -182,7 +183,7 @@ async fn start_trigger_similarity_finishes_after_a_user_stop_and_ends_at_a_hard_
         let server = serve("200 OK", &reply(json!("Never requested.")), false).await;
         let harness = search_harness(&server.origin, json!({}), search_trigger("only"), json!({"$keep":"1"}));
         let reserved = bounded(harness.reservation_with_host(mini_lm_host())).await;
-        let Reservation::Ticket { ticket, local_embedding: true, finish_local_embedding_on_stop: true, .. } = reserved
+        let Reservation::Ticket { ticket, local_embedding: true, finish_local_embedding_on_stop: true } = reserved
             else { panic!("a MiniLM search reserves the page's MiniLM: {reserved:?}") };
         let consumer = uuid::Uuid::new_v4().to_string();
         let exchange = |holding, answer, wait| commands::preparation_host_exchange(harness.handle(), ticket.clone(),
@@ -217,4 +218,61 @@ async fn start_trigger_similarity_finishes_after_a_user_stop_and_ends_at_a_hard_
         }
         assert_eq!(server.requests(), 0);
     }
+}
+
+// HypaV3 with a MiniLM similarity share reserves a page that stops its MiniLM calls on Stop. A Stop pressed while the
+// page embeds the trigger's documents still lets the search and the trigger finish and keeps their writes, as TS's
+// HypaProcesser has no abort signal; HypaV3 then stops the send before any of its own calls.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn start_trigger_similarity_finishes_after_a_stop_that_stops_hypa_v3_embeddings() {
+    let corpus: Value = serde_json::from_str(include_str!("../../../tests/fixtures/rust-core/memory/send.cases.json")).unwrap();
+    let entry = corpus["cases"].as_array().unwrap().iter().find(|case| case["id"] == "hypav3-remote-similarity-picks-middle").unwrap();
+    let base = &corpus["base"];
+    let server = serve("200 OK", &reply(json!("Never requested.")), false).await;
+    let mut root = base["root"].clone();
+    for (key, value) in entry["root"].as_object().unwrap() { root[key] = value.clone(); }
+    root.as_object_mut().unwrap().remove("hypaCustomSettings");
+    root["hypaModel"] = json!("MiniLM");
+    root["ollamaURL"] = json!(server.origin);
+    let mut conversation = base["conversation"].clone();
+    for (key, value) in entry["conversation"].as_object().unwrap() { conversation[key] = value.clone(); }
+    conversation["message"] = base["messages"].clone();
+    conversation["id"] = json!("conversation");
+    let mut character = base["character"].clone();
+    for (key, value) in search_trigger("only").as_object().unwrap() { character[key] = value.clone(); }
+    character["chats"] = json!([conversation]);
+    let harness = setup_database(root, base["preset"].clone(), character);
+    let before = harness.conversation();
+    let reserved = bounded(harness.reservation_with_host(mini_lm_host())).await;
+    let Reservation::Ticket { ticket, local_embedding: true, finish_local_embedding_on_stop: false } = reserved
+        else { panic!("HypaV3 reserves the page's MiniLM that stops on Stop: {reserved:?}") };
+    let consumer = uuid::Uuid::new_v4().to_string();
+    let exchange = |holding, answer, wait| commands::preparation_host_exchange(harness.handle(), ticket.clone(),
+        consumer.clone(), true, holding, answer, wait);
+    let execution = spawn_execute(&harness, &ticket);
+    let offered = exchange(None, None, Some(25_000)).await.unwrap();
+    let HostExchange::Call { id, .. } = offered else { panic!("expected the trigger's documents call: {offered:?}") };
+    let stopped = commands::cancel(harness.handle(), ticket.clone(), CancelReason::User).await.unwrap();
+    assert_eq!((stopped.phase, stopped.cancel_decision), (Phase::Running, Some(CancelReason::User)));
+    assert!(matches!(exchange(Some(id), None, None).await.unwrap(), HostExchange::Idle), "the held search stays active after Stop");
+    // The page finishes a call after Stop only when native marks it.
+    let marked = |texts: Value| json!({"kind":"embed","model":"MiniLM","texts":texts,"finishOnStop":true});
+    assert_eq!(serde_json::to_value(&offered).unwrap()["call"], marked(json!(["only"])));
+    let part = serde_json::from_value(json!({"id":id,"index":0,"last":true,"text":answer(&[vec![1.0]]).to_string()})).unwrap();
+    exchange(Some(id), Some(part), None).await.unwrap();
+    let offered = exchange(None, None, Some(25_000)).await.unwrap();
+    let HostExchange::Call { id, .. } = offered else { panic!("expected the trigger's query call: {offered:?}") };
+    assert_eq!(serde_json::to_value(&offered).unwrap()["call"], marked(json!(["q"])));
+    let part = serde_json::from_value(json!({"id":id,"index":0,"last":true,"text":answer(&[vec![1.0]]).to_string()})).unwrap();
+    exchange(Some(id), Some(part), None).await.unwrap();
+    // HypaV3 meets the Stop before it asks the page for anything, so the run ends with no further call.
+    bounded(execution).await.unwrap().unwrap();
+    let status = harness.settled(&ticket).await;
+    assert_eq!((status.phase, status.dispatch, status.failure.is_none()), (Phase::Cancelled, RouteDispatch::None, true));
+    let left = exchange(None, None, None).await.unwrap();
+    assert!(!matches!(left, HostExchange::Call { .. }), "no HypaV3 call reaches the page: {left:?}");
+    let mut expected = before;
+    expected["scriptstate"]["$sim"] = json!("only");
+    assert_eq!(harness.conversation(), expected);
+    assert_eq!(server.requests(), 0);
 }

@@ -1,9 +1,9 @@
 {
   "schema": 1,
   "generator": "benchmarks/generation-send/previews.oracle.test.ts",
-  "fixtureSha256": "48baceeffae42f54b3ae6810896a225201503ea6ce37b66353aa4b7f03d0efd2",
+  "fixtureSha256": "2bb6587b0b82134ed37798035ca800d2a01b19fb322581eaca88dd08abde59b6",
   "tsSourceSha256": {
-    "src/ts/process/index.svelte.ts": "96da72b258d1116bc32812ac63a39131534bb36b63c86edd9315e77db97197f1",
+    "src/ts/process/index.svelte.ts": "599c08c50dcb8ea2a6e0d4d58ee66c9fab6b325f0e62bb8cd63bf180753e99c8",
     "src/ts/process/request/request.ts": "3e1f7e935f2a5ef19f5fcff2a470d3fc28e5a1be051a981f74bb3435a28ccef4",
     "src/ts/process/request/openAI/requests.ts": "51c962e0f07929efb5a7eb0faaa60dda63e6ab6f5efb2dd4a8b062a407c15ea3",
     "src/ts/process/request/openAI/shared.ts": "c5a595e64a72f2994dd4498129a9eb7e10380e545db07465999c16359cfb541a",
@@ -3643,6 +3643,1463 @@
             "conversation.lastMemory"
           ]
         }
+      }
+    },
+    {
+      "id": "mistral-direct",
+      "result": {
+        "database": {
+          "preset": {
+            "id": "preset-a",
+            "name": "Synthetic preset",
+            "aiModel": "mistral-small-latest",
+            "forceReplaceUrl": "https://synthetic-preview.invalid/v1/chat/completions",
+            "proxyKey": "sk-synthetic-preview-proxy-key-41b2",
+            "mainPrompt": "Synthetic main.",
+            "jailbreak": "",
+            "globalNote": "",
+            "maxContext": 4000,
+            "maxResponse": 64,
+            "promptTemplate": null,
+            "promptPreprocess": false,
+            "formatingOrder": [
+              "main",
+              "description",
+              "personaPrompt",
+              "chats",
+              "lastChat",
+              "jailbreak",
+              "lorebook",
+              "globalNote",
+              "authorNote"
+            ],
+            "localNetworkMode": false,
+            "localNetworkTimeoutSec": 600
+          },
+          "character": {
+            "type": "character",
+            "chaId": "character",
+            "name": "Synthetic character",
+            "chatPage": 0,
+            "desc": "Synthetic description.",
+            "firstMessage": "Synthetic greeting.",
+            "bias": [],
+            "globalLore": [],
+            "customscript": [],
+            "triggerscript": [],
+            "sdData": [
+              [
+                "always",
+                "solo, 1girl"
+              ],
+              [
+                "negative",
+                ""
+              ],
+              [
+                "|character's appearance",
+                ""
+              ],
+              [
+                "current situation",
+                ""
+              ],
+              [
+                "$character's pose",
+                ""
+              ],
+              [
+                "$character's emotion",
+                ""
+              ],
+              [
+                "current location",
+                ""
+              ]
+            ],
+            "utilityBot": false,
+            "alternateGreetings": [],
+            "exampleMessage": "",
+            "creatorNotes": "",
+            "systemPrompt": "",
+            "tags": [],
+            "creator": "",
+            "characterVersion": "",
+            "personality": "",
+            "scenario": "",
+            "firstMsgIndex": -1,
+            "additionalData": {
+              "tag": [],
+              "creator": "",
+              "character_version": ""
+            },
+            "voicevoxConfig": {
+              "SPEED_SCALE": 1,
+              "PITCH_SCALE": 0,
+              "INTONATION_SCALE": 1,
+              "VOLUME_SCALE": 1
+            },
+            "additionalText": "",
+            "depth_prompt": {
+              "depth": 0,
+              "prompt": ""
+            },
+            "hfTTS": {
+              "model": "",
+              "language": "en"
+            },
+            "backgroundHTML": "",
+            "backgroundCSS": "",
+            "creation_date": 1767225600000,
+            "viewScreen": "none",
+            "emotionImages": [],
+            "newGenData": {
+              "prompt": "",
+              "negative": "",
+              "instructions": "",
+              "emotionInstructions": ""
+            },
+            "ttsMode": "",
+            "lastInteraction": 1767225600000,
+            "chats": [
+              {
+                "id": "conversation",
+                "name": "Synthetic conversation",
+                "note": "Synthetic author note.",
+                "fmIndex": -1,
+                "localLore": [],
+                "scriptstate": {},
+                "isStreaming": false,
+                "message": [
+                  {
+                    "role": "user",
+                    "data": "First question.",
+                    "chatId": "message-a"
+                  },
+                  {
+                    "role": "char",
+                    "data": "First answer with \"quotes\" and 한글.",
+                    "chatId": "message-b"
+                  },
+                  {
+                    "role": "user",
+                    "data": "Second question with escaped braces.",
+                    "chatId": "message-c"
+                  }
+                ]
+              }
+            ]
+          },
+          "rootChanges": {
+            "set": {
+              "aiModel": "mistral-small-latest",
+              "mistralKey": "synthetic-preview-mistral-key-5d9c"
+            },
+            "removed": []
+          }
+        },
+        "prompt": [
+          {
+            "role": "system",
+            "content": "Synthetic main."
+          },
+          {
+            "role": "system",
+            "content": "Synthetic description."
+          },
+          {
+            "role": "system",
+            "content": "Synthetic persona."
+          },
+          {
+            "role": "system",
+            "content": "[Start a new chat]",
+            "memo": "NewChat",
+            "removable": true
+          },
+          {
+            "role": "assistant",
+            "content": "Synthetic greeting.",
+            "removable": true
+          },
+          {
+            "role": "user",
+            "content": "First question.",
+            "memo": "message-a",
+            "attr": [],
+            "thoughts": [],
+            "removable": true
+          },
+          {
+            "role": "assistant",
+            "content": "First answer with \"quotes\" and 한글.",
+            "memo": "message-b",
+            "attr": [],
+            "thoughts": [],
+            "removable": true
+          },
+          {
+            "role": "user",
+            "content": "Second question with escaped braces.",
+            "memo": "message-c",
+            "attr": [],
+            "thoughts": []
+          },
+          {
+            "role": "system",
+            "content": "Synthetic author note."
+          }
+        ],
+        "body": {
+          "url": "https://api.mistral.ai/v1/chat/completions",
+          "body": {
+            "model": "mistral-small-latest",
+            "messages": [
+              {
+                "role": "system",
+                "content": "Synthetic main.\n\nSynthetic description.\n\nSynthetic persona.\n\n[Start a new chat]"
+              },
+              {
+                "role": "user",
+                "content": " "
+              },
+              {
+                "role": "assistant",
+                "content": "Synthetic greeting."
+              },
+              {
+                "role": "user",
+                "content": "First question."
+              },
+              {
+                "role": "assistant",
+                "content": "First answer with \"quotes\" and 한글."
+              },
+              {
+                "role": "user",
+                "content": "Second question with {escaped} braces.\nsystem: Synthetic author note."
+              }
+            ],
+            "safe_prompt": false,
+            "max_tokens": 64,
+            "temperature": 0.8,
+            "presence_penalty": 0.7,
+            "frequency_penalty": 0.7,
+            "top_p": 1
+          },
+          "headers": {
+            "Authorization": "Bearer synthetic-preview-mistral-key-5d9c"
+          }
+        },
+        "stored": {
+          "unchanged": false,
+          "changed": [
+            "root.statics",
+            "character.lastInteraction",
+            "conversation.lastMemory"
+          ]
+        }
+      }
+    },
+    {
+      "id": "mistral-reverse-proxy",
+      "result": {
+        "database": {
+          "preset": {
+            "id": "preset-a",
+            "name": "Synthetic preset",
+            "aiModel": "reverse_proxy",
+            "forceReplaceUrl": "https://synthetic-preview.invalid/v1/chat/completions",
+            "proxyKey": "sk-synthetic-preview-proxy-key-41b2",
+            "mainPrompt": "Synthetic main.",
+            "jailbreak": "",
+            "globalNote": "",
+            "maxContext": 4000,
+            "maxResponse": 64,
+            "promptTemplate": null,
+            "promptPreprocess": false,
+            "formatingOrder": [
+              "main",
+              "description",
+              "personaPrompt",
+              "chats",
+              "lastChat",
+              "jailbreak",
+              "lorebook",
+              "globalNote",
+              "authorNote"
+            ],
+            "customAPIFormat": 4,
+            "customProxyRequestModel": "synthetic-proxy-mistral",
+            "localNetworkMode": false,
+            "localNetworkTimeoutSec": 600
+          },
+          "character": {
+            "type": "character",
+            "chaId": "character",
+            "name": "Synthetic character",
+            "chatPage": 0,
+            "desc": "Synthetic description.",
+            "firstMessage": "Synthetic greeting.",
+            "bias": [],
+            "globalLore": [],
+            "customscript": [],
+            "triggerscript": [],
+            "sdData": [
+              [
+                "always",
+                "solo, 1girl"
+              ],
+              [
+                "negative",
+                ""
+              ],
+              [
+                "|character's appearance",
+                ""
+              ],
+              [
+                "current situation",
+                ""
+              ],
+              [
+                "$character's pose",
+                ""
+              ],
+              [
+                "$character's emotion",
+                ""
+              ],
+              [
+                "current location",
+                ""
+              ]
+            ],
+            "utilityBot": false,
+            "alternateGreetings": [],
+            "exampleMessage": "",
+            "creatorNotes": "",
+            "systemPrompt": "",
+            "tags": [],
+            "creator": "",
+            "characterVersion": "",
+            "personality": "",
+            "scenario": "",
+            "firstMsgIndex": -1,
+            "additionalData": {
+              "tag": [],
+              "creator": "",
+              "character_version": ""
+            },
+            "voicevoxConfig": {
+              "SPEED_SCALE": 1,
+              "PITCH_SCALE": 0,
+              "INTONATION_SCALE": 1,
+              "VOLUME_SCALE": 1
+            },
+            "additionalText": "",
+            "depth_prompt": {
+              "depth": 0,
+              "prompt": ""
+            },
+            "hfTTS": {
+              "model": "",
+              "language": "en"
+            },
+            "backgroundHTML": "",
+            "backgroundCSS": "",
+            "creation_date": 1767225600000,
+            "viewScreen": "none",
+            "emotionImages": [],
+            "newGenData": {
+              "prompt": "",
+              "negative": "",
+              "instructions": "",
+              "emotionInstructions": ""
+            },
+            "ttsMode": "",
+            "lastInteraction": 1767225600000,
+            "chats": [
+              {
+                "id": "conversation",
+                "name": "Synthetic conversation",
+                "note": "Synthetic author note.",
+                "fmIndex": -1,
+                "localLore": [],
+                "scriptstate": {},
+                "isStreaming": false,
+                "message": [
+                  {
+                    "role": "user",
+                    "data": "First question.",
+                    "chatId": "message-a"
+                  },
+                  {
+                    "role": "char",
+                    "data": "First answer with \"quotes\" and 한글.",
+                    "chatId": "message-b"
+                  },
+                  {
+                    "role": "user",
+                    "data": "Second question with escaped braces.",
+                    "chatId": "message-c"
+                  }
+                ]
+              }
+            ]
+          },
+          "rootChanges": {
+            "set": {
+              "customProxyRequestModel": "synthetic-proxy-mistral",
+              "customAPIFormat": 4
+            },
+            "removed": []
+          }
+        },
+        "prompt": [
+          {
+            "role": "system",
+            "content": "Synthetic main.\n\nSynthetic description.\n\nSynthetic persona."
+          },
+          {
+            "role": "system",
+            "content": "[Start a new chat]",
+            "memo": "NewChat",
+            "removable": true
+          },
+          {
+            "role": "assistant",
+            "content": "Synthetic greeting.",
+            "removable": true
+          },
+          {
+            "role": "user",
+            "content": "First question.",
+            "memo": "message-a",
+            "attr": [],
+            "thoughts": [],
+            "removable": true
+          },
+          {
+            "role": "assistant",
+            "content": "First answer with \"quotes\" and 한글.",
+            "memo": "message-b",
+            "attr": [],
+            "thoughts": [],
+            "removable": true
+          },
+          {
+            "role": "user",
+            "content": "Second question with escaped braces.",
+            "memo": "message-c",
+            "attr": [],
+            "thoughts": []
+          },
+          {
+            "role": "system",
+            "content": "Synthetic author note."
+          }
+        ],
+        "body": {
+          "url": "https://synthetic-preview.invalid/v1/chat/completions",
+          "body": {
+            "model": "reverse_proxy",
+            "messages": [
+              {
+                "role": "system",
+                "content": "Synthetic main.\n\nSynthetic description.\n\nSynthetic persona."
+              },
+              {
+                "role": "assistant",
+                "content": "Synthetic greeting."
+              },
+              {
+                "role": "user",
+                "content": "First question."
+              },
+              {
+                "role": "assistant",
+                "content": "First answer with \"quotes\" and 한글."
+              },
+              {
+                "role": "user",
+                "content": "Second question with {escaped} braces.\nSystem:Synthetic author note."
+              }
+            ],
+            "safe_prompt": false,
+            "max_tokens": 64,
+            "temperature": 0.8,
+            "presence_penalty": 0.7,
+            "frequency_penalty": 0.7,
+            "top_p": 1
+          },
+          "headers": {
+            "Authorization": "Bearer sk-synthetic-preview-proxy-key-41b2"
+          }
+        },
+        "stored": {
+          "unchanged": false,
+          "changed": [
+            "root.statics",
+            "character.lastInteraction",
+            "conversation.lastMemory"
+          ]
+        }
+      }
+    },
+    {
+      "id": "gemini-legacy",
+      "result": {
+        "database": {
+          "preset": {
+            "id": "preset-a",
+            "name": "Synthetic preset",
+            "aiModel": "gemini-2.0-flash-lite",
+            "forceReplaceUrl": "https://synthetic-preview.invalid/v1/chat/completions",
+            "proxyKey": "sk-synthetic-preview-proxy-key-41b2",
+            "mainPrompt": "Synthetic main.",
+            "jailbreak": "",
+            "globalNote": "",
+            "maxContext": 4000,
+            "maxResponse": 64,
+            "promptTemplate": null,
+            "promptPreprocess": false,
+            "formatingOrder": [
+              "main",
+              "description",
+              "personaPrompt",
+              "chats",
+              "lastChat",
+              "jailbreak",
+              "lorebook",
+              "globalNote",
+              "authorNote"
+            ],
+            "localNetworkMode": false,
+            "localNetworkTimeoutSec": 600
+          },
+          "character": {
+            "type": "character",
+            "chaId": "character",
+            "name": "Synthetic character",
+            "chatPage": 0,
+            "desc": "Synthetic description.",
+            "firstMessage": "Synthetic greeting.",
+            "bias": [],
+            "globalLore": [],
+            "customscript": [],
+            "triggerscript": [],
+            "sdData": [
+              [
+                "always",
+                "solo, 1girl"
+              ],
+              [
+                "negative",
+                ""
+              ],
+              [
+                "|character's appearance",
+                ""
+              ],
+              [
+                "current situation",
+                ""
+              ],
+              [
+                "$character's pose",
+                ""
+              ],
+              [
+                "$character's emotion",
+                ""
+              ],
+              [
+                "current location",
+                ""
+              ]
+            ],
+            "utilityBot": false,
+            "alternateGreetings": [],
+            "exampleMessage": "",
+            "creatorNotes": "",
+            "systemPrompt": "",
+            "tags": [],
+            "creator": "",
+            "characterVersion": "",
+            "personality": "",
+            "scenario": "",
+            "firstMsgIndex": -1,
+            "additionalData": {
+              "tag": [],
+              "creator": "",
+              "character_version": ""
+            },
+            "voicevoxConfig": {
+              "SPEED_SCALE": 1,
+              "PITCH_SCALE": 0,
+              "INTONATION_SCALE": 1,
+              "VOLUME_SCALE": 1
+            },
+            "additionalText": "",
+            "depth_prompt": {
+              "depth": 0,
+              "prompt": ""
+            },
+            "hfTTS": {
+              "model": "",
+              "language": "en"
+            },
+            "backgroundHTML": "",
+            "backgroundCSS": "",
+            "creation_date": 1767225600000,
+            "viewScreen": "none",
+            "emotionImages": [],
+            "newGenData": {
+              "prompt": "",
+              "negative": "",
+              "instructions": "",
+              "emotionInstructions": ""
+            },
+            "ttsMode": "",
+            "lastInteraction": 1767225600000,
+            "chats": [
+              {
+                "id": "conversation",
+                "name": "Synthetic conversation",
+                "note": "Synthetic author note.",
+                "fmIndex": -1,
+                "localLore": [],
+                "scriptstate": {},
+                "isStreaming": false,
+                "message": [
+                  {
+                    "role": "user",
+                    "data": "First question.",
+                    "chatId": "message-a"
+                  },
+                  {
+                    "role": "char",
+                    "data": "First answer with \"quotes\" and 한글.",
+                    "chatId": "message-b"
+                  },
+                  {
+                    "role": "user",
+                    "data": "Second question with escaped braces.",
+                    "chatId": "message-c"
+                  }
+                ]
+              }
+            ]
+          },
+          "rootChanges": {
+            "set": {
+              "aiModel": "gemini-2.0-flash-lite",
+              "google": {
+                "accessToken": "synthetic-preview-gemini-key-2c7e",
+                "projectId": ""
+              }
+            },
+            "removed": []
+          }
+        },
+        "prompt": [
+          {
+            "role": "system",
+            "content": "Synthetic main."
+          },
+          {
+            "role": "system",
+            "content": "Synthetic description."
+          },
+          {
+            "role": "system",
+            "content": "Synthetic persona."
+          },
+          {
+            "role": "system",
+            "content": "[Start a new chat]",
+            "memo": "NewChat",
+            "removable": true
+          },
+          {
+            "role": "assistant",
+            "content": "Synthetic greeting.",
+            "removable": true
+          },
+          {
+            "role": "user",
+            "content": "First question.",
+            "memo": "message-a",
+            "attr": [],
+            "thoughts": [],
+            "removable": true
+          },
+          {
+            "role": "assistant",
+            "content": "First answer with \"quotes\" and 한글.",
+            "memo": "message-b",
+            "attr": [],
+            "thoughts": [],
+            "removable": true
+          },
+          {
+            "role": "user",
+            "content": "Second question with escaped braces.",
+            "memo": "message-c",
+            "attr": [],
+            "thoughts": []
+          },
+          {
+            "role": "system",
+            "content": "Synthetic author note."
+          }
+        ],
+        "body": {
+          "url": "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash-lite:generateContent?key=synthetic-preview-gemini-key-2c7e",
+          "body": {
+            "contents": [
+              {
+                "role": "model",
+                "parts": [
+                  {
+                    "text": "Synthetic greeting."
+                  }
+                ]
+              },
+              {
+                "role": "user",
+                "parts": [
+                  {
+                    "text": "First question."
+                  }
+                ]
+              },
+              {
+                "role": "model",
+                "parts": [
+                  {
+                    "text": "First answer with \"quotes\" and 한글."
+                  }
+                ]
+              },
+              {
+                "role": "user",
+                "parts": [
+                  {
+                    "text": "Second question with {escaped} braces.\nsystem: Synthetic author note."
+                  }
+                ]
+              }
+            ],
+            "generation_config": {
+              "maxOutputTokens": 64,
+              "temperature": 0.8,
+              "topP": 1,
+              "presencePenalty": 0.7,
+              "frequencyPenalty": 0.7
+            },
+            "safetySettings": [
+              {
+                "category": "HARM_CATEGORY_SEXUALLY_EXPLICIT",
+                "threshold": "OFF"
+              },
+              {
+                "category": "HARM_CATEGORY_HATE_SPEECH",
+                "threshold": "OFF"
+              },
+              {
+                "category": "HARM_CATEGORY_HARASSMENT",
+                "threshold": "OFF"
+              },
+              {
+                "category": "HARM_CATEGORY_DANGEROUS_CONTENT",
+                "threshold": "OFF"
+              },
+              {
+                "category": "HARM_CATEGORY_CIVIC_INTEGRITY",
+                "threshold": "OFF"
+              }
+            ],
+            "systemInstruction": {
+              "parts": [
+                {
+                  "text": "Synthetic main.\n\nSynthetic description.\n\nSynthetic persona.\n\n[Start a new chat]"
+                }
+              ]
+            }
+          },
+          "headers": {
+            "Content-Type": "application/json"
+          }
+        },
+        "stored": {
+          "unchanged": false,
+          "changed": [
+            "root.statics",
+            "character.lastInteraction",
+            "conversation.lastMemory"
+          ]
+        }
+      }
+    },
+    {
+      "id": "gemini-reverse-proxy",
+      "result": {
+        "database": {
+          "preset": {
+            "id": "preset-a",
+            "name": "Synthetic preset",
+            "aiModel": "reverse_proxy",
+            "forceReplaceUrl": "https://synthetic-preview.invalid/fixture/gemini",
+            "proxyKey": "sk-synthetic-preview-proxy-key-41b2",
+            "mainPrompt": "Synthetic main.",
+            "jailbreak": "",
+            "globalNote": "",
+            "maxContext": 4000,
+            "maxResponse": 64,
+            "promptTemplate": null,
+            "promptPreprocess": false,
+            "formatingOrder": [
+              "main",
+              "description",
+              "personaPrompt",
+              "chats",
+              "lastChat",
+              "jailbreak",
+              "lorebook",
+              "globalNote",
+              "authorNote"
+            ],
+            "customAPIFormat": 5,
+            "customProxyRequestModel": "synthetic-proxy-gemini",
+            "localNetworkMode": false,
+            "localNetworkTimeoutSec": 600
+          },
+          "character": {
+            "type": "character",
+            "chaId": "character",
+            "name": "Synthetic character",
+            "chatPage": 0,
+            "desc": "Synthetic description.",
+            "firstMessage": "Synthetic greeting.",
+            "bias": [],
+            "globalLore": [],
+            "customscript": [],
+            "triggerscript": [],
+            "sdData": [
+              [
+                "always",
+                "solo, 1girl"
+              ],
+              [
+                "negative",
+                ""
+              ],
+              [
+                "|character's appearance",
+                ""
+              ],
+              [
+                "current situation",
+                ""
+              ],
+              [
+                "$character's pose",
+                ""
+              ],
+              [
+                "$character's emotion",
+                ""
+              ],
+              [
+                "current location",
+                ""
+              ]
+            ],
+            "utilityBot": false,
+            "alternateGreetings": [],
+            "exampleMessage": "",
+            "creatorNotes": "",
+            "systemPrompt": "",
+            "tags": [],
+            "creator": "",
+            "characterVersion": "",
+            "personality": "",
+            "scenario": "",
+            "firstMsgIndex": -1,
+            "additionalData": {
+              "tag": [],
+              "creator": "",
+              "character_version": ""
+            },
+            "voicevoxConfig": {
+              "SPEED_SCALE": 1,
+              "PITCH_SCALE": 0,
+              "INTONATION_SCALE": 1,
+              "VOLUME_SCALE": 1
+            },
+            "additionalText": "",
+            "depth_prompt": {
+              "depth": 0,
+              "prompt": ""
+            },
+            "hfTTS": {
+              "model": "",
+              "language": "en"
+            },
+            "backgroundHTML": "",
+            "backgroundCSS": "",
+            "creation_date": 1767225600000,
+            "viewScreen": "none",
+            "emotionImages": [],
+            "newGenData": {
+              "prompt": "",
+              "negative": "",
+              "instructions": "",
+              "emotionInstructions": ""
+            },
+            "ttsMode": "",
+            "lastInteraction": 1767225600000,
+            "chats": [
+              {
+                "id": "conversation",
+                "name": "Synthetic conversation",
+                "note": "Synthetic author note.",
+                "fmIndex": -1,
+                "localLore": [],
+                "scriptstate": {},
+                "isStreaming": false,
+                "message": [
+                  {
+                    "role": "user",
+                    "data": "First question.",
+                    "chatId": "message-a"
+                  },
+                  {
+                    "role": "char",
+                    "data": "First answer with \"quotes\" and 한글.",
+                    "chatId": "message-b"
+                  },
+                  {
+                    "role": "user",
+                    "data": "Second question with escaped braces.",
+                    "chatId": "message-c"
+                  }
+                ]
+              }
+            ]
+          },
+          "rootChanges": {
+            "set": {
+              "forceReplaceUrl": "https://synthetic-preview.invalid/fixture/gemini",
+              "customProxyRequestModel": "synthetic-proxy-gemini",
+              "customAPIFormat": 5
+            },
+            "removed": []
+          }
+        },
+        "prompt": [
+          {
+            "role": "system",
+            "content": "Synthetic main.\n\nSynthetic description.\n\nSynthetic persona."
+          },
+          {
+            "role": "system",
+            "content": "[Start a new chat]",
+            "memo": "NewChat",
+            "removable": true
+          },
+          {
+            "role": "assistant",
+            "content": "Synthetic greeting.",
+            "removable": true
+          },
+          {
+            "role": "user",
+            "content": "First question.",
+            "memo": "message-a",
+            "attr": [],
+            "thoughts": [],
+            "removable": true
+          },
+          {
+            "role": "assistant",
+            "content": "First answer with \"quotes\" and 한글.",
+            "memo": "message-b",
+            "attr": [],
+            "thoughts": [],
+            "removable": true
+          },
+          {
+            "role": "user",
+            "content": "Second question with escaped braces.",
+            "memo": "message-c",
+            "attr": [],
+            "thoughts": []
+          },
+          {
+            "role": "system",
+            "content": "Synthetic author note."
+          }
+        ],
+        "body": {
+          "url": "https://synthetic-preview.invalid/fixture/gemini/models/synthetic-proxy-gemini:generateContent?key=sk-synthetic-preview-proxy-key-41b2",
+          "body": {
+            "contents": [
+              {
+                "role": "user",
+                "parts": [
+                  {
+                    "text": "system:[Start a new chat]"
+                  }
+                ]
+              },
+              {
+                "role": "model",
+                "parts": [
+                  {
+                    "text": "Synthetic greeting."
+                  }
+                ]
+              },
+              {
+                "role": "user",
+                "parts": [
+                  {
+                    "text": "First question."
+                  }
+                ]
+              },
+              {
+                "role": "model",
+                "parts": [
+                  {
+                    "text": "First answer with \"quotes\" and 한글."
+                  }
+                ]
+              },
+              {
+                "role": "user",
+                "parts": [
+                  {
+                    "text": "Second question with {escaped} braces.\nsystem:Synthetic author note."
+                  }
+                ]
+              }
+            ],
+            "generation_config": {
+              "maxOutputTokens": 64,
+              "temperature": 0.8,
+              "topP": 1,
+              "presencePenalty": 0.7,
+              "frequencyPenalty": 0.7
+            },
+            "safetySettings": [
+              {
+                "category": "HARM_CATEGORY_SEXUALLY_EXPLICIT",
+                "threshold": "BLOCK_NONE"
+              },
+              {
+                "category": "HARM_CATEGORY_HATE_SPEECH",
+                "threshold": "BLOCK_NONE"
+              },
+              {
+                "category": "HARM_CATEGORY_HARASSMENT",
+                "threshold": "BLOCK_NONE"
+              },
+              {
+                "category": "HARM_CATEGORY_DANGEROUS_CONTENT",
+                "threshold": "BLOCK_NONE"
+              },
+              {
+                "category": "HARM_CATEGORY_CIVIC_INTEGRITY",
+                "threshold": "BLOCK_NONE"
+              }
+            ],
+            "systemInstruction": {
+              "parts": [
+                {
+                  "text": "Synthetic main.\n\nSynthetic description.\n\nSynthetic persona."
+                }
+              ]
+            }
+          },
+          "headers": {
+            "Content-Type": "application/json"
+          }
+        },
+        "stored": {
+          "unchanged": false,
+          "changed": [
+            "root.statics",
+            "character.lastInteraction",
+            "conversation.lastMemory"
+          ]
+        }
+      }
+    },
+    {
+      "id": "gemini-count-api",
+      "result": {
+        "database": {
+          "preset": {
+            "id": "preset-a",
+            "name": "Synthetic preset",
+            "aiModel": "gemini-3-pro-preview",
+            "forceReplaceUrl": "https://synthetic-preview.invalid/v1/chat/completions",
+            "proxyKey": "sk-synthetic-preview-proxy-key-41b2",
+            "mainPrompt": "Synthetic main.",
+            "jailbreak": "",
+            "globalNote": "",
+            "maxContext": 4000,
+            "maxResponse": 64,
+            "promptTemplate": null,
+            "promptPreprocess": false,
+            "formatingOrder": [
+              "main",
+              "description",
+              "personaPrompt",
+              "chats",
+              "lastChat",
+              "jailbreak",
+              "lorebook",
+              "globalNote",
+              "authorNote"
+            ],
+            "localNetworkMode": false,
+            "localNetworkTimeoutSec": 600
+          },
+          "character": {
+            "type": "character",
+            "chaId": "character",
+            "name": "Synthetic character",
+            "chatPage": 0,
+            "desc": "Synthetic description.",
+            "firstMessage": "Synthetic greeting.",
+            "bias": [],
+            "globalLore": [],
+            "customscript": [],
+            "triggerscript": [],
+            "sdData": [
+              [
+                "always",
+                "solo, 1girl"
+              ],
+              [
+                "negative",
+                ""
+              ],
+              [
+                "|character's appearance",
+                ""
+              ],
+              [
+                "current situation",
+                ""
+              ],
+              [
+                "$character's pose",
+                ""
+              ],
+              [
+                "$character's emotion",
+                ""
+              ],
+              [
+                "current location",
+                ""
+              ]
+            ],
+            "utilityBot": false,
+            "alternateGreetings": [],
+            "exampleMessage": "",
+            "creatorNotes": "",
+            "systemPrompt": "",
+            "tags": [],
+            "creator": "",
+            "characterVersion": "",
+            "personality": "",
+            "scenario": "",
+            "firstMsgIndex": -1,
+            "additionalData": {
+              "tag": [],
+              "creator": "",
+              "character_version": ""
+            },
+            "voicevoxConfig": {
+              "SPEED_SCALE": 1,
+              "PITCH_SCALE": 0,
+              "INTONATION_SCALE": 1,
+              "VOLUME_SCALE": 1
+            },
+            "additionalText": "",
+            "depth_prompt": {
+              "depth": 0,
+              "prompt": ""
+            },
+            "hfTTS": {
+              "model": "",
+              "language": "en"
+            },
+            "backgroundHTML": "",
+            "backgroundCSS": "",
+            "creation_date": 1767225600000,
+            "viewScreen": "none",
+            "emotionImages": [],
+            "newGenData": {
+              "prompt": "",
+              "negative": "",
+              "instructions": "",
+              "emotionInstructions": ""
+            },
+            "ttsMode": "",
+            "lastInteraction": 1767225600000,
+            "chats": [
+              {
+                "id": "conversation",
+                "name": "Synthetic conversation",
+                "note": "Synthetic author note.",
+                "fmIndex": -1,
+                "localLore": [],
+                "scriptstate": {},
+                "isStreaming": false,
+                "message": [
+                  {
+                    "role": "user",
+                    "data": "First question.",
+                    "chatId": "message-a"
+                  },
+                  {
+                    "role": "char",
+                    "data": "First answer with \"quotes\" and 한글.",
+                    "chatId": "message-b"
+                  },
+                  {
+                    "role": "user",
+                    "data": "Second question with escaped braces.",
+                    "chatId": "message-c"
+                  }
+                ]
+              }
+            ]
+          },
+          "rootChanges": {
+            "set": {
+              "aiModel": "gemini-3-pro-preview",
+              "google": {
+                "accessToken": "synthetic-preview-gemini-key-2c7e",
+                "projectId": ""
+              },
+              "googleClaudeTokenizing": true
+            },
+            "removed": []
+          }
+        },
+        "prompt": [
+          {
+            "role": "system",
+            "content": "Synthetic main."
+          },
+          {
+            "role": "system",
+            "content": "Synthetic description."
+          },
+          {
+            "role": "system",
+            "content": "Synthetic persona."
+          },
+          {
+            "role": "system",
+            "content": "[Start a new chat]",
+            "memo": "NewChat",
+            "removable": true
+          },
+          {
+            "role": "assistant",
+            "content": "Synthetic greeting.",
+            "removable": true
+          },
+          {
+            "role": "user",
+            "content": "First question.",
+            "memo": "message-a",
+            "attr": [],
+            "thoughts": [],
+            "removable": true
+          },
+          {
+            "role": "assistant",
+            "content": "First answer with \"quotes\" and 한글.",
+            "memo": "message-b",
+            "attr": [],
+            "thoughts": [],
+            "removable": true
+          },
+          {
+            "role": "user",
+            "content": "Second question with escaped braces.",
+            "memo": "message-c",
+            "attr": [],
+            "thoughts": []
+          },
+          {
+            "role": "system",
+            "content": "Synthetic author note."
+          }
+        ],
+        "body": {
+          "url": "https://generativelanguage.googleapis.com/v1beta/models/gemini-3-pro-preview:generateContent?key=synthetic-preview-gemini-key-2c7e",
+          "body": {
+            "contents": [
+              {
+                "role": "model",
+                "parts": [
+                  {
+                    "text": "Synthetic greeting."
+                  }
+                ]
+              },
+              {
+                "role": "user",
+                "parts": [
+                  {
+                    "text": "First question."
+                  }
+                ]
+              },
+              {
+                "role": "model",
+                "parts": [
+                  {
+                    "text": "First answer with \"quotes\" and 한글."
+                  }
+                ]
+              },
+              {
+                "role": "user",
+                "parts": [
+                  {
+                    "text": "Second question with {escaped} braces.\nsystem: Synthetic author note."
+                  }
+                ]
+              }
+            ],
+            "generation_config": {
+              "maxOutputTokens": 64,
+              "temperature": 0.8,
+              "topP": 1,
+              "presencePenalty": 0.7,
+              "frequencyPenalty": 0.7,
+              "thinkingConfig": {
+                "thinkingLevel": "low",
+                "includeThoughts": true
+              }
+            },
+            "safetySettings": [
+              {
+                "category": "HARM_CATEGORY_SEXUALLY_EXPLICIT",
+                "threshold": "BLOCK_NONE"
+              },
+              {
+                "category": "HARM_CATEGORY_HATE_SPEECH",
+                "threshold": "BLOCK_NONE"
+              },
+              {
+                "category": "HARM_CATEGORY_HARASSMENT",
+                "threshold": "BLOCK_NONE"
+              },
+              {
+                "category": "HARM_CATEGORY_DANGEROUS_CONTENT",
+                "threshold": "BLOCK_NONE"
+              },
+              {
+                "category": "HARM_CATEGORY_CIVIC_INTEGRITY",
+                "threshold": "BLOCK_NONE"
+              }
+            ],
+            "systemInstruction": {
+              "parts": [
+                {
+                  "text": "Synthetic main.\n\nSynthetic description.\n\nSynthetic persona.\n\n[Start a new chat]"
+                }
+              ]
+            }
+          },
+          "headers": {
+            "Content-Type": "application/json"
+          }
+        },
+        "stored": {
+          "unchanged": false,
+          "changed": [
+            "root.statics",
+            "character.lastInteraction",
+            "conversation.lastMemory"
+          ]
+        },
+        "counts": [
+          {
+            "url": "https://generativelanguage.googleapis.com/v1beta/models/gemini-3-pro-preview:countTokens?key=synthetic-preview-gemini-key-2c7e",
+            "method": "POST",
+            "body": "{\"contents\":[{\"parts\":[{\"text\":\"Synthetic main.\"}]}]}",
+            "totalTokens": 3
+          },
+          {
+            "url": "https://generativelanguage.googleapis.com/v1beta/models/gemini-3-pro-preview:countTokens?key=synthetic-preview-gemini-key-2c7e",
+            "method": "POST",
+            "body": "{\"contents\":[{\"parts\":[{\"text\":\"\"}]}]}",
+            "totalTokens": 1
+          },
+          {
+            "url": "https://generativelanguage.googleapis.com/v1beta/models/gemini-3-pro-preview:countTokens?key=synthetic-preview-gemini-key-2c7e",
+            "method": "POST",
+            "body": "{\"contents\":[{\"parts\":[{\"text\":\"Synthetic author note.\"}]}]}",
+            "totalTokens": 5
+          },
+          {
+            "url": "https://generativelanguage.googleapis.com/v1beta/models/gemini-3-pro-preview:countTokens?key=synthetic-preview-gemini-key-2c7e",
+            "method": "POST",
+            "body": "{\"contents\":[{\"parts\":[{\"text\":\"Synthetic description.\"}]}]}",
+            "totalTokens": 5
+          },
+          {
+            "url": "https://generativelanguage.googleapis.com/v1beta/models/gemini-3-pro-preview:countTokens?key=synthetic-preview-gemini-key-2c7e",
+            "method": "POST",
+            "body": "{\"contents\":[{\"parts\":[{\"text\":\"Synthetic persona.\"}]}]}",
+            "totalTokens": 4
+          },
+          {
+            "url": "https://generativelanguage.googleapis.com/v1beta/models/gemini-3-pro-preview:countTokens?key=synthetic-preview-gemini-key-2c7e",
+            "method": "POST",
+            "body": "{\"contents\":[{\"parts\":[{\"text\":\"Synthetic greeting.\"}]}]}",
+            "totalTokens": 4
+          },
+          {
+            "url": "https://generativelanguage.googleapis.com/v1beta/models/gemini-3-pro-preview:countTokens?key=synthetic-preview-gemini-key-2c7e",
+            "method": "POST",
+            "body": "{\"contents\":[{\"parts\":[{\"text\":\"First question.\"}]}]}",
+            "totalTokens": 3
+          },
+          {
+            "url": "https://generativelanguage.googleapis.com/v1beta/models/gemini-3-pro-preview:countTokens?key=synthetic-preview-gemini-key-2c7e",
+            "method": "POST",
+            "body": "{\"contents\":[{\"parts\":[{\"text\":\"First answer with \\\"quotes\\\" and 한글.\"}]}]}",
+            "totalTokens": 7
+          },
+          {
+            "url": "https://generativelanguage.googleapis.com/v1beta/models/gemini-3-pro-preview:countTokens?key=synthetic-preview-gemini-key-2c7e",
+            "method": "POST",
+            "body": "{\"contents\":[{\"parts\":[{\"text\":\"Second question with escaped braces.\"}]}]}",
+            "totalTokens": 8
+          },
+          {
+            "url": "https://generativelanguage.googleapis.com/v1beta/models/gemini-3-pro-preview:countTokens?key=synthetic-preview-gemini-key-2c7e",
+            "method": "POST",
+            "body": "{\"contents\":[{\"parts\":[{\"text\":\"[Start a new chat]\"}]}]}",
+            "totalTokens": 4
+          }
+        ]
       }
     }
   ]

@@ -610,7 +610,6 @@ fn pending_window_normalization_rejects_an_assignment_into_the_prefix() {
         row.attempt = issued.then(|| Attempt {
             request_id: uuid::Uuid::new_v4().to_string(), expected_revision: store.revision().unwrap(),
             intent_digest: "0".repeat(64), kind: AttemptKind::HistoryIds, edited_count: None, settles_memory: false, supa_memory_written: false, hypa_v2_written: false, hypa_v3_written: false,
-            records_written: Vec::new(),
         });
         validate_protection_journal(&journal).unwrap();
         let Normalization::Pending { assignments: Some(assignments) } = &mut journal.records.get_mut(&ticket.sequence.0)
@@ -3415,7 +3414,7 @@ fn streamed_closing_resolves_an_unsubmitted_terminal_attempt_before_saving() {
     let request_id = uuid::Uuid::new_v4().to_string();
     pending.attempt = Some(Attempt { request_id: request_id.clone(), intent_digest: text_hash("synthetic write"),
         expected_revision: revision, kind: AttemptKind::Output { sequence: 1, output_hash: text_hash("Never submitted.") },
-        edited_count: None, settles_memory: false, supa_memory_written: false, hypa_v2_written: false, hypa_v3_written: false, records_written: Vec::new() });
+        edited_count: None, settles_memory: false, supa_memory_written: false, hypa_v2_written: false, hypa_v3_written: false });
     store.generation_replace_record(&owner.ticket, &previous, &pending).unwrap();
 
     let info = OutputInfo { model: "Synthetic model".into(), input_tokens: 3.into(), output_tokens: 2.into(),
@@ -5736,77 +5735,6 @@ fn preparing_conflicts_retry_only_the_live_plan_and_stale_target_or_original_val
             assert_eq!(effects_conversation(&store), before, "{change}");
             assert_eq!(store.revision().unwrap(), revision, "{change}");
         }
-    }
-}
-
-// A trigger or Lua record write lands as TS's next save stores it, in the write that carries the send's chat variables: a
-// character field, the selected persona's prompt and the conversation's local lorebook, each a unit the reservation
-// names. A unit the page changed after preparation read it keeps the page's value while the other writes land, and the
-// evidence names only the units written.
-#[test]
-fn record_writes_store_what_ts_saves_and_a_unit_the_page_changed_keeps_the_live_value() {
-    use crate::native_generation::preparation_effects::preparation_variables;
-    use risunest_ir::{stage::Effect, OwnedVec, Text, Value as Ir};
-    let card = json!({"character":{"triggerscript":[{"comment":"","type":"start","conditions":[],"effect":[
-        {"type":"v2SetCharacterDesc","valueType":"value","value":"d","indent":0},
-        {"type":"v2SetPersonaDesc","valueType":"value","value":"p","indent":0},
-        {"type":"v2CreateLorebook","nameType":"value","name":"n","keyType":"value","key":"k","contentType":"value","content":"c",
-            "insertOrderType":"value","insertOrder":"100","indent":0},
-        {"type":"triggerlua","code":"function onStart(id) setName(id, 'n') upsertLocalLoreBook(id, 'k', 'c', {}) end"}]}]}});
-    let budget = risunest_ir::Budget::new(risunest_ir::Limits { max_owned_bytes: 1 << 20, max_json_bytes: 1 << 20,
-        max_text_units: 1 << 18, max_values: 1 << 16, max_depth: 128, max_work: 1 << 20 },
-        std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false))).unwrap();
-    let text = |value: &str| Text::from_str(value, &budget).unwrap();
-    let lore = |entries: Vec<(&str, Ir)>| {
-        let mut object = OwnedVec::new(&budget).unwrap();
-        for (key, value) in entries { object.push((text(key), value)).unwrap(); }
-        let mut list = OwnedVec::new(&budget).unwrap();
-        list.push(Ir::Object(object)).unwrap();
-        Ir::Array(list)
-    };
-    let effects = vec![
-        Effect::ChatVariable { name: text("__internal_ka_a"), value: Ir::Text(text("true")) },
-        Effect::CharacterValue { field: text("desc"), value: Ir::Text(text("Written description.")) },
-        // A lone surrogate is saved as U+FFFD, and an `undefined` member is left out.
-        Effect::CharacterField { field: text("name"), value: Text::from_units(&[0x4E, 0xD800], &budget).unwrap() },
-        Effect::CharacterValue { field: text("globalLore"), value: lore(vec![("key", Ir::Text(text("k"))), ("content", Ir::Undefined)]) },
-        Effect::PersonaPrompt { value: Ir::Text(text("Written persona.")) },
-        Effect::ChatField { field: text("localLore"), value: lore(vec![("key", Ir::Text(text("lk"))), ("content", Ir::Text(text("lc")))]) },
-    ];
-    let key = |parts: &[&str]| UnitKey::new(parts).unwrap().as_str().to_owned();
-    let (desc, persona, global, name, local) = (key(&["character", "character", "desc"]), key(&["persona", "persona-a", "personaPrompt"]),
-        key(&["character", "character", "globalLore"]), key(&["character", "character", "name"]),
-        key(&["conversation", "character", "conversation", "localLore"]));
-    for page_edit in [false, true] {
-        let (_directory, mut store, intent) = effects_fixture(card.clone());
-        let owner = effects_owner(&mut store, &intent);
-        // The reservation names the units the start trigger and the card's Lua can write, which the page's guard holds.
-        assert_eq!(store.generation_record_units(&owner.ticket).unwrap(), [desc.clone(), persona.clone(), global.clone(), name.clone(), local.clone()]);
-        store.generation_ensure_history_ids(&owner).unwrap();
-        let snapshot = store.generation_owned_preparation_snapshot(&owner).unwrap().unwrap();
-        let (plan, result) = preparation_variables(&snapshot, &effects);
-        result.unwrap();
-        let lifecycle = uuid::Uuid::new_v4().to_string();
-        store.generation_mark_ready_owned(&owner, &lifecycle).unwrap();
-        if page_edit {
-            store.commit(&WorkingSetCommit { expected_revision: store.revision().unwrap(), unit_mutations: Some(vec![
-                UnitMutation::Set { key: UnitKey::new(&["character", "character", "name"]).unwrap(), value: json!("Page name") },
-            ]), ..Default::default() }).unwrap();
-        }
-        assert_eq!(store.generation_send_variables(&owner, &lifecycle, &plan).unwrap().phase, Phase::Running);
-        store.generation_send_memory(&owner, &lifecycle, None).unwrap();
-        let character = store.read_character("character", None).unwrap().unwrap().value;
-        assert_eq!(character["desc"], "Written description.");
-        assert_eq!(character["name"], if page_edit { "Page name" } else { "N\u{FFFD}" });
-        assert_eq!(character["globalLore"], json!([{"key":"k"}]));
-        assert_eq!(store.read_root(None).unwrap().value["personas"][0]["personaPrompt"], "Written persona.");
-        let conversation = effects_conversation(&store);
-        assert_eq!(conversation["localLore"], json!([{"key":"lk","content":"lc"}]));
-        assert_eq!(conversation["scriptstate"]["$__internal_ka_a"], "true");
-        let written: Vec<_> = [&desc, &name, &global, &persona, &local].into_iter().filter(|unit| !page_edit || **unit != name).cloned().collect();
-        assert_eq!(store.generation_record(&owner.ticket).unwrap().preparation.unwrap().records_written, written);
-        let affected = store.generation_effects_evidence(&owner.ticket).unwrap().unwrap().affected_unit_keys;
-        assert!(written.iter().all(|unit| affected.contains(unit)) && affected.contains(&name) != page_edit, "{affected:?}");
     }
 }
 

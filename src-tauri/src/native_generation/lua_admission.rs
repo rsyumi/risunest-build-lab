@@ -3,7 +3,7 @@
 
 use super::inputs::{array, truth, unsupported, PreparationError, PreparationSnapshot};
 use crate::native_script::lua_thread::{history_projection, ConversationSnapshot, Deadlines, Gate, LuaFailure, LuaJob, LuaResponse,
-    LuaThread, LuaThreadConfig, RequestListenerNoticeSink, HOST_API, MODULES, PROCESSOR_API, WRAPPER, RECORD_WRITE_API};
+    LuaThread, LuaThreadConfig, RequestListenerNoticeSink, HOST_API, MODULES, PROCESSOR_API, WRAPPER};
 use crate::persistent_store::script_access::owned_value_bytes;
 use risunest_ir::stage::{Effect, HostReply, HostRequest, LuaMode, LuaTrigger, LuaView, ScriptMode, StageError};
 use risunest_ir::{Budget, Charge, Error as IrError, Text, Value as Ir};
@@ -82,7 +82,7 @@ fn std_use(word: &str, rest: &str) -> Option<&'static str> {
 fn route_serves(gate: Gate, low_level: bool) -> bool {
     match gate {
         // `Stop` sets the stop of a call with the trigger's key; `Log` raises where `JSON.parse` throws.
-        Gate::Served | Gate::Stop | Gate::Log | Gate::Record => true,
+        Gate::Served | Gate::Stop | Gate::Log => true,
         // Without a low-level key the host refuses each call as TS does.
         Gate::LowLevel => !low_level,
         Gate::Always | Gate::Safe | Gate::ParsedPrompt => false,
@@ -205,9 +205,6 @@ fn screen_code(code: &str, low_level: bool, output_trigger: bool) -> Result<(), 
     // The host compiles the prelude and the code under its source limit, which TS does not have.
     if code.len() > Limits::default().source_bytes { return Err(lua_host("source-bytes")); }
     let profile = profile(low_level);
-    // Only the preparation commits a character or local lorebook write, so code an output run calls may not name one.
-    let output = output_trigger || identifiers(code).any(|(at, word)| word == "listenEdit"
-        && matches!(listener(&code[at + word.len()..]), Some(("editOutput", _))));
     let mut listener_literal = None;
     let mut non_code = non_code_ranges(code.as_bytes()).peekable();
     for (at, word) in identifiers(code) {
@@ -227,8 +224,7 @@ fn screen_code(code: &str, low_level: bool, output_trigger: bool) -> Result<(), 
             "onOutput" if !output_trigger => return Err(unsupported("lua-output")),
             word if DYNAMIC.contains(&word) => return Err(lua_host(word)),
             word => {
-                let record = (output && RECORD_WRITE_API.iter().any(|(name, _)| *name == word)).then_some(word);
-                if let Some(host) = profile.declined.get(word).copied().or(record) {
+                if let Some(host) = profile.declined.get(word) {
                     while non_code.peek().is_some_and(|range| range.end <= at) { non_code.next(); }
                     if !non_code.peek().is_some_and(|range| range.contains(&at)) { return Err(lua_host(host)); }
                 }
@@ -315,29 +311,6 @@ fn history_fits(character: &Value, modules: &[&str], messages: &[Value], limits:
         (!reads || decoded <= limits.memory_bytes / 2) && (!writes || bytes <= limits.values.utf8_bytes / 16)
     });
     if fits { Ok(()) } else { Err(lua_host("history-limit")) }
-}
-
-/// The record fields the card's Lua can write: each of the five writers a source or a `runtrigger` name beside one names,
-/// directly or through a prelude helper. A name inside a string or comment counts too.
-pub(super) fn record_writes(character: &Value) -> Vec<&'static str> {
-    static NAMES: OnceLock<Vec<(Vec<&'static str>, &'static str)>> = OnceLock::new();
-    let names = NAMES.get_or_init(|| RECORD_WRITE_API.iter().map(|(name, field)| (reaching(&[*name]), *field)).collect());
-    let mut fields = Vec::new();
-    if !has_lua(character) { return fields; }
-    let targets = array(&character["triggerscript"]).iter().flat_map(|trigger| array(&trigger["effect"]))
-        .filter_map(|effect| match effect["type"].as_str() {
-            Some("runtrigger") => effect["value"].as_str(),
-            Some("v2RunTrigger") => effect["target"].as_str(),
-            _ => None,
-        }).map(Cow::Borrowed);
-    for code in lua_sources(character).chain(targets) {
-        for (_, word) in identifiers(&code) {
-            for (reaching, field) in names {
-                if reaching.iter().any(|name| *name == word) && !fields.contains(field) { fields.push(*field); }
-            }
-        }
-    }
-    fields
 }
 
 /// Before reservation: a send whose triggers hold Lua needs the process's Lua thread, which runs the start trigger's Lua
@@ -514,14 +487,11 @@ fn edit_triggers(character: &Value) -> Vec<String> {
     edit_effects(character).map(|effect| code_text(effect).into_owned()).collect()
 }
 
-/// The records the owned run's Lua requests read: the send's stored records, copied once for the Lua thread. The second
-/// field is whether the calls write the character and the local lorebook, which only a send's preparation commits.
+/// The records the owned run's Lua requests read: the send's stored records, copied once for the Lua thread.
 #[derive(Default)]
-pub(super) struct LuaRecords(Option<(Arc<ConversationSnapshot>, Charge)>, bool);
+pub(super) struct LuaRecords(Option<(Arc<ConversationSnapshot>, Charge)>);
 
 impl LuaRecords {
-    pub(super) fn preparation() -> Self { Self(None, true) }
-
     /// The response stage has applied the append and current-chat parser. This base stays fixed while the runner
     /// holds its draft, which the Lua host overlays with the current locals for each call.
     pub(super) fn prepare_output(&mut self, snapshot: &PreparationSnapshot, conversation: &Ir, view: &mut LuaView,
@@ -648,8 +618,7 @@ fn answer_on(thread: &Mutex<Option<LuaThread>>, request: HostRequest, snapshot: 
         request => return Ok((HostReply::Unsupported(Cow::Borrowed(super::prepare::host_refusal(request))), false)),
     };
     let owner = character["chaId"].as_str().unwrap_or_default().to_owned();
-    let job = LuaJob { request, owner, triggers, snapshot: records.get(snapshot, budget)?, processor: None, budget: budget.clone(), request_listener_notice,
-        record_writes: records.1 };
+    let job = LuaJob { request, owner, triggers, snapshot: records.get(snapshot, budget)?, processor: None, budget: budget.clone(), request_listener_notice };
     let submitted = thread.lock().unwrap_or_else(PoisonError::into_inner).as_ref().map(|thread| thread.submit(job));
     let Some(Ok(response)) = submitted else { return Ok((host_failure(String::new()), false)) };
     loop {
@@ -746,11 +715,6 @@ mod tests {
             (r#"local invoke = _G["request"]"#, true, declined("lua-host:_G")),
             (r#"local dump = string["dump"]"#, true, Err(lua_std("string.dump"))),
             ("_G['on' .. 'Output'] = function(id) end", false, declined("lua-host:_G")),
-            // Only the preparation stores a character or local lorebook write, so code an output run calls may not name a writer.
-            ("function onStart(id) setName(id, 'n') upsertLocalLoreBook(id, 'c', 'x', {}) end", false, Ok(())),
-            ("function onOutput(id) end function onStart(id) setDescription(id, 'd') end", false, declined("lua-host:setDescription")),
-            ("listenEdit('editOutput', function(id, value) return value end) local write = setBackgroundEmbedding", false,
-                declined("lua-host:setBackgroundEmbedding")),
         ] {
             assert_eq!(screened(code, low_level), expected, "{code}");
         }
@@ -819,7 +783,7 @@ mod tests {
         let (_directory, mut store, intent) = stored(&database(&json!({})));
         let snapshot = store.generation_preparation_snapshot(&intent).unwrap();
         let budget = Budget::new(super::super::prepare::PREPARATION_LIMITS, Arc::new(std::sync::atomic::AtomicBool::new(false))).unwrap();
-        let mut records = LuaRecords::preparation();
+        let mut records = LuaRecords::default();
         let mut served = [0; 2];
         for low_level in [false, true] {
             for (name, _, gate) in HOST_API {
@@ -843,7 +807,7 @@ mod tests {
                 }
             }
         }
-        assert_eq!(served, [36, 31]);
+        assert_eq!(served, [31, 26]);
         // These restricted operations decline at run time and fail the send by name.
         for (code, name) in [("os.time()", "lua-std:os.time"), ("dofile('x.lua')", "lua-std:dofile"),
             ("collectgarbage('count')", "lua-std:collectgarbage"), ("require('socket')", "lua-std:require")] {
@@ -857,21 +821,6 @@ mod tests {
                 &[], &budget).unwrap();
             assert!(matches!(&reply, HostReply::Lua(_)), "{code}: {reply:?}");
         }
-    }
-
-    // The record fields the card's Lua names a writer for, through a prelude helper or a `runtrigger` name too, which the
-    // reservation's guard holds.
-    #[test]
-    fn the_record_writes_of_card_lua_are_the_writers_its_sources_name() {
-        let card = |effects: Value| json!({"triggerscript": [{"type": "start", "effect": effects}]});
-        let lua = |code: &str| json!({"type": "triggerlua", "code": code});
-        assert_eq!(record_writes(&card(json!([lua("function onStart(id) setChatVar(id, 'a', 'b') end")]))), Vec::<&str>::new());
-        assert_eq!(record_writes(&card(json!([lua("function onStart(id) upsertLocalLoreBook(id, 'c', 'x', {}) setName(id, 'n') setName(id, 'm') end"),
-            lua("-- setCharacterFirstMessage")]))), ["localLore", "name", "firstMessage"]);
-        assert_eq!(record_writes(&card(json!([lua("function onStart(id) end"), {"type": "runtrigger", "value": "setDescription"},
-            {"type": "v2RunTrigger", "target": "setBackgroundEmbedding"}]))), ["desc", "backgroundHTML"]);
-        // A `runtrigger` name calls a Lua global only beside a Lua source.
-        assert_eq!(record_writes(&card(json!([{"type": "runtrigger", "value": "setDescription"}]))), Vec::<&str>::new());
     }
 
     // A source that reads or writes the whole history declines on a stored history past the host's limits, each bound at

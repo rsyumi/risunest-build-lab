@@ -91,10 +91,6 @@ pub(super) enum Edit {
     Insert { index: f64, role: &'static str, data: String, chat_id: String },
     /// The rows `setFullChatMain` assigns after its `chatId` merge.
     Replace { messages: Vec<serde_json::Value> },
-    /// `setName`, `setDescription`, `setCharacterFirstMessage` or `setBackgroundEmbedding` of the stored character.
-    CharacterField { field: &'static str, value: Vec<u16> },
-    /// The chat's `localLore` once `upsertLocalLoreBook` assigned it.
-    LocalLore { value: serde_json::Value },
 }
 
 #[derive(Debug, PartialEq)]
@@ -166,8 +162,6 @@ fn prepare(journal: &ActiveJournal, edit: Edit) -> Result<Prepared, String> {
         Edit::Append { data, chat_id, .. } | Edit::Insert { data, chat_id, .. } => data.capacity().saturating_add(chat_id.capacity()),
         Edit::Replace { messages } => messages.capacity().saturating_mul(std::mem::size_of::<serde_json::Value>())
             .saturating_add(messages.iter().map(owned_value_bytes).sum::<usize>()),
-        Edit::CharacterField { value, .. } => value.capacity().saturating_mul(2),
-        Edit::LocalLore { value } => owned_value_bytes(value),
         _ => 0,
     };
     let overhead = 4 * (std::mem::size_of::<Edit>() + std::mem::size_of::<Effect>() + std::mem::size_of::<Charge>());
@@ -255,9 +249,6 @@ pub(crate) enum Gate {
     Log,
     /// `stopChat`: sets the stop of a call holding a `ScriptingSafeIds` key. Every edit batch ignores it.
     Stop,
-    /// A character or local lorebook write of a call holding a `ScriptingSafeIds` key: served where the records accept
-    /// it (a send's preparation), declined elsewhere.
-    Record,
 }
 
 /// Every host name `scriptings.ts` declares for Lua, with whether it is `async`, in declaration order.
@@ -274,12 +265,12 @@ pub(crate) const HOST_API: [(&str, bool, Gate); 54] = [
     ("reloadDisplay", false, Gate::Safe), ("reloadChat", false, Gate::Safe), ("similarity", true, Gate::LowLevel),
     ("request", true, Gate::LowLevel), ("generateImage", true, Gate::LowLevel), ("getCharacterImageMain", true, Gate::Always),
     ("getPersonaImageMain", true, Gate::Always), ("hash", true, Gate::Always), ("LLMMain", true, Gate::ParsedPrompt),
-    ("simpleLLM", true, Gate::LowLevel), ("getName", false, Gate::Served), ("setName", false, Gate::Record),
-    ("getDescription", false, Gate::Served), ("setDescription", false, Gate::Record), ("getCharacterFirstMessage", false, Gate::Served),
-    ("setCharacterFirstMessage", false, Gate::Record), ("getPersonaName", false, Gate::Served),
+    ("simpleLLM", true, Gate::LowLevel), ("getName", false, Gate::Served), ("setName", false, Gate::Safe),
+    ("getDescription", false, Gate::Served), ("setDescription", false, Gate::Safe), ("getCharacterFirstMessage", false, Gate::Served),
+    ("setCharacterFirstMessage", false, Gate::Safe), ("getPersonaName", false, Gate::Served),
     ("getPersonaDescription", false, Gate::Served), ("getAuthorsNote", false, Gate::Served),
-    ("getBackgroundEmbedding", false, Gate::Safe), ("setBackgroundEmbedding", false, Gate::Record),
-    ("getLoreBooksMain", false, Gate::Always), ("upsertLocalLoreBook", false, Gate::Record), ("loadLoreBooksMain", true, Gate::LowLevel),
+    ("getBackgroundEmbedding", false, Gate::Safe), ("setBackgroundEmbedding", false, Gate::Safe),
+    ("getLoreBooksMain", false, Gate::Always), ("upsertLocalLoreBook", false, Gate::Safe), ("loadLoreBooksMain", true, Gate::LowLevel),
     ("axLLMMain", true, Gate::ParsedPrompt), ("getCharacterLastMessage", false, Gate::Served), ("getUserLastMessage", false, Gate::Served),
 ];
 
@@ -287,11 +278,6 @@ pub(crate) const HOST_API: [(&str, bool, Gate); 54] = [
 pub(super) const EDIT_API: [&str; 5] = ["cutChat", "addChat", "removeChat", "insertChat", "setFullChatMain"];
 pub(super) const RECORD_API: [&str; 9] = ["getGlobalVar", "getName", "getDescription", "getCharacterFirstMessage", "getPersonaName",
     "getPersonaDescription", "getAuthorsNote", "getCharacterLastMessage", "getUserLastMessage"];
-
-/// The [`Gate::Record`] writes, each with the character field it writes; `upsertLocalLoreBook` writes the chat's
-/// `localLore`.
-pub(crate) const RECORD_WRITE_API: [(&str, &str); 5] = [("setName", "name"), ("setDescription", "desc"),
-    ("setCharacterFirstMessage", "firstMessage"), ("setBackgroundEmbedding", "backgroundHTML"), ("upsertLocalLoreBook", "localLore")];
 
 /// The record reads that need `LuaJob::processor`; without one they fail as `lua-host-error:<name>`.
 pub(crate) const PROCESSOR_API: [&str; 1] = ["getPersonaDescription"];
@@ -556,132 +542,6 @@ fn record(binding: &Rc<RefCell<Option<Binding>>>, journal: &ActiveJournal, name:
     })
 }
 
-/// `setName`, `setDescription`, `setCharacterFirstMessage`, `setBackgroundEmbedding` and `upsertLocalLoreBook`
-/// (`scriptings.ts:1037-1192`). A call without the invocation's `ScriptingSafeIds` key returns nothing, and a source that
-/// takes no record write declines one that holds it. `updateCapturedCharacterField` writes when the stored field is the one
-/// the invocation captured; nothing else writes the records during a call here, so it always writes.
-fn write_record(binding: &Rc<RefCell<Option<Binding>>>, edits: &Rc<RefCell<Vec<Edit>>>, journal: &ActiveJournal, name: &str,
-    args: &[VariableValue], limits: ValueLimits) -> Result<VariableReturn, String> {
-    let current = binding.try_borrow().map_err(|_| "Lua host binding is busy")?.as_ref().cloned().ok_or("Lua invocation ended")?;
-    if !current.permissions.safe()
-        || !matches!(args.first().and_then(VariableValue::as_scalar), Some(Scalar::String(key)) if key == current.key) {
-        return Ok(VariableReturn::NoValues);
-    }
-    if !current.source.writes_records() { return Ok(VariableReturn::Unsupported(format!("lua-host:{name}"))); }
-    let field = RECORD_WRITE_API.iter().find(|(api, _)| *api == name).map(|(_, field)| *field).ok_or("unsupported record write")?;
-    (|| -> Result<VariableReturn, String> {
-        let budget = journal.borrow().as_ref().cloned().ok_or("lua-host-journal")?.borrow().budget.clone();
-        let ir = |error: IrError| format!("ir: {error:?}");
-        let (edit, value) = if field == "localLore" {
-            let value = match upserted_lore(&*current.source, name, args)? { Ok(value) => value, Err(declined) => return Ok(declined) };
-            let lore = ir_value(&value, &budget)?;
-            (Edit::LocalLore { value }, lore)
-        } else {
-            match args.get(1).and_then(VariableValue::text_units) {
-                // The store keeps text as JSON strings, which hold no lone surrogate.
-                Some(units) if String::from_utf16(units).is_err() => return Ok(VariableReturn::Unsupported(format!("lua-host-args:{name}"))),
-                Some(units) => (Edit::CharacterField { field, value: units.to_vec() }, Value::Text(Text::from_units(units, &budget).map_err(ir)?)),
-                // `throw('Invalid data type')`, or `return false` for the two that return whether they wrote.
-                None if matches!(name, "setName" | "setDescription") => return Err("lua-script-error:Invalid data type".into()),
-                None => return Ok(VariableReturn::One(VariableValue::scalar(Scalar::Boolean(false), limits))),
-            }
-        };
-        let prepared = match prepare(journal, edit) { Ok(prepared) => prepared, Err(label) => return Ok(VariableReturn::Unsupported(label)) };
-        current.source.set_record_field(if field == "localLore" { "conversation" } else { "character" }, field, value)?;
-        record_edit(journal, edits, prepared)?;
-        Ok(match name {
-            "setCharacterFirstMessage" | "setBackgroundEmbedding" => VariableReturn::One(VariableValue::scalar(Scalar::Boolean(true), limits)),
-            _ => VariableReturn::NoValues,
-        })
-    })().or_else(|error| variable_error(name, error))
-}
-
-/// An argument's own top-level properties, each a primitive or `None` for an array, an object or text with a lone surrogate.
-#[derive(Default)]
-struct Properties { depth: usize, key: Option<Vec<u16>>, found: Vec<(Vec<u16>, Option<Scalar>)> }
-
-impl ValueVisitor for Properties {
-    fn visit(&mut self, event: ValueEvent<'_>) -> Result<(), String> {
-        let (value, at) = match event {
-            ValueEvent::Key(key) => { if self.depth == 1 { self.key = Some(key.to_vec()); } return Ok(()); }
-            ValueEvent::End => { self.depth = self.depth.saturating_sub(1); return Ok(()); }
-            ValueEvent::Array(_) | ValueEvent::Object(_) => { self.depth += 1; (None, self.depth - 1) }
-            // An own `undefined` property takes the default, as an absent one does.
-            ValueEvent::Undefined => { if self.depth == 1 { self.key = None; } return Ok(()); }
-            ValueEvent::Null => (Some(Scalar::Nil), self.depth),
-            ValueEvent::Boolean(value) => (Some(Scalar::Boolean(value)), self.depth),
-            ValueEvent::Number(value) => (Some(Scalar::Number(value)), self.depth),
-            ValueEvent::Text(units) => (String::from_utf16(units).ok().map(Scalar::String), self.depth),
-        };
-        if at == 1 { if let Some(key) = self.key.take() { self.found.push((key, value)); } }
-        Ok(())
-    }
-}
-
-/// `upsertLocalLoreBook`'s new `localLore`: the chat's entries whose `comment ?? ''` is not `name ?? ''`, then the entry
-/// built from `content` and the `options` its destructuring reads. An argument, option or stored lorebook TS would read
-/// in a way this host does not model declines.
-fn upserted_lore(source: &dyn Conversation, name: &str, args: &[VariableValue]) -> Result<Result<serde_json::Value, VariableReturn>, String> {
-    use serde_json::{json, Value as Json};
-    let declined = || Ok(Err(VariableReturn::Unsupported(format!("lua-host-args:{name}"))));
-    // `name ?? ''` and `content ?? ''`.
-    let text = |index: usize| match args.get(index) {
-        None => Some(String::new()),
-        Some(value) if value.is_undefined() => Some(String::new()),
-        Some(value) => match value.as_scalar() { Some(Scalar::Nil) => Some(String::new()), Some(Scalar::String(text)) => Some(text), _ => None },
-    };
-    let (Some(comment), Some(content)) = (text(1), text(2)) else { return declined() };
-    let options = args.get(3);
-    let mut found = Vec::new();
-    match options {
-        // Destructuring `undefined` or `null` throws.
-        None => return Err("lua-script-error:Cannot destructure options".into()),
-        Some(value) if value.is_undefined() || matches!(value.as_scalar(), Some(Scalar::Nil)) =>
-            return Err("lua-script-error:Cannot destructure options".into()),
-        Some(value) if value.is_function() => return declined(),
-        Some(value) if value.is_structured() => {
-            let mut properties = Properties::default();
-            // A function or cycle among the options.
-            if value.visit_own(&mut properties).is_err() { return declined(); }
-            found = properties.found;
-        }
-        // A primitive has none of the options.
-        Some(_) => {}
-    }
-    let option = |key: &str| -> Result<Option<Option<Scalar>>, String> {
-        let own = found.iter().find(|(name, _)| String::from_utf16_lossy(name) == key).map(|(_, value)| value.clone());
-        // An option the argument inherits is read as TS reads it, which this host does not model.
-        if own.is_none() && options.is_some_and(|options| options.has_nonnull_property(key).unwrap_or(true)) { return Ok(Some(None)); }
-        Ok(own)
-    };
-    let boolean = |key: &str, default: bool| -> Result<Option<bool>, String> {
-        Ok(match option(key)? { None => Some(default), Some(Some(Scalar::Boolean(value))) => Some(value), _ => None })
-    };
-    let string = |key: &str| -> Result<Option<String>, String> {
-        Ok(match option(key)? { None => Some(String::new()), Some(Some(Scalar::String(value))) => Some(value), _ => None })
-    };
-    let order = match option("insertOrder")? {
-        None => Some(100.0),
-        Some(Some(Scalar::Number(value))) if value.is_finite() => Some(value),
-        _ => None,
-    };
-    let (Some(always_active), Some(order), Some(key), Some(regex), Some(second_key)) =
-        (boolean("alwaysActive", false)?, order, string("key")?, boolean("regex", false)?, string("secondKey")?) else { return declined() };
-    let mut lore = match source.record_field("conversation", "localLore")? {
-        None | Some(Json::Null) => Vec::new(),
-        Some(Json::Array(entries)) => entries,
-        // `.filter` of a value that is no array throws.
-        Some(_) => return declined(),
-    };
-    // Reading `comment` of a nullish entry throws.
-    if lore.iter().any(Json::is_null) { return declined(); }
-    lore.retain(|entry| match entry.get("comment") { None | Some(Json::Null) => !comment.is_empty(), Some(Json::String(stored)) => *stored != comment, Some(_) => true });
-    let selective = !second_key.is_empty();
-    lore.push(json!({ "alwaysActive": always_active, "comment": comment, "content": content, "insertorder": order, "mode": "normal",
-        "key": key, "secondkey": second_key, "selective": selective, "useRegex": regex }));
-    Ok(Ok(Json::Array(lore)))
-}
-
 fn numeric(value: Option<&Scalar>) -> Option<f64> {
     match value {
         None => Some(f64::NAN), Some(Scalar::Nil) => Some(0.0), Some(Scalar::Boolean(value)) => Some(if *value { 1.0 } else { 0.0 }),
@@ -868,19 +728,10 @@ impl Engine {
             }).map_err(failure)?;
         }
         for name in EDIT_API { runtime.register_values_scalar_owned(name, api.clone()).map_err(failure)?; }
-        for (name, _) in RECORD_WRITE_API {
-            let (fence_binding, write_binding, write_edits, write_journal) = (binding.clone(), binding.clone(), edits.clone(), journal.clone());
-            let quota = quota.clone();
-            runtime.register_variable_api(name, move || {
-                let current = fence_binding.try_borrow().map_err(|_| "Lua host binding is busy")?;
-                Ok(current.as_ref().ok_or("Lua invocation ended")?.key.clone())
-            }, move |name, args| write_record(&write_binding, &write_edits, &write_journal, name, &args, limits.values),
-            move |bytes| quota(bytes)).map_err(failure)?;
-        }
         for (name, asynchronous, gate) in HOST_API {
             let gate_binding = binding.clone();
             let admitted: Admit = match gate {
-                Gate::Served | Gate::Record => continue,
+                Gate::Served => continue,
                 Gate::Always => Box::new(|_| true),
                 Gate::Safe => Box::new(move |arguments| holds_key(&gate_binding, arguments, false)),
                 Gate::LowLevel => Box::new(move |arguments| holds_key(&gate_binding, arguments, true)),
@@ -1382,8 +1233,6 @@ pub(super) enum Records<'a> {
     /// The preparation snapshot, with the request's view replayed over it.
     Snapshot(&'a Arc<ConversationSnapshot>),
     ProcessedSnapshot(&'a Arc<ConversationSnapshot>, &'a PersonaProcessor),
-    /// The snapshot of a send's preparation, whose Lua character and local lorebook writes the send stores.
-    Preparation(&'a Arc<ConversationSnapshot>, Option<&'a PersonaProcessor>),
     /// An owner retains this source and selects its actual flush/seal boundary separately.
     Live(&'a Rc<dyn Conversation>),
     /// The store path, which reads the store through an access scope and ignores the view.
@@ -1397,10 +1246,6 @@ impl Records<'_> {
             Self::Snapshot(snapshot) => Ok(Rc::new(Overlay::new(Arc::clone(snapshot), view, trigger, budget)?)),
             Self::ProcessedSnapshot(snapshot, processor) => Ok(Rc::new(Overlay::new(Arc::clone(snapshot), view, trigger, budget)?
                 .with_processor(Rc::clone(processor)))),
-            Self::Preparation(snapshot, processor) => {
-                let overlay = Overlay::new(Arc::clone(snapshot), view, trigger, budget)?.with_record_writes();
-                Ok(Rc::new(match processor { Some(processor) => overlay.with_processor(Rc::clone(processor)), None => overlay }))
-            }
             Self::Live(source) => {
                 if !view.effects.is_empty() || !view.locals.is_empty() { return Err("lua-live-view-owner-boundary".into()); }
                 Ok(Rc::clone(source))
@@ -1464,7 +1309,7 @@ fn answer_boundary(host: &mut LuaHost, request: HostRequest, context: Context<'_
         Ok(source) => source,
         Err(label) => return Ok(unsupported(Cow::Owned(label))),
     };
-    let raw = matches!(context.records, Records::Snapshot(_) | Records::ProcessedSnapshot(_, _) | Records::Preparation(_, _));
+    let raw = matches!(context.records, Records::Snapshot(_) | Records::ProcessedSnapshot(_, _));
     let batch = Batch { owner: context.owner, mode, content: payload, index, triggers: context.triggers, source: &source,
         cancellation: context.cancellation, budget: context.budget };
     let result = host.run_with_notice(batch, notice);
@@ -1515,7 +1360,7 @@ fn trigger_reply(host: &mut LuaHost, call: LuaCall, view: &LuaView, context: &Co
         Ok(source) => source,
         Err(label) => return Ok(unsupported(Cow::Owned(label))),
     };
-    let raw = matches!(context.records, Records::Snapshot(_) | Records::ProcessedSnapshot(_, _) | Records::Preparation(_, _));
+    let raw = matches!(context.records, Records::Snapshot(_) | Records::ProcessedSnapshot(_, _));
     let result = host.call_with_notice(Call { owner: context.owner, code, entry, low_level: call.low_level, deadline: call.deadline, source: &source,
         cancellation: context.cancellation, budget: context.budget }, notice.filter(|_| entry == "output"));
     let mut outcome = match result {
@@ -1580,11 +1425,6 @@ pub(super) fn edit_effects(edits: &[Edit], budget: &Budget) -> Result<Vec<Effect
         Edit::Replace { messages } => {
             let messages = serde_json::to_string(messages).map_err(|_| IrError::Invariant("message-replace"))?;
             Effect::Message(MessageEdit::Replace { messages: json::parse_json(&messages, budget)? })
-        }
-        Edit::CharacterField { field, value } => Effect::CharacterField { field: text(field)?, value: Text::from_units(value, budget)? },
-        Edit::LocalLore { value } => {
-            let value = serde_json::to_string(value).map_err(|_| IrError::Invariant("local-lore"))?;
-            Effect::ChatField { field: text("localLore")?, value: json::parse_json(&value, budget)? }
         }
     }) }).collect()
 }

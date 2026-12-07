@@ -20,6 +20,15 @@ pub(super) fn admit(live: Arc<()>) -> Result<Operation, Failure> {
     Operation::new_with_liveness(SLOTS.get_or_init(|| Arc::new(Semaphore::new(64))).clone(), prepare::PREPARATION_LIMITS, live)
 }
 
+/// The limits of the HTTP requests a Send makes besides its provider request.
+pub(super) fn http_limits(transport: TransportLimits) -> http::Limits {
+    http::Limits {
+        url_bytes: transport.max_url_bytes, header_bytes: transport.decode.max_header_bytes,
+        response_bytes: transport.max_buffered_bytes, decode_owned: super::owner::MAX_DECODED_BYTES as usize * 3,
+        decode_work: 1 << 30, copy_quantum: transport.decode.output_quantum, decode: transport.decode,
+    }
+}
+
 pub(super) struct MemoryConfig {
     model_id: Text, user_name: Text, host: Text, model: Text, user_agent: Text, think: Option<Think>,
     _charge: Charge,
@@ -186,11 +195,11 @@ impl Resources {
         stop: Option<Cancellation>) -> Result<Self, Failure> {
         let charge = Self::reserve(&operation)?;
         let executor = Executor::new(operation.clone(), limits)?;
-        Ok(Self { executor: Some(executor), memory, cache: None, host: None, transport, stop, embedding_port: None, plugin_port: None, lua: LuaRecords::preparation(), charge, operation })
+        Ok(Self { executor: Some(executor), memory, cache: None, host: None, transport, stop, embedding_port: None, plugin_port: None, lua: LuaRecords::default(), charge, operation })
     }
     pub(super) fn no_memory(operation: Operation, transport: TransportLimits) -> Result<Self, Failure> {
         let charge = Self::reserve(&operation)?;
-        Ok(Self { executor: None, memory: None, cache: None, host: None, transport, stop: None, embedding_port: None, plugin_port: None, lua: LuaRecords::preparation(), charge, operation })
+        Ok(Self { executor: None, memory: None, cache: None, host: None, transport, stop: None, embedding_port: None, plugin_port: None, lua: LuaRecords::default(), charge, operation })
     }
     pub(super) fn for_snapshot(operation: Operation, transport: TransportLimits, host: &OwnerHost, stop: Option<Cancellation>,
         cache: Option<NativeCache>) -> Result<Self, Failure> {
@@ -211,12 +220,7 @@ impl Resources {
     }
     fn memory_http(&mut self) -> Result<Executor, Failure> {
         if let Some(executor) = self.executor.take() { return Ok(executor); }
-        let transport = self.transport;
-        Executor::new(self.operation.clone(), http::Limits {
-            url_bytes: transport.max_url_bytes, header_bytes: transport.decode.max_header_bytes,
-            response_bytes: transport.max_buffered_bytes, decode_owned: super::owner::MAX_DECODED_BYTES as usize * 3,
-            decode_work: 1 << 30, copy_quantum: transport.decode.output_quantum, decode: transport.decode,
-        })
+        Executor::new(self.operation.clone(), http_limits(self.transport))
     }
     fn capture_ollama(&mut self, snapshot: &PreparationSnapshot, names: &Names) -> Result<(), OwnerError> {
         if self.memory.is_some() { return Ok(()); }
@@ -324,8 +328,8 @@ async fn memory_call(request: &risunest_ir::stage::SubRequest, config: &MemoryCo
     }
 }
 
-async fn embedding_call(request: EmbedRequest, port: Option<&HostPort>, operation: &Operation, stop: Option<&Cancellation>)
-    -> Result<HostReply, OwnerError> {
+async fn embedding_call(request: EmbedRequest, port: Option<&HostPort>, operation: &Operation, stop: Option<&Cancellation>,
+    finish_on_stop: bool) -> Result<HostReply, OwnerError> {
     let budget = operation.budget();
     let failed = |message: &str| -> Result<HostReply, OwnerError> { Ok(HostReply::Failed { message: Text::from_str(message, budget)? }) };
     if stop.is_some_and(Cancellation::is_cancelled) { return Ok(HostReply::Cancelled); }
@@ -335,7 +339,7 @@ async fn embedding_call(request: EmbedRequest, port: Option<&HostPort>, operatio
         .and_then(|bytes| bytes.checked_add(http::arc_bytes::<tokio::sync::Notify>().ok()?)).ok_or_else(http::limit)?;
     let _charge = budget.reserve_owned(controls)?;
     let io = Cancellation::new();
-    let pending = port.call(HostCall::Embed { model: request.model, texts: request.texts }, &io, budget);
+    let pending = port.call(HostCall::Embed { model: request.model, texts: request.texts, finish_on_stop }, &io, budget);
     tokio::pin!(pending);
     let reply = tokio::select! { biased;
         _ = operation.cancel().cancelled() => { io.cancel_as(CancelOrigin::Owner); pending.await }
@@ -469,16 +473,17 @@ async fn drive(mut work: Work, mut resources: Resources) -> Completion {
                 match request {
                     HostRequest::Embed(request) if core.waiting_on_local_embedding() && context.is_some() => {
                         // Hanurai, HypaV2 and a trigger search finish their reached inference after a user Stop, while
-                        // HypaV3, and a trigger search under its page, can interrupt this dependency. Renderer loss and
-                        // hard cancellation still close the port.
-                        let stop = resources.stop.as_ref().filter(|_| core.waiting_on_hypa_v3_embedding() || core.trigger_search_stops());
-                        match embedding_call(request, resources.embedding_port.as_deref(), &resources.operation, stop).await {
+                        // HypaV3 can interrupt this dependency. A trigger search's call asks a page that stops on Stop to
+                        // finish it. Renderer loss and hard cancellation still close the port.
+                        let stop = resources.stop.as_ref().filter(|_| core.waiting_on_hypa_v3_embedding());
+                        let finish_on_stop = core.waiting_on_trigger_search();
+                        match embedding_call(request, resources.embedding_port.as_deref(), &resources.operation, stop, finish_on_stop).await {
                             Ok(reply) => work = Work::ResumeEmbedding { core, reply, stop: stop.cloned() },
                             Err(error) => return Completion::failed(error, FailureState::Core(core), resources),
                         }
                     }
                     HostRequest::Http(request) if resources.host.is_none() && resources.executor.is_some()
-                        || resources.host.is_some() && core.waiting_on_memory_http() => {
+                        || resources.host.is_some() && (core.waiting_on_memory_http() || core.waiting_on_count()) => {
                         let mut executor = match resources.memory_http() {
                             Ok(executor) => executor,
                             Err(error) => return Completion::failed(error.into(), FailureState::Core(core), resources),

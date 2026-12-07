@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { get } from 'svelte/store'
+import { readFileSync } from 'node:fs'
 import { fetch as tauriFetch } from '@tauri-apps/plugin-http'
 import { bootChatInteractionApp, interactionCharacterId as characterId, interactionConversationId as conversationId } from '../../lib/ChatScreens/chatInteractionApp.testSupport'
 import type { Message } from '../storage/database.svelte'
@@ -149,8 +150,6 @@ async function fixture(seed: Parameters<typeof bootChatInteractionApp>[0] = {}) 
     let executionFinished = false
     const options = { holdCancellation: false, unsupported: '', lostExecuteReply: false, proofFailure: false, rejectExecute: false, preparationFailure: false,
         triggerStop: false, cancelBeforeExecution: false, failure: undefined as NativeGenerationFailure | undefined,
-        // The record units the reservation names, which the send's triggers and Lua can write.
-        recordKeys: [] as string[],
         onReserve: undefined as undefined | (() => void | Promise<void>), onExecute: undefined as undefined | (() => void),
         onEmbeddingPreparation: undefined as undefined | (() => Promise<void>),
         // Runs while the native preparation is in progress, before its commit.
@@ -158,6 +157,8 @@ async function fixture(seed: Parameters<typeof bootChatInteractionApp>[0] = {}) 
         finishLocalEmbeddingOnStop: false,
         onIssued: undefined as undefined | (() => Promise<void>),
         luaRequestNotice: undefined as NativeGenerationStatus['luaRequestNotice'],
+        /** The `@@emo` names a terminal status with a committed reply carries. */
+        emotions: undefined as string[] | undefined,
         onProof: undefined as undefined | (() => Promise<void>),
         onStream: undefined as undefined | ((have: string | undefined) => Promise<NativeGenerationStreamUpdate>),
         onHostExchange: undefined as undefined | ((request: { serve: boolean; preparation: boolean; releasePreparation: boolean;
@@ -223,7 +224,6 @@ async function fixture(seed: Parameters<typeof bootChatInteractionApp>[0] = {}) 
                     effectsCommitted = outputCommitted = rerollOutputCommitted = executionFinished = false
                 }
                 return { ticket, ...(options.onEmbeddingPreparation && { localEmbedding: true }),
-                    ...(options.recordKeys.length > 0 && { recordKeys: options.recordKeys }),
                     ...(options.finishLocalEmbeddingOnStop && { finishLocalEmbeddingOnStop: true }) }
             case 'native_generation_preview':
                 previewRequests.push(args.request)
@@ -363,6 +363,7 @@ async function fixture(seed: Parameters<typeof bootChatInteractionApp>[0] = {}) 
             status = failed === 'stale'
                 ? { ...status, phase: 'stale', failure: { category: 'stale', stage: null, field: null, httpStatus: null, sdkMessage: null } }
                 : { ...status, phase: failed ? 'failed' : 'completed', followUp,
+                    ...(withOutput && options.emotions && { emotions: options.emotions }),
                     failure: failed ? options.failure ?? { category: 'http', stage: 'body', field: null, httpStatus: 503, sdkMessage: 'Synthetic provider failure' } : null }
             publish()
         },
@@ -718,6 +719,50 @@ describe('ordinary native Send', () => {
             controller.abort()
             prepared.resolve()
             inference.resolve({ data: new Float32Array([1, 0]) })
+            watcher.resolve({ state: 'closed' })
+            await sending.catch(() => {})
+        }
+    })
+
+    it('finishes the MiniLM calls native marks finishOnStop after a Stop that stops the other calls', async () => {
+        const h = await fixture({ messageCount: 2 })
+        const prepared = deferred<void>()
+        const watcher = deferred<NativeHostExchange>()
+        const tensor = { data: new Float32Array([1, 0]) }
+        const inference = deferred<typeof tensor>()
+        const extract = vi.fn(async (_texts: string[]) => tensor).mockImplementationOnce(() => inference.promise)
+        transformer.pipeline.mockResolvedValue(extract)
+        stubEmbeddingCache()
+        h.options.onEmbeddingPreparation = () => prepared.promise
+        // A start trigger's similarity search: its documents, then its query.
+        const texts = ['synthetic trigger document', 'synthetic trigger query']
+        const request = (index: number): NativeHostExchange => ({ state: 'call', id: String(index + 1),
+            call: { kind: 'embed', model: 'MiniLM', texts: [texts[index]], finishOnStop: true } })
+        const answers: NativeHostAnswerPart[] = []
+        h.options.onHostExchange = ({ preparation, serve, answer }) => {
+            expect(preparation).toBe(true)
+            if (!serve) return watcher.promise
+            if (!answer) return request(0)
+            answers.push(answer)
+            if (answers.length < texts.length) return request(answers.length)
+            prepared.resolve()
+            return { state: 'closed' }
+        }
+        const controller = new AbortController()
+        const sending = h.sendChat({ nativeIntent: 'ordinary', signal: controller.signal })
+        try {
+            await vi.waitFor(() => expect(extract).toHaveBeenCalledOnce())
+            controller.abort()
+            await vi.waitFor(() => expect(h.cancelReasons).toEqual(['user']))
+            inference.resolve(tensor)
+            await vi.waitFor(() => expect(answers.map(answer => [answer.id, JSON.parse(answer.text).ok])).toEqual([['1', true], ['2', true]]))
+            await expect(sending).resolves.toBe(false)
+            expect(extract.mock.calls.map(([batch]) => batch)).toEqual(texts.map(text => [text]))
+            expect(await h.storedReply()).toBeUndefined()
+        } finally {
+            controller.abort()
+            inference.resolve(tensor)
+            prepared.resolve()
             watcher.resolve({ state: 'closed' })
             await sending.catch(() => {})
         }
@@ -1796,17 +1841,14 @@ describe('ordinary native Send', () => {
         expect(await h.storedReply()).toBe('Synthetic native reply')
     })
 
-    it.each(['statics', 'description'] as const)('cancels the native send when a write to its effects (%s) lands during preparation', async (effect) => {
+    it('cancels the native send when a write to its effects lands during preparation', async () => {
         const h = await fixture({ messageCount: 2 })
         const provider = h.stubProvider()
         let flushed: Promise<unknown> | undefined
         const preparing = deferred<void>()
-        // A record unit the reservation names is guarded as the send's other effects are.
-        if (effect === 'description') h.options.recordKeys = [JSON.stringify(['character', characterId, 'desc'])]
         h.options.onPreparation = async () => {
             const database = h.current.database.getDatabase()
-            if (effect === 'statics') database.statics = { ...database.statics, messages: 5 }
-            else database.characters.find(character => character.chaId === characterId)!.desc = 'Synthetic page description'
+            database.statics = { ...database.statics, messages: 5 }
             h.runtime.markPersistentDataDirty(1)
             flushed = h.runtime.flushPendingDataLocally('synthetic-effect-write').catch((error: unknown) => error)
             await preparing.promise
@@ -2096,8 +2138,10 @@ describe('ordinary native Send', () => {
         { model: 'gemini-flash-latest', continuing: false, expected: 'native' },
         { model: 'gemini-flash-lite-latest', continuing: false, expected: 'native' },
         { model: 'gemini-2.5-flash-lite', continuing: false, expected: 'native' },
+        { model: 'gemini-2.5-pro', continuing: false, expected: 'native' },
+        { model: 'gemini-2.5-pro', continuing: true, expected: 'unavailable' },
         { model: 'gemini-flash-latest', continuing: true, expected: 'unavailable' },
-        { model: 'gemini-flash-lite-latest', continuing: false, remoteCount: true, expected: 'unavailable' },
+        { model: 'gemini-flash-lite-latest', continuing: false, remoteCount: true, expected: 'native' },
         { model: 'gemini-flash-latest-vertex', continuing: false, expected: 'unavailable' },
         { model: 'gemini-unregistered-flash', continuing: false, expected: 'unavailable' },
         { model: 'gemini-2.5-flash-image', continuing: false, expected: 'unavailable' },
@@ -2110,6 +2154,41 @@ describe('ordinary native Send', () => {
             preset.customAPIFormat = LLMFormat.Anthropic
         })
         h.database.googleClaudeTokenizing = remoteCount ?? false
+        const chat = h.current.selected().chats[0]
+        chat.promptPresetId = bound
+        await expect(getNativeOllamaSendRoute({ nativeIntent: 'ordinary', continue: continuing }, chat)).resolves.toBe(expected)
+        expect(h.reserveRequests).toEqual([])
+    })
+
+    it('routes exactly the Google models of the native Gemini catalog', async () => {
+        const catalog = JSON.parse(readFileSync('tests/fixtures/rust-core/providers/google/catalog.expected.json', 'utf8'))
+        const native = new Set(catalog.cases[0].result.entries.map((entry: { record: { id: string } }) => entry.record.id))
+        const h = await fixture({ messageCount: 2 })
+        const { getNativeOllamaSendRoute } = await import('./index.svelte')
+        const { GoogleModels } = await import('../model/providers/google')
+        const selectedPreset = h.database.botPresets[h.database.botPresetsId]
+        const chat = h.current.selected().chats[0]
+        const routes: [string, string][] = []
+        for (const model of GoogleModels) {
+            chat.promptPresetId = await h.current.database.addPresetFrom(selectedPreset.id, preset => { preset.aiModel = model.id })
+            routes.push([model.id, await getNativeOllamaSendRoute({ nativeIntent: 'ordinary' }, chat)])
+        }
+        expect(native.size).toBeGreaterThan(0)
+        expect(routes).toEqual(GoogleModels.map(model => [model.id, native.has(model.id) ? 'native' : 'unavailable']))
+        expect(h.reserveRequests).toEqual([])
+    }, 30_000)
+
+    it.each([
+        { continuing: false, expected: 'native' },
+        { continuing: true, expected: 'unavailable' },
+    ])('routes the bound Custom API in the Gemini format for Continue=$continuing', async ({ continuing, expected }) => {
+        const h = await fixture({ messageCount: 2 })
+        const { getNativeOllamaSendRoute } = await import('./index.svelte')
+        const selectedPreset = h.database.botPresets[h.database.botPresetsId]
+        const bound = await h.current.database.addPresetFrom(selectedPreset.id, preset => {
+            preset.aiModel = 'reverse_proxy'
+            preset.customAPIFormat = LLMFormat.GoogleCloud
+        })
         const chat = h.current.selected().chats[0]
         chat.promptPresetId = bound
         await expect(getNativeOllamaSendRoute({ nativeIntent: 'ordinary', continue: continuing }, chat)).resolves.toBe(expected)
@@ -2302,6 +2381,45 @@ describe('ordinary native Send', () => {
         expect(await h.visibleReply()).toBe(withOutput ? 'Synthetic native reply' : undefined)
         expect(h.runtime.getNativeGenerationGuards()).toEqual([])
         expect(events).toEqual([])
+    })
+
+    it.each([
+        { name: 'keeps the last five', emotions: ['Sad', 'Missing', 'Happy', 'Sad', 'Happy'], failed: false,
+            recorded: ['Calm', 'Sad', 'Happy', 'Sad', 'Happy'] },
+        { name: 'skips a name without an image', emotions: ['Missing'], failed: false, recorded: ['Calm', 'Calm'] },
+        { name: 'records a failed send that kept its reply', emotions: ['Sad'], failed: true, recorded: ['Calm', 'Calm', 'Sad'] },
+    ])('records the output emotions of an adopted native reply ($name)', async ({ emotions, failed, recorded }) => {
+        const images: [string, string][] = [['Calm', 'assets/calm.png'], ['Happy', 'assets/happy.png'], ['Sad', 'assets/sad.png']]
+        const h = await fixture({ messageCount: 2, emotionImages: images })
+        const { CharEmotion } = h.current.stores
+        const earlier: [string, string, number][] = [['Calm', 'assets/calm.png', 1], ['Calm', 'assets/calm.png', 2]]
+        CharEmotion.set({ [characterId]: structuredClone(earlier) })
+        let updates = 0
+        const unsubscribe = CharEmotion.subscribe(() => { updates++ })
+        const settle = h.runtime.settleNativeGeneration.bind(h.runtime)
+        const atAdoption: unknown[] = []
+        vi.spyOn(h.runtime, 'settleNativeGeneration').mockImplementation(async status => {
+            atAdoption.push(structuredClone(get(CharEmotion)))
+            return settle(status)
+        })
+        h.options.emotions = emotions
+        try {
+            const sending = h.sendChat({ nativeIntent: 'ordinary' })
+            const settled = failed ? expect(sending).rejects.toThrow('Synthetic provider failure') : expect(sending).resolves.toBe(true)
+            await h.pending()
+            await h.finish(failed)
+            await settled
+            expect(atAdoption).toEqual([{ [characterId]: earlier }])
+            const history = get(CharEmotion)[characterId]
+            expect(history.map(([name]) => name)).toEqual(recorded)
+            expect(history.map(([name, image]) => [name, image]))
+                .toEqual(recorded.map(name => images.find(([imageName]) => imageName === name)))
+            expect(updates).toBe(recorded.length === earlier.length ? 1 : 2)
+            expect(await h.storedReply()).toBe('Synthetic native reply')
+        } finally {
+            unsubscribe()
+            if (h.status().phase === 'running') await h.finish(true, false)
+        }
     })
 
     it('reports a native run that ended stale as a changed conversation without sending again', async () => {

@@ -24,12 +24,12 @@ use tauri::State;
 use tokio::sync::{mpsc, oneshot};
 use uuid::Uuid;
 
-/// One client's budget. Owned bytes bound what the client keeps between events, work bounds one event.
+/// One client's budget. Owned bytes bound what the client keeps between events, work and JSON values bound one event.
 const LIMITS: Limits = Limits {
     max_owned_bytes: 1 << 29,
     max_json_bytes: 1 << 28,
     max_text_units: 1 << 28,
-    max_values: usize::MAX / 4,
+    max_values: 1 << 28,
     max_depth: 128,
     max_work: 1 << 31,
 };

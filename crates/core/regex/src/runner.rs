@@ -227,8 +227,7 @@ fn relative_index(value: f64, length: usize) -> usize {
 fn messages_after(length: usize, effect: &Effect) -> Option<usize> {
     let edit = match effect {
         Effect::Message(edit) => edit,
-        Effect::ChatVariable { .. } | Effect::ChatField { .. } | Effect::CharacterField { .. }
-            | Effect::CharacterValue { .. } | Effect::PersonaPrompt { .. } => return Some(length),
+        Effect::ChatVariable { .. } | Effect::ChatField { .. } | Effect::CharacterField { .. } => return Some(length),
         _ => return None,
     };
     match edit {
