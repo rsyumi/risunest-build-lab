@@ -1045,15 +1045,16 @@ async fn the_reservation_host_capture_reaches_the_preparation() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_reservation_host_carries_the_plugin_report() {
     let server = serve("200 OK", &reply(json!("Synthetic response.")), false).await;
-    let harness = setup(&server.origin, json!({ "plugins": [{ "name": "synthetic", "enabled": true, "version": "3.0" }] }), None);
+    // A stream refuses `editoutput` handlers.
+    let harness = setup(&server.origin, json!({ "plugins": [{ "name": "synthetic", "enabled": true, "version": "3.0" }], "useStreaming": true }), None);
     let mut host = json!({ "timeZone": { "transitions": [[0, 0]], "end": 8_640_000_000_000_000_i64 }, "regexExcluded": false });
     let refusal = json!({ "unsupported": "plugins" });
     assert_eq!(serde_json::to_value(harness.reservation_with_host(host.clone()).await).unwrap(), refusal);
-    host["plugins"] = json!({ "settled": false, "editProcess": 0, "editOutput": 1, "replacerBeforeRequest": 0,
+    host["plugins"] = json!({ "settled": true, "editProcess": 0, "editOutput": 1, "replacerBeforeRequest": 0,
         "replacerAfterRequest": 0, "chatOutput": 0, "bodyIntercepters": 0 });
-    assert_eq!(serde_json::to_value(harness.reservation_with_host(host.clone()).await).unwrap(), json!({ "unsupported": "plugins.starting" }));
+    assert_eq!(serde_json::to_value(harness.reservation_with_host(host.clone()).await).unwrap(), json!({ "unsupported": "plugins.editOutput" }));
     assert!(harness.active().await.is_empty());
-    host["plugins"]["settled"] = json!(true);
+    host["plugins"]["editOutput"] = json!(0);
     host["plugins"]["chatOutput"] = json!(1);
     assert!(matches!(harness.reservation_with_host(host).await, Reservation::Ticket { .. }));
     assert_eq!(server.requests(), 0);

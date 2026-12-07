@@ -591,13 +591,6 @@ pub fn reaches_page_calls(input: &TriggerInput, request: &TriggerRequest, budget
     Ok(compile(input, request, budget)?.is_some_and(|compiled| reachable(&compiled.program, |op| page_call(op).is_some())))
 }
 
-/// Whether `runTrigger(char, mode, arg)` over `input` can reach a `v2Tokenize`, whose count the run stores, as
-/// [`reaches_counts`] reads the program; the system prompts it also counts are left out. `Ok(false)` when no trigger
-/// is stored.
-pub fn reaches_tokenize(input: &TriggerInput, request: &TriggerRequest, budget: &Budget) -> Result<bool, StageError> {
-    Ok(compile(input, request, budget)?.is_some_and(|compiled| reachable(&compiled.program, |op| matches!(op, Op::Tokenize { .. }))))
-}
-
 impl<P, C, E, R, I> TriggerRunner for TriggerRun<P, C, E, R, I>
 where P: ScopedTextProcessor, C: TokenCounter, E: PatternEngine, R: Rng, I: MessageIds {
     fn admit(&self, request: &TriggerRequest, budget: &Budget) -> Result<(), StageError> {

@@ -101,7 +101,7 @@ import {
     planSummaryAwareProcessedHistory,
     type SummaryAwarePromptHistoryPlan,
 } from './summaryAwarePromptHistory'
-import { applyGenerationErrorResponse, generationErrorResponseRows } from './generationErrorResponse'
+import { applyGenerationErrorResponse } from './generationErrorResponse'
 import { applyGenerationResponse } from './generationResponseApplication'
 import { getGenerationOutputPhase } from './generationOutputPhase'
 import { prepareSummaryAwareGeneration, type SummaryAwareGenerationPreparation } from './summaryAwareGenerationPreparation'
@@ -770,74 +770,16 @@ type SendChatArgs = {
     historyLimit?:boolean
 }
 
-/** Shows a native failure as `throwError` shows it: the error response when it is on, otherwise the alert. */
-async function showNativeGenerationError(lifecycle: GenerationCompletionLifecycle, error: string): Promise<void> {
-    if (!lifecycle.isTargetCurrent() || !DBState.db.inlayErrorResponse) {
-        alertError(error)
-        return
-    }
-    let controller: WindowedConversationMutationController | null = null
-    try {
-        // The adopted attempt replaced the shells, so the target is read again.
-        const characterIndex = get(selectedCharID)
-        const character = DBState.db.characters[characterIndex]
-        const page = character?.chatPage
-        const shell = character?.chats[page]
-        const session = getActiveConversationSession()
-        let chat = shell
-        if (shell && isMetadataOnlySelectedConversation(shell) && !session?.matchesConversation(character.chaId, shell)) {
-            // A windowed conversation holds no rows, so the error response starts from its stored last row.
-            const target = captureSelectedConversationTarget()
-            const source = getActiveConversationViewportSource()
-            const total = source?.snapshot().totalMessages ?? 0
-            if (source && total > 0) await source.ensureRange({ startIndex: total - 1, limit: 1, reason: 'viewport' })
-            const tail = total > 0 ? source?.snapshot().rowAt(total - 1)?.message : undefined
-            chat = { ...cloneConversationMetadata(shell), message: tail ? [safeStructuredClone(tail)] : [] } as Chat
-            controller = target && source && (total === 0 || tail) && lifecycle.isTargetCurrent()
-                ? captureWindowedConversationMutationController(target, chat, total - chat.message.length) : null
-            if (!controller) chat = undefined
-        }
-        if (!character || !chat) {
-            alertError(error)
-            return
-        }
-        const { suffix, appendMessage } = generationErrorResponseRows(error, character.chaId)
-        const applied = applyGenerationErrorResponse({
-            windowedController: controller,
-            session,
-            getCurrentSession: getActiveConversationSession,
-            characterId: character.chaId,
-            chat,
-            getCurrentChat: () => {
-                if (controller) return controller.isCurrent() ? chat : null
-                const current = DBState.db.characters[characterIndex]
-                return current === character && current.chatPage === page ? current.chats[page] : null
-            },
-            isOwnerCurrent: lifecycle.isTargetCurrent,
-            suffix,
-            appendMessage,
-        })
-        if (applied) noteGenerationMessage(lifecycle.generationTarget, chat.message.at(-1)?.chatId)
-        else alertError(error)
-    } catch (caught) {
-        console.error(caught)
-        alertError(error)
-    } finally {
-        controller?.release()
-    }
-}
-
 function hasNativeSendProfile(
     { aiModel, customAPIFormat, openrouterRequestModel, useInstructPrompt }: Partial<Pick<Database,
         'aiModel' | 'customAPIFormat' | 'openrouterRequestModel' | 'useInstructPrompt'>>,
-    { ollamaRequestFormat }: Pick<Database, 'ollamaRequestFormat'>,
+    { ollamaRequestFormat, googleClaudeTokenizing }: Pick<Database, 'ollamaRequestFormat' | 'googleClaudeTokenizing'>,
     continuing: boolean | undefined,
 ): boolean {
     if (aiModel === 'reverse_proxy') {
         return (customAPIFormat ?? LLMFormat.OpenAICompatible) === LLMFormat.OpenAICompatible
             || customAPIFormat === LLMFormat.Anthropic
             || (!continuing && customAPIFormat === LLMFormat.Mistral)
-            || (!continuing && customAPIFormat === LLMFormat.GoogleCloud)
     }
     if (aiModel === 'openrouter') return !continuing && !useInstructPrompt && openrouterRequestModel !== 'risu/free'
     if (aiModel === 'nanogpt') return !continuing
@@ -857,9 +799,11 @@ function hasNativeSendProfile(
             && model.provider === LLMProvider.OpenAI && model.format === LLMFormat.OpenAICompatible
             && model.flags.includes(LLMFlags.hasStreaming)
             && (model.tokenizer === LLMTokenizer.tiktokenCl100kBase || model.tokenizer === LLMTokenizer.tiktokenO200Base)))
-        || (!continuing && GoogleModels.some(model => model.id === aiModel
+        || (!continuing && !googleClaudeTokenizing && GoogleModels.some(model => model.id === aiModel
             && model.provider === LLMProvider.GoogleCloud && model.format === LLMFormat.GoogleCloud
+            && model.name.startsWith('Gemini Flash') && !model.id.includes('-thinking-')
             && model.tokenizer === LLMTokenizer.GoogleCloud
+            && model.flags.includes(LLMFlags.hasStreaming) && model.flags.includes(LLMFlags.hasFirstSystemPrompt)
             && !model.flags.includes(LLMFlags.hasImageOutput) && !model.flags.includes(LLMFlags.hasAudioOutput)))
         || AnthropicModels.some(model => model.id === aiModel
             && model.provider === LLMProvider.Anthropic
@@ -1061,8 +1005,6 @@ export async function sendChat(arg: SendChatArgs = {}, inheritedReservation?: Ge
                         })
                         return { releaseMessageEdit, releaseNavigation }
                     },
-                    ollamaSdk: DBState.db.aiModel === 'ollama-hosted' || DBState.db.aiModel === 'ollama-cloud',
-                    hanuraiMemory: DBState.db.hanuraiEnable,
                 })
                 if ('refused' in result) {
                     // The refusal came before any native effect, so this send takes the TS route as if it never tried.
@@ -1082,12 +1024,6 @@ export async function sendChat(arg: SendChatArgs = {}, inheritedReservation?: Ge
                     lifecycle.acknowledgementAttempted = true
                     await drainDeferredLwwReceives(authorityEpoch)
                     lifecycle.responseCompleted = result.completed
-                    if ('error' in result) {
-                        lifecycle.diagnosticOutcome = 'failed'
-                        if (result.errorResponse) await showNativeGenerationError(lifecycle, result.error)
-                        else alertError(result.error)
-                        return false
-                    }
                     // A start trigger's stop ends the send as the TS route's own stop does, which records `failed`.
                     lifecycle.diagnosticOutcome = result.completed === true ? 'ok' : result.stopped ? 'failed' : 'aborted'
                     if (result.completed) {
@@ -1345,7 +1281,19 @@ conversationResources: GenerationConversationResources):Promise<boolean> {
                 return
             }
 
-            const { suffix, appendMessage: m } = generationErrorResponseRows(error, currentChar?.chaId, generationInfo)
+            const suffix = `\n\`\`\`risuerror\n${error}\n\`\`\``
+            const m:Message = {
+                role: 'char',
+                data: `\`\`\`risuerror\n${error}\n\`\`\``,
+                time: Date.now(),
+                chatId: v4(),
+            }
+            if(currentChar?.chaId){
+                m.saying = currentChar.chaId
+            }
+            if(generationInfo){
+                m.generationInfo = generationInfo
+            }
             const session = getActiveConversationSession()
             const applied = applyGenerationErrorResponse({
                 windowedController: boundedChat ? conversationResources.windowedController : null,

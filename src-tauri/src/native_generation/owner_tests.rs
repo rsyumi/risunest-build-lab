@@ -1802,7 +1802,7 @@ fn streamed_send_preview_has_a_fresh_work_interval() {
     limits.response.max_work = 128 * 1024;
     let budget = Budget::new(limits.compat, cancel.flag()).unwrap();
     let response = Response::new(pinned, "synthetic-streamed-reply".into());
-    let mut preview = response.preview(current, limits.response, &cancel, None).unwrap_or_else(|_| panic!("preview context must fit"));
+    let mut preview = response.preview(current, limits.response, &cancel).unwrap_or_else(|_| panic!("preview context must fit"));
     let mut cumulative = "x".repeat(1024);
     for frame in 0..192 {
         cumulative.push('x');

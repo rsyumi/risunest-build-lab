@@ -346,9 +346,9 @@ async fn execute_streamed(messages: Vec<PromptMessage>, config: &OpenAiConfig, l
         let part = {
             let pull = body.pull(&context.cancel);
             tokio::pin!(pull);
-            if let Some(ready) = pending.then(|| delivery.stream_ready()).flatten() {
+            if let Some(ready_at) = delivery.stream_ready_at().filter(|_| pending) {
                 tokio::select! { biased;
-                    _ = ready => {
+                    _ = tokio::time::sleep_until(ready_at) => {
                         publish_streamed(&latest, &output_secrets, delivery, limits, budget, false).await?;
                         pending = false;
                         pull.await

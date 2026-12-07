@@ -1088,63 +1088,6 @@
           "base64": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNgYGD4DwABBAEAwS2OUAAAAABJRU5ErkJggg=="
         }
       ]
-    },
-    {
-      "id": "comfyui-url-ipv6",
-      "db": {
-        "sdProvider": "comfyui",
-        "comfyUiUrl": "http://[::1]:8188",
-        "comfyConfig": {
-          "workflow": "{\"3\":{\"class_type\":\"KSampler\",\"inputs\":{\"seed\":156680208700286,\"steps\":20,\"cfg\":8,\"sampler_name\":\"euler\",\"model\":[\"4\",0],\"positive\":[\"6\",0],\"negative\":[\"7\",0],\"latent_image\":[\"5\",0]}},\"4\":{\"class_type\":\"CheckpointLoaderSimple\",\"inputs\":{\"ckpt_name\":\"synthetic.safetensors\"}},\"5\":{\"class_type\":\"EmptyLatentImage\",\"inputs\":{\"width\":512,\"height\":512,\"batch_size\":1}},\"6\":{\"class_type\":\"CLIPTextEncode\",\"inputs\":{\"text\":\"{{risu_prompt}}, masterpiece\",\"clip\":[\"4\",1]}},\"7\":{\"class_type\":\"CLIPTextEncode\",\"inputs\":{\"text\":\"lowres, {{risu_neg}}\",\"clip\":[\"4\",1]}},\"9\":{\"class_type\":\"SaveImage\",\"inputs\":{\"filename_prefix\":\"risu\",\"images\":[\"8\",0]}}}",
-          "posNodeID": "6",
-          "posInputName": "text",
-          "negNodeID": "7",
-          "negInputName": "text",
-          "timeout": 30
-        }
-      },
-      "random": [
-        0.5
-      ],
-      "call": {
-        "prompt": "a castle on a hill",
-        "neg": "blurry",
-        "returnSdData": "inlay"
-      },
-      "replies": [
-        {
-          "json": {
-            "prompt_id": "synthetic-prompt-0001",
-            "number": 1,
-            "node_errors": {}
-          }
-        },
-        {
-          "json": {
-            "synthetic-prompt-0001": {
-              "prompt": [],
-              "outputs": {
-                "9": {
-                  "images": [
-                    {
-                      "filename": "risu_00001_.png",
-                      "subfolder": "",
-                      "type": "output"
-                    }
-                  ]
-                }
-              },
-              "status": {
-                "status_str": "success",
-                "completed": true
-              }
-            }
-          }
-        },
-        {
-          "base64": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNgYGD4DwABBAEAwS2OUAAAAABJRU5ErkJggg=="
-        }
-      ]
     }
   ]
 }

@@ -209,15 +209,10 @@ impl std::fmt::Debug for Snapshot {
 pub(crate) enum ConsumerStop { Cancelled, Failed }
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum OfferResult { Observed, Accepted, Rejected(ConsumerStop), Unknown }
-pub(crate) type StreamReady = std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>;
 #[async_trait]
 pub(crate) trait OutputSink: Send {
     // A paced sink takes whole-read batches. The default keeps frame-by-frame transport clients.
     fn stream_ready_at(&self) -> Option<tokio::time::Instant> { None }
-    // Resolves when a paced sink takes the pending batch, also while the body is silent.
-    fn stream_ready(&self) -> Option<StreamReady> {
-        self.stream_ready_at().map(|at| Box::pin(tokio::time::sleep_until(at)) as StreamReady)
-    }
     async fn credit(&mut self) -> Result<(), ConsumerStop>;
     // Observed is volatile and valid only for a non-terminal offer.
     // Accepted may be returned only after the consumer's own durable receipt.
@@ -293,8 +288,6 @@ impl<'a> Delivery<'a> {
     }
 
     pub(super) fn stream_ready_at(&self) -> Option<tokio::time::Instant> { self.sink.stream_ready_at() }
-
-    pub(super) fn stream_ready(&self) -> Option<StreamReady> { self.sink.stream_ready() }
 
     pub(super) async fn publish_snapshot(&mut self, mut value: Value, limits: TransportLimits, buffered: bool, terminal: bool) -> Result<(), Failure> {
         self.budget.check().map_err(|error| at(Stage::Credit, error))?;
@@ -865,7 +858,10 @@ async fn stream(mut body: Pipeline, delivery: &mut Delivery<'_>, limits: Transpo
         let part = {
             let pull = body.pull(delivery.cancel);
             tokio::pin!(pull);
-            if let (Some(prefix), Some(ready)) = (pending, pending.and_then(|_| delivery.sink.stream_ready())) {
+            if let (Some(prefix), Some(ready_at)) = (pending, delivery.sink.stream_ready_at()) {
+                let ready = async {
+                    if ready_at > tokio::time::Instant::now() { tokio::time::sleep_until(ready_at).await; }
+                };
                 tokio::select! { biased;
                     _ = ready => {
                         pending = None;

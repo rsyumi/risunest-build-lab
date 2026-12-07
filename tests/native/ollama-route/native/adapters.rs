@@ -1,6 +1,6 @@
 use super::controller::{Actor, Gate, Kind, ResultKind, Session};
 use crate::native_generation::{
-    ollama_transport::{ConsumerStop, OfferResult, OutputSink, Snapshot, StreamReady},
+    ollama_transport::{ConsumerStop, OfferResult, OutputSink, Snapshot},
     operation::Phase,
     owner::{OwnerExecution, OwnerStore},
 };
@@ -60,7 +60,6 @@ impl<'a> ObservedSink<'a> {
 #[async_trait]
 impl OutputSink for ObservedSink<'_> {
     fn stream_ready_at(&self) -> Option<tokio::time::Instant> { self.inner.stream_ready_at() }
-    fn stream_ready(&self) -> Option<StreamReady> { self.inner.stream_ready() }
 
     async fn credit(&mut self) -> Result<(), ConsumerStop> {
         let mut call = Call::new(self.session.clone(), Kind::CreditEntered, Kind::CreditDropped);

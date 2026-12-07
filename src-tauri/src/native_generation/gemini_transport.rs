@@ -59,10 +59,7 @@ impl GeminiConfig {
     pub(super) fn attempt_rule(&self) -> AttemptRule { self.projected.attempts }
     pub(super) fn is_streaming(&self) -> bool { self.streaming }
     pub(super) fn has_retry_request(&self) -> bool { self.retry_request.is_some() }
-    pub(super) fn model_label(&self) -> String {
-        let label = &self.projected.label;
-        label.as_unicode().map(str::to_owned).unwrap_or_else(|| String::from_utf16_lossy(&label.units().collect::<Vec<_>>()))
-    }
+    pub(super) fn model_label(&self) -> String { self.projected.descriptor.id.as_unicode().expect("stock Gemini model ID").to_owned() }
 
     #[cfg(test)]
     pub(super) fn set_test_origin(&mut self, origin: &str) {
@@ -92,11 +89,9 @@ impl GeminiConfig {
         if (built.spec.response == ResponseKind::Sse) != self.streaming { return Err(BuildError::Unsupported("useStreaming")); }
         #[cfg(test)]
         let built = if let Some(origin) = &self.origin {
-            // The request keeps its path and query on the loopback, a Custom API URL's included.
             let mut built = built;
-            let sent = reqwest::Url::parse(&built.spec.url).expect("request URL").origin().ascii_serialization();
-            let path = built.spec.url.strip_prefix(&sent).expect("request origin").to_owned();
-            built.spec.url = format!("{origin}{path}");
+            let path = built.spec.url.strip_prefix("https://generativelanguage.googleapis.com/").expect("stock Google AI Studio origin");
+            built.spec.url = format!("{origin}/{path}");
             built
         } else { built };
         Ok(built)
@@ -104,8 +99,7 @@ impl GeminiConfig {
 
     // The `previewBody` result: the request `build` makes for these messages, as TS shows it instead of sending.
     pub(super) fn preview(&self, messages: Vec<PromptMessage>, budget: &Budget) -> Result<Text, Failure> {
-        // The key the request carries: the Custom API's own key where it has one.
-        let secrets = DiagnosticSecrets::for_credential(self.projected.wire_key().as_unicode(), budget)?;
+        let secrets = DiagnosticSecrets::for_credential(self.projected.settings.access_token.as_unicode(), budget)?;
         self.build(messages, budget).and_then(|built| built.preview(budget))
             .map_err(|error| provider_error(error, Stage::Request, None, &secrets, budget))
     }
@@ -154,9 +148,9 @@ async fn stream(opened: OpenResponse, stream_thoughts: bool, secrets: &Diagnosti
     loop {
         let pull = body.pull(&context.cancel);
         tokio::pin!(pull);
-        let part = if let Some(ready) = pending.then(|| delivery.stream_ready()).flatten() {
+        let part = if let Some(ready_at) = delivery.stream_ready_at().filter(|_| pending) {
             tokio::select! { biased;
-                _ = ready => {
+                _ = tokio::time::sleep_until(ready_at) => {
                     publish(&session, false, secrets, delivery, limits, budget).await?;
                     pending = false;
                     pull.await
@@ -193,7 +187,7 @@ async fn stream(opened: OpenResponse, stream_thoughts: bool, secrets: &Diagnosti
 async fn execute(messages: Vec<PromptMessage>, config: &mut GeminiConfig, limits: TransportLimits, context: &TransportContext,
     delivery: &mut Delivery<'_>, overloaded: &mut bool, allow_retry: &mut bool) -> Result<(), Failure> {
     let budget = &context.budget;
-    let key = config.projected.wire_key().as_unicode();
+    let key = config.projected.settings.access_token.as_unicode();
     let secrets = DiagnosticSecrets::for_credential(key, budget)?;
     let anti_server_overloads = config.projected.settings.anti_server_overloads;
     let (wire, charge, retry_wire) = match config.retry_request.take() {

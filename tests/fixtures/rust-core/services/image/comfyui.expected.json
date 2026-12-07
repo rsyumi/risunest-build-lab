@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "generator": "benchmarks/rust-core-oracles/services-image.oracle.test.ts",
-  "fixtureSha256": "52fb9332d31d2504a9cb1ae04c6e92111ab04256b9c7a568563c1dba883bfbd4",
+  "fixtureSha256": "9b2493186f4dfb9b407a95d608d244649745046f8c3be6b6653f7d0f23fe0f7c",
   "tsSourceSha256": {
     "src/ts/process/stableDiff.ts": "688b299556673b31f95e196c77cd506c1431168e3d33cc137603e6a6b1d8ad66",
     "src/ts/globalApi.svelte.ts": "035a378fac987ad12c9907b57b2f97a11551e0d14b604c42943212813a23437d",
@@ -2073,104 +2073,6 @@
             "transport": "native",
             "method": "GET",
             "url": "http://127.0.0.1:8188/view?filename=risu_00001_.png&subfolder=&type=output",
-            "headers": [
-              [
-                "Content-Type",
-                "application/json"
-              ]
-            ],
-            "body": null
-          }
-        ],
-        "outcome": {
-          "resolved": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNgYGD4DwABBAEAwS2OUAAAAABJRU5ErkJggg=="
-        },
-        "alerts": [],
-        "emotion": null,
-        "waits": [],
-        "randomDraws": 1,
-        "assetRead": null
-      }
-    },
-    {
-      "id": "comfyui-url-ipv6",
-      "result": {
-        "db": {
-          "sdProvider": "comfyui",
-          "usePlainFetch": false,
-          "webUiUrl": "http://127.0.0.1:7860/",
-          "sdSteps": 30,
-          "sdCFG": 7,
-          "sdConfig": {
-            "width": 512,
-            "height": 512,
-            "sampler_name": "Euler a",
-            "script_name": "",
-            "denoising_strength": 0.7,
-            "enable_hr": false,
-            "hr_scale": 1.25,
-            "hr_upscaler": "Latent"
-          },
-          "openAIKey": "synthetic-openai-key",
-          "dallEQuality": "standard",
-          "stabilityModel": "sd3-large",
-          "stabllityStyle": "",
-          "falModel": "fal-ai/flux/dev",
-          "falLoraScale": 1,
-          "ImagenModel": "imagen-4.0-generate-001",
-          "ImagenImageSize": "1K",
-          "ImagenAspectRatio": "1:1",
-          "ImagenPersonGeneration": "allow_all",
-          "google": {
-            "accessToken": "synthetic-google-key",
-            "projectId": ""
-          },
-          "openaiCompatImage": {
-            "url": "https://images.example.test/v1/images/generations",
-            "key": "synthetic-compat-key",
-            "model": "synthetic-image-model",
-            "size": "1024x1024",
-            "quality": "auto"
-          },
-          "comfyUiUrl": "http://[::1]:8188",
-          "comfyConfig": {
-            "workflow": "{\"3\":{\"class_type\":\"KSampler\",\"inputs\":{\"seed\":156680208700286,\"steps\":20,\"cfg\":8,\"sampler_name\":\"euler\",\"model\":[\"4\",0],\"positive\":[\"6\",0],\"negative\":[\"7\",0],\"latent_image\":[\"5\",0]}},\"4\":{\"class_type\":\"CheckpointLoaderSimple\",\"inputs\":{\"ckpt_name\":\"synthetic.safetensors\"}},\"5\":{\"class_type\":\"EmptyLatentImage\",\"inputs\":{\"width\":512,\"height\":512,\"batch_size\":1}},\"6\":{\"class_type\":\"CLIPTextEncode\",\"inputs\":{\"text\":\"{{risu_prompt}}, masterpiece\",\"clip\":[\"4\",1]}},\"7\":{\"class_type\":\"CLIPTextEncode\",\"inputs\":{\"text\":\"lowres, {{risu_neg}}\",\"clip\":[\"4\",1]}},\"9\":{\"class_type\":\"SaveImage\",\"inputs\":{\"filename_prefix\":\"risu\",\"images\":[\"8\",0]}}}",
-            "posNodeID": "6",
-            "posInputName": "text",
-            "negNodeID": "7",
-            "negInputName": "text",
-            "timeout": 30
-          }
-        },
-        "requests": [
-          {
-            "transport": "native",
-            "method": "POST",
-            "url": "http://[::1]:8188/prompt",
-            "headers": [
-              [
-                "Content-Type",
-                "application/json"
-              ]
-            ],
-            "body": "{\"prompt\":{\"3\":{\"class_type\":\"KSampler\",\"inputs\":{\"seed\":500000000,\"steps\":20,\"cfg\":8,\"sampler_name\":\"euler\",\"model\":[\"4\",0],\"positive\":[\"6\",0],\"negative\":[\"7\",0],\"latent_image\":[\"5\",0]}},\"4\":{\"class_type\":\"CheckpointLoaderSimple\",\"inputs\":{\"ckpt_name\":\"synthetic.safetensors\"}},\"5\":{\"class_type\":\"EmptyLatentImage\",\"inputs\":{\"width\":512,\"height\":512,\"batch_size\":1}},\"6\":{\"class_type\":\"CLIPTextEncode\",\"inputs\":{\"text\":\"a castle on a hill, masterpiece\",\"clip\":[\"4\",1]}},\"7\":{\"class_type\":\"CLIPTextEncode\",\"inputs\":{\"text\":\"lowres, blurry\",\"clip\":[\"4\",1]}},\"9\":{\"class_type\":\"SaveImage\",\"inputs\":{\"filename_prefix\":\"risu\",\"images\":[\"8\",0]}}}}"
-          },
-          {
-            "transport": "native",
-            "method": "GET",
-            "url": "http://[::1]:8188/history",
-            "headers": [
-              [
-                "Content-Type",
-                "application/json"
-              ]
-            ],
-            "body": null
-          },
-          {
-            "transport": "native",
-            "method": "GET",
-            "url": "http://[::1]:8188/view?filename=risu_00001_.png&subfolder=&type=output",
             "headers": [
               [
                 "Content-Type",

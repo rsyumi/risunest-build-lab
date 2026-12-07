@@ -32,9 +32,9 @@ const PIXEL_BUDGET: f64 = 1_048_576.0;
 pub(super) const MEMORY_BUDGET_BYTES: u64 = 512 * 1024 * 1024;
 /// libwebp's working memory per output pixel, with room to spare.
 const ENCODER_BYTES_PER_PIXEL: u64 = 48;
-/// An estimate, not a measurement, of what the JPEG encoder adds per output pixel: the
-/// picture on black it reads, and the JPEG it writes, under about 4 bytes a pixel for a
-/// photo at quality 100 and held up to three times while its buffer grows.
+/// What the JPEG encoder adds per output pixel: the picture on black it reads, and the
+/// JPEG it writes, under about 4 bytes a pixel for a photo at quality 100 and held up to
+/// three times while its buffer grows.
 const JPEG_BYTES_PER_PIXEL: u64 = 3 + 12;
 /// The longest side a Chromium canvas draws; past it the canvas holds nothing to encode.
 const MAX_CANVAS_SIDE: u32 = 32_767;

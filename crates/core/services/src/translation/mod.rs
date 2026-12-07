@@ -8,8 +8,9 @@
 //! returns the original text with the message to alert. Translations of the live chat are kept in the session cache in
 //! both directions. The experimental page is parsed by the WebView ([`Need::SelectText`]).
 //!
-//! The LLM translator is declined (`translation-llm`) where TS would call it. Bergamot stays in the WebView: a call with
-//! that translator type is a protocol error (`translation-bergamot`). DeepLX never waits: the throttle TS has for it only
+//! The LLM translator is declined (`translation-llm`) where TS would call it, and so is a DeepLX URL whose
+//! serialization the URL model does not cover (`translation-url-form`). Bergamot stays in the WebView: a call with that
+//! translator type is a protocol error (`translation-bergamot`). DeepLX never waits: the throttle TS has for it only
 //! waits after a wait was set, and nothing sets one.
 
 mod cache;
@@ -20,9 +21,9 @@ pub use cache::{ByteBudgetCache, TranslationCache};
 
 use crate::exchange::{HttpNeed, HttpResponse, Machine, Need, ReadBody, Reply, ServiceError, Step, Transport, FETCH_NATIVE_IDLE_TIMEOUT_MS};
 use crate::js::{self, encode_uri_component, json_string, lossy, read, response_json, starts_with, thrown, to_string, to_upper_case, trim, utf16, Fault, Held, Js, Units};
+use crate::url::{href, Href, Unmodeled};
 use risunest_ir::provider::{HttpMethod, HttpRequestSpec, ResponseKind};
-use risunest_ir::{Budget, Error, Text, Value};
-use risunest_url::{FetchTarget, Url};
+use risunest_ir::{Budget, Text, Value};
 
 /// The largest reply body a translation request accepts.
 const MAX_RESPONSE_BYTES: u64 = 16 << 20;
@@ -246,28 +247,6 @@ pub(crate) fn header_value(value: &[u16]) -> Option<String> {
     Some(lossy(value))
 }
 
-/// The URL of a `globalFetch` call as the request goes out.
-pub(crate) enum FetchUrl {
-    /// The serialized URL: `http:` and `https:` are fetched, and a `data:` URL is answered with its decoded body.
-    Send(String),
-    /// The `TypeError` `new URL` throws for a URL that does not parse, or `new Request` for one with credentials, which
-    /// `globalFetch` returns as its failed result.
-    Failed(&'static str),
-    /// A scheme the platform `fetch` refuses once the headers are read, which also ends as the failed result.
-    Refused,
-}
-
-/// `new URL(url)` and the checks `new Request(url)` makes of it, for the services that call `globalFetch`. A relative
-/// URL does not parse: nothing resolves it against a page.
-pub(crate) fn fetch_url(url: &str, budget: &Budget) -> Result<FetchUrl, Error> {
-    let Ok(url) = Url::parse_in(url, None, budget)? else { return Ok(FetchUrl::Failed("TypeError: Invalid URL")) };
-    if url.has_credentials() { return Ok(FetchUrl::Failed("TypeError: URL includes credentials")); }
-    Ok(match url.fetch_target() {
-        FetchTarget::Http | FetchTarget::Data => FetchUrl::Send(url.href().to_owned()),
-        FetchTarget::Refused => FetchUrl::Refused,
-    })
-}
-
 fn json_text(units: &[u16]) -> Vec<u8> { lossy(units).into_bytes() }
 
 impl Translation {
@@ -375,11 +354,13 @@ impl Translation {
     /// `globalFetch(url, { method, headers, body })`: the request, or the failure `globalFetch` returns for a URL
     /// `new URL` rejects, a request `new Request` rejects (credentials, a header value) or a scheme `fetch` refuses.
     /// `fetch` itself adds `Content-Type: application/json` first.
-    fn global_fetch(&self, url: &[u16], method: HttpMethod, headers: &[(&str, Units)], body: Vec<u8>, transport: Transport, budget: &Budget) -> Result<Fetch, Fault> {
-        let url = match fetch_url(&lossy(url), budget)? {
-            FetchUrl::Failed(error) => return Ok(Fetch::Failed(utf16(error))),
-            FetchUrl::Refused => None,
-            FetchUrl::Send(url) => Some(url),
+    fn global_fetch(&self, url: &[u16], method: HttpMethod, headers: &[(&str, Units)], body: Vec<u8>, transport: Transport) -> Result<Fetch, Fault> {
+        let url = match href(&lossy(url)) {
+            Err(Unmodeled) => return Err(ServiceError::Unsupported("translation-url-form").into()),
+            Ok(Href::Invalid) => return Ok(Fetch::Failed(utf16("TypeError: Invalid URL"))),
+            Ok(Href::Credentials) => return Ok(Fetch::Failed(utf16("TypeError: URL includes credentials"))),
+            Ok(Href::Scheme) => None,
+            Ok(Href::Valid(url)) => Some(url),
         };
         let mut wire: Vec<(String, String)> = vec![("Content-Type".to_owned(), "application/json".to_owned())];
         for (name, value) in headers {
@@ -401,7 +382,7 @@ impl Translation {
         budget.work(url.len() + 1)?;
         let headers = [("User-Agent", self.db.user_agent.clone()), ("Accept", utf16("*/*"))];
         let transport = if self.db.use_plain_fetch { Transport::WebView } else { Transport::Native };
-        match self.global_fetch(&url, HttpMethod::Get, &headers, Vec::new(), transport, budget)? {
+        match self.global_fetch(&url, HttpMethod::Get, &headers, Vec::new(), transport)? {
             Fetch::Need(need) => {
                 self.waiting = Waiting::Page { text };
                 Ok(Main::Need(need))
@@ -520,7 +501,7 @@ impl Translation {
         authorization.extend_from_slice(&self.db.deepl_key);
         let headers = [("Authorization", authorization), ("Content-Type", utf16("application/json"))];
         let transport = if self.db.use_plain_fetch { Transport::WebView } else { Transport::Native };
-        match self.global_fetch(&url, HttpMethod::Post, &headers, json_text(&body), transport, budget)? {
+        match self.global_fetch(&url, HttpMethod::Post, &headers, json_text(&body), transport)? {
             Fetch::Need(need) => {
                 self.waiting = Waiting::Deepl;
                 Ok(Main::Need(need))
@@ -546,7 +527,7 @@ impl Translation {
         body.extend(utf16(",\"source_lang\":"));
         json_string(&to_upper_case(&self.source), &mut body, budget)?;
         body.push(u16::from(b'}'));
-        match self.global_fetch(&url, HttpMethod::Post, &headers, json_text(&body), Transport::WebView, budget)? {
+        match self.global_fetch(&url, HttpMethod::Post, &headers, json_text(&body), Transport::WebView)? {
             Fetch::Need(need) => {
                 self.waiting = Waiting::DeeplX;
                 Ok(Main::Need(need))

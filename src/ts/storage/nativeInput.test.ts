@@ -6,7 +6,6 @@ vi.mock('@tauri-apps/api/core', async original => ({ ...await original<typeof im
 vi.mock('../parser/parser.svelte', async () => (await import('../parser/parser.testSupport')).parserStubModule())
 import { language } from '../../lang'
 import { CharEmotion, selectedCharID } from '../stores.svelte'
-import { pluginV2 } from '../plugins/plugins.svelte'
 import type { Database, Message } from './database.svelte'
 import { getDatabase, normalizeDatabaseDefaults, setDatabaseLite } from './database.svelte'
 import { runNativeInput, type NativeInputHost, type NativeInputReply, type NativeInputSubmit } from './nativeInput'
@@ -169,108 +168,5 @@ describe('runNativeInput', () => {
         runtime.installNativeGenerationGuard({ epoch: '7', sequence: '1' }, TARGET)
         await expect(runNativeInput(runtime, SUBMIT)).resolves.toEqual({ kind: 'declined', name: 'generation-guard' })
         expect(native.invoke).not.toHaveBeenCalled()
-    })
-})
-
-describe('runNativeInput with editinput plugin handlers', () => {
-    afterEach(() => { pluginV2.editinput.clear() })
-
-    const withHandlers = (count: number, extra: Partial<NativeInputSubmit> = {}): NativeInputSubmit =>
-        ({ ...SUBMIT, host: { ...HOST, plugins: { settled: true, editInput: count } }, ...extra })
-    const inputRequests = () => native.invoke.mock.calls.filter(([command]) => command === 'native_script_input')
-        .map(([, args]) => (args as { request: InputRequest }).request)
-
-    /**
-     * Native's side: the `handlers` call offers its text to this WebView's handlers once and replies with their answer,
-     * a withdrawal before delivery cancels it, and a `stopped` call returns its emotions.
-     */
-    function handlersNative(store: PersistentDataStore) {
-        let offered: { text: string; delivered: boolean; reply: (reply: NativeInputReply) => void } | null = null
-        native.invoke.mockImplementation(async (command: string, args: { request: InputRequest } & Record<string, unknown>) => {
-            if (command === 'native_script_input') {
-                const { request } = args
-                if (request.phase === 'handlers') {
-                    return new Promise<NativeInputReply>(resolve => { offered = { text: request.text as string, delivered: false, reply: resolve } })
-                }
-                return request.phase === 'stopped' ? { kind: 'cancelled', emotions: [['happy', 'happy.png']] } : commitInput(store, request)
-            }
-            expect(command).toBe('native_script_input_host_exchange')
-            const current = offered
-            if (!current) return { state: 'closed' }
-            if (args.end === 'withdraw' && !current.delivered) {
-                offered = null
-                current.reply({ kind: 'cancelled', emotions: [] })
-                return { state: 'cancelled', id: '1' }
-            }
-            const answer = args.answer as { text: string } | null
-            if (answer) {
-                offered = null
-                const { ok, value, message } = JSON.parse(answer.text)
-                current.reply(ok ? { kind: 'chained', text: value ?? current.text } : { kind: 'failed', name: 'plugin', message })
-                return { state: 'closed' }
-            }
-            if (args.serve && !current.delivered) {
-                current.delivered = true
-                return { state: 'call', id: '1', call: { kind: 'script', mode: 'editinput', text: current.text } }
-            }
-            return new Promise(resolve => setTimeout(() => resolve({ state: 'idle' }), 5))
-        })
-    }
-
-    it('runs the handlers outside the paused writes, then the stage over their text', async () => {
-        const { store, runtime } = await inputRuntime()
-        handlersNative(store)
-        let paused = 0
-        const pause = runtime.withPausedPersistentWrites.bind(runtime)
-        vi.spyOn(runtime, 'withPausedPersistentWrites').mockImplementation((reason, operation) => pause(reason, async (token) => {
-            paused++
-            try { return await operation(token) } finally { paused-- }
-        }))
-        const seen: [string, number][] = []
-        pluginV2.editinput.add(async (text) => { seen.push([text, paused]); return `${text} [first]` })
-        pluginV2.editinput.add((text) => { seen.push([text, paused]); return `${text} [second]` })
-
-        await expect(runNativeInput(runtime, withHandlers(2))).resolves.toEqual({ kind: 'stored' })
-        expect(seen).toEqual([['hello {{user}}', 0], ['hello {{user}} [first]', 0]])
-        const [handlers, rest] = inputRequests()
-        expect(handlers).toMatchObject({ phase: 'handlers', text: 'hello {{user}}', host: { plugins: { editInput: 2 } } })
-        expect(rest).toMatchObject({ phase: 'chained', text: 'hello {{user}} [first] [second]' })
-        expect(inputRequests()).toHaveLength(2)
-        expect(liveRows()).toEqual(['m1', 'm2', 'native-row'])
-    })
-
-    it('ends with the text of a handler that throws and writes nothing', async () => {
-        const { store, runtime } = await inputRuntime()
-        handlersNative(store)
-        pluginV2.editinput.add(() => { throw new Error('Synthetic handler failure.') })
-
-        await expect(runNativeInput(runtime, withHandlers(1))).resolves.toEqual({ kind: 'ended', stored: false, message: 'Synthetic handler failure.' })
-        expect(inputRequests()).toHaveLength(1)
-        expect(liveRows()).toEqual(['m1', 'm2'])
-    })
-
-    it('withdraws the call on Stop before a handler receives it, and records only the emotions after one did', async () => {
-        const { store, runtime } = await inputRuntime()
-        handlersNative(store)
-        const early = new AbortController()
-        const handler = vi.fn((text: string) => `${text} [handled]`)
-        pluginV2.editinput.add(handler)
-        const pause = runtime.withPausedPersistentWrites.bind(runtime)
-        const stopDuringPause = vi.spyOn(runtime, 'withPausedPersistentWrites').mockImplementation((reason, operation) =>
-            pause(reason, async (token) => { try { return await operation(token) } finally { early.abort() } }))
-        await expect(runNativeInput(runtime, withHandlers(1, { signal: early.signal, stopped: () => early.signal.aborted })))
-            .resolves.toEqual({ kind: 'ended', stored: false, message: null })
-        expect(handler).not.toHaveBeenCalled()
-        stopDuringPause.mockRestore()
-
-        native.invoke.mockClear()
-        const late = new AbortController()
-        handler.mockImplementation((text) => { late.abort(); return `${text} [handled]` })
-        await expect(runNativeInput(runtime, withHandlers(1, { signal: late.signal, stopped: () => late.signal.aborted })))
-            .resolves.toEqual({ kind: 'ended', stored: false, message: null })
-        expect(inputRequests().map(request => [request.phase, request.text])).toEqual([['handlers', 'hello {{user}}'],
-            ['stopped', 'hello {{user}} [handled]']])
-        expect(get(CharEmotion)['char-b']).toEqual([['happy', 'happy.png', expect.any(Number)]])
-        expect(liveRows()).toEqual(['m1', 'm2'])
     })
 })

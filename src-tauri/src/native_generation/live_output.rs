@@ -47,8 +47,6 @@ pub(super) struct LiveState {
     sequence: u64,
     delivered: (u64, Option<Arc<str>>),
     reader: u64,
-    // Reads waiting for text that is not there yet: the display demand that paces processing.
-    waiting: usize,
 }
 
 impl LiveState {
@@ -65,18 +63,6 @@ impl LiveState {
 pub(super) struct LiveOutput {
     state: watch::Sender<LiveState>,
     info: OutputInfo,
-}
-
-// Ends a waiting read's demand however the read ends, a dropped command included.
-struct Waiting<'a>(&'a watch::Sender<LiveState>);
-
-impl Drop for Waiting<'_> {
-    fn drop(&mut self) {
-        self.0.send_if_modified(|state| {
-            state.waiting -= 1;
-            false
-        });
-    }
 }
 
 impl LiveOutput {
@@ -122,13 +108,9 @@ impl LiveOutput {
             state.reader = state.reader.wrapping_add(1);
             reader = state.reader;
             initial = state.read(have, wait.is_zero());
-            if initial.is_none() {
-                baseline = state.delivered.1.clone();
-                state.waiting += 1;
-            }
+            if initial.is_none() { baseline = state.delivered.1.clone(); }
         });
         if let Some(read) = initial { return read.into(); }
-        let _waiting = Waiting(&self.state);
         loop {
             let expired = tokio::time::timeout_at(until, changes.changed()).await.is_err();
             let mut result = None;
@@ -143,37 +125,6 @@ impl LiveOutput {
                 false
             });
             if let Some(read) = result { return read.into(); }
-        }
-    }
-
-    /// Resolves when a pending snapshot is due: at `paced` while a read waits for text, otherwise at `idle`, or only
-    /// once a read waits when there is no `idle`. A closed output is due at once, so its offer sees it closed.
-    pub(super) async fn ready(&self, paced: tokio::time::Instant, idle: Option<tokio::time::Instant>) {
-        let mut changes = self.state.subscribe();
-        loop {
-            let (demand, closed) = {
-                let state = changes.borrow_and_update();
-                (state.waiting != 0, state.frozen)
-            };
-            if closed { return; }
-            if demand {
-                tokio::time::sleep_until(paced).await;
-                // A read that ended during the wait no longer asks for the snapshot.
-                if changes.borrow_and_update().waiting != 0 { return; }
-                continue;
-            }
-            let idle = async {
-                match idle {
-                    Some(at) => tokio::time::sleep_until(at).await,
-                    None => std::future::pending().await,
-                }
-            };
-            tokio::select! {
-                () = idle => return,
-                changed = changes.changed() => {
-                    if changed.is_err() { return; }
-                }
-            }
         }
     }
 
@@ -197,30 +148,5 @@ impl LiveOutput {
     pub(super) async fn wait_for_reader(&self, reader: u64) {
         let mut changes = self.subscribe();
         changes.wait_for(|state| state.reader >= reader).await.unwrap();
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    // A pending snapshot is due only while a read waits for it, so a read that ends before the paced time leaves it.
-    #[tokio::test]
-    async fn a_snapshot_is_due_only_while_a_read_waits_for_it() {
-        tokio::time::pause();
-        let output = Arc::new(LiveOutput::new(OutputInfo { model: String::new(), input_tokens: 0.into(), output_tokens: 0.into(),
-            max_context: 0.into(), stage3: 0, stage4_started: None, prompt_info: None }));
-        let read = |wait| { let output = output.clone(); tokio::spawn(async move { output.read(Some(0), wait).await }) };
-        let short = read(Duration::from_millis(50));
-        output.wait_for_reader(1).await;
-        let paced = tokio::time::Instant::now() + Duration::from_millis(125);
-        let ready = { let output = output.clone(); tokio::spawn(async move { output.ready(paced, None).await }) };
-        short.await.unwrap();
-        tokio::time::sleep(Duration::from_secs(10)).await;
-        assert!(!ready.is_finished());
-        let waiting = read(Duration::from_secs(25));
-        tokio::time::timeout(Duration::from_secs(1), ready).await.expect("a waiting read makes the snapshot due").unwrap();
-        output.close();
-        waiting.await.unwrap();
     }
 }
