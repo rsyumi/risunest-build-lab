@@ -9,7 +9,7 @@ import { localforageInstance } from '../plugins/localforage.testSupport'
 import { createLocalPluginPermissionStore, installPluginPermissionStore } from '../storage/nativePluginPermissions'
 import { deferred } from '../storage/saveCoordinator.testSupport'
 import type { NativeHostAnswerPart, NativeHostExchange } from '../storage/nativeGeneration'
-import { handoffNativePluginHost, startNativeEmbeddingHost, startNativePluginHost } from './nativePluginHost'
+import { handoffNativePluginHost, startNativeEmbeddingHost, startNativeInputHost, startNativePluginHost } from './nativePluginHost'
 
 const boundary = vi.hoisted(() => ({ native: false, invoke: vi.fn() }))
 vi.mock('../platform', async () => (await import('../platform.testSupport')).platformModule(() => ({
@@ -343,7 +343,7 @@ describe('native plugin host exchange', () => {
 
     // Script handlers are not removed when a plugin unloads, so each test removes its own.
     async function withScriptHandlers(handlers: ((text: unknown) => unknown)[], run: () => Promise<void>,
-        mode: 'editprocess' | 'editoutput' = 'editprocess') {
+        mode: 'editprocess' | 'editoutput' | 'editinput' = 'editprocess') {
         for (const handler of handlers) await api.addRisuScriptHandler(mode, handler as never)
         try { await run() }
         finally { for (const handler of handlers) await api.removeRisuScriptHandler(mode, handler as never) }
@@ -378,6 +378,34 @@ describe('native plugin host exchange', () => {
             expect(JSON.parse(answers[0].text)).toEqual(outcome)
             expect(seen).toEqual(inputs)
         })
+    })
+
+    const input = { state: 'call', id: '9007199254740998',
+        call: { kind: 'script', mode: 'editinput', text: 'Synthetic composer.' } } satisfies NativeHostExchange
+
+    it.each<[string, ((value: unknown) => unknown)[], unknown[], object]>([
+        ['two handlers in registration order', [text => `${text} one`, text => `${text} two`],
+            ['Synthetic composer.', 'Synthetic composer. one'], { ok: true, value: 'Synthetic composer. one two' }],
+        ['nullish results', [() => undefined, () => null], ['Synthetic composer.', 'Synthetic composer.'], { ok: true }],
+        ['a throw', [() => { throw new Error('Synthetic handler failure') }, () => 'unreached'], ['Synthetic composer.'],
+            { ok: false, message: 'Synthetic handler failure' }],
+    ])('answers the editinput call of a native input submit with %s', async (_name, handlers, inputs, outcome) => {
+        const seen: unknown[] = []
+        const traced = handlers.map(handler => (value: unknown) => { seen.push(value); return handler(value) })
+        await withScriptHandlers(traced, async () => {
+            const answers: NativeHostAnswerPart[] = []
+            boundary.invoke.mockImplementation(async (command: string, args: Omit<ExchangeArgs, 'ticket'> & { operation: string }) => {
+                expect([command, args.operation]).toEqual(['native_script_input_host_exchange', 'synthetic-operation'])
+                if (!args.serve) return observation.promise
+                if (!args.answer) return input
+                answers.push(args.answer)
+                return closed
+            })
+            await (host = startNativeInputHost('synthetic-operation')).finished
+            expect(answers).toMatchObject([{ id: input.id, index: 0, last: true }])
+            expect(JSON.parse(answers[0].text)).toEqual(outcome)
+            expect(seen).toEqual(inputs)
+        }, 'editinput')
     })
 
     const output = { state: 'call', id: '9007199254740997',

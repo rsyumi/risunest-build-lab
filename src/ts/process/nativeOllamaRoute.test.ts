@@ -2223,25 +2223,6 @@ describe('ordinary native Send', () => {
         expect(h.reserveRequests).toEqual([])
     })
 
-    it.each(['kobold', 'ooba', 'mancer'])('routes ordinary chat-template model %s for the bound preset', async model => {
-        const h = await fixture({ messageCount: 2 })
-        const { getNativeOllamaSendRoute } = await import('./index.svelte')
-        const selectedPreset = h.database.botPresets[h.database.botPresetsId]
-        const bound = await h.current.database.addPresetFrom(selectedPreset.id, preset => {
-            preset.aiModel = model
-        })
-        await h.current.database.updatePresetById(selectedPreset.id, preset => {
-            preset.aiModel = 'mistral-tiny'
-        })
-        const chat = h.current.selected().chats[0]
-        const intent = { nativeIntent: 'ordinary' as const }
-        await expect(getNativeOllamaSendRoute(intent, chat)).resolves.toBe('unavailable')
-        chat.promptPresetId = bound
-        await expect(getNativeOllamaSendRoute(intent, chat)).resolves.toBe('native')
-        await expect(getNativeOllamaSendRoute({ ...intent, continue: true }, chat)).resolves.toBe('unavailable')
-        expect(h.reserveRequests).toEqual([])
-    })
-
     it.each([
         { name: 'OpenAI-compatible Custom API', model: 'reverse_proxy', prefix: 'httpError' as const },
         { name: 'direct Claude', model: 'claude-sonnet-4-6', prefix: null },

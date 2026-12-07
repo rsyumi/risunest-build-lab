@@ -113,12 +113,7 @@ impl CapturedSettings {
                 prepared.buffered_messages = None;
                 ReadyConfig::Ollama(config.ready(host))
             }
-            Self::Compatible(mut provider) => {
-                if let CompatibleProvider::TextTemplate(config) = &mut provider {
-                    let char_name = (!snapshot.history.character["name"].is_null()).then(|| prepared.character_name.clone());
-                    config.set_names(char_name, prepared.user_name.clone());
-                    config.set_stop_strings(prepared.stop_strings.take());
-                }
+            Self::Compatible(provider) => {
                 let messages = prepared.buffered_messages.take().expect("profile prepared a provider prompt");
                 let before_request = snapshot.host.as_ref().is_some_and(super::cbs::HostCapture::has_before_request);
                 ReadyConfig::Compatible { provider, messages, before_request }

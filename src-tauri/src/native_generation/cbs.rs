@@ -187,8 +187,7 @@ fn send_model_info(settings: &Settings<'_>, model_value: Option<&Value>, budget:
                 || risunest_providers::catalog::is_direct_deepseek(id)
                 || risunest_providers::catalog::is_direct_deepinfra(id)
                 || risunest_providers::catalog::is_direct_gemini(id)
-                || risunest_providers::catalog::is_direct_mistral(id)
-                || risunest_providers::catalog::is_text_template(id)) => {
+                || risunest_providers::catalog::is_direct_mistral(id)) => {
             let source = super::profile::ProviderSource::new(settings, &["customAPIFormat", "enableCustomFlags", "customFlags"], budget)?;
             use risunest_providers::openai_compatible::BuildError;
             Some(risunest_providers::catalog::model_record(id, &source, budget).map_err(|error| match error {

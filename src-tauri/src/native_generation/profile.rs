@@ -1,22 +1,18 @@
 use super::{
     inputs::{array, truth, unsupported, PreparationError, PreparationSnapshot, SendMode},
     anthropic_transport::AnthropicConfig,
-    chat_template::{self, ChatTemplate},
     gemini_transport::GeminiConfig,
     mistral_transport::MistralConfig,
     openai_transport::{has_responses_tool_reference, OpenAiConfig},
     owner::CompatibleProvider,
     prepare::{ir_value, PREPARATION_LIMITS},
-    text_template_transport::{Family, TextTemplateConfig},
 };
 use risunest_ir::{Budget, Error, OwnedVec, Text, Value as Ir};
 use risunest_providers::{
     anthropic::{project as anthropic, response::supports_literal_json_extraction},
     catalog::{self, Source},
     google::project as gemini,
-    kobold::project as kobold,
     mistral::project as mistral,
-    ooba::project as ooba,
     openai_compatible::{project as openai, BuildError},
 };
 use risunest_records::{preset::{Preset, MIRRORS}, root::Root, settings::Settings};
@@ -25,11 +21,7 @@ use serde_json::Value;
 use std::{sync::{atomic::AtomicBool, Arc}, time::Duration};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum Profile { Ollama, OllamaCloud, OpenAiCompatible, Anthropic, Gemini, Mistral, TextTemplate(TextModel) }
-
-/// The stock model of a [`Profile::TextTemplate`] send.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(super) enum TextModel { Kobold, Ooba, Mancer }
+pub(super) enum Profile { Ollama, OllamaCloud, OpenAiCompatible, Anthropic, Gemini, Mistral }
 
 impl Profile {
     pub(super) fn select(preset: &Value) -> Result<Self, PreparationError> {
@@ -55,17 +47,13 @@ impl Profile {
             Some(id) if catalog::is_direct_anthropic(id) => Ok(Self::Anthropic),
             Some(id) if catalog::is_direct_gemini(id) => Ok(Self::Gemini),
             Some(id) if catalog::is_direct_mistral(id) => Ok(Self::Mistral),
-            Some("kobold") => Ok(Self::TextTemplate(TextModel::Kobold)),
-            Some("ooba") => Ok(Self::TextTemplate(TextModel::Ooba)),
-            Some("mancer") => Ok(Self::TextTemplate(TextModel::Mancer)),
             _ => Err(unsupported("model")),
         }
     }
 
     pub(super) fn is_ollama(self) -> bool { matches!(self, Self::Ollama | Self::OllamaCloud) }
 
-    // The text-template requests run no body interceptor in TS.
-    pub(super) fn uses_body_interceptors(self) -> bool { !matches!(self, Self::Ollama | Self::TextTemplate(_)) }
+    pub(super) fn uses_body_interceptors(self) -> bool { self != Self::Ollama }
 
     pub(super) fn check_streaming(self, mode: SendMode, root: &Value, reserved: Option<bool>) -> Result<bool, PreparationError> {
         if self == Self::OllamaCloud {
@@ -77,12 +65,6 @@ impl Profile {
         // The Mistral branch sends the buffered request whatever `useStreaming` says.
         if self == Self::Mistral { return if mode.is_ordinary() { Ok(false) } else { Err(unsupported("sendMode.continue")) }; }
         let streaming = reserved.unwrap_or_else(|| truth(&root["useStreaming"]));
-        // Kobold and Ooba send a buffered request whatever `useStreaming` says; a streamed Mancer reply arrives over a
-        // WebSocket.
-        if let Self::TextTemplate(model) = self {
-            if !mode.is_ordinary() { return Err(unsupported("sendMode.continue")); }
-            return if model == TextModel::Mancer && streaming { Err(unsupported("useStreaming")) } else { Ok(false) };
-        }
         if mode.is_ordinary() || !streaming { Ok(streaming) } else { Err(unsupported("useStreaming")) }
     }
 
@@ -144,15 +126,6 @@ impl Profile {
             }
             Self::Gemini => gemini::FIELDS,
             Self::Mistral => mistral::FIELDS,
-            Self::TextTemplate(TextModel::Kobold) => {
-                provider_fields = [kobold::FIELDS, &chat_template::FIELDS].concat();
-                &provider_fields
-            }
-            // `db.username` is the selected persona's name.
-            Self::TextTemplate(_) => {
-                provider_fields = [ooba::FIELDS, &chat_template::FIELDS, &["personas", "selectedPersona"]].concat();
-                &provider_fields
-            }
         };
         let capture_error = |_| unsupported("requestBudget");
         let budget = Budget::new(PREPARATION_LIMITS, Arc::new(AtomicBool::new(false))).map_err(capture_error)?;
@@ -190,17 +163,6 @@ impl Profile {
                 let projected = mistral::project(&source, &budget).map_err(build_error)?;
                 let retry_count = snapshot.root["requestRetrys"].as_f64().unwrap_or(2.0) as u32;
                 CompatibleProvider::Mistral(Box::new(MistralConfig::new(projected, retry_count).with_stored_tool_ids(stored_tool_ids(snapshot))))
-            }
-            Self::TextTemplate(model) => {
-                let family = match model {
-                    TextModel::Kobold => Family::Kobold(kobold::project(&source, &budget).map_err(build_error)?),
-                    TextModel::Ooba | TextModel::Mancer => Family::Ooba(ooba::project(&source, &budget).map_err(build_error)?),
-                };
-                let template = ChatTemplate::capture(&source, &budget)?;
-                let retry_count = snapshot.root["requestRetrys"].as_f64().unwrap_or(2.0) as u32;
-                let config = TextTemplateConfig::new(family, template, retry_count);
-                config.check(&budget).map_err(build_error)?;
-                CompatibleProvider::TextTemplate(Box::new(config))
             }
         };
         Ok(Some(provider))
@@ -467,20 +429,6 @@ fn ordinary_compatible_providers_respect_the_reserved_streaming_mode() {
     }
 }
 
-#[cfg(test)]
-#[test]
-fn chat_template_models_send_one_buffered_ordinary_request() {
-    let streamed = serde_json::json!({"useStreaming": true});
-    let continuing = SendMode::Continue { used_continue_tokens: 0 };
-    for (id, model) in [("kobold", TextModel::Kobold), ("ooba", TextModel::Ooba), ("mancer", TextModel::Mancer)] {
-        let profile = Profile::select(&serde_json::json!({"aiModel": id})).unwrap();
-        assert!(profile == Profile::TextTemplate(model), "{id}");
-        assert_eq!(profile.check_streaming(continuing, &serde_json::json!({}), None), Err(unsupported("sendMode.continue")), "{id}");
-        let streaming = profile.check_streaming(SendMode::Ordinary, &streamed, None);
-        assert_eq!(streaming, if model == TextModel::Mancer { Err(unsupported("useStreaming")) } else { Ok(false) }, "{id}");
-    }
-}
-
 fn local_stream_timeout(source: &ProviderSource<'_>) -> Option<Duration> {
     if !source.get("localNetworkMode").is_some_and(Ir::truthy) { return None; }
     let timeout = match source.get("localNetworkTimeoutSec") {
@@ -509,26 +457,6 @@ fn anthropic_config(source: &ProviderSource<'_>, budget: &Budget) -> Result<Anth
         Some(format)
     } else { None };
     Ok(AnthropicConfig::new(projected, format))
-}
-
-/// `db.localStopStrings` as a send reads it, each entry with its `\n` unescaped; `None` when the list is falsy. A truthy
-/// value that is not a list of text throws in TS at `map` or `replace`, and fails the send here.
-pub(super) fn local_stop_strings(snapshot: &PreparationSnapshot, budget: &Budget) -> Result<Option<Vec<Text>>, PreparationError> {
-    let fields = ["localStopStrings"];
-    let root = provider_record(&snapshot.root, false, &fields, budget).map_err(|_| unsupported("requestBudget"))?;
-    let preset = provider_record(&snapshot.preset, true, &fields, budget).map_err(|_| unsupported("requestBudget"))?;
-    let root = Root::new(&root).map_err(|_| unsupported("requestBudget"))?;
-    let preset = Preset::new(&preset).map_err(|_| unsupported("requestBudget"))?;
-    let settings = Settings::derive(root, Some(preset), budget).map_err(|_| unsupported("requestBudget"))?;
-    let invalid = || PreparationError::Invalid("localStopStrings".into());
-    let list = match settings.get("localStopStrings", budget).map_err(|_| unsupported("requestBudget"))? {
-        Some(value) if value.truthy() => value.array().ok_or_else(invalid)?,
-        _ => return Ok(None),
-    };
-    list.iter().map(|entry| match entry {
-        Ir::Text(text) => risunest_providers::ooba::unescape_stop_string(text, budget).map_err(|_| unsupported("requestBudget")),
-        _ => Err(invalid()),
-    }).collect::<Result<_, _>>().map(Some)
 }
 
 fn provider_record(record: &Value, preset: bool, fields: &[&str], budget: &Budget) -> Result<Ir, Error> {

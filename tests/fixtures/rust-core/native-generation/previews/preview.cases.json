@@ -122,32 +122,6 @@
       "family": "ollama-cloud",
       "root": { "ollamaApiKey": "synthetic-preview-ollama-key-8e3b", "ollamaCloudModel": "synthetic-cloud-model", "ollamaThinkingMode": "high" },
       "preset": { "aiModel": "ollama-cloud" }
-    },
-    {
-      "id": "kobold",
-      "family": "text-template",
-      "preset": { "aiModel": "kobold", "koboldURL": "http://synthetic-kobold.invalid", "instructChatTemplate": "llama3" }
-    },
-    {
-      "id": "ooba",
-      "family": "text-template",
-      "preset": {
-        "aiModel": "ooba",
-        "textgenWebUIBlockingURL": "http://synthetic-ooba.invalid/api",
-        "instructChatTemplate": "jinja",
-        "JinjaTemplate": "{% for message in messages %}[{{ message.role }}|{{ risu_user }}|{{ risu_char }}] {{ message.content }}\n{% endfor %}"
-      }
-    },
-    {
-      "id": "mancer",
-      "family": "text-template",
-      "root": { "mancerHeader": "synthetic-preview-mancer-key-5d8a" },
-      "preset": {
-        "aiModel": "mancer",
-        "textgenWebUIBlockingURL": "http://synthetic-mancer.invalid/api",
-        "instructChatTemplate": "mistral",
-        "localStopStrings": ["{{user}}:\\n", "END"]
-      }
     }
   ]
 }

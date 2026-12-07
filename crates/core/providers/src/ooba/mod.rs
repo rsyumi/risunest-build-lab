@@ -4,7 +4,6 @@
 
 pub mod completions;
 pub mod legacy;
-pub mod project;
 
 #[cfg(test)]
 mod replay;
@@ -15,9 +14,10 @@ use crate::common::owner::{bound_message, buffered_failure, Classified};
 use crate::common::BuildError;
 use crate::text_completion::stop_strings;
 use risunest_ir::provider::{FailureCategory, ProviderFailure};
-use risunest_ir::{Budget, Error, Text, Value};
+use risunest_ir::{Budget, Text, Value};
 
 /// The database fields the two formats read.
+#[derive(Debug)]
 pub struct OobaSettings {
     /// `db.textgenWebUIBlockingURL`.
     pub blocking_url: Text,
@@ -27,8 +27,7 @@ pub struct OobaSettings {
     pub user_prefix: Option<Text>,
     /// `db.username`.
     pub username: Text,
-    /// `db.localStopStrings` after `risuChatParser(v.replace(/\\n/g, "\n"))` ([`unescape_stop_string`] and CBS), when
-    /// the stored list is truthy.
+    /// `db.localStopStrings`.
     pub local_stop_strings: Option<Vec<Text>>,
     /// `db.top_p`.
     pub top_p: f64,
@@ -44,32 +43,6 @@ pub struct OobaSettings {
     pub mancer_header: Text,
     /// `getAdditionalParameters(aiModel)`.
     pub additional_params: Vec<(Text, Text)>,
-}
-
-impl std::fmt::Debug for OobaSettings {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.debug_struct("OobaSettings")
-            .field("blocking_url", &self.blocking_url)
-            .field("user_prefix", &self.user_prefix)
-            .field("username", &self.username)
-            .field("local_stop_strings", &self.local_stop_strings.as_ref().map(Vec::len))
-            .field("mancer_header", &format_args!("<redacted>"))
-            .field("additional_params", &format_args!("{} entries", self.additional_params.len()))
-            .finish_non_exhaustive()
-    }
-}
-
-/// `v.replace(/\\n/g, "\n")`: every two-unit `\n` in a `localStopStrings` entry becomes a line feed.
-pub fn unescape_stop_string(entry: &Text, budget: &Budget) -> Result<Text, Error> {
-    let units = js::units(entry);
-    let mut output = Vec::with_capacity(units.len());
-    let mut index = 0;
-    while index < units.len() {
-        if units[index..].starts_with(&[92, 110]) { output.push(10); index += 2; continue; }
-        output.push(units[index]);
-        index += 1;
-    }
-    js::from_units(&output, budget)
 }
 
 /// What `requestChatDataMain` takes from `arg` besides the [`ProviderCall`](risunest_ir::provider::ProviderCall).
@@ -88,11 +61,13 @@ pub struct OobaInputs<'a> {
     pub settings: &'a OobaSettings,
 }
 
-/// The stop list both formats send: `getStopStrings(false)`, or the evaluated `db.localStopStrings` when it is set.
+/// The stop list both formats send: `getStopStrings(false)`, or `db.localStopStrings` when it is set. A nonempty local
+/// list runs every entry through `risuChatParser` (CBS) in TS and is declined (`local-stop-strings`).
 fn stop_list(settings: &OobaSettings, budget: &Budget) -> Result<J, BuildError> {
     let list = match &settings.local_stop_strings {
         None => stop_strings(settings.user_prefix.as_ref(), &settings.username, budget)?,
-        Some(local) => local.iter().map(|entry| entry.copy(budget).map(Some)).collect::<Result<_, _>>()?,
+        Some(local) if local.is_empty() => Vec::new(),
+        Some(_) => return Err(BuildError::Unsupported("local-stop-strings")),
     };
     Ok(J::Arr(list.into_iter().map(|entry| entry.map_or(J::Undefined, J::Str)).collect()))
 }

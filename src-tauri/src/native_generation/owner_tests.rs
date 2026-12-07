@@ -50,8 +50,6 @@ mod plugin_editprocess;
 mod anthropic_keepalive_send;
 #[path = "plugin_editoutput_owner_tests.rs"]
 mod plugin_editoutput;
-#[path = "text_template_send_commands_tests.rs"]
-mod text_template_send;
 
 mod loopback {
     use std::{collections::VecDeque, sync::{Arc, Mutex}, time::Duration};

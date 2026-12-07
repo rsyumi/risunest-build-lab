@@ -7,7 +7,6 @@ use super::{
     ollama_decode::{CancelOrigin, Cancellation, Coding, DecodeError, DecodeLimits},
     ollama_transport::{self as transport, BodyFailure, CapturedOllamaConfig, CloudRequest, ConsumerStop, Failure, OfferResult, OutputSink, Settlement, Snapshot, Stage, Think, TransportContext, TransportLimits},
     openai_transport::{self, OpenAiConfig},
-    text_template_transport::{self, TextTemplateConfig},
     operation::{Checkpoint, FollowUp, Owner, Phase, Status, Ticket},
     owner_response::{self, descriptor, Refusal, StreamPreview},
     preparation_effects::{saved_text, PreparedVariablePlan},
@@ -457,7 +456,6 @@ pub(super) enum CompatibleProvider {
     Anthropic(Box<AnthropicConfig>),
     Gemini(Box<GeminiConfig>),
     Mistral(Box<MistralConfig>),
-    TextTemplate(Box<TextTemplateConfig>),
 }
 
 impl CompatibleProvider {
@@ -465,7 +463,6 @@ impl CompatibleProvider {
         match self {
             Self::OpenAiCompatible(config) => BufferedAttempts::OpenAi { remaining: config.retry_count() },
             Self::Mistral(config) => BufferedAttempts::OpenAi { remaining: config.retry_count() },
-            Self::TextTemplate(config) => BufferedAttempts::OpenAi { remaining: config.retry_count() },
             Self::Anthropic(config) => BufferedAttempts::Anthropic { rule: config.attempt_rule(), tries: 0.0 },
             Self::Gemini(config) => BufferedAttempts::Gemini { rule: config.attempt_rule(), tries: 0.0 },
         }
@@ -487,7 +484,6 @@ impl CompatibleProvider {
                 (outcome, overloaded, true)
             }
             Self::Mistral(config) => (Box::pin(mistral_transport::generate(prompt, config, limits, context, sink)).await, false, true),
-            Self::TextTemplate(config) => Box::pin(text_template_transport::generate(prompt, config, limits, context, sink)).await,
         }
     }
 }
@@ -531,7 +527,6 @@ impl ReadyConfig {
             Self::Compatible { provider: CompatibleProvider::Anthropic(config), .. } => config.is_streaming(),
             Self::Compatible { provider: CompatibleProvider::Gemini(config), .. } => config.is_streaming(),
             Self::Compatible { provider: CompatibleProvider::Mistral(_), .. } => false,
-            Self::Compatible { provider: CompatibleProvider::TextTemplate(_), .. } => false,
         }
     }
 
@@ -546,7 +541,6 @@ impl ReadyConfig {
                 CompatibleProvider::Anthropic(config) => config.model_label(),
                 CompatibleProvider::Gemini(config) => config.model_label(),
                 CompatibleProvider::Mistral(config) => config.model_label(),
-                CompatibleProvider::TextTemplate(config) => config.model_label(),
             },
         }
     }

@@ -119,7 +119,7 @@ impl StepTask {
                     TaskValue::Http { executor, result }
                 }
                 Work::Finalize { raw, snapshot, names } => {
-                    let attempt = raw.finish(&snapshot, names, operation.budget());
+                    let attempt = raw.finish(&snapshot, names);
                     TaskValue::Finalized { snapshot, attempt }
                 }
             },

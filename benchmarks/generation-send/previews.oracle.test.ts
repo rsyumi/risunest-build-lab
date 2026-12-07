@@ -114,6 +114,6 @@ it('captures the prompt and request body each wired family previews in TypeScrip
     expect(settleOracle(set, compact, {
         generator: import.meta.url,
         tsSources: [...tsSources, 'src/ts/process/request/openAI/responses.ts', 'src/ts/process/request/anthropic.ts',
-            'src/ts/process/request/google.ts', 'src/ts/process/templates/chatTemplate.ts'],
+            'src/ts/process/request/google.ts'],
     })).toMatch(/written|matched/)
 }, 240000)

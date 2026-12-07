@@ -793,7 +793,6 @@ function hasNativeSendProfile(
     if (aiModel?.startsWith('deepinfra_')) {
         return !continuing && LLMModels.some(model => model.id === aiModel && model.provider === LLMProvider.DeepInfra)
     }
-    if (aiModel === 'kobold' || aiModel === 'ooba' || aiModel === 'mancer') return !continuing
     if (aiModel === 'ollama-cloud') return !continuing && (ollamaRequestFormat ?? LLMFormat.Ollama) === LLMFormat.Ollama
     return aiModel === 'ollama-hosted'
         || (!continuing && OpenAIModels.some(model => (model.id === aiModel || `${model.id}-response-api` === aiModel)

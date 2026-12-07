@@ -333,7 +333,7 @@
       }
     },
     {
-      "id": "ooba-local-stop-strings",
+      "id": "ooba-local-stop-strings-declines",
       "model": "ooba",
       "messages": [
         {
@@ -345,10 +345,10 @@
           "content": "Hello"
         }
       ],
+      "declines": "local-stop-strings",
       "db": {
         "localStopStrings": [
-          "STOP\\n",
-          "a\\nb\\\\n"
+          "STOP\\n"
         ]
       }
     },
@@ -1056,7 +1056,7 @@
       }
     },
     {
-      "id": "legacy-local-stop-strings",
+      "id": "legacy-local-stop-strings-declines",
       "model": "mancer",
       "messages": [
         {
@@ -1068,10 +1068,10 @@
           "content": "Hello"
         }
       ],
+      "declines": "local-stop-strings",
       "db": {
         "localStopStrings": [
-          "STOP\\n",
-          "a\\nb\\\\n"
+          "STOP\\n"
         ]
       }
     },

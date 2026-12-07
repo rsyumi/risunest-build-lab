@@ -45,6 +45,9 @@ const history = [
     msg('user', long('Recent question.'), 'history-e'), msg('char', long('Recent answer.')),
 ]
 const historyText = '[{{lastmessage}}] [{{lastmessageid}}] [{{previouscharchat}}] [{{previoususerchat}}] [{{chat_index}}]'
+// A synthetic `editinput` plugin handler. It appends `append`, throws `throws`, or returns `result` (`null` or `undefined`).
+// `plugins` are registered before the submit, `latePlugins` once the stage has started.
+const handler = (name, effect) => ({ name, ...effect })
 
 const cases = [
     { id: 'plain', text: 'Hello there.' },
@@ -66,6 +69,15 @@ const cases = [
     { id: 'limit-skip', text: `${'a'.repeat(27)}!`, character: { customscript: [script('(?:a+)+$', 'X')] } },
     { id: 'history-option-off', text: historyText, messages: history },
     { id: 'history-option-on', text: historyText, messages: history, preset: { maxContext: 100 }, window: { multiplier: 1 } },
+    { id: 'plugin-changes', text: 'Hello there.', plugins: [handler('first', { append: ' [first]' })] },
+    { id: 'plugin-nullish', text: 'Hello there.', plugins: [handler('null', { result: 'null' }), handler('undefined', { result: 'undefined' })] },
+    { id: 'plugin-throws', text: 'Hello there.', plugins: [handler('thrower', { throws: 'Synthetic handler failure.' }), handler('after', { append: ' [after]' })] },
+    // The handler's text goes through CBS and the regex scripts.
+    { id: 'plugin-before-regex', text: 'Hello', plugins: [handler('first', { append: ' [plugin {{char}}]' })],
+        character: { customscript: [script('plugin', 'regex')] } },
+    { id: 'plugin-order', text: 'Hello', plugins: [handler('first', { append: ' [first]' }), handler('second', { append: ' [second]' })] },
+    // TS calls a handler registered before `processScript` runs; the native stage calls only those registered at submit.
+    { id: 'plugin-late', text: 'Hello', latePlugins: [handler('late', { append: ' [late]' })] },
 ]
 
 writeFileSync(`${out}/stage.cases.json`, JSON.stringify({ schema: 1, base, cases }, null, 2) + '\n')
