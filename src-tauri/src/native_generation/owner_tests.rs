@@ -3367,16 +3367,49 @@ async fn the_dispatch_claim_waits_within_its_bound_for_device_admission_a_render
     } }
 }
 
+// `sendChat` builds `promptInfo` before it prepares the request, so the row keeps what the send started with whatever the
+// setting and the toggles become while the reply is pending.
 #[tokio::test]
-async fn prompt_info_inside_chat_refuses_the_reservation_and_fails_a_run_it_was_enabled_for_later() {
+async fn prompt_info_inside_chat_stores_the_prompt_info_the_send_started_with() {
+    let toggles = |value: &str| ["toggle_flag", "toggle_mode"].into_iter().map(|name| lww::UnitMutation::Set {
+        key: UnitKey::new(&["toggle", name]).unwrap(), value: json!(value) }).collect::<Vec<_>>();
+    for enabled in [true, false] {
+        let release = Arc::new(Notify::new());
+        let server = serve(vec![gated(&release, reply(r#""Reply with prompt info.""#, None))]).await;
+        let mut harness = setup(&server.origin, json!({
+            "promptInfoInsideChat": enabled,
+            "explicitGlobalChatVariables": {"toggle_flag": "1", "toggle_mode": "1"},
+            "modules": [{"id": "toggles", "name": "Synthetic toggles", "customModuleToggle": "flag=Flag\nmode=Mode=select=Low,High"}],
+            "enabledModules": ["toggles"],
+        }), None);
+        let ready = harness.ready().await;
+        let task = harness.execute(ready);
+        server.seen().await;
+        harness.commit(WorkingSetCommit { unit_mutations: Some(toggles("0")),
+            root_mutations: Some(vec![RootMutation::Set { key: "promptInfoInsideChat".into(), value: json!(!enabled) }]), ..Default::default() });
+        let root = harness.store.read_root(None).unwrap().value;
+        assert_eq!((&root["promptInfoInsideChat"], &root["explicitGlobalChatVariables"]["toggle_flag"]), (&json!(!enabled), &json!("0")));
+        release.notify_one();
+        let execution = finish(task).await;
+        assert_eq!(phase(&execution), Phase::Completed);
+        let row = harness.messages().last().unwrap().clone();
+        assert_eq!(row["data"], "Reply with prompt info.");
+        let started = json!({"promptName": "Synthetic preset", "promptToggles": [{"key": "Flag", "value": "ON"}, {"key": "Mode", "value": "High"}]});
+        assert_eq!(row["promptInfo"], if enabled { started } else { json!({}) }, "enabled at start: {enabled}");
+        assert_eq!(server.requests().len(), 1);
+    }
+}
+
+#[tokio::test]
+async fn prompt_text_info_inside_chat_refuses_the_reservation_and_fails_a_run_it_was_enabled_for_later() {
     let server = serve(Vec::new()).await;
-    let mut harness = setup(&server.origin, json!({"promptInfoInsideChat": true}), None);
+    let mut harness = setup(&server.origin, json!({"promptInfoInsideChat": true, "promptTextInfoInsideChat": true}), None);
     let (revision, root) = (harness.store.revision().unwrap(), harness.store.read_root(None).unwrap().value);
     assert!(matches!(service::reserve_ollama(&mut harness.store, &harness.intent),
         Err(GenerationError::Preparation(PreparationError::Unsupported(field))) if field == "promptInfoInsideChat"));
     assert_eq!((harness.store.revision().unwrap(), harness.store.read_root(None).unwrap().value), (revision, root));
     // Enabled after reservation, it fails the run, which keeps the interaction count it committed first.
-    let setting = |value: bool| WorkingSetCommit { root_mutations: Some(vec![RootMutation::Set { key: "promptInfoInsideChat".into(), value: json!(value) }]), ..Default::default() };
+    let setting = |value: bool| WorkingSetCommit { root_mutations: Some(vec![RootMutation::Set { key: "promptTextInfoInsideChat".into(), value: json!(value) }]), ..Default::default() };
     harness.commit(setting(false));
     let ticket = harness.reserve();
     harness.commit(setting(true));

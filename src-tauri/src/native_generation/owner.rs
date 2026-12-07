@@ -1,6 +1,5 @@
 use super::{
     anthropic_transport::{self, AnthropicConfig},
-    aux_request::BufferedAttempts,
     gemini_transport::{self, GeminiConfig},
     host_port::{HostAnswer, HostCall, HostPort},
     live_output::LiveOutput,
@@ -20,7 +19,7 @@ use crate::persistent_store::{
 use crate::native_script::lua_thread::RequestListenerNoticeSink;
 use async_trait::async_trait;
 use risunest_ir::{self as ir, chat::PromptMessage, Budget, Error as CompatError, Text};
-use risunest_providers::common::attempts::Next;
+use risunest_providers::common::attempts::{AttemptRule, Next};
 use std::{sync::{atomic::AtomicBool, Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak}, time::{Duration, Instant}};
 use tokio::task::JoinHandle;
 
@@ -457,7 +456,7 @@ pub(super) enum CompatibleProvider {
 }
 
 impl CompatibleProvider {
-    pub(super) fn attempts(&self) -> BufferedAttempts {
+    fn attempts(&self) -> BufferedAttempts {
         match self {
             Self::OpenAiCompatible(config) => BufferedAttempts::OpenAi { remaining: config.retry_count() },
             Self::Anthropic(config) => BufferedAttempts::Anthropic { rule: config.attempt_rule(), tries: 0.0 },
@@ -465,7 +464,7 @@ impl CompatibleProvider {
         }
     }
 
-    pub(super) async fn generate(&mut self, prompt: Vec<PromptMessage>, limits: TransportLimits, context: &TransportContext,
+    async fn generate(&mut self, prompt: Vec<PromptMessage>, limits: TransportLimits, context: &TransportContext,
         sink: &mut dyn OutputSink) -> (transport::Outcome, bool, bool) {
         match self {
             Self::OpenAiCompatible(config) if config.is_streaming() => {
@@ -480,6 +479,37 @@ impl CompatibleProvider {
                 let (outcome, overloaded) = Box::pin(anthropic_transport::generate(prompt, config, limits, context, sink)).await;
                 (outcome, overloaded, true)
             }
+        }
+    }
+}
+
+enum BufferedAttempts {
+    OpenAi { remaining: u32 },
+    Anthropic { rule: AttemptRule, tries: f64 },
+    Gemini { rule: AttemptRule, tries: f64 },
+}
+
+impl BufferedAttempts {
+    fn may_retry(&self) -> bool {
+        match *self {
+            Self::OpenAi { remaining } => remaining != 0,
+            // Overloads spend the smallest possible share of the remaining budget.
+            Self::Anthropic { rule, mut tries } | Self::Gemini { rule, mut tries } =>
+                matches!(rule.after_failure(&mut tries, true), Next::Retry { .. }),
+        }
+    }
+
+    fn after_failure(&mut self, failure: &Failure, overloaded: bool, offered: bool) -> Next {
+        if offered { return Next::Stop; }
+        match self {
+            Self::OpenAi { remaining } if *remaining != 0 && openai_transport::retryable(failure) => {
+                *remaining -= 1;
+                Next::Retry { wait_ms: 0 }
+            }
+            Self::Anthropic { rule, tries } if anthropic_transport::retryable(failure) => rule.after_failure(tries, overloaded),
+            Self::Gemini { rule, .. } if overloaded && rule.half_on_overload => Next::Retry { wait_ms: 0 },
+            Self::Gemini { rule, tries } => rule.after_failure(tries, false),
+            _ => Next::Stop,
         }
     }
 }
@@ -1295,7 +1325,8 @@ async fn drive(ready: ReadyOllama, access: Arc<dyn OwnerStore>, limits: OwnerLim
     }
     let data = data.expect("successful variables task returned its actual data");
     let info = OutputInfo { model: data.config.label(), input_tokens: data.prepared.input_tokens.clone(),
-        output_tokens: data.prepared.output_tokens.clone(), max_context: data.prepared.max_context.clone(), stage3: 0, stage4_started: None };
+        output_tokens: data.prepared.output_tokens.clone(), max_context: data.prepared.max_context.clone(), stage3: 0, stage4_started: None,
+        prompt_info: data.prepared.prompt_info.clone() };
     // Stop can reach the store while the dispatch claim's acknowledgement is still in flight.
     let live_output = data.config.is_streaming().then(|| lifecycle.start_stream(info.clone()));
     let (data, claim) = {
@@ -1419,10 +1450,9 @@ async fn drive(ready: ReadyOllama, access: Arc<dyn OwnerStore>, limits: OwnerLim
                 if !allow_retry { break outcome; }
                 let Settlement::Failed(failure) = &outcome.settlement else { break outcome; };
                 let offered = sink.response.is_none() || outcome.last_accepted.is_some() || outcome.in_flight.is_some();
-                let overload_wait = attempts.overload_wait_ms(overloaded);
-                if overload_wait != 0 {
+                if overloaded && matches!(attempts, BufferedAttempts::Gemini { rule, .. } if !rule.half_on_overload) {
                     // requestChatData waits even if this overload exhausts the outer retry count.
-                    if let Err(error) = wait_for_retry(&context.cancel, overload_wait).await {
+                    if let Err(error) = wait_for_retry(&context.cancel, 1000).await {
                         break transport::Delivery::new(&context, &mut sink).settle(Err(error));
                     }
                 }

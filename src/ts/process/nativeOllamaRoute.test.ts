@@ -1719,7 +1719,6 @@ describe('ordinary native Send', () => {
         const locale = await import('src/lang')
         if (lost) locale.changeLanguage('ko')
         const hanuraiContextLimitError = locale.language.errors.toomuchtoken
-        const httpErrorPrefix = locale.language.errors.httpError
         const sending = run.capture(() => h.sendChat({ nativeIntent: 'ordinary' }))
         try { await h.pending() } finally {
             if (lost) locale.changeLanguage('en')
@@ -1734,7 +1733,6 @@ describe('ordinary native Send', () => {
             timeZone: localTimeZone(host.timeZone.end - 30 * 86_400_000),
             regexExcluded: false,
             hanuraiContextLimitError,
-            httpErrorPrefix,
             localMiniLM: true,
             plugins: {
                 settled: true, editProcess: 0, editOutput: 0, editDisplay: 0, replacerBeforeRequest: 0,

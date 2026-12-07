@@ -2130,8 +2130,10 @@ export function createPersistentDataRuntime(
         }
         advancePluginStorageRemoteChanges(keys)
     }
+    // The live capture's digests describe the same state as the captured root, so the receive hashes no root field again.
     const captureReceiveBaseline = (database: Database): UnitProjectionBaseline =>
-        captureLwwWorkingSetBaseline(database, dependencies.state.captureRoot(), dependencies.state.capturePresets?.() ?? null, [], coordinator.capturePresetRecordBaseline())
+        captureLwwWorkingSetBaseline(database, dependencies.state.captureRoot(), dependencies.state.capturePresets?.() ?? null, [], coordinator.capturePresetRecordBaseline(),
+            dependencies.state.canonicalCapture?.rootDigests())
     const projectReceivedUnits = async (result: LwwApplyResult, baseline?: UnitProjectionBaseline) => {
         const windowed = workingSet.selectedConversationMode === 'windowed'
         try {
@@ -2244,7 +2246,8 @@ export function createPersistentDataRuntime(
                 const store = dependencies.store
                 if (!store.lwwFinishReceive) throw new Error('LWW receive is unavailable')
                 const database = dependencies.state.captureWorkingSetDatabase?.()
-                let baseline = database ? captureLwwWorkingSetBaseline(database, dependencies.state.captureRoot(), dependencies.state.capturePresets?.() ?? null, coordinator.captureMaterializedBaseline(), coordinator.capturePresetRecordBaseline()) : undefined
+                let baseline = database ? captureLwwWorkingSetBaseline(database, dependencies.state.captureRoot(), dependencies.state.capturePresets?.() ?? null, coordinator.captureMaterializedBaseline(), coordinator.capturePresetRecordBaseline(),
+                    dependencies.state.canonicalCapture?.rootDigests()) : undefined
                 const header = { bindingAuthority: stored.bindingAuthority, requestId: stored.requestId }
                 let journalBaselineLease: PersistentRevisionLease | undefined = await store.acquireRevision(token.revision)
                 let nativeBaseline: import('./persistentDataStore').NativeReceiveEvidence | undefined

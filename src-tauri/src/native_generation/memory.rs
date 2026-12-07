@@ -1,5 +1,4 @@
 use super::{
-    aux_request::{self, Overrides},
     cbs::HostCapture,
     inputs::{array, text, truth, LocalEmbedding, PreparationError, PreparationSnapshot},
     memory_http::Operation,
@@ -181,18 +180,35 @@ pub(super) fn ollama_config<'a>(root: &'a Value, user_agent: &'a str) -> Result<
         streaming: false, think: ollama_thinking(root), browser_user_agent: user_agent })
 }
 
+fn sub_model<'a>(snapshot: &'a PreparationSnapshot, db: &'a Value) -> &'a Value {
+    let separate = &db["seperateModels"]["memory"];
+    if truth(&db["seperateModelsForAxModels"]) && truth(separate) { return separate; }
+    // setPreset keeps the existing mirror when the selected preset omits subModel.
+    snapshot.preset.get("subModel").filter(|model| !model.is_null()).unwrap_or(&snapshot.root["subModel"])
+}
+
+fn has_request_replacers(host: &HostCapture) -> bool {
+    host.has_before_request() || host.has_after_request(false)
+}
+
 fn qualify(snapshot: &PreparationSnapshot, db: &Value, model_type: &Text) -> Result<(), StageError> {
     if model_type.equals_ascii(b"distilbart") { return Err(decline("memory-local-summary")); }
     if !model_type.equals_ascii(b"subModel") {
         // Legacy completions uses globalFetch without any requestChatData hooks.
         return Ok(());
     }
-    // The summary is a requestChatData call in the memory mode.
-    aux_request::resolve("memory", Overrides { no_multi_gen: true }, snapshot, db, snapshot.host.as_ref(), "")
-        .map(drop).map_err(|error| match error {
-            PreparationError::Unsupported(name) => StageError::Unsupported(Cow::Owned(name)),
-            _ => decline("memory-model"),
-        })
+    if sub_model(snapshot, db) != "ollama-hosted" || !array(&db["fallbackModels"]["memory"]).is_empty() {
+        return Err(decline("memory-model"));
+    }
+    // requestChatData applies both replacer registries to the buffered summary. The ordinary route's
+    // eligibility already screens request triggers, module triggers, and Lua editRequest listeners.
+    if snapshot.host.as_ref().is_some_and(has_request_replacers) { return Err(decline("memory-request-hooks")); }
+    if truth(&db["applyAdditionalParamsToAll"])
+        && array(&db["additionalParams"]).iter().any(|pair| truth(&pair[0]) && truth(&pair[1])) {
+        return Err(decline("memory"));
+    }
+    ollama_config(&snapshot.root, "").map_err(|_| decline("memory-model"))?;
+    Ok(())
 }
 
 // The model HypaV3 summarizes with; only the sub-model runs natively.
@@ -390,6 +406,7 @@ struct LegacyRetrieval<R> {
     inner: R,
     cut: DependencyCut,
     supported: bool,
+    ranked_summary: Result<(), StageError>,
 }
 
 impl<R> LegacyRetrieval<R> {
@@ -402,6 +419,8 @@ impl<R> LegacyRetrieval<R> {
 impl<R: Retrieval> Retrieval for LegacyRetrieval<R> {
     fn prepare(&mut self, documents: Vec<Text>, budget: &Budget) -> Result<Step<RetrievalOutput>, StageError> {
         if !self.supported { return Err(decline("memory-local-embedding")); }
+        // Ranked text can push the retained messages back over the limit.
+        if !documents.is_empty() { self.ranked_summary.clone()?; }
         let result = self.inner.prepare(documents, budget);
         self.step(result)
     }
@@ -596,6 +615,10 @@ pub(super) fn stage<T: TokenCounter + Send + 'static>(snapshot: &PreparationSnap
         .stored_text(budget)?.map(Ir::Text);
     let supported = as_hyper && remote_embedding(db).is_some();
     let inner = route_retrieval(db, false, cut.clone(), Dependency::Embedding, cache, !supported, budget)?;
-    let retrieval = LegacyRetrieval { inner, cut: cut.clone(), supported };
+    let ranked_summary = if as_hyper { summary.as_ref().map_err(Clone::clone).and_then(|(summary, _)| {
+        // The rank can change which batch first reaches a ChatML processor.
+        if summary.may_process_chat_ml(budget)? { Err(decline("memory")) } else { Ok(()) }
+    }) } else { Ok(()) };
+    let retrieval = LegacyRetrieval { inner, cut: cut.clone(), supported, ranked_summary };
     Ok(Box::new(SupaStage { policy: SupaMemory::new(config, stored, tokens, retrieval, QualifiedSummary(summary)), cut }))
 }

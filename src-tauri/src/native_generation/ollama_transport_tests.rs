@@ -122,7 +122,7 @@ pub(super) mod generation {
     }
     fn turn(character: &str, user: &str) -> PreparedOllamaTurn {
         PreparedOllamaTurn { messages: Vec::new(), before_request: None, buffered_messages: None, input_tokens: 0.into(), output_tokens: 1.into(), max_context: 4096.into(), last_memory: None,
-            character_name: character.into(), user_name: user.into() }
+            character_name: character.into(), user_name: user.into(), prompt_info: None }
     }
     fn json_value(value: &Value) -> Json {
         match value {

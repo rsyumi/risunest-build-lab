@@ -154,7 +154,7 @@ fn route_refusals() -> Vec<(Value, &'static str)> {
         (json!({"root":{"banCharacterset":["Latin"]}}), "banCharacterset"),
         (json!({"messages":[{"role":"user","data":"missing ID"}]}), "messageIdNormalization"),
         (json!({"messages":[{"role":"char","data":"Foreign speaker.","chatId":"speaker","saying":"other-character"}]}), "historySpeakerLookup"),
-        (json!({"root":{"promptInfoInsideChat":true}}), "promptInfoInsideChat"),
+        (json!({"root":{"promptInfoInsideChat":true,"promptTextInfoInsideChat":true}}), "promptInfoInsideChat"),
 
     ]
 }
@@ -169,7 +169,7 @@ fn machine_refusals() -> Vec<(Value, &'static str)> {
     vec![
         (json!({"root":{"presetChain":"other"}}), "presetChain"),
         (json!({"root":{"presetChain":7}}), "presetChain"),
-        (json!({"root":{"promptInfoInsideChat":true}}), "promptInfoInsideChat"),
+        (json!({"root":{"promptInfoInsideChat":true,"promptTextInfoInsideChat":true}}), "promptInfoInsideChat"),
         (json!({"character":{"additionalText":"embedding text"}}), "additionalText"),
         (json!({"character":{"postHistoryInstructions":"legacy note"}}), "postHistoryInstructions"),
         (json!({"root":{"enabledModules":["plain"],"modules":[{"id":"plain","name":"Plain module","assets":[["synthetic","asset","bin"]]}]}}), "modules"),
@@ -734,7 +734,7 @@ fn stored_record_declines_refuse_the_reservation_without_a_run() {
         (json!({"root":{"customTokenizer":"mistral"},"preset":{"aiModel":"reverse_proxy","forceReplaceUrl":"http://127.0.0.1:1/v1/chat/completions"}}),
             "tokenizer"),
         (json!({"root":{"presetChain":"other"}}), "presetChain"),
-        (json!({"root":{"promptInfoInsideChat":true}}), "promptInfoInsideChat"),
+        (json!({"root":{"promptInfoInsideChat":true,"promptTextInfoInsideChat":true}}), "promptInfoInsideChat"),
         (json!({"character":{"additionalText":"embedding text"}}), "additionalText"),
         (json!({"character":{"postHistoryInstructions":"legacy note"}}), "postHistoryInstructions"),
         (json!({"messages":[row("user", "A {{inlay::synthetic}}")]}), "inlay"),
@@ -777,6 +777,8 @@ fn stored_record_declines_refuse_the_reservation_without_a_run() {
         json!({"character":{"globalLore":lore,"chaId":"character"},"messages":[{"role":"user","data":"Q.","chatId":"q","saying":"other-character","name":"Other"},
             {"role":"user","data":"R.","chatId":"r","saying":"character"}]}),
         json!({"character":{"emotionImages":[["sad","assets/sad.png"]],"customscript":[script("greeting", "@@emo happy", "")]}}),
+        // Only the prompt text variant declines.
+        json!({"root":{"promptInfoInsideChat":true,"promptTextInfoInsideChat":false}}),
     ];
     for patch in unmet {
         let (_directory, _store, _intent, snapshot) = snapshot_of(&patch);
@@ -1532,7 +1534,7 @@ fn supa_admission_checks_summary_capabilities_whenever_memory_is_active() {
     assert_eq!(admitted(&snapshot), Ok(()));
 
     snapshot.preset["seperateModelsForAxModels"] = json!(true);
-    snapshot.preset["seperateModels"]["memory"] = json!("novelai");
+    snapshot.preset["seperateModels"]["memory"] = json!("gpt4om");
     assert_eq!(admitted(&snapshot), refuse("memory-model"));
     snapshot.preset["maxContext"] = json!(4000);
     assert_eq!(admitted(&snapshot), refuse("memory-model"));
@@ -1550,11 +1552,7 @@ fn supa_admission_checks_summary_capabilities_whenever_memory_is_active() {
     snapshot.root["additionalParams"] = json!([["temperature","1"]]);
     snapshot.preset["aiModel"] = json!("reverse_proxy");
     snapshot.preset["forceReplaceUrl"] = json!("http://127.0.0.1:1/v1/chat/completions");
-    assert_eq!(admitted(&snapshot), refuse("additionalParams"));
-    // The parameters are sent with a summary from a model whose request takes them.
-    snapshot.preset["seperateModels"]["memory"] = json!("reverse_proxy");
-    assert_eq!(admitted(&snapshot), Ok(()));
-    snapshot.preset["seperateModels"]["memory"] = json!("ollama-hosted");
+    assert_eq!(admitted(&snapshot), Err(PreparationError::Unsupported("memory".into())));
     snapshot.preset["aiModel"] = json!("ollama-hosted");
     snapshot.root["applyAdditionalParamsToAll"] = json!(false);
 
@@ -1590,7 +1588,7 @@ fn admission_screens_memory_cards_without_serving_memory_requests() {
         if mode == "HypaV2" {
             // The summary model and its hooks refuse whether or not the history reaches a summary.
             snapshot.preset["maxContext"] = json!(280);
-            snapshot.preset["subModel"] = json!("novelai");
+            snapshot.preset["subModel"] = json!("gpt4om");
             assert_eq!(admitted(&snapshot), Err(PreparationError::Unsupported("memory-model".into())));
             snapshot.preset["maxContext"] = json!(4000);
             assert_eq!(admitted(&snapshot), Err(PreparationError::Unsupported("memory-model".into())));
@@ -2351,7 +2349,7 @@ fn lore_variable(name: &str, budget: &risunest_ir::Budget) -> risunest_ir::stage
 
 #[test]
 fn variable_plan_keeps_assignment_order_and_original_presence() {
-    use crate::native_generation::preparation_effects::{preparation_plan, preparation_variables};
+    use crate::native_generation::preparation_effects::preparation_variables;
     let (_directory, mut store, intent) = stored(&database(&json!({"conversation":{"scriptstate":{
         "$__internal_ka_null":null,"$__internal_da_value":{"nested":[1,false]},"unrelated":"preserved"}}})));
     let mut snapshot = store.generation_preparation_snapshot(&intent).unwrap();
@@ -2383,7 +2381,6 @@ fn variable_plan_keeps_assignment_order_and_original_presence() {
         assert_eq!(plan.assignments, names.map(|name| (name.to_owned(), json!("true"))));
         assert!(plan.original.values().all(Option::is_none));
         assert_eq!(plan.malformed_scriptstate.as_ref(), snapshot.history.conversation.get("scriptstate"));
-        assert_eq!(preparation_plan(&snapshot, &effects), (plan, Ok(())));
     }
 }
 
@@ -2961,7 +2958,6 @@ fn selected_unsupported_module_contributions_refuse_before_reservation_and_unsel
         (json!({"lowLevelAccess":true,"trigger":[{"type":"start","effect":[
             {"type":"triggerlua","code":"onStart = async(function(id) loadLoreBooksMain(id):await() end)"}]}]}), "lua-host:loadLoreBooksMain"),
         (json!({"assets":[["synthetic","asset","bin"]]}), "modules"),
-        (json!({"customModuleToggle":"synthetic-toggle"}), "modules"),
         (json!({"mcp":{"url":"synthetic"}}), "modules"),
     ] {
         for selected in [false, true] {
@@ -2988,6 +2984,8 @@ fn selected_unsupported_module_contributions_refuse_before_reservation_and_unsel
     for module in [
         json!({"id":"selected","trigger":[],"assets":[],"customModuleToggle":false,"mcp":{}}),
         json!({"id":"selected","trigger":null,"assets":null,"customModuleToggle":null,"mcp":null}),
+        // A send reads module toggles only for `promptInfo`.
+        json!({"id":"selected","customModuleToggle":"synthetic-toggle"}),
     ] {
         let (_directory, mut store, mut intent) = stored(&lore_database(&json!({
             "root":{"modules":[module],"enabledModules":["selected"]},"preset":{"moduleIntergration":""}

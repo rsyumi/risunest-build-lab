@@ -1,5 +1,6 @@
 // Writes the case files the image generation oracle (services-image.oracle.test.ts) reads: `generateAIImage` for the
-// providers webui, dalle, stability, fal, Imagen and openai-compat, plus the provider selection, under
+// providers webui, NovelAI, dalle, stability, Comfy (legacy and workflow), kei, fal, Imagen, openai-compat and wavespeed,
+// plus the provider selection, under
 // tests/fixtures/rust-core/services/image. The cases are deterministic and use synthetic values only.
 //
 // A case assigns `db` over `baseDb`, deletes the keys listed in `unset`, and calls `generateAIImage` once with `call`.
@@ -506,3 +507,205 @@ writeImagen()
 writeOpenaiCompat()
 writeSelection()
 writeNovelai()
+
+// The polling providers (comfy, comfyui, wavespeed) and kei. `Date.now()` starts at `now` and moves only by the
+// `setTimeout` delays the code waits out and by a reply's `elapse`, the milliseconds its request took. `random` is the
+// `Math.random()` tape of a case; `character.image` is the character's stored image, which `readImage` reads through
+// the file plugin's `readFile` as `asset` says (`base64` bytes, `missing` for nothing, or a string it `throws`);
+// `fallbackToken` is `localStorage.fallbackRisuToken`, absent when the case leaves it out; `hub: 'nightly'` selects
+// the nightly account server.
+const pixel = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNgYGD4DwABBAEAwS2OUAAAAABJRU5ErkJggg=='
+const comfyWorkflow = {
+    3: {
+        class_type: 'KSampler',
+        inputs: { seed: 156680208700286, steps: 20, cfg: 8, sampler_name: 'euler', model: ['4', 0], positive: ['6', 0], negative: ['7', 0], latent_image: ['5', 0] },
+    },
+    4: { class_type: 'CheckpointLoaderSimple', inputs: { ckpt_name: 'synthetic.safetensors' } },
+    5: { class_type: 'EmptyLatentImage', inputs: { width: 512, height: 512, batch_size: 1 } },
+    6: { class_type: 'CLIPTextEncode', inputs: { text: '{{risu_prompt}}, masterpiece', clip: ['4', 1] } },
+    7: { class_type: 'CLIPTextEncode', inputs: { text: 'lowres, {{risu_neg}}', clip: ['4', 1] } },
+    9: { class_type: 'SaveImage', inputs: { filename_prefix: 'risu', images: ['8', 0] } },
+}
+const comfyConfig = { workflow: JSON.stringify(comfyWorkflow), posNodeID: '6', posInputName: 'text', negNodeID: '7', negInputName: 'text', timeout: 30 }
+const comfy = (fields) => ({ comfyConfig: { ...comfyConfig, ...fields } })
+const workflow = (value) => comfy({ workflow: typeof value === 'string' ? value : JSON.stringify(value) })
+const promptId = 'synthetic-prompt-0001'
+const submitted = json({ prompt_id: promptId, number: 1, node_errors: {} })
+const pending = json({})
+const imageInfo = { filename: 'risu_00001_.png', subfolder: '', type: 'output' }
+const finished = (outputs = { 9: { images: [imageInfo] } }, id = promptId) => json({ [id]: { prompt: [], outputs, status: { status_str: 'success', completed: true } } })
+const view = bytes(pixel)
+const generated = [submitted, finished(), view]
+const slow = (reply, elapse) => ({ ...reply, elapse })
+
+function writeComfy() {
+    writeSet('comfy', { sdProvider: 'comfy', comfyUiUrl: 'http://127.0.0.1:8188', ...comfy({}) }, [
+        ['comfy-inlay', inlay(), generated],
+        ['comfy-emotion', emotion(), generated],
+        ['comfy-emotion-returns-mode', emotion('p', 'n', 'kept-value'), generated],
+        ['comfy-polls-until-finished', inlay(), [submitted, pending, slow(pending, 250), finished(), view]],
+        ['comfy-timeout', inlay(), [submitted, pending, pending, pending], { db: comfy({ timeout: 2 }) }],
+        ['comfy-timeout-slow-history', emotion(), [submitted, slow(pending, 1500)], { db: comfy({ timeout: 1 }) }],
+        ['comfy-timeout-zero', inlay(), [submitted, pending], { db: comfy({ timeout: 0 }) }],
+        ['comfy-timeout-text', inlay(), [submitted, pending, pending], { db: comfy({ timeout: '1' }) }],
+        ['comfy-timeout-missing-polls-on', inlay(), [submitted, pending, pending, pending, finished(), view], { db: comfy({ timeout: undefined }) }],
+        ['comfy-url-api', inlay(), generated, { db: { comfyUiUrl: 'http://127.0.0.1:8188/api' } }],
+        ['comfy-url-api-query-dropped', inlay(), generated, { db: { comfyUiUrl: 'http://127.0.0.1:8188/x?q=1/api' } }],
+        ['comfy-url-base-path-dropped', inlay(), generated, { db: { comfyUiUrl: 'HTTP://Comfy.Example.Test:8188/ui/index.html?x=1#f' } }],
+        ['comfy-url-invalid', inlay(), [], { db: { comfyUiUrl: 'not a url' }, engine: '' }],
+        ['comfy-url-opaque', inlay(), [], { db: { comfyUiUrl: 'localhost:8188' }, engine: '' }],
+        ['comfy-url-credentials', inlay(), [], { db: { comfyUiUrl: 'http://user:pw@127.0.0.1:8188' }, engine: 'Error: "' }],
+        ['comfy-workflow-not-json', inlay(), [], { db: workflow('not json'), engine: '' }],
+        ['comfy-workflow-empty', inlay(), [], { db: workflow(''), engine: '' }],
+        ['comfy-workflow-null', inlay(), [], { db: workflow('null') }],
+        ['comfy-node-missing', inlay(), [], { db: comfy({ posNodeID: '99' }) }],
+        ['comfy-node-string', inlay(), [], { db: workflow({ 6: 'text', 7: { inputs: {} } }) }],
+        ['comfy-inputs-string', inlay(), [], { db: workflow({ 6: { inputs: 'abc' } }) }],
+        ['comfy-inputs-string-index', inlay(), [], { db: comfy({ workflow: '{"6":{"inputs":"abc"}}', posInputName: '1' }) }],
+        ['comfy-new-input-then-same-node', inlay(), generated, { db: comfy({ posInputName: 'extra', negNodeID: '6' }) }],
+        ['comfy-proto-input', inlay(), generated, { db: comfy({ posInputName: '__proto__' }) }],
+        ['comfy-submit-http-error', inlay(), [json({ error: { type: 'prompt_outputs_failed_validation', message: 'Prompt outputs failed validation' }, node_errors: {} }, 400)]],
+        ['comfy-submit-not-json', inlay(), [text('Internal Server Error', 500)], { engine: 'Error: "' }],
+        ['comfy-submit-transport-error', inlay(), [fetchFailed]],
+        ['comfy-submit-null', inlay(), [json(null)]],
+        ['comfy-submit-without-id', inlay(), [json({ number: 1 }), finished(undefined, 'undefined'), view]],
+        ['comfy-submit-numeric-id', inlay(), [json({ prompt_id: 42 }), finished(undefined, '42'), view]],
+        ['comfy-history-transport-error', inlay(), [submitted, fetchFailed]],
+        ['comfy-history-not-json', inlay(), [submitted, text('busy')], { engine: '' }],
+        ['comfy-history-null', inlay(), [submitted, json(null)]],
+        ['comfy-history-without-outputs', inlay(), [submitted, json({ [promptId]: { status: {} } })]],
+        ['comfy-history-without-images', inlay(), [submitted, finished({ 9: {} })]],
+        ['comfy-history-first-image-of-later-output', inlay(), [submitted, finished({ 8: { images: [] }, 9: { images: [{ ...imageInfo, filename: 'b.png' }] }, 10: { text: ['x'] } }), view]],
+        ['comfy-view-params-encoded', inlay(), [submitted, finished({ 9: { images: [{ filename: 'risu image+1&x=ü.png', subfolder: 'a b/c', type: 'temp' }] } }), view]],
+        ['comfy-view-params-missing', inlay(), [submitted, finished({ 9: { images: [{ filename: 'a.png' }] } }), view]],
+        ['comfy-view-http-error', inlay(), [submitted, finished(), bytes('Tm90IEZvdW5k', 404)]],
+        ['comfy-view-transport-error', emotion(), [submitted, finished(), fetchFailed]],
+        ['comfy-plain-fetch', inlay(), generated, { db: { usePlainFetch: true } }],
+        ['comfy-prompt-special', inlay('a "q" $& \\ 한글', 'n \ud800'), generated],
+    ])
+}
+
+function writeComfyui() {
+    const seeds = {
+        3: { inputs: { seed: 1, noise_seed: 2, text: '{{risu_prompt}}' } },
+        10: { inputs: { seed: 3.5, steps: 4 } },
+        11: { inputs: { seed: '5', text: '{{risu_neg}}' } },
+    }
+    const patterns = { 6: { inputs: { text: '<{{risu_prompt}}|{{risu_prompt}}>', other: '{{risu_neg}}{{risu_neg}}{{risu_prompt' } } }
+    writeSet('comfyui', { sdProvider: 'comfyui', comfyUiUrl: 'http://127.0.0.1:8188', ...comfy({}) }, [
+        ['comfyui-inlay', inlay(), generated, { random: [0.123456789] }],
+        ['comfyui-emotion', emotion(), generated, { random: [0.5] }],
+        ['comfyui-emotion-returns-mode', emotion('p', 'n', 'kept-value'), generated, { random: [0] }],
+        ['comfyui-seeds', inlay(), generated, { db: workflow(seeds), random: [0.1, 0.9999999999] }],
+        ['comfyui-replacement-patterns', inlay('cat $& $$ $` $\' $1 $<n> dog', 'neg $&'), generated, { db: workflow(patterns) }],
+        ['comfyui-prompt-holds-neg-marker', inlay('a {{risu_neg}} b', 'NEG'), generated, { db: workflow(patterns) }],
+        ['comfyui-array-inputs', inlay(), generated, { db: workflow({ 3: { inputs: ['{{risu_prompt}}', 5, { x: '{{risu_neg}}' }, null] } }) }],
+        ['comfyui-string-inputs', inlay(), [], { db: workflow({ 3: { inputs: 'abc' } }) }],
+        ['comfyui-empty-string-inputs', inlay(), generated, { db: workflow({ 3: { inputs: '' }, 4: { inputs: 5 }, 5: { inputs: true } }) }],
+        ['comfyui-null-node', inlay(), [], { db: workflow({ 3: { inputs: {} }, 4: null }) }],
+        ['comfyui-node-without-inputs', inlay(), [], { db: workflow({ 3: { class_type: 'x' } }) }],
+        ['comfyui-text-node', inlay(), [], { db: workflow({ 3: 'abc' }) }],
+        ['comfyui-workflow-array', inlay(), generated, { db: workflow([{ inputs: { text: '{{risu_prompt}}', seed: 1 } }]), random: [0.75] }],
+        ['comfyui-workflow-null', inlay(), [], { db: workflow('null') }],
+        ['comfyui-workflow-number', inlay(), generated, { db: workflow('5') }],
+        ['comfyui-workflow-string', inlay(), [], { db: workflow('"ab"') }],
+        ['comfyui-workflow-empty-string', inlay(), generated, { db: workflow('""') }],
+        ['comfyui-duplicate-keys', inlay(), generated, { db: workflow('{"3":{"inputs":{"seed":1,"text":"{{risu_prompt}}","seed":2}},"2":{"inputs":{}}}'), random: [0.5] }],
+        ['comfyui-workflow-not-json', inlay(), [], { db: workflow('{"3":'), engine: '' }],
+        ['comfyui-legacy-fields-ignored', inlay(), generated, { db: comfy({ posNodeID: '99', posInputName: '__proto__' }), random: [0.3] }],
+        ['comfyui-polls-then-finishes', inlay(), [submitted, slow(pending, 400), pending, finished(), view], { random: [0.2] }],
+        ['comfyui-timeout', emotion(), [submitted, pending, pending], { db: comfy({ timeout: 1 }), random: [0.2] }],
+        ['comfyui-lone-surrogate-prompt', inlay('a \ud800 b', '\udc00'), generated, { random: [0.4] }],
+    ])
+}
+
+function writeWavespeed() {
+    const config = { key: 'synthetic-wavespeed-key', model: 'wavespeed-ai/flux-dev', loras: [], reference_mode: '', reference_image: '', reference_base64image: '' }
+    const wave = (fields) => ({ wavespeedImage: { ...config, ...fields } })
+    const taskId = 'synthetic-task-0001'
+    const accepted = json({ code: 200, message: 'success', data: { id: taskId, status: 'created' } })
+    const task = (status, outputs = []) => json({ code: 200, message: 'success', data: { id: taskId, status, outputs } })
+    const resultUrl = 'https://cdn.wavespeed.example.test/outputs/synthetic-task-0001.png'
+    const completed = task('completed', [resultUrl])
+    const image = bytes(pixel, 200, { 'content-type': 'image/png' })
+    const done = [accepted, completed, image]
+    const character = { character: { image: 'synthetic/character.png' } }
+    writeSet('wavespeed', { sdProvider: 'wavespeed', ...wave({}) }, [
+        ['wavespeed-inlay', inlay(), done],
+        ['wavespeed-emotion', emotion(), done],
+        ['wavespeed-emotion-returns-mode', emotion('p', 'n', 'kept-value'), done],
+        ['wavespeed-polls-while-processing', inlay(), [accepted, task('created'), slow(task('processing'), 1000), completed, image]],
+        ['wavespeed-key-empty', inlay(), [], { db: wave({ key: '' }) }],
+        ['wavespeed-key-number', inlay(), done, { db: wave({ key: 12345 }) }],
+        ['wavespeed-reference-image', inlay(), done, { db: wave({ reference_mode: 'image', reference_base64image: 'QUJD' }) }],
+        ['wavespeed-reference-image-empty', inlay(), done, { db: wave({ reference_mode: 'image' }) }],
+        ['wavespeed-reference-character', inlay(), done, { db: wave({ reference_mode: 'character' }), ...character, asset: { base64: 'iVBORw0KGgo=' } }],
+        ['wavespeed-reference-character-missing', inlay(), done, { db: wave({ reference_mode: 'character' }), ...character, asset: { missing: true } }],
+        ['wavespeed-reference-character-empty', emotion(), done, { db: wave({ reference_mode: 'character' }), ...character, asset: { base64: '' } }],
+        ['wavespeed-reference-character-throws', inlay(), [], { db: wave({ reference_mode: 'character' }), ...character, asset: { throws: 'synthetic read failure' } }],
+        ['wavespeed-reference-character-undefined', inlay(), [], { db: wave({ reference_mode: 'character' }), character: {} }],
+        ['wavespeed-loras', inlay(), done, {
+            db: wave({ loras: [{ path: 'a.safetensors', scale: 0.7 }, { path: '  ', scale: 1 }, { path: 'b', scale: '2' }, null, { path: '' }, 'x', { path: ' c ' }] }),
+        }],
+        ['wavespeed-loras-not-array', inlay(), done, { db: wave({ loras: { path: 'a' } }) }],
+        ['wavespeed-lora-path-number', inlay(), [], { db: wave({ loras: [{ path: 5 }] }), engine: '' }],
+        ['wavespeed-model-encoding', inlay(), done, { db: wave({ model: 'vendor/some model?x=1' }) }],
+        ['wavespeed-plain-fetch', inlay(), done, { db: { usePlainFetch: true } }],
+        ['wavespeed-submit-http-error', inlay(), [json({ code: 400, message: 'invalid model' }, 400)]],
+        ['wavespeed-submit-not-json', inlay(), [text('Bad Gateway', 502)], { engine: 'Submit task failed 400: ' }],
+        ['wavespeed-submit-transport-error', inlay(), [fetchFailed]],
+        ['wavespeed-submit-without-id', inlay(), [json({ code: 200, data: null })]],
+        ['wavespeed-submit-id-encoding', inlay(), [json({ data: { id: 'a b/ü' } }), completed, image]],
+        ['wavespeed-poll-failed', inlay(), [accepted, task('failed')]],
+        ['wavespeed-poll-http-error', emotion(), [accepted, json({ code: 404, message: 'not found' }, 404)]],
+        ['wavespeed-poll-transport-error', inlay(), [accepted, fetchFailed]],
+        ['wavespeed-poll-without-data', inlay(), [accepted, json({ code: 200 })]],
+        ['wavespeed-poll-timeout', inlay(), [accepted, slow(task('processing'), 600000)]],
+        ['wavespeed-poll-at-the-limit', inlay(), [accepted, slow(task('processing'), 597000), completed, image]],
+        ['wavespeed-completed-without-outputs', inlay(), [accepted, task('completed')]],
+        ['wavespeed-result-url-array', inlay(), [accepted, task('completed', [[resultUrl]]), image]],
+        ['wavespeed-result-url-invalid', inlay(), [accepted, task('completed', ['not a url'])], { engine: '"' }],
+        ['wavespeed-result-url-to-string-key', inlay(), [accepted, task('completed', [{ toString: 'x' }])], { engine: '"' }],
+        ['wavespeed-result-content-type-missing', inlay(), [accepted, completed, bytes(pixel)]],
+        ['wavespeed-result-content-type-parameters', emotion(), [accepted, completed, bytes(pixel, 200, { 'content-type': 'image/webp; charset=utf-8' })]],
+        ['wavespeed-result-http-error', inlay(), [accepted, completed, bytes('YWJj', 404)]],
+        ['wavespeed-result-http-error-empty', inlay(), [accepted, completed, bytes('', 500)]],
+        ['wavespeed-result-transport-error', inlay(), [accepted, completed, fetchFailed]],
+    ])
+}
+
+function writeKei() {
+    const image = json({ success: true, data: 'data:image/png;base64,iVBORw0KGgo=' })
+    const fallback = JSON.stringify({ token: 'synthetic-fallback-token', id: 'synthetic-fallback-user' })
+    writeSet('kei', { sdProvider: 'kei', keiServerURL: '', account: { token: 'synthetic-account-token', id: 'synthetic-user' } }, [
+        ['kei-inlay', inlay(), [image]],
+        ['kei-emotion', emotion(), [image]],
+        ['kei-emotion-returns-mode', emotion('p', 'n', 'kept-value'), [image]],
+        ['kei-server-url', inlay(), [image], { db: { keiServerURL: 'https://kei.example.test/api' } }],
+        ['kei-nightly-hub', inlay(), [image], { hub: 'nightly' }],
+        ['kei-fallback-token', inlay(), [image], { unset: ['account'], fallbackToken: fallback }],
+        ['kei-fallback-absent', inlay(), [image], { unset: ['account'] }],
+        ['kei-fallback-not-json', inlay(), [], { unset: ['account'], fallbackToken: 'not json', engine: '' }],
+        ['kei-account-without-token', emotion(), [image], { db: { account: { id: 'x' } }, fallbackToken: fallback }],
+        ['kei-account-null', inlay(), [image], { db: { account: null }, fallbackToken: fallback }],
+        ['kei-fallback-without-token', inlay(), [image], { unset: ['account'], fallbackToken: '{"id":"y"}' }],
+        ['kei-fallback-null', inlay(), [image], { unset: ['account'], fallbackToken: 'null' }],
+        ['kei-stored-token-kept', inlay(), [image], { fallbackToken: fallback }],
+        ['kei-token-number', inlay(), [image], { db: { account: { token: 42 } } }],
+        ['kei-token-above-latin1', inlay(), [], { db: { account: { token: '키' } }, engine: '' }],
+        ['kei-plain-fetch', inlay(), [image], { db: { usePlainFetch: true } }],
+        ['kei-error-message', inlay(), [json({ success: false, message: 'quota exceeded' }, 429)]],
+        ['kei-error-message-bytes', emotion(), [json({ success: false, message: [104, 105] }, 400)]],
+        ['kei-success-false-without-message', inlay(), [json({ success: false })]],
+        ['kei-not-ok-text', inlay(), [text('Service Unavailable', 503)], { engine: '' }],
+        ['kei-transport-error', inlay(), [fetchFailed]],
+        ['kei-ok-null', inlay(), [json(null)]],
+        ['kei-error-null', inlay(), [json(null, 500)]],
+        ['kei-inlay-data-false', inlay(), [json({ success: true, data: false })]],
+    ])
+}
+
+writeComfy()
+writeComfyui()
+writeWavespeed()
+writeKei()

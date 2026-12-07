@@ -919,13 +919,16 @@ async fn memory_send_legacy_hypa_qualifies_its_summary_always_and_retrieval_only
     let refuse = serve(Vec::new()).await;
     let mut remote = database(&cases["base"], &entry, &refuse.origin);
     remote["hypaCustomSettings"]["url"] = json!(format!("{}/v1", refuse.origin));
-    // Ranking the stored records needs a remote embedding: the run meets it when it ranks, and the send fails before
-    // any request.
+    // Ranking the stored records needs a remote embedding, and a summary prompt the ranked text can reach must not use
+    // ChatML: the run meets both when it ranks, and the send fails before any request.
     let mut local = remote.clone();
     local["hypaModel"] = json!("MiniLM");
     verify_run_failure(&refuse, setup_database(local), "memory-local-embedding", id).await;
+    let mut chatml = remote.clone();
+    chatml["supaMemoryPrompt"] = json!("<|im_start|>system<|im_sep|>{{random::x::y}}<|im_end|>");
+    verify_run_failure(&refuse, setup_database(chatml), "memory", id).await;
     let mut unsupported_summary = remote.clone();
-    unsupported_summary["botPresets"][0]["subModel"] = json!("novelai");
+    unsupported_summary["botPresets"][0]["subModel"] = json!("gpt4om");
     verify_refusal(&refuse, setup_database(unsupported_summary), "memory-model", id);
     let mut hooks = setup_database(remote);
     let stamp = i64::try_from(now_millis()).unwrap();
@@ -943,7 +946,7 @@ async fn memory_send_legacy_hypa_qualifies_its_summary_always_and_retrieval_only
     // Under the limit the send neither summarizes nor retrieves: the embedding model goes unchecked, the summary model
     // does not.
     let mut under_limit_summary = entry.clone();
-    under_limit_summary["preset"]["subModel"] = json!("novelai");
+    under_limit_summary["preset"]["subModel"] = json!("gpt4om");
     verify_refusal(&refuse, setup_database(database(&cases["base"], &under_limit_summary, &refuse.origin)), "memory-model", id);
     let mut harness = setup_database(database(&cases["base"], &entry, &server.origin));
     let before = harness.conversation();

@@ -65,6 +65,9 @@ pub(crate) struct PreparedOllamaTurn {
     pub last_memory: Option<Option<Value>>,
     pub character_name: String,
     pub user_name: String,
+    /// The response row's `promptInfo` from the start of the send; `None` keeps `{}`.
+    #[serde(skip)]
+    pub(super) prompt_info: Option<Value>,
 }
 
 #[cfg(test)]
@@ -210,7 +213,7 @@ fn admit<'a>(snapshot: &'a PreparationSnapshot, db: &'a Value, allow_nullish_ids
     Ok((scripts, streaming))
 }
 
-pub(super) struct Names { pub(super) character_name: String, pub(super) user_name: String }
+pub(super) struct Names { pub(super) character_name: String, pub(super) user_name: String, pub(super) prompt_info: Option<Value> }
 
 // The greeting index after `characterFormatUpdate`, which sets `chat.fmIndex ??= cha.firstMsgIndex ?? -1`.
 fn greeting_index(snapshot: &PreparationSnapshot) -> Value {
@@ -243,7 +246,14 @@ pub(super) fn names(snapshot: &PreparationSnapshot, db: &Value, budget: &Budget)
         Some(bound) => marker(&bound["name"], "")?,
         None => marker(&db["username"], "User")?,
     };
-    Ok(Names { character_name, user_name })
+    Ok(Names { character_name, user_name, prompt_info: None })
+}
+
+// `promptInfo`, which `sendChat` builds before it prepares the request, from the records the send started with.
+fn prompt_info(evaluation: &Evaluation, budget: &Budget) -> Result<Option<Value>, PreparationError> {
+    let info = risunest_prompt::machine::prompt_info(&evaluation.input, &evaluation.modules, budget)
+        .map_err(|error| preparation_error(error, &TokenizerFailure::default()))?;
+    Ok(info.as_ref().and_then(super::preparation_effects::stored))
 }
 
 // `JSON.parse` of a stored record: JS property order (array-index keys ascending, then the others in stored order) and
@@ -418,7 +428,7 @@ pub(super) fn admit_response(snapshot: &PreparationSnapshot, issued_preset: &Val
         plugin_participation(&db, snapshot.host.as_ref(), false, false)?;
         admit_view_screen(chara)?;
         admit_response_prompts(snapshot, &db, issued_preset, streaming)?;
-        for field in ["ttsAutoSpeech", "removeIncompleteResponse", "autoTranslate", "inlayErrorResponse", "promptInfoInsideChat"] {
+        for field in ["ttsAutoSpeech", "removeIncompleteResponse", "autoTranslate", "inlayErrorResponse"] {
             if truth(&db[field]) { return Err(unsupported(field)); }
         }
         let (budget, evaluation) = evaluation(snapshot)?;
@@ -700,7 +710,7 @@ fn build_machine(snapshot: &PreparationSnapshot, db: &Value, scripts: &[&Value],
         let scripts = RouteScripts::new(&scripts, &input.character, text.clone(), budget)?;
         let tokens = || Tokens { accounting, counter: counter.clone(), screen, failure: trace.failure.clone() };
         let lore = super::lore::stage(capture, text.clone(), tokens(), runtime.rng.clone());
-        let triggers = super::triggers::stage(trigger, scoped, tokens(), runtime.rng.clone(), false);
+        let triggers = super::triggers::stage(trigger, scoped, tokens(), runtime.rng.clone());
         let prompt_tokens = tokens();
         let memory = match memory {
             Some(stage) => stage,
@@ -826,7 +836,7 @@ fn prepared_turn(output: PromptOutput, variables: &PreparedVariablePlan, names: 
     Ok(PreparedOllamaTurn { messages, before_request, buffered_messages, input_tokens: finite_metadata(output.input_tokens, "inputTokens")?,
         output_tokens: finite_metadata(output.output_tokens, "outputTokens")?, max_context: finite_metadata(output.max_context, "maxContext")?,
         last_memory: variables.last_memory.as_ref().map(|memory| memory.value.clone()),
-        character_name: names.character_name, user_name: names.user_name })
+        character_name: names.character_name, user_name: names.user_name, prompt_info: names.prompt_info })
 }
 
 // A machine refusal found after its first host request ends the run as a failed outcome; both forms refuse here.
@@ -862,6 +872,7 @@ fn start_owned_with(snapshot: &PreparationSnapshot, cache: Option<(&Operation, N
     let (budget, evaluation) = evaluation()?;
     admit_module_start(snapshot, &evaluation, streaming)?;
     let names = names(snapshot, &db, &budget)?;
+    let names = Names { prompt_info: prompt_info(&evaluation, &budget)?, ..names };
     admit_output_scripts(snapshot, &db, &evaluation, &budget)?;
     let draws = snapshot.entropy.as_ref()
         .map_or(Draws::Fresh, |entropy| Draws::ReplayThenFresh { entropy, served: Arc::new(AtomicBool::new(false)) });
