@@ -1,0 +1,14 @@
+{"schema": 1, "cases": [
+{"id":"recent-u16-todhri","family":"recent","input":"https://𐗀.example/"},
+{"id":"recent-u16-kirat-rai","family":"recent","input":"https://𖵀.example/"},
+{"id":"recent-u16-sunuwar","family":"recent","input":"https://𑯀.example/"},
+{"id":"recent-u16-capital-rams-horn","family":"recent","input":"https://Ɤ.example/"},
+{"id":"recent-u16-capital-s-diagonal-stroke","family":"recent","input":"https://Ꟍ.example/"},
+{"id":"recent-u16-capital-lambda-stroke","family":"recent","input":"https://Ƛ.example/"},
+{"id":"recent-u17-tolong-siki","family":"recent","input":"https://𑶰.example/"},
+{"id":"recent-u17-tai-yo","family":"recent","input":"https://𞛀.example/"},
+{"id":"recent-u17-latin-small","family":"recent","input":"https://꟏.example/"},
+{"id":"recent-u17-latin-capital","family":"recent","input":"https://꟎.example/"},
+{"id":"recent-u17-beria-erfe-capital","family":"recent","input":"https://𖺠.example/"},
+{"id":"engine","family":"engine","input":""}
+]}

@@ -1,0 +1,3903 @@
+{
+  "schema": 1,
+  "generator": "benchmarks/rust-core-oracles/services-image.oracle.test.ts",
+  "fixtureSha256": "522b31e2cc59c05b92a972866b9d83ea84a226c2f157bb6fcc02ee9c72c56d44",
+  "tsSourceSha256": {
+    "src/ts/process/stableDiff.ts": "688b299556673b31f95e196c77cd506c1431168e3d33cc137603e6a6b1d8ad66",
+    "src/ts/globalApi.svelte.ts": "035a378fac987ad12c9907b57b2f97a11551e0d14b604c42943212813a23437d",
+    "src/ts/network/providerDiagnostics.ts": "aea330bbe9ddcdaba9adcb3e70c5cd73d93790aff56ed2f13e7a05ccaf1b1271",
+    "src/ts/stores.svelte.ts": "a3b867be748eff7deaa99fbe64c07227698ce584640701a00a47ebb2ff064bc5",
+    "src/ts/network/tauriHttpStream.ts": "4733e3138406501526ecf908111544f621f74afbcbb1962b81f111350b853b49",
+    "src/ts/kei/kei.ts": "b9fd8ef6b5ce42de9ce1ead85cfed6c64c558133a1c2a972aad327bc6461d867",
+    "src/ts/characterCards.ts": "91255f058f052fb755770b06c994f27e3de89970a7dbcc99761815af1858be95"
+  },
+  "node": "v24.12.0",
+  "unicode": "16.0",
+  "vitest": "4.1.11",
+  "cases": [
+    {
+      "id": "wavespeed-inlay",
+      "result": {
+        "db": {
+          "sdProvider": "wavespeed",
+          "usePlainFetch": false,
+          "webUiUrl": "http://127.0.0.1:7860/",
+          "sdSteps": 30,
+          "sdCFG": 7,
+          "sdConfig": {
+            "width": 512,
+            "height": 512,
+            "sampler_name": "Euler a",
+            "script_name": "",
+            "denoising_strength": 0.7,
+            "enable_hr": false,
+            "hr_scale": 1.25,
+            "hr_upscaler": "Latent"
+          },
+          "openAIKey": "synthetic-openai-key",
+          "dallEQuality": "standard",
+          "stabilityModel": "sd3-large",
+          "stabllityStyle": "",
+          "falModel": "fal-ai/flux/dev",
+          "falLoraScale": 1,
+          "ImagenModel": "imagen-4.0-generate-001",
+          "ImagenImageSize": "1K",
+          "ImagenAspectRatio": "1:1",
+          "ImagenPersonGeneration": "allow_all",
+          "google": {
+            "accessToken": "synthetic-google-key",
+            "projectId": ""
+          },
+          "openaiCompatImage": {
+            "url": "https://images.example.test/v1/images/generations",
+            "key": "synthetic-compat-key",
+            "model": "synthetic-image-model",
+            "size": "1024x1024",
+            "quality": "auto"
+          },
+          "wavespeedImage": {
+            "key": "synthetic-wavespeed-key",
+            "model": "wavespeed-ai/flux-dev",
+            "loras": [],
+            "reference_mode": "",
+            "reference_image": "",
+            "reference_base64image": ""
+          }
+        },
+        "requests": [
+          {
+            "transport": "native",
+            "method": "POST",
+            "url": "https://api.wavespeed.ai/api/v3/wavespeed-ai/flux-dev",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ],
+              [
+                "Authorization",
+                "Bearer synthetic-wavespeed-key"
+              ]
+            ],
+            "body": "{\"prompt\":\"a castle on a hill\",\"loras\":[]}"
+          },
+          {
+            "transport": "native",
+            "method": "GET",
+            "url": "https://api.wavespeed.ai/api/v3/predictions/synthetic-task-0001/result",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ],
+              [
+                "Authorization",
+                "Bearer synthetic-wavespeed-key"
+              ]
+            ],
+            "body": null
+          },
+          {
+            "transport": "native",
+            "method": "GET",
+            "url": "https://cdn.wavespeed.example.test/outputs/synthetic-task-0001.png",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ],
+              [
+                "Authorization",
+                "Bearer synthetic-wavespeed-key"
+              ]
+            ],
+            "body": null
+          }
+        ],
+        "outcome": {
+          "resolved": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNgYGD4DwABBAEAwS2OUAAAAABJRU5ErkJggg=="
+        },
+        "alerts": [],
+        "emotion": null,
+        "waits": [],
+        "randomDraws": 0,
+        "assetRead": null
+      }
+    },
+    {
+      "id": "wavespeed-emotion",
+      "result": {
+        "db": {
+          "sdProvider": "wavespeed",
+          "usePlainFetch": false,
+          "webUiUrl": "http://127.0.0.1:7860/",
+          "sdSteps": 30,
+          "sdCFG": 7,
+          "sdConfig": {
+            "width": 512,
+            "height": 512,
+            "sampler_name": "Euler a",
+            "script_name": "",
+            "denoising_strength": 0.7,
+            "enable_hr": false,
+            "hr_scale": 1.25,
+            "hr_upscaler": "Latent"
+          },
+          "openAIKey": "synthetic-openai-key",
+          "dallEQuality": "standard",
+          "stabilityModel": "sd3-large",
+          "stabllityStyle": "",
+          "falModel": "fal-ai/flux/dev",
+          "falLoraScale": 1,
+          "ImagenModel": "imagen-4.0-generate-001",
+          "ImagenImageSize": "1K",
+          "ImagenAspectRatio": "1:1",
+          "ImagenPersonGeneration": "allow_all",
+          "google": {
+            "accessToken": "synthetic-google-key",
+            "projectId": ""
+          },
+          "openaiCompatImage": {
+            "url": "https://images.example.test/v1/images/generations",
+            "key": "synthetic-compat-key",
+            "model": "synthetic-image-model",
+            "size": "1024x1024",
+            "quality": "auto"
+          },
+          "wavespeedImage": {
+            "key": "synthetic-wavespeed-key",
+            "model": "wavespeed-ai/flux-dev",
+            "loras": [],
+            "reference_mode": "",
+            "reference_image": "",
+            "reference_base64image": ""
+          }
+        },
+        "requests": [
+          {
+            "transport": "native",
+            "method": "POST",
+            "url": "https://api.wavespeed.ai/api/v3/wavespeed-ai/flux-dev",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ],
+              [
+                "Authorization",
+                "Bearer synthetic-wavespeed-key"
+              ]
+            ],
+            "body": "{\"prompt\":\"a castle on a hill\",\"loras\":[]}"
+          },
+          {
+            "transport": "native",
+            "method": "GET",
+            "url": "https://api.wavespeed.ai/api/v3/predictions/synthetic-task-0001/result",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ],
+              [
+                "Authorization",
+                "Bearer synthetic-wavespeed-key"
+              ]
+            ],
+            "body": null
+          },
+          {
+            "transport": "native",
+            "method": "GET",
+            "url": "https://cdn.wavespeed.example.test/outputs/synthetic-task-0001.png",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ],
+              [
+                "Authorization",
+                "Bearer synthetic-wavespeed-key"
+              ]
+            ],
+            "body": null
+          }
+        ],
+        "outcome": {
+          "resolved": ""
+        },
+        "alerts": [],
+        "emotion": [
+          [
+            "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNgYGD4DwABBAEAwS2OUAAAAABJRU5ErkJggg==",
+            "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNgYGD4DwABBAEAwS2OUAAAAABJRU5ErkJggg==",
+            1767225600000
+          ]
+        ],
+        "waits": [],
+        "randomDraws": 0,
+        "assetRead": null
+      }
+    },
+    {
+      "id": "wavespeed-emotion-returns-mode",
+      "result": {
+        "db": {
+          "sdProvider": "wavespeed",
+          "usePlainFetch": false,
+          "webUiUrl": "http://127.0.0.1:7860/",
+          "sdSteps": 30,
+          "sdCFG": 7,
+          "sdConfig": {
+            "width": 512,
+            "height": 512,
+            "sampler_name": "Euler a",
+            "script_name": "",
+            "denoising_strength": 0.7,
+            "enable_hr": false,
+            "hr_scale": 1.25,
+            "hr_upscaler": "Latent"
+          },
+          "openAIKey": "synthetic-openai-key",
+          "dallEQuality": "standard",
+          "stabilityModel": "sd3-large",
+          "stabllityStyle": "",
+          "falModel": "fal-ai/flux/dev",
+          "falLoraScale": 1,
+          "ImagenModel": "imagen-4.0-generate-001",
+          "ImagenImageSize": "1K",
+          "ImagenAspectRatio": "1:1",
+          "ImagenPersonGeneration": "allow_all",
+          "google": {
+            "accessToken": "synthetic-google-key",
+            "projectId": ""
+          },
+          "openaiCompatImage": {
+            "url": "https://images.example.test/v1/images/generations",
+            "key": "synthetic-compat-key",
+            "model": "synthetic-image-model",
+            "size": "1024x1024",
+            "quality": "auto"
+          },
+          "wavespeedImage": {
+            "key": "synthetic-wavespeed-key",
+            "model": "wavespeed-ai/flux-dev",
+            "loras": [],
+            "reference_mode": "",
+            "reference_image": "",
+            "reference_base64image": ""
+          }
+        },
+        "requests": [
+          {
+            "transport": "native",
+            "method": "POST",
+            "url": "https://api.wavespeed.ai/api/v3/wavespeed-ai/flux-dev",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ],
+              [
+                "Authorization",
+                "Bearer synthetic-wavespeed-key"
+              ]
+            ],
+            "body": "{\"prompt\":\"p\",\"loras\":[]}"
+          },
+          {
+            "transport": "native",
+            "method": "GET",
+            "url": "https://api.wavespeed.ai/api/v3/predictions/synthetic-task-0001/result",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ],
+              [
+                "Authorization",
+                "Bearer synthetic-wavespeed-key"
+              ]
+            ],
+            "body": null
+          },
+          {
+            "transport": "native",
+            "method": "GET",
+            "url": "https://cdn.wavespeed.example.test/outputs/synthetic-task-0001.png",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ],
+              [
+                "Authorization",
+                "Bearer synthetic-wavespeed-key"
+              ]
+            ],
+            "body": null
+          }
+        ],
+        "outcome": {
+          "resolved": "kept-value"
+        },
+        "alerts": [],
+        "emotion": [
+          [
+            "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNgYGD4DwABBAEAwS2OUAAAAABJRU5ErkJggg==",
+            "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNgYGD4DwABBAEAwS2OUAAAAABJRU5ErkJggg==",
+            1767225600000
+          ]
+        ],
+        "waits": [],
+        "randomDraws": 0,
+        "assetRead": null
+      }
+    },
+    {
+      "id": "wavespeed-polls-while-processing",
+      "result": {
+        "db": {
+          "sdProvider": "wavespeed",
+          "usePlainFetch": false,
+          "webUiUrl": "http://127.0.0.1:7860/",
+          "sdSteps": 30,
+          "sdCFG": 7,
+          "sdConfig": {
+            "width": 512,
+            "height": 512,
+            "sampler_name": "Euler a",
+            "script_name": "",
+            "denoising_strength": 0.7,
+            "enable_hr": false,
+            "hr_scale": 1.25,
+            "hr_upscaler": "Latent"
+          },
+          "openAIKey": "synthetic-openai-key",
+          "dallEQuality": "standard",
+          "stabilityModel": "sd3-large",
+          "stabllityStyle": "",
+          "falModel": "fal-ai/flux/dev",
+          "falLoraScale": 1,
+          "ImagenModel": "imagen-4.0-generate-001",
+          "ImagenImageSize": "1K",
+          "ImagenAspectRatio": "1:1",
+          "ImagenPersonGeneration": "allow_all",
+          "google": {
+            "accessToken": "synthetic-google-key",
+            "projectId": ""
+          },
+          "openaiCompatImage": {
+            "url": "https://images.example.test/v1/images/generations",
+            "key": "synthetic-compat-key",
+            "model": "synthetic-image-model",
+            "size": "1024x1024",
+            "quality": "auto"
+          },
+          "wavespeedImage": {
+            "key": "synthetic-wavespeed-key",
+            "model": "wavespeed-ai/flux-dev",
+            "loras": [],
+            "reference_mode": "",
+            "reference_image": "",
+            "reference_base64image": ""
+          }
+        },
+        "requests": [
+          {
+            "transport": "native",
+            "method": "POST",
+            "url": "https://api.wavespeed.ai/api/v3/wavespeed-ai/flux-dev",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ],
+              [
+                "Authorization",
+                "Bearer synthetic-wavespeed-key"
+              ]
+            ],
+            "body": "{\"prompt\":\"a castle on a hill\",\"loras\":[]}"
+          },
+          {
+            "transport": "native",
+            "method": "GET",
+            "url": "https://api.wavespeed.ai/api/v3/predictions/synthetic-task-0001/result",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ],
+              [
+                "Authorization",
+                "Bearer synthetic-wavespeed-key"
+              ]
+            ],
+            "body": null
+          },
+          {
+            "transport": "native",
+            "method": "GET",
+            "url": "https://api.wavespeed.ai/api/v3/predictions/synthetic-task-0001/result",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ],
+              [
+                "Authorization",
+                "Bearer synthetic-wavespeed-key"
+              ]
+            ],
+            "body": null
+          },
+          {
+            "transport": "native",
+            "method": "GET",
+            "url": "https://api.wavespeed.ai/api/v3/predictions/synthetic-task-0001/result",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ],
+              [
+                "Authorization",
+                "Bearer synthetic-wavespeed-key"
+              ]
+            ],
+            "body": null
+          },
+          {
+            "transport": "native",
+            "method": "GET",
+            "url": "https://cdn.wavespeed.example.test/outputs/synthetic-task-0001.png",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ],
+              [
+                "Authorization",
+                "Bearer synthetic-wavespeed-key"
+              ]
+            ],
+            "body": null
+          }
+        ],
+        "outcome": {
+          "resolved": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNgYGD4DwABBAEAwS2OUAAAAABJRU5ErkJggg=="
+        },
+        "alerts": [],
+        "emotion": null,
+        "waits": [
+          {
+            "before": 2,
+            "ms": 3000
+          },
+          {
+            "before": 3,
+            "ms": 3000
+          }
+        ],
+        "randomDraws": 0,
+        "assetRead": null
+      }
+    },
+    {
+      "id": "wavespeed-key-empty",
+      "result": {
+        "db": {
+          "sdProvider": "wavespeed",
+          "usePlainFetch": false,
+          "webUiUrl": "http://127.0.0.1:7860/",
+          "sdSteps": 30,
+          "sdCFG": 7,
+          "sdConfig": {
+            "width": 512,
+            "height": 512,
+            "sampler_name": "Euler a",
+            "script_name": "",
+            "denoising_strength": 0.7,
+            "enable_hr": false,
+            "hr_scale": 1.25,
+            "hr_upscaler": "Latent"
+          },
+          "openAIKey": "synthetic-openai-key",
+          "dallEQuality": "standard",
+          "stabilityModel": "sd3-large",
+          "stabllityStyle": "",
+          "falModel": "fal-ai/flux/dev",
+          "falLoraScale": 1,
+          "ImagenModel": "imagen-4.0-generate-001",
+          "ImagenImageSize": "1K",
+          "ImagenAspectRatio": "1:1",
+          "ImagenPersonGeneration": "allow_all",
+          "google": {
+            "accessToken": "synthetic-google-key",
+            "projectId": ""
+          },
+          "openaiCompatImage": {
+            "url": "https://images.example.test/v1/images/generations",
+            "key": "synthetic-compat-key",
+            "model": "synthetic-image-model",
+            "size": "1024x1024",
+            "quality": "auto"
+          },
+          "wavespeedImage": {
+            "key": "",
+            "model": "wavespeed-ai/flux-dev",
+            "loras": [],
+            "reference_mode": "",
+            "reference_image": "",
+            "reference_base64image": ""
+          }
+        },
+        "requests": [],
+        "outcome": {
+          "resolved": false
+        },
+        "alerts": [
+          {
+            "message": "Please enter wavespeed API key"
+          }
+        ],
+        "emotion": null,
+        "waits": [],
+        "randomDraws": 0,
+        "assetRead": null
+      }
+    },
+    {
+      "id": "wavespeed-key-number",
+      "result": {
+        "db": {
+          "sdProvider": "wavespeed",
+          "usePlainFetch": false,
+          "webUiUrl": "http://127.0.0.1:7860/",
+          "sdSteps": 30,
+          "sdCFG": 7,
+          "sdConfig": {
+            "width": 512,
+            "height": 512,
+            "sampler_name": "Euler a",
+            "script_name": "",
+            "denoising_strength": 0.7,
+            "enable_hr": false,
+            "hr_scale": 1.25,
+            "hr_upscaler": "Latent"
+          },
+          "openAIKey": "synthetic-openai-key",
+          "dallEQuality": "standard",
+          "stabilityModel": "sd3-large",
+          "stabllityStyle": "",
+          "falModel": "fal-ai/flux/dev",
+          "falLoraScale": 1,
+          "ImagenModel": "imagen-4.0-generate-001",
+          "ImagenImageSize": "1K",
+          "ImagenAspectRatio": "1:1",
+          "ImagenPersonGeneration": "allow_all",
+          "google": {
+            "accessToken": "synthetic-google-key",
+            "projectId": ""
+          },
+          "openaiCompatImage": {
+            "url": "https://images.example.test/v1/images/generations",
+            "key": "synthetic-compat-key",
+            "model": "synthetic-image-model",
+            "size": "1024x1024",
+            "quality": "auto"
+          },
+          "wavespeedImage": {
+            "key": 12345,
+            "model": "wavespeed-ai/flux-dev",
+            "loras": [],
+            "reference_mode": "",
+            "reference_image": "",
+            "reference_base64image": ""
+          }
+        },
+        "requests": [
+          {
+            "transport": "native",
+            "method": "POST",
+            "url": "https://api.wavespeed.ai/api/v3/wavespeed-ai/flux-dev",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ],
+              [
+                "Authorization",
+                "Bearer 12345"
+              ]
+            ],
+            "body": "{\"prompt\":\"a castle on a hill\",\"loras\":[]}"
+          },
+          {
+            "transport": "native",
+            "method": "GET",
+            "url": "https://api.wavespeed.ai/api/v3/predictions/synthetic-task-0001/result",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ],
+              [
+                "Authorization",
+                "Bearer 12345"
+              ]
+            ],
+            "body": null
+          },
+          {
+            "transport": "native",
+            "method": "GET",
+            "url": "https://cdn.wavespeed.example.test/outputs/synthetic-task-0001.png",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ],
+              [
+                "Authorization",
+                "Bearer 12345"
+              ]
+            ],
+            "body": null
+          }
+        ],
+        "outcome": {
+          "resolved": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNgYGD4DwABBAEAwS2OUAAAAABJRU5ErkJggg=="
+        },
+        "alerts": [],
+        "emotion": null,
+        "waits": [],
+        "randomDraws": 0,
+        "assetRead": null
+      }
+    },
+    {
+      "id": "wavespeed-reference-image",
+      "result": {
+        "db": {
+          "sdProvider": "wavespeed",
+          "usePlainFetch": false,
+          "webUiUrl": "http://127.0.0.1:7860/",
+          "sdSteps": 30,
+          "sdCFG": 7,
+          "sdConfig": {
+            "width": 512,
+            "height": 512,
+            "sampler_name": "Euler a",
+            "script_name": "",
+            "denoising_strength": 0.7,
+            "enable_hr": false,
+            "hr_scale": 1.25,
+            "hr_upscaler": "Latent"
+          },
+          "openAIKey": "synthetic-openai-key",
+          "dallEQuality": "standard",
+          "stabilityModel": "sd3-large",
+          "stabllityStyle": "",
+          "falModel": "fal-ai/flux/dev",
+          "falLoraScale": 1,
+          "ImagenModel": "imagen-4.0-generate-001",
+          "ImagenImageSize": "1K",
+          "ImagenAspectRatio": "1:1",
+          "ImagenPersonGeneration": "allow_all",
+          "google": {
+            "accessToken": "synthetic-google-key",
+            "projectId": ""
+          },
+          "openaiCompatImage": {
+            "url": "https://images.example.test/v1/images/generations",
+            "key": "synthetic-compat-key",
+            "model": "synthetic-image-model",
+            "size": "1024x1024",
+            "quality": "auto"
+          },
+          "wavespeedImage": {
+            "key": "synthetic-wavespeed-key",
+            "model": "wavespeed-ai/flux-dev",
+            "loras": [],
+            "reference_mode": "image",
+            "reference_image": "",
+            "reference_base64image": "QUJD"
+          }
+        },
+        "requests": [
+          {
+            "transport": "native",
+            "method": "POST",
+            "url": "https://api.wavespeed.ai/api/v3/wavespeed-ai/flux-dev",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ],
+              [
+                "Authorization",
+                "Bearer synthetic-wavespeed-key"
+              ]
+            ],
+            "body": "{\"prompt\":\"a castle on a hill\",\"images\":[\"QUJD\"],\"loras\":[]}"
+          },
+          {
+            "transport": "native",
+            "method": "GET",
+            "url": "https://api.wavespeed.ai/api/v3/predictions/synthetic-task-0001/result",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ],
+              [
+                "Authorization",
+                "Bearer synthetic-wavespeed-key"
+              ]
+            ],
+            "body": null
+          },
+          {
+            "transport": "native",
+            "method": "GET",
+            "url": "https://cdn.wavespeed.example.test/outputs/synthetic-task-0001.png",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ],
+              [
+                "Authorization",
+                "Bearer synthetic-wavespeed-key"
+              ]
+            ],
+            "body": null
+          }
+        ],
+        "outcome": {
+          "resolved": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNgYGD4DwABBAEAwS2OUAAAAABJRU5ErkJggg=="
+        },
+        "alerts": [],
+        "emotion": null,
+        "waits": [],
+        "randomDraws": 0,
+        "assetRead": null
+      }
+    },
+    {
+      "id": "wavespeed-reference-image-empty",
+      "result": {
+        "db": {
+          "sdProvider": "wavespeed",
+          "usePlainFetch": false,
+          "webUiUrl": "http://127.0.0.1:7860/",
+          "sdSteps": 30,
+          "sdCFG": 7,
+          "sdConfig": {
+            "width": 512,
+            "height": 512,
+            "sampler_name": "Euler a",
+            "script_name": "",
+            "denoising_strength": 0.7,
+            "enable_hr": false,
+            "hr_scale": 1.25,
+            "hr_upscaler": "Latent"
+          },
+          "openAIKey": "synthetic-openai-key",
+          "dallEQuality": "standard",
+          "stabilityModel": "sd3-large",
+          "stabllityStyle": "",
+          "falModel": "fal-ai/flux/dev",
+          "falLoraScale": 1,
+          "ImagenModel": "imagen-4.0-generate-001",
+          "ImagenImageSize": "1K",
+          "ImagenAspectRatio": "1:1",
+          "ImagenPersonGeneration": "allow_all",
+          "google": {
+            "accessToken": "synthetic-google-key",
+            "projectId": ""
+          },
+          "openaiCompatImage": {
+            "url": "https://images.example.test/v1/images/generations",
+            "key": "synthetic-compat-key",
+            "model": "synthetic-image-model",
+            "size": "1024x1024",
+            "quality": "auto"
+          },
+          "wavespeedImage": {
+            "key": "synthetic-wavespeed-key",
+            "model": "wavespeed-ai/flux-dev",
+            "loras": [],
+            "reference_mode": "image",
+            "reference_image": "",
+            "reference_base64image": ""
+          }
+        },
+        "requests": [
+          {
+            "transport": "native",
+            "method": "POST",
+            "url": "https://api.wavespeed.ai/api/v3/wavespeed-ai/flux-dev",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ],
+              [
+                "Authorization",
+                "Bearer synthetic-wavespeed-key"
+              ]
+            ],
+            "body": "{\"prompt\":\"a castle on a hill\",\"loras\":[]}"
+          },
+          {
+            "transport": "native",
+            "method": "GET",
+            "url": "https://api.wavespeed.ai/api/v3/predictions/synthetic-task-0001/result",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ],
+              [
+                "Authorization",
+                "Bearer synthetic-wavespeed-key"
+              ]
+            ],
+            "body": null
+          },
+          {
+            "transport": "native",
+            "method": "GET",
+            "url": "https://cdn.wavespeed.example.test/outputs/synthetic-task-0001.png",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ],
+              [
+                "Authorization",
+                "Bearer synthetic-wavespeed-key"
+              ]
+            ],
+            "body": null
+          }
+        ],
+        "outcome": {
+          "resolved": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNgYGD4DwABBAEAwS2OUAAAAABJRU5ErkJggg=="
+        },
+        "alerts": [],
+        "emotion": null,
+        "waits": [],
+        "randomDraws": 0,
+        "assetRead": null
+      }
+    },
+    {
+      "id": "wavespeed-reference-character",
+      "result": {
+        "db": {
+          "sdProvider": "wavespeed",
+          "usePlainFetch": false,
+          "webUiUrl": "http://127.0.0.1:7860/",
+          "sdSteps": 30,
+          "sdCFG": 7,
+          "sdConfig": {
+            "width": 512,
+            "height": 512,
+            "sampler_name": "Euler a",
+            "script_name": "",
+            "denoising_strength": 0.7,
+            "enable_hr": false,
+            "hr_scale": 1.25,
+            "hr_upscaler": "Latent"
+          },
+          "openAIKey": "synthetic-openai-key",
+          "dallEQuality": "standard",
+          "stabilityModel": "sd3-large",
+          "stabllityStyle": "",
+          "falModel": "fal-ai/flux/dev",
+          "falLoraScale": 1,
+          "ImagenModel": "imagen-4.0-generate-001",
+          "ImagenImageSize": "1K",
+          "ImagenAspectRatio": "1:1",
+          "ImagenPersonGeneration": "allow_all",
+          "google": {
+            "accessToken": "synthetic-google-key",
+            "projectId": ""
+          },
+          "openaiCompatImage": {
+            "url": "https://images.example.test/v1/images/generations",
+            "key": "synthetic-compat-key",
+            "model": "synthetic-image-model",
+            "size": "1024x1024",
+            "quality": "auto"
+          },
+          "wavespeedImage": {
+            "key": "synthetic-wavespeed-key",
+            "model": "wavespeed-ai/flux-dev",
+            "loras": [],
+            "reference_mode": "character",
+            "reference_image": "",
+            "reference_base64image": ""
+          }
+        },
+        "requests": [
+          {
+            "transport": "native",
+            "method": "POST",
+            "url": "https://api.wavespeed.ai/api/v3/wavespeed-ai/flux-dev",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ],
+              [
+                "Authorization",
+                "Bearer synthetic-wavespeed-key"
+              ]
+            ],
+            "body": "{\"prompt\":\"a castle on a hill\",\"images\":[\"iVBORw0KGgo=\"],\"loras\":[]}"
+          },
+          {
+            "transport": "native",
+            "method": "GET",
+            "url": "https://api.wavespeed.ai/api/v3/predictions/synthetic-task-0001/result",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ],
+              [
+                "Authorization",
+                "Bearer synthetic-wavespeed-key"
+              ]
+            ],
+            "body": null
+          },
+          {
+            "transport": "native",
+            "method": "GET",
+            "url": "https://cdn.wavespeed.example.test/outputs/synthetic-task-0001.png",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ],
+              [
+                "Authorization",
+                "Bearer synthetic-wavespeed-key"
+              ]
+            ],
+            "body": null
+          }
+        ],
+        "outcome": {
+          "resolved": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNgYGD4DwABBAEAwS2OUAAAAABJRU5ErkJggg=="
+        },
+        "alerts": [],
+        "emotion": null,
+        "waits": [],
+        "randomDraws": 0,
+        "assetRead": "synthetic/character.png"
+      }
+    },
+    {
+      "id": "wavespeed-reference-character-missing",
+      "result": {
+        "db": {
+          "sdProvider": "wavespeed",
+          "usePlainFetch": false,
+          "webUiUrl": "http://127.0.0.1:7860/",
+          "sdSteps": 30,
+          "sdCFG": 7,
+          "sdConfig": {
+            "width": 512,
+            "height": 512,
+            "sampler_name": "Euler a",
+            "script_name": "",
+            "denoising_strength": 0.7,
+            "enable_hr": false,
+            "hr_scale": 1.25,
+            "hr_upscaler": "Latent"
+          },
+          "openAIKey": "synthetic-openai-key",
+          "dallEQuality": "standard",
+          "stabilityModel": "sd3-large",
+          "stabllityStyle": "",
+          "falModel": "fal-ai/flux/dev",
+          "falLoraScale": 1,
+          "ImagenModel": "imagen-4.0-generate-001",
+          "ImagenImageSize": "1K",
+          "ImagenAspectRatio": "1:1",
+          "ImagenPersonGeneration": "allow_all",
+          "google": {
+            "accessToken": "synthetic-google-key",
+            "projectId": ""
+          },
+          "openaiCompatImage": {
+            "url": "https://images.example.test/v1/images/generations",
+            "key": "synthetic-compat-key",
+            "model": "synthetic-image-model",
+            "size": "1024x1024",
+            "quality": "auto"
+          },
+          "wavespeedImage": {
+            "key": "synthetic-wavespeed-key",
+            "model": "wavespeed-ai/flux-dev",
+            "loras": [],
+            "reference_mode": "character",
+            "reference_image": "",
+            "reference_base64image": ""
+          }
+        },
+        "requests": [
+          {
+            "transport": "native",
+            "method": "POST",
+            "url": "https://api.wavespeed.ai/api/v3/wavespeed-ai/flux-dev",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ],
+              [
+                "Authorization",
+                "Bearer synthetic-wavespeed-key"
+              ]
+            ],
+            "body": "{\"prompt\":\"a castle on a hill\",\"loras\":[]}"
+          },
+          {
+            "transport": "native",
+            "method": "GET",
+            "url": "https://api.wavespeed.ai/api/v3/predictions/synthetic-task-0001/result",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ],
+              [
+                "Authorization",
+                "Bearer synthetic-wavespeed-key"
+              ]
+            ],
+            "body": null
+          },
+          {
+            "transport": "native",
+            "method": "GET",
+            "url": "https://cdn.wavespeed.example.test/outputs/synthetic-task-0001.png",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ],
+              [
+                "Authorization",
+                "Bearer synthetic-wavespeed-key"
+              ]
+            ],
+            "body": null
+          }
+        ],
+        "outcome": {
+          "resolved": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNgYGD4DwABBAEAwS2OUAAAAABJRU5ErkJggg=="
+        },
+        "alerts": [],
+        "emotion": null,
+        "waits": [],
+        "randomDraws": 0,
+        "assetRead": "synthetic/character.png"
+      }
+    },
+    {
+      "id": "wavespeed-reference-character-empty",
+      "result": {
+        "db": {
+          "sdProvider": "wavespeed",
+          "usePlainFetch": false,
+          "webUiUrl": "http://127.0.0.1:7860/",
+          "sdSteps": 30,
+          "sdCFG": 7,
+          "sdConfig": {
+            "width": 512,
+            "height": 512,
+            "sampler_name": "Euler a",
+            "script_name": "",
+            "denoising_strength": 0.7,
+            "enable_hr": false,
+            "hr_scale": 1.25,
+            "hr_upscaler": "Latent"
+          },
+          "openAIKey": "synthetic-openai-key",
+          "dallEQuality": "standard",
+          "stabilityModel": "sd3-large",
+          "stabllityStyle": "",
+          "falModel": "fal-ai/flux/dev",
+          "falLoraScale": 1,
+          "ImagenModel": "imagen-4.0-generate-001",
+          "ImagenImageSize": "1K",
+          "ImagenAspectRatio": "1:1",
+          "ImagenPersonGeneration": "allow_all",
+          "google": {
+            "accessToken": "synthetic-google-key",
+            "projectId": ""
+          },
+          "openaiCompatImage": {
+            "url": "https://images.example.test/v1/images/generations",
+            "key": "synthetic-compat-key",
+            "model": "synthetic-image-model",
+            "size": "1024x1024",
+            "quality": "auto"
+          },
+          "wavespeedImage": {
+            "key": "synthetic-wavespeed-key",
+            "model": "wavespeed-ai/flux-dev",
+            "loras": [],
+            "reference_mode": "character",
+            "reference_image": "",
+            "reference_base64image": ""
+          }
+        },
+        "requests": [
+          {
+            "transport": "native",
+            "method": "POST",
+            "url": "https://api.wavespeed.ai/api/v3/wavespeed-ai/flux-dev",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ],
+              [
+                "Authorization",
+                "Bearer synthetic-wavespeed-key"
+              ]
+            ],
+            "body": "{\"prompt\":\"a castle on a hill\",\"loras\":[]}"
+          },
+          {
+            "transport": "native",
+            "method": "GET",
+            "url": "https://api.wavespeed.ai/api/v3/predictions/synthetic-task-0001/result",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ],
+              [
+                "Authorization",
+                "Bearer synthetic-wavespeed-key"
+              ]
+            ],
+            "body": null
+          },
+          {
+            "transport": "native",
+            "method": "GET",
+            "url": "https://cdn.wavespeed.example.test/outputs/synthetic-task-0001.png",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ],
+              [
+                "Authorization",
+                "Bearer synthetic-wavespeed-key"
+              ]
+            ],
+            "body": null
+          }
+        ],
+        "outcome": {
+          "resolved": ""
+        },
+        "alerts": [],
+        "emotion": [
+          [
+            "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNgYGD4DwABBAEAwS2OUAAAAABJRU5ErkJggg==",
+            "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNgYGD4DwABBAEAwS2OUAAAAABJRU5ErkJggg==",
+            1767225600000
+          ]
+        ],
+        "waits": [],
+        "randomDraws": 0,
+        "assetRead": "synthetic/character.png"
+      }
+    },
+    {
+      "id": "wavespeed-reference-character-throws",
+      "result": {
+        "db": {
+          "sdProvider": "wavespeed",
+          "usePlainFetch": false,
+          "webUiUrl": "http://127.0.0.1:7860/",
+          "sdSteps": 30,
+          "sdCFG": 7,
+          "sdConfig": {
+            "width": 512,
+            "height": 512,
+            "sampler_name": "Euler a",
+            "script_name": "",
+            "denoising_strength": 0.7,
+            "enable_hr": false,
+            "hr_scale": 1.25,
+            "hr_upscaler": "Latent"
+          },
+          "openAIKey": "synthetic-openai-key",
+          "dallEQuality": "standard",
+          "stabilityModel": "sd3-large",
+          "stabllityStyle": "",
+          "falModel": "fal-ai/flux/dev",
+          "falLoraScale": 1,
+          "ImagenModel": "imagen-4.0-generate-001",
+          "ImagenImageSize": "1K",
+          "ImagenAspectRatio": "1:1",
+          "ImagenPersonGeneration": "allow_all",
+          "google": {
+            "accessToken": "synthetic-google-key",
+            "projectId": ""
+          },
+          "openaiCompatImage": {
+            "url": "https://images.example.test/v1/images/generations",
+            "key": "synthetic-compat-key",
+            "model": "synthetic-image-model",
+            "size": "1024x1024",
+            "quality": "auto"
+          },
+          "wavespeedImage": {
+            "key": "synthetic-wavespeed-key",
+            "model": "wavespeed-ai/flux-dev",
+            "loras": [],
+            "reference_mode": "character",
+            "reference_image": "",
+            "reference_base64image": ""
+          }
+        },
+        "requests": [],
+        "outcome": {
+          "rejected": "synthetic read failure"
+        },
+        "alerts": [],
+        "emotion": null,
+        "waits": [],
+        "randomDraws": 0,
+        "assetRead": "synthetic/character.png"
+      }
+    },
+    {
+      "id": "wavespeed-reference-character-undefined",
+      "result": {
+        "db": {
+          "sdProvider": "wavespeed",
+          "usePlainFetch": false,
+          "webUiUrl": "http://127.0.0.1:7860/",
+          "sdSteps": 30,
+          "sdCFG": 7,
+          "sdConfig": {
+            "width": 512,
+            "height": 512,
+            "sampler_name": "Euler a",
+            "script_name": "",
+            "denoising_strength": 0.7,
+            "enable_hr": false,
+            "hr_scale": 1.25,
+            "hr_upscaler": "Latent"
+          },
+          "openAIKey": "synthetic-openai-key",
+          "dallEQuality": "standard",
+          "stabilityModel": "sd3-large",
+          "stabllityStyle": "",
+          "falModel": "fal-ai/flux/dev",
+          "falLoraScale": 1,
+          "ImagenModel": "imagen-4.0-generate-001",
+          "ImagenImageSize": "1K",
+          "ImagenAspectRatio": "1:1",
+          "ImagenPersonGeneration": "allow_all",
+          "google": {
+            "accessToken": "synthetic-google-key",
+            "projectId": ""
+          },
+          "openaiCompatImage": {
+            "url": "https://images.example.test/v1/images/generations",
+            "key": "synthetic-compat-key",
+            "model": "synthetic-image-model",
+            "size": "1024x1024",
+            "quality": "auto"
+          },
+          "wavespeedImage": {
+            "key": "synthetic-wavespeed-key",
+            "model": "wavespeed-ai/flux-dev",
+            "loras": [],
+            "reference_mode": "character",
+            "reference_image": "",
+            "reference_base64image": ""
+          }
+        },
+        "requests": [],
+        "outcome": {
+          "rejected": "TypeError: Cannot read properties of undefined (reading 'startsWith')"
+        },
+        "alerts": [],
+        "emotion": null,
+        "waits": [],
+        "randomDraws": 0,
+        "assetRead": null
+      }
+    },
+    {
+      "id": "wavespeed-loras",
+      "result": {
+        "db": {
+          "sdProvider": "wavespeed",
+          "usePlainFetch": false,
+          "webUiUrl": "http://127.0.0.1:7860/",
+          "sdSteps": 30,
+          "sdCFG": 7,
+          "sdConfig": {
+            "width": 512,
+            "height": 512,
+            "sampler_name": "Euler a",
+            "script_name": "",
+            "denoising_strength": 0.7,
+            "enable_hr": false,
+            "hr_scale": 1.25,
+            "hr_upscaler": "Latent"
+          },
+          "openAIKey": "synthetic-openai-key",
+          "dallEQuality": "standard",
+          "stabilityModel": "sd3-large",
+          "stabllityStyle": "",
+          "falModel": "fal-ai/flux/dev",
+          "falLoraScale": 1,
+          "ImagenModel": "imagen-4.0-generate-001",
+          "ImagenImageSize": "1K",
+          "ImagenAspectRatio": "1:1",
+          "ImagenPersonGeneration": "allow_all",
+          "google": {
+            "accessToken": "synthetic-google-key",
+            "projectId": ""
+          },
+          "openaiCompatImage": {
+            "url": "https://images.example.test/v1/images/generations",
+            "key": "synthetic-compat-key",
+            "model": "synthetic-image-model",
+            "size": "1024x1024",
+            "quality": "auto"
+          },
+          "wavespeedImage": {
+            "key": "synthetic-wavespeed-key",
+            "model": "wavespeed-ai/flux-dev",
+            "loras": [
+              {
+                "path": "a.safetensors",
+                "scale": 0.7
+              },
+              {
+                "path": "  ",
+                "scale": 1
+              },
+              {
+                "path": "b",
+                "scale": "2"
+              },
+              null,
+              {
+                "path": ""
+              },
+              "x",
+              {
+                "path": " c "
+              }
+            ],
+            "reference_mode": "",
+            "reference_image": "",
+            "reference_base64image": ""
+          }
+        },
+        "requests": [
+          {
+            "transport": "native",
+            "method": "POST",
+            "url": "https://api.wavespeed.ai/api/v3/wavespeed-ai/flux-dev",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ],
+              [
+                "Authorization",
+                "Bearer synthetic-wavespeed-key"
+              ]
+            ],
+            "body": "{\"prompt\":\"a castle on a hill\",\"loras\":[{\"path\":\"a.safetensors\",\"scale\":0.7},{\"path\":\"b\",\"scale\":1},{\"path\":\" c \",\"scale\":1}]}"
+          },
+          {
+            "transport": "native",
+            "method": "GET",
+            "url": "https://api.wavespeed.ai/api/v3/predictions/synthetic-task-0001/result",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ],
+              [
+                "Authorization",
+                "Bearer synthetic-wavespeed-key"
+              ]
+            ],
+            "body": null
+          },
+          {
+            "transport": "native",
+            "method": "GET",
+            "url": "https://cdn.wavespeed.example.test/outputs/synthetic-task-0001.png",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ],
+              [
+                "Authorization",
+                "Bearer synthetic-wavespeed-key"
+              ]
+            ],
+            "body": null
+          }
+        ],
+        "outcome": {
+          "resolved": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNgYGD4DwABBAEAwS2OUAAAAABJRU5ErkJggg=="
+        },
+        "alerts": [],
+        "emotion": null,
+        "waits": [],
+        "randomDraws": 0,
+        "assetRead": null
+      }
+    },
+    {
+      "id": "wavespeed-loras-not-array",
+      "result": {
+        "db": {
+          "sdProvider": "wavespeed",
+          "usePlainFetch": false,
+          "webUiUrl": "http://127.0.0.1:7860/",
+          "sdSteps": 30,
+          "sdCFG": 7,
+          "sdConfig": {
+            "width": 512,
+            "height": 512,
+            "sampler_name": "Euler a",
+            "script_name": "",
+            "denoising_strength": 0.7,
+            "enable_hr": false,
+            "hr_scale": 1.25,
+            "hr_upscaler": "Latent"
+          },
+          "openAIKey": "synthetic-openai-key",
+          "dallEQuality": "standard",
+          "stabilityModel": "sd3-large",
+          "stabllityStyle": "",
+          "falModel": "fal-ai/flux/dev",
+          "falLoraScale": 1,
+          "ImagenModel": "imagen-4.0-generate-001",
+          "ImagenImageSize": "1K",
+          "ImagenAspectRatio": "1:1",
+          "ImagenPersonGeneration": "allow_all",
+          "google": {
+            "accessToken": "synthetic-google-key",
+            "projectId": ""
+          },
+          "openaiCompatImage": {
+            "url": "https://images.example.test/v1/images/generations",
+            "key": "synthetic-compat-key",
+            "model": "synthetic-image-model",
+            "size": "1024x1024",
+            "quality": "auto"
+          },
+          "wavespeedImage": {
+            "key": "synthetic-wavespeed-key",
+            "model": "wavespeed-ai/flux-dev",
+            "loras": {
+              "path": "a"
+            },
+            "reference_mode": "",
+            "reference_image": "",
+            "reference_base64image": ""
+          }
+        },
+        "requests": [
+          {
+            "transport": "native",
+            "method": "POST",
+            "url": "https://api.wavespeed.ai/api/v3/wavespeed-ai/flux-dev",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ],
+              [
+                "Authorization",
+                "Bearer synthetic-wavespeed-key"
+              ]
+            ],
+            "body": "{\"prompt\":\"a castle on a hill\"}"
+          },
+          {
+            "transport": "native",
+            "method": "GET",
+            "url": "https://api.wavespeed.ai/api/v3/predictions/synthetic-task-0001/result",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ],
+              [
+                "Authorization",
+                "Bearer synthetic-wavespeed-key"
+              ]
+            ],
+            "body": null
+          },
+          {
+            "transport": "native",
+            "method": "GET",
+            "url": "https://cdn.wavespeed.example.test/outputs/synthetic-task-0001.png",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ],
+              [
+                "Authorization",
+                "Bearer synthetic-wavespeed-key"
+              ]
+            ],
+            "body": null
+          }
+        ],
+        "outcome": {
+          "resolved": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNgYGD4DwABBAEAwS2OUAAAAABJRU5ErkJggg=="
+        },
+        "alerts": [],
+        "emotion": null,
+        "waits": [],
+        "randomDraws": 0,
+        "assetRead": null
+      }
+    },
+    {
+      "id": "wavespeed-lora-path-number",
+      "result": {
+        "db": {
+          "sdProvider": "wavespeed",
+          "usePlainFetch": false,
+          "webUiUrl": "http://127.0.0.1:7860/",
+          "sdSteps": 30,
+          "sdCFG": 7,
+          "sdConfig": {
+            "width": 512,
+            "height": 512,
+            "sampler_name": "Euler a",
+            "script_name": "",
+            "denoising_strength": 0.7,
+            "enable_hr": false,
+            "hr_scale": 1.25,
+            "hr_upscaler": "Latent"
+          },
+          "openAIKey": "synthetic-openai-key",
+          "dallEQuality": "standard",
+          "stabilityModel": "sd3-large",
+          "stabllityStyle": "",
+          "falModel": "fal-ai/flux/dev",
+          "falLoraScale": 1,
+          "ImagenModel": "imagen-4.0-generate-001",
+          "ImagenImageSize": "1K",
+          "ImagenAspectRatio": "1:1",
+          "ImagenPersonGeneration": "allow_all",
+          "google": {
+            "accessToken": "synthetic-google-key",
+            "projectId": ""
+          },
+          "openaiCompatImage": {
+            "url": "https://images.example.test/v1/images/generations",
+            "key": "synthetic-compat-key",
+            "model": "synthetic-image-model",
+            "size": "1024x1024",
+            "quality": "auto"
+          },
+          "wavespeedImage": {
+            "key": "synthetic-wavespeed-key",
+            "model": "wavespeed-ai/flux-dev",
+            "loras": [
+              {
+                "path": 5
+              }
+            ],
+            "reference_mode": "",
+            "reference_image": "",
+            "reference_base64image": ""
+          }
+        },
+        "requests": [],
+        "outcome": {
+          "rejected": "TypeError: lora.path.trim is not a function"
+        },
+        "alerts": [],
+        "emotion": null,
+        "waits": [],
+        "randomDraws": 0,
+        "assetRead": null
+      }
+    },
+    {
+      "id": "wavespeed-model-encoding",
+      "result": {
+        "db": {
+          "sdProvider": "wavespeed",
+          "usePlainFetch": false,
+          "webUiUrl": "http://127.0.0.1:7860/",
+          "sdSteps": 30,
+          "sdCFG": 7,
+          "sdConfig": {
+            "width": 512,
+            "height": 512,
+            "sampler_name": "Euler a",
+            "script_name": "",
+            "denoising_strength": 0.7,
+            "enable_hr": false,
+            "hr_scale": 1.25,
+            "hr_upscaler": "Latent"
+          },
+          "openAIKey": "synthetic-openai-key",
+          "dallEQuality": "standard",
+          "stabilityModel": "sd3-large",
+          "stabllityStyle": "",
+          "falModel": "fal-ai/flux/dev",
+          "falLoraScale": 1,
+          "ImagenModel": "imagen-4.0-generate-001",
+          "ImagenImageSize": "1K",
+          "ImagenAspectRatio": "1:1",
+          "ImagenPersonGeneration": "allow_all",
+          "google": {
+            "accessToken": "synthetic-google-key",
+            "projectId": ""
+          },
+          "openaiCompatImage": {
+            "url": "https://images.example.test/v1/images/generations",
+            "key": "synthetic-compat-key",
+            "model": "synthetic-image-model",
+            "size": "1024x1024",
+            "quality": "auto"
+          },
+          "wavespeedImage": {
+            "key": "synthetic-wavespeed-key",
+            "model": "vendor/some model?x=1",
+            "loras": [],
+            "reference_mode": "",
+            "reference_image": "",
+            "reference_base64image": ""
+          }
+        },
+        "requests": [
+          {
+            "transport": "native",
+            "method": "POST",
+            "url": "https://api.wavespeed.ai/api/v3/vendor/some%20model?x=1",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ],
+              [
+                "Authorization",
+                "Bearer synthetic-wavespeed-key"
+              ]
+            ],
+            "body": "{\"prompt\":\"a castle on a hill\",\"loras\":[]}"
+          },
+          {
+            "transport": "native",
+            "method": "GET",
+            "url": "https://api.wavespeed.ai/api/v3/predictions/synthetic-task-0001/result",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ],
+              [
+                "Authorization",
+                "Bearer synthetic-wavespeed-key"
+              ]
+            ],
+            "body": null
+          },
+          {
+            "transport": "native",
+            "method": "GET",
+            "url": "https://cdn.wavespeed.example.test/outputs/synthetic-task-0001.png",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ],
+              [
+                "Authorization",
+                "Bearer synthetic-wavespeed-key"
+              ]
+            ],
+            "body": null
+          }
+        ],
+        "outcome": {
+          "resolved": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNgYGD4DwABBAEAwS2OUAAAAABJRU5ErkJggg=="
+        },
+        "alerts": [],
+        "emotion": null,
+        "waits": [],
+        "randomDraws": 0,
+        "assetRead": null
+      }
+    },
+    {
+      "id": "wavespeed-plain-fetch",
+      "result": {
+        "db": {
+          "sdProvider": "wavespeed",
+          "usePlainFetch": true,
+          "webUiUrl": "http://127.0.0.1:7860/",
+          "sdSteps": 30,
+          "sdCFG": 7,
+          "sdConfig": {
+            "width": 512,
+            "height": 512,
+            "sampler_name": "Euler a",
+            "script_name": "",
+            "denoising_strength": 0.7,
+            "enable_hr": false,
+            "hr_scale": 1.25,
+            "hr_upscaler": "Latent"
+          },
+          "openAIKey": "synthetic-openai-key",
+          "dallEQuality": "standard",
+          "stabilityModel": "sd3-large",
+          "stabllityStyle": "",
+          "falModel": "fal-ai/flux/dev",
+          "falLoraScale": 1,
+          "ImagenModel": "imagen-4.0-generate-001",
+          "ImagenImageSize": "1K",
+          "ImagenAspectRatio": "1:1",
+          "ImagenPersonGeneration": "allow_all",
+          "google": {
+            "accessToken": "synthetic-google-key",
+            "projectId": ""
+          },
+          "openaiCompatImage": {
+            "url": "https://images.example.test/v1/images/generations",
+            "key": "synthetic-compat-key",
+            "model": "synthetic-image-model",
+            "size": "1024x1024",
+            "quality": "auto"
+          },
+          "wavespeedImage": {
+            "key": "synthetic-wavespeed-key",
+            "model": "wavespeed-ai/flux-dev",
+            "loras": [],
+            "reference_mode": "",
+            "reference_image": "",
+            "reference_base64image": ""
+          }
+        },
+        "requests": [
+          {
+            "transport": "webview",
+            "method": "POST",
+            "url": "https://api.wavespeed.ai/api/v3/wavespeed-ai/flux-dev",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ],
+              [
+                "Authorization",
+                "Bearer synthetic-wavespeed-key"
+              ]
+            ],
+            "body": "{\"prompt\":\"a castle on a hill\",\"loras\":[]}"
+          },
+          {
+            "transport": "webview",
+            "method": "GET",
+            "url": "https://api.wavespeed.ai/api/v3/predictions/synthetic-task-0001/result",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ],
+              [
+                "Authorization",
+                "Bearer synthetic-wavespeed-key"
+              ]
+            ],
+            "body": null
+          },
+          {
+            "transport": "webview",
+            "method": "GET",
+            "url": "https://cdn.wavespeed.example.test/outputs/synthetic-task-0001.png",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ],
+              [
+                "Authorization",
+                "Bearer synthetic-wavespeed-key"
+              ]
+            ],
+            "body": null
+          }
+        ],
+        "outcome": {
+          "resolved": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNgYGD4DwABBAEAwS2OUAAAAABJRU5ErkJggg=="
+        },
+        "alerts": [],
+        "emotion": null,
+        "waits": [],
+        "randomDraws": 0,
+        "assetRead": null
+      }
+    },
+    {
+      "id": "wavespeed-submit-http-error",
+      "result": {
+        "db": {
+          "sdProvider": "wavespeed",
+          "usePlainFetch": false,
+          "webUiUrl": "http://127.0.0.1:7860/",
+          "sdSteps": 30,
+          "sdCFG": 7,
+          "sdConfig": {
+            "width": 512,
+            "height": 512,
+            "sampler_name": "Euler a",
+            "script_name": "",
+            "denoising_strength": 0.7,
+            "enable_hr": false,
+            "hr_scale": 1.25,
+            "hr_upscaler": "Latent"
+          },
+          "openAIKey": "synthetic-openai-key",
+          "dallEQuality": "standard",
+          "stabilityModel": "sd3-large",
+          "stabllityStyle": "",
+          "falModel": "fal-ai/flux/dev",
+          "falLoraScale": 1,
+          "ImagenModel": "imagen-4.0-generate-001",
+          "ImagenImageSize": "1K",
+          "ImagenAspectRatio": "1:1",
+          "ImagenPersonGeneration": "allow_all",
+          "google": {
+            "accessToken": "synthetic-google-key",
+            "projectId": ""
+          },
+          "openaiCompatImage": {
+            "url": "https://images.example.test/v1/images/generations",
+            "key": "synthetic-compat-key",
+            "model": "synthetic-image-model",
+            "size": "1024x1024",
+            "quality": "auto"
+          },
+          "wavespeedImage": {
+            "key": "synthetic-wavespeed-key",
+            "model": "wavespeed-ai/flux-dev",
+            "loras": [],
+            "reference_mode": "",
+            "reference_image": "",
+            "reference_base64image": ""
+          }
+        },
+        "requests": [
+          {
+            "transport": "native",
+            "method": "POST",
+            "url": "https://api.wavespeed.ai/api/v3/wavespeed-ai/flux-dev",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ],
+              [
+                "Authorization",
+                "Bearer synthetic-wavespeed-key"
+              ]
+            ],
+            "body": "{\"prompt\":\"a castle on a hill\",\"loras\":[]}"
+          }
+        ],
+        "outcome": {
+          "resolved": false
+        },
+        "alerts": [
+          {
+            "message": "Submit task failed 400: [object Object]"
+          }
+        ],
+        "emotion": null,
+        "waits": [],
+        "randomDraws": 0,
+        "assetRead": null
+      }
+    },
+    {
+      "id": "wavespeed-submit-not-json",
+      "result": {
+        "db": {
+          "sdProvider": "wavespeed",
+          "usePlainFetch": false,
+          "webUiUrl": "http://127.0.0.1:7860/",
+          "sdSteps": 30,
+          "sdCFG": 7,
+          "sdConfig": {
+            "width": 512,
+            "height": 512,
+            "sampler_name": "Euler a",
+            "script_name": "",
+            "denoising_strength": 0.7,
+            "enable_hr": false,
+            "hr_scale": 1.25,
+            "hr_upscaler": "Latent"
+          },
+          "openAIKey": "synthetic-openai-key",
+          "dallEQuality": "standard",
+          "stabilityModel": "sd3-large",
+          "stabllityStyle": "",
+          "falModel": "fal-ai/flux/dev",
+          "falLoraScale": 1,
+          "ImagenModel": "imagen-4.0-generate-001",
+          "ImagenImageSize": "1K",
+          "ImagenAspectRatio": "1:1",
+          "ImagenPersonGeneration": "allow_all",
+          "google": {
+            "accessToken": "synthetic-google-key",
+            "projectId": ""
+          },
+          "openaiCompatImage": {
+            "url": "https://images.example.test/v1/images/generations",
+            "key": "synthetic-compat-key",
+            "model": "synthetic-image-model",
+            "size": "1024x1024",
+            "quality": "auto"
+          },
+          "wavespeedImage": {
+            "key": "synthetic-wavespeed-key",
+            "model": "wavespeed-ai/flux-dev",
+            "loras": [],
+            "reference_mode": "",
+            "reference_image": "",
+            "reference_base64image": ""
+          }
+        },
+        "requests": [
+          {
+            "transport": "native",
+            "method": "POST",
+            "url": "https://api.wavespeed.ai/api/v3/wavespeed-ai/flux-dev",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ],
+              [
+                "Authorization",
+                "Bearer synthetic-wavespeed-key"
+              ]
+            ],
+            "body": "{\"prompt\":\"a castle on a hill\",\"loras\":[]}"
+          }
+        ],
+        "outcome": {
+          "resolved": false
+        },
+        "alerts": [
+          {
+            "message": "Submit task failed 400: SyntaxError: Unexpected token 'B', \"Bad Gateway\" is not valid JSON"
+          }
+        ],
+        "emotion": null,
+        "waits": [],
+        "randomDraws": 0,
+        "assetRead": null
+      }
+    },
+    {
+      "id": "wavespeed-submit-transport-error",
+      "result": {
+        "db": {
+          "sdProvider": "wavespeed",
+          "usePlainFetch": false,
+          "webUiUrl": "http://127.0.0.1:7860/",
+          "sdSteps": 30,
+          "sdCFG": 7,
+          "sdConfig": {
+            "width": 512,
+            "height": 512,
+            "sampler_name": "Euler a",
+            "script_name": "",
+            "denoising_strength": 0.7,
+            "enable_hr": false,
+            "hr_scale": 1.25,
+            "hr_upscaler": "Latent"
+          },
+          "openAIKey": "synthetic-openai-key",
+          "dallEQuality": "standard",
+          "stabilityModel": "sd3-large",
+          "stabllityStyle": "",
+          "falModel": "fal-ai/flux/dev",
+          "falLoraScale": 1,
+          "ImagenModel": "imagen-4.0-generate-001",
+          "ImagenImageSize": "1K",
+          "ImagenAspectRatio": "1:1",
+          "ImagenPersonGeneration": "allow_all",
+          "google": {
+            "accessToken": "synthetic-google-key",
+            "projectId": ""
+          },
+          "openaiCompatImage": {
+            "url": "https://images.example.test/v1/images/generations",
+            "key": "synthetic-compat-key",
+            "model": "synthetic-image-model",
+            "size": "1024x1024",
+            "quality": "auto"
+          },
+          "wavespeedImage": {
+            "key": "synthetic-wavespeed-key",
+            "model": "wavespeed-ai/flux-dev",
+            "loras": [],
+            "reference_mode": "",
+            "reference_image": "",
+            "reference_base64image": ""
+          }
+        },
+        "requests": [
+          {
+            "transport": "native",
+            "method": "POST",
+            "url": "https://api.wavespeed.ai/api/v3/wavespeed-ai/flux-dev",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ],
+              [
+                "Authorization",
+                "Bearer synthetic-wavespeed-key"
+              ]
+            ],
+            "body": "{\"prompt\":\"a castle on a hill\",\"loras\":[]}"
+          }
+        ],
+        "outcome": {
+          "resolved": false
+        },
+        "alerts": [
+          {
+            "message": "Submit task failed 400: TypeError: fetch failed"
+          }
+        ],
+        "emotion": null,
+        "waits": [],
+        "randomDraws": 0,
+        "assetRead": null
+      }
+    },
+    {
+      "id": "wavespeed-submit-without-id",
+      "result": {
+        "db": {
+          "sdProvider": "wavespeed",
+          "usePlainFetch": false,
+          "webUiUrl": "http://127.0.0.1:7860/",
+          "sdSteps": 30,
+          "sdCFG": 7,
+          "sdConfig": {
+            "width": 512,
+            "height": 512,
+            "sampler_name": "Euler a",
+            "script_name": "",
+            "denoising_strength": 0.7,
+            "enable_hr": false,
+            "hr_scale": 1.25,
+            "hr_upscaler": "Latent"
+          },
+          "openAIKey": "synthetic-openai-key",
+          "dallEQuality": "standard",
+          "stabilityModel": "sd3-large",
+          "stabllityStyle": "",
+          "falModel": "fal-ai/flux/dev",
+          "falLoraScale": 1,
+          "ImagenModel": "imagen-4.0-generate-001",
+          "ImagenImageSize": "1K",
+          "ImagenAspectRatio": "1:1",
+          "ImagenPersonGeneration": "allow_all",
+          "google": {
+            "accessToken": "synthetic-google-key",
+            "projectId": ""
+          },
+          "openaiCompatImage": {
+            "url": "https://images.example.test/v1/images/generations",
+            "key": "synthetic-compat-key",
+            "model": "synthetic-image-model",
+            "size": "1024x1024",
+            "quality": "auto"
+          },
+          "wavespeedImage": {
+            "key": "synthetic-wavespeed-key",
+            "model": "wavespeed-ai/flux-dev",
+            "loras": [],
+            "reference_mode": "",
+            "reference_image": "",
+            "reference_base64image": ""
+          }
+        },
+        "requests": [
+          {
+            "transport": "native",
+            "method": "POST",
+            "url": "https://api.wavespeed.ai/api/v3/wavespeed-ai/flux-dev",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ],
+              [
+                "Authorization",
+                "Bearer synthetic-wavespeed-key"
+              ]
+            ],
+            "body": "{\"prompt\":\"a castle on a hill\",\"loras\":[]}"
+          }
+        ],
+        "outcome": {
+          "resolved": false
+        },
+        "alerts": [
+          {
+            "error": "TypeError: Cannot read properties of null (reading 'id')"
+          }
+        ],
+        "emotion": null,
+        "waits": [],
+        "randomDraws": 0,
+        "assetRead": null
+      }
+    },
+    {
+      "id": "wavespeed-submit-id-encoding",
+      "result": {
+        "db": {
+          "sdProvider": "wavespeed",
+          "usePlainFetch": false,
+          "webUiUrl": "http://127.0.0.1:7860/",
+          "sdSteps": 30,
+          "sdCFG": 7,
+          "sdConfig": {
+            "width": 512,
+            "height": 512,
+            "sampler_name": "Euler a",
+            "script_name": "",
+            "denoising_strength": 0.7,
+            "enable_hr": false,
+            "hr_scale": 1.25,
+            "hr_upscaler": "Latent"
+          },
+          "openAIKey": "synthetic-openai-key",
+          "dallEQuality": "standard",
+          "stabilityModel": "sd3-large",
+          "stabllityStyle": "",
+          "falModel": "fal-ai/flux/dev",
+          "falLoraScale": 1,
+          "ImagenModel": "imagen-4.0-generate-001",
+          "ImagenImageSize": "1K",
+          "ImagenAspectRatio": "1:1",
+          "ImagenPersonGeneration": "allow_all",
+          "google": {
+            "accessToken": "synthetic-google-key",
+            "projectId": ""
+          },
+          "openaiCompatImage": {
+            "url": "https://images.example.test/v1/images/generations",
+            "key": "synthetic-compat-key",
+            "model": "synthetic-image-model",
+            "size": "1024x1024",
+            "quality": "auto"
+          },
+          "wavespeedImage": {
+            "key": "synthetic-wavespeed-key",
+            "model": "wavespeed-ai/flux-dev",
+            "loras": [],
+            "reference_mode": "",
+            "reference_image": "",
+            "reference_base64image": ""
+          }
+        },
+        "requests": [
+          {
+            "transport": "native",
+            "method": "POST",
+            "url": "https://api.wavespeed.ai/api/v3/wavespeed-ai/flux-dev",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ],
+              [
+                "Authorization",
+                "Bearer synthetic-wavespeed-key"
+              ]
+            ],
+            "body": "{\"prompt\":\"a castle on a hill\",\"loras\":[]}"
+          },
+          {
+            "transport": "native",
+            "method": "GET",
+            "url": "https://api.wavespeed.ai/api/v3/predictions/a%20b/%C3%BC/result",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ],
+              [
+                "Authorization",
+                "Bearer synthetic-wavespeed-key"
+              ]
+            ],
+            "body": null
+          },
+          {
+            "transport": "native",
+            "method": "GET",
+            "url": "https://cdn.wavespeed.example.test/outputs/synthetic-task-0001.png",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ],
+              [
+                "Authorization",
+                "Bearer synthetic-wavespeed-key"
+              ]
+            ],
+            "body": null
+          }
+        ],
+        "outcome": {
+          "resolved": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNgYGD4DwABBAEAwS2OUAAAAABJRU5ErkJggg=="
+        },
+        "alerts": [],
+        "emotion": null,
+        "waits": [],
+        "randomDraws": 0,
+        "assetRead": null
+      }
+    },
+    {
+      "id": "wavespeed-poll-failed",
+      "result": {
+        "db": {
+          "sdProvider": "wavespeed",
+          "usePlainFetch": false,
+          "webUiUrl": "http://127.0.0.1:7860/",
+          "sdSteps": 30,
+          "sdCFG": 7,
+          "sdConfig": {
+            "width": 512,
+            "height": 512,
+            "sampler_name": "Euler a",
+            "script_name": "",
+            "denoising_strength": 0.7,
+            "enable_hr": false,
+            "hr_scale": 1.25,
+            "hr_upscaler": "Latent"
+          },
+          "openAIKey": "synthetic-openai-key",
+          "dallEQuality": "standard",
+          "stabilityModel": "sd3-large",
+          "stabllityStyle": "",
+          "falModel": "fal-ai/flux/dev",
+          "falLoraScale": 1,
+          "ImagenModel": "imagen-4.0-generate-001",
+          "ImagenImageSize": "1K",
+          "ImagenAspectRatio": "1:1",
+          "ImagenPersonGeneration": "allow_all",
+          "google": {
+            "accessToken": "synthetic-google-key",
+            "projectId": ""
+          },
+          "openaiCompatImage": {
+            "url": "https://images.example.test/v1/images/generations",
+            "key": "synthetic-compat-key",
+            "model": "synthetic-image-model",
+            "size": "1024x1024",
+            "quality": "auto"
+          },
+          "wavespeedImage": {
+            "key": "synthetic-wavespeed-key",
+            "model": "wavespeed-ai/flux-dev",
+            "loras": [],
+            "reference_mode": "",
+            "reference_image": "",
+            "reference_base64image": ""
+          }
+        },
+        "requests": [
+          {
+            "transport": "native",
+            "method": "POST",
+            "url": "https://api.wavespeed.ai/api/v3/wavespeed-ai/flux-dev",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ],
+              [
+                "Authorization",
+                "Bearer synthetic-wavespeed-key"
+              ]
+            ],
+            "body": "{\"prompt\":\"a castle on a hill\",\"loras\":[]}"
+          },
+          {
+            "transport": "native",
+            "method": "GET",
+            "url": "https://api.wavespeed.ai/api/v3/predictions/synthetic-task-0001/result",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ],
+              [
+                "Authorization",
+                "Bearer synthetic-wavespeed-key"
+              ]
+            ],
+            "body": null
+          }
+        ],
+        "outcome": {
+          "resolved": false
+        },
+        "alerts": [
+          {
+            "message": "{\"code\":200,\"message\":\"success\",\"data\":{\"id\":\"synthetic-task-0001\",\"status\":\"failed\",\"outputs\":[]}}"
+          },
+          {
+            "message": "Task finished but no result URL"
+          }
+        ],
+        "emotion": null,
+        "waits": [],
+        "randomDraws": 0,
+        "assetRead": null
+      }
+    },
+    {
+      "id": "wavespeed-poll-http-error",
+      "result": {
+        "db": {
+          "sdProvider": "wavespeed",
+          "usePlainFetch": false,
+          "webUiUrl": "http://127.0.0.1:7860/",
+          "sdSteps": 30,
+          "sdCFG": 7,
+          "sdConfig": {
+            "width": 512,
+            "height": 512,
+            "sampler_name": "Euler a",
+            "script_name": "",
+            "denoising_strength": 0.7,
+            "enable_hr": false,
+            "hr_scale": 1.25,
+            "hr_upscaler": "Latent"
+          },
+          "openAIKey": "synthetic-openai-key",
+          "dallEQuality": "standard",
+          "stabilityModel": "sd3-large",
+          "stabllityStyle": "",
+          "falModel": "fal-ai/flux/dev",
+          "falLoraScale": 1,
+          "ImagenModel": "imagen-4.0-generate-001",
+          "ImagenImageSize": "1K",
+          "ImagenAspectRatio": "1:1",
+          "ImagenPersonGeneration": "allow_all",
+          "google": {
+            "accessToken": "synthetic-google-key",
+            "projectId": ""
+          },
+          "openaiCompatImage": {
+            "url": "https://images.example.test/v1/images/generations",
+            "key": "synthetic-compat-key",
+            "model": "synthetic-image-model",
+            "size": "1024x1024",
+            "quality": "auto"
+          },
+          "wavespeedImage": {
+            "key": "synthetic-wavespeed-key",
+            "model": "wavespeed-ai/flux-dev",
+            "loras": [],
+            "reference_mode": "",
+            "reference_image": "",
+            "reference_base64image": ""
+          }
+        },
+        "requests": [
+          {
+            "transport": "native",
+            "method": "POST",
+            "url": "https://api.wavespeed.ai/api/v3/wavespeed-ai/flux-dev",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ],
+              [
+                "Authorization",
+                "Bearer synthetic-wavespeed-key"
+              ]
+            ],
+            "body": "{\"prompt\":\"a castle on a hill\",\"loras\":[]}"
+          },
+          {
+            "transport": "native",
+            "method": "GET",
+            "url": "https://api.wavespeed.ai/api/v3/predictions/synthetic-task-0001/result",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ],
+              [
+                "Authorization",
+                "Bearer synthetic-wavespeed-key"
+              ]
+            ],
+            "body": null
+          }
+        ],
+        "outcome": {
+          "resolved": false
+        },
+        "alerts": [
+          {
+            "message": "{\"code\":404,\"message\":\"not found\"}"
+          },
+          {
+            "message": "Task finished but no result URL"
+          }
+        ],
+        "emotion": null,
+        "waits": [],
+        "randomDraws": 0,
+        "assetRead": null
+      }
+    },
+    {
+      "id": "wavespeed-poll-transport-error",
+      "result": {
+        "db": {
+          "sdProvider": "wavespeed",
+          "usePlainFetch": false,
+          "webUiUrl": "http://127.0.0.1:7860/",
+          "sdSteps": 30,
+          "sdCFG": 7,
+          "sdConfig": {
+            "width": 512,
+            "height": 512,
+            "sampler_name": "Euler a",
+            "script_name": "",
+            "denoising_strength": 0.7,
+            "enable_hr": false,
+            "hr_scale": 1.25,
+            "hr_upscaler": "Latent"
+          },
+          "openAIKey": "synthetic-openai-key",
+          "dallEQuality": "standard",
+          "stabilityModel": "sd3-large",
+          "stabllityStyle": "",
+          "falModel": "fal-ai/flux/dev",
+          "falLoraScale": 1,
+          "ImagenModel": "imagen-4.0-generate-001",
+          "ImagenImageSize": "1K",
+          "ImagenAspectRatio": "1:1",
+          "ImagenPersonGeneration": "allow_all",
+          "google": {
+            "accessToken": "synthetic-google-key",
+            "projectId": ""
+          },
+          "openaiCompatImage": {
+            "url": "https://images.example.test/v1/images/generations",
+            "key": "synthetic-compat-key",
+            "model": "synthetic-image-model",
+            "size": "1024x1024",
+            "quality": "auto"
+          },
+          "wavespeedImage": {
+            "key": "synthetic-wavespeed-key",
+            "model": "wavespeed-ai/flux-dev",
+            "loras": [],
+            "reference_mode": "",
+            "reference_image": "",
+            "reference_base64image": ""
+          }
+        },
+        "requests": [
+          {
+            "transport": "native",
+            "method": "POST",
+            "url": "https://api.wavespeed.ai/api/v3/wavespeed-ai/flux-dev",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ],
+              [
+                "Authorization",
+                "Bearer synthetic-wavespeed-key"
+              ]
+            ],
+            "body": "{\"prompt\":\"a castle on a hill\",\"loras\":[]}"
+          },
+          {
+            "transport": "native",
+            "method": "GET",
+            "url": "https://api.wavespeed.ai/api/v3/predictions/synthetic-task-0001/result",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ],
+              [
+                "Authorization",
+                "Bearer synthetic-wavespeed-key"
+              ]
+            ],
+            "body": null
+          }
+        ],
+        "outcome": {
+          "resolved": false
+        },
+        "alerts": [
+          {
+            "message": "\"TypeError: fetch failed\""
+          },
+          {
+            "message": "Task finished but no result URL"
+          }
+        ],
+        "emotion": null,
+        "waits": [],
+        "randomDraws": 0,
+        "assetRead": null
+      }
+    },
+    {
+      "id": "wavespeed-poll-without-data",
+      "result": {
+        "db": {
+          "sdProvider": "wavespeed",
+          "usePlainFetch": false,
+          "webUiUrl": "http://127.0.0.1:7860/",
+          "sdSteps": 30,
+          "sdCFG": 7,
+          "sdConfig": {
+            "width": 512,
+            "height": 512,
+            "sampler_name": "Euler a",
+            "script_name": "",
+            "denoising_strength": 0.7,
+            "enable_hr": false,
+            "hr_scale": 1.25,
+            "hr_upscaler": "Latent"
+          },
+          "openAIKey": "synthetic-openai-key",
+          "dallEQuality": "standard",
+          "stabilityModel": "sd3-large",
+          "stabllityStyle": "",
+          "falModel": "fal-ai/flux/dev",
+          "falLoraScale": 1,
+          "ImagenModel": "imagen-4.0-generate-001",
+          "ImagenImageSize": "1K",
+          "ImagenAspectRatio": "1:1",
+          "ImagenPersonGeneration": "allow_all",
+          "google": {
+            "accessToken": "synthetic-google-key",
+            "projectId": ""
+          },
+          "openaiCompatImage": {
+            "url": "https://images.example.test/v1/images/generations",
+            "key": "synthetic-compat-key",
+            "model": "synthetic-image-model",
+            "size": "1024x1024",
+            "quality": "auto"
+          },
+          "wavespeedImage": {
+            "key": "synthetic-wavespeed-key",
+            "model": "wavespeed-ai/flux-dev",
+            "loras": [],
+            "reference_mode": "",
+            "reference_image": "",
+            "reference_base64image": ""
+          }
+        },
+        "requests": [
+          {
+            "transport": "native",
+            "method": "POST",
+            "url": "https://api.wavespeed.ai/api/v3/wavespeed-ai/flux-dev",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ],
+              [
+                "Authorization",
+                "Bearer synthetic-wavespeed-key"
+              ]
+            ],
+            "body": "{\"prompt\":\"a castle on a hill\",\"loras\":[]}"
+          },
+          {
+            "transport": "native",
+            "method": "GET",
+            "url": "https://api.wavespeed.ai/api/v3/predictions/synthetic-task-0001/result",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ],
+              [
+                "Authorization",
+                "Bearer synthetic-wavespeed-key"
+              ]
+            ],
+            "body": null
+          }
+        ],
+        "outcome": {
+          "resolved": false
+        },
+        "alerts": [
+          {
+            "error": "TypeError: Cannot read properties of undefined (reading 'status')"
+          }
+        ],
+        "emotion": null,
+        "waits": [],
+        "randomDraws": 0,
+        "assetRead": null
+      }
+    },
+    {
+      "id": "wavespeed-poll-timeout",
+      "result": {
+        "db": {
+          "sdProvider": "wavespeed",
+          "usePlainFetch": false,
+          "webUiUrl": "http://127.0.0.1:7860/",
+          "sdSteps": 30,
+          "sdCFG": 7,
+          "sdConfig": {
+            "width": 512,
+            "height": 512,
+            "sampler_name": "Euler a",
+            "script_name": "",
+            "denoising_strength": 0.7,
+            "enable_hr": false,
+            "hr_scale": 1.25,
+            "hr_upscaler": "Latent"
+          },
+          "openAIKey": "synthetic-openai-key",
+          "dallEQuality": "standard",
+          "stabilityModel": "sd3-large",
+          "stabllityStyle": "",
+          "falModel": "fal-ai/flux/dev",
+          "falLoraScale": 1,
+          "ImagenModel": "imagen-4.0-generate-001",
+          "ImagenImageSize": "1K",
+          "ImagenAspectRatio": "1:1",
+          "ImagenPersonGeneration": "allow_all",
+          "google": {
+            "accessToken": "synthetic-google-key",
+            "projectId": ""
+          },
+          "openaiCompatImage": {
+            "url": "https://images.example.test/v1/images/generations",
+            "key": "synthetic-compat-key",
+            "model": "synthetic-image-model",
+            "size": "1024x1024",
+            "quality": "auto"
+          },
+          "wavespeedImage": {
+            "key": "synthetic-wavespeed-key",
+            "model": "wavespeed-ai/flux-dev",
+            "loras": [],
+            "reference_mode": "",
+            "reference_image": "",
+            "reference_base64image": ""
+          }
+        },
+        "requests": [
+          {
+            "transport": "native",
+            "method": "POST",
+            "url": "https://api.wavespeed.ai/api/v3/wavespeed-ai/flux-dev",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ],
+              [
+                "Authorization",
+                "Bearer synthetic-wavespeed-key"
+              ]
+            ],
+            "body": "{\"prompt\":\"a castle on a hill\",\"loras\":[]}"
+          },
+          {
+            "transport": "native",
+            "method": "GET",
+            "url": "https://api.wavespeed.ai/api/v3/predictions/synthetic-task-0001/result",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ],
+              [
+                "Authorization",
+                "Bearer synthetic-wavespeed-key"
+              ]
+            ],
+            "body": null
+          }
+        ],
+        "outcome": {
+          "resolved": false
+        },
+        "alerts": [
+          {
+            "message": "Task timeout after 600s"
+          },
+          {
+            "message": "Task finished but no result URL"
+          }
+        ],
+        "emotion": null,
+        "waits": [
+          {
+            "before": 2,
+            "ms": 3000
+          }
+        ],
+        "randomDraws": 0,
+        "assetRead": null
+      }
+    },
+    {
+      "id": "wavespeed-poll-at-the-limit",
+      "result": {
+        "db": {
+          "sdProvider": "wavespeed",
+          "usePlainFetch": false,
+          "webUiUrl": "http://127.0.0.1:7860/",
+          "sdSteps": 30,
+          "sdCFG": 7,
+          "sdConfig": {
+            "width": 512,
+            "height": 512,
+            "sampler_name": "Euler a",
+            "script_name": "",
+            "denoising_strength": 0.7,
+            "enable_hr": false,
+            "hr_scale": 1.25,
+            "hr_upscaler": "Latent"
+          },
+          "openAIKey": "synthetic-openai-key",
+          "dallEQuality": "standard",
+          "stabilityModel": "sd3-large",
+          "stabllityStyle": "",
+          "falModel": "fal-ai/flux/dev",
+          "falLoraScale": 1,
+          "ImagenModel": "imagen-4.0-generate-001",
+          "ImagenImageSize": "1K",
+          "ImagenAspectRatio": "1:1",
+          "ImagenPersonGeneration": "allow_all",
+          "google": {
+            "accessToken": "synthetic-google-key",
+            "projectId": ""
+          },
+          "openaiCompatImage": {
+            "url": "https://images.example.test/v1/images/generations",
+            "key": "synthetic-compat-key",
+            "model": "synthetic-image-model",
+            "size": "1024x1024",
+            "quality": "auto"
+          },
+          "wavespeedImage": {
+            "key": "synthetic-wavespeed-key",
+            "model": "wavespeed-ai/flux-dev",
+            "loras": [],
+            "reference_mode": "",
+            "reference_image": "",
+            "reference_base64image": ""
+          }
+        },
+        "requests": [
+          {
+            "transport": "native",
+            "method": "POST",
+            "url": "https://api.wavespeed.ai/api/v3/wavespeed-ai/flux-dev",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ],
+              [
+                "Authorization",
+                "Bearer synthetic-wavespeed-key"
+              ]
+            ],
+            "body": "{\"prompt\":\"a castle on a hill\",\"loras\":[]}"
+          },
+          {
+            "transport": "native",
+            "method": "GET",
+            "url": "https://api.wavespeed.ai/api/v3/predictions/synthetic-task-0001/result",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ],
+              [
+                "Authorization",
+                "Bearer synthetic-wavespeed-key"
+              ]
+            ],
+            "body": null
+          },
+          {
+            "transport": "native",
+            "method": "GET",
+            "url": "https://api.wavespeed.ai/api/v3/predictions/synthetic-task-0001/result",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ],
+              [
+                "Authorization",
+                "Bearer synthetic-wavespeed-key"
+              ]
+            ],
+            "body": null
+          },
+          {
+            "transport": "native",
+            "method": "GET",
+            "url": "https://cdn.wavespeed.example.test/outputs/synthetic-task-0001.png",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ],
+              [
+                "Authorization",
+                "Bearer synthetic-wavespeed-key"
+              ]
+            ],
+            "body": null
+          }
+        ],
+        "outcome": {
+          "resolved": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNgYGD4DwABBAEAwS2OUAAAAABJRU5ErkJggg=="
+        },
+        "alerts": [],
+        "emotion": null,
+        "waits": [
+          {
+            "before": 2,
+            "ms": 3000
+          }
+        ],
+        "randomDraws": 0,
+        "assetRead": null
+      }
+    },
+    {
+      "id": "wavespeed-completed-without-outputs",
+      "result": {
+        "db": {
+          "sdProvider": "wavespeed",
+          "usePlainFetch": false,
+          "webUiUrl": "http://127.0.0.1:7860/",
+          "sdSteps": 30,
+          "sdCFG": 7,
+          "sdConfig": {
+            "width": 512,
+            "height": 512,
+            "sampler_name": "Euler a",
+            "script_name": "",
+            "denoising_strength": 0.7,
+            "enable_hr": false,
+            "hr_scale": 1.25,
+            "hr_upscaler": "Latent"
+          },
+          "openAIKey": "synthetic-openai-key",
+          "dallEQuality": "standard",
+          "stabilityModel": "sd3-large",
+          "stabllityStyle": "",
+          "falModel": "fal-ai/flux/dev",
+          "falLoraScale": 1,
+          "ImagenModel": "imagen-4.0-generate-001",
+          "ImagenImageSize": "1K",
+          "ImagenAspectRatio": "1:1",
+          "ImagenPersonGeneration": "allow_all",
+          "google": {
+            "accessToken": "synthetic-google-key",
+            "projectId": ""
+          },
+          "openaiCompatImage": {
+            "url": "https://images.example.test/v1/images/generations",
+            "key": "synthetic-compat-key",
+            "model": "synthetic-image-model",
+            "size": "1024x1024",
+            "quality": "auto"
+          },
+          "wavespeedImage": {
+            "key": "synthetic-wavespeed-key",
+            "model": "wavespeed-ai/flux-dev",
+            "loras": [],
+            "reference_mode": "",
+            "reference_image": "",
+            "reference_base64image": ""
+          }
+        },
+        "requests": [
+          {
+            "transport": "native",
+            "method": "POST",
+            "url": "https://api.wavespeed.ai/api/v3/wavespeed-ai/flux-dev",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ],
+              [
+                "Authorization",
+                "Bearer synthetic-wavespeed-key"
+              ]
+            ],
+            "body": "{\"prompt\":\"a castle on a hill\",\"loras\":[]}"
+          },
+          {
+            "transport": "native",
+            "method": "GET",
+            "url": "https://api.wavespeed.ai/api/v3/predictions/synthetic-task-0001/result",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ],
+              [
+                "Authorization",
+                "Bearer synthetic-wavespeed-key"
+              ]
+            ],
+            "body": null
+          }
+        ],
+        "outcome": {
+          "resolved": false
+        },
+        "alerts": [
+          {
+            "message": "Task finished but no result URL"
+          }
+        ],
+        "emotion": null,
+        "waits": [],
+        "randomDraws": 0,
+        "assetRead": null
+      }
+    },
+    {
+      "id": "wavespeed-result-url-array",
+      "result": {
+        "db": {
+          "sdProvider": "wavespeed",
+          "usePlainFetch": false,
+          "webUiUrl": "http://127.0.0.1:7860/",
+          "sdSteps": 30,
+          "sdCFG": 7,
+          "sdConfig": {
+            "width": 512,
+            "height": 512,
+            "sampler_name": "Euler a",
+            "script_name": "",
+            "denoising_strength": 0.7,
+            "enable_hr": false,
+            "hr_scale": 1.25,
+            "hr_upscaler": "Latent"
+          },
+          "openAIKey": "synthetic-openai-key",
+          "dallEQuality": "standard",
+          "stabilityModel": "sd3-large",
+          "stabllityStyle": "",
+          "falModel": "fal-ai/flux/dev",
+          "falLoraScale": 1,
+          "ImagenModel": "imagen-4.0-generate-001",
+          "ImagenImageSize": "1K",
+          "ImagenAspectRatio": "1:1",
+          "ImagenPersonGeneration": "allow_all",
+          "google": {
+            "accessToken": "synthetic-google-key",
+            "projectId": ""
+          },
+          "openaiCompatImage": {
+            "url": "https://images.example.test/v1/images/generations",
+            "key": "synthetic-compat-key",
+            "model": "synthetic-image-model",
+            "size": "1024x1024",
+            "quality": "auto"
+          },
+          "wavespeedImage": {
+            "key": "synthetic-wavespeed-key",
+            "model": "wavespeed-ai/flux-dev",
+            "loras": [],
+            "reference_mode": "",
+            "reference_image": "",
+            "reference_base64image": ""
+          }
+        },
+        "requests": [
+          {
+            "transport": "native",
+            "method": "POST",
+            "url": "https://api.wavespeed.ai/api/v3/wavespeed-ai/flux-dev",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ],
+              [
+                "Authorization",
+                "Bearer synthetic-wavespeed-key"
+              ]
+            ],
+            "body": "{\"prompt\":\"a castle on a hill\",\"loras\":[]}"
+          },
+          {
+            "transport": "native",
+            "method": "GET",
+            "url": "https://api.wavespeed.ai/api/v3/predictions/synthetic-task-0001/result",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ],
+              [
+                "Authorization",
+                "Bearer synthetic-wavespeed-key"
+              ]
+            ],
+            "body": null
+          },
+          {
+            "transport": "native",
+            "method": "GET",
+            "url": "https://cdn.wavespeed.example.test/outputs/synthetic-task-0001.png",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ],
+              [
+                "Authorization",
+                "Bearer synthetic-wavespeed-key"
+              ]
+            ],
+            "body": null
+          }
+        ],
+        "outcome": {
+          "resolved": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNgYGD4DwABBAEAwS2OUAAAAABJRU5ErkJggg=="
+        },
+        "alerts": [],
+        "emotion": null,
+        "waits": [],
+        "randomDraws": 0,
+        "assetRead": null
+      }
+    },
+    {
+      "id": "wavespeed-result-url-invalid",
+      "result": {
+        "db": {
+          "sdProvider": "wavespeed",
+          "usePlainFetch": false,
+          "webUiUrl": "http://127.0.0.1:7860/",
+          "sdSteps": 30,
+          "sdCFG": 7,
+          "sdConfig": {
+            "width": 512,
+            "height": 512,
+            "sampler_name": "Euler a",
+            "script_name": "",
+            "denoising_strength": 0.7,
+            "enable_hr": false,
+            "hr_scale": 1.25,
+            "hr_upscaler": "Latent"
+          },
+          "openAIKey": "synthetic-openai-key",
+          "dallEQuality": "standard",
+          "stabilityModel": "sd3-large",
+          "stabllityStyle": "",
+          "falModel": "fal-ai/flux/dev",
+          "falLoraScale": 1,
+          "ImagenModel": "imagen-4.0-generate-001",
+          "ImagenImageSize": "1K",
+          "ImagenAspectRatio": "1:1",
+          "ImagenPersonGeneration": "allow_all",
+          "google": {
+            "accessToken": "synthetic-google-key",
+            "projectId": ""
+          },
+          "openaiCompatImage": {
+            "url": "https://images.example.test/v1/images/generations",
+            "key": "synthetic-compat-key",
+            "model": "synthetic-image-model",
+            "size": "1024x1024",
+            "quality": "auto"
+          },
+          "wavespeedImage": {
+            "key": "synthetic-wavespeed-key",
+            "model": "wavespeed-ai/flux-dev",
+            "loras": [],
+            "reference_mode": "",
+            "reference_image": "",
+            "reference_base64image": ""
+          }
+        },
+        "requests": [
+          {
+            "transport": "native",
+            "method": "POST",
+            "url": "https://api.wavespeed.ai/api/v3/wavespeed-ai/flux-dev",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ],
+              [
+                "Authorization",
+                "Bearer synthetic-wavespeed-key"
+              ]
+            ],
+            "body": "{\"prompt\":\"a castle on a hill\",\"loras\":[]}"
+          },
+          {
+            "transport": "native",
+            "method": "GET",
+            "url": "https://api.wavespeed.ai/api/v3/predictions/synthetic-task-0001/result",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ],
+              [
+                "Authorization",
+                "Bearer synthetic-wavespeed-key"
+              ]
+            ],
+            "body": null
+          }
+        ],
+        "outcome": {
+          "resolved": false
+        },
+        "alerts": [
+          {
+            "message": "\"TypeError: Invalid URL\""
+          }
+        ],
+        "emotion": null,
+        "waits": [],
+        "randomDraws": 0,
+        "assetRead": null
+      }
+    },
+    {
+      "id": "wavespeed-result-url-to-string-key",
+      "result": {
+        "db": {
+          "sdProvider": "wavespeed",
+          "usePlainFetch": false,
+          "webUiUrl": "http://127.0.0.1:7860/",
+          "sdSteps": 30,
+          "sdCFG": 7,
+          "sdConfig": {
+            "width": 512,
+            "height": 512,
+            "sampler_name": "Euler a",
+            "script_name": "",
+            "denoising_strength": 0.7,
+            "enable_hr": false,
+            "hr_scale": 1.25,
+            "hr_upscaler": "Latent"
+          },
+          "openAIKey": "synthetic-openai-key",
+          "dallEQuality": "standard",
+          "stabilityModel": "sd3-large",
+          "stabllityStyle": "",
+          "falModel": "fal-ai/flux/dev",
+          "falLoraScale": 1,
+          "ImagenModel": "imagen-4.0-generate-001",
+          "ImagenImageSize": "1K",
+          "ImagenAspectRatio": "1:1",
+          "ImagenPersonGeneration": "allow_all",
+          "google": {
+            "accessToken": "synthetic-google-key",
+            "projectId": ""
+          },
+          "openaiCompatImage": {
+            "url": "https://images.example.test/v1/images/generations",
+            "key": "synthetic-compat-key",
+            "model": "synthetic-image-model",
+            "size": "1024x1024",
+            "quality": "auto"
+          },
+          "wavespeedImage": {
+            "key": "synthetic-wavespeed-key",
+            "model": "wavespeed-ai/flux-dev",
+            "loras": [],
+            "reference_mode": "",
+            "reference_image": "",
+            "reference_base64image": ""
+          }
+        },
+        "requests": [
+          {
+            "transport": "native",
+            "method": "POST",
+            "url": "https://api.wavespeed.ai/api/v3/wavespeed-ai/flux-dev",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ],
+              [
+                "Authorization",
+                "Bearer synthetic-wavespeed-key"
+              ]
+            ],
+            "body": "{\"prompt\":\"a castle on a hill\",\"loras\":[]}"
+          },
+          {
+            "transport": "native",
+            "method": "GET",
+            "url": "https://api.wavespeed.ai/api/v3/predictions/synthetic-task-0001/result",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ],
+              [
+                "Authorization",
+                "Bearer synthetic-wavespeed-key"
+              ]
+            ],
+            "body": null
+          }
+        ],
+        "outcome": {
+          "resolved": false
+        },
+        "alerts": [
+          {
+            "message": "\"TypeError: Invalid URL\""
+          }
+        ],
+        "emotion": null,
+        "waits": [],
+        "randomDraws": 0,
+        "assetRead": null
+      }
+    },
+    {
+      "id": "wavespeed-result-content-type-missing",
+      "result": {
+        "db": {
+          "sdProvider": "wavespeed",
+          "usePlainFetch": false,
+          "webUiUrl": "http://127.0.0.1:7860/",
+          "sdSteps": 30,
+          "sdCFG": 7,
+          "sdConfig": {
+            "width": 512,
+            "height": 512,
+            "sampler_name": "Euler a",
+            "script_name": "",
+            "denoising_strength": 0.7,
+            "enable_hr": false,
+            "hr_scale": 1.25,
+            "hr_upscaler": "Latent"
+          },
+          "openAIKey": "synthetic-openai-key",
+          "dallEQuality": "standard",
+          "stabilityModel": "sd3-large",
+          "stabllityStyle": "",
+          "falModel": "fal-ai/flux/dev",
+          "falLoraScale": 1,
+          "ImagenModel": "imagen-4.0-generate-001",
+          "ImagenImageSize": "1K",
+          "ImagenAspectRatio": "1:1",
+          "ImagenPersonGeneration": "allow_all",
+          "google": {
+            "accessToken": "synthetic-google-key",
+            "projectId": ""
+          },
+          "openaiCompatImage": {
+            "url": "https://images.example.test/v1/images/generations",
+            "key": "synthetic-compat-key",
+            "model": "synthetic-image-model",
+            "size": "1024x1024",
+            "quality": "auto"
+          },
+          "wavespeedImage": {
+            "key": "synthetic-wavespeed-key",
+            "model": "wavespeed-ai/flux-dev",
+            "loras": [],
+            "reference_mode": "",
+            "reference_image": "",
+            "reference_base64image": ""
+          }
+        },
+        "requests": [
+          {
+            "transport": "native",
+            "method": "POST",
+            "url": "https://api.wavespeed.ai/api/v3/wavespeed-ai/flux-dev",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ],
+              [
+                "Authorization",
+                "Bearer synthetic-wavespeed-key"
+              ]
+            ],
+            "body": "{\"prompt\":\"a castle on a hill\",\"loras\":[]}"
+          },
+          {
+            "transport": "native",
+            "method": "GET",
+            "url": "https://api.wavespeed.ai/api/v3/predictions/synthetic-task-0001/result",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ],
+              [
+                "Authorization",
+                "Bearer synthetic-wavespeed-key"
+              ]
+            ],
+            "body": null
+          },
+          {
+            "transport": "native",
+            "method": "GET",
+            "url": "https://cdn.wavespeed.example.test/outputs/synthetic-task-0001.png",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ],
+              [
+                "Authorization",
+                "Bearer synthetic-wavespeed-key"
+              ]
+            ],
+            "body": null
+          }
+        ],
+        "outcome": {
+          "resolved": "data:image/jpeg;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNgYGD4DwABBAEAwS2OUAAAAABJRU5ErkJggg=="
+        },
+        "alerts": [],
+        "emotion": null,
+        "waits": [],
+        "randomDraws": 0,
+        "assetRead": null
+      }
+    },
+    {
+      "id": "wavespeed-result-content-type-parameters",
+      "result": {
+        "db": {
+          "sdProvider": "wavespeed",
+          "usePlainFetch": false,
+          "webUiUrl": "http://127.0.0.1:7860/",
+          "sdSteps": 30,
+          "sdCFG": 7,
+          "sdConfig": {
+            "width": 512,
+            "height": 512,
+            "sampler_name": "Euler a",
+            "script_name": "",
+            "denoising_strength": 0.7,
+            "enable_hr": false,
+            "hr_scale": 1.25,
+            "hr_upscaler": "Latent"
+          },
+          "openAIKey": "synthetic-openai-key",
+          "dallEQuality": "standard",
+          "stabilityModel": "sd3-large",
+          "stabllityStyle": "",
+          "falModel": "fal-ai/flux/dev",
+          "falLoraScale": 1,
+          "ImagenModel": "imagen-4.0-generate-001",
+          "ImagenImageSize": "1K",
+          "ImagenAspectRatio": "1:1",
+          "ImagenPersonGeneration": "allow_all",
+          "google": {
+            "accessToken": "synthetic-google-key",
+            "projectId": ""
+          },
+          "openaiCompatImage": {
+            "url": "https://images.example.test/v1/images/generations",
+            "key": "synthetic-compat-key",
+            "model": "synthetic-image-model",
+            "size": "1024x1024",
+            "quality": "auto"
+          },
+          "wavespeedImage": {
+            "key": "synthetic-wavespeed-key",
+            "model": "wavespeed-ai/flux-dev",
+            "loras": [],
+            "reference_mode": "",
+            "reference_image": "",
+            "reference_base64image": ""
+          }
+        },
+        "requests": [
+          {
+            "transport": "native",
+            "method": "POST",
+            "url": "https://api.wavespeed.ai/api/v3/wavespeed-ai/flux-dev",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ],
+              [
+                "Authorization",
+                "Bearer synthetic-wavespeed-key"
+              ]
+            ],
+            "body": "{\"prompt\":\"a castle on a hill\",\"loras\":[]}"
+          },
+          {
+            "transport": "native",
+            "method": "GET",
+            "url": "https://api.wavespeed.ai/api/v3/predictions/synthetic-task-0001/result",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ],
+              [
+                "Authorization",
+                "Bearer synthetic-wavespeed-key"
+              ]
+            ],
+            "body": null
+          },
+          {
+            "transport": "native",
+            "method": "GET",
+            "url": "https://cdn.wavespeed.example.test/outputs/synthetic-task-0001.png",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ],
+              [
+                "Authorization",
+                "Bearer synthetic-wavespeed-key"
+              ]
+            ],
+            "body": null
+          }
+        ],
+        "outcome": {
+          "resolved": ""
+        },
+        "alerts": [],
+        "emotion": [
+          [
+            "data:image/webp;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNgYGD4DwABBAEAwS2OUAAAAABJRU5ErkJggg==",
+            "data:image/webp;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNgYGD4DwABBAEAwS2OUAAAAABJRU5ErkJggg==",
+            1767225600000
+          ]
+        ],
+        "waits": [],
+        "randomDraws": 0,
+        "assetRead": null
+      }
+    },
+    {
+      "id": "wavespeed-result-http-error",
+      "result": {
+        "db": {
+          "sdProvider": "wavespeed",
+          "usePlainFetch": false,
+          "webUiUrl": "http://127.0.0.1:7860/",
+          "sdSteps": 30,
+          "sdCFG": 7,
+          "sdConfig": {
+            "width": 512,
+            "height": 512,
+            "sampler_name": "Euler a",
+            "script_name": "",
+            "denoising_strength": 0.7,
+            "enable_hr": false,
+            "hr_scale": 1.25,
+            "hr_upscaler": "Latent"
+          },
+          "openAIKey": "synthetic-openai-key",
+          "dallEQuality": "standard",
+          "stabilityModel": "sd3-large",
+          "stabllityStyle": "",
+          "falModel": "fal-ai/flux/dev",
+          "falLoraScale": 1,
+          "ImagenModel": "imagen-4.0-generate-001",
+          "ImagenImageSize": "1K",
+          "ImagenAspectRatio": "1:1",
+          "ImagenPersonGeneration": "allow_all",
+          "google": {
+            "accessToken": "synthetic-google-key",
+            "projectId": ""
+          },
+          "openaiCompatImage": {
+            "url": "https://images.example.test/v1/images/generations",
+            "key": "synthetic-compat-key",
+            "model": "synthetic-image-model",
+            "size": "1024x1024",
+            "quality": "auto"
+          },
+          "wavespeedImage": {
+            "key": "synthetic-wavespeed-key",
+            "model": "wavespeed-ai/flux-dev",
+            "loras": [],
+            "reference_mode": "",
+            "reference_image": "",
+            "reference_base64image": ""
+          }
+        },
+        "requests": [
+          {
+            "transport": "native",
+            "method": "POST",
+            "url": "https://api.wavespeed.ai/api/v3/wavespeed-ai/flux-dev",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ],
+              [
+                "Authorization",
+                "Bearer synthetic-wavespeed-key"
+              ]
+            ],
+            "body": "{\"prompt\":\"a castle on a hill\",\"loras\":[]}"
+          },
+          {
+            "transport": "native",
+            "method": "GET",
+            "url": "https://api.wavespeed.ai/api/v3/predictions/synthetic-task-0001/result",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ],
+              [
+                "Authorization",
+                "Bearer synthetic-wavespeed-key"
+              ]
+            ],
+            "body": null
+          },
+          {
+            "transport": "native",
+            "method": "GET",
+            "url": "https://cdn.wavespeed.example.test/outputs/synthetic-task-0001.png",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ],
+              [
+                "Authorization",
+                "Bearer synthetic-wavespeed-key"
+              ]
+            ],
+            "body": null
+          }
+        ],
+        "outcome": {
+          "resolved": false
+        },
+        "alerts": [
+          {
+            "message": "{\"0\":97,\"1\":98,\"2\":99}"
+          }
+        ],
+        "emotion": null,
+        "waits": [],
+        "randomDraws": 0,
+        "assetRead": null
+      }
+    },
+    {
+      "id": "wavespeed-result-http-error-empty",
+      "result": {
+        "db": {
+          "sdProvider": "wavespeed",
+          "usePlainFetch": false,
+          "webUiUrl": "http://127.0.0.1:7860/",
+          "sdSteps": 30,
+          "sdCFG": 7,
+          "sdConfig": {
+            "width": 512,
+            "height": 512,
+            "sampler_name": "Euler a",
+            "script_name": "",
+            "denoising_strength": 0.7,
+            "enable_hr": false,
+            "hr_scale": 1.25,
+            "hr_upscaler": "Latent"
+          },
+          "openAIKey": "synthetic-openai-key",
+          "dallEQuality": "standard",
+          "stabilityModel": "sd3-large",
+          "stabllityStyle": "",
+          "falModel": "fal-ai/flux/dev",
+          "falLoraScale": 1,
+          "ImagenModel": "imagen-4.0-generate-001",
+          "ImagenImageSize": "1K",
+          "ImagenAspectRatio": "1:1",
+          "ImagenPersonGeneration": "allow_all",
+          "google": {
+            "accessToken": "synthetic-google-key",
+            "projectId": ""
+          },
+          "openaiCompatImage": {
+            "url": "https://images.example.test/v1/images/generations",
+            "key": "synthetic-compat-key",
+            "model": "synthetic-image-model",
+            "size": "1024x1024",
+            "quality": "auto"
+          },
+          "wavespeedImage": {
+            "key": "synthetic-wavespeed-key",
+            "model": "wavespeed-ai/flux-dev",
+            "loras": [],
+            "reference_mode": "",
+            "reference_image": "",
+            "reference_base64image": ""
+          }
+        },
+        "requests": [
+          {
+            "transport": "native",
+            "method": "POST",
+            "url": "https://api.wavespeed.ai/api/v3/wavespeed-ai/flux-dev",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ],
+              [
+                "Authorization",
+                "Bearer synthetic-wavespeed-key"
+              ]
+            ],
+            "body": "{\"prompt\":\"a castle on a hill\",\"loras\":[]}"
+          },
+          {
+            "transport": "native",
+            "method": "GET",
+            "url": "https://api.wavespeed.ai/api/v3/predictions/synthetic-task-0001/result",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ],
+              [
+                "Authorization",
+                "Bearer synthetic-wavespeed-key"
+              ]
+            ],
+            "body": null
+          },
+          {
+            "transport": "native",
+            "method": "GET",
+            "url": "https://cdn.wavespeed.example.test/outputs/synthetic-task-0001.png",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ],
+              [
+                "Authorization",
+                "Bearer synthetic-wavespeed-key"
+              ]
+            ],
+            "body": null
+          }
+        ],
+        "outcome": {
+          "resolved": false
+        },
+        "alerts": [
+          {
+            "message": "{}"
+          }
+        ],
+        "emotion": null,
+        "waits": [],
+        "randomDraws": 0,
+        "assetRead": null
+      }
+    },
+    {
+      "id": "wavespeed-result-transport-error",
+      "result": {
+        "db": {
+          "sdProvider": "wavespeed",
+          "usePlainFetch": false,
+          "webUiUrl": "http://127.0.0.1:7860/",
+          "sdSteps": 30,
+          "sdCFG": 7,
+          "sdConfig": {
+            "width": 512,
+            "height": 512,
+            "sampler_name": "Euler a",
+            "script_name": "",
+            "denoising_strength": 0.7,
+            "enable_hr": false,
+            "hr_scale": 1.25,
+            "hr_upscaler": "Latent"
+          },
+          "openAIKey": "synthetic-openai-key",
+          "dallEQuality": "standard",
+          "stabilityModel": "sd3-large",
+          "stabllityStyle": "",
+          "falModel": "fal-ai/flux/dev",
+          "falLoraScale": 1,
+          "ImagenModel": "imagen-4.0-generate-001",
+          "ImagenImageSize": "1K",
+          "ImagenAspectRatio": "1:1",
+          "ImagenPersonGeneration": "allow_all",
+          "google": {
+            "accessToken": "synthetic-google-key",
+            "projectId": ""
+          },
+          "openaiCompatImage": {
+            "url": "https://images.example.test/v1/images/generations",
+            "key": "synthetic-compat-key",
+            "model": "synthetic-image-model",
+            "size": "1024x1024",
+            "quality": "auto"
+          },
+          "wavespeedImage": {
+            "key": "synthetic-wavespeed-key",
+            "model": "wavespeed-ai/flux-dev",
+            "loras": [],
+            "reference_mode": "",
+            "reference_image": "",
+            "reference_base64image": ""
+          }
+        },
+        "requests": [
+          {
+            "transport": "native",
+            "method": "POST",
+            "url": "https://api.wavespeed.ai/api/v3/wavespeed-ai/flux-dev",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ],
+              [
+                "Authorization",
+                "Bearer synthetic-wavespeed-key"
+              ]
+            ],
+            "body": "{\"prompt\":\"a castle on a hill\",\"loras\":[]}"
+          },
+          {
+            "transport": "native",
+            "method": "GET",
+            "url": "https://api.wavespeed.ai/api/v3/predictions/synthetic-task-0001/result",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ],
+              [
+                "Authorization",
+                "Bearer synthetic-wavespeed-key"
+              ]
+            ],
+            "body": null
+          },
+          {
+            "transport": "native",
+            "method": "GET",
+            "url": "https://cdn.wavespeed.example.test/outputs/synthetic-task-0001.png",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ],
+              [
+                "Authorization",
+                "Bearer synthetic-wavespeed-key"
+              ]
+            ],
+            "body": null
+          }
+        ],
+        "outcome": {
+          "resolved": false
+        },
+        "alerts": [
+          {
+            "message": "\"TypeError: fetch failed\""
+          }
+        ],
+        "emotion": null,
+        "waits": [],
+        "randomDraws": 0,
+        "assetRead": null
+      }
+    }
+  ]
+}

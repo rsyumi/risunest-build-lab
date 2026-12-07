@@ -2,7 +2,7 @@ use super::{inputs::{text, LocalEmbedding, OllamaIntent, PreparationError, Prepa
 use super::operation::{GenerationLease, NormalizationWitness, NormalizationResolution, NormalizationProjectionResult, OwnerStatus, DispatchState, OutputState, ActiveGeneration};
 use super::{ollama_transport::{CloudRequest, Think, ThinkLevel}, owner::{self, CompatibleProvider, Lifecycle, OwnerHost, ReadyConfig, ReadyOllama, ReadyOllamaConfig}};
 use super::profile::Profile;
-use crate::persistent_store::{generation::{CancelReason, TerminalDecision}, PersistentStore, StoreError, StoreResult};
+use crate::persistent_store::{generation::{CancelReason, TerminalDecision}, sync_selection::SyncTarget, PersistentStore, StoreError, StoreResult};
 use risunest_memory::hypa_v3::{HistoryWindowMemos, HistoryWindowPlan};
 use serde_json::Value;
 use std::sync::{atomic::{AtomicBool, Ordering}, Arc};
@@ -161,6 +161,10 @@ pub(crate) fn reserve_ollama(store: &mut PersistentStore, intent: &OllamaIntent)
 pub(super) fn reserve_ollama_with_route(store: &mut PersistentStore, intent: &OllamaIntent,
     parent_ticket: Option<&Ticket>) -> Result<(Ticket, bool, Option<LocalEmbedding>), GenerationError> {
     owner::reconcile(store)?;
+    // Decision O4: sync-bound devices stay on the TS route until native receive protection lands.
+    if matches!(store.external_selection()?.target, SyncTarget::Server(_) | SyncTarget::External(_)) {
+        return Err(PreparationError::Unsupported("syncBinding".into()).into());
+    }
     store.generation_reserve_ollama(intent, parent_ticket)
 }
 
