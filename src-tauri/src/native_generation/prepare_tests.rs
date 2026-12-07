@@ -937,11 +937,30 @@ fn openrouter_declines_out_of_scope_presets_before_dispatch() {
 #[test]
 fn direct_gemini_declines_out_of_scope_options_before_dispatch() {
     use crate::native_generation::service::{self, GenerationError};
+    let tool_history = json!({
+        "conversation": {"toolCalls":{"known":{"call":{"id":"known","name":"synthetic"}}}},
+        "messages": [
+            {"role":"char","chatId":"assistant","data":"<tool_call>known\u{f100}synthetic</tool_call>"},
+            {"role":"user","chatId":"user","data":"Continue the story."}
+        ]
+    });
+    let custom = |preset: Value, mut patch: Value| {
+        patch["preset"] = json!({"customAPIFormat":5,"customProxyRequestModel":"gemini-2.5-pro","forceReplaceUrl":"https://proxy.example.test/gemini"});
+        for (key, value) in preset.as_object().unwrap() { patch["preset"][key] = value.clone(); }
+        patch
+    };
     for (model, patch, field) in [
-        ("gemini-flash-latest", json!({"root":{"googleClaudeTokenizing":true}}), "tokenizer"),
+        // The models beyond Flash and the Custom API in the Gemini format fall under the same static declines.
+        ("gemini-2.5-pro", tool_history.clone(), "toolCallHistory"),
+        ("reverse_proxy", custom(json!({}), tool_history.clone()), "toolCallHistory"),
+        ("reverse_proxy", custom(json!({"customProxyRequestModel":"gem ini/x"}), json!({})), "url-form"),
+        ("reverse_proxy", custom(json!({"customAPIFormat":6}), json!({})), "model"),
+        // The count API prints the stored key into its URL.
+        ("gemini-flash-latest", json!({"root":{"googleClaudeTokenizing":true,"google":{"accessToken":7}}}), "tokenizer"),
         ("gemini-flash-lite-latest", json!({"preset":{"outputImageModal":true}}), "outputImageModal"),
         ("gemini-2.5-flash-lite", json!({"preset":{"jsonSchemaEnabled":true}}), "jsonSchema"),
         ("gemini-2.5-flash", json!({"root":{"applyAdditionalParamsToAll":true,"additionalParams":[["temperature","1"]]}}), "additionalParams"),
+        ("gemini-3-flash-preview", tool_history, "toolCallHistory"),
         ("gemini-unregistered-flash", json!({}), "model"),
         ("gemini-flash-latest-vertex", json!({}), "model"),
         // The projection checks the key's form before any request is built.
@@ -958,6 +977,15 @@ fn direct_gemini_declines_out_of_scope_options_before_dispatch() {
         assert!(matches!(service::reserve_ollama(&mut store, &intent), Err(GenerationError::Preparation(error)) if error == refusal));
         assert!(service::active_generations(&store).unwrap().is_empty());
         assert_eq!(store.revision().unwrap(), intent.target.expected_revision);
+    }
+    // TypeScript counts a Custom API send with its own tokenizer setting, and a stock model through the count API.
+    for (model, patch) in [("reverse_proxy", custom(json!({}), json!({"root":{"googleClaudeTokenizing":true}}))),
+        ("gemini-flash-latest", json!({"root":{"googleClaudeTokenizing":true}}))] {
+        let mut card = database(&patch);
+        card["google"] = json!({"accessToken":"synthetic"});
+        card["botPresets"][0]["aiModel"] = json!(model);
+        let (_directory, mut store, intent) = stored(&card);
+        assert_eq!(admitted(&store.generation_preparation_snapshot(&intent).unwrap()), Ok(()), "{model}");
     }
 }
 
@@ -991,7 +1019,7 @@ fn send_triggers_read_the_captured_model_metadata() {
 }
 
 #[test]
-fn direct_stock_responses_declines_tools_and_schema_before_dispatch() {
+fn direct_stock_responses_declines_tools_schema_and_stored_tool_history_before_dispatch() {
     use crate::native_generation::service::{self, GenerationError};
     let tool_history = |id: &str| json!({
         "preset": {"aiModel":"gpt-5.5-response-api"},
@@ -1007,6 +1035,7 @@ fn direct_stock_responses_declines_tools_and_schema_before_dispatch() {
         (json!({"preset":{"modelTools":"websearch"}}), "tools"),
         (json!({"preset":{"modelTools":{"search":true}}}), "tools"),
         (json!({"preset":{"jsonSchemaEnabled":true}}), "jsonSchema"),
+        (tool_history("known"), "toolCallHistory"),
     ] {
         let mut card = database(&patch);
         card["botPresets"][0]["aiModel"] = json!("gpt-5.5-response-api");
@@ -1018,13 +1047,11 @@ fn direct_stock_responses_declines_tools_and_schema_before_dispatch() {
         assert!(service::active_generations(&store).unwrap().is_empty());
         assert_eq!(store.revision().unwrap(), intent.target.expected_revision);
     }
-    for id in ["known", "missing"] {
-        let mut card = database(&tool_history(id));
-        card["openAIKey"] = json!("synthetic-responses-tool-history-key");
-        let (_directory, mut store, intent) = stored(&card);
-        let snapshot = store.generation_preparation_snapshot(&intent).unwrap();
-        assert_eq!(admitted(&snapshot), Ok(()), "{id}");
-    }
+    let mut card = database(&tool_history("missing"));
+    card["openAIKey"] = json!("synthetic-responses-tool-history-key");
+    let (_directory, mut store, intent) = stored(&card);
+    let snapshot = store.generation_preparation_snapshot(&intent).unwrap();
+    assert_eq!(admitted(&snapshot), Ok(()));
     // `buildResponsesBody` adds a tool only for `search`, and no other request body reads `modelTools`.
     for (model, tools) in [("gpt-5.5-response-api", json!(["synthetic"])), ("gpt-5.5-response-api", json!("synthetic")),
         ("gpt-5.5-response-api", json!(null)), ("gpt-5.5", json!(["search"])), ("ollama-hosted", json!(["search"]))] {
@@ -1037,7 +1064,8 @@ fn direct_stock_responses_declines_tools_and_schema_before_dispatch() {
 }
 
 #[test]
-fn mistral_routes_admit_stored_tool_history() {
+fn mistral_routes_decline_stored_tool_history_before_dispatch() {
+    use crate::native_generation::service::{self, GenerationError};
     let card = |preset: &Value, id: &str| database(&json!({
         "preset": preset,
         "conversation": {"toolCalls":{"known":{"call":{"id":"known","name":"synthetic"}}}},
@@ -1048,11 +1076,17 @@ fn mistral_routes_admit_stored_tool_history() {
     }));
     for preset in [json!({"aiModel":"mistral-small-latest"}),
         json!({"aiModel":"reverse_proxy","customAPIFormat":4,"forceReplaceUrl":"http://127.0.0.1:1/v1/chat/completions"})] {
-        for id in ["known", "missing"] {
-            let (_directory, mut store, intent) = stored(&card(&preset, id));
-            let snapshot = store.generation_preparation_snapshot(&intent).unwrap();
-            assert_eq!(admitted(&snapshot), Ok(()), "{preset} {id}");
-        }
+        let (_directory, mut store, intent) = stored(&card(&preset, "known"));
+        let snapshot = store.generation_preparation_snapshot(&intent).unwrap();
+        let refusal = PreparationError::Unsupported("toolCallHistory".into());
+        assert_eq!(admitted(&snapshot), Err(refusal.clone()), "{preset}");
+        assert!(matches!(service::reserve_ollama(&mut store, &intent), Err(GenerationError::Preparation(error)) if error == refusal));
+        assert!(service::active_generations(&store).unwrap().is_empty());
+        assert_eq!(store.revision().unwrap(), intent.target.expected_revision);
+        // A marker no stored call answers is dropped from the request, as `decodeToolCall` finds nothing for it.
+        let (_directory, mut store, intent) = stored(&card(&preset, "missing"));
+        let snapshot = store.generation_preparation_snapshot(&intent).unwrap();
+        assert_eq!(admitted(&snapshot), Ok(()), "{preset}");
     }
 }
 

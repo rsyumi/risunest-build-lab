@@ -17,6 +17,7 @@ pub(super) struct StorageText {
     pub follow_up: Option<FollowUp>,
     /// What the route shows for a failed plugin call: the handler's message, or the text of a lost sandbox.
     pub message: Option<Vec<u16>>,
+    pub count: Option<super::output_count::OutputCount>,
 }
 
 fn follow_up(snapshot: &PreparationSnapshot, text: &Text, budget: &Budget) -> Result<Option<FollowUp>, Refusal> {
@@ -65,12 +66,14 @@ pub(super) struct Response {
     output_trigger_notice: Option<RequestListenerNoticeSink>,
     #[cfg(test)]
     entropy: Option<super::cbs::Entropy>,
+    #[cfg(test)]
+    count_origin: Option<url::Url>,
 }
 
 impl Response {
     pub(super) fn new(snapshot: PreparationSnapshot, message_id: String) -> Self {
         Self { snapshot, message_id, output_listener_notice: None, output_trigger_notice: None,
-            #[cfg(test)] entropy: None }
+            #[cfg(test)] entropy: None, #[cfg(test)] count_origin: None }
     }
 
     pub(super) fn set_output_notices(&mut self, listener: Option<RequestListenerNoticeSink>, trigger: Option<RequestListenerNoticeSink>) {
@@ -106,6 +109,8 @@ impl Response {
 
     #[cfg(test)]
     pub(super) fn pin_entropy(&mut self, entropy: super::cbs::Entropy) { self.entropy = Some(entropy); }
+    #[cfg(test)]
+    pub(super) fn set_count_origin(&mut self, origin: url::Url) { self.count_origin = Some(origin); }
 
     pub(super) fn apply(&self, mut snapshot: PreparationSnapshot, message_time: u64, value: &Value,
         budget: &Budget, cancel: &Cancellation, max_bytes: usize, port: Option<&HostPort>) -> Result<StorageText, Refusal> {
@@ -260,7 +265,7 @@ impl Response {
         }
         let output_at = snapshot.history.messages.len().checked_sub(usize::from(snapshot.mode.is_continue())).ok_or_else(missing_output)?;
         let mut message = None;
-        let (output, effects, failure, follow_up) = match step {
+        let (output, effects, failure, follow_up, count) = match step {
             Ok(Step::Done(ResponseOutcome::Applied(applied))) => {
                 if snapshot.mode.is_continue() && applied.deferred.as_slice().iter().any(|row| row.index == output_at) {
                     return Err(Refusal::Failed(descriptor("unsupported-output", Some("continue.base"), Some("output"))));
@@ -273,7 +278,18 @@ impl Response {
                     Err(Refusal::Failed(failure)) => (None, Some(failure)),
                     Err(Refusal::Cancelled) => return Err(Refusal::Cancelled),
                 };
-                (applied.output, applied.effects, failure, follow_up)
+                let count = match failure {
+                    Some(_) => Ok(None),
+                    None => super::output_count::request(snapshot, applied.result, budget),
+                };
+                #[cfg(test)]
+                let count = count.map(|count| count.map(|count| count.send_to(self.count_origin.clone())));
+                let (count, failure) = match count {
+                    Ok(count) => (count, failure),
+                    Err(Refusal::Failed(failure)) => (None, Some(failure)),
+                    Err(Refusal::Cancelled) => return Err(Refusal::Cancelled),
+                };
+                (applied.output, applied.effects, failure, follow_up, count)
             }
             Ok(Step::Done(ResponseOutcome::Stale { .. })) => return Err(missing_output()),
             Err(error) if previous.is_some() => return Err(stage_error(error)),
@@ -287,7 +303,7 @@ impl Response {
                         }
                         None => failure,
                     };
-                    (output_at, stage.take_effects(), Some(failure), None)
+                    (output_at, stage.take_effects(), Some(failure), None, None)
                 }
             },
             Ok(Step::NeedsHost(_)) => unreachable!("response host step was answered"),
@@ -305,7 +321,7 @@ impl Response {
         let text = bounded_text(data, budget, max_bytes, "output")?;
         let effects = preparation_effects::buffered_response_variables(snapshot, effects)
             .map_err(|_| Refusal::Failed(descriptor("invalid", Some("output-effects"), Some("output"))))?;
-        Ok(StorageText { text, effects, failure, follow_up, message })
+        Ok(StorageText { text, effects, failure, follow_up, message, count })
     }
 }
 
@@ -396,7 +412,7 @@ fn raw_fallback(snapshot: &PreparationSnapshot, value: &Value, failure: FailureD
     } else { input };
     let text = input.trim(&budget).map_err(|error| compat(error, "fallback"))?;
     let text = bounded_text(&text, &budget, max_bytes, "fallback")?;
-    Ok(StorageText { text, effects: PreparedVariablePlan::default(), failure: Some(failure), follow_up: None, message: None })
+    Ok(StorageText { text, effects: PreparedVariablePlan::default(), failure: Some(failure), follow_up: None, message: None, count: None })
 }
 
 fn missing_output() -> Refusal {
@@ -414,7 +430,7 @@ fn bounded_text(text: &Text, budget: &Budget, max_bytes: usize, stage: &str) -> 
     Ok(preparation_effects::saved_text(text))
 }
 
-fn stage_error(error: StageError) -> Refusal {
+pub(super) fn stage_error(error: StageError) -> Refusal {
     match error {
         StageError::Cancelled => Refusal::Cancelled,
         StageError::Unsupported(name) => Refusal::Failed(descriptor("unsupported-output", Some(&name), Some("output"))),

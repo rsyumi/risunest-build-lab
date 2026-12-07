@@ -1,18 +1,20 @@
 {
   "schema": 1,
   "generator": "benchmarks/rust-core-oracles/providers-google.oracle.test.ts",
-  "fixtureSha256": "0c8388adcec1520a8fb33b80d7cc306abf525305b139aded1ae10874e1ccf3df",
+  "fixtureSha256": "562434fb06e2360597974f64e9ad9f21f8f4a6886f162cbd557a9e3e477bc265",
   "tsSourceSha256": {
-    "src/ts/process/request/request.ts": "e9c47045779ac1011f2e5870faa0489d28a6bc50a139b4d24ce57e5aa62ca5c3",
+    "src/ts/process/request/request.ts": "3e1f7e935f2a5ef19f5fcff2a470d3fc28e5a1be051a981f74bb3435a28ccef4",
     "src/ts/process/request/shared.ts": "886da326d52400866db54da16ef203666892d8d5f68eba646bab86d12da640e1",
     "src/ts/process/request/additionalParams.ts": "e8ff9cc9f87ef45796f76f07fbf4f6619aac97442c4b2351f35233c9a37f57d0",
-    "src/ts/process/request/google.ts": "0baf7e190c31d0b95ed862c37546e513b8fc3c6704d0771e291947abdd0db30b",
-    "src/ts/util.ts": "45e8010d4ffd99cb4b08dbf67e47688e4dc3e904ef47ffce8f3ec8676525bc05",
-    "src/ts/globalApi.svelte.ts": "74c285e0038f8e1d033e267e1f3374fd925e1d3d73870cb97e811712e1ff2f0c",
+    "src/ts/process/request/google.ts": "a0f52088d6297f4ed76a2ff7d37339fc10ea348bc8c0e66a59e4ee2ec31fa5c2",
+    "src/ts/util.ts": "39d3332ba89d4049258c7ab598981f95bf515bc99eb6c922b971f2fca2ad6872",
+    "src/ts/globalApi.svelte.ts": "035a378fac987ad12c9907b57b2f97a11551e0d14b604c42943212813a23437d",
     "src/ts/model/types.ts": "676f450344e842cd5a4bddfbdb09cda220c351c98c07a5ab36f54b30a9441caf",
-    "src/ts/process/templates/jsonSchema.ts": "3306d98d052e2972e0d38344c8174e3e5ff83798a2f6694496240d9a958abef7"
+    "src/ts/process/templates/jsonSchema.ts": "3306d98d052e2972e0d38344c8174e3e5ff83798a2f6694496240d9a958abef7",
+    "src/ts/process/models/modelString.ts": "caf7b7f75f596836f0f4bbd12429f2fc079f357b0f1e031c2c53b3377e46f311"
   },
   "node": "v24.12.0",
+  "unicode": "16.0",
   "vitest": "4.1.11",
   "cases": [
     {
@@ -908,6 +910,98 @@
         "outcome": {
           "type": "success",
           "result": "Hello from Vertex."
+        },
+        "toolCalls": []
+      }
+    },
+    {
+      "id": "pro-preview-thought-and-text",
+      "result": {
+        "model": {
+          "id": "gemini-3.1-pro-preview",
+          "internalID": "gemini-3.1-pro-preview",
+          "format": 5,
+          "flags": [
+            "hasImageInput",
+            "poolSupported",
+            "hasAudioInput",
+            "hasVideoInput",
+            "hasStreaming",
+            "requiresAlternateRole",
+            "geminiThinking",
+            "geminiThinkingNoMinimal",
+            "hasFirstSystemPrompt"
+          ],
+          "parameters": [
+            "reasoning_effort",
+            "temperature",
+            "top_k",
+            "top_p",
+            "presence_penalty",
+            "frequency_penalty"
+          ],
+          "provider": 2
+        },
+        "requests": [
+          {
+            "url": "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.1-pro-preview:generateContent?key=AIza-synthetic_key",
+            "method": "POST",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ]
+            ],
+            "body": "{\"contents\":[{\"role\":\"user\",\"parts\":[{\"text\":\"Hello\"}]}],\"generation_config\":{\"maxOutputTokens\":300,\"temperature\":0.8,\"topP\":0.9,\"topK\":40,\"presencePenalty\":0.3,\"frequencyPenalty\":0.2,\"thinkingConfig\":{\"thinkingLevel\":\"medium\",\"includeThoughts\":true}},\"safetySettings\":[{\"category\":\"HARM_CATEGORY_SEXUALLY_EXPLICIT\",\"threshold\":\"BLOCK_NONE\"},{\"category\":\"HARM_CATEGORY_HATE_SPEECH\",\"threshold\":\"BLOCK_NONE\"},{\"category\":\"HARM_CATEGORY_HARASSMENT\",\"threshold\":\"BLOCK_NONE\"},{\"category\":\"HARM_CATEGORY_DANGEROUS_CONTENT\",\"threshold\":\"BLOCK_NONE\"},{\"category\":\"HARM_CATEGORY_CIVIC_INTEGRITY\",\"threshold\":\"BLOCK_NONE\"}],\"systemInstruction\":{\"parts\":[{\"text\":\"Be brief.\"}]}}"
+          }
+        ],
+        "outcome": {
+          "type": "success",
+          "result": "<Thoughts>\n\nPro thought.\n\n</Thoughts>\n\nPro answer."
+        },
+        "toolCalls": []
+      }
+    },
+    {
+      "id": "reverse-proxy-text",
+      "result": {
+        "model": {
+          "id": "reverse_proxy",
+          "internalID": "gemini-2.5-pro",
+          "format": 5,
+          "flags": [
+            "hasFullSystemPrompt",
+            "hasStreaming"
+          ],
+          "parameters": [
+            "temperature",
+            "top_p",
+            "frequency_penalty",
+            "presence_penalty",
+            "repetition_penalty",
+            "min_p",
+            "top_a",
+            "top_k",
+            "thinking_tokens"
+          ],
+          "provider": 4
+        },
+        "requests": [
+          {
+            "url": "https://proxy.example.test/gemini/models/gemini-2.5-pro:generateContent?key=proxy-key-synthetic",
+            "method": "POST",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ]
+            ],
+            "body": "{\"contents\":[{\"role\":\"user\",\"parts\":[{\"text\":\"Hello\"}]}],\"generation_config\":{\"maxOutputTokens\":300,\"temperature\":0.8,\"topP\":0.9,\"topK\":40,\"presencePenalty\":0.3,\"frequencyPenalty\":0.2},\"safetySettings\":[{\"category\":\"HARM_CATEGORY_SEXUALLY_EXPLICIT\",\"threshold\":\"BLOCK_NONE\"},{\"category\":\"HARM_CATEGORY_HATE_SPEECH\",\"threshold\":\"BLOCK_NONE\"},{\"category\":\"HARM_CATEGORY_HARASSMENT\",\"threshold\":\"BLOCK_NONE\"},{\"category\":\"HARM_CATEGORY_DANGEROUS_CONTENT\",\"threshold\":\"BLOCK_NONE\"},{\"category\":\"HARM_CATEGORY_CIVIC_INTEGRITY\",\"threshold\":\"BLOCK_NONE\"}],\"systemInstruction\":{\"parts\":[{\"text\":\"Be brief.\"}]}}"
+          }
+        ],
+        "outcome": {
+          "type": "success",
+          "result": "Proxied answer."
         },
         "toolCalls": []
       }

@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { get } from 'svelte/store'
+import { readFileSync } from 'node:fs'
 import { fetch as tauriFetch } from '@tauri-apps/plugin-http'
 import { bootChatInteractionApp, interactionCharacterId as characterId, interactionConversationId as conversationId } from '../../lib/ChatScreens/chatInteractionApp.testSupport'
 import type { Message } from '../storage/database.svelte'
@@ -2090,8 +2091,10 @@ describe('ordinary native Send', () => {
         { model: 'gemini-flash-latest', continuing: false, expected: 'native' },
         { model: 'gemini-flash-lite-latest', continuing: false, expected: 'native' },
         { model: 'gemini-2.5-flash-lite', continuing: false, expected: 'native' },
+        { model: 'gemini-2.5-pro', continuing: false, expected: 'native' },
+        { model: 'gemini-2.5-pro', continuing: true, expected: 'unavailable' },
         { model: 'gemini-flash-latest', continuing: true, expected: 'unavailable' },
-        { model: 'gemini-flash-lite-latest', continuing: false, remoteCount: true, expected: 'unavailable' },
+        { model: 'gemini-flash-lite-latest', continuing: false, remoteCount: true, expected: 'native' },
         { model: 'gemini-flash-latest-vertex', continuing: false, expected: 'unavailable' },
         { model: 'gemini-unregistered-flash', continuing: false, expected: 'unavailable' },
         { model: 'gemini-2.5-flash-image', continuing: false, expected: 'unavailable' },
@@ -2104,6 +2107,41 @@ describe('ordinary native Send', () => {
             preset.customAPIFormat = LLMFormat.Anthropic
         })
         h.database.googleClaudeTokenizing = remoteCount ?? false
+        const chat = h.current.selected().chats[0]
+        chat.promptPresetId = bound
+        await expect(getNativeOllamaSendRoute({ nativeIntent: 'ordinary', continue: continuing }, chat)).resolves.toBe(expected)
+        expect(h.reserveRequests).toEqual([])
+    })
+
+    it('routes exactly the Google models of the native Gemini catalog', async () => {
+        const catalog = JSON.parse(readFileSync('tests/fixtures/rust-core/providers/google/catalog.expected.json', 'utf8'))
+        const native = new Set(catalog.cases[0].result.entries.map((entry: { record: { id: string } }) => entry.record.id))
+        const h = await fixture({ messageCount: 2 })
+        const { getNativeOllamaSendRoute } = await import('./index.svelte')
+        const { GoogleModels } = await import('../model/providers/google')
+        const selectedPreset = h.database.botPresets[h.database.botPresetsId]
+        const chat = h.current.selected().chats[0]
+        const routes: [string, string][] = []
+        for (const model of GoogleModels) {
+            chat.promptPresetId = await h.current.database.addPresetFrom(selectedPreset.id, preset => { preset.aiModel = model.id })
+            routes.push([model.id, await getNativeOllamaSendRoute({ nativeIntent: 'ordinary' }, chat)])
+        }
+        expect(native.size).toBeGreaterThan(0)
+        expect(routes).toEqual(GoogleModels.map(model => [model.id, native.has(model.id) ? 'native' : 'unavailable']))
+        expect(h.reserveRequests).toEqual([])
+    }, 30_000)
+
+    it.each([
+        { continuing: false, expected: 'native' },
+        { continuing: true, expected: 'unavailable' },
+    ])('routes the bound Custom API in the Gemini format for Continue=$continuing', async ({ continuing, expected }) => {
+        const h = await fixture({ messageCount: 2 })
+        const { getNativeOllamaSendRoute } = await import('./index.svelte')
+        const selectedPreset = h.database.botPresets[h.database.botPresetsId]
+        const bound = await h.current.database.addPresetFrom(selectedPreset.id, preset => {
+            preset.aiModel = 'reverse_proxy'
+            preset.customAPIFormat = LLMFormat.GoogleCloud
+        })
         const chat = h.current.selected().chats[0]
         chat.promptPresetId = bound
         await expect(getNativeOllamaSendRoute({ nativeIntent: 'ordinary', continue: continuing }, chat)).resolves.toBe(expected)
