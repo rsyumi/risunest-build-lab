@@ -85,15 +85,6 @@ impl OpenAiConfig {
     }
 
     #[cfg(test)]
-    pub(super) fn set_cloud_test_origin(&mut self, origin: &str) {
-        let url = self.projected.custom_url.as_mut().expect("an Ollama Cloud request URL");
-        assert_eq!(url.as_unicode(), Some("https://ollama.com/v1/chat/completions"));
-        assert!(origin.starts_with("http://127.0.0.1:"));
-        let budget = Budget::new(super::prepare::PREPARATION_LIMITS, std::sync::Arc::default()).unwrap();
-        *url = Text::from_str(&format!("{origin}/v1/chat/completions"), &budget).unwrap();
-    }
-
-    #[cfg(test)]
     fn direct_test_destination(&self) -> (&'static str, &'static str) {
         if self.is_nanogpt() {
             let path = if self.projected.settings.nanogpt_use_subscription_endpoint { "/api/subscription/v1/chat/completions" }
@@ -172,8 +163,6 @@ fn wire_request(built: BuiltRequest, _config: &OpenAiConfig) -> HttpRequestSpec 
         request.url = url.clone();
         return request;
     }
-    #[cfg(test)]
-    assert!(!built.spec.url.starts_with("https://ollama.com/"), "a test sends Ollama Cloud requests to its loopback origin");
     built.spec
 }
 
@@ -195,10 +184,7 @@ async fn execute(messages: Vec<PromptMessage>, config: &OpenAiConfig, limits: Tr
     let built = build(messages, config, budget).map_err(build_failure)?;
     let secrets = config.secrets(&built.spec.headers, budget)?;
     let output_secrets = DiagnosticSecrets::new(config.authorization(&built.spec.headers), budget)?;
-    let mut wire = wire_request(built, config);
-    let label = if config.is_responses() { "openai_response_api" } else { "openai_basic" };
-    http::intercept(&mut wire, label, http::BodyForm::Object, context).await?;
-    let opened = http::exchange(wire, limits, context, "native-generation-openai").await?;
+    let opened = http::exchange(wire_request(built, config), limits, context, "native-generation-openai").await?;
     let (status, data) = match http::read_buffered(opened, limits, context).await? {
         BufferedResponse::Json { status, data } => (status, data),
         BufferedResponse::NotJson { status, body } => return Err(secrets.invalid_json(status, &body, budget)?),
@@ -311,10 +297,7 @@ async fn execute_streamed(messages: Vec<PromptMessage>, config: &OpenAiConfig, l
     let built = build(messages, config, budget).map_err(build_failure)?;
     let secrets = config.secrets(&built.spec.headers, budget)?;
     let output_secrets = DiagnosticSecrets::new(config.authorization(&built.spec.headers), budget)?;
-    let mut wire = wire_request(built, config);
-    let label = if config.is_responses() { "openai_response_api_streaming" } else { "openai_streaming" };
-    http::intercept(&mut wire, label, http::BodyForm::Text, context).await?;
-    let opened = http::exchange_streamed(wire, limits, context, "native-generation-openai", config.local_idle).await?;
+    let opened = http::exchange_streamed(wire_request(built, config), limits, context, "native-generation-openai", config.local_idle).await?;
     let status = opened.status;
     let content_type = opened.content_type(budget)?;
     let decision = if config.is_responses() && content_type.is_none() { StreamStart::Reject } else {

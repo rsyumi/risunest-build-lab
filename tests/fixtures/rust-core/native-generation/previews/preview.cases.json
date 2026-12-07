@@ -135,16 +135,18 @@
       "preset": { "customAPIFormat": 4, "customProxyRequestModel": "synthetic-proxy-mistral" }
     },
     {
-      "id": "ollama-cloud-messages",
-      "family": "anthropic",
-      "root": { "ollamaApiKey": "synthetic-preview-ollama-key-8e3b", "ollamaCloudModel": "synthetic-cloud-model", "ollamaRequestFormat": 2 },
-      "preset": { "aiModel": "ollama-cloud" }
+      "id": "ollama-hosted-escape-stream",
+      "family": "ollama",
+      "root": { "ollamaURL": "http://synthetic-ollama.invalid", "ollamaModel": "synthetic-model", "ollamaThinkingMode": "auto", "useStreaming": true },
+      "preset": { "aiModel": "ollama-hosted" },
+      "character": { "escapeOutput": true }
     },
     {
-      "id": "ollama-cloud-chat",
-      "family": "openai-compatible",
-      "root": { "ollamaApiKey": "synthetic-preview-ollama-key-8e3b", "ollamaCloudModel": "synthetic-cloud-model", "ollamaRequestFormat": 0 },
-      "preset": { "aiModel": "ollama-cloud" }
+      "id": "openai-direct-escape-stream",
+      "family": "openai",
+      "root": { "openAIKey": "sk-synthetic-preview-openai-key-9d0e", "useStreaming": true },
+      "preset": { "aiModel": "gpt-5.5" },
+      "character": { "escapeOutput": true }
     }
   ]
 }

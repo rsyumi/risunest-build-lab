@@ -239,9 +239,6 @@ async_commands![
     native_mcp::native_mcp_call_tool,
     native_mcp::native_mcp_page_next,
     native_generation::commands::native_generation_preview,
-    native_media::copy_rendition::native_media_copy_rendition,
-    native_media::ipc::native_media_reencode_png,
-    native_media::ipc::native_media_reencode_png_finish,
 ];
 
 fn compact(path: &str) -> String {

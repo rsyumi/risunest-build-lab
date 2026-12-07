@@ -94,10 +94,9 @@ pub(crate) struct PreparationAttempt {
     pub(super) stoppable_embedding_failure: bool,
 }
 
-/// The admission that reserves a send: whether it streams, the local embedding its memory needs, and whether its start
-/// trigger can show a dialog the page answers.
+/// The admission that reserves a send: whether it streams, and the local embedding its memory needs.
 #[derive(Debug)]
-pub(crate) struct Admission { pub streaming: bool, pub local_embedding: Option<LocalEmbedding>, pub page_calls: bool }
+pub(crate) struct Admission { pub streaming: bool, pub local_embedding: Option<LocalEmbedding> }
 
 // Request and streamed output triggers stay on the TS route, as does a trigger whose first
 // effect is `triggercode`, which TS runs in every mode (it has no effect case for `triggercode`, so that effect does
@@ -173,7 +172,7 @@ fn admit<'a>(snapshot: &'a PreparationSnapshot, db: &'a Value, allow_nullish_ids
     if snapshot.mode.is_continue() && profile != Profile::Ollama && !super::send_mode::compatible_continue(snapshot) {
         return Err(unsupported("sendMode.continue"));
     }
-    let streaming = profile.check_streaming(snapshot.mode, &snapshot.root, snapshot.streaming)?;
+    let streaming = profile.check_streaming(snapshot.mode, &snapshot.root, snapshot.requested_streaming())?;
     let live_display = streaming && !snapshot.streaming_display_deferred()
         && !snapshot.host.as_ref().is_some_and(|host| host.display_recovery);
     profile.admit(snapshot, db)?;
@@ -187,8 +186,6 @@ fn admit<'a>(snapshot: &'a PreparationSnapshot, db: &'a Value, allow_nullish_ids
     if live_display { super::lua_admission::screen_live_display(chara)?; }
     super::memory::eligibility(snapshot, db)?;
     admit_view_screen(chara)?;
-    // TS turns streaming off to escape the reply; this route escapes only a buffered send's reply.
-    if streaming && truth(&chara["escapeOutput"]) { return Err(unsupported("escapeOutput")); }
     admit_response_prompts(snapshot, db, &snapshot.preset, streaming)?;
     if truth(&db["enableCustomFlags"]) { return Err(unsupported("customFlags")); }
     super::tool_entries::admit_model_tools(db)?;
@@ -197,9 +194,8 @@ fn admit<'a>(snapshot: &'a PreparationSnapshot, db: &'a Value, allow_nullish_ids
         return Err(unsupported("additionalParams"));
     }
     if array(&db["fallbackModels"]["model"]).iter().any(truth) { return Err(unsupported("fallbackModels")); }
-    // A streamed reply trims each snapshot it shows, which this route does not do.
-    for field in ["ttsAutoSpeech", "removeIncompleteResponse", "autoTranslate", "inlayErrorResponse"] {
-        if truth(&db[field]) && (streaming || field != "removeIncompleteResponse") { return Err(unsupported(field)); }
+    for field in ["ttsAutoSpeech", "autoTranslate", "inlayErrorResponse"] {
+        if truth(&db[field]) { return Err(unsupported(field)); }
     }
     if !array(&db["banCharacterset"]).is_empty() { return Err(unsupported("banCharacterset")); }
     let start = snapshot.history.messages.iter().rposition(|entry| entry["disabled"] == "allBefore");
@@ -421,7 +417,7 @@ pub(super) fn admit_response(snapshot: &PreparationSnapshot, issued_preset: &Val
     let check = || -> Result<Evaluation, PreparationError> {
         let db = effective_settings(snapshot)?;
         let chara = &snapshot.history.character;
-        let streaming = snapshot.streaming.unwrap_or_else(|| truth(&snapshot.root["useStreaming"]));
+        let streaming = snapshot.requested_streaming();
         // Revalidate response hosts and effects only. Prompt admission also checks the next send's statics and IDs,
         // which this response neither increments nor normalizes again.
         if active_triggers(&chara["triggerscript"], streaming) { return Err(unsupported("triggers")); }
@@ -433,8 +429,8 @@ pub(super) fn admit_response(snapshot: &PreparationSnapshot, issued_preset: &Val
         plugin_participation(&db, snapshot.host.as_ref(), false, false, streaming)?;
         admit_view_screen(chara)?;
         admit_response_prompts(snapshot, &db, issued_preset, streaming)?;
-        for field in ["ttsAutoSpeech", "removeIncompleteResponse", "autoTranslate", "inlayErrorResponse"] {
-            if truth(&db[field]) && (streaming || field != "removeIncompleteResponse") { return Err(unsupported(field)); }
+        for field in ["ttsAutoSpeech", "autoTranslate", "inlayErrorResponse"] {
+            if truth(&db[field]) { return Err(unsupported(field)); }
         }
         let (budget, evaluation) = evaluation(snapshot)?;
         admit_module_lua(snapshot, &evaluation, streaming)?;
@@ -506,24 +502,23 @@ fn admit_output_scripts(snapshot: &PreparationSnapshot, db: &Value, evaluation: 
 // The declines the prompt machine gives from the stored records, checked without running it and in the order a run
 // meets them: building its stages, the records and messages it reads before its first host request, then the
 // `editprocess` rules and the memory summary policy, which a run checks only where it uses them. Returns whether the
-// start trigger can reach a MiniLM similarity search, and whether it can show a dialog, which the host capture must say
-// the page answers.
+// start trigger can reach a MiniLM similarity search.
 fn admit_stored(snapshot: &PreparationSnapshot, db: &Value, scripts: &[&Value], evaluation: &Evaluation, budget: &Budget)
-    -> Result<(bool, bool), PreparationError> {
+    -> Result<bool, PreparationError> {
     profile::route_counter(&snapshot.preset["aiModel"], snapshot.root["customTokenizer"].as_str(), budget)?;
-    let check = || -> Result<(bool, bool), StageError> {
+    let check = || -> Result<bool, StageError> {
         let (input, modules) = (&evaluation.input, &evaluation.modules);
         super::lore::admit(input, modules, &snapshot.history.messages, &snapshot.history.character, budget)?;
         let trigger = super::triggers::input(input, modules, budget)?;
         super::triggers::reaches_counts(&trigger, budget)?;
         risunest_prompt::machine::admit_records(input, modules, budget)?;
         admit_stored_messages(snapshot, input, budget)?;
-        let page_calls = super::triggers::admit_start(&trigger, page_calls(snapshot), budget)?;
+        super::triggers::admit_start(&trigger, budget)?;
         let search = super::trigger_similarity::admit(snapshot, db, &trigger, budget)?;
         risunest_prompt::machine::admit_template(input, budget)?;
         let scripts = super::scripts::with_modules(snapshot, scripts, modules, "editprocess", budget)?;
         RouteScripts::admit_process(&scripts, &input.character, budget)?;
-        super::memory::admit_summary(snapshot, db, budget).map(|()| (search == Some(super::trigger_similarity::Model::MiniLm), page_calls))
+        super::memory::admit_summary(snapshot, db, budget).map(|()| search == Some(super::trigger_similarity::Model::MiniLm))
     };
     check().map_err(|error| preparation_error(error, &TokenizerFailure::default()))
 }
@@ -738,7 +733,7 @@ fn build_machine(snapshot: &PreparationSnapshot, db: &Value, scripts: &[&Value],
         let lore = super::lore::stage(capture, text.clone(), tokens(), runtime.rng.clone());
         let search = super::trigger_similarity::stage(snapshot, db, &trigger, runtime.cut.clone(),
             cache.as_ref().map(|(operation, cache)| (*operation, cache.clone())), budget)?;
-        let triggers = super::triggers::stage(trigger, scoped, tokens(), runtime.rng.clone(), search, page_calls(snapshot));
+        let triggers = super::triggers::stage(trigger, scoped, tokens(), runtime.rng.clone(), search);
         let prompt_tokens = tokens();
         let memory = match memory {
             Some(stage) => stage,
@@ -887,10 +882,10 @@ pub(crate) fn admit_ollama(snapshot: &PreparationSnapshot) -> Result<Admission, 
     Profile::select(&snapshot.preset)?.capture_provider(snapshot)?;
     names(snapshot, &db, &budget)?;
     admit_output_scripts(snapshot, &db, &evaluation, &budget, streaming)?;
-    let (local_search, page_calls) = admit_stored(snapshot, &db, &scripts, &evaluation, &budget)?;
+    let local_search = admit_stored(snapshot, &db, &scripts, &evaluation, &budget)?;
     // A memory policy keeps its own Stop rule for the page's embedding calls; a trigger search alone finishes on Stop.
     let local_embedding = super::memory::local_embedding(snapshot, &db).or(local_search.then_some(LocalEmbedding::FinishOnStop));
-    Ok(Admission { streaming, local_embedding, page_calls })
+    Ok(Admission { streaming, local_embedding })
 }
 
 // A preview cannot fill nullish history IDs before its run, so it refuses them as the owned start does.
@@ -898,11 +893,6 @@ pub(crate) fn admit_preview(snapshot: &PreparationSnapshot) -> Result<Admission,
     let admission = admit_ollama(snapshot)?;
     admit(snapshot, &effective_settings(snapshot)?, false)?;
     Ok(admission)
-}
-
-/// Whether the page that captured the host state answers page calls.
-fn page_calls(snapshot: &PreparationSnapshot) -> bool {
-    snapshot.host.as_ref().is_some_and(|host| host.page_calls)
 }
 
 pub(super) struct OwnedStart { pub(super) names: Names, #[cfg_attr(not(test), allow(dead_code))] pub(super) budget: Budget, pub(super) progress: CoreYield }
@@ -954,7 +944,7 @@ fn finish_preparation(snapshot: &PreparationSnapshot, machine: Machine, names: N
             conversion?;
             qualify_continue_edits(snapshot, variables)?;
             let before_request = snapshot.host.as_ref().is_some_and(HostCapture::has_before_request);
-            let profile = Profile::select(&snapshot.preset)?.transport(&snapshot.root);
+            let profile = Profile::select(&snapshot.preset)?;
             prepared_turn(output, variables, names, profile, before_request).map(PreparedSend::Turn)
         }
         PromptOutcome::Failed { reason: PromptFailure::StopSending, .. } => { conversion?; Ok(PreparedSend::Stopped) }

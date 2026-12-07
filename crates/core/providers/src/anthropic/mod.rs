@@ -20,7 +20,5 @@ pub mod tool_loop;
 mod project_replay;
 #[cfg(test)]
 mod replay;
-#[cfg(test)]
-mod cloud_replay;
 
 pub use crate::common::BuildError;

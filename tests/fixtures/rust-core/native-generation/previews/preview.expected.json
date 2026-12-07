@@ -1,9 +1,9 @@
 {
   "schema": 1,
   "generator": "benchmarks/generation-send/previews.oracle.test.ts",
-  "fixtureSha256": "f1891d0f775aa7953830885015dadbf29f90439e0f7aa4a13a96b4fffac15aa9",
+  "fixtureSha256": "537fcdef408fc03851a67dd4ed4fc1dd46569722de921e33d5911de5a667926a",
   "tsSourceSha256": {
-    "src/ts/process/index.svelte.ts": "1726bb2eb9b0601f57ab658eba151a442f5443b8bc8af5e67081b708c4cc3f40",
+    "src/ts/process/index.svelte.ts": "30fef03e01762efd3c3d5978bf0bdc42ae37dcf5821707b7426070f05d260922",
     "src/ts/process/request/request.ts": "3e1f7e935f2a5ef19f5fcff2a470d3fc28e5a1be051a981f74bb3435a28ccef4",
     "src/ts/process/request/openAI/requests.ts": "51c962e0f07929efb5a7eb0faaa60dda63e6ab6f5efb2dd4a8b062a407c15ea3",
     "src/ts/process/request/openAI/shared.ts": "c5a595e64a72f2994dd4498129a9eb7e10380e545db07465999c16359cfb541a",
@@ -4148,13 +4148,13 @@
       }
     },
     {
-      "id": "ollama-cloud-messages",
+      "id": "ollama-hosted-escape-stream",
       "result": {
         "database": {
           "preset": {
             "id": "preset-a",
             "name": "Synthetic preset",
-            "aiModel": "ollama-cloud",
+            "aiModel": "ollama-hosted",
             "forceReplaceUrl": "https://synthetic-preview.invalid/v1/chat/completions",
             "proxyKey": "sk-synthetic-preview-proxy-key-41b2",
             "mainPrompt": "Synthetic main.",
@@ -4189,6 +4189,7 @@
             "globalLore": [],
             "customscript": [],
             "triggerscript": [],
+            "escapeOutput": true,
             "sdData": [
               [
                 "always",
@@ -4294,10 +4295,10 @@
           },
           "rootChanges": {
             "set": {
-              "aiModel": "ollama-cloud",
-              "ollamaApiKey": "synthetic-preview-ollama-key-8e3b",
-              "ollamaCloudModel": "synthetic-cloud-model",
-              "ollamaRequestFormat": 2
+              "aiModel": "ollama-hosted",
+              "ollamaURL": "http://synthetic-ollama.invalid",
+              "ollamaModel": "synthetic-model",
+              "useStreaming": true
             },
             "removed": []
           }
@@ -4354,71 +4355,7 @@
             "content": "Synthetic author note."
           }
         ],
-        "body": {
-          "url": "https://ollama.com/v1/messages",
-          "body": {
-            "model": "synthetic-cloud-model",
-            "messages": [
-              {
-                "role": "user",
-                "content": [
-                  {
-                    "type": "text",
-                    "text": "Start"
-                  }
-                ]
-              },
-              {
-                "role": "assistant",
-                "content": [
-                  {
-                    "type": "text",
-                    "text": "Synthetic greeting."
-                  }
-                ]
-              },
-              {
-                "role": "user",
-                "content": [
-                  {
-                    "type": "text",
-                    "text": "First question."
-                  }
-                ]
-              },
-              {
-                "role": "assistant",
-                "content": [
-                  {
-                    "type": "text",
-                    "text": "First answer with \"quotes\" and 한글."
-                  }
-                ]
-              },
-              {
-                "role": "user",
-                "content": [
-                  {
-                    "type": "text",
-                    "text": "Second question with {escaped} braces.\n\nSystem: Synthetic author note."
-                  }
-                ]
-              }
-            ],
-            "system": "Synthetic main.\n\nSynthetic description.\n\nSynthetic persona.\n\n[Start a new chat]",
-            "max_tokens": 64,
-            "stream": false,
-            "temperature": 0.8,
-            "top_k": 0,
-            "top_p": 1
-          },
-          "headers": {
-            "Content-Type": "application/json",
-            "anthropic-version": "2023-06-01",
-            "accept": "application/json",
-            "Authorization": "Bearer synthetic-preview-ollama-key-8e3b"
-          }
-        },
+        "body": "\"url\":\"http://synthetic-ollama.invalid/api/chat\",\"model\":\"synthetic-model\",\"source\":\"local\",\"stream\":false,\"body\":\"model\":\"synthetic-model\",\"messages\":[\"role\":\"system\",\"content\":\"Synthetic main.\",\"role\":\"system\",\"content\":\"Synthetic description.\",\"role\":\"system\",\"content\":\"Synthetic persona.\",\"role\":\"system\",\"content\":\"[Start a new chat]\",\"role\":\"assistant\",\"content\":\"Synthetic greeting.\",\"role\":\"user\",\"content\":\"First question.\",\"role\":\"assistant\",\"content\":\"First answer with \\\"quotes\\\" and 한글.\",\"role\":\"user\",\"content\":\"Second question with escaped braces.\",\"role\":\"system\",\"content\":\"Synthetic author note.\"],\"stream\":false",
         "stored": {
           "unchanged": false,
           "changed": [
@@ -4430,13 +4367,13 @@
       }
     },
     {
-      "id": "ollama-cloud-chat",
+      "id": "openai-direct-escape-stream",
       "result": {
         "database": {
           "preset": {
             "id": "preset-a",
             "name": "Synthetic preset",
-            "aiModel": "ollama-cloud",
+            "aiModel": "gpt-5.5",
             "forceReplaceUrl": "https://synthetic-preview.invalid/v1/chat/completions",
             "proxyKey": "sk-synthetic-preview-proxy-key-41b2",
             "mainPrompt": "Synthetic main.",
@@ -4471,6 +4408,7 @@
             "globalLore": [],
             "customscript": [],
             "triggerscript": [],
+            "escapeOutput": true,
             "sdData": [
               [
                 "always",
@@ -4576,10 +4514,9 @@
           },
           "rootChanges": {
             "set": {
-              "aiModel": "ollama-cloud",
-              "ollamaApiKey": "synthetic-preview-ollama-key-8e3b",
-              "ollamaCloudModel": "synthetic-cloud-model",
-              "ollamaRequestFormat": 0
+              "aiModel": "gpt-5.5",
+              "openAIKey": "sk-synthetic-preview-openai-key-9d0e",
+              "useStreaming": true
             },
             "removed": []
           }
@@ -4587,15 +4524,7 @@
         "prompt": [
           {
             "role": "system",
-            "content": "Synthetic main."
-          },
-          {
-            "role": "system",
-            "content": "Synthetic description."
-          },
-          {
-            "role": "system",
-            "content": "Synthetic persona."
+            "content": "Synthetic main.\n\nSynthetic description.\n\nSynthetic persona."
           },
           {
             "role": "system",
@@ -4636,56 +4565,7 @@
             "content": "Synthetic author note."
           }
         ],
-        "body": {
-          "url": "https://ollama.com/v1/chat/completions",
-          "body": {
-            "model": "synthetic-cloud-model",
-            "messages": [
-              {
-                "role": "system",
-                "content": "Synthetic main."
-              },
-              {
-                "role": "system",
-                "content": "Synthetic description."
-              },
-              {
-                "role": "system",
-                "content": "Synthetic persona."
-              },
-              {
-                "role": "assistant",
-                "content": "Synthetic greeting."
-              },
-              {
-                "role": "user",
-                "content": "First question."
-              },
-              {
-                "role": "assistant",
-                "content": "First answer with \"quotes\" and 한글."
-              },
-              {
-                "role": "user",
-                "content": "Second question with {escaped} braces."
-              },
-              {
-                "role": "system",
-                "content": "Synthetic author note."
-              }
-            ],
-            "max_tokens": 64,
-            "stream": false,
-            "temperature": 0.8,
-            "top_p": 1,
-            "frequency_penalty": 0.7,
-            "presence_penalty": 0.7
-          },
-          "headers": {
-            "Authorization": "Bearer synthetic-preview-ollama-key-8e3b",
-            "Content-Type": "application/json"
-          }
-        },
+        "body": "\"url\":\"https://api.openai.com/v1/chat/completions\",\"body\":\"model\":\"gpt-5.5\",\"messages\":[\"role\":\"developer\",\"content\":\"Synthetic main.\\n\\nSynthetic description.\\n\\nSynthetic persona.\",\"role\":\"assistant\",\"content\":\"Synthetic greeting.\",\"role\":\"user\",\"content\":\"First question.\",\"role\":\"assistant\",\"content\":\"First answer with \\\"quotes\\\" and 한글.\",\"role\":\"user\",\"content\":\"Second question with escaped braces.\",\"role\":\"developer\",\"content\":\"Synthetic author note.\"],\"stream\":false,\"max_completion_tokens\":64,\"temperature\":0.8,\"top_p\":1,\"frequency_penalty\":0.7,\"presence_penalty\":0.7,\"reasoning_effort\":\"low\",\"verbosity\":\"medium\",\"headers\":\"Authorization\":\"Bearer sk-synthetic-preview-openai-key-9d0e\",\"Content-Type\":\"application/json\"",
         "stored": {
           "unchanged": false,
           "changed": [

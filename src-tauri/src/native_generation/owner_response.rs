@@ -174,7 +174,8 @@ impl Response {
         let slot = Effect::Message(MessageEdit::Append { role: MessageRole::Char, data: Value::Text(output_text("", &budget)?),
             chat_id: output_text(&self.message_id, &budget)? });
         text.apply(&slot, &budget).map_err(stage_error)?;
-        Ok(StreamPreview { text, scripts, budget, index: snapshot.history.total() })
+        let remove_incomplete_response = super::inputs::truth(&snapshot.root["removeIncompleteResponse"]);
+        Ok(StreamPreview { text, scripts, budget, index: snapshot.history.total(), remove_incomplete_response })
     }
 
     pub(super) fn apply_stream(&self, mut snapshot: PreparationSnapshot, message_time: u64, value: &Value, previous: &str,
@@ -267,7 +268,7 @@ impl Response {
                 }
                 request @ HostRequest::Lua { mode: LuaMode::Script(ScriptMode::EditOutput), .. } if previous.is_none() => {
                     let (reply, _) = super::lua_admission::answer(request, snapshot, &mut records, module_lua.as_slice(), budget,
-                        self.output_listener_notice.clone(), &mut super::lua_admission::serve_timers)
+                        self.output_listener_notice.clone())
                         .map_err(stage_error)?;
                     stage.resume_buffered_edit(reply, budget)
                 }
@@ -275,8 +276,7 @@ impl Response {
                     drop(std::mem::take(&mut records));
                     let HostRequest::Lua { view, .. } = &mut request else { unreachable!() };
                     let response = output_records.prepare_output(snapshot, stage.conversation(), view, budget).and_then(|_| {
-                        super::lua_admission::answer(request, snapshot, &mut output_records, &[], budget, self.output_trigger_notice.clone(),
-                            &mut super::lua_admission::serve_timers)
+                        super::lua_admission::answer(request, snapshot, &mut output_records, &[], budget, self.output_trigger_notice.clone())
                     });
                     match response {
                         Ok((reply, _)) => stage.resume(reply, budget),
@@ -384,6 +384,7 @@ pub(super) struct StreamPreview {
     scripts: super::scripts::ResponseScripts,
     budget: Budget,
     index: usize,
+    remove_incomplete_response: bool,
 }
 
 impl StreamPreview {
@@ -391,7 +392,8 @@ impl StreamPreview {
         let budget = &mut self.budget;
         budget.restart_work_interval().map_err(|error| compat(error, "output"))?;
         let Value::Text(cumulative) = value else { return Err(missing_output()); };
-        let processed = response::stream_snapshot(&mut self.scripts, cumulative, self.index, false, budget).map_err(stage_error)?;
+        let processed = response::stream_snapshot(&mut self.scripts, cumulative, self.index, self.remove_incomplete_response, budget)
+            .map_err(stage_error)?;
         let display = bounded_text(&processed, budget, max_bytes, "output")?;
         let slot = Effect::Message(MessageEdit::SetData { index: self.index as f64, data: Value::Text(output_text(&display, budget)?) });
         self.text.apply(&slot, budget).map_err(stage_error)?;

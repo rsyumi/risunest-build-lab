@@ -108,21 +108,6 @@
       },
       "expectPath": "/fixture/v1/messages",
       "keepAliveTicks": 15
-    },
-    {
-      "id": "retrieval-caching-cloud",
-      "preset": {
-        "aiModel": "ollama-cloud"
-      },
-      "root": {
-        "ollamaCloudModel": "synthetic-cloud:latest",
-        "ollamaCloudModelName": "Synthetic Cloud",
-        "ollamaModel": "synthetic-local:latest",
-        "ollamaModelName": "",
-        "ollamaRequestFormat": 2,
-        "claudeRetrivalCaching": true
-      },
-      "keepAliveTicks": 15
     }
   ]
 }

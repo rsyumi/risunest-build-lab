@@ -663,7 +663,6 @@ fn need(url: String) -> HttpNeed {
         transport: Transport::Native,
         max_response_bytes: u64::MAX,
         read_body: ReadBody::Always,
-        idle_timeout_ms: Some(risunest_services::exchange::FETCH_NATIVE_IDLE_TIMEOUT_MS),
     }
 }
 

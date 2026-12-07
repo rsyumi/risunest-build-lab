@@ -145,10 +145,8 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
     let serveAfterRequest = false
     let serveEditProcess = false
     let serveEditOutput = false
-    let servePageCalls = false
     let executing: Promise<NativeGenerationStatus> | undefined
     let openRequestPhase: (() => void) | undefined
-    let serveBodyIntercepters = false
     let chatOutputSampled = false
     const reportedLuaNotices = new Set<'editRequest' | 'editOutput' | 'onOutput'>()
     let pluginHost: ReturnType<typeof startNativePluginHost> | undefined
@@ -233,12 +231,10 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
                 displayRecovery: isDisplayRecoveryMarked(target) || undefined,
                 hanuraiContextLimitError: language.errors.toomuchtoken,
                 ...(options.intent.kind === 'ordinary' && { localMiniLM: true as const }),
-                pageCalls: true as const,
             }
             serveBeforeRequest = (host.plugins?.replacerBeforeRequest ?? 0) > 0
             serveAfterRequest = (host.plugins?.replacerAfterRequest ?? 0) > 0
             serveEditProcess = (host.plugins?.editProcess ?? 0) > 0
-            serveBodyIntercepters = (host.plugins?.bodyIntercepters ?? 0) > 0
             chatOutputSampled = (host.plugins?.chatOutput ?? 0) > 0
             serveEditOutput = (host.plugins?.editOutput ?? 0) > 0
             const reservation = await nativeGenerationReserveOllama({
@@ -252,7 +248,6 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
                 return
             }
             ticket = reservation.ticket
-            servePageCalls = reservation.pageCalls === true
             runtime.assertNativeGenerationPreparationCurrent(token)
             if (!options.isPreparationTargetCurrent()) throw new PersistentMutationFencedError()
             const effectKeys = [
@@ -301,12 +296,11 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
         if (refused !== undefined) return { refused }
         if (!ticket) return { completed: false }
         if (executing) {
-            if ((serveEditProcess && !signal?.aborted) || servePageCalls) {
+            if (serveEditProcess && !signal?.aborted) {
                 const { startNativePluginHost } = await import('./nativePluginHost')
                 // Request-phase calls wait until the preparation's commit is adopted, as they run after it in TS.
                 const requestPhase = new Promise<void>(resolve => { openRequestPhase = resolve })
-                // Stop leaves a trigger's dialog open, as TS keeps awaiting it; native cancels the other calls on Stop.
-                pluginHost = startNativePluginHost(ticket, servePageCalls ? undefined : signal, { requestPhase })
+                pluginHost = startNativePluginHost(ticket, signal, { requestPhase })
                 void pluginHost.finished.catch(() => cancel('authority')).catch(() => {})
             }
             // TS holds the conversation's compatibility pin while `editprocess` handlers build the prompt.
@@ -328,7 +322,7 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
         options.onProgress?.(1)
         runtime.followNativeGenerationStream(status)
         const outputHandlers = serveEditOutput && !status.streaming
-        if (!pluginHost && (serveBeforeRequest || serveBodyIntercepters || (serveAfterRequest && !status.streaming) || outputHandlers) && !terminal(status) && !signal?.aborted) {
+        if (!pluginHost && (serveBeforeRequest || (serveAfterRequest && !status.streaming) || outputHandlers) && !terminal(status) && !signal?.aborted) {
             const { startNativePluginHost } = await import('./nativePluginHost')
             pluginHost = startNativePluginHost(ticket, signal)
             // A transport error must end the owner's wait as well.

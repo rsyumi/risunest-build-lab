@@ -106,7 +106,7 @@ fn local_mini_lm(snapshot: &PreparationSnapshot, db: &Value, policy: LocalEmbedd
 
 fn full_history_local_embedding(snapshot: &PreparationSnapshot, db: &Value) -> bool {
     snapshot.mode.is_ordinary() && snapshot.history.window.is_none()
-        && !snapshot.streaming.unwrap_or_else(|| truth(&db["useStreaming"]))
+        && !snapshot.requested_streaming()
         && local_mini_lm(snapshot, db, LocalEmbedding::FinishOnStop)
 }
 

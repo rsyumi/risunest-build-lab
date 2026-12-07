@@ -3,7 +3,7 @@ pub(crate) mod admission;
 mod card_mapping;
 mod character_charx_export;
 mod character_json_export;
-pub(crate) mod character_png_export;
+mod character_png_export;
 pub mod charx;
 mod content;
 mod available_payload;
