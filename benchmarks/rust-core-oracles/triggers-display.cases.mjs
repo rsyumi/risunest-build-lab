@@ -270,7 +270,7 @@ add('state-set-bool-from-array', element('[true]'))
 add('state-set-object-from-array', element('[{"k":"v"}]'))
 
 // A display run skips `v2RunTrigger` and v1 `runtrigger`, so a callee that would decline is never compiled.
-const declining = T('sub', 'manual', [e('v2UpdateGUI')])
+const declining = T('sub', 'manual', [e('v2Command', { value: '/pass x', valueType: 'value' })])
 add('skip-run-trigger-callee-would-decline', { triggers: [D([e('v2RunTrigger', { target: 'sub' }), setD('caller ran')]), declining] })
 add('skip-v1-runtrigger', { triggers: [D([v1('runtrigger', { value: 'sub' }), setD('caller ran')]), declining] })
 

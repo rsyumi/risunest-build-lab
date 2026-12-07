@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import 'fake-indexeddb/auto'
-import { loadedStore } from '../stores.svelte'
+import { get } from 'svelte/store'
+import { alertStore, loadedStore } from '../stores.svelte'
 import { language } from 'src/lang'
 import { executePluginV3, getV3PluginInstance, loadV3Plugins, type RisuaiAPIV3 } from '../plugins/apiV3/v3.svelte'
 import type { RisuPlugin } from '../plugins/plugins.svelte'
@@ -8,7 +9,7 @@ import { pluginStartupGate } from '../plugins/pluginStartupGate'
 import { localforageInstance } from '../plugins/localforage.testSupport'
 import { createLocalPluginPermissionStore, installPluginPermissionStore } from '../storage/nativePluginPermissions'
 import { deferred } from '../storage/saveCoordinator.testSupport'
-import type { NativeHostAnswerPart, NativeHostExchange } from '../storage/nativeGeneration'
+import type { NativeHostAnswerPart, NativeHostCall, NativeHostExchange } from '../storage/nativeGeneration'
 import { handoffNativePluginHost, startNativeEmbeddingHost, startNativePluginHost } from './nativePluginHost'
 
 const boundary = vi.hoisted(() => ({ native: false, invoke: vi.fn() }))
@@ -440,5 +441,77 @@ describe('native plugin host exchange', () => {
         expect(boundary.invoke.mock.calls).toEqual([['native_generation_host_exchange', {
             ticket, consumer: expect.any(String), serve: false, holding: null, answer: null, waitMs: 0,
         }]])
+    })
+})
+
+describe('native trigger dialogs', () => {
+    const dialog = (id: string, call: Extract<NativeHostCall, { kind: 'dialog' }>) => ({ state: 'call', id, call }) satisfies NativeHostExchange
+
+    // Serves the calls in order and records each answer.
+    function serveCalls(calls: NativeHostExchange[], answers: NativeHostAnswerPart[]) {
+        return serve(args => {
+            if (!args.serve) return observation.promise
+            if (args.answer) answers.push(args.answer)
+            return calls.shift() ?? closed
+        })
+    }
+
+    it.each<[string, Extract<NativeHostCall, { kind: 'dialog' }>, object, string, object]>([
+        ['an input', { kind: 'dialog', type: 'input', msg: 'Synthetic name?' }, { type: 'input', msg: 'Synthetic name?' },
+            'Typed name', { ok: true, value: 'Typed name' }],
+        ['a select with a display', { kind: 'dialog', type: 'select', msg: ['a', 'b'], display: 'Pick one' },
+            { type: 'select', msg: '__DISPLAY__Pick one||a||b' }, '1', { ok: true, value: '1' }],
+        ['a select', { kind: 'dialog', type: 'select', msg: ['a', 'b'] }, { type: 'select', msg: 'a||b' }, '0', { ok: true, value: '0' }],
+        ['an accepted confirm', { kind: 'dialog', type: 'confirm', msg: 'Sure?' }, { type: 'ask', msg: 'Sure?' }, 'yes', { ok: true, value: true }],
+        ['a declined confirm', { kind: 'dialog', type: 'confirm', msg: 'Sure?' }, { type: 'ask', msg: 'Sure?' }, 'no', { ok: true, value: false }],
+    ])('answers %s with what the closed dialog returns', async (_name, call, shown, closedWith, answer) => {
+        const answers: NativeHostAnswerPart[] = []
+        const active = serveCalls([dialog('9007199254740997', call)], answers)
+        await vi.waitFor(() => expect(get(alertStore)).toMatchObject(shown))
+        expect(answers).toEqual([])
+        alertStore.set({ type: 'none', msg: closedWith })
+        await active.finished
+        expect(answers.map(part => JSON.parse(part.text))).toEqual([answer])
+    })
+
+    it.each(['normal', 'error'] as const)('answers a %s notice once it is shown, before it is closed', async type => {
+        const errors = vi.spyOn(console, 'error').mockImplementation(() => {})
+        const answers: NativeHostAnswerPart[] = []
+        try {
+            await serveCalls([dialog('9007199254740997', { kind: 'dialog', type, msg: 'Synthetic notice.' })], answers).finished
+            expect(get(alertStore)).toMatchObject({ type, msg: 'Synthetic notice.' })
+            expect(answers.map(part => JSON.parse(part.text))).toEqual([{ ok: true }])
+        } finally {
+            alertStore.set({ type: 'none', msg: '' })
+            errors.mockRestore()
+        }
+    })
+
+    it('queues the dialog that follows a notice behind it, as TS does', async () => {
+        const answers: NativeHostAnswerPart[] = []
+        const shown: string[] = []
+        const input = dialog('9007199254740998', { kind: 'dialog', type: 'input', msg: 'Synthetic name?' })
+        const calls: NativeHostExchange[] = [dialog('9007199254740997', { kind: 'dialog', type: 'normal', msg: 'Synthetic notice.' }), input]
+        const delivered = deferred<void>()
+        const unsubscribe = alertStore.subscribe(value => { if (value.type !== 'none') shown.push(value.type) })
+        try {
+            const active = serve(args => {
+                if (!args.serve) return observation.promise
+                if (args.answer) answers.push(args.answer)
+                const next = calls.shift()
+                if (next === input) delivered.resolve()
+                return next ?? closed
+            })
+            await delivered.promise
+            await new Promise(resolve => setTimeout(resolve, 0))
+            expect(answers.map(part => JSON.parse(part.text))).toEqual([{ ok: true }])
+            expect(get(alertStore)).toMatchObject({ type: 'normal', msg: 'Synthetic notice.' })
+            alertStore.set({ type: 'none', msg: '' })
+            await vi.waitFor(() => expect(get(alertStore)).toMatchObject({ type: 'input', msg: 'Synthetic name?' }))
+            alertStore.set({ type: 'none', msg: 'Typed name' })
+            await active.finished
+            expect(shown).toEqual(['normal', 'input'])
+            expect(answers.map(part => JSON.parse(part.text))).toEqual([{ ok: true }, { ok: true, value: 'Typed name' }])
+        } finally { unsubscribe() }
     })
 })

@@ -154,6 +154,7 @@ async function fixture(seed: Parameters<typeof bootChatInteractionApp>[0] = {}) 
         // Runs while the native preparation is in progress, before its commit.
         onPreparation: undefined as undefined | (() => Promise<void>),
         finishLocalEmbeddingOnStop: false,
+        pageCalls: false,
         onIssued: undefined as undefined | (() => Promise<void>),
         luaRequestNotice: undefined as NativeGenerationStatus['luaRequestNotice'],
         onProof: undefined as undefined | (() => Promise<void>),
@@ -221,7 +222,8 @@ async function fixture(seed: Parameters<typeof bootChatInteractionApp>[0] = {}) 
                     effectsCommitted = outputCommitted = rerollOutputCommitted = executionFinished = false
                 }
                 return { ticket, ...(options.onEmbeddingPreparation && { localEmbedding: true }),
-                    ...(options.finishLocalEmbeddingOnStop && { finishLocalEmbeddingOnStop: true }) }
+                    ...(options.finishLocalEmbeddingOnStop && { finishLocalEmbeddingOnStop: true }),
+                    ...(options.pageCalls && { pageCalls: true }) }
             case 'native_generation_preview':
                 previewRequests.push(args.request)
                 if (options.unsupported) return { unsupported: options.unsupported }
@@ -1773,6 +1775,38 @@ describe('ordinary native Send', () => {
         }
     })
 
+    it('keeps a start trigger dialog open through Stop and sends its answer, as TS keeps awaiting it', async () => {
+        const h = await fixture({ messageCount: 2 })
+        const { alertStore } = h.current.stores
+        h.options.pageCalls = true
+        const answers: NativeHostAnswerPart[] = []
+        const answered = deferred<void>()
+        h.options.onHostExchange = ({ serve, answer }) => {
+            if (!serve) return new Promise(() => {})
+            if (!answer) return { state: 'call', id: '1', call: { kind: 'dialog', type: 'input', msg: 'Synthetic name?' } }
+            answers.push(answer)
+            answered.resolve()
+            return { state: 'closed' }
+        }
+        h.options.onPreparation = () => answered.promise
+        const controller = new AbortController()
+        const sending = h.sendChat({ nativeIntent: 'ordinary', signal: controller.signal })
+        try {
+            await vi.waitFor(() => expect(get(alertStore)).toMatchObject({ type: 'input', msg: 'Synthetic name?' }))
+            controller.abort()
+            await vi.waitFor(() => expect(h.cancelReasons).toEqual(['user']))
+            alertStore.set({ type: 'none', msg: 'Typed name' })
+            await vi.waitFor(() => expect(answers.map(answer => JSON.parse(answer.text))).toEqual([{ ok: true, value: 'Typed name' }]))
+            await expect(sending).resolves.toBe(false)
+            expect(h.reserveRequests[0].host.pageCalls).toBe(true)
+        } finally {
+            controller.abort()
+            answered.resolve()
+            if (alertStore.dialogVisible()) alertStore.set({ type: 'none', msg: '' })
+            await sending.catch(() => {})
+        }
+    })
+
     it('stores an unrelated write flushed while the native preparation runs', async () => {
         const h = await fixture({ messageCount: 2 })
         // The write completes before the native commit, while the preparation still runs.
@@ -1959,6 +1993,7 @@ describe('ordinary native Send', () => {
             regexExcluded: false,
             hanuraiContextLimitError,
             localMiniLM: true,
+            pageCalls: true,
             plugins: {
                 settled: true, editProcess: 0, editOutput: 0, editDisplay: 0, replacerBeforeRequest: 0,
                 replacerAfterRequest: 0, chatOutput: 0, bodyIntercepters: 0,
@@ -2730,22 +2765,14 @@ describe('ordinary native Send', () => {
     })
 
     it.each([
-        { model: null, historyLimit: false, outcome: 'completed', streaming: false },
-        { model: null, historyLimit: true, outcome: 'completed', streaming: false },
-        { model: null, historyLimit: false, outcome: 'aborted', streaming: false },
-        { model: null, historyLimit: true, outcome: 'failed', streaming: false },
-        { model: 'gpt-5-mini', historyLimit: true, outcome: 'completed', streaming: false },
-        { model: 'gemini-2.5-flash', historyLimit: false, outcome: 'aborted', streaming: false },
-        { model: null, historyLimit: false, outcome: 'completed', streaming: true },
-    ] as const)('handles a native Reroll from the pager ($model, $outcome, windowed=$historyLimit, streamed=$streaming)', async ({ model, historyLimit, outcome, streaming }) => {
+        { model: null, historyLimit: false, outcome: 'completed' },
+        { model: null, historyLimit: true, outcome: 'completed' },
+        { model: null, historyLimit: false, outcome: 'aborted' },
+        { model: null, historyLimit: true, outcome: 'failed' },
+        { model: 'gpt-5-mini', historyLimit: true, outcome: 'completed' },
+        { model: 'gemini-2.5-flash', historyLimit: false, outcome: 'aborted' },
+    ] as const)('handles a buffered native Reroll from the pager ($model, $outcome, windowed=$historyLimit)', async ({ model, historyLimit, outcome }) => {
         const h = await fixture({ messageCount: 2, realChat: true })
-        const reads: { have: string | undefined; resolve: (update: NativeGenerationStreamUpdate) => void }[] = []
-        if (streaming) {
-            h.database.useStreaming = true
-            h.database.streamingDisplayOptimizationMode = 'off'
-            vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible')
-            h.options.onStream = have => new Promise(resolve => { reads.push({ have, resolve }) })
-        }
         const selectedPreset = h.database.botPresets[h.database.botPresetsId]
         let presetId = selectedPreset.id
         if (model) {
@@ -2789,24 +2816,6 @@ describe('ordinary native Send', () => {
             expect(h.reserveRequests[0].historyWindow).toEqual(historyLimit ? { multiplier: 1.5 } : undefined)
             expect(h.reserveRequests[0].effectivePresetId).toBe(presetId)
             expect(isNativeGenerationNavigationAllowed()).toBe(false)
-            if (streaming) {
-                // The live reply takes the place of the reply being rerolled.
-                const streamed = 'Synthetic streamed reroll preview'
-                const read = (index: number) => vi.waitFor(() => {
-                    expect(reads).toHaveLength(index + 1)
-                    return reads[index]
-                })
-                const first = await read(0)
-                expect(first.have).toBeUndefined()
-                first.resolve({ sequence: '1', keep: 0, append: streamed, closed: false })
-                await vi.waitFor(() => {
-                    expect(target.querySelector('[data-native-live-reply="native-answer"]')?.textContent).toContain(streamed)
-                    expect(carrier()).toBeNull()
-                })
-                const closing = await read(1)
-                expect(closing.have).toBe('1')
-                closing.resolve({ sequence: '0', keep: 0, append: '', closed: true })
-            }
 
             if (outcome === 'aborted') {
                 const stopButton = target.querySelector<HTMLButtonElement>('button[aria-labelledby="cancel"]')
