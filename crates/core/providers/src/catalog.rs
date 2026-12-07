@@ -11,6 +11,7 @@ use risunest_ir::provider::{LlmFlag, LlmFormat, ModelDescriptor};
 use risunest_ir::{Budget, OwnedVec, Text, Value};
 
 mod anthropic;
+mod cohere;
 mod deepinfra;
 mod deepseek;
 mod google;
@@ -30,7 +31,7 @@ pub trait Source {
 /// `LLMProvider` (`src/ts/model/types.ts`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
-pub(crate) enum Provider { OpenAI = 0, Anthropic = 1, GoogleCloud = 2, AsIs = 4, Mistral = 5, Aws = 11, DeepSeek = 12, DeepInfra = 13, NanoGPT = 15, Ollama = 16 }
+pub(crate) enum Provider { OpenAI = 0, Anthropic = 1, GoogleCloud = 2, AsIs = 4, Mistral = 5, Cohere = 7, Aws = 11, DeepSeek = 12, DeepInfra = 13, NanoGPT = 15, Ollama = 16 }
 
 /// One `LLMModels` entry with the fields [`ModelDescriptor`] does not carry.
 pub(crate) struct Entry {
@@ -134,8 +135,8 @@ fn direct_responses_entry(id: &str) -> Option<&'static Entry> {
 }
 
 pub(crate) fn entry(id: &Text) -> Option<&'static Entry> {
-    ENTRIES.iter().chain(anthropic::ENTRIES).chain(deepseek::ENTRIES).chain(deepinfra::ENTRIES).chain(google::ENTRIES)
-        .chain(openai::CHAT).chain(mistral::ENTRIES).find(|entry| id.equals_ascii(entry.id.as_bytes()))
+    ENTRIES.iter().chain(anthropic::ENTRIES).chain(deepseek::ENTRIES).chain(deepinfra::ENTRIES).chain(google::FLASH)
+        .chain(openai::CHAT).chain(mistral::ENTRIES).chain(cohere::ENTRIES).find(|entry| id.equals_ascii(entry.id.as_bytes()))
         .or_else(|| id.as_unicode().and_then(direct_responses_entry))
 }
 
@@ -157,11 +158,14 @@ pub fn is_direct_anthropic(id: &str) -> bool {
         && matches!(entry.format, LlmFormat::Anthropic | LlmFormat::AnthropicLegacy))
 }
 
-/// Stock Google AI Studio Gemini models that answer with text only.
-pub fn is_direct_gemini(id: &str) -> bool { google::ENTRIES.iter().any(|entry| entry.id == id) }
+/// Stock ordinary Flash and Flash Lite models of Google AI Studio.
+pub fn is_direct_gemini(id: &str) -> bool { google::FLASH.iter().any(|entry| entry.id == id) }
 
 /// Stock models of the Mistral API.
 pub fn is_direct_mistral(id: &str) -> bool { mistral::ENTRIES.iter().any(|entry| entry.id == id) }
+
+/// Stock models of the Cohere `v1/chat` API.
+pub fn is_direct_cohere(id: &str) -> bool { cohere::ENTRIES.iter().any(|entry| entry.id == id) }
 
 /// The static model's `LLMTokenizer` number.
 pub fn model_tokenizer(id: &Text) -> Option<u8> { entry(id).map(|entry| entry.tokenizer) }

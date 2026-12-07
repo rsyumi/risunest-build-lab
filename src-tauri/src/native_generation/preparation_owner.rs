@@ -10,23 +10,14 @@ use super::{
     sub_request::{self, MemoryRequestConfig},
 };
 use crate::persistent_store::commands::hypa::native_cache::NativeCache;
-use risunest_ir::{stage::{EmbedRequest, HostReply, HostRequest, PageCall, PluginHookKind, ScriptMode, StageError}, Budget, Charge, Text, Value};
+use risunest_ir::{stage::{EmbedRequest, HostReply, HostRequest, PluginHookKind, ScriptMode, StageError}, Budget, Charge, Text, Value};
 use risunest_providers::embeddings::Failure;
-use std::{borrow::Cow, mem::size_of, sync::{Arc, OnceLock, atomic::{AtomicBool, AtomicU8}}, time::Duration};
+use std::{borrow::Cow, mem::size_of, sync::{Arc, OnceLock, atomic::{AtomicBool, AtomicU8}}};
 use tokio::{sync::Semaphore, task::JoinHandle};
 
 pub(super) fn admit(live: Arc<()>) -> Result<Operation, Failure> {
     static SLOTS: OnceLock<Arc<Semaphore>> = OnceLock::new();
     Operation::new_with_liveness(SLOTS.get_or_init(|| Arc::new(Semaphore::new(64))).clone(), prepare::PREPARATION_LIMITS, live)
-}
-
-/// The limits of the HTTP requests a Send makes besides its provider request.
-pub(super) fn http_limits(transport: TransportLimits) -> http::Limits {
-    http::Limits {
-        url_bytes: transport.max_url_bytes, header_bytes: transport.decode.max_header_bytes,
-        response_bytes: transport.max_buffered_bytes, decode_owned: super::owner::MAX_DECODED_BYTES as usize * 3,
-        decode_work: 1 << 30, copy_quantum: transport.decode.output_quantum, decode: transport.decode,
-    }
 }
 
 pub(super) struct MemoryConfig {
@@ -188,8 +179,6 @@ pub(super) struct Resources {
     lua: LuaRecords,
     charge: Charge,
     operation: Operation,
-    /// Stops the send hard when the document that shows its dialogs is gone.
-    page_lost: Option<Arc<dyn Fn() + Send + Sync>>,
 }
 
 impl Resources {
@@ -197,11 +186,11 @@ impl Resources {
         stop: Option<Cancellation>) -> Result<Self, Failure> {
         let charge = Self::reserve(&operation)?;
         let executor = Executor::new(operation.clone(), limits)?;
-        Ok(Self { executor: Some(executor), memory, cache: None, host: None, transport, stop, embedding_port: None, plugin_port: None, lua: LuaRecords::default(), charge, operation, page_lost: None })
+        Ok(Self { executor: Some(executor), memory, cache: None, host: None, transport, stop, embedding_port: None, plugin_port: None, lua: LuaRecords::default(), charge, operation })
     }
     pub(super) fn no_memory(operation: Operation, transport: TransportLimits) -> Result<Self, Failure> {
         let charge = Self::reserve(&operation)?;
-        Ok(Self { executor: None, memory: None, cache: None, host: None, transport, stop: None, embedding_port: None, plugin_port: None, lua: LuaRecords::default(), charge, operation, page_lost: None })
+        Ok(Self { executor: None, memory: None, cache: None, host: None, transport, stop: None, embedding_port: None, plugin_port: None, lua: LuaRecords::default(), charge, operation })
     }
     pub(super) fn for_snapshot(operation: Operation, transport: TransportLimits, host: &OwnerHost, stop: Option<Cancellation>,
         cache: Option<NativeCache>) -> Result<Self, Failure> {
@@ -215,19 +204,19 @@ impl Resources {
         self.embedding_port = port;
         self
     }
-    /// The port the send's plugin and page calls cross; without one, such a call fails as a lost document.
+    /// The port the send's plugin calls cross; without one, a plugin call fails as a lost document.
     pub(super) fn with_plugin_port(mut self, port: Option<Arc<HostPort>>) -> Self {
         self.plugin_port = port;
         self
     }
-    /// What ends the send when a page call is lost; without it the call still ends the preparation cancelled.
-    pub(super) fn with_page_loss(mut self, lost: Arc<dyn Fn() + Send + Sync>) -> Self {
-        self.page_lost = Some(lost);
-        self
-    }
     fn memory_http(&mut self) -> Result<Executor, Failure> {
         if let Some(executor) = self.executor.take() { return Ok(executor); }
-        Executor::new(self.operation.clone(), http_limits(self.transport))
+        let transport = self.transport;
+        Executor::new(self.operation.clone(), http::Limits {
+            url_bytes: transport.max_url_bytes, header_bytes: transport.decode.max_header_bytes,
+            response_bytes: transport.max_buffered_bytes, decode_owned: super::owner::MAX_DECODED_BYTES as usize * 3,
+            decode_work: 1 << 30, copy_quantum: transport.decode.output_quantum, decode: transport.decode,
+        })
     }
     fn capture_ollama(&mut self, snapshot: &PreparationSnapshot, names: &Names) -> Result<(), OwnerError> {
         if self.memory.is_some() { return Ok(()); }
@@ -335,8 +324,8 @@ async fn memory_call(request: &risunest_ir::stage::SubRequest, config: &MemoryCo
     }
 }
 
-async fn embedding_call(request: EmbedRequest, port: Option<&HostPort>, operation: &Operation, stop: Option<&Cancellation>,
-    finish_on_stop: bool) -> Result<HostReply, OwnerError> {
+async fn embedding_call(request: EmbedRequest, port: Option<&HostPort>, operation: &Operation, stop: Option<&Cancellation>)
+    -> Result<HostReply, OwnerError> {
     let budget = operation.budget();
     let failed = |message: &str| -> Result<HostReply, OwnerError> { Ok(HostReply::Failed { message: Text::from_str(message, budget)? }) };
     if stop.is_some_and(Cancellation::is_cancelled) { return Ok(HostReply::Cancelled); }
@@ -346,7 +335,7 @@ async fn embedding_call(request: EmbedRequest, port: Option<&HostPort>, operatio
         .and_then(|bytes| bytes.checked_add(http::arc_bytes::<tokio::sync::Notify>().ok()?)).ok_or_else(http::limit)?;
     let _charge = budget.reserve_owned(controls)?;
     let io = Cancellation::new();
-    let pending = port.call(HostCall::Embed { model: request.model, texts: request.texts, finish_on_stop }, &io, budget);
+    let pending = port.call(HostCall::Embed { model: request.model, texts: request.texts }, &io, budget);
     tokio::pin!(pending);
     let reply = tokio::select! { biased;
         _ = operation.cancel().cancelled() => { io.cancel_as(CancelOrigin::Owner); pending.await }
@@ -407,47 +396,6 @@ async fn plugin_call(text: Text, port: Option<&HostPort>, operation: &Operation,
         HostAnswer::Limit => failed("plugin-limit", "limit", false),
         HostAnswer::Fallback { .. } | HostAnswer::Invalid => failed("plugin-result", "result", false),
     }
-}
-
-/// One `alert*` call of the page. A user Stop leaves it waiting, as TS keeps awaiting the dialog; a hard stop, or a
-/// document change that loses the call, ends the send cancelled.
-pub(super) async fn page_call(call: PageCall, port: Option<&HostPort>, operation: &Operation, lost: Option<&(dyn Fn() + Send + Sync)>)
-    -> Result<HostReply, OwnerError> {
-    let budget = operation.budget();
-    let gone = || -> Result<HostReply, OwnerError> {
-        if let Some(lost) = lost { lost(); }
-        Err(StageError::Cancelled.into())
-    };
-    let Some(port) = port else { return gone(); };
-    let controls = http::arc_bytes::<AtomicBool>()?.checked_add(http::arc_bytes::<AtomicU8>()?)
-        .and_then(|bytes| bytes.checked_add(http::arc_bytes::<tokio::sync::Notify>().ok()?)).ok_or_else(http::limit)?;
-    let _charge = budget.reserve_owned(controls)?;
-    let io = Cancellation::new();
-    let pending = port.call(HostCall::Dialog(call), &io, budget);
-    tokio::pin!(pending);
-    let reply = tokio::select! { biased;
-        _ = operation.cancel().cancelled() => { io.cancel_as(CancelOrigin::Owner); pending.await }
-        reply = &mut pending => reply,
-    };
-    operation.check()?;
-    match reply {
-        HostAnswer::Unchanged => Ok(HostReply::Value(Value::Undefined)),
-        HostAnswer::Value(value) => Ok(HostReply::Value(value)),
-        HostAnswer::Failed { message } => Ok(HostReply::Failed { message }),
-        HostAnswer::Lost | HostAnswer::Cancelled => gone(),
-        HostAnswer::Limit => Err(StageError::Limit(Cow::Borrowed("page-call")).into()),
-        HostAnswer::Fallback { .. } | HostAnswer::Invalid => Err(StageError::Invalid(Cow::Borrowed("page-call-result")).into()),
-    }
-}
-
-/// `sleep(milliseconds)`: a user Stop leaves the timer running as TS does, and a hard stop ends the run.
-async fn wait(milliseconds: u32, operation: &Operation) -> Result<HostReply, OwnerError> {
-    tokio::select! { biased;
-        _ = operation.cancel().cancelled() => {}
-        _ = tokio::time::sleep(Duration::from_millis(u64::from(milliseconds))) => {}
-    }
-    operation.check()?;
-    Ok(HostReply::Value(Value::Undefined))
 }
 
 pub(super) async fn prepare(snapshot: PreparationSnapshot, mut resources: Resources) -> Completion {
@@ -521,17 +469,16 @@ async fn drive(mut work: Work, mut resources: Resources) -> Completion {
                 match request {
                     HostRequest::Embed(request) if core.waiting_on_local_embedding() && context.is_some() => {
                         // Hanurai, HypaV2 and a trigger search finish their reached inference after a user Stop, while
-                        // HypaV3 can interrupt this dependency. A trigger search's call asks a page that stops on Stop to
-                        // finish it. Renderer loss and hard cancellation still close the port.
-                        let stop = resources.stop.as_ref().filter(|_| core.waiting_on_hypa_v3_embedding());
-                        let finish_on_stop = core.waiting_on_trigger_search();
-                        match embedding_call(request, resources.embedding_port.as_deref(), &resources.operation, stop, finish_on_stop).await {
+                        // HypaV3, and a trigger search under its page, can interrupt this dependency. Renderer loss and
+                        // hard cancellation still close the port.
+                        let stop = resources.stop.as_ref().filter(|_| core.waiting_on_hypa_v3_embedding() || core.trigger_search_stops());
+                        match embedding_call(request, resources.embedding_port.as_deref(), &resources.operation, stop).await {
                             Ok(reply) => work = Work::ResumeEmbedding { core, reply, stop: stop.cloned() },
                             Err(error) => return Completion::failed(error, FailureState::Core(core), resources),
                         }
                     }
                     HostRequest::Http(request) if resources.host.is_none() && resources.executor.is_some()
-                        || resources.host.is_some() && (core.waiting_on_memory_http() || core.waiting_on_count()) => {
+                        || resources.host.is_some() && core.waiting_on_memory_http() => {
                         let mut executor = match resources.memory_http() {
                             Ok(executor) => executor,
                             Err(error) => return Completion::failed(error.into(), FailureState::Core(core), resources),
@@ -567,8 +514,7 @@ async fn drive(mut work: Work, mut resources: Resources) -> Completion {
                         let notice = resources.host.as_ref().and_then(OwnerHost::request_listener_notice);
                         let module_lua = core.module_lua.clone();
                         let handle = tokio::task::spawn_blocking(move || {
-                            let answer = lua_admission::answer(request, &snapshot, &mut records, module_lua.as_slice(), operation.budget(), notice,
-                                &mut lua_admission::serve_timers);
+                            let answer = lua_admission::answer(request, &snapshot, &mut records, module_lua.as_slice(), operation.budget(), notice);
                             (snapshot, names, records, answer)
                         });
                         let Ok((snapshot, names, records, answer)) = handle.await else {
@@ -596,15 +542,6 @@ async fn drive(mut work: Work, mut resources: Resources) -> Completion {
                             Err(error) => return Completion::failed(error, FailureState::Core(core), resources),
                         }
                     }
-                    HostRequest::Page(call) => match page_call(call, resources.plugin_port.as_deref(), &resources.operation,
-                        resources.page_lost.as_deref()).await {
-                        Ok(reply) => work = Work::Resume { core, reply },
-                        Err(error) => return Completion::failed(error, FailureState::Core(core), resources),
-                    },
-                    HostRequest::Wait { milliseconds } => match wait(milliseconds, &resources.operation).await {
-                        Ok(reply) => work = Work::Resume { core, reply },
-                        Err(error) => return Completion::failed(error, FailureState::Core(core), resources),
-                    },
                     request => work = Work::Resume { core, reply: HostReply::Unsupported(Cow::Borrowed(prepare::host_refusal(&request))) },
                 }
             }

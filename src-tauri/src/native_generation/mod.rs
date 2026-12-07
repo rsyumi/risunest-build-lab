@@ -18,7 +18,6 @@ mod triggers;
 pub(crate) mod service;
 pub(crate) mod owner;
 mod owner_response;
-mod output_count;
 mod live_output;
 #[cfg(test)]
 mod owner_tests;
@@ -35,7 +34,7 @@ mod anthropic_keepalive;
 mod gemini_transport;
 mod mistral_transport;
 mod openai_transport;
-mod tool_records;
+mod cohere_transport;
 pub(crate) mod sub_request;
 pub(crate) mod memory_http;
 pub(crate) mod memory_retrieval;

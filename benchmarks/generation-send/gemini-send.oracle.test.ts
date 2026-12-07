@@ -31,7 +31,6 @@ import {
     databaseFor, installCase, observeAlerts, outputObservation, readBase, storedConversation, storedRecords,
     writeFreshCapture,
 } from './openaiOracleSupport'
-import { recordBodyIntercepters } from './bodyIntercepterOracleSupport'
 
 const base = readBase(readOracleCases('native-generation/openai-compatible', 'send'))
 const endpoint = 'https://generativelanguage.googleapis.com/v1beta/models/'
@@ -63,7 +62,6 @@ const profiles: Profile[] = [
     { id: 'flash-2.5-overload-stream', model: 'gemini-2.5-flash', label: 'Gemini Flash 2.5', mode: 'completed-stream', thinkingBudget: 768, overload: true },
     { id: 'flash-lite-latest-error', model: 'gemini-flash-lite-latest', label: 'Gemini Flash Lite Latest', mode: 'buffered', error: true },
     { id: 'flash-latest-count-api', model: 'gemini-flash-latest', label: 'Gemini Flash Latest', mode: 'buffered', countApi: true },
-    { id: 'flash-lite-latest-count-api-stream', model: 'gemini-flash-lite-latest', label: 'Gemini Flash Lite Latest', mode: 'completed-stream', countApi: true },
 ]
 
 afterAll(() => {
@@ -311,54 +309,4 @@ it('captures stock direct Gemini from real Send, including persistence, Stop and
     }
     expect(gemmaAssetLoads).toBe(1)
     writeFreshCapture('RISUNEST_STOCK_GEMINI_SEND_ORACLE', { schema: 1, cases })
-}, 120000)
-
-it('records the body interceptor and response metadata rounds of stock Gemini from real Send', async () => {
-    const { Tokenizer } = await import('@mlc-ai/web-tokenizers')
-    const node = Object.getOwnPropertyDescriptor(process.versions, 'node')!
-    Object.defineProperty(process.versions, 'node', { ...node, value: undefined })
-    try {
-        const warm = await Tokenizer.fromJSON(new Uint8Array(readFileSync('public/token/gemma/gemma4.json')).buffer)
-        warm.dispose()
-    } finally {
-        Object.defineProperty(process.versions, 'node', node)
-    }
-    const model = 'gemini-flash-latest'
-    const usageMetadata = { promptTokenCount: 11, candidatesTokenCount: 5, totalTokenCount: 16 }
-    const modelStatus = { state: 'SYNTHETIC_ACTIVE' }
-    const candidate = (text: string | null, finishReason?: string) => ({ candidates: [{
-        content: { role: 'model', parts: text === null ? [] : [{ text }] }, ...(finishReason ? { finishReason } : {}) }] })
-    const event = (value: unknown) => `data: ${JSON.stringify(value)}\r\n\r\n`
-    expect(await recordBodyIntercepters({
-        set: 'gemini', key: directKey, requestLabels: ['gemini_base', 'gemini_base_stream'],
-        url: streaming => `${endpoint}${model}:${streaming ? 'streamGenerateContent' : 'generateContent'}?key=${directKey}${streaming ? '&alt=sse' : ''}`,
-        overrides: streaming => ({
-            root: {
-                google: { accessToken: directKey, projectId: '' }, googleClaudeTokenizing: false, usePlainFetch: true, useStreaming: streaming,
-                requestRetrys: 1, antiServerOverloads: false, removeIncompleteResponse: false, streamingDisplayOptimizationMode: 'off',
-                streamGeminiThoughts: false,
-            },
-            preset: {
-                aiModel: model, forceReplaceUrl: 'https://synthetic-gemini-proxy.invalid/v1/chat/completions',
-                mainPrompt: 'Synthetic intercepted main 한글 🦊.', temperature: 37, top_p: 0.72, top_k: 31, frequencyPenalty: 13,
-                PresensePenalty: -20, reasonEffort: 0, thinkingTokens: null,
-            },
-        }),
-        replies: {
-            content: { status: 200, contentType: 'application/json', body: JSON.stringify({
-                ...candidate('Synthetic intercepted reply 한글 🦊.', 'STOP'), usageMetadata, promptFeedback: { safetyRatings: [] } }) },
-            empty: { status: 200, contentType: 'application/json', body: JSON.stringify({ ...candidate(null, 'STOP'), usageMetadata, modelStatus }) },
-            quota: { status: 429, contentType: 'application/json',
-                body: JSON.stringify({ error: { code: 429, message: 'Synthetic quota.', status: 'RESOURCE_EXHAUSTED' } }) },
-            stream: { status: 200, contentType: 'text/event-stream', body: event({ ...candidate('Synthetic intercepted '), modelStatus })
-                + event({ ...candidate('stream 한글 🦊.', 'STOP'), usageMetadata }) },
-        },
-        assets: { '/token/gemma/gemma4.json': 'public/token/gemma/gemma4.json' },
-        activateRoots: () => {
-            startup.ready = true
-            for (const activate of startup.roots.splice(0)) activate()
-        },
-        generator: 'benchmarks/generation-send/gemini-send.oracle.test.ts',
-        tsSources: ['src/ts/process/request/google.ts', 'src/ts/globalApi.svelte.ts', 'src/ts/process/nativePluginHost.ts'],
-    })).toMatch(/^(written|matched)$/)
 }, 120000)

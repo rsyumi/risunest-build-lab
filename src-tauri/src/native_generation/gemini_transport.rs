@@ -1,18 +1,14 @@
 use super::{
     ollama_transport::{self as transport, Delivery, Failure, Outcome, OutputSink, Stage, TransportContext, TransportLimits},
     provider_http::{self as http, DiagnosticSecrets, OpenResponse},
-    tool_records::ToolRecords,
 };
-use risunest_ir::{
-    chat::{copy_value, PromptMessage}, provider::{FailureCategory, HttpRequestSpec, ProviderCall, ResponseKind, ToolSpec}, Budget, Charge, OwnedVec,
-    Text, Value,
-};
+use risunest_ir::{chat::PromptMessage, provider::{FailureCategory, ProviderCall, ResponseKind}, Budget, Charge, Text, Value};
 use risunest_providers::{
     common::{attempts::AttemptRule, built::BuiltRequest, reformat::reformat},
     google::{
         project::Projected,
         request::build_request,
-        response::{read_buffered_reporting, read_stream_start_text, Buffered, Meta, ReplyContext},
+        response::{read_buffered_text, read_stream_start_text, Buffered, ReplyContext},
         stream::StreamSession,
         BuildError,
     },
@@ -21,41 +17,28 @@ use risunest_providers::{
 pub(super) struct GeminiConfig {
     projected: Projected,
     streaming: bool,
-    tool_records: ToolRecords,
-    // The tools offered with the request; a stored record of a tool not offered is left out of the replay.
-    offered: Vec<ToolSpec>,
+    tool_ids: Vec<String>,
     // RESOURCE_EXHAUSTED retries the identical request after the owner obtains a new dispatch claim.
-    retry_request: Option<(Retry, Charge)>,
+    retry_request: Option<(reqwest::Request, Charge)>,
     #[cfg(test)]
     origin: Option<String>,
 }
 
-// TS stringifies the same body again for the retry, so a send with interceptors keeps the body from before them.
-enum Retry { Prepared(reqwest::Request), Built(HttpRequestSpec, Charge) }
-
 impl GeminiConfig {
     pub(super) fn new(projected: Projected, streaming: bool) -> Self {
-        Self { projected, streaming, tool_records: ToolRecords::default(), offered: Vec::new(), retry_request: None, #[cfg(test)] origin: None }
+        Self { projected, streaming, tool_ids: Vec::new(), retry_request: None, #[cfg(test)] origin: None }
     }
 
-    pub(super) fn with_tool_records(mut self, records: ToolRecords) -> Self {
-        self.tool_records = records;
-        self
-    }
-
-    #[cfg(test)]
-    pub(super) fn with_offered_tools(mut self, tools: Vec<ToolSpec>) -> Self {
-        self.offered = tools;
+    pub(super) fn with_tool_ids(mut self, mut ids: Vec<String>) -> Self {
+        ids.sort_unstable();
+        self.tool_ids = ids;
         self
     }
 
     pub(super) fn attempt_rule(&self) -> AttemptRule { self.projected.attempts }
     pub(super) fn is_streaming(&self) -> bool { self.streaming }
     pub(super) fn has_retry_request(&self) -> bool { self.retry_request.is_some() }
-    pub(super) fn model_label(&self) -> String {
-        let label = &self.projected.label;
-        label.as_unicode().map(str::to_owned).unwrap_or_else(|| String::from_utf16_lossy(&label.units().collect::<Vec<_>>()))
-    }
+    pub(super) fn model_label(&self) -> String { self.projected.descriptor.id.as_unicode().expect("stock Gemini model ID").to_owned() }
 
     #[cfg(test)]
     pub(super) fn set_test_origin(&mut self, origin: &str) {
@@ -71,25 +54,22 @@ impl GeminiConfig {
         }
         let projected = &self.projected;
         let messages = reformat(messages, &projected.descriptor.flags, &projected.system_replacement(), budget)?;
-        let mut tools = Vec::new();
-        for tool in &self.offered {
-            tools.push(ToolSpec { name: tool.name.copy(budget)?, description: tool.description.copy(budget)?,
-                input_schema: copy_value(&tool.input_schema, 0, budget)? });
-        }
         let call = ProviderCall {
-            model: projected.model_copy(budget)?, messages, sampling: Vec::new(), bias: Vec::new(), tools,
+            model: projected.model_copy(budget)?, messages, sampling: Vec::new(), bias: Vec::new(), tools: Vec::new(),
             schema: None, stream: self.streaming, mode: Text::from_str("model", budget)?,
         };
-        let records = &self.tool_records;
-        let built = build_request(&call, &projected.inputs(), &mut |marker| records.decode(marker, budget), budget)?;
+        let mut remembered = false;
+        let built = build_request(&call, &projected.inputs(), &mut |marker| {
+            remembered |= super::openai_transport::references_stored_tool(marker, &self.tool_ids);
+            Ok(None)
+        }, budget)?;
+        if remembered { return Err(BuildError::Unsupported("toolCallHistory")); }
         if (built.spec.response == ResponseKind::Sse) != self.streaming { return Err(BuildError::Unsupported("useStreaming")); }
         #[cfg(test)]
         let built = if let Some(origin) = &self.origin {
-            // The request keeps its path and query on the loopback, a Custom API URL's included.
             let mut built = built;
-            let sent = reqwest::Url::parse(&built.spec.url).expect("request URL").origin().ascii_serialization();
-            let path = built.spec.url.strip_prefix(&sent).expect("request origin").to_owned();
-            built.spec.url = format!("{origin}{path}");
+            let path = built.spec.url.strip_prefix("https://generativelanguage.googleapis.com/").expect("stock Google AI Studio origin");
+            built.spec.url = format!("{origin}/{path}");
             built
         } else { built };
         Ok(built)
@@ -97,8 +77,7 @@ impl GeminiConfig {
 
     // The `previewBody` result: the request `build` makes for these messages, as TS shows it instead of sending.
     pub(super) fn preview(&self, messages: Vec<PromptMessage>, budget: &Budget) -> Result<Text, Failure> {
-        // The key the request carries: the Custom API's own key where it has one.
-        let secrets = DiagnosticSecrets::for_credential(self.projected.wire_key().as_unicode(), budget)?;
+        let secrets = DiagnosticSecrets::for_credential(self.projected.settings.access_token.as_unicode(), budget)?;
         self.build(messages, budget).and_then(|built| built.preview(budget))
             .map_err(|error| provider_error(error, Stage::Request, None, &secrets, budget))
     }
@@ -113,22 +92,6 @@ fn provider_error(error: BuildError, stage: Stage, status: Option<u16>, secrets:
             Err(error) => error,
         },
     }
-}
-
-/// TS calls the interceptors with `meta_gemini` for each reply item whose `usageMetadata` is truthy.
-async fn observe_meta(meta: Vec<Meta>, context: &TransportContext) -> Result<(), Failure> {
-    if context.interceptors.is_none() { return Ok(()); }
-    let budget = &context.budget;
-    let at = |error| transport::at(Stage::BufferedJson, error);
-    for item in meta {
-        let mut value = Value::Object(OwnedVec::new(budget).map_err(at)?);
-        for (name, field) in [("usageMetadata", item.usage_metadata), ("modelStatus", item.model_status), ("promptFeedback", item.prompt_feedback)] {
-            // An undefined property does not cross the plugin JSON boundary.
-            if !matches!(field, Value::Undefined) { value.define(Text::from_str(name, budget).map_err(at)?, field, budget).map_err(at)?; }
-        }
-        http::observe("meta_gemini", value, Stage::BufferedJson, context).await?;
-    }
-    Ok(())
 }
 
 async fn publish(session: &StreamSession, terminal: bool, secrets: &DiagnosticSecrets, delivery: &mut Delivery<'_>,
@@ -159,13 +122,7 @@ async fn stream(opened: OpenResponse, stream_thoughts: bool, secrets: &Diagnosti
         } else { pull.await };
         let part = match part {
             Ok(Some(part)) => part,
-            Ok(None) => {
-                if context.interceptors.is_some() {
-                    let value = session.last_value(budget).map_err(|error| transport::at(Stage::StreamJson, error))?;
-                    http::observe("meta_gemini_stream", value, Stage::StreamJson, context).await?;
-                }
-                return publish(&session, true, secrets, delivery, limits, budget).await;
-            }
+            Ok(None) => return publish(&session, true, secrets, delivery, limits, budget).await,
             Err(error) => {
                 if pending && !context.cancel.is_cancelled() { publish(&session, false, secrets, delivery, limits, budget).await?; }
                 return Err(http::read_failure(error.into(), status));
@@ -186,30 +143,16 @@ async fn stream(opened: OpenResponse, stream_thoughts: bool, secrets: &Diagnosti
 async fn execute(messages: Vec<PromptMessage>, config: &mut GeminiConfig, limits: TransportLimits, context: &TransportContext,
     delivery: &mut Delivery<'_>, overloaded: &mut bool, allow_retry: &mut bool) -> Result<(), Failure> {
     let budget = &context.budget;
-    let key = config.projected.wire_key().as_unicode();
+    let key = config.projected.settings.access_token.as_unicode();
     let secrets = DiagnosticSecrets::for_credential(key, budget)?;
-    let anti_server_overloads = config.projected.settings.anti_server_overloads;
-    let (wire, charge, retry_wire) = match config.retry_request.take() {
-        Some((Retry::Prepared(wire), charge)) => {
-            let retry_wire = anti_server_overloads.then(|| Retry::Prepared(wire.try_clone().expect("reusable Gemini JSON body")));
-            (wire, charge, retry_wire)
-        }
-        kept => {
-            let mut spec = match kept {
-                Some((Retry::Built(spec, _), _)) => spec,
-                _ => config.build(messages, budget).map_err(|error| provider_error(error, Stage::Request, None, &secrets, budget))?.spec,
-            };
-            let built = match anti_server_overloads && context.interceptors.is_some() {
-                true => Some(Retry::Built(spec.clone(), budget.reserve_owned(spec.body.capacity()).map_err(|error| transport::at(Stage::Request, error))?)),
-                false => None,
-            };
-            let label = if config.streaming { "gemini_base_stream" } else { "gemini_base" };
-            http::intercept(&mut spec, label, http::BodyForm::Text, context).await?;
-            let (wire, charge) = http::prepare_request(spec, limits, budget)?;
-            let retry_wire = built.or_else(|| anti_server_overloads.then(|| Retry::Prepared(wire.try_clone().expect("reusable Gemini JSON body"))));
-            (wire, charge, retry_wire)
+    let (wire, charge) = match config.retry_request.take() {
+        Some(prepared) => prepared,
+        None => {
+            let spec = config.build(messages, budget).map_err(|error| provider_error(error, Stage::Request, None, &secrets, budget))?.spec;
+            http::prepare_request(spec, limits, budget)?
         }
     };
+    let retry_wire = config.projected.settings.anti_server_overloads.then(|| wire.try_clone().expect("reusable Gemini JSON body"));
     let opened = http::exchange_prepared(wire, limits, context, "native-generation-gemini", Some(http::DEFAULT_STREAM_IDLE)).await?;
     let status = opened.status;
     let output_secrets = DiagnosticSecrets::for_output_credential(key.unwrap_or(""), budget)?;
@@ -221,16 +164,10 @@ async fn execute(messages: Vec<PromptMessage>, config: &mut GeminiConfig, limits
     let reply = ReplyContext { vertex: false, aborted: context.cancel.is_cancelled(),
         anti_server_overloads: config.projected.settings.anti_server_overloads, save_signatures: false };
     let body = http::read_body_text(opened, limits, context).await?;
-    // A reply that fails after its items are read still reports their usage to the interceptors first.
-    let mut read_meta = Vec::new();
     let (stage, result) = if config.streaming { (Stage::Body, read_stream_start_text(status, body, &reply, budget)) }
-        else { (Stage::BufferedJson, read_buffered_reporting(status, body, &reply, budget, &mut read_meta)) };
-    observe_meta(read_meta, context).await?;
+        else { (Stage::BufferedJson, read_buffered_text(status, body, &reply, budget)) };
     match result.map_err(|error| provider_error(error, stage, Some(status), &secrets, budget))? {
-        Buffered::Success { text, meta } => {
-            observe_meta(meta, context).await?;
-            delivery.publish_buffered(Value::Text(output_secrets.output(text, budget)?), limits).await
-        }
+        Buffered::Success { text, .. } => delivery.publish_buffered(Value::Text(output_secrets.output(text, budget)?), limits).await,
         Buffered::Fail { text, server_error, failure } => {
             let message = secrets.shown(&text, budget)?;
             *allow_retry = true;
@@ -298,41 +235,5 @@ mod tests {
             }
             assert!(server.requests()[0].path.contains(&format!("?key={KEY}")));
         }
-    }
-
-    // A stored record replays as a functionCall with its text results only when its tool is offered with the request.
-    #[test]
-    fn gemini_replays_stored_records_only_for_offered_tools() {
-        use risunest_ir::chat::Role;
-        let budget = Budget::new(crate::native_generation::prepare::PREPARATION_LIMITS, std::sync::Arc::default()).unwrap();
-        let fields = serde_json::json!({"aiModel": "gemini-flash-latest", "google": {"accessToken": "synthetic-gemini-key"}});
-        let source = TestSource(risunest_ir::json::parse_json(&fields.to_string(), &budget).unwrap());
-        let records = || ToolRecords::capture(&serde_json::json!({"toolCalls": {
-            "call_text": {"call": {"id": "call_text", "name": "synthetic_lookup", "arg": "{\"query\":\"cats\"}"}, "response": [
-                {"type": "text", "text": "Synthetic fact."}, {"type": "image", "mimeType": "image/png", "data": "c3ludGhldGlj"},
-                {"type": "text", "text": "Second line."}]},
-            "stored_image": {"call": {"id": "call_image", "name": "synthetic_picture", "arg": {}}, "response": [{"type": "text", "text": "Picture."}]},
-        }}));
-        let assistant = "Looking.<tool_call>call_text\u{f100}synthetic_lookup</tool_call>\n\nMiddle.<tool_call>stored_image\u{f100}synthetic_picture</tool_call>\n\nFound it.";
-        let body = |config: GeminiConfig| -> serde_json::Value {
-            let messages = [(Role::User, "Find facts."), (Role::Assistant, assistant), (Role::User, "Second question.")]
-                .into_iter().map(|(role, text)| PromptMessage::new(role, Text::from_str(text, &budget).unwrap())).collect();
-            serde_json::from_slice(&config.build(messages, &budget).unwrap().spec.body).unwrap()
-        };
-        let projected = || risunest_providers::google::project::project(&source, &budget).unwrap();
-        let lookup = ToolSpec { name: Text::from_str("synthetic_lookup", &budget).unwrap(),
-            description: Text::from_str("Synthetic lookup.", &budget).unwrap(),
-            input_schema: risunest_ir::json::parse_json(r#"{"type":"object","properties":{"query":{"type":"string"}}}"#, &budget).unwrap() };
-        let offered = body(GeminiConfig::new(projected(), false).with_tool_records(records()).with_offered_tools(vec![lookup]));
-        assert_eq!(offered["contents"], serde_json::json!([
-            {"role": "user", "parts": [{"text": "Find facts."}]},
-            {"role": "model", "parts": [{"text": "Looking."}, {"functionCall": {"name": "synthetic_lookup", "args": "{\"query\":\"cats\"}"}}]},
-            {"parts": [{"functionResponse": {"name": "synthetic_lookup", "response": {"data": ["Synthetic fact.", "Second line."]}}}]},
-            {"role": "model", "parts": [{"text": "Middle.\n\nFound it."}]},
-            {"role": "user", "parts": [{"text": "Second question."}]},
-        ]));
-        assert_eq!(offered["tools"]["functionDeclarations"][0]["name"], "synthetic_lookup");
-        let not_offered = body(GeminiConfig::new(projected(), false).with_tool_records(records()));
-        assert_eq!(not_offered["contents"][1], serde_json::json!({"role": "model", "parts": [{"text": "Looking.\n\nMiddle.\n\nFound it."}]}));
     }
 }

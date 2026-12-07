@@ -124,49 +124,10 @@
       "preset": { "aiModel": "ollama-cloud" }
     },
     {
-      "id": "mistral-direct",
-      "family": "mistral",
-      "root": { "mistralKey": "synthetic-preview-mistral-key-5d9c" },
-      "preset": { "aiModel": "mistral-small-latest" }
-    },
-    {
-      "id": "mistral-reverse-proxy",
-      "family": "mistral",
-      "preset": { "customAPIFormat": 4, "customProxyRequestModel": "synthetic-proxy-mistral" }
-    },
-    {
-      "id": "ollama-cloud-messages",
-      "family": "anthropic",
-      "root": { "ollamaApiKey": "synthetic-preview-ollama-key-8e3b", "ollamaCloudModel": "synthetic-cloud-model", "ollamaRequestFormat": 2 },
-      "preset": { "aiModel": "ollama-cloud" }
-    },
-    {
-      "id": "ollama-cloud-chat",
-      "family": "openai-compatible",
-      "root": { "ollamaApiKey": "synthetic-preview-ollama-key-8e3b", "ollamaCloudModel": "synthetic-cloud-model", "ollamaRequestFormat": 0 },
-      "preset": { "aiModel": "ollama-cloud" }
-    },
-    {
-      "id": "gemini-legacy",
-      "family": "gemini",
-      "root": { "google": { "accessToken": "synthetic-preview-gemini-key-2c7e", "projectId": "" } },
-      "preset": { "aiModel": "gemini-2.0-flash-lite" }
-    },
-    {
-      "id": "gemini-reverse-proxy",
-      "family": "gemini",
-      "preset": {
-        "customAPIFormat": 5,
-        "customProxyRequestModel": "synthetic-proxy-gemini",
-        "forceReplaceUrl": "https://synthetic-preview.invalid/fixture/gemini"
-      }
-    },
-    {
-      "id": "gemini-count-api",
-      "family": "gemini",
-      "note": "The Google count API answers each text from the TypeScript harness; the replay serves the same answers from a loopback server.",
-      "root": { "google": { "accessToken": "synthetic-preview-gemini-key-2c7e", "projectId": "" }, "googleClaudeTokenizing": true },
-      "preset": { "aiModel": "gemini-3-pro-preview" }
+      "id": "cohere-direct",
+      "family": "cohere",
+      "root": { "cohereAPIKey": "synthetic-preview-cohere-key-5e8a" },
+      "preset": { "aiModel": "cohere-command-r" }
     }
   ]
 }

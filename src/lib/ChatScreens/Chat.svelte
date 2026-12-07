@@ -1474,10 +1474,32 @@
                             iconDataUrl = iconImage
                             hasValidImage = true
                         } else {
-                            const dataUrl = await copyImageSourceToDataUrl(iconImage, 0.9)
-                            if (dataUrl) {
-                                iconDataUrl = dataUrl
-                                hasValidImage = true
+                            const data = await fetch(iconImage)
+                            if (data.ok) {
+                                const canvas = document.createElement('canvas')
+                                const ctx = canvas.getContext('2d')
+                                const img = new Image()
+                                img.crossOrigin = 'anonymous'
+                                img.src = await data.blob().then((b) => new Promise((resolve, reject) => {
+                                    const reader = new FileReader()
+                                    reader.onload = () => resolve(reader.result as string)
+                                    reader.onerror = reject
+                                    reader.readAsDataURL(b)
+                                }))
+                                await new Promise((resolve, reject) => {
+                                    img.onload = () => {
+                                        canvas.width = img.width
+                                        canvas.height = img.height
+                                        ctx.drawImage(img, 0, 0)
+                                        iconDataUrl = canvas.toDataURL('image/jpeg', 0.9)
+                                        hasValidImage = true
+                                        resolve(true)
+                                    }
+                                    img.onerror = () => {
+                                        hasValidImage = false
+                                        resolve(false)
+                                    }
+                                })
                             }
                         }
                     }
@@ -1504,10 +1526,32 @@
                                     finalIconDataUrl = userIconSrc
                                     finalHasValidImage = true
                                 } else {
-                                    const dataUrl = await copyImageSourceToDataUrl(userIconSrc, 0.9)
-                                    if (dataUrl) {
-                                        finalIconDataUrl = dataUrl
-                                        finalHasValidImage = true
+                                    const data = await fetch(userIconSrc)
+                                    if (data.ok) {
+                                        const canvas = document.createElement('canvas')
+                                        const ctx = canvas.getContext('2d')
+                                        const img = new Image()
+                                        img.crossOrigin = 'anonymous'
+                                        img.src = await data.blob().then((b) => new Promise((resolve, reject) => {
+                                            const reader = new FileReader()
+                                            reader.onload = () => resolve(reader.result as string)
+                                            reader.onerror = reject
+                                            reader.readAsDataURL(b)
+                                        }))
+                                        await new Promise((resolve, reject) => {
+                                            img.onload = () => {
+                                                canvas.width = img.width
+                                                canvas.height = img.height
+                                                ctx.drawImage(img, 0, 0)
+                                                finalIconDataUrl = canvas.toDataURL('image/jpeg', 0.9)
+                                                finalHasValidImage = true
+                                                resolve(true)
+                                            }
+                                            img.onerror = () => {
+                                                finalHasValidImage = false
+                                                resolve(false)
+                                            }
+                                        })
                                     }
                                 }
                             }

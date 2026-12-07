@@ -16492,352 +16492,6 @@
    }
   },
   {
-   "id": "alert-notice-then-input-in-order",
-   "mode": "start",
-   "dialog": [
-    "typed"
-   ],
-   "character": {
-    "triggerscript": [
-     {
-      "comment": "",
-      "type": "start",
-      "conditions": [],
-      "effect": [
-       {
-        "type": "v2SetVar",
-        "operator": "=",
-        "var": "a",
-        "valueType": "value",
-        "value": "1",
-        "indent": 0
-       },
-       {
-        "type": "v2ShowAlert",
-        "value": "hi {{getvar::name}}",
-        "valueType": "value",
-        "indent": 0
-       },
-       {
-        "type": "v2GetAlertInput",
-        "outputVar": "in_{{getvar::a}}",
-        "display": "name?",
-        "displayType": "value",
-        "indent": 0
-       },
-       {
-        "type": "v2SetVar",
-        "operator": "=",
-        "var": "after",
-        "valueType": "value",
-        "value": "[{{getvar::in_1}}]",
-        "indent": 0
-       }
-      ]
-     }
-    ]
-   }
-  },
-  {
-   "id": "alert-show-and-input-read-variables",
-   "mode": "start",
-   "dialog": [
-    ""
-   ],
-   "character": {
-    "triggerscript": [
-     {
-      "comment": "",
-      "type": "start",
-      "conditions": [],
-      "effect": [
-       {
-        "type": "v2ShowAlert",
-        "value": "name",
-        "valueType": "var",
-        "indent": 0
-       },
-       {
-        "type": "v2GetAlertInput",
-        "outputVar": "out",
-        "display": "hp",
-        "displayType": "var",
-        "indent": 0
-       }
-      ]
-     }
-    ]
-   }
-  },
-  {
-   "id": "alert-select-splits-on-pipes-with-display",
-   "mode": "start",
-   "dialog": [
-    "2",
-    "0"
-   ],
-   "character": {
-    "triggerscript": [
-     {
-      "comment": "",
-      "type": "start",
-      "conditions": [],
-      "effect": [
-       {
-        "type": "v2GetAlertSelect",
-        "outputVar": "pick",
-        "display": "Pick {{getvar::name}}",
-        "displayType": "value",
-        "value": "x|y||z",
-        "valueType": "value",
-        "indent": 0
-       },
-       {
-        "type": "v2GetAlertSelect",
-        "outputVar": "second",
-        "display": "name",
-        "displayType": "var",
-        "value": "arr",
-        "valueType": "var",
-        "indent": 0
-       }
-      ]
-     }
-    ]
-   }
-  },
-  {
-   "id": "alert-select-of-a-non-string-throws",
-   "mode": "start",
-   "chat": {
-    "fmIndex": 0
-   },
-   "character": {
-    "alternateGreetings": [
-     5
-    ],
-    "triggerscript": [
-     {
-      "comment": "",
-      "type": "start",
-      "conditions": [],
-      "effect": [
-       {
-        "type": "v2SetVar",
-        "operator": "=",
-        "var": "a",
-        "valueType": "value",
-        "value": "1",
-        "indent": 0
-       },
-       {
-        "type": "v2GetFirstMessage",
-        "outputVar": "out",
-        "indent": 0
-       },
-       {
-        "type": "v2ShowAlert",
-        "value": "out",
-        "valueType": "var",
-        "indent": 0
-       },
-       {
-        "type": "v2GetAlertSelect",
-        "outputVar": "pick",
-        "display": "d",
-        "displayType": "value",
-        "value": "out",
-        "valueType": "var",
-        "indent": 0
-       }
-      ]
-     }
-    ]
-   }
-  },
-  {
-   "id": "alert-dialog-that-throws-fails-the-run",
-   "mode": "start",
-   "character": {
-    "triggerscript": [
-     {
-      "comment": "",
-      "type": "start",
-      "conditions": [],
-      "effect": [
-       {
-        "type": "v2SetVar",
-        "operator": "=",
-        "var": "a",
-        "valueType": "value",
-        "value": "1",
-        "indent": 0
-       },
-       {
-        "type": "v2GetAlertInput",
-        "outputVar": "out",
-        "display": "q",
-        "displayType": "value",
-        "indent": 0
-       }
-      ]
-     }
-    ]
-   }
-  },
-  {
-   "id": "v1-show-alert-low-level",
-   "mode": "start",
-   "dialog": [
-    "typed",
-    "1"
-   ],
-   "character": {
-    "lowLevelAccess": true,
-    "triggerscript": [
-     {
-      "comment": "",
-      "type": "start",
-      "conditions": [],
-      "effect": [
-       {
-        "type": "showAlert",
-        "alertType": "normal",
-        "value": "n {{getvar::name}}",
-        "inputVar": "x"
-       },
-       {
-        "type": "showAlert",
-        "alertType": "error",
-        "value": "e",
-        "inputVar": "x"
-       },
-       {
-        "type": "showAlert",
-        "alertType": "input",
-        "value": "ask",
-        "inputVar": "in_{{getvar::hp}}"
-       },
-       {
-        "type": "showAlert",
-        "alertType": "select",
-        "value": "a§b§",
-        "inputVar": "sel"
-       },
-       {
-        "type": "showAlert",
-        "alertType": "other",
-        "value": "o",
-        "inputVar": "x"
-       },
-       {
-        "type": "v2SetVar",
-        "operator": "=",
-        "var": "after",
-        "valueType": "value",
-        "value": "{{getvar::in_10}}/{{getvar::sel}}",
-        "indent": 0
-       }
-      ]
-     }
-    ]
-   }
-  },
-  {
-   "id": "wait-sleeps-the-seconds-as-milliseconds",
-   "mode": "start",
-   "chat": {
-    "scriptstate": {
-     "$hp": "10",
-     "$name": "Bob",
-     "$arr": "[\"a\",\"b\",\"c\"]",
-     "$dict": "{\"k\":\"v\",\"2\":\"two\"}",
-     "$flag": "true",
-     "$num": "1.0",
-     "$w": "2"
-    }
-   },
-   "character": {
-    "triggerscript": [
-     {
-      "comment": "",
-      "type": "start",
-      "conditions": [],
-      "effect": [
-       {
-        "type": "v2SetVar",
-        "operator": "=",
-        "var": "a",
-        "valueType": "value",
-        "value": "1",
-        "indent": 0
-       },
-       {
-        "type": "v2Wait",
-        "value": "0.25",
-        "valueType": "value",
-        "indent": 0
-       },
-       {
-        "type": "v2Wait",
-        "value": "w",
-        "valueType": "var",
-        "indent": 0
-       },
-       {
-        "type": "v2SetVar",
-        "operator": "=",
-        "var": "b",
-        "valueType": "value",
-        "value": "{{getvar::a}}",
-        "indent": 0
-       }
-      ]
-     }
-    ]
-   }
-  },
-  {
-   "id": "update-gui-and-chat-at-refresh-nothing",
-   "mode": "start",
-   "character": {
-    "triggerscript": [
-     {
-      "comment": "",
-      "type": "start",
-      "conditions": [],
-      "effect": [
-       {
-        "type": "v2SetVar",
-        "operator": "=",
-        "var": "a",
-        "valueType": "value",
-        "value": "1",
-        "indent": 0
-       },
-       {
-        "type": "v2UpdateGUI",
-        "indent": 0
-       },
-       {
-        "type": "v2UpdateChatAt",
-        "index": "1",
-        "indent": 0
-       },
-       {
-        "type": "v2SetVar",
-        "operator": "=",
-        "var": "b",
-        "valueType": "value",
-        "value": "2",
-        "indent": 0
-       }
-      ]
-     }
-    ]
-   }
-  },
-  {
    "id": "decline-v1-command",
    "mode": "start",
    "native": "unsupported-trigger-effect-command",
@@ -16926,6 +16580,48 @@
    }
   },
   {
+   "id": "decline-wait",
+   "mode": "start",
+   "native": "unsupported-trigger-effect-v2Wait",
+   "character": {
+    "triggerscript": [
+     {
+      "comment": "",
+      "type": "start",
+      "conditions": [],
+      "effect": [
+       {
+        "type": "v2Wait",
+        "value": "0",
+        "valueType": "value",
+        "indent": 0
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "id": "decline-update-gui",
+   "mode": "start",
+   "native": "unsupported-trigger-effect-v2UpdateGUI",
+   "character": {
+    "triggerscript": [
+     {
+      "comment": "",
+      "type": "start",
+      "conditions": [],
+      "effect": [
+       {
+        "type": "v2UpdateGUI",
+        "indent": 0
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
    "id": "decline-command",
    "mode": "start",
    "native": "unsupported-trigger-effect-v2Command",
@@ -16939,6 +16635,28 @@
        {
         "type": "v2Command",
         "value": "/pass x",
+        "valueType": "value",
+        "indent": 0
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "id": "decline-show-alert",
+   "mode": "start",
+   "native": "unsupported-trigger-effect-v2ShowAlert",
+   "character": {
+    "triggerscript": [
+     {
+      "comment": "",
+      "type": "start",
+      "conditions": [],
+      "effect": [
+       {
+        "type": "v2ShowAlert",
+        "value": "hi",
         "valueType": "value",
         "indent": 0
        }
@@ -16979,7 +16697,7 @@
   {
    "id": "decline-nested-unsupported",
    "mode": "start",
-   "native": "unsupported-trigger-effect-v2Command",
+   "native": "unsupported-trigger-effect-v2UpdateGUI",
    "character": {
     "triggerscript": [
      {
@@ -17000,9 +16718,7 @@
       "conditions": [],
       "effect": [
        {
-        "type": "v2Command",
-        "value": "/pass x",
-        "valueType": "value",
+        "type": "v2UpdateGUI",
         "indent": 0
        }
       ]
@@ -17036,9 +16752,7 @@
       "conditions": [],
       "effect": [
        {
-        "type": "v2Command",
-        "value": "/pass x",
-        "valueType": "value",
+        "type": "v2UpdateGUI",
         "indent": 0
        }
       ]
@@ -17049,7 +16763,7 @@
   {
    "id": "decline-skipped-branch-still-declines",
    "mode": "start",
-   "native": "unsupported-trigger-effect-v2Command",
+   "native": "unsupported-trigger-effect-v2UpdateGUI",
    "character": {
     "triggerscript": [
      {
@@ -17066,9 +16780,7 @@
         "indent": 0
        },
        {
-        "type": "v2Command",
-        "value": "/pass x",
-        "valueType": "value",
+        "type": "v2UpdateGUI",
         "indent": 1
        },
        {
@@ -17210,9 +16922,7 @@
       "conditions": [],
       "effect": [
        {
-        "type": "v2Command",
-        "value": "/pass x",
-        "valueType": "value",
+        "type": "v2UpdateGUI",
         "indent": 0
        }
       ]
@@ -17246,9 +16956,7 @@
       "conditions": [],
       "effect": [
        {
-        "type": "v2Command",
-        "value": "/pass x",
-        "valueType": "value",
+        "type": "v2UpdateGUI",
         "indent": 0
        }
       ]
@@ -17283,9 +16991,7 @@
       "conditions": [],
       "effect": [
        {
-        "type": "v2Command",
-        "value": "/pass x",
-        "valueType": "value",
+        "type": "v2UpdateGUI",
         "indent": 0
        }
       ]
@@ -17324,9 +17030,7 @@
         "conditions": [],
         "effect": [
          {
-          "type": "v2Command",
-          "value": "/pass x",
-          "valueType": "value",
+          "type": "v2UpdateGUI",
           "indent": 0
          }
         ]
@@ -17338,7 +17042,7 @@
      "m1"
     ]
    },
-   "native": "unsupported-trigger-effect-v2Command",
+   "native": "unsupported-trigger-effect-v2UpdateGUI",
    "character": {
     "triggerscript": [
      {
@@ -17362,7 +17066,7 @@
   {
    "id": "admit-output-declines-an-unrun-call",
    "mode": "output",
-   "native": "unsupported-trigger-effect-v2Command",
+   "native": "unsupported-trigger-effect-v2UpdateGUI",
    "character": {
     "triggerscript": [
      {
@@ -17403,9 +17107,7 @@
       "conditions": [],
       "effect": [
        {
-        "type": "v2Command",
-        "value": "/pass x",
-        "valueType": "value",
+        "type": "v2UpdateGUI",
         "indent": 0
        }
       ]
