@@ -908,11 +908,10 @@ async fn direct_openai_multiple_choices_store_the_typescript_response_variants()
         assert_eq!(persisted.value["message"], json!(rows), "{id}");
     }
 
-    // A reply with no choices commits nothing, and TS speaks only inside its loop over the result messages.
+    // A reply with no choices commits nothing, and TS speaks only inside its loop over the result messages. The owner
+    // reports speech whatever Auto Speech is, since the page reads it when it would speak.
     let server = serve(vec![Reply::Respond { status: "200 OK", body: json!({"choices":[]}).to_string().into_bytes() }]).await;
-    let mut database = buffered_oracle_database(first, first, &server.origin);
-    database["ttsAutoSpeech"] = json!(true);
-    let mut harness = setup_database(database);
+    let mut harness = setup_database(buffered_oracle_database(first, first, &server.origin));
     harness.intent.host = Some(output_host(false));
     let spoken = Arc::new(Mutex::new(Vec::new()));
     let sink = spoken.clone();

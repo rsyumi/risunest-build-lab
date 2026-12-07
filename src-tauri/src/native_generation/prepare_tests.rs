@@ -970,11 +970,13 @@ fn direct_openai_declines_unsupported_settings_and_protocols_before_dispatch() {
 }
 
 // Each direct OpenAI choice runs the output stages. A Lua `editOutput` listener, whose edits the stage commits only for
-// a single reply, declines a send with more than one choice before dispatch.
+// a single reply, declines a send with more than one choice before dispatch, and so does Auto Speech, since TS speaks
+// every result message.
 #[test]
-fn direct_openai_multiple_choices_decline_only_lua_output_listeners() {
+fn direct_openai_multiple_choices_decline_lua_output_listeners_and_auto_speech() {
     use crate::native_generation::service::{self, GenerationError};
     let refused = PreparationError::Unsupported("lua-output".into());
+    let speech = PreparationError::Unsupported("multigen-speech".into());
     let listener = json!([{"type":"start","effect":[{"type":"triggerlua","code":"listenEdit('editOutput', function(id, value) return value end)"}]}]);
     for (model, settings, character, expected) in [
         ("gpt-5.5", json!({"genTime":2}), json!({}), Ok(())),
@@ -983,14 +985,17 @@ fn direct_openai_multiple_choices_decline_only_lua_output_listeners() {
         ("gpt-5.5", json!({"genTime":2}), json!({"triggerscript":listener.clone()}), Err(refused.clone())),
         ("gpt41-mini", json!({"genTime":"2"}), json!({"triggerscript":listener.clone()}), Err(refused.clone())),
         ("gpt-5.5", json!({"genTime":1}), json!({"triggerscript":listener.clone()}), Ok(())),
+        ("gpt-5.5", json!({"genTime":2,"ttsAutoSpeech":true}), json!({}), Err(speech.clone())),
+        ("gpt-5-mini", json!({"genTime":2,"useStreaming":true,"ttsAutoSpeech":true}), json!({}), Err(speech.clone())),
+        ("gpt-5.5", json!({"genTime":1,"ttsAutoSpeech":true}), json!({}), Ok(())),
     ] {
         let mut card = database(&json!({ "root": settings.clone(), "preset": { "aiModel": model }, "character": character }));
         card["openAIKey"] = json!("synthetic-multiple-choices-key");
         let (_directory, mut store, intent) = stored(&card);
         let snapshot = store.generation_preparation_snapshot(&intent).unwrap();
         assert_eq!(admitted(&snapshot), expected, "{model} {settings}");
-        if expected.is_err() {
-            assert!(matches!(service::reserve_ollama(&mut store, &intent), Err(GenerationError::Preparation(error)) if error == refused), "{model}");
+        if let Err(refusal) = &expected {
+            assert!(matches!(service::reserve_ollama(&mut store, &intent), Err(GenerationError::Preparation(error)) if &error == refusal), "{model}");
             assert!(service::active_generations(&store).unwrap().is_empty(), "{model}");
         }
     }

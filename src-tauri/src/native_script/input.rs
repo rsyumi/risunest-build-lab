@@ -452,7 +452,7 @@ fn run_trigger<R: Rng + Send>(records: &mut Records, host: &InputHost, rng: Shar
     let snapshot = PreparationSnapshot {
         history: StoredHistory { revision: 0, character: Value::Null, conversation: records.metadata.clone(), messages: records.rows.clone(), window },
         hypa_v3_window: None, root: Value::Null, preset: Value::Null, mode: SendMode::Ordinary, streaming: None,
-        defer_streaming_display: None, selected_preset_id: None, host: None, record_units: None,
+        defer_streaming_display: None, selected_preset_id: None, host: None, record_units: Some(Vec::new()),
     };
     let (plan, converted) = preparation_variables(&snapshot, &effects);
     converted.map_err(effect_error)?;

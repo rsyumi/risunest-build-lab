@@ -13881,8 +13881,8 @@
     {
       "path": "src-tauri/src/native_generation/owner_tests.rs",
       "mode": "100644",
-      "bytes": 356169,
-      "sha256": "e7f52bcb04c1d724368bdc1e5ab224ec7c5af2dcf9bdde15498c7113d0af945d"
+      "bytes": 356193,
+      "sha256": "4c095ee7b9b00568f7943c16250aa3d5d49648de7b95e9db23078195fcd6b533"
     },
     {
       "path": "src-tauri/src/native_generation/plugin_editoutput_owner_tests.rs",
@@ -13923,8 +13923,8 @@
     {
       "path": "src-tauri/src/native_generation/prepare_tests.rs",
       "mode": "100644",
-      "bytes": 228439,
-      "sha256": "3f73fb3aeec79f550a4510a666918325951dc0ff0652ea6fdf85404db496b53d"
+      "bytes": 228900,
+      "sha256": "e96a676a0effbf2ed4d7b320a1c2708bec906908a72293a95c52ac119bcf352d"
     },
     {
       "path": "src-tauri/src/native_generation/preview.rs",
@@ -13941,8 +13941,8 @@
     {
       "path": "src-tauri/src/native_generation/profile.rs",
       "mode": "100644",
-      "bytes": 48421,
-      "sha256": "b25ec59bf95b87591409b758e96ce9110eae9183a9b675738999b9c40e9c4b6e"
+      "bytes": 48638,
+      "sha256": "2916d1d55a41a4310e7ed901eef1dbddd3d647fccd8a7ccc175da00d22b6f69c"
     },
     {
       "path": "src-tauri/src/native_generation/provider_http.rs",
@@ -14223,8 +14223,8 @@
     {
       "path": "src-tauri/src/native_script/input.rs",
       "mode": "100644",
-      "bytes": 51879,
-      "sha256": "58977a2c7cabd4b45bd58d25c5c269701531a4f7599790f4b91f55c24bb7554d"
+      "bytes": 51891,
+      "sha256": "33543b1885af246d3c35bc5eb115d681151b0896d63639397e33b78ac53d5a14"
     },
     {
       "path": "src-tauri/src/native_script/input_host.rs",
@@ -22875,8 +22875,8 @@
     {
       "path": "src/ts/process/nativeOllamaRoute.test.ts",
       "mode": "100644",
-      "bytes": 241192,
-      "sha256": "6fa3f1716c23139ac2ac20063d5834c8bcc642ace5bc5967b9e99aaaab0af90e"
+      "bytes": 241251,
+      "sha256": "f0c25fd2b9664923db820c848bbf886a1bc512f169b7d216297d50eec2ac2777"
     },
     {
       "path": "src/ts/process/nativeOllamaRoute.ts",
@@ -28161,8 +28161,8 @@
     {
       "path": "tests/fixtures/rust-core/admission-ledger.json",
       "mode": "100644",
-      "bytes": 18640,
-      "sha256": "c7f66c25669e7ee22a5dad8f4732018fb44c009bf5fd57526b849aa2ca036e1f"
+      "bytes": 18857,
+      "sha256": "57a3031272a8b4a299f7b851bffecc96f07763884d4d8e4484f39b20d307ca05"
     },
     {
       "path": "tests/fixtures/rust-core/cbs/calculator.cases.json",

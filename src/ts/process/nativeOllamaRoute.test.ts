@@ -1900,7 +1900,7 @@ describe('ordinary native Send', () => {
         expect(await h.storedReply()).toBe('Synthetic native reply')
     })
 
-    it.each(['statics', 'description', 'persona selection'] as const)('cancels the native send when a write to its effects (%s) lands during preparation', async (effect) => {
+    it.each(['statics', 'persona prompt', 'persona selection'] as const)('cancels the native send when a write to its effects (%s) lands during preparation', async (effect) => {
         const h = await fixture({ messageCount: 2 })
         const provider = h.stubProvider()
         let flushed: Promise<unknown> | undefined
@@ -1908,7 +1908,7 @@ describe('ordinary native Send', () => {
         // A record unit the reservation names is guarded as the send's other effects are, and a persona prompt write the
         // persona selection too.
         const personas = h.current.database.getDatabase().personas
-        if (effect === 'description') h.options.recordKeys = [JSON.stringify(['character', characterId, 'desc'])]
+        if (effect === 'persona prompt') h.options.recordKeys = [JSON.stringify(['persona', personas[0].id, 'personaPrompt'])]
         if (effect === 'persona selection') {
             personas.push({ ...personas[0], id: 'synthetic-second-persona', name: 'Synthetic second persona' })
             h.runtime.markPersistentDataDirty(1)
@@ -1918,7 +1918,7 @@ describe('ordinary native Send', () => {
         h.options.onPreparation = async () => {
             const database = h.current.database.getDatabase()
             if (effect === 'statics') database.statics = { ...database.statics, messages: 5 }
-            else if (effect === 'description') database.characters.find(character => character.chaId === characterId)!.desc = 'Synthetic page description'
+            else if (effect === 'persona prompt') database.personas[0].personaPrompt = 'Synthetic page persona prompt'
             else database.selectedPersona = 1
             h.runtime.markPersistentDataDirty(1)
             flushed = h.runtime.flushPendingDataLocally('synthetic-effect-write').catch((error: unknown) => error)
@@ -1928,7 +1928,8 @@ describe('ordinary native Send', () => {
         await vi.waitFor(() => expect(h.cancelReasons).toEqual(['edit']))
         preparing.resolve()
         expect(await sending).not.toBe(true)
-        await flushed
+        // A flush that threw never reached the guard.
+        expect(await flushed).toBeUndefined()
         expect(h.cancelReasons).toEqual(['edit'])
         expect(provider).not.toHaveBeenCalled()
         expect(await h.storedReply()).toBeUndefined()
