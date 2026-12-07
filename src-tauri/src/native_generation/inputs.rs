@@ -60,9 +60,17 @@ pub(crate) struct PreparationSnapshot {
     pub selected_preset_id: Option<String>,
     /// The WebView's host capture the reservation carried, which every run reads.
     pub host: Option<super::cbs::HostCapture>,
+    /// The record units the reservation's guard holds, which the run may write. An unreserved snapshot checks none.
+    pub record_units: Option<Vec<super::preparation_effects::RecordUnit>>,
 }
 
 impl PreparationSnapshot {
+    /// The delivery the send asks for before the provider's own rule: the choice pinned at reservation, else
+    /// `useStreaming` unless the character escapes its output, which turns streaming off for every provider.
+    pub(crate) fn requested_streaming(&self) -> bool {
+        self.streaming.unwrap_or_else(|| truth(&self.root["useStreaming"]) && !truth(&self.history.character["escapeOutput"]))
+    }
+
     pub(crate) fn streaming_display_deferred(&self) -> bool {
         self.defer_streaming_display.unwrap_or_else(|| truth(&self.root["streamingDeferDisplayProcessing"]))
     }

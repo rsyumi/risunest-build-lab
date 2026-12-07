@@ -3,7 +3,7 @@ use super::{
     anthropic_transport::AnthropicConfig,
     gemini_transport::GeminiConfig,
     mistral_transport::MistralConfig,
-    openai_transport::OpenAiConfig,
+    openai_transport::{OpenAiConfig, ToolLoopSettings},
     owner::CompatibleProvider,
     prepare::{ir_value, PREPARATION_LIMITS},
     tool_records::ToolRecords,
@@ -77,7 +77,8 @@ impl Profile {
         match self { Self::Ollama | Self::OllamaCloud | Self::OpenAiCompatible | Self::Anthropic | Self::Gemini | Self::Mistral => false }
     }
 
-    pub(super) fn check_streaming(self, mode: SendMode, root: &Value, reserved: Option<bool>) -> Result<bool, PreparationError> {
+    /// `requested` is `PreparationSnapshot::requested_streaming`.
+    pub(super) fn check_streaming(self, mode: SendMode, root: &Value, requested: bool) -> Result<bool, PreparationError> {
         if self == Self::OllamaCloud {
             // The Responses format stays with TS, whatever the send mode.
             cloud_format(root)?;
@@ -86,8 +87,7 @@ impl Profile {
         if self == Self::Gemini && !mode.is_ordinary() { return Err(unsupported("sendMode.continue")); }
         // The Mistral branch sends the buffered request whatever `useStreaming` says.
         if self == Self::Mistral { return if mode.is_ordinary() { Ok(false) } else { Err(unsupported("sendMode.continue")) }; }
-        let streaming = reserved.unwrap_or_else(|| truth(&root["useStreaming"]));
-        if mode.is_ordinary() || !streaming { Ok(streaming) } else { Err(unsupported("useStreaming")) }
+        if mode.is_ordinary() || !requested { Ok(requested) } else { Err(unsupported("useStreaming")) }
     }
 
     pub(super) fn admit(self, snapshot: &PreparationSnapshot, db: &Value) -> Result<(), PreparationError> {
@@ -183,7 +183,7 @@ impl Profile {
         let settings = Settings::derive(root, Some(preset), &budget).map_err(|_| unsupported("requestBudget"))?;
         let source = ProviderSource::new(&settings, fields, &budget).map_err(|_| unsupported("requestBudget"))?
             .with_defaults(&budget).map_err(capture_error)?;
-        let streaming = self.check_streaming(snapshot.mode, &snapshot.root, snapshot.streaming)?;
+        let streaming = self.check_streaming(snapshot.mode, &snapshot.root, snapshot.requested_streaming())?;
         let provider = match self {
             Self::Ollama => unreachable!("Ollama has its own transport"),
             Self::OllamaCloud if cloud_format(&snapshot.root)? == CloudFormat::Anthropic => {
@@ -412,9 +412,8 @@ fn mistral_routes_send_buffered_whatever_the_streaming_setting() {
     assert!(matches!(Profile::select(&serde_json::json!({"aiModel":"reverse_proxy","customAPIFormat":4})), Ok(Profile::Mistral)));
     assert!(matches!(Profile::select(&serde_json::json!({"aiModel":"mistral-tiny"})), Err(_)));
     let streamed = serde_json::json!({"useStreaming": true});
-    assert_eq!(Profile::Mistral.check_streaming(SendMode::Ordinary, &streamed, None), Ok(false));
-    assert_eq!(Profile::Mistral.check_streaming(SendMode::Ordinary, &streamed, Some(true)), Ok(false));
-    assert_eq!(Profile::Mistral.check_streaming(SendMode::Continue { used_continue_tokens: 0 }, &streamed, None),
+    assert_eq!(Profile::Mistral.check_streaming(SendMode::Ordinary, &streamed, true), Ok(false));
+    assert_eq!(Profile::Mistral.check_streaming(SendMode::Continue { used_continue_tokens: 0 }, &streamed, false),
         Err(unsupported("sendMode.continue")));
 }
 
@@ -500,7 +499,21 @@ pub(super) fn build_error(error: BuildError) -> PreparationError {
 }
 
 fn openai_config(id: &str, source: &ProviderSource<'_>, raw_root: &Value, budget: &Budget) -> Result<OpenAiConfig, PreparationError> {
-    openai_config_in_mode(id, source, raw_root, "model", false, budget).map_err(build_error)
+    Ok(openai_config_in_mode(id, source, raw_root, "model", false, budget).map_err(build_error)?.with_tool_loop(tool_loop_settings(raw_root)))
+}
+
+/// What the Chat Completions tool loop of a send reads from the database: `rememberToolUsage` and `simplifiedToolUse`
+/// by truthiness, and `requestRetrys`.
+fn tool_loop_settings(raw_root: &Value) -> ToolLoopSettings {
+    let truthy = |name: &str| match &raw_root[name] {
+        Value::Null => false,
+        Value::Bool(value) => *value,
+        Value::Number(value) => value.as_f64().is_some_and(|value| value != 0.0),
+        Value::String(value) => !value.is_empty(),
+        Value::Array(_) | Value::Object(_) => true,
+    };
+    ToolLoopSettings { remember_tool_usage: truthy("rememberToolUsage"), simplified_tool_use: truthy("simplifiedToolUse"),
+        request_retries: raw_root["requestRetrys"].as_f64().unwrap_or(2.0) }
 }
 
 pub(super) fn openai_config_in_mode(id: &str, source: &dyn Source, raw_root: &Value, mode: &'static str, no_multi_gen: bool,
@@ -519,7 +532,7 @@ fn ollama_cloud_openai_config(source: &ProviderSource<'_>, raw_root: &Value, bud
     let model = catalog::describe(&id, source, budget).map_err(build_error)?;
     let projected = openai::project_ollama_cloud(source, model, &mode, budget).map_err(build_error)?;
     let retry_count = raw_root["requestRetrys"].as_f64().unwrap_or(2.0) as u32;
-    Ok(OpenAiConfig::new(projected, retry_count))
+    Ok(OpenAiConfig::new(projected, retry_count).with_tool_loop(tool_loop_settings(raw_root)))
 }
 
 /// The request format `requestOllama` selects for `ollama-cloud`; it compares `db.ollamaRequestFormat` with `===`, and
@@ -539,14 +552,13 @@ fn cloud_format(root: &Value) -> Result<CloudFormat, PreparationError> {
 #[cfg(test)]
 #[test]
 fn ordinary_compatible_providers_respect_the_reserved_streaming_mode() {
-    let buffered = serde_json::json!({"useStreaming": false});
-    let streamed = serde_json::json!({"useStreaming": true});
+    let root = serde_json::json!({});
     let continuing = SendMode::Continue { used_continue_tokens: 0 };
     for profile in [Profile::OpenAiCompatible, Profile::Anthropic] {
-        assert_eq!(profile.check_streaming(SendMode::Ordinary, &streamed, None), Ok(true));
-        assert_eq!(profile.check_streaming(SendMode::Ordinary, &streamed, Some(false)), Ok(false));
-        assert_eq!(profile.check_streaming(SendMode::Ordinary, &buffered, Some(true)), Ok(true));
-        assert_eq!(profile.check_streaming(continuing, &streamed, None), Err(unsupported("useStreaming")));
+        assert_eq!(profile.check_streaming(SendMode::Ordinary, &root, true), Ok(true));
+        assert_eq!(profile.check_streaming(SendMode::Ordinary, &root, false), Ok(false));
+        assert_eq!(profile.check_streaming(continuing, &root, false), Ok(false));
+        assert_eq!(profile.check_streaming(continuing, &root, true), Err(unsupported("useStreaming")));
     }
 }
 

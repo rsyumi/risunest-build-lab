@@ -36,6 +36,47 @@ pub(crate) struct PreparedMemory {
     pub original: Option<Value>,
 }
 
+/// A stored field outside the conversation's own that a trigger or Lua write of the send changes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum RecordUnit {
+    /// A field of the send's character, one of [`CHARACTER_RECORD_FIELDS`].
+    Character(&'static str),
+    /// The prompt of the persona the root selects, by that persona's ID; TS's next save stores the root `personaPrompt`
+    /// there.
+    Persona(String),
+    /// The send's conversation's `localLore`.
+    LocalLore,
+}
+
+/// The character fields a trigger (`globalLore`, `desc`, `replaceGlobalNote`) or Lua (`name`, `desc`, `firstMessage`,
+/// `backgroundHTML`) write stores.
+pub(crate) const CHARACTER_RECORD_FIELDS: [&str; 6] = ["globalLore", "desc", "replaceGlobalNote", "name", "firstMessage", "backgroundHTML"];
+
+impl RecordUnit {
+    /// The unit for a write of `field`, with `persona` the ID of the persona the root selects.
+    pub(crate) fn of(field: &str, persona: Option<&str>) -> Option<Self> {
+        match field {
+            "personaPrompt" => persona.map(|id| Self::Persona(id.to_owned())),
+            "localLore" => Some(Self::LocalLore),
+            field => CHARACTER_RECORD_FIELDS.iter().find(|name| **name == field).map(|name| Self::Character(name)),
+        }
+    }
+}
+
+/// A record write as TS's next save stores it (`None` removes the field) and the value preparation read (`None` when
+/// absent).
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct PreparedRecord {
+    pub unit: RecordUnit,
+    pub value: Option<Value>,
+    pub original: Option<Value>,
+}
+
+/// The ID of the persona the root selects, which a `v2SetPersonaDesc` write changes.
+pub(super) fn selected_persona_id<'a>(root: &'a Value, conversation: &Value) -> Option<&'a str> {
+    super::inputs::selected_persona(root, conversation).0.and_then(|persona| persona["id"].as_str())
+}
+
 #[derive(Debug, Clone, Default, PartialEq)]
 pub(crate) struct PreparedVariablePlan {
     /// Chat-variable writes in effect order; a later write of the same name keeps the last value. An `undefined` write
@@ -55,13 +96,16 @@ pub(crate) struct PreparedVariablePlan {
     pub messages: Option<PreparedMessages>,
     /// Canonical GUI selection, independent of the effective send preset override.
     pub selected_preset_id: Option<String>,
+    /// The record writes in the order each unit was first written; a later write of a unit keeps the last value and the
+    /// first original.
+    pub records: Vec<PreparedRecord>,
 }
 
 impl PreparedVariablePlan {
     pub(crate) fn is_empty(&self) -> bool {
         self.assignments.is_empty() && self.note.is_none() && self.last_memory.is_none()
             && self.supa_memory_data.is_none() && self.hypa_v2_data.is_none() && self.hypa_v3_data.is_none()
-            && self.messages.is_none()
+            && self.messages.is_none() && self.records.is_empty()
     }
 }
 
@@ -170,9 +214,47 @@ fn converted(snapshot: &PreparationSnapshot, effects: &[Effect]) -> (PreparedVar
     let mut edited: Option<Vec<Value>> = None;
     let scriptstate = snapshot.history.conversation.get("scriptstate");
     let state = scriptstate.and_then(Value::as_object);
+    let persona = selected_persona_id(&snapshot.root, &snapshot.history.conversation);
+    let record = |plan: &mut PreparedVariablePlan, unit: Option<RecordUnit>, value: Option<Value>| -> Result<(), PreparationError> {
+        let reserved = |unit: &RecordUnit| snapshot.record_units.as_ref().map_or(true, |units| units.contains(unit));
+        // A persona selected after the reservation named another one keeps its prompt, as a unit another writer changed
+        // keeps its value.
+        if let Some(unit @ RecordUnit::Persona(_)) = &unit {
+            let persona = |unit: &RecordUnit| matches!(unit, RecordUnit::Persona(_));
+            if !reserved(unit) && snapshot.record_units.as_ref().is_some_and(|units| units.iter().any(persona)) { return Ok(()); }
+        }
+        // A write of a unit the reservation's guard does not hold declines.
+        let unit = unit.filter(reserved).ok_or_else(|| PreparationError::Invalid("effect.record".into()))?;
+        plan.selected_preset_id = snapshot.selected_preset_id.clone();
+        if let Some(record) = plan.records.iter_mut().find(|record| record.unit == unit) {
+            record.value = value;
+            return Ok(());
+        }
+        let original = match &unit {
+            RecordUnit::Character(field) => snapshot.history.character.get(*field),
+            RecordUnit::Persona(_) => super::inputs::selected_persona(&snapshot.root, &snapshot.history.conversation).0
+                .and_then(|persona| persona.get("personaPrompt")),
+            RecordUnit::LocalLore => snapshot.history.conversation.get("localLore"),
+        };
+        plan.records.push(PreparedRecord { unit, value, original: original.cloned() });
+        Ok(())
+    };
     let convert = |plan: &mut PreparedVariablePlan, edited: &mut Option<Vec<Value>>| -> Result<(), PreparationError> {
         for effect in effects {
             match effect {
+                Effect::CharacterValue { field, value } => {
+                    let field = field.as_unicode().filter(|field| matches!(*field, "globalLore" | "desc" | "replaceGlobalNote"))
+                        .ok_or_else(|| PreparationError::Invalid("effect".into()))?;
+                    record(plan, RecordUnit::of(field, None), stored(value))?;
+                }
+                Effect::CharacterField { field, value } => {
+                    let field = field.as_unicode().filter(|field| matches!(*field, "name" | "desc" | "firstMessage" | "backgroundHTML"))
+                        .ok_or_else(|| PreparationError::Invalid("effect".into()))?;
+                    record(plan, RecordUnit::of(field, None), Some(Value::String(saved_text(value))))?;
+                }
+                Effect::PersonaPrompt { value } => record(plan, RecordUnit::of("personaPrompt", persona), stored(value))?,
+                Effect::ChatField { field, value } if field.equals_ascii(b"localLore") =>
+                    record(plan, Some(RecordUnit::LocalLore), stored(value))?,
                 Effect::ChatVariable { name, value } => {
                     let name = saved_text(name);
                     let value = stored(value);

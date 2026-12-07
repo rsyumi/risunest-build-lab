@@ -150,6 +150,8 @@ async function fixture(seed: Parameters<typeof bootChatInteractionApp>[0] = {}) 
     let executionFinished = false
     const options = { holdCancellation: false, unsupported: '', lostExecuteReply: false, proofFailure: false, rejectExecute: false, preparationFailure: false,
         triggerStop: false, cancelBeforeExecution: false, failure: undefined as NativeGenerationFailure | undefined,
+        // The record units the reservation names, which the send's triggers and Lua can write.
+        recordKeys: [] as string[],
         onReserve: undefined as undefined | (() => void | Promise<void>), onExecute: undefined as undefined | (() => void),
         onEmbeddingPreparation: undefined as undefined | (() => Promise<void>),
         // Runs while the native preparation is in progress, before its commit.
@@ -160,6 +162,8 @@ async function fixture(seed: Parameters<typeof bootChatInteractionApp>[0] = {}) 
         luaRequestNotice: undefined as NativeGenerationStatus['luaRequestNotice'],
         /** The `@@emo` names a terminal status with a committed reply carries. */
         emotions: undefined as string[] | undefined,
+        /** The `alertError` texts of the tool rounds a terminal status carries. */
+        toolAlerts: undefined as string[] | undefined,
         onProof: undefined as undefined | (() => Promise<void>),
         onStream: undefined as undefined | ((have: string | undefined) => Promise<NativeGenerationStreamUpdate>),
         onHostExchange: undefined as undefined | ((request: { serve: boolean; preparation: boolean; releasePreparation: boolean;
@@ -225,6 +229,7 @@ async function fixture(seed: Parameters<typeof bootChatInteractionApp>[0] = {}) 
                     effectsCommitted = outputCommitted = rerollOutputCommitted = executionFinished = false
                 }
                 return { ticket, ...(options.onEmbeddingPreparation && { localEmbedding: true }),
+                    ...(options.recordKeys.length > 0 && { recordKeys: options.recordKeys }),
                     ...(options.finishLocalEmbeddingOnStop && { finishLocalEmbeddingOnStop: true }),
                     ...(options.pageCalls && { pageCalls: true }) }
             case 'native_generation_preview':
@@ -366,6 +371,7 @@ async function fixture(seed: Parameters<typeof bootChatInteractionApp>[0] = {}) 
                 ? { ...status, phase: failed, failure: { category: failed, stage: null, field: null, httpStatus: null, sdkMessage: null } }
                 : { ...status, phase: failed ? 'failed' : 'completed', followUp,
                     ...(withOutput && options.emotions && { emotions: options.emotions }),
+                    ...(options.toolAlerts && { toolAlerts: options.toolAlerts }),
                     failure: failed ? options.failure ?? { category: 'http', stage: 'body', field: null, httpStatus: 503, sdkMessage: 'Synthetic provider failure' } : null }
             publish()
         },
@@ -1880,14 +1886,26 @@ describe('ordinary native Send', () => {
         expect(await h.storedReply()).toBe('Synthetic native reply')
     })
 
-    it('cancels the native send when a write to its effects lands during preparation', async () => {
+    it.each(['statics', 'description', 'persona selection'] as const)('cancels the native send when a write to its effects (%s) lands during preparation', async (effect) => {
         const h = await fixture({ messageCount: 2 })
         const provider = h.stubProvider()
         let flushed: Promise<unknown> | undefined
         const preparing = deferred<void>()
+        // A record unit the reservation names is guarded as the send's other effects are, and a persona prompt write the
+        // persona selection too.
+        const personas = h.current.database.getDatabase().personas
+        if (effect === 'description') h.options.recordKeys = [JSON.stringify(['character', characterId, 'desc'])]
+        if (effect === 'persona selection') {
+            personas.push({ ...personas[0], id: 'synthetic-second-persona', name: 'Synthetic second persona' })
+            h.runtime.markPersistentDataDirty(1)
+            await h.runtime.flushPendingDataLocally('synthetic-second-persona')
+            h.options.recordKeys = [JSON.stringify(['persona', personas[0].id, 'personaPrompt'])]
+        }
         h.options.onPreparation = async () => {
             const database = h.current.database.getDatabase()
-            database.statics = { ...database.statics, messages: 5 }
+            if (effect === 'statics') database.statics = { ...database.statics, messages: 5 }
+            else if (effect === 'description') database.characters.find(character => character.chaId === characterId)!.desc = 'Synthetic page description'
+            else database.selectedPersona = 1
             h.runtime.markPersistentDataDirty(1)
             flushed = h.runtime.flushPendingDataLocally('synthetic-effect-write').catch((error: unknown) => error)
             await preparing.promise
@@ -2507,6 +2525,29 @@ describe('ordinary native Send', () => {
         } finally {
             unsubscribe()
             if (h.status().phase === 'running') await h.finish(true, false)
+        }
+    })
+
+    it('shows the alerts of the native tool rounds once the send ends', async () => {
+        const h = await fixture({ messageCount: 2 })
+        const alerts = h.current.stores.alertStore
+        alerts.set({ type: 'none', msg: '' })
+        const seen: string[] = []
+        const unsubscribe = alerts.subscribe(alert => { if (alert.type === 'error') seen.push(alert.msg) })
+        h.options.toolAlerts = ['Synthetic first tool alert', 'Synthetic second tool alert']
+        const sending = h.sendChat({ nativeIntent: 'ordinary' })
+        try {
+            await h.pending()
+            expect(seen).toEqual([])
+            await h.finish()
+            await expect(sending).resolves.toBe(true)
+            expect(seen).toEqual(['Synthetic first tool alert', 'Synthetic second tool alert'])
+            expect(await h.storedReply()).toBe('Synthetic native reply')
+        } finally {
+            unsubscribe()
+            alerts.set({ type: 'none', msg: '' })
+            if (h.status().phase === 'running') await h.finish(true, false)
+            await sending.catch(() => {})
         }
     })
 

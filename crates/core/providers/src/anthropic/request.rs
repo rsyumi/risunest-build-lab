@@ -370,8 +370,8 @@ pub fn build_request(
         let mut tools = Vec::new();
         for tool in &call.tools {
             let mut entry = js::new_object();
-            js::set_str(&mut entry, "name", J::Str(tool.name.copy(budget)?), budget)?;
-            js::set_str(&mut entry, "description", J::Str(tool.description.copy(budget)?), budget)?;
+            js::set_str(&mut entry, "name", js::from_value(&tool.name, budget)?, budget)?;
+            js::set_str(&mut entry, "description", js::from_value(&tool.description, budget)?, budget)?;
             js::set_str(&mut entry, "input_schema", simplify_schema(&js::from_value(&tool.input_schema, budget)?, budget)?, budget)?;
             tools.push(entry);
         }

@@ -183,7 +183,8 @@ impl Response {
         let slot = Effect::Message(MessageEdit::Append { role: MessageRole::Char, data: Value::Text(output_text("", &budget)?),
             chat_id: output_text(&self.message_id, &budget)? });
         text.apply(&slot, &budget).map_err(stage_error)?;
-        Ok(StreamPreview { text, scripts, budget, index: snapshot.history.total(), plugins, message: None })
+        let remove_incomplete_response = super::inputs::truth(&snapshot.root["removeIncompleteResponse"]);
+        Ok(StreamPreview { text, scripts, budget, index: snapshot.history.total(), plugins, message: None, remove_incomplete_response })
     }
 
     /// `shown` receives what the route shows for a failed plugin call of the run.
@@ -418,6 +419,7 @@ pub(super) struct StreamPreview {
     plugins: Option<(Option<Arc<HostPort>>, Cancellation)>,
     // What the route shows for the plugin call a failed snapshot ended at.
     message: Option<Vec<u16>>,
+    remove_incomplete_response: bool,
 }
 
 impl StreamPreview {
@@ -427,7 +429,8 @@ impl StreamPreview {
         let budget = &mut self.budget;
         budget.restart_work_interval().map_err(|error| compat(error, "output"))?;
         let Value::Text(cumulative) = value else { return Err(missing_output()); };
-        let mut step = response::stream_snapshot_run(&mut self.scripts, cumulative, self.index, false, budget).map_err(stage_error)?;
+        let mut step = response::stream_snapshot_run(&mut self.scripts, cumulative, self.index, self.remove_incomplete_response, budget)
+            .map_err(stage_error)?;
         let processed = loop {
             step = match (step, &self.plugins) {
                 (Step::NeedsHost(HostRequest::PluginHook { kind: PluginHookKind::Script(ScriptMode::EditOutput), payload }),

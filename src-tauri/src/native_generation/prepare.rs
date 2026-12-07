@@ -1,6 +1,6 @@
 use super::cbs::{Draws, HostCapture};
 use super::inputs::{array, effective_settings, selected_persona, truth, unsupported, LocalEmbedding, PreparationError, PreparationSnapshot};
-use super::preparation_effects::{preparation_variables, saved_text, PreparedVariablePlan};
+use super::preparation_effects::{preparation_variables, saved_text, selected_persona_id, PreparedVariablePlan, RecordUnit};
 use super::modules::Evaluation;
 use super::{memory_http::Operation, rng::Dependency};
 use crate::persistent_store::commands::hypa::native_cache::NativeCache;
@@ -69,6 +69,9 @@ pub(crate) struct PreparedOllamaTurn {
     /// The response row's `promptInfo` from the start of the send; `None` keeps `{}`.
     #[serde(skip)]
     pub(super) prompt_info: Option<Value>,
+    /// The selection the send's tool owner lists from.
+    #[serde(skip)]
+    pub(super) tools: super::tool_entries::ToolSelection,
 }
 
 #[cfg(test)]
@@ -95,10 +98,15 @@ pub(crate) struct PreparationAttempt {
     pub(super) stoppable_embedding_failure: bool,
 }
 
-/// The admission that reserves a send: whether it streams, the local embedding its memory needs, and whether its start
-/// trigger can show a dialog the page answers.
+/// The admission that reserves a send: whether it streams, the local embedding its memory needs, whether its start
+/// trigger can show a dialog the page answers, and the record units its start trigger and Lua can write.
 #[derive(Debug)]
-pub(crate) struct Admission { pub streaming: bool, pub local_embedding: Option<LocalEmbedding>, pub page_calls: bool }
+pub(crate) struct Admission {
+    pub streaming: bool,
+    pub local_embedding: Option<LocalEmbedding>,
+    pub page_calls: bool,
+    pub record_units: Vec<RecordUnit>,
+}
 
 // Request and streamed output triggers stay on the TS route, as does a trigger whose first
 // effect is `triggercode`, which TS runs in every mode (it has no effect case for `triggercode`, so that effect does
@@ -170,7 +178,7 @@ fn admit<'a>(snapshot: &'a PreparationSnapshot, db: &'a Value, allow_nullish_ids
     if snapshot.mode.is_continue() && profile != Profile::Ollama && !super::send_mode::compatible_continue(snapshot) {
         return Err(unsupported("sendMode.continue"));
     }
-    let streaming = profile.check_streaming(snapshot.mode, &snapshot.root, snapshot.streaming)?;
+    let streaming = profile.check_streaming(snapshot.mode, &snapshot.root, snapshot.requested_streaming())?;
     let live_display = streaming && !snapshot.streaming_display_deferred()
         && !snapshot.host.as_ref().is_some_and(|host| host.display_recovery);
     profile.admit(snapshot, db)?;
@@ -184,8 +192,6 @@ fn admit<'a>(snapshot: &'a PreparationSnapshot, db: &'a Value, allow_nullish_ids
     if live_display { super::lua_admission::screen_live_display(chara)?; }
     super::memory::eligibility(snapshot, db)?;
     admit_view_screen(chara)?;
-    // TS turns streaming off to escape the reply; this route escapes only a buffered send's reply.
-    if streaming && truth(&chara["escapeOutput"]) { return Err(unsupported("escapeOutput")); }
     admit_response_prompts(snapshot, db, &snapshot.preset, streaming)?;
     if truth(&db["enableCustomFlags"]) { return Err(unsupported("customFlags")); }
     super::tool_entries::admit_model_tools(db)?;
@@ -194,9 +200,8 @@ fn admit<'a>(snapshot: &'a PreparationSnapshot, db: &'a Value, allow_nullish_ids
         return Err(unsupported("additionalParams"));
     }
     if array(&db["fallbackModels"]["model"]).iter().any(truth) { return Err(unsupported("fallbackModels")); }
-    // A streamed reply trims each snapshot it shows, which this route does not do.
-    for field in ["ttsAutoSpeech", "removeIncompleteResponse", "autoTranslate"] {
-        if truth(&db[field]) && (streaming || field != "removeIncompleteResponse") { return Err(unsupported(field)); }
+    for field in ["ttsAutoSpeech", "autoTranslate"] {
+        if truth(&db[field]) { return Err(unsupported(field)); }
     }
     if !array(&db["banCharacterset"]).is_empty() { return Err(unsupported("banCharacterset")); }
     let start = snapshot.history.messages.iter().rposition(|entry| entry["disabled"] == "allBefore");
@@ -215,7 +220,8 @@ fn admit<'a>(snapshot: &'a PreparationSnapshot, db: &'a Value, allow_nullish_ids
     Ok((scripts, streaming))
 }
 
-pub(super) struct Names { pub(super) character_name: String, pub(super) user_name: String, pub(super) prompt_info: Option<Value> }
+pub(super) struct Names { pub(super) character_name: String, pub(super) user_name: String, pub(super) prompt_info: Option<Value>,
+    pub(super) tools: super::tool_entries::ToolSelection }
 
 // The greeting index after `characterFormatUpdate`, which sets `chat.fmIndex ??= cha.firstMsgIndex ?? -1`.
 fn greeting_index(snapshot: &PreparationSnapshot) -> Value {
@@ -248,7 +254,7 @@ pub(super) fn names(snapshot: &PreparationSnapshot, db: &Value, budget: &Budget)
         Some(bound) => marker(&bound["name"], "")?,
         None => marker(&db["username"], "User")?,
     };
-    Ok(Names { character_name, user_name, prompt_info: None })
+    Ok(Names { character_name, user_name, prompt_info: None, tools: Default::default() })
 }
 
 // `promptInfo`, which `sendChat` builds before it prepares the request, from the records the send started with.
@@ -490,7 +496,7 @@ pub(super) fn admit_response(snapshot: &PreparationSnapshot, issued_preset: &Val
     let check = || -> Result<Evaluation, PreparationError> {
         let db = effective_settings(snapshot)?;
         let chara = &snapshot.history.character;
-        let streaming = snapshot.streaming.unwrap_or_else(|| truth(&snapshot.root["useStreaming"]));
+        let streaming = snapshot.requested_streaming();
         // Revalidate response hosts and effects only. Prompt admission also checks the next send's statics and IDs,
         // which this response neither increments nor normalizes again.
         if active_triggers(&chara["triggerscript"], streaming) { return Err(unsupported("triggers")); }
@@ -502,8 +508,8 @@ pub(super) fn admit_response(snapshot: &PreparationSnapshot, issued_preset: &Val
         plugin_participation(&db, snapshot.host.as_ref(), false, false)?;
         admit_view_screen(chara)?;
         admit_response_prompts(snapshot, &db, issued_preset, streaming)?;
-        for field in ["ttsAutoSpeech", "removeIncompleteResponse", "autoTranslate"] {
-            if truth(&db[field]) && (streaming || field != "removeIncompleteResponse") { return Err(unsupported(field)); }
+        for field in ["ttsAutoSpeech", "autoTranslate"] {
+            if truth(&db[field]) { return Err(unsupported(field)); }
         }
         let (budget, evaluation) = evaluation(snapshot)?;
         admit_module_lua(snapshot, &evaluation, streaming)?;
@@ -575,12 +581,12 @@ fn admit_output_scripts(snapshot: &PreparationSnapshot, db: &Value, evaluation: 
 // The declines the prompt machine gives from the stored records, checked without running it and in the order a run
 // meets them: building its stages, the records and messages it reads before its first host request, then the
 // `editprocess` rules and the memory summary policy, which a run checks only where it uses them. Returns whether the
-// start trigger can reach a MiniLM similarity search, and whether it can show a dialog, which the host capture must say
-// the page answers.
+// start trigger can reach a MiniLM similarity search, whether it can show a dialog, which the host capture must say the
+// page answers, and the record fields it can write.
 fn admit_stored(snapshot: &PreparationSnapshot, db: &Value, scripts: &[&Value], evaluation: &Evaluation, budget: &Budget)
-    -> Result<(bool, bool), PreparationError> {
+    -> Result<(bool, bool, Vec<&'static str>), PreparationError> {
     profile::route_counter(&snapshot.preset["aiModel"], snapshot.root["customTokenizer"].as_str(), budget)?;
-    let check = || -> Result<(bool, bool), StageError> {
+    let check = || -> Result<(bool, bool, Vec<&'static str>), StageError> {
         let (input, modules) = (&evaluation.input, &evaluation.modules);
         super::lore::admit(input, modules, &snapshot.history.messages, &snapshot.history.character, budget)?;
         let trigger = super::triggers::input(input, modules, budget)?;
@@ -588,11 +594,12 @@ fn admit_stored(snapshot: &PreparationSnapshot, db: &Value, scripts: &[&Value], 
         risunest_prompt::machine::admit_records(input, modules, budget)?;
         admit_stored_messages(snapshot, input, budget)?;
         let page_calls = super::triggers::admit_start(&trigger, page_calls(snapshot), budget)?;
+        let records = super::triggers::record_writes(&trigger, budget)?;
         let search = super::trigger_similarity::admit(snapshot, db, &trigger, budget)?;
         risunest_prompt::machine::admit_template(input, budget)?;
         let scripts = super::scripts::with_modules(snapshot, scripts, modules, "editprocess", budget)?;
         RouteScripts::admit_process(&scripts, &input.character, budget)?;
-        super::memory::admit_summary(snapshot, db, budget).map(|()| (search == Some(super::trigger_similarity::Model::MiniLm), page_calls))
+        super::memory::admit_summary(snapshot, db, budget).map(|()| (search == Some(super::trigger_similarity::Model::MiniLm), page_calls, records))
     };
     check().map_err(|error| preparation_error(error, &TokenizerFailure::default()))
 }
@@ -921,7 +928,7 @@ pub(super) fn lower_machine(snapshot: &PreparationSnapshot, budget: &Budget, mem
 // answers it.
 #[cfg(test)]
 fn serve_to_completion(mut progress: CoreYield, snapshot: &PreparationSnapshot, budget: &Budget) -> RawMachineCompletion {
-    let mut records = super::lua_admission::LuaRecords::default();
+    let mut records = super::lua_admission::LuaRecords::preparation();
     loop {
         progress = match progress {
             CoreYield::Done(completion) => return completion,
@@ -1010,7 +1017,7 @@ fn prepared_turn(output: PromptOutput, variables: &PreparedVariablePlan, names: 
     Ok(PreparedOllamaTurn { messages, before_request, buffered_messages, input_tokens: finite_metadata(output.input_tokens, "inputTokens")?,
         output_tokens: finite_metadata(output.output_tokens, "outputTokens")?, max_context: finite_metadata(output.max_context, "maxContext")?,
         last_memory: variables.last_memory.as_ref().map(|memory| memory.value.clone()),
-        character_name: names.character_name, user_name: names.user_name, prompt_info: names.prompt_info })
+        character_name: names.character_name, user_name: names.user_name, prompt_info: names.prompt_info, tools: names.tools })
 }
 
 // A machine refusal found after its first host request ends the run as a failed outcome; both forms refuse here.
@@ -1034,10 +1041,22 @@ pub(crate) fn admit_ollama(snapshot: &PreparationSnapshot) -> Result<Admission, 
     Profile::select(&snapshot.preset)?.capture_provider(snapshot)?;
     names(snapshot, &db, &budget)?;
     admit_output_scripts(snapshot, &db, &evaluation, &budget, streaming)?;
-    let (local_search, page_calls) = admit_stored(snapshot, &db, &scripts, &evaluation, &budget)?;
+    let (local_search, page_calls, records) = admit_stored(snapshot, &db, &scripts, &evaluation, &budget)?;
     // A memory policy keeps its own Stop rule for the page's embedding calls; a trigger search alone finishes on Stop.
     let local_embedding = super::memory::local_embedding(snapshot, &db).or(local_search.then_some(LocalEmbedding::FinishOnStop));
-    Ok(Admission { streaming, local_embedding, page_calls })
+    Ok(Admission { streaming, local_embedding, page_calls, record_units: record_units(snapshot, &records)? })
+}
+
+// The units of the start trigger's record fields and of each writer the card's Lua names. A persona write needs the
+// selected persona's ID, the unit the page's guard holds.
+fn record_units(snapshot: &PreparationSnapshot, trigger: &[&'static str]) -> Result<Vec<RecordUnit>, PreparationError> {
+    let persona = selected_persona_id(&snapshot.root, &snapshot.history.conversation);
+    let mut units = Vec::new();
+    for field in trigger.iter().chain(&super::lua_admission::record_writes(&snapshot.history.character)) {
+        let unit = RecordUnit::of(field, persona).ok_or_else(|| unsupported("triggers"))?;
+        if !units.contains(&unit) { units.push(unit); }
+    }
+    Ok(units)
 }
 
 // A preview cannot fill nullish history IDs before its run, so it refuses them as the owned start does.
@@ -1059,10 +1078,10 @@ fn start_owned_with(snapshot: &PreparationSnapshot, draws: &Draws, cache: Option
     let db = effective_settings(snapshot)?;
     let (scripts, streaming) = admit(snapshot, &db, false)?;
     let (budget, evaluation) = evaluation()?;
-    super::tool_entries::admit(snapshot, &evaluation.modules, &budget)?;
+    let tools = super::tool_entries::admit(snapshot, &evaluation.modules, &budget)?;
     admit_module_start(snapshot, &evaluation, streaming)?;
     let names = names(snapshot, &db, &budget)?;
-    let names = Names { prompt_info: prompt_info(&evaluation, &budget)?, ..names };
+    let names = Names { prompt_info: prompt_info(&evaluation, &budget)?, tools, ..names };
     admit_output_scripts(snapshot, &db, &evaluation, &budget, streaming)?;
     let progress = start_machine(snapshot, &db, &scripts, evaluation, &budget, draws, cache);
     Ok(OwnedStart { names, budget, progress })

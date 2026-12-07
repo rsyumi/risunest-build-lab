@@ -167,6 +167,20 @@
       "note": "The Google count API answers each text from the TypeScript harness; the replay serves the same answers from a loopback server.",
       "root": { "google": { "accessToken": "synthetic-preview-gemini-key-2c7e", "projectId": "" }, "googleClaudeTokenizing": true },
       "preset": { "aiModel": "gemini-3-pro-preview" }
+    },
+    {
+      "id": "ollama-hosted-escape-stream",
+      "family": "ollama",
+      "root": { "ollamaURL": "http://synthetic-ollama.invalid", "ollamaModel": "synthetic-model", "ollamaThinkingMode": "auto", "useStreaming": true },
+      "preset": { "aiModel": "ollama-hosted" },
+      "character": { "escapeOutput": true }
+    },
+    {
+      "id": "openai-direct-escape-stream",
+      "family": "openai",
+      "root": { "openAIKey": "sk-synthetic-preview-openai-key-9d0e", "useStreaming": true },
+      "preset": { "aiModel": "gpt-5.5" },
+      "character": { "escapeOutput": true }
     }
   ]
 }

@@ -633,7 +633,7 @@ fn read_records(store: &mut PersistentStore, request: &InputRequest, lease: &str
                 history: StoredHistory { revision: request.expected_revision, character: character.clone(), conversation: metadata.conversation.clone(),
                     messages: Vec::new(), window: None },
                 hypa_v3_window: None, root: root.clone(), preset: preset.value.clone(), mode: SendMode::Ordinary, streaming: None,
-                defer_streaming_display: None, selected_preset_id: None, host: None,
+                defer_streaming_display: None, selected_preset_id: None, host: None, record_units: None,
             };
             if !window.multiplier.is_finite() || window.multiplier < 1.0 { return Err(ReadError::Reply(declined("history-window"))); }
             let selected = history_window_selector(&snapshot, total, window.multiplier).map_err(|_| ReadError::Reply(declined("history-window")))?;

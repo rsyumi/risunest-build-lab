@@ -82,6 +82,7 @@ pub(crate) struct RemoteEntry {
     pub(crate) url: String,
 }
 
+#[derive(Clone)]
 pub(crate) struct McpOwner {
     registry: Arc<Mutex<Registry>>,
     page: Arc<PageQueue>,
@@ -204,7 +205,8 @@ impl McpOwner {
 /// The interface of the native Send loop, which keys clients by entry.
 #[cfg_attr(not(test), allow(dead_code))]
 impl McpOwner {
-    fn connected(&self, entry: &str) -> Option<u64> {
+    /// The client of `entry` whose handshake succeeded.
+    pub(crate) fn connected(&self, entry: &str) -> Option<u64> {
         let registry = self.registry();
         let instance = *registry.live.get(entry)?;
         registry.instances.get(&instance).filter(|found| found.connected).map(|_| instance)
