@@ -13857,8 +13857,8 @@
     {
       "path": "src-tauri/src/native_generation/store_tests.rs",
       "mode": "100644",
-      "bytes": 462511,
-      "sha256": "4eff174d8f9e42aca4e4b945c966d5a5c7c7fb08f5501eac740db8f9dd5b3ce0"
+      "bytes": 462535,
+      "sha256": "57dc3d010d48a5555dd3e2b92639872320d04dc01a06b4208223d05e9ce81d30"
     },
     {
       "path": "src-tauri/src/native_generation/sub_request.rs",
@@ -22737,8 +22737,8 @@
     {
       "path": "src/ts/process/nativeOllamaRoute.test.ts",
       "mode": "100644",
-      "bytes": 237978,
-      "sha256": "3489354514c3b1a7967bac2db3045652db9dbb7be3e5e922b80a50c31762da99"
+      "bytes": 238199,
+      "sha256": "e31f4dcdc4fc8531dae7a2c9fb2d27e9fe0fb9ab7230cb543382ec96c198e7f4"
     },
     {
       "path": "src/ts/process/nativeOllamaRoute.ts",
