@@ -4713,7 +4713,6 @@ dependencies = [
  "jni 0.22.4",
  "keyring",
  "libc",
- "moxcms",
  "native-tls",
  "notify-rust",
  "oauth2",

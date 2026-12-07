@@ -2,7 +2,7 @@ use super::{inputs::{text, LocalEmbedding, OllamaIntent, PreparationError, Prepa
 use super::operation::{GenerationLease, NormalizationWitness, NormalizationResolution, NormalizationProjectionResult, OwnerStatus, DispatchState, OutputState, ActiveGeneration};
 use super::{ollama_transport::{CloudRequest, Think, ThinkLevel}, owner::{self, CompatibleProvider, Lifecycle, OwnerHost, ReadyConfig, ReadyOllama, ReadyOllamaConfig}};
 use super::profile::Profile;
-use crate::persistent_store::{generation::{CancelReason, TerminalDecision}, PersistentStore, StoreError, StoreResult};
+use crate::persistent_store::{generation::{CancelReason, TerminalDecision}, sync_selection::SyncTarget, PersistentStore, StoreError, StoreResult};
 use risunest_memory::hypa_v3::{HistoryWindowMemos, HistoryWindowPlan};
 use serde_json::Value;
 use std::sync::{atomic::{AtomicBool, Ordering}, Arc};
@@ -161,6 +161,10 @@ pub(crate) fn reserve_ollama(store: &mut PersistentStore, intent: &OllamaIntent)
 pub(super) fn reserve_ollama_with_route(store: &mut PersistentStore, intent: &OllamaIntent,
     parent_ticket: Option<&Ticket>) -> Result<(Ticket, bool, Option<LocalEmbedding>), GenerationError> {
     owner::reconcile(store)?;
+    // Decision O4: sync-bound devices stay on the TS route until native receive protection lands.
+    if matches!(store.external_selection()?.target, SyncTarget::Server(_) | SyncTarget::External(_)) {
+        return Err(PreparationError::Unsupported("syncBinding".into()).into());
+    }
     store.generation_reserve_ollama(intent, parent_ticket)
 }
 
@@ -556,7 +560,7 @@ fn finish_initial_failure(store: &mut PersistentStore, session: PreparingSession
     }
     let guard = session.lifecycle.preparing_guard();
     let status = match store.generation_complete_preparing_guarded(&session.owner, session.lifecycle.id(),
-        crate::persistent_store::generation::PreparingOutcome::Failed(&error.recorded()), &PreparedVariablePlan::default(), &guard) {
+        crate::persistent_store::generation::PreparingOutcome::Failed(&error), &PreparedVariablePlan::default(), &guard) {
         Ok(status) => status,
         Err(error) if admission_rejected(&error) => return rejected_preparing_admission(store, session),
         Err(error) => return Err(error),
@@ -585,9 +589,7 @@ fn finish_completion(store: &mut PersistentStore, session: PreparingSession, pay
         Some(CapturedSettings::capture(snapshot))
     } else { None };
     let stoppable_memory_failure = matches!(&attempt.result, Err(PreparationError::Memory(_)))
-        && (attempt.stoppable_embedding_failure || super::memory::hypa_v2_active(snapshot) || super::memory::hypa_v3_active(snapshot, &snapshot.root))
-        // A plugin call that Stop ended settles as that Stop.
-        || matches!(&attempt.result, Err(PreparationError::Plugin { cause, .. }) if cause == super::preparation_owner::PLUGIN_STOPPED);
+        && (attempt.stoppable_embedding_failure || super::memory::hypa_v2_active(snapshot) || super::memory::hypa_v3_active(snapshot, &snapshot.root));
     let error = match (&attempt.result, outer_failed, &captured) {
         (Err(error), _, _) => Some(error.clone()),
         (Ok(PreparedSend::Stopped), _, _) => None,
@@ -596,8 +598,7 @@ fn finish_completion(store: &mut PersistentStore, session: PreparingSession, pay
         _ => None,
     };
     if let Some(error) = &error { diagnostic.record(error); }
-    let recorded = error.as_ref().map(PreparationError::recorded);
-    let outcome = match &recorded {
+    let outcome = match &error {
         Some(error) if stoppable_memory_failure => PreparingOutcome::StoppableMemoryFailure(error),
         Some(error) => PreparingOutcome::Failed(error),
         None if matches!(&attempt.result, Ok(PreparedSend::Stopped)) => PreparingOutcome::Stopped,
@@ -612,8 +613,7 @@ fn finish_completion(store: &mut PersistentStore, session: PreparingSession, pay
     if let Some(error) = error.filter(|_| !stoppable_memory_failure || status.phase == Phase::Failed) {
         if status.phase.terminal() && !status.pending_commit { session.lifecycle.release(); }
         let error = match (&status.preparation_error, &error) {
-            (Some(PreparationError::MemoryFailed), PreparationError::Memory(_))
-                | (Some(PreparationError::PluginFailed(_)), PreparationError::Plugin { .. }) => error,
+            (Some(PreparationError::MemoryFailed), PreparationError::Memory(_)) => error,
             (Some(stored), _) => stored.clone(),
             _ => error,
         };
@@ -669,11 +669,11 @@ fn promote_completion(store: &mut PersistentStore, session: PreparingSession, pa
 // The command supervisor's entry. `detached` is set by an execute caller that left before its lifecycle signal could
 // reach a registered lifecycle; begin then starts nothing.
 pub(crate) async fn prepare_ready_ollama_async(ticket: Ticket, host: OwnerHost, access: Arc<dyn owner::OwnerStore>,
-    detached: Arc<AtomicBool>, embedding: Option<Arc<super::host_port::HostPort>>, plugins: Option<Arc<super::host_port::HostPort>>) -> PreparationServiceResult<ReadyPreparation> {
-    prepare_ready_ollama_async_limited(ticket, host, access, detached, owner::RegistryLimits::PRODUCTION, embedding, plugins).await
+    detached: Arc<AtomicBool>, embedding: Option<Arc<super::host_port::HostPort>>) -> PreparationServiceResult<ReadyPreparation> {
+    prepare_ready_ollama_async_limited(ticket, host, access, detached, owner::RegistryLimits::PRODUCTION, embedding).await
 }
 
-pub(super) async fn prepare_ready_ollama_async_limited(ticket: Ticket, host: OwnerHost, access: Arc<dyn owner::OwnerStore>, detached: Arc<AtomicBool>, limits: owner::RegistryLimits, embedding: Option<Arc<super::host_port::HostPort>>, plugins: Option<Arc<super::host_port::HostPort>>) -> PreparationServiceResult<ReadyPreparation> {
+pub(super) async fn prepare_ready_ollama_async_limited(ticket: Ticket, host: OwnerHost, access: Arc<dyn owner::OwnerStore>, detached: Arc<AtomicBool>, limits: owner::RegistryLimits, embedding: Option<Arc<super::host_port::HostPort>>) -> PreparationServiceResult<ReadyPreparation> {
     let begin = owner::joined(owner::segment(&access, move |store| {
         owner::reconcile_limited(store, limits.pass, &mut owner::resolve_owner)?;
         if owner::registered(&owner::scope(store)?, &ticket) { return Ok(PreparingBegin::Existing(owner::resolve_owner(store, &ticket)?)); }
@@ -693,13 +693,13 @@ pub(super) async fn prepare_ready_ollama_async_limited(ticket: Ticket, host: Own
     })).await?;
     let session = match begin { PreparingBegin::Started(session) => session, PreparingBegin::Existing(status) => return Ok(ReadyPreparation::Existing(status)) };
     let mut abandonment = PreparationAbandonment { deny: session.lifecycle.preparing_cancel(), work: session.operation.cancel().clone(), armed: true };
-    let result = prepare_started_ollama(session, host, access, embedding, plugins).await;
+    let result = prepare_started_ollama(session, host, access, embedding).await;
     if result.is_ok() { abandonment.armed = false; }
     result
 }
 
 async fn prepare_started_ollama(session: PreparingSession, host: OwnerHost, access: Arc<dyn owner::OwnerStore>,
-    embedding: Option<Arc<super::host_port::HostPort>>, plugins: Option<Arc<super::host_port::HostPort>>) -> PreparationServiceResult<ReadyPreparation> {
+    embedding: Option<Arc<super::host_port::HostPort>>) -> PreparationServiceResult<ReadyPreparation> {
     let captured = preparing_segment(&access, None, move |store, diagnostic| {
         store.waiting_for_admission(|store| {
             let preparing = joined_preparing_control(store, &session)?;
@@ -735,7 +735,7 @@ async fn prepare_started_ollama(session: PreparingSession, host: OwnerHost, acce
             return preparing_segment(&access, Some(error.clone()), move |store, diagnostic| finish_initial_failure(store, session, error, diagnostic)).await;
         }
     };
-    let (value, retention) = super::preparation_owner::prepare(snapshot, resources.with_embedding_port(embedding).with_plugin_port(plugins)).await.into_parts();
+    let (value, retention) = super::preparation_owner::prepare(snapshot, resources.with_embedding_port(embedding)).await.into_parts();
     let payload = PreparationPayload { value, retention };
     let diagnostic = completion_diagnostic(&payload.value);
     let completed = preparing_segment(&access, diagnostic, move |store, diagnostic| store.waiting_for_admission(|store| finish_completion(store, session, payload, diagnostic))).await?;

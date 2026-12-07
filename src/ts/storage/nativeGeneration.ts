@@ -54,15 +54,12 @@ export interface NativePluginParticipation {
     replacerAfterRequest: number
     chatOutput: number
     bodyIntercepters: number
-    /** The `plugin:` MCP identifiers plugins registered, omitted when there are none. */
-    mcpIds?: string[]
 }
 
 export type NativeHostCall =
     | { kind: 'replacerBeforeRequest'; mode: string; messages: OpenAIChat[] }
     | { kind: 'replacerAfterRequest'; mode: string; text: string }
     | { kind: 'embed'; model: 'MiniLM'; texts: string[] }
-    | { kind: 'script'; mode: 'editprocess'; text: string }
 
 export interface NativeHostAnswerPart {
     id: NativeGenerationDecimal

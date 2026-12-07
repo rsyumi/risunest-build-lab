@@ -127,7 +127,7 @@ describe('native plugin participation capture', () => {
             onUnload: 'outside-route',
             registerBodyIntercepter: 'reported',
             registerButton: 'outside-route',
-            registerMCP: 'reported',
+            registerMCP: 'outside-route',
             registerSetting: 'outside-route',
             risunestOnChatView: 'outside-route',
             risunestOnGenerationEnd: 'outside-route',
@@ -178,17 +178,7 @@ describe('native plugin participation capture', () => {
         await api.addRisuChatListener('output', listener)
         expect(report()).toEqual({ ...emptyParticipation, replacerBeforeRequest: 1, replacerAfterRequest: 1, chatOutput: 1 })
         await api.registerBodyIntercepter(replacer)
-        const counted = { ...emptyParticipation, replacerBeforeRequest: 1, replacerAfterRequest: 1, chatOutput: 1, bodyIntercepters: 1 }
-        expect(report()).toEqual(counted)
-
-        // The ids are compared with stored module URLs, which keep an isolated surrogate as U+FFFD.
-        const mcp = (identifier: string) => api.registerMCP({ identifier, name: 'Synthetic MCP', version: '1', description: '' },
-            async () => [], async () => [])
-        await mcp('plugin:synthetic')
-        await mcp('plugin:lone-\uD800')
-        expect(report()).toEqual({ ...counted, mcpIds: ['plugin:synthetic', 'plugin:lone-�'] })
-        await api.unregisterMCP('plugin:synthetic')
-        expect(report()).toEqual({ ...counted, mcpIds: ['plugin:lone-�'] })
+        expect(report()).toEqual({ ...emptyParticipation, replacerBeforeRequest: 1, replacerAfterRequest: 1, chatOutput: 1, bodyIntercepters: 1 })
         await loadV3Plugins([])
         expect(report()).toEqual(emptyParticipation)
     })
