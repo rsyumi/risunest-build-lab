@@ -48,7 +48,9 @@ fn write_progress(started: Instant, ticker: &Ticker) {
         "maxGapMs": ticker.max_gap_ms as u64,
         "longGaps": ticker.long_gaps.iter().map(|(at, gap)| [*at as u64, *gap as u64]).collect::<Vec<_>>(),
     });
-    let _ = std::fs::write(directory.join("ticker-progress.json"), progress.to_string());
+    // Named by process, so a later launch does not overwrite the last tick of an earlier one.
+    let name = format!("ticker-progress-{}.json", std::process::id());
+    let _ = std::fs::write(directory.join(name), progress.to_string());
 }
 
 fn phase_allowed() -> Result<(), String> {

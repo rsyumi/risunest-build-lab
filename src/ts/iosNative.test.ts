@@ -10,8 +10,10 @@ import {
   installIOSPersistenceLifecycle,
   type IOSNativeState,
 } from "./iosNative";
+import { updateDeviceSettings } from "./storage/deviceSettings";
 beforeEach(() => {
   invoke.mockClear();
+  updateDeviceSettings({ iosKeepAliveDuringTasks: true });
 });
 
 const state = (
@@ -27,6 +29,7 @@ const state = (
   continuedRegistered: false,
   continuedErrorCode: null,
   backgroundRefreshStatus: 2,
+  backgroundAudio: false,
 });
 function harness() {
   return {
@@ -232,6 +235,25 @@ describe("iOS generation lifecycle", () => {
     await vi.waitFor(() => expect(lease.signal?.aborted).toBe(true));
     await lease.dispose();
   });
+  it("keeps the page playing only while a task the app keeps running is active", async () => {
+    let playing = 0;
+    const holdPageAudio = () => {
+      playing++;
+      let held = true;
+      return () => {
+        if (held) playing--;
+        held = false;
+      };
+    };
+    const kept = { ...harness(), holdPageAudio, begin: vi.fn(async () => ({ id: "lease", keepAlive: true })) };
+    const lease = await beginIOSGeneration(undefined, kept);
+    expect(playing).toBe(1);
+    await lease.dispose(true);
+    expect(playing).toBe(0);
+    const limited = await beginIOSGeneration(undefined, { ...harness(), holdPageAudio });
+    expect(playing).toBe(0);
+    await limited.dispose();
+  });
   it("allows foreground work when the OS rejects additional runtime", async () => {
     const deps = harness();
     deps.begin.mockRejectedValue(new Error("unavailable"));
@@ -254,7 +276,7 @@ it("reports measured task progress across stages and releases expired runtime", 
   invoke.mockResolvedValueOnce({ id: "background" } as never);
   const release = vi.fn();
   const task = await beginIOSBackgroundTask("backup", undefined, release);
-  expect(invoke).toHaveBeenCalledWith("plugin:ios-native|begin", { kind: "backup", continued: false });
+  expect(invoke).toHaveBeenCalledWith("plugin:ios-native|begin", { kind: "backup", continued: false, keepAlive: true });
   task.progress(60);
   task.progress(null);
   task.progress(15);
@@ -272,8 +294,8 @@ it('keeps a current lease on activation and opts explicit work into continued pr
   invoke.mockResolvedValue({ id: 'current' } as never)
   const automatic = await beginIOSBackgroundTask('sync', undefined, () => {})
   const explicit = await beginIOSBackgroundTask('backup', undefined, () => {}, true)
-  expect(invoke).toHaveBeenCalledWith('plugin:ios-native|begin', { kind: 'sync', continued: false })
-  expect(invoke).toHaveBeenCalledWith('plugin:ios-native|begin', { kind: 'backup', continued: true })
+  expect(invoke).toHaveBeenCalledWith('plugin:ios-native|begin', { kind: 'sync', continued: false, keepAlive: true })
+  expect(invoke).toHaveBeenCalledWith('plugin:ios-native|begin', { kind: 'backup', continued: true, keepAlive: true })
   await automatic.dispose()
   await explicit.dispose()
   const deps = harness()
@@ -282,4 +304,22 @@ it('keeps a current lease on activation and opts explicit work into continued pr
   await vi.waitFor(() => expect(deps.state).toHaveBeenCalledOnce())
   expect(task.signal?.aborted).toBe(false)
   await task.dispose()
+})
+
+it('asks the app to keep running for each task only while the setting is on', async () => {
+  invoke.mockResolvedValue({ id: 'kept' } as never)
+  const generation = await beginIOSGeneration()
+  const backup = await beginIOSBackgroundTask('backup', undefined, () => {})
+  expect(invoke).toHaveBeenCalledWith('plugin:ios-native|begin', { continued: true, keepAlive: true })
+  expect(invoke).toHaveBeenCalledWith('plugin:ios-native|begin', { kind: 'backup', continued: false, keepAlive: true })
+  await generation.dispose()
+  await backup.dispose()
+  invoke.mockClear()
+  updateDeviceSettings({ iosKeepAliveDuringTasks: false })
+  const next = await beginIOSGeneration()
+  const sync = await beginIOSBackgroundTask('sync', undefined, () => {})
+  expect(invoke).toHaveBeenCalledWith('plugin:ios-native|begin', { continued: true, keepAlive: false })
+  expect(invoke).toHaveBeenCalledWith('plugin:ios-native|begin', { kind: 'sync', continued: false, keepAlive: false })
+  await next.dispose()
+  await sync.dispose()
 })

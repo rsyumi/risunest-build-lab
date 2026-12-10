@@ -1,6 +1,8 @@
 import { invoke } from "@tauri-apps/api/core";
 import { generationDiagnostics } from "./generationDiagnostics";
+import { holdPageAudio } from "./iosPageAudio";
 import { isTauriIOS } from "./platform";
+import { getDeviceSettings } from "./storage/deviceSettings";
 
 export class BackgroundExecutionExpiredError extends DOMException {
   constructor() { super("Background execution expired", "AbortError"); }
@@ -18,6 +20,7 @@ export interface IOSNativeState {
   continuedRegistered: boolean;
   continuedErrorCode: number | null;
   backgroundRefreshStatus: number;
+  backgroundAudio: boolean;
 }
 
 export const getIOSNativeState = () =>
@@ -40,7 +43,8 @@ export const notifyIOSGenerationComplete = () =>
 
 interface IOSGenerationDependencies {
   enabled(): boolean;
-  begin(): Promise<{ id: string | null }>;
+  // keepAlive: the app keeps running in the background for this task.
+  begin(): Promise<{ id: string | null; keepAlive?: boolean }>;
   end(id: string, success: boolean): Promise<unknown>;
   progress?(id: string, completed: number): Promise<unknown>;
   state(): Promise<IOSNativeState>;
@@ -48,17 +52,21 @@ interface IOSGenerationDependencies {
   monotonicProgress?: boolean;
   unavailable?(): void;
   expired?(): void;
+  holdPageAudio?(): () => void;
 }
+// Read when each task begins, so a changed setting applies to the next task.
+const keepsAppRunning = () => getDeviceSettings().iosKeepAliveDuringTasks;
 const productionDependencies: IOSGenerationDependencies = {
   enabled: () => isTauriIOS,
   begin: async () => {
     await initializeIOSNative();
-    return invoke("plugin:ios-native|begin", { continued: true });
+    return invoke("plugin:ios-native|begin", { continued: true, keepAlive: keepsAppRunning() });
   },
   end: (id, success) => invoke("plugin:ios-native|end", { id, success }),
   progress: (id, completed) =>
     invoke("plugin:ios-native|generation_progress", { id, completed }),
   state: getIOSNativeState,
+  holdPageAudio,
   // Read on use, so model requests can load this module where no window exists.
   get events() { return window; },
 };
@@ -70,7 +78,7 @@ export async function beginIOSBackgroundTask(
     ...productionDependencies,
     begin: async () => {
       await initializeIOSNative();
-      return invoke("plugin:ios-native|begin", { kind, continued: userInitiated });
+      return invoke("plugin:ios-native|begin", { kind, continued: userInitiated, keepAlive: keepsAppRunning() });
     },
     progress: (id, completed) => invoke("plugin:ios-native|generation_progress", {
       id, completed: Math.max(0, completed), total: completed < 0 ? 0 : 100,
@@ -135,9 +143,13 @@ export async function beginIOSGeneration(
     }
   };
   deps.events.addEventListener("risunest-ios-lifecycle", listener);
+  let releasePageAudio: (() => void) | undefined;
   try {
-    id = (await deps.begin()).id;
+    const begun = await deps.begin();
+    id = begun.id;
     if (id) begunTasks.add(id);
+    // The app stays running, but the page also has to keep running to do the work.
+    if (id && begun.keepAlive) releasePageAudio = deps.holdPageAudio?.();
   } catch {
     /* Foreground generation remains available when iOS rejects extra runtime. */
   }
@@ -164,6 +176,7 @@ export async function beginIOSGeneration(
       disposed = true;
       deps.events.removeEventListener("risunest-ios-lifecycle", listener);
       signal?.removeEventListener("abort", abort);
+      releasePageAudio?.();
       await pendingProgress;
       if (!id) return;
       try {

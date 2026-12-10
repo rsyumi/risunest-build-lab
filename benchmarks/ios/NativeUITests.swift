@@ -731,64 +731,30 @@ final class NativeUITests: XCTestCase {
         wait(for: [elapsed], timeout: seconds + 10)
     }
 
-    /// Leaves the app in the background for about two and a half minutes while it generates.
-    private func runKeepAlive(_ arm: String) throws {
+    /// Keeps a generation with continued processing on screen while its reported stage stops changing.
+    func testKeepAliveForegroundStall() throws {
         continueAfterFailure = false
         let app = XCUIApplication(bundleIdentifier: "io.github.rsyumi.risunest.ios.bench")
-        let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
-        app.launchEnvironment["RISUNEST_IOS_PHASE"] = "keepalive-" + arm
+        app.launchEnvironment["RISUNEST_IOS_PHASE"] = "keepalive-foreground-stall"
         app.launch()
         let start = app.webViews.buttons["Start keepalive work"]
         XCTAssertTrue(start.waitForExistence(timeout: 60))
         start.tap()
         XCTAssertTrue(app.webViews.staticTexts["keepalive-ready"].waitForExistence(timeout: 30))
-        attachScreen("keepalive-\(arm)-foreground")
-        XCUIDevice.shared.press(.home)
-        var waited: TimeInterval = 0
-        for seconds in [20.0, 75.0, 140.0] {
-            waitSeconds(seconds - waited, "Stay in the background")
-            waited = seconds
-            attachScreen("keepalive-\(arm)-background-\(Int(seconds))s")
-        }
-        // Holding the Dynamic Island shows the expanded presentation.
-        springboard.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.025)).press(forDuration: 1.2)
-        waitSeconds(1.5, "Expanded presentation")
-        attachScreen("keepalive-\(arm)-expanded")
-        XCUIDevice.shared.press(.home)
-        waitSeconds(1, "Collapse")
-        // Notification Center lists the Lock Screen presentation.
-        springboard.coordinate(withNormalizedOffset: CGVector(dx: 0.25, dy: 0))
-            .press(forDuration: 0.1, thenDragTo: springboard.coordinate(withNormalizedOffset: CGVector(dx: 0.25, dy: 0.75)))
-        waitSeconds(1.5, "Notification Center")
-        attachScreen("keepalive-\(arm)-notification-center")
-        app.activate()
+        attachScreen("keepalive-stall-start")
+        waitSeconds(75, "Past the continued-processing cadence")
+        attachScreen("keepalive-stall-75s")
         let result = app.webViews.staticTexts.containing(NSPredicate(format: "label BEGINSWITH %@", "keepalive-result:")).firstMatch
-        XCTAssertTrue(result.waitForExistence(timeout: 90))
-        let measurement = XCTAttachment(string: result.label)
-        measurement.name = "keepalive-\(arm)-result"
-        measurement.lifetime = .keepAlways
-        add(measurement)
+        XCTAssertTrue(result.waitForExistence(timeout: 120))
         print("RISUNEST_KEEPALIVE " + result.label)
-        try? result.label.data(using: .utf8)?.write(to: keepAliveEvidence().appendingPathComponent("keepalive-\(arm)-result.txt"))
-        attachScreen("keepalive-\(arm)-returned")
+        try? result.label.data(using: .utf8)?.write(to: keepAliveEvidence().appendingPathComponent("keepalive-foreground-stall-result.txt"))
+        attachScreen("keepalive-stall-end")
     }
-
-    func testKeepAliveNone() throws { try runKeepAlive("none") }
-
-    func testKeepAliveNative() throws { try runKeepAlive("native") }
-
-    func testKeepAliveNativeWeb() throws { try runKeepAlive("native-web") }
-
-    func testKeepAliveWebPlayback() throws { try runKeepAlive("web-playback") }
-
-    func testKeepAliveElement() throws { try runKeepAlive("element") }
-
-    func testKeepAliveNoContinued() throws { try runKeepAlive("nocontinued") }
 
     /// Launches from the home screen instead of XCUIApplication.launch, whose RunningBoard assertion
     /// keeps the app from being suspended. The phase comes from a file pushed into Documents, and the
-    /// test never queries the app, so the app's own files carry the result.
-    func testKeepAliveFromHomeScreen() throws {
+    /// test does not query the app until the background period ends, so the app's own files carry the result.
+    private func runFromHomeScreen(locking: Bool) {
         continueAfterFailure = false
         let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
         let icon = springboard.icons["RisuNest iOS Bench"]
@@ -804,20 +770,40 @@ final class NativeUITests: XCTestCase {
             XCTAssertTrue(icon.isHittable, "Bench icon on the home screen")
             icon.tap()
         }
+        let name = locking ? "keepalive-lock" : "keepalive-free"
         openFromHomeScreen()
         waitSeconds(25, "Start the work")
-        attachScreen("keepalive-free-foreground")
-        XCUIDevice.shared.press(.home)
+        attachScreen("\(name)-foreground")
+        if locking {
+            XCUIDevice.shared.perform(NSSelectorFromString("pressLockButton"))
+        } else {
+            XCUIDevice.shared.press(.home)
+        }
         var waited: TimeInterval = 0
-        for seconds in [20.0, 75.0, 150.0] {
+        for seconds in [20.0, 90.0, 180.0, 300.0] {
             waitSeconds(seconds - waited, "Stay in the background")
             waited = seconds
-            attachScreen("keepalive-free-background-\(Int(seconds))s")
+            attachScreen("\(name)-background-\(Int(seconds))s")
         }
-        openFromHomeScreen()
+        if locking {
+            XCUIDevice.shared.press(.home)
+            waitSeconds(1.5, "Wake")
+            springboard.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.98))
+                .press(forDuration: 0.05, thenDragTo: springboard.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.2)))
+            waitSeconds(3, "Unlock")
+            attachScreen("\(name)-unlocked")
+            let app = XCUIApplication(bundleIdentifier: "io.github.rsyumi.risunest.ios.bench")
+            if app.state != .runningForeground { openFromHomeScreen() }
+        } else {
+            openFromHomeScreen()
+        }
         waitSeconds(30, "Finish the work")
-        attachScreen("keepalive-free-returned")
+        attachScreen("\(name)-returned")
     }
+
+    func testKeepAliveFromHomeScreen() throws { runFromHomeScreen(locking: false) }
+
+    func testKeepAliveLockedFromHomeScreen() throws { runFromHomeScreen(locking: true) }
 
     func testAppLockRetainsDraft() throws {
         continueAfterFailure = false

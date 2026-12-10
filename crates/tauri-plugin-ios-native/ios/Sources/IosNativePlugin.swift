@@ -7,8 +7,8 @@ import WebKit
 import BackgroundTasks
 
 private struct EndArgs: Decodable { let id: String; let success: Bool? }
-private struct BeginArgs: Decodable { let kind: String?; let continued: Bool?; let keepAliveAudio: Bool?; let liveActivity: Bool? }
-private struct ProgressArgs: Decodable { let id: String; let completed: Int64; let total: Int64?; let count: Int64? }
+private struct BeginArgs: Decodable { let kind: String?; let continued: Bool?; let keepAlive: Bool? }
+private struct ProgressArgs: Decodable { let id: String; let completed: Int64; let total: Int64? }
 private struct TaskProgress { let completed: Int64; let total: Int64 }
 private struct OpenedArgs: Decodable { let urls: [String] }
 private struct PathArgs: Decodable { let path: String }
@@ -33,6 +33,8 @@ final class IosNativePlugin: Plugin, UIDocumentPickerDelegate, ASWebAuthenticati
     private weak var webView: WKWebView?
     private let appLock = AppLockCoordinator()
     private var tasks: [String: UIBackgroundTaskIdentifier] = [:]
+    // Work that keeps the app running after its UIKit assertion runs out.
+    private let backgroundAudio = BackgroundAudioHold()
     private var expired = Set<String>()
     private var observers: [NSObjectProtocol] = []
     private let fileQueue = DispatchQueue(label: "io.github.rsyumi.risunest.files", qos: .userInitiated)
@@ -94,9 +96,11 @@ final class IosNativePlugin: Plugin, UIDocumentPickerDelegate, ASWebAuthenticati
                         guard let self = self, let task = task,
                               let id = self.continued.first(where: { $0.value === task })?.key,
                               let current = self.continued.removeValue(forKey: id) else { return }
-                        self.expired.insert(id)
-                        if let assertion = self.tasks.removeValue(forKey: id) { UIApplication.shared.endBackgroundTask(assertion) }
-                        self.emit("expired", id: id)
+                        if !self.backgroundAudio.holds(id) {
+                            self.expired.insert(id)
+                            if let assertion = self.tasks.removeValue(forKey: id) { UIApplication.shared.endBackgroundTask(assertion) }
+                            self.emit("expired", id: id)
+                        }
                         current.setTaskCompleted(success: false)
                     }
                 }
@@ -140,15 +144,14 @@ final class IosNativePlugin: Plugin, UIDocumentPickerDelegate, ASWebAuthenticati
                 invoke.resolve([
                     "notifications": settings.authorizationStatus == .authorized || settings.authorizationStatus == .provisional,
                     "notificationStatus": settings.authorizationStatus.rawValue,
-                    "activeTasks": Array(Set(self.tasks.keys).union(self.continued.keys)),
+                    "activeTasks": Array(Set(self.tasks.keys).union(self.continued.keys).union(self.backgroundAudio.ownerIds)),
+                    "backgroundAudio": !self.backgroundAudio.ownerIds.isEmpty,
                     "expiredTasks": Array(self.expired),
                     "foreground": UIApplication.shared.applicationState == .active,
                     "backgroundMode": !self.continued.isEmpty || self.continuedPending != nil ? "continued" : "limited",
                     "continuedRegistered": self.continuedRegistered,
                     "continuedErrorCode": self.continuedErrorCode.map { $0 as Any } ?? NSNull(),
                     "backgroundRefreshStatus": UIApplication.shared.backgroundRefreshStatus.rawValue,
-                    "keepAliveAudio": GenerationAudioKeepAlive.shared.snapshot,
-                    "liveActivity": self.liveActivitySnapshot(),
                 ])
             }
         }
@@ -176,8 +179,7 @@ final class IosNativePlugin: Plugin, UIDocumentPickerDelegate, ASWebAuthenticati
             }
             let task = UIApplication.shared.beginBackgroundTask(withName: "RisuNest \(kind)") { [weak self] in
                 guard let self = self, let task = self.tasks.removeValue(forKey: id) else { return }
-                // Continued processing or the audio session keeps the app running past this assertion.
-                if self.continued[id] != nil || GenerationAudioKeepAlive.shared.holds(id) {
+                if self.continued[id] != nil || self.backgroundAudio.holds(id) {
                     UIApplication.shared.endBackgroundTask(task)
                     return
                 }
@@ -191,15 +193,13 @@ final class IosNativePlugin: Plugin, UIDocumentPickerDelegate, ASWebAuthenticati
                 return
             }
             self.tasks[id] = task
+            let audioHeld = args.keepAlive == true && self.backgroundAudio.acquire(id)
             self.progress[id] = TaskProgress(completed: 0, total: kind == "generation" ? 3 : 0)
-            if kind == "generation" {
-                if args.keepAliveAudio == true { GenerationAudioKeepAlive.shared.hold(id) }
-                if args.liveActivity == true { self.startLiveActivity(id, label: label) }
-            }
             self.continuedErrorCode = nil
             var mode = "limited"
             #if compiler(>=6.2)
-            if #available(iOS 26.0, *), args.continued == true, self.continuedRegistered {
+            // Work the audio keeps running needs no continued processing, whose progress stops while the page is suspended.
+            if #available(iOS 26.0, *), args.continued == true, !audioHeld, self.continuedRegistered {
                 self.continuedCandidates.append((id: id, label: label))
                 if self.continued.isEmpty, self.continuedPending == nil {
                     let request = BGContinuedProcessingTaskRequest(identifier: self.taskIdentifier, title: "RisuNest", subtitle: label)
@@ -216,7 +216,7 @@ final class IosNativePlugin: Plugin, UIDocumentPickerDelegate, ASWebAuthenticati
                 }
             }
             #endif
-            invoke.resolve(["id": id, "mode": mode])
+            invoke.resolve(["id": id, "mode": mode, "keepAlive": audioHeld])
         }
     }
 
@@ -227,8 +227,7 @@ final class IosNativePlugin: Plugin, UIDocumentPickerDelegate, ASWebAuthenticati
                 UIApplication.shared.endBackgroundTask(task)
             }
             self.releaseContinued(args.id, success: args.success == true)
-            GenerationAudioKeepAlive.shared.release(args.id)
-            self.endLiveActivity(args.id, success: args.success == true)
+            self.backgroundAudio.release(args.id)
             self.progress.removeValue(forKey: args.id)
             self.expired.remove(args.id)
             invoke.resolve()
@@ -280,10 +279,9 @@ final class IosNativePlugin: Plugin, UIDocumentPickerDelegate, ASWebAuthenticati
             self.continued.removeAll()
             self.continuedPending = nil
             self.continuedCandidates.removeAll()
+            self.backgroundAudio.releaseAll()
             self.progress.removeAll()
             self.expired.removeAll()
-            GenerationAudioKeepAlive.shared.releaseAll()
-            self.endAllLiveActivities()
             invoke.resolve()
         }
     }
@@ -295,7 +293,7 @@ final class IosNativePlugin: Plugin, UIDocumentPickerDelegate, ASWebAuthenticati
             invoke.reject("Invalid background progress"); return
         }
         DispatchQueue.main.async {
-            if self.tasks[args.id] != nil || self.continued[args.id] != nil {
+            if self.tasks[args.id] != nil || self.continued[args.id] != nil || self.backgroundAudio.holds(args.id) {
                 let completed = args.total == nil ? max(self.progress[args.id]?.completed ?? 0, args.completed) : args.completed
                 self.progress[args.id] = TaskProgress(completed: completed, total: total)
                 #if compiler(>=6.2)
@@ -304,41 +302,9 @@ final class IosNativePlugin: Plugin, UIDocumentPickerDelegate, ASWebAuthenticati
                     task.progress.completedUnitCount = completed
                 }
                 #endif
-                if total == 3 { self.updateLiveActivity(args.id, stage: Int(completed), characters: args.count.map { Int($0) }) }
             }
             invoke.resolve()
         }
-    }
-
-    private func startLiveActivity(_ id: String, label: String) {
-        #if canImport(ActivityKit)
-        if #available(iOS 16.2, *) { GenerationLiveActivities.shared.start(id, label: label) }
-        #endif
-    }
-
-    private func updateLiveActivity(_ id: String, stage: Int, characters: Int?) {
-        #if canImport(ActivityKit)
-        if #available(iOS 16.2, *) { GenerationLiveActivities.shared.update(id, stage: stage, characters: characters) }
-        #endif
-    }
-
-    private func endLiveActivity(_ id: String, success: Bool) {
-        #if canImport(ActivityKit)
-        if #available(iOS 16.2, *) { GenerationLiveActivities.shared.end(id, success: success) }
-        #endif
-    }
-
-    private func endAllLiveActivities() {
-        #if canImport(ActivityKit)
-        if #available(iOS 16.2, *) { GenerationLiveActivities.shared.endAll() }
-        #endif
-    }
-
-    private func liveActivitySnapshot() -> Any {
-        #if canImport(ActivityKit)
-        if #available(iOS 16.2, *) { return GenerationLiveActivities.shared.snapshot }
-        #endif
-        return NSNull()
     }
 
     @objc func requestNotifications(_ invoke: Invoke) {
