@@ -4,9 +4,9 @@ import type { SyncExitDrainAdapter } from '../syncExitCoordinator'
 import type { RetainableReplacementFence } from '../retainableReplacementFence'
 import { isTauri, isTauriAndroid } from 'src/ts/platform'
 import { createSyncBindingRecoveryRegistration, installSyncBindingFlow } from './bindingProduction'
-import { withPausedPersistentWrites, beginActivatedLibraryGuard, refreshActivatedLibraryUnderPause, applyPersistentStoredLwwReceive, flushPendingDataLocally, getPersistentDataRuntime } from '../persistentDataRuntime.svelte'
+import { withPausedPersistentWrites, beginActivatedLibraryGuard, refreshActivatedLibraryUnderPause, applyPersistentLwwReceive, flushPendingDataLocally, getPersistentDataRuntime } from '../persistentDataRuntime.svelte'
 import type { PersistentMutationToken } from '../saveCoordinator'
-import { RevisionConflictError, type LwwStoredReceive, type LwwApplyResult } from '../persistentDataStore'
+import { RevisionConflictError, type LwwStageReceive, type LwwRemoteChange } from '../persistentDataStore'
 import { beginDeferredMobileBackgroundTask, runWithDeferredMobileBackgroundTask, runWithMobileBackgroundTask, type MobileBackgroundTask } from '../../mobileBackgroundTask'
 import { isBackgroundExpiryReason } from '../../iosNative'
 import { fencePluginExecutionForAuthorityReplacement, invalidatePluginCachesAfterAuthorityReplacement, restartPluginsAfterAuthorityReplacement } from 'src/ts/plugins/apiV3/v3.svelte'
@@ -31,6 +31,7 @@ import { createRemainingTimeEstimator } from './remainingTime'
 import { setAssetResidencyPolicy, type AssetResidencyPolicy } from './serverAssetResidency'
 import { isLibraryFileOperationReserved, registerLibraryFileOperationGate, subscribeLibraryFileOperationReleased } from '../libraryFileOperation'
 import { getDeviceMarkers } from '../deviceMarkers'
+import { isPageHidden, subscribePageVisibility } from '../../pageVisibility'
 
 import { readRepresentativeImagePriority, subscribeRepresentativeImagePriority } from '../../ui/representativeImagePriority'
 
@@ -102,7 +103,7 @@ const holdRoutineSync = (): Hold => {
     // When the platform's time runs out, routine sync stops where it stands; returning to the screen resumes it.
     void Promise.resolve(hold).then(task => task.signal?.addEventListener('abort', () => {
         if (!isBackgroundExpiryReason(task.signal?.reason)) return
-        if (isTauriAndroid || document.visibilityState === 'hidden') outOfTime = true
+        if (isTauriAndroid || isPageHidden()) outOfTime = true
         halt(); if (hydrating) hydrationPending = true
         void scheduler.fence()
     }, { once: true }))
@@ -139,7 +140,7 @@ let offlineNoticePending = false
 let offlineNoticeClaimed = false
 const changed = () => {
     for (const listener of listeners) listener(snapshot())
-    if (offlineNoticePending || offlineNoticeClaimed || !isTauri || document.visibilityState === 'hidden'
+    if (offlineNoticePending || offlineNoticeClaimed || !isTauri || isPageHidden()
         // A committed restore keeps automatic sync stopped, so nothing retries while it holds.
         || binding || heldForCommittedRestore || (!context && persistedBinding?.target.kind !== 'server')
         || getDatabase().risunestSyncStatusUi === false
@@ -335,14 +336,20 @@ async function ensureActivated(captured: BindingContext): Promise<void> {
     await activating
     checkContext(captured)
 }
-interface ServerReceiveDescriptor extends LwwStoredReceive {
-    progress: { kind: 'server'; cursor: string }
-    receivedUnits: number
-    receiveFrontier?: string | null
-    more: boolean
-    hasBodyReferences: boolean
-    hasRepresentativeReferences: boolean
-}
+const receivedBodyReferences = (changes: LwwRemoteChange[]) => changes.some(change => {
+    const key: string[] = JSON.parse(change.key)
+    if (change.value.kind === 'inline') return key[0] === 'asset' || key[0] === 'inlay'
+    if (change.value.kind !== 'object' || key[0] === 'messages') return false
+    const descriptor = change.value.descriptor as { dependencies?: unknown[]; dependencyRoot?: unknown; relationRoot?: unknown }
+    return !!descriptor.dependencies?.length || !!descriptor.dependencyRoot || !!descriptor.relationRoot
+})
+const receivedRepresentativeReferences = (changes: LwwRemoteChange[]) => changes.some(change => {
+    const key: string[] = JSON.parse(change.key)
+    return key[0] === 'character' && (key[2] === 'image' || key[2] === 'trashTime')
+        || key[0] === 'exists' && key[1] === 'character'
+        || key[0] === 'archive' || key[0] === 'asset'
+        || key[0] === 'order' && key[1] === 'characters'
+})
 /** `continuation` lets hydration that a received page triggered start or continue while hidden. */
 function continueHydration(continuation = false): void {
     if ((!hydrationPending && !representativesPending) || !(foreground || continuation && continuing) || !context || context.signal.aborted || scheduler.isBlocked() || scheduler.isWaiting() || isLibraryFileOperationReserved()) return
@@ -403,7 +410,7 @@ const failures = (value: unknown): unknown[] => value instanceof AggregateError 
 // failure stops sync until retry, a busy or unavailable store is tried again.
 const localApplyFailure = (value: unknown): unknown => {
     const code = serverSyncErrorCode(value)
-    if (code === 'cancelled' || integrityCodes.includes(code) || isServerSyncUnavailable(value) || (value instanceof Error && value.name === 'AbortError')) return value
+    if (code === 'cancelled' || integrityCodes.includes(code) || (value instanceof Error && value.name === 'AbortError')) return value
     const local = value instanceof RevisionConflictError ? 'local-revision-changed'
         : code === 'commit-busy' || (value instanceof Error && ['PersistentMutationFencedError', 'SelectedConversationTransitionInProgressError'].includes(value.name)) ? 'library-operation-busy'
             : code === 'store-error' ? 'local-storage' : 'local-validation'
@@ -449,22 +456,22 @@ const scheduler = createServerSyncScheduler({
         for (;;) {
             captured.signal.throwIfAborted()
             if (captured !== context) throw new Error('Sync binding changed')
-            const request = await during('downloading', () => startupRequest<ServerReceiveDescriptor>(captured, 'server_sync_lww_pull', { request: header(), startup: initialReceive }))
-            receiveFrontier ??= request.receiveFrontier ?? undefined
+            const request = await during('downloading', () => startupRequest<LwwStageReceive & { receiveFrontier?: string; more?: boolean }>(captured, 'server_sync_lww_pull', { request: header(), startup: initialReceive }))
+            receiveFrontier ??= request.receiveFrontier
             captured.signal.throwIfAborted()
             checkContext(captured)
             initialReceive = false
             // A page is applied under the stage that received it, so reading many pages shows one stage.
-            try { await during('downloading', () => applyPersistentStoredLwwReceive(request, applied => invoke<LwwApplyResult>('server_sync_lww_apply_receive', { request: applied }))) }
+            try { await during('downloading', () => applyPersistentLwwReceive(request)) }
             catch (value) { throw localApplyFailure(value) }
             checkContext(captured)
-            if (request.hasBodyReferences) { receivedBodies = true; hydrationPending = true }
-            if (status.assetPolicy === 'remote' && request.hasRepresentativeReferences) { receivedBodies = true; representativesPending = true }
+            if (receivedBodyReferences(request.changes)) { receivedBodies = true; hydrationPending = true }
+            if (status.assetPolicy === 'remote' && receivedRepresentativeReferences(request.changes)) { receivedBodies = true; representativesPending = true }
             if ((!active() || isLibraryFileOperationReserved()) && !completeAvailable) break
             await invoke('server_sync_lww_ack', { request: { bindingAuthority: request.bindingAuthority, requestId: request.requestId } })
             checkContext(captured)
             if (request.more === false || (receiveFrontier !== undefined && BigInt(request.progress.cursor) >= BigInt(receiveFrontier))
-                || (request.more === undefined && request.receivedUnits === 0)) { notifySyncReceiveCompleted(); break }
+                || (request.more === undefined && request.changes.length === 0)) { notifySyncReceiveCompleted(); break }
         }
         if (receivedBodies) continueHydration(true)
     }),
@@ -549,7 +556,7 @@ const transport: SyncBindingTransport = {
                 scheduler.reportFailure(value, 'pull')
             }
             persistedBinding = c.state; hydrationPending = true
-            if (!c.holdAutomaticSync) { await updateForeground(document.visibilityState !== 'hidden'); scheduler.remoteHint() }
+            if (!c.holdAutomaticSync) { await updateForeground(!isPageHidden()); scheduler.remoteHint() }
         } catch (value) { attemptFailed = true; throw value }
         finally { settleAttempt() }
     },
@@ -563,7 +570,7 @@ const transport: SyncBindingTransport = {
             await saveRestoreHold()
             if (remoteAssetsRequested(c)) await keepAssetsRemote(c)
             persistedBinding = c.state; error = ''; hydrationError = ''; hydrationPending = true
-            await scheduler.retry(); await updateForeground(document.visibilityState !== 'hidden'); scheduler.remoteHint()
+            await scheduler.retry(); await updateForeground(!isPageHidden()); scheduler.remoteHint()
         } catch (value) { attemptFailed = true; throw value }
         finally { settleAttempt() }
     },
@@ -649,7 +656,7 @@ async function syncServerNow(): Promise<void> {
         if (context) await ensureActivated(context)
         await retryNativeClock(); await scheduler.retry()
     } catch (value) { scheduler.reportFailure(value); throw value }
-    finally { await updateForeground(document.visibilityState !== 'hidden'); changed() }
+    finally { await updateForeground(!isPageHidden()); changed() }
 }
 /** With `resumeBound` false, the server transport is registered for settings but a bound server stays stopped. */
 export async function installServerSyncProduction({ resumeBound = true }: { resumeBound?: boolean } = {}): Promise<void> {
@@ -695,11 +702,10 @@ export async function installServerSyncProduction({ resumeBound = true }: { resu
     disposers.push(() => { clearTimeout(priorityTimer); priorityTimer = undefined })
     disposers.push(await listen<{ connected: boolean }>('risu-server-sync-notification', event => scheduler.socket(event.payload.connected)))
     const visibility = () => {
-        if (document.visibilityState !== 'hidden') outOfTime = false
-        void updateForeground(document.visibilityState !== 'hidden').catch(value => { if (serverSyncErrorCode(value) === 'cancelled') return; recordFailure(value); changed() })
+        if (!isPageHidden()) outOfTime = false
+        void updateForeground(!isPageHidden()).catch(value => { if (serverSyncErrorCode(value) === 'cancelled') return; recordFailure(value); changed() })
     }
-    document.addEventListener('visibilitychange', visibility)
-    disposers.push(() => document.removeEventListener('visibilitychange', visibility))
+    disposers.push(subscribePageVisibility(visibility))
     // A page Android keeps running off screen stays visible, so it hears the return only from the app's own start.
     const lifecycle = (event: Event) => { if (isTauriAndroid && (event as CustomEvent<{ reason?: unknown } | null>).detail?.reason === 'start') visibility() }
     window.addEventListener('risu-native-lifecycle', lifecycle)
@@ -754,7 +760,7 @@ const controller = {
     },
     beginReplacement: async () => {
         replacing = true; halt(); if (hydrating) hydrationPending = true
-        const release = async () => { replacing = false; await updateForeground(document.visibilityState !== 'hidden'); changed() }
+        const release = async () => { replacing = false; await updateForeground(!isPageHidden()); changed() }
         try { await scheduler.fence(); await hydrating } catch (value) { await release().catch(() => {}); throw value }
         changed(); return release
     },
@@ -785,10 +791,10 @@ export function createServerSyncExitDrainAdapter(id = 'server', _fence?: Retaina
             return { kind: 'complete' }
         } catch (value) { return { kind: 'blocked', reason: typeof value === 'object' && value && 'code' in value ? String(value.code) : 'server-unreachable' } }
         finally { signal.removeEventListener('abort', cancel) }
-    }, cancel: async () => { halt(); if (hydrating) hydrationPending = true; await scheduler.fence(); await hydrating }, resumeAfterExitCancel: async () => { await updateForeground(document.visibilityState !== 'hidden') } }
+    }, cancel: async () => { halt(); if (hydrating) hydrationPending = true; await scheduler.fence(); await hydrating }, resumeAfterExitCancel: async () => { await updateForeground(!isPageHidden()) } }
 }
 export function holdServerSyncAfterRestore(): void { heldForCommittedRestore = true; controller.holdAutomaticSync() }
-export function resumeServerSyncAfterBackup(): void { if (context) void updateForeground(document.visibilityState !== 'hidden') }
+export function resumeServerSyncAfterBackup(): void { if (context) void updateForeground(!isPageHidden()) }
 export interface ServerSyncCacheUsage {
   /** cacheBytes plus ledgerBytes. */
   totalBytes: number;

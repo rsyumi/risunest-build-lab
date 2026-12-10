@@ -20,7 +20,7 @@
     import { shouldSendMessage } from 'src/ts/ui/messageSendKey';
     import { type Chat as ChatRecord, type Database, type character, type Message } from "../../ts/storage/database.svelte";
     import { DBState } from 'src/ts/stores.svelte';
-    import { chatProcessStage, doingChat, sendChat, notifyGenerationCompletion, getSelectedBoundedGenerationFallbackReason, getHistoryWindowMemoryMode, getNativeOllamaSendRoute, openSelectedHistoryWindow } from "../../ts/process/index.svelte";
+    import { chatProcessStage, doingChat, sendChat, notifyGenerationCompletion, getSelectedBoundedGenerationFallbackReason, getHistoryWindowMemoryMode, openSelectedHistoryWindow } from "../../ts/process/index.svelte";
     import { beginGenerationEndRun, type GenerationEndRun, type GenerationEndStatus } from "../../ts/process/generationEnd";
     import { generationCancellation, reserveGeneration, type GenerationReservation } from '../../ts/process/generationState';
     import { getPersonaPrompt, parseKeyValue, sleep } from "../../ts/util";
@@ -35,7 +35,6 @@
     import AssetInput from './AssetInput.svelte';
     import { aiLawApplies, chatFoldedState, chatFoldedStateMessageIndex, downloadFile, LocalWriter } from 'src/ts/globalApi.svelte';
     import { runTrigger } from 'src/ts/process/triggers';
-    import { hasCbsSyntax } from 'src/ts/parser/cbsSyntax';
     import { generateResponseCandidate, generateWindowedResponseCandidate, moveResponseCandidate, moveWindowedResponseCandidate, type OpenResponseTail } from 'src/ts/durableReroll'
     import { responseRange } from 'src/ts/responseVariants'
     import { processMultiCommand } from 'src/ts/process/command'
@@ -390,7 +389,7 @@
     function reserveChatGeneration(): ChatGeneration | null {
         const controller = new AbortController()
         const reservation = reserveGeneration(() => controller.abort())
-        return reservation ? Object.assign(reservation, { signal: controller.signal }) : null
+        return reservation ? { ...reservation, signal: controller.signal } : null
     }
 
     async function send(){
@@ -413,41 +412,33 @@
         const submittedFiles = [...fileInput]
         let windowed = false
         try {
-            const useInputWindow = !submittedInput.startsWith('/') && historyLimitApplies()
-            const selectedChat = currentCharacter?.chats[currentCharacter.chatPage]
-            if (selectedChat && !submittedInput.startsWith('/') && submittedFiles.length === 0 && !hasCbsSyntax(submittedInput) &&
-                (submittedInput !== '' || (continueResponse && !DBState.db.useSayNothing))) {
-                const target = persistentRuntime.captureSelectedConversationTarget()
-                const nativeRoute = target && submittedInput !== '' && !continueResponse &&
-                    await getNativeOllamaSendRoute({ nativeIntent: 'ordinary', historyLimit: true }, selectedChat) === 'native'
-                if (generation.signal.aborted || (target && !isSelectedConversationTarget(target))) return
-                // Code triggers and Lua handlers can run for input regardless of their declared trigger type.
-                const nativeAppend = nativeRoute && ![...(currentCharacter.triggerscript ?? []), ...getModuleTriggers()]
-                    .some(trigger => trigger.type === 'input' || trigger.effect[0]?.type === 'triggercode' || trigger.effect[0]?.type === 'triggerlua')
-                const authority = target && (nativeAppend || (!useInputWindow && getSelectedBoundedGenerationFallbackReason() === null)) &&
-                    !pluginV2.editinput?.size &&
-                    ![...(DBState.db.presetRegex ?? []), ...(currentCharacter.customscript ?? []), ...getModuleRegexScripts()]
-                        .some((script) => script.type === 'editinput') &&
-                    persistentRuntime.captureSelectedConversationAuthority()
-                if (target && authority) {
-                    if (submittedInput !== '') {
-                        const chat = { ...cloneConversationMetadata(selectedChat), message: [] } as ChatRecord
-                        const controller = persistentRuntime.captureWindowedConversationMutationController(target, chat, authority.totalMessages)
-                        if (!controller) return
-                        try {
-                            if (!controller.applyRange(0, 0, [{ role: 'user', data: submittedInput, time: Date.now(), name: null, chatId: v4() }], 'append')) return
-                        } finally { controller.release() }
-                        chatScreenState.clearSubmittedComposer(submittedComposer)
-                        await persistentRuntime.flushPendingData('generation-input')
-                    }
-                    if (!isSelectedConversationTarget(target)) return
-                    updateInputSizeAll()
-                    return await sendChatMainRaw(continueResponse, generation)
-                }
-            }
-            if (useInputWindow) {
+            if (!submittedInput.startsWith('/') && historyLimitApplies()) {
                 windowed = true
                 return await sendMainWindowed(continueResponse, submittedInput, submittedFiles, submittedComposer, generation)
+            }
+            if (getSelectedBoundedGenerationFallbackReason() === null &&
+                !submittedInput.startsWith('/') && submittedFiles.length === 0 &&
+                (submittedInput !== '' || (continueResponse && !DBState.db.useSayNothing)) &&
+                !pluginV2.editinput?.size &&
+                ![...(DBState.db.presetRegex ?? []), ...(currentCharacter.customscript ?? []), ...getModuleRegexScripts()]
+                    .some((script) => script.type === 'editinput')) {
+                const target = persistentRuntime.captureSelectedConversationTarget()
+                const authority = persistentRuntime.captureSelectedConversationAuthority()
+                if (!target || !authority) return
+                if (submittedInput !== '') {
+                    const chat = { ...cloneConversationMetadata(currentCharacter.chats[currentCharacter.chatPage]), message: [] } as ChatRecord
+                    const controller = persistentRuntime.captureWindowedConversationMutationController(target, chat, authority.totalMessages)
+                    if (!controller) return
+                    try {
+                        if (!controller.applyRange(0, 0, [{ role: 'user', data: submittedInput, time: Date.now(), name: null, chatId: v4() }], 'append')) return
+                    } finally { controller.release() }
+                    chatScreenState.clearSubmittedComposer(submittedComposer)
+                    await persistentRuntime.flushPendingData('generation-input')
+                }
+                const current = persistentRuntime.captureSelectedConversationTarget()
+                if (!current || current.characterId !== target.characterId || current.conversationId !== target.conversationId || current.navigationGeneration !== target.navigationGeneration) return
+                updateInputSizeAll()
+                return await sendChatMainRaw(continueResponse, generation)
             }
             return await runSelectedConversationOperation(
                 continueResponse ? 'continue-response' : 'send-message',
@@ -673,7 +664,7 @@
         const signal = generation.signal
         const endTarget = persistentRuntime.captureSelectedConversationTarget()
         const endRun = endTarget ? beginGenerationEndRun(endTarget, { reroll: true }) : null
-        const generate = captureGeneration(endRun, () => signal.aborted ? Promise.resolve(false) : sendChat({ signal, nativeIntent: 'ordinary', historyLimit: true }, generation))
+        const generate = captureGeneration(endRun, () => signal.aborted ? Promise.resolve(false) : sendChat({ signal, historyLimit: true }, generation))
         let completed = false
         let windowed = false
         try {
@@ -894,7 +885,6 @@
             completed = await captureGeneration(endRun, () => sendChat({
                 signal,
                 continue: continued,
-                nativeIntent: 'ordinary',
                 historyLimit,
             }, generation))()
         } catch (error) {
@@ -1123,7 +1113,6 @@
             subModel: DBState.db.subModel,
             language: DBState.db.language,
             promptTemplate: DBState.db.promptTemplate,
-            templateDefaultVariables: DBState.db.templateDefaultVariables,
             translatorType: DBState.db.translatorType,
             translator: DBState.db.translator,
             translatorInputLanguage: DBState.db.translatorInputLanguage,

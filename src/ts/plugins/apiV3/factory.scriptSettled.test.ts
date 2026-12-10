@@ -385,15 +385,14 @@ describe('sandbox script completion', () => {
         })
         host.onScriptSettled(settled)
 
-        const child = await runGuest(host, `void risuai.slowCall()`)
-        await vi.waitFor(() => expect(child.parent.postMessage).toHaveBeenCalledWith({ type: 'SCRIPT_SETTLED' }, '*'))
+        await runGuest(host, `window.answer = await risuai.slowCall()`)
+        await new Promise((resolve) => setTimeout(resolve, 0))
         expect(slowCall).toHaveBeenCalledTimes(1)
         expect(settled).not.toHaveBeenCalled()
-        expect(host.hasScriptSettled()).toBe(false)
 
         release?.()
-        await vi.waitFor(() => expect(settled).toHaveBeenCalledTimes(1))
-        expect(host.hasScriptSettled()).toBe(true)
+        await new Promise((resolve) => setTimeout(resolve, 0))
+        expect(settled).toHaveBeenCalledTimes(1)
     })
 
     it('reports completion once even when the script throws', async () => {
@@ -559,7 +558,7 @@ describe('sandbox script completion', () => {
         host.terminate()
     })
 
-    it.each(['_setSafeLocalStorage', 'risunestWriteSettings'])('drains admitted %s calls after termination and refuses late ingress', async (method) => {
+    it.each(['_setSafeLocalStorage', 'risunestWriteSettings', 'saveAsset', 'createInlay'])('drains admitted %s calls after termination and refuses late ingress', async (method) => {
         let finish!: () => void
         const pending = new Promise<void>(resolve => { finish = resolve })
         const mutation = vi.fn(() => pending)

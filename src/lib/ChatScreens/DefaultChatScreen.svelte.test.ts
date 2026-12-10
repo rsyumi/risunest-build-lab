@@ -17,7 +17,7 @@ import { installDisplayRecovery } from 'src/ts/displayRecovery.svelte'
 import { recoveryStore } from 'src/ts/displayRecovery.testSupport'
 
 const mocks = vi.hoisted(() => ({ trigger: vi.fn(), generate: vi.fn(), process: vi.fn(), error: vi.fn(), postFile: vi.fn(),
-    bounded: false, native: false, appended: [] as any[], acquireComplete: vi.fn(), flush: vi.fn(async () => {}),
+    bounded: false, appended: [] as any[], acquireComplete: vi.fn(), flush: vi.fn(async () => {}),
     historyLimit: false, targetCaptures: 0, openWindow: vi.fn(), notify: vi.fn(async () => {}), scope: { finish: vi.fn(), release: vi.fn() }, createScope: vi.fn(),
     translate: vi.fn(), chatsProps: null as any, confirm: vi.fn(async () => false), session: null as ActiveConversationSession | null,
     viewport: { jumpTo: async () => true, jumpToTop: vi.fn(async () => true), jumpToBottom: vi.fn(async () => true), navigateMessage: vi.fn(async () => true) },
@@ -32,7 +32,7 @@ vi.mock('src/ts/stores.svelte', () => {
         ScriptDisplayRebuildPointer: writable(0), ScriptDisplayRefreshPointer: writable(0), ReloadChatPointer: writable({}) }
 })
 vi.mock('src/ts/process/index.svelte', async () => ({ doingChat: (await import('src/ts/process/generationState')).doingChat, chatProcessStage: writable(0), sendChat: mocks.generate, getSelectedBoundedGenerationFallbackReason: () => mocks.bounded ? null : 'test-complete-conversation',
-    getNativeOllamaSendRoute: () => mocks.native ? 'native' : 'unavailable', getHistoryWindowMemoryMode: (historyLimit: boolean) => historyLimit && mocks.historyLimit ? 'none' : null, openSelectedHistoryWindow: mocks.openWindow, notifyGenerationCompletion: mocks.notify }))
+    getHistoryWindowMemoryMode: (historyLimit: boolean) => historyLimit && mocks.historyLimit ? 'none' : null, openSelectedHistoryWindow: mocks.openWindow, notifyGenerationCompletion: mocks.notify }))
 vi.mock('src/ts/util', () => ({ sleep: async () => {}, getPersonaPrompt: () => '' }))
 vi.mock('src/ts/alert', () => ({ alertError: mocks.error, alertConfirm: mocks.confirm }))
 vi.mock('src/ts/translator/translator', () => ({ translate: mocks.translate, isExpTranslator: () => false }))
@@ -45,7 +45,7 @@ vi.mock('src/ts/globalApi.svelte', () => ({ aiLawApplies: false, chatFoldedState
 vi.mock('src/ts/storage/persistentDataRuntime.svelte', () => ({
     getActiveConversationSession: () => mocks.session,
     getPersistentDataRuntime: () => ({
-        captureSelectedConversationTarget: () => mocks.bounded || mocks.native || mocks.historyLimit || mocks.targetCaptures-- > 0 ? mocks.target : null, getActiveConversationSession: () => mocks.session,
+        captureSelectedConversationTarget: () => mocks.bounded || mocks.historyLimit || mocks.targetCaptures-- > 0 ? mocks.target : null, getActiveConversationSession: () => mocks.session,
         acknowledgeGenerationCompletion: async () => {},
         captureSelectedConversationAuthority: () => ({ totalMessages: 1500 }),
         acquireCompleteConversation: mocks.acquireComplete,
@@ -63,7 +63,7 @@ vi.mock('src/ts/chatScreenshotSourceLease', () => ({}))
 vi.mock('src/ts/chatScreenshotArchive', () => ({}))
 vi.mock('src/ts/nativeScreenshotArchiveWriter', () => ({}))
 vi.mock('src/ts/storage/androidSafBridge', () => ({}))
-vi.mock('src/ts/process/modules', () => ({ getModuleRegexScripts: () => [], getModuleTriggers: () => [] }))
+vi.mock('src/ts/process/modules', () => ({ getModuleRegexScripts: () => [] }))
 vi.mock('src/ts/gui/colorscheme', () => ({ ColorSchemeTypeStore: writable('dark') }))
 vi.mock('src/ts/plugins/plugins.svelte', () => ({ pluginV2: { editdisplay: new Set() } }))
 vi.mock('src/ts/parser/parser.svelte', async () => (await import('src/ts/parser/parser.testSupport')).parserStubModule())
@@ -97,7 +97,6 @@ beforeEach(async () => {
     chatScreenState.clear()
     mocks.translate.mockResolvedValue('')
     mocks.bounded = false
-    mocks.native = false
     mocks.historyLimit = false
     mocks.targetCaptures = 0
     mocks.session = null
@@ -121,7 +120,6 @@ it('sends plain input through the bounded controller without complete-history ac
     send()
     await vi.waitFor(() => expect(mocks.generate).toHaveBeenCalledOnce())
     expect(mocks.appended).toEqual([expect.objectContaining({ role: 'user', data: 'Bounded submitted text' })])
-    expect(mocks.generate.mock.calls[0][0]).toMatchObject({ nativeIntent: 'ordinary', continue: false })
     expect(mocks.acquireComplete).not.toHaveBeenCalled()
     expect(mocks.trigger).not.toHaveBeenCalled()
     expect(mocks.flush).toHaveBeenCalledWith('generation-input')
@@ -543,23 +541,6 @@ it('does not start generation when input processing finishes after Stop', async 
     finishTrigger()
     await vi.waitFor(() => expect(document.querySelector<HTMLButtonElement>('.button-icon-send')?.disabled).toBe(false))
     expect(mocks.generate).not.toHaveBeenCalled()
-})
-
-it.each(['Stop', 'selection change'])('keeps the appended input but skips native generation after %s during the flush', async action => {
-    mocks.native = true
-    let finishFlush!: () => void
-    mocks.flush.mockReturnValueOnce(new Promise<void>(resolve => { finishFlush = resolve }))
-    type('Saved input')
-    send()
-    await vi.waitFor(() => expect(mocks.flush).toHaveBeenCalledWith('generation-input'))
-    type('Next draft')
-    if (action === 'Stop') document.querySelector<HTMLButtonElement>('button[aria-labelledby="cancel"]')!.click()
-    else mocks.target = { ...mocks.target, navigationGeneration: 2 }
-    finishFlush()
-    await vi.waitFor(() => expect(document.querySelector<HTMLButtonElement>('.button-icon-send')?.disabled).toBe(false))
-    expect(mocks.appended).toEqual([expect.objectContaining({ role: 'user', data: 'Saved input' })])
-    expect(mocks.generate).not.toHaveBeenCalled()
-    expect(document.querySelector<HTMLTextAreaElement>('textarea.input-text')!.value).toBe('Next draft')
 })
 
 it.each([false, true])('uses the current raw input on translation failure (reverse: %s) and alerts once per streak', async (reverse) => {

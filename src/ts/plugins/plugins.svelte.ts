@@ -9,10 +9,9 @@ import { markBootSuspect } from "../storage/bootAttempt";
 import type { BlobReadOptions } from "../storage/blobStore";
 import type { OpenAIChat } from "../process/index.svelte";
 import { fetchNative, globalFetch, readImage, saveAsset } from "../globalApi.svelte";
-import { bodyIntercepterStore, DBState, hotReloading } from "../stores.svelte";
-import type { NativePluginParticipation } from "../storage/nativeGeneration";
+import { DBState, hotReloading } from "../stores.svelte";
 import type { ScriptMode } from "../process/scripts";
-import { areV3PluginScriptsSettled, areV3PluginsIdle, canInterruptV3Plugins, customV3ProviderMetaStore, loadV3Plugins, prepareV3PluginsForReload, subscribeV3PluginActivity } from "./apiV3/v3.svelte";
+import { areV3PluginsIdle, canInterruptV3Plugins, customV3ProviderMetaStore, loadV3Plugins, prepareV3PluginsForReload, subscribeV3PluginActivity } from "./apiV3/v3.svelte";
 import { pluginCodeTranspiler } from "./apiV3/transpiler";
 import {
     createPluginLoadOrchestrator,
@@ -364,7 +363,6 @@ async function reportUnsupportedPlugins(plugins: readonly RisuPlugin[]): Promise
 }
 
 let pluginsOffForThisStart = false
-let activePluginLoads = 0
 
 /** Startup left plugins off, so nothing loads them until the app starts again. */
 export function keepPluginsOffForThisStart() {
@@ -381,32 +379,27 @@ configurePluginStartup(() => getDatabase().plugins?.some(plugin => plugin.enable
 export async function loadPlugins(whenIdle = false, isCurrent: () => boolean = () => true, interrupt = false) {
     if (!whenIdle) cancelPluginReloadAfterSync()
     if (pluginsOffForThisStart) return
-    activePluginLoads++
-    try {
-        if (!await pluginStartupGate.ensure()) return
-        if (!isCurrent() || pluginsOffForThisStart) return
-        const startupVersion = pluginStartupGate.version
-        const allowed = () => isCurrent() && startupVersion === pluginStartupGate.version && !pluginsOffForThisStart
-        console.log('Loading plugins...')
-        let db = getDatabase()
+    if (!await pluginStartupGate.ensure()) return
+    if (!isCurrent() || pluginsOffForThisStart) return
+    const startupVersion = pluginStartupGate.version
+    const allowed = () => isCurrent() && startupVersion === pluginStartupGate.version && !pluginsOffForThisStart
+    console.log('Loading plugins...')
+    let db = getDatabase()
 
-        const plugins = safeStructuredClone(db.plugins)
-        const enabledPlugins = plugins.filter((p: RisuPlugin) => p.enabled)
-        await reportUnsupportedPlugins(
-            enabledPlugins.filter((plugin: RisuPlugin) => !isSupportedPluginVersion(plugin)),
-        )
-        try { await dropStaleColdPluginReferences(getPersistentDataStore(), pluginStorageStore) }
-        catch (error) { console.warn('Stale cold plugin storage references were not removed', error) }
+    const plugins = safeStructuredClone(db.plugins)
+    const enabledPlugins = plugins.filter((p: RisuPlugin) => p.enabled)
+    await reportUnsupportedPlugins(
+        enabledPlugins.filter((plugin: RisuPlugin) => !isSupportedPluginVersion(plugin)),
+    )
+    try { await dropStaleColdPluginReferences(getPersistentDataStore(), pluginStorageStore) }
+    catch (error) { console.warn('Stale cold plugin storage references were not removed', error) }
 
-        await applyPluginLoad(enabledPlugins.filter(isSupportedPluginVersion), () => {
-            if (!allowed()) return false
-            if (!whenIdle || prepareV3PluginsForReload(interrupt)) return true
-            requestPluginReloadAfterSync()
-            return false
-        }, allowed)
-    } finally {
-        activePluginLoads--
-    }
+    await applyPluginLoad(enabledPlugins.filter(isSupportedPluginVersion), () => {
+        if (!allowed()) return false
+        if (!whenIdle || prepareV3PluginsForReload(interrupt)) return true
+        requestPluginReloadAfterSync()
+        return false
+    }, allowed)
 }
 
 export async function loadPluginsAfterAuthoritativeRestore(alreadyRestarted = false) {
@@ -458,39 +451,6 @@ export const pluginV2 = {
     unload: new Set<() => void | Promise<void>>(),
     loaded: false
 }
-const pluginParticipationRegistries = {
-    providers: 'outside-route',
-    providerOptions: 'outside-route',
-    editdisplay: 'reported',
-    editoutput: 'reported',
-    editprocess: 'reported',
-    editinput: 'outside-route',
-    replacerbeforeRequest: 'reported',
-    replacerafterRequest: 'reported',
-    chatOutput: 'reported',
-    unload: 'outside-route',
-    loaded: 'outside-route',
-} satisfies Record<keyof typeof pluginV2, 'reported' | 'outside-route'>
-
-export function capturePluginParticipation(): NativePluginParticipation {
-    const count = (registry: {
-        [Key in keyof typeof pluginParticipationRegistries]:
-            typeof pluginParticipationRegistries[Key] extends 'reported' ? Key : never
-    }[keyof typeof pluginParticipationRegistries]) => pluginsOffForThisStart ? 0 : pluginV2[registry].size
-
-    return {
-        settled: pluginsOffForThisStart || (!pluginStartupGate.isWaiting() && activePluginLoads === 0
-            && !syncReload?.pending && areV3PluginScriptsSettled()),
-        editProcess: count('editprocess'),
-        editOutput: count('editoutput'),
-        editDisplay: count('editdisplay'),
-        replacerBeforeRequest: count('replacerbeforeRequest'),
-        replacerAfterRequest: count('replacerafterRequest'),
-        chatOutput: count('chatOutput'),
-        bodyIntercepters: pluginsOffForThisStart ? 0 : bodyIntercepterStore.length,
-    }
-}
-
 export const allowedDbKeys = [
     'characters',
     'modules',

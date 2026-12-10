@@ -16,7 +16,7 @@ codes!(Intent { Normal, Continue, Reroll });
 codes!(DisplayMode { Off, Normal, Strong });
 codes!(Profile { Normal, LowSpec });
 codes!(Route { Complete, Windowed, HistoryWindow, SummaryAware, Unknown });
-codes!(Fallback { None, Compatibility, MissingCapture, Unsupported, Unknown, NativeSendMode, NativePresetUnavailable,
+codes!(Fallback { None, Compatibility, MissingCapture, Unsupported, Unknown,
     SelectedConversationUnavailable, StandardHypaV3Disabled, SelectedConversationNotWindowed,
     CustomOrRemoteTokenizer, ExperimentalHypaV3, PluginEditprocess, PluginEditoutput,
     PluginChatOutput, GenerationTrigger, HistoryRegex, OldHistoryLorebookConsumer,
@@ -37,7 +37,7 @@ codes!(SyncRunOutcome { Complete, Failed, Cancelled });
 #[cfg(any(target_os = "android", test))]
 codes!(BackgroundStage { Promote, Demote, Held, Idle, Expire });
 #[cfg(any(target_os = "android", test))]
-codes!(BackgroundTask { Backup, Restore, Sync, Import, Export, Maintenance, Generation });
+codes!(BackgroundTask { Backup, Restore, Sync, Import, Export, Maintenance, Generation, Running });
 #[cfg(any(target_os = "android", test))]
 codes!(BackgroundOutcome { Active, Background, Failed, None, Timeout, Destroyed });
 
@@ -352,7 +352,6 @@ impl Diagnostics {
                 let code = match error {
                     StoreError::RevisionConflict { .. } => "revision-conflict",
                     StoreError::SnapshotReleased => "snapshot-released", StoreError::RawBodyUnavailable => "raw-body-unavailable",
-                    StoreError::SnapshotPinned { .. } => "snapshot-pinned",
                     StoreError::CommitBusy => "commit-busy", StoreError::AssetInventoryBusy => "library-operation-busy",
                     StoreError::CommitDecode { .. } => "commit-decode",
                     StoreError::Committed { .. } => "committed", StoreError::Validation { .. } => "validation",
@@ -747,6 +746,10 @@ mod tests {
         state.background_work(r#"{"stage":"idle","holds":0,"kinds":[]}"#, &sink);
         assert_eq!(tail(&sink), serde_json::json!({"kind":"background-work", "documentSequence":1,
             "stage":"idle", "holds":0, "kinds":[]}));
+        // The always-keep-running option's hold is reported beside the work it keeps running with.
+        state.background_work(r#"{"stage":"held","holds":2,"kinds":["generation","running"],"outcome":"active"}"#, &sink);
+        assert_eq!(tail(&sink), serde_json::json!({"kind":"background-work", "documentSequence":1,
+            "stage":"held", "holds":2, "kinds":["generation", "running"], "outcome":"active"}));
         let written = sink.tail(None).len();
         for record in [r#"{"stage":"expire","holds":1,"kinds":["private"],"outcome":"timeout"}"#,
             r#"{"stage":"expire","holds":1,"kinds":["sync"],"outcome":"timeout","text":"private"}"#,
@@ -790,7 +793,8 @@ mod tests {
                     kept.push(sink.tail(None).len() > before);
                     if kept[kept.len() - 1] { assert_eq!(tail(&sink), run); }
                 }
-                "promote" | "demote" => state.background_work(&format!(r#"{{"stage":"{step}","holds":0,"kinds":[]}}"#), &sink),
+                // A departure the always-keep-running option holds alone still counts as one.
+                "promote" | "demote" => state.background_work(&format!(r#"{{"stage":"{step}","holds":1,"kinds":["running"]}}"#), &sink),
                 event => {
                     state.record(serde_json::from_value(serde_json::json!({"kind":"lifecycle", "documentSequence":1,
                         "eventSequence":1, "event":event})).unwrap(), &sink).unwrap();

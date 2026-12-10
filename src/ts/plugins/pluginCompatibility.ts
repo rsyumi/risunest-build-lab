@@ -111,7 +111,6 @@ export function createDeferredPluginReload(dependencies: {
     }
     dependencies.subscribe(schedule)
     return {
-        get pending() { return requested || running },
         request() {
             requested = true
             limit ??= setTimeout(() => {

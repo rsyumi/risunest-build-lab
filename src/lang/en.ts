@@ -226,7 +226,6 @@ export const languageEnglish = {
         toomuchtoken: "Error: The minimum required token is greater than the Max Context Size.",
         unknownModel: "Error: Unknown model selected",
         httpError: "Error: error in request:",
-        unexpectedToolUse: 'The model requested a tool that was not provided.',
         noData: "The file is invalid, or it's data is corrupted.",
         onlyOneChat: "There must be least one chat",
         noUserIcon: "You must set your icon first.",
@@ -2303,16 +2302,6 @@ export const languageEnglish = {
             notice: 'Opened this chat with Modify Display turned off.',
             turnBackOn: 'Turn back on',
         },
-        receiveConflict: {
-            title: 'Unsaved chat changes',
-            unsaved: 'Changes to this chat have not been saved. Choose how to handle them before closing the app.',
-            archived: 'This character is archived. Changes to the open chat have not been saved. Choose how to handle them before closing the app.',
-            copyHelp: 'Save the unsaved chat as a new character and chat.',
-            saveCopy: 'Save as new character',
-            discard: 'Discard unsaved changes',
-            discardConfirm: 'Discard these unsaved chat changes and load the current data?',
-            failed: 'The action could not finish. Choose an action to try again.',
-        },
         localSaveFailure: {
             failed: 'Changes could not be saved. Retry saving before closing the app.',
             invalid: '{0} could not be saved. Check this data, then retry saving.',
@@ -2350,8 +2339,8 @@ export const languageEnglish = {
             confirmApplicationHelp: 'The operation may still be running or may have applied only part of the data, so editing is paused. Checking again checks or resumes the same operation.',
             confirmApplication: 'Check the same operation again',
             confirmApplicationFailed: 'The result is still unconfirmed. Check your connection and available storage, then retry.',
-            refreshTitle: 'Editing is paused',
-            refreshHelp: 'Editing is paused. Reload the stored data to continue.',
+            refreshTitle: 'Saved changes need a screen refresh',
+            refreshHelp: 'Your changes are saved. Editing is paused until the saved data can be read back into the screen.',
             refresh: 'Refresh screen',
             refreshFailed: 'The saved data could not be displayed. You can retry refreshing or restart the app.',
         },
@@ -2492,9 +2481,6 @@ export const languageEnglish = {
             "hypaClearFailed": 'Could not delete the Hypa embedding cache.',
         },
         plugins: {
-            generationPromptResult: 'The prompt returned by a plugin could not be used.',
-            generationTextResult: 'The text returned by a plugin could not be used.',
-            generationFailure: 'The message could not be sent because of a plugin error.',
             unsupportedApiVersionInstall:
                 'Plugin API {version} is not supported. Install a version updated to API 3.0.',
             unsupportedApiVersionLoad:
@@ -2825,9 +2811,6 @@ export const languageEnglish = {
             pluginOutputCurrentChatOnly: 'Send only the current chat to plugins',
             pluginOutputCurrentChatOnlyHelp:
                 "When a response is generated, plugins receive only the current chat without this character's other chats, which reduces memory use. Plugins that read other chats may not work correctly.",
-            nativeOllamaGeneration: 'Generate replies in the app',
-            nativeOllamaGenerationHelp:
-                'Applies to supported settings for Ollama, direct Claude, and Custom API in OpenAI-compatible or Anthropic Messages format.',
         },
         ui: {
             title: 'UI',
@@ -3443,6 +3426,9 @@ export const languageEnglish = {
                 "Uses a notification to help generation continue in the background. Android can still suspend or stop the app.",
             keepAliveWithoutNotification:
                 'While notifications are off, this works without showing a notification.',
+            keepRunning: 'Always keep app running',
+            keepRunningHelp:
+                'Keeps running in the background after you leave the app, showing a notification while it runs. It may use more battery. Android can still suspend or stop the app.',
             operatingSystem: 'Operating system',
             webView: 'WebView',
             refreshScreen: 'Refresh screen',

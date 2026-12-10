@@ -1,5 +1,4 @@
 import { isConversationSummaryStub } from './conversationResidency'
-import { isStoredMessageRow } from './selectedConversationLifecycle'
 import { isTauri } from '../platform'
 import { untrack } from 'svelte'
 import type { Chat, character } from './database.svelte'
@@ -308,7 +307,7 @@ export function createPersistenceCanonicalCapture(read: {
                                     for (const message of messages.keys()) if (!activeMessages.has(message)) messages.delete(message)
                                     for (const message of messageHooks.keys()) if (!activeMessages.has(message)) messageHooks.delete(message)
                                     const values = body.map((message, index) => {
-                                        if (!isStoredMessageRow(message) || requiresWholeObjectCapture(message)) {
+                                        if (requiresWholeObjectCapture(message)) {
                                             const json = canonicalJson({ [index]: message })
                                             let captured = messageHooks.get(message)
                                             if (captured?.json !== json) {

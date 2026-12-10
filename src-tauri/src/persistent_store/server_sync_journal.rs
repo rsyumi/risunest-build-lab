@@ -1,11 +1,9 @@
-use super::{lww::NativeReceiveLibraryState, PersistentStore};
+use super::PersistentStore;
 use crate::server_sync::{credentials::StoredConfig, Result, SyncError};
 use rusqlite::{Connection, OptionalExtension};
 
 pub(crate) enum ServerReceiveState {
     Unapplied,
-    Applying,
-    LibraryApplied,
     Applied,
     Finished,
 }
@@ -35,11 +33,7 @@ impl PersistentStore {
             return Err(SyncError::new("receive-not-durable", 409));
         }
         match (applied, finished) {
-            (false, false) => Ok(match self.native_receive_library_state(&request.header)? {
-                NativeReceiveLibraryState::Unstarted => ServerReceiveState::Unapplied,
-                NativeReceiveLibraryState::Started => ServerReceiveState::Applying,
-                NativeReceiveLibraryState::Projected => ServerReceiveState::LibraryApplied,
-            }),
+            (false, false) => Ok(ServerReceiveState::Unapplied),
             (true, false) => Ok(ServerReceiveState::Applied),
             (true, true) => Ok(ServerReceiveState::Finished),
             _ => Err(SyncError::new("receive-not-durable", 409)),

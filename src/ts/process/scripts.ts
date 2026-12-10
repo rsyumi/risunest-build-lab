@@ -85,7 +85,6 @@ export interface ProcessScriptInvocationContext {
 }
 
 export interface ProcessScriptCaptureContext {
-    transientReply?: true
     presetRegex: readonly customscript[]
     moduleRegexScripts: readonly customscript[]
     moduleAssets: readonly (readonly [string, string, string])[]
@@ -363,23 +362,6 @@ function classifyConversationAccess(
         }
     }
     return access
-}
-
-/**
- * Whether an editprocess run for `char` can change something besides the text it returns: a plugin handler, or a
- * regex script that injects into the conversation or sets an emotion.
- */
-export function editProcessHasEffects(char: character | simpleCharacterArgument): boolean {
-    if (pluginV2.editprocess.size > 0) return true
-    const scripts = [
-        ...(getDatabase().presetRegex ?? []),
-        ...char.customscript,
-        ...getModuleRegexScripts(),
-    ]
-    return getRegexExecutionPlan(scripts, 'editprocess').entries.some((entry) =>
-        entry.actions.includes('inject') ||
-        entry.replacement.startsWith('@@inject') ||
-        entry.replacement.startsWith('@@emo '))
 }
 
 export class PromptScriptOperationScope {
@@ -694,17 +676,15 @@ async function processScriptFullImpl(char:character|simpleCharacterArgument, dat
         options.signal?.throwIfAborted()
     }
 
-    if(mode === 'editdisplay' && (!captureContext || captureContext.transientReply) && !displayRecovery){
-        const preview = captureContext?.transientReply ? captureContext.parserContext : undefined
-        const currentChar = preview?.character ?? getCurrentCharacter()
+    if(mode === 'editdisplay' && !captureContext && !displayRecovery){
+        const currentChar = getCurrentCharacter()
         try{
             const perf = performance.now()
             const d = await runTrigger(currentChar, 'display', {
-                chat: preview ? currentChar.chats[currentChar.chatPage] : getCurrentChat(),
+                chat: getCurrentChat(),
                 displayMode: true,
                 displayData: data,
                 regexScope: options.regexScope,
-                transientDisplay: preview ? { parser: preview, signal: options.signal } : undefined,
             })
 
             data = d?.displayData ?? data
@@ -1029,10 +1009,6 @@ async function applyScriptRegex(
                         const replaced = await regex('replace', data, '')
                         if (invocation) {
                             invocation.inject(chatID, data)
-                        } else if (captureContext?.transientReply) {
-                            const character = captureContext.parserContext.character
-                            const row = character.chats[character.chatPage].message[options.projectedChatID ?? chatID]
-                            if (row) row.data = data
                         } else if (!captureContext) {
                             const selchar = operationDatabase.characters.find(
                                 (candidate) => candidate.chaId === conversationOwner?.selectedCharacterId,

@@ -223,7 +223,6 @@ export const languageKorean = {
         "toomuchtoken": "에러: 요청에 필요한 최소 토큰이 최대 토큰보다 큽니다.",
         "unknownModel": "에러: 알수없는 모델 선택됨",
         "httpError": "요청 에러:",
-        unexpectedToolUse: '모델이 제공되지 않은 도구를 요청했습니다.',
         "noData": "올바른 파일이 아니거나 데이터가 손상됐습니다.",
         "onlyOneChat": "채팅이 하나 이상 필요합니다",
         "noUserIcon": "유저 아이콘이 없습니다.",
@@ -2124,16 +2123,6 @@ export const languageKorean = {
             notice: '디스플레이 수정을 끄고 채팅을 열었습니다.',
             turnBackOn: '다시 켜기',
         },
-        receiveConflict: {
-            title: '저장하지 못한 대화 변경 사항',
-            unsaved: '현재 대화의 변경 사항이 저장되지 않았습니다. 앱을 종료하기 전에 처리 방법을 선택해주세요.',
-            archived: '보관된 캐릭터입니다. 열려 있는 대화의 변경 사항이 저장되지 않았습니다. 앱을 종료하기 전에 처리 방법을 선택해주세요.',
-            copyHelp: '저장하지 못한 대화를 새 캐릭터와 대화로 저장합니다.',
-            saveCopy: '새 캐릭터로 저장',
-            discard: '변경 사항 버리기',
-            discardConfirm: '저장하지 못한 대화 변경 사항을 버리고 현재 데이터를 불러오시겠습니까?',
-            failed: '작업을 완료하지 못했습니다. 다시 시도할 작업을 선택해주세요.',
-        },
         localSaveFailure: {
             failed: '변경 사항을 저장하지 못했습니다. 앱을 종료하기 전에 저장을 다시 시도해주세요.',
             invalid: '{0} 데이터를 저장하지 못했습니다. 해당 데이터를 확인한 후 저장을 다시 시도해주세요.',
@@ -2171,8 +2160,8 @@ export const languageKorean = {
             confirmApplicationHelp: '작업이 진행 중이거나 일부 데이터만 적용되었을 수 있어 편집을 잠시 멈췄습니다. 다시 확인하면 같은 작업을 확인하거나 이어서 처리합니다.',
             confirmApplication: '같은 작업 다시 확인',
             confirmApplicationFailed: '아직 결과를 확인하지 못했습니다. 연결과 저장 공간을 확인한 뒤 다시 시도해주세요.',
-            refreshTitle: '편집이 일시 중단되었습니다',
-            refreshHelp: '편집이 일시 중단되었습니다. 계속하려면 저장된 데이터를 다시 불러오세요.',
+            refreshTitle: '저장은 완료되었지만 화면을 새로 고쳐야 합니다',
+            refreshHelp: '변경 사항은 저장되어 있습니다. 저장된 데이터를 화면에 다시 불러올 때까지 편집이 잠시 중단됩니다.',
             refresh: '화면 새로 고침',
             refreshFailed: '저장된 데이터를 화면에 표시하지 못했습니다. 새로 고침을 다시 시도하거나 앱을 재시작해주세요.',
         },
@@ -2313,9 +2302,6 @@ export const languageKorean = {
             "hypaClearFailed": '하이파 임베딩 캐시를 삭제하지 못했습니다.',
         },
         plugins: {
-            generationPromptResult: '플러그인이 반환한 프롬프트를 사용할 수 없습니다.',
-            generationTextResult: '플러그인이 반환한 텍스트를 사용할 수 없습니다.',
-            generationFailure: '플러그인 오류로 메시지를 보내지 못했습니다.',
             unsupportedApiVersionInstall:
                 '플러그인 API {version} 버전은 지원하지 않습니다. API 3.0으로 업데이트된 버전을 설치하세요.',
             unsupportedApiVersionLoad:
@@ -2645,9 +2631,6 @@ export const languageKorean = {
             pluginOutputCurrentChatOnly: '플러그인에 현재 채팅 기록만 전달',
             pluginOutputCurrentChatOnlyHelp:
                 '응답이 생성될 때 플러그인에 이 캐릭터의 다른 채팅 기록을 빼고 현재 채팅만 전달해 메모리 사용량을 줄이며, 다른 채팅 기록을 읽는 플러그인이 제대로 동작하지 않을 수 있습니다.',
-            nativeOllamaGeneration: '응답을 앱에서 생성',
-            nativeOllamaGenerationHelp:
-                'Ollama, Claude 직접 연결, OpenAI 호환 또는 Anthropic Messages 형식의 Custom API에서 지원되는 설정으로 응답을 앱에서 생성합니다.',
         },
         ui: {
             title: 'UI',
@@ -3263,6 +3246,9 @@ export const languageKorean = {
                 '알림을 사용해 백그라운드에서도 생성을 이어가도록 돕습니다. Android가 앱을 일시 중지하거나 종료할 수 있습니다.',
             keepAliveWithoutNotification:
                 '알림이 꺼져 있는 경우 알림 없이 동작합니다.',
+            keepRunning: '항상 앱 유지',
+            keepRunningHelp:
+                '앱을 나간 뒤에도 백그라운드에서 계속 실행하며, 실행 중에는 알림이 표시됩니다. 배터리를 더 사용할 수 있습니다. Android가 앱을 일시 중지하거나 종료할 수 있습니다.',
             operatingSystem: '운영체제',
             webView: 'WebView',
             refreshScreen: '화면 새로고침',
