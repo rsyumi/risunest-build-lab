@@ -779,6 +779,46 @@ final class NativeUITests: XCTestCase {
 
     func testKeepAliveNativeWeb() throws { try runKeepAlive("native-web") }
 
+    func testKeepAliveWebPlayback() throws { try runKeepAlive("web-playback") }
+
+    func testKeepAliveElement() throws { try runKeepAlive("element") }
+
+    func testKeepAliveNoContinued() throws { try runKeepAlive("nocontinued") }
+
+    /// Launches from the home screen instead of XCUIApplication.launch, whose RunningBoard assertion
+    /// keeps the app from being suspended. The phase comes from a file pushed into Documents, and the
+    /// test never queries the app, so the app's own files carry the result.
+    func testKeepAliveFromHomeScreen() throws {
+        continueAfterFailure = false
+        let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+        let icon = springboard.icons["RisuNest iOS Bench"]
+        func openFromHomeScreen() {
+            XCUIDevice.shared.press(.home)
+            waitSeconds(1, "Home screen")
+            XCUIDevice.shared.press(.home)
+            waitSeconds(1, "First page")
+            for _ in 0..<4 where !(icon.exists && icon.isHittable) {
+                springboard.swipeLeft()
+                waitSeconds(1, "Next page")
+            }
+            XCTAssertTrue(icon.isHittable, "Bench icon on the home screen")
+            icon.tap()
+        }
+        openFromHomeScreen()
+        waitSeconds(25, "Start the work")
+        attachScreen("keepalive-free-foreground")
+        XCUIDevice.shared.press(.home)
+        var waited: TimeInterval = 0
+        for seconds in [20.0, 75.0, 150.0] {
+            waitSeconds(seconds - waited, "Stay in the background")
+            waited = seconds
+            attachScreen("keepalive-free-background-\(Int(seconds))s")
+        }
+        openFromHomeScreen()
+        waitSeconds(30, "Finish the work")
+        attachScreen("keepalive-free-returned")
+    }
+
     func testAppLockRetainsDraft() throws {
         continueAfterFailure = false
         let app = XCUIApplication(bundleIdentifier: "io.github.rsyumi.risunest.ios.bench")

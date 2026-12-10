@@ -112,15 +112,22 @@ async function main() {
     await showNativeHarness();
   }
   await initializeIOSNative();
-  const keepAlive = /^keepalive-(none|native|native-web)$/.exec(phase);
+  const keepAlive = /^keepalive-([a-z-]+)$/.exec(phase);
   if (keepAlive) {
-    const { keepAliveContract, startPageAudio } = await import("./keepAliveContract");
-    const arm = keepAlive[1] as "none" | "native" | "native-web";
+    const { KEEP_ALIVE_ARMS, keepAliveContract, startPageAudio } = await import("./keepAliveContract");
+    const arm = keepAlive[1] as keyof typeof KEEP_ALIVE_ARMS;
+    const options = KEEP_ALIVE_ARMS[arm];
+    check(options !== undefined, "known keep-alive arm");
     let pageAudio: ReturnType<typeof startPageAudio> = null;
-    await userStart("Start keepalive work", () => {
-      if (arm === "native-web") pageAudio = startPageAudio();
-    });
-    const result = await keepAliveContract(arm, pageAudio, (text) => {
+    if (options.free) {
+      // A home-screen launch the harness does not hold; never start from a background launch.
+      while (document.visibilityState !== "visible") await new Promise((resolve) => setTimeout(resolve, 250));
+    } else {
+      await userStart("Start keepalive work", () => {
+        if (options.page) pageAudio = startPageAudio(options.page);
+      });
+    }
+    const result = await keepAliveContract(arm, options, pageAudio, (text) => {
       document.getElementById("status")!.textContent = text;
     });
     await report("keepalive", result);

@@ -16,6 +16,9 @@ final class GenerationAudioKeepAlive {
     private var starts = 0
     private var interruptions = 0
     private var lastError: String?
+    private var monitor: Timer?
+    private var checks = 0
+    private var checksPlaying = 0
 
     private init() {
         let center = NotificationCenter.default
@@ -59,6 +62,8 @@ final class GenerationAudioKeepAlive {
             "otherAudioPlaying": session.isOtherAudioPlaying,
             "starts": starts,
             "interruptions": interruptions,
+            "checks": checks,
+            "checksPlaying": checksPlaying,
             "error": lastError.map { $0 as Any } ?? NSNull(),
         ]
     }
@@ -81,12 +86,25 @@ final class GenerationAudioKeepAlive {
             } else {
                 lastError = "play"
             }
+            if monitor == nil {
+                // Checked natively, since the page may be stopped while the app runs.
+                monitor = Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { [weak self] _ in
+                    guard let self = self else { return }
+                    let playing = self.player?.isPlaying ?? false
+                    self.checks += 1
+                    if playing { self.checksPlaying += 1 }
+                    let other = AVAudioSession.sharedInstance().isOtherAudioPlaying
+                    NSLog("%@", "RisuNestKeepAlive check=\(self.checks) playing=\(playing) other=\(other)")
+                }
+            }
         } catch {
             lastError = "\((error as NSError).domain):\((error as NSError).code)"
         }
     }
 
     private func stop() {
+        monitor?.invalidate()
+        monitor = nil
         player?.stop()
         do {
             try AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)

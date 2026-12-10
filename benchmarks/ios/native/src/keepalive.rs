@@ -20,6 +20,37 @@ struct Running {
 
 static RUNNING: Mutex<Option<Running>> = Mutex::new(None);
 
+fn documents() -> Option<std::path::PathBuf> {
+    std::env::var_os("HOME").map(|home| std::path::PathBuf::from(home).join("Documents"))
+}
+
+/// A keep-alive phase pushed into Documents, for a home-screen launch that carries no environment.
+pub fn pushed_phase() -> Option<String> {
+    let phase = std::fs::read_to_string(documents()?.join("keepalive-phase.txt")).ok()?;
+    let phase = phase.trim();
+    phase.starts_with("keepalive-free-").then(|| phase.to_string())
+}
+
+/// Written every second so a run the system ends still shows when the process last ran.
+fn write_progress(started: Instant, ticker: &Ticker) {
+    let Some(directory) = documents().map(|documents| documents.join("keepalive")) else { return };
+    if std::fs::create_dir_all(&directory).is_err() {
+        return;
+    }
+    let progress = serde_json::json!({
+        "phase": crate::ios_bench_phase(),
+        "elapsedMs": started.elapsed().as_millis() as u64,
+        "wallClockMs": std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|time| time.as_millis() as u64)
+            .unwrap_or(0),
+        "ticks": ticker.ticks,
+        "maxGapMs": ticker.max_gap_ms as u64,
+        "longGaps": ticker.long_gaps.iter().map(|(at, gap)| [*at as u64, *gap as u64]).collect::<Vec<_>>(),
+    });
+    let _ = std::fs::write(directory.join("ticker-progress.json"), progress.to_string());
+}
+
 fn phase_allowed() -> Result<(), String> {
     if crate::ios_bench_phase().starts_with("keepalive-") {
         Ok(())
@@ -49,6 +80,9 @@ pub fn ios_bench_keepalive_start(seconds: u64) -> Result<serde_json::Value, Stri
                 ticker.max_gap_ms = ticker.max_gap_ms.max(gap);
                 if gap > 1_000 {
                     ticker.long_gaps.push((now.duration_since(started).as_millis(), gap));
+                }
+                if ticker.ticks % 4 == 0 || gap > 1_000 {
+                    write_progress(started, &ticker);
                 }
             }
         });

@@ -48,7 +48,10 @@ async fn ios_bench_authenticate(
 
 #[tauri::command]
 fn ios_bench_phase() -> String {
-    std::env::var("RISUNEST_IOS_PHASE").expect("verification phase")
+    std::env::var("RISUNEST_IOS_PHASE")
+        .ok()
+        .or_else(keepalive::pushed_phase)
+        .expect("verification phase")
 }
 
 #[tauri::command]
