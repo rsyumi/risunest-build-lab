@@ -255,8 +255,8 @@
     {
       "path": "benchmarks/ios/buildTestLab.py",
       "mode": "100644",
-      "bytes": 7635,
-      "sha256": "8216fc1400325437c23fb196dea59f3620a70ef55710d2f6a97fa2059f0d5fdc"
+      "bytes": 7931,
+      "sha256": "32a103873a27b3ae948225234f2510fbffa6b4c9c6d3c0a294baf9be0a28988f"
     },
     {
       "path": "benchmarks/ios/capabilities.test.ts",
