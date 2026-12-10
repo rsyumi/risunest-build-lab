@@ -162,13 +162,22 @@ fn ios_bench_report(
         .append(true)
         .open(path)
         .map_err(|e| e.to_string())?;
-    writeln!(
-        file,
-        "{}",
-        serde_json::json!({ "stage": stage, "result": result })
-    )
-    .map_err(|e| e.to_string())?;
-    file.sync_all().map_err(|e| e.to_string())
+    let line = serde_json::json!({ "stage": stage, "result": result });
+    writeln!(file, "{}", line).map_err(|e| e.to_string())?;
+    file.sync_all().map_err(|e| e.to_string())?;
+    // Device Run returns files from Documents only.
+    if ios_bench_phase().starts_with("keepalive-") {
+        let documents = app.path().document_dir().map_err(|e| e.to_string())?.join("keepalive");
+        std::fs::create_dir_all(&documents).map_err(|e| e.to_string())?;
+        let mut copy = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(documents.join(format!("{}.jsonl", ios_bench_phase())))
+            .map_err(|e| e.to_string())?;
+        writeln!(copy, "{}", line).map_err(|e| e.to_string())?;
+        copy.sync_all().map_err(|e| e.to_string())?;
+    }
+    Ok(())
 }
 
 /// The generated benchmark main.mm calls this symbol, never the product entry.

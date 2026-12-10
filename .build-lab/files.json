@@ -243,8 +243,8 @@
     {
       "path": "benchmarks/ios/NativeUITests.swift",
       "mode": "100644",
-      "bytes": 62486,
-      "sha256": "72bdedb98ef8506f5a5a60baaac62d29dfc5aac8c6f54585133feb5e256a544b"
+      "bytes": 63207,
+      "sha256": "be1e4f1c913030d56b1a0c1fa222e51c25ac08ef67cc0cbfd0fb16647a93491f"
     },
     {
       "path": "benchmarks/ios/benchProject.py",
@@ -357,8 +357,8 @@
     {
       "path": "benchmarks/ios/native/src/lib.rs",
       "mode": "100644",
-      "bytes": 8184,
-      "sha256": "78ab47825a3f16508ada45363e1cb9e0e84da267ae9db2a3750315ea5d979974"
+      "bytes": 8801,
+      "sha256": "f72656dedcd5f548a11f2e799f81ca3825eb5a755b69de4ee3ec653c241e8545"
     },
     {
       "path": "benchmarks/ios/native/src/network_probe.rs",

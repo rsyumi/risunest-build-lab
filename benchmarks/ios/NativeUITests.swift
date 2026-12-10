@@ -708,11 +708,21 @@ final class NativeUITests: XCTestCase {
         XCTAssertTrue(app.webViews.staticTexts["passed"].waitForExistence(timeout: 10))
     }
 
+    /// Device Run returns files from Documents only, so keep-alive evidence is also written there.
+    private func keepAliveEvidence() -> URL {
+        let directory = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("keepalive", isDirectory: true)
+        try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        return directory
+    }
+
     private func attachScreen(_ name: String) {
-        let attachment = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        let screenshot = XCUIScreen.main.screenshot()
+        let attachment = XCTAttachment(screenshot: screenshot)
         attachment.name = name
         attachment.lifetime = .keepAlways
         add(attachment)
+        try? screenshot.pngRepresentation.write(to: keepAliveEvidence().appendingPathComponent(name + ".png"))
     }
 
     private func waitSeconds(_ seconds: TimeInterval, _ reason: String) {
@@ -759,6 +769,7 @@ final class NativeUITests: XCTestCase {
         measurement.lifetime = .keepAlways
         add(measurement)
         print("RISUNEST_KEEPALIVE " + result.label)
+        try? result.label.data(using: .utf8)?.write(to: keepAliveEvidence().appendingPathComponent("keepalive-\(arm)-result.txt"))
         attachScreen("keepalive-\(arm)-returned")
     }
 
