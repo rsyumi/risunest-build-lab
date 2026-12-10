@@ -13,6 +13,8 @@ export const KEEP_ALIVE_ARMS = {
   // The same work with the screen locked instead of switching to the home screen.
   "free-product-lock": { keepAlive: true, idleTimeoutMs: 60_000, free: true },
   "free-product-off": { keepAlive: false, idleTimeoutMs: 60_000, free: true },
+  // The page cannot play audio, so it stops in the background while the app plays on.
+  "free-product-nopage": { keepAlive: true, idleTimeoutMs: 60_000, free: true },
   // Stays on screen: continued processing with progress that stops at the last stage.
   "foreground-stall": { keepAlive: false, idleTimeoutMs: 0, free: false },
 } as const;
@@ -63,6 +65,8 @@ export async function keepAliveContract(
   const options = KEEP_ALIVE_ARMS[arm];
   updateDeviceSettings({ iosKeepAliveDuringTasks: options.keepAlive });
   const pageAudio = recordPageAudio();
+  if (arm === "free-product-nopage")
+    Object.assign(window, { AudioContext: undefined, webkitAudioContext: undefined });
   const native = await invoke<{ port: number }>("ios_bench_keepalive_start", {
     seconds: STREAM_SECONDS,
   });

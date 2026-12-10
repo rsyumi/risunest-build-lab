@@ -115,6 +115,8 @@ async function main() {
   const keepAlive = /^keepalive-([a-z-]+)$/.exec(phase);
   if (keepAlive) {
     const { KEEP_ALIVE_ARMS, keepAliveContract } = await import("./keepAliveContract");
+    // The product loads the device settings at startup, before any task can begin.
+    await (await import("../../src/ts/storage/deviceMarkers")).initializeDeviceMarkers();
     const arm = keepAlive[1] as keyof typeof KEEP_ALIVE_ARMS;
     check(arm in KEEP_ALIVE_ARMS, "known keep-alive arm");
     if (KEEP_ALIVE_ARMS[arm].free) {

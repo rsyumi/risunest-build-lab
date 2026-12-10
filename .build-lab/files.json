@@ -291,14 +291,14 @@
     {
       "path": "benchmarks/ios/keepAliveContract.ts",
       "mode": "100644",
-      "bytes": 6793,
-      "sha256": "5499fd1bf2571a5b022d1586a8e06219c8e8632ea7b3160ffbe973901e5410f6"
+      "bytes": 7085,
+      "sha256": "ee48776d216c677b6f9c94a214c885fc1fa2f36a8b64fe2de54afd571c301608"
     },
     {
       "path": "benchmarks/ios/main.ts",
       "mode": "100644",
-      "bytes": 18510,
-      "sha256": "b237363c7d69243c9e2371b0effa8c388014c0ea2df8af6182def488b982d6d5"
+      "bytes": 18684,
+      "sha256": "5eac5742634e66c378723cc2cb68d5c6aaf4161e7f077241703a7bdb6d7c4c2c"
     },
     {
       "path": "benchmarks/ios/native/.gitignore",
@@ -2463,14 +2463,14 @@
     {
       "path": "crates/tauri-plugin-ios-native/ios/Sources/BackgroundAudioHold.swift",
       "mode": "100644",
-      "bytes": 4121,
-      "sha256": "66c2eecb8bc08d43297a4a80b51e05bff4f58752b7a5d9b929e9e73a34c45422"
+      "bytes": 5266,
+      "sha256": "4f6aacedb1798e6e46211931f77e483da5cef4426d2f3de506580973d4f6cf6b"
     },
     {
       "path": "crates/tauri-plugin-ios-native/ios/Sources/IosNativePlugin.swift",
       "mode": "100644",
-      "bytes": 46166,
-      "sha256": "5a54d1f2f8b07b80d2c3cf2f373716841242ebf4dc35bdcef7dd9bc2f583643a"
+      "bytes": 46678,
+      "sha256": "7722779e4b7c93d124420aafaa58676d8de8b3758430c1b3c6dfad3e10d84fda"
     },
     {
       "path": "crates/tauri-plugin-ios-native/ios/Sources/NativeFileState.swift",
@@ -13821,14 +13821,14 @@
     {
       "path": "src/ts/iosNative.test.ts",
       "mode": "100644",
-      "bytes": 13722,
-      "sha256": "39bd7febb557a75f914d2e23360bbf1e603e7dcd3b86c397210b7447db075425"
+      "bytes": 14234,
+      "sha256": "a13259554fdf3130fe5aba59ff1d4cceba36742f66e62767585f9b98cbea3fd9"
     },
     {
       "path": "src/ts/iosNative.ts",
       "mode": "100644",
-      "bytes": 9916,
-      "sha256": "a07646f8d07fb3143ce8b27299aa32351b05b303052dd8594d080284cccce221"
+      "bytes": 10296,
+      "sha256": "57b13da123180afd1a6fa07db689789ca373b3001ba69dc588ed6228eb2e0a3c"
     },
     {
       "path": "src/ts/iosPageAudio.test.ts",
