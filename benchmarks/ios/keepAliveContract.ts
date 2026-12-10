@@ -1,5 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { beginIOSGeneration, getIOSNativeState } from "../../src/ts/iosNative";
+import { holdPageAudio } from "../../src/ts/iosPageAudio";
+import { beginDeferredMobileBackgroundTask } from "../../src/ts/mobileBackgroundTask";
 import { fetchTauriHttpStream } from "../../src/ts/network/tauriHttpStream";
 import { updateDeviceSettings } from "../../src/ts/storage/deviceSettings";
 
@@ -15,9 +17,34 @@ export const KEEP_ALIVE_ARMS = {
   "free-product-off": { keepAlive: false, idleTimeoutMs: 60_000, free: true },
   // The page cannot play audio, so it stops in the background while the app plays on.
   "free-product-nopage": { keepAlive: true, idleTimeoutMs: 60_000, free: true },
+  // The response ends about 95 s into the departure, so the lease ends while the app is away.
+  "free-product-short": { keepAlive: true, idleTimeoutMs: 60_000, free: true, streamSeconds: 120 },
+  // A deferred hold (routine work) runs when the app leaves; the page starts its audio only once hidden.
+  "free-deferred-cold": { keepAlive: true, idleTimeoutMs: 60_000, free: true, deferred: "cold" },
+  // The same, with the page audio already running before the departure.
+  "free-deferred-warm": { keepAlive: true, idleTimeoutMs: 60_000, free: true, deferred: "warm" },
   // Stays on screen: continued processing with progress that stops at the last stage.
   "foreground-stall": { keepAlive: false, idleTimeoutMs: 0, free: false },
 } as const;
+type ArmOptions = {
+  keepAlive: boolean;
+  idleTimeoutMs: number;
+  free: boolean;
+  streamSeconds?: number;
+  deferred?: "cold" | "warm";
+};
+
+/** The product generation lease, or a deferred hold behind the same shape. */
+async function beginLease(options: ArmOptions) {
+  if (!options.deferred) return beginIOSGeneration();
+  const task = await beginDeferredMobileBackgroundTask("generation");
+  return {
+    signal: task.signal,
+    expired: () => task.expired?.() ?? false,
+    progress: (_stage: number) => {},
+    dispose: (success?: boolean) => task.dispose(success),
+  };
+}
 export type KeepAliveArm = keyof typeof KEEP_ALIVE_ARMS;
 
 const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -62,15 +89,16 @@ export async function keepAliveContract(
   status: (text: string) => void,
   progress: (result: unknown) => Promise<unknown>,
 ) {
-  const options = KEEP_ALIVE_ARMS[arm];
+  const options: ArmOptions = KEEP_ALIVE_ARMS[arm];
   updateDeviceSettings({ iosKeepAliveDuringTasks: options.keepAlive });
   const pageAudio = recordPageAudio();
   if (arm === "free-product-nopage")
     Object.assign(window, { AudioContext: undefined, webkitAudioContext: undefined });
   const native = await invoke<{ port: number }>("ios_bench_keepalive_start", {
-    seconds: STREAM_SECONDS,
+    seconds: options.streamSeconds ?? STREAM_SECONDS,
   });
-  const lease = await beginIOSGeneration();
+  const releaseWarm = options.deferred === "warm" ? holdPageAudio() : undefined;
+  const lease = await beginLease(options);
   const leaseStartedAt = performance.now();
   const initialState = await getIOSNativeState();
   const started = performance.now();
@@ -92,6 +120,8 @@ export async function keepAliveContract(
     done: false,
     error: null as string | null,
     errorAt: null as number | null,
+    doneAt: null as number | null,
+    disposedAt: null as number | null,
   };
   const streamTask = (async () => {
     try {
@@ -117,6 +147,12 @@ export async function keepAliveContract(
         characters += value?.length ?? 0;
       }
       stream.done = true;
+      stream.doneAt = since();
+      if (options.streamSeconds) {
+        // The product ends the lease as soon as the response ends.
+        await lease.dispose(true);
+        stream.disposedAt = since();
+      }
     } catch (error) {
       stream.error = error instanceof Error ? error.name : "error";
       stream.errorAt = since();
@@ -158,6 +194,7 @@ export async function keepAliveContract(
   const expired = lease.expired();
   const abortReason = lease.signal?.aborted ? String((lease.signal.reason as Error)?.name ?? lease.signal.reason) : null;
   await lease.dispose(true);
+  releaseWarm?.();
   pageAudio.restore();
   const nativeTicks = await invoke("ios_bench_keepalive_take");
   await Promise.race([streamTask, pause(1_000)]);

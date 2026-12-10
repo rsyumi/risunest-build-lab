@@ -291,8 +291,8 @@
     {
       "path": "benchmarks/ios/keepAliveContract.ts",
       "mode": "100644",
-      "bytes": 7085,
-      "sha256": "ee48776d216c677b6f9c94a214c885fc1fa2f36a8b64fe2de54afd571c301608"
+      "bytes": 8807,
+      "sha256": "3d156d7fa06e3b2249f5f2909ac3cf63b134c05aafac31e3f55a1a907bf69713"
     },
     {
       "path": "benchmarks/ios/main.ts",
@@ -13821,14 +13821,14 @@
     {
       "path": "src/ts/iosNative.test.ts",
       "mode": "100644",
-      "bytes": 14234,
-      "sha256": "a13259554fdf3130fe5aba59ff1d4cceba36742f66e62767585f9b98cbea3fd9"
+      "bytes": 14448,
+      "sha256": "9dee35676699a6c6ecbdb771d99a85cd6558e47cfdaf4ed19b11ccd635e175c9"
     },
     {
       "path": "src/ts/iosNative.ts",
       "mode": "100644",
-      "bytes": 10296,
-      "sha256": "57b13da123180afd1a6fa07db689789ca373b3001ba69dc588ed6228eb2e0a3c"
+      "bytes": 10387,
+      "sha256": "19b39c71ee68cbe2fe989af4130d5223a7697500ae11bb5fce1d5de0df424e0c"
     },
     {
       "path": "src/ts/iosPageAudio.test.ts",
@@ -13971,8 +13971,8 @@
     {
       "path": "src/ts/mobileBackgroundTask.test.ts",
       "mode": "100644",
-      "bytes": 18308,
-      "sha256": "0dca07db17bcd790fb93d6f9a90cbeb89fa53cefabc46afd1acf3db43d09d1ec"
+      "bytes": 21654,
+      "sha256": "4fbb93ba983d6e47421d8cf8ce26c20cb3442f08bae0fff5b83fac46ffce0207"
     },
     {
       "path": "src/ts/mobileBackgroundTask.testSupport.ts",
@@ -13983,8 +13983,8 @@
     {
       "path": "src/ts/mobileBackgroundTask.ts",
       "mode": "100644",
-      "bytes": 13679,
-      "sha256": "c7572456167a435ef9ea991b25c3059db5e44033745212b77106dbefb2f0f4ae"
+      "bytes": 15495,
+      "sha256": "5998efeb1a32da3d59f286c8cbe27e8e337354ee17e2e39db824fdbf1b1007a1"
     },
     {
       "path": "src/ts/model/modelGrid.ts",
