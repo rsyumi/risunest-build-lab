@@ -708,6 +708,66 @@ final class NativeUITests: XCTestCase {
         XCTAssertTrue(app.webViews.staticTexts["passed"].waitForExistence(timeout: 10))
     }
 
+    private func attachScreen(_ name: String) {
+        let attachment = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        attachment.name = name
+        attachment.lifetime = .keepAlways
+        add(attachment)
+    }
+
+    private func waitSeconds(_ seconds: TimeInterval, _ reason: String) {
+        let elapsed = expectation(description: reason)
+        DispatchQueue.main.asyncAfter(deadline: .now() + seconds) { elapsed.fulfill() }
+        wait(for: [elapsed], timeout: seconds + 10)
+    }
+
+    /// Leaves the app in the background for about two and a half minutes while it generates.
+    private func runKeepAlive(_ arm: String) throws {
+        continueAfterFailure = false
+        let app = XCUIApplication(bundleIdentifier: "io.github.rsyumi.risunest.ios.bench")
+        let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+        app.launchEnvironment["RISUNEST_IOS_PHASE"] = "keepalive-" + arm
+        app.launch()
+        let start = app.webViews.buttons["Start keepalive work"]
+        XCTAssertTrue(start.waitForExistence(timeout: 60))
+        start.tap()
+        XCTAssertTrue(app.webViews.staticTexts["keepalive-ready"].waitForExistence(timeout: 30))
+        attachScreen("keepalive-\(arm)-foreground")
+        XCUIDevice.shared.press(.home)
+        var waited: TimeInterval = 0
+        for seconds in [20.0, 75.0, 140.0] {
+            waitSeconds(seconds - waited, "Stay in the background")
+            waited = seconds
+            attachScreen("keepalive-\(arm)-background-\(Int(seconds))s")
+        }
+        // Holding the Dynamic Island shows the expanded presentation.
+        springboard.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.025)).press(forDuration: 1.2)
+        waitSeconds(1.5, "Expanded presentation")
+        attachScreen("keepalive-\(arm)-expanded")
+        XCUIDevice.shared.press(.home)
+        waitSeconds(1, "Collapse")
+        // Notification Center lists the Lock Screen presentation.
+        springboard.coordinate(withNormalizedOffset: CGVector(dx: 0.25, dy: 0))
+            .press(forDuration: 0.1, thenDragTo: springboard.coordinate(withNormalizedOffset: CGVector(dx: 0.25, dy: 0.75)))
+        waitSeconds(1.5, "Notification Center")
+        attachScreen("keepalive-\(arm)-notification-center")
+        app.activate()
+        let result = app.webViews.staticTexts.containing(NSPredicate(format: "label BEGINSWITH %@", "keepalive-result:")).firstMatch
+        XCTAssertTrue(result.waitForExistence(timeout: 90))
+        let measurement = XCTAttachment(string: result.label)
+        measurement.name = "keepalive-\(arm)-result"
+        measurement.lifetime = .keepAlways
+        add(measurement)
+        print("RISUNEST_KEEPALIVE " + result.label)
+        attachScreen("keepalive-\(arm)-returned")
+    }
+
+    func testKeepAliveNone() throws { try runKeepAlive("none") }
+
+    func testKeepAliveNative() throws { try runKeepAlive("native") }
+
+    func testKeepAliveNativeWeb() throws { try runKeepAlive("native-web") }
+
     func testAppLockRetainsDraft() throws {
         continueAfterFailure = false
         let app = XCUIApplication(bundleIdentifier: "io.github.rsyumi.risunest.ios.bench")

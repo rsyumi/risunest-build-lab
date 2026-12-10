@@ -7,8 +7,8 @@ import WebKit
 import BackgroundTasks
 
 private struct EndArgs: Decodable { let id: String; let success: Bool? }
-private struct BeginArgs: Decodable { let kind: String?; let continued: Bool? }
-private struct ProgressArgs: Decodable { let id: String; let completed: Int64; let total: Int64? }
+private struct BeginArgs: Decodable { let kind: String?; let continued: Bool?; let keepAliveAudio: Bool?; let liveActivity: Bool? }
+private struct ProgressArgs: Decodable { let id: String; let completed: Int64; let total: Int64?; let count: Int64? }
 private struct TaskProgress { let completed: Int64; let total: Int64 }
 private struct OpenedArgs: Decodable { let urls: [String] }
 private struct PathArgs: Decodable { let path: String }
@@ -147,6 +147,8 @@ final class IosNativePlugin: Plugin, UIDocumentPickerDelegate, ASWebAuthenticati
                     "continuedRegistered": self.continuedRegistered,
                     "continuedErrorCode": self.continuedErrorCode.map { $0 as Any } ?? NSNull(),
                     "backgroundRefreshStatus": UIApplication.shared.backgroundRefreshStatus.rawValue,
+                    "keepAliveAudio": GenerationAudioKeepAlive.shared.snapshot,
+                    "liveActivity": self.liveActivitySnapshot(),
                 ])
             }
         }
@@ -174,7 +176,8 @@ final class IosNativePlugin: Plugin, UIDocumentPickerDelegate, ASWebAuthenticati
             }
             let task = UIApplication.shared.beginBackgroundTask(withName: "RisuNest \(kind)") { [weak self] in
                 guard let self = self, let task = self.tasks.removeValue(forKey: id) else { return }
-                if self.continued[id] != nil {
+                // Continued processing or the audio session keeps the app running past this assertion.
+                if self.continued[id] != nil || GenerationAudioKeepAlive.shared.holds(id) {
                     UIApplication.shared.endBackgroundTask(task)
                     return
                 }
@@ -189,6 +192,10 @@ final class IosNativePlugin: Plugin, UIDocumentPickerDelegate, ASWebAuthenticati
             }
             self.tasks[id] = task
             self.progress[id] = TaskProgress(completed: 0, total: kind == "generation" ? 3 : 0)
+            if kind == "generation" {
+                if args.keepAliveAudio == true { GenerationAudioKeepAlive.shared.hold(id) }
+                if args.liveActivity == true { self.startLiveActivity(id, label: label) }
+            }
             self.continuedErrorCode = nil
             var mode = "limited"
             #if compiler(>=6.2)
@@ -220,6 +227,8 @@ final class IosNativePlugin: Plugin, UIDocumentPickerDelegate, ASWebAuthenticati
                 UIApplication.shared.endBackgroundTask(task)
             }
             self.releaseContinued(args.id, success: args.success == true)
+            GenerationAudioKeepAlive.shared.release(args.id)
+            self.endLiveActivity(args.id, success: args.success == true)
             self.progress.removeValue(forKey: args.id)
             self.expired.remove(args.id)
             invoke.resolve()
@@ -273,6 +282,8 @@ final class IosNativePlugin: Plugin, UIDocumentPickerDelegate, ASWebAuthenticati
             self.continuedCandidates.removeAll()
             self.progress.removeAll()
             self.expired.removeAll()
+            GenerationAudioKeepAlive.shared.releaseAll()
+            self.endAllLiveActivities()
             invoke.resolve()
         }
     }
@@ -293,9 +304,41 @@ final class IosNativePlugin: Plugin, UIDocumentPickerDelegate, ASWebAuthenticati
                     task.progress.completedUnitCount = completed
                 }
                 #endif
+                if total == 3 { self.updateLiveActivity(args.id, stage: Int(completed), characters: args.count.map { Int($0) }) }
             }
             invoke.resolve()
         }
+    }
+
+    private func startLiveActivity(_ id: String, label: String) {
+        #if canImport(ActivityKit)
+        if #available(iOS 16.2, *) { GenerationLiveActivities.shared.start(id, label: label) }
+        #endif
+    }
+
+    private func updateLiveActivity(_ id: String, stage: Int, characters: Int?) {
+        #if canImport(ActivityKit)
+        if #available(iOS 16.2, *) { GenerationLiveActivities.shared.update(id, stage: stage, characters: characters) }
+        #endif
+    }
+
+    private func endLiveActivity(_ id: String, success: Bool) {
+        #if canImport(ActivityKit)
+        if #available(iOS 16.2, *) { GenerationLiveActivities.shared.end(id, success: success) }
+        #endif
+    }
+
+    private func endAllLiveActivities() {
+        #if canImport(ActivityKit)
+        if #available(iOS 16.2, *) { GenerationLiveActivities.shared.endAll() }
+        #endif
+    }
+
+    private func liveActivitySnapshot() -> Any {
+        #if canImport(ActivityKit)
+        if #available(iOS 16.2, *) { return GenerationLiveActivities.shared.snapshot }
+        #endif
+        return NSNull()
     }
 
     @objc func requestNotifications(_ invoke: Invoke) {

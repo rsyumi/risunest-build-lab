@@ -3,6 +3,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use tauri::Manager;
 mod network_probe;
 mod legacy_restore_memory;
+mod keepalive;
 
 #[tauri::command]
 async fn ios_bench_network_probe() -> Result<serde_json::Value, &'static str> {
@@ -141,7 +142,9 @@ fn benchmark_handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Send
         ios_bench_sync_input,
         ios_bench_external_input,
         ios_bench_network_probe,
-        ios_bench_authenticate
+        ios_bench_authenticate,
+        keepalive::ios_bench_keepalive_start,
+        keepalive::ios_bench_keepalive_take
     ]
 }
 

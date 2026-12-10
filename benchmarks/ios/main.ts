@@ -112,6 +112,24 @@ async function main() {
     await showNativeHarness();
   }
   await initializeIOSNative();
+  const keepAlive = /^keepalive-(none|native|native-web)$/.exec(phase);
+  if (keepAlive) {
+    const { keepAliveContract, startPageAudio } = await import("./keepAliveContract");
+    const arm = keepAlive[1] as "none" | "native" | "native-web";
+    let pageAudio: ReturnType<typeof startPageAudio> = null;
+    await userStart("Start keepalive work", () => {
+      if (arm === "native-web") pageAudio = startPageAudio();
+    });
+    const result = await keepAliveContract(arm, pageAudio, (text) => {
+      document.getElementById("status")!.textContent = text;
+    });
+    await report("keepalive", result);
+    const measured = document.createElement("pre");
+    measured.textContent = "keepalive-result:" + JSON.stringify(result);
+    document.getElementById("benchmark")!.append(measured);
+    await report("complete", { passed: true });
+    return;
+  }
   const generationReloadKey = "ios-synthetic-generation-reload";
   const obsoleteId = sessionStorage.getItem(generationReloadKey);
   if (phase === "contracts" && obsoleteId !== null) {
