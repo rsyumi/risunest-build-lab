@@ -90,7 +90,6 @@ def main():
     text = project.read_text()
     assert "node tauri ios xcode-script" in text
     project.write_text(text.replace("node tauri ios xcode-script", "node " + str(cli) + " ios xcode-script"))
-    benchProject.add_live_activity(project, ROOT, BENCH_ID)
     run(["xcodegen", "generate", "--spec", "project.yml"], cwd=apple)
     for path in apple.glob("*_iOS/Info.plist"):
         info = plistlib.loads(path.read_bytes())
@@ -107,7 +106,6 @@ def main():
             path.write_text(path.read_text().replace("start_app", "ios_bench_start"))
     run(["node", cli, "ios", "build", "--ci", "--target", "aarch64", "--no-sign", "--archive-only"], cwd=bench)
     bench_app = find_app(apple, BENCH_ID)
-    benchProject.check_embedded(bench_app)
 
     workspace = ARTIFACTS / "testlab-build"
     workspace.mkdir()
