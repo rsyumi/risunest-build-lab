@@ -603,13 +603,13 @@ interface SafeElement extends SafeRemoteRef {
     // ========== HTML Content (Auto-Sanitized) ==========
 
     /**
-     * Gets the inner HTML of this element
+     * Gets the inner HTML of this element, without `srcdoc` attributes
      * @returns The inner HTML
      */
     getInnerHTML(): Promise<string>;
 
     /**
-     * Gets the outer HTML of this element
+     * Gets the outer HTML of this element, without `srcdoc` attributes
      * @returns The outer HTML
      */
     getOuterHTML(): Promise<string>;
@@ -1523,13 +1523,10 @@ interface RisuaiPluginAPI {
      * @throws {Error} If no character or active chat is selected, or messageIndex is
      * not an integer in the range -1 through the last existing message index.
      * @throws {Error} If the captured conversation or history revision is no longer
-     * available (PluginParserTargetChangedError in the host). Navigation does not
+     * available (name PluginParserTargetChangedError). Navigation does not
      * retarget a call.
-     * @throws {Error} If the pending call is aborted when the plugin is unloaded,
-     * including while waiting for an earlier call's variable writes (AbortError
-     * in the host).
-     * The iframe bridge forwards host error messages as Error instances; it does
-     * not preserve their original error names or subclasses.
+     * @throws {DOMException} If the pending call is aborted when the plugin is unloaded,
+     * including while waiting for an earlier call's variable writes (AbortError).
      *
      * @example
      * ```typescript
@@ -2237,6 +2234,34 @@ interface RisuaiPluginAPI {
      * @returns Saved asset path
      */
     saveAsset(data: any): Promise<string>;
+
+    /**
+     * Creates an inlay from image data, embeddable in chat messages via the
+     * `{{inlay::id}}` syntax. Unlike `saveAsset`, inlays live in inlay storage
+     * rather than the character card, so generating many images does not grow
+     * the card. The image is stored like an image the user attaches: the inlay
+     * image settings decide its format and size, and animated images keep their
+     * frames. Other images the WebView can display, such as an SVG data URI or
+     * BMP bytes, are first converted to a PNG at most 4096 pixels on the longer
+     * side.
+     *
+     * @param data - Image bytes (JPEG, PNG, GIF, WEBP, AVIF, ...) as a Uint8Array,
+     * or an image data URI string. Remote URLs are rejected; fetch them with
+     * `nativeFetch` and pass the bytes. The Uint8Array's buffer is transferred
+     * to the host and detached after the call; pass a copy if you still need it.
+     * @param options - `name` sets the display name in the inlay explorer; defaults to the id.
+     * @returns The inlay id; insert `{{inlay::<id>}}` into a message to render it.
+     * `null` if the user denies the inlay permission.
+     * @throws Error if the data is not decodable image data, the string is not a
+     * data URI, or the data is larger than 64 MiB.
+     *
+     * @example
+     * ```typescript
+     * const id = await risuai.createInlay(imageBytes, { name: 'generated.png' });
+     * // then insert `{{inlay::${id}}}` into a chat message
+     * ```
+     */
+    createInlay(data: Uint8Array | string, options?: { name?: string }): Promise<string | null>;
 
     // ========== Plugin Management ==========
 

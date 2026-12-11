@@ -1802,6 +1802,10 @@ export const languageKorean = {
     nanoGPTManualInput: "수동 입력",
     nanoGPTManualModelSelect: "수동 모델 선택",
     risuNest: {
+        appMenu: {
+            refresh: '새로고침',
+            exit: '종료',
+        },
         contentUpdate: {
             updateAction: '새 버전으로 업데이트',
             title: '설치된 캐릭터를 업데이트하시겠습니까?',
@@ -2915,6 +2919,8 @@ export const languageKorean = {
             codeAliasObjectAbsent: '사라진 파일',
             codeAliasObjectMismatch: '내용이 달라진 파일',
             codeRecordInvalid: '형식이 어긋난 기록',
+            codeOwnerManifestTooLarge: '64 MiB를 넘는 에셋 목록',
+            codeOwnerManifestTooLargeHelp: '캐릭터 또는 모듈의 에셋 목록이 RisuNest 백업의 64 MiB 제한을 초과했습니다.',
             codeRecordOrphan: '주인이 없는 기록',
             codeObjectUnreferenced: '아무 데서도 쓰지 않는 파일',
             codeUnclassified: '분류하지 못한 문제',
@@ -2992,8 +2998,10 @@ export const languageKorean = {
             localBackupRestored: '로컬 백업을 복원했습니다.',
             sourcePreserved:
                 '원본 DB와 파일을 보존했습니다. 이 보존용 백업으로 라이브러리를 교체하려면 데이터 점검에서 문제를 수정해야 합니다.',
+            sourceRequiresRepair: '데이터를 복구해야 합니다.',
+            ownerManifestTooLarge: '캐릭터 또는 모듈의 에셋 목록 하나가 RisuNest 백업의 64 MiB 제한을 초과했습니다.',
             sourcePreservationConfirm:
-                '데이터를 복구해야 합니다. 보존용 백업에 계정 정보가 포함될 수 있습니다. 보존용 백업을 저장하시겠습니까?',
+                '보존용 백업에 계정 정보가 포함될 수 있습니다. 보존용 백업을 저장하시겠습니까?',
             originalDataAccountConfirm:
                 '원본 DB와 파일을 변경 없이 내보내며, 계정 정보가 포함될 수 있습니다. 원본 데이터를 내보내시겠습니까?',
         
@@ -3242,6 +3250,9 @@ export const languageKorean = {
                 '알림을 사용해 백그라운드에서도 생성을 이어가도록 돕습니다. Android가 앱을 일시 중지하거나 종료할 수 있습니다.',
             keepAliveWithoutNotification:
                 '알림이 꺼져 있는 경우 알림 없이 동작합니다.',
+            keepRunning: '항상 앱 유지',
+            keepRunningHelp:
+                '앱을 나간 뒤에도 백그라운드에서 계속 실행하며, 실행 중에는 알림이 표시됩니다. 배터리를 더 사용할 수 있습니다. Android가 앱을 일시 중지하거나 종료할 수 있습니다.',
             operatingSystem: '운영체제',
             webView: 'WebView',
             refreshScreen: '화면 새로고침',

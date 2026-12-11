@@ -18,6 +18,7 @@ function reader(options: {
     granted?: boolean
     permission?: () => Promise<boolean>
     lifetime?: AbortController
+    readNativeLog?: () => Promise<NativeLogEntry[]>
 } = {}) {
     const askedFor: string[] = []
     const log = createRisunestAppLogReader({
@@ -32,6 +33,7 @@ function reader(options: {
         }),
         lifetimeSignal: (options.lifetime ?? new AbortController()).signal,
         ...(options.native ? { readNativeLog: async () => options.native! } : {}),
+        ...(options.readNativeLog ? { readNativeLog: options.readNativeLog } : {}),
         ...(options.console ? { consoleEntries: () => options.console! } : {}),
     })
     return { read: log.readAppLog, askedFor }
@@ -50,7 +52,10 @@ describe('risunestReadAppLog', () => {
         mocks.invoke.mockReset()
         consoleLog.clear()
     })
-    afterEach(() => consoleLog.clear())
+    afterEach(() => {
+        consoleLog.clear()
+        vi.useRealTimers()
+    })
 
     it('merges the error log and the console log in time order with their sources', async () => {
         const { read } = reader({
@@ -119,6 +124,22 @@ describe('risunestReadAppLog', () => {
         expect((await read({ after: 7, limit: 2 }))!).toEqual({ entries: [expect.objectContaining({ message: 'after the burst' })], truncated: false })
     })
 
+    it('pages through error log entries of one millisecond within maxBytes, each once and whole', async () => {
+        const burst = Array.from({ length: 16 }, (_, index) => native(50, 'error', 'sync', `failure ${index}`))
+        const { read } = reader({ native: burst, console: [] })
+        const messages: string[] = []
+        let after = 0
+        for (let call = 0; call < 16; call++) {
+            const answer = (await read({ after, maxBytes: 1024 }))!
+            expect(answerBytes(answer)).toBeLessThanOrEqual(1024)
+            expect(answer.entries.every((entry) => !entry.partial)).toBe(true)
+            messages.push(...answer.entries.map((entry) => entry.message))
+            if (!answer.truncated) break
+            after = answer.entries.at(-1)!.tsMs
+        }
+        expect(messages).toEqual(burst.map((entry) => entry.message))
+    })
+
     it('cuts the messages of entries that cannot fit whole, so neither cut stops at them', async () => {
         const large = (tsMs: number, label: string) => consoleEntry(tsMs, 'error', 'App', `${label} ${'가'.repeat(6000)}`)
         const { read } = reader({ native: [], console: [consoleEntry(1, 'log', 'App', 'small'), large(2, 'newest')] })
@@ -156,6 +177,51 @@ describe('risunestReadAppLog', () => {
         const probe = reader({ native: [native(1, 'error', 'sync')], console: [], granted: false })
         await expect(probe.read({ limit: 0 })).resolves.toEqual({ entries: [], truncated: false })
         expect(probe.askedFor).toEqual([])
+    })
+
+    it('leaves the current millisecond for the next call, so an entry added later in it is not skipped', async () => {
+        vi.useFakeTimers({ toFake: ['Date'] })
+        vi.setSystemTime(1_000)
+        const log = [native(999, 'error', 'sync'), native(1_000, 'error', 'sync', 'first')]
+        const { read } = reader({ native: log, console: [] })
+        await expect(read({ after: 0 }).then((answer) => answer?.entries.map((entry) => entry.message))).resolves.toEqual(['sync 999'])
+        log.push(native(1_000, 'error', 'sync', 'second'))
+        vi.setSystemTime(1_001)
+        await expect(read({ after: 999 }).then((answer) => answer?.entries.map((entry) => entry.message))).resolves.toEqual(['first', 'second'])
+    })
+
+    it('leaves what is written during a slow read for the next call, so the cursor does not pass it', async () => {
+        vi.useFakeTimers({ toFake: ['Date'] })
+        vi.setSystemTime(100_000)
+        const logged: ConsoleLogEntry[] = []
+        const { read } = reader({
+            console: logged,
+            readNativeLog: async () => {
+                if (!logged.length) {
+                    // The read takes 1.2 seconds, in which the app logs twice.
+                    logged.push(consoleEntry(100_020, 'error', 'App', 'early'), consoleEntry(101_050, 'log', 'App', 'late'))
+                    vi.setSystemTime(101_200)
+                }
+                return []
+            },
+        })
+        const first = (await read({ after: 0 }))!
+        const second = (await read({ after: first.entries.at(-1)?.tsMs ?? 0 }))!
+        expect([...first.entries, ...second.entries].map((entry) => entry.message)).toEqual(['early', 'late'])
+    })
+
+    it('still returns console entries once the clock is set back past their times', async () => {
+        vi.useFakeTimers({ toFake: ['Date'] })
+        vi.setSystemTime(100_000)
+        consoleLog.append('log', 'App', 'before the set-back')
+        vi.setSystemTime(40_000)
+        consoleLog.append('error', 'App', 'after the set-back')
+        const { read } = reader({ native: [] })
+        const messages = async () => (await read())!.entries.map((entry) => entry.message)
+        expect(await messages()).toEqual(['before the set-back', 'after the set-back'])
+        consoleLog.clear()
+        consoleLog.append('error', 'App', 'after clearing')
+        expect(await messages()).toEqual(['after clearing'])
     })
 
     it('reads the live console log, which clearing empties, and no error log on the web build', async () => {

@@ -1980,6 +1980,10 @@ export const languageEnglish = {
     skipSavingAssetsOnWebSync: "Skip Saving Assets on Web Sync",
     applyAdditionalParamsToAll: "Apply Additional Parameters to All Models",
     risuNest: {
+        appMenu: {
+            refresh: 'Refresh',
+            exit: 'Exit',
+        },
         contentUpdate: {
             updateAction: 'Update from New Version',
             title: 'Update an Installed Character?',
@@ -3096,6 +3100,8 @@ export const languageEnglish = {
             codeAliasObjectAbsent: 'Files that are gone',
             codeAliasObjectMismatch: 'Files whose contents changed',
             codeRecordInvalid: 'Records in the wrong shape',
+            codeOwnerManifestTooLarge: 'Asset lists over 64 MiB',
+            codeOwnerManifestTooLargeHelp: 'These character or module asset lists exceed the 64 MiB limit for a RisuNest backup.',
             codeRecordOrphan: 'Records with no owner',
             codeObjectUnreferenced: 'Files nothing uses',
             codeUnclassified: 'Problems that could not be sorted',
@@ -3173,8 +3179,10 @@ export const languageEnglish = {
             localBackupRestored: 'Local backup restored.',
             sourcePreserved:
                 'The original database and files were saved. This source archive requires data repair before it can replace a library.',
+            sourceRequiresRepair: 'This data requires repair.',
+            ownerManifestTooLarge: 'A character or module asset list exceeds the 64 MiB limit for a RisuNest backup.',
             sourcePreservationConfirm:
-                'This data requires repair. A recovery backup may include account information. Save a recovery backup?',
+                'A recovery backup may include account information. Save a recovery backup?',
             originalDataAccountConfirm:
                 'The original database and files will be exported without changes and may include account information. Export original data?',
         
@@ -3422,6 +3430,9 @@ export const languageEnglish = {
                 "Uses a notification to help generation continue in the background. Android can still suspend or stop the app.",
             keepAliveWithoutNotification:
                 'While notifications are off, this works without showing a notification.',
+            keepRunning: 'Always keep app running',
+            keepRunningHelp:
+                'Keeps running in the background after you leave the app, showing a notification while it runs. It may use more battery. Android can still suspend or stop the app.',
             operatingSystem: 'Operating system',
             webView: 'WebView',
             refreshScreen: 'Refresh screen',
