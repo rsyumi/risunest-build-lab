@@ -243,8 +243,8 @@
     {
       "path": "benchmarks/ios/NativeUITests.swift",
       "mode": "100644",
-      "bytes": 64321,
-      "sha256": "5b8def1cc599b0f7497238a67e636b4c2579b62d7e7d3b910fce0b22fd45005d"
+      "bytes": 59474,
+      "sha256": "cf935db825848410e1f735b7d84401bccd6d906d2eddc8b838c1dc7c684cfda7"
     },
     {
       "path": "benchmarks/ios/buildTestLab.py",
@@ -289,16 +289,10 @@
       "sha256": "04877fa831e49c0373b6a92736e99964ad875d44ca1ff68daa31dcc11089cc43"
     },
     {
-      "path": "benchmarks/ios/keepAliveContract.ts",
-      "mode": "100644",
-      "bytes": 9350,
-      "sha256": "a8cbdaee31b16cccd07a8b254e4cbb9be257494bcc51cb6b1d52588a163aa04a"
-    },
-    {
       "path": "benchmarks/ios/main.ts",
       "mode": "100644",
-      "bytes": 18684,
-      "sha256": "5eac5742634e66c378723cc2cb68d5c6aaf4161e7f077241703a7bdb6d7c4c2c"
+      "bytes": 17460,
+      "sha256": "97b156994a36a1e32fc16316dd680c6268548cbcffdc1eded637f8cae6a046e5"
     },
     {
       "path": "benchmarks/ios/native/.gitignore",
@@ -331,12 +325,6 @@
       "sha256": "f25ef2296cdc2cf928b47bde1ff178a74cb47fb02f2682ef15fcc6abf112a941"
     },
     {
-      "path": "benchmarks/ios/native/src/keepalive.rs",
-      "mode": "100644",
-      "bytes": 5184,
-      "sha256": "88cc0be7564f5ab24c2037997d32e8e63637b5e90d04e5e475a36b854609d8c0"
-    },
-    {
       "path": "benchmarks/ios/native/src/legacy_restore_memory.rs",
       "mode": "100644",
       "bytes": 1782,
@@ -345,8 +333,8 @@
     {
       "path": "benchmarks/ios/native/src/lib.rs",
       "mode": "100644",
-      "bytes": 8866,
-      "sha256": "ffd7aade9aaa0f31e4e2fc741cbfce0e7ded47b75aee315b6b93e75e81b03c30"
+      "bytes": 8078,
+      "sha256": "57c618689584f4b7fabb150460633167e2b0d0748fdd4b211ad7bb16fcc3a072"
     },
     {
       "path": "benchmarks/ios/native/src/network_probe.rs",
@@ -2463,8 +2451,8 @@
     {
       "path": "crates/tauri-plugin-ios-native/ios/Sources/BackgroundAudioHold.swift",
       "mode": "100644",
-      "bytes": 5266,
-      "sha256": "4f6aacedb1798e6e46211931f77e483da5cef4426d2f3de506580973d4f6cf6b"
+      "bytes": 5943,
+      "sha256": "dc53827f4b3874e5ce2895f0bdb979569faf341286a4cd02f3ab64f884c41cc3"
     },
     {
       "path": "crates/tauri-plugin-ios-native/ios/Sources/IosNativePlugin.swift",
@@ -13833,8 +13821,8 @@
     {
       "path": "src/ts/iosPageAudio.test.ts",
       "mode": "100644",
-      "bytes": 1489,
-      "sha256": "1c671e66517e25f75642d10109e398a7c34e0215e308ebf5a44d0fe5cd3bdb84"
+      "bytes": 2532,
+      "sha256": "57eed9cacdf3a8a00007e266308d2f01ccf66652e2e493e5e4d267330311db32"
     },
     {
       "path": "src/ts/iosPageAudio.testSupport.ts",
@@ -13845,8 +13833,8 @@
     {
       "path": "src/ts/iosPageAudio.ts",
       "mode": "100644",
-      "bytes": 2066,
-      "sha256": "27766be64bf7d3a8ad1704f26879632bb296e75f15b3fa0f1e27e6c90bd93b59"
+      "bytes": 2484,
+      "sha256": "f1bb03b14b5106cb39e3f4202533b801e916eb11ade0b20a61a1fbc84d15be77"
     },
     {
       "path": "src/ts/iosScreenshotArchiveWriter.test.ts",
@@ -13977,8 +13965,8 @@
     {
       "path": "src/ts/mobileBackgroundTask.test.ts",
       "mode": "100644",
-      "bytes": 23344,
-      "sha256": "2a1422d8ce1c0eb9b03a86a5903cf6171600b6f22cc939aad66968c5cdd02f8a"
+      "bytes": 23873,
+      "sha256": "7404970d05d049fdebf304e1f2080459fa41b49ebe46065b8a081ad5946d0a83"
     },
     {
       "path": "src/ts/mobileBackgroundTask.testSupport.ts",

@@ -112,33 +112,6 @@ async function main() {
     await showNativeHarness();
   }
   await initializeIOSNative();
-  const keepAlive = /^keepalive-([a-z-]+)$/.exec(phase);
-  if (keepAlive) {
-    const { KEEP_ALIVE_ARMS, keepAliveContract } = await import("./keepAliveContract");
-    // The product loads the device settings at startup, before any task can begin.
-    await (await import("../../src/ts/storage/deviceMarkers")).initializeDeviceMarkers();
-    const arm = keepAlive[1] as keyof typeof KEEP_ALIVE_ARMS;
-    check(arm in KEEP_ALIVE_ARMS, "known keep-alive arm");
-    if (KEEP_ALIVE_ARMS[arm].free) {
-      // A home-screen launch the harness does not hold; never start from a background launch.
-      while (document.visibilityState !== "visible") await pause(250);
-    } else {
-      await userStart("Start keepalive work");
-    }
-    const result = await keepAliveContract(
-      arm,
-      (text) => {
-        document.getElementById("status")!.textContent = text;
-      },
-      (sample) => report("keepalive-progress", sample),
-    );
-    await report("keepalive", result);
-    const measured = document.createElement("pre");
-    measured.textContent = "keepalive-result:" + JSON.stringify(result);
-    document.getElementById("benchmark")!.append(measured);
-    await report("complete", { passed: true });
-    return;
-  }
   const generationReloadKey = "ios-synthetic-generation-reload";
   const obsoleteId = sessionStorage.getItem(generationReloadKey);
   if (phase === "contracts" && obsoleteId !== null) {
