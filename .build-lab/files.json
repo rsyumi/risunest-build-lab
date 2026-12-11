@@ -243,8 +243,8 @@
     {
       "path": "benchmarks/ios/NativeUITests.swift",
       "mode": "100644",
-      "bytes": 64321,
-      "sha256": "5b8def1cc599b0f7497238a67e636b4c2579b62d7e7d3b910fce0b22fd45005d"
+      "bytes": 59474,
+      "sha256": "cf935db825848410e1f735b7d84401bccd6d906d2eddc8b838c1dc7c684cfda7"
     },
     {
       "path": "benchmarks/ios/buildTestLab.py",
@@ -289,16 +289,10 @@
       "sha256": "04877fa831e49c0373b6a92736e99964ad875d44ca1ff68daa31dcc11089cc43"
     },
     {
-      "path": "benchmarks/ios/keepAliveContract.ts",
-      "mode": "100644",
-      "bytes": 10720,
-      "sha256": "36c12fc5f0db305a2c75bbaeadbeb24443f01cc6caf9d4cf4ecb853f1f75f075"
-    },
-    {
       "path": "benchmarks/ios/main.ts",
       "mode": "100644",
-      "bytes": 18965,
-      "sha256": "52c164fb807161369a106d27369f4486d1cfc3fedb1c4ee57ac0f665f8c6a98e"
+      "bytes": 17655,
+      "sha256": "edacb1d9490e039eac95c94dcc54e66c6e90f9e8c0dd81914eef597d71c09f92"
     },
     {
       "path": "benchmarks/ios/native/.gitignore",
@@ -331,12 +325,6 @@
       "sha256": "f25ef2296cdc2cf928b47bde1ff178a74cb47fb02f2682ef15fcc6abf112a941"
     },
     {
-      "path": "benchmarks/ios/native/src/keepalive.rs",
-      "mode": "100644",
-      "bytes": 5184,
-      "sha256": "88cc0be7564f5ab24c2037997d32e8e63637b5e90d04e5e475a36b854609d8c0"
-    },
-    {
       "path": "benchmarks/ios/native/src/legacy_restore_memory.rs",
       "mode": "100644",
       "bytes": 1782,
@@ -345,8 +333,8 @@
     {
       "path": "benchmarks/ios/native/src/lib.rs",
       "mode": "100644",
-      "bytes": 8866,
-      "sha256": "ffd7aade9aaa0f31e4e2fc741cbfce0e7ded47b75aee315b6b93e75e81b03c30"
+      "bytes": 8078,
+      "sha256": "57c618689584f4b7fabb150460633167e2b0d0748fdd4b211ad7bb16fcc3a072"
     },
     {
       "path": "benchmarks/ios/native/src/network_probe.rs",
@@ -9405,8 +9393,8 @@
     {
       "path": "src/lang/en.ts",
       "mode": "100644",
-      "bytes": 228576,
-      "sha256": "73d2ab6f1749cc07021eb89727c68a2b6dff0c78905d7fd851f8c46797d0ce4b"
+      "bytes": 228570,
+      "sha256": "210e5b277c17f01792cb92fdc175ea5a20e6479501518e3407acd48c74b025bf"
     },
     {
       "path": "src/lang/es.ts",
@@ -9423,8 +9411,8 @@
     {
       "path": "src/lang/ko.ts",
       "mode": "100644",
-      "bytes": 258887,
-      "sha256": "d126349204fa26ae9a70942167b15ad06dc336dfb8e1f53c446c5d296cee7337"
+      "bytes": 258876,
+      "sha256": "b2ded9a146857dfb824740b1e4a8226ed808c672ca2b4795116794b5fc84840f"
     },
     {
       "path": "src/lang/translations.test.ts",
