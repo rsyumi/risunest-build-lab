@@ -2469,8 +2469,8 @@
     {
       "path": "crates/tauri-plugin-ios-native/ios/Sources/IosNativePlugin.swift",
       "mode": "100644",
-      "bytes": 46678,
-      "sha256": "7722779e4b7c93d124420aafaa58676d8de8b3758430c1b3c6dfad3e10d84fda"
+      "bytes": 47068,
+      "sha256": "1ce11af24c81246b0009ac663da5c798fc81e01cfa557a8965994837cdd73932"
     },
     {
       "path": "crates/tauri-plugin-ios-native/ios/Sources/NativeFileState.swift",
