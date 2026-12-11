@@ -23,6 +23,8 @@ export const KEEP_ALIVE_ARMS = {
   "free-deferred-cold": { keepAlive: true, idleTimeoutMs: 60_000, free: true, deferred: "cold" },
   // The same, with the page audio already running before the departure.
   "free-deferred-warm": { keepAlive: true, idleTimeoutMs: 60_000, free: true, deferred: "warm" },
+  // A kept response runs beside the routine work and ends about 35 s into the departure.
+  "free-deferred-after-response": { keepAlive: true, idleTimeoutMs: 60_000, free: true, deferred: "after-response" },
   // Stays on screen: continued processing with progress that stops at the last stage.
   "foreground-stall": { keepAlive: false, idleTimeoutMs: 0, free: false },
 } as const;
@@ -31,7 +33,7 @@ type ArmOptions = {
   idleTimeoutMs: number;
   free: boolean;
   streamSeconds?: number;
-  deferred?: "cold" | "warm";
+  deferred?: "cold" | "warm" | "after-response";
 };
 
 /** The product generation lease, or a deferred hold behind the same shape. */
@@ -98,6 +100,8 @@ export async function keepAliveContract(
     seconds: options.streamSeconds ?? STREAM_SECONDS,
   });
   const releaseWarm = options.deferred === "warm" ? holdPageAudio() : undefined;
+  const response = options.deferred === "after-response" ? await beginIOSGeneration() : undefined;
+  let responseEndedAt: number | null = null;
   const lease = await beginLease(options);
   const leaseStartedAt = performance.now();
   const initialState = await getIOSNativeState();
@@ -110,6 +114,8 @@ export async function keepAliveContract(
     else if (hiddenAt !== null) visibleAgainAt ??= since();
   };
   document.addEventListener("visibilitychange", onVisibility);
+  if (response)
+    setTimeout(() => void response.dispose(true).then(() => { responseEndedAt = since(); }), 60_000);
 
   let characters = 0;
   const stream = {
@@ -195,6 +201,7 @@ export async function keepAliveContract(
   const abortReason = lease.signal?.aborted ? String((lease.signal.reason as Error)?.name ?? lease.signal.reason) : null;
   await lease.dispose(true);
   releaseWarm?.();
+  await response?.dispose(true);
   pageAudio.restore();
   const nativeTicks = await invoke("ios_bench_keepalive_take");
   await Promise.race([streamTask, pause(1_000)]);
@@ -203,6 +210,7 @@ export async function keepAliveContract(
     options,
     hiddenAt,
     visibleAgainAt,
+    responseEndedAt,
     expired,
     abortReason,
     js: ticks,
