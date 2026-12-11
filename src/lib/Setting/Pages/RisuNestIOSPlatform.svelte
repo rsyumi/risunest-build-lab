@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount } from "svelte";
+  import { onDestroy, onMount } from "svelte";
   import { language } from "src/lang";
   import { alertError } from "src/ts/alert";
   import { getDetailedOSLabel } from "src/ts/platform";
@@ -11,6 +11,12 @@
   import SettingGroup from "../RisuNest/SettingGroup.svelte";
   import SettingRow from "../RisuNest/SettingRow.svelte";
   import SettingButton from "../RisuNest/SettingButton.svelte";
+  import SettingToggle from "../RisuNest/SettingToggle.svelte";
+  import {
+    getDeviceSettings,
+    subscribeDeviceSettings,
+    updateDeviceSettings,
+  } from "src/ts/storage/deviceSettings";
   import WebViewRefreshButton from "../RisuNest/WebViewRefreshButton.svelte";
 
   let notifications = $state<boolean | null>(null);
@@ -18,6 +24,24 @@
   let undetermined = $state(false);
   let requesting = $state(false);
   let os = $state("");
+  let keepAlive = $state(getDeviceSettings().iosKeepAliveDuringTasks);
+  let keepRunning = $state(getDeviceSettings().iosKeepRunningInBackground);
+  onDestroy(
+    subscribeDeviceSettings((settings) => {
+      keepAlive = settings.iosKeepAliveDuringTasks;
+      keepRunning = settings.iosKeepRunningInBackground;
+    }),
+  );
+  function setKeepAlive(next: boolean) {
+    if (next === keepAlive) return;
+    keepAlive = next;
+    updateDeviceSettings({ iosKeepAliveDuringTasks: next });
+  }
+  function setKeepRunning(next: boolean) {
+    if (next === keepRunning) return;
+    keepRunning = next;
+    updateDeviceSettings({ iosKeepRunningInBackground: next });
+  }
   async function refresh() {
     try {
       const native = await getIOSNativeState();
@@ -94,6 +118,28 @@
     label={language.risuNest.platform.iosBackgroundLabel}
     help={language.risuNest.platform.iosBackgroundHelp}
   />
+  <SettingRow
+    inline
+    label={language.risuNest.platform.iosKeepAlive}
+    help={language.risuNest.platform.iosKeepAliveHelp}
+  >
+    <SettingToggle
+      checked={keepAlive}
+      onchange={setKeepAlive}
+      label={language.risuNest.platform.iosKeepAlive}
+    />
+  </SettingRow>
+  <SettingRow
+    inline
+    label={language.risuNest.platform.keepRunning}
+    help={language.risuNest.platform.iosKeepRunningHelp}
+  >
+    <SettingToggle
+      checked={keepRunning}
+      onchange={setKeepRunning}
+      label={language.risuNest.platform.keepRunning}
+    />
+  </SettingRow>
   {#if os}
     <dl
       data-platform-info

@@ -25,7 +25,9 @@ vi.mock('src/ts/alert', () => ({ alertError: vi.fn() }) satisfies Partial<typeof
 vi.mock('src/ts/platform', async () =>
     (await import('src/ts/platform.testSupport')).platformModule({ runtime: 'tauri', os: 'ios' }))
 
+import { tick } from 'svelte'
 import { language } from 'src/lang'
+import { getDeviceSettings, updateDeviceSettings } from 'src/ts/storage/deviceSettings'
 import RisuNestIOSPlatform from './RisuNestIOSPlatform.svelte'
 
 const commands = () => native.invoke.mock.calls.map(([command]) => command)
@@ -81,5 +83,28 @@ describe('RisuNest iOS platform settings', () => {
         notificationButton(target).click()
         await vi.waitFor(() => expect(commands()).toContain('plugin:ios-native|open_settings'))
         expect(commands()).not.toContain('plugin:ios-native|request_notifications')
+    })
+
+    it('stores the keep-alive switches, task one on and always one off at first, and follows changes made elsewhere', async () => {
+        updateDeviceSettings({ iosKeepAliveDuringTasks: true, iosKeepRunningInBackground: false })
+        const target = await mountPlatform(2)
+        const toggle = (label: string) => [...target.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')]
+            .find(input => input.closest('label')?.textContent?.trim() === label)!
+        const tasks = toggle(language.risuNest.platform.iosKeepAlive)
+        const always = toggle(language.risuNest.platform.keepRunning)
+        expect(target.textContent).toContain(language.risuNest.platform.iosKeepRunningHelp)
+        expect(tasks.checked).toBe(true)
+        expect(always.checked).toBe(false)
+
+        tasks.click()
+        always.click()
+        await tick()
+        expect(getDeviceSettings()).toMatchObject({ iosKeepAliveDuringTasks: false, iosKeepRunningInBackground: true })
+
+        // A restore or another screen changing the setting shows here.
+        updateDeviceSettings({ iosKeepAliveDuringTasks: true, iosKeepRunningInBackground: false })
+        await tick()
+        expect(tasks.checked).toBe(true)
+        expect(always.checked).toBe(false)
     })
 })
