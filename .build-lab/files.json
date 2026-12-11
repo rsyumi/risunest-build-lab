@@ -243,8 +243,8 @@
     {
       "path": "benchmarks/ios/NativeUITests.swift",
       "mode": "100644",
-      "bytes": 61874,
-      "sha256": "4ca491a1b921c4a5de52320b27a83a23f2a12de7b7842e95e786373692ffc961"
+      "bytes": 62234,
+      "sha256": "550cfa9b00a0c58a4737ecd3595fd27e92ba3d81762d55e962fde8932a8bb3b6"
     },
     {
       "path": "benchmarks/ios/buildTestLab.py",
@@ -363,8 +363,8 @@
     {
       "path": "benchmarks/ios/productContracts.ts",
       "mode": "100644",
-      "bytes": 8800,
-      "sha256": "57ea6bd7a9154f02aabd21756969c855f31775465c67f938e8c40960023cd137"
+      "bytes": 9905,
+      "sha256": "f8f7b16d741f62d668c1be5b26932ca44bcf054c8ddca62325754f864336571d"
     },
     {
       "path": "benchmarks/ios/runtimeContracts.ts",
