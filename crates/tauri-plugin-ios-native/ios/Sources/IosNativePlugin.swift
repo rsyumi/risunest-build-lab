@@ -7,7 +7,9 @@ import WebKit
 import BackgroundTasks
 
 private struct EndArgs: Decodable { let id: String; let success: Bool? }
-private struct BeginArgs: Decodable { let kind: String?; let continued: Bool? }
+private struct BeginArgs: Decodable { let kind: String?; let continued: Bool?; let keepAlive: Bool? }
+private struct KeepRunningArgs: Decodable { let enabled: Bool }
+private struct LiveActivityArgs: Decodable { let enabled: Bool }
 private struct ProgressArgs: Decodable { let id: String; let completed: Int64; let total: Int64? }
 private struct TaskProgress { let completed: Int64; let total: Int64 }
 private struct OpenedArgs: Decodable { let urls: [String] }
@@ -33,11 +35,12 @@ final class IosNativePlugin: Plugin, UIDocumentPickerDelegate, ASWebAuthenticati
     private weak var webView: WKWebView?
     private let appLock = AppLockCoordinator()
     private var tasks: [String: UIBackgroundTaskIdentifier] = [:]
+    // Work that keeps the app running after its UIKit assertion runs out.
+    private let backgroundAudio = BackgroundAudioHold()
+    // Holds the audio while the always-keep-running setting is on; it is not a task.
+    private static let keepRunningOwner = "keep-running"
     private var expired = Set<String>()
     private var observers: [NSObjectProtocol] = []
-    /// The local save the latest departure from the screen began.
-    private var departureSave: String?
-    private var leaving = false
     private let fileQueue = DispatchQueue(label: "io.github.rsyumi.risunest.files", qos: .userInitiated)
     private var stagingSweepStarted = false
     private var openedFiles: [[String: String]] = []
@@ -61,6 +64,13 @@ final class IosNativePlugin: Plugin, UIDocumentPickerDelegate, ASWebAuthenticati
     // User actions that asked for continued processing, oldest first, with their subtitles.
     private var continuedCandidates: [(id: String, label: String)] = []
     private var progress: [String: TaskProgress] = [:]
+    private var kinds: [String: String] = [:]
+    private var startedAt: [String: Date] = [:]
+    // When the app last left the screen, while it stays away.
+    private var leftAt: Date?
+    // A LiveActivityPresenter, which needs iOS 16.2.
+    private var liveActivityPresenter: AnyObject?
+    private var korean: Bool { Locale.preferredLanguages.first?.hasPrefix("ko") == true }
     private var continuedRegistered = false
     private var continuedErrorCode: Int?
     private var authenticationSession: ASWebAuthenticationSession?
@@ -83,6 +93,18 @@ final class IosNativePlugin: Plugin, UIDocumentPickerDelegate, ASWebAuthenticati
             return self.pickerCall != nil || self.authenticationSession != nil
         }
         appLock.load(webview)
+        if #available(iOS 16.2, *), liveActivityPresenter == nil { liveActivityPresenter = LiveActivityPresenter() }
+        backgroundAudio.onStopped = { [weak self] in self?.updateLiveActivity() }
+        backgroundAudio.onPageSilent = { [weak self] ids in
+            guard let self = self else { return }
+            for id in ids where id != Self.keepRunningOwner {
+                self.kinds.removeValue(forKey: id)
+                self.startedAt.removeValue(forKey: id)
+                self.expired.insert(id)
+                if let task = self.tasks.removeValue(forKey: id) { UIApplication.shared.endBackgroundTask(task) }
+                self.emit("expired", id: id)
+            }
+        }
         #if compiler(>=6.2)
         if #available(iOS 26.0, *) {
             continuedRegistered = BGTaskScheduler.shared.register(forTaskWithIdentifier: taskIdentifier, using: .main) { [weak self] task in
@@ -97,9 +119,11 @@ final class IosNativePlugin: Plugin, UIDocumentPickerDelegate, ASWebAuthenticati
                         guard let self = self, let task = task,
                               let id = self.continued.first(where: { $0.value === task })?.key,
                               let current = self.continued.removeValue(forKey: id) else { return }
-                        self.expired.insert(id)
-                        if let assertion = self.tasks.removeValue(forKey: id) { UIApplication.shared.endBackgroundTask(assertion) }
-                        self.emit("expired", id: id)
+                        if !self.backgroundAudio.holds(id) {
+                            self.expired.insert(id)
+                            if let assertion = self.tasks.removeValue(forKey: id) { UIApplication.shared.endBackgroundTask(assertion) }
+                            self.emit("expired", id: id)
+                        }
                         current.setTaskCompleted(success: false)
                     }
                 }
@@ -117,6 +141,14 @@ final class IosNativePlugin: Plugin, UIDocumentPickerDelegate, ASWebAuthenticati
             observers.append(NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
                 guard let self = self else { return }
                 if event == "background" {
+                    self.leftAt = Date()
+                    self.updateLiveActivity()
+                } else if event == "active" {
+                    self.leftAt = nil
+                    if #available(iOS 16.2, *) { (self.liveActivityPresenter as? LiveActivityPresenter)?.returned() }
+                    self.updateLiveActivity()
+                }
+                if event == "background" {
                     let id = UUID().uuidString
                     let task = UIApplication.shared.beginBackgroundTask(withName: "RisuNest local save") { [weak self] in
                         guard let self = self, let task = self.tasks.removeValue(forKey: id) else { return }
@@ -126,7 +158,6 @@ final class IosNativePlugin: Plugin, UIDocumentPickerDelegate, ASWebAuthenticati
                         UIApplication.shared.endBackgroundTask(task)
                     }
                     if task != .invalid { self.tasks[id] = task }
-                    self.departureSave = task == .invalid ? nil : id
                     self.emit(event, id: task == .invalid ? "" : id)
                 } else { self.emit(event) }
             })
@@ -141,16 +172,21 @@ final class IosNativePlugin: Plugin, UIDocumentPickerDelegate, ASWebAuthenticati
     @objc func state(_ invoke: Invoke) {
         UNUserNotificationCenter.current().getNotificationSettings { settings in
             DispatchQueue.main.async {
+                self.backgroundAudio.pageContacted()
                 invoke.resolve([
                     "notifications": settings.authorizationStatus == .authorized || settings.authorizationStatus == .provisional,
                     "notificationStatus": settings.authorizationStatus.rawValue,
-                    "activeTasks": Array(Set(self.tasks.keys).union(self.continued.keys)),
+                    "activeTasks": Array(Set(self.tasks.keys).union(self.continued.keys)
+                        .union(self.backgroundAudio.ownerIds.subtracting([Self.keepRunningOwner]))),
+                    "backgroundAudio": !self.backgroundAudio.ownerIds.isEmpty,
                     "expiredTasks": Array(self.expired),
                     "foreground": UIApplication.shared.applicationState == .active,
                     "backgroundMode": !self.continued.isEmpty || self.continuedPending != nil ? "continued" : "limited",
                     "continuedRegistered": self.continuedRegistered,
                     "continuedErrorCode": self.continuedErrorCode.map { $0 as Any } ?? NSNull(),
                     "backgroundRefreshStatus": UIApplication.shared.backgroundRefreshStatus.rawValue,
+                    "liveActivitiesAvailable": self.liveActivitiesAvailable,
+                    "liveActivitiesEnabled": self.liveActivitiesEnabled,
                 ])
             }
         }
@@ -159,26 +195,18 @@ final class IosNativePlugin: Plugin, UIDocumentPickerDelegate, ASWebAuthenticati
     @objc func begin(_ invoke: Invoke) throws {
         let args = try invoke.parseArgs(BeginArgs.self)
         let kind = args.kind ?? "generation"
-        let korean = Locale.preferredLanguages.first?.hasPrefix("ko") == true
-        let labels = [
-            "generation": korean ? "응답 생성 중" : "Generating a response",
-            "backup": korean ? "백업 중" : "Backing up",
-            "restore": korean ? "복원 중" : "Restoring",
-            "sync": korean ? "동기화 중" : "Syncing",
-            "import": korean ? "가져오는 중" : "Importing",
-            "export": korean ? "내보내는 중" : "Exporting",
-            "maintenance": korean ? "정리 중" : "Cleaning up",
-        ]
-        guard let label = labels[kind] else { invoke.reject("Invalid background task kind"); return }
+        guard let label = BackgroundWorkText.label(kind, korean: korean) else { invoke.reject("Invalid background task kind"); return }
         DispatchQueue.main.async {
             let id = UUID().uuidString
-            guard UIApplication.shared.applicationState == .active else {
+            // Away from the screen only the audio can keep new work running.
+            let away = UIApplication.shared.applicationState != .active
+            guard !away || args.keepAlive == true else {
                 invoke.resolve(["id": NSNull(), "mode": "unavailable"])
                 return
             }
             let task = UIApplication.shared.beginBackgroundTask(withName: "RisuNest \(kind)") { [weak self] in
                 guard let self = self, let task = self.tasks.removeValue(forKey: id) else { return }
-                if self.continued[id] != nil {
+                if self.continued[id] != nil || self.backgroundAudio.holds(id) {
                     UIApplication.shared.endBackgroundTask(task)
                     return
                 }
@@ -192,11 +220,23 @@ final class IosNativePlugin: Plugin, UIDocumentPickerDelegate, ASWebAuthenticati
                 return
             }
             self.tasks[id] = task
+            self.backgroundAudio.pageContacted()
+            let audioHeld = args.keepAlive == true && self.backgroundAudio.acquire(id)
+            if away && !audioHeld {
+                self.tasks.removeValue(forKey: id)
+                UIApplication.shared.endBackgroundTask(task)
+                invoke.resolve(["id": NSNull(), "mode": "unavailable"])
+                return
+            }
             self.progress[id] = TaskProgress(completed: 0, total: kind == "generation" ? 3 : 0)
+            self.kinds[id] = kind
+            self.startedAt[id] = Date()
+            if audioHeld { self.updateLiveActivity() }
             self.continuedErrorCode = nil
             var mode = "limited"
             #if compiler(>=6.2)
-            if #available(iOS 26.0, *), args.continued == true, self.continuedRegistered {
+            // Work the audio keeps running needs no continued processing, whose progress stops while the page is suspended.
+            if #available(iOS 26.0, *), args.continued == true, !audioHeld, self.continuedRegistered {
                 self.continuedCandidates.append((id: id, label: label))
                 if self.continued.isEmpty, self.continuedPending == nil {
                     let request = BGContinuedProcessingTaskRequest(identifier: self.taskIdentifier, title: "RisuNest", subtitle: label)
@@ -213,7 +253,7 @@ final class IosNativePlugin: Plugin, UIDocumentPickerDelegate, ASWebAuthenticati
                 }
             }
             #endif
-            invoke.resolve(["id": id, "mode": mode])
+            invoke.resolve(["id": id, "mode": mode, "keepAlive": audioHeld])
         }
     }
 
@@ -224,9 +264,29 @@ final class IosNativePlugin: Plugin, UIDocumentPickerDelegate, ASWebAuthenticati
                 UIApplication.shared.endBackgroundTask(task)
             }
             self.releaseContinued(args.id, success: args.success == true)
+            self.backgroundAudio.release(args.id)
             self.progress.removeValue(forKey: args.id)
+            self.kinds.removeValue(forKey: args.id)
+            self.startedAt.removeValue(forKey: args.id)
             self.expired.remove(args.id)
+            self.updateLiveActivity()
             invoke.resolve()
+        }
+    }
+
+    /// Keeps the app running whenever it leaves the screen, until turned off. The page asks on screen only,
+    /// because its own audio, which this needs, cannot start while hidden.
+    @objc func keepRunning(_ invoke: Invoke) throws {
+        let args = try invoke.parseArgs(KeepRunningArgs.self)
+        DispatchQueue.main.async {
+            self.backgroundAudio.pageContacted()
+            if args.enabled {
+                _ = self.backgroundAudio.acquire(Self.keepRunningOwner)
+            } else {
+                self.backgroundAudio.release(Self.keepRunningOwner)
+            }
+            self.updateLiveActivity()
+            invoke.resolve(["keepRunning": self.backgroundAudio.holds(Self.keepRunningOwner)])
         }
     }
 
@@ -275,10 +335,50 @@ final class IosNativePlugin: Plugin, UIDocumentPickerDelegate, ASWebAuthenticati
             self.continued.removeAll()
             self.continuedPending = nil
             self.continuedCandidates.removeAll()
+            self.backgroundAudio.releaseAll()
             self.progress.removeAll()
+            self.kinds.removeAll()
+            self.startedAt.removeAll()
             self.expired.removeAll()
+            self.updateLiveActivity()
             invoke.resolve()
         }
+    }
+
+    /// The device setting for the Live Activity, which the page reports at startup and on every change.
+    @objc func liveActivity(_ invoke: Invoke) throws {
+        let args = try invoke.parseArgs(LiveActivityArgs.self)
+        DispatchQueue.main.async {
+            if #available(iOS 16.2, *) { (self.liveActivityPresenter as? LiveActivityPresenter)?.enabled = args.enabled }
+            self.updateLiveActivity()
+            invoke.resolve()
+        }
+    }
+
+    private var liveActivitiesAvailable: Bool {
+        if #available(iOS 16.2, *) { return LiveActivityPresenter.available }
+        return false
+    }
+
+    private var liveActivitiesEnabled: Bool {
+        if #available(iOS 16.2, *), let presenter = liveActivityPresenter as? LiveActivityPresenter { return presenter.systemEnabled }
+        return false
+    }
+
+    /// Describes the work the background audio keeps running. While the loop plays on for work that just ended,
+    /// the activity stays as it was until the loop stops.
+    private func updateLiveActivity() {
+        guard #available(iOS 16.2, *), let presenter = liveActivityPresenter as? LiveActivityPresenter else { return }
+        let owners = backgroundAudio.ownerIds
+        guard backgroundAudio.isHolding else { return presenter.show(nil, korean: korean) }
+        guard !owners.isEmpty else { return }
+        let work = owners.subtracting([Self.keepRunningOwner]).compactMap { id -> BackgroundWork? in
+            guard let kind = kinds[id] else { return nil }
+            let reported = progress[id].flatMap { $0.total == 100 ? Int($0.completed) : nil }
+            return BackgroundWork(kind: kind, startedAt: startedAt[id] ?? Date(), percent: kind == "generation" ? nil : reported)
+        }
+        let text = BackgroundWorkText.liveActivity(work: work, keepRunning: owners.contains(Self.keepRunningOwner), leftAt: leftAt, korean: korean)
+        presenter.show(text, korean: korean)
     }
 
     @objc func generationProgress(_ invoke: Invoke) throws {
@@ -288,7 +388,8 @@ final class IosNativePlugin: Plugin, UIDocumentPickerDelegate, ASWebAuthenticati
             invoke.reject("Invalid background progress"); return
         }
         DispatchQueue.main.async {
-            if self.tasks[args.id] != nil || self.continued[args.id] != nil {
+            self.backgroundAudio.pageContacted()
+            if self.tasks[args.id] != nil || self.continued[args.id] != nil || self.backgroundAudio.holds(args.id) {
                 let completed = args.total == nil ? max(self.progress[args.id]?.completed ?? 0, args.completed) : args.completed
                 self.progress[args.id] = TaskProgress(completed: completed, total: total)
                 #if compiler(>=6.2)
@@ -297,6 +398,7 @@ final class IosNativePlugin: Plugin, UIDocumentPickerDelegate, ASWebAuthenticati
                     task.progress.completedUnitCount = completed
                 }
                 #endif
+                if self.backgroundAudio.holds(args.id) { self.updateLiveActivity() }
             }
             invoke.resolve()
         }
@@ -365,31 +467,6 @@ final class IosNativePlugin: Plugin, UIDocumentPickerDelegate, ASWebAuthenticati
         let request = UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil)
         UNUserNotificationCenter.current().add(request) { error in
             if let error = error { invoke.reject(error.localizedDescription) } else { invoke.resolve() }
-        }
-    }
-
-    /// Returns to the Home Screen and ends the process once the app is in the background.
-    @objc func leaveApp(_ invoke: Invoke) {
-        invoke.resolve()
-        DispatchQueue.main.async {
-            guard !self.leaving else { return }
-            self.leaving = true
-            self.departureSave = nil
-            let application = UIApplication.shared
-            // Private, undocumented: animates back to the Home Screen as the Home gesture does.
-            let suspend = NSSelectorFromString("suspend")
-            if application.responds(to: suspend) { application.perform(suspend) }
-            var schedule = AppLeaveSchedule(requestedAt: ProcessInfo.processInfo.systemUptime)
-            func check() {
-                let saving = self.departureSave.map { self.tasks[$0] != nil } ?? false
-                if schedule.shouldExit(now: ProcessInfo.processInfo.systemUptime,
-                                       inBackground: application.applicationState == .background,
-                                       saving: saving) {
-                    Darwin.exit(0)
-                }
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.1, execute: check)
-            }
-            check()
         }
     }
 

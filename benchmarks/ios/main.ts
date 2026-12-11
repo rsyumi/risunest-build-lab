@@ -100,7 +100,6 @@ async function main() {
     phase !== "app-restart" &&
     phase !== "onboarding" &&
     phase !== "settings" &&
-    phase !== "sidebar-exit" &&
     phase !== "sync" &&
     phase !== "sync-restart" &&
     phase !== "sync-publish" &&
@@ -185,11 +184,6 @@ async function main() {
   if (phase === "settings") {
     const { productSettings } = await import("./productContracts");
     await report(phase, await productSettings());
-    return;
-  }
-  if (phase === "sidebar-exit") {
-    const { productSidebarExit } = await import("./productContracts");
-    await report(phase, await productSidebarExit());
     return;
   }
   if (phase === "ui" || phase === "general-files") {
