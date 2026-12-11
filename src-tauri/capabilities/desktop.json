@@ -9,7 +9,6 @@
     "linux"
   ],
   "permissions": [
-    "core:window:allow-close",
     "core:window:allow-destroy",
     "process:default",
     "shell:default",

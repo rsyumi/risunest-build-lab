@@ -3,6 +3,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use tauri::Manager;
 mod network_probe;
 mod legacy_restore_memory;
+mod keepalive;
 
 #[tauri::command]
 async fn ios_bench_network_probe() -> Result<serde_json::Value, &'static str> {
@@ -47,7 +48,10 @@ async fn ios_bench_authenticate(
 
 #[tauri::command]
 fn ios_bench_phase() -> String {
-    std::env::var("RISUNEST_IOS_PHASE").expect("verification phase")
+    std::env::var("RISUNEST_IOS_PHASE")
+        .ok()
+        .or_else(keepalive::pushed_phase)
+        .expect("verification phase")
 }
 
 #[tauri::command]
@@ -141,7 +145,9 @@ fn benchmark_handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Send
         ios_bench_sync_input,
         ios_bench_external_input,
         ios_bench_network_probe,
-        ios_bench_authenticate
+        ios_bench_authenticate,
+        keepalive::ios_bench_keepalive_start,
+        keepalive::ios_bench_keepalive_take
     ]
 }
 
@@ -159,13 +165,22 @@ fn ios_bench_report(
         .append(true)
         .open(path)
         .map_err(|e| e.to_string())?;
-    writeln!(
-        file,
-        "{}",
-        serde_json::json!({ "stage": stage, "result": result })
-    )
-    .map_err(|e| e.to_string())?;
-    file.sync_all().map_err(|e| e.to_string())
+    let line = serde_json::json!({ "stage": stage, "result": result });
+    writeln!(file, "{}", line).map_err(|e| e.to_string())?;
+    file.sync_all().map_err(|e| e.to_string())?;
+    // Device Run returns files from Documents only.
+    if ios_bench_phase().starts_with("keepalive-") {
+        let documents = app.path().document_dir().map_err(|e| e.to_string())?.join("keepalive");
+        std::fs::create_dir_all(&documents).map_err(|e| e.to_string())?;
+        let mut copy = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(documents.join(format!("{}.jsonl", ios_bench_phase())))
+            .map_err(|e| e.to_string())?;
+        writeln!(copy, "{}", line).map_err(|e| e.to_string())?;
+        copy.sync_all().map_err(|e| e.to_string())?;
+    }
+    Ok(())
 }
 
 /// The generated benchmark main.mm calls this symbol, never the product entry.
