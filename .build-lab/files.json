@@ -243,8 +243,8 @@
     {
       "path": "benchmarks/ios/NativeUITests.swift",
       "mode": "100644",
-      "bytes": 59474,
-      "sha256": "cf935db825848410e1f735b7d84401bccd6d906d2eddc8b838c1dc7c684cfda7"
+      "bytes": 64321,
+      "sha256": "5b8def1cc599b0f7497238a67e636b4c2579b62d7e7d3b910fce0b22fd45005d"
     },
     {
       "path": "benchmarks/ios/buildTestLab.py",
@@ -289,10 +289,16 @@
       "sha256": "04877fa831e49c0373b6a92736e99964ad875d44ca1ff68daa31dcc11089cc43"
     },
     {
+      "path": "benchmarks/ios/keepAliveContract.ts",
+      "mode": "100644",
+      "bytes": 17927,
+      "sha256": "ae9e167dcad5f4284c696e9dc8d01202a2fac9776c91decaed2f214fcd388fa0"
+    },
+    {
       "path": "benchmarks/ios/main.ts",
       "mode": "100644",
-      "bytes": 17460,
-      "sha256": "97b156994a36a1e32fc16316dd680c6268548cbcffdc1eded637f8cae6a046e5"
+      "bytes": 18986,
+      "sha256": "e36313a051568d811041483313797e0bf0d3b58ea02b260548478868ccc1ff7f"
     },
     {
       "path": "benchmarks/ios/native/.gitignore",
@@ -325,6 +331,12 @@
       "sha256": "5fa5508cbac16cdfc1d06db56707c056e84f012a3cebf524d3b838e159b35476"
     },
     {
+      "path": "benchmarks/ios/native/src/keepalive.rs",
+      "mode": "100644",
+      "bytes": 5184,
+      "sha256": "88cc0be7564f5ab24c2037997d32e8e63637b5e90d04e5e475a36b854609d8c0"
+    },
+    {
       "path": "benchmarks/ios/native/src/legacy_restore_memory.rs",
       "mode": "100644",
       "bytes": 1782,
@@ -333,8 +345,8 @@
     {
       "path": "benchmarks/ios/native/src/lib.rs",
       "mode": "100644",
-      "bytes": 8078,
-      "sha256": "57c618689584f4b7fabb150460633167e2b0d0748fdd4b211ad7bb16fcc3a072"
+      "bytes": 8866,
+      "sha256": "ffd7aade9aaa0f31e4e2fc741cbfce0e7ded47b75aee315b6b93e75e81b03c30"
     },
     {
       "path": "benchmarks/ios/native/src/network_probe.rs",
