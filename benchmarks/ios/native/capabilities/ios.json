@@ -58,6 +58,7 @@
     "ios-native:allow-request-notifications",
     "ios-native:allow-notify",
     "ios-native:allow-open-settings",
+    "ios-native:allow-leave-app",
     "ios-native:allow-pick-file",
     "ios-native:allow-pick-files",
     "ios-native:allow-pick-backup-source",
@@ -71,8 +72,6 @@
     "ios-native:allow-acknowledge-publication",
     "ios-native:allow-take-opened-files",
     "ios-native:allow-generation-progress",
-    "ios-native:allow-reset-generation",
-    "ios-native:allow-keep-running",
-    "ios-native:allow-live-activity"
+    "ios-native:allow-reset-generation"
   ]
 }
