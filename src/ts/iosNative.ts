@@ -1,8 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { generationDiagnostics } from "./generationDiagnostics";
-import { holdPageAudio } from "./iosPageAudio";
 import { isTauriIOS } from "./platform";
-import { getDeviceSettings } from "./storage/deviceSettings";
 
 export class BackgroundExecutionExpiredError extends DOMException {
   constructor() { super("Background execution expired", "AbortError"); }
@@ -20,7 +18,6 @@ export interface IOSNativeState {
   continuedRegistered: boolean;
   continuedErrorCode: number | null;
   backgroundRefreshStatus: number;
-  backgroundAudio: boolean;
 }
 
 export const getIOSNativeState = () =>
@@ -43,8 +40,7 @@ export const notifyIOSGenerationComplete = () =>
 
 interface IOSGenerationDependencies {
   enabled(): boolean;
-  // keepAlive: the app keeps running in the background for this task.
-  begin(): Promise<{ id: string | null; keepAlive?: boolean }>;
+  begin(): Promise<{ id: string | null }>;
   end(id: string, success: boolean): Promise<unknown>;
   progress?(id: string, completed: number): Promise<unknown>;
   state(): Promise<IOSNativeState>;
@@ -52,28 +48,17 @@ interface IOSGenerationDependencies {
   monotonicProgress?: boolean;
   unavailable?(): void;
   expired?(): void;
-  holdPageAudio?(): () => void;
 }
-// Read when each task begins, so a changed setting applies to the next task. A task that begins
-// before the device settings load still runs, without the keep-alive.
-export const keepsAppRunning = () => {
-  try {
-    return getDeviceSettings().iosKeepAliveDuringTasks;
-  } catch {
-    return false;
-  }
-};
 const productionDependencies: IOSGenerationDependencies = {
   enabled: () => isTauriIOS,
   begin: async () => {
     await initializeIOSNative();
-    return invoke("plugin:ios-native|begin", { continued: true, keepAlive: keepsAppRunning() });
+    return invoke("plugin:ios-native|begin", { continued: true });
   },
   end: (id, success) => invoke("plugin:ios-native|end", { id, success }),
   progress: (id, completed) =>
     invoke("plugin:ios-native|generation_progress", { id, completed }),
   state: getIOSNativeState,
-  holdPageAudio,
   // Read on use, so model requests can load this module where no window exists.
   get events() { return window; },
 };
@@ -85,7 +70,7 @@ export async function beginIOSBackgroundTask(
     ...productionDependencies,
     begin: async () => {
       await initializeIOSNative();
-      return invoke("plugin:ios-native|begin", { kind, continued: userInitiated, keepAlive: keepsAppRunning() });
+      return invoke("plugin:ios-native|begin", { kind, continued: userInitiated });
     },
     progress: (id, completed) => invoke("plugin:ios-native|generation_progress", {
       id, completed: Math.max(0, completed), total: completed < 0 ? 0 : 100,
@@ -102,9 +87,6 @@ export async function beginIOSBackgroundTask(
     progress: (percent: number | null) => task.progress(percent ?? -1),
   };
 }
-
-// Well inside the time after which the app treats a silent page as stopped.
-const PAGE_CONTACT_MS = 10_000;
 
 // Tasks this page began; each one's expiry ends only its own work.
 const begunTasks = new Set<string>();
@@ -153,18 +135,9 @@ export async function beginIOSGeneration(
     }
   };
   deps.events.addEventListener("risunest-ios-lifecycle", listener);
-  let releasePageAudio: (() => void) | undefined;
-  let contact: ReturnType<typeof setInterval> | undefined;
   try {
-    const begun = await deps.begin();
-    id = begun.id;
+    id = (await deps.begin()).id;
     if (id) begunTasks.add(id);
-    // The app stays running, but the page also has to keep running to do the work.
-    if (id && begun.keepAlive) {
-      releasePageAudio = deps.holdPageAudio?.();
-      // The app stops keeping the task running once the page stops calling it.
-      contact = setInterval(() => void deps.state().catch(() => {}), PAGE_CONTACT_MS);
-    }
   } catch {
     /* Foreground generation remains available when iOS rejects extra runtime. */
   }
@@ -191,14 +164,12 @@ export async function beginIOSGeneration(
       disposed = true;
       deps.events.removeEventListener("risunest-ios-lifecycle", listener);
       signal?.removeEventListener("abort", abort);
+      await pendingProgress;
+      if (!id) return;
       try {
-        await pendingProgress;
-        if (id) await deps.end(id, success);
+        await deps.end(id, success);
       } finally {
-        if (id) begunTasks.delete(id);
-        // The page stops soon after its audio does, so the app hears the end first.
-        releasePageAudio?.();
-        clearInterval(contact);
+        begunTasks.delete(id);
       }
     },
   };

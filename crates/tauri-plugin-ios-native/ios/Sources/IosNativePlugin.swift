@@ -7,7 +7,7 @@ import WebKit
 import BackgroundTasks
 
 private struct EndArgs: Decodable { let id: String; let success: Bool? }
-private struct BeginArgs: Decodable { let kind: String?; let continued: Bool?; let keepAlive: Bool? }
+private struct BeginArgs: Decodable { let kind: String?; let continued: Bool? }
 private struct ProgressArgs: Decodable { let id: String; let completed: Int64; let total: Int64? }
 private struct TaskProgress { let completed: Int64; let total: Int64 }
 private struct OpenedArgs: Decodable { let urls: [String] }
@@ -33,8 +33,6 @@ final class IosNativePlugin: Plugin, UIDocumentPickerDelegate, ASWebAuthenticati
     private weak var webView: WKWebView?
     private let appLock = AppLockCoordinator()
     private var tasks: [String: UIBackgroundTaskIdentifier] = [:]
-    // Work that keeps the app running after its UIKit assertion runs out.
-    private let backgroundAudio = BackgroundAudioHold()
     private var expired = Set<String>()
     private var observers: [NSObjectProtocol] = []
     private let fileQueue = DispatchQueue(label: "io.github.rsyumi.risunest.files", qos: .userInitiated)
@@ -82,14 +80,6 @@ final class IosNativePlugin: Plugin, UIDocumentPickerDelegate, ASWebAuthenticati
             return self.pickerCall != nil || self.authenticationSession != nil
         }
         appLock.load(webview)
-        backgroundAudio.onPageSilent = { [weak self] ids in
-            guard let self = self else { return }
-            for id in ids {
-                self.expired.insert(id)
-                if let task = self.tasks.removeValue(forKey: id) { UIApplication.shared.endBackgroundTask(task) }
-                self.emit("expired", id: id)
-            }
-        }
         #if compiler(>=6.2)
         if #available(iOS 26.0, *) {
             continuedRegistered = BGTaskScheduler.shared.register(forTaskWithIdentifier: taskIdentifier, using: .main) { [weak self] task in
@@ -104,11 +94,9 @@ final class IosNativePlugin: Plugin, UIDocumentPickerDelegate, ASWebAuthenticati
                         guard let self = self, let task = task,
                               let id = self.continued.first(where: { $0.value === task })?.key,
                               let current = self.continued.removeValue(forKey: id) else { return }
-                        if !self.backgroundAudio.holds(id) {
-                            self.expired.insert(id)
-                            if let assertion = self.tasks.removeValue(forKey: id) { UIApplication.shared.endBackgroundTask(assertion) }
-                            self.emit("expired", id: id)
-                        }
+                        self.expired.insert(id)
+                        if let assertion = self.tasks.removeValue(forKey: id) { UIApplication.shared.endBackgroundTask(assertion) }
+                        self.emit("expired", id: id)
                         current.setTaskCompleted(success: false)
                     }
                 }
@@ -149,12 +137,10 @@ final class IosNativePlugin: Plugin, UIDocumentPickerDelegate, ASWebAuthenticati
     @objc func state(_ invoke: Invoke) {
         UNUserNotificationCenter.current().getNotificationSettings { settings in
             DispatchQueue.main.async {
-                self.backgroundAudio.pageContacted()
                 invoke.resolve([
                     "notifications": settings.authorizationStatus == .authorized || settings.authorizationStatus == .provisional,
                     "notificationStatus": settings.authorizationStatus.rawValue,
-                    "activeTasks": Array(Set(self.tasks.keys).union(self.continued.keys).union(self.backgroundAudio.ownerIds)),
-                    "backgroundAudio": !self.backgroundAudio.ownerIds.isEmpty,
+                    "activeTasks": Array(Set(self.tasks.keys).union(self.continued.keys)),
                     "expiredTasks": Array(self.expired),
                     "foreground": UIApplication.shared.applicationState == .active,
                     "backgroundMode": !self.continued.isEmpty || self.continuedPending != nil ? "continued" : "limited",
@@ -182,15 +168,13 @@ final class IosNativePlugin: Plugin, UIDocumentPickerDelegate, ASWebAuthenticati
         guard let label = labels[kind] else { invoke.reject("Invalid background task kind"); return }
         DispatchQueue.main.async {
             let id = UUID().uuidString
-            // Away from the screen only the audio can keep new work running.
-            let away = UIApplication.shared.applicationState != .active
-            guard !away || args.keepAlive == true else {
+            guard UIApplication.shared.applicationState == .active else {
                 invoke.resolve(["id": NSNull(), "mode": "unavailable"])
                 return
             }
             let task = UIApplication.shared.beginBackgroundTask(withName: "RisuNest \(kind)") { [weak self] in
                 guard let self = self, let task = self.tasks.removeValue(forKey: id) else { return }
-                if self.continued[id] != nil || self.backgroundAudio.holds(id) {
+                if self.continued[id] != nil {
                     UIApplication.shared.endBackgroundTask(task)
                     return
                 }
@@ -204,20 +188,11 @@ final class IosNativePlugin: Plugin, UIDocumentPickerDelegate, ASWebAuthenticati
                 return
             }
             self.tasks[id] = task
-            self.backgroundAudio.pageContacted()
-            let audioHeld = args.keepAlive == true && self.backgroundAudio.acquire(id)
-            if away && !audioHeld {
-                self.tasks.removeValue(forKey: id)
-                UIApplication.shared.endBackgroundTask(task)
-                invoke.resolve(["id": NSNull(), "mode": "unavailable"])
-                return
-            }
             self.progress[id] = TaskProgress(completed: 0, total: kind == "generation" ? 3 : 0)
             self.continuedErrorCode = nil
             var mode = "limited"
             #if compiler(>=6.2)
-            // Work the audio keeps running needs no continued processing, whose progress stops while the page is suspended.
-            if #available(iOS 26.0, *), args.continued == true, !audioHeld, self.continuedRegistered {
+            if #available(iOS 26.0, *), args.continued == true, self.continuedRegistered {
                 self.continuedCandidates.append((id: id, label: label))
                 if self.continued.isEmpty, self.continuedPending == nil {
                     let request = BGContinuedProcessingTaskRequest(identifier: self.taskIdentifier, title: "RisuNest", subtitle: label)
@@ -234,7 +209,7 @@ final class IosNativePlugin: Plugin, UIDocumentPickerDelegate, ASWebAuthenticati
                 }
             }
             #endif
-            invoke.resolve(["id": id, "mode": mode, "keepAlive": audioHeld])
+            invoke.resolve(["id": id, "mode": mode])
         }
     }
 
@@ -245,7 +220,6 @@ final class IosNativePlugin: Plugin, UIDocumentPickerDelegate, ASWebAuthenticati
                 UIApplication.shared.endBackgroundTask(task)
             }
             self.releaseContinued(args.id, success: args.success == true)
-            self.backgroundAudio.release(args.id)
             self.progress.removeValue(forKey: args.id)
             self.expired.remove(args.id)
             invoke.resolve()
@@ -297,7 +271,6 @@ final class IosNativePlugin: Plugin, UIDocumentPickerDelegate, ASWebAuthenticati
             self.continued.removeAll()
             self.continuedPending = nil
             self.continuedCandidates.removeAll()
-            self.backgroundAudio.releaseAll()
             self.progress.removeAll()
             self.expired.removeAll()
             invoke.resolve()
@@ -311,8 +284,7 @@ final class IosNativePlugin: Plugin, UIDocumentPickerDelegate, ASWebAuthenticati
             invoke.reject("Invalid background progress"); return
         }
         DispatchQueue.main.async {
-            self.backgroundAudio.pageContacted()
-            if self.tasks[args.id] != nil || self.continued[args.id] != nil || self.backgroundAudio.holds(args.id) {
+            if self.tasks[args.id] != nil || self.continued[args.id] != nil {
                 let completed = args.total == nil ? max(self.progress[args.id]?.completed ?? 0, args.completed) : args.completed
                 self.progress[args.id] = TaskProgress(completed: completed, total: total)
                 #if compiler(>=6.2)
