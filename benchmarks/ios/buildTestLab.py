@@ -8,6 +8,8 @@ import shutil
 import subprocess
 import sys
 
+import benchProject
+
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 ARTIFACTS = ROOT / "artifacts"
 BENCH_ID = "io.github.rsyumi.risunest.ios.bench"
@@ -84,10 +86,11 @@ def main():
     text = project.read_text()
     assert "node tauri ios xcode-script" in text
     project.write_text(text.replace("node tauri ios xcode-script", "node " + str(cli) + " ios xcode-script"))
+    benchProject.add_live_activity(project, ROOT, BENCH_ID)
     run(["xcodegen", "generate", "--spec", "project.yml"], cwd=apple)
     for path in apple.glob("*_iOS/Info.plist"):
         info = plistlib.loads(path.read_bytes())
-        for key in ["NSCameraUsageDescription", "NSFaceIDUsageDescription", "NSLocalNetworkUsageDescription", "UIBackgroundModes"]:
+        for key in ["NSCameraUsageDescription", "NSFaceIDUsageDescription", "NSLocalNetworkUsageDescription", "UIBackgroundModes", "NSSupportsLiveActivities"]:
             if key in product_info:
                 info[key] = product_info[key]
         info["BGTaskSchedulerPermittedIdentifiers"] = [BENCH_ID + ".generation"]
@@ -99,6 +102,8 @@ def main():
             path.write_text(path.read_text().replace("start_app", "ios_bench_start"))
     run(["node", cli, "ios", "build", "--ci", "--target", "aarch64", "--no-sign", "--archive-only"], cwd=bench)
     bench_app = find_app(apple, BENCH_ID)
+    benchProject.check_embedded(bench_app)
+    benchProject.check_embedded(product)
 
     workspace = ARTIFACTS / "testlab-build"
     workspace.mkdir()

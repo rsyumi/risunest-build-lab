@@ -243,14 +243,20 @@
     {
       "path": "benchmarks/ios/NativeUITests.swift",
       "mode": "100644",
-      "bytes": 59474,
-      "sha256": "cf935db825848410e1f735b7d84401bccd6d906d2eddc8b838c1dc7c684cfda7"
+      "bytes": 70389,
+      "sha256": "f1158d26b1dc4d7007778ee6018fb1e32300ea16b6fc5ac42bad0356c81c9ec3"
+    },
+    {
+      "path": "benchmarks/ios/benchProject.py",
+      "mode": "100644",
+      "bytes": 2374,
+      "sha256": "b46f9cd11491ae9bd87874242889ba174f7e55662524a99d7410ae7347699baa"
     },
     {
       "path": "benchmarks/ios/buildTestLab.py",
       "mode": "100644",
-      "bytes": 7465,
-      "sha256": "8f17fcef532921b108e32b1cfd701935ebaebe5ac0b47da1f46dfe79d5bea515"
+      "bytes": 7658,
+      "sha256": "3ba440d7d25d482a9d846b3a2f63a5901f2dfc84b446ae805a65d957a57c4d76"
     },
     {
       "path": "benchmarks/ios/capabilities.test.ts",
@@ -289,10 +295,22 @@
       "sha256": "04877fa831e49c0373b6a92736e99964ad875d44ca1ff68daa31dcc11089cc43"
     },
     {
+      "path": "benchmarks/ios/keepAliveContract.ts",
+      "mode": "100644",
+      "bytes": 17927,
+      "sha256": "ae9e167dcad5f4284c696e9dc8d01202a2fac9776c91decaed2f214fcd388fa0"
+    },
+    {
+      "path": "benchmarks/ios/liveActivityContract.ts",
+      "mode": "100644",
+      "bytes": 5742,
+      "sha256": "a433e2fe81fcf599f44355b30a98efcc0f5f272f8dd7203442df5be0cdf751ce"
+    },
+    {
       "path": "benchmarks/ios/main.ts",
       "mode": "100644",
-      "bytes": 17460,
-      "sha256": "97b156994a36a1e32fc16316dd680c6268548cbcffdc1eded637f8cae6a046e5"
+      "bytes": 19979,
+      "sha256": "1904846fb62cf41a3bed742b3c2ea3e507c69025f251b8a5e5753fe046488045"
     },
     {
       "path": "benchmarks/ios/native/.gitignore",
@@ -325,6 +343,12 @@
       "sha256": "321990953bd10e91cbe82322f0bbeebb90c29c44f1dabac516074d269e60f8b1"
     },
     {
+      "path": "benchmarks/ios/native/src/keepalive.rs",
+      "mode": "100644",
+      "bytes": 5184,
+      "sha256": "88cc0be7564f5ab24c2037997d32e8e63637b5e90d04e5e475a36b854609d8c0"
+    },
+    {
       "path": "benchmarks/ios/native/src/legacy_restore_memory.rs",
       "mode": "100644",
       "bytes": 1782,
@@ -333,8 +357,8 @@
     {
       "path": "benchmarks/ios/native/src/lib.rs",
       "mode": "100644",
-      "bytes": 8078,
-      "sha256": "57c618689584f4b7fabb150460633167e2b0d0748fdd4b211ad7bb16fcc3a072"
+      "bytes": 8866,
+      "sha256": "ffd7aade9aaa0f31e4e2fc741cbfce0e7ded47b75aee315b6b93e75e81b03c30"
     },
     {
       "path": "benchmarks/ios/native/src/network_probe.rs",
@@ -2457,8 +2481,8 @@
     {
       "path": "crates/tauri-plugin-ios-native/ios/Sources/BackgroundWorkText.swift",
       "mode": "100644",
-      "bytes": 3502,
-      "sha256": "4594269f32747970af9b2700b8a5de9a2f0f1d11f93ef2568d596ead57661e1e"
+      "bytes": 4290,
+      "sha256": "9d85a7104a325ae797aec7f54f05cdf4fd04c0961b26373d8a10620fe9beb764"
     },
     {
       "path": "crates/tauri-plugin-ios-native/ios/Sources/IosNativePlugin.swift",
@@ -2469,8 +2493,8 @@
     {
       "path": "crates/tauri-plugin-ios-native/ios/Sources/LiveActivityPresenter.swift",
       "mode": "100644",
-      "bytes": 5347,
-      "sha256": "6ddbfedb1e99a8ece533586f2a82b7826b0d2da499688ab41a0a7ddd0f252f0f"
+      "bytes": 4981,
+      "sha256": "94b3ad090e401ac40f1bddd558a41fb29ead5c074837ffaf6fb095c952e0de28"
     },
     {
       "path": "crates/tauri-plugin-ios-native/ios/Sources/NativeFileState.swift",
@@ -2505,8 +2529,8 @@
     {
       "path": "crates/tauri-plugin-ios-native/ios/Tests/BackgroundWorkTextTests.swift",
       "mode": "100644",
-      "bytes": 3217,
-      "sha256": "a5f3099eff5ca9c00a4893746a3b3821e8e5ee5c3178f13531c81d46d10a617d"
+      "bytes": 3816,
+      "sha256": "9a303a27b7f7eba89dd83f0eedf5b66821c0ad774a713c9b01a0c76535d641ba"
     },
     {
       "path": "crates/tauri-plugin-ios-native/ios/Tests/NativeFileStateTests.swift",
@@ -4071,8 +4095,8 @@
     {
       "path": "scripts/testIOSPortableSourceContracts.mjs",
       "mode": "100644",
-      "bytes": 11685,
-      "sha256": "09deb36972a75edb9b7fc092bcdcca1bde30eea72aa0916f255bdf3f80655c10"
+      "bytes": 12062,
+      "sha256": "0405c6ad4245cfc1035f86f840ef996872a7e6589fb0ad99d2d502ae98660ac4"
     },
     {
       "path": "scripts/testNative.mjs",
