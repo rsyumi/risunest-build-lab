@@ -1,6 +1,6 @@
-use super::provider_image::{Header, MEMORY_BUDGET_BYTES};
+use super::provider_image::{draw, Header};
 use super::{EncodedInlayImage, InlayImageMetadata};
-use crate::native_file_jobs::character_png_export::{prepare_png_portrait, PngExportLimits};
+use crate::native_file_jobs::character_png_export::{encode_portrait, PngExportLimits};
 use std::borrow::Cow;
 
 /// The answer for a picture the canvas has to draw because the re-encoder would draw it differently.
@@ -35,16 +35,18 @@ pub(super) fn encode_webp(
     })
 }
 
-/// The PNG the canvas writes for a picture it draws exactly as decoded, as the PNG card
-/// export writes it, or `PNG_DECLINED` for every other picture.
+/// Draw a supported still at its full, upright size. The page handles other pictures.
 pub(super) fn reencode_png(data: &[u8]) -> Result<EncodedInlayImage<'static>, String> {
-    let header = Header::read(data).map_err(|_| PNG_DECLINED)?;
-    if header.plain_rgba_peak(data).is_none_or(|peak| peak > MEMORY_BUDGET_BYTES) {
+    let limits = PngExportLimits::default();
+    if data.len() > limits.max_input_bytes {
         return Err(PNG_DECLINED.to_owned());
     }
-    let (width, height) = header.dimensions();
-    let encoded = prepare_png_portrait(data.to_vec(), PngExportLimits::default(), || false)
-        .map_err(|_| PNG_DECLINED)?;
+    let header = Header::read(data).map_err(|_| PNG_DECLINED)?;
+    limits.check_dimensions(header.dimensions()).map_err(|_| PNG_DECLINED)?;
+    let conversion = header.png_conversion(data).map_err(|_| PNG_DECLINED)?;
+    let image = draw(data, &conversion).map_err(|_| PNG_DECLINED)?;
+    let (width, height) = conversion.output;
+    let encoded = encode_portrait(image, limits).map_err(|_| PNG_DECLINED)?;
     Ok(EncodedInlayImage {
         metadata: InlayImageMetadata {
             key: "canvas-png".to_owned(),
@@ -64,7 +66,7 @@ pub(super) fn reencode_png(data: &[u8]) -> Result<EncodedInlayImage<'static>, St
 mod tests {
     use super::{reencode_png, PNG_DECLINED};
     use crate::native_file_jobs::character_png_export::{prepare_png_portrait, PngExportLimits};
-    use crate::native_media::provider_image::{Header, MEMORY_BUDGET_BYTES};
+    use crate::native_media::provider_image::Header;
     use crate::native_media::tests::{encoded_fixture, with_exif_orientation};
     use image::codecs::jpeg::JpegEncoder;
     use image::{DynamicImage, ExtendedColorType, ImageEncoder, ImageFormat, Rgb, RgbImage, Rgba, RgbaImage};
@@ -110,6 +112,41 @@ mod tests {
         jpeg
     }
 
+    fn rotated_portrait() -> (Vec<u8>, RgbImage) {
+        use moxcms::{ColorProfile, Layout, TransformOptions};
+        let picture = RgbImage::from_fn(24, 16, |x, y| Rgb([(x * 10) as u8, (y * 15) as u8, 90]));
+        let profile = ColorProfile::new_display_p3().encode().unwrap();
+        let mut tagged = Vec::new();
+        let mut encoder = JpegEncoder::new(&mut tagged);
+        encoder.set_icc_profile(profile.clone()).unwrap();
+        encoder.write_image(picture.as_raw(), 24, 16, ExtendedColorType::Rgb8).unwrap();
+        let decoded = image::load_from_memory(&tagged).unwrap().into_rgb8();
+        let mut srgb = RgbImage::new(24, 16);
+        ColorProfile::new_from_slice(&profile).unwrap()
+            .create_transform_8bit(Layout::Rgb, &ColorProfile::new_srgb(), Layout::Rgb, TransformOptions::default())
+            .unwrap().transform(&decoded, &mut srgb).unwrap();
+        assert_ne!(decoded, srgb);
+        (with_exif_orientation(tagged, 6), image::imageops::rotate90(&srgb))
+    }
+
+    #[test]
+    fn png_card_draws_the_rotated_portrait_in_srgb() {
+        let (jpeg, expected) = rotated_portrait();
+        let card = prepare_png_portrait(jpeg, PngExportLimits::default(), || false).unwrap();
+        let png = image::load_from_memory_with_format(&card, ImageFormat::Png).unwrap().into_rgb8();
+        assert_eq!(png.dimensions(), (16, 24));
+        assert_eq!(png, expected);
+    }
+
+    #[test]
+    fn canvas_draws_the_rotated_portrait_in_srgb() {
+        let (jpeg, expected) = rotated_portrait();
+        let result = reencode_png(&jpeg).unwrap();
+        assert_eq!((result.metadata.width, result.metadata.height), (Some(16), Some(24)));
+        assert_eq!(result.metadata.size, result.data.len() as u64);
+        assert_eq!(image::load_from_memory_with_format(&result.data, ImageFormat::Png).unwrap().into_rgb8(), expected);
+    }
+
     #[test]
     fn reencodes_plain_pictures_as_the_card_export_does_and_declines_the_rest() {
         // An opaque JPEG or WebP comes out as the PNG card export writes it.
@@ -126,16 +163,14 @@ mod tests {
             );
         }
 
-        // The canvas turns, converts, premultiplies or picks a frame of everything else.
         let jpeg = encoded(DynamicImage::ImageRgb8(picture.clone()), ImageFormat::Jpeg);
-        let mut tagged = Vec::new();
-        let mut encoder = JpegEncoder::new(&mut tagged);
-        encoder.set_icc_profile(moxcms::ColorProfile::new_display_p3().encode().unwrap()).unwrap();
+        let mut malformed = Vec::new();
+        let mut encoder = JpegEncoder::new(&mut malformed);
+        encoder.set_icc_profile(vec![1, 2, 3]).unwrap();
         encoder.write_image(picture.as_raw(), 24, 16, ExtendedColorType::Rgb8).unwrap();
         let translucent = RgbaImage::from_fn(24, 16, |x, _| Rgba([200, 120, 40, (x * 10) as u8]));
         for (name, declined) in [
-            ("oriented", with_exif_orientation(jpeg.clone(), 6)),
-            ("profiled", tagged),
+            ("unusable profile", malformed),
             ("translucent", encoded(DynamicImage::ImageRgba8(translucent), ImageFormat::WebP)),
             ("gif", encoded_fixture(ImageFormat::Gif, 24, 16)),
             ("unknown", b"not a picture".to_vec()),
@@ -144,8 +179,8 @@ mod tests {
         }
 
         // A picture whose decoding and PNG would not fit the encoders' budget is declined unread.
-        let budget = |jpeg: &[u8]| Header::read(jpeg).unwrap().plain_rgba_peak(jpeg).unwrap();
-        assert!(budget(&with_jpeg_size(jpeg.clone(), 5_800, 5_800)) <= MEMORY_BUDGET_BYTES);
-        assert!(budget(&with_jpeg_size(jpeg, 6_200, 6_200)) > MEMORY_BUDGET_BYTES);
+        let plan = |jpeg: &[u8]| Header::read(jpeg).unwrap().png_conversion(jpeg);
+        assert!(plan(&with_jpeg_size(jpeg.clone(), 5_800, 5_800)).is_ok());
+        assert_eq!(plan(&with_jpeg_size(jpeg, 6_200, 6_200)).unwrap_err(), "memory");
     }
 }

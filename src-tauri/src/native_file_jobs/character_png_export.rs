@@ -16,7 +16,7 @@ use crate::persistent_store::{
 #[cfg(test)]
 use base64::Engine as _;
 use base64::{engine::general_purpose::STANDARD, write::EncoderWriter};
-use image::ImageEncoder;
+use image::{ImageDecoder, ImageEncoder};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::cell::RefCell;
@@ -30,7 +30,7 @@ const MAX_PNG_CHUNK_BYTES: usize = i32::MAX as usize;
 
 #[derive(Clone, Copy)]
 pub(crate) struct PngExportLimits {
-    max_input_bytes: usize,
+    pub(crate) max_input_bytes: usize,
     max_dimension: u32,
     max_pixels: u64,
     max_alloc: u64,
@@ -166,29 +166,50 @@ pub(crate) fn prepare_png_portrait(
     let mut reader = image::ImageReader::new(Cursor::new(bytes.as_slice()))
         .with_guessed_format()
         .map_err(|error| invalid_input(format!("character portrait is invalid: {error}")))?;
-    reader.format().ok_or_else(|| invalid_input("character portrait format is unsupported"))?;
+    let format = reader.format().ok_or_else(|| invalid_input("character portrait format is unsupported"))?;
+    // WebP metadata is allocated at its declared size before the decoder reads it.
+    if format == image::ImageFormat::WebP
+        && crate::native_media::webp_declares_past_end(&mut Cursor::new(bytes.as_slice())).unwrap_or(true)
+    {
+        return Err(invalid_input("character portrait contains an invalid WebP chunk"));
+    }
     let mut image_limits = image::Limits::default();
     image_limits.max_image_width = Some(limits.max_dimension);
     image_limits.max_image_height = Some(limits.max_dimension);
     image_limits.max_alloc = Some(limits.max_alloc);
     reader.limits(image_limits);
-    let decoder = reader
+    let mut decoder = reader
         .into_decoder()
         .map_err(portrait_decode_error)?;
-    let (width, height) = image::ImageDecoder::dimensions(&decoder);
-    if width == 0 || height == 0 { return Err(invalid_input("character portrait dimensions are invalid")); }
-    if width > limits.max_dimension
-        || height > limits.max_dimension
-        || u64::from(width).saturating_mul(u64::from(height)) > limits.max_pixels
-    {
-        return Err(NativeJobError::too_large("card", "character portrait dimensions exceed the PNG limit"));
-    }
+    limits.check_dimensions(decoder.dimensions())?;
+    let orientation = decoder.orientation().unwrap_or(image::metadata::Orientation::NoTransforms);
+    let icc = decoder.icc_profile().ok().flatten();
     let decoded = image::DynamicImage::from_decoder(decoder)
         .map_err(portrait_decode_error)?;
     if is_cancelled() {
         return Err(cancelled("PNG export cancelled before portrait encoding"));
     }
-    let rgba = decoded.to_rgba8();
+    let image = crate::native_media::provider_image::draw_card_portrait(decoded, icc, orientation)
+        .map_err(|error| invalid_input(format!("character portrait cannot be drawn: {error}")))?;
+    encode_portrait(image, limits)
+}
+
+impl PngExportLimits {
+    pub(crate) fn check_dimensions(self, (width, height): (u32, u32)) -> Result<(), NativeJobError> {
+        if width == 0 || height == 0 { return Err(invalid_input("character portrait dimensions are invalid")); }
+        if width > self.max_dimension
+            || height > self.max_dimension
+            || u64::from(width).saturating_mul(u64::from(height)) > self.max_pixels
+        {
+            return Err(NativeJobError::too_large("card", "character portrait dimensions exceed the PNG limit"));
+        }
+        Ok(())
+    }
+}
+
+pub(crate) fn encode_portrait(image: image::DynamicImage, limits: PngExportLimits) -> Result<Vec<u8>, NativeJobError> {
+    let rgba = image.into_rgba8();
+    let (width, height) = rgba.dimensions();
     let mut png = Vec::new();
     image::codecs::png::PngEncoder::new(&mut png)
         .write_image(
@@ -1058,7 +1079,7 @@ mod tests {
 
     #[test]
     fn boundedly_reencodes_a_non_png_portrait() {
-        let image = image::RgbaImage::from_pixel(2, 2, image::Rgba([9, 8, 7, 255]));
+        let image = image::RgbaImage::from_pixel(2, 2, image::Rgba([9, 8, 7, 128]));
         let mut webp = Vec::new();
         image::DynamicImage::ImageRgba8(image)
             .write_to(&mut Cursor::new(&mut webp), image::ImageFormat::WebP)
@@ -1068,6 +1089,12 @@ mod tests {
         let png = prepare_png_portrait(webp, PngExportLimits::default(), || false).unwrap();
         assert_eq!(&png[..8], b"\x89PNG\r\n\x1a\n");
         assert!(parse_chunks(&png).is_ok());
+        assert_eq!(image::load_from_memory(&png).unwrap().into_rgba8()[(1, 1)], image::Rgba([9, 8, 7, 128]));
+
+        for kind in [b"ICCP", b"EXIF"] {
+            let truncated = crate::native_media::tests::extended_webp_ending_in(kind, 4096);
+            assert!(prepare_png_portrait(truncated, PngExportLimits::default(), || false).is_err());
+        }
     }
 
     #[test]

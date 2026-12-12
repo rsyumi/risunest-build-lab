@@ -25,7 +25,7 @@ export interface NativeGenerationGuardStatus {
     readonly ticket: NativeGenerationGuardTicket
     readonly phase: NativeGenerationGuardPhase
     readonly pendingCommit: boolean
-    readonly output: 'none' | 'committed' | 'unavailable'
+    readonly output: 'none' | 'committed' | 'emptyChoices' | 'unavailable'
 }
 
 export type NativeGenerationWriteSource = 'edit' | 'plugin'

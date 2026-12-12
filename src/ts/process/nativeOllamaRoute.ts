@@ -399,6 +399,7 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
         }
         if (status.phase === 'failed' || status.phase === 'interrupted' || status.phase === 'stale') throw new Error(failureMessage(status))
         if (status.phase !== 'completed' || signal?.aborted) return { completed: false, stopped: status.stopped === true }
+        if (status.output === 'emptyChoices') return { completed: true, message: '', chatOutputSampled }
         if (status.output !== 'committed') throw new Error('Native generation completed without an attached output')
         const output = await store.readConversationWindow({ ...target, anchorMessageId: status.messageId, before: 0, after: 0, limit: 1 })
         const row = output?.value.messages.find(row => row.chatId === status!.messageId)

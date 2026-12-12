@@ -7,6 +7,35 @@
       "root": { "genTime": 3 },
       "character": { "customscript": [{ "comment": "", "in": "choice", "out": "pick", "type": "editoutput", "flag": "g", "ableFlag": true }] },
       "choices": ["First choice.", "Second choice.", "Third choice."]
+    },
+    { "id": "buffered-no-choices", "choices": [] },
+    { "id": "buffered-no-choices-no-rows", "choices": [], "messages": [] },
+    {
+      "id": "buffered-no-choices-timed-tail",
+      "messages": [
+        { "role": "char", "data": "Prior response.", "chatId": "prior", "generationInfo": {
+          "model": "earlier", "stageTiming": { "stage1": 3, "stage2": 7, "stage3": -1, "stage4": -1 }
+        } }
+      ],
+      "choices": []
+    },
+    {
+      "id": "buffered-no-choices-trigger",
+      "character": { "triggerscript": [{ "comment": "", "type": "output", "conditions": [], "effect": [
+        { "type": "setvar", "operator": "=", "var": "seen", "value": "yes" }
+      ] }] },
+      "choices": []
+    },
+    {
+      "id": "buffered-no-choices-parsed-tail",
+      "conversation": { "scriptstate": { "$later": "{{setvar::seen::1}}" } },
+      "messages": [
+        { "role": "user", "data": "Q {{getvar::later}}", "chatId": "message-a" },
+        { "role": "char", "data": "Tail.", "chatId": "message-b", "generationInfo": {
+          "model": "earlier", "stageTiming": { "stage1": 10, "stage2": 20, "stage3": -1, "stage4": -1 }
+        } }
+      ],
+      "choices": []
     }
   ]
 }

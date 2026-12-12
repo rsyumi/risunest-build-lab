@@ -228,6 +228,8 @@ pub(super) enum Target {
     Provider,
     /// A JPEG of the chat copy, at the picture's own size.
     Copy,
+    /// A PNG portrait at the picture's own size.
+    Portrait,
     /// A character reference scaled to fit its square.
     Reference(u32, u32),
 }
@@ -236,7 +238,7 @@ impl Target {
     fn max_side(self) -> u32 {
         match self {
             Self::Provider => MAX_WEBP_SIDE,
-            Self::Copy | Self::Reference(..) => MAX_CANVAS_SIDE,
+            Self::Copy | Self::Portrait | Self::Reference(..) => MAX_CANVAS_SIDE,
         }
     }
 
@@ -244,6 +246,8 @@ impl Target {
         match self {
             Self::Provider => ENCODER_BYTES_PER_PIXEL,
             Self::Copy => JPEG_BYTES_PER_PIXEL,
+            // The PNG buffer can hold two copies while it grows beside the RGBA image.
+            Self::Portrait => 8,
             Self::Reference(..) => 0,
         }
     }
@@ -498,39 +502,11 @@ impl Header {
         (self.width, self.height)
     }
 
-    /// What decoding the picture and writing it again as 8-bit RGBA holds at its peak,
-    /// the file and one copy of it included, when the canvas draws it exactly as the
-    /// decoder reads it: an upright, opaque JPEG or WebP still without a color profile.
-    /// `None` for every other picture.
-    pub(super) fn plain_rgba_peak(&self, bytes: &[u8]) -> Option<u64> {
-        // CMYK and other component counts convert differently everywhere.
-        let plain_format = match self.format {
-            ImageFormat::Jpeg => jpeg_frame(bytes).is_some_and(|frame| matches!(frame.sampling.len(), 1 | 3)),
-            ImageFormat::WebP => true,
-            _ => false,
-        };
-        // The canvas draws only the first frame, turns the picture upright, converts a
-        // profile's colors and premultiplies alpha; the re-encoder does none of these.
-        if !plain_format
-            || self.frames != FrameSource::Still
-            || self.orientation != Orientation::NoTransforms
-            || self.icc.is_some()
-            || self.color.has_alpha()
-        {
-            return None;
+    pub(super) fn png_conversion(self, bytes: &[u8]) -> Result<Conversion, &'static str> {
+        if !matches!(self.format, ImageFormat::Jpeg | ImageFormat::WebP) || self.color.has_alpha() {
+            return Err("format");
         }
-        let decoded = (self.width, self.height);
-        let decoding = match self.format {
-            ImageFormat::Jpeg => jpeg_decoder_bytes(bytes, decoded)?,
-            _ => webp_decoder_bytes(bytes, decoded, self.frames, false)?,
-        };
-        let pixels = u64::from(self.width).checked_mul(u64::from(self.height))?;
-        let picture = pixels.checked_mul(self.color.bytes_per_pixel().into())?;
-        let rgba = pixels.checked_mul(4)?;
-        // The PNG written from the RGBA copy, held up to twice while its buffer grows.
-        let encoded = rgba.checked_mul(2)?;
-        let files = (bytes.len() as u64).checked_mul(2)?;
-        [decoding, picture, rgba, encoded].into_iter().try_fold(files, u64::checked_add)
+        self.conversion(bytes, false, Target::Portrait)
     }
 
     pub(super) fn conversion(mut self, bytes: &[u8], animated: bool, target: Target) -> Result<Conversion, &'static str> {
@@ -570,7 +546,7 @@ impl Header {
         let (width, height) = self.oriented();
         let output = match target {
             Target::Provider => provider_target(width, height).unwrap_or((width, height)),
-            Target::Copy => (width, height),
+            Target::Copy | Target::Portrait => (width, height),
             Target::Reference(width, height) => (width, height),
         };
         if output.0.max(output.1) > target.max_side() {
@@ -879,7 +855,25 @@ pub(super) fn draw(bytes: &[u8], conversion: &Conversion) -> Result<DynamicImage
     if (decoded.width(), decoded.height()) != conversion.decoded {
         return Err("decode");
     }
-    let mut image = to_srgb(decoded, &conversion.color)?;
+    draw_pixels(decoded, &conversion.color, conversion.scaled, conversion.orientation)
+}
+
+/// A card export has no canvas fallback. Keep decoder colors for unusable profiles,
+/// and still turn the picture upright.
+pub(crate) fn draw_card_portrait(
+    decoded: DynamicImage, icc: Option<Vec<u8>>, orientation: Orientation,
+) -> Result<DynamicImage, &'static str> {
+    let color = icc.map(SourceColor::Icc)
+        .filter(|profile| srgb_transform(profile, decoded.color()).is_ok())
+        .unwrap_or(SourceColor::Srgb);
+    let size = (decoded.width(), decoded.height());
+    draw_pixels(decoded, &color, size, orientation)
+}
+
+fn draw_pixels(
+    decoded: DynamicImage, color: &SourceColor, scaled: (u32, u32), orientation: Orientation,
+) -> Result<DynamicImage, &'static str> {
+    let mut image = to_srgb(decoded, color)?;
     if let DynamicImage::ImageRgba8(pixels) = &mut image {
         // The canvas keeps premultiplied pixels, so nothing fully transparent keeps a color.
         for pixel in pixels.pixels_mut() {
@@ -888,10 +882,10 @@ pub(super) fn draw(bytes: &[u8], conversion: &Conversion) -> Result<DynamicImage
             }
         }
     }
-    if (image.width(), image.height()) != conversion.scaled {
-        image = scale(image, conversion.scaled);
+    if (image.width(), image.height()) != scaled {
+        image = scale(image, scaled);
     }
-    image.apply_orientation(conversion.orientation);
+    image.apply_orientation(orientation);
     Ok(image)
 }
 

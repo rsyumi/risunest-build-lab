@@ -357,6 +357,10 @@ async function fixture(seed: Parameters<typeof bootChatInteractionApp>[0] = {}) 
         },
         releaseCancellation: () => { for (const release of cancellationWaiters.splice(0)) release() },
         pending: () => vi.waitFor(() => expect(wake.length).toBeGreaterThan(0)),
+        finishEmptyChoices() {
+            status = { ...status, phase: 'completed', output: 'emptyChoices', checkpoint: '1' }
+            publish()
+        },
         async finish(failed: boolean | 'stale' | 'interrupted' = false, withOutput = true, content = 'Synthetic native reply', followUp?: NativeGenerationStatus['followUp'],
             speech?: NativeGenerationStatus['speech']) {
             if (withOutput) {
@@ -2087,6 +2091,17 @@ describe('ordinary native Send', () => {
         } finally {
             api.removeRisuScriptHandler('editoutput', handler)
         }
+    })
+
+    it('adopts a completed native send with no choices without reading a generated row', async () => {
+        const h = await fixture()
+        const sending = h.sendChat({ nativeIntent: 'ordinary' })
+        await h.pending()
+        h.finishEmptyChoices()
+        await expect(sending).resolves.toBe(true)
+        expect(h.current.database.getDatabase().statics.messages).toBe(73)
+        expect(await h.storedReply()).toBeUndefined()
+        expect(h.runtime.getNativeGenerationGuards()).toHaveLength(0)
     })
 
     it.each([false, true])('adopts effects before waiting and the committed reply without JS history loading (lost execute reply=%s)', async lost => {

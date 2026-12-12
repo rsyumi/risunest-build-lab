@@ -220,6 +220,7 @@ pub(crate) enum DispatchState { None, Issued, Uncertain }
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum OutputState {
     None,
+    EmptyChoices,
     // The receipt recorded when its output attempt resolved against the LWW request receipt.
     Committed(crate::persistent_store::generation::OutputReceipt),
     Unavailable,

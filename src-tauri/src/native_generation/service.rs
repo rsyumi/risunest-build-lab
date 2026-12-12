@@ -315,6 +315,7 @@ pub(crate) fn owner_status(store: &PersistentStore, ticket: &Ticket) -> StoreRes
         (Some(_), _) => DispatchState::Issued,
     };
     let output = match &execution.output_receipt {
+        Some(receipt) if !status.pending_commit && receipt.empty_choices() => OutputState::EmptyChoices,
         Some(receipt) if !status.pending_commit => OutputState::Committed(receipt.clone()),
         _ if status.checkpoint.0 == 0 && !status.pending_commit => OutputState::None,
         _ => OutputState::Unavailable,

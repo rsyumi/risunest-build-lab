@@ -16,7 +16,8 @@ pub(super) type SpeechSink = Arc<dyn Fn(String, bool) + Send + Sync>;
 
 // Text admitted for storage. A failure means output application wrote this fallback and then rethrew.
 pub(super) struct StorageText {
-    pub text: String,
+    /// None only for a buffered multiline reply with zero choices. An empty string still appends a row.
+    pub text: Option<String>,
     pub effects: PreparedVariablePlan,
     pub failure: Option<FailureDescriptor>,
     pub follow_up: Option<FollowUp>,
@@ -365,6 +366,21 @@ impl Response {
         let mut message = None;
         let (output, effects, failure, follow_up, count) = match step {
             Ok(Step::Done(ResponseOutcome::Applied(applied))) => {
+                if applied.target != response::OutputTarget::Committed {
+                    let mut effects = preparation_effects::buffered_response_variables(snapshot, applied.effects)
+                        .map_err(|_| Refusal::Failed(descriptor("invalid", Some("output-effects"), Some("output"))))?;
+                    // The pass already includes the tail in any edited suffix. Otherwise only its existing timings
+                    // can change, and only if the stage retained ownership of that tail.
+                    if applied.target == response::OutputTarget::Tail && effects.messages.is_none() {
+                        let tail = snapshot.history.messages.get(applied.output).ok_or_else(missing_output)?;
+                        if tail.pointer("/generationInfo/stageTiming").is_some_and(serde_json::Value::is_object) {
+                            effects.messages = Some(preparation_effects::PreparedMessages { base_count: snapshot.history.total(),
+                                start: snapshot.history.offset() + applied.output, delete_count: 1, rows: vec![tail.clone()] });
+                        }
+                    }
+                    return Ok(StorageText { text: None, effects, failure: None, follow_up: None, message: None,
+                        emotions: Vec::new(), count: None, variants: Vec::new() });
+                }
                 if snapshot.mode.is_continue() && applied.deferred.as_slice().iter().any(|row| row.index == output_at) {
                     return Err(Refusal::Failed(descriptor("unsupported-output", Some("continue.base"), Some("output"))));
                 }
@@ -430,7 +446,7 @@ impl Response {
         let emotions = emotion_names(&effects);
         let effects = preparation_effects::buffered_response_variables(snapshot, effects)
             .map_err(|_| Refusal::Failed(descriptor("invalid", Some("output-effects"), Some("output"))))?;
-        Ok(StorageText { text, effects, failure, follow_up, message, emotions, count, variants })
+        Ok(StorageText { text: Some(text), effects, failure, follow_up, message, emotions, count, variants })
     }
 }
 
@@ -565,7 +581,7 @@ fn raw_fallback(snapshot: &PreparationSnapshot, value: &Value, failure: FailureD
     } else { input };
     let text = input.trim(&budget).map_err(|error| compat(error, "fallback"))?;
     let text = bounded_text(&text, &budget, max_bytes, "fallback")?;
-    Ok(StorageText { text, effects: PreparedVariablePlan::default(), failure: Some(failure), follow_up: None, message: None,
+    Ok(StorageText { text: Some(text), effects: PreparedVariablePlan::default(), failure: Some(failure), follow_up: None, message: None,
         emotions: Vec::new(), count: None, variants: Vec::new() })
 }
 

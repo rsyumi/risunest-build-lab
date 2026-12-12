@@ -126,7 +126,7 @@ export interface NativeGenerationStatus {
     /** The start trigger's `stopSending` ended the send; a status without it was not stopped. */
     stopped?: boolean
     dispatch: 'none' | 'issued' | 'uncertain'
-    output: 'none' | 'committed' | 'unavailable'
+    output: 'none' | 'committed' | 'emptyChoices' | 'unavailable'
     /** A committed reply may ask the initiating Send to continue from that reply. */
     followUp?: { kind: 'continue'; usedContinueTokens: number; unfinished: boolean }
     cancelDecision: NativeGenerationCancelReason | null

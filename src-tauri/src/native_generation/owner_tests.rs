@@ -892,6 +892,9 @@ async fn direct_openai_multiple_choices_store_the_typescript_response_variants()
         let mut harness = setup_database(buffered_oracle_database(first, result, &server.origin));
         // The WebView's capture, which a send with stored output scripts carries.
         harness.intent.host = Some(output_host(false));
+        let spoken = Arc::new(Mutex::new(Vec::new()));
+        let sink = spoken.clone();
+        harness.host = harness.host.clone().with_speech(Arc::new(move |text: String, streamed: bool| sink.lock().unwrap().push((text, streamed))));
         let mut ready = harness.ready().await;
         ready.set_openai_direct_test_url(format!("{}/v1/chat/completions", server.origin));
         let execution = finish(harness.execute(ready)).await;
@@ -901,30 +904,30 @@ async fn direct_openai_multiple_choices_store_the_typescript_response_variants()
         let body: Value = serde_json::from_slice(&requests[0].body).unwrap();
         assert_eq!(json!({"model":body["model"],"stream":body["stream"],"n":body["n"]}), result["request"], "{id}");
         let rows = harness.messages();
-        assert_eq!(rows.len(), harness.message_count + 1, "{id}");
-        assert_eq!(multigen_row(rows.last().unwrap()), result["row"], "{id}");
         let reopened = PersistentStore::open(harness.directory.path()).unwrap();
         let persisted = reopened.read_conversation("character", "conversation", None).unwrap().unwrap();
         assert_eq!(persisted.value["message"], json!(rows), "{id}");
+        if choices.is_empty() {
+            assert!(execution.output.is_none(), "{id}: {execution:?}");
+            assert!(spoken.lock().unwrap().is_empty(), "{id}");
+            assert_eq!(rows.len(), harness.message_count, "{id}");
+            let ticket = &execution.result.as_ref().unwrap().ticket;
+            let status = service::owner_status(&reopened, ticket).unwrap();
+            assert_eq!((status.status.phase, status.output), (Phase::Completed, OutputState::EmptyChoices), "{id}");
+            let mut saved = json!({"messages": rows, "scriptstate": persisted.value["scriptstate"]});
+            if let Some(timing) = saved["messages"].as_array_mut().unwrap().last_mut()
+                .and_then(|row| row.pointer_mut("/generationInfo/stageTiming")) {
+                for key in ["stage3", "stage4"] {
+                    assert!(timing[key].is_u64(), "{id}: {key}");
+                    timing[key] = json!("{measured}");
+                }
+            }
+            assert_eq!(saved, result["history"], "{id}");
+        } else {
+            assert_eq!(rows.len(), harness.message_count + 1, "{id}");
+            assert_eq!(multigen_row(rows.last().unwrap()), result["row"], "{id}");
+        }
     }
-
-    // A reply with no choices commits nothing, and TS speaks only inside its loop over the result messages. The owner
-    // reports speech whatever Auto Speech is, since the page reads it when it would speak.
-    let server = serve(vec![Reply::Respond { status: "200 OK", body: json!({"choices":[]}).to_string().into_bytes() }]).await;
-    let mut harness = setup_database(buffered_oracle_database(first, first, &server.origin));
-    harness.intent.host = Some(output_host(false));
-    let spoken = Arc::new(Mutex::new(Vec::new()));
-    let sink = spoken.clone();
-    harness.host = harness.host.clone().with_speech(Arc::new(move |text: String, streamed: bool| sink.lock().unwrap().push((text, streamed))));
-    let mut ready = harness.ready().await;
-    ready.set_openai_direct_test_url(format!("{}/v1/chat/completions", server.origin));
-    let execution = finish(harness.execute(ready)).await;
-    let requests = server.requests();
-    assert_eq!(requests.len(), 1);
-    assert_eq!(serde_json::from_slice::<Value>(&requests[0].body).unwrap()["n"], first["request"]["n"]);
-    assert!(execution.output.is_none(), "{execution:?}");
-    assert_eq!(harness.messages().len(), harness.message_count);
-    assert_eq!(*spoken.lock().unwrap(), Vec::<(String, bool)>::new());
 }
 
 #[tokio::test]

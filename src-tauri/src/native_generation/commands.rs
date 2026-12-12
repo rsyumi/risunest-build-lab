@@ -92,8 +92,8 @@ pub(crate) enum Reservation {
 pub(crate) enum RouteDispatch { None, Issued, Uncertain }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "lowercase")]
-pub(crate) enum RouteOutput { None, Committed, Unavailable }
+#[serde(rename_all = "camelCase")]
+pub(crate) enum RouteOutput { None, Committed, EmptyChoices, Unavailable }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -638,7 +638,8 @@ fn route_status(evidence: OwnerStatus, execution: Option<&Execution>, target: Ta
         pending_commit: status.pending_commit, preparation_ready: status.preparation_ready, preparation_error: status.preparation_error,
         stopped: status.stopped,
         dispatch: match dispatch { DispatchState::None => RouteDispatch::None, DispatchState::Issued => RouteDispatch::Issued, DispatchState::Uncertain => RouteDispatch::Uncertain },
-        output: match output { OutputState::None => RouteOutput::None, OutputState::Committed(_) => RouteOutput::Committed, OutputState::Unavailable => RouteOutput::Unavailable },
+        output: match output { OutputState::None => RouteOutput::None, OutputState::EmptyChoices => RouteOutput::EmptyChoices,
+            OutputState::Committed(_) => RouteOutput::Committed, OutputState::Unavailable => RouteOutput::Unavailable },
         cancel_decision, failure, diagnostics_available: live.is_some(), lua_request_notice: lua_notices.request,
         lua_output_notice: lua_notices.output, lua_output_trigger_notice: lua_notices.output_trigger, streaming,
         defer_streaming_display: streaming && status.defer_streaming_display,
@@ -938,7 +939,7 @@ pub(crate) async fn active<R: Runtime>(app: AppHandle<R>) -> StoreResult<Vec<Rou
         };
         match result {
             Ok(status) if status.phase == Phase::Running || status.pending_commit
-                || (running && status.output == RouteOutput::Committed) => statuses.push(status),
+                || (running && matches!(status.output, RouteOutput::Committed | RouteOutput::EmptyChoices)) => statuses.push(status),
             Ok(_) => {}
             Err(error) if ticket_gone(&error) => {}
             Err(error) => return Err(error),

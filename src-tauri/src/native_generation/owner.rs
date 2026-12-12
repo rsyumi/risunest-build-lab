@@ -23,7 +23,7 @@ use super::{
 use crate::native_mcp::McpOwner;
 use crate::persistent_store::{
     commands::hypa::native_cache::NativeCache,
-    generation::{CancelReason, DispatchClaim, FailureDescriptor, OutputInfo, OutputReceipt, OutputResolution, StreamClosing, TerminalDecision},
+    generation::{CancelReason, CheckpointRows, DispatchClaim, FailureDescriptor, OutputInfo, OutputReceipt, OutputResolution, StreamClosing, TerminalDecision},
     PersistentStore, StoreError, StoreResult,
 };
 use crate::native_script::lua_thread::RequestListenerNoticeSink;
@@ -878,14 +878,14 @@ enum OfferState {
 
 // One segment admits the checkpoint and resolves its exact receipt; the store gate is its linearization point.
 fn offer_segment(store: &mut PersistentStore, owner: &Owner, checkpoint: &Checkpoint, output_hash: &str,
-    effects: &PreparedVariablePlan, info: &OutputInfo, streaming: bool, variants: &[String]) -> StoreResult<Offered> {
+    effects: &PreparedVariablePlan, info: &OutputInfo, streaming: bool, rows: CheckpointRows) -> StoreResult<Offered> {
     let (resolution, closed) = if streaming {
         let Some(resolution) = store.generation_offer_stream_output(owner, checkpoint, output_hash, effects, info)? else {
             return Ok(Offered::Uncommitted { closed: true });
         };
         (resolution, false)
     } else {
-        let written = store.generation_output_commit_with_variants(owner, checkpoint, effects, info, variants);
+        let written = store.generation_output_commit_with_variants(owner, checkpoint, effects, info, rows);
         let closed = matches!(&written, Err(error) if is_code(error, "execution-closed"));
         (store.generation_resolve_output(owner, checkpoint.sequence, output_hash)?, closed)
     };
@@ -1171,10 +1171,10 @@ impl OutputSink for CheckpointSink {
         }
         #[cfg(all(test, target_os = "windows"))]
         crate::ollama_ui_verification::adapters::observe(crate::ollama_ui_verification::controller::Kind::StoragePolicyApplied);
-        let output_hash = risunest_sync_wire::hash(storage.text.as_bytes());
-        let checkpoint = Checkpoint { sequence, text: storage.text };
+        let rows = if storage.text.is_some() { CheckpointRows::Reply(storage.variants) } else { CheckpointRows::EmptyChoices };
+        let checkpoint = Checkpoint { sequence, text: storage.text.unwrap_or_default() };
+        let output_hash = rows.hash(&checkpoint.text);
         let effects = storage.effects;
-        let variants = storage.variants;
         let (owner, hash) = (self.owner.clone(), output_hash.clone());
         // A fallback-error row never reaches TS completion timing updates.
         let info = OutputInfo { stage3: if storage.failure.is_none() { u64::try_from(self.dispatched.elapsed().as_millis()).unwrap_or(u64::MAX) } else { 0 },
@@ -1183,14 +1183,14 @@ impl OutputSink for CheckpointSink {
         let sequence = checkpoint.sequence;
         let streaming = self.stream.is_some();
         #[cfg(not(all(test, target_os = "windows")))]
-        let handle = segment(&self.access, move |store| offer_segment(store, &owner, &checkpoint, &hash, &effects, &info, streaming, &variants));
+        let handle = segment(&self.access, move |store| offer_segment(store, &owner, &checkpoint, &hash, &effects, &info, streaming, rows));
         #[cfg(all(test, target_os = "windows"))]
         let handle = {
             use crate::ollama_ui_verification::{adapters, controller::{Kind, ResultKind}};
             let observation = adapters::current();
             let access = adapters::output_store(Arc::clone(&self.access), observation.as_ref());
             segment(&access, move |store| {
-                let result = offer_segment(store, &owner, &checkpoint, &hash, &effects, &info, streaming, &variants);
+                let result = offer_segment(store, &owner, &checkpoint, &hash, &effects, &info, streaming, rows);
                 if let Some(session) = observation {
                     session.record(Kind::OutputResolved, Some(match &result {
                         Ok(Offered::Committed(_)) => ResultKind::Committed,
@@ -1704,7 +1704,7 @@ async fn drive(ready: ReadyOllama, access: Arc<dyn OwnerStore>, limits: OwnerLim
     };
     let decision = match std::mem::replace(&mut sink.state, OfferState::Idle) {
         OfferState::Committed { sequence, output_hash, receipt, failure } => {
-            execution.output = Some(receipt);
+            if !receipt.empty_choices() { execution.output = Some(receipt); }
             execution.emotions = std::mem::take(&mut sink.emotions);
             match failure {
                 // Policy A: the fallback row is retained and the operation still fails.

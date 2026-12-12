@@ -2197,6 +2197,10 @@ fn checkpoint_with_lagging_journal(store: &mut PersistentStore, owner: &Owner) -
 
 fn checkpoint_with_lagging_journal_and_info(store: &mut PersistentStore, owner: &Owner, checkpoint: &Checkpoint,
     info: Option<&OutputInfo>) -> Status {
+    with_lagging_journal(store, owner, |store| store.generation_checkpoint_with(owner, checkpoint, info).unwrap())
+}
+
+fn with_lagging_journal(store: &mut PersistentStore, owner: &Owner, commit: impl FnOnce(&mut PersistentStore) -> Status) -> Status {
     let captured = Arc::new(Mutex::new(None));
     let captured_at_commit = Arc::clone(&captured);
     let observer = store.open_native_job_store().unwrap();
@@ -2204,7 +2208,7 @@ fn checkpoint_with_lagging_journal_and_info(store: &mut PersistentStore, owner: 
     lww::BEFORE_HELD_COMMIT.with(|hook| *hook.borrow_mut() = Some(Box::new(move || {
         *captured_at_commit.lock().unwrap() = Some(observer.generation_record(&ticket).unwrap());
     })));
-    let committed = store.generation_checkpoint_with(owner, checkpoint, info).unwrap();
+    let committed = commit(store);
     let issued = captured.lock().unwrap().take().unwrap();
     let settled = store.generation_record(&owner.ticket).unwrap();
     store.generation_replace_record(&owner.ticket, &settled, &issued).unwrap();
@@ -2612,8 +2616,8 @@ fn output_commit_stores_response_variants_that_survive_a_reopen() {
     let output = checkpoint(1, "First choice.");
     let plan = PreparedVariablePlan::default();
     let variants = ["First choice.".to_owned(), "Second choice.".to_owned()];
-    assert!(store.generation_output_commit_with_variants(&owner, &output, &plan, &info, &variants[..1]).is_err());
-    let committed = store.generation_output_commit_with_variants(&owner, &output, &plan, &info, &variants).unwrap();
+    assert!(store.generation_output_commit_with_variants(&owner, &output, &plan, &info, CheckpointRows::Reply(variants[..1].to_vec())).is_err());
+    let committed = store.generation_output_commit_with_variants(&owner, &output, &plan, &info, CheckpointRows::Reply(variants.to_vec())).unwrap();
     assert_eq!(committed.checkpoint.0, 1);
     assert_eq!(store.generation_settle_owned(&owner, normal(1, &output.text)).unwrap().phase, Phase::Completed);
     drop(store);
@@ -2632,6 +2636,33 @@ fn output_commit_stores_response_variants_that_survive_a_reopen() {
     };
     assert_eq!(row["responseVariants"], json!({"groupId":id,"selectedId":format!("{id}:0"),
         "candidates":[candidate(0, "First choice."), candidate(1, "Second choice.")]}));
+}
+
+#[test]
+fn empty_choices_recover_a_noop_receipt_without_claiming_an_empty_message() {
+    let database = super::preparation_tests::database(&json!({"root":{"useStreaming":false}}));
+    let (directory, mut store, intent) = super::preparation_tests::stored(&database);
+    let (owner, _) = issued(&mut store, &intent);
+    let info = OutputInfo { model: "Synthetic model".into(), input_tokens: 3.into(), output_tokens: 2.into(),
+        max_context: 200.into(), stage3: 17, stage4_started: None, prompt_info: None, tool_calls: Vec::new() };
+    let rows = stored_rows(&store);
+    let before = receipt_count(&store);
+    let commit = |store: &mut PersistentStore| store.generation_output_commit_with_variants(&owner, &checkpoint(1, ""),
+        &PreparedVariablePlan::default(), &info, CheckpointRows::EmptyChoices).unwrap();
+    let committed = with_lagging_journal(&mut store, &owner, commit);
+    assert!(store.generation_status(&owner.ticket).unwrap().pending_commit);
+    let recovered = store.generation_recover(&owner.ticket).unwrap();
+    assert_eq!(recovered, committed);
+    assert_eq!(commit(&mut store), committed);
+    assert_error(store.generation_checkpoint(&owner, &checkpoint(1, "")), "checkpoint-integrity");
+    let normal = TerminalDecision::Normal { sequence: 1, output_hash: empty_choices_hash(), follow_up: None };
+    assert_eq!(store.generation_settle_owned(&owner, normal).unwrap().phase, Phase::Completed);
+    drop(store);
+    let reopened = PersistentStore::open(directory.path()).unwrap();
+    assert_eq!(receipt_count(&reopened), before + 1);
+    assert_eq!(stored_rows(&reopened), rows);
+    let evidence = reopened.generation_effects_evidence(&owner.ticket).unwrap().unwrap();
+    assert!(evidence.receipts.iter().any(|receipt| Some(receipt.revision) == committed.committed_revision));
 }
 
 #[test]
@@ -5944,6 +5975,7 @@ fn preparing_conflicts_retry_only_the_live_plan_and_stale_target_or_original_val
 fn record_writes_store_what_ts_saves_and_a_unit_the_page_changed_keeps_the_live_value() {
     use crate::native_generation::preparation_effects::preparation_variables;
     use risunest_ir::{stage::Effect, OwnedVec, Text, Value as Ir};
+    crate::native_generation::commands::host_init("Mozilla/5.0 (Synthetic) RisuNest-command-test").unwrap();
     let card = json!({"character":{"triggerscript":[{"comment":"","type":"start","conditions":[],"effect":[
         {"type":"v2SetCharacterDesc","valueType":"value","value":"d","indent":0},
         {"type":"v2SetPersonaDesc","valueType":"value","value":"p","indent":0},

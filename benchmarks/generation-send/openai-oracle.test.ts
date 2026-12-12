@@ -318,13 +318,13 @@ function multigenRow(row: RecordValue) {
 
 it('captures direct Chat Completions with several choices and the response variants it stores', async () => {
     for (const method of ['log', 'debug', 'warn', 'error'] as const) vi.spyOn(console, method).mockImplementation(() => {})
-    const results: { database: { root?: RecordValue; rootChanges?: unknown }; request: unknown; row: unknown }[] = []
+    const results: { database: { root?: RecordValue; rootChanges?: unknown }; request: unknown; row?: unknown; history?: unknown }[] = []
     for (const entry of multigenSet.cases) {
         const runtime = await installCase(databaseFor(base, {
             root: { openAIKey: directKey, usePlainFetch: true, useStreaming: false, genTime: 2, requestRetrys: 0,
                 removeIncompleteResponse: false, ...entry.root },
             preset: { aiModel: 'gpt-5.5', forceReplaceUrl: 'https://synthetic-proxy.invalid/v1/chat/completions', ...entry.preset },
-            character: entry.character,
+            character: entry.character, conversation: entry.conversation, messages: entry.messages,
         }), `openai-multigen-${entry.id}`, activateRoots)
         const database = await storedRecords()
         const before = (await storedConversation()).message
@@ -355,14 +355,28 @@ it('captures direct Chat Completions with several choices and the response varia
         }
         expect({ returned, unexpected, alerts: alerts.shown, requests: bodies.length }, entry.id)
             .toEqual({ returned: true, unexpected: [], alerts: [], requests: 1 })
-        const saved = (await storedConversation()).message
+        const { message: saved, scriptstate } = await storedConversation()
+        const body = JSON.parse(bodies[0])
+        const request = { model: body.model, stream: body.stream, n: body.n }
+        if (entry.choices.length === 0) {
+            expect(saved, entry.id).toHaveLength(before.length)
+            expect(body.n, entry.id).toBe(2)
+            const messages = structuredClone(saved)
+            const timing = messages.at(-1)?.generationInfo?.stageTiming
+            if (timing) {
+                expect(timing.stage3).toBeGreaterThanOrEqual(0)
+                expect(timing.stage4).toBeGreaterThanOrEqual(0)
+                Object.assign(timing, { stage3: '{measured}', stage4: '{measured}' })
+            }
+            results.push({ database, request, history: { messages, scriptstate: scriptstate ?? null } })
+            continue
+        }
         expect(saved.slice(0, before.length), entry.id).toEqual(before)
         expect(saved, entry.id).toHaveLength(before.length + 1)
         const row = saved.at(-1) as unknown as RecordValue
         const variants = (row.responseVariants as { candidates: { messages: { data: string }[] }[] }).candidates
         expect(variants.map(candidate => candidate.messages.map(message => message.data)), entry.id).toHaveLength(entry.choices.length)
-        const body = JSON.parse(bodies[0])
-        results.push({ database, request: { model: body.model, stream: body.stream, n: body.n }, row: multigenRow(row) })
+        results.push({ database, request, row: multigenRow(row) })
     }
     expect(settleOracle(multigenSet, compactRoots(results), { generator: import.meta.url, tsSources })).toMatch(/written|matched/)
 }, 120000)
