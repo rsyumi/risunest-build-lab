@@ -1980,10 +1980,6 @@ export const languageEnglish = {
     skipSavingAssetsOnWebSync: "Skip Saving Assets on Web Sync",
     applyAdditionalParamsToAll: "Apply Additional Parameters to All Models",
     risuNest: {
-        appMenu: {
-            refresh: 'Refresh',
-            exit: 'Exit',
-        },
         contentUpdate: {
             updateAction: 'Update from New Version',
             title: 'Update an Installed Character?',
@@ -3439,6 +3435,14 @@ export const languageEnglish = {
             refreshBusy: 'Finish any ongoing tasks and try again.',
             refreshFailed: 'Could not refresh the screen. Please try again.',
             "iosBackgroundLabel": 'Background tasks',
+            iosKeepAlive: 'Keep app running during tasks',
+            iosKeepAliveHelp:
+                'Keeps the app running after you switch apps or lock the screen while a response, backup, restore, import or export is in progress. It may use more battery, and iOS can still suspend or stop the app.',
+            iosKeepRunningHelp:
+                'Keeps running in the background after you leave the app. It may use more battery, and iOS can still suspend or stop the app.',
+            liveActivity: 'Live Activities',
+            liveActivityHelp: 'Shows the status on the Lock Screen and in the Dynamic Island while the app runs in the background.',
+            openLiveActivitySettings: 'Open Live Activities settings',
         },
         boot: {
             title: 'RisuNest could not start',
