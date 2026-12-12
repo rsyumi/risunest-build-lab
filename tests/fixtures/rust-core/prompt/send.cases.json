@@ -3284,6 +3284,289 @@
           }
         ]
       }
+    },
+    {
+      "id": "inlay-roles",
+      "inlays": true,
+      "tokenizer": "none",
+      "capture": "replacer",
+      "root": {
+        "gptVisionQuality": "high"
+      },
+      "preset": {
+        "aiModel": "gpt4o"
+      },
+      "messages": [
+        {
+          "role": "user",
+          "data": "First {{inlay::ab}} second {{inlayed::ab}} third {{inlayeddata::ab}}",
+          "chatId": "inlay-0"
+        },
+        {
+          "role": "char",
+          "data": "{{inlay::ab}}{{inlayed::ab}}{{inlayeddata::ab}} ab cd ab",
+          "chatId": "inlay-1"
+        },
+        {
+          "role": "char",
+          "data": "Signed {{inlayeddata::sig}}",
+          "chatId": "inlay-2"
+        },
+        {
+          "role": "user",
+          "data": "Missing {{inlay::na}} wrong kind {{inlay::assets/icon.png}} across {{inlay::a\nb}}.",
+          "chatId": "inlay-3"
+        }
+      ]
+    },
+    {
+      "id": "inlay-nested-id",
+      "inlays": true,
+      "tokenizer": "none",
+      "capture": "replacer",
+      "root": {
+        "gptVisionQuality": "high"
+      },
+      "preset": {
+        "aiModel": "gpt4o"
+      },
+      "messages": [
+        {
+          "role": "user",
+          "data": "Nested [marker].",
+          "chatId": "inlay-0"
+        }
+      ],
+      "hooks": [
+        {
+          "replace": [
+            "[marker]",
+            "{{inlayed::{{inlay::k}}"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "inlay-media-order",
+      "inlays": true,
+      "tokenizer": "none",
+      "capture": "replacer",
+      "root": {
+        "gptVisionQuality": "high"
+      },
+      "preset": {
+        "aiModel": "gpt4o"
+      },
+      "messages": [
+        {
+          "role": "user",
+          "data": "{{inlay::v}}{{inlay::ab}}",
+          "chatId": "inlay-0"
+        },
+        {
+          "role": "user",
+          "data": "{{inlay::ab}}{{inlay::v}}",
+          "chatId": "inlay-1"
+        },
+        {
+          "role": "user",
+          "data": "{{inlay::v}}{{inlay::v2}}",
+          "chatId": "inlay-2"
+        },
+        {
+          "role": "user",
+          "data": "{{inlay::sig}}{{inlay::a}}",
+          "chatId": "inlay-3"
+        },
+        {
+          "role": "user",
+          "data": "{{inlay::a}}{{inlay::sig}}",
+          "chatId": "inlay-4"
+        }
+      ]
+    },
+    {
+      "id": "inlay-captions",
+      "inlays": true,
+      "tokenizer": "none",
+      "capture": "replacer",
+      "root": {
+        "gptVisionQuality": "high"
+      },
+      "preset": {
+        "aiModel": "reverse_proxy",
+        "forceReplaceUrl": "http://synthetic-proxy.invalid/v1/chat/completions",
+        "proxyKey": "synthetic-key",
+        "customProxyRequestModel": "synthetic-model"
+      },
+      "messages": [
+        {
+          "role": "char",
+          "data": "Caption {{inlayeddata::ab}}",
+          "chatId": "inlay-0"
+        },
+        {
+          "role": "user",
+          "data": "Before {{inlay::ab}} and {{inlay::k}} then {{inlay::v}}.",
+          "chatId": "inlay-1"
+        }
+      ]
+    },
+    {
+      "id": "inlay-assets",
+      "inlays": true,
+      "tokenizer": "none",
+      "capture": "replacer",
+      "root": {
+        "gptVisionQuality": "high"
+      },
+      "preset": {
+        "aiModel": "gpt4o"
+      },
+      "messages": [
+        {
+          "role": "user",
+          "data": "Named {{asset_prompt::pic}} then {{inlay::ab}} and {{AssetPrompt::icon}}.",
+          "chatId": "inlay-0"
+        },
+        {
+          "role": "char",
+          "data": "Across {{asset_prompt::line\nbreak}} missing {{asset_prompt::unknown}}.",
+          "chatId": "inlay-1"
+        }
+      ],
+      "character": {
+        "image": "assets/icon.png",
+        "additionalAssets": [
+          [
+            "pic",
+            "assets/pic.png",
+            "png"
+          ],
+          [
+            "line\nbreak",
+            "assets/lines.png",
+            "png"
+          ]
+        ]
+      }
+    },
+    {
+      "id": "inlay-template",
+      "inlays": true,
+      "tokenizer": "none",
+      "capture": "replacer",
+      "root": {
+        "gptVisionQuality": "high"
+      },
+      "preset": {
+        "aiModel": "gpt4o",
+        "promptTemplate": [
+          {
+            "type": "chat",
+            "rangeStart": 0,
+            "rangeEnd": "end"
+          }
+        ],
+        "promptSettings": {
+          "assistantPrefill": "",
+          "postEndInnerFormat": "",
+          "sendChatAsSystem": false,
+          "sendName": true,
+          "utilOverride": false
+        },
+        "messageNameTemplate": "Name [{{slot}}]",
+        "namedMessageRole": "assistant"
+      },
+      "messages": [
+        {
+          "role": "user",
+          "data": "<Thoughts>hidden {{inlay::ab}}</Thoughts>Visible.",
+          "chatId": "inlay-0"
+        }
+      ]
+    },
+    {
+      "id": "inlay-continue",
+      "inlays": true,
+      "tokenizer": "none",
+      "capture": "replacer",
+      "root": {
+        "gptVisionQuality": "high"
+      },
+      "preset": {
+        "aiModel": "gpt4o"
+      },
+      "messages": [
+        {
+          "role": "user",
+          "data": "Ask.",
+          "chatId": "inlay-0"
+        },
+        {
+          "role": "char",
+          "data": "Partial {{inlayeddata::ab}}",
+          "chatId": "inlay-1"
+        }
+      ],
+      "continue": true
+    },
+    {
+      "id": "inlay-window",
+      "inlays": true,
+      "tokenizer": "none",
+      "capture": "replacer",
+      "root": {
+        "gptVisionQuality": "high"
+      },
+      "preset": {
+        "aiModel": "gpt4o"
+      },
+      "messages": [
+        {
+          "role": "user",
+          "data": "Window {{inlay::ab}}",
+          "chatId": "inlay-0"
+        }
+      ],
+      "historyWindow": {
+        "start": 0,
+        "endedAtAllBefore": false
+      }
+    },
+    {
+      "id": "inlay-supa",
+      "inlays": true,
+      "tokenizer": "none",
+      "capture": "replacer",
+      "root": {
+        "gptVisionQuality": "high",
+        "supaModelType": "distilbart"
+      },
+      "preset": {
+        "aiModel": "gpt4o",
+        "maxContext": 400
+      },
+      "messages": [
+        {
+          "role": "user",
+          "data": "Old {{inlay::ab}} words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words ",
+          "chatId": "inlay-0"
+        },
+        {
+          "role": "char",
+          "data": "Keep {{inlayeddata::k}} words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words ",
+          "chatId": "inlay-1"
+        },
+        {
+          "role": "user",
+          "data": "Next.",
+          "chatId": "inlay-2"
+        }
+      ],
+      "character": {
+        "supaMemory": true
+      }
     }
   ]
 }

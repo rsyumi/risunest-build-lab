@@ -22,6 +22,23 @@ pub(crate) enum HostCall {
     BodyIntercepter { label: Text, body: Value },
     /// One `alert*` call of the page, answered with what that function returned.
     Dialog(PageCall),
+    Image { prompt: Text, negative: Text, orientation: Option<Text>, v2: bool, character: Value },
+}
+
+impl HostCall {
+    // Trigger clones and Lua's operationCharacter share these two immutable fields of the captured character.
+    pub(super) fn page(call: PageCall, character: Option<&serde_json::Value>, budget: &Budget) -> Result<Self, Error> {
+        let PageCall::Image { prompt, negative, orientation, v2 } = call else { return Ok(Self::Dialog(call)); };
+        let mut owner = Value::Object(OwnedVec::new(budget)?);
+        for key in ["chaId", "image"] {
+            if let Some(value) = character.and_then(|record| record.get(key)) {
+                if let Some(text) = super::prepare::stored_scalar(value, budget)?.stored_text(budget)? {
+                    owner.define(Text::from_str(key, budget)?, Value::Text(text), budget)?;
+                }
+            }
+        }
+        Ok(Self::Image { prompt, negative, orientation, v2, character: owner })
+    }
 }
 
 fn dialog_type(call: &PageCall) -> Option<&'static str> {
@@ -46,6 +63,7 @@ impl fmt::Debug for HostCall {
             Self::Script { mode, text } => f.debug_struct("Script")
                 .field("mode_units", &mode.len_units()).field("text_units", &text.len_units()).finish(),
             Self::BodyIntercepter { label, .. } => f.debug_struct("BodyIntercepter").field("label_units", &label.len_units()).finish(),
+            Self::Image { .. } => f.write_str("Image"),
             Self::Dialog(call) => f.debug_struct("Dialog").field("type", &dialog_type(call)).finish(),
         }
     }
@@ -285,7 +303,8 @@ impl HostPort {
     fn offer(&self, call: HostCall, cancel: &Cancellation, budget: &Budget) -> Result<(DecimalU64, oneshot::Receiver<Result<AnswerParts, HostAnswer>>), HostAnswer> {
         let mut finish_on_stop = false;
         let mut display = None;
-        let bound = matches!(call, HostCall::Dialog(_));
+        let bound = matches!(call, HostCall::Dialog(_) | HostCall::Image { .. });
+        let mut payload = Value::Object(OwnedVec::new(budget)?);
         let (kind, label, selection, name, value) = match call {
             HostCall::ReplacerBefore { mode, messages } => ("replacerBeforeRequest", "mode", mode, "messages", messages),
             HostCall::ReplacerAfter { mode, text } => ("replacerAfterRequest", "mode", mode, "text", Value::Text(text)),
@@ -297,6 +316,12 @@ impl HostPort {
             }
             HostCall::Script { mode, text } => ("script", "mode", mode, "text", Value::Text(text)),
             HostCall::BodyIntercepter { label, body } => ("bodyIntercepter", "label", label, "body", body),
+            HostCall::Image { prompt, negative, orientation, v2, character } => {
+                payload.define(Text::from_str("character", budget)?, character, budget)?;
+                payload.define(Text::from_str("v2", budget)?, Value::Bool(v2), budget)?;
+                if let Some(value) = orientation { payload.define(Text::from_str("orientation", budget)?, Value::Text(value), budget)?; }
+                ("image", "prompt", prompt, "negative", Value::Text(negative))
+            }
             HostCall::Dialog(call) => {
                 let alert = Text::from_str(dialog_type(&call).ok_or(HostAnswer::Invalid)?, budget)?;
                 let message = match call {
@@ -312,7 +337,6 @@ impl HostPort {
                 ("dialog", "type", alert, "msg", message)
             }
         };
-        let mut payload = Value::Object(OwnedVec::new(budget)?);
         payload.define(Text::from_str("kind", budget)?, Value::Text(Text::from_str(kind, budget)?), budget)?;
         payload.define(Text::from_str(label, budget)?, Value::Text(selection), budget)?;
         payload.define(Text::from_str(name, budget)?, value, budget)?;

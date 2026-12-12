@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "generator": "benchmarks/rust-core-oracles/lua-trigger.oracle.test.ts",
-  "fixtureSha256": "c849d0c34551093b2c6868e7b793c74494e262fae0643a794c7451810cb07ef2",
+  "fixtureSha256": "9d3c7ad1f29b56f656f4643a7aaf6d05f9b7826e0bd8d152361d42f191046f98",
   "tsSourceSha256": {
     "src/ts/process/triggers.ts": "83429733997250ec05722b0cecc8e6b1fe54924608e237071185a95bf1b862db",
     "src/ts/process/scriptings.ts": "043319001a1552e0fc3a497fa6fac4d87cab76eabb42f96285dc680c0661e966",
@@ -2981,6 +2981,127 @@
               [
                 "kept",
                 "selected"
+              ],
+              []
+            ]
+          ]
+        }
+      }
+    },
+    {
+      "id": "lua-script-image",
+      "result": {
+        "images": [
+          [
+            "image",
+            "sky",
+            "clouds",
+            "portrait"
+          ],
+          [
+            "image",
+            "sea",
+            "",
+            null
+          ]
+        ],
+        "start": {
+          "threw": false,
+          "stopSending": false,
+          "errors": 0,
+          "scriptstate": [
+            [
+              "$bad",
+              [
+                "string",
+                "Error: Image orientation must be landscape or portrait, received square"
+              ]
+            ],
+            [
+              "$denied",
+              [
+                "string",
+                "nil"
+              ]
+            ],
+            [
+              "$failed",
+              [
+                "string",
+                "Error: Image generation failed"
+              ]
+            ],
+            [
+              "$good",
+              [
+                "string",
+                "{{inlay::lua-image}}"
+              ]
+            ]
+          ],
+          "note": [
+            "string",
+            ""
+          ],
+          "messages": [
+            [
+              [
+                "string",
+                "user"
+              ],
+              [
+                "string",
+                " First question. "
+              ],
+              [
+                "kept",
+                "message-a"
+              ],
+              [
+                [
+                  "futureMessage",
+                  [
+                    "object",
+                    [
+                      [
+                        "preserve",
+                        [
+                          "bool",
+                          true
+                        ]
+                      ]
+                    ]
+                  ]
+                ]
+              ]
+            ],
+            [
+              [
+                "string",
+                "char"
+              ],
+              [
+                "string",
+                "<Thoughts>Previous hidden thought.</Thoughts> First answer. "
+              ],
+              [
+                "kept",
+                "message-b"
+              ],
+              []
+            ],
+            [
+              [
+                "string",
+                "user"
+              ],
+              [
+                "string",
+                " Second question. "
+              ],
+              [
+                "kept",
+                "message-c"
               ],
               []
             ]

@@ -10,8 +10,8 @@ const SERVE: Option<HostEnd> = None;
 const STOP: Option<HostEnd> = Some(HostEnd::Withdraw);
 const CLOSE: Option<HostEnd> = Some(HostEnd::Close);
 
-fn admitted(text: &str) -> impl FnOnce() -> Ready<StoreResult<Outcome>> {
-    let reply = Outcome::Reply(InputReply::Chained { text: text.into() });
+fn admitted(text: &str) -> impl FnOnce() -> Ready<StoreResult<InputReply>> {
+    let reply = chained(text);
     move || ready(Ok(reply))
 }
 
@@ -45,10 +45,10 @@ async fn one_script_call_carries_the_input_and_a_second_run_of_the_operation_is_
     // The ended call's port stays closed to its document.
     assert_eq!(step(&operations, "submit", DOCUMENT, true, None, None, SERVE).await, json!({ "state": "closed" }));
 
-    // A decline runs no handler.
-    let declined = || ready(Ok(Outcome::Reply(InputReply::Declined { name: "trigger".into() })));
-    assert_eq!(handlers(&operations, "declined", declined).await.unwrap(), InputReply::Declined { name: "trigger".into() });
-    assert_eq!(step(&operations, "declined", DOCUMENT, true, None, None, SERVE).await, json!({ "state": "closed" }));
+    // A stale target runs no handler.
+    let stale = || ready(Ok(InputReply::Stale { reason: "revision".into() }));
+    assert_eq!(handlers(&operations, "stale", stale).await.unwrap(), InputReply::Stale { reason: "revision".into() });
+    assert_eq!(step(&operations, "stale", DOCUMENT, true, None, None, SERVE).await, json!({ "state": "closed" }));
 }
 
 #[tokio::test]
@@ -101,7 +101,7 @@ async fn a_document_start_loses_every_call_including_one_still_admitting() {
 
     let admitting = handlers(&operations, "admitting", || async {
         lock(&operations).reset();
-        Ok(Outcome::Reply(chained("hello")))
+        Ok(chained("hello"))
     });
     assert_eq!(admitting.await.unwrap(), lost());
 }

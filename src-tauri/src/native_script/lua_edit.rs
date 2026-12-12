@@ -5,9 +5,9 @@ use super::lua_scalar_adapter::{host, register_budgeted_values_api, Binding, Per
 use super::lua_variables::{RawOperation, ScopeKind, VariableFinish};
 use super::lua_view::{Assigned, Conversation, ConversationSnapshot, Overlay, PersonaProcessor, persona_field, author_note, record_value, with_records, property, ir_value, variable_input};
 use risunest_ir::chat::MessageRole;
-use risunest_ir::stage::{Effect, HostReply, HostRequest, LuaCall, LuaDeadline, LuaMode, LuaReply, LuaTrigger, LuaView, MessageEdit, ScriptMode, TriggerMode};
+use risunest_ir::stage::{Effect, HostReply, HostRequest, LuaCall, LuaDeadline, LuaMode, LuaReply, LuaTrigger, LuaView, MessageEdit, PageCall, ScriptMode, TriggerMode};
 use risunest_ir::{json, Budget, Charge, Error as IrError, Limits as IrLimits, OwnedVec, Text, TextBuilder, Value};
-use risunest_native_lua_experimental::{diagnostic, js_string_units, Cancellation, GateArgument, Gated, Limits, LuaError, LuaResult, Runtime,
+use risunest_native_lua_experimental::{diagnostic, js_string_units, AsyncText, Cancellation, GateArgument, Gated, Limits, LuaError, LuaResult, Runtime,
     Scalar, ScalarReturn, Step, Terminal, TimerCall, VariableValue, VariableReturn, ValueLimits, ValueVisitor, ValueEvent, PropertyKeyVisitor, Waited};
 use std::{borrow::Cow, cell::{Cell, RefCell}, collections::HashMap, panic::{catch_unwind, AssertUnwindSafe}, rc::Rc,
     sync::{atomic::AtomicBool, mpsc, Arc}, time::{Duration, Instant}};
@@ -308,13 +308,14 @@ pub(crate) const PROCESSOR_API: [&str; 1] = ["getPersonaDescription"];
 
 /// The host names the owner of a request serves while the Lua thread waits for its answer; without the owner's channel
 /// a call holding the key declines as `lua-host:<name>`.
-pub(crate) const OWNER_API: [&str; 1] = ["sleep"];
+pub(crate) const OWNER_API: [&str; 2] = ["sleep", "generateImage"];
 
 /// A call the running Lua makes of the request's owner.
 #[derive(Debug)]
 pub(crate) enum HostCall {
     /// A `sleep` timer due at this instant.
     Sleep { due: Instant },
+    Page(PageCall),
 }
 
 /// The owner's answer to a [`HostCall`].
@@ -322,6 +323,7 @@ pub(crate) enum HostCall {
 pub(crate) enum HostAnswer {
     /// The timer is due.
     Elapsed,
+    Page(HostReply),
 }
 
 /// A host call with where its one answer goes.
@@ -358,6 +360,33 @@ fn ask_owner(bridge: &Rc<RefCell<Option<Bridge>>>, call: HostCall) -> Option<Hos
             Err(mpsc::RecvTimeoutError::Disconnected) => return None,
         }
     }
+}
+
+fn image_call(args: &[GateArgument], bridge: &Rc<RefCell<Option<Bridge>>>) -> Result<AsyncText, IrError> {
+    let Some(budget) = bridge.borrow().as_ref().map(|current| current.budget.clone()) else { return Ok(AsyncText::Declined); };
+    let text = |arg: &GateArgument| match arg {
+        GateArgument::String(bytes) => Text::from_units(&js_string_units(bytes).unwrap_or_default(), &budget),
+        GateArgument::Boolean(value) => Text::from_str(if *value { "true" } else { "false" }, &budget),
+        GateArgument::Number(value) => risunest_ir::num::number_to_text(*value, &budget),
+        GateArgument::Nil | GateArgument::Other => Text::from_str("", &budget),
+    };
+    let orientation = match &args[3] {
+        GateArgument::Nil => None,
+        value => {
+            let orientation = text(value)?;
+            if !orientation.equals_ascii(b"landscape") && !orientation.equals_ascii(b"portrait") {
+                let error = "Error: Image orientation must be landscape or portrait, received ";
+                return Ok(AsyncText::Resolved(error.encode_utf16().chain(orientation.units()).collect()));
+            }
+            Some(orientation)
+        }
+    };
+    let call = PageCall::Image { prompt: text(&args[1])?, negative: text(&args[2])?, orientation, v2: false };
+    Ok(match ask_owner(bridge, HostCall::Page(call)) {
+        Some(HostAnswer::Page(HostReply::Value(Value::Text(value)))) => AsyncText::Resolved(value.units().collect()),
+        Some(HostAnswer::Page(HostReply::Failed { message })) => AsyncText::Rejected(message.units().collect()),
+        _ => AsyncText::Cancelled,
+    })
 }
 
 /// `setTimeout(resolve, time)`'s WebIDL `long` timeout: ToNumber, then ToInt32, and 0 for a negative value. A table, a
@@ -990,7 +1019,12 @@ impl Engine {
             TimerCall::Start(sleep_timeout(arguments.get(1)))
         }, move |due| match ask_owner(&wait_bridge, HostCall::Sleep { due }) {
             Some(HostAnswer::Elapsed) => Waited::Elapsed,
-            None => Waited::Cancelled,
+            _ => Waited::Cancelled,
+        }).map_err(failure)?;
+        let (image_binding, image_bridge) = (binding.clone(), bridge.clone());
+        runtime.register_async_text("generateImage", 3, "orientation", move |arguments| {
+            if !holds_key(&image_binding, arguments, true) { return AsyncText::Refused; }
+            image_call(arguments, &image_bridge).unwrap_or(AsyncText::Declined)
         }).map_err(failure)?;
         #[cfg(test)]
         runtime.register_values_scalar(TEST_PANIC, |_, _| -> Result<ScalarReturn, String> { panic!("injected Lua host panic") })

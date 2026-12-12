@@ -69,7 +69,7 @@ pub enum GateArgument { Nil, Boolean(bool), Number(f64), String(Vec<u8>), Other 
 pub(super) struct Profile {
     pub listen: Function,
     pub handle: Function,
-    pub fulfilled_nil: Function,
+    pub host_promise: Function,
     /// `timer(due)`: a pending promise the prelude settles with `true` once its wait for `due` returned.
     pub timer: Function,
     pub null:mlua::AnyUserData,
@@ -128,19 +128,23 @@ pub(super) fn install(lua: &Lua, slot: &Rc<RefCell<Option<String>>>, entry: &Rc<
     })))?;
     let loaders = lua.create_table()?;
     for (name, source) in modules { loaders.raw_set(*name, lua.load(*source).set_name(format!("@{name}.lua")).into_function()?)?; }
-    let (listen, handle, fulfilled_nil, timer) = lua.load(PRELUDE).set_name("wasmoon")
+    let (listen, handle, host_promise, timer) = lua.load(PRELUDE).set_name("wasmoon")
         .call::<(Function, Function, Function, Function)>((make, create, array, js_text, decline, is_entry, memory, loaders, wait_until))?;
     let null=lua.globals().raw_get::<mlua::AnyUserData>("null")?;
-    Ok(Profile { listen, handle, fulfilled_nil, timer, null })
+    Ok(Profile { listen, handle, host_promise, timer, null })
 }
 
 pub(super) fn gate_arguments(arguments: &MultiValue) -> Vec<GateArgument> {
-    arguments.iter().map(|value| match value {
+    arguments.iter().map(gate_argument).collect()
+}
+
+pub(super) fn gate_argument(value: &Value) -> GateArgument {
+    match value {
         Value::Nil => GateArgument::Nil,
         Value::Boolean(value) => GateArgument::Boolean(*value),
         Value::Integer(value) => GateArgument::Number(*value as f64),
         Value::Number(value) => GateArgument::Number(*value),
         Value::String(text) => GateArgument::String(text.as_bytes().to_vec()),
         _ => GateArgument::Other,
-    }).collect()
+    }
 }

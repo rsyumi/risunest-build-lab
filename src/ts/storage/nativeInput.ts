@@ -31,7 +31,7 @@ export type NativeInputReply =
     | { readonly kind: 'failed'; readonly name: string; readonly message?: string }
     /** The `handlers` call's reply: the text the `editinput` plugin handlers returned. */
     | { readonly kind: 'chained'; readonly text: string }
-    /** The send stopped and nothing was written; `emotions` as in `committed`. */
+    /** The send stopped without a user row. A previous trigger commit remains. */
     | { readonly kind: 'cancelled'; readonly emotions: readonly (readonly [string, string])[] }
 
 export interface NativeInputSubmit {
@@ -46,7 +46,7 @@ export interface NativeInputSubmit {
     readonly host: NativeInputHost
     /** The send's Stop, which withdraws a plugin handler call no handler has received yet. */
     readonly signal?: AbortSignal
-    /** Whether the send stopped or left the conversation, which ends it once the plugin handlers ran. */
+    /** Whether the send stopped or left the conversation during the input stage. */
     readonly stopped?: () => boolean
 }
 
@@ -99,18 +99,19 @@ export async function runNativeInput(runtime: PersistentDataRuntime, submit: Nat
         return { kind: 'declined', name: 'generation-guard' }
     }
     // `processScript` calls the `editinput` plugin handlers for an input that is not blank.
-    if (submit.host.plugins.editInput > 0 && submit.text !== '') return runWithHandlers(runtime, submit)
+    if (submit.host.plugins.editInput > 0 && submit.text !== '') return runStage(runtime, submit, submit.text, 'trigger')
     return runStage(runtime, submit, submit.text)
 }
 
+const stopped = (submit: NativeInputSubmit) => submit.signal?.aborted || submit.stopped?.()
 const ended = (message: string | null): NativeInputOutcome => ({ kind: 'ended', stored: false, message })
 
 /**
- * The stage over `text`: the whole stage, or after the plugin handlers ran, the rest over their text (`chained`), or
- * for a stopped send only its `@@emo` matches (`stopped`).
+ * Without handlers, the whole stage is atomic. With handlers, adopt the trigger first. After the handlers,
+ * run the rest over their text (`chained`), or only record its `@@emo` matches (`stopped`).
  */
 async function runStage(runtime: PersistentDataRuntime, submit: NativeInputSubmit, text: string,
-    phase?: 'chained' | 'stopped'): Promise<NativeInputOutcome> {
+    phase?: 'trigger' | 'chained' | 'stopped'): Promise<NativeInputOutcome> {
     const { characterId, conversationId } = submit.target
     for (let attempt = 1; ; attempt++) {
         const requestId = crypto.randomUUID()
@@ -118,6 +119,8 @@ async function runStage(runtime: PersistentDataRuntime, submit: NativeInputSubmi
         let result
         try {
             result = await runNativeScriptCommand<NativeInputReply>(runtime, submit.target, async (call) => {
+                if (phase === 'trigger' && stopped(submit)) return { kind: 'cancelled', emotions: [] }
+                if (phase === 'chained' && stopped(submit)) phase = 'stopped'
                 expectedRevision = call.expectedRevision
                 const request = {
                     requestId, characterId, conversationId, expectedRevision: call.expectedRevision,
@@ -142,14 +145,16 @@ async function runStage(runtime: PersistentDataRuntime, submit: NativeInputSubmi
             case 'committed':
                 // The commit went into a library this WebView no longer shows.
                 if (!adoption || adoption.kind === 'stale') return ended(null)
+                if (phase === 'trigger') return adoption.kind === 'adopted' ? runWithHandlers(runtime, submit) : ended(null)
                 recordEmotions(submit.character, reply.emotions)
                 // A refresh loads the commit; the send waits for the user.
                 return adoption.kind === 'adopted' ? { kind: 'stored' } : { kind: 'ended', stored: true, message: null }
             case 'unchanged':
-                return { kind: 'stored' }
+                return phase === 'trigger' ? runWithHandlers(runtime, submit) : { kind: 'stored' }
             case 'declined':
-                // Once the plugin handlers ran, the TypeScript stage would run them again.
-                return phase ? ended(failureMessage(reply.name)) : { kind: 'declined', name: reply.name }
+                // Only the first call can hand this submit back to TypeScript.
+                if (phase && phase !== 'trigger') return ended(failureMessage(reply.name))
+                return stopped(submit) ? ended(null) : { kind: 'declined', name: reply.name }
             case 'stale':
                 // A history window is read again once after another revision landed first.
                 if (reply.reason === 'revision' && attempt === 1) continue
@@ -166,15 +171,21 @@ async function runStage(runtime: PersistentDataRuntime, submit: NativeInputSubmi
 }
 
 /** Serves the `handlers` call until it answers. Stop withdraws it while no handler has received it. */
-async function serveHandlers(operation: string, reply: Promise<NativeInputReply>, signal?: AbortSignal): Promise<NativeInputReply> {
-    const host = startNativeInputHost(operation)
+async function serveHandlers(operation: string, reply: Promise<NativeInputReply>, submit: NativeInputSubmit): Promise<NativeInputReply> {
+    const { signal } = submit
+    let skipped = false
+    const host = startNativeInputHost(operation, () => {
+        skipped = !!stopped(submit)
+        return skipped
+    })
     const withdraw = () => { endNativeInputHost(operation, 'withdraw').catch(() => {}) }
     signal?.addEventListener('abort', withdraw, { once: true })
     if (signal?.aborted) withdraw()
     // A pump that fails ends the call lost, so the reply still comes.
     host.finished.catch(() => endNativeInputHost(operation, 'close')).catch(() => {})
     try {
-        return await reply
+        const result = await reply
+        return skipped ? { kind: 'cancelled', emotions: [] } : result
     } finally {
         signal?.removeEventListener('abort', withdraw)
         host.stop()
@@ -182,17 +193,17 @@ async function serveHandlers(operation: string, reply: Promise<NativeInputReply>
 }
 
 /**
- * The stage with `editinput` plugin handlers, which run in this WebView: the `handlers` call decides the declines and
- * then calls them through the native host port, served after the paused writes end, so a handler that saves is not
- * held behind them. The rest of the stage runs over their text in a second call, under its own pause.
+ * Start the host call on a fresh revision. Serve it after the pause ends so a handler can save.
+ * A lost host reply ends the submit because the handlers may already have run.
  */
 async function runWithHandlers(runtime: PersistentDataRuntime, submit: NativeInputSubmit): Promise<NativeInputOutcome> {
     const { characterId, conversationId } = submit.target
     for (let attempt = 1; ; attempt++) {
-        if (submit.stopped?.()) return ended(null)
+        if (stopped(submit)) return ended(null)
         const operation = crypto.randomUUID()
         let handlers: Promise<NativeInputReply> | undefined
-        await runNativeScriptCommand<{ readonly kind: 'started' }>(runtime, submit.target, async (call) => {
+        await runNativeScriptCommand<{ readonly kind: 'started' | 'cancelled' }>(runtime, submit.target, async (call) => {
+            if (stopped(submit)) return { kind: 'cancelled' }
             handlers = invoke<NativeInputReply>(COMMAND, { request: {
                 requestId: operation, characterId, conversationId, expectedRevision: call.expectedRevision,
                 libraryIdentity: call.libraryIdentity, bindingAuthority: call.bindingAuthority,
@@ -203,9 +214,10 @@ async function runWithHandlers(runtime: PersistentDataRuntime, submit: NativeInp
             handlers.catch(() => {})
             return { kind: 'started' }
         })
+        if (!handlers) return ended(null)
         let reply: NativeInputReply
         try {
-            reply = await serveHandlers(operation, handlers!, submit.signal)
+            reply = await serveHandlers(operation, handlers, submit)
         } catch (error) {
             // The `handlers` call writes nothing.
             return ended(failureMessage(errorName(error)))
@@ -213,13 +225,13 @@ async function runWithHandlers(runtime: PersistentDataRuntime, submit: NativeInp
         switch (reply.kind) {
             case 'chained':
                 // `processScript` runs every handler and regex after Stop, and the send then ends without appending.
-                if (submit.stopped?.()) {
+                if (stopped(submit)) {
                     await runStage(runtime, submit, reply.text, 'stopped').catch(() => undefined)
                     return ended(null)
                 }
                 return runStage(runtime, submit, reply.text, 'chained')
             case 'declined':
-                return { kind: 'declined', name: reply.name }
+                return ended(failureMessage(reply.name))
             case 'stale':
                 if (reply.reason === 'revision' && attempt === 1) continue
                 return ended(language.chatConversationActionFailed)

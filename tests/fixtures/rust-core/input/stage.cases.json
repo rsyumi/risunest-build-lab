@@ -896,10 +896,33 @@
     {
       "id": "plugin-after-trigger",
       "text": "Hello",
-      "plugins": [
+      "messages": [
         {
-          "name": "first",
-          "append": " [{{getvar::a}}]"
+          "role": "user",
+          "data": "Old question. word word word word word word word word word word word word word word word word word word word word word word word word",
+          "chatId": "history-a"
+        },
+        {
+          "role": "char",
+          "data": "Old answer. word word word word word word word word word word word word word word word word word word word word word word word word"
+        },
+        {
+          "role": "user",
+          "data": "Middle question. word word word word word word word word word word word word word word word word word word word word word word word word",
+          "chatId": "history-c"
+        },
+        {
+          "role": "char",
+          "data": "Middle answer. word word word word word word word word word word word word word word word word word word word word word word word word"
+        },
+        {
+          "role": "user",
+          "data": "Recent question. word word word word word word word word word word word word word word word word word word word word word word word word",
+          "chatId": "history-e"
+        },
+        {
+          "role": "char",
+          "data": "Recent answer. word word word word word word word word word word word word word word word word word word word word word word word word"
         }
       ],
       "character": {
@@ -914,12 +937,152 @@
                 "operator": "=",
                 "var": "a",
                 "value": "1"
+              },
+              {
+                "type": "modifychat",
+                "index": "5",
+                "value": "Edited."
               }
             ]
           }
         ]
       },
-      "decline": "trigger-with-handlers"
+      "plugins": [
+        {
+          "name": "first",
+          "replaceA": "h",
+          "append": " [{{getvar::a}}]"
+        }
+      ]
+    },
+    {
+      "id": "plugin-after-trigger-window",
+      "text": "Hello",
+      "messages": [
+        {
+          "role": "user",
+          "data": "Old question. word word word word word word word word word word word word word word word word word word word word word word word word",
+          "chatId": "history-a"
+        },
+        {
+          "role": "char",
+          "data": "Old answer. word word word word word word word word word word word word word word word word word word word word word word word word"
+        },
+        {
+          "role": "user",
+          "data": "Middle question. word word word word word word word word word word word word word word word word word word word word word word word word",
+          "chatId": "history-c"
+        },
+        {
+          "role": "char",
+          "data": "Middle answer. word word word word word word word word word word word word word word word word word word word word word word word word"
+        },
+        {
+          "role": "user",
+          "data": "Recent question. word word word word word word word word word word word word word word word word word word word word word word word word",
+          "chatId": "history-e"
+        },
+        {
+          "role": "char",
+          "data": "Recent answer. word word word word word word word word word word word word word word word word word word word word word word word word"
+        }
+      ],
+      "character": {
+        "triggerscript": [
+          {
+            "comment": "",
+            "type": "input",
+            "conditions": [],
+            "effect": [
+              {
+                "type": "setvar",
+                "operator": "=",
+                "var": "a",
+                "value": "1"
+              },
+              {
+                "type": "modifychat",
+                "index": "5",
+                "value": "Edited."
+              }
+            ]
+          }
+        ]
+      },
+      "plugins": [
+        {
+          "name": "first",
+          "replaceA": "h",
+          "append": " [{{getvar::a}}]"
+        }
+      ],
+      "preset": {
+        "maxContext": 100
+      },
+      "window": {
+        "multiplier": 1
+      }
+    },
+    {
+      "id": "plugin-after-trigger-throws",
+      "text": "Hello",
+      "messages": [
+        {
+          "role": "user",
+          "data": "Old question. word word word word word word word word word word word word word word word word word word word word word word word word",
+          "chatId": "history-a"
+        },
+        {
+          "role": "char",
+          "data": "Old answer. word word word word word word word word word word word word word word word word word word word word word word word word"
+        },
+        {
+          "role": "user",
+          "data": "Middle question. word word word word word word word word word word word word word word word word word word word word word word word word",
+          "chatId": "history-c"
+        },
+        {
+          "role": "char",
+          "data": "Middle answer. word word word word word word word word word word word word word word word word word word word word word word word word"
+        },
+        {
+          "role": "user",
+          "data": "Recent question. word word word word word word word word word word word word word word word word word word word word word word word word",
+          "chatId": "history-e"
+        },
+        {
+          "role": "char",
+          "data": "Recent answer. word word word word word word word word word word word word word word word word word word word word word word word word"
+        }
+      ],
+      "character": {
+        "triggerscript": [
+          {
+            "comment": "",
+            "type": "input",
+            "conditions": [],
+            "effect": [
+              {
+                "type": "setvar",
+                "operator": "=",
+                "var": "a",
+                "value": "1"
+              },
+              {
+                "type": "modifychat",
+                "index": "5",
+                "value": "Edited."
+              }
+            ]
+          }
+        ]
+      },
+      "plugins": [
+        {
+          "name": "thrower",
+          "throws": "Synthetic handler failure."
+        }
+      ]
     }
   ]
 }

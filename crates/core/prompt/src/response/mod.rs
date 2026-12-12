@@ -397,9 +397,8 @@ impl ResponseStage {
     /// The conversation with every effect recorded so far applied.
     pub fn conversation(&self) -> &Value { &self.conversation }
 
-    /// [`ResponseApplied::result`] as far as the stage got: set once a buffered output is committed, or a streamed
-    /// snapshot taken, so it is there when a later step fails.
-    pub fn result(&self) -> Option<&Text> { self.result.as_ref() }
+    /// Processed buffered outputs in order, including those reached before a later step failed.
+    pub fn buffered_results(&self) -> &[Text] { &self.variants }
 
     fn admit(&mut self, budget: &Budget) -> Result<(), StageError> {
         if !matches!(self.character, Value::Object(_)) { return Err(invalid("character")); }

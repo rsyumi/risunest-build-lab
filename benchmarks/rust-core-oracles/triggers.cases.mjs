@@ -30,7 +30,7 @@ const base = {
 const cases = []
 function add(id, spec) {
     const entry = { id, mode: spec.mode ?? 'start' }
-    for (const key of ['manualName', 'triggerId', 'previousTriggerId', 'root', 'chat', 'random', 'native', 'admitted', 'earlier', 'earlierEdits', 'llm', 'historyStart', 'dialog']) {
+    for (const key of ['manualName', 'triggerId', 'previousTriggerId', 'root', 'chat', 'random', 'native', 'admitted', 'earlier', 'earlierEdits', 'llm', 'historyStart', 'dialog', 'images']) {
         if (spec[key] !== undefined) entry[key] = spec[key]
     }
     // Case variables add to the base ones, so the shallow chat override keeps them; any other value replaces them.
@@ -1086,10 +1086,17 @@ add('wait-sleeps-the-seconds-as-milliseconds', {
 })
 add('update-gui-and-chat-at-refresh-nothing', { triggers: [S([set('a', '1'), e('v2UpdateGUI'), e('v2UpdateChatAt', { index: '1' }), set('b', '2')])] })
 
+const imageEffects = [
+    v1('runImgGen', { value: 'draw {{getvar::name}}', negValue: 'omit {{getvar::hp}}', inputVar: 'raw_{{getvar::hp}}' }),
+    out('v2ImgGen', { value: 'name', valueType: 'var', negValue: 'hp', negValueType: 'var', outputVar: 'parsed_{{getvar::hp}}' }),
+]
+add('image-no-permission', { triggers: [S(imageEffects)] })
+add('image-inlays', { character: { lowLevelAccess: true }, triggers: [S(imageEffects)], images: ['one', 'two'] })
+add('image-failure', { character: { lowLevelAccess: true }, triggers: [S(imageEffects)], images: [false, false] })
+
 // Declines: the native runner refuses before any effect. Unless a case is `admitted`, the refusal is admission's, which
 // an owner can ask for before its own first request.
 add('decline-v1-command', { triggers: [S([v1('command', { value: '/pass x' })])], native: 'unsupported-trigger-effect-command' })
-add('decline-v1-image-low-level', { character: { lowLevelAccess: true }, triggers: [S([v1('runImgGen', { value: 'q', negValue: '', inputVar: 'img' })])], native: 'unsupported-trigger-effect-runImgGen' })
 add('decline-lua', { triggers: [T('lua', 'output', [{ type: 'triggerlua', code: 'x' }])], native: 'unsupported-trigger-effect-triggerlua' })
 add('decline-split-regex', { triggers: [S([split('a1b2c', '/\\d/', 'regex', 'out')])], native: 'unsupported-trigger-split-regex' })
 add('decline-command', { triggers: [S([e('v2Command', { value: '/pass x', valueType: 'value' })])], native: 'unsupported-trigger-effect-v2Command' })

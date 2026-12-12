@@ -363,7 +363,12 @@ print = function(...)
     for index = 1, select('#', ...) do tostring((select(index, ...))) end
 end
 
-local function fulfilled_nil() return wrap(resolved(nil)) end
+local function host_promise(value, rejected)
+    if not rejected then return wrap(resolved(value)) end
+    local record = new_record()
+    settle(record, 'rejected', value)
+    return wrap(record)
+end
 
 -- The timers `sleep` started in this invocation, each with its due time and the promise it settles with true.
 local timers, timer_count = {}, 0
@@ -454,4 +459,4 @@ local function handle(name, ...)
     return nil
 end
 
-return listen, handle, fulfilled_nil, timer
+return listen, handle, host_promise, timer

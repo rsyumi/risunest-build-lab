@@ -686,10 +686,17 @@ where
 
     /// Runs a new machine, which `build` makes with the session's budget, to its result or its first WebView need.
     pub(crate) async fn start(&self, build: impl FnOnce(&Budget) -> Result<M, ServiceError> + Send + 'static) -> Driven<M::Output> {
+        self.start_observed(build, |_| {}).await
+    }
+
+    /// An HTTP-only session may finish without a WebView need. Publish its cancellation handle before any I/O.
+    async fn start_observed(&self, build: impl FnOnce(&Budget) -> Result<M, ServiceError> + Send + 'static,
+        started: impl FnOnce(u32) + Send) -> Driven<M::Output> {
         let run = match self.admit() {
             Ok(run) => run,
             Err(name) => return Driven::Declined(name),
         };
+        started(run.id);
         let (context, budget) = (self.context(), run.slot().budget.clone());
         let started = off_runtime(move || {
             let mut machine = build(&budget)?;

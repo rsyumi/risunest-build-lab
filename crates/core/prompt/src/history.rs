@@ -2,9 +2,10 @@
 
 use crate::items::{closing, Template};
 use crate::machine::{js, message, unsupported, Ctx, Prompt};
-use risunest_ir::chat::{PromptMessage, Role};
+use risunest_ir::chat::{Multimodal, MultimodalData, MultimodalKind, PromptMessage, Role};
 use risunest_ir::chat_ml::take_thoughts;
-use risunest_ir::stage::{CbsConditions, Effect, MessageEdit, ScriptMode, ScriptRequest, StageError, TextContext};
+use risunest_ir::stage::{CbsConditions, Effect, HostReply, HostRequest, InlayAnswer, InlayMedia, InlayRead,
+    MessageEdit, ScriptMode, ScriptRequest, StageError, TextContext};
 use risunest_ir::{Budget, OwnedVec, Text, Value};
 use risunest_records::character::Character;
 use risunest_records::conversation::Conversation;
@@ -136,39 +137,102 @@ fn asset_prompts(text: &[u16]) -> Vec<(usize, usize, js::S)> {
     output
 }
 
-// An inlay needs its stored asset: the character's own `inlay` and `inlayed` markers are removed, any other is declined.
-fn check_inlays(found: &[(usize, usize, bool)], is_character: bool) -> Result<(), StageError> {
-    let declined = if is_character { found.iter().any(|(_, _, data)| *data) } else { !found.is_empty() };
-    if declined { Err(unsupported("inlay")) } else { Ok(()) }
+fn asset<'a>(name: &[u16], assets: &'a [Value]) -> Option<&'a [Value]> {
+    assets.iter().filter_map(Value::array).find(|row| matches!(row.first(),
+        Some(Value::Text(key)) if key.units().eq(name.iter().copied())))
 }
 
-// An asset prompt that names a stored asset, or `icon`, adds the image; the others are removed.
-fn check_asset_prompts(prompts: &[(usize, usize, js::S)], assets: &[Value]) -> Result<(), StageError> {
-    for (_, _, name) in prompts {
-        let stored = assets.iter().any(|asset| matches!(asset.array().and_then(|asset| asset.first()),
-            Some(Value::Text(asset)) if asset.units().eq(name.iter().copied())));
-        if stored || js::equals(name, "icon") { return Err(unsupported("assetPrompt")); }
-    }
-    Ok(())
-}
-
-/// The inlay and asset prompt declines on the stored text of the messages the prompt reads. The history loop checks
-/// the text again after CBS and the `editprocess` hooks.
-pub(crate) fn admit(rows: &[Message<'_>], selection: &Selection, character: Character<'_>, budget: &Budget) -> Result<(), StageError> {
-    let assets = character.array("additionalAssets", budget)?.unwrap_or_default();
-    for row in &rows[selection.start..] {
-        if row.disabled(budget)? != Disabled::No { continue; }
-        let data = js::stored_units(row.data(budget)?, budget)?;
-        admit_message(&data, is_text(row.fields().get("role", budget)?, "char"), assets)?;
-    }
-    Ok(())
-}
-
-/// The declines [`admit`] gives for one selected message: `data` is its stored text, `is_character` whether its role
-/// is `char`, and `assets` the character's `additionalAssets`.
+/// The app checks stored rows before taking ownership of the send.
 pub fn admit_message(data: &[u16], is_character: bool, assets: &[Value]) -> Result<(), StageError> {
-    check_inlays(&inlays(data), is_character)?;
-    check_asset_prompts(&asset_prompts(data), assets)
+    if inlays(data).iter().any(|(_, _, data)| !is_character || *data) { return Err(unsupported("inlay")); }
+    for (_, _, name) in asset_prompts(data) {
+        if asset(&name, assets).is_some() || js::equals(&name, "icon") { return Err(unsupported("assetPrompt")); }
+    }
+    Ok(())
+}
+
+async fn read(ctx: &mut Ctx, request: InlayRead) -> Result<InlayAnswer, StageError> {
+    match ctx.host(HostRequest::Inlay(request))?.await {
+        HostReply::Failed { message } | HostReply::Inlay(InlayAnswer::Failed { message }) =>
+            Err(StageError::Host(message.units().collect())),
+        HostReply::Inlay(answer) => Ok(answer),
+        HostReply::Unsupported(name) => Err(StageError::Unsupported(name)),
+        HostReply::Cancelled => Err(StageError::Cancelled),
+        _ => Err(crate::machine::invalid("inlay reply")),
+    }
+}
+
+// TS applies four first-occurrence replacements even when the captured id itself contains marker syntax.
+fn inlay_id(marker: &[u16], budget: &Budget) -> Result<Text, StageError> {
+    let mut id = marker.to_vec();
+    for pattern in ["{{inlayed::", "{{inlay::", "}}", "{{inlayeddata::"] {
+        id = js::replace(&id, &js::s(pattern), &[], false, budget)?;
+    }
+    js::text(&id, budget)
+}
+
+fn inline(kind: MultimodalKind, data: Text, width: Option<f64>, height: Option<f64>) -> Multimodal {
+    Multimodal { kind, data: MultimodalData::Inline(data), width, height, extra: Vec::new() }
+}
+
+fn apply_inlay(content: &mut js::S, media: &mut Vec<Multimodal>, marker: &[u16], answer: InlayAnswer, budget: &Budget)
+    -> Result<(), StageError> {
+    match answer {
+        InlayAnswer::Image { data, width, height } => media.push(inline(MultimodalKind::Image, data, width, height)),
+        InlayAnswer::Media { kind, data } => {
+            if media.is_empty() {
+                let kind = match kind { InlayMedia::Video => MultimodalKind::Video, InlayMedia::Audio => MultimodalKind::Audio };
+                media.push(inline(kind, data, None, None));
+            }
+        }
+        InlayAnswer::Signature { text } => media.push(inline(MultimodalKind::Signature, text, None, None)),
+        InlayAnswer::Caption { text } => {
+            content.push(b'[' as u16);
+            content.extend(text.units());
+            content.push(b']' as u16);
+        }
+        InlayAnswer::Missing => {}
+        _ => return Err(unsupported("hostRequest")),
+    }
+    *content = js::replace(content, marker, &[], false, budget)?;
+    Ok(())
+}
+
+async fn resolve_inlays(ctx: &mut Ctx, input: js::S, is_character: bool, media: &mut Vec<Multimodal>)
+    -> Result<js::S, StageError> {
+    let found = inlays(&input);
+    if found.is_empty() { return Ok(input); }
+    // Character rows lose all markers up front, then lose the first occurrence of each bare id after its read.
+    let mut content = if is_character { remove(&input, found.iter().map(|(start, end, _)| (*start, *end))) }
+        else { input.clone() };
+    for (start, end, data) in found {
+        let marker = if !is_character { &input[start..end] }
+            else if data { &input[start + "{{inlayeddata::".len()..end - 2] }
+            else { continue };
+        let id = inlay_id(marker, &ctx.budget())?;
+        let answer = read(ctx, InlayRead::Inlay { id }).await?;
+        apply_inlay(&mut content, media, marker, answer, &ctx.budget())?;
+    }
+    Ok(content)
+}
+
+async fn resolve_assets(ctx: &mut Ctx, input: js::S, character: Character<'_>, assets: &[Value], media: &mut Vec<Multimodal>)
+    -> Result<js::S, StageError> {
+    let prompts = asset_prompts(&input);
+    if prompts.is_empty() { return Ok(input); }
+    for (_, _, name) in &prompts {
+        let budget = ctx.budget();
+        let path = if let Some(row) = asset(name, assets) { row.get(1) }
+            else if js::equals(name, "icon") { character.get("image", &budget)? }
+            else { continue };
+        let path = path.unwrap_or(&Value::Undefined).stored_text(&budget)?.unwrap_or(Text::from_str("", &budget)?);
+        match read(ctx, InlayRead::AssetImage { path }).await? {
+            InlayAnswer::Image { data, .. } => media.push(inline(MultimodalKind::Image, data, None, None)),
+            InlayAnswer::Missing => {}
+            _ => return Err(crate::machine::invalid("asset image reply")),
+        }
+    }
+    Ok(remove(&input, prompts.iter().map(|(start, end, _)| (*start, *end))))
 }
 
 /// `promptSettings?.maxThoughtTagDepth ?? -1` as the depth check computes with it: `depth === -1 || depth - count <=
@@ -217,11 +281,10 @@ pub(crate) async fn messages<'a>(ctx: &mut Ctx, prompt: &mut Prompt, chats: &mut
         };
         let request = ScriptRequest { mode: ScriptMode::EditProcess, input: js::text(&parsed, &budget)?, chat_index: script_index,
             conditions: CbsConditions { first_message: None, chat_role: Some(role) } };
-        let mut content = ctx.script(request).await?;
+        let processed = ctx.script(request).await?;
+        let mut media = Vec::new();
+        let mut content = resolve_inlays(ctx, processed, is_character, &mut media).await?;
         let budget = ctx.budget();
-        let found = inlays(&content);
-        check_inlays(&found, is_character)?;
-        content = remove(&content, found.iter().map(|(start, end, _)| (*start, *end)));
         if send_name {
             let mut form = js::stored_units(db.get("messageNameTemplate", &budget)?, &budget)?;
             if form.is_empty() { form = js::s("<{{char}}'s Message>\n{{slot}}\n</{{char}}'s Message>"); }
@@ -235,13 +298,13 @@ pub(crate) async fn messages<'a>(ctx: &mut Ctx, prompt: &mut Prompt, chats: &mut
         content = rest;
         let keep = max_thought_depth == -1.0 || max_thought_depth - selection.message_count as f64 <= index as f64;
         let thoughts = match thought { Some(thought) if keep => vec![js::text(&thought, &budget)?], _ => Vec::new() };
-        let prompts = asset_prompts(&content);
-        check_asset_prompts(&prompts, assets)?;
-        content = remove(&content, prompts.iter().map(|(start, end, _)| (*start, *end)));
+        content = resolve_assets(ctx, content, character, assets, &mut media).await?;
+        let budget = ctx.budget();
         let mut entry = message(entry_role, &content, &budget)?;
         let memo = row.id(&budget)?;
         entry.memo = memo.unwrap_or(&Value::Undefined).stored_text(&budget)?;
         entry.attr = Some(Vec::new());
+        if !media.is_empty() { entry.multimodals = Some(media); }
         entry.thoughts = Some(thoughts);
         tokens += ctx.count(&entry).await?;
         let index = prompt.add(entry);
@@ -261,6 +324,25 @@ mod tests {
     fn view(text: &str) -> (Vec<(usize, usize, bool)>, Vec<(usize, usize, String)>) {
         let units = js::s(text);
         (inlays(&units), asset_prompts(&units).into_iter().map(|(start, end, name)| (start, end, String::from_utf16(&name).unwrap())).collect())
+    }
+
+    #[test]
+    fn nested_marker_replacements_also_apply_to_a_bare_character_id() {
+        let budget = crate::machine::tests::budget();
+        for marker in ["{{inlayed::{{inlay::k}}", "{{inlay::k"] {
+            assert!(inlay_id(&js::s(marker), &budget).unwrap().equals_ascii(b"k"));
+        }
+    }
+
+    #[test]
+    fn character_id_is_removed_once_even_when_the_caption_supplies_it() {
+        let budget = crate::machine::tests::budget();
+        let mut content = js::s("left ");
+        let mut media = Vec::new();
+        let answer = InlayAnswer::Caption { text: Text::from_str("ab ab", &budget).unwrap() };
+        apply_inlay(&mut content, &mut media, &js::s("ab"), answer, &budget).unwrap();
+        assert_eq!(content, js::s("left [ ab]"));
+        assert!(media.is_empty());
     }
 
     #[test]

@@ -61,6 +61,13 @@ import type { RecoveryExclusion } from '../../src/ts/storage/startupExclusions'
 import { captureNativeHost } from '../../src/ts/process/nativeHostCapture'
 import { luaAssetResponse } from '../generation-send/happyDomLuaRuntime'
 import { language } from '../../src/lang'
+import * as files from '../../src/ts/process/files/inlays'
+import * as images from '../../src/ts/process/files/inlayProviderImage'
+import * as nativeImages from '../../src/ts/process/files/inlayProviderImageNative'
+import * as storage from '../../src/ts/storage/platformBlobStore'
+import * as api from '../../src/ts/globalApi.svelte'
+import * as models from '../../src/ts/process/transformers'
+import * as memory from '../../src/ts/process/memory/supaMemory'
 
 type RecordValue = Record<string, unknown>
 type Hook = { suffix?: string; replace?: [string, string]; keep?: boolean; nullish?: boolean; empty?: boolean }
@@ -68,6 +75,8 @@ type SendCase = {
     id: string
     historyWindow?: { start: number; endedAtAllBefore: boolean }
     lorePlacement?: boolean
+    inlays?: boolean
+    continue?: boolean
     root?: RecordValue; preset?: RecordValue; character?: RecordValue; conversation?: RecordValue; messages?: unknown[]
     // Further library presets after the selected one, each over the base preset.
     presets?: RecordValue[]
@@ -92,7 +101,8 @@ type SendCase = {
 // `stored.removed` drops root fields from the database before its whole-database write, so the stored root lacks them.
 type SettingsCase = { id: string; root?: RecordValue; preset?: RecordValue; stored?: { removed: string[] }; edit?: { set?: RecordValue; removed?: string[] } }
 type Base = { root: RecordValue; preset: RecordValue; character: RecordValue; conversation: RecordValue; messages: unknown[] }
-type HostEntry = { kind: 'tokenizer'; text: string; count: number } | { kind: 'editprocess'; input: string; output: string | null }
+type Read = { kind: 'inlay' | 'asset'; key: string; answer: RecordValue }
+type HostEntry = Read | { kind: 'tokenizer'; text: string; count: number } | { kind: 'editprocess'; input: string; output: string | null }
 
 const sendSet = readOracleCases<SendCase>('prompt', 'send')
 const sendBase = (JSON.parse(readFileSync(sendSet.casesPath, 'utf8')) as { base: Base }).base
@@ -270,6 +280,77 @@ afterEach(() => {
     vi.restoreAllMocks()
 })
 
+// Record the actual file reads and provider images. Only the byte store, model calls and IPC are synthetic.
+async function recordInlays(host: HostEntry[]) {
+    const blobs = new Map<string, Uint8Array>()
+    const store = storage.createBackedBlobStore({
+        async write(key, value) { blobs.set(key, value) },
+        async read(key) { return blobs.get(key) ?? null },
+        async remove(key) { blobs.delete(key) },
+        async keys() { return [...blobs.keys()] },
+    })
+    const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64')
+    for (const name of ['ab', 'k']) {
+        await store.put(name, png, { kind: 'inlay', inlayType: 'image', name, mime: 'image/png', ext: 'png', width: 1, height: 1 })
+    }
+    for (const [name, type, mime] of [['v', 'video', 'video/mp4'], ['v2', 'video', 'video/mp4'],
+        ['a', 'audio', 'audio/mpeg'], ['sig', 'signature', 'application/json']] as const) {
+        await store.put(name, Buffer.from(type === 'signature' ? '{"value":"synthetic"}' : name),
+            { kind: 'inlay', inlayType: type, name, mime, ext: mime.split('/')[1] })
+    }
+    for (const name of ['pic', 'icon', 'lines']) {
+        await store.put(`assets/${name}.png`, Buffer.from(name), { kind: 'asset', name, mime: 'image/png', ext: 'png' })
+    }
+    let nextCaption = 1
+    const summaryInputs: string[] = []
+    let supa: RecordValue | undefined
+    let read: Read
+    const { getInlayAsset } = files
+    const { inlayImageForProvider } = images
+    const { readImage } = api
+    const { supaMemory } = memory
+    const spies = [
+        vi.spyOn(storage, 'resolveBlobStore').mockResolvedValue(store),
+        vi.spyOn(nativeImages, 'prepareNativeProviderImage').mockRejectedValue(new Error('Unexpected image conversion')),
+        vi.spyOn(files, 'getInlayAsset').mockImplementation(async (id, options) => {
+            const result = await getInlayAsset(id, options)
+            read = { kind: 'inlay', key: id, answer: result ? { type: result.type, data: result.data } : { type: 'missing' } }
+            host.push(read)
+            return result
+        }),
+        vi.spyOn(images, 'inlayImageForProvider').mockImplementation(async (id, asset) => {
+            const image = await inlayImageForProvider(id, asset)
+            read.answer = { type: 'image', ...image }
+            return image
+        }),
+        vi.spyOn(models, 'runImageEmbedding').mockImplementation(async data => {
+            expect(data).toBe(read.answer.data)
+            const caption = 'caption-' + nextCaption++
+            read.answer = { type: 'caption', data: caption }
+            return [{ generated_text: caption }]
+        }),
+        vi.spyOn(api, 'readImage').mockImplementation(async (key, options) => {
+            const bytes = await readImage(key, options)
+            host.push({ kind: 'asset', key, answer: { type: 'image', data: 'data:image/png;base64,' + Buffer.from(bytes).toString('base64') } })
+            return bytes
+        }),
+        vi.spyOn(models, 'runSummarizer').mockImplementation(async text => {
+            summaryInputs.push(text)
+            return 'A summary.'
+        }),
+        vi.spyOn(memory, 'supaMemory').mockImplementation(async (...args) => {
+            const input = json(args[0])
+            const result = await supaMemory(...args)
+            supa = json({ input, tokens: args[1], summaryInputs, result })
+            return result
+        }),
+    ]
+    return {
+        result: () => supa,
+        restore() { for (const spy of spies) spy.mockRestore() },
+    }
+}
+
 async function encodeRecorder() {
     const { Tiktoken } = await import('@dqbd/tiktoken')
     const encode = Tiktoken.prototype.encode
@@ -381,9 +462,11 @@ it('captures prompt preparation from real sendChat for the Rust prompt machine',
         const previousSettings = getDeviceSettings()
         if (historyWindow) updateDeviceSettings({ generationHistoryLimitEnabled: true, generationHistoryLimitMultiplier: 1 })
         debug.mockClear()
-        const sent = await sendChat({ historyLimit: !!historyWindow }).catch((error: unknown) => {
+        const reads = entry.inlays ? await recordInlays(host) : undefined
+        const sent = await sendChat({ historyLimit: !!historyWindow, continue: entry.continue }).catch((error: unknown) => {
             throw new Error(`sendChat failed in ${entry.id}`, { cause: error })
         }).finally(() => {
+            reads?.restore()
             restore()
             if (historyWindow) updateDeviceSettings({
                 generationHistoryLimitEnabled: previousSettings.generationHistoryLimitEnabled,
@@ -397,6 +480,19 @@ it('captures prompt preparation from real sendChat for the Rust prompt machine',
         }
         recording = false
         const tokens = encoder.stop()
+        if (entry.inlays) {
+            expect(sent, entry.id + ' ' + alerts.errors.join(', ')).toBe(true)
+            expect(host.some(read => read.kind === 'inlay'), entry.id).toBe(true)
+            if (entry.id === 'inlay-supa') {
+                const input = (reads?.result()?.summaryInputs as string[] | undefined)?.join('')
+                expect(input).toContain('Old ')
+                expect(input).not.toContain('data:image')
+                expect(input).not.toContain('Keep ')
+                expect(request, entry.id).toMatchObject({ prompt_chat: expect.arrayContaining([
+                    expect.objectContaining({ memo: 'inlay-1', multimodals: [expect.objectContaining({ type: 'image' })] }),
+                ]) })
+            }
+        }
         // A flush TS cannot complete is part of what the send leaves stored.
         const flushError = await runtime.flushPendingDataLocally(`prompt-send-${entry.id}-after`)
             .then(() => null, (error: unknown) => error instanceof Error ? error.message : String(error))
@@ -413,7 +509,7 @@ it('captures prompt preparation from real sendChat for the Rust prompt machine',
             scriptstate: saved.scriptstate ?? null,
             rewritten, flushError,
             errors: [...alerts.errors],
-            host, tokens,
+            host, tokens, imageInput: entry.inlays ? files.supportsInlayImage() : undefined, supa: reads?.result(),
         }))
         pluginV2.providers.clear()
         pluginV2.providerOptions.clear()
@@ -434,7 +530,9 @@ it('captures prompt preparation from real sendChat for the Rust prompt machine',
             expect(compact[index], `No-lore oracle ${entry.id}`).toEqual(stored)
         }
     }
-    expect(settleOracle(sendSet, compact, { generator: import.meta.url, tsSources, write: writeOllamaOnly ? false : undefined })).toMatch(/written|matched/)
+    expect(settleOracle(sendSet, compact, { generator: import.meta.url, tsSources: [...tsSources,
+        'src/ts/process/files/inlays.ts', 'src/ts/process/files/inlayProviderImage.ts', 'src/ts/globalApi.svelte.ts',
+        'src/ts/process/memory/supaMemory.ts'], write: writeOllamaOnly ? false : undefined })).toMatch(/written|matched/)
 
     // The Ollama IDs do not depend on how many send cases ran before them.
     ids.next = 0

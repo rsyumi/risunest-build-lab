@@ -3,28 +3,18 @@
 //! Also the other prepared items of `sendChatInternal` that are not chat history: the main and jailbreak prompts, the
 //! description, the persona prompt, the inlay instructions and the biases, and the inputs the machine declines.
 
-use crate::history::{self, Selection};
 use crate::machine::{js, message, unsupported, Ctx, Prompt};
 use risunest_ir::chat::Role;
 use risunest_ir::stage::StageError;
 use risunest_ir::{Budget, OwnedVec, Text, Value};
 use risunest_records::character::Character;
 use risunest_records::conversation::Conversation;
-use risunest_records::message::Message;
 use risunest_records::modules::{ModuleSources, SelectedModules, select_conversation_modules_with_integration};
 use risunest_records::persona;
 use risunest_records::root::{copy, is_text};
 use risunest_records::settings::Settings;
 
 /// Refuses the inputs whose TS behavior this stage does not reproduce yet, from the stored records alone.
-pub(crate) fn admit(db: &Settings<'_>, character: Character<'_>, conversation: Conversation<'_>, rows: &[Message<'_>],
-    selection: &Selection, modules: Option<&SelectedModules>, budget: &Budget) -> Result<bool, StageError> {
-    let module_lua = admit_records(db, character, conversation, modules, budget)?;
-    history::admit(rows, selection, character, budget)?;
-    Ok(module_lua)
-}
-
-/// The part of [`admit`] that reads the settings, the character, the chat and the modules but not the history.
 pub(crate) fn admit_records(db: &Settings<'_>, character: Character<'_>, conversation: Conversation<'_>,
     modules: Option<&SelectedModules>, budget: &Budget) -> Result<bool, StageError> {
     // `sendChat` prepares a group chat through its members.

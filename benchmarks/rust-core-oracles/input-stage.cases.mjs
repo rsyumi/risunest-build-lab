@@ -54,7 +54,13 @@ const historyTrigger = [trigger('input', [
     { type: 'modifychat', index: '5', value: 'Edited recent answer.' },
 ])]
 const historyTriggerText = '[{{getvar::count}}] [{{getvar::first}}] [{{getvar::last}}]'
-// A synthetic `editinput` plugin handler. It appends `append`, throws `throws`, or returns `result` (`null` or `undefined`).
+const pluginTrigger = { triggerscript: [trigger('input', [
+    setvar('a', '1'), { type: 'modifychat', index: '5', value: 'Edited.' },
+])] }
+const afterTrigger = {
+    text: 'Hello', messages: history, character: pluginTrigger,
+    plugins: [{ name: 'first', replaceA: 'h', append: ' [{{getvar::a}}]' }],
+}
 // `plugins` are registered before the submit, `latePlugins` once the stage has started.
 const handler = (name, effect) => ({ name, ...effect })
 
@@ -128,10 +134,10 @@ const cases = [
     { id: 'plugin-order', text: 'Hello', plugins: [handler('first', { append: ' [first]' }), handler('second', { append: ' [second]' })] },
     // TS calls a handler registered before `processScript` runs; the native stage calls only those registered at submit.
     { id: 'plugin-late', text: 'Hello', latePlugins: [handler('late', { append: ' [late]' })] },
-    // The `input` trigger's writes reach the CBS over the handler's text, and are stored with the row. TS runs the
-    // trigger before the handlers, so the native stage declines a submit with both.
-    { id: 'plugin-after-trigger', text: 'Hello', plugins: [handler('first', { append: ' [{{getvar::a}}]' })],
-        character: { triggerscript: [trigger('input', [setvar('a', '1')])] }, decline: 'trigger-with-handlers' },
+    // The plugin reads the trigger's writes and changes the variable before CBS reads it.
+    { id: 'plugin-after-trigger', ...afterTrigger },
+    { id: 'plugin-after-trigger-window', ...afterTrigger, preset: { maxContext: 100 }, window: { multiplier: 1 } },
+    { id: 'plugin-after-trigger-throws', ...afterTrigger, plugins: [handler('thrower', { throws: 'Synthetic handler failure.' })] },
 ]
 
 writeFileSync(`${out}/stage.cases.json`, JSON.stringify({ schema: 1, base, cases }, null, 2) + '\n')

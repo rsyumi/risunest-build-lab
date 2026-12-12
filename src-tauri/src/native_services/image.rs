@@ -199,6 +199,7 @@ impl ImageState {
         self.0.reset(session());
     }
 
+    #[cfg(test)]
     async fn start(&self, request: ImageRequest) -> ImageResponse {
         self.0.start(move |budget| request.generation(budget)).await.respond(generated)
     }
@@ -207,8 +208,10 @@ impl ImageState {
 type ImageResponse = ServiceResponse<WireGenerated>;
 
 #[tauri::command]
-pub(crate) async fn native_image_start(state: State<'_, ImageState>, request: ImageRequest) -> Result<ImageResponse, String> {
-    Ok(Box::pin(state.start(request)).await.logged("native_image_start"))
+pub(crate) async fn native_image_start(state: State<'_, ImageState>, request: ImageRequest, on_started: tauri::ipc::Channel<u32>)
+    -> Result<ImageResponse, String> {
+    let run = state.0.start_observed(move |budget| request.generation(budget), |id| { let _ = on_started.send(id); });
+    Ok(Box::pin(run).await.respond(generated).logged("native_image_start"))
 }
 
 #[tauri::command]

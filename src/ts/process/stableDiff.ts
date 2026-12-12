@@ -62,7 +62,7 @@ export async function stableDiff(currentChar:character,prompt:string){
     return await generateAIImage(genPrompt, currentChar, neg, '')
 }
 
-export async function generateAIImage(genPrompt:string, currentChar:character, neg:string, returnSdData:string, options?:ImageGenerationOptions):Promise<string|false>{
+export async function generateAIImage(genPrompt:string, currentChar:Pick<character, 'chaId' | 'image'>, neg:string, returnSdData:string, options?:ImageGenerationOptions, signal?: AbortSignal):Promise<string|false>{
     const db = getDatabase()
     // Restore the account before either route sends. A later login must survive a slow generation.
     let fallbackToken: string | null = null
@@ -71,7 +71,8 @@ export async function generateAIImage(genPrompt:string, currentChar:character, n
         db.account = JSON.parse(fallbackToken)
     }
     if(nativeImageRoute()){
-        const result = await nativeGenerateImage(db, genPrompt, currentChar, neg, returnSdData, options?.orientation, fallbackToken)
+        const result = await nativeGenerateImage(db, genPrompt, currentChar, neg, returnSdData, options?.orientation, fallbackToken, signal)
+        signal?.throwIfAborted()
         if(result !== undefined) return result
     }
     console.log(db.sdProvider)

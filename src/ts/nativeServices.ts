@@ -83,10 +83,10 @@ type Answered = { status: number, headers: [string, string][], body: Uint8Array 
  * The WebView's own `fetch` of a need, with the body after the bytes `room` gives for the response head. A refused
  * response whose body the call does not read is cancelled unread.
  */
-async function fetchNeed(need: WireFetchNeed, room: (status: number, headers: [string, string][]) => number): Promise<Answered> {
+async function fetchNeed(need: WireFetchNeed, room: (status: number, headers: [string, string][]) => number, signal?: AbortSignal): Promise<Answered> {
     const body = need.body === null ? undefined : 'text' in need.body ? need.body.text : bytes(need.body.base64)
     try {
-        const response = await fetch(need.url, { method: need.method, headers: need.headers, body })
+        const response = await fetch(need.url, { method: need.method, headers: need.headers, body, ...(signal && { signal }) })
         const headers = [...response.headers]
         const free = room(response.status, headers)
         if (need.readBody === 'whenOk' && !response.ok) {
@@ -105,12 +105,12 @@ function replied(answered: Answered, skip: number): WireReply {
 }
 
 /** Answers a need with the WebView's own `fetch` and `DOMParser`, with a response body in base64. */
-export async function answerNeed(need: WireNeed): Promise<WireReply> {
+export async function answerNeed(need: WireNeed, signal?: AbortSignal): Promise<WireReply> {
     if (need.kind === 'selectText') {
         const value = new DOMParser().parseFromString(read(need.html), 'text/html').querySelector(need.selector)?.textContent?.trim()
         return { kind: 'selectedText', text: value === undefined ? null : wire(value) }
     }
-    return replied(await fetchNeed(need, () => 0), 0)
+    return replied(await fetchNeed(need, () => 0, signal), 0)
 }
 
 let rawBodies: Promise<boolean> | undefined
@@ -137,13 +137,14 @@ const encoder = new TextEncoder()
  * session and the length of the head as little-endian 32-bit integers, the head `{ status, headers }` as JSON, then the
  * body) where the IPC carries raw bodies; every other reply goes to `resume` as JSON.
  */
-export async function resumeWithAnswer<T>(commands: ResumeCommands, session: number, need: WireNeed): Promise<ServiceResponse<T>> {
+export async function resumeWithAnswer<T>(commands: ResumeCommands, session: number, need: WireNeed, signal?: AbortSignal): Promise<ServiceResponse<T>> {
     if (need.kind === 'fetch' && await rawBodiesArrive()) {
         let head = new Uint8Array(0)
         const answered = await fetchNeed(need, (status, headers) => {
             head = encoder.encode(JSON.stringify({ status, headers }))
             return 8 + head.length
-        })
+        }, signal)
+        signal?.throwIfAborted()
         if (!('error' in answered)) {
             const frame = answered.body
             const view = new DataView(frame.buffer, frame.byteOffset, frame.byteLength)
@@ -160,7 +161,9 @@ export async function resumeWithAnswer<T>(commands: ResumeCommands, session: num
         }
         return invoke<ServiceResponse<T>>(commands.resume, { session, reply: replied(answered, 8 + head.length) })
     }
-    return invoke<ServiceResponse<T>>(commands.resume, { session, reply: await answerNeed(need) })
+    const reply = await answerNeed(need, signal)
+    signal?.throwIfAborted()
+    return invoke<ServiceResponse<T>>(commands.resume, { session, reply })
 }
 
 /** The bytes the app core kept for a session's result, which leave it with this call. */

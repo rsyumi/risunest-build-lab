@@ -389,7 +389,7 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
         // TS shows each one while the tool rounds run.
         for (const message of status.toolAlerts ?? []) alertError(message)
         options.onProgress?.(2)
-        if (status.phase === 'failed' && status.output === 'committed' && status.speech && !status.speech.streamed) {
+        if (status.phase === 'failed' && status.output === 'committed' && status.speech?.some(item => !item.streamed)) {
             await options.speakFailedOutput?.(status.speech)
         }
         // TS alerts a reply the conversation lost, and reports these failures, without rejecting the send.

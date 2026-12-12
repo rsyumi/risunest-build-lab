@@ -6,7 +6,7 @@ use crate::native_script::lua_thread::{history_projection, ConversationSnapshot,
     LuaResponse, LuaThread, LuaThreadConfig, NestedCall, RequestListenerNoticeSink, HOST_API, MODULES, OWNER_API, PROCESSOR_API, RECORD_WRITE_API,
     WRAPPER};
 use crate::persistent_store::script_access::owned_value_bytes;
-use risunest_ir::stage::{Effect, HostReply, HostRequest, LuaMode, LuaTrigger, LuaView, ScriptMode, StageError};
+use risunest_ir::stage::{Effect, HostReply, HostRequest, LuaMode, LuaTrigger, LuaView, PageCall, ScriptMode, StageError};
 use risunest_ir::{Budget, Charge, Error as IrError, Text, Value as Ir};
 use risunest_native_lua_experimental::Limits;
 use serde_json::Value;
@@ -318,6 +318,29 @@ fn history_fits(character: &Value, modules: &[&str], messages: &[Value], limits:
     if fits { Ok(()) } else { Err(lua_host("history-limit")) }
 }
 
+/// A card or selected module with low-level access can name a page host directly or through a manual entry.
+pub(super) fn needs_image(character: &Value, modules: &[(Text, bool)], targets: &[Text]) -> bool {
+    let card = has_lua(character) && truth(&character["lowLevelAccess"]);
+    if !card && !modules.iter().any(|(_, low)| *low) { return false; }
+    let names = |code: &str| {
+        let mut ranges = non_code_ranges(code.as_bytes()).peekable();
+        identifiers(code).any(|(at, word)| {
+            if word != "generateImage" { return false; }
+            while ranges.peek().is_some_and(|range| range.end <= at) { ranges.next(); }
+            !ranges.peek().is_some_and(|range| range.contains(&at))
+        })
+    };
+    (card && lua_sources(character).any(|code| names(&code)))
+        || modules.iter().any(|(code, low)| *low && names(&source_text(code)))
+        || targets.iter().any(|name| names(&source_text(name)))
+        || array(&character["triggerscript"]).iter().flat_map(|trigger| array(&trigger["effect"]))
+            .any(|effect| match effect["type"].as_str() {
+                Some("runtrigger") => effect["value"].as_str().is_some_and(names),
+                Some("v2RunTrigger") => effect["target"].as_str().is_some_and(names),
+                _ => false,
+            })
+}
+
 /// The record fields the card's Lua can write: each of the five writers a source or a `runtrigger` name beside one names,
 /// directly or through a prelude helper. A name inside a string or comment counts too.
 pub(super) fn record_writes(character: &Value) -> Vec<&'static str> {
@@ -623,12 +646,21 @@ fn reply(response: LuaResponse) -> HostReply {
 }
 
 /// How the owner answers a call the running Lua makes of it: now, or once the instant is reached.
-pub(super) enum Served { Now(HostAnswer), At(Instant, HostAnswer) }
+pub(super) enum Served { Now(HostAnswer), At(Instant, HostAnswer), Failed(StageError) }
+
+pub(super) fn serve_page(call: HostCall, serve: impl FnOnce(PageCall) -> Result<HostReply, StageError>) -> Served {
+    let HostCall::Page(page) = call else { return serve_timers(call); };
+    match serve(page) {
+        Ok(reply) => Served::Now(HostAnswer::Page(reply)),
+        Err(error) => Served::Failed(error),
+    }
+}
 
 /// The owner's answer to a call the running Lua makes when nothing else serves it: a `sleep` timer, due when its
 /// `setTimeout` would run.
 pub(super) fn serve_timers(call: HostCall) -> Served {
     match call {
+        HostCall::Page(_) => Served::Failed(StageError::Cancelled),
         HostCall::Sleep { due } if due <= Instant::now() => Served::Now(HostAnswer::Elapsed),
         HostCall::Sleep { due } => Served::At(due, HostAnswer::Elapsed),
     }
@@ -681,6 +713,7 @@ fn answer_on(thread: &Mutex<Option<LuaThread>>, request: HostRequest, snapshot: 
         match nested.recv_timeout(wait) {
             Ok(NestedCall { call, answer }) => match serve(call) {
                 Served::Now(value) => { let _ = answer.send(value); }
+                Served::Failed(error) => return Err(error),
                 Served::At(at, value) => due = Some((at, value, answer)),
             },
             Err(RecvTimeoutError::Timeout) if matches!(budget.check(), Err(IrError::Cancelled)) => return Ok((HostReply::Cancelled, false)),
@@ -860,7 +893,9 @@ mod tests {
         for low_level in [false, true] {
             for (name, _, gate) in HOST_API {
                 // `logMain` raises on what `JSON.parse` throws on, and the prompt helpers decline that prompt.
-                let arguments = match gate { Gate::Log => "'1'", Gate::ParsedPrompt => "id, '{'", _ => "id" };
+                let arguments = match gate {
+                    Gate::LowLevel if name == "generateImage" => "id, 'sky', '', {orientation='square'}",
+                    Gate::Log => "'1'", Gate::ParsedPrompt => "id, '{'", _ => "id" };
                 let code = format!("function onStart(id) {name}({arguments}) end");
                 let (reply, ran) = answer_in_test(call(&code, low_level, &budget), &snapshot, &mut records, &[], &budget).unwrap();
                 assert!(ran, "{name}");
@@ -879,7 +914,7 @@ mod tests {
                 }
             }
         }
-        assert_eq!(served, [37, 32]);
+        assert_eq!(served, [37, 33]);
         // These restricted operations decline at run time and fail the send by name.
         for (code, name) in [("os.time()", "lua-std:os.time"), ("dofile('x.lua')", "lua-std:dofile"),
             ("collectgarbage('count')", "lua-std:collectgarbage"), ("require('socket')", "lua-std:require")] {

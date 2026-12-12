@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "generator": "benchmarks/rust-core-oracles/triggers.oracle.test.ts",
-  "fixtureSha256": "77e399d150218fefb381132bd5c23f134df9538aeacbd4fab3ac277b1e911e6f",
+  "fixtureSha256": "d8a6f8728ed7a707f3b63d275d03da4154e80939571e0a4470807eda3eb6095a",
   "tsSourceSha256": {
     "src/ts/process/triggers.ts": "83429733997250ec05722b0cecc8e6b1fe54924608e237071185a95bf1b862db",
     "src/ts/process/scriptConversationAccess.ts": "97e3056490e53cf7a2e8245ec775054c8bf12c5e322ec82ce26e37c4921cdbfa",
@@ -29926,6 +29926,273 @@
       }
     },
     {
+      "id": "image-no-permission",
+      "result": {
+        "returned": "result",
+        "systemPrompt": {
+          "start": "",
+          "historyend": "",
+          "promptend": ""
+        },
+        "tokens": 0,
+        "stopSending": false,
+        "sendAIprompt": false,
+        "writes": [],
+        "messages": [
+          [
+            "user",
+            "hello world",
+            "m0"
+          ],
+          [
+            "char",
+            "Hi! How are you?",
+            "m1"
+          ],
+          [
+            "user",
+            "I am Fine, thanks",
+            "m2"
+          ],
+          [
+            "char",
+            "Great to hear",
+            "m3"
+          ]
+        ],
+        "note": "base note",
+        "scriptstate": [
+          [
+            "$hp",
+            "10"
+          ],
+          [
+            "$name",
+            "Bob"
+          ],
+          [
+            "$arr",
+            "[\"a\",\"b\",\"c\"]"
+          ],
+          [
+            "$dict",
+            "{\"k\":\"v\",\"2\":\"two\"}"
+          ],
+          [
+            "$flag",
+            "true"
+          ],
+          [
+            "$num",
+            "1.0"
+          ]
+        ],
+        "triggerId": null,
+        "random": 0,
+        "tokenizer": [],
+        "console": [],
+        "hosts": []
+      }
+    },
+    {
+      "id": "image-inlays",
+      "result": {
+        "returned": "result",
+        "systemPrompt": {
+          "start": "",
+          "historyend": "",
+          "promptend": ""
+        },
+        "tokens": 0,
+        "stopSending": false,
+        "sendAIprompt": false,
+        "writes": [
+          [
+            "raw_{{getvar::hp}}",
+            "{{inlay::one}}"
+          ],
+          [
+            "parsed_10",
+            "{{inlay::two}}"
+          ]
+        ],
+        "messages": [
+          [
+            "user",
+            "hello world",
+            "m0"
+          ],
+          [
+            "char",
+            "Hi! How are you?",
+            "m1"
+          ],
+          [
+            "user",
+            "I am Fine, thanks",
+            "m2"
+          ],
+          [
+            "char",
+            "Great to hear",
+            "m3"
+          ]
+        ],
+        "note": "base note",
+        "scriptstate": [
+          [
+            "$hp",
+            "10"
+          ],
+          [
+            "$name",
+            "Bob"
+          ],
+          [
+            "$arr",
+            "[\"a\",\"b\",\"c\"]"
+          ],
+          [
+            "$dict",
+            "{\"k\":\"v\",\"2\":\"two\"}"
+          ],
+          [
+            "$flag",
+            "true"
+          ],
+          [
+            "$num",
+            "1.0"
+          ],
+          [
+            "$raw_{{getvar::hp}}",
+            "{{inlay::one}}"
+          ],
+          [
+            "$parsed_10",
+            "{{inlay::two}}"
+          ]
+        ],
+        "triggerId": null,
+        "random": 0,
+        "tokenizer": [],
+        "console": [],
+        "hosts": [
+          [
+            "image",
+            "draw Bob",
+            "omit 10",
+            null
+          ],
+          [
+            "image",
+            "Bob",
+            "10",
+            null
+          ]
+        ]
+      }
+    },
+    {
+      "id": "image-failure",
+      "result": {
+        "returned": "result",
+        "systemPrompt": {
+          "start": "",
+          "historyend": "",
+          "promptend": ""
+        },
+        "tokens": 0,
+        "stopSending": false,
+        "sendAIprompt": false,
+        "writes": [
+          [
+            "raw_{{getvar::hp}}",
+            "Error: Image generation failed"
+          ],
+          [
+            "parsed_10",
+            "null"
+          ]
+        ],
+        "messages": [
+          [
+            "user",
+            "hello world",
+            "m0"
+          ],
+          [
+            "char",
+            "Hi! How are you?",
+            "m1"
+          ],
+          [
+            "user",
+            "I am Fine, thanks",
+            "m2"
+          ],
+          [
+            "char",
+            "Great to hear",
+            "m3"
+          ]
+        ],
+        "note": "base note",
+        "scriptstate": [
+          [
+            "$hp",
+            "10"
+          ],
+          [
+            "$name",
+            "Bob"
+          ],
+          [
+            "$arr",
+            "[\"a\",\"b\",\"c\"]"
+          ],
+          [
+            "$dict",
+            "{\"k\":\"v\",\"2\":\"two\"}"
+          ],
+          [
+            "$flag",
+            "true"
+          ],
+          [
+            "$num",
+            "1.0"
+          ],
+          [
+            "$raw_{{getvar::hp}}",
+            "Error: Image generation failed"
+          ],
+          [
+            "$parsed_10",
+            "null"
+          ]
+        ],
+        "triggerId": null,
+        "random": 0,
+        "tokenizer": [],
+        "console": [],
+        "hosts": [
+          [
+            "image",
+            "draw Bob",
+            "omit 10",
+            null
+          ],
+          [
+            "image",
+            "Bob",
+            "10",
+            null
+          ]
+        ]
+      }
+    },
+    {
       "id": "decline-v1-command",
       "result": {
         "returned": "result",
@@ -29997,84 +30264,6 @@
             "/pass x"
           ]
         ]
-      }
-    },
-    {
-      "id": "decline-v1-image-low-level",
-      "result": {
-        "returned": "result",
-        "systemPrompt": {
-          "start": "",
-          "historyend": "",
-          "promptend": ""
-        },
-        "tokens": 0,
-        "stopSending": false,
-        "sendAIprompt": false,
-        "writes": [
-          [
-            "img",
-            "Error: Image generation failed"
-          ]
-        ],
-        "messages": [
-          [
-            "user",
-            "hello world",
-            "m0"
-          ],
-          [
-            "char",
-            "Hi! How are you?",
-            "m1"
-          ],
-          [
-            "user",
-            "I am Fine, thanks",
-            "m2"
-          ],
-          [
-            "char",
-            "Great to hear",
-            "m3"
-          ]
-        ],
-        "note": "base note",
-        "scriptstate": [
-          [
-            "$hp",
-            "10"
-          ],
-          [
-            "$name",
-            "Bob"
-          ],
-          [
-            "$arr",
-            "[\"a\",\"b\",\"c\"]"
-          ],
-          [
-            "$dict",
-            "{\"k\":\"v\",\"2\":\"two\"}"
-          ],
-          [
-            "$flag",
-            "true"
-          ],
-          [
-            "$num",
-            "1.0"
-          ],
-          [
-            "$img",
-            "Error: Image generation failed"
-          ]
-        ],
-        "triggerId": null,
-        "random": 0,
-        "tokenizer": [],
-        "console": [],
-        "hosts": []
       }
     },
     {

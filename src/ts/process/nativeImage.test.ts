@@ -16,6 +16,10 @@ import { alertStore, CharEmotion } from '../stores.svelte'
 import { getDatabase, setDatabaseLite, type character, type Database } from '../storage/database.svelte'
 import { loadDeviceSettings } from '../storage/deviceSettings'
 import { generateAIImage } from './stableDiff'
+import { startNativePluginHost } from './nativePluginHost'
+import { configureActiveBlobStore, getBlobStore } from '../storage/platformBlobStore'
+import { createStorageMutationGate } from '../storage/storageMutationGate'
+import { deferred } from '../storage/saveCoordinator.testSupport'
 
 const char = { chaId: 'synthetic', image: 'assets/synthetic.png' } as character
 const image = 'data:image/png;base64,AP8='
@@ -41,6 +45,7 @@ function core(answer: (command: string, args: Record<string, any>) => unknown) {
 
 beforeEach(() => {
     runtime.tauri = true
+    vi.stubGlobal('__TAURI_INTERNALS__', { transformCallback: () => 1 })
     nativeSetting(true)
     setDatabaseLite({ sdProvider: 'stability', stabilityModel: 'core', stabilityKey: 'synthetic' } as Database)
     vi.spyOn(console, 'error').mockImplementation(() => {})
@@ -160,5 +165,109 @@ describe('native image generation', () => {
         })
         await expect(generateAIImage('sky', char, '', 'inlay')).resolves.toBe(false)
         expect(cancelled).toBe(9)
+    })
+})
+
+describe('script image page calls', () => {
+    const ticket = { epoch: '1', sequence: '3' }
+    const call = { kind: 'image', prompt: 'sky', negative: 'fog', orientation: 'landscape', character: char, v2: false }
+
+    it('generates for the captured character before request dispatch and returns the single written inlay', async () => {
+        const store = getBlobStore()
+        const gate = createStorageMutationGate()
+        const writes: [string, number[]][] = []
+        configureActiveBlobStore(gate, {
+            ...store,
+            async putNewInlayImage(key, data) {
+                writes.push([key, [...data]])
+                return { key, kind: 'inlay', inlayType: 'image', size: data.length, mime: 'image/png', name: key, ext: 'png' }
+            },
+        })
+        const inputs: unknown[] = []
+        const answers: unknown[] = []
+        const observer = deferred<unknown>()
+        vi.stubGlobal('fetch', async (url: string) => {
+            if (url !== image) throw new Error('unexpected image URL')
+            return new Response(Uint8Array.of(0, 255))
+        })
+        core((command, args) => {
+            if (command === 'native_image_start') {
+                inputs.push(args.request)
+                return { done }
+            }
+            if (command !== 'native_generation_host_exchange') throw new Error(command)
+            if (!args.serve) return observer.promise
+            if (!args.answer) return { state: 'call', id: '7', call }
+            answers.push(JSON.parse(args.answer.text))
+            return { state: 'closed' }
+        })
+        const host = startNativePluginHost(ticket, undefined, { requestPhase: new Promise<void>(() => {}) })
+        try {
+            await host.finished
+            expect(inputs).toEqual([expect.objectContaining({ prompt: 'sky', negative: 'fog', orientation: 'landscape',
+                returnSdData: 'inlay', characterImage: char.image })])
+            expect(writes).toEqual([[expect.any(String), [0, 255]]])
+            expect(answers).toEqual([{ ok: true, value: `{{inlay::${writes[0][0]}}}` }])
+        } finally {
+            host.stop()
+            observer.resolve({ state: 'closed' })
+            configureActiveBlobStore(gate, store, { alreadyGuarded: true })
+        }
+    })
+
+    it.each([[true, 'null'], [false, 'Error: Image generation failed']] as const)('answers a false result for v2=%s', async (v2, value) => {
+        let answer
+        core((command, args) => {
+            if (command === 'native_image_start') return { done: { ...done, outcome: { returned: false } } }
+            if (!args.serve) return new Promise(() => {})
+            if (!args.answer) return { state: 'call', id: '7', call: { ...call, v2 } }
+            answer = JSON.parse(args.answer.text)
+            return { state: 'closed' }
+        })
+        await startNativePluginHost(ticket).finished
+        expect(answer).toEqual({ ok: true, value })
+    })
+
+    it.each(['starting', 'awaiting session id', 'fetching'])('hard stop cancels just the %s image without a resume or an answer', async phase => {
+        const observer = deferred<unknown>()
+        const entered = deferred<void>()
+        const pending = deferred<unknown>()
+        const after: unknown[] = []
+        let network: AbortSignal | undefined
+        let publish: ((session: number) => void) | undefined
+        vi.stubGlobal('fetch', async (_url: string, init: RequestInit) => {
+            network = init.signal ?? undefined
+            entered.resolve()
+            return pending.promise
+        })
+        core((command, args) => {
+            if (command === 'native_image_start') {
+                publish = args.onStarted.onmessage
+                if (phase !== 'awaiting session id') publish!(31)
+                if (phase === 'fetching') return { session: 31, need }
+                entered.resolve()
+                return pending.promise
+            }
+            if (command === 'native_generation_host_exchange') {
+                if (!args.serve) return observer.promise
+                if (!args.answer) return { state: 'call', id: '7', call }
+            }
+            after.push([command, args.session])
+        })
+        const host = startNativePluginHost(ticket)
+        try {
+            await entered.promise
+            observer.resolve({ state: 'cancelled', id: '7' })
+            await host.finished
+            if (phase === 'awaiting session id') {
+                expect(after).toEqual([])
+                publish!(31)
+            }
+            if (phase === 'fetching') expect(network?.aborted).toBe(true)
+            expect(after).toEqual([['native_image_cancel', 31]])
+        } finally {
+            host.stop()
+            pending.resolve(phase === 'fetching' ? new Response('late') : { done })
+        }
     })
 })

@@ -1039,16 +1039,24 @@ export async function sendChat(arg: SendChatArgs = {}, inheritedReservation?: Ge
                 // after the listeners, and a reroll shows a speech failure without failing the send. Like TS, it reads Auto
                 // Speech when it speaks, speaks only while the send's chat is selected, and a stream only while its row
                 // outlasts the listeners.
+                const skipSpeech = () => !DBState.db.ttsAutoSpeech || generationSignal?.signal?.aborted || !isAuthorityCurrent() || !isChatCurrent()
                 const speak = async (speech: NativeGenerationStatus['speech'], streamed: boolean, messageId?: string) => {
-                    if (!speech || speech.streamed !== streamed || !DBState.db.ttsAutoSpeech || !isAuthorityCurrent() || !isChatCurrent()) return
-                    if (streamed && !(messageId && (await runtime.store.readConversationWindow({
-                        ...speechTarget, anchorMessageId: messageId, before: 0, after: 0, limit: 1,
-                    }).catch(() => null))?.value.messages.some(row => row.chatId === messageId))) return
-                    try {
-                        await sayTTS(DBState.db.characters.find(value => value.chaId === speechTarget.characterId) ?? initialCharacter, speech.text)
-                    } catch (error) {
-                        if (!lifecycle.reroll) throw error
-                        alertError(error)
+                    for (const item of speech ?? []) {
+                        if (item.streamed !== streamed) continue
+                        if (skipSpeech()) return
+                        if (streamed) {
+                            if (!messageId) return
+                            const output = await runtime.store.readConversationWindow({
+                                ...speechTarget, anchorMessageId: messageId, before: 0, after: 0, limit: 1,
+                            }).catch(() => null)
+                            if (!output?.value.messages.some(row => row.chatId === messageId) || skipSpeech()) return
+                        }
+                        try {
+                            await sayTTS(DBState.db.characters.find(value => value.chaId === speechTarget.characterId) ?? initialCharacter, item.text)
+                        } catch (error) {
+                            if (!lifecycle.reroll) throw error
+                            alertError(error)
+                        }
                     }
                 }
                 const result = await runNativeOllamaRoute({

@@ -131,7 +131,7 @@ async fn stability_sends_the_form_and_resumes_with_the_webview_bytes() {
     let app = crate::test_app::mock_app();
     app.manage(webview(context));
     let state = app.state::<ImageState>();
-    let (id, need) = fetch(native_image_start(app.state(), request).await.unwrap());
+    let (id, need) = fetch(native_image_start(app.state(), request, tauri::ipc::Channel::new(|_| Ok(()))).await.unwrap());
     let WireNeed::Fetch { url, headers, body: Some(WireBody::Text { text }), max_response_bytes, .. } = need else { panic!() };
     let wanted = &expected["requests"][0];
     assert_eq!(url, wanted["url"]);
@@ -156,7 +156,7 @@ async fn wavespeed_waits_between_polls_and_can_be_cancelled_while_waiting() {
     request.settings = db.to_string();
     let app = crate::test_app::mock_app();
     app.manage(webview(context));
-    let (id, _) = fetch(native_image_start(app.state(), request).await.unwrap());
+    let (id, _) = fetch(native_image_start(app.state(), request, tauri::ipc::Channel::new(|_| Ok(()))).await.unwrap());
     let (_, first) = fetch(native_image_resume(app.state(), id, response(&replies[0].0)).await.unwrap());
     let start = tokio::time::Instant::now();
     let (_, second) = fetch(native_image_resume(app.state(), id, response(&replies[0].0)).await.unwrap());
@@ -176,13 +176,26 @@ async fn page_reset_stops_an_http_request_and_the_response_bound_fails_oversized
     let app = crate::test_app::mock_app();
     app.manage(ImageState::with_server(session(), http, CAPS, Arc::new(super::super::Unserved)));
     let running = app.handle().clone();
-    let request = example("webui").request;
-    let task = tokio::spawn(async move { native_image_start(running.state(), request).await.unwrap() });
+    let (send, mut ids) = tokio::sync::mpsc::unbounded_channel();
+    let started = tauri::ipc::Channel::new(move |body| {
+        send.send(body.deserialize::<u32>().unwrap()).unwrap();
+        Ok(())
+    });
+    let other = running.clone();
+    let task = tokio::spawn(async move { native_image_start(running.state(), example("webui").request, started).await.unwrap() });
+    let second = tokio::spawn(async move {
+        native_image_start(other.state(), example("webui").request, tauri::ipc::Channel::new(|_| Ok(()))).await.unwrap()
+    });
     tokio::time::timeout(Duration::from_secs(5), async {
-        while server.received().is_empty() { tokio::task::yield_now().await; }
+        while server.received().len() < 2 { tokio::task::yield_now().await; }
     }).await.unwrap();
-    crate::reset_renderer_sessions(app.handle());
+    let id = tokio::time::timeout(Duration::from_secs(5), ids.recv()).await.expect("session id before HTTP completes").unwrap();
+    native_image_cancel(app.state(), id).await.unwrap();
     assert!(matches!(tokio::time::timeout(Duration::from_secs(5), task).await.unwrap().unwrap(),
+        ServiceResponse::Failed { failed: "services-cancelled" }));
+    assert!(!second.is_finished());
+    crate::reset_renderer_sessions(app.handle());
+    assert!(matches!(tokio::time::timeout(Duration::from_secs(5), second).await.unwrap().unwrap(),
         ServiceResponse::Failed { failed: "services-cancelled" }));
 
     let server = Server::start(|_| Answer::Respond { status: 200, body: br#"{"images":["ok"]}"#.to_vec() });

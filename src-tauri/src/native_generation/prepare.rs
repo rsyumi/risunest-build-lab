@@ -1047,10 +1047,13 @@ pub(crate) fn admit_ollama(snapshot: &PreparationSnapshot) -> Result<Admission, 
     Profile::select(&snapshot.preset)?.capture_provider(snapshot)?;
     names(snapshot, &db, &budget)?;
     admit_output_scripts(snapshot, &db, &evaluation, &budget, streaming)?;
+    let image = super::lua_admission::needs_image(&snapshot.history.character, evaluation.module_lua.as_slice(),
+        evaluation.module_manual_targets.as_slice());
+    if image && !page_calls(snapshot) { return Err(unsupported("lua-host:generateImage")); }
     let (local_search, page_calls, records) = admit_stored(snapshot, &db, &scripts, &evaluation, &budget)?;
     // A memory policy keeps its own Stop rule for the page's embedding calls; a trigger search alone finishes on Stop.
     let local_embedding = super::memory::local_embedding(snapshot, &db).or(local_search.then_some(LocalEmbedding::FinishOnStop));
-    Ok(Admission { streaming, local_embedding, page_calls, record_units: record_units(snapshot, &records)? })
+    Ok(Admission { streaming, local_embedding, page_calls: page_calls || image, record_units: record_units(snapshot, &records)? })
 }
 
 // The units of the start trigger's record fields and of each writer the card's Lua names. A persona write needs the

@@ -2,7 +2,7 @@
 //! of the WebView that started the submit as one `script` host call, through a port keyed by the call's request id.
 //! The WebView serves the port with `native_script_input_host_exchange`. A new document loses the call.
 
-use super::input::{failed, run_request, InputReply, InputRequest, Outcome};
+use super::input::{failed, input_in, InputReply, InputRequest};
 use crate::native_generation::commands::MAX_STATUS_WAIT_MS;
 use crate::native_generation::host_port::{HostAnswer, HostAnswerPart, HostCall, HostExchange, HostPort};
 use crate::native_generation::ollama_decode::Cancellation;
@@ -97,16 +97,15 @@ pub(crate) async fn chain(port: &HostPort, cancel: &Cancellation, text: String) 
     }
 }
 
-/// The `handlers` call over `operations`: `admit` decides the declines, then the handlers run once.
-pub(super) async fn handlers<A: Future<Output = StoreResult<Outcome>>>(operations: &Mutex<Operations>, id: &str, admit: impl FnOnce() -> A)
+/// The `handlers` call over `operations`: `admit` checks the current target, then the handlers run once.
+pub(super) async fn handlers<A: Future<Output = StoreResult<InputReply>>>(operations: &Mutex<Operations>, id: &str, admit: impl FnOnce() -> A)
     -> StoreResult<InputReply> {
     let operation = lock(operations).find(id);
     if operation.started.swap(true, Ordering::AcqRel) { return Err(error("request-id-integrity")); }
     let _finish = Finish(Arc::clone(&operation));
     let text = match admit().await? {
-        Outcome::Reply(InputReply::Chained { text }) => text,
-        Outcome::Reply(reply) => return Ok(reply),
-        Outcome::Unresolved { .. } => return Err(error("unresolved-commit")),
+        InputReply::Chained { text } => text,
+        reply => return Ok(reply),
     };
     Ok(chain(&operation.port, &operation.cancel, text).await)
 }
@@ -120,7 +119,8 @@ pub(crate) async fn run(app: AppHandle, request: InputRequest) -> StoreResult<In
         tauri::async_runtime::spawn_blocking(move || {
             let state = app.state::<PersistentStoreState>();
             let mut store = state.open_admitted_native_job_store(&permit)?;
-            store.waiting_for_admission(|store| run_request(store, &request, OsEntropy, Arc::new(System), &mut String::new))
+            store.waiting_for_admission(|store| input_in(store, &request, OsEntropy, Arc::new(System), &mut String::new,
+                Arc::new(AtomicBool::new(false))))
         }).await.unwrap_or_else(|_| Err(StoreError::Store { message: "native script input worker stopped".to_owned() }))
     }).await
 }

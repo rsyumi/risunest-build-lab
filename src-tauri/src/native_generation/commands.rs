@@ -148,8 +148,8 @@ pub(crate) struct RouteStatus {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub(crate) tool_alerts: Vec<String>,
     /// What the initiating Send speaks if Auto Speech is on when it would speak, once the reply is committed.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) speech: Option<RouteSpeech>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub(crate) speech: Vec<RouteSpeech>,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -321,7 +321,7 @@ struct ListenerNotices {
 
 struct Operation { scope: String, ticket: Ticket, target: Option<TargetIds>, run: Run, diagnostic: Option<LiveDiagnostic>, diagnostic_ready: bool, claim_id: u64, order: u64,
     host_port: Option<Arc<HostPort>>, preparation_host_port: Option<PreparationPort>, lua_notices: ListenerNotices, emotions: Vec<String>,
-    tool_alerts: Vec<String>, speech: Option<Arc<RouteSpeech>> }
+    tool_alerts: Vec<String>, speech: Arc<Vec<RouteSpeech>> }
 
 #[derive(Clone)]
 struct PreparationPort {
@@ -375,7 +375,7 @@ impl Registry {
         let index = self.operations.len();
         self.operations.push(Operation { scope: scope.to_owned(), ticket: ticket.clone(), target, run, diagnostic: None, diagnostic_ready: false, claim_id: 0,
             order: self.order, host_port: None, preparation_host_port: None, lua_notices: ListenerNotices::default(), emotions: Vec::new(),
-            tool_alerts: Vec::new(), speech: None });
+            tool_alerts: Vec::new(), speech: Arc::default() });
         Ok(&mut self.operations[index])
     }
 }
@@ -532,7 +532,7 @@ impl<R: Runtime> OwnerStore for AdmittedStore<R> {
 }
 
 fn known(store: &PersistentStore, scope: &str, ticket: &Ticket, remember: bool)
-    -> StoreResult<(TargetIds, Option<LiveDiagnostic>, ListenerNotices, bool, Vec<String>, Vec<String>, Option<Arc<RouteSpeech>>)> {
+    -> StoreResult<(TargetIds, Option<LiveDiagnostic>, ListenerNotices, bool, Vec<String>, Vec<String>, Arc<Vec<RouteSpeech>>)> {
     let target = store.generation_target(ticket)?;
     let target = TargetIds { character_id: target.character_id, conversation_id: target.conversation_id, library_identity: target.library_identity };
     let mut registry = registry();
@@ -544,7 +544,7 @@ fn known(store: &PersistentStore, scope: &str, ticket: &Ticket, remember: bool)
         }
         None => {
             if remember { registry.insert(scope, ticket, Some(target.clone()), Run::Reserved)?; }
-            Ok((target, None, ListenerNotices::default(), false, Vec::new(), Vec::new(), None))
+            Ok((target, None, ListenerNotices::default(), false, Vec::new(), Vec::new(), Arc::default()))
         }
     }
 }
@@ -617,9 +617,9 @@ fn route_failure(status: &Status, descriptor: Option<&FailureDescriptor>, live: 
 }
 
 fn route_status(evidence: OwnerStatus, execution: Option<&Execution>, target: TargetIds, live: Option<&LiveDiagnostic>, streaming: bool,
-    lua_notices: ListenerNotices, emotions: Vec<String>, tool_alerts: Vec<String>, speech: Option<Arc<RouteSpeech>>) -> RouteStatus {
+    lua_notices: ListenerNotices, emotions: Vec<String>, tool_alerts: Vec<String>, speech: Arc<Vec<RouteSpeech>>) -> RouteStatus {
     let OwnerStatus { status, dispatch, output, cancel_decision, failure, .. } = evidence;
-    let speech = speech.filter(|_| matches!(&output, OutputState::Committed(_))).map(|speech| RouteSpeech::clone(&speech));
+    let speech = if matches!(&output, OutputState::Committed(_)) { Arc::unwrap_or_clone(speech) } else { Vec::new() };
     // An owner or recovery that settled on a cancellation names its reason even when no caller decision was persisted.
     let cancel_decision = cancel_decision.or_else(|| match execution.and_then(|execution| execution.terminal.as_ref()) {
         Some(TerminalDecision::Cancelled { reason }) => Some(*reason),
@@ -1221,7 +1221,7 @@ async fn supervise<R: Runtime>(app: AppHandle<R>, ticket: Ticket, host: OwnerHos
         let (scope, ticket) = (scope.clone(), ticket.clone());
         Arc::new(move |text: String, streamed: bool| update_operation(&scope, &ticket, claim_id, |operation| {
             // A status shows it only once the reply is committed, so readers need no wake for it.
-            if operation.run == Run::Running { operation.speech = Some(Arc::new(RouteSpeech { text, streamed })); }
+            if operation.run == Run::Running { Arc::make_mut(&mut operation.speech).push(RouteSpeech { text, streamed }); }
             false
         }))
     };
@@ -1305,11 +1305,16 @@ async fn supervise<R: Runtime>(app: AppHandle<R>, ticket: Ticket, host: OwnerHos
     conclude_unstarted(&app, &ticket, &entered, claim, &release, source, false, diagnostic).await;
 }
 
+#[cfg(test)]
+pub(super) struct OpenAiTestUrl(pub String);
+
 async fn supervise_ready<R: Runtime>(app: AppHandle<R>, ticket: Ticket, mut ready: ReadyOllama, access: Arc<dyn OwnerStore>,
     maintenance: Arc<AtomicBool>, lifecycle: bool, claim: RunClaim) {
     let scope = claim.scope.clone();
     ready.attach_host_port(|| registry().find(&scope, &ticket).filter(|operation| operation.claim_id == claim.id)
         .and_then(|operation| operation.host_port.clone()));
+    #[cfg(test)]
+    if let Some(url) = app.try_state::<OpenAiTestUrl>() { ready.set_openai_direct_test_url(url.inner().0.clone()); }
     if let Some(registry) = app.try_state::<crate::native_mcp::McpOwner>() { ready.attach_tools(registry.inner().clone()); }
     let mut lifecycle = lifecycle || maintenance.load(Ordering::Acquire);
     if lifecycle { cancel_for_maintenance(&app, &scope, &ticket).await; }

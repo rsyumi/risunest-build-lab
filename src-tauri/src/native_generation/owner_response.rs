@@ -100,6 +100,10 @@ impl Response {
             #[cfg(test)] entropy: None, #[cfg(test)] count_origin: None, speech: None }
     }
 
+    pub(super) fn answers_page_calls(&self) -> bool {
+        self.snapshot.host.as_ref().is_some_and(|host| host.page_calls)
+    }
+
     pub(super) fn set_output_notices(&mut self, listener: Option<RequestListenerNoticeSink>, trigger: Option<RequestListenerNoticeSink>) {
         self.output_listener_notice = listener;
         self.output_trigger_notice = trigger;
@@ -268,6 +272,17 @@ impl Response {
         if previous.is_none() && (has_module_lua || super::lua_admission::has_output_listener(&snapshot.history.character)) {
             scripts.enable_lua_output();
         }
+        let mut serve = |call| super::lua_admission::serve_page(call, |page| {
+            let Some((Some(port), cancel)) = plugins else { return Err(StageError::Cancelled); };
+            let call = HostCall::page(page, Some(&snapshot.history.character), budget)?;
+            match futures::executor::block_on(port.call(call, cancel, budget)) {
+                HostAnswer::Value(value) => Ok(HostReply::Value(value)),
+                HostAnswer::Failed { message } => Ok(HostReply::Failed { message }),
+                HostAnswer::Cancelled | HostAnswer::Lost => Err(StageError::Cancelled),
+                HostAnswer::Limit => Err(StageError::Limit("page-call".into())),
+                _ => Err(StageError::Invalid("page-call-result".into())),
+            }
+        });
         let plugins = plugins.filter(|_| snapshot.host.as_ref().is_some_and(|host| host.has_edit_output()));
         if plugins.is_some() { scripts.enable_plugin_output(); }
         let mut character = evaluation.input.character;
@@ -318,7 +333,7 @@ impl Response {
                 }
                 request @ HostRequest::Lua { mode: LuaMode::Script(ScriptMode::EditOutput), .. } if previous.is_none() => {
                     let (reply, _) = super::lua_admission::answer(request, snapshot, &mut records, module_lua.as_slice(), budget,
-                        self.output_listener_notice.clone(), &mut super::lua_admission::serve_timers)
+                        self.output_listener_notice.clone(), &mut serve)
                         .map_err(stage_error)?;
                     stage.resume_buffered_edit(reply, budget)
                 }
@@ -327,7 +342,7 @@ impl Response {
                     let HostRequest::Lua { view, .. } = &mut request else { unreachable!() };
                     let response = output_records.prepare_output(snapshot, stage.conversation(), view, budget).and_then(|_| {
                         super::lua_admission::answer(request, snapshot, &mut output_records, &[], budget, self.output_trigger_notice.clone(),
-                            &mut super::lua_admission::serve_timers)
+                            &mut serve)
                     });
                     match response {
                         Ok((reply, _)) => stage.resume(reply, budget),
@@ -339,11 +354,12 @@ impl Response {
             };
         }
         let output_at = snapshot.history.messages.len().checked_sub(usize::from(snapshot.mode.is_continue())).ok_or_else(missing_output)?;
-        // TS speaks this text, not the stored row: a buffered reply before its current-chat pass and output trigger, a
-        // stream's raw final snapshot. The page reads Auto Speech when it would speak.
-        let speak = |result: &Text| if let Some(speech) = self.speech.as_ref() {
-            if result.utf8_accounting_len(budget).is_ok_and(|length| length <= max_bytes) {
-                speech(preparation_effects::saved_text(result), previous.is_some());
+        // TS speaks each buffered result before the current-chat pass, or just the final snapshot of a stream.
+        let speak = |results: &[Text]| if let Some(speech) = self.speech.as_ref() {
+            for result in results {
+                if result.utf8_accounting_len(budget).is_ok_and(|length| length <= max_bytes) {
+                    speech(preparation_effects::saved_text(result), previous.is_some());
+                }
             }
         };
         let mut message = None;
@@ -352,8 +368,8 @@ impl Response {
                 if snapshot.mode.is_continue() && applied.deferred.as_slice().iter().any(|row| row.index == output_at) {
                     return Err(Refusal::Failed(descriptor("unsupported-output", Some("continue.base"), Some("output"))));
                 }
-                // TS speaks inside its loop over the result messages, so a multiline reply with no results speaks nothing.
-                if applied.target == response::OutputTarget::Committed { speak(&applied.result); }
+                if previous.is_some() { speak(std::slice::from_ref(&applied.result)); }
+                else { speak(stage.buffered_results()); }
                 let (follow_up, failure) = match if previous.is_none() {
                     // TS counts its semantic result, even if a later parser or output trigger edited the stored row.
                     follow_up(snapshot, &applied.result, budget)
@@ -386,8 +402,7 @@ impl Response {
             Err(error) => match stage_error(error) {
                 Refusal::Cancelled => return Err(Refusal::Cancelled),
                 Refusal::Failed(failure) => {
-                    // A failure after the output's commit comes after TS spoke it.
-                    if let Some(result) = stage.result() { speak(result); }
+                    speak(stage.buffered_results());
                     let failure = match plugin_failure {
                         Some(PluginFailure { cause, message: shown }) => {
                             message = shown;

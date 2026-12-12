@@ -628,7 +628,7 @@ impl ReadyOllama {
     #[cfg(test)]
     pub(super) fn set_prepared_variables(&mut self, variables: super::preparation_effects::PreparedVariablePlan) { self.variables = variables; }
     pub(super) fn attach_host_port(&mut self, port: impl FnOnce() -> Option<Arc<HostPort>>) {
-        if self.after_request || self.prepared.before_request.is_some()
+        if self.response.answers_page_calls() || self.after_request || self.prepared.before_request.is_some()
             || matches!(self.config, ReadyConfig::Compatible { before_request: true, .. }) || self.edit_output || self.body_intercepters {
             self.host_port = port();
         }
@@ -1563,7 +1563,7 @@ async fn drive(ready: ReadyOllama, access: Arc<dyn OwnerStore>, limits: OwnerLim
     let mut sink = CheckpointSink { access: Arc::clone(&access), owner: owner.clone(), budget,
         cancel: lifecycle.cancel.clone(), response: Some(Arc::new(response)), stream, max_output_bytes: limits.transport.max_output_bytes,
         state: OfferState::Idle, follow_up: None, refusal: None, after_request,
-        host_port: if after_request || edit_output { host_port.clone() } else { None }, transport: limits.transport, info, dispatched,
+        host_port: host_port.clone(), transport: limits.transport, info, dispatched,
         emotions: Vec::new(), failure_message: None, tool_calls: tool_session.as_ref().map(|_| records.clone()) };
     let outcome = match config {
         ReadyConfig::Ollama(config) => {

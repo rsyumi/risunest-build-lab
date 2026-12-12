@@ -91,7 +91,8 @@ mod loopback {
             }
         }
         let reply = summary_reply.unwrap_or(&shared.body);
-        let head = format!("HTTP/1.1 {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", shared.status, reply.len());
+        let content_type = if reply.starts_with("data: ") { "text/event-stream" } else { "application/json" };
+        let head = format!("HTTP/1.1 {}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", shared.status, reply.len());
         if stream.write_all(head.as_bytes()).await.is_ok() && stream.write_all(reply.as_bytes()).await.is_ok() { let _ = stream.shutdown().await; }
     }
 
@@ -564,7 +565,7 @@ async fn assert_committed_reply_shape(windowed: bool) {
         "pendingCommit", "preparationReady", "preparationError", "stopped", "dispatch", "output", "cancelDecision", "failure", "diagnosticsAvailable", "streaming",
         "speech"]));
     assert_eq!(value["streaming"], false);
-    assert_eq!(value["speech"], json!({"text":"Synthetic response.","streamed":false}));
+    assert_eq!(value["speech"], json!([{"text":"Synthetic response.","streamed":false}]));
     assert!(value["ticket"]["epoch"].is_string() && value["ticket"]["sequence"].is_string() && value["checkpoint"] == "1");
     assert_eq!((&value["phase"], &value["dispatch"], &value["output"]), (&json!("completed"), &json!("issued"), &json!("committed")));
 
@@ -821,7 +822,7 @@ async fn buffered_continue_replaces_the_fenced_tail_and_never_appends() {
             let saved = rows.last().unwrap();
             assert_eq!(saved["data"], output);
             // TS speaks the continued message's whole text, not the reply alone.
-            assert_eq!(serde_json::to_value(&settled).unwrap()["speech"], json!({"text": output, "streamed": false}));
+            assert_eq!(serde_json::to_value(&settled).unwrap()["speech"], json!([{"text": output, "streamed": false}]));
             assert_eq!(saved["chatId"], settled.message_id);
             assert_eq!(saved["generationInfo"]["generationId"], settled.message_id);
             assert_eq!(saved["futureMessage"], original["futureMessage"]);
@@ -964,6 +965,98 @@ async fn automatic_continue_uses_the_semantic_result_and_advertises_only_a_commi
     assert_eq!(server.requests(), 1);
 }
 
+fn failing_output_trigger() -> Value {
+    json!([{"type":"output","conditions":[],"effect":[
+        {"type":"v2GetLastMessage","outputVar":"triggerSaw","indent":0},
+        {"type":"v2ModifyChat","index":"{{lastmessageid}}","indexType":"value","value":"Tentative trigger edit.","valueType":"value","indent":0},
+        {"type":"extractRegex","value":"{{getvar::triggerSaw}}","regex":"^matches only$","flags":"","result":"$0","inputVar":"neverWritten"}
+    ]}])
+}
+
+async fn reserve_multiple_choices(server: &loopback::Server, streamed: bool, trigger: bool, plugin: bool) -> (Harness, Ticket) {
+    let mut card = fixture();
+    card["root"]["openAIKey"] = json!("synthetic-multiple-choices-key");
+    card["root"]["useStreaming"] = json!(streamed);
+    card["root"]["removeIncompleteResponse"] = json!(streamed);
+    card["root"]["genTime"] = json!(2);
+    card["root"]["ttsAutoSpeech"] = json!(!trigger);
+    card["preset"]["aiModel"] = json!("gpt-5.5");
+    card["conversation"]["message"] = card["messages"].clone();
+    card["character"]["chats"] = json!([card["conversation"]]);
+    card["character"]["customscript"] = json!([{"type":"editoutput","in":"choice","out":"pick","flag":"g","ableFlag":true}]);
+    if trigger {
+        card["character"]["lowLevelAccess"] = json!(true);
+        card["character"]["triggerscript"] = failing_output_trigger();
+    }
+    let harness = setup_database(card["root"].take(), card["preset"].take(), card["character"].take());
+    harness.app.manage(commands::OpenAiTestUrl(format!("{}/v1/chat/completions", server.origin)));
+    let host = json!({"timeZone":{"transitions":[[0,0]],"end":8_640_000_000_000_000_i64},"regexExcluded":false,
+        "plugins":{"settled":true,"editProcess":0,"editOutput":u32::from(plugin),"replacerBeforeRequest":0,
+            "replacerAfterRequest":0,"chatOutput":0,"bodyIntercepters":0}});
+    let reservation = harness.reservation_with_host(host).await;
+    let Reservation::Ticket { ticket, .. } = reservation else { panic!("{streamed} {trigger} {plugin}: {reservation:?}") };
+    (harness, ticket)
+}
+
+async fn buffered_choices() -> loopback::Server {
+    serve("200 OK", &json!({"choices":[{"index":0,"message":{"role":"assistant","content":"First choice."}},
+        {"index":1,"message":{"role":"assistant","content":"Other choice."}}]}).to_string(), false).await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn auto_speech_keeps_all_processed_choices_even_if_the_trigger_fails() {
+    for trigger in [false, true] {
+        let server = buffered_choices().await;
+        let (harness, ticket) = reserve_multiple_choices(&server, false, trigger, false).await;
+        harness.execute(&ticket).await;
+        let status = harness.settled(&ticket).await;
+        assert_eq!(status.phase, if trigger { Phase::Failed } else { Phase::Completed }, "{trigger}: {status:?}");
+        assert_eq!(status.output, RouteOutput::Committed);
+        if trigger { assert_eq!(status.failure.as_ref().unwrap().field.as_deref(), Some("trigger-extract-null")); }
+        assert_eq!(harness.messages().last().unwrap()["data"], "First pick.");
+        assert_eq!(serde_json::to_value(&status).unwrap()["speech"],
+            json!([{"text":"First pick.","streamed":false},{"text":"Other pick.","streamed":false}]), "{trigger}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn auto_speech_excludes_the_choice_whose_output_hook_failed() {
+    use super::host_port::HostExchange;
+    let server = buffered_choices().await;
+    let (harness, ticket) = reserve_multiple_choices(&server, false, false, true).await;
+    let consumer = uuid::Uuid::new_v4().to_string();
+    let exchange = |holding, answer, wait| commands::host_exchange(harness.handle(), ticket.clone(), consumer.clone(), true, holding, answer, wait);
+    let execute = spawn_execute(&harness, &ticket);
+    for (input, reply) in [("First choice.", json!({"ok":true})), ("Other choice.", json!({"ok":false,"message":"Synthetic failure."}))] {
+        let call = exchange(None, None, Some(25_000)).await.unwrap();
+        let HostExchange::Call { id, .. } = call else { panic!("{input}: expected editoutput, got {call:?}") };
+        assert_eq!(serde_json::to_value(&call).unwrap()["call"]["text"], input);
+        let answer = serde_json::from_value(json!({"id":id,"index":0,"last":true,"text":reply.to_string()})).unwrap();
+        exchange(Some(id), Some(answer), None).await.unwrap();
+    }
+    let _ = bounded(execute).await.unwrap();
+    let status = harness.settled(&ticket).await;
+    assert_eq!(status.phase, Phase::Failed, "{status:?}");
+    assert_eq!(status.failure.as_ref().unwrap().field.as_deref(), Some("thrown"));
+    assert_eq!(harness.messages().last().unwrap()["data"], "Other choice.");
+    assert_eq!(serde_json::to_value(&status).unwrap()["speech"], json!([{"text":"First pick.","streamed":false}]));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn auto_speech_reports_only_the_final_first_choice_of_a_stream() {
+    // Choice 1 arrives first. The final snapshot of choice 0 is trimmed before scripts run.
+    let frames = [(1, "Other choice."), (0, "First "), (0, "choice. unfinished")];
+    let body = frames.iter().map(|(index, text)| format!("data: {}\n\n", json!({"choices":[{"index":index,"delta":{"content":text}}]})))
+        .collect::<String>() + "data: [DONE]\n\n";
+    let server = serve("200 OK", &body, false).await;
+    let (harness, ticket) = reserve_multiple_choices(&server, true, false, false).await;
+    harness.execute(&ticket).await;
+    let status = harness.settled(&ticket).await;
+    assert_eq!(status.phase, Phase::Completed, "{status:?}");
+    assert_eq!(harness.messages().last().unwrap()["data"], "First pick.");
+    assert_eq!(serde_json::to_value(&status).unwrap()["speech"], json!([{"text":"First choice. ","streamed":true}]));
+}
+
 // TS speaks the stage's result, not the stored row: a buffered reply after its scripts and before its output trigger,
 // a stream's raw final snapshot. The status carries it whatever Auto Speech is, which the page reads when it would speak,
 // and with a reply that a later failure keeps.
@@ -991,26 +1084,21 @@ async fn auto_speech_reports_the_text_typescript_speaks_with_the_committed_reply
         assert_eq!((settled.phase.clone(), settled.output), (Phase::Completed, RouteOutput::Committed), "{streamed}");
         assert_eq!(harness.messages().last().unwrap()["data"], stored, "{streamed}");
         assert_eq!(serde_json::to_value(&settled).unwrap().get("speech"),
-            spoken.map(|text| json!({"text":text,"streamed":streamed})).as_ref(), "{streamed}, {speech}");
+            spoken.map(|text| json!([{"text":text,"streamed":streamed}])).as_ref(), "{streamed}, {speech}");
     }
 
     // The output trigger fails after the reply's commit, as `output-trigger-failure-prefix` of the owner corpus does in TS:
     // a legacy extraction that matches nothing throws, and its tentative edit is not stored.
     let server = serve("200 OK", &(reply(json!("Raw reply.")) + "\n"), false).await;
-    let failing = json!([{"type":"output","conditions":[],"effect":[
-        {"type":"v2GetLastMessage","outputVar":"triggerSaw","indent":0},
-        {"type":"v2ModifyChat","index":"{{lastmessageid}}","indexType":"value","value":"Tentative trigger edit.","valueType":"value","indent":0},
-        {"type":"extractRegex","value":"{{getvar::triggerSaw}}","regex":"^matches only$","flags":"","result":"$0","inputVar":"neverWritten"}
-    ]}]);
     let harness = setup_character(&server.origin, json!({"ttsAutoSpeech":true}), None,
-        json!({"customscript":script,"triggerscript":failing,"lowLevelAccess":true}));
+        json!({"customscript":script,"triggerscript":failing_output_trigger(),"lowLevelAccess":true}));
     let Reservation::Ticket { ticket, .. } = harness.reservation_with_host(host).await else { panic!("failing trigger: not reserved") };
     harness.execute(&ticket).await;
     let settled = harness.settled(&ticket).await;
     let failure = settled.failure.as_ref().map(|failure| (failure.category.as_str(), failure.field.as_deref()));
     assert_eq!((settled.phase.clone(), settled.output, failure), (Phase::Failed, RouteOutput::Committed, Some(("invalid", Some("trigger-extract-null")))));
     assert_eq!(harness.messages().last().unwrap()["data"], "Scripted reply.");
-    assert_eq!(serde_json::to_value(&settled).unwrap()["speech"], json!({"text":"Scripted reply.","streamed":false}));
+    assert_eq!(serde_json::to_value(&settled).unwrap()["speech"], json!([{"text":"Scripted reply.","streamed":false}]));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1587,6 +1675,67 @@ async fn a_reachable_dialog_reserves_only_with_a_page_that_answers_it() {
             (Reservation::Ticket { page_calls, .. }, Some(expected)) => assert_eq!(page_calls, expected),
             (Reservation::Unsupported { unsupported }, None) => assert_eq!(unsupported, "triggers"),
             (reservation, expected) => panic!("expected {expected:?}: {reservation:?}"),
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn script_image_calls_cross_the_page_port_and_store_the_oracle_answers() {
+    use super::host_port::HostExchange;
+    let cases: Value = serde_json::from_str(include_str!("../../../tests/fixtures/rust-core/lua/trigger.cases.json")).unwrap();
+    let oracle: Value = serde_json::from_str(include_str!("../../../tests/fixtures/rust-core/lua/trigger.expected.json")).unwrap();
+    let case = cases["cases"].as_array().unwrap().iter().find(|row| row["id"] == "lua-script-image").unwrap();
+    let expected = &oracle["cases"].as_array().unwrap().iter().find(|row| row["id"] == case["id"]).unwrap()["result"];
+    assert_eq!(expected["start"]["errors"], 0);
+    let answers = case["images"].as_array().unwrap();
+    let calls = expected["images"].as_array().unwrap();
+    assert_eq!((calls.len(), answers.len()), (2, 2));
+    for source in ["declarative", "lua", "output", "cancel"] {
+        let server = serve("200 OK", &reply(json!("Synthetic response.")), false).await;
+        let mut character = match source {
+            "declarative" => start_trigger(json!([{"type":"v2ImgGen","value":"sky","valueType":"value","negValue":"clouds",
+                "negValueType":"value","outputVar":"good","indent":0}])),
+            "output" => start_trigger(json!([{"type":"triggerlua","code":
+                "onOutput = async(function(id) setChatVar(id, 'good', generateImage(id, 'sky', 'clouds', {orientation='portrait'}):await()) end)"}])),
+            _ => json!({"triggerscript": case["triggers"]}),
+        };
+        character["lowLevelAccess"] = json!(true);
+        character["image"] = json!("assets/captured.png");
+        let harness = setup_character(&server.origin, json!({}), None, character);
+        assert!(matches!(harness.reservation_with_host(page_host(false)).await, Reservation::Unsupported { .. }), "{source}");
+        let reservation = harness.reservation_with_host(page_host(true)).await;
+        let Reservation::Ticket { ticket, page_calls: true, .. } = reservation else { panic!("{source}: {reservation:?}"); };
+        let consumer = uuid::Uuid::new_v4().to_string();
+        let exchange = |holding, answer, wait| commands::host_exchange(harness.handle(), ticket.clone(), consumer.clone(), true, holding, answer, wait);
+        let execute = spawn_execute(&harness, &ticket);
+        let mut next = exchange(None, None, Some(25_000)).await.unwrap();
+        for (index, (call, answer)) in calls.iter().zip(answers).take(if source == "lua" { 2 } else { 1 }).enumerate() {
+            let HostExchange::Call { id, .. } = next else { panic!("{source} {index}: expected image, got {next:?}"); };
+            let mut want = json!({"kind":"image", "prompt":call[1], "negative":call[2], "v2":source == "declarative",
+                "character":{"chaId":"character","image":"assets/captured.png"}});
+            if source != "declarative" && !call[3].is_null() { want["orientation"] = call[3].clone(); }
+            assert_eq!(serde_json::to_value(&next).unwrap()["call"], want, "{source} {index}");
+            if source == "cancel" {
+                commands::cancel(harness.handle(), ticket.clone(), CancelReason::Edit).await.unwrap();
+                break;
+            }
+            let text = answer.as_str().map(|key| format!("{{{{inlay::{key}}}}}")).unwrap_or_else(|| "Error: Image generation failed".to_owned());
+            let part = json!({"id":id,"index":0,"last":true,"text":json!({"ok":true,"value":text}).to_string()});
+            next = exchange(Some(id), Some(serde_json::from_value(part).unwrap()), Some(25_000)).await.unwrap();
+        }
+        let _ = bounded(execute).await.unwrap();
+        let status = harness.settled(&ticket).await;
+        if source == "cancel" {
+            assert_eq!((status.phase, status.cancel_decision, server.requests()), (Phase::Cancelled, Some(CancelReason::Edit), 0));
+        } else {
+            assert_eq!((status.phase, server.requests()), (Phase::Completed, 1), "{source}");
+            let stored = &harness.conversation()["scriptstate"];
+            assert_eq!(stored["$good"], "{{inlay::lua-image}}", "{source}");
+            if source == "lua" {
+                for entry in expected["start"]["scriptstate"].as_array().unwrap() {
+                    assert_eq!(stored[entry[0].as_str().unwrap()], entry[1][1], "{entry}");
+                }
+            }
         }
     }
 }

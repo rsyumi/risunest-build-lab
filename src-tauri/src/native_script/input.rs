@@ -1,10 +1,10 @@
 //! `native_script_input`: the input stage of a chat-screen send. For a character whose input runs no Lua listener it
 //! does what `runTrigger(char, 'input')`, `processScript(char, input, 'editinput')` and the append of `sendMain` do:
 //! the `input` trigger, the `editinput` plugin handlers, CBS over the input, the `editinput` regex scripts, then the
-//! user row, or the `*says nothing*` row for a blank input, in one commit fenced by the revision the WebView saved. A
-//! replay of a request id returns the reply of its first call and commits nothing more. With plugin handlers the stage
-//! takes two calls: `handlers` admits the input, declining it when a trigger runs for input, and runs the handlers
-//! through the WebView (`input_host`), and `chained` runs the rest over their text.
+//! user row, or the `*says nothing*` row for a blank input. The whole stage commits once unless handlers run.
+//! Then `trigger` commits first so the page can adopt its writes, `handlers` calls the WebView with writes
+//! unpaused, and `chained` runs the rest over their text and the updated store. Each commit is fenced by the
+//! revision the WebView saved, and replaying its request id returns its first reply.
 
 use crate::native_generation::cbs::{OLLAMA_CLOUD, OLLAMA_HOSTED};
 use crate::native_generation::inputs::{HistoryWindowRequest, PreparationError, PreparationSnapshot, SendMode};
@@ -36,12 +36,13 @@ use serde_json::{json, Value};
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::sync::{atomic::AtomicBool, Arc, Condvar, Mutex, OnceLock, PoisonError};
+use std::time::{Duration, Instant};
 use tauri::{AppHandle, Manager};
 
 /// Every name a request declines with besides those of the `input` trigger's admission, which keep the runner's names
 /// (`trigger-effect-<type>` and the like) and add [`TOKENIZE`]. Each is decided before any effect, and the TypeScript
 /// input stage then runs.
-pub(crate) const DECLINES: [&str; 9] = [
+pub(crate) const DECLINES: [&str; 8] = [
     // Input that starts with `/` runs `processMultiCommand` first.
     "command",
     // A plugin is still starting, so its hooks are unknown (plugins D2).
@@ -58,8 +59,6 @@ pub(crate) const DECLINES: [&str; 9] = [
     "history-window",
     // The stored records cannot be read as the stage reads them.
     "records",
-    // A trigger that runs for input on a submit the `editinput` plugin handlers see: TypeScript runs it before them.
-    "trigger-with-handlers",
 ];
 
 /// The registrations whose host state the stage does not capture, as the Send route declines them.
@@ -98,7 +97,7 @@ pub(crate) struct InputHost {
     pub plugins: InputPlugins,
 }
 
-/// The part of the stage a call runs. An input the `editinput` plugin handlers see takes `handlers`, then `chained`
+/// The part of the stage a call runs. An input the `editinput` plugin handlers see takes `trigger`, `handlers`, then `chained`
 /// over their text, or `stopped` when the send stopped or left the conversation while they ran.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -106,7 +105,9 @@ pub(crate) enum InputPhase {
     /// The whole stage, for an input no plugin handler sees.
     #[default]
     Whole,
-    /// The declines, then the handlers through the WebView. Nothing is written.
+    /// Admission and the input trigger, before the WebView's handlers see the conversation.
+    Trigger,
+    /// Validate the target, then call the handlers through the WebView. Nothing is written.
     Handlers,
     /// The stage after the handlers, over their text: an empty text is not a blank input.
     Chained,
@@ -139,6 +140,10 @@ pub(crate) struct InputRequest {
 impl InputRequest {
     /// A blank composer. The empty text the plugin handlers return is not one.
     fn blank(&self) -> bool { self.phase == InputPhase::Whole && self.text.is_empty() }
+
+    fn initial(&self) -> bool { matches!(self.phase, InputPhase::Whole | InputPhase::Trigger) }
+
+    fn runs_trigger(&self) -> bool { self.initial() && !self.blank() }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -147,7 +152,7 @@ pub(crate) enum InputReply {
     /// The stage committed `revision`, changing these units. `emotions` are the `[name, image]` pairs of the `@@emo`
     /// rules that matched, in order, for the WebView to record.
     Committed { revision: i64, affected_unit_keys: Vec<String>, emotions: Vec<(String, String)> },
-    /// A blank input that appends nothing.
+    /// A blank input that appends nothing or a trigger that leaves no writes.
     Unchanged { revision: i64 },
     /// Decided before any effect: the TypeScript input stage runs instead.
     Declined { name: Cow<'static, str> },
@@ -157,7 +162,7 @@ pub(crate) enum InputReply {
     Failed { name: String, #[serde(skip_serializing_if = "Option::is_none")] message: Option<String> },
     /// The `handlers` call's result: the text the handlers returned.
     Chained { text: String },
-    /// The send stopped: nothing was written. `emotions` are as in `Committed`.
+    /// The send stopped: this call wrote nothing. `emotions` are as in `Committed`.
     Cancelled { emotions: Vec<(String, String)> },
 }
 
@@ -349,11 +354,9 @@ fn input_trigger() -> TriggerRequest {
         trigger_id: None, cbs_variables: TriggerCbsVariables::TriggerScope }
 }
 
-/// The decline the stored triggers call for: Lua listeners first, then, for an input the plugin `handlers` see, any
-/// trigger that runs for input, then, when the `input` trigger `runs`, what its admission declines with no Lua, model, similarity or record
-/// host and no dialog, or a `v2Tokenize` it can reach. Nothing reads `stopSending` or `sendAIprompt` after the input
-/// stage, so those effects run without a decline.
-fn trigger_decline(input: &PromptInput, modules: &SelectedModules, runs: bool, handlers: bool, budget: &Budget)
+/// Lua listeners can still run during `editinput`. Other trigger effects matter only on the initial call,
+/// before the handlers. Nothing reads `stopSending` or `sendAIprompt` after the input stage.
+fn trigger_decline(input: &PromptInput, modules: &SelectedModules, runs: bool, budget: &Budget)
     -> Result<Option<Cow<'static, str>>, StageError> {
     let mut triggers = Vec::new();
     if let Some(list) = input.character.get(b"triggerscript", budget)? { triggers.extend(list.stored_list().iter()); }
@@ -367,15 +370,11 @@ fn trigger_decline(input: &PromptInput, modules: &SelectedModules, runs: bool, h
             None => Ok(None),
         }
     };
-    let mut input_capable = false;
     for trigger in triggers {
         budget.work(1)?;
         let first = first_effect(trigger)?;
         if is_text(first.as_ref(), "triggerlua") { return Ok(Some(Cow::Borrowed("lua"))); }
-        // The runner's selection for input: an `input` trigger, or a `triggercode`-first trigger of any type.
-        input_capable |= is_text(trigger.get(b"type", budget)?, "input") || is_text(first.as_ref(), "triggercode");
     }
-    if handlers && input_capable { return Ok(Some(Cow::Borrowed("trigger-with-handlers"))); }
     if !runs { return Ok(None); }
     let triggers = crate::native_generation::trigger_input(input, modules, budget)?;
     match admit(&triggers, &input_trigger(), Dependencies::default(), budget) {
@@ -422,6 +421,17 @@ fn effect_error(error: PreparationError) -> StageError {
     }
 }
 
+/// Let device maintenance drain the renderer permit even during a long `v2Wait`.
+fn wait(milliseconds: u32, budget: &Budget, sleep: impl Fn(Duration)) -> Result<(), StageError> {
+    let until = Instant::now() + Duration::from_millis(u64::from(milliseconds));
+    loop {
+        budget.check()?;
+        let remaining = until.saturating_duration_since(Instant::now());
+        if remaining.is_zero() { return Ok(()); }
+        sleep(remaining.min(Duration::from_millis(50)));
+    }
+}
+
 /// The `input` trigger over the rows the stage read, its CBS reading the records the script step reads. Its writes
 /// are applied to `records`, where the script step reads them, and returned for the commit.
 fn run_trigger<R: Rng + Send>(records: &mut Records, host: &InputHost, rng: SharedRng<R>, clock: Arc<dyn Clock + Send + Sync>,
@@ -437,9 +447,8 @@ fn run_trigger<R: Rng + Send>(records: &mut Records, host: &InputHost, rng: Shar
     let effects = loop {
         match step {
             Step::Done(output) => break output.effects,
-            // `v2Wait` sleeps as TS's does.
             Step::NeedsHost(HostRequest::Wait { milliseconds }) => {
-                std::thread::sleep(std::time::Duration::from_millis(u64::from(milliseconds)));
+                wait(milliseconds, budget, std::thread::sleep)?;
                 step = run.resume(HostReply::Value(Ir::Undefined), budget)?;
             }
             // Admission declined every other effect that asks the host.
@@ -547,13 +556,12 @@ fn truthy(value: Option<&Value>) -> bool {
     }
 }
 
-/// What the stage commits for `text` over `records`: the window rows without an ID get one, then the `input` trigger's
-/// writes and the user row, or for a `blank` input, which runs no trigger, the `*says nothing*` row when the setting is
-/// on and the last row is not the user's.
-pub(crate) fn prepare<R: Rng + Send>(records: &mut Records, host: &InputHost, text: &str, blank: bool, rng: R,
+/// Assign IDs to window rows, then run only the steps of this phase.
+fn prepare<R: Rng + Send>(records: &mut Records, request: &InputRequest, rng: R,
     clock: Arc<dyn Clock + Send + Sync>, new_id: &mut dyn FnMut() -> String, budget: &Budget) -> Result<Prepared, StageError> {
     let mut edits = BTreeMap::new();
-    if let Some(start) = records.input.history_start {
+    // Opening the window assigns ids once. A shorter trigger edit may reveal earlier rows on the fresh read.
+    if let Some(start) = records.input.history_start.filter(|_| request.initial()) {
         for (offset, row) in records.rows.iter_mut().enumerate() {
             if truthy(row.get("chatId")) { continue; }
             let Some(fields) = row.as_object_mut() else { continue };
@@ -562,7 +570,7 @@ pub(crate) fn prepare<R: Rng + Send>(records: &mut Records, host: &InputHost, te
         }
         if !edits.is_empty() { set_rows(&mut records.input, &records.rows, budget)?; }
     }
-    if blank {
+    if request.blank() {
         let say_nothing = match records.input.root.get(b"useSayNothing", budget)? {
             None | Some(Ir::Null | Ir::Undefined) => true,
             Some(value) => value.truthy(),
@@ -572,8 +580,13 @@ pub(crate) fn prepare<R: Rng + Send>(records: &mut Records, host: &InputHost, te
         return Ok(Prepared { edits, row, emotions: Vec::new(), trigger: Triggered::default() });
     }
     let rng = SharedRng(Arc::new(Mutex::new(rng)));
-    let trigger = run_trigger(records, host, rng.clone(), Arc::clone(&clock), new_id, budget)?;
-    let (data, emotions) = process(&records.input, host, text, rng, Arc::clone(&clock), budget)?;
+    let trigger = if request.runs_trigger() {
+        run_trigger(records, &request.host, rng.clone(), Arc::clone(&clock), new_id, budget)?
+    } else { Triggered::default() };
+    if request.phase == InputPhase::Trigger {
+        return Ok(Prepared { edits, row: None, emotions: Vec::new(), trigger });
+    }
+    let (data, emotions) = process(&records.input, &request.host, &request.text, rng, Arc::clone(&clock), budget)?;
     let time = clock.now_ms();
     let row = json!({ "role": "user", "data": data, "time": time as i64, "name": null, "chatId": new_id() });
     Ok(Prepared { edits, row: Some(row), emotions, trigger })
@@ -600,8 +613,8 @@ pub(crate) fn records(root: &Value, preset: &Value, character: &Value, conversat
     Ok(Records { input, total, rows, metadata })
 }
 
-fn budget() -> Budget {
-    Budget::new(PREPARATION_LIMITS, Arc::new(AtomicBool::new(false))).expect("the preparation limits are valid")
+fn budget(cancel: Arc<AtomicBool>) -> Budget {
+    Budget::new(PREPARATION_LIMITS, cancel).expect("the preparation limits are valid")
 }
 
 // A decline found while reading, or a store error.
@@ -718,6 +731,7 @@ fn reply_for(error: StoreError) -> Result<Outcome, StoreError> {
         StoreError::RevisionConflict { .. } => stale("revision"),
         StoreError::Validation { message } => match message.strip_prefix("native-script:") {
             Some("unsupported-character") => declined("character-type"),
+            Some("cancelled") => InputReply::Cancelled { emotions: Vec::new() },
             Some(code @ ("stale-authority" | "stale-owner" | "stale-messages" | "missing-conversation" | "missing-character"
                 | "protected-target" | "history-gap")) => stale(code),
             _ => return Err(error),
@@ -727,50 +741,49 @@ fn reply_for(error: StoreError) -> Result<Outcome, StoreError> {
     Ok(Outcome::Reply(reply))
 }
 
-pub(crate) enum Outcome {
+enum Outcome {
     Reply(InputReply),
     /// The commit's outcome is not known yet: a replay resolves it.
     Unresolved { attempt: Box<FrozenAttempt>, affected_unit_keys: Vec<String>, emotions: Vec<(String, String)> },
 }
 
 /// One request through admission, the run and the commit, with the stage's clock, `Math.random()` and message IDs.
-pub(crate) fn run_request<R: Rng + Send>(store: &mut PersistentStore, request: &InputRequest, rng: R, clock: Arc<dyn Clock + Send + Sync>,
-    new_id: &mut dyn FnMut() -> String) -> Result<Outcome, StoreError> {
-    // A call after the handlers was admitted by the `handlers` call.
-    if matches!(request.phase, InputPhase::Whole | InputPhase::Handlers) {
+fn run_request<R: Rng + Send>(store: &mut PersistentStore, request: &InputRequest, rng: R, clock: Arc<dyn Clock + Send + Sync>,
+    new_id: &mut dyn FnMut() -> String, budget: &Budget) -> Result<Outcome, StoreError> {
+    if request.initial() {
         if request.text.starts_with('/') { return Ok(Outcome::Reply(declined("command"))); }
         if !request.host.plugins.settled { return Ok(Outcome::Reply(declined("plugins-starting"))); }
-        // TypeScript calls the handlers for an input that is not blank.
-        let handled = request.host.plugins.edit_input > 0 && !request.text.is_empty();
-        if handled != (request.phase == InputPhase::Handlers) { return Ok(Outcome::Reply(failed("invalid.phase"))); }
     }
+    // Handlers may return empty text or a leading slash. Only the original composer determines the path.
+    let valid = match request.phase {
+        InputPhase::Whole => request.text.is_empty() || request.host.plugins.edit_input == 0,
+        InputPhase::Trigger | InputPhase::Handlers => !request.text.is_empty() && request.host.plugins.edit_input > 0,
+        InputPhase::Chained | InputPhase::Stopped => request.host.plugins.edit_input > 0,
+    };
+    if !valid { return Ok(Outcome::Reply(failed("invalid.phase"))); }
     let target = Target { character_id: request.character_id.clone(), conversation_id: request.conversation_id.clone(),
         library_identity: request.library_identity.clone(), binding_authority: request.binding_authority };
     let view = match store.script_read_view(&target) { Ok(view) => view, Err(error) => return reply_for(error) };
     let (revision, existence, fence) = (view.revision, view.existence.clone(), view.messages.clone());
     view.close()?;
     if revision != request.expected_revision { return Ok(Outcome::Reply(stale("revision"))); }
-    let budget = budget();
+    if request.phase == InputPhase::Handlers { return Ok(Outcome::Reply(InputReply::Chained { text: request.text.clone() })); }
     let lease = store.acquire_revision(request.expected_revision)?.lease;
-    let read = read_records(store, request, &lease, &budget);
+    let read = read_records(store, request, &lease, budget);
     let released = store.release_revision(&lease);
     let mut records = match read {
         Ok(records) => { released?; records }
         Err(ReadError::Reply(reply)) => { released?; return Ok(Outcome::Reply(reply)); }
         Err(ReadError::Store(error)) => { released?; return reply_for(error); }
     };
-    // The `input` trigger runs for a nonblank composer, also when the plugin handlers returned an empty text.
-    let runs = !request.blank();
-    // A trigger that appears between the two calls declines the `chained` one.
-    let handlers = matches!(request.phase, InputPhase::Handlers | InputPhase::Chained);
-    let decline = modules(&records.input, &budget).and_then(|modules| trigger_decline(&records.input, &modules, runs, handlers, &budget));
+    let decline = modules(&records.input, budget)
+        .and_then(|modules| trigger_decline(&records.input, &modules, request.runs_trigger(), budget));
     match decline {
         Ok(None) => {}
         Ok(Some(name)) => return Ok(Outcome::Reply(InputReply::Declined { name })),
         Err(_) => return Ok(Outcome::Reply(declined("records"))),
     }
-    if request.phase == InputPhase::Handlers { return Ok(Outcome::Reply(InputReply::Chained { text: request.text.clone() })); }
-    let prepared = match prepare(&mut records, &request.host, &request.text, request.blank(), rng, clock, new_id, &budget) {
+    let prepared = match prepare(&mut records, request, rng, clock, new_id, budget) {
         Ok(prepared) => prepared,
         Err(error) => return Ok(Outcome::Reply(failed(failure_name(&error)))),
     };
@@ -795,7 +808,8 @@ pub(crate) fn run_request<R: Rng + Send>(store: &mut PersistentStore, request: &
         let (UnitMutation::Set { key, .. } | UnitMutation::Delete { key }) = mutation;
         affected_unit_keys.push(key.as_str().to_owned());
     }
-    match store.script_issue_unprotected(&attempt, &target) {
+    let before_reserve = || budget.check().map_err(|_| crate::persistent_store::script_access::error("cancelled"));
+    match store.script_issue_unprotected(&attempt, &target, before_reserve) {
         Ok(Resolution::Committed(revision)) => Ok(Outcome::Reply(InputReply::Committed { revision, affected_unit_keys, emotions: prepared.emotions })),
         Ok(Resolution::NotCommitted) => Err(crate::persistent_store::script_access::error("not-committed")),
         Ok(Resolution::Unresolved(_)) => Ok(Outcome::Unresolved { attempt: Box::new(attempt), affected_unit_keys, emotions: prepared.emotions }),
@@ -804,7 +818,7 @@ pub(crate) fn run_request<R: Rng + Send>(store: &mut PersistentStore, request: &
 }
 
 /// What a request id is remembered with: the call that owns it, and the parts of the request a replay must repeat.
-struct Entry { request: (String, String, i64, String), state: State }
+struct Entry { request: (String, String, i64, String, InputPhase), state: State }
 enum State { Running, Done(InputReply), Unresolved(Outcome) }
 
 #[derive(Default)]
@@ -817,8 +831,8 @@ fn registry() -> &'static (Mutex<Registry>, Condvar) {
 
 enum Begin { Fresh, Replay(InputReply), Resolve(Outcome) }
 
-fn fingerprint(request: &InputRequest) -> (String, String, i64, String) {
-    (request.character_id.clone(), request.conversation_id.clone(), request.expected_revision, request.text.clone())
+fn fingerprint(request: &InputRequest) -> (String, String, i64, String, InputPhase) {
+    (request.character_id.clone(), request.conversation_id.clone(), request.expected_revision, request.text.clone(), request.phase)
 }
 
 fn begin(request: &InputRequest) -> StoreResult<Begin> {
@@ -826,7 +840,10 @@ fn begin(request: &InputRequest) -> StoreResult<Begin> {
     let mut registry = lock.lock().unwrap_or_else(PoisonError::into_inner);
     loop {
         let Some(entry) = registry.entries.get_mut(&request.request_id) else { break };
-        if entry.request != fingerprint(request) { return Err(crate::persistent_store::script_access::error("request-id-integrity")); }
+        // A handler offer is consumed once, including after the port is closed or reset.
+        if request.phase == InputPhase::Handlers || entry.request != fingerprint(request) {
+            return Err(crate::persistent_store::script_access::error("request-id-integrity"));
+        }
         match std::mem::replace(&mut entry.state, State::Running) {
             State::Running => { registry = changed.wait(registry).unwrap_or_else(PoisonError::into_inner); }
             State::Done(reply) => {
@@ -878,7 +895,7 @@ fn settle(running: &mut Running<'_>, outcome: Result<Outcome, StoreError>) -> St
 
 /// `native_script_input` over an admitted store: the reply of the request id's first call, or a new run.
 pub(crate) fn input_in<R: Rng + Send>(store: &mut PersistentStore, request: &InputRequest, rng: R, clock: Arc<dyn Clock + Send + Sync>,
-    new_id: &mut dyn FnMut() -> String) -> StoreResult<InputReply> {
+    new_id: &mut dyn FnMut() -> String, cancel: Arc<AtomicBool>) -> StoreResult<InputReply> {
     let begun = begin(request)?;
     let mut running = Running { id: &request.request_id, state: None };
     match begun {
@@ -894,7 +911,15 @@ pub(crate) fn input_in<R: Rng + Send>(store: &mut PersistentStore, request: &Inp
         }
         Begin::Resolve(Outcome::Reply(reply)) => { running.state = Some(State::Done(reply.clone())); Ok(reply) }
         Begin::Fresh => {
-            let outcome = run_request(store, request, rng, clock, new_id);
+            let budget = budget(cancel);
+            let outcome = match run_request(store, request, rng, clock, new_id, &budget) {
+                // Preserve a completed or uncertain commit even if maintenance started while it was being issued.
+                Ok(Outcome::Reply(reply)) if !matches!(reply, InputReply::Committed { .. }) && budget.check().is_err() =>
+                    Ok(Outcome::Reply(InputReply::Cancelled { emotions: Vec::new() })),
+                // Falling back after the trigger could repeat its writes or call a plugin twice.
+                Ok(Outcome::Reply(InputReply::Declined { name })) if !request.initial() => Ok(Outcome::Reply(failed(name))),
+                outcome => outcome,
+            };
             settle(&mut running, outcome)
         }
     }
@@ -906,11 +931,13 @@ pub(crate) async fn native_script_input(app: AppHandle, request: InputRequest) -
         return crate::native_log::logged("native_script_input", Box::pin(super::input_host::run(app, request)).await);
     }
     let permit = app.state::<PersistentStoreState>().admit_renderer_operation()?;
+    let cancel = Arc::new(AtomicBool::new(false));
+    app.state::<PersistentStoreState>().cancel_on_device_maintenance(&cancel)?;
     let joined = tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<PersistentStoreState>();
         let mut store = state.open_admitted_native_job_store(&permit)?;
         store.waiting_for_admission(|store| input_in(store, &request, OsEntropy, Arc::new(System),
-            &mut || uuid::Uuid::new_v4().to_string()))
+            &mut || uuid::Uuid::new_v4().to_string(), cancel))
     }).await;
     crate::native_log::logged("native_script_input", joined.unwrap_or_else(|_| Err(StoreError::Store {
         message: "native script input worker stopped".to_owned(),

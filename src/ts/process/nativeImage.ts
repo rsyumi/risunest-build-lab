@@ -1,4 +1,4 @@
-import { invoke } from '@tauri-apps/api/core'
+import { Channel, invoke } from '@tauri-apps/api/core'
 import { alertError } from '../alert'
 import { hubURL } from '../characterCards'
 import { read, resumeWithAnswer, wire, type ServiceResponse, type WireText } from '../nativeServices'
@@ -47,33 +47,57 @@ function failed(): false {
 
 /** Undefined lets the caller generate in TypeScript only before any provider request. */
 export async function nativeGenerateImage(
-    db: Database, prompt: string, currentChar: character, negative: string, returnSdData: string,
-    orientation: ImageOrientation | undefined, fallbackToken: string | null,
+    db: Database, prompt: string, currentChar: Pick<character, 'chaId' | 'image'>, negative: string, returnSdData: string,
+    orientation: ImageOrientation | undefined, fallbackToken: string | null, signal?: AbortSignal,
 ): Promise<string | false | undefined> {
+    signal?.throwIfAborted()
+    let active: number | undefined
+    let cancelled = false
+    const cancel = () => {
+        if (active === undefined || cancelled) return
+        cancelled = true
+        void invoke('native_image_cancel', { session: active }).catch(() => {})
+    }
+    const started = (id: number) => {
+        active = id
+        if (signal?.aborted) cancel()
+    }
+    signal?.addEventListener('abort', cancel, { once: true })
     let response: ServiceResponse<Generated>
     try {
-        const request = {
-            settings: JSON.stringify(Object.fromEntries(databaseKeys.map(key => [key, db[key]]))),
-            prompt: wire(prompt), negative: wire(negative), returnSdData: wire(returnSdData), orientation,
-            characterImage: currentChar.image == null ? null : wire(currentChar.image),
-            hubUrl: wire(hubURL), fallbackToken: fallbackToken === null ? null : wire(fallbackToken),
-        }
-        response = await invoke<ServiceResponse<Generated>>('native_image_start', { request })
-    } catch {
-        // Commands report in-flight failures in band. Only an unstarted call can reject here.
-        return undefined
-    }
-    if ('declined' in response) return undefined
-    while ('need' in response) {
-        const { session, need } = response
         try {
-            response = await resumeWithAnswer<Generated>(commands, session, need)
+            const request = {
+                settings: JSON.stringify(Object.fromEntries(databaseKeys.map(key => [key, db[key]]))),
+                prompt: wire(prompt), negative: wire(negative), returnSdData: wire(returnSdData), orientation,
+                characterImage: currentChar.image == null ? null : wire(currentChar.image),
+                hubUrl: wire(hubURL), fallbackToken: fallbackToken === null ? null : wire(fallbackToken),
+            }
+            response = await invoke<ServiceResponse<Generated>>('native_image_start', { request, onStarted: new Channel<number>(started) })
         } catch {
-            void invoke('native_image_cancel', { session }).catch(() => {})
+            signal?.throwIfAborted()
+            // A lost response after the session started must never replay a provider request.
+            if (active === undefined) return undefined
+            cancel()
             return failed()
         }
+        while ('need' in response) {
+            const { session, need } = response
+            started(session)
+            signal?.throwIfAborted()
+            try {
+                response = await resumeWithAnswer<Generated>(commands, session, need, signal)
+            } catch {
+                cancel()
+                signal?.throwIfAborted()
+                return failed()
+            }
+        }
+        signal?.throwIfAborted()
+        if ('declined' in response) return undefined
+        if (!('done' in response)) return failed()
+    } finally {
+        signal?.removeEventListener('abort', cancel)
     }
-    if (!('done' in response)) return failed()
 
     const { alerts, emotion, outcome } = response.done
     for (const alert of alerts) {

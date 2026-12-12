@@ -77,6 +77,8 @@ vi.mock('../../src/ts/process/scriptings', async (original) => ({
     }),
 }))
 import { readOracleCases, settleOracle, type OracleCase } from './oracleFile'
+import { generateAIImage } from '../../src/ts/process/stableDiff'
+import { writeInlayImage } from '../../src/ts/process/files/inlays'
 import { ActiveConversationSession } from '../../src/ts/storage/activeConversationSession'
 import { deriveEffectivePresetMirrors, getDatabase, normalizeDatabaseDefaults, setDatabase, type Database } from '../../src/ts/storage/database.svelte'
 import { CurrentTriggerIdStore, selectedCharID } from '../../src/ts/stores.svelte'
@@ -92,6 +94,7 @@ import { createHistoryWindowController } from '../../src/ts/process/historyWindo
 
 type Fields = { [key: string]: unknown }
 type TriggerCase = OracleCase & {
+    images?: (string | false)[]
     mode: 'start' | 'output' | 'input' | 'manual' | 'display' | 'request'
     manualName?: string
     triggerId?: string
@@ -266,6 +269,7 @@ it('records real runTrigger runs over synthetic characters and chats', async () 
         queueMicrotask(() => callback(...args))
         return 0 as unknown as ReturnType<typeof setTimeout>
     }
+    vi.stubGlobal('Image', class { src = '' })
     const tokenizer: string[] = []
     const results: unknown[] = []
     for (const entry of set.cases) {
@@ -319,6 +323,16 @@ it('records real runTrigger runs over synthetic characters and chats', async () 
         const scriptstateBefore = { ...chat.scriptstate }
         if (entry.earlier) (runtime.session as ActiveConversationSession).updateChatVariables(new Map(entry.earlier as [string, string][]))
         runtime.hosts.splice(0)
+        const images = [...entry.images ?? []]
+        vi.mocked(generateAIImage).mockImplementation(async (prompt, owner, negative, mode, options) => {
+            expect(owner.chaId).toBe(char.chaId)
+            expect(mode).toBe('inlay')
+            runtime.hosts.push(['image', prompt, negative, options?.orientation ?? null])
+            const answer = images.shift()
+            if (answer === undefined) throw new Error('unexpected image request')
+            return answer && 'data:image/png;base64,' + answer
+        })
+        vi.mocked(writeInlayImage).mockImplementation(async image => image.src.split(',')[1])
         tokenizer.splice(0)
         llm.splice(0, llm.length, ...structuredClone(entry.llm ?? []))
         runtime.lua = entry.lua ? structuredClone(entry.lua) : null
@@ -374,6 +388,7 @@ it('records real runTrigger runs over synthetic characters and chats', async () 
         runtime.lua = null
         // Every scripted dialog answer was used.
         expect(dialog, entry.id).toEqual([])
+        expect(images, entry.id).toEqual([])
         const messages = rows()?.map(message => {
             const known = originalIds.has(message.chatId)
             if (!known) expect(message.chatId, entry.id).toMatch(uuid)

@@ -372,6 +372,49 @@ function writeSend() {
         mediaCase('multimodal-recheck-trim', { root: high, preset: recheck, character: media('first', wide) }),
         mediaCase('multimodal-recheck-failure', { root: high, preset: recheck, character: media('last', wide) }),
     )
+    const inlays = (id, messages, { preset, ...extra } = {}) => ({
+        id: 'inlay-' + id, inlays: true, tokenizer: 'none', capture: 'replacer',
+        root: high, preset: { aiModel: 'gpt4o', ...preset },
+        messages: messages.map(([role, data], index) => msg(role, data, 'inlay-' + index)),
+        ...extra,
+    })
+    cases.push(
+        inlays('roles', [
+            ['user', 'First {{inlay::ab}} second {{inlayed::ab}} third {{inlayeddata::ab}}'],
+            ['char', '{{inlay::ab}}{{inlayed::ab}}{{inlayeddata::ab}} ab cd ab'],
+            ['char', 'Signed {{inlayeddata::sig}}'],
+            ['user', 'Missing {{inlay::na}} wrong kind {{inlay::assets/icon.png}} across {{inlay::a\nb}}.'],
+        ]),
+        inlays('nested-id', [['user', 'Nested [marker].']], { hooks: [{ replace: ['[marker]', '{{inlayed::{{inlay::k}}'] }] }),
+        inlays('media-order', [
+            ['user', '{{inlay::v}}{{inlay::ab}}'],
+            ['user', '{{inlay::ab}}{{inlay::v}}'],
+            ['user', '{{inlay::v}}{{inlay::v2}}'],
+            ['user', '{{inlay::sig}}{{inlay::a}}'],
+            ['user', '{{inlay::a}}{{inlay::sig}}'],
+        ]),
+        inlays('captions', [
+            ['char', 'Caption {{inlayeddata::ab}}'],
+            ['user', 'Before {{inlay::ab}} and {{inlay::k}} then {{inlay::v}}.'],
+        ], { preset: proxy }),
+        inlays('assets', [
+            ['user', 'Named {{asset_prompt::pic}} then {{inlay::ab}} and {{AssetPrompt::icon}}.'],
+            ['char', 'Across {{asset_prompt::line\nbreak}} missing {{asset_prompt::unknown}}.'],
+        ], { character: { image: 'assets/icon.png', additionalAssets: [
+            ['pic', 'assets/pic.png', 'png'], ['line\nbreak', 'assets/lines.png', 'png'],
+        ] } }),
+        inlays('template', [['user', '<Thoughts>hidden {{inlay::ab}}</Thoughts>Visible.']], {
+            preset: { promptTemplate: [chatAll], promptSettings: ps({ sendName: true }),
+                messageNameTemplate: 'Name [{{slot}}]', namedMessageRole: 'assistant' },
+        }),
+        inlays('continue', [['user', 'Ask.'], ['char', 'Partial {{inlayeddata::ab}}']], { continue: true }),
+        inlays('window', [['user', 'Window {{inlay::ab}}']], { historyWindow: { start: 0, endedAtAllBefore: false } }),
+        inlays('supa', [
+            ['user', 'Old {{inlay::ab}} ' + 'words '.repeat(115)],
+            ['char', 'Keep {{inlayeddata::k}} ' + 'words '.repeat(36)],
+            ['user', 'Next.'],
+        ], { root: { ...high, supaModelType: 'distilbart' }, character: { supaMemory: true }, preset: { maxContext: 400 } }),
+    )
     write('send', { schema: 1, base, cases })
     return cases.length
 }

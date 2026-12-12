@@ -41,7 +41,9 @@ fn request(store: &PersistentStore, text: &str) -> InputRequest {
 
 fn run(store: &mut PersistentStore, request: &InputRequest) -> StoreResult<InputReply> {
     let mut next = 0;
-    input_in(store, request, Tape::new(vec![0.25; 64]), Arc::new(Fixed(NOW)), &mut || { next += 1; format!("id-{next}") })
+    let prefix = if request.phase == InputPhase::Trigger { "trigger" } else { "id" };
+    input_in(store, request, Tape::new(vec![0.25; 64]), Arc::new(Fixed(NOW)), &mut || { next += 1; format!("{prefix}-{next}") },
+        Arc::new(AtomicBool::new(false)))
 }
 
 fn rows(store: &PersistentStore) -> Vec<Value> {
@@ -159,6 +161,10 @@ fn a_replayed_request_returns_its_first_reply_and_commits_once() {
     assert_eq!(run(&mut store, &request).unwrap(), first);
     assert_eq!(store.revision().unwrap(), request.expected_revision + 1);
     assert_eq!(rows(&store).len(), 4);
+    let mut changed = request.clone();
+    changed.phase = InputPhase::Chained;
+    changed.host.plugins.edit_input = 1;
+    assert_eq!(run(&mut store, &changed).unwrap_err(), crate::persistent_store::script_access::error("request-id-integrity"));
     let mut changed = request.clone();
     changed.text = "other".into();
     assert_eq!(run(&mut store, &changed).unwrap_err(), crate::persistent_store::script_access::error("request-id-integrity"));
@@ -316,8 +322,9 @@ fn every_trigger_admission_decline_is_named_before_any_effect() {
             ])), trigger]);
         });
         let revision = store.revision().unwrap();
-        let request = request(&store, "hello");
-        assert_eq!(run(&mut store, &request).unwrap(), InputReply::Declined { name: Cow::Borrowed(name) }, "{name}");
+        for request in [request(&store, "hello"), with_handlers(&store, "hello", InputPhase::Trigger)] {
+            assert_eq!(run(&mut store, &request).unwrap(), InputReply::Declined { name: Cow::Borrowed(name) }, "{name}");
+        }
         let conversation = store.read_conversation("char-b", "conv-beta", None).unwrap().unwrap().value;
         assert_eq!((store.revision().unwrap(), conversation["message"].as_array().unwrap().len()), (revision, 3), "{name}");
         assert!(conversation.get("scriptstate").is_none(), "{name}");
@@ -331,50 +338,70 @@ fn with_handlers(store: &PersistentStore, text: &str, phase: InputPhase) -> Inpu
     request
 }
 
-// The `handlers` call's admission, which `input_host` runs before the handlers.
-fn admit(store: &mut PersistentStore, request: &InputRequest) -> InputReply {
-    match run_request(store, request, Tape::new(vec![0.25; 64]), Arc::new(Fixed(NOW)), &mut || "id".into()).unwrap() {
-        Outcome::Reply(reply) => reply,
-        Outcome::Unresolved { .. } => panic!("unresolved"),
+#[test]
+fn only_the_initial_call_can_decline_and_handlers_check_their_own_authority() {
+    let (_directory, mut store) = fixture();
+    let revision = store.revision().unwrap();
+    let trigger = with_handlers(&store, "hello {{user}}", InputPhase::Trigger);
+    assert_eq!(run(&mut store, &trigger).unwrap(), InputReply::Unchanged { revision });
+    let handlers = with_handlers(&store, "hello {{user}}", InputPhase::Handlers);
+    assert_eq!(run(&mut store, &handlers).unwrap(), InputReply::Chained { text: "hello {{user}}".into() });
+    assert_eq!(run(&mut store, &handlers).unwrap_err(), crate::persistent_store::script_access::error("request-id-integrity"));
+    let mut replaced = with_handlers(&store, "hello", InputPhase::Handlers);
+    replaced.library_identity = "another-library".into();
+    assert_eq!(run(&mut store, &replaced).unwrap(), stale("stale-authority"));
+    let mut starting = with_handlers(&store, "hello", InputPhase::Trigger);
+    starting.host.plugins.settled = false;
+    assert_eq!(run(&mut store, &starting).unwrap(), declined("plugins-starting"));
+    for (text, phase, reply) in [("hello", InputPhase::Whole, failed("invalid.phase")), ("", InputPhase::Handlers, failed("invalid.phase")),
+        ("", InputPhase::Trigger, failed("invalid.phase")), ("", InputPhase::Whole, InputReply::Unchanged { revision })] {
+        let request = with_handlers(&store, text, phase);
+        assert_eq!(run(&mut store, &request).unwrap(), reply, "{text:?} {phase:?}");
     }
+    for phase in [InputPhase::Chained, InputPhase::Stopped] {
+        let mut request = with_handlers(&store, "hello", phase);
+        request.effective_preset_id = "removed".into();
+        assert_eq!(run(&mut store, &request).unwrap(), failed("preset"));
+    }
+    assert_eq!((store.revision().unwrap(), rows(&store).len()), (revision, 3));
 }
 
 #[test]
-fn the_handlers_call_decides_the_declines_and_writes_nothing() {
-    let (_directory, mut store) = fixture();
-    let revision = store.revision().unwrap();
-    let request = with_handlers(&store, "hello {{user}}", InputPhase::Handlers);
-    assert_eq!(admit(&mut store, &request), InputReply::Chained { text: "hello {{user}}".into() });
-    assert_eq!((store.revision().unwrap(), rows(&store).len()), (revision, 3));
-    let mut starting = with_handlers(&store, "hello", InputPhase::Handlers);
-    starting.host.plugins.settled = false;
-    assert_eq!(admit(&mut store, &starting), InputReply::Declined { name: Cow::Borrowed("plugins-starting") });
-    // Handlers run only through the `handlers` call, and only for an input that is not blank.
-    for (text, phase, reply) in [("hello", InputPhase::Whole, failed("invalid.phase")), ("", InputPhase::Handlers, failed("invalid.phase")),
-        ("", InputPhase::Whole, InputReply::Unchanged { revision })] {
-        let request = with_handlers(&store, text, phase);
-        assert_eq!(admit(&mut store, &request), reply, "{text:?} {phase:?}");
-    }
+fn device_maintenance_interrupts_the_wait() {
+    let state = PersistentStoreState::default();
+    let cancel = Arc::new(AtomicBool::new(false));
+    state.cancel_on_device_maintenance(&cancel).unwrap();
+    let waiting = budget(cancel);
+    let result = wait(40_000, &waiting, |slice| {
+        assert!(slice < Duration::from_secs(30), "a single sleep blocks the mobile cleanup deadline");
+        assert!(waiting.check().is_ok(), "slept again after maintenance");
+        drop(state.acquire_raw_capture().unwrap());
+    });
+    assert!(matches!(result, Err(StageError::Cancelled)));
+}
 
-    // TypeScript runs a trigger that runs for input before the handlers, so the handlers call declines it; a trigger of
-    // another type does not run for input and the handlers are served.
-    let setvar = json!({"type": "setvar", "operator": "=", "var": "a", "value": "1"});
-    let with_handlers_declined = InputReply::Declined { name: Cow::Borrowed("trigger-with-handlers") };
-    for (trigger, reply) in [
-        (stored_trigger(json!([setvar.clone()])), with_handlers_declined.clone()),
-        (json!({"comment": "", "type": "start", "conditions": [], "effect": [{"type": "triggercode", "code": ""}, setvar.clone()]}),
-            with_handlers_declined),
-        (json!({"comment": "", "type": "output", "conditions": [], "effect": [setvar]}), InputReply::Chained { text: "hello".into() }),
-    ] {
-        let (_directory, mut store) = fixture_with(|database| {
-            database["characters"][0]["triggerscript"] = json!([trigger]);
-        });
-        let revision = store.revision().unwrap();
-        let request = with_handlers(&store, "hello", InputPhase::Handlers);
-        assert_eq!(admit(&mut store, &request), reply);
-        let conversation = store.read_conversation("char-b", "conv-beta", None).unwrap().unwrap().value;
-        assert_eq!((store.revision().unwrap(), conversation.get("scriptstate")), (revision, None));
-    }
+#[test]
+fn device_maintenance_cancels_before_the_commit() {
+    let state = PersistentStoreState::default();
+    let (_directory, mut store) = fixture_with(|database| {
+        database["characters"][0]["triggerscript"] = json!([stored_trigger(json!([
+            {"type": "setvar", "operator": "=", "var": "a", "value": "1"},
+            {"type": "v2Wait", "value": "0", "valueType": "value", "indent": 0},
+        ]))]);
+    });
+    let request = request(&store, "hello");
+    let cancel = Arc::new(AtomicBool::new(false));
+    state.cancel_on_device_maintenance(&cancel).unwrap();
+    // Start maintenance after preparation as the writer waits for admission.
+    lww::BEFORE_COMMIT_ADMISSION.with(|hook| *hook.borrow_mut() = Some(Box::new(move |_| {
+        drop(state.acquire_raw_capture().unwrap());
+    })));
+    let reply = input_in(&mut store, &request, OsEntropy, Arc::new(Fixed(NOW)), &mut || "last".into(), cancel).unwrap();
+    assert_eq!(reply, InputReply::Cancelled { emotions: Vec::new() });
+    assert_eq!(store.revision().unwrap(), request.expected_revision);
+    let conversation = store.read_conversation("char-b", "conv-beta", None).unwrap().unwrap().value;
+    assert_eq!(conversation["message"].as_array().unwrap().len(), 3);
+    assert!(conversation.get("scriptstate").is_none());
 }
 
 #[test]
@@ -392,48 +419,100 @@ fn the_call_after_the_handlers_runs_the_stage_over_their_text() {
         assert_eq!((row["role"].as_str(), row["data"].as_str(), row["time"].as_f64()), (Some("user"), Some(data), Some(NOW)), "{text:?}");
     }
 
-    // A trigger that runs for input and appeared between the two calls declines this one, and nothing is written.
+    // A new input trigger in the handler's saved state belongs to the next submit.
     let (_directory, mut store) = fixture_with(|database| {
         database["characters"][0]["triggerscript"] = json!([stored_trigger(json!([
             {"type": "impersonate", "role": "char", "value": "Impersonated."},
         ]))]);
     });
-    let revision = store.revision().unwrap();
     let request = with_handlers(&store, "hello", InputPhase::Chained);
-    assert_eq!(run(&mut store, &request).unwrap(), InputReply::Declined { name: Cow::Borrowed("trigger-with-handlers") });
-    assert_eq!((store.revision().unwrap(), rows(&store).len()), (revision, 3));
+    assert!(matches!(run(&mut store, &request).unwrap(), InputReply::Committed { .. }));
+    assert_eq!(rows(&store).len(), 4);
+    assert_eq!(rows(&store)[3]["data"], "hello");
+    let next = with_handlers(&store, "again", InputPhase::Trigger);
+    assert!(matches!(run(&mut store, &next).unwrap(), InputReply::Committed { .. }));
+    assert_eq!(rows(&store)[4]["data"], "Impersonated.");
+
+    // A newly enabled Lua listener, unlike the input trigger, affects the remaining editinput pass.
+    let (_directory, mut store) = fixture_with(|database| {
+        database["characters"][0]["triggerscript"] = json!([stored_trigger(json!([{"type": "triggerlua", "code": ""}]))]);
+    });
+    let request = with_handlers(&store, "hello", InputPhase::Chained);
+    assert_eq!(run(&mut store, &request).unwrap(), failed("lua"));
+    assert_eq!(rows(&store).len(), 3);
 }
 
 #[test]
-fn a_stopped_send_returns_the_emotions_and_writes_nothing() {
+fn a_stopped_send_keeps_the_module_trigger_and_only_reports_emotions_after_the_handlers() {
+    let text = "smile {{getvar::a}}";
     let (_directory, mut store) = fixture_with(|database| {
         database["characters"][0]["emotionImages"] = json!([["calm", "calm.png"], ["happy", "happy.png"]]);
-        database["characters"][0]["customscript"] = json!([editinput("smile", "@@emo happy")]);
+        database["characters"][0]["customscript"] = json!([editinput("^smile x1$", "@@emo happy")]);
+        database["characters"][0]["chats"][0]["scriptstate"] = json!({"$a": "x"});
+        database["modules"] = json!([{"id": "module-b", "name": "Synthetic", "regex": [], "lorebook": [], "trigger": [
+            stored_trigger(json!([
+                {"type": "setvar", "operator": "=", "var": "a", "value": "{{getvar::a}}1"},
+                {"type": "impersonate", "role": "char", "value": "Impersonated."},
+                {"type": "v2SetAuthorNote", "value": "Trigger note.", "valueType": "value", "indent": 0},
+            ])),
+        ]}]);
+        database["enabledModules"] = json!(["module-b"]);
     });
-    let revision = store.revision().unwrap();
-    let request = with_handlers(&store, "smile", InputPhase::Stopped);
+    let trigger = with_handlers(&store, text, InputPhase::Trigger);
+    let revision = trigger.expected_revision + 1;
+    let committed = InputReply::Committed { revision, affected_unit_keys: vec![messages_key(), conversation_key("scriptstate"),
+        conversation_key("note")], emotions: Vec::new() };
+    assert_eq!(run(&mut store, &trigger).unwrap(), committed);
+    assert_eq!(run(&mut store, &trigger).unwrap(), committed);
+    let handlers = with_handlers(&store, text, InputPhase::Handlers);
+    assert_eq!(run(&mut store, &handlers).unwrap(), InputReply::Chained { text: text.into() });
+    let request = with_handlers(&store, text, InputPhase::Stopped);
     assert_eq!(run(&mut store, &request).unwrap(), InputReply::Cancelled { emotions: vec![("happy".into(), "happy.png".into())] });
-    assert_eq!((store.revision().unwrap(), rows(&store).len()), (revision, 3));
+    let conversation = store.read_conversation("char-b", "conv-beta", None).unwrap().unwrap().value;
+    assert_eq!((store.revision().unwrap(), conversation["message"].as_array().unwrap().len()), (revision, 4));
+    assert_eq!(conversation["message"][3]["data"], "Impersonated.");
+    assert_eq!(conversation["note"], "Trigger note.");
+    assert_eq!(conversation["scriptstate"], json!({"$a": "x1"}));
 }
 
 // What the WebView answers for an oracle case's `editinput` handlers (`runScripts`): their text in registration order,
 // keeping it for a nullish result, or the first throw's message.
-fn page_answer(handlers: &[Value], text: &str) -> String {
+fn page_answer(store: &mut PersistentStore, handlers: &[Value], text: &str, handler_read: &Value) -> String {
     let mut data = text.to_owned();
     for handler in handlers {
         if let Some(message) = handler["throws"].as_str() { return json!({ "ok": false, "message": message }).to_string(); }
+        if let Some(value) = handler.get("replaceA") {
+            let chat = store.read_conversation("character", "conversation", None).unwrap().unwrap().value;
+            let mut state = chat["scriptstate"].clone();
+            assert_eq!(&json!({"value": state["$a"], "last": chat["message"].as_array().unwrap().last().unwrap()["data"]}), handler_read);
+            state["$a"] = value.clone();
+            store.commit(&WorkingSetCommit { expected_revision: store.revision().unwrap(),
+                unit_mutations: Some(vec![lww::UnitMutation::Set {
+                    key: risunest_sync_wire::unit::UnitKey::new(&["conversation", "character", "conversation", "scriptstate"]).unwrap(),
+                    value: state,
+                }]), ..Default::default() }).unwrap();
+        }
         if let Some(append) = handler["append"].as_str() { data.push_str(append); }
     }
     if data == text { r#"{"ok":true}"#.into() } else { json!({ "ok": true, "value": data }).to_string() }
 }
 
-// A submit with `handlers`: the `handlers` call with a document serving `answer`, then the call over their text.
-fn submit_with_handlers(store: &mut PersistentStore, request: &InputRequest, handlers: usize, answer: &str) -> InputReply {
+// The trigger commit, the page serving its handlers over that state, and the rest of the stage over their edits.
+fn submit_with_handlers(store: &mut PersistentStore, request: &InputRequest, handlers: &[Value], handler_read: &Value) -> InputReply {
     use super::super::input_host::{exchange, Operations};
     use crate::native_generation::host_port::HostExchange;
     const DOCUMENT: &str = "00000000-0000-0000-0000-000000000001";
     let mut first = request.clone();
-    (first.phase, first.host.plugins.edit_input) = (InputPhase::Handlers, handlers as u32);
+    (first.phase, first.host.plugins.edit_input) = (InputPhase::Trigger, handlers.len() as u32);
+    match run(store, &first).unwrap() {
+        InputReply::Committed { emotions, .. } => assert!(emotions.is_empty()),
+        InputReply::Unchanged { .. } => {}
+        other => return other,
+    }
+    first.phase = InputPhase::Handlers;
+    first.request_id = uuid::Uuid::new_v4().to_string();
+    first.expected_revision = store.revision().unwrap();
+    let admitted = run(store, &first);
     let operations = Mutex::new(Operations::default());
     let runtime = tokio::runtime::Builder::new_current_thread().enable_time().build().unwrap();
     let reply = runtime.block_on(async {
@@ -442,6 +521,7 @@ fn submit_with_handlers(store: &mut PersistentStore, request: &InputRequest, han
             loop {
                 match exchange(&operations, &id, DOCUMENT, true, None, None, Some(1000), None).await.unwrap() {
                     HostExchange::Call { id: call, .. } => {
+                        let answer = page_answer(store, handlers, &first.text, handler_read);
                         let part = serde_json::from_value(json!({ "id": call, "index": 0, "last": true, "text": answer })).unwrap();
                         exchange(&operations, &id, DOCUMENT, true, Some(call), Some(part), Some(0), None).await.unwrap();
                     }
@@ -450,12 +530,12 @@ fn submit_with_handlers(store: &mut PersistentStore, request: &InputRequest, han
                 }
             }
         };
-        let admit = || std::future::ready(run_request(store, &first, Tape::new(vec![0.25; 64]), Arc::new(Fixed(NOW)),
-            &mut || String::from("id")));
+        let admit = || std::future::ready(admitted);
         tokio::join!(super::super::input_host::handlers(&operations, &id, admit), page).0.unwrap()
     });
     let InputReply::Chained { text } = reply else { return reply };
-    let mut rest = request.clone();
+    let mut rest = first;
+    rest.expected_revision = store.revision().unwrap();
     (rest.request_id, rest.phase, rest.text) = (uuid::Uuid::new_v4().to_string(), InputPhase::Chained, text);
     run(store, &rest).unwrap()
 }
@@ -513,7 +593,7 @@ fn every_oracle_case_stores_what_the_typescript_stage_stored() {
             row["data"] = json!(row["data"].as_str().unwrap().strip_suffix(suffix.as_str()).expect("TypeScript called the late handler"));
         }
         let reply = if handlers.is_empty() { run(&mut store, &request).unwrap() } else {
-            submit_with_handlers(&mut store, &request, handlers.len(), &page_answer(handlers, &request.text))
+            submit_with_handlers(&mut store, &request, handlers, &result["handlerRead"])
         };
         if let Some(name) = case["decline"].as_str() {
             assert_eq!(reply, InputReply::Declined { name: Cow::Owned(name.to_owned()) }, "{id}");
@@ -522,25 +602,33 @@ fn every_oracle_case_stores_what_the_typescript_stage_stored() {
         }
         let emotions = match (reply, result["rejected"].as_str()) {
             (InputReply::Committed { emotions, .. }, None) => emotions,
-            // A throwing handler ends the submit with its text, and nothing is written.
+            // A throwing handler ends the submit with its text. The trigger commit stands.
             (InputReply::Failed { name, message: Some(message) }, Some(rejected)) if name == "plugin" && message == rejected => Vec::new(),
             (reply, rejected) => panic!("{id}: {reply:?}, TypeScript rejected {rejected:?}"),
         };
         let conversation = store.read_conversation("character", "conversation", None).unwrap().unwrap().value;
-        let rows: Vec<Value> = conversation["message"].as_array().unwrap().iter().map(|row| {
+        let mut rows: Vec<Value> = conversation["message"].as_array().unwrap().iter().map(|row| {
             let mut row = row.clone();
             if let Some(chat_id) = row.get("chatId").and_then(Value::as_str) {
                 if !given.contains(chat_id) { row["chatId"] = json!({"new": true}); }
             }
             row
         }).collect();
+        if id == "plugin-after-trigger-window" {
+            // TS resolves the text from its open window. Native reads the value the handler just saved.
+            let mut native = rows.pop().unwrap();
+            let mut window = expected_rows.as_array_mut().unwrap().pop().unwrap();
+            assert_eq!(window.as_object_mut().unwrap().remove("data"), Some(json!("Hello [1]")));
+            assert_eq!(native.as_object_mut().unwrap().remove("data"), Some(json!("Hello [h]")));
+            assert_eq!(native, window, "{id}");
+        }
         assert_eq!(Value::Array(rows), expected_rows, "{id}");
         assert_eq!(conversation.get("scriptstate").cloned().unwrap_or(Value::Null), result["scriptstate"], "{id}");
         assert_eq!(conversation.get("note").cloned().unwrap_or(Value::Null), result["note"], "{id}");
         assert_eq!(json!(emotions), result["emotions"], "{id}");
         assert_eq!(result["errors"], json!([]), "{id}");
     }
-    assert_eq!(declined, 3);
+    assert_eq!(declined, 2);
 }
 
 #[test]
@@ -568,8 +656,6 @@ fn every_decline_is_decided_before_any_effect() {
             }
         }), keep()),
         ("history-window", none(), Box::new(|request| request.history_window = Some(HistoryWindowRequest { multiplier: 0.5 }))),
-        ("trigger-with-handlers", trigger(stored_trigger(json!([]))),
-            Box::new(|request| (request.host.plugins.edit_input, request.phase) = (1, InputPhase::Handlers))),
     ];
     let mut covered = Vec::new();
     for (name, edit, adjust) in cases {
@@ -586,7 +672,7 @@ fn every_decline_is_decided_before_any_effect() {
     // The store already refuses a record deeper than the stage reads, so the read that declines as `records` is shown
     // on the reader itself.
     let deep = json!({ "deepSetting": nested(PREPARATION_LIMITS.max_depth + 8) });
-    assert!(records(&deep, &json!({}), &json!({}), &json!({}), Vec::new(), 0, None, &budget()).is_err());
+    assert!(records(&deep, &json!({}), &json!({}), &json!({}), Vec::new(), 0, None, &budget(Arc::new(AtomicBool::new(false)))).is_err());
     covered.push("records");
     covered.sort_unstable();
     covered.dedup();

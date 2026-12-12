@@ -67,6 +67,8 @@ export type NativeHostCall =
     | { kind: 'embed'; model: 'MiniLM'; texts: string[]; finishOnStop?: true }
     | { kind: 'script'; mode: 'editprocess' | 'editoutput' | 'editinput'; text: string }
     | { kind: 'bodyIntercepter'; label: string; body: unknown }
+    | { kind: 'image'; prompt: string; negative: string; orientation?: 'portrait' | 'landscape'; v2: boolean
+        character: { chaId: string; image?: string } }
     | { kind: 'dialog'; type: 'normal' | 'error' | 'input' | 'confirm'; msg: unknown }
     | { kind: 'dialog'; type: 'select'; msg: unknown[]; display?: unknown }
 
@@ -140,8 +142,8 @@ export interface NativeGenerationStatus {
     emotions?: string[]
     /** The `alertError` texts of the Send's tool rounds, in order. */
     toolAlerts?: string[]
-    /** The text the Send speaks if Auto Speech is on, once the reply is committed, and whether it was streamed. */
-    speech?: { text: string; streamed: boolean }
+    /** Buffered results in order, or the final first-choice snapshot of a stream, once the reply is committed. */
+    speech?: { text: string; streamed: boolean }[]
 }
 
 export type NativeGenerationStatusObservation = Pick<NativeGenerationStatus,

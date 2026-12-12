@@ -1,5 +1,7 @@
 // @vitest-environment node
 import { beforeAll, expect, it, vi } from 'vitest'
+import { generateAIImage } from '../../src/ts/process/stableDiff'
+import { writeInlayImage } from '../../src/ts/process/files/inlays'
 import { ActiveConversationSession } from '../../src/ts/storage/activeConversationSession'
 import { getDatabase } from '../../src/ts/storage/database.svelte'
 import { DBState } from '../../src/ts/stores.svelte'
@@ -49,6 +51,7 @@ type Trigger = { effect?: { type: string }[]; lowLevelAccess?: boolean; [field: 
 // `modules` are the selected modules' triggers as `getModuleTriggers` returns them; `request` is the array an `editRequest`
 // listener edits after the start trigger ran.
 type TriggerCase = OracleCase & {
+    images?: (string | false)[]
     triggers: Trigger[]; lowLevelAccess: boolean; modules: Trigger[]; rows: Row[]; scriptstate: Record<string, unknown>; note: string
     request?: { role: string; content: string }[]
 }
@@ -100,6 +103,7 @@ let scriptings: typeof import('../../src/ts/process/scriptings')
 let triggers: typeof import('../../src/ts/process/triggers')
 
 beforeAll(async () => {
+    vi.stubGlobal('Image', class { src = '' })
     const fetch = globalThis.fetch
     vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => luaAssetResponse(input) ?? fetch(input, init))
     // Trigger effects and the Lua host parse CBS with the product parser and read key-value defaults with the product helper.
@@ -143,6 +147,17 @@ it('runs the start triggers of the Lua Send rows through the TS Lua host', async
             runtime.session = new ActiveConversationSession({ characterId: char.chaId, conversationId: chat.id, conversation: chat as never, storeRevision: 1 })
             const ids = new Set<unknown>(entry.rows.map(message => message.chatId))
             const result: Record<string, unknown> = {}
+            const calls: unknown[] = []
+            const images = [...entry.images ?? []]
+            vi.mocked(generateAIImage).mockImplementation(async (prompt, owner, negative, mode, options) => {
+                expect(owner.chaId).toBe(char.chaId)
+                expect(mode).toBe('inlay')
+                calls.push(['image', prompt, negative, options?.orientation ?? null])
+                const answer = images.shift()
+                if (answer === undefined) throw new Error('unexpected image request')
+                return answer && 'data:image/png;base64,' + answer
+            })
+            vi.mocked(writeInlayImage).mockImplementation(async image => image.src.split(',')[1])
             try {
                 // The send's start trigger: it owns the conversation access, commits it when the run ends, and commits
                 // variables and the author note without messages when the run throws.
@@ -155,6 +170,8 @@ it('runs the start triggers of the Lua Send rows through the TS Lua host', async
                     start = { threw: true, stopSending: false }
                 }
                 // `errors` counts what the host logged and continued past, such as a Lua runtime error.
+                expect(images, entry.id).toEqual([])
+                if (calls.length) result.images = calls
                 result.start = { ...start, errors: errors.mock.calls.length, ...conversation(chat, ids) }
                 if (entry.request) {
                     errors.mockClear()

@@ -16838,6 +16838,106 @@
    }
   },
   {
+   "id": "image-no-permission",
+   "mode": "start",
+   "character": {
+    "triggerscript": [
+     {
+      "comment": "",
+      "type": "start",
+      "conditions": [],
+      "effect": [
+       {
+        "type": "runImgGen",
+        "value": "draw {{getvar::name}}",
+        "negValue": "omit {{getvar::hp}}",
+        "inputVar": "raw_{{getvar::hp}}"
+       },
+       {
+        "type": "v2ImgGen",
+        "outputVar": "parsed_{{getvar::hp}}",
+        "value": "name",
+        "valueType": "var",
+        "negValue": "hp",
+        "negValueType": "var",
+        "indent": 0
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "id": "image-inlays",
+   "mode": "start",
+   "images": [
+    "one",
+    "two"
+   ],
+   "character": {
+    "lowLevelAccess": true,
+    "triggerscript": [
+     {
+      "comment": "",
+      "type": "start",
+      "conditions": [],
+      "effect": [
+       {
+        "type": "runImgGen",
+        "value": "draw {{getvar::name}}",
+        "negValue": "omit {{getvar::hp}}",
+        "inputVar": "raw_{{getvar::hp}}"
+       },
+       {
+        "type": "v2ImgGen",
+        "outputVar": "parsed_{{getvar::hp}}",
+        "value": "name",
+        "valueType": "var",
+        "negValue": "hp",
+        "negValueType": "var",
+        "indent": 0
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "id": "image-failure",
+   "mode": "start",
+   "images": [
+    false,
+    false
+   ],
+   "character": {
+    "lowLevelAccess": true,
+    "triggerscript": [
+     {
+      "comment": "",
+      "type": "start",
+      "conditions": [],
+      "effect": [
+       {
+        "type": "runImgGen",
+        "value": "draw {{getvar::name}}",
+        "negValue": "omit {{getvar::hp}}",
+        "inputVar": "raw_{{getvar::hp}}"
+       },
+       {
+        "type": "v2ImgGen",
+        "outputVar": "parsed_{{getvar::hp}}",
+        "value": "name",
+        "valueType": "var",
+        "negValue": "hp",
+        "negValueType": "var",
+        "indent": 0
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
    "id": "decline-v1-command",
    "mode": "start",
    "native": "unsupported-trigger-effect-command",
@@ -16851,29 +16951,6 @@
        {
         "type": "command",
         "value": "/pass x"
-       }
-      ]
-     }
-    ]
-   }
-  },
-  {
-   "id": "decline-v1-image-low-level",
-   "mode": "start",
-   "native": "unsupported-trigger-effect-runImgGen",
-   "character": {
-    "lowLevelAccess": true,
-    "triggerscript": [
-     {
-      "comment": "",
-      "type": "start",
-      "conditions": [],
-      "effect": [
-       {
-        "type": "runImgGen",
-        "value": "q",
-        "negValue": "",
-        "inputVar": "img"
        }
       ]
      }

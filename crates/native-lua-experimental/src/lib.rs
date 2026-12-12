@@ -182,6 +182,15 @@ pub enum Waited {
     Cancelled,
 }
 
+/// A text-valued page call made through the Wasmoon promise API.
+pub enum AsyncText {
+    Refused,
+    Declined,
+    Cancelled,
+    Resolved(Vec<u16>),
+    Rejected(Vec<u16>),
+}
+
 type TimerWait = Rc<RefCell<Option<Rc<dyn Fn(Instant) -> Waited>>>>;
 
 /// The invocation deadline after a host wait of `waited`: the wait does not count against it.
@@ -209,6 +218,25 @@ fn guarded<T>(lua: &Lua, panicked: &Cell<bool>, run: impl FnOnce() -> T) -> T {
             std::panic::resume_unwind(payload)
         }
     }
+}
+
+/// Pause both copies of the Lua deadline while the owner answers a host call.
+fn wait_for_owner<T>(lua: &Lua, budget: &RefCell<Option<Budget>>, wait: impl FnOnce() -> Option<T>) -> mlua::Result<T> {
+    if let Some(reason) = budget.borrow_mut().as_mut().and_then(Budget::check) {
+        lua.retire_terminal(match reason { Terminal::Cancelled => TerminalReason::Cancelled, Terminal::Deadline => TerminalReason::Deadline });
+        return Err(mlua::Error::runtime("invocation already terminated"));
+    }
+    let started = Instant::now();
+    let Some(answer) = wait() else {
+        lua.retire_terminal(TerminalReason::Cancelled);
+        return Err(mlua::Error::runtime("invocation cancelled"));
+    };
+    let mut current = budget.borrow_mut();
+    let current = current.as_mut().ok_or_else(|| mlua::Error::runtime("no active invocation"))?;
+    current.deadline = resumed_deadline(current.deadline, started.elapsed());
+    lua.disarm_terminal_budget();
+    lua.arm_terminal_budget(current.deadline, current.cancellation.0.clone())?;
+    Ok(answer)
 }
 
 impl Runtime {
@@ -782,23 +810,12 @@ impl Runtime {
         // `wait_until(due)`: the prelude's wait for its earliest timer, `due` milliseconds after `origin`.
         let wait_until = self.lua.create_function(move |lua, due: f64| guarded(lua, &panicked, || {
             let due = origin.checked_add(Duration::try_from_secs_f64(due / 1000.0).unwrap_or(Duration::MAX)).unwrap_or(origin);
-            if let Some(reason) = budget.borrow_mut().as_mut().and_then(Budget::check) {
-                lua.retire_terminal(match reason { Terminal::Cancelled => TerminalReason::Cancelled, Terminal::Deadline => TerminalReason::Deadline });
-                return Err(mlua::Error::runtime("invocation already terminated"));
-            }
             let wait = wait.borrow().clone();
-            let started = Instant::now();
-            let waited = match wait { Some(wait) => guarded(lua, &panicked, || wait(due)), None => Waited::Cancelled };
-            if waited == Waited::Cancelled {
-                lua.retire_terminal(TerminalReason::Cancelled);
-                return Err(mlua::Error::runtime("invocation cancelled"));
-            }
-            let mut current = budget.borrow_mut();
-            let current = current.as_mut().ok_or_else(|| mlua::Error::runtime("no active invocation"))?;
-            current.deadline = resumed_deadline(current.deadline, started.elapsed());
-            // The VM polls its own copy of the deadline right after this callback returns.
-            lua.disarm_terminal_budget();
-            lua.arm_terminal_budget(current.deadline, current.cancellation.0.clone())
+            wait_for_owner(lua, &budget, || {
+                let wait = wait?;
+                let waited = guarded(lua, &panicked, || wait(due));
+                (waited == Waited::Elapsed).then_some(())
+            })
         }))?;
         self.profile = Some(wasmoon::install(&self.lua, &self.declined, &self.entry, &self.panicked, modules, wait_until)?);
         Ok(())
@@ -832,6 +849,44 @@ impl Runtime {
         result
     }
 
+    /// Pass the positional arguments followed by one named option, without invoking a table's metamethods.
+    pub fn register_async_text(&mut self, name: &str, positional: usize, option: &'static str,
+        callback: impl Fn(&[GateArgument]) -> AsyncText + 'static) -> mlua::Result<()> {
+        if self.active.is_some() || self.retired { return Err(mlua::Error::runtime("runtime is not idle")); }
+        let promise = self.profile.as_ref().ok_or_else(|| mlua::Error::runtime("Wasmoon profile is not installed"))?.host_promise.clone();
+        let (budget, limits, label) = (self.budget.clone(), self.limits.values, format!("lua-host:{name}"));
+        let (slot, panicked) = (self.declined.clone(), self.panicked.clone());
+        let function = self.lua.create_function_with_argument_limit(limits.nodes, move |lua, arguments: MultiValue| guarded(lua, &panicked, || {
+            let option = match arguments.get(positional) {
+                Some(Value::Table(table)) => table.raw_get::<Value>(option)?,
+                _ => Value::Nil,
+            };
+            let mut room = limits.utf8_bytes;
+            let mut args = Vec::new();
+            for value in (0..positional).map(|i| arguments.get(i).unwrap_or(&Value::Nil)).chain([&option]) {
+                if let Value::String(text) = value {
+                    room = room.checked_sub(text.as_bytes().len()).ok_or_else(|| wasmoon::decline_error(lua, &slot, b"lua-host-limit"))?;
+                }
+                args.push(wasmoon::gate_argument(value));
+            }
+            let answer = wait_for_owner(lua, &budget, || match guarded(lua, &panicked, || callback(&args)) {
+                AsyncText::Cancelled => None,
+                answer => Some(answer),
+            })?;
+            let rejected = matches!(answer, AsyncText::Rejected(_));
+            match answer {
+                AsyncText::Refused => promise.call::<MultiValue>(()),
+                AsyncText::Resolved(units) | AsyncText::Rejected(units) => {
+                    let bytes = js_string_bytes(&units);
+                    if bytes.len() > limits.utf8_bytes { return Err(wasmoon::decline_error(lua, &slot, b"lua-host-limit")); }
+                    promise.call::<MultiValue>((lua.create_string(bytes)?, rejected))
+                }
+                AsyncText::Declined | AsyncText::Cancelled => Err(wasmoon::decline_error(lua, &slot, label.as_bytes())),
+            }
+        }))?;
+        self.lua.globals().raw_set(name, function)
+    }
+
     /// A host function this VM cannot serve. When `admitted` passes the TS permission check on its arguments the
     /// invocation is declined; otherwise it returns what TS returns for a refused call: nothing, or for an async
     /// function a promise fulfilled with nothing.
@@ -846,7 +901,7 @@ impl Runtime {
         if self.active.is_some() || self.retired { return Err(mlua::Error::runtime("runtime is not idle")); }
         if name.len() > self.limits.values.utf8_bytes || name.contains('\0') { return Err(mlua::Error::runtime("invalid host name")); }
         let profile = self.profile.as_ref().ok_or_else(|| mlua::Error::runtime("Wasmoon profile is not installed"))?;
-        let fulfilled_nil = profile.fulfilled_nil.clone();
+        let host_promise = profile.host_promise.clone();
         let label = format!("lua-host:{name}");
         let slot = self.declined.clone();
         let panicked = self.panicked.clone();
@@ -860,7 +915,7 @@ impl Runtime {
                     Gated::Raised(message) => return Err(mlua::Error::runtime(message)),
                     Gated::Refused => {}
                 }
-                if asynchronous { fulfilled_nil.call::<MultiValue>(()) } else { Ok(MultiValue::new()) }
+                if asynchronous { host_promise.call::<MultiValue>(()) } else { Ok(MultiValue::new()) }
             }))?;
             self.lua.globals().raw_set(name, function)
         })();

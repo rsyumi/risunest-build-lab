@@ -313,11 +313,12 @@ impl PersistentStore {
 
     /// `script_issue` for a commit that must not land in a conversation a native generation of this library owns: the
     /// device journal stays locked from the check until the library commit ends, and an owned target refuses as
-    /// `protected-target` without a commit.
-    pub(crate) fn script_issue_unprotected(&mut self, attempt: &FrozenAttempt, target: &Target) -> StoreResult<Resolution> {
+    /// `protected-target` without a commit. Check cancellation after waiting for admission, before reserving the intent.
+    pub(crate) fn script_issue_unprotected(&mut self, attempt: &FrozenAttempt, target: &Target,
+        before_reserve: impl Fn() -> StoreResult<()>) -> StoreResult<Resolution> {
         if self.database_path != attempt.database_path { return Ok(Resolution::Unresolved(RecoveryIssue::StoreMismatch)); }
         if super::lww::commit_intent_digest(&attempt.commit)? != attempt.digest { return Err(error("attempt-integrity")); }
-        let result = self.commit_holding(&attempt.commit, |store| store.script_journal_barrier(target));
+        let result = self.commit_holding_checked(&attempt.commit, before_reserve, |store| store.script_journal_barrier(target));
         let resolved = self.script_resolve(attempt)?;
         if resolved == Resolution::NotCommitted { result?; }
         Ok(resolved)

@@ -192,11 +192,35 @@ async function runDialog(call: Extract<NativeHostCall, { kind: 'dialog' }>): Pro
     }
 }
 
+async function runImage(call: Extract<NativeHostCall, { kind: 'image' }>, signal: AbortSignal): Promise<string> {
+    try {
+        const { generateAIImage } = await import('./stableDiff')
+        const { writeInlayImage, removeInlayAsset } = await import('./files/inlays')
+        signal.throwIfAborted()
+        const options = call.orientation ? { orientation: call.orientation } : undefined
+        const generated = await generateAIImage(call.negative, call.character, call.prompt, 'inlay', options, signal)
+        signal.throwIfAborted()
+        if (!generated) return replacerAnswer(call.v2 ? 'null' : 'Error: Image generation failed')
+        const image = new Image()
+        image.src = generated
+        const id = await writeInlayImage(image, { signal })
+        if (signal.aborted) {
+            await removeInlayAsset(id)
+            signal.throwIfAborted()
+        }
+        return replacerAnswer(`{{inlay::${id}}}`)
+    } catch (error) {
+        signal.throwIfAborted()
+        return failureAnswer(error instanceof Error ? error.message : String(error))
+    }
+}
+
 function runPluginCall(call: NativeHostCall, signal: AbortSignal): Promise<string> {
     if (call.kind === 'embed') throw new Error('Unexpected embedding on the native plugin host')
     if (call.kind === 'script') return runScripts(call, signal)
     if (call.kind === 'bodyIntercepter') return runBodyIntercepters(call.label, call.body, signal)
     if (call.kind === 'dialog') return runDialog(call)
+    if (call.kind === 'image') return runImage(call, signal)
     return call.kind === 'replacerBeforeRequest'
         ? runReplacers(pluginV2.replacerbeforeRequest, call.messages, call.mode, signal, replacerAnswer)
         : runReplacers(pluginV2.replacerafterRequest, call.text, call.mode, signal, textReplacerAnswer)
@@ -245,10 +269,12 @@ async function runEmbeddingCall(call: NativeHostCall, signal: AbortSignal, prepa
 }
 
 interface NativePluginHostOptions {
-    /** Settles when calls other than `editprocess` and `dialog` may run; until then such a call waits after it is taken. */
+    /** Settles when calls other than `editprocess`, `dialog` and `image` may run; until then such a call waits after it is taken. */
     requestPhase?: Promise<void>
     /** Stops the host during or before a call native does not mark `finishOnStop`. */
     callStop?: AbortSignal
+    /** A pending input call may outlive the selection that started it. */
+    inputStopped?: () => boolean
 }
 
 /** One exchange with a native host port. */
@@ -301,14 +327,15 @@ async function pumpHost(send: HostSend, controller: AbortController, preparation
             holding = reply.id
             void watchCancellation()
             preparation?.assertCurrent()
-            const preparing = (reply.call.kind === 'script' && reply.call.mode === 'editprocess') || reply.call.kind === 'dialog'
+            const preparing = (reply.call.kind === 'script' && reply.call.mode === 'editprocess') || reply.call.kind === 'dialog' || reply.call.kind === 'image'
             if (options.requestPhase && !preparing) await waitWhileLive(options.requestPhase, signal)
             // A call native marks `finishOnStop` (a trigger's similarity search) finishes after Stop; any other stops the host.
             const { callStop } = options
             const stops = callStop && !(reply.call.kind === 'embed' && reply.call.finishOnStop) ? callStop : undefined
             if (stops?.aborted) stopHost()
             stops?.addEventListener('abort', stopHost, { once: true })
-            const work = preparation ? runEmbeddingCall(reply.call, signal, preparation) : runPluginCall(reply.call, signal)
+            const work = options.inputStopped?.() ? Promise.resolve('{"ok":true}')
+                : preparation ? runEmbeddingCall(reply.call, signal, preparation) : runPluginCall(reply.call, signal)
             let json: string
             try { json = await waitWhileLive(work, signal) }
             finally { stops?.removeEventListener('abort', stopHost) }
@@ -416,8 +443,8 @@ function inputHostExchange(operation: string, request: Parameters<HostSend>[0], 
 }
 
 /** Serves the `editinput` plugin handlers for the native input submit `operation`. */
-export function startNativeInputHost(operation: string): NativePluginHost {
-    return startPump(JSON.stringify(['input', operation]), request => inputHostExchange(operation, request), undefined)
+export function startNativeInputHost(operation: string, inputStopped?: () => boolean): NativePluginHost {
+    return startPump(JSON.stringify(['input', operation]), request => inputHostExchange(operation, request), undefined, undefined, { inputStopped })
 }
 
 /**

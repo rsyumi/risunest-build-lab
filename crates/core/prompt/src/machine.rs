@@ -7,8 +7,7 @@
 //! [`PromptMachine::resume`]; the Lua `editRequest` listeners are the machine's own host request.
 //!
 //! The conversation holds either the complete history or a suffix window. Inputs this stage does not prepare
-//! natively yet are refused as `StageError::Unsupported(name)`, including group chats, preset chains,
-//! asset prompts and inlays that need host data.
+//! natively yet are refused as `StageError::Unsupported(name)`, including group chats and preset chains.
 
 use crate::{accounting, examples, history, items, notes, placement::Placement};
 use risunest_ir::chat::{AssetRef, Multimodal, MultimodalData, PromptMessage, Role};
@@ -613,7 +612,7 @@ async fn run(ctx: &mut Ctx, input: &PromptInput, modules: Option<&SelectedModule
     let selection = history::select(&rows, &budget)?;
     // Every decline up to the lorebook selector comes before the first host request; one found after a host request TS
     // would make again ends the send (see `prepare`).
-    let module_lua = notes::admit(&db, character, conversation, &rows, &selection, modules, &budget)?;
+    let module_lua = notes::admit_records(&db, character, conversation, modules, &budget)?;
     // The start trigger runs after the greeting's editprocess hooks and Lua listeners, so the declines its records
     // decide come here.
     ctx.stages.triggers.admit(&start_trigger(), &budget)?;
@@ -1013,7 +1012,7 @@ pub(crate) mod js {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use risunest_ir::stage::{LuaCall, LuaDeadline, PluginHookKind, ScriptMode, ScriptOutput, TextOutput};
+    use risunest_ir::stage::{InlayAnswer, InlayMedia, InlayRead, LuaCall, LuaDeadline, PluginHookKind, ScriptMode, ScriptOutput, TextOutput};
     use risunest_ir::{parse_json, Limits};
     use risunest_records::root::is_text;
     use sha2::{Digest, Sha256};
@@ -1070,7 +1069,12 @@ pub(crate) mod tests {
                     if let Some(value) = value { entry.define(key(name), Value::Text(value.copy(budget).unwrap()), budget).unwrap(); }
                 }
                 if let Some(attr) = &message.attr { entry.define(key("attr"), texts(attr), budget).unwrap(); }
-                assert!(message.multimodals.as_ref().is_none_or(Vec::is_empty) && message.extra.is_empty());
+                assert!(message.extra.is_empty());
+                if let Some(media) = &message.multimodals {
+                    let mut entries = OwnedVec::new(budget).unwrap();
+                    for item in media { entries.push(item.to_value(budget).unwrap()).unwrap(); }
+                    entry.define(key("multimodals"), Value::Array(entries), budget).unwrap();
+                }
                 if let Some(thoughts) = &message.thoughts { entry.define(key("thoughts"), texts(thoughts), budget).unwrap(); }
                 for (name, value) in [("removable", message.removable), ("cachePoint", message.cache_point)] {
                     if let Some(value) = value { entry.define(key(name), Value::Bool(value), budget).unwrap(); }
@@ -1300,7 +1304,7 @@ pub(crate) mod tests {
     struct RecordedTokens {
         builtin: Option<HashMap<Vec<u16>, u32>>,
         memo: Option<HashMap<Vec<u16>, u32>>,
-        accounting: accounting::MessageAccounting,
+        accounting: risunest_tokenizer::counter::ChatAccounting,
         pending: Option<(Vec<Vec<u16>>, usize, u32)>,
     }
     impl RecordedTokens {
@@ -1334,6 +1338,9 @@ pub(crate) mod tests {
             };
             let mut texts = vec![message.content.units().collect::<Vec<_>>()];
             let mut total = self.accounting.additional_tokens;
+            for media in message.multimodals.iter().flatten() {
+                total += risunest_tokenizer::counter::multimodal_tokens(&self.accounting, media) as u32;
+            }
             if let Some(name) = message.name.as_ref().filter(|name| self.accounting.use_name && name.len_units() != 0) {
                 texts.push(name.units().collect());
                 total += 1;
@@ -1438,11 +1445,16 @@ pub(crate) mod tests {
         }
         // An Ollama trigger counts its texts with the built-in tokenizer the oracle recorded.
         let trigger_tokens = ollama.then(|| RecordedTokens { builtin: Some(recorded.clone()), memo: None,
-            accounting: accounting::MessageAccounting { additional_tokens: 0, use_name: false }, pending: None });
+            accounting: Default::default(), pending: None });
+        let accounting = accounting::message_accounting(&settings, budget).unwrap();
         let tokens = RecordedTokens {
             builtin: (!plugin).then_some(recorded),
             memo: (plugin && settings.truthy("useTokenizerCaching", budget).unwrap()).then(HashMap::new),
-            accounting: accounting::message_accounting(&settings, budget).unwrap(),
+            accounting: risunest_tokenizer::counter::ChatAccounting {
+                additional_tokens: accounting.additional_tokens, use_name: accounting.use_name,
+                inlay_images: matches!(get(result, "imageInput", budget), Some(Value::Bool(true))),
+                low_vision_quality: is_text(settings.get("gptVisionQuality", budget).unwrap(), "low"),
+            },
             pending: None,
         };
         let name = js::units(&Character::new(&character).unwrap().display_name(budget).unwrap(), budget).unwrap();
@@ -1459,7 +1471,8 @@ pub(crate) mod tests {
         let history_ended_at_all_before = history_window.is_some_and(|window|
             matches!(at(window, "endedAtAllBefore", budget), Value::Bool(true)));
         // The recording's Node 24.12 lowers with Unicode 16 tables under an untailored locale.
-        let input = PromptInput { root, preset, character, conversation, history_start, history_ended_at_all_before, continue_instruction: false };
+        let continue_instruction = matches!(get(params, "continue", budget), Some(Value::Bool(true)));
+        let input = PromptInput { root, preset, character, conversation, history_start, history_ended_at_all_before, continue_instruction };
         let scripts: Box<dyn ScriptRunner + Send> = if history_window.is_some() { window_scripts(&input, budget) }
             else if is_text(get(params, "decline", budget), "regex") { Box::new(NoRegex) }
             else { Box::new(HookScripts { hooks, pending: None }) };
@@ -1473,7 +1486,57 @@ pub(crate) mod tests {
         };
         let mut replay = Replay { input, stages, stored_last_memory, stored_scriptstate, stored_messages };
         if matches!(get(params, "lorePlacement", budget), Some(Value::Bool(true))) { placement_stages(&mut replay, params, budget); }
+        if matches!(get(params, "inlays", budget), Some(Value::Bool(true))) {
+            use risunest_cbs_experimental::cbs::processor::{Processor, Snapshot};
+            replay.stages.text = Box::new(Processor::new(Snapshot::default(), risunest_ir::rng::Tape::new(Vec::new())));
+        }
+        if let Some(supa) = get(result, "supa", budget) {
+            replay.stages.memory = Box::new(RecordedMemory(copy(supa, budget).unwrap()));
+        }
         replay
+    }
+
+    // Replay the recorded Supa boundary. The kept rows must come from the machine, with their media intact.
+    struct RecordedMemory(Value);
+    impl MemoryStage for RecordedMemory {
+        fn run(&mut self, mut input: MemoryInput, budget: &Budget) -> Result<Step<MemoryOutput>, StageError> {
+            let json = |source: String| serde_json::from_str::<serde_json::Value>(&source).unwrap();
+            assert_eq!(json(request_view(&input.chats, false, budget)), json(stringify(at(&self.0, "input", budget), budget)));
+            assert_eq!(number(input.current_tokens, budget), stringify(at(&self.0, "tokens", budget), budget));
+            let result = at(&self.0, "result", budget);
+            let rows = at(result, "chats", budget).array().unwrap();
+            let summary = PromptMessage::from_value(copy(&rows[0], budget)?, budget)?;
+            assert!(summary.memo.as_ref().unwrap().equals_ascii(b"supaMemory"));
+            input.chats.drain(..input.chats.len() + 1 - rows.len());
+            input.chats.insert(0, summary);
+            let Value::Number(current_tokens) = at(result, "currentTokens", budget) else { panic!("tokens") };
+            let last = copy(at(result, "lastId", budget), budget)?;
+            Ok(Step::Done(MemoryOutput { chats: input.chats, current_tokens: *current_tokens,
+                effects: vec![Effect::ChatField { field: Text::from_str("lastMemory", budget)?, value: last }], error: None }))
+        }
+        fn resume(&mut self, _: HostReply, _: &Budget) -> Result<Step<MemoryOutput>, StageError> { Err(invalid("resume")) }
+    }
+
+    fn inlay_reply(read: &InlayRead, entry: &Value, budget: &Budget) -> HostReply {
+        let (kind, key) = match read {
+            InlayRead::Inlay { id } => ("inlay", id),
+            InlayRead::AssetImage { path } => ("asset", path),
+            _ => panic!("{read:?}"),
+        };
+        assert!(is_text(get(entry, "kind", budget), kind), "{read:?}");
+        assert!(at(entry, "key", budget).to_text(budget).unwrap().equals(key), "{read:?}");
+        let answer = at(entry, "answer", budget);
+        let data = || at(answer, "data", budget).to_text(budget).unwrap();
+        let dimension = |field| match get(answer, field, budget) { Some(Value::Number(value)) => Some(*value), _ => None };
+        HostReply::Inlay(match string(at(answer, "type", budget)).as_str() {
+            "image" => InlayAnswer::Image { data: data(), width: dimension("width"), height: dimension("height") },
+            "audio" => InlayAnswer::Media { kind: InlayMedia::Audio, data: data() },
+            "video" => InlayAnswer::Media { kind: InlayMedia::Video, data: data() },
+            "signature" => InlayAnswer::Signature { text: data() },
+            "caption" => InlayAnswer::Caption { text: data() },
+            "missing" => InlayAnswer::Missing,
+            other => panic!("{other}"),
+        })
     }
 
     // Runs the machine, answering each host request from the recorded host tape in order.
@@ -1486,6 +1549,7 @@ pub(crate) mod tests {
             let entry = tape.get(used);
             used += 1;
             let reply = match (&request, entry) {
+                (HostRequest::Inlay(read), Some(entry)) => inlay_reply(read, entry, budget),
                 (HostRequest::PluginTokenizer { text }, Some(entry))
                     if is_text(get(entry, "kind", budget), "tokenizer") && at(entry, "text", budget).to_text(budget).unwrap().equals(text) => {
                     let Value::Number(count) = at(entry, "count", budget) else { panic!("count") };
@@ -1529,7 +1593,7 @@ pub(crate) mod tests {
 
     // The data TS leaves in the stored message slots: the stored messages with the message effects applied in order,
     // then the provider's `Synthetic response.` when the send went out, read over the stored length; `null` when unchanged.
-    fn rewritten(effects: &[Effect], stored: &Value, sent: bool, history_start: usize, budget: &Budget) -> String {
+    fn rewritten(effects: &[Effect], stored: &Value, sent: bool, continuing: bool, history_start: usize, budget: &Budget) -> String {
         let data = |messages: &[Value]| messages.iter().map(|message| stringify(at(message, "data", budget), budget)).collect::<Vec<_>>();
         let before = data(stored.array().unwrap());
         let mut adopted = Value::Object(OwnedVec::new(budget).unwrap());
@@ -1539,7 +1603,12 @@ pub(crate) mod tests {
             if message { risunest_records::edits::apply_window_conversation_effect(&mut adopted, history_start, effect, budget).unwrap(); }
         }
         let mut after = data(at(&adopted, "message", budget).array().unwrap());
-        if sent { after.push("\"Synthetic response.\"".into()); }
+        if sent && continuing {
+            let last = after.last_mut().unwrap();
+            let mut text = serde_json::from_str::<String>(last).unwrap();
+            text.push_str("Synthetic response.");
+            *last = serde_json::to_string(&text).unwrap();
+        } else if sent { after.push("\"Synthetic response.\"".into()); }
         after.truncate(before.len());
         if after == before { "null".into() } else { format!("[{}]", after.join(",")) }
     }
@@ -1637,6 +1706,7 @@ pub(crate) mod tests {
             let stored_state = replay.stored_scriptstate.as_ref().map(|value| copy(value, &budget).unwrap());
             let stored_messages = copy(&replay.stored_messages, &budget).unwrap();
             let history_start = replay.input.history_start.unwrap_or(0);
+            let continuing = replay.input.continue_instruction;
             let tape = get(result, "host", &budget).and_then(Value::array).unwrap_or_default();
             let outcome = run(replay, tape, &budget, &mut problems);
             let mut check = |name: &str, want: String, got: String| {
@@ -1648,7 +1718,7 @@ pub(crate) mod tests {
                 check("lastMemory", want("lastMemory"), last_memory(effects, &stored, &budget));
                 if !ollama {
                     check("scriptstate", want("scriptstate"), scriptstate(effects, stored_state.as_ref(), &budget));
-                    check("rewritten", want("rewritten"), rewritten(effects, &stored_messages, sent, history_start, &budget));
+                    check("rewritten", want("rewritten"), rewritten(effects, &stored_messages, sent, continuing, history_start, &budget));
                 }
             };
             let not_sent = |check: &mut dyn FnMut(&str, String, String)| {
@@ -1699,7 +1769,7 @@ pub(crate) mod tests {
     #[test]
     fn prompt_preparation_matches_the_send_oracle() {
         let (cases, declined, mismatches) = replay(SEND_EXPECTED, SEND_CASES, false);
-        assert_eq!((cases, declined), (120, 10));
+        assert_eq!((cases, declined), (129, 10));
         assert!(mismatches.is_empty(), "{} mismatches:\n{}", mismatches.len(), mismatches.join("\n"));
     }
 
@@ -1723,7 +1793,7 @@ pub(crate) mod tests {
         // The base case counts with the plugin tokenizer; one count per text keeps these tests off the host.
         replay.stages.tokens = Box::new(RecordedTokens {
             builtin: None, memo: Some(HashMap::new()),
-            accounting: accounting::MessageAccounting { additional_tokens: 3, use_name: true }, pending: None,
+            accounting: risunest_tokenizer::counter::ChatAccounting { additional_tokens: 3, use_name: true, ..Default::default() }, pending: None,
         });
         edit(&mut replay.input.character, &mut replay.input.conversation, &budget);
         (replay, budget)
@@ -2008,13 +2078,12 @@ pub(crate) mod tests {
         assert_eq!(declined(&character("type", "\"group\"")), "groupChat");
         assert_eq!(declined(&character("additionalText", "\"Extra.\"")), "additionalText");
         assert_eq!(declined(&message(r#"[{"role":"user","data":"No id."}]"#)), "messageIdNormalization");
-        assert_eq!(declined(&message(r#"[{"role":"char","data":"A {{inlayeddata::a}}","chatId":"m"}]"#)), "inlay");
-        assert_eq!(declined(&message(r#"[{"role":"user","data":"A {{inlay::a}}","chatId":"m"}]"#)), "inlay");
-        assert_eq!(declined(&message(r#"[{"role":"user","data":"{{asset_prompt::icon}}","chatId":"m"}]"#)), "assetPrompt");
-        assert_eq!(declined(&|replay: &mut Replay, budget: &Budget| {
-            set(&mut replay.input.character, "additionalAssets", r#"[["pic","pic.png","png"]]"#, budget);
-            set(&mut replay.input.conversation, "message", r#"[{"role":"char","data":"{{AssetPrompt::pic}}","chatId":"m"}]"#, budget);
-        }), "assetPrompt");
+        let budget = budget();
+        let assets = parse_json(r#"[["pic","pic.png","png"]]"#, &budget).unwrap();
+        for (text, character, name) in [("A {{inlayeddata::a}}", true, "inlay"), ("A {{inlay::a}}", false, "inlay"),
+            ("{{asset_prompt::icon}}", false, "assetPrompt"), ("{{AssetPrompt::pic}}", true, "assetPrompt")] {
+            assert_eq!(history::admit_message(&js::s(text), character, assets.array().unwrap()), Err(unsupported(name)));
+        }
         // The utility bot template has a global note card.
         assert_eq!(declined(&|replay: &mut Replay, budget: &Budget| {
             set(&mut replay.input.character, "utilityBot", "true", budget);
@@ -2057,7 +2126,7 @@ pub(crate) mod tests {
             assert!(sent.contains("Read the new variable."), "{sent}");
             let PromptOutcome::Ready(output) = outcome else { unreachable!() };
             let observed = if history_start.is_some() { "{{setvar::mood::first}}First." } else { "First." };
-            assert_eq!(rewritten(&output.effects, &stored, false, history_start.unwrap_or_default(), &budget),
+            assert_eq!(rewritten(&output.effects, &stored, false, false, history_start.unwrap_or_default(), &budget),
                 format!(r#"["First.","Saw {observed}/first/null.","Latest last."]"#));
         }
     }
@@ -2380,12 +2449,29 @@ pub(crate) mod tests {
         let (mut replay, budget) = base_replay(|_, _, _| {});
         replay.stages.scripts = Box::new(HookScripts { hooks: 1, pending: None });
         let outcome = drive(replay, &budget, |request| {
+            if matches!(&request, HostRequest::Inlay(InlayRead::Inlay { id }) if id.equals_ascii(b"x")) {
+                return HostReply::Unsupported(Cow::Borrowed("hostRequest"));
+            }
             let HostRequest::PluginHook { payload: Value::Text(text), .. } = request else { panic!("{request:?}") };
             let units = js::concat(&[&text.units().collect::<Vec<_>>(), &js::s("{{inlay::x}}")]);
             HostReply::Value(Value::Text(Text::from_units(&units, &crate::machine::tests::budget()).unwrap()))
         }).unwrap();
-        assert!(matches!(&outcome, PromptOutcome::Failed { reason: PromptFailure::Unsupported(name), effects } if name == "inlay" && effects.is_empty()),
+        assert!(matches!(&outcome, PromptOutcome::Failed { reason: PromptFailure::Unsupported(name), effects } if name == "hostRequest" && effects.is_empty()),
             "{outcome:?}");
+    }
+
+    #[test]
+    fn inlay_failure_keeps_the_host_message() {
+        let (mut replay, budget) = base_replay(|_, conversation, budget| {
+            set(conversation, "message", r#"[{"role":"user","chatId":"m","data":"{{inlay::a}}"}]"#, budget);
+        });
+        replay.stages.text = Box::new(Passthrough);
+        let result = drive(replay, &budget, |request| {
+            assert!(matches!(&request, HostRequest::Inlay(InlayRead::Inlay { id }) if id.equals_ascii(b"a")));
+            assert!(!request.kind().commits());
+            HostReply::Inlay(InlayAnswer::Failed { message: Text::from_str("caption failed", &budget).unwrap() })
+        });
+        assert_eq!(result.unwrap_err(), StageError::Host(js::s("caption failed")));
     }
 
     /// A start trigger that writes `drained`, asks for a token count, then writes `after` and fails with the reply's

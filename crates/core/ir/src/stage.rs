@@ -277,16 +277,39 @@ pub enum HostRequest {
     /// response, `HostReply::Failed` with the message of what `fetch` threw, or `HostReply::Cancelled`. `Debug` shows the
     /// spec without its URL, header values or body.
     Http(HttpRequestSpec),
-    /// A dialog of the page (`src/ts/alert.ts`), shown as the named `alert*` function shows it. The reply is
+    /// A dialog or an image generation call answered by the page. The reply is
     /// `HostReply::Value` holding what that function returned (`Value::Undefined` for a notice, which answers once
     /// queued), or `HostReply::Cancelled`.
     Page(PageCall),
     /// `sleep(milliseconds)` (`src/ts/util.ts`). The reply is `HostReply::Value(Value::Undefined)` when the timer ends,
     /// or `HostReply::Cancelled`.
     Wait { milliseconds: u32 },
+    Inlay(InlayRead),
 }
 
-/// The `alert*` call of a [`HostRequest::Page`], with the arguments TS passes it. A message is the value TS passes,
+#[derive(Debug)]
+#[non_exhaustive]
+pub enum InlayRead {
+    Inlay { id: Text },
+    AssetImage { path: Text },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InlayMedia { Video, Audio }
+
+/// Images and media hold data URLs. A signature holds the decoded text of the stored record.
+#[derive(Debug)]
+#[non_exhaustive]
+pub enum InlayAnswer {
+    Image { data: Text, width: Option<f64>, height: Option<f64> },
+    Media { kind: InlayMedia, data: Text },
+    Signature { text: Text },
+    Caption { text: Text },
+    Missing,
+    Failed { message: Text },
+}
+
+/// The call of a [`HostRequest::Page`], with the arguments TS passes it. A message is the value TS passes,
 /// which the dialog shows as Svelte prints it.
 #[derive(Debug)]
 #[non_exhaustive]
@@ -302,12 +325,14 @@ pub enum PageCall {
     Select { options: Vec<Value>, display: Value },
     /// `alertConfirm(msg)`: the reply is a boolean.
     Confirm(Value),
+    /// Generate an inlay for the captured character. Only v2 stores "null" on a false result.
+    Image { prompt: Text, negative: Text, orientation: Option<Text>, v2: bool },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 #[non_exhaustive]
-pub enum HostKind { Lua, PluginHook, PluginTokenizer, Llm, Embed, Conversation, Http, Page, Wait }
+pub enum HostKind { Lua, PluginHook, PluginTokenizer, Llm, Embed, Conversation, Http, Page, Wait, Inlay }
 
 impl HostRequest {
     pub fn kind(&self) -> HostKind {
@@ -321,6 +346,7 @@ impl HostRequest {
             Self::Http(_) => HostKind::Http,
             Self::Page(_) => HostKind::Page,
             Self::Wait { .. } => HostKind::Wait,
+            Self::Inlay(_) => HostKind::Inlay,
         }
     }
 }
@@ -328,11 +354,11 @@ impl HostRequest {
 impl HostKind {
     /// Whether TS, running the same work again from the start after a decline, would repeat something visible: a Lua
     /// listener, a plugin hook and a model, embedding or network call run code or requests of their own, and a page call
-    /// shows a dialog, while a plugin tokenizer count, a conversation read and a wait do not. TS memoizes plugin
+    /// shows a dialog, while a plugin tokenizer count, a conversation or inlay read and a wait do not. TS memoizes plugin
     /// tokenizer counts only when `db.useTokenizerCaching` is set (`encode`, `src/ts/tokenizer.ts:94-108`) and otherwise calls the plugin again for
     /// the same tokens, so a native adapter must answer these counts through `encode()`, never the plugin's tokenizer
     /// directly. A stage may decline in favor of TS until a request that commits has gone out.
-    pub fn commits(self) -> bool { !matches!(self, Self::PluginTokenizer | Self::Conversation | Self::Wait) }
+    pub fn commits(self) -> bool { !matches!(self, Self::PluginTokenizer | Self::Conversation | Self::Wait | Self::Inlay) }
 }
 
 /// What a Lua callback returned and wrote (`runScripted`, `src/ts/process/scriptings.ts:171`).
@@ -372,6 +398,7 @@ pub enum HostReply {
     /// The host cannot serve this request natively yet.
     Unsupported(Cow<'static, str>),
     Cancelled,
+    Inlay(InlayAnswer),
 }
 
 // Synchronous stages.

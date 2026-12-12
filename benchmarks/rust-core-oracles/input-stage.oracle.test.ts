@@ -29,7 +29,12 @@ import { deriveEffectivePersonaMirrors } from '../../src/ts/storage/effectiveIde
 import { CharEmotion, selectedCharID } from '../../src/ts/stores.svelte'
 import { characterFormatUpdate } from '../../src/ts/characters'
 import { getPersistentDataStore } from '../../src/ts/storage/persistentDataStoreFactory'
-import { getActiveConversationSession, getPersistentDataRuntime } from '../../src/ts/storage/persistentDataRuntime.svelte'
+import {
+    acquireCompleteConversation, assertPersistentMutationAllowed, captureSelectedConversationTarget,
+    commitPersistentUnitIntent, flushPendingDataLocally, getActiveConversationSession, getPersistentDataRuntime,
+    getPersistentNavigationGeneration, getPersistentRevision, getPersistentStorageAuthorityEpoch,
+    invalidateActiveConversationSession, refreshSelectedConversationAfterReplacement,
+} from '../../src/ts/storage/persistentDataRuntime.svelte'
 import { projectCompleteScalableWorkingSet } from '../../src/ts/storage/workingSetCatalog'
 import { getDeviceSettings, updateDeviceSettings, updateStartupExclusions } from '../../src/ts/storage/deviceSettings'
 import type { RecoveryExclusion } from '../../src/ts/storage/startupExclusions'
@@ -39,10 +44,11 @@ import { runTrigger } from '../../src/ts/process/triggers'
 import { captureConversationMutationTarget, isConversationMutationTargetCurrent } from '../../src/ts/conversationMutations'
 import { appendDefaultChatInput } from '../../src/lib/ChatScreens/defaultChatInput'
 import { createSelectedConversationOperations } from '../../src/ts/selectedConversationOperations'
-import { pluginV2 } from '../../src/ts/plugins/plugins.svelte'
+import { createProductionPluginDatabaseAccess } from '../../src/ts/plugins/pluginDatabaseAccess'
+import { pluginStorageStore, pluginV2 } from '../../src/ts/plugins/plugins.svelte'
 
 type RecordValue = Record<string, unknown>
-type Handler = { name: string; append?: string; throws?: string; result?: 'null' | 'undefined' }
+type Handler = { name: string; replaceA?: string; append?: string; throws?: string; result?: 'null' | 'undefined' }
 type Base = { root: RecordValue; preset: RecordValue; character: RecordValue; conversation: RecordValue; messages: Message[] }
 type Case = {
     id: string
@@ -111,10 +117,34 @@ const selectedConversation = () => {
     return character && conversation ? { character, conversation } : null
 }
 
-// A registered handler records its call in `calls`.
-function handler(spec: Handler, calls: string[]) {
+async function replaceVariable(owner: string, value: string) {
+    const storage = pluginStorageStore.forOwner(owner)
+    const access = createProductionPluginDatabaseAccess({
+        owner, getPersistentRevision, commitPersistentUnitIntent, flushPendingData: flushPendingDataLocally,
+        assertPersistentMutationAllowed, getStorageAuthorityEpoch: getPersistentStorageAuthorityEpoch,
+        getCompatibilityDatabase: getDatabase, getSelectedCharacterId: () => selectedConversation()?.character.chaId ?? null,
+        getLiveRuntime: getPersistentDataRuntime, captureSelectedConversationTarget, acquireCompleteConversation,
+        refreshSelectedConversationAfterReplacement, invalidateActiveConversationSession,
+        reportIdentityReplacementRejected: () => { throw new Error('Plugin chat identity changed') },
+        getNavigationGeneration: getPersistentNavigationGeneration, storageObservation: storage.observation,
+        readPluginStorageSnapshot: () => storage.snapshot(), snapshot: json,
+    })
+    const context = { pluginName: owner, signal: new AbortController().signal }
+    try {
+        const chat = (await access.getChatFromIndex(0, 0, context))!
+        const read = { value: chat.scriptstate?.$a, last: chat.message.at(-1)?.data }
+        chat.scriptstate = { ...chat.scriptstate, $a: value }
+        await access.setChatToIndex(0, 0, chat, context)
+        return read
+    } finally {
+        access.closeReadBaselines()
+    }
+}
+
+function handler(spec: Handler, calls: string[], trace: { handlerRead?: RecordValue }) {
     return async (text: string) => {
         calls.push(spec.name)
+        if (spec.replaceA !== undefined) trace.handlerRead = await replaceVariable(spec.name, spec.replaceA)
         if (spec.throws !== undefined) throw new Error(spec.throws)
         if (spec.append !== undefined) return text + spec.append
         return spec.result === 'null' ? null : undefined
@@ -230,8 +260,9 @@ it('records what the TypeScript input stage stores for each synthetic submit', a
         let start: number | null = null
         const calls: string[] = []
         let rejected: string | undefined
-        for (const spec of entry.plugins ?? []) pluginV2.editinput.add(handler(spec, calls))
-        const late = () => { for (const spec of entry.latePlugins ?? []) pluginV2.editinput.add(handler(spec, calls)) }
+        const trace: { handlerRead?: RecordValue } = {}
+        for (const spec of entry.plugins ?? []) pluginV2.editinput.add(handler(spec, calls, trace))
+        const late = () => { for (const spec of entry.latePlugins ?? []) pluginV2.editinput.add(handler(spec, calls, trace)) }
         try {
             if (entry.window) start = await windowedStage(entry.text, view.conversation.message.length)
             else {
@@ -259,7 +290,7 @@ it('records what the TypeScript input stage stores for each synthetic submit', a
             note: saved.note ?? null,
             emotions: (get(CharEmotion).character ?? []).map(([name, image]) => [name, image]),
             errors: [...errors],
-            ...(entry.plugins || entry.latePlugins ? { calls } : {}),
+            ...(entry.plugins || entry.latePlugins ? { calls, ...trace } : {}),
             ...(rejected === undefined ? {} : { rejected }),
         }))
     }
@@ -269,13 +300,13 @@ it('records what the TypeScript input stage stores for each synthetic submit', a
             'src/lib/ChatScreens/defaultChatInput.ts', 'src/ts/conversationMutations.ts', 'src/ts/process/scripts.ts',
             'src/ts/process/regexExecutionPlan.ts', 'src/ts/process/triggers.ts', 'src/ts/parser/parser.svelte.ts', 'src/ts/cbs.ts',
             'src/ts/process/index.svelte.ts', 'src/ts/process/historyWindowSelection.ts', 'src/ts/storage/database.svelte.ts',
-            'src/ts/plugins/plugins.svelte.ts',
+            'src/ts/plugins/plugins.svelte.ts', 'src/ts/plugins/pluginDatabaseAccess.ts',
         ],
     })).toMatch(/written|matched/)
 }, 600_000)
 
 // A script step that throws after the `input` trigger wrote: what the next save of the TypeScript stage stores. The
-// native command stores nothing in that case.
+// handler runs after the trigger has committed.
 it('records what TypeScript stores when the script step throws after the input trigger', async () => {
     vi.spyOn(console, 'log').mockImplementation(() => {})
     vi.spyOn(console, 'debug').mockImplementation(() => {})

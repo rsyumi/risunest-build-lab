@@ -244,9 +244,13 @@ export const poScenario = 'PO-FILE-NATIVE'
 // An `editinput` regex script rewrites the composer text, so the input stage runs before the native Send.
 export const inputScenario = 'INPUT-EDITINPUT'
 const inputScript = { comment: '', type: 'editinput', in: 'composer', out: 'native composer', flag: 'g', ableFlag: true }
-// A synthetic `editinput` plugin handler runs before the regex script, which then rewrites its suffix too.
-const inputPlugin = pluginFixture(false, "await Risuai.addRisuScriptHandler('editinput', text => text + ' [plugin composer]');")
-const processedInput = 'Synthetic native composer question. [plugin native composer]'
+const inputTrigger = { comment: '', type: 'input', conditions: [], effect: [
+    { type: 'setvar', var: 'stage', operator: '=', value: 'ready' },
+] }
+// The plugin's suffix reads the trigger's variable through CBS and passes through the regex script.
+const inputSuffix = ' [plugin composer {{getvar::stage}}]'
+const inputPlugin = pluginFixture(false, `await Risuai.addRisuScriptHandler('editinput', text => text + '${inputSuffix}');`)
+const processedInput = 'Synthetic native composer question. [plugin native composer ready]'
 export const duplicateChatScenario = 'DUPLICATE-CHAT-NATIVE'
 const duplicateSourceId = 'duplicate-source'
 const duplicateSourceName = 'Synthetic inactive source'
@@ -1606,7 +1610,7 @@ export async function startScenario(driver, name, origin) {
         assert.deepEqual(value.modules ?? [], [], 'The fresh synthetic profile contains no module')
         await driver.begin({ captureOpenedModule: true })
     } else if (name === inputScenario) {
-        await driver.seed(origin, true, false, false, null, null, 2, inputPlugin, 0, null, null, {}, [inputScript])
+        await driver.seed(origin, true, false, false, null, [inputTrigger], 2, inputPlugin, 0, null, null, {}, [inputScript])
     } else if (name === 'NATIVE-NO-PROMOTION') {
         await driver.seed(origin, true, false, false, null, null, noPromotionHistoryRows)
     } else if (hasHistoryLimit(name)) {
@@ -4188,8 +4192,8 @@ async function runInputScenario({ name, driver, fixture, manifest, restart }) {
     verifyNativeEvents(witness)
     verifyTerminalWitness(witness, ticket, 'completed')
     assert.deepEqual(witness.inputCalls.map(call => [call.text, call.historyWindow, call.state, call.reply?.kind]),
-        [[input, null, 'resolved', 'chained'], [input + ' [plugin composer]', null, 'resolved', 'committed']],
-        'The native input stage calls the plugin handler, then commits the stage over its text')
+        [[input, null, 'resolved', 'committed'], [input, null, 'resolved', 'chained'], [input + inputSuffix, null, 'resolved', 'committed']],
+        'The native input stage commits trigger edits, calls the plugin handler, then commits the processed row')
     assert.deepEqual(witness.pluginCalls, { count: 1, delivered: [{ id: '1', kind: 'script', mode: 'editinput' }] },
         'One native host call serves the editinput handler')
     const snapshot = await driver.profile(true)

@@ -1,9 +1,9 @@
 {
   "schema": 1,
   "generator": "benchmarks/rust-core-oracles/prompt.oracle.test.ts",
-  "fixtureSha256": "486694a6a985200a4f5ed28a979f34edacb8344e028ce6096f29279161741da4",
+  "fixtureSha256": "770e05b15b573ad00c5b4ea6f36d495aab7705d33d82e702088ac68fac663f90",
   "tsSourceSha256": {
-    "src/ts/process/index.svelte.ts": "30fef03e01762efd3c3d5978bf0bdc42ae37dcf5821707b7426070f05d260922",
+    "src/ts/process/index.svelte.ts": "4e44b0327049cb236bfa83c993398e2776ba3e9b8b24014ac5852b7867e17f79",
     "src/ts/process/promptHistory.ts": "c750415b271386a17aeddf25542e92d45561b184c4bc55f38ba54d48071f8548",
     "src/ts/process/currentChatParserPass.ts": "8e463cdc7a708aeb8c342c869ec865c4b21b4940cc02a25c8b8661ca6cf5fca5",
     "src/ts/process/exampleMessages.ts": "90692b44906dff6b24f0b1cd23cc7f50fcc405754ed394802113f9f35e5cad9b",
@@ -28,7 +28,11 @@
     "src/ts/process/historyWindowGeneration.ts": "e65dfe7fb4bc57ecc47463bd6faa6da0752285af83576128598db4dd4aea913e",
     "src/ts/process/historyWindowSelection.ts": "b2ff45aa7e4fd74cb2e10fee2c7e2c623a5539e8b7ad78ca2061a2be08dc279d",
     "src/ts/process/historyWindowIndex.ts": "f91868db9eeadd10a3c911fcfecfb844e03b744eccf3d15f5805bb328fcbe158",
-    "src/ts/process/historyWindowHistory.ts": "c090f7b109ace5581d0100bb2f126358bf8b77e66c8deeef3f8139c0a154871e"
+    "src/ts/process/historyWindowHistory.ts": "c090f7b109ace5581d0100bb2f126358bf8b77e66c8deeef3f8139c0a154871e",
+    "src/ts/process/files/inlays.ts": "9fe767585a480425afff3d5309afdcf99d0b81ab51b3d6775c7a721b5fa6f134",
+    "src/ts/process/files/inlayProviderImage.ts": "5bb3b466ceb25c803c79c863b6ad2d468a86e06889486dbd3f26fb8f97126124",
+    "src/ts/globalApi.svelte.ts": "035a378fac987ad12c9907b57b2f97a11551e0d14b604c42943212813a23437d",
+    "src/ts/process/memory/supaMemory.ts": "6bb15d32e97c79bd61358143453702a058192685337baf32ea8d91bbd7329c5d"
   },
   "node": "v24.12.0",
   "unicode": "16.0",
@@ -37443,8 +37447,8 @@
               "role": "system"
             },
             {
-              "removable": true,
               "content": "[Start a new chat]",
+              "removable": true,
               "memo": "NewChat",
               "role": "system"
             },
@@ -37454,70 +37458,70 @@
               "role": "assistant"
             },
             {
+              "memo": "message-a",
+              "removable": true,
               "content": "First question.",
-              "role": "user",
               "attr": [],
-              "removable": true,
               "thoughts": [],
-              "memo": "message-a"
+              "role": "user"
             },
             {
+              "memo": "message-b",
+              "removable": true,
               "content": "First answer.",
-              "role": "assistant",
               "attr": [],
-              "removable": true,
               "thoughts": [],
-              "memo": "message-b"
+              "role": "assistant"
             },
             {
-              "content": "Second question.",
-              "role": "user",
-              "attr": [],
               "memo": "message-c",
               "thoughts": [],
+              "content": "Second question.",
+              "attr": [],
               "multimodals": [
                 {
-                  "type": "image",
-                  "height": 2048,
                   "base64": "data:image/png;base64,AAAA",
-                  "width": 2048
+                  "width": 2048,
+                  "height": 2048,
+                  "type": "image"
                 },
                 {
-                  "type": "image",
-                  "height": 2048,
                   "base64": "data:image/png;base64,AAAA",
-                  "width": 4096
+                  "width": 4096,
+                  "height": 2048,
+                  "type": "image"
                 },
                 {
-                  "type": "image",
+                  "base64": "data:image/png;base64,AAAA",
+                  "width": 1100,
                   "height": 4096,
+                  "type": "image"
+                },
+                {
                   "base64": "data:image/png;base64,AAAA",
-                  "width": 1100
+                  "type": "image"
                 },
                 {
-                  "type": "image",
-                  "base64": "data:image/png;base64,AAAA"
-                },
-                {
-                  "type": "image",
                   "base64": "data:image/png;base64,AAAA",
-                  "width": 700
+                  "width": 700,
+                  "type": "image"
                 },
                 {
-                  "type": "video",
-                  "height": 400,
                   "base64": "data:video/mp4;base64,AAAA",
-                  "width": 600
+                  "width": 600,
+                  "height": 400,
+                  "type": "video"
                 },
                 {
-                  "type": "audio",
-                  "base64": "data:audio/mp3;base64,AAAA"
+                  "base64": "data:audio/mp3;base64,AAAA",
+                  "type": "audio"
                 },
                 {
-                  "type": "signature",
-                  "base64": "synthetic-signature"
+                  "base64": "synthetic-signature",
+                  "type": "signature"
                 }
-              ]
+              ],
+              "role": "user"
             },
             {
               "content": "Synthetic global note.\n\nSynthetic author note.",
@@ -37772,8 +37776,8 @@
               "role": "system"
             },
             {
-              "removable": true,
               "content": "[Start a new chat]",
+              "removable": true,
               "memo": "NewChat",
               "role": "system"
             },
@@ -37783,70 +37787,70 @@
               "role": "assistant"
             },
             {
+              "memo": "message-a",
+              "removable": true,
               "content": "First question.",
-              "role": "user",
               "attr": [],
-              "removable": true,
               "thoughts": [],
-              "memo": "message-a"
+              "role": "user"
             },
             {
+              "memo": "message-b",
+              "removable": true,
               "content": "First answer.",
-              "role": "assistant",
               "attr": [],
-              "removable": true,
               "thoughts": [],
-              "memo": "message-b"
+              "role": "assistant"
             },
             {
-              "content": "Second question.",
-              "role": "user",
-              "attr": [],
               "memo": "message-c",
               "thoughts": [],
+              "content": "Second question.",
+              "attr": [],
               "multimodals": [
                 {
-                  "type": "image",
-                  "height": 2048,
                   "base64": "data:image/png;base64,AAAA",
-                  "width": 2048
+                  "width": 2048,
+                  "height": 2048,
+                  "type": "image"
                 },
                 {
-                  "type": "image",
-                  "height": 2048,
                   "base64": "data:image/png;base64,AAAA",
-                  "width": 4096
+                  "width": 4096,
+                  "height": 2048,
+                  "type": "image"
                 },
                 {
-                  "type": "image",
+                  "base64": "data:image/png;base64,AAAA",
+                  "width": 1100,
                   "height": 4096,
+                  "type": "image"
+                },
+                {
                   "base64": "data:image/png;base64,AAAA",
-                  "width": 1100
+                  "type": "image"
                 },
                 {
-                  "type": "image",
-                  "base64": "data:image/png;base64,AAAA"
-                },
-                {
-                  "type": "image",
                   "base64": "data:image/png;base64,AAAA",
-                  "width": 700
+                  "width": 700,
+                  "type": "image"
                 },
                 {
-                  "type": "video",
-                  "height": 400,
                   "base64": "data:video/mp4;base64,AAAA",
-                  "width": 600
+                  "width": 600,
+                  "height": 400,
+                  "type": "video"
                 },
                 {
-                  "type": "audio",
-                  "base64": "data:audio/mp3;base64,AAAA"
+                  "base64": "data:audio/mp3;base64,AAAA",
+                  "type": "audio"
                 },
                 {
-                  "type": "signature",
-                  "base64": "synthetic-signature"
+                  "base64": "synthetic-signature",
+                  "type": "signature"
                 }
-              ]
+              ],
+              "role": "user"
             },
             {
               "content": "Synthetic global note.\n\nSynthetic author note.",
@@ -38100,8 +38104,8 @@
               "role": "system"
             },
             {
-              "removable": true,
               "content": "[Start a new chat]",
+              "removable": true,
               "memo": "NewChat",
               "role": "system"
             },
@@ -38111,70 +38115,70 @@
               "role": "assistant"
             },
             {
+              "memo": "message-a",
+              "removable": true,
               "content": "First question.",
-              "role": "user",
               "attr": [],
-              "removable": true,
               "thoughts": [],
-              "memo": "message-a"
+              "role": "user"
             },
             {
+              "memo": "message-b",
+              "removable": true,
               "content": "First answer.",
-              "role": "assistant",
               "attr": [],
-              "removable": true,
               "thoughts": [],
-              "memo": "message-b"
+              "role": "assistant"
             },
             {
-              "content": "Second question.",
-              "role": "user",
-              "attr": [],
               "memo": "message-c",
               "thoughts": [],
+              "content": "Second question.",
+              "attr": [],
               "multimodals": [
                 {
-                  "type": "image",
-                  "height": 2048,
                   "base64": "data:image/png;base64,AAAA",
-                  "width": 2048
+                  "width": 2048,
+                  "height": 2048,
+                  "type": "image"
                 },
                 {
-                  "type": "image",
-                  "height": 2048,
                   "base64": "data:image/png;base64,AAAA",
-                  "width": 4096
+                  "width": 4096,
+                  "height": 2048,
+                  "type": "image"
                 },
                 {
-                  "type": "image",
+                  "base64": "data:image/png;base64,AAAA",
+                  "width": 1100,
                   "height": 4096,
+                  "type": "image"
+                },
+                {
                   "base64": "data:image/png;base64,AAAA",
-                  "width": 1100
+                  "type": "image"
                 },
                 {
-                  "type": "image",
-                  "base64": "data:image/png;base64,AAAA"
-                },
-                {
-                  "type": "image",
                   "base64": "data:image/png;base64,AAAA",
-                  "width": 700
+                  "width": 700,
+                  "type": "image"
                 },
                 {
-                  "type": "video",
-                  "height": 400,
                   "base64": "data:video/mp4;base64,AAAA",
-                  "width": 600
+                  "width": 600,
+                  "height": 400,
+                  "type": "video"
                 },
                 {
-                  "type": "audio",
-                  "base64": "data:audio/mp3;base64,AAAA"
+                  "base64": "data:audio/mp3;base64,AAAA",
+                  "type": "audio"
                 },
                 {
-                  "type": "signature",
-                  "base64": "synthetic-signature"
+                  "base64": "synthetic-signature",
+                  "type": "signature"
                 }
-              ]
+              ],
+              "role": "user"
             },
             {
               "content": "Synthetic global note.\n\nSynthetic author note.",
@@ -38435,8 +38439,8 @@
               "role": "system"
             },
             {
-              "removable": true,
               "content": "[Start a new chat]",
+              "removable": true,
               "memo": "NewChat",
               "role": "system"
             },
@@ -38446,70 +38450,70 @@
               "role": "assistant"
             },
             {
+              "memo": "message-a",
+              "removable": true,
               "content": "First question.",
-              "role": "user",
               "attr": [],
-              "removable": true,
               "thoughts": [],
-              "memo": "message-a"
+              "role": "user"
             },
             {
+              "memo": "message-b",
+              "removable": true,
               "content": "First answer.",
-              "role": "assistant",
               "attr": [],
-              "removable": true,
               "thoughts": [],
-              "memo": "message-b"
+              "role": "assistant"
             },
             {
-              "content": "Second question.",
-              "role": "user",
-              "attr": [],
               "memo": "message-c",
               "thoughts": [],
+              "content": "Second question.",
+              "attr": [],
               "multimodals": [
                 {
-                  "type": "image",
-                  "height": 2048,
                   "base64": "data:image/png;base64,AAAA",
-                  "width": 2048
+                  "width": 2048,
+                  "height": 2048,
+                  "type": "image"
                 },
                 {
-                  "type": "image",
-                  "height": 2048,
                   "base64": "data:image/png;base64,AAAA",
-                  "width": 4096
+                  "width": 4096,
+                  "height": 2048,
+                  "type": "image"
                 },
                 {
-                  "type": "image",
+                  "base64": "data:image/png;base64,AAAA",
+                  "width": 1100,
                   "height": 4096,
+                  "type": "image"
+                },
+                {
                   "base64": "data:image/png;base64,AAAA",
-                  "width": 1100
+                  "type": "image"
                 },
                 {
-                  "type": "image",
-                  "base64": "data:image/png;base64,AAAA"
-                },
-                {
-                  "type": "image",
                   "base64": "data:image/png;base64,AAAA",
-                  "width": 700
+                  "width": 700,
+                  "type": "image"
                 },
                 {
-                  "type": "video",
-                  "height": 400,
                   "base64": "data:video/mp4;base64,AAAA",
-                  "width": 600
+                  "width": 600,
+                  "height": 400,
+                  "type": "video"
                 },
                 {
-                  "type": "audio",
-                  "base64": "data:audio/mp3;base64,AAAA"
+                  "base64": "data:audio/mp3;base64,AAAA",
+                  "type": "audio"
                 },
                 {
-                  "type": "signature",
-                  "base64": "synthetic-signature"
+                  "base64": "synthetic-signature",
+                  "type": "signature"
                 }
-              ]
+              ],
+              "role": "user"
             },
             {
               "content": "Synthetic global note.\n\nSynthetic author note.",
@@ -38764,8 +38768,8 @@
               "role": "system"
             },
             {
-              "removable": true,
               "content": "[Start a new chat]",
+              "removable": true,
               "memo": "NewChat",
               "role": "system"
             },
@@ -38775,70 +38779,70 @@
               "role": "assistant"
             },
             {
+              "memo": "message-a",
+              "removable": true,
               "content": "First question.",
-              "role": "user",
               "attr": [],
-              "removable": true,
               "thoughts": [],
-              "memo": "message-a"
+              "role": "user"
             },
             {
+              "memo": "message-b",
+              "removable": true,
               "content": "First answer.",
-              "role": "assistant",
               "attr": [],
-              "removable": true,
               "thoughts": [],
-              "memo": "message-b"
+              "role": "assistant"
             },
             {
-              "content": "Second question.",
-              "role": "user",
-              "attr": [],
               "memo": "message-c",
               "thoughts": [],
+              "content": "Second question.",
+              "attr": [],
               "multimodals": [
                 {
-                  "type": "image",
-                  "height": 2048,
                   "base64": "data:image/png;base64,AAAA",
-                  "width": 2048
+                  "width": 2048,
+                  "height": 2048,
+                  "type": "image"
                 },
                 {
-                  "type": "image",
-                  "height": 2048,
                   "base64": "data:image/png;base64,AAAA",
-                  "width": 4096
+                  "width": 4096,
+                  "height": 2048,
+                  "type": "image"
                 },
                 {
-                  "type": "image",
+                  "base64": "data:image/png;base64,AAAA",
+                  "width": 1100,
                   "height": 4096,
+                  "type": "image"
+                },
+                {
                   "base64": "data:image/png;base64,AAAA",
-                  "width": 1100
+                  "type": "image"
                 },
                 {
-                  "type": "image",
-                  "base64": "data:image/png;base64,AAAA"
-                },
-                {
-                  "type": "image",
                   "base64": "data:image/png;base64,AAAA",
-                  "width": 700
+                  "width": 700,
+                  "type": "image"
                 },
                 {
-                  "type": "video",
-                  "height": 400,
                   "base64": "data:video/mp4;base64,AAAA",
-                  "width": 600
+                  "width": 600,
+                  "height": 400,
+                  "type": "video"
                 },
                 {
-                  "type": "audio",
-                  "base64": "data:audio/mp3;base64,AAAA"
+                  "base64": "data:audio/mp3;base64,AAAA",
+                  "type": "audio"
                 },
                 {
-                  "type": "signature",
-                  "base64": "synthetic-signature"
+                  "base64": "synthetic-signature",
+                  "type": "signature"
                 }
-              ]
+              ],
+              "role": "user"
             },
             {
               "content": "Synthetic global note.\n\nSynthetic author note.",
@@ -39093,8 +39097,8 @@
               "role": "system"
             },
             {
-              "removable": true,
               "content": "[Start a new chat]",
+              "removable": true,
               "memo": "NewChat",
               "role": "system"
             },
@@ -39104,70 +39108,70 @@
               "role": "assistant"
             },
             {
+              "memo": "message-a",
+              "removable": true,
               "content": "First question.",
-              "role": "user",
               "attr": [],
-              "removable": true,
               "thoughts": [],
-              "memo": "message-a"
+              "role": "user"
             },
             {
+              "memo": "message-b",
+              "removable": true,
               "content": "First answer.",
-              "role": "assistant",
               "attr": [],
-              "removable": true,
               "thoughts": [],
-              "memo": "message-b"
+              "role": "assistant"
             },
             {
-              "content": "Second question.",
-              "role": "user",
-              "attr": [],
               "memo": "message-c",
               "thoughts": [],
+              "content": "Second question.",
+              "attr": [],
               "multimodals": [
                 {
-                  "type": "image",
-                  "height": 2048,
                   "base64": "data:image/png;base64,AAAA",
-                  "width": 2048
+                  "width": 2048,
+                  "height": 2048,
+                  "type": "image"
                 },
                 {
-                  "type": "image",
-                  "height": 2048,
                   "base64": "data:image/png;base64,AAAA",
-                  "width": 4096
+                  "width": 4096,
+                  "height": 2048,
+                  "type": "image"
                 },
                 {
-                  "type": "image",
+                  "base64": "data:image/png;base64,AAAA",
+                  "width": 1100,
                   "height": 4096,
+                  "type": "image"
+                },
+                {
                   "base64": "data:image/png;base64,AAAA",
-                  "width": 1100
+                  "type": "image"
                 },
                 {
-                  "type": "image",
-                  "base64": "data:image/png;base64,AAAA"
-                },
-                {
-                  "type": "image",
                   "base64": "data:image/png;base64,AAAA",
-                  "width": 700
+                  "width": 700,
+                  "type": "image"
                 },
                 {
-                  "type": "video",
-                  "height": 400,
                   "base64": "data:video/mp4;base64,AAAA",
-                  "width": 600
+                  "width": 600,
+                  "height": 400,
+                  "type": "video"
                 },
                 {
-                  "type": "audio",
-                  "base64": "data:audio/mp3;base64,AAAA"
+                  "base64": "data:audio/mp3;base64,AAAA",
+                  "type": "audio"
                 },
                 {
-                  "type": "signature",
-                  "base64": "synthetic-signature"
+                  "base64": "synthetic-signature",
+                  "type": "signature"
                 }
-              ]
+              ],
+              "role": "user"
             },
             {
               "content": "Synthetic global note.\n\nSynthetic author note.",
@@ -39420,43 +39424,43 @@
         "request": {
           "prompt_chat": [
             {
-              "content": "Synthetic main.\n\nSynthetic description.\n\nSynthetic persona.",
-              "role": "system"
+              "role": "system",
+              "content": "Synthetic main.\n\nSynthetic description.\n\nSynthetic persona."
             },
             {
+              "thoughts": [],
+              "content": "",
+              "role": "user",
               "multimodals": [
                 {
                   "height": 2048,
+                  "type": "image",
                   "base64": "data:image/png;base64,AAAA",
-                  "width": 4096,
-                  "type": "image"
+                  "width": 4096
                 }
               ],
               "removable": true,
-              "role": "user",
-              "memo": "message-a",
-              "thoughts": [],
-              "content": "",
-              "attr": []
+              "attr": [],
+              "memo": "message-a"
             },
             {
-              "removable": true,
-              "role": "assistant",
-              "memo": "message-b",
               "thoughts": [],
               "content": "First answer.",
-              "attr": []
+              "role": "assistant",
+              "removable": true,
+              "attr": [],
+              "memo": "message-b"
             },
             {
-              "role": "user",
-              "memo": "message-c",
               "thoughts": [],
               "content": "Second question.",
-              "attr": []
+              "role": "user",
+              "attr": [],
+              "memo": "message-c"
             },
             {
-              "content": "Synthetic global note.\n\nSynthetic author note.",
-              "role": "system"
+              "role": "system",
+              "content": "Synthetic global note.\n\nSynthetic author note."
             }
           ],
           "max_tokens": null
@@ -39775,6 +39779,2828 @@
             8
           ]
         ]
+      }
+    },
+    {
+      "id": "inlay-roles",
+      "result": {
+        "database": {
+          "preset": {
+            "id": "preset-a",
+            "name": "Synthetic preset",
+            "aiModel": "gpt4o",
+            "currentPluginProvider": "synthetic-provider",
+            "mainPrompt": "Synthetic main.",
+            "jailbreak": "Synthetic jailbreak.",
+            "globalNote": "Synthetic global note.",
+            "maxContext": 4000,
+            "maxResponse": 64,
+            "promptTemplate": null,
+            "promptPreprocess": false,
+            "formatingOrder": [
+              "main",
+              "description",
+              "personaPrompt",
+              "chats",
+              "lastChat",
+              "jailbreak",
+              "lorebook",
+              "globalNote",
+              "authorNote"
+            ],
+            "localNetworkMode": false,
+            "localNetworkTimeoutSec": 600
+          },
+          "character": {
+            "type": "character",
+            "chaId": "character",
+            "name": "Synthetic character",
+            "chatPage": 0,
+            "desc": "Synthetic description.",
+            "firstMessage": "Synthetic greeting.",
+            "alternateGreetings": [
+              "Alternate greeting."
+            ],
+            "bias": [],
+            "globalLore": [],
+            "customscript": [],
+            "triggerscript": [],
+            "newGenData": {},
+            "sdData": [
+              [
+                "always",
+                "solo, 1girl"
+              ],
+              [
+                "negative",
+                ""
+              ],
+              [
+                "|character's appearance",
+                ""
+              ],
+              [
+                "current situation",
+                ""
+              ],
+              [
+                "$character's pose",
+                ""
+              ],
+              [
+                "$character's emotion",
+                ""
+              ],
+              [
+                "current location",
+                ""
+              ]
+            ],
+            "utilityBot": false,
+            "exampleMessage": "",
+            "creatorNotes": "",
+            "systemPrompt": "",
+            "tags": [],
+            "creator": "",
+            "characterVersion": "",
+            "personality": "",
+            "scenario": "",
+            "firstMsgIndex": -1,
+            "additionalData": {
+              "tag": [],
+              "creator": "",
+              "character_version": ""
+            },
+            "voicevoxConfig": {
+              "SPEED_SCALE": 1,
+              "PITCH_SCALE": 0,
+              "INTONATION_SCALE": 1,
+              "VOLUME_SCALE": 1
+            },
+            "additionalText": "",
+            "depth_prompt": {
+              "depth": 0,
+              "prompt": ""
+            },
+            "hfTTS": {
+              "model": "",
+              "language": "en"
+            },
+            "backgroundHTML": "",
+            "backgroundCSS": "",
+            "creation_date": 1767225600000,
+            "viewScreen": "none",
+            "emotionImages": [],
+            "ttsMode": "",
+            "lastInteraction": 1767225600000
+          },
+          "conversation": {
+            "id": "conversation",
+            "name": "Synthetic conversation",
+            "note": "Synthetic author note.",
+            "fmIndex": -1,
+            "localLore": [],
+            "isStreaming": false,
+            "message": [
+              {
+                "role": "user",
+                "data": "First {{inlay::ab}} second {{inlayed::ab}} third {{inlayeddata::ab}}",
+                "chatId": "inlay-0"
+              },
+              {
+                "role": "char",
+                "data": "{{inlay::ab}}{{inlayed::ab}}{{inlayeddata::ab}} ab cd ab",
+                "chatId": "inlay-1"
+              },
+              {
+                "role": "char",
+                "data": "Signed {{inlayeddata::sig}}",
+                "chatId": "inlay-2"
+              },
+              {
+                "role": "user",
+                "data": "Missing {{inlay::na}} wrong kind {{inlay::assets/icon.png}} across {{inlay::a\nb}}.",
+                "chatId": "inlay-3"
+              }
+            ]
+          },
+          "rootChanges": {
+            "set": {
+              "gptVisionQuality": "high",
+              "aiModel": "gpt4o"
+            },
+            "removed": []
+          }
+        },
+        "sent": true,
+        "request": {
+          "prompt_chat": [
+            {
+              "role": "system",
+              "content": "Synthetic main.\n\nSynthetic description.\n\nSynthetic persona."
+            },
+            {
+              "role": "system",
+              "content": "[Start a new chat]",
+              "memo": "NewChat",
+              "removable": true
+            },
+            {
+              "role": "assistant",
+              "content": "Synthetic greeting.",
+              "removable": true
+            },
+            {
+              "role": "user",
+              "content": "First  second  third",
+              "memo": "inlay-0",
+              "attr": [],
+              "multimodals": [
+                {
+                  "type": "image",
+                  "base64": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+                  "width": 1,
+                  "height": 1
+                },
+                {
+                  "type": "image",
+                  "base64": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+                  "width": 1,
+                  "height": 1
+                },
+                {
+                  "type": "image",
+                  "base64": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+                  "width": 1,
+                  "height": 1
+                }
+              ],
+              "thoughts": [],
+              "removable": true
+            },
+            {
+              "role": "assistant",
+              "content": "cd ab",
+              "memo": "inlay-1",
+              "attr": [],
+              "multimodals": [
+                {
+                  "type": "image",
+                  "base64": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+                  "width": 1,
+                  "height": 1
+                }
+              ],
+              "thoughts": [],
+              "removable": true
+            },
+            {
+              "role": "assistant",
+              "content": "Signed",
+              "memo": "inlay-2",
+              "attr": [],
+              "multimodals": [
+                {
+                  "type": "signature",
+                  "base64": "{\"value\":\"synthetic\"}"
+                }
+              ],
+              "thoughts": [],
+              "removable": true
+            },
+            {
+              "role": "user",
+              "content": "Missing  wrong kind  across {{inlay::a\nb}}.",
+              "memo": "inlay-3",
+              "attr": [],
+              "thoughts": []
+            },
+            {
+              "role": "system",
+              "content": "Synthetic global note.\n\nSynthetic author note."
+            }
+          ],
+          "max_tokens": null
+        },
+        "biases": [],
+        "generation": {
+          "inputTokens": 547,
+          "outputTokens": 64,
+          "maxContext": 4000
+        },
+        "lastMemory": "NewChat",
+        "scriptstate": null,
+        "rewritten": null,
+        "flushError": null,
+        "errors": [],
+        "host": [
+          {
+            "kind": "inlay",
+            "key": "ab",
+            "answer": {
+              "type": "image",
+              "data": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+              "width": 1,
+              "height": 1
+            }
+          },
+          {
+            "kind": "inlay",
+            "key": "ab",
+            "answer": {
+              "type": "image",
+              "data": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+              "width": 1,
+              "height": 1
+            }
+          },
+          {
+            "kind": "inlay",
+            "key": "ab",
+            "answer": {
+              "type": "image",
+              "data": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+              "width": 1,
+              "height": 1
+            }
+          },
+          {
+            "kind": "inlay",
+            "key": "ab",
+            "answer": {
+              "type": "image",
+              "data": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+              "width": 1,
+              "height": 1
+            }
+          },
+          {
+            "kind": "inlay",
+            "key": "sig",
+            "answer": {
+              "type": "signature",
+              "data": "{\"value\":\"synthetic\"}"
+            }
+          },
+          {
+            "kind": "inlay",
+            "key": "na",
+            "answer": {
+              "type": "missing"
+            }
+          },
+          {
+            "kind": "inlay",
+            "key": "assets/icon.png",
+            "answer": {
+              "type": "missing"
+            }
+          }
+        ],
+        "tokens": [
+          [
+            "Synthetic main.",
+            3
+          ],
+          [
+            "Synthetic global note.",
+            4
+          ],
+          [
+            "Synthetic author note.",
+            4
+          ],
+          [
+            "Synthetic description.",
+            3
+          ],
+          [
+            "Synthetic persona.",
+            3
+          ],
+          [
+            "Synthetic greeting.",
+            3
+          ],
+          [
+            "First  second  third ",
+            6
+          ],
+          [
+            "  cd ab",
+            3
+          ],
+          [
+            "Signed ",
+            2
+          ],
+          [
+            "Missing  wrong kind  across {{inlay::a\nb}}.",
+            15
+          ],
+          [
+            "Synthetic main.\n\nSynthetic description.\n\nSynthetic persona.",
+            9
+          ],
+          [
+            "[Start a new chat]",
+            6
+          ],
+          [
+            "First  second  third",
+            5
+          ],
+          [
+            "cd ab",
+            2
+          ],
+          [
+            "Signed",
+            1
+          ],
+          [
+            "Synthetic global note.\n\nSynthetic author note.",
+            8
+          ],
+          [
+            "Synthetic response.",
+            3
+          ]
+        ],
+        "imageInput": true
+      }
+    },
+    {
+      "id": "inlay-nested-id",
+      "result": {
+        "database": {
+          "preset": {
+            "id": "preset-a",
+            "name": "Synthetic preset",
+            "aiModel": "gpt4o",
+            "currentPluginProvider": "synthetic-provider",
+            "mainPrompt": "Synthetic main.",
+            "jailbreak": "Synthetic jailbreak.",
+            "globalNote": "Synthetic global note.",
+            "maxContext": 4000,
+            "maxResponse": 64,
+            "promptTemplate": null,
+            "promptPreprocess": false,
+            "formatingOrder": [
+              "main",
+              "description",
+              "personaPrompt",
+              "chats",
+              "lastChat",
+              "jailbreak",
+              "lorebook",
+              "globalNote",
+              "authorNote"
+            ],
+            "localNetworkMode": false,
+            "localNetworkTimeoutSec": 600
+          },
+          "character": {
+            "type": "character",
+            "chaId": "character",
+            "name": "Synthetic character",
+            "chatPage": 0,
+            "desc": "Synthetic description.",
+            "firstMessage": "Synthetic greeting.",
+            "alternateGreetings": [
+              "Alternate greeting."
+            ],
+            "bias": [],
+            "globalLore": [],
+            "customscript": [],
+            "triggerscript": [],
+            "newGenData": {},
+            "sdData": [
+              [
+                "always",
+                "solo, 1girl"
+              ],
+              [
+                "negative",
+                ""
+              ],
+              [
+                "|character's appearance",
+                ""
+              ],
+              [
+                "current situation",
+                ""
+              ],
+              [
+                "$character's pose",
+                ""
+              ],
+              [
+                "$character's emotion",
+                ""
+              ],
+              [
+                "current location",
+                ""
+              ]
+            ],
+            "utilityBot": false,
+            "exampleMessage": "",
+            "creatorNotes": "",
+            "systemPrompt": "",
+            "tags": [],
+            "creator": "",
+            "characterVersion": "",
+            "personality": "",
+            "scenario": "",
+            "firstMsgIndex": -1,
+            "additionalData": {
+              "tag": [],
+              "creator": "",
+              "character_version": ""
+            },
+            "voicevoxConfig": {
+              "SPEED_SCALE": 1,
+              "PITCH_SCALE": 0,
+              "INTONATION_SCALE": 1,
+              "VOLUME_SCALE": 1
+            },
+            "additionalText": "",
+            "depth_prompt": {
+              "depth": 0,
+              "prompt": ""
+            },
+            "hfTTS": {
+              "model": "",
+              "language": "en"
+            },
+            "backgroundHTML": "",
+            "backgroundCSS": "",
+            "creation_date": 1767225600000,
+            "viewScreen": "none",
+            "emotionImages": [],
+            "ttsMode": "",
+            "lastInteraction": 1767225600000
+          },
+          "conversation": {
+            "id": "conversation",
+            "name": "Synthetic conversation",
+            "note": "Synthetic author note.",
+            "fmIndex": -1,
+            "localLore": [],
+            "isStreaming": false,
+            "message": [
+              {
+                "role": "user",
+                "data": "Nested [marker].",
+                "chatId": "inlay-0"
+              }
+            ]
+          },
+          "rootChanges": {
+            "set": {
+              "gptVisionQuality": "high",
+              "aiModel": "gpt4o"
+            },
+            "removed": []
+          }
+        },
+        "sent": true,
+        "request": {
+          "prompt_chat": [
+            {
+              "role": "system",
+              "content": "Synthetic main.\n\nSynthetic description.\n\nSynthetic persona."
+            },
+            {
+              "role": "system",
+              "content": "[Start a new chat]",
+              "memo": "NewChat",
+              "removable": true
+            },
+            {
+              "role": "assistant",
+              "content": "Synthetic greeting.",
+              "removable": true
+            },
+            {
+              "role": "user",
+              "content": "Nested .",
+              "memo": "inlay-0",
+              "attr": [],
+              "multimodals": [
+                {
+                  "type": "image",
+                  "base64": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+                  "width": 1,
+                  "height": 1
+                }
+              ],
+              "thoughts": []
+            },
+            {
+              "role": "system",
+              "content": "Synthetic global note.\n\nSynthetic author note."
+            }
+          ],
+          "max_tokens": null
+        },
+        "biases": [],
+        "generation": {
+          "inputTokens": 145,
+          "outputTokens": 64,
+          "maxContext": 4000
+        },
+        "lastMemory": "NewChat",
+        "scriptstate": null,
+        "rewritten": null,
+        "flushError": null,
+        "errors": [],
+        "host": [
+          {
+            "kind": "editprocess",
+            "input": "Synthetic greeting.",
+            "output": "Synthetic greeting."
+          },
+          {
+            "kind": "editprocess",
+            "input": "Nested [marker].",
+            "output": "Nested {{inlayed::{{inlay::k}}."
+          },
+          {
+            "kind": "inlay",
+            "key": "k",
+            "answer": {
+              "type": "image",
+              "data": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+              "width": 1,
+              "height": 1
+            }
+          }
+        ],
+        "tokens": [
+          [
+            "Synthetic main.",
+            3
+          ],
+          [
+            "Synthetic global note.",
+            4
+          ],
+          [
+            "Synthetic author note.",
+            4
+          ],
+          [
+            "Synthetic description.",
+            3
+          ],
+          [
+            "Synthetic persona.",
+            3
+          ],
+          [
+            "Synthetic greeting.",
+            3
+          ],
+          [
+            "Nested .",
+            2
+          ],
+          [
+            "Synthetic main.\n\nSynthetic description.\n\nSynthetic persona.",
+            9
+          ],
+          [
+            "[Start a new chat]",
+            6
+          ],
+          [
+            "Synthetic global note.\n\nSynthetic author note.",
+            8
+          ],
+          [
+            "Synthetic response.",
+            3
+          ]
+        ],
+        "imageInput": true
+      }
+    },
+    {
+      "id": "inlay-media-order",
+      "result": {
+        "database": {
+          "preset": {
+            "id": "preset-a",
+            "name": "Synthetic preset",
+            "aiModel": "gpt4o",
+            "currentPluginProvider": "synthetic-provider",
+            "mainPrompt": "Synthetic main.",
+            "jailbreak": "Synthetic jailbreak.",
+            "globalNote": "Synthetic global note.",
+            "maxContext": 4000,
+            "maxResponse": 64,
+            "promptTemplate": null,
+            "promptPreprocess": false,
+            "formatingOrder": [
+              "main",
+              "description",
+              "personaPrompt",
+              "chats",
+              "lastChat",
+              "jailbreak",
+              "lorebook",
+              "globalNote",
+              "authorNote"
+            ],
+            "localNetworkMode": false,
+            "localNetworkTimeoutSec": 600
+          },
+          "character": {
+            "type": "character",
+            "chaId": "character",
+            "name": "Synthetic character",
+            "chatPage": 0,
+            "desc": "Synthetic description.",
+            "firstMessage": "Synthetic greeting.",
+            "alternateGreetings": [
+              "Alternate greeting."
+            ],
+            "bias": [],
+            "globalLore": [],
+            "customscript": [],
+            "triggerscript": [],
+            "newGenData": {},
+            "sdData": [
+              [
+                "always",
+                "solo, 1girl"
+              ],
+              [
+                "negative",
+                ""
+              ],
+              [
+                "|character's appearance",
+                ""
+              ],
+              [
+                "current situation",
+                ""
+              ],
+              [
+                "$character's pose",
+                ""
+              ],
+              [
+                "$character's emotion",
+                ""
+              ],
+              [
+                "current location",
+                ""
+              ]
+            ],
+            "utilityBot": false,
+            "exampleMessage": "",
+            "creatorNotes": "",
+            "systemPrompt": "",
+            "tags": [],
+            "creator": "",
+            "characterVersion": "",
+            "personality": "",
+            "scenario": "",
+            "firstMsgIndex": -1,
+            "additionalData": {
+              "tag": [],
+              "creator": "",
+              "character_version": ""
+            },
+            "voicevoxConfig": {
+              "SPEED_SCALE": 1,
+              "PITCH_SCALE": 0,
+              "INTONATION_SCALE": 1,
+              "VOLUME_SCALE": 1
+            },
+            "additionalText": "",
+            "depth_prompt": {
+              "depth": 0,
+              "prompt": ""
+            },
+            "hfTTS": {
+              "model": "",
+              "language": "en"
+            },
+            "backgroundHTML": "",
+            "backgroundCSS": "",
+            "creation_date": 1767225600000,
+            "viewScreen": "none",
+            "emotionImages": [],
+            "ttsMode": "",
+            "lastInteraction": 1767225600000
+          },
+          "conversation": {
+            "id": "conversation",
+            "name": "Synthetic conversation",
+            "note": "Synthetic author note.",
+            "fmIndex": -1,
+            "localLore": [],
+            "isStreaming": false,
+            "message": [
+              {
+                "role": "user",
+                "data": "{{inlay::v}}{{inlay::ab}}",
+                "chatId": "inlay-0"
+              },
+              {
+                "role": "user",
+                "data": "{{inlay::ab}}{{inlay::v}}",
+                "chatId": "inlay-1"
+              },
+              {
+                "role": "user",
+                "data": "{{inlay::v}}{{inlay::v2}}",
+                "chatId": "inlay-2"
+              },
+              {
+                "role": "user",
+                "data": "{{inlay::sig}}{{inlay::a}}",
+                "chatId": "inlay-3"
+              },
+              {
+                "role": "user",
+                "data": "{{inlay::a}}{{inlay::sig}}",
+                "chatId": "inlay-4"
+              }
+            ]
+          },
+          "rootChanges": {
+            "set": {
+              "gptVisionQuality": "high",
+              "aiModel": "gpt4o"
+            },
+            "removed": []
+          }
+        },
+        "sent": true,
+        "request": {
+          "prompt_chat": [
+            {
+              "role": "system",
+              "content": "Synthetic main.\n\nSynthetic description.\n\nSynthetic persona."
+            },
+            {
+              "role": "system",
+              "content": "[Start a new chat]",
+              "memo": "NewChat",
+              "removable": true
+            },
+            {
+              "role": "assistant",
+              "content": "Synthetic greeting.",
+              "removable": true
+            },
+            {
+              "role": "user",
+              "content": "",
+              "memo": "inlay-0",
+              "attr": [],
+              "multimodals": [
+                {
+                  "type": "video",
+                  "base64": "data:video/mp4;base64,dg=="
+                },
+                {
+                  "type": "image",
+                  "base64": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+                  "width": 1,
+                  "height": 1
+                }
+              ],
+              "thoughts": [],
+              "removable": true
+            },
+            {
+              "role": "user",
+              "content": "",
+              "memo": "inlay-1",
+              "attr": [],
+              "multimodals": [
+                {
+                  "type": "image",
+                  "base64": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+                  "width": 1,
+                  "height": 1
+                }
+              ],
+              "thoughts": [],
+              "removable": true
+            },
+            {
+              "role": "user",
+              "content": "",
+              "memo": "inlay-2",
+              "attr": [],
+              "multimodals": [
+                {
+                  "type": "video",
+                  "base64": "data:video/mp4;base64,dg=="
+                }
+              ],
+              "thoughts": [],
+              "removable": true
+            },
+            {
+              "role": "user",
+              "content": "",
+              "memo": "inlay-3",
+              "attr": [],
+              "multimodals": [
+                {
+                  "type": "signature",
+                  "base64": "{\"value\":\"synthetic\"}"
+                }
+              ],
+              "thoughts": [],
+              "removable": true
+            },
+            {
+              "role": "user",
+              "content": "",
+              "memo": "inlay-4",
+              "attr": [],
+              "multimodals": [
+                {
+                  "type": "audio",
+                  "base64": "data:audio/mpeg;base64,YQ=="
+                },
+                {
+                  "type": "signature",
+                  "base64": "{\"value\":\"synthetic\"}"
+                }
+              ],
+              "thoughts": []
+            },
+            {
+              "role": "system",
+              "content": "Synthetic global note.\n\nSynthetic author note."
+            }
+          ],
+          "max_tokens": null
+        },
+        "biases": [],
+        "generation": {
+          "inputTokens": 705,
+          "outputTokens": 64,
+          "maxContext": 4000
+        },
+        "lastMemory": "NewChat",
+        "scriptstate": null,
+        "rewritten": null,
+        "flushError": null,
+        "errors": [],
+        "host": [
+          {
+            "kind": "inlay",
+            "key": "v",
+            "answer": {
+              "type": "video",
+              "data": "data:video/mp4;base64,dg=="
+            }
+          },
+          {
+            "kind": "inlay",
+            "key": "ab",
+            "answer": {
+              "type": "image",
+              "data": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+              "width": 1,
+              "height": 1
+            }
+          },
+          {
+            "kind": "inlay",
+            "key": "ab",
+            "answer": {
+              "type": "image",
+              "data": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+              "width": 1,
+              "height": 1
+            }
+          },
+          {
+            "kind": "inlay",
+            "key": "v",
+            "answer": {
+              "type": "video",
+              "data": "data:video/mp4;base64,dg=="
+            }
+          },
+          {
+            "kind": "inlay",
+            "key": "v",
+            "answer": {
+              "type": "video",
+              "data": "data:video/mp4;base64,dg=="
+            }
+          },
+          {
+            "kind": "inlay",
+            "key": "v2",
+            "answer": {
+              "type": "video",
+              "data": "data:video/mp4;base64,djI="
+            }
+          },
+          {
+            "kind": "inlay",
+            "key": "sig",
+            "answer": {
+              "type": "signature",
+              "data": "{\"value\":\"synthetic\"}"
+            }
+          },
+          {
+            "kind": "inlay",
+            "key": "a",
+            "answer": {
+              "type": "audio",
+              "data": "data:audio/mpeg;base64,YQ=="
+            }
+          },
+          {
+            "kind": "inlay",
+            "key": "a",
+            "answer": {
+              "type": "audio",
+              "data": "data:audio/mpeg;base64,YQ=="
+            }
+          },
+          {
+            "kind": "inlay",
+            "key": "sig",
+            "answer": {
+              "type": "signature",
+              "data": "{\"value\":\"synthetic\"}"
+            }
+          }
+        ],
+        "tokens": [
+          [
+            "Synthetic main.",
+            3
+          ],
+          [
+            "Synthetic global note.",
+            4
+          ],
+          [
+            "Synthetic author note.",
+            4
+          ],
+          [
+            "Synthetic description.",
+            3
+          ],
+          [
+            "Synthetic persona.",
+            3
+          ],
+          [
+            "Synthetic greeting.",
+            3
+          ],
+          [
+            "",
+            0
+          ],
+          [
+            "Synthetic main.\n\nSynthetic description.\n\nSynthetic persona.",
+            9
+          ],
+          [
+            "[Start a new chat]",
+            6
+          ],
+          [
+            "Synthetic global note.\n\nSynthetic author note.",
+            8
+          ],
+          [
+            "Synthetic response.",
+            3
+          ]
+        ],
+        "imageInput": true
+      }
+    },
+    {
+      "id": "inlay-captions",
+      "result": {
+        "database": {
+          "preset": {
+            "id": "preset-a",
+            "name": "Synthetic preset",
+            "aiModel": "reverse_proxy",
+            "currentPluginProvider": "synthetic-provider",
+            "mainPrompt": "Synthetic main.",
+            "jailbreak": "Synthetic jailbreak.",
+            "globalNote": "Synthetic global note.",
+            "maxContext": 4000,
+            "maxResponse": 64,
+            "promptTemplate": null,
+            "promptPreprocess": false,
+            "formatingOrder": [
+              "main",
+              "description",
+              "personaPrompt",
+              "chats",
+              "lastChat",
+              "jailbreak",
+              "lorebook",
+              "globalNote",
+              "authorNote"
+            ],
+            "forceReplaceUrl": "http://synthetic-proxy.invalid/v1/chat/completions",
+            "proxyKey": "synthetic-key",
+            "customProxyRequestModel": "synthetic-model",
+            "localNetworkMode": false,
+            "localNetworkTimeoutSec": 600
+          },
+          "character": {
+            "type": "character",
+            "chaId": "character",
+            "name": "Synthetic character",
+            "chatPage": 0,
+            "desc": "Synthetic description.",
+            "firstMessage": "Synthetic greeting.",
+            "alternateGreetings": [
+              "Alternate greeting."
+            ],
+            "bias": [],
+            "globalLore": [],
+            "customscript": [],
+            "triggerscript": [],
+            "newGenData": {},
+            "sdData": [
+              [
+                "always",
+                "solo, 1girl"
+              ],
+              [
+                "negative",
+                ""
+              ],
+              [
+                "|character's appearance",
+                ""
+              ],
+              [
+                "current situation",
+                ""
+              ],
+              [
+                "$character's pose",
+                ""
+              ],
+              [
+                "$character's emotion",
+                ""
+              ],
+              [
+                "current location",
+                ""
+              ]
+            ],
+            "utilityBot": false,
+            "exampleMessage": "",
+            "creatorNotes": "",
+            "systemPrompt": "",
+            "tags": [],
+            "creator": "",
+            "characterVersion": "",
+            "personality": "",
+            "scenario": "",
+            "firstMsgIndex": -1,
+            "additionalData": {
+              "tag": [],
+              "creator": "",
+              "character_version": ""
+            },
+            "voicevoxConfig": {
+              "SPEED_SCALE": 1,
+              "PITCH_SCALE": 0,
+              "INTONATION_SCALE": 1,
+              "VOLUME_SCALE": 1
+            },
+            "additionalText": "",
+            "depth_prompt": {
+              "depth": 0,
+              "prompt": ""
+            },
+            "hfTTS": {
+              "model": "",
+              "language": "en"
+            },
+            "backgroundHTML": "",
+            "backgroundCSS": "",
+            "creation_date": 1767225600000,
+            "viewScreen": "none",
+            "emotionImages": [],
+            "ttsMode": "",
+            "lastInteraction": 1767225600000
+          },
+          "conversation": {
+            "id": "conversation",
+            "name": "Synthetic conversation",
+            "note": "Synthetic author note.",
+            "fmIndex": -1,
+            "localLore": [],
+            "isStreaming": false,
+            "message": [
+              {
+                "role": "char",
+                "data": "Caption {{inlayeddata::ab}}",
+                "chatId": "inlay-0"
+              },
+              {
+                "role": "user",
+                "data": "Before {{inlay::ab}} and {{inlay::k}} then {{inlay::v}}.",
+                "chatId": "inlay-1"
+              }
+            ]
+          },
+          "rootChanges": {
+            "set": {
+              "gptVisionQuality": "high",
+              "aiModel": "reverse_proxy",
+              "forceReplaceUrl": "http://synthetic-proxy.invalid/v1/chat/completions",
+              "proxyKey": "synthetic-key",
+              "customProxyRequestModel": "synthetic-model"
+            },
+            "removed": []
+          }
+        },
+        "sent": true,
+        "request": {
+          "prompt_chat": [
+            {
+              "role": "system",
+              "content": "Synthetic main.\n\nSynthetic description.\n\nSynthetic persona."
+            },
+            {
+              "role": "system",
+              "content": "[Start a new chat]",
+              "memo": "NewChat",
+              "removable": true
+            },
+            {
+              "role": "assistant",
+              "content": "Synthetic greeting.",
+              "removable": true
+            },
+            {
+              "role": "assistant",
+              "content": "Caption [caption-1]",
+              "memo": "inlay-0",
+              "attr": [],
+              "thoughts": [],
+              "removable": true
+            },
+            {
+              "role": "user",
+              "content": "Before  and  then .[caption-2][caption-3]",
+              "memo": "inlay-1",
+              "attr": [],
+              "multimodals": [
+                {
+                  "type": "video",
+                  "base64": "data:video/mp4;base64,dg=="
+                }
+              ],
+              "thoughts": []
+            },
+            {
+              "role": "system",
+              "content": "Synthetic global note.\n\nSynthetic author note."
+            }
+          ],
+          "max_tokens": null
+        },
+        "biases": [],
+        "generation": {
+          "inputTokens": 68,
+          "outputTokens": 64,
+          "maxContext": 4000
+        },
+        "lastMemory": "NewChat",
+        "scriptstate": null,
+        "rewritten": null,
+        "flushError": null,
+        "errors": [],
+        "host": [
+          {
+            "kind": "inlay",
+            "key": "ab",
+            "answer": {
+              "type": "caption",
+              "data": "caption-1"
+            }
+          },
+          {
+            "kind": "inlay",
+            "key": "ab",
+            "answer": {
+              "type": "caption",
+              "data": "caption-2"
+            }
+          },
+          {
+            "kind": "inlay",
+            "key": "k",
+            "answer": {
+              "type": "caption",
+              "data": "caption-3"
+            }
+          },
+          {
+            "kind": "inlay",
+            "key": "v",
+            "answer": {
+              "type": "video",
+              "data": "data:video/mp4;base64,dg=="
+            }
+          }
+        ],
+        "tokens": [
+          [
+            "Synthetic main.",
+            3
+          ],
+          [
+            "Synthetic global note.",
+            4
+          ],
+          [
+            "Synthetic author note.",
+            4
+          ],
+          [
+            "Synthetic description.",
+            3
+          ],
+          [
+            "Synthetic persona.",
+            3
+          ],
+          [
+            "Synthetic greeting.",
+            3
+          ],
+          [
+            "Caption [caption-1]",
+            6
+          ],
+          [
+            "Before  and  then .[caption-2][caption-3]",
+            15
+          ],
+          [
+            "Synthetic main.\n\nSynthetic description.\n\nSynthetic persona.",
+            9
+          ],
+          [
+            "[Start a new chat]",
+            6
+          ],
+          [
+            "Synthetic global note.\n\nSynthetic author note.",
+            8
+          ],
+          [
+            "Synthetic response.",
+            3
+          ]
+        ],
+        "imageInput": false
+      }
+    },
+    {
+      "id": "inlay-assets",
+      "result": {
+        "database": {
+          "preset": {
+            "id": "preset-a",
+            "name": "Synthetic preset",
+            "aiModel": "gpt4o",
+            "currentPluginProvider": "synthetic-provider",
+            "mainPrompt": "Synthetic main.",
+            "jailbreak": "Synthetic jailbreak.",
+            "globalNote": "Synthetic global note.",
+            "maxContext": 4000,
+            "maxResponse": 64,
+            "promptTemplate": null,
+            "promptPreprocess": false,
+            "formatingOrder": [
+              "main",
+              "description",
+              "personaPrompt",
+              "chats",
+              "lastChat",
+              "jailbreak",
+              "lorebook",
+              "globalNote",
+              "authorNote"
+            ],
+            "localNetworkMode": false,
+            "localNetworkTimeoutSec": 600
+          },
+          "character": {
+            "type": "character",
+            "chaId": "character",
+            "name": "Synthetic character",
+            "chatPage": 0,
+            "desc": "Synthetic description.",
+            "firstMessage": "Synthetic greeting.",
+            "alternateGreetings": [
+              "Alternate greeting."
+            ],
+            "bias": [],
+            "globalLore": [],
+            "customscript": [],
+            "triggerscript": [],
+            "newGenData": {},
+            "image": "assets/icon.png",
+            "additionalAssets": [
+              [
+                "pic",
+                "assets/pic.png",
+                "png"
+              ],
+              [
+                "line\nbreak",
+                "assets/lines.png",
+                "png"
+              ]
+            ],
+            "sdData": [
+              [
+                "always",
+                "solo, 1girl"
+              ],
+              [
+                "negative",
+                ""
+              ],
+              [
+                "|character's appearance",
+                ""
+              ],
+              [
+                "current situation",
+                ""
+              ],
+              [
+                "$character's pose",
+                ""
+              ],
+              [
+                "$character's emotion",
+                ""
+              ],
+              [
+                "current location",
+                ""
+              ]
+            ],
+            "utilityBot": false,
+            "exampleMessage": "",
+            "creatorNotes": "",
+            "systemPrompt": "",
+            "tags": [],
+            "creator": "",
+            "characterVersion": "",
+            "personality": "",
+            "scenario": "",
+            "firstMsgIndex": -1,
+            "additionalData": {
+              "tag": [],
+              "creator": "",
+              "character_version": ""
+            },
+            "voicevoxConfig": {
+              "SPEED_SCALE": 1,
+              "PITCH_SCALE": 0,
+              "INTONATION_SCALE": 1,
+              "VOLUME_SCALE": 1
+            },
+            "additionalText": "",
+            "depth_prompt": {
+              "depth": 0,
+              "prompt": ""
+            },
+            "hfTTS": {
+              "model": "",
+              "language": "en"
+            },
+            "backgroundHTML": "",
+            "backgroundCSS": "",
+            "creation_date": 1767225600000,
+            "viewScreen": "none",
+            "emotionImages": [],
+            "ttsMode": "",
+            "lastInteraction": 1767225600000
+          },
+          "conversation": {
+            "id": "conversation",
+            "name": "Synthetic conversation",
+            "note": "Synthetic author note.",
+            "fmIndex": -1,
+            "localLore": [],
+            "isStreaming": false,
+            "message": [
+              {
+                "role": "user",
+                "data": "Named {{asset_prompt::pic}} then {{inlay::ab}} and {{AssetPrompt::icon}}.",
+                "chatId": "inlay-0"
+              },
+              {
+                "role": "char",
+                "data": "Across {{asset_prompt::line\nbreak}} missing {{asset_prompt::unknown}}.",
+                "chatId": "inlay-1"
+              }
+            ]
+          },
+          "rootChanges": {
+            "set": {
+              "gptVisionQuality": "high",
+              "aiModel": "gpt4o"
+            },
+            "removed": []
+          }
+        },
+        "sent": true,
+        "request": {
+          "prompt_chat": [
+            {
+              "role": "system",
+              "content": "Synthetic main.\n\nSynthetic description.\n\nSynthetic persona."
+            },
+            {
+              "role": "system",
+              "content": "[Start a new chat]",
+              "memo": "NewChat",
+              "removable": true
+            },
+            {
+              "role": "assistant",
+              "content": "Synthetic greeting.",
+              "removable": true
+            },
+            {
+              "role": "user",
+              "content": "Named  then  and .",
+              "memo": "inlay-0",
+              "attr": [],
+              "multimodals": [
+                {
+                  "type": "image",
+                  "base64": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+                  "width": 1,
+                  "height": 1
+                },
+                {
+                  "type": "image",
+                  "base64": "data:image/png;base64,cGlj"
+                },
+                {
+                  "type": "image",
+                  "base64": "data:image/png;base64,aWNvbg=="
+                }
+              ],
+              "thoughts": [],
+              "removable": true
+            },
+            {
+              "role": "assistant",
+              "content": "Across  missing .",
+              "memo": "inlay-1",
+              "attr": [],
+              "multimodals": [
+                {
+                  "type": "image",
+                  "base64": "data:image/png;base64,bGluZXM="
+                }
+              ],
+              "thoughts": []
+            },
+            {
+              "role": "system",
+              "content": "Synthetic global note.\n\nSynthetic author note."
+            }
+          ],
+          "max_tokens": null
+        },
+        "biases": [],
+        "generation": {
+          "inputTokens": 428,
+          "outputTokens": 64,
+          "maxContext": 4000
+        },
+        "lastMemory": "NewChat",
+        "scriptstate": null,
+        "rewritten": null,
+        "flushError": null,
+        "errors": [],
+        "host": [
+          {
+            "kind": "inlay",
+            "key": "ab",
+            "answer": {
+              "type": "image",
+              "data": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+              "width": 1,
+              "height": 1
+            }
+          },
+          {
+            "kind": "asset",
+            "key": "assets/pic.png",
+            "answer": {
+              "type": "image",
+              "data": "data:image/png;base64,cGlj"
+            }
+          },
+          {
+            "kind": "asset",
+            "key": "assets/icon.png",
+            "answer": {
+              "type": "image",
+              "data": "data:image/png;base64,aWNvbg=="
+            }
+          },
+          {
+            "kind": "asset",
+            "key": "assets/lines.png",
+            "answer": {
+              "type": "image",
+              "data": "data:image/png;base64,bGluZXM="
+            }
+          }
+        ],
+        "tokens": [
+          [
+            "Synthetic main.",
+            3
+          ],
+          [
+            "Synthetic global note.",
+            4
+          ],
+          [
+            "Synthetic author note.",
+            4
+          ],
+          [
+            "Synthetic description.",
+            3
+          ],
+          [
+            "Synthetic persona.",
+            3
+          ],
+          [
+            "Synthetic greeting.",
+            3
+          ],
+          [
+            "Named  then  and .",
+            6
+          ],
+          [
+            "Across  missing .",
+            4
+          ],
+          [
+            "Synthetic main.\n\nSynthetic description.\n\nSynthetic persona.",
+            9
+          ],
+          [
+            "[Start a new chat]",
+            6
+          ],
+          [
+            "Synthetic global note.\n\nSynthetic author note.",
+            8
+          ],
+          [
+            "Synthetic response.",
+            3
+          ]
+        ],
+        "imageInput": true
+      }
+    },
+    {
+      "id": "inlay-template",
+      "result": {
+        "database": {
+          "preset": {
+            "id": "preset-a",
+            "name": "Synthetic preset",
+            "aiModel": "gpt4o",
+            "currentPluginProvider": "synthetic-provider",
+            "mainPrompt": "Synthetic main.",
+            "jailbreak": "Synthetic jailbreak.",
+            "globalNote": "Synthetic global note.",
+            "maxContext": 4000,
+            "maxResponse": 64,
+            "promptTemplate": [
+              {
+                "type": "chat",
+                "rangeStart": 0,
+                "rangeEnd": "end"
+              }
+            ],
+            "promptPreprocess": false,
+            "formatingOrder": [
+              "main",
+              "description",
+              "personaPrompt",
+              "chats",
+              "lastChat",
+              "jailbreak",
+              "lorebook",
+              "globalNote",
+              "authorNote"
+            ],
+            "promptSettings": {
+              "assistantPrefill": "",
+              "postEndInnerFormat": "",
+              "sendChatAsSystem": false,
+              "sendName": true,
+              "utilOverride": false
+            },
+            "messageNameTemplate": "Name [{{slot}}]",
+            "namedMessageRole": "assistant",
+            "localNetworkMode": false,
+            "localNetworkTimeoutSec": 600
+          },
+          "character": {
+            "type": "character",
+            "chaId": "character",
+            "name": "Synthetic character",
+            "chatPage": 0,
+            "desc": "Synthetic description.",
+            "firstMessage": "Synthetic greeting.",
+            "alternateGreetings": [
+              "Alternate greeting."
+            ],
+            "bias": [],
+            "globalLore": [],
+            "customscript": [],
+            "triggerscript": [],
+            "newGenData": {},
+            "sdData": [
+              [
+                "always",
+                "solo, 1girl"
+              ],
+              [
+                "negative",
+                ""
+              ],
+              [
+                "|character's appearance",
+                ""
+              ],
+              [
+                "current situation",
+                ""
+              ],
+              [
+                "$character's pose",
+                ""
+              ],
+              [
+                "$character's emotion",
+                ""
+              ],
+              [
+                "current location",
+                ""
+              ]
+            ],
+            "utilityBot": false,
+            "exampleMessage": "",
+            "creatorNotes": "",
+            "systemPrompt": "",
+            "tags": [],
+            "creator": "",
+            "characterVersion": "",
+            "personality": "",
+            "scenario": "",
+            "firstMsgIndex": -1,
+            "additionalData": {
+              "tag": [],
+              "creator": "",
+              "character_version": ""
+            },
+            "voicevoxConfig": {
+              "SPEED_SCALE": 1,
+              "PITCH_SCALE": 0,
+              "INTONATION_SCALE": 1,
+              "VOLUME_SCALE": 1
+            },
+            "additionalText": "",
+            "depth_prompt": {
+              "depth": 0,
+              "prompt": ""
+            },
+            "hfTTS": {
+              "model": "",
+              "language": "en"
+            },
+            "backgroundHTML": "",
+            "backgroundCSS": "",
+            "creation_date": 1767225600000,
+            "viewScreen": "none",
+            "emotionImages": [],
+            "ttsMode": "",
+            "lastInteraction": 1767225600000
+          },
+          "conversation": {
+            "id": "conversation",
+            "name": "Synthetic conversation",
+            "note": "Synthetic author note.",
+            "fmIndex": -1,
+            "localLore": [],
+            "isStreaming": false,
+            "message": [
+              {
+                "role": "user",
+                "data": "<Thoughts>hidden {{inlay::ab}}</Thoughts>Visible.",
+                "chatId": "inlay-0"
+              }
+            ]
+          },
+          "rootChanges": {
+            "set": {
+              "gptVisionQuality": "high",
+              "aiModel": "gpt4o",
+              "promptSettings": {
+                "assistantPrefill": "",
+                "postEndInnerFormat": "",
+                "sendChatAsSystem": false,
+                "sendName": true,
+                "utilOverride": false,
+                "maxThoughtTagDepth": -1
+              },
+              "namedMessageRole": "assistant",
+              "promptTemplate": [
+                {
+                  "type": "chat",
+                  "rangeStart": 0,
+                  "rangeEnd": "end"
+                }
+              ],
+              "messageNameTemplate": "Name [{{slot}}]"
+            },
+            "removed": []
+          }
+        },
+        "sent": true,
+        "request": {
+          "prompt_chat": [
+            {
+              "role": "system",
+              "content": "[Start a new chat]",
+              "memo": "NewChat",
+              "removable": true
+            },
+            {
+              "role": "assistant",
+              "content": "Synthetic character: Synthetic greeting.",
+              "attr": [
+                "nameAdded"
+              ],
+              "removable": true
+            },
+            {
+              "role": "assistant",
+              "content": "Name [Visible.]",
+              "memo": "inlay-0",
+              "attr": [],
+              "multimodals": [
+                {
+                  "type": "image",
+                  "base64": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+                  "width": 1,
+                  "height": 1
+                }
+              ],
+              "thoughts": [
+                "hidden "
+              ],
+              "removable": true
+            }
+          ],
+          "max_tokens": null
+        },
+        "biases": [],
+        "generation": {
+          "inputTokens": 123,
+          "outputTokens": 64,
+          "maxContext": 4000
+        },
+        "lastMemory": "NewChat",
+        "scriptstate": null,
+        "rewritten": null,
+        "flushError": null,
+        "errors": [],
+        "host": [
+          {
+            "kind": "inlay",
+            "key": "ab",
+            "answer": {
+              "type": "image",
+              "data": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+              "width": 1,
+              "height": 1
+            }
+          }
+        ],
+        "tokens": [
+          [
+            "Synthetic character: Synthetic greeting.",
+            6
+          ],
+          [
+            "Name [Visible.]",
+            4
+          ],
+          [
+            "[Start a new chat]",
+            6
+          ],
+          [
+            "Synthetic response.",
+            3
+          ]
+        ],
+        "imageInput": true
+      }
+    },
+    {
+      "id": "inlay-continue",
+      "result": {
+        "database": {
+          "preset": {
+            "id": "preset-a",
+            "name": "Synthetic preset",
+            "aiModel": "gpt4o",
+            "currentPluginProvider": "synthetic-provider",
+            "mainPrompt": "Synthetic main.",
+            "jailbreak": "Synthetic jailbreak.",
+            "globalNote": "Synthetic global note.",
+            "maxContext": 4000,
+            "maxResponse": 64,
+            "promptTemplate": null,
+            "promptPreprocess": false,
+            "formatingOrder": [
+              "main",
+              "description",
+              "personaPrompt",
+              "chats",
+              "lastChat",
+              "jailbreak",
+              "lorebook",
+              "globalNote",
+              "authorNote"
+            ],
+            "localNetworkMode": false,
+            "localNetworkTimeoutSec": 600
+          },
+          "character": {
+            "type": "character",
+            "chaId": "character",
+            "name": "Synthetic character",
+            "chatPage": 0,
+            "desc": "Synthetic description.",
+            "firstMessage": "Synthetic greeting.",
+            "alternateGreetings": [
+              "Alternate greeting."
+            ],
+            "bias": [],
+            "globalLore": [],
+            "customscript": [],
+            "triggerscript": [],
+            "newGenData": {},
+            "sdData": [
+              [
+                "always",
+                "solo, 1girl"
+              ],
+              [
+                "negative",
+                ""
+              ],
+              [
+                "|character's appearance",
+                ""
+              ],
+              [
+                "current situation",
+                ""
+              ],
+              [
+                "$character's pose",
+                ""
+              ],
+              [
+                "$character's emotion",
+                ""
+              ],
+              [
+                "current location",
+                ""
+              ]
+            ],
+            "utilityBot": false,
+            "exampleMessage": "",
+            "creatorNotes": "",
+            "systemPrompt": "",
+            "tags": [],
+            "creator": "",
+            "characterVersion": "",
+            "personality": "",
+            "scenario": "",
+            "firstMsgIndex": -1,
+            "additionalData": {
+              "tag": [],
+              "creator": "",
+              "character_version": ""
+            },
+            "voicevoxConfig": {
+              "SPEED_SCALE": 1,
+              "PITCH_SCALE": 0,
+              "INTONATION_SCALE": 1,
+              "VOLUME_SCALE": 1
+            },
+            "additionalText": "",
+            "depth_prompt": {
+              "depth": 0,
+              "prompt": ""
+            },
+            "hfTTS": {
+              "model": "",
+              "language": "en"
+            },
+            "backgroundHTML": "",
+            "backgroundCSS": "",
+            "creation_date": 1767225600000,
+            "viewScreen": "none",
+            "emotionImages": [],
+            "ttsMode": "",
+            "lastInteraction": 1767225600000
+          },
+          "conversation": {
+            "id": "conversation",
+            "name": "Synthetic conversation",
+            "note": "Synthetic author note.",
+            "fmIndex": -1,
+            "localLore": [],
+            "isStreaming": false,
+            "message": [
+              {
+                "role": "user",
+                "data": "Ask.",
+                "chatId": "inlay-0"
+              },
+              {
+                "role": "char",
+                "data": "Partial {{inlayeddata::ab}}",
+                "chatId": "inlay-1"
+              }
+            ]
+          },
+          "rootChanges": {
+            "set": {
+              "gptVisionQuality": "high",
+              "aiModel": "gpt4o"
+            },
+            "removed": []
+          }
+        },
+        "sent": true,
+        "request": {
+          "prompt_chat": [
+            {
+              "role": "system",
+              "content": "Synthetic main.\n\nSynthetic description.\n\nSynthetic persona."
+            },
+            {
+              "role": "system",
+              "content": "[Start a new chat]",
+              "memo": "NewChat",
+              "removable": true
+            },
+            {
+              "role": "assistant",
+              "content": "Synthetic greeting.",
+              "removable": true
+            },
+            {
+              "role": "user",
+              "content": "Ask.",
+              "memo": "inlay-0",
+              "attr": [],
+              "thoughts": [],
+              "removable": true
+            },
+            {
+              "role": "assistant",
+              "content": "Partial",
+              "memo": "inlay-1",
+              "attr": [],
+              "multimodals": [
+                {
+                  "type": "image",
+                  "base64": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+                  "width": 1,
+                  "height": 1
+                }
+              ],
+              "thoughts": []
+            },
+            {
+              "role": "system",
+              "content": "Synthetic global note.\n\nSynthetic author note.\n\n[Continue the last response]"
+            }
+          ],
+          "max_tokens": null
+        },
+        "biases": [],
+        "generation": {
+          "inputTokens": 157,
+          "outputTokens": 64,
+          "maxContext": 4000
+        },
+        "lastMemory": "NewChat",
+        "scriptstate": null,
+        "rewritten": [
+          "Ask.",
+          "Partial {{inlayeddata::ab}}Synthetic response."
+        ],
+        "flushError": null,
+        "errors": [],
+        "host": [
+          {
+            "kind": "inlay",
+            "key": "ab",
+            "answer": {
+              "type": "image",
+              "data": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+              "width": 1,
+              "height": 1
+            }
+          }
+        ],
+        "tokens": [
+          [
+            "Synthetic main.",
+            3
+          ],
+          [
+            "Synthetic global note.",
+            4
+          ],
+          [
+            "Synthetic author note.",
+            4
+          ],
+          [
+            "Synthetic description.",
+            3
+          ],
+          [
+            "Synthetic persona.",
+            3
+          ],
+          [
+            "Synthetic greeting.",
+            3
+          ],
+          [
+            "Ask.",
+            2
+          ],
+          [
+            "Partial ",
+            2
+          ],
+          [
+            "Synthetic main.\n\nSynthetic description.\n\nSynthetic persona.",
+            9
+          ],
+          [
+            "[Start a new chat]",
+            6
+          ],
+          [
+            "Partial",
+            1
+          ],
+          [
+            "Synthetic global note.\n\nSynthetic author note.\n\n[Continue the last response]",
+            14
+          ],
+          [
+            "Partial {{inlayeddata::ab}}Synthetic response.",
+            12
+          ]
+        ],
+        "imageInput": true
+      }
+    },
+    {
+      "id": "inlay-window",
+      "result": {
+        "database": {
+          "preset": {
+            "id": "preset-a",
+            "name": "Synthetic preset",
+            "aiModel": "gpt4o",
+            "currentPluginProvider": "synthetic-provider",
+            "mainPrompt": "Synthetic main.",
+            "jailbreak": "Synthetic jailbreak.",
+            "globalNote": "Synthetic global note.",
+            "maxContext": 4000,
+            "maxResponse": 64,
+            "promptTemplate": null,
+            "promptPreprocess": false,
+            "formatingOrder": [
+              "main",
+              "description",
+              "personaPrompt",
+              "chats",
+              "lastChat",
+              "jailbreak",
+              "lorebook",
+              "globalNote",
+              "authorNote"
+            ],
+            "localNetworkMode": false,
+            "localNetworkTimeoutSec": 600
+          },
+          "character": {
+            "type": "character",
+            "chaId": "character",
+            "name": "Synthetic character",
+            "chatPage": 0,
+            "desc": "Synthetic description.",
+            "firstMessage": "Synthetic greeting.",
+            "alternateGreetings": [
+              "Alternate greeting."
+            ],
+            "bias": [],
+            "globalLore": [],
+            "customscript": [],
+            "triggerscript": [],
+            "newGenData": {},
+            "sdData": [
+              [
+                "always",
+                "solo, 1girl"
+              ],
+              [
+                "negative",
+                ""
+              ],
+              [
+                "|character's appearance",
+                ""
+              ],
+              [
+                "current situation",
+                ""
+              ],
+              [
+                "$character's pose",
+                ""
+              ],
+              [
+                "$character's emotion",
+                ""
+              ],
+              [
+                "current location",
+                ""
+              ]
+            ],
+            "utilityBot": false,
+            "exampleMessage": "",
+            "creatorNotes": "",
+            "systemPrompt": "",
+            "tags": [],
+            "creator": "",
+            "characterVersion": "",
+            "personality": "",
+            "scenario": "",
+            "firstMsgIndex": -1,
+            "additionalData": {
+              "tag": [],
+              "creator": "",
+              "character_version": ""
+            },
+            "voicevoxConfig": {
+              "SPEED_SCALE": 1,
+              "PITCH_SCALE": 0,
+              "INTONATION_SCALE": 1,
+              "VOLUME_SCALE": 1
+            },
+            "additionalText": "",
+            "depth_prompt": {
+              "depth": 0,
+              "prompt": ""
+            },
+            "hfTTS": {
+              "model": "",
+              "language": "en"
+            },
+            "backgroundHTML": "",
+            "backgroundCSS": "",
+            "creation_date": 1767225600000,
+            "viewScreen": "none",
+            "emotionImages": [],
+            "ttsMode": "",
+            "lastInteraction": 1767225600000
+          },
+          "conversation": {
+            "id": "conversation",
+            "name": "Synthetic conversation",
+            "note": "Synthetic author note.",
+            "fmIndex": -1,
+            "localLore": [],
+            "isStreaming": false,
+            "message": [
+              {
+                "role": "user",
+                "data": "Window {{inlay::ab}}",
+                "chatId": "inlay-0"
+              }
+            ]
+          },
+          "rootChanges": {
+            "set": {
+              "gptVisionQuality": "high",
+              "aiModel": "gpt4o"
+            },
+            "removed": []
+          }
+        },
+        "sent": true,
+        "request": {
+          "prompt_chat": [
+            {
+              "role": "system",
+              "content": "Synthetic main.\n\nSynthetic description.\n\nSynthetic persona."
+            },
+            {
+              "role": "system",
+              "content": "[Start a new chat]",
+              "memo": "NewChat",
+              "removable": true
+            },
+            {
+              "role": "assistant",
+              "content": "Synthetic greeting.",
+              "removable": true
+            },
+            {
+              "role": "user",
+              "content": "Window",
+              "memo": "inlay-0",
+              "attr": [],
+              "multimodals": [
+                {
+                  "type": "image",
+                  "base64": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+                  "width": 1,
+                  "height": 1
+                }
+              ],
+              "thoughts": []
+            },
+            {
+              "role": "system",
+              "content": "Synthetic global note.\n\nSynthetic author note."
+            }
+          ],
+          "max_tokens": null
+        },
+        "biases": [],
+        "generation": {
+          "inputTokens": 144,
+          "outputTokens": 64,
+          "maxContext": 4000
+        },
+        "lastMemory": "NewChat",
+        "scriptstate": null,
+        "rewritten": null,
+        "flushError": null,
+        "errors": [],
+        "host": [
+          {
+            "kind": "inlay",
+            "key": "ab",
+            "answer": {
+              "type": "image",
+              "data": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+              "width": 1,
+              "height": 1
+            }
+          }
+        ],
+        "tokens": [
+          [
+            "Window {{inlay::ab}}",
+            7
+          ],
+          [
+            "Synthetic main.",
+            3
+          ],
+          [
+            "Synthetic global note.",
+            4
+          ],
+          [
+            "Synthetic author note.",
+            4
+          ],
+          [
+            "Synthetic description.",
+            3
+          ],
+          [
+            "Synthetic persona.",
+            3
+          ],
+          [
+            "Synthetic greeting.",
+            3
+          ],
+          [
+            "Window ",
+            2
+          ],
+          [
+            "Synthetic main.\n\nSynthetic description.\n\nSynthetic persona.",
+            9
+          ],
+          [
+            "[Start a new chat]",
+            6
+          ],
+          [
+            "Window",
+            1
+          ],
+          [
+            "Synthetic global note.\n\nSynthetic author note.",
+            8
+          ],
+          [
+            "Synthetic response.",
+            3
+          ]
+        ],
+        "imageInput": true
+      }
+    },
+    {
+      "id": "inlay-supa",
+      "result": {
+        "database": {
+          "preset": {
+            "id": "preset-a",
+            "name": "Synthetic preset",
+            "aiModel": "gpt4o",
+            "currentPluginProvider": "synthetic-provider",
+            "mainPrompt": "Synthetic main.",
+            "jailbreak": "Synthetic jailbreak.",
+            "globalNote": "Synthetic global note.",
+            "maxContext": 400,
+            "maxResponse": 64,
+            "promptTemplate": null,
+            "promptPreprocess": false,
+            "formatingOrder": [
+              "main",
+              "description",
+              "personaPrompt",
+              "chats",
+              "lastChat",
+              "jailbreak",
+              "lorebook",
+              "globalNote",
+              "authorNote"
+            ],
+            "localNetworkMode": false,
+            "localNetworkTimeoutSec": 600
+          },
+          "character": {
+            "type": "character",
+            "chaId": "character",
+            "name": "Synthetic character",
+            "chatPage": 0,
+            "desc": "Synthetic description.",
+            "firstMessage": "Synthetic greeting.",
+            "alternateGreetings": [
+              "Alternate greeting."
+            ],
+            "bias": [],
+            "globalLore": [],
+            "customscript": [],
+            "triggerscript": [],
+            "newGenData": {},
+            "supaMemory": true,
+            "sdData": [
+              [
+                "always",
+                "solo, 1girl"
+              ],
+              [
+                "negative",
+                ""
+              ],
+              [
+                "|character's appearance",
+                ""
+              ],
+              [
+                "current situation",
+                ""
+              ],
+              [
+                "$character's pose",
+                ""
+              ],
+              [
+                "$character's emotion",
+                ""
+              ],
+              [
+                "current location",
+                ""
+              ]
+            ],
+            "utilityBot": false,
+            "exampleMessage": "",
+            "creatorNotes": "",
+            "systemPrompt": "",
+            "tags": [],
+            "creator": "",
+            "characterVersion": "",
+            "personality": "",
+            "scenario": "",
+            "firstMsgIndex": -1,
+            "additionalData": {
+              "tag": [],
+              "creator": "",
+              "character_version": ""
+            },
+            "voicevoxConfig": {
+              "SPEED_SCALE": 1,
+              "PITCH_SCALE": 0,
+              "INTONATION_SCALE": 1,
+              "VOLUME_SCALE": 1
+            },
+            "additionalText": "",
+            "depth_prompt": {
+              "depth": 0,
+              "prompt": ""
+            },
+            "hfTTS": {
+              "model": "",
+              "language": "en"
+            },
+            "backgroundHTML": "",
+            "backgroundCSS": "",
+            "creation_date": 1767225600000,
+            "viewScreen": "none",
+            "emotionImages": [],
+            "ttsMode": "",
+            "lastInteraction": 1767225600000
+          },
+          "conversation": {
+            "id": "conversation",
+            "name": "Synthetic conversation",
+            "note": "Synthetic author note.",
+            "fmIndex": -1,
+            "localLore": [],
+            "isStreaming": false,
+            "message": [
+              {
+                "role": "user",
+                "data": "Old {{inlay::ab}} words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words ",
+                "chatId": "inlay-0"
+              },
+              {
+                "role": "char",
+                "data": "Keep {{inlayeddata::k}} words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words ",
+                "chatId": "inlay-1"
+              },
+              {
+                "role": "user",
+                "data": "Next.",
+                "chatId": "inlay-2"
+              }
+            ]
+          },
+          "rootChanges": {
+            "set": {
+              "gptVisionQuality": "high",
+              "supaModelType": "distilbart",
+              "maxContext": 400,
+              "aiModel": "gpt4o"
+            },
+            "removed": []
+          }
+        },
+        "sent": true,
+        "request": {
+          "prompt_chat": [
+            {
+              "role": "system",
+              "content": "Synthetic main.\n\nSynthetic description.\n\nSynthetic persona."
+            },
+            {
+              "role": "system",
+              "content": "<Previous Conversation>A summary.\n\nA summary.</Previous Conversation>",
+              "memo": "supaMemory"
+            },
+            {
+              "role": "assistant",
+              "content": "Keep  words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words",
+              "memo": "inlay-1",
+              "attr": [],
+              "multimodals": [
+                {
+                  "type": "image",
+                  "base64": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+                  "width": 1,
+                  "height": 1
+                }
+              ],
+              "thoughts": [],
+              "removable": true
+            },
+            {
+              "role": "user",
+              "content": "Next.",
+              "memo": "inlay-2",
+              "attr": [],
+              "thoughts": []
+            },
+            {
+              "role": "system",
+              "content": "Synthetic global note.\n\nSynthetic author note."
+            }
+          ],
+          "max_tokens": null
+        },
+        "biases": [],
+        "generation": {
+          "inputTokens": 186,
+          "outputTokens": 64,
+          "maxContext": 400
+        },
+        "lastMemory": "inlay-0",
+        "scriptstate": null,
+        "rewritten": null,
+        "flushError": null,
+        "errors": [],
+        "host": [
+          {
+            "kind": "inlay",
+            "key": "ab",
+            "answer": {
+              "type": "image",
+              "data": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+              "width": 1,
+              "height": 1
+            }
+          },
+          {
+            "kind": "inlay",
+            "key": "k",
+            "answer": {
+              "type": "image",
+              "data": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+              "width": 1,
+              "height": 1
+            }
+          }
+        ],
+        "tokens": [
+          [
+            "Synthetic main.",
+            3
+          ],
+          [
+            "Synthetic global note.",
+            4
+          ],
+          [
+            "Synthetic author note.",
+            4
+          ],
+          [
+            "Synthetic description.",
+            3
+          ],
+          [
+            "Synthetic persona.",
+            3
+          ],
+          [
+            "Synthetic greeting.",
+            3
+          ],
+          [
+            "Old  words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words ",
+            118
+          ],
+          [
+            "Keep  words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words ",
+            39
+          ],
+          [
+            "Next.",
+            2
+          ],
+          [
+            "[Start a new chat]",
+            6
+          ],
+          [
+            "A summary.\n\n",
+            3
+          ],
+          [
+            "Synthetic main.\n\nSynthetic description.\n\nSynthetic persona.",
+            9
+          ],
+          [
+            "<Previous Conversation>A summary.\n\nA summary.</Previous Conversation>",
+            12
+          ],
+          [
+            "Keep  words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words",
+            38
+          ],
+          [
+            "Synthetic global note.\n\nSynthetic author note.",
+            8
+          ],
+          [
+            "Synthetic response.",
+            3
+          ]
+        ],
+        "imageInput": true,
+        "supa": {
+          "input": [
+            {
+              "role": "system",
+              "content": "[Start a new chat]",
+              "memo": "NewChat"
+            },
+            {
+              "role": "assistant",
+              "content": "Synthetic greeting."
+            },
+            {
+              "role": "user",
+              "content": "Old  words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words ",
+              "memo": "inlay-0",
+              "attr": [],
+              "multimodals": [
+                {
+                  "type": "image",
+                  "base64": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+                  "width": 1,
+                  "height": 1
+                }
+              ],
+              "thoughts": []
+            },
+            {
+              "role": "assistant",
+              "content": "Keep  words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words ",
+              "memo": "inlay-1",
+              "attr": [],
+              "multimodals": [
+                {
+                  "type": "image",
+                  "base64": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+                  "width": 1,
+                  "height": 1
+                }
+              ],
+              "thoughts": []
+            },
+            {
+              "role": "user",
+              "content": "Next.",
+              "memo": "inlay-2",
+              "attr": [],
+              "thoughts": []
+            }
+          ],
+          "tokens": 522,
+          "summaryInputs": [
+            "Synthetic user: [Start a new chat]\n\nSynthetic character: Synthetic greeting.\n\n",
+            "Synthetic user: Old  words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words \n\n"
+          ],
+          "result": {
+            "currentTokens": 304,
+            "chats": [
+              {
+                "role": "system",
+                "content": "A summary.\n\nA summary.",
+                "memo": "supaMemory"
+              },
+              {
+                "role": "assistant",
+                "content": "Keep  words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words words ",
+                "memo": "inlay-1",
+                "attr": [],
+                "multimodals": [
+                  {
+                    "type": "image",
+                    "base64": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+                    "width": 1,
+                    "height": 1
+                  }
+                ],
+                "thoughts": []
+              },
+              {
+                "role": "user",
+                "content": "Next.",
+                "memo": "inlay-2",
+                "attr": [],
+                "thoughts": []
+              }
+            ],
+            "memory": "inlay-0\nA summary.\n\nA summary.",
+            "lastId": "inlay-0"
+          }
+        }
       }
     }
   ]

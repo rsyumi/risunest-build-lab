@@ -198,6 +198,7 @@ pub(crate) enum Op {
     /// v1 `showAlert` with low-level access (`:1653-1687`): `value` and `input` are parsed before `alert` picks the
     /// call, and `None`, an `alertType` TS has no case for, does nothing more.
     ShowAlert { value: Text, input: Text, alert: Option<Alert> },
+    Image { prompt: Src, negative: Src, output: Text, v2: bool },
     /// `v2ShowAlert`: `alertNormal(value)`.
     Notice { value: Src },
     /// `v2GetAlertInput`: `setVar(risuChatParser(outputVar), await alertInput(display))`.
@@ -468,9 +469,8 @@ fn compile_effect(effect: &Value, low_level: bool, display: bool, budget: &Budge
         "checkSimilarity" if low_level => Op::CheckSimilarity { source: Src::Value(fields.text("source")?),
             value: Src::Value(fields.text("value")?), output: fields.text("inputVar")?, legacy: true },
         "showAlert" if low_level => Op::ShowAlert { value: fields.text("value")?, input: fields.text("inputVar")?, alert: alert(&fields)? },
-        "runImgGen" if low_level => {
-            return Err(StageError::Unsupported(Cow::Owned(format!("trigger-effect-{name}"))));
-        }
+        "runImgGen" if low_level => Op::Image { prompt: Src::Value(fields.text("value")?),
+            negative: Src::Value(fields.text("negValue")?), output: fields.text("inputVar")?, v2: false },
         "showAlert" | "runLLM" | "checkSimilarity" | "runImgGen" | "extractRegex" => Op::Noop,
         "v2StopPromptSending" => Op::StopSending,
         "v2SendAIprompt" => if low_level { Op::SendAiPrompt } else { Op::Noop },
@@ -484,11 +484,9 @@ fn compile_effect(effect: &Value, low_level: bool, display: bool, budget: &Budge
         }
         "v2CheckSimilarity" if low_level => Op::CheckSimilarity { source: src("source", "sourceType")?, value: fields.value("value")?,
             output: output()?, legacy: false },
-        "v2ImgGen" => {
-            if low_level { return Err(StageError::Unsupported(Cow::Owned(format!("trigger-effect-{name}")))); }
-            Op::Noop
-        }
-        "v2CheckSimilarity" | "v2RunLLM" => Op::Noop,
+        "v2ImgGen" if low_level => Op::Image { prompt: fields.value("value")?, negative: src("negValue", "negValueType")?,
+            output: output()?, v2: true },
+        "v2ImgGen" | "v2CheckSimilarity" | "v2RunLLM" => Op::Noop,
         "v2ExtractRegex" => Op::ExtractRegex { value: fields.value("value")?, regex: src("regex", "regexType")?,
             flags: src("flags", "flagsType")?, result: src("result", "resultType")?, output: output()? },
         "v2GetLastMessage" => Op::LastMessage { output: output()? },

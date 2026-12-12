@@ -180,15 +180,28 @@ describe('runNativeInput with editinput plugin handlers', () => {
     const inputRequests = () => native.invoke.mock.calls.filter(([command]) => command === 'native_script_input')
         .map(([, args]) => (args as { request: InputRequest }).request)
 
+    const chat = () => getDatabase().characters[1].chats[0]
+
+    async function commitTrigger(store: PersistentDataStore, request: InputRequest): Promise<NativeInputReply> {
+        const key = JSON.stringify(['conversation', TARGET.characterId, TARGET.conversationId, 'scriptstate'])
+        const { revision } = await store.commit({
+            expectedRevision: request.expectedRevision,
+            unitMutations: [{ type: 'set', key, value: { $a: '1' } }],
+            conversations: [{ type: 'replace-range', ...TARGET, start: 1, deleteCount: 1, messages: [row('m2', 'Edited.')] }],
+        })
+        return { kind: 'committed', revision, affectedUnitKeys: [MESSAGES_KEY, key], emotions: [] }
+    }
+
     /**
      * Native's side: the `handlers` call offers its text to this WebView's handlers once and replies with their answer,
      * a withdrawal before delivery cancels it, and a `stopped` call returns its emotions.
      */
-    function handlersNative(store: PersistentDataStore) {
+    function handlersNative(store: PersistentDataStore, onDelivery?: () => void) {
         let offered: { text: string; delivered: boolean; reply: (reply: NativeInputReply) => void } | null = null
         native.invoke.mockImplementation(async (command: string, args: { request: InputRequest } & Record<string, unknown>) => {
             if (command === 'native_script_input') {
                 const { request } = args
+                if (request.phase === 'trigger') return { kind: 'unchanged', revision: request.expectedRevision }
                 if (request.phase === 'handlers') {
                     return new Promise<NativeInputReply>(resolve => { offered = { text: request.text as string, delivered: false, reply: resolve } })
                 }
@@ -211,11 +224,45 @@ describe('runNativeInput with editinput plugin handlers', () => {
             }
             if (args.serve && !current.delivered) {
                 current.delivered = true
+                onDelivery?.()
                 return { state: 'call', id: '1', call: { kind: 'script', mode: 'editinput', text: current.text } }
             }
             return new Promise(resolve => setTimeout(() => resolve({ state: 'idle' }), 5))
         })
     }
+
+    it('adopts the trigger before the handlers, then saves their edits before the last call even if a reply is lost', async () => {
+        const { store, runtime } = await inputRuntime()
+        const before = runtime.revision
+        handlersNative(store)
+        const invoke = native.invoke.getMockImplementation()!
+        const replies = new Map<string, NativeInputReply>()
+        native.invoke.mockImplementation(async (command, args) => {
+            const request = args.request as InputRequest | undefined
+            if (!request || (request.phase !== 'trigger' && request.phase !== 'chained')) return invoke(command, args)
+            if (replies.has(request.requestId)) return replies.get(request.requestId)
+            replies.set(request.requestId, await (request.phase === 'trigger' ? commitTrigger(store, request) : commitInput(store, request)))
+            throw new Error('Lost commit reply')
+        })
+        const seen: unknown[] = []
+        pluginV2.editinput.add(text => {
+            seen.push([chat().message.at(-1)?.data, chat().scriptstate?.$a])
+            chat().scriptstate = { $a: 'h' }
+            runtime.markPersistentDataDirty(1)
+            return text
+        })
+
+        await expect(runNativeInput(runtime, withHandlers(1))).resolves.toEqual({ kind: 'stored' })
+        expect(seen).toEqual([['Edited.', '1']])
+        const [trigger, retry, handlers, chained, last] = inputRequests()
+        expect(retry).toEqual(trigger)
+        expect(last).toEqual(chained)
+        expect(new Set([trigger.requestId, handlers.requestId, chained.requestId]).size).toBe(3)
+        expect([trigger.expectedRevision, handlers.expectedRevision, chained.expectedRevision]).toEqual([before, before + 1, before + 2])
+        const saved = (await store.readConversation(TARGET.characterId, TARGET.conversationId))!.value
+        expect(saved.scriptstate).toEqual({ $a: 'h' })
+        expect(saved.message.map(message => message.data)).toEqual(['m1 row', 'Edited.', 'hello User'])
+    })
 
     it('runs the handlers outside the paused writes, then the stage over their text', async () => {
         const { store, runtime } = await inputRuntime()
@@ -232,24 +279,82 @@ describe('runNativeInput with editinput plugin handlers', () => {
 
         await expect(runNativeInput(runtime, withHandlers(2))).resolves.toEqual({ kind: 'stored' })
         expect(seen).toEqual([['hello {{user}}', 0], ['hello {{user}} [first]', 0]])
-        const [handlers, rest] = inputRequests()
+        const [trigger, handlers, rest] = inputRequests()
+        expect(trigger).toMatchObject({ phase: 'trigger', text: 'hello {{user}}' })
         expect(handlers).toMatchObject({ phase: 'handlers', text: 'hello {{user}}', host: { plugins: { editInput: 2 } } })
         expect(rest).toMatchObject({ phase: 'chained', text: 'hello {{user}} [first] [second]' })
-        expect(inputRequests()).toHaveLength(2)
+        expect(inputRequests()).toHaveLength(3)
         expect(liveRows()).toEqual(['m1', 'm2', 'native-row'])
     })
 
-    it('ends with the text of a handler that throws and writes nothing', async () => {
+    it('allows only the initial static decline to return the submit to TypeScript', async () => {
+        const { store, runtime } = await inputRuntime()
+        const declined = { kind: 'declined', name: 'preset' }
+        native.invoke.mockResolvedValueOnce(declined)
+        await expect(runNativeInput(runtime, withHandlers(1))).resolves.toEqual(declined)
+        expect(inputRequests().map(request => request.phase)).toEqual(['trigger'])
+
+        let current = true
+        native.invoke.mockImplementationOnce(async () => {
+            current = false
+            return declined
+        })
+        await expect(runNativeInput(runtime, withHandlers(1, { stopped: () => !current })))
+            .resolves.toEqual({ kind: 'ended', stored: false, message: null })
+
+        handlersNative(store)
+        native.invoke.mockImplementationOnce((_command, { request }) => commitTrigger(store, request)).mockResolvedValueOnce(declined)
+        await expect(runNativeInput(runtime, withHandlers(1))).resolves.toEqual({ kind: 'ended', stored: false, message: 'Native generation input: preset' })
+        expect(chat().scriptstate).toEqual({ $a: '1' })
+    })
+
+    it('keeps the composer when a trigger commit requires a refresh', async () => {
+        const { store, runtime } = await inputRuntime()
+        native.invoke.mockImplementationOnce((_command, { request }) => commitTrigger(store, request))
+        vi.spyOn(runtime, 'adoptNativeScriptCommitInQueue').mockRejectedValueOnce(new Error('Refresh required'))
+        await expect(runNativeInput(runtime, withHandlers(1))).resolves.toEqual({ kind: 'ended', stored: false, message: null })
+        expect(inputRequests().map(request => request.phase)).toEqual(['trigger'])
+        expect(runtime.pendingWorkingSetRefreshRevision).not.toBeNull()
+    })
+
+    it('ends with the text of a handler that throws and keeps the trigger edits', async () => {
         const { store, runtime } = await inputRuntime()
         handlersNative(store)
+        native.invoke.mockImplementationOnce((_command, { request }) => commitTrigger(store, request))
         pluginV2.editinput.add(() => { throw new Error('Synthetic handler failure.') })
 
         await expect(runNativeInput(runtime, withHandlers(1))).resolves.toEqual({ kind: 'ended', stored: false, message: 'Synthetic handler failure.' })
-        expect(inputRequests()).toHaveLength(1)
+        expect(inputRequests().map(request => request.phase)).toEqual(['trigger', 'handlers'])
+        expect(chat().scriptstate).toEqual({ $a: '1' })
         expect(liveRows()).toEqual(['m1', 'm2'])
     })
 
-    it('withdraws the call on Stop before a handler receives it, and records only the emotions after one did', async () => {
+    it('ends after adopting the trigger if the conversation changed before delivery', async () => {
+        const { store, runtime } = await inputRuntime()
+        native.invoke.mockImplementationOnce(async (_command, { request }) => {
+            const reply = await commitTrigger(store, request)
+            selectedCharID.set(0)
+            return reply
+        })
+        await expect(runNativeInput(runtime, withHandlers(1, { stopped: () => get(selectedCharID) !== 1 })))
+            .resolves.toEqual({ kind: 'ended', stored: false, message: null })
+        expect(inputRequests().map(request => request.phase)).toEqual(['trigger'])
+        expect((await store.readConversation(TARGET.characterId, TARGET.conversationId))!.value.scriptstate).toEqual({ $a: '1' })
+    })
+
+    it('skips the handler when the selection changes while waiting for the host call', async () => {
+        const { store, runtime } = await inputRuntime()
+        handlersNative(store, () => selectedCharID.set(0))
+        const handler = vi.fn((text: string) => text)
+        pluginV2.editinput.add(handler)
+        await expect(runNativeInput(runtime, withHandlers(1, { stopped: () => get(selectedCharID) !== 1 })))
+            .resolves.toEqual({ kind: 'ended', stored: false, message: null })
+        expect(handler).not.toHaveBeenCalled()
+        expect(inputRequests().map(request => request.phase)).toEqual(['trigger', 'handlers'])
+        expect(get(CharEmotion)).toEqual({})
+    })
+
+    it('withdraws the call on Stop before delivery and keeps the trigger edits and emotions on Stop during a handler', async () => {
         const { store, runtime } = await inputRuntime()
         handlersNative(store)
         const early = new AbortController()
@@ -257,19 +362,22 @@ describe('runNativeInput with editinput plugin handlers', () => {
         pluginV2.editinput.add(handler)
         const pause = runtime.withPausedPersistentWrites.bind(runtime)
         const stopDuringPause = vi.spyOn(runtime, 'withPausedPersistentWrites').mockImplementation((reason, operation) =>
-            pause(reason, async (token) => { try { return await operation(token) } finally { early.abort() } }))
+            pause(reason, async (token) => { try { return await operation(token) } finally { if (inputRequests().at(-1)?.phase === 'handlers') early.abort() } }))
         await expect(runNativeInput(runtime, withHandlers(1, { signal: early.signal, stopped: () => early.signal.aborted })))
             .resolves.toEqual({ kind: 'ended', stored: false, message: null })
         expect(handler).not.toHaveBeenCalled()
         stopDuringPause.mockRestore()
 
         native.invoke.mockClear()
+        native.invoke.mockImplementationOnce((_command, { request }) => commitTrigger(store, request))
         const late = new AbortController()
         handler.mockImplementation((text) => { late.abort(); return `${text} [handled]` })
         await expect(runNativeInput(runtime, withHandlers(1, { signal: late.signal, stopped: () => late.signal.aborted })))
             .resolves.toEqual({ kind: 'ended', stored: false, message: null })
-        expect(inputRequests().map(request => [request.phase, request.text])).toEqual([['handlers', 'hello {{user}}'],
-            ['stopped', 'hello {{user}} [handled]']])
+        expect(inputRequests().map(request => [request.phase, request.text])).toEqual([['trigger', 'hello {{user}}'],
+            ['handlers', 'hello {{user}}'], ['stopped', 'hello {{user}} [handled]']])
+        expect(chat().scriptstate).toEqual({ $a: '1' })
+        expect(chat().message.at(-1)?.data).toBe('Edited.')
         expect(get(CharEmotion)['char-b']).toEqual([['happy', 'happy.png', expect.any(Number)]])
         expect(liveRows()).toEqual(['m1', 'm2'])
     })

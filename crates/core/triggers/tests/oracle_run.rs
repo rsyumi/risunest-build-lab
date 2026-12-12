@@ -242,6 +242,8 @@ fn host_call(host: &HostRequest, reads: &mut std::vec::IntoIter<serde_json::Valu
             let (query, documents) = request.texts.split_last().unwrap();
             serde_json::json!(["similarity", documents.iter().map(text).collect::<Vec<_>>(), text(query)])
         }
+        HostRequest::Page(PageCall::Image { prompt, negative, orientation, .. }) =>
+            serde_json::json!(["image", string(prompt), string(negative), orientation.as_ref().map(string)]),
         HostRequest::Page(PageCall::Normal(value)) => serde_json::json!(["alert", recorded(value, budget)]),
         HostRequest::Page(PageCall::Error(value)) => serde_json::json!(["alertError", recorded(value, budget)]),
         HostRequest::Page(PageCall::Input(value)) => serde_json::json!(["alertInput", recorded(value, budget)]),
@@ -486,8 +488,18 @@ fn replays_the_typescript_trigger_oracle() {
         let mut replies = script.iter();
         let (mut calls, mut lua_reads) = (lua.unwrap_or(&[]).iter(), Vec::new());
         // Each dialog takes the case's next scripted answer; a notice and a wait answer once made.
+        let mut images = field(case, "images", &budget).and_then(Value::array).unwrap_or(&[]).iter();
         let mut dialogs = field(case, "dialog", &budget).and_then(Value::array).unwrap_or(&[]).iter();
         let driven = drive_with(&mut run, request, &mut |host: &HostRequest, delivered: &[Effect]| match host {
+            HostRequest::Page(PageCall::Image { v2, .. }) => {
+                let answer = match images.next() {
+                    Some(Value::Text(key)) => format!("{{{{inlay::{}}}}}", string(key)),
+                    Some(Value::Bool(false)) if *v2 => "null".to_owned(),
+                    Some(Value::Bool(false)) => "Error: Image generation failed".to_owned(),
+                    other => panic!("{id}: invalid image tape {other:?}"),
+                };
+                HostReply::Value(Value::Text(Text::from_str(&answer, &budget).unwrap()))
+            }
             HostRequest::Page(PageCall::Input(_) | PageCall::Select { .. }) => match dialogs.next() {
                 Some(Value::Text(answer)) => HostReply::Value(Value::Text(answer.copy(&budget).unwrap())),
                 Some(other) => panic!("{id}: a dialog answer is text, not {other:?}"),
@@ -506,6 +518,7 @@ fn replays_the_typescript_trigger_oracle() {
             other => panic!("{id}: unexpected host request {other:?}"),
         }, &budget);
         if calls.next().is_some() { differ("lua", "a scripted Lua call was not made".into()); }
+        assert!(images.next().is_none(), "{id}: unused image answer");
         if dialogs.next().is_some() { differ("dialog", "a scripted dialog answer was not used".into()); }
 
         if let Some(native) = &native {

@@ -271,7 +271,7 @@ where P: ScopedTextProcessor, C: TokenCounter, E: PatternEngine, R: Rng, I: Mess
         self
     }
 
-    /// The owner answers the [`HostRequest::Page`] an alert effect makes.
+    /// The owner answers the [`HostRequest::Page`] an alert or image effect makes.
     pub fn with_page_calls(mut self) -> Self {
         self.page = true;
         self
@@ -606,6 +606,8 @@ pub fn record_writes(input: &TriggerInput, request: &TriggerRequest, budget: &Bu
 fn page_call(op: &Op) -> Option<&'static str> {
     match op {
         Op::ShowAlert { alert: Some(_), .. } => Some("trigger-effect-showAlert"),
+        Op::Image { v2: true, .. } => Some("trigger-effect-v2ImgGen"),
+        Op::Image { v2: false, .. } => Some("trigger-effect-runImgGen"),
         Op::Notice { .. } => Some("trigger-effect-v2ShowAlert"),
         Op::AlertInput { .. } => Some("trigger-effect-v2GetAlertInput"),
         Op::AlertSelect { .. } => Some("trigger-effect-v2GetAlertSelect"),
@@ -613,8 +615,8 @@ fn page_call(op: &Op) -> Option<&'static str> {
     }
 }
 
-/// Whether `runTrigger(char, mode, arg)` over `input` can show a dialog: a trigger it can reach, through `v2RunTrigger`
-/// and module triggers included, has an alert effect, so its owner has to serve [`HostRequest::Page`]. `Ok(false)` when
+/// Whether `runTrigger(char, mode, arg)` over `input` can show a dialog or generate an image: a trigger it can reach, through `v2RunTrigger`
+/// and module triggers included, has a page effect, so its owner has to serve [`HostRequest::Page`]. `Ok(false)` when
 /// no trigger is stored; an error is a decline admission gives from the request and the stored triggers alone.
 pub fn reaches_page_calls(input: &TriggerInput, request: &TriggerRequest, budget: &Budget) -> Result<bool, StageError> {
     Ok(compile(input, request, budget)?.is_some_and(|compiled| reachable(&compiled.program, |op| page_call(op).is_some())))
@@ -2410,6 +2412,12 @@ where P: ScopedTextProcessor, C: TokenCounter, E: PatternEngine, R: Rng, I: Mess
                     None => return Ok(here),
                 };
                 self.waiting = Some((waiting, HostRequest::Page(call)));
+            }
+            Op::Image { prompt, negative, output, v2 } => {
+                let prompt = self.src_string(frame, prompt)?;
+                let negative = self.src_string(frame, negative)?;
+                let call = PageCall::Image { prompt, negative, orientation: None, v2: *v2 };
+                self.waiting = Some((Waiting::Dialog { output: output.copy(budget)?, parse: *v2 }, HostRequest::Page(call)));
             }
             Op::Notice { value } => {
                 let value = self.src(frame, value)?;

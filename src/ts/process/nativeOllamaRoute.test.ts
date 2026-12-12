@@ -56,7 +56,7 @@ async function observeChatOutput(history?: 'current', onOutput?: ChatOutputListe
 }
 
 /** Gives the selected character web speech and logs each utterance of the platform speech API as `speak <text>`. */
-async function stubSpeech(h: Awaited<ReturnType<typeof fixture>>, log: string[]) {
+async function stubSpeech(h: Awaited<ReturnType<typeof fixture>>, log: string[], onSpeak?: () => void) {
     // A direct edit of the selected character saves through its complete conversation.
     const lease = await h.runtime.acquireCompleteConversation('test-web-speech')
     try {
@@ -64,7 +64,7 @@ async function stubSpeech(h: Awaited<ReturnType<typeof fixture>>, log: string[])
         await h.runtime.flushPendingDataLocally('test-web-speech')
     } finally { lease.release() }
     vi.stubGlobal('SpeechSynthesisUtterance', class { voice: unknown; constructor(readonly text: string) {} })
-    vi.stubGlobal('speechSynthesis', { getVoices: () => [], speak: (utterance: { text: string }) => { log.push(`speak ${utterance.text}`) } })
+    vi.stubGlobal('speechSynthesis', { getVoices: () => [], speak: (utterance: { text: string }) => { log.push(`speak ${utterance.text}`); onSpeak?.() } })
 }
 beforeAll(async () => {
     const warm = await bootChatInteractionApp({ realChat: true })
@@ -2724,19 +2724,19 @@ describe('ordinary native Send', () => {
             target.querySelector<HTMLButtonElement>('.button-icon-send')!.click()
             await h.pending()
             await h.finish(false, true, 'The first.', { kind: 'continue', usedContinueTokens: 8, unfinished: false },
-                { text: 'Spoken first.', streamed: false })
+                [{ text: 'Spoken first.', streamed: false }])
             await h.pending()
             expect(currentReply()).toMatchObject({ data: 'The first.', chatId: 'native-answer' })
             expect((await h.current.raw.readConversation(characterId, conversationId))!.value.message.at(-1))
                 .toMatchObject({ data: 'The first.', chatId: 'native-answer' })
             expect(notifications()).toEqual([])
             await h.finish(false, true, 'The first. The second', { kind: 'continue', usedContinueTokens: 23, unfinished: true },
-                { text: 'Spoken first. Spoken second', streamed: false })
+                [{ text: 'Spoken first. Spoken second', streamed: false }])
             await h.pending()
             expect(currentReply()).toMatchObject({ data: 'The first. The second', chatId: 'native-answer-2' })
             expect(notifications()).toEqual([])
             expect(records).toEqual([])
-            await h.finish(false, true, 'The first. The second ends.', undefined, { text: 'Spoken first. Spoken second ends.', streamed: false })
+            await h.finish(false, true, 'The first. The second ends.', undefined, [{ text: 'Spoken first. Spoken second ends.', streamed: false }])
             await vi.waitFor(() => expect(records).toEqual([{ characterId, conversationId, reroll: false, status: 'completed',
                 messageIds: ['native-answer', 'native-answer-2', 'native-answer-3'] }]))
             expect(h.reserveRequests.map(({ intent, characterId, conversationId, historyWindow }) =>
@@ -2781,12 +2781,12 @@ describe('ordinary native Send', () => {
         try {
             await h.pending()
             await h.finish(false, true, 'The first.', { kind: 'continue', usedContinueTokens: 8, unfinished: false },
-                { text: 'Spoken first.', streamed: false })
+                [{ text: 'Spoken first.', streamed: false }])
             await vi.waitFor(() => expect(h.reserveRequests).toHaveLength(2))
             await h.pending()
             window.dispatchEvent(new Event('pagehide'))
             await h.finish(false, true, 'The first. The second.', { kind: 'continue', usedContinueTokens: 15, unfinished: false },
-                { text: 'Spoken second.', streamed: false })
+                [{ text: 'Spoken second.', streamed: false }])
             await expect(sending).resolves.toBe(false)
             expect(log).toEqual(['speak Spoken first.', 'speak Spoken second.'])
             expect(h.reserveRequests).toHaveLength(2)
@@ -2801,20 +2801,26 @@ describe('ordinary native Send', () => {
     // spoken, a buffered reply that a later failure keeps is spoken before the failure, and nothing is spoken once the user
     // left the chat during the send.
     it.each([
-        { streaming: false, speech: true, stored: 'Stored by the trigger.', order: ['speak Scripted reply.', 'listener Stored by the trigger.'] },
+        { streaming: false, speech: true, stored: 'Stored by the trigger.', order: ['speak Scripted reply.', 'speak Second reply.', 'listener Stored by the trigger.'] },
         { streaming: true, speech: true, stored: 'Scripted reply.', order: ['listener Scripted reply.', 'speak Raw reply.'] },
         { streaming: false, speech: false, stored: 'Stored by the trigger.', order: ['listener Stored by the trigger.'] },
-        { streaming: false, speech: 'mid-send', stored: 'Stored by the trigger.', order: ['speak Scripted reply.', 'listener Stored by the trigger.'] },
+        { streaming: false, speech: 'mid-send', stored: 'Stored by the trigger.', order: ['speak Scripted reply.', 'speak Second reply.', 'listener Stored by the trigger.'] },
         { streaming: false, speech: true, stored: 'Stored by the trigger.', order: ['listener Stored by the trigger.'], change: 'navigation' },
-        { streaming: false, speech: true, stored: 'Stored by the trigger.', order: ['speak Scripted reply.'], change: 'failure' },
+        { streaming: false, speech: true, stored: 'Stored by the trigger.', order: ['speak Scripted reply.', 'speak Second reply.'], change: 'failure' },
         { streaming: true, speech: true, stored: 'Scripted reply.', order: [], change: 'failure' },
+        { streaming: false, speech: true, stored: 'Stored by the trigger.', order: ['speak Scripted reply.', 'listener Stored by the trigger.'], change: 'disable' },
+        { streaming: false, speech: true, stored: 'Stored by the trigger.', order: ['speak Scripted reply.'], change: 'stop' },
     ])('speaks the reported text of a native reply (streaming=$streaming, speech=$speech, change=$change)', async ({ streaming, speech, stored, order, change }) => {
         const h = await fixture({ messageCount: 2 })
         h.database.useStreaming = streaming
         h.database.ttsAutoSpeech = speech === true
         if (streaming) h.options.onStream = async () => ({ sequence: '0', keep: 0, append: '', closed: true })
         const log: string[] = []
-        await stubSpeech(h, log)
+        const controller = new AbortController()
+        await stubSpeech(h, log, () => {
+            if (change === 'disable') h.database.ttsAutoSpeech = false
+            if (change === 'stop') controller.abort()
+        })
         await observeChatOutput('current', event => { log.push(`listener ${event.chat.message[event.messageIndex].data}`) })
         const { changeChatTo } = await import('../globalApi.svelte')
         let otherConversation: string | undefined
@@ -2823,7 +2829,7 @@ describe('ordinary native Send', () => {
             otherConversation = h.runtime.captureSelectedConversationTarget()!.conversationId
             await expect(changeChatTo(conversationId)).resolves.toBe(true)
         }
-        const sending = h.sendChat({ nativeIntent: 'ordinary' })
+        const sending = h.sendChat({ nativeIntent: 'ordinary', signal: controller.signal })
         await h.pending()
         if (speech === 'mid-send') h.database.ttsAutoSpeech = true
         if (otherConversation) {
@@ -2831,7 +2837,8 @@ describe('ordinary native Send', () => {
             await expect(changeChatTo(conversationId)).resolves.toBe(true)
         }
         await h.finish(change === 'failure', true, streaming ? 'Scripted reply.' : 'Stored by the trigger.', undefined,
-            { text: streaming ? 'Raw reply.' : 'Scripted reply.', streamed: streaming })
+            streaming ? [{ text: 'Raw reply.', streamed: true }]
+                : [{ text: 'Scripted reply.', streamed: false }, { text: 'Second reply.', streamed: false }])
         if (change === 'failure') await expect(sending).rejects.toThrow('Synthetic provider failure')
         else await expect(sending).resolves.toBe(true)
         expect(await h.storedReply()).toBe(stored)
@@ -2900,7 +2907,7 @@ describe('ordinary native Send', () => {
                 h.options.onStream = async () => ({ sequence: '0', keep: 0, append: '', closed: true })
                 const sending = h.sendChat({ nativeIntent: 'ordinary' })
                 await h.pending()
-                await h.finish(false, true, 'Raw reply.', undefined, { text: 'Raw reply.', streamed: true })
+                await h.finish(false, true, 'Raw reply.', undefined, [{ text: 'Raw reply.', streamed: true }])
                 sent = await sending
             }
             await runtime.flushPendingDataLocally('speech-listener')

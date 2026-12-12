@@ -65,6 +65,16 @@ export function readMirroredLuaTriggerCases() {
     }
     const ids = new Set(cases.map(entry => entry.id))
     for (const id of [...Object.keys(beforeTrigger), ...Object.keys(requests)]) if (!ids.has(id)) throw new Error(`no Lua row ${id}`)
+    cases.push({
+        id: 'lua-script-image', lowLevelAccess: true, modules: [], rows: structuredClone(send.messages), scriptstate: {}, note: '',
+        images: ['lua-image', false],
+        triggers: [{ comment: '', type: 'start', conditions: [], effect: [{ type: 'triggerlua', code: `onStart = async(function(id)
+    setChatVar(id, "bad", generateImage(id, "skip", "", { orientation = "square" }):await())
+    setChatVar(id, "denied", tostring(generateImage("wrong-key", "skip"):await()))
+    setChatVar(id, "good", generateImage(id, "sky", "clouds", { orientation = "portrait" }):await())
+    setChatVar(id, "failed", generateImage(id, "sea"):await())
+end)` }] }],
+    })
     return cases
 }
 

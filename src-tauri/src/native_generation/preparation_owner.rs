@@ -400,9 +400,9 @@ async fn plugin_call(text: Text, port: Option<&HostPort>, operation: &Operation,
     }
 }
 
-/// One `alert*` call of the page. A user Stop leaves it waiting, as TS keeps awaiting the dialog; a hard stop, or a
+/// One dialog or image call of the page. A user Stop leaves it waiting, as TS keeps awaiting the dialog; a hard stop, or a
 /// document change that loses the call, ends the send cancelled.
-pub(super) async fn page_call(call: PageCall, port: Option<&HostPort>, operation: &Operation, lost: Option<&(dyn Fn() + Send + Sync)>)
+pub(super) async fn page_call(call: PageCall, character: Option<&serde_json::Value>, port: Option<&HostPort>, operation: &Operation, lost: Option<&(dyn Fn() + Send + Sync)>)
     -> Result<HostReply, OwnerError> {
     let budget = operation.budget();
     let gone = || -> Result<HostReply, OwnerError> {
@@ -414,7 +414,7 @@ pub(super) async fn page_call(call: PageCall, port: Option<&HostPort>, operation
         .and_then(|bytes| bytes.checked_add(http::arc_bytes::<tokio::sync::Notify>().ok()?)).ok_or_else(http::limit)?;
     let _charge = budget.reserve_owned(controls)?;
     let io = Cancellation::new();
-    let pending = port.call(HostCall::Dialog(call), &io, budget);
+    let pending = port.call(HostCall::page(call, character, budget)?, &io, budget);
     tokio::pin!(pending);
     let reply = tokio::select! { biased;
         _ = operation.cancel().cancelled() => { io.cancel_as(CancelOrigin::Owner); pending.await }
@@ -557,9 +557,16 @@ async fn drive(mut work: Work, mut resources: Resources) -> Completion {
                         let (mut records, operation) = (std::mem::take(&mut resources.lua), resources.operation.clone());
                         let notice = resources.host.as_ref().and_then(OwnerHost::request_listener_notice);
                         let module_lua = core.module_lua.clone();
+                        let (port, lost) = (resources.plugin_port.clone(), resources.page_lost.clone());
                         let handle = tokio::task::spawn_blocking(move || {
                             let answer = lua_admission::answer(request, &snapshot, &mut records, module_lua.as_slice(), operation.budget(), notice,
-                                &mut lua_admission::serve_timers);
+                                &mut |call| lua_admission::serve_page(call, |page| {
+                                    futures::executor::block_on(page_call(page, Some(&snapshot.history.character), port.as_deref(), &operation,
+                                        lost.as_deref())).map_err(|error| match error {
+                                            OwnerError::Stage(error) => error,
+                                            _ => StageError::Cancelled,
+                                        })
+                                }));
                             (snapshot, names, records, answer)
                         });
                         let Ok((snapshot, names, records, answer)) = handle.await else {
@@ -587,7 +594,8 @@ async fn drive(mut work: Work, mut resources: Resources) -> Completion {
                             Err(error) => return Completion::failed(error, FailureState::Core(core), resources),
                         }
                     }
-                    HostRequest::Page(call) => match page_call(call, resources.plugin_port.as_deref(), &resources.operation,
+                    HostRequest::Page(call) => match page_call(call, context.as_ref().map(|(snapshot, _)| &snapshot.history.character),
+                        resources.plugin_port.as_deref(), &resources.operation,
                         resources.page_lost.as_deref()).await {
                         Ok(reply) => work = Work::Resume { core, reply },
                         Err(error) => return Completion::failed(error, FailureState::Core(core), resources),
