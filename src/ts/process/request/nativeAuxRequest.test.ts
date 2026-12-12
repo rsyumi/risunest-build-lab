@@ -1,5 +1,5 @@
 import 'fake-indexeddb/auto'
-import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { afterAll, afterEach, beforeEach, expect, it, vi } from 'vitest'
 
 const runtime = vi.hoisted(() => ({ tauri: false }))
 vi.mock('../../platform', async () => (await import('../../platform.testSupport')).platformModule(() => (
@@ -41,6 +41,9 @@ function bridge(reply: (request: Record<string, any>) => unknown, onCancel?: (id
     }) as typeof invoke)
 }
 
+vi.stubGlobal('__TAURI_INTERNALS__', { transformCallback: () => 1 })
+afterAll(() => { vi.unstubAllGlobals() })
+
 beforeEach(() => {
     vi.mocked(invoke).mockClear()
     runtime.tauri = true
@@ -63,7 +66,6 @@ beforeEach(() => {
 afterEach(() => {
     selectedCharID.set(-1)
     runtime.tauri = false
-    vi.unstubAllGlobals()
     vi.restoreAllMocks()
 })
 
@@ -84,7 +86,6 @@ it('runs the TypeScript loop after a static native refusal', async () => {
 })
 
 it('uses the selected revision and host for an image prompt before native image generation', async () => {
-    vi.stubGlobal('__TAURI_INTERNALS__', { transformCallback: () => 1 })
     let request
     bridge(value => {
         request = JSON.parse(JSON.stringify(value))
