@@ -25,9 +25,6 @@ export interface RisuNestDeviceSettings {
     snapshotKeepCount: number
     personaListView: PersonaListView
     androidKeepRunningInBackground: boolean
-    iosKeepAliveDuringTasks: boolean
-    iosKeepRunningInBackground: boolean
-    iosLiveActivity: boolean
 }
 
 /** The most snapshots this device keeps, matching the native rotation limit. */
@@ -49,12 +46,9 @@ const defaults: RisuNestDeviceSettings = {
     snapshotKeepCount: MAX_SNAPSHOT_KEEP_COUNT,
     personaListView: 'list',
     androidKeepRunningInBackground: false,
-    iosKeepAliveDuringTasks: true,
-    iosKeepRunningInBackground: false,
-    iosLiveActivity: true,
 }
 
-const addedFields = ['pluginOutputCurrentChatOnly', 'automaticSnapshotsEnabled', 'snapshotKeepCount', 'personaListView', 'androidKeepRunningInBackground', 'iosKeepAliveDuringTasks', 'iosKeepRunningInBackground', 'iosLiveActivity'] as const
+const addedFields = ['pluginOutputCurrentChatOnly', 'automaticSnapshotsEnabled', 'snapshotKeepCount', 'personaListView', 'androidKeepRunningInBackground'] as const
 
 function snapshot(settings: RisuNestDeviceSettings): RisuNestDeviceSettings {
     return { ...settings }
@@ -73,7 +67,7 @@ function isValidSettings(value: unknown): value is RisuNestDeviceSettings {
     if (!value || typeof value !== 'object') return false
     const settings = value as Record<string, unknown>
     return (
-        Object.keys(settings).length === 15 &&
+        Object.keys(settings).length === 12 &&
         settings.schema === defaults.schema &&
         (settings.performanceProfile === 'normal' ||
             settings.performanceProfile === 'low-spec') &&
@@ -92,10 +86,7 @@ function isValidSettings(value: unknown): value is RisuNestDeviceSettings {
         (settings.snapshotKeepCount as number) >= 1 &&
         (settings.snapshotKeepCount as number) <= MAX_SNAPSHOT_KEEP_COUNT &&
         (settings.personaListView === 'list' || settings.personaListView === 'grid') &&
-        typeof settings.androidKeepRunningInBackground === 'boolean' &&
-        typeof settings.iosKeepAliveDuringTasks === 'boolean' &&
-        typeof settings.iosKeepRunningInBackground === 'boolean' &&
-        typeof settings.iosLiveActivity === 'boolean'
+        typeof settings.androidKeepRunningInBackground === 'boolean'
     )
 }
 
