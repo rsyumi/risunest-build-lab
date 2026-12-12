@@ -63,6 +63,7 @@ beforeEach(() => {
 afterEach(() => {
     selectedCharID.set(-1)
     runtime.tauri = false
+    vi.unstubAllGlobals()
     vi.restoreAllMocks()
 })
 
@@ -83,6 +84,7 @@ it('runs the TypeScript loop after a static native refusal', async () => {
 })
 
 it('uses the selected revision and host for an image prompt before native image generation', async () => {
+    vi.stubGlobal('__TAURI_INTERNALS__', { transformCallback: () => 1 })
     let request
     bridge(value => {
         request = JSON.parse(JSON.stringify(value))
