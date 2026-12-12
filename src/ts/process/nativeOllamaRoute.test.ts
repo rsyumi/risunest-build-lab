@@ -159,6 +159,7 @@ async function fixture(seed: Parameters<typeof bootChatInteractionApp>[0] = {}) 
     const reserveRequests: Record<string, any>[] = []
     const previewRequests: Record<string, any>[] = []
     const wake: (() => void)[] = []
+    let nextPoll = deferred<void>()
     const cancellationWaiters: (() => void)[] = []
     let executionFinished = false
     const options = { holdCancellation: false, unsupported: '', lostExecuteReply: false, proofFailure: false, rejectExecute: false, preparationFailure: false,
@@ -302,7 +303,11 @@ async function fixture(seed: Parameters<typeof bootChatInteractionApp>[0] = {}) 
                 }
             }
             case 'native_generation_status':
-                if (args.after && status.phase === 'running') await new Promise<void>(resolve => wake.push(resolve))
+                if (args.after && status.phase === 'running') await new Promise<void>(resolve => {
+                    wake.push(resolve)
+                    nextPoll.resolve()
+                    nextPoll = deferred<void>()
+                })
                 return status
             case 'native_generation_stream':
                 if (!options.onStream) throw new Error('Unexpected native streaming read')
@@ -356,7 +361,10 @@ async function fixture(seed: Parameters<typeof bootChatInteractionApp>[0] = {}) 
             finally { reportActive = false }
         },
         releaseCancellation: () => { for (const release of cancellationWaiters.splice(0)) release() },
-        pending: () => vi.waitFor(() => expect(wake.length).toBeGreaterThan(0)),
+        async pending() {
+            while (!wake.length) await nextPoll.promise
+            expect(wake.length).toBeGreaterThan(0)
+        },
         finishEmptyChoices() {
             status = { ...status, phase: 'completed', output: 'emptyChoices', checkpoint: '1' }
             publish()
