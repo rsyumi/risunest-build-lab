@@ -51,6 +51,9 @@ pub(crate) struct Entry {
     pub(crate) key_identifier: Option<&'static str>,
 }
 
+const CUSTOM_PARAMETERS: &[&str] = &["temperature", "top_p", "frequency_penalty", "presence_penalty", "repetition_penalty",
+    "min_p", "top_a", "top_k", "thinking_tokens"];
+
 const ENTRIES: &[Entry] = &[Entry {
     id: "reverse_proxy",
     name: "Custom API",
@@ -60,7 +63,7 @@ const ENTRIES: &[Entry] = &[Entry {
     provider: Provider::AsIs,
     format: LlmFormat::OpenAICompatible,
     flags: &[LlmFlag::HasFullSystemPrompt, LlmFlag::HasStreaming],
-    parameters: &["temperature", "top_p", "frequency_penalty", "presence_penalty", "repetition_penalty", "min_p", "top_a", "top_k", "thinking_tokens"],
+    parameters: CUSTOM_PARAMETERS,
     key_identifier: None,
 }, Entry {
     id: "openrouter",
@@ -196,6 +199,19 @@ pub fn model_tokenizer(id: &Text) -> Option<u8> {
     entry(id).map(|entry| entry.tokenizer)
 }
 
+pub(crate) fn custom_model<'a>(id: &Text, source: &'a dyn Source) -> Option<&'a Value> {
+    if !crate::common::js::starts_with(id, "xcustom:::") { return None; }
+    stored::items(source.get("customModels")).iter().find(|record|
+        matches!(stored::named(Some(record), "id"), Some(Value::Text(key)) if key.equals(id)))
+}
+
+fn flags(items: Option<&Value>) -> Vec<LlmFlag> {
+    stored::items(items).iter().filter_map(|item| match item {
+        Value::Number(number) if number.fract() == 0.0 && (0.0..FLAGS.len() as f64).contains(number) => Some(FLAGS[*number as usize]),
+        _ => None,
+    }).collect()
+}
+
 /// `getModelInfo(id)`: the catalog entry, with `db.customFlags` as its flags when `db.enableCustomFlags` is set. A
 /// stored flag that is not one of the `LLMFlags` numbers matches no flag, as `flags.includes` finds none for it.
 pub fn describe(model_id: &Text, source: &dyn Source, budget: &Budget) -> Result<ModelDescriptor, BuildError> {
@@ -208,13 +224,24 @@ pub fn describe(model_id: &Text, source: &dyn Source, budget: &Budget) -> Result
                 .map(|key| Text::from_str(key, budget)).collect::<Result<_, _>>()?,
         });
     }
+    if let Some(record) = custom_model(model_id, source) {
+        let field = |key| stored::named(Some(record), key);
+        let format = match field("format") {
+            Some(Value::Number(number)) => format_of(*number),
+            _ => None,
+        }.ok_or(BuildError::Unsupported("model"))?;
+        return Ok(ModelDescriptor {
+            id: model_id.copy(budget)?,
+            internal_id: stored::text(field("internalId"), budget)?,
+            format, flags: flags(field("flags")),
+            parameters: CUSTOM_PARAMETERS.iter().map(|name| Text::from_str(name, budget)).collect::<Result<_, _>>()?,
+            endpoint: None,
+        });
+    }
     let entry = entry(model_id).ok_or(BuildError::Unsupported("model"))?;
     let responses = model_id.as_unicode().is_some_and(is_direct_openai_responses);
     let flags = if stored::truthy(source.get("enableCustomFlags")) {
-        stored::items(source.get("customFlags")).iter().filter_map(|item| match item {
-            Value::Number(number) if number.fract() == 0.0 && (0.0..FLAGS.len() as f64).contains(number) => Some(FLAGS[*number as usize]),
-            _ => None,
-        }).collect()
+        flags(source.get("customFlags"))
     } else {
         let mut flags = entry.flags.to_vec();
         if responses { flags.push(LlmFlag::HasPrefill); }
@@ -237,6 +264,17 @@ pub fn describe(model_id: &Text, source: &dyn Source, budget: &Budget) -> Result
 /// The fields read by the CBS model functions. Custom flags retain the stored array, including values that do
 /// not match a request flag. The reverse proxy uses its configured API format.
 pub fn model_record(model_id: &Text, source: &dyn Source, budget: &Budget) -> Result<Value, BuildError> {
+    if let Some(custom) = custom_model(model_id, source) {
+        let mut record = Value::Object(OwnedVec::new(budget)?);
+        for (key, field) in [("id", "id"), ("name", "name"), ("shortName", "name"), ("internalID", "internalId"),
+            ("format", "format"), ("flags", "flags"), ("tokenizer", "tokenizer")] {
+            if let Some(value) = stored::named(Some(custom), field) {
+                record.define(Text::from_str(key, budget)?, stored::copy(value, 0, budget)?, budget)?;
+            }
+        }
+        record.define(Text::from_str("provider", budget)?, Value::Number(Provider::AsIs as u8 as f64), budget)?;
+        return Ok(record);
+    }
     let text = |value| Text::from_str(value, budget).map(Value::Text);
     if horde_id(model_id) {
         let name = model_id.slice(HORDE_PREFIX.len(), model_id.len_units(), budget)?;

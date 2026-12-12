@@ -24,7 +24,7 @@ use risunest_ir::{
 };
 use risunest_providers::{
     anthropic::project as anthropic,
-    catalog::{self, Source},
+    catalog::Source,
     common::attempts::{AttemptRule, Next},
     google::project as gemini,
     mistral::project as mistral,
@@ -159,7 +159,7 @@ pub(super) fn resolve(mode: &'static str, overrides: Overrides, snapshot: &Prepa
     // requestChatData tries each listed model before the selected one.
     if array(&db["fallbackModels"][mode]).iter().any(truth) { return Err(model_refusal(mode)); }
     let id = model_id(mode, snapshot, db).as_str().ok_or_else(|| model_refusal(mode))?;
-    let profile = Profile::select_model(Some(id), &snapshot.preset).map_err(|error| match error {
+    let profile = Profile::select_model(Some(id), &snapshot.preset, &snapshot.root).map_err(|error| match error {
         PreparationError::Unsupported(name) if name == "model" => model_refusal(mode),
         error => error,
     })?;
@@ -201,12 +201,10 @@ fn screen(profile: Profile, id: &str, snapshot: &PreparationSnapshot, db: &Value
     }
     match profile {
         Profile::Anthropic => if truth(&db["claudeBatching"]) { return Err(unsupported("claudeBatching")); },
-        Profile::Mistral | Profile::OpenAiCompatible if id == "reverse_proxy" && truth(&db["reverseProxyOobaMode"]) =>
-            return Err(unsupported("reverseProxyOobaMode")),
         Profile::OpenAiCompatible => {
-            let other_direct_chat = matches!(id, "openrouter" | "nanogpt") || catalog::is_direct_deepseek(id)
-                || catalog::is_direct_deepinfra(id);
-            if (catalog::is_direct_openai_chat(id) || other_direct_chat) && truth(&db["cipherChat"]) {
+            if profile::uses_responses(id, &snapshot.preset, &snapshot.root) {
+                super::tool_entries::admit_model_tools(db)?;
+            } else if id != "reverse_proxy" && truth(&db["cipherChat"]) {
                 return Err(unsupported("cipherChat"));
             }
             if truth(&snapshot.preset["jsonSchemaEnabled"]) { return Err(unsupported("jsonSchema")); }
@@ -238,6 +236,11 @@ fn compatible(profile: Profile, id: &str, mode: &'static str, overrides: &Overri
         _ => openai::FIELDS,
     };
     let budget = Budget::new(PREPARATION_LIMITS, Arc::new(AtomicBool::new(false))).map_err(budget_refusal)?;
+    let custom_fields;
+    let fields = if id.starts_with("xcustom:::") || snapshot.preset["aiModel"].as_str().is_some_and(|main| main.starts_with("xcustom:::")) {
+        custom_fields = [fields, &["customModels"]].concat();
+        &custom_fields[..]
+    } else { fields };
     let root = profile::provider_record(&snapshot.root, false, fields, &budget).map_err(budget_refusal)?;
     let preset = profile::provider_record(&snapshot.preset, true, fields, &budget).map_err(budget_refusal)?;
     let root = Root::new(&root).map_err(budget_refusal)?;

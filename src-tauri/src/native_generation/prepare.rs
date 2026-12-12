@@ -155,8 +155,8 @@ fn admit_response_prompts(snapshot: &PreparationSnapshot, db: &Value, issued_pre
     -> Result<(), PreparationError> {
     let (minimum, unfinished) = auto_continue_settings(db);
     if minimum > 0.0 || unfinished {
-        if streaming || Profile::select(issued_preset).ok() != Some(Profile::Ollama)
-            || Profile::select(&snapshot.preset).ok() != Some(Profile::Ollama) {
+        if streaming || Profile::select(issued_preset, &snapshot.root).ok() != Some(Profile::Ollama)
+            || Profile::select(&snapshot.preset, &snapshot.root).ok() != Some(Profile::Ollama) {
             return Err(if minimum > 0.0 { unsupported("autoContinueMinTokens") } else { unsupported("autoContinueChat") });
         }
         let conversation = &snapshot.history.conversation;
@@ -177,7 +177,7 @@ fn admit_response_prompts(snapshot: &PreparationSnapshot, db: &Value, issued_pre
 // runner yet. The machine refuses the inputs it does not prepare. Returns the `editprocess` scripts the send runs.
 fn admit<'a>(snapshot: &'a PreparationSnapshot, db: &'a Value, allow_nullish_ids: bool) -> Result<(Vec<&'a Value>, bool), PreparationError> {
     let chara = &snapshot.history.character;
-    let profile = Profile::select(&snapshot.preset)?;
+    let profile = Profile::select(&snapshot.preset, &snapshot.root)?;
     if snapshot.mode.is_continue() && profile != Profile::Ollama && !super::send_mode::compatible_continue(snapshot) {
         return Err(unsupported("sendMode.continue"));
     }
@@ -197,8 +197,9 @@ fn admit<'a>(snapshot: &'a PreparationSnapshot, db: &'a Value, allow_nullish_ids
     admit_view_screen(chara)?;
     admit_response_prompts(snapshot, db, &snapshot.preset, streaming)?;
     if truth(&db["enableCustomFlags"]) { return Err(unsupported("customFlags")); }
-    super::tool_entries::admit_model_tools(db)?;
-    if profile.is_ollama() && truth(&db["applyAdditionalParamsToAll"])
+    let responses = snapshot.preset["aiModel"].as_str().is_some_and(|id| profile::uses_responses(id, &snapshot.preset, &snapshot.root));
+    if responses { super::tool_entries::admit_model_tools(db)?; }
+    if profile.is_ollama() && !responses && truth(&db["applyAdditionalParamsToAll"])
         && array(&db["additionalParams"]).iter().any(|pair| truth(&pair[0]) && truth(&pair[1])) {
         return Err(unsupported("additionalParams"));
     }
@@ -586,7 +587,7 @@ fn admit_output_scripts(snapshot: &PreparationSnapshot, db: &Value, evaluation: 
 // page answers, and the record fields it can write.
 fn admit_stored(snapshot: &PreparationSnapshot, db: &Value, scripts: &[&Value], evaluation: &Evaluation, budget: &Budget)
     -> Result<(bool, bool, Vec<&'static str>), PreparationError> {
-    profile::route_counter(&snapshot.preset["aiModel"], snapshot.root["customTokenizer"].as_str(), budget)?;
+    profile::route_counter(&snapshot.preset["aiModel"], &snapshot.root, budget)?;
     let check = || -> Result<(bool, bool, Vec<&'static str>), StageError> {
         let (input, modules) = (&evaluation.input, &evaluation.modules);
         super::lore::admit(input, modules, &snapshot.history.messages, &snapshot.history.character, budget)?;
@@ -798,7 +799,7 @@ impl RawMachineCompletion {
 fn chat_accounting(settings: &Settings<'_>, budget: &Budget) -> Result<risunest_tokenizer::counter::ChatAccounting, StageError> {
     let MessageAccounting { additional_tokens, use_name } = message_accounting(settings, budget)?;
     let model = match settings.text("aiModel", budget)? { Some(model) => model, None => Text::from_str("gemini-3-flash-preview", budget)? };
-    let source = profile::ProviderSource::new(settings, &["enableCustomFlags", "customFlags"], budget)?;
+    let source = profile::ProviderSource::new(settings, &["enableCustomFlags", "customFlags", "customModels"], budget)?;
     let model = risunest_providers::catalog::describe(&model, &source, budget).map_err(|error| match error {
         risunest_providers::openai_compatible::BuildError::Budget(error) => StageError::from(error),
         _ => StageError::Unsupported(Cow::Borrowed("model")),
@@ -850,7 +851,7 @@ fn the_google_count_adds_the_multimodal_terms_after_the_api_counts() {
     let cloud = GoogleCloud { internal_id: text("gemini-2.0-flash"), access_token: None,
         memo: risunest_tokenizer::counter::google::GoogleCloudMemo::new() };
     let accounting = risunest_tokenizer::counter::ChatAccounting { additional_tokens: 3, use_name: true, inlay_images: true, low_vision_quality: false };
-    let mut tokens = Tokens { accounting, counter: profile::route_counter(&json!("gemini-2.0-flash"), None, &budget).unwrap(), screen: false,
+    let mut tokens = Tokens { accounting, counter: profile::route_counter(&json!("gemini-2.0-flash"), &Value::Null, &budget).unwrap(), screen: false,
         failure: TokenizerFailure::default(), google: Some(GoogleCount { cloud: Arc::new(cloud), pending: None, waiting: Arc::default() }) };
     let entry = |kind, side: Option<f64>| Multimodal { kind, data: MultimodalData::Inline(text("data:image/png;base64,AAAA")),
         width: side, height: side, extra: Vec::new() };
@@ -875,7 +876,7 @@ fn build_machine(snapshot: &PreparationSnapshot, db: &Value, scripts: &[&Value],
             PreparationError::Unsupported(name) => StageError::Unsupported(Cow::Owned(name)),
             _ => invalid("provider-profile"),
         };
-        let counter = profile::route_counter(&snapshot.preset["aiModel"], snapshot.root["customTokenizer"].as_str(), budget).map_err(to_stage)?;
+        let counter = profile::route_counter(&snapshot.preset["aiModel"], &snapshot.root, budget).map_err(to_stage)?;
         let google = profile::google_count(&snapshot.preset["aiModel"], db, budget).map_err(to_stage)?.map(Arc::new);
         let preset = input.preset.as_ref().map(Preset::new).transpose()?;
         let accounting = chat_accounting(&Settings::derive(Root::new(&input.root)?, preset, budget)?, budget)?;
@@ -1044,7 +1045,7 @@ pub(crate) fn admit_ollama(snapshot: &PreparationSnapshot) -> Result<Admission, 
     super::tool_entries::admit(snapshot, &evaluation.modules, &budget)?;
     admit_module_start(snapshot, &evaluation, streaming)?;
     super::lua_admission::require_thread(&snapshot.history.character, !evaluation.module_lua.as_slice().is_empty())?;
-    Profile::select(&snapshot.preset)?.capture_provider(snapshot)?;
+    Profile::select(&snapshot.preset, &snapshot.root)?.capture_provider(snapshot)?;
     names(snapshot, &db, &budget)?;
     admit_output_scripts(snapshot, &db, &evaluation, &budget, streaming)?;
     let image = super::lua_admission::needs_image(&snapshot.history.character, evaluation.module_lua.as_slice(),
@@ -1141,7 +1142,7 @@ fn finish_preparation(snapshot: &PreparationSnapshot, machine: Machine, names: N
             conversion?;
             qualify_continue_edits(snapshot, variables)?;
             let before_request = snapshot.host.as_ref().is_some_and(HostCapture::has_before_request);
-            let profile = Profile::select(&snapshot.preset)?.transport(&snapshot.root);
+            let profile = Profile::select(&snapshot.preset, &snapshot.root)?.transport(&snapshot.root);
             let stop_strings = local_stop_strings(snapshot, profile, machine.text, budget)?;
             let mut turn = prepared_turn(output, variables, names, profile, before_request)?;
             turn.stop_strings = stop_strings;

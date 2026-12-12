@@ -51,11 +51,6 @@ vi.mock('./openAI/requests', () => ({
     requestOpenAILegacyInstruct: vi.fn(),
     requestOpenAIResponseAPI: vi.fn(),
 }))
-vi.mock('./shared', () => ({
-    applyAdditionalParameters: (body: unknown) => body,
-    applyParameters: vi.fn(),
-    getAdditionalParameters: () => [],
-}))
 
 it('sends the token IDs of the NovelAI bias strings from one batch', async () => {
     vi.mocked(prefetchTokenIds).mockImplementation(async (texts) => new Map(texts.map((text) => [text, [text.length, 7]])))

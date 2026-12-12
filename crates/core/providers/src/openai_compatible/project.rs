@@ -8,7 +8,6 @@
 //! `requestRetrys`, `localNetworkMode`), the tokenizer and the target selection (`staticModel`, `subModel`,
 //! `seperateModels`) stay with the caller.
 
-use super::owner::{resolve_target, CustomModelRef, TargetSource};
 use super::params;
 use super::request::RequestInputs;
 use super::responses_request::{self, ResponsesInputs, ResponsesSettings};
@@ -108,23 +107,24 @@ impl Projected {
         }
     }
 
-    /// Builds the official stock Responses request from the captured owner settings.
-    pub fn build_stock_responses_request(&self, call: &ProviderCall,
+    /// Builds the Responses request from the captured owner settings.
+    pub fn build_responses_request(&self, call: &ProviderCall,
         decode_tool_call: &mut dyn FnMut(&Text) -> Result<Option<DecodedToolCall>, Error>, budget: &Budget) -> Result<BuiltRequest, BuildError> {
         let sampling = self.responses_sampling.as_ref().ok_or(BuildError::Unsupported("model"))?;
         let settings = ResponsesSettings {
             openai_key: self.settings.openai_key.copy(budget)?,
-            proxy_key: Text::from_str("", budget)?,
+            proxy_key: self.settings.proxy_key.copy(budget)?,
             gpt_vision_quality: self.settings.gpt_vision_quality.copy(budget)?,
             new_oai_handle: self.settings.new_oai_handle,
             json_schema_enabled: self.settings.json_schema_enabled,
             strict_json_schema: self.settings.strict_json_schema,
-            autofill_request_url: false,
+            autofill_request_url: self.settings.autofill_request_url,
             oai_comp_api_keys: Vec::new(),
             model_tools_search: false,
-            additional_params: Vec::new(),
+            additional_params: self.settings.additional_params.iter()
+                .map(|(key, value)| Ok((key.copy(budget)?, value.copy(budget)?))).collect::<Result<_, Error>>()?,
         };
-        let inputs = ResponsesInputs { ai_model: &self.ai_model, key: None, custom_url: None, key_identifier: None,
+        let inputs = ResponsesInputs { ai_model: &self.ai_model, key: self.key.as_ref(), custom_url: self.custom_url.as_ref(), key_identifier: None,
             max_tokens: self.max_tokens, sampling, settings: &settings };
         responses_request::build_request(call, &inputs, decode_tool_call, budget)
     }
@@ -154,29 +154,22 @@ impl std::fmt::Debug for Projected {
 /// in the model mode `mode` (`model`, `submodel`, `memory`, ...). An id outside the catalog declines as `model`, and a
 /// `customAPIFormat` that is no `LLMFormat` number as `format`.
 pub fn project(source: &dyn Source, mut descriptor: ModelDescriptor, mode: &Text, budget: &Budget) -> Result<Projected, BuildError> {
-    let entry = catalog::entry(&descriptor.id).ok_or(BuildError::Unsupported("model"))?;
+    let entry = catalog::entry(&descriptor.id);
+    if entry.is_none() && catalog::custom_model(&descriptor.id, source).is_none() { return Err(BuildError::Unsupported("model")); }
     let reader = Reader { source, budget };
     let ai_model = descriptor.id.copy(budget)?;
     let reverse_proxy = ai_model.equals_ascii(b"reverse_proxy");
 
-    let proxy_key = reader.text("proxyKey")?;
-    let force_replace_url = reader.text("forceReplaceUrl")?;
     let custom_proxy_request_model = reader.text("customProxyRequestModel")?;
-    let no_custom_models: [CustomModelRef<'_>; 0] = [];
-    let target = resolve_target(&TargetSource {
-        ai_model: &ai_model, proxy_key: &proxy_key, force_replace_url: &force_replace_url,
-        custom_proxy_request_model: &custom_proxy_request_model, custom_models: &no_custom_models,
-    }, budget)?;
+    let target = reader.target(&ai_model)?;
     target.apply(&mut descriptor, budget)?;
     if reverse_proxy {
         descriptor.format = catalog::format_of(reader.number("customAPIFormat", f64::NAN)?).ok_or(BuildError::Unsupported("format"))?;
     }
 
-    let stock_responses = entry.provider == Provider::OpenAI && descriptor.format == LlmFormat::OpenAIResponseAPI;
-    let additional_params = if stock_responses { Vec::new() } else {
-        let additional = reader.pair_list("additionalParams")?;
-        params::additional_parameters(&ai_model, &additional, reader.flag("applyAdditionalParamsToAll"), None, budget)?
-    };
+    let responses = descriptor.format == LlmFormat::OpenAIResponseAPI;
+    let additional_params = if responses && !reverse_proxy && entry.is_some() { Vec::new() }
+        else { reader.additional_parameters(&ai_model)? };
     let openrouter_provider = match reader.get("openrouterProvider") {
         Some(value) if value.object().is_some() => Some(OpenRouterProvider {
             order: reader.text_list(named(Some(value), "order"))?,
@@ -207,7 +200,7 @@ pub fn project(source: &dyn Source, mut descriptor: ModelDescriptor, mode: &Text
         autofill_request_url: reader.flag("autofillRequestUrl"),
         open_ai_flex_processing: reader.flag("openAIFlexProcessing"),
         openai_key: reader.text("openAIKey")?,
-        proxy_key: proxy_key.copy(budget)?,
+        proxy_key: reader.text("proxyKey")?,
         openrouter_key: reader.text("openrouterKey")?,
         nanogpt_key: reader.text("nanogptKey")?,
         nanogpt_request_model: reader.text("nanogptRequestModel")?,
@@ -221,7 +214,7 @@ pub fn project(source: &dyn Source, mut descriptor: ModelDescriptor, mode: &Text
     };
 
     let sampling_settings = reader.sampling_settings()?;
-    let (sampling, responses_sampling) = if stock_responses {
+    let (sampling, responses_sampling) = if responses {
         (Vec::new(), Some(sampling_settings))
     } else {
         (params::apply_parameters(&descriptor.parameters, &sampling_settings, mode, &descriptor.id, budget)?, None)
@@ -244,8 +237,8 @@ pub fn project(source: &dyn Source, mut descriptor: ModelDescriptor, mode: &Text
 
     Ok(Projected {
         model: descriptor,
-        provider_is_openai: entry.provider == Provider::OpenAI,
-        key_identifier: entry.key_identifier.map(|name| Text::from_str(name, budget)).transpose()?,
+        provider_is_openai: entry.is_some_and(|entry| entry.provider == Provider::OpenAI),
+        key_identifier: entry.and_then(|entry| entry.key_identifier).map(|name| Text::from_str(name, budget)).transpose()?,
         key: target.key,
         custom_url: target.custom_url,
         max_tokens: reader.number("maxResponse", f64::NAN)?,
@@ -263,11 +256,11 @@ pub fn project(source: &dyn Source, mut descriptor: ModelDescriptor, mode: &Text
 pub const OLLAMA_CLOUD_FIELDS: &[&str] = &["ollamaApiKey", "ollamaCloudModel", "ollamaModel", "ollamaModelName"];
 
 /// [`project`] for `ollama-cloud` when `ollamaRequestFormat` selects this format: `requestOllama` passes `ollamaApiKey`,
-/// an empty one included, the ollama.com chat completions URL and `ollamaCloudModel` as the `internalID` to
-/// `requestOpenAI`, which builds every format but Mistral as a chat completions request.
-pub fn project_ollama_cloud(source: &dyn Source, descriptor: ModelDescriptor, mode: &Text, budget: &Budget) -> Result<Projected, BuildError> {
+/// an empty one included, the ollama.com endpoint and `ollamaCloudModel` as the `internalID`.
+pub fn project_ollama_cloud(source: &dyn Source, mut descriptor: ModelDescriptor, mode: &Text, responses: bool, budget: &Budget) -> Result<Projected, BuildError> {
     if !descriptor.id.equals_ascii(b"ollama-cloud") { return Err(BuildError::Unsupported("model")); }
     let reader = Reader { source, budget };
+    descriptor.format = if responses { LlmFormat::OpenAIResponseAPI } else { LlmFormat::OpenAICompatible };
     let mut projected = project(source, descriptor, mode, budget)?;
     let model = reader.text("ollamaCloudModel")?;
     // `sendChat` records `getGenerationModelString()`, which names the local Ollama model, since this reply names no model.
@@ -275,8 +268,8 @@ pub fn project_ollama_cloud(source: &dyn Source, descriptor: ModelDescriptor, mo
     let name = reader.optional_text("ollamaModelName")?.filter(|name| name.len_units() != 0);
     projected.label = js::concat(&Text::from_str("Ollama Local ", budget)?, name.as_ref().unwrap_or(&local), budget)?;
     projected.model.internal_id = Some(model);
-    projected.model.format = LlmFormat::OpenAICompatible;
     projected.key = Some(reader.text("ollamaApiKey")?);
-    projected.custom_url = Some(Text::from_str("https://ollama.com/v1/chat/completions", budget)?);
+    let endpoint = if responses { "https://ollama.com/v1/responses" } else { "https://ollama.com/v1/chat/completions" };
+    projected.custom_url = Some(Text::from_str(endpoint, budget)?);
     Ok(projected)
 }

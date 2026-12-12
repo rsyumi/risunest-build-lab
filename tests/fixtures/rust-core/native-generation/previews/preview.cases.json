@@ -237,6 +237,66 @@
       "family": "openai",
       "root": { "openAIKey": "sk-synthetic-preview-openai-key-9d0e", "genTime": 2 },
       "preset": { "aiModel": "gpt-5.5" }
+    },
+    {
+      "id": "reverse-proxy-responses",
+      "family": "openai-responses",
+      "root": {"autofillRequestUrl": true, "additionalParams": [["header::X-Synthetic", "preview"], ["temperature", "0.3"]]},
+      "preset": {"customAPIFormat": 18, "forceReplaceUrl": "risu::https://synthetic-preview.invalid/v1?region=test", "customProxyRequestModel": "synthetic-response"}
+    },
+    {
+      "id": "ollama-cloud-responses",
+      "family": "openai-responses",
+      "root": {"ollamaRequestFormat": 18, "ollamaApiKey": "", "openAIKey": "synthetic-unused", "ollamaCloudModel": "synthetic-cloud"},
+      "preset": {"aiModel": "ollama-cloud"}
+    },
+    {
+      "id": "custom-openai",
+      "family": "openai",
+      "root": {"customModels": [{"id": "xcustom:::openai", "name": "Synthetic openai", "internalId": "synthetic-openai", "format": 0, "url": "https://synthetic-preview.invalid/openai", "tokenizer": 2, "flags": [6, 8, 14], "key": "synthetic-openai-key", "params": "header::X-Synthetic=v=1\nexample=json::{\"test\":true}"}], "additionalParams": [["unused", "true"]], "applyAdditionalParamsToAll": true},
+      "preset": {"aiModel": "xcustom:::openai"}
+    },
+    {
+      "id": "custom-openai-responses",
+      "family": "openai-responses",
+      "root": {"customModels": [{"id": "xcustom:::openai-responses", "name": "Synthetic openai-responses", "internalId": "synthetic-openai-responses", "format": 18, "url": "https://synthetic-preview.invalid/openai-responses", "tokenizer": 2, "flags": [6, 8, 14], "key": "synthetic-openai-responses-key", "params": "header::X-Synthetic=v=1\nexample=json::{\"test\":true}"}], "additionalParams": [["unused", "true"]], "applyAdditionalParamsToAll": true},
+      "preset": {"aiModel": "xcustom:::openai-responses"}
+    },
+    {
+      "id": "custom-anthropic",
+      "family": "anthropic",
+      "root": {"customModels": [{"id": "xcustom:::anthropic", "name": "Synthetic anthropic", "internalId": "synthetic-anthropic", "format": 2, "url": "https://synthetic-preview.invalid/anthropic", "tokenizer": 2, "flags": [6, 8], "key": "synthetic-anthropic-key", "params": "header::X-Synthetic=v=1\nexample=json::{\"test\":true}"}], "additionalParams": [["unused", "true"]], "applyAdditionalParamsToAll": true},
+      "preset": {"aiModel": "xcustom:::anthropic"}
+    },
+    {
+      "id": "custom-gemini",
+      "family": "gemini",
+      "root": {"customModels": [{"id": "xcustom:::gemini", "name": "Synthetic gemini", "internalId": "synthetic-gemini", "format": 5, "url": "https://synthetic-preview.invalid/gemini", "tokenizer": 2, "flags": [6, 8], "key": "synthetic-gemini-key", "params": "header::X-Synthetic=v=1\nexample=json::{\"test\":true}"}], "additionalParams": [["unused", "true"]], "applyAdditionalParamsToAll": true},
+      "preset": {"aiModel": "xcustom:::gemini"}
+    },
+    {
+      "id": "custom-cohere",
+      "family": "cohere",
+      "root": {"customModels": [{"id": "xcustom:::cohere", "name": "Synthetic cohere", "internalId": "synthetic-cohere", "format": 8, "url": "https://synthetic-preview.invalid/cohere", "tokenizer": 2, "flags": [6, 8], "key": "synthetic-cohere-key", "params": "header::X-Synthetic=v=1\nexample=json::{\"test\":true}"}], "additionalParams": [["unused", "true"]], "applyAdditionalParamsToAll": true},
+      "preset": {"aiModel": "xcustom:::cohere"}
+    },
+    {
+      "id": "custom-mistral",
+      "family": "mistral",
+      "root": {"customModels": [{"id": "xcustom:::mistral", "name": "Synthetic mistral", "internalId": "synthetic-mistral", "format": 4, "url": "https://synthetic-preview.invalid/mistral", "tokenizer": 2, "flags": [6, 8], "key": "synthetic-mistral-key", "params": "header::X-Synthetic=v=1\nexample=json::{\"test\":true}"}], "additionalParams": [["unused", "true"]], "applyAdditionalParamsToAll": true},
+      "preset": {"aiModel": "xcustom:::mistral"}
+    },
+    {
+      "id": "proxy-ooba-openai",
+      "family": "openai",
+      "root": {"reverseProxyOobaMode": true},
+      "preset": {"customAPIFormat": 0, "customProxyRequestModel": "synthetic-model", "reverseProxyOobaArgs": {"mode": "chat-instruct", "temperature": 0.43, "do_sample": false, "top_k": 0, "context": null}}
+    },
+    {
+      "id": "proxy-ooba-mistral",
+      "family": "mistral",
+      "root": {"reverseProxyOobaMode": true},
+      "preset": {"customAPIFormat": 4, "customProxyRequestModel": "synthetic-model", "reverseProxyOobaArgs": {"mode": "chat-instruct", "temperature": 0.43, "do_sample": false, "top_k": 0, "context": null}}
     }
   ]
 }

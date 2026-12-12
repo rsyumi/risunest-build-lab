@@ -104,14 +104,15 @@ pub fn project_in_mode(source: &dyn Source, mode: &Text, budget: &Budget) -> Res
         return Err(BuildError::Unsupported("format"));
     }
     let key_field = if reverse { "proxyKey" } else { "claudeAPIKey" };
-    let key = reader.optional_text(key_field)?;
+    let custom = reader.target(&ai_model)?;
+    let key = if !reverse && custom.key.is_some() { custom.key } else { reader.optional_text(key_field)? };
     // The Tauri HTTP plugin constructs a Fetch Headers object from the original credential field.
     let missing_http_key = match reader.get(key_field) {
         None | Some(Value::Undefined) => Some(js::text("undefined", budget)?),
         Some(Value::Null) => Some(js::text("null", budget)?),
         _ => None,
     };
-    let custom_url = if reverse { reader.optional_text("forceReplaceUrl")? } else { None };
+    let custom_url = if reverse { reader.optional_text("forceReplaceUrl")? } else { custom.custom_url };
     let label = if reverse {
         let prefix = js::text("custom-", budget)?;
         if reader.flag("reverseProxyOobaMode") {
@@ -136,8 +137,7 @@ pub fn project_in_mode(source: &dyn Source, mode: &Text, budget: &Budget) -> Res
         adaptive_thinking_effort: reader.optional_text("adaptiveThinkingEffort")?,
         use_plain_fetch: reader.flag("usePlainFetch"),
         claude_batching: reader.flag("claudeBatching"),
-        additional_params: params::additional_parameters(&ai_model, &reader.pair_list("additionalParams")?,
-            reader.flag("applyAdditionalParamsToAll"), None, budget)?,
+        additional_params: reader.additional_parameters(&ai_model)?,
     };
     let mut sampling = params::apply_parameters(&descriptor.parameters, &reader.sampling_settings()?,
         mode, &ai_model, budget)?;
@@ -204,8 +204,7 @@ pub fn project_ollama_cloud(source: &dyn Source, budget: &Budget) -> Result<Proj
         adaptive_thinking_effort: reader.optional_text("adaptiveThinkingEffort")?,
         use_plain_fetch: reader.flag("usePlainFetch"),
         claude_batching: false,
-        additional_params: params::additional_parameters(&ai_model, &reader.pair_list("additionalParams")?,
-            reader.flag("applyAdditionalParamsToAll"), None, budget)?,
+        additional_params: reader.additional_parameters(&ai_model)?,
     };
     let sampling = params::apply_parameters(&descriptor.parameters, &reader.sampling_settings()?,
         &js::text("model", budget)?, &ai_model, budget)?;

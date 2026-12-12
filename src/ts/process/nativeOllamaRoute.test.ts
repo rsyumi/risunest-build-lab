@@ -2185,6 +2185,7 @@ describe('ordinary native Send', () => {
 
     it.each([
         { name: 'default OpenAI format on the bound preset', selectedModel: 'gpt4o', selectedFormat: LLMFormat.Mistral, boundFormat: undefined, native: true },
+        { name: 'Responses on the bound preset', selectedModel: 'reverse_proxy', selectedFormat: LLMFormat.OpenAICompatible, boundFormat: LLMFormat.OpenAIResponseAPI, native: true },
         { name: 'Mistral on the bound preset', selectedModel: 'reverse_proxy', selectedFormat: LLMFormat.OpenAICompatible, boundFormat: LLMFormat.Mistral, native: true },
         { name: 'NanoGPT format on the bound preset', selectedModel: 'reverse_proxy', selectedFormat: LLMFormat.OpenAICompatible, boundFormat: LLMFormat.NanoGPT, native: false },
         { name: 'the OpenAI-compatible bound preset on web', selectedModel: 'ollama-hosted', selectedFormat: LLMFormat.Mistral, boundFormat: LLMFormat.OpenAICompatible, native: false, web: true },
@@ -2225,12 +2226,98 @@ describe('ordinary native Send', () => {
         expect((await h.lastStoredMessage()).data).toBe(native ? 'Synthetic native reply' : 'Synthetic Custom API reply')
     }, 30_000)
 
+    it.each([LLMFormat.Anthropic, LLMFormat.GoogleCloud, LLMFormat.OpenAICompatible])(
+        'keeps device credentials out of a custom model fallback for format %s', async format => {
+            const h = await fixture({ messageCount: 2 })
+            const id = 'xcustom:::empty-key'
+            const url = 'https://synthetic-custom.invalid/v1'
+            const model = { id, name: 'Synthetic', internalId: 'synthetic', format, flags: [6, 8], tokenizer: 1, url, key: '', params: '' }
+            if (format === LLMFormat.OpenAICompatible) Reflect.deleteProperty(model, 'key')
+            Object.assign(h.database, { aiModel: id, customModels: [model], usePlainFetch: true, useStreaming: false,
+                openAIKey: 'unused-openai', claudeAPIKey: 'unused-claude', google: { accessToken: 'unused-google' } })
+            h.options.unsupported = 'fallbackModels'
+            const provider = format === LLMFormat.GoogleCloud
+                ? vi.mocked(tauriFetch).mockImplementation(async () => Response.json({
+                    candidates: [{ content: { role: 'model', parts: [{ text: 'Synthetic reply' }] }, finishReason: 'STOP' }],
+                }))
+                : vi.spyOn(globalThis, 'fetch').mockImplementation(async () => Response.json({
+                    choices: [{ message: { role: 'assistant', content: 'Synthetic reply' } }],
+                    content: [{ type: 'text', text: 'Synthetic reply' }],
+                }))
+            await expect(h.sendChat({ nativeIntent: 'ordinary' })).resolves.toBe(true)
+            expect(h.reserveRequests).toHaveLength(1)
+            const [destination, init] = provider.mock.calls.find(([input]) => String(input).startsWith(url))!
+            const headers = new Headers(init?.headers)
+            expect(JSON.stringify([destination, [...headers.entries()], init?.body])).not.toContain('unused-')
+            if (format === LLMFormat.GoogleCloud) expect(new URL(String(destination)).searchParams.get('key')).toBe('')
+            else if (format === LLMFormat.Anthropic) expect(headers.get('x-api-key')).toBe('')
+            else expect(headers.get('authorization')).toBe('Bearer ')
+        }, 30_000)
+
+    it('uses only the custom endpoint and its key for native opt-in fallback formats', async () => {
+        const h = await fixture({ messageCount: 2 })
+        const { requestChatDataMain } = await import('./request/request')
+        const id = 'xcustom:::fallback'
+        const url = 'https://synthetic-custom.invalid/v1/generate'
+        Object.assign(h.database, { usePlainFetch: true, vertexAccessToken: 'unused-vertex', vertexAccessTokenExpires: Date.now() + 60_000,
+            google: { accessToken: 'unused-google' }, mancerHeader: 'unused-mancer', novellistAPI: 'unused-novellist',
+            textgenWebUIBlockingURL: 'https://unused-ooba.invalid/api', textgenWebUIStreamURL: 'wss://synthetic-stream.invalid/api',
+            claudeAPIKey: 'unused-claude' })
+        const request = (format: LLMFormat, key: string, previewBody = true, forceStreaming = false) => {
+            h.database.customModels = [{ id, name: 'Synthetic', internalId: 'synthetic', format, flags: [], tokenizer: 1, url, key, params: '' }]
+            return requestChatDataMain({ staticModel: id, formated: [{ role: 'user', content: 'Synthetic' }], bias: {}, previewBody, forceStreaming }, 'model')
+        }
+        for (const format of [LLMFormat.VertexAIGemini, LLMFormat.NovelList, LLMFormat.OobaLegacy]) {
+            const preview = await request(format, 'own-key')
+            expect(preview.type).toBe('success')
+            const encoded = String(preview.result)
+            expect(encoded).not.toContain('unused-')
+            const data = JSON.parse(encoded)
+            if (format === LLMFormat.VertexAIGemini) expect(data.url).toBe(url + '/models/synthetic:generateContent?key=own-key')
+            else expect(data.url).toBe(url)
+            if (format === LLMFormat.OobaLegacy) expect(data.headers['X-API-KEY']).toBe('own-key')
+            else expect(data.headers.Authorization).toBe('Bearer own-key')
+        }
+        const socket = await request(LLMFormat.OobaLegacy, 'own-key', true, true)
+        expect(JSON.parse(String(socket.result))).toMatchObject({ url: 'wss://synthetic-stream.invalid/api/v1/stream', headers: {} })
+        expect(String(socket.result)).not.toContain('own-key')
+        const provider = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => Response.json({ output: 'Synthetic reply' }))
+        const reply = await request(LLMFormat.NovelAI, 'own-key', false)
+        expect(reply.type).toBe('success')
+        const [destination, init] = provider.mock.calls[0]
+        expect(String(destination)).toBe(url)
+        expect(new Headers(init?.headers).get('authorization')).toBe('Bearer own-key')
+
+        const { updateNativeOllamaGeneration } = await import('../storage/deviceSettings')
+        updateNativeOllamaGeneration(false)
+        const disabled = await request(LLMFormat.Anthropic, '')
+        expect(JSON.parse(String(disabled.result)).headers['x-api-key']).toBe('unused-claude')
+    }, 30_000)
+
+    it('uses the bound custom model record to choose a native request format', async () => {
+        const h = await fixture({ messageCount: 2 })
+        const { getNativeOllamaSendRoute } = await import('./index.svelte')
+        const id = 'xcustom:::bound'
+        const selectedPreset = h.database.botPresets[h.database.botPresetsId]
+        const chat = h.current.selected().chats[0]
+        chat.promptPresetId = await h.current.database.addPresetFrom(selectedPreset.id, preset => { preset.aiModel = id })
+        const route = (continuing = false) => getNativeOllamaSendRoute({ nativeIntent: 'ordinary', continue: continuing }, chat)
+        await expect(route()).resolves.toBe('unavailable')
+        for (const format of [LLMFormat.OpenAICompatible, LLMFormat.OpenAIResponseAPI, LLMFormat.Anthropic,
+            LLMFormat.GoogleCloud, LLMFormat.Mistral, LLMFormat.Cohere, LLMFormat.AWSBedrockClaude]) {
+            h.database.customModels = [{ id, format, name: 'Synthetic', internalId: 'synthetic', flags: [], tokenizer: 0,
+                url: 'https://synthetic.invalid/', key: '', params: '' }]
+            await expect(route()).resolves.toBe(format === LLMFormat.AWSBedrockClaude ? 'unavailable' : 'native')
+            await expect(route(true)).resolves.toBe('unavailable')
+        }
+    })
+
     it.each([
         { format: LLMFormat.Ollama, continuing: false, expected: 'native' },
         { format: undefined, continuing: false, expected: 'native' },
         { format: LLMFormat.Ollama, continuing: true, expected: 'unavailable' },
         { format: LLMFormat.OpenAICompatible, continuing: false, expected: 'native' },
-        { format: LLMFormat.OpenAIResponseAPI, continuing: false, expected: 'unavailable' },
+        { format: LLMFormat.OpenAIResponseAPI, continuing: false, expected: 'native' },
         { format: LLMFormat.Anthropic, continuing: false, expected: 'native' },
         { format: LLMFormat.Anthropic, continuing: true, expected: 'unavailable' },
         { format: LLMFormat.Mistral, continuing: false, expected: 'native' },

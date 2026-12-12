@@ -106,7 +106,6 @@ pub fn build_request(
 ) -> Result<BuiltRequest, BuildError> {
     let settings = inputs.settings;
     if call.model.format != LlmFormat::Mistral { return Err(BuildError::Unsupported("format")); }
-    if inputs.ai_model.equals_ascii(b"reverse_proxy") && settings.reverse_proxy_ooba_mode { return Err(BuildError::Unsupported("reverse-proxy-ooba-mode")); }
 
     // The preparation `requestOpenAI` does for every format.
     let mut chat: Vec<(&'static str, Text, bool)> = Vec::new();
@@ -128,6 +127,16 @@ pub fn build_request(
             keeps_media = message.multimodals.as_ref().is_some_and(|items| !items.is_empty());
         }
         chat.push((role_name(message.role), content, keeps_media));
+    }
+    if inputs.ai_model.equals_ascii(b"reverse_proxy") && settings.reverse_proxy_ooba_mode {
+        let mut system = Vec::new();
+        for (role, content, _) in &mut chat {
+            if *role == "system" { system.push(std::mem::replace(content, js::text("", budget)?)); }
+        }
+        if !system.is_empty() {
+            let parts: Vec<_> = system.iter().collect();
+            chat.push(("system", js::join(&parts, "\n", budget)?, false));
+        }
     }
     if settings.new_oai_handle { chat.retain(|(_, content, kept)| content.len_units() != 0 || *kept); }
     let developer = call.model.flags.contains(&LlmFlag::DeveloperRole);

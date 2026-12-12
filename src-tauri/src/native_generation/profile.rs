@@ -43,26 +43,45 @@ pub(super) enum Profile {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum TextModel { Kobold, Ooba, Mancer, Horde }
 
+fn custom_model<'a>(id: &str, root: &'a Value) -> Option<&'a Value> {
+    if !id.starts_with("xcustom:::") { return None; }
+    array(&root["customModels"]).iter().find(|record| record["id"] == id)
+}
+
+pub(super) fn uses_responses(id: &str, preset: &Value, root: &Value) -> bool {
+    match id {
+        "reverse_proxy" => preset["customAPIFormat"].as_f64() == Some(18.0),
+        "ollama-cloud" => cloud_format(root) == CloudFormat::Responses,
+        _ => catalog::is_direct_openai_responses(id)
+            || custom_model(id, root).is_some_and(|model| model["format"].as_f64() == Some(18.0)),
+    }
+}
+
 impl Profile {
-    pub(super) fn select(preset: &Value) -> Result<Self, PreparationError> {
-        Self::select_model(preset["aiModel"].as_str(), preset)
+    pub(super) fn select(preset: &Value, root: &Value) -> Result<Self, PreparationError> {
+        Self::select_model(preset["aiModel"].as_str(), preset, root)
     }
 
     /// The profile of `model` read with the effective preset's format and routing settings.
-    pub(super) fn select_model(model: Option<&str>, preset: &Value) -> Result<Self, PreparationError> {
+    pub(super) fn select_model(model: Option<&str>, preset: &Value, root: &Value) -> Result<Self, PreparationError> {
         // A bound preset resets the root's unprotected model and format mirrors before applying its values.
         match model {
             Some("ollama-hosted") => Ok(Self::Ollama),
             Some("ollama-cloud") => Ok(Self::OllamaCloud),
-            Some("reverse_proxy") => match preset["customAPIFormat"].as_f64() {
-                Some(2.0) => Ok(Self::Anthropic),
-                Some(0.0) => Ok(Self::OpenAiCompatible),
-                Some(4.0) => Ok(Self::Mistral),
-                Some(5.0) => Ok(Self::Gemini),
-                Some(8.0) => Ok(Self::Cohere),
-                None if preset["customAPIFormat"].is_null() => Ok(Self::OpenAiCompatible),
-                _ => Err(unsupported("model")),
-            },
+            Some(id) if id == "reverse_proxy" || id.starts_with("xcustom:::") => {
+                let format = if id == "reverse_proxy" { &preset["customAPIFormat"] } else {
+                    &custom_model(id, root).ok_or_else(|| unsupported("model"))?["format"]
+                };
+                match format.as_f64() {
+                    Some(0.0 | 18.0) => Ok(Self::OpenAiCompatible),
+                    Some(2.0) => Ok(Self::Anthropic),
+                    Some(4.0) => Ok(Self::Mistral),
+                    Some(5.0) => Ok(Self::Gemini),
+                    Some(8.0) => Ok(Self::Cohere),
+                    None if id == "reverse_proxy" && format.is_null() => Ok(Self::OpenAiCompatible),
+                    _ => Err(unsupported("model")),
+                }
+            }
             Some("openrouter") => {
                 if truth(&preset["useInstructPrompt"]) { return Err(unsupported("openrouter-instruct-prompt")); }
                 if preset["openrouterRequestModel"] == "risu/free" { return Err(unsupported("openrouter-free-model-unresolved")); }
@@ -92,8 +111,8 @@ impl Profile {
     /// those transports.
     pub(super) fn transport(self, root: &Value) -> Self {
         match (self, cloud_format(root)) {
-            (Self::OllamaCloud, Ok(CloudFormat::Anthropic)) => Self::Anthropic,
-            (Self::OllamaCloud, Ok(CloudFormat::OpenAi)) => Self::OpenAiCompatible,
+            (Self::OllamaCloud, CloudFormat::Anthropic) => Self::Anthropic,
+            (Self::OllamaCloud, CloudFormat::OpenAi | CloudFormat::Responses) => Self::OpenAiCompatible,
             _ => self,
         }
     }
@@ -109,13 +128,8 @@ impl Profile {
     }
 
     /// `requested` is `PreparationSnapshot::requested_streaming`.
-    pub(super) fn check_streaming(self, mode: SendMode, root: &Value, requested: bool) -> Result<bool, PreparationError> {
-        if self == Self::OllamaCloud {
-            // The Responses format stays with TS, whatever the send mode.
-            cloud_format(root)?;
-            if !mode.is_ordinary() { return Err(unsupported("sendMode.continue")); }
-        }
-        if self == Self::Gemini && !mode.is_ordinary() { return Err(unsupported("sendMode.continue")); }
+    pub(super) fn check_streaming(self, mode: SendMode, _root: &Value, requested: bool) -> Result<bool, PreparationError> {
+        if matches!(self, Self::OllamaCloud | Self::Gemini) && !mode.is_ordinary() { return Err(unsupported("sendMode.continue")); }
         // The Mistral branch sends the buffered request whatever `useStreaming` says.
         if self == Self::Mistral { return if mode.is_ordinary() { Ok(false) } else { Err(unsupported("sendMode.continue")) }; }
         // So do NovelAI, legacy instruct and Echo.
@@ -135,7 +149,7 @@ impl Profile {
 
     pub(super) fn admit(self, snapshot: &PreparationSnapshot, db: &Value) -> Result<(), PreparationError> {
         if self == Self::OllamaCloud {
-            return match cloud_format(&snapshot.root)? {
+            return match cloud_format(&snapshot.root) {
                 CloudFormat::Ollama => Ok(()),
                 // `requestClaude` never batches an Ollama Cloud request.
                 CloudFormat::Anthropic if truth(&db["claudeBatching"]) => {
@@ -144,9 +158,7 @@ impl Profile {
                     Self::Anthropic.admit(snapshot, &db)
                 }
                 CloudFormat::Anthropic => Self::Anthropic.admit(snapshot, db),
-                CloudFormat::OpenAi => {
-                    // `requestOpenAI` clears a stored `cipherChat`, a write the native send does not make.
-                    if truth(&db["cipherChat"]) { return Err(unsupported("cipherChat")); }
+                CloudFormat::OpenAi | CloudFormat::Responses => {
                     Self::OpenAiCompatible.admit(snapshot, db)
                 }
             };
@@ -164,22 +176,16 @@ impl Profile {
                 && google_access_token(db).is_some_and(|token| !token.is_string()) { return Err(unsupported("tokenizer")); }
             return Ok(());
         }
-        if self == Self::Mistral {
-            if db["aiModel"] == "reverse_proxy" && truth(&db["reverseProxyOobaMode"]) { return Err(unsupported("reverseProxyOobaMode")); }
-            return Ok(());
-        }
         // `requestNovelAI` sends the bias strings as tokenized `logit_bias_exp` sequences.
         if self == Self::NovelAi && (!array(&db["bias"]).is_empty() || !array(&snapshot.history.character["bias"]).is_empty()) {
             return Err(unsupported("logitBias"));
         }
         if self != Self::OpenAiCompatible { return Ok(()); }
         let model = db["aiModel"].as_str().ok_or_else(|| unsupported("model"))?;
-        if model == "reverse_proxy" && truth(&db["reverseProxyOobaMode"]) { return Err(unsupported("reverseProxyOobaMode")); }
         let other_direct_chat = matches!(model, "openrouter" | "nanogpt") || catalog::is_direct_deepseek(model)
             || catalog::is_direct_deepinfra(model);
-        let direct_chat = catalog::is_direct_openai_chat(model);
-        let direct_responses = catalog::is_direct_openai_responses(model);
-        if (direct_chat || other_direct_chat) && truth(&db["cipherChat"]) { return Err(unsupported("cipherChat")); }
+        let responses = uses_responses(model, &snapshot.preset, &snapshot.root);
+        if model != "reverse_proxy" && !responses && truth(&db["cipherChat"]) { return Err(unsupported("cipherChat")); }
         // The stage commits a card's `editOutput` listener edits only for a single reply.
         if multi_gen(db, snapshot.mode) && super::lua_admission::has_output_listener(&snapshot.history.character) {
             return Err(unsupported("lua-output"));
@@ -188,7 +194,7 @@ impl Profile {
             return Err(unsupported("seperateParameters"));
         }
         if truth(&snapshot.preset["jsonSchemaEnabled"]) { return Err(unsupported("jsonSchema")); }
-        if !direct_responses && (!array(&db["bias"]).is_empty() || !array(&snapshot.history.character["bias"]).is_empty()) {
+        if !responses && (!array(&db["bias"]).is_empty() || !array(&snapshot.history.character["bias"]).is_empty()) {
             return Err(unsupported("logitBias"));
         }
         Ok(())
@@ -198,13 +204,13 @@ impl Profile {
         let provider_fields;
         let fields = match self {
             Self::Ollama => return Ok(None),
-            Self::OllamaCloud => match cloud_format(&snapshot.root)? {
+            Self::OllamaCloud => match cloud_format(&snapshot.root) {
                 CloudFormat::Ollama => return Ok(None),
                 CloudFormat::Anthropic => {
                     provider_fields = [anthropic::OLLAMA_CLOUD_FIELDS, &["jsonSchemaEnabled", "extractJson", "jsonSchema"]].concat();
                     &provider_fields
                 }
-                CloudFormat::OpenAi => {
+                CloudFormat::OpenAi | CloudFormat::Responses => {
                     provider_fields = [openai::FIELDS, openai::OLLAMA_CLOUD_FIELDS].concat();
                     &provider_fields
                 }
@@ -234,6 +240,11 @@ impl Profile {
             Self::Echo => echo_transport::FIELDS,
             Self::Cohere => cohere::FIELDS,
         };
+        let custom_fields;
+        let fields = if snapshot.preset["aiModel"].as_str().is_some_and(|id| id.starts_with("xcustom:::")) {
+            custom_fields = [fields, &["customModels"]].concat();
+            &custom_fields[..]
+        } else { fields };
         let capture_error = |_| unsupported("requestBudget");
         let budget = Budget::new(PREPARATION_LIMITS, Arc::new(AtomicBool::new(false))).map_err(capture_error)?;
         let root = provider_record(&snapshot.root, false, fields, &budget).map_err(capture_error)?;
@@ -246,7 +257,7 @@ impl Profile {
         let streaming = self.check_streaming(snapshot.mode, &snapshot.root, snapshot.requested_streaming())?;
         let provider = match self {
             Self::Ollama => unreachable!("Ollama has its own transport"),
-            Self::OllamaCloud if cloud_format(&snapshot.root)? == CloudFormat::Anthropic => {
+            Self::OllamaCloud if cloud_format(&snapshot.root) == CloudFormat::Anthropic => {
                 // `requestClaude` registers the Cloud request for retrieval caching as it does a direct one.
                 let config = anthropic_config(&source, &budget)?.with_retrieval_caching(truth(&snapshot.root["claudeRetrivalCaching"]));
                 let records = ToolRecords::capture(&snapshot.history.conversation);
@@ -322,26 +333,29 @@ impl Profile {
     }
 }
 
-pub(super) fn route_tokenizer(model: &Value, custom_tokenizer: Option<&str>, budget: &Budget) -> Result<TokenizerId, PreparationError> {
+pub(super) fn route_tokenizer(model: &Value, root: &Value, budget: &Budget) -> Result<TokenizerId, PreparationError> {
     let model = model.as_str().ok_or_else(|| unsupported("model"))?;
-    let openrouter = model == "openrouter";
+    let custom = custom_model(model, root);
     let invalid = |_| unsupported("requestBudget");
     let model = Text::from_str(model, budget).map_err(invalid)?;
-    let model_tokenizer = catalog::model_tokenizer(&model).ok_or_else(|| unsupported("model"))?;
-    let custom_tokenizer = custom_tokenizer.filter(|_| openrouter || model.equals_ascii(b"reverse_proxy"))
+    let model_tokenizer = match custom {
+        Some(record) => record["tokenizer"].as_f64().unwrap_or(0.0),
+        None => f64::from(catalog::model_tokenizer(&model).ok_or_else(|| unsupported("model"))?),
+    };
+    let custom_tokenizer = root["customTokenizer"].as_str().filter(|_| model.equals_ascii(b"openrouter") || model.equals_ascii(b"reverse_proxy"))
         .map(|name| Text::from_str(name, budget)).transpose().map_err(invalid)?;
     let settings = TokenizerSettings { ai_model: &model, custom_tokenizer: custom_tokenizer.as_ref(),
-        google_claude_tokenizing: false, model_tokenizer: ModelTokenizer::from_number(f64::from(model_tokenizer)), plugin: None };
+        google_claude_tokenizing: false, model_tokenizer: ModelTokenizer::from_number(model_tokenizer), plugin: None };
     match id::select(&settings) {
         Ok(id) if crate::native_tokenizer::GenerationCounter::counts(id) => Ok(id),
         _ => Err(unsupported("tokenizer")),
     }
 }
 
-pub(super) fn route_counter(model: &Value, custom_tokenizer: Option<&str>, budget: &Budget)
+pub(super) fn route_counter(model: &Value, root: &Value, budget: &Budget)
     -> Result<crate::native_tokenizer::GenerationCounter, PreparationError>
 {
-    let id = route_tokenizer(model, custom_tokenizer, budget)?;
+    let id = route_tokenizer(model, root, budget)?;
     crate::native_tokenizer::GenerationCounter::resolve(id).map_err(|_| unsupported("tokenizerModel"))
 }
 
@@ -354,12 +368,17 @@ impl Source for NoFields {
     fn default(&self, _: &str) -> Option<&Ir> { None }
 }
 
-/// `tokenizeGoogleCloud`, which `encode` reaches for a stock Gemini model under `googleClaudeTokenizing` in place of
-/// Gemma. Its answers are kept for the session, as TypeScript keeps its count cache.
+/// `tokenizeGoogleCloud` uses the device's Google service even when a custom model selects this tokenizer.
+/// Its answers are kept for the session, as TypeScript keeps its count cache.
 pub(super) fn google_count(model: &Value, db: &Value, budget: &Budget) -> Result<Option<GoogleCloud>, PreparationError> {
-    static MEMO: OnceLock<GoogleCloudMemo> = OnceLock::new();
-    let Some(name) = model.as_str().filter(|name| catalog::is_direct_gemini(name)) else { return Ok(None) };
+    let Some(name) = model.as_str() else { return Ok(None) };
     let invalid = |_| unsupported("requestBudget");
+    if let Some(record) = custom_model(name, db) {
+        if !truth(&db["googleClaudeTokenizing"]) || record["tokenizer"].as_f64() != Some(10.0) { return Ok(None); }
+        let internal_id = Text::from_str(record["internalId"].as_str().unwrap_or(""), budget).map_err(invalid)?;
+        return count_service(internal_id, db, budget);
+    }
+    if !catalog::is_direct_gemini(name) { return Ok(None); }
     let model = Text::from_str(name, budget).map_err(invalid)?;
     let model_tokenizer = catalog::model_tokenizer(&model).ok_or_else(|| unsupported("model"))?;
     let settings = TokenizerSettings { ai_model: &model, custom_tokenizer: None,
@@ -368,6 +387,12 @@ pub(super) fn google_count(model: &Value, db: &Value, budget: &Budget) -> Result
     if !matches!(id::select(&settings), Ok(TokenizerId::GoogleCloud)) { return Ok(None); }
     let internal_id = catalog::describe(&model, &NoFields, budget).map_err(build_error)?.internal_id
         .ok_or_else(|| unsupported("model"))?;
+    count_service(internal_id, db, budget)
+}
+
+fn count_service(internal_id: Text, db: &Value, budget: &Budget) -> Result<Option<GoogleCloud>, PreparationError> {
+    static MEMO: OnceLock<GoogleCloudMemo> = OnceLock::new();
+    let invalid = |_| unsupported("requestBudget");
     let access_token = match google_access_token(db) {
         None => None,
         Some(Value::String(token)) => Some(Text::from_str(token, budget).map_err(invalid)?),
@@ -386,10 +411,10 @@ fn the_anthropic_catalog_capture_selects_only_direct_messages_models() {
         let record = &entry["record"];
         let preset = serde_json::json!({"aiModel":record["id"]});
         if record["provider"] == 1 && (record["format"] == 2 || record["format"] == 3) {
-            assert!(matches!(Profile::select(&preset), Ok(Profile::Anthropic)), "{}", record["id"]);
-            assert_eq!(route_tokenizer(&preset["aiModel"], None, &budget).unwrap(), TokenizerId::Claude);
+            assert!(matches!(Profile::select(&preset, &Value::Null), Ok(Profile::Anthropic)), "{}", record["id"]);
+            assert_eq!(route_tokenizer(&preset["aiModel"], &Value::Null, &budget).unwrap(), TokenizerId::Claude);
         } else {
-            assert!(!matches!(Profile::select(&preset), Ok(Profile::Anthropic)), "{}", record["id"]);
+            assert!(!matches!(Profile::select(&preset, &Value::Null), Ok(Profile::Anthropic)), "{}", record["id"]);
         }
     }
 }
@@ -402,14 +427,14 @@ fn the_google_catalog_capture_selects_text_models_and_the_custom_gemini_format()
     let result = &catalog["cases"][0]["result"];
     for entry in result["entries"].as_array().unwrap() {
         let preset = serde_json::json!({"aiModel":entry["record"]["id"]});
-        assert!(matches!(Profile::select(&preset), Ok(Profile::Gemini)), "{}", preset["aiModel"]);
-        assert_eq!(route_tokenizer(&preset["aiModel"], None, &budget).unwrap(), TokenizerId::Gemma);
+        assert!(matches!(Profile::select(&preset, &Value::Null), Ok(Profile::Gemini)), "{}", preset["aiModel"]);
+        assert_eq!(route_tokenizer(&preset["aiModel"], &Value::Null, &budget).unwrap(), TokenizerId::Gemma);
     }
     for id in result["refused"].as_array().unwrap() {
-        assert!(matches!(Profile::select(&serde_json::json!({"aiModel":id})), Err(error) if error == unsupported("model")), "{id}");
+        assert!(matches!(Profile::select(&serde_json::json!({"aiModel":id}), &Value::Null), Err(error) if error == unsupported("model")), "{id}");
     }
     for (format, gemini) in [(serde_json::json!(5), true), (serde_json::json!(6), false), (serde_json::json!("5"), false)] {
-        let selected = Profile::select(&serde_json::json!({"aiModel":"reverse_proxy","customAPIFormat":format}));
+        let selected = Profile::select(&serde_json::json!({"aiModel":"reverse_proxy","customAPIFormat":format}), &Value::Null);
         assert_eq!(matches!(selected, Ok(Profile::Gemini)), gemini, "{format}");
     }
 }
@@ -427,7 +452,7 @@ fn openrouter_respects_native_custom_tokenizer_choices() {
         (Some("mistral"), Ok(TokenizerId::Mistral)),
         (Some("custom"), Ok(TokenizerId::O200kBase)),
     ] {
-        assert_eq!(route_tokenizer(&model, choice, &budget), expected, "{choice:?}");
+        assert_eq!(route_tokenizer(&model, &serde_json::json!({"customTokenizer":choice}), &budget), expected, "{choice:?}");
     }
 }
 
@@ -454,8 +479,8 @@ fn custom_tokenizers_count_sends_as_the_typescript_web_tokenizers() {
         ] {
             for model in ["reverse_proxy", "openrouter"] {
                 let model = serde_json::json!(model);
-                assert_eq!(route_tokenizer(&model, Some(name), &budget), Ok(tokenizer), "{model} {name}");
-                let counter = route_counter(&model, Some(name), &budget).unwrap();
+                assert_eq!(route_tokenizer(&model, &serde_json::json!({"customTokenizer":name}), &budget), Ok(tokenizer), "{model} {name}");
+                let counter = route_counter(&model, &serde_json::json!({"customTokenizer":name}), &budget).unwrap();
                 // No two of the families from Mistral to GLM5 give the same counts for both texts.
                 for case in ["nfkc-compatibility", "devanagari"] {
                     let id = format!("{name}:{case}");
@@ -470,11 +495,28 @@ fn custom_tokenizers_count_sends_as_the_typescript_web_tokenizers() {
 
 #[cfg(test)]
 #[test]
+fn custom_model_uses_its_tokenizer_and_separate_google_count_service() {
+    let budget = Budget::new(PREPARATION_LIMITS, Arc::default()).unwrap();
+    let id = serde_json::json!("xcustom:::tokenized");
+    let mut db = serde_json::json!({"customTokenizer":"claude","customModels":[
+        {"id":"xcustom:::other","tokenizer":3},
+        {"id":id,"internalId":"synthetic","key":"custom-key","tokenizer":2}],
+        "googleClaudeTokenizing":true,"google":{"accessToken":"count-key"}});
+    assert_eq!(route_tokenizer(&id, &db, &budget), Ok(TokenizerId::O200kBase));
+    assert!(google_count(&id, &db, &budget).unwrap().is_none());
+    db["customModels"][1]["tokenizer"] = serde_json::json!(10);
+    let count = google_count(&id, &db, &budget).unwrap().unwrap();
+    assert_eq!(count.internal_id.as_unicode(), Some("synthetic"));
+    assert_eq!(count.access_token.unwrap().as_unicode(), Some("count-key"));
+}
+
+#[cfg(test)]
+#[test]
 fn nanogpt_resolves_cl100k_with_custom_tokenizer_configured() {
     let budget = Budget::new(PREPARATION_LIMITS, Arc::default()).unwrap();
     let model = serde_json::json!("nanogpt");
     for choice in [None, Some("tik"), Some("claude")] {
-        assert_eq!(route_tokenizer(&model, choice, &budget), Ok(TokenizerId::Cl100kBase), "{choice:?}");
+        assert_eq!(route_tokenizer(&model, &serde_json::json!({"customTokenizer":choice}), &budget), Ok(TokenizerId::Cl100kBase), "{choice:?}");
     }
 }
 
@@ -490,8 +532,8 @@ fn deepseek_stock_models_use_shipped_generation_counters() {
         for (model, tokens) in [("deepseek-v4-pro", 25), ("deepseek-v4-flash", 25),
             ("deepseek-chat", 27), ("deepseek-reasoner", 27), ("deepinfra_deepseek-ai/DeepSeek-V3", 27),
             ("deepinfra_google/gemma-2-9b-it", 27)] {
-            assert!(matches!(Profile::select(&serde_json::json!({"aiModel": model})), Ok(Profile::OpenAiCompatible)), "{model}");
-            let counter = route_counter(&serde_json::json!(model), Some("tik"), &budget).unwrap();
+            assert!(matches!(Profile::select(&serde_json::json!({"aiModel": model}), &Value::Null), Ok(Profile::OpenAiCompatible)), "{model}");
+            let counter = route_counter(&serde_json::json!(model), &serde_json::json!({"customTokenizer":"tik"}), &budget).unwrap();
             assert_eq!(counter.evaluate(&text, &budget, true).unwrap(), tokens, "{model}");
         }
     });
@@ -501,10 +543,10 @@ fn deepseek_stock_models_use_shipped_generation_counters() {
 #[test]
 fn mistral_routes_send_buffered_whatever_the_streaming_setting() {
     for id in ["mistral-small-latest", "mistral-medium-latest", "mistral-large-2411", "open-mistral-nemo", "mistral-large-latest"] {
-        assert!(matches!(Profile::select(&serde_json::json!({"aiModel":id})), Ok(Profile::Mistral)), "{id}");
+        assert!(matches!(Profile::select(&serde_json::json!({"aiModel":id}), &Value::Null), Ok(Profile::Mistral)), "{id}");
     }
-    assert!(matches!(Profile::select(&serde_json::json!({"aiModel":"reverse_proxy","customAPIFormat":4})), Ok(Profile::Mistral)));
-    assert!(matches!(Profile::select(&serde_json::json!({"aiModel":"mistral-tiny"})), Err(_)));
+    assert!(matches!(Profile::select(&serde_json::json!({"aiModel":"reverse_proxy","customAPIFormat":4}), &Value::Null), Ok(Profile::Mistral)));
+    assert!(matches!(Profile::select(&serde_json::json!({"aiModel":"mistral-tiny"}), &Value::Null), Err(_)));
     let streamed = serde_json::json!({"useStreaming": true});
     assert_eq!(Profile::Mistral.check_streaming(SendMode::Ordinary, &streamed, true), Ok(false));
     assert_eq!(Profile::Mistral.check_streaming(SendMode::Continue { used_continue_tokens: 0 }, &streamed, false),
@@ -518,15 +560,15 @@ fn novelai_legacy_instruct_and_echo_send_buffered_without_continue() {
     let streamed = serde_json::json!({"useStreaming": true});
     for (id, profile, tokenizer) in [("novelai", Profile::NovelAi, TokenizerId::NovelAi), ("novelai_kayra", Profile::NovelAi, TokenizerId::NovelAi),
         ("instructgpt35", Profile::LegacyInstruct, TokenizerId::Cl100kBase), ("echo_model", Profile::Echo, TokenizerId::Cl100kBase)] {
-        assert!(matches!(Profile::select(&serde_json::json!({"aiModel":id})), Ok(selected) if selected == profile), "{id}");
-        assert_eq!(route_tokenizer(&serde_json::json!(id), Some("tik"), &budget), Ok(tokenizer), "{id}");
+        assert!(matches!(Profile::select(&serde_json::json!({"aiModel":id}), &Value::Null), Ok(selected) if selected == profile), "{id}");
+        assert_eq!(route_tokenizer(&serde_json::json!(id), &serde_json::json!({"customTokenizer":"tik"}), &budget), Ok(tokenizer), "{id}");
         assert_eq!(profile.check_streaming(SendMode::Ordinary, &streamed, true), Ok(false), "{id}");
         assert_eq!(profile.check_streaming(SendMode::Ordinary, &streamed, false), Ok(false), "{id}");
         assert_eq!(profile.check_streaming(SendMode::Continue { used_continue_tokens: 0 }, &streamed, true),
             Err(unsupported("sendMode.continue")), "{id}");
     }
     for id in ["novelai_clio", "instructgpt35-response-api", "echo"] {
-        assert!(matches!(Profile::select(&serde_json::json!({"aiModel":id})), Err(_)), "{id}");
+        assert!(matches!(Profile::select(&serde_json::json!({"aiModel":id}), &Value::Null), Err(_)), "{id}");
     }
 }
 
@@ -539,7 +581,7 @@ fn mistral_routes_count_with_the_mistral_model() {
     // A direct model counts with its catalog tokenizer whatever `customTokenizer` says.
     let direct = ["mistral-small-latest", "mistral-medium-latest", "mistral-large-2411", "open-mistral-nemo", "mistral-large-latest"];
     for model in direct {
-        assert_eq!(route_tokenizer(&serde_json::json!(model), Some("tik"), &budget), Ok(TokenizerId::Mistral), "{model}");
+        assert_eq!(route_tokenizer(&serde_json::json!(model), &serde_json::json!({"customTokenizer":"tik"}), &budget), Ok(TokenizerId::Mistral), "{model}");
     }
 
     // Token counts of the TypeScript `web-tokenizers` Mistral SentencePiece model.
@@ -553,7 +595,7 @@ fn mistral_routes_count_with_the_mistral_model() {
         }).collect();
     with_generation_assets(public_asset, || {
         for model in direct {
-            let counter = route_counter(&serde_json::json!(model), Some("tik"), &budget).unwrap();
+            let counter = route_counter(&serde_json::json!(model), &serde_json::json!({"customTokenizer":"tik"}), &budget).unwrap();
             for (input, tokens) in &counts {
                 let text = Text::from_str(input, &budget).unwrap();
                 assert_eq!(counter.evaluate(&text, &budget, true).unwrap() as usize, *tokens, "{model}: {input}");
@@ -570,12 +612,12 @@ const COHERE_MODELS: [&str; 6] = ["cohere-command-r", "cohere-command-r-plus", "
 #[test]
 fn cohere_routes_send_buffered_whatever_the_streaming_setting() {
     for id in COHERE_MODELS {
-        assert!(matches!(Profile::select(&serde_json::json!({"aiModel":id})), Ok(Profile::Cohere)), "{id}");
+        assert!(matches!(Profile::select(&serde_json::json!({"aiModel":id}), &Value::Null), Ok(Profile::Cohere)), "{id}");
     }
-    assert!(matches!(Profile::select(&serde_json::json!({"aiModel":"reverse_proxy","customAPIFormat":8})), Ok(Profile::Cohere)));
+    assert!(matches!(Profile::select(&serde_json::json!({"aiModel":"reverse_proxy","customAPIFormat":8}), &Value::Null), Ok(Profile::Cohere)));
     for preset in [serde_json::json!({"aiModel":"command-r"}), serde_json::json!({"aiModel":"cohere-command-a"}),
         serde_json::json!({"aiModel":"reverse_proxy","customAPIFormat":7})] {
-        assert!(Profile::select(&preset).is_err(), "{preset}");
+        assert!(Profile::select(&preset, &Value::Null).is_err(), "{preset}");
     }
     let streamed = serde_json::json!({"useStreaming": true});
     assert_eq!(Profile::Cohere.check_streaming(SendMode::Ordinary, &streamed, true), Ok(false));
@@ -592,7 +634,7 @@ fn cohere_routes_count_with_the_cohere_model() {
     let budget = Budget::new(PREPARATION_LIMITS, Arc::default()).unwrap();
     // A direct model counts with its catalog tokenizer whatever `customTokenizer` says.
     for model in COHERE_MODELS {
-        assert_eq!(route_tokenizer(&serde_json::json!(model), Some("tik"), &budget), Ok(TokenizerId::Cohere), "{model}");
+        assert_eq!(route_tokenizer(&serde_json::json!(model), &serde_json::json!({"customTokenizer":"tik"}), &budget), Ok(TokenizerId::Cohere), "{model}");
     }
 
     // Token counts of the TypeScript `web-tokenizers` Cohere model.
@@ -606,7 +648,7 @@ fn cohere_routes_count_with_the_cohere_model() {
         }).collect();
     with_generation_assets(public_asset, || {
         for model in COHERE_MODELS {
-            let counter = route_counter(&serde_json::json!(model), Some("tik"), &budget).unwrap();
+            let counter = route_counter(&serde_json::json!(model), &serde_json::json!({"customTokenizer":"tik"}), &budget).unwrap();
             for (input, tokens) in &counts {
                 let text = Text::from_str(input, &budget).unwrap();
                 assert_eq!(counter.evaluate(&text, &budget, true).unwrap() as usize, *tokens, "{model}: {input}");
@@ -696,7 +738,7 @@ fn ollama_cloud_openai_config(source: &ProviderSource<'_>, raw_root: &Value, bud
     let id = Text::from_str("ollama-cloud", budget).map_err(|_| unsupported("requestBudget"))?;
     let mode = Text::from_str("model", budget).map_err(|_| unsupported("requestBudget"))?;
     let model = catalog::describe(&id, source, budget).map_err(build_error)?;
-    let projected = openai::project_ollama_cloud(source, model, &mode, budget).map_err(build_error)?;
+    let projected = openai::project_ollama_cloud(source, model, &mode, cloud_format(raw_root) == CloudFormat::Responses, budget).map_err(build_error)?;
     let retry_count = raw_root["requestRetrys"].as_f64().unwrap_or(2.0) as u32;
     Ok(OpenAiConfig::new(projected, retry_count).with_tool_loop(tool_loop_settings(raw_root)))
 }
@@ -704,14 +746,14 @@ fn ollama_cloud_openai_config(source: &ProviderSource<'_>, raw_root: &Value, bud
 /// The request format `requestOllama` selects for `ollama-cloud`; it compares `db.ollamaRequestFormat` with `===`, and
 /// any other value takes the Ollama format.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum CloudFormat { Ollama, Anthropic, OpenAi }
+enum CloudFormat { Ollama, Anthropic, OpenAi, Responses }
 
-fn cloud_format(root: &Value) -> Result<CloudFormat, PreparationError> {
+fn cloud_format(root: &Value) -> CloudFormat {
     match root["ollamaRequestFormat"].as_f64() {
-        Some(2.0) => Ok(CloudFormat::Anthropic),
-        Some(0.0) => Ok(CloudFormat::OpenAi),
-        Some(18.0) => Err(unsupported("ollamaRequestFormat")),
-        _ => Ok(CloudFormat::Ollama),
+        Some(2.0) => CloudFormat::Anthropic,
+        Some(0.0) => CloudFormat::OpenAi,
+        Some(18.0) => CloudFormat::Responses,
+        _ => CloudFormat::Ollama,
     }
 }
 
@@ -748,7 +790,7 @@ fn chat_template_models_send_one_buffered_ordinary_request() {
     let streamed = serde_json::json!({"useStreaming": true});
     let continuing = SendMode::Continue { used_continue_tokens: 0 };
     for (id, model) in [("kobold", TextModel::Kobold), ("ooba", TextModel::Ooba), ("mancer", TextModel::Mancer), ("horde:::auto", TextModel::Horde)] {
-        let profile = Profile::select(&serde_json::json!({"aiModel": id})).unwrap();
+        let profile = Profile::select(&serde_json::json!({"aiModel": id}), &Value::Null).unwrap();
         assert!(profile == Profile::TextTemplate(model), "{id}");
         assert_eq!(profile.check_streaming(continuing, &serde_json::json!({}), false), Err(unsupported("sendMode.continue")), "{id}");
         let streaming = profile.check_streaming(SendMode::Ordinary, &streamed, true);

@@ -148,11 +148,12 @@ impl OpenAiConfig {
 
     #[cfg(test)]
     pub(super) fn set_cloud_test_origin(&mut self, origin: &str) {
+        let path = if self.is_responses() { "/v1/responses" } else { "/v1/chat/completions" };
         let url = self.projected.custom_url.as_mut().expect("an Ollama Cloud request URL");
-        assert_eq!(url.as_unicode(), Some("https://ollama.com/v1/chat/completions"));
+        assert_eq!(url.as_unicode().unwrap(), format!("https://ollama.com{path}"));
         assert!(origin.starts_with("http://127.0.0.1:"));
         let budget = Budget::new(super::prepare::PREPARATION_LIMITS, std::sync::Arc::default()).unwrap();
-        *url = Text::from_str(&format!("{origin}/v1/chat/completions"), &budget).unwrap();
+        *url = Text::from_str(&format!("{origin}{path}"), &budget).unwrap();
     }
 
     #[cfg(test)]
@@ -217,7 +218,7 @@ pub(super) fn build(messages: Vec<PromptMessage>, config: &OpenAiConfig, budget:
     };
     let records = &config.tool_records;
     let built = if config.is_responses() {
-        projected.build_stock_responses_request(&call, &mut |marker| records.decode(marker, budget), budget)?
+        projected.build_responses_request(&call, &mut |marker| records.decode(marker, budget), budget)?
     } else {
         let built = build_request(&call, &projected.inputs(&[], config.multi_gen()), &mut |marker| records.chat(marker, budget), budget)?;
         if projected.provider_is_openai || config.is_openrouter() || config.is_nanogpt() || config.is_deepseek() || config.is_deepinfra() {

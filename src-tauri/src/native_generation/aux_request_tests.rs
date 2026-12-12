@@ -182,6 +182,23 @@ async fn memory_summaries_replay_the_typescript_request_chat_data_oracle() {
     }
 }
 
+#[test]
+fn auxiliary_custom_model_previews_exclude_the_main_key_and_use_the_submodel_format() {
+    let fixture = fixture("openai");
+    let id = "xcustom:::summarize";
+    let url = "https://synthetic.invalid/v1/responses";
+    let mut plan = plan(&settings(&fixture, &json!({"subModel":id, "openAIKey":"unused-global-key",
+        "customModels":[{"id":id,"internalId":"synthetic-memory","url":url,"format":18,"flags":[],"params":""}]})), None).unwrap();
+    let Some(CompatibleProvider::OpenAiCompatible(config)) = plan.provider_mut() else { panic!("expected a Responses request") };
+    let budget = budget();
+    let preview = crate::native_generation::openai_transport::preview(request(&fixture, &budget).messages, config, &budget).unwrap();
+    let request: Json = serde_json::from_str(&text(&preview)).unwrap();
+    assert_eq!(request["url"], url);
+    assert_eq!(request["headers"]["Authorization"], "Bearer ");
+    assert_eq!(request["body"]["model"], "synthetic-memory");
+    assert!(request["body"]["input"].is_array());
+}
+
 // A summary request the native transports cannot send as TS would is refused when the send is reserved, by name.
 #[test]
 fn memory_summary_plans_refuse_what_the_native_requests_do_not_reproduce() {
@@ -208,8 +225,6 @@ fn memory_summary_plans_refuse_what_the_native_requests_do_not_reproduce() {
         ("Ollama parameters", &openai, json!({"subModel":"ollama-hosted","applyAdditionalParamsToAll":true,
             "additionalParams":[["temperature","1"]]}), None, "additionalParams"),
         ("Claude batching", &anthropic, json!({"claudeBatching":true}), None, "claudeBatching"),
-        ("Mistral proxy in ooba mode", &openai, json!({"subModel":"reverse_proxy","customAPIFormat":4,"reverseProxyOobaMode":true}), None,
-            "reverseProxyOobaMode"),
     ];
     for (label, fixture, patch, host, expected) in cases {
         assert_eq!(plan(&settings(fixture, &patch), host.as_ref()).err(), Some(PreparationError::Unsupported(expected.into())), "{label}");

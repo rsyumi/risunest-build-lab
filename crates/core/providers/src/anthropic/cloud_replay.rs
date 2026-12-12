@@ -72,7 +72,7 @@ fn send_messages(source: &Stored, messages: &[Jv], stream: bool, b: &Budget) -> 
 
 fn send_chat(source: &Stored, messages: &[Jv], stream: bool, b: &Budget) -> Result<Sent, super::BuildError> {
     let mode = t("model", b);
-    let projected = openai::project_ollama_cloud(source, describe(&t("ollama-cloud", b), source, b)?, &mode, b)?;
+    let projected = openai::project_ollama_cloud(source, describe(&t("ollama-cloud", b), source, b)?, &mode, false, b)?;
     let messages = openai_reformat(messages.iter().map(|item| message(item, b)).collect(), &projected.model.flags, &projected.settings, b)?;
     let call = ProviderCall {
         model: projected.model_copy(b)?, messages, sampling: projected.sampling_copy(b)?, bias: Vec::new(), tools: Vec::new(), schema: None,

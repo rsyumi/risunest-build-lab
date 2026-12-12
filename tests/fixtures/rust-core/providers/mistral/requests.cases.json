@@ -645,7 +645,7 @@
       }
     },
     {
-      "id": "ooba-mode-declines",
+      "id": "ooba-mode",
       "model": "reverse_proxy",
       "db": {
         "reverseProxyOobaMode": true,
@@ -660,8 +660,7 @@
           "role": "user",
           "content": "Hello"
         }
-      ],
-      "declines": "reverse-proxy-ooba-mode"
+      ]
     },
     {
       "id": "developer-role-flag",

@@ -84,6 +84,27 @@ pub(crate) struct Reader<'a> {
 }
 
 impl Reader<'_> {
+    pub(crate) fn target(&self, id: &Text) -> Result<crate::common::owner::Target, Error> {
+        use crate::common::owner::Target;
+        if id.equals_ascii(b"reverse_proxy") {
+            return Ok(Target { key: Some(self.text("proxyKey")?), custom_url: Some(self.text("forceReplaceUrl")?),
+                internal_id: Some(self.text("customProxyRequestModel")?) });
+        }
+        if let Some(record) = crate::catalog::custom_model(id, self.source) {
+            // A configured custom endpoint receives only its own credential, including an empty one.
+            let custom_url = text(named(Some(record), "url"), self.budget)?;
+            let key = Some(text(named(Some(record), "key"), self.budget)?.unwrap_or(Text::from_str("", self.budget)?));
+            return Ok(Target { key, custom_url, internal_id: None });
+        }
+        Ok(Target::default())
+    }
+
+    pub(crate) fn additional_parameters(&self, id: &Text) -> Result<Vec<(Text, Text)>, Error> {
+        let params = text(named(crate::catalog::custom_model(id, self.source), "params"), self.budget)?;
+        crate::common::params::additional_parameters(id, &self.pair_list("additionalParams")?,
+            self.flag("applyAdditionalParamsToAll"), params.as_ref(), self.budget)
+    }
+
     pub(crate) fn get(&self, name: &str) -> Option<&Value> { self.source.get(name) }
 
     pub(crate) fn text(&self, name: &str) -> Result<Text, Error> {

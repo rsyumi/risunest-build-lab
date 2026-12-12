@@ -6,7 +6,7 @@ use crate::catalog::{self, Source};
 use crate::common::attempts::{AttemptRule, DEFAULT_REQUEST_RETRYS};
 use crate::common::reformat::SystemReplacement;
 use crate::common::settings::SamplingSettings;
-use crate::common::{js, params};
+use crate::common::js;
 use crate::stored::{self, Reader};
 use risunest_ir::chat::Role;
 use risunest_ir::provider::{LlmFlag, LlmFormat, ModelDescriptor};
@@ -70,13 +70,14 @@ pub fn project(source: &dyn Source, budget: &Budget) -> Result<Projected, BuildE
     let reader = Reader { source, budget };
     let model = reader.text("aiModel")?;
     let reverse = model.equals_ascii(b"reverse_proxy");
-    if !reverse && !model.as_unicode().is_some_and(catalog::is_direct_gemini) { return Err(BuildError::Unsupported("model")); }
+    let custom = catalog::custom_model(&model, source).is_some();
+    if !reverse && !custom && !model.as_unicode().is_some_and(catalog::is_direct_gemini) { return Err(BuildError::Unsupported("model")); }
     if reader.flag("outputImageModal") { return Err(BuildError::Unsupported("outputImageModal")); }
     if reader.flag("jsonSchemaEnabled") { return Err(BuildError::Unsupported("jsonSchema")); }
     let anti_server_overloads = reader.flag("antiServerOverloads");
     let empty = || Text::from_str("", budget);
     let google = reader.get("google");
-    let access_token = match stored::text(stored::named(google, "accessToken"), budget)? {
+    let mut access_token = match stored::text(stored::named(google, "accessToken"), budget)? {
         Some(token) => token,
         None => empty()?,
     };
@@ -94,14 +95,19 @@ pub fn project(source: &dyn Source, budget: &Budget) -> Result<Projected, BuildE
         let key = if reader.flag("proxyKey") { Some(reader.text("proxyKey")?) } else { None };
         let custom_url = if reader.flag("forceReplaceUrl") { Some(reader.text("forceReplaceUrl")?) } else { None };
         (key, custom_url, label)
+    } else if custom {
+        if descriptor.format != LlmFormat::GoogleCloud { return Err(BuildError::Unsupported("model")); }
+        let target = reader.target(&model)?;
+        access_token = empty()?;
+        (target.key, target.custom_url, model.copy(budget)?)
     } else { (None, None, model.copy(budget)?) };
     // Custom flags can ask for image or audio output, which the native reply does not read.
     if descriptor.flags.iter().any(|flag| matches!(flag, LlmFlag::HasImageOutput | LlmFlag::HasAudioOutput)) {
         return Err(BuildError::Unsupported("model"));
     }
     if descriptor.internal_id.is_none() { return Err(BuildError::Unsupported("model")); }
-    let additional_params = if reverse {
-        params::additional_parameters(&model, &reader.pair_list("additionalParams")?, reader.flag("applyAdditionalParamsToAll"), None, budget)?
+    let additional_params = if reverse || custom {
+        reader.additional_parameters(&model)?
     } else {
         // Direct AI Studio always uses the fixed Gemini URL. Additional parameters can replace the body or set headers.
         if reader.flag("applyAdditionalParamsToAll")

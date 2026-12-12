@@ -931,6 +931,55 @@ async fn direct_openai_multiple_choices_store_the_typescript_response_variants()
 }
 
 #[tokio::test]
+async fn custom_and_cloud_responses_send_the_previewed_body_and_store_the_reply() {
+    let (_, oracle) = buffered_oracle(
+        include_bytes!("../../../tests/fixtures/rust-core/native-generation/previews/preview.cases.json"),
+        include_bytes!("../../../tests/fixtures/rust-core/native-generation/previews/preview.expected.json"),
+    );
+    let cases = oracle["cases"].as_array().unwrap();
+    for id in ["reverse-proxy-responses", "custom-openai-responses", "ollama-cloud-responses", "custom-openai", "proxy-ooba-openai"] {
+        let result = &cases.iter().find(|case| case["id"] == id).unwrap()["result"];
+        let responses = id.ends_with("-responses");
+        let body = if responses {
+            json!({"status":"completed","output":[{"type":"message","role":"assistant","status":"completed",
+                "content":[{"type":"output_text","text":"Synthetic reply.","annotations":[]}]}]})
+        } else { json!({"choices":[{"message":{"role":"assistant","content":"Synthetic reply."}}]}) };
+        let server = serve(vec![Reply::Respond { status: "200 OK", body: serde_json::to_vec(&body).unwrap() }]).await;
+        let mut database = buffered_oracle_database(&cases[0]["result"], result, &server.origin);
+        let preview = &result["body"];
+        let url = url::Url::parse(preview["url"].as_str().unwrap()).unwrap();
+        let path = &url[url::Position::BeforePath..];
+        let endpoint = format!("{}{path}", server.origin);
+        let preset = &mut database["botPresets"][0];
+        let model = preset["aiModel"].as_str().unwrap().to_owned();
+        match model.as_str() {
+            "reverse_proxy" if responses => preset["forceReplaceUrl"] = json!(format!("risu::{}/v1?region=test", server.origin)),
+            "reverse_proxy" => preset["forceReplaceUrl"] = json!(endpoint),
+            "ollama-cloud" => {}
+            _ => database["customModels"][0]["url"] = json!(endpoint),
+        }
+        let mut harness = setup_database(database);
+        let mut ready = harness.ready().await;
+        if model == "ollama-cloud" { ready.set_cloud_test_origin(&server.origin); }
+        let execution = finish(harness.execute(ready)).await;
+        assert_eq!(phase(&execution), Phase::Completed, "{id}: {execution:?}");
+        let requests = server.requests();
+        assert_eq!(requests.len(), 1, "{id}");
+        let request = &requests[0];
+        assert_eq!(request.path, path, "{id}");
+        assert_eq!(request.body, serde_json::to_vec(&preview["body"]).unwrap(), "{id}");
+        for (name, value) in preview["headers"].as_object().unwrap() {
+            assert_eq!(request.header(&name.to_ascii_lowercase()), Some(value.as_str().unwrap().trim()), "{id}: {name}");
+        }
+        let rows = harness.messages();
+        let row = rows.last().unwrap();
+        assert_eq!(row["data"], "Synthetic reply.", "{id}");
+        if model.starts_with("xcustom:::") { assert_eq!(row["generationInfo"]["model"], model); }
+        if id == "proxy-ooba-openai" { assert_eq!(row["generationInfo"]["model"], "custom-ooba"); }
+    }
+}
+
+#[tokio::test]
 async fn direct_stock_responses_uses_reserved_buffered_and_streaming_owner_paths() {
     const KEY: &str = "synthetic-stock-responses-owner-key";
     let (_, oracle) = buffered_oracle(

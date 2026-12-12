@@ -12,7 +12,7 @@ import type { MultiModal } from "../index.svelte"
 import { extractJSON } from "../templates/jsonSchema"
 import { callTool, decodeToolCall, encodeToolCall } from "../mcp/mcp"
 import type { RequestDataArgumentExtended, requestDataResponse, StreamResponseChunk } from './request'
-import { applyAdditionalParameters, applyParameters, getAdditionalParameters } from './shared'
+import { applyAdditionalParameters, applyParameters, getAdditionalParameters, usesCustomModelKeyOnly } from './shared'
 
 interface Claude3TextBlock {
     type: 'text',
@@ -76,7 +76,7 @@ export async function requestClaude(arg:RequestDataArgumentExtended):Promise<req
     const useStreaming = arg.useStreaming
     const ollamaCloudAnthropic = aiModel === 'ollama-cloud'
     let replacerURL = arg.customURL ?? ('https://api.anthropic.com/v1/messages')
-    let apiKey = arg.key || ((aiModel === 'reverse_proxy') ? db.proxyKey : db.claudeAPIKey)
+    let apiKey = usesCustomModelKeyOnly(aiModel) ? arg.key ?? '' : arg.key || ((aiModel === 'reverse_proxy') ? db.proxyKey : db.claudeAPIKey)
     const maxTokens = arg.maxTokens
     if(aiModel === 'reverse_proxy' && db.autofillRequestUrl){
         if(replacerURL.endsWith('v1')){

@@ -6,7 +6,6 @@ use super::inputs::{unsupported, PreparationError, PreparationSnapshot};
 use risunest_ir::json::parse_json_text;
 use risunest_ir::stage::StageError;
 use risunest_ir::{Budget, Text, Value};
-use risunest_providers::catalog;
 use risunest_records::modules::SelectedModules;
 
 /// The `internal:` clients `initializeMCPs` creates.
@@ -173,10 +172,8 @@ fn admit_entries(entries: &[Entry], mobile: bool) -> Result<(), PreparationError
     Ok(())
 }
 
-/// `modelTools` reaches a request only through `buildResponsesBody` (`responses.ts`), which adds the `search` tool. The
-/// native Responses route is the stock direct one, whose model the catalog describes with `OpenAIResponseAPI`.
+/// Only Responses requests use the `search` setting from `modelTools`.
 pub(super) fn admit_model_tools(db: &serde_json::Value) -> Result<(), PreparationError> {
-    if !db["aiModel"].as_str().is_some_and(catalog::is_direct_openai_responses) { return Ok(()); }
     // `db.modelTools.includes('search')` after `newPres.modelTools ?? []`: text matches a substring, and a value without
     // `includes` throws.
     let search = match &db["modelTools"] {

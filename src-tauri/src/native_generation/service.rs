@@ -101,7 +101,7 @@ enum CapturedSettings {
 
 impl CapturedSettings {
     fn capture(snapshot: &PreparationSnapshot) -> Result<Self, PreparationError> {
-        match Profile::select(&snapshot.preset)?.capture_provider(snapshot)? {
+        match Profile::select(&snapshot.preset, &snapshot.root)?.capture_provider(snapshot)? {
             Some(provider) => Ok(Self::Compatible(provider)),
             None => capture_snapshot_ollama(snapshot).map(Self::Ollama),
         }
@@ -142,7 +142,7 @@ impl CapturedOllama {
 }
 
 fn capture_snapshot_ollama(snapshot: &PreparationSnapshot) -> Result<CapturedOllama, PreparationError> {
-    let profile = Profile::select(&snapshot.preset)?;
+    let profile = Profile::select(&snapshot.preset, &snapshot.root)?;
     let streaming = profile.check_streaming(snapshot.mode, &snapshot.root, snapshot.requested_streaming())?;
     capture_ollama(&snapshot.root, streaming, profile)
 }
@@ -220,7 +220,7 @@ pub(crate) fn history_window_selector(
     let counter = if truth(&db["googleClaudeTokenizing"]) {
         crate::native_tokenizer::GenerationCounter::Tiktoken(Encoding::O200kBase)
     } else {
-        super::profile::route_counter(&snapshot.preset["aiModel"], snapshot.root["customTokenizer"].as_str(), &budget)?
+        super::profile::route_counter(&snapshot.preset["aiModel"], &snapshot.root, &budget)?
     };
     let minimum_messages = hypa_v3.map_or(1.0, |settings| settings.query_chat_count.max(1.0));
     Ok(Some((Selector::new(total, token_budget(max_context, multiplier), minimum_messages), counter, hypa_v3)))
@@ -264,7 +264,7 @@ pub(crate) fn history_window_row(
 }
 
 pub(crate) fn precheck_provider(root: &Value, preset: &Value, mode: SendMode) -> Result<(), GenerationError> {
-    let profile = Profile::select(preset)?;
+    let profile = Profile::select(preset, root)?;
     // The character, whose `escapeOutput` turns streaming off, is read after this check, so the streamed Continue
     // refusal waits for the admission.
     let streaming = profile.check_streaming(mode, root, false)?;

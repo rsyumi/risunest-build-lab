@@ -1,10 +1,10 @@
 {
   "schema": 1,
   "generator": "benchmarks/rust-core-oracles/providers-mistral.oracle.test.ts",
-  "fixtureSha256": "e9cf1d6371d74dc062fc9bfd53e5648ecc4016eec525829c4db1581ac51552f3",
+  "fixtureSha256": "6d0ed12c09dc98040d099205625d742bd4a85061c1ca50829e8669a1e1f22794",
   "tsSourceSha256": {
-    "src/ts/process/request/request.ts": "3e1f7e935f2a5ef19f5fcff2a470d3fc28e5a1be051a981f74bb3435a28ccef4",
-    "src/ts/process/request/shared.ts": "886da326d52400866db54da16ef203666892d8d5f68eba646bab86d12da640e1",
+    "src/ts/process/request/request.ts": "5b0c2a1474378e8eb8495384be60a764bb1e636cbb258603323bf096d9775358",
+    "src/ts/process/request/shared.ts": "ed8ce4bdf53c8fed7d96c636b090a0fe57d21e2905476b7433d380561f46d88c",
     "src/ts/process/request/additionalParams.ts": "e8ff9cc9f87ef45796f76f07fbf4f6619aac97442c4b2351f35233c9a37f57d0",
     "src/ts/process/request/openAI/requests.ts": "51c962e0f07929efb5a7eb0faaa60dda63e6ab6f5efb2dd4a8b062a407c15ea3",
     "src/ts/process/request/openAI/shared.ts": "c5a595e64a72f2994dd4498129a9eb7e10380e545db07465999c16359cfb541a",
@@ -1379,7 +1379,7 @@
       }
     },
     {
-      "id": "ooba-mode-declines",
+      "id": "ooba-mode",
       "result": {
         "model": {
           "id": "reverse_proxy",

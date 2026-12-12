@@ -193,7 +193,7 @@ fn snapshot_declining(input: &PromptInput, budget: &Budget, host: Option<&HostCa
 fn send_model_info(settings: &Settings<'_>, model_value: Option<&Value>, budget: &Budget) -> Result<Option<Value>, StageError> {
     Ok(match model_value {
         Some(Value::Text(id)) if id.equals_ascii(b"reverse_proxy") || id.equals_ascii(b"openrouter") || id.equals_ascii(b"nanogpt")
-            || id.as_unicode().is_some_and(|id| risunest_providers::catalog::is_direct_anthropic(id)
+            || id.as_unicode().is_some_and(|id| id.starts_with("xcustom:::") || risunest_providers::catalog::is_direct_anthropic(id)
                 || risunest_providers::catalog::is_direct_openai_chat(id)
                 || risunest_providers::catalog::is_direct_openai_responses(id)
                 || risunest_providers::catalog::is_direct_deepseek(id)
@@ -206,7 +206,7 @@ fn send_model_info(settings: &Settings<'_>, model_value: Option<&Value>, budget:
                 || risunest_providers::catalog::is_direct_legacy_instruct(id)
                 || risunest_providers::catalog::is_echo(id)
                 || risunest_providers::catalog::is_direct_cohere(id)) => {
-            let source = super::profile::ProviderSource::new(settings, &["customAPIFormat", "enableCustomFlags", "customFlags"], budget)?;
+            let source = super::profile::ProviderSource::new(settings, &["customAPIFormat", "enableCustomFlags", "customFlags", "customModels"], budget)?;
             use risunest_providers::openai_compatible::BuildError;
             Some(risunest_providers::catalog::model_record(id, &source, budget).map_err(|error| match error {
                 BuildError::Budget(error) => StageError::from(error),

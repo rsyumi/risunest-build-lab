@@ -103,7 +103,7 @@ fn assert_request(id: &str, spec: &HttpRequestSpec, want: &Jv) {
 }
 
 const REQUEST_CASES: usize = 73;
-const REQUEST_DECLINED: [&str; 3] = ["image-on-user-declines", "ooba-mode-declines", "other-format-declines"];
+const REQUEST_DECLINED: [&str; 2] = ["image-on-user-declines", "other-format-declines"];
 
 #[test]
 fn request_bytes_match_the_typescript_requests() {
@@ -156,7 +156,7 @@ fn request_bytes_match_the_typescript_requests() {
             (kind, other) => panic!("{id}: TypeScript ended with {kind}, native with {other:?}"),
         }
     }
-    assert_eq!((sent, thrown, failed, declined, refused), (65, 3, 0, 3, 2));
+    assert_eq!((sent, thrown, failed, declined, refused), (66, 3, 0, 2, 2));
 }
 
 fn json_text(value: &Jv) -> String {
@@ -302,7 +302,7 @@ fn projected_stored_settings_build_the_typescript_requests() {
             (kind, other) => panic!("{id}: TypeScript ended with {kind}, the projection with {other:?}"),
         }
     }
-    assert_eq!((sent, thrown, declined, refused), (42, 3, 3, 2));
+    assert_eq!((sent, thrown, declined, refused), (43, 3, 2, 2));
 }
 
 #[test]

@@ -4,7 +4,6 @@ use super::request::{CohereInputs, CohereSettings};
 use super::BuildError;
 use crate::catalog::{self, Source};
 use crate::common::js;
-use crate::common::owner::{resolve_target, CustomModelRef, TargetSource};
 use crate::common::params;
 use crate::common::reformat::SystemReplacement;
 use crate::common::settings::SamplingSettings;
@@ -103,16 +102,10 @@ pub fn project(source: &dyn Source, mode: &Text, budget: &Budget) -> Result<Proj
     let reader = Reader { source, budget };
     let ai_model = reader.text("aiModel")?;
     let reverse_proxy = ai_model.equals_ascii(b"reverse_proxy");
-    if !reverse_proxy && !ai_model.as_unicode().is_some_and(catalog::is_direct_cohere) { return Err(BuildError::Unsupported("model")); }
+    if !reverse_proxy && catalog::custom_model(&ai_model, source).is_none() && !ai_model.as_unicode().is_some_and(catalog::is_direct_cohere) { return Err(BuildError::Unsupported("model")); }
     let mut descriptor = catalog::describe(&ai_model, source, budget)?;
-    let proxy_key = reader.text("proxyKey")?;
-    let force_replace_url = reader.text("forceReplaceUrl")?;
     let custom_proxy_request_model = reader.text("customProxyRequestModel")?;
-    let no_custom_models: [CustomModelRef<'_>; 0] = [];
-    let target = resolve_target(&TargetSource {
-        ai_model: &ai_model, proxy_key: &proxy_key, force_replace_url: &force_replace_url,
-        custom_proxy_request_model: &custom_proxy_request_model, custom_models: &no_custom_models,
-    }, budget)?;
+    let target = reader.target(&ai_model)?;
     target.apply(&mut descriptor, budget)?;
     if reverse_proxy {
         descriptor.format = catalog::format_of(reader.number("customAPIFormat", f64::NAN)?).ok_or(BuildError::Unsupported("format"))?;
@@ -129,8 +122,7 @@ pub fn project(source: &dyn Source, mode: &Text, budget: &Budget) -> Result<Proj
         js::concat(&Text::from_str("custom-", budget)?, &name, budget)?
     } else { ai_model.copy(budget)? };
     let (cohere_key, stored_key) = cohere_key(reader.get("cohereAPIKey"), budget)?;
-    let additional_params = params::additional_parameters(&ai_model, &reader.pair_list("additionalParams")?,
-        reader.flag("applyAdditionalParamsToAll"), None, budget)?;
+    let additional_params = reader.additional_parameters(&ai_model)?;
     Ok(Projected {
         descriptor,
         mode: mode.copy(budget)?,

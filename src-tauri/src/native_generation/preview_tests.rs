@@ -89,6 +89,8 @@ async fn each_wired_family_previews_the_typescript_prompt_and_body_and_stores_no
         "mistral-reverse-proxy", "ollama-cloud-messages", "ollama-cloud-chat", "gemini-legacy", "gemini-reverse-proxy",
         "gemini-count-api", "kobold", "ooba", "mancer", "novelai", "openai-legacy-instruct", "echo", "cohere-direct",
         "ollama-hosted-escape-stream", "openai-direct-escape-stream", "openai-direct-multigen",
+        "reverse-proxy-responses", "ollama-cloud-responses", "custom-openai", "custom-openai-responses", "custom-anthropic",
+        "custom-gemini", "custom-cohere", "custom-mistral", "proxy-ooba-openai", "proxy-ooba-mistral",
     ]);
     let first = &cases[0]["result"];
     for case in cases {
@@ -138,6 +140,39 @@ async fn each_wired_family_previews_the_typescript_prompt_and_body_and_stores_no
             assert_eq!(std::str::from_utf8(&request.body).unwrap(), count["body"].as_str().unwrap(), "{id}");
         }
         assert_eq!(harness.stored().await, before, "{id}: stored state");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn custom_model_previews_exclude_global_credentials_when_the_key_is_missing_or_empty() {
+    for (id, url) in [
+        ("custom-openai", "https://api.openai.com/v1/chat/completions"),
+        ("custom-openai-responses", "https://api.openai.com/v1/responses"),
+        ("custom-anthropic", "https://api.anthropic.com/v1/messages"),
+        ("custom-gemini", "https://generativelanguage.googleapis.com/v1beta"),
+        ("custom-cohere", "https://api.cohere.com/v1/chat"),
+        ("custom-mistral", "https://api.mistral.ai/v1/chat/completions"),
+    ] {
+        let (mut root, preset, character) = case_records(id);
+        for name in ["openAIKey", "claudeAPIKey", "mistralKey", "cohereAPIKey"] {
+            root[name] = json!(format!("unused-{name}"));
+        }
+        root["google"] = json!({"accessToken":"unused-google"});
+        for missing in [true, false] {
+            let model = &mut root["customModels"][0];
+            model["url"] = json!(if missing { "https://synthetic.invalid/request" } else { url });
+            if missing { model.as_object_mut().unwrap().remove("key"); } else { model["key"] = json!(""); }
+            let harness = setup(&root, &preset, &character);
+            let Ok(Preview::Body { body }) = commands::preview(harness.handle(), harness.request("body", None)).await
+                else { panic!("{id}: no preview") };
+            assert!(!body.contains("unused-"), "{id}, missing={missing}");
+            let request: Value = serde_json::from_str(&body).unwrap();
+            match id {
+                "custom-gemini" => assert!(request["url"].as_str().unwrap().ends_with("?key=")),
+                "custom-anthropic" => assert_eq!(request["headers"]["x-api-key"], ""),
+                _ => assert_eq!(request["headers"]["Authorization"], "Bearer ", "{id}"),
+            }
+        }
     }
 }
 

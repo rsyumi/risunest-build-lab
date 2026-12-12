@@ -23,7 +23,7 @@ import { openHistoryWindowCopy } from "../historyWindowWrite";
 import { requestClaude } from './anthropic';
 import { requestGoogleCloudVertex } from './google';
 import { requestOpenAI, requestOpenAILegacyInstruct, requestOpenAIResponseAPI } from "./openAI/requests";
-import { applyAdditionalParameters, applyParameters, getAdditionalParameters, type ModelModeExtended } from './shared';
+import { applyAdditionalParameters, applyParameters, getAdditionalParameters, usesCustomModelKeyOnly, type ModelModeExtended } from './shared';
 import { holdModelCall } from '../generationBackground';
 import { runOutputPluginRequest, type OutputPluginRequestBoundary, type ScriptStreamCollector } from './outputPluginRequest';
 
@@ -519,7 +519,7 @@ export async function requestChatDataMain(arg:requestDataArgument, model:ModelMo
     if(targ.aiModel.startsWith('xcustom:::')){
         const found = db.customModels.find(m => m.id === targ.aiModel)
         targ.customURL = found?.url
-        targ.key = found?.key
+        targ.key = usesCustomModelKeyOnly(targ.aiModel) ? found?.key ?? '' : found?.key
     }
 
     const format = targ.modelInfo.format
@@ -674,7 +674,9 @@ async function requestNovelAI(arg:RequestDataArgumentExtended):Promise<requestDa
 
     body = applyAdditionalParameters(body, headers, getAdditionalParameters(aiModel))
 
-    const da = await globalFetch(aiModel === 'novelai_kayra' ? "https://text.novelai.net/ai/generate" : "https://api.novelai.net/ai/generate", {
+    const url = usesCustomModelKeyOnly(aiModel) && arg.customURL ? arg.customURL :
+        aiModel === 'novelai_kayra' ? "https://text.novelai.net/ai/generate" : "https://api.novelai.net/ai/generate"
+    const da = await globalFetch(url, {
         body: body,
         headers: headers,
         abortSignal,
@@ -699,10 +701,11 @@ async function requestOobaLegacy(arg:RequestDataArgumentExtended):Promise<reques
     const aiModel = arg.aiModel
     const maxTokens = arg.maxTokens
     const currentChar = getCurrentCharacter()
-    const useStreaming = arg.useStreaming
     const abortSignal = arg.abortSignal
-    let streamUrl = db.textgenWebUIStreamURL.replace(/\/api.*/, "/api/v1/stream")
-    let blockingUrl = db.textgenWebUIBlockingURL.replace(/\/api.*/, "/api/v1/generate")
+    const customKeyOnly = usesCustomModelKeyOnly(aiModel)
+    const streamUrl = db.textgenWebUIStreamURL.replace(/\/api.*/, "/api/v1/stream")
+    const customURL = customKeyOnly && arg.key && arg.customURL
+    const blockingUrl = customURL || db.textgenWebUIBlockingURL.replace(/\/api.*/, "/api/v1/generate")
     let bodyTemplate:{[key:string]:any} = {}
     const prompt = applyChatTemplate(formated)
     let stopStrings = getStopStrings(false)
@@ -736,8 +739,8 @@ async function requestOobaLegacy(arg:RequestDataArgumentExtended):Promise<reques
         prompt: prompt
     }
 
-    let headers: Record<string, string> = (aiModel === 'textgen_webui') ? {} : {
-        'X-API-KEY': db.mancerHeader
+    let headers: Record<string, string> = (aiModel === 'textgen_webui' || (customKeyOnly && !customURL)) ? {} : {
+        'X-API-KEY': customKeyOnly ? arg.key ?? '' : db.mancerHeader
     }
 
     bodyTemplate = applyAdditionalParameters(bodyTemplate, headers, getAdditionalParameters(aiModel))
@@ -746,14 +749,14 @@ async function requestOobaLegacy(arg:RequestDataArgumentExtended):Promise<reques
         return {
             type: 'success',
             result: JSON.stringify({
-                url: blockingUrl,
+                url: customKeyOnly && arg.useStreaming ? streamUrl : blockingUrl,
                 body: bodyTemplate,
-                headers: headers
+                headers: customKeyOnly && arg.useStreaming ? {} : headers
             })      
         }
     }
 
-    if(useStreaming){
+    if(arg.useStreaming){
         const oobaboogaSocket = new WebSocket(streamUrl);
         const statusCode = await new Promise((resolve) => {
             oobaboogaSocket.onopen = () => resolve(0)
@@ -1093,7 +1096,8 @@ async function requestNovelList(arg:RequestDataArgumentExtended):Promise<request
     const biasString = arg.biasString
     const currentChar = getCurrentCharacter()
     const aiModel = arg.aiModel
-    const auth_key = db.novellistAPI;
+    const customKeyOnly = usesCustomModelKeyOnly(aiModel)
+    const auth_key = customKeyOnly ? arg.key ?? '' : db.novellistAPI;
     const api_server_url = 'https://api.tringpt.com/';
     const logit_bias:string[] = []
     const logit_bias_values:string[] = []
@@ -1132,7 +1136,7 @@ async function requestNovelList(arg:RequestDataArgumentExtended):Promise<request
         return {
             type: 'success',
             result: JSON.stringify({
-                url: api_server_url + '/api',
+                url: customKeyOnly && arg.customURL != null ? arg.customURL : api_server_url + '/api',
                 body: send_body,
                 headers: headers
             })      
@@ -1476,7 +1480,7 @@ async function requestHorde(arg:RequestDataArgumentExtended):Promise<requestData
     }
 
     let apiKey = '0000000000'
-    if(db.hordeConfig.apiKey.length > 2){
+    if(!usesCustomModelKeyOnly(arg.aiModel) && db.hordeConfig.apiKey.length > 2){
         apiKey = db.hordeConfig.apiKey
     }
 

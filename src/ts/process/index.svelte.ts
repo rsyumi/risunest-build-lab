@@ -830,12 +830,13 @@ async function showNativeGenerationError(lifecycle: GenerationCompletionLifecycl
 function hasNativeSendProfile(
     { aiModel, customAPIFormat, openrouterRequestModel, useInstructPrompt }: Partial<Pick<Database,
         'aiModel' | 'customAPIFormat' | 'openrouterRequestModel' | 'useInstructPrompt'>>,
-    { ollamaRequestFormat }: Pick<Database, 'ollamaRequestFormat'>,
+    { customModels }: Pick<Database, 'customModels'>,
     continuing: boolean | undefined,
 ): boolean {
     if (aiModel === 'reverse_proxy') {
         return (customAPIFormat ?? LLMFormat.OpenAICompatible) === LLMFormat.OpenAICompatible
             || customAPIFormat === LLMFormat.Anthropic
+            || (!continuing && customAPIFormat === LLMFormat.OpenAIResponseAPI)
             || (!continuing && customAPIFormat === LLMFormat.Mistral)
             || (!continuing && customAPIFormat === LLMFormat.GoogleCloud)
             || (!continuing && customAPIFormat === LLMFormat.Cohere)
@@ -861,7 +862,13 @@ function hasNativeSendProfile(
         || aiModel === 'cohere-command-r-03-2024' || aiModel === 'cohere-command-r-plus-08-2024' || aiModel === 'cohere-command-r-plus-04-2024') {
         return !continuing
     }
-    if (aiModel === 'ollama-cloud') return !continuing && ollamaRequestFormat !== LLMFormat.OpenAIResponseAPI
+    if (aiModel === 'ollama-cloud') return !continuing
+    if (aiModel?.startsWith('xcustom:::')) {
+        const format = customModels?.find(model => model.id === aiModel)?.format
+        return !continuing && (format === LLMFormat.OpenAICompatible || format === LLMFormat.OpenAIResponseAPI
+            || format === LLMFormat.Anthropic || format === LLMFormat.GoogleCloud
+            || format === LLMFormat.Mistral || format === LLMFormat.Cohere)
+    }
     return aiModel === 'ollama-hosted'
         || (!continuing && OpenAIModels.some(model => (model.id === aiModel || `${model.id}-response-api` === aiModel)
             && model.provider === LLMProvider.OpenAI && model.format === LLMFormat.OpenAICompatible

@@ -9,7 +9,7 @@ import { callTool, decodeToolCall, encodeToolCall } from "../mcp/mcp"
 import { alertError } from "src/ts/alert";
 import { addFetchLog } from "src/ts/globalApi.svelte"
 import type { RequestDataArgumentExtended, requestDataResponse, StreamResponseChunk } from './request'
-import { applyAdditionalParameters, applyParameters, getAdditionalParameters, type LLMParameter } from './shared'
+import { applyAdditionalParameters, applyParameters, getAdditionalParameters, usesCustomModelKeyOnly, type LLMParameter } from './shared'
 import { bodyIntercepterStore } from "src/ts/stores.svelte"
 
 type GeminiFunctionCall = {
@@ -507,8 +507,12 @@ export async function requestGoogleCloudVertex(arg:RequestDataArgumentExtended):
         return token;
     }    
     
+    const customKeyOnly = usesCustomModelKeyOnly(arg.aiModel)
     if(arg.modelInfo.format === LLMFormat.VertexAIGemini){
-        if(db.vertexAccessTokenExpires < Date.now()){
+        if(customKeyOnly){
+            headers['Authorization'] = "Bearer " + (arg.key ?? '')
+        }
+        else if(db.vertexAccessTokenExpires < Date.now()){
             if (!db.vertexClientEmail || !db.vertexPrivateKey) {
                 alertError("Vertex AI authentication information is missing or incomplete. Please check your settings.");
                 return { type: 'fail', result: "Vertex AI authentication information is missing or incomplete. Please check your settings." };
@@ -528,7 +532,7 @@ export async function requestGoogleCloudVertex(arg:RequestDataArgumentExtended):
     }    
     
     let url = ''
-    let apiKey = arg.key || db.google.accessToken
+    let apiKey = customKeyOnly ? arg.key ?? '' : arg.key || db.google.accessToken
     
     if(arg.customURL){
         let baseURL = arg.customURL

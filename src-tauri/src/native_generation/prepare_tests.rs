@@ -120,7 +120,9 @@ fn now() -> u64 {
 // Inputs the route refuses, with the refusal name.
 fn route_refusals() -> Vec<(Value, &'static str)> {
     vec![
-        (json!({"preset":{"aiModel":"ollama-cloud"},"root":{"ollamaRequestFormat":18,"ollamaApiKey":"synthetic-ollama-key"}}), "ollamaRequestFormat"),
+        (json!({"preset":{"aiModel":"ollama-cloud","modelTools":["search"]},"root":{"ollamaRequestFormat":18}}), "tools"),
+        (json!({"preset":{"aiModel":"xcustom:::missing"}}), "model"),
+        (json!({"preset":{"aiModel":"xcustom:::other"},"root":{"customModels":[{"id":"xcustom:::other","format":17}]}}), "model"),
         (json!({"root":{"presetChain":"other"}}), "presetChain"),
         (json!({"preset":{"regex":[{"type":"editoutput","in":"x","out":"y"}]}}), "regex.host"),
         // The host records whether to include preset and module regex.
@@ -916,7 +918,7 @@ fn buffered_openai_refuses_unserved_settings_before_reservation() {
     use crate::native_generation::{cbs::PluginCapture, service::{self, GenerationError}};
     let cases = [
         ("model", json!({"preset":{"customAPIFormat":1}})), // OpenAI Legacy Instruct
-        ("reverseProxyOobaMode", json!({"root":{"reverseProxyOobaMode":true}})),
+        ("tools", json!({"preset":{"customAPIFormat":18,"modelTools":["search"]}})),
         ("seperateParameters", json!({"root":{"seperateParametersByModel":true}, "preset":{"seperateParametersEnabled":true}})),
         ("jsonSchema", json!({"preset":{"jsonSchemaEnabled":true}})),
         ("logitBias", json!({"character":{"bias":[["synthetic",2]]}})),
@@ -1029,37 +1031,26 @@ fn openrouter_declines_out_of_scope_presets_before_dispatch() {
     }
 }
 
-// `requestOllama` sends Ollama Cloud in the Messages and the OpenAI-compatible format from the provider prompt, and any
-// value it does not compare equal to one of its formats in the Ollama format. An empty Ollama key is served in every
-// format; the Responses format stays with TS.
+// Unknown formats keep the Ollama protocol. All three alternative formats use a provider prompt.
 #[test]
-fn ollama_cloud_request_formats_are_admitted_or_refused_before_reservation() {
-    use crate::native_generation::service::{self, GenerationError};
-    for (format, key, refusal, provider_prompt) in [
-        (json!(2), "synthetic-ollama-key", None, true),
-        (json!(0), "synthetic-ollama-key", None, true),
-        // `arg.key ?? db.openAIKey` keeps the empty Ollama key.
-        (json!(0), "", None, true),
-        (json!(15), "", None, false),
-        (json!(4), "", None, false),
-        (json!("2"), "", None, false),
-        (json!(2), "", None, true),
-        (json!(18), "synthetic-ollama-key", Some("ollamaRequestFormat"), false),
+fn ollama_cloud_request_formats_select_the_corresponding_prompt() {
+    for (format, key, provider_prompt) in [
+        (json!(2), "synthetic-ollama-key", true),
+        (json!(0), "synthetic-ollama-key", true),
+        (json!(18), "synthetic-ollama-key", true),
+        (json!(0), "", true),
+        (json!(15), "", false),
+        (json!(4), "", false),
+        (json!("2"), "", false),
+        (json!(2), "", true),
+        (json!(18), "", true),
     ] {
         let card = database(&json!({"preset":{"aiModel":"ollama-cloud"}, "root":{"ollamaRequestFormat":format,"ollamaApiKey":key,
             "claudeAPIKey":"synthetic-claude-key","openAIKey":"synthetic-openai-key","ollamaCloudModel":"synthetic-cloud"}}));
         let (_directory, mut store, intent) = stored(&card);
         let snapshot = store.generation_preparation_snapshot(&intent).unwrap();
-        let Some(name) = refusal else {
-            assert_eq!(admitted(&snapshot), Ok(()), "{format} {key:?}");
-            // The Messages and chat formats leave the provider prompt to their family's transport; the Ollama format lowers it.
-            assert_eq!(prepare_ollama(&snapshot).unwrap().messages.is_empty(), provider_prompt, "{format} {key:?}");
-            continue;
-        };
-        let refusal = PreparationError::Unsupported(name.into());
-        assert_eq!(admitted(&snapshot), Err(refusal.clone()), "{format} {key:?}");
-        assert!(matches!(service::reserve_ollama(&mut store, &intent), Err(GenerationError::Preparation(error)) if error == refusal), "{format}");
-        assert!(service::active_generations(&store).unwrap().is_empty(), "{format}");
+        assert_eq!(admitted(&snapshot), Ok(()), "{format} {key:?}");
+        assert_eq!(prepare_ollama(&snapshot).unwrap().messages.is_empty(), provider_prompt, "{format} {key:?}");
     }
 }
 

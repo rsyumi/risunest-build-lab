@@ -108,7 +108,7 @@ function writeRequests() {
     add('tool-call-marker-decoded', { messages: [sys('Be brief.'), user('Hi'), bot('A<tool_call>k1</tool_call>B'), user('Again')], decodings: { k1: { call: { id: 'call_1', name: 'lookup', arg: '{}' }, response: [{ type: 'text', text: 'ok' }] } } })
     add('tool-call-marker-in-user-dropped', { messages: [sys('Be brief.'), user('Hi <tool_call>k1</tool_call>')] })
     add('tool-call-marker-new-chat-memo', { messages: [sys('Be brief.'), user('Hi'), bot('A<tool_call>k1</tool_call>B<tool_call>k2</tool_call>C', { memo: 'NewChatExample' }), user('Again')], decodings: { k1: { call: { id: 'call_1', name: 'lookup', arg: '{}' }, response: [{ type: 'text', text: 'ok' }, { type: 'image', data: 'AAAA' }, { type: 'text', text: 'done' }] } } })
-    add('ooba-mode-declines', { model: 'reverse_proxy', db: { reverseProxyOobaMode: true, forceReplaceUrl: 'https://proxy.example.test/v1' }, messages: chat, declines: 'reverse-proxy-ooba-mode' })
+    add('ooba-mode', { model: 'reverse_proxy', db: { reverseProxyOobaMode: true, forceReplaceUrl: 'https://proxy.example.test/v1' }, messages: chat })
     add('developer-role-flag', { model: 'xcustom:::one', customModels: [customModel({ flags: [F.hasFullSystemPrompt, F.DeveloperRole] })], messages: chat })
     for (const model of ['mistral-small-latest', 'mistral-medium-latest', 'mistral-large-2411', 'open-mistral-nemo']) add(`model-${model}`, { model, messages: chat })
     add('max-tokens', { maxTokens: 777, messages: chat })
