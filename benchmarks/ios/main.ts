@@ -192,6 +192,17 @@ async function main() {
     await report(phase, await productSidebarExit());
     return;
   }
+  if (phase === "sidebar-exit-restart") {
+    const { productSidebarExitRestart } = await import("./productContracts");
+    const { displayRecovery } = await productSidebarExitRestart();
+    await report(phase, { passed: true });
+    const recovery = document.createElement("pre");
+    recovery.textContent = "sidebar-exit-display-recovery:" + JSON.stringify(displayRecovery ?? null);
+    const result = document.createElement("pre");
+    result.textContent = "sidebar-exit-result:passed";
+    document.getElementById("benchmark")!.append(recovery, result);
+    return;
+  }
   if (phase === "ui" || phase === "general-files") {
     await installPickerContracts(phase === "general-files");
     return;

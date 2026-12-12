@@ -243,8 +243,8 @@
     {
       "path": "benchmarks/ios/NativeUITests.swift",
       "mode": "100644",
-      "bytes": 60669,
-      "sha256": "019b66650189f8d084a3daf62fa8ebf4ad9bf1032143e421316867bd913c3c35"
+      "bytes": 62658,
+      "sha256": "d4878cbba5ccb9f49b33c8e036172fd4932819384ccd4184df90a4800445cbdb"
     },
     {
       "path": "benchmarks/ios/buildTestLab.py",
@@ -291,8 +291,8 @@
     {
       "path": "benchmarks/ios/main.ts",
       "mode": "100644",
-      "bytes": 17666,
-      "sha256": "e30f28e78a8ce79e57ba1ee0ba6f280e7e128a650510b408aab1db070dee5e7a"
+      "bytes": 18240,
+      "sha256": "e374b3f87e95e40c28315d901bb754c8ad95b3e6e0c1e4497907c2526ea4a60e"
     },
     {
       "path": "benchmarks/ios/native/.gitignore",
@@ -363,8 +363,8 @@
     {
       "path": "benchmarks/ios/productContracts.ts",
       "mode": "100644",
-      "bytes": 7311,
-      "sha256": "8f5b35350a916f7d4d5356c18594a06b8d834c7d2e8750e9294a19189ab6755a"
+      "bytes": 10136,
+      "sha256": "9d288e27e99be43693b85bb449516fc3f9ba6a1ee232b0d63dec57cba808833c"
     },
     {
       "path": "benchmarks/ios/runtimeContracts.ts",
@@ -657,8 +657,8 @@
     {
       "path": "benchmarks/macos/main.ts",
       "mode": "100644",
-      "bytes": 31777,
-      "sha256": "1e4ae006b391cd525d6027bcb82644b766ec6212e29c939ebc5cd93bf8850859"
+      "bytes": 31882,
+      "sha256": "8e5c5b032953189873f66a2f759d4c28e3e6a65f927ace1746ad7f670110347b"
     },
     {
       "path": "benchmarks/macos/native/Cargo.lock",
