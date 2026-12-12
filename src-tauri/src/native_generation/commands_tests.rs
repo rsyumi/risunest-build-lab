@@ -122,6 +122,34 @@ fn reply(content: Value) -> String {
     json!({ "model": "synthetic-model", "created_at": "2026-10-25T00:00:00Z", "message": { "role": "assistant", "content": content }, "done": true }).to_string()
 }
 
+#[tokio::test]
+async fn auxiliary_requests_cancel_independently_and_use_the_named_revision() {
+    let server = serve("200 OK", &reply(json!("Accepted  Synthetic character: stop here")), false).await;
+    let harness = setup(&server.origin, json!({"subModel":"ollama-hosted"}), None);
+    let revision = harness.revision();
+    let call = |id: &str, revision: i64, current: bool| {
+        let request = serde_json::from_value(json!({
+            "requestId":id, "expectedRevision":revision, "mode":"submodel", "options":{"hasCurrentChar":current},
+            "characterId":"character", "conversationId":"conversation", "effectivePresetId":"preset-a",
+            "messages":[{"role":"user","content":"Suggest a reply."}],
+            "host":{"timeZone":{"transitions":[[0,0]],"end":1000},"regexExcluded":false}
+        })).unwrap();
+        commands::auxiliary(harness.handle(), request)
+    };
+    let request_id = uuid::Uuid::new_v4().to_string();
+    commands::native_generation_aux_cancel(request_id.clone()).await;
+    let aborted = bounded(call(&request_id, revision, true)).await.unwrap();
+    assert_eq!(json!(aborted), json!({"type":"fail","result":"Aborted"}));
+    let stale = bounded(call("aux-stale", revision - 1, true)).await.unwrap();
+    assert_eq!(json!(stale), json!({"unsupported":"requestBuild"}));
+    let answer = bounded(call("aux-current", revision, true)).await.unwrap();
+    assert_eq!(json!(answer), json!({"type":"success","result":"Accepted","model":"ollama-hosted"}));
+    let without_character = bounded(call("aux-no-character", revision, false)).await.unwrap();
+    assert_eq!(json!(without_character), json!({"type":"success","result":"Accepted  Synthetic character: stop here","model":"ollama-hosted"}));
+    assert_eq!(server.requests(), 2);
+    assert_eq!(harness.revision(), revision);
+}
+
 fn fixture() -> Value {
     serde_json::from_str(include_str!("../../../tests/fixtures/native-generation/ollama-text.json")).unwrap()
 }

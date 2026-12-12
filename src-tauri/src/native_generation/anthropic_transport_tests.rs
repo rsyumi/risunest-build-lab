@@ -414,13 +414,20 @@ async fn anthropic_redirect_preserves_the_key_and_body_as_the_tauri_plugin_does(
 
 #[tokio::test]
 async fn anthropic_stop_drops_a_held_exchange_without_publishing() {
-    for response in [Reply::HoldHeaders,
-        respond("200 OK", &[], vec![br#"{"content":"#.to_vec()], End::Hold)] {
+    for (bedrock, response) in [(false, Reply::HoldHeaders), (true, Reply::HoldHeaders),
+        (false, respond("200 OK", &[], vec![br#"{"content":"#.to_vec()], End::Hold))] {
         let server = serve(|_, _| vec![response]).await;
         let cancel = Cancellation::new();
         let limits = OwnerLimits::production();
         let context = TransportContext::new(limits.compat, cancel.clone()).unwrap();
-        let config = config(format!("{}{PATH}", server.origin), json!({}), &context.budget);
+        let config = if bedrock {
+            let settings = json!({"aiModel": "anthropic.claude-opus-4-6-v1", "maxResponse": 1000,
+                "claudeAPIKey": "synthetic-id:synthetic-secret:us-east-1"});
+            let source = TestSource(json::parse_json(&settings.to_string(), &context.budget).unwrap());
+            let mut config = AnthropicConfig::new(project(&source, &context.budget).unwrap(), None);
+            config.set_bedrock_test_origin(&server.origin, 1_767_225_600_000);
+            config
+        } else { config(format!("{}{PATH}", server.origin), json!({}), &context.budget) };
         let task = tokio::spawn(async move {
             let mut sink = Sink::default();
             let (outcome, _) = generate(messages(&context.budget), &config, limits.transport, &context, &mut sink).await;

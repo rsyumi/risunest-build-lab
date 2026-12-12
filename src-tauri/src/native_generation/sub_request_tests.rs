@@ -44,7 +44,7 @@ fn response(spec: &Json) -> Reply {
 }
 
 fn config<'a>(host: &'a str, fixture: &'a Json, row: &Json, budget: &Budget) -> MemoryRequestConfig<'a> {
-    MemoryRequestConfig { user_name: Text::from_str(fixture["request"]["userName"].as_str().unwrap(), budget).unwrap(),
+    MemoryRequestConfig { character_name: None, user_name: Text::from_str(fixture["request"]["userName"].as_str().unwrap(), budget).unwrap(),
         ollama: CapturedOllamaConfig { host, model: fixture["request"]["model"].as_str().unwrap(),
             // The memory entry must force buffering even if a main-turn capture enables streaming.
             streaming: true, think: match row["thinkingMode"].as_str().unwrap() { "on" => Some(Think::Boolean(true)), "off" => Some(Think::Boolean(false)), _ => None },
@@ -190,7 +190,7 @@ async fn memory_subrequest_returns_aborted_after_a_successful_provider_without_t
     let cancel = Cancellation::new();
     let body = risunest_ir::parse_json(row["expected"]["bodyText"].as_str().unwrap(), &budget).unwrap();
     let aborted = Text::from_str("Aborted", &budget).unwrap();
-    let wire = BufferedOllamaRequest { body: &body, messages: &request.messages, user_name: &config.user_name };
+    let wire = BufferedOllamaRequest { body: &body, messages: &request.messages, user_name: &config.user_name, character_name: None };
     let value = tokio::time::timeout(Duration::from_secs(5), transport::buffered(wire, &config.ollama, limits(), &budget, &cancel)).await.unwrap().unwrap();
     assert!(matches!(&value, Value::Text(value) if value.as_unicode() == Some("completed summary")));
     // Cancel only after the real provider returned, then run the same completion mapper execute uses.

@@ -1221,7 +1221,7 @@ async fn real_memory_and_shared_ollama_http_obey_network_log_capture_masking_and
     let config = CapturedOllamaConfig { host: &host, model: "synthetic", streaming: false, think: None, browser_user_agent: "Synthetic RisuNest" };
     let transport_limits = TransportLimits { decode: limits().decode, max_request_bytes: 65536, max_url_bytes: 4096, max_user_agent_bytes: 4096,
         max_buffered_bytes: 65536, max_line_bytes: 65536, max_output_bytes: 65536, max_output_value_units: 65536 };
-    let value = ollama_transport::buffered(BufferedOllamaRequest { body: &ollama_body, messages: &messages, user_name: &user },
+    let value = ollama_transport::buffered(BufferedOllamaRequest { body: &ollama_body, messages: &messages, user_name: &user, character_name: None },
         &config, transport_limits, &budget, operation.cancel()).await.unwrap();
     assert!(matches!(value, risunest_ir::Value::Text(ref text) if text.equals_ascii(b"logged reply"))); drop(value);
     let wire = server.captured().await;
@@ -1234,7 +1234,7 @@ async fn real_memory_and_shared_ollama_http_obey_network_log_capture_masking_and
     assert_eq!(log["response"]["body"]["data"], std::str::from_utf8(ollama_reply).unwrap());
     recorder.configure(risunest_network_log::Settings { enabled: false, ..Default::default() }).unwrap();
     let reply = executor.execute(request(format!("{}/v1/embeddings", server.url)), None).await.unwrap(); executor.resume(reply, drop).unwrap(); server.captured().await;
-    let value = ollama_transport::buffered(BufferedOllamaRequest { body: &ollama_body, messages: &messages, user_name: &user },
+    let value = ollama_transport::buffered(BufferedOllamaRequest { body: &ollama_body, messages: &messages, user_name: &user, character_name: None },
         &config, transport_limits, &budget, operation.cancel()).await.unwrap(); drop(value); server.captured().await;
     assert_eq!(log_listing(&recorder).items.len(), ids.len(), "disabled capture creates no entry for either transport");
     recorder.shutdown();

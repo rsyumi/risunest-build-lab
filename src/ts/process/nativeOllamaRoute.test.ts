@@ -1258,9 +1258,9 @@ describe('ordinary native Send', () => {
             completeLease?.release()
         }
     }, 15_000)
-    it('routes the legacy Claude model claude-2.1 natively', async () => {
+    it.each(['claude-2.1', 'anthropic.claude-opus-4-6-v1', 'anthropic.claude-3-opus-20240229-v1:0'])('routes %s natively', async model => {
         const h = await fixture({ messageCount: 2 })
-        h.database.aiModel = 'claude-2.1'
+        h.database.aiModel = model
         const { getNativeOllamaSendRoute } = await import('./index.svelte')
         const chat = h.current.selected().chats[0]
 
@@ -1268,7 +1268,8 @@ describe('ordinary native Send', () => {
             .resolves.toBe('native')
     })
     it.each([
-        { model: 'anthropic.claude-opus-4-6-v1', format: LLMFormat.Anthropic },
+        { model: 'anthropic.claude-unknown', format: LLMFormat.AWSBedrockClaude },
+        { model: 'reverse_proxy', format: LLMFormat.AWSBedrockClaude },
         { model: 'reverse_proxy', format: LLMFormat.AnthropicLegacy },
         { model: 'reverse_proxy', format: '2' },
     ])('uses the existing input path for $model with unsupported format $format', async ({ model, format }) => {

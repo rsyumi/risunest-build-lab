@@ -8,7 +8,7 @@ use super::wire::{base64, global_fetch, json_text, kept, Fetched, Request, MAX_R
 use super::{concat, stored_string, Finish, Flow, Generation, Session, Waiting};
 use crate::exchange::{HttpNeed, Need, Reply, ServiceError, Transport};
 use crate::js::{lossy, read, response_json, thrown, to_string, units, utf16, Fault, Held, Js, Units};
-use crate::translation::{fetch_url, FetchUrl};
+use crate::fetch::{fetch_url, FetchUrl};
 use risunest_ir::budget::Charge;
 use risunest_ir::num::to_number;
 use risunest_ir::provider::{HttpMethod, HttpRequestSpec, ResponseKind};

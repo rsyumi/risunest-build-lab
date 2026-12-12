@@ -4,7 +4,7 @@
     import { DBState, selIdState } from 'src/ts/stores.svelte'
     import { sleep } from "src/ts/util"
     import { alertError } from "../../ts/alert"
-    import { addMetadataToElement, getDistance, ParseMarkdown, postTranslationParse, trimMarkdown, type CbsConditions, type simpleCharacterArgument } from "../../ts/parser/parser.svelte"
+    import { addMetadataToElement, getDistance, ParseMarkdown, postTranslationParse, trimMarkdown, trimNativeMarkdown, type CbsConditions, type simpleCharacterArgument } from "../../ts/parser/parser.svelte"
     import { getLLMCache, isExpTranslator, translateHTML, type TranslateHTMLContext } from "../../ts/translator/translator"
     import { doingChat } from 'src/ts/process/generationState'
     import { get } from 'svelte/store'
@@ -101,7 +101,8 @@
         controller: AbortController
         removeExternalAbortListener(): void
         promise: Promise<string>
-        finalizeMarkup(value: string, deferredInlays?: DeferredInlayMarkerRegistry): string
+        finalizeMarkup: ReturnType<typeof createMarkupFinalizer>
+        nativeMarkup: boolean
         deferredInlays: DeferredInlayMarkerRegistry
         disposed: boolean
         generation: number
@@ -260,12 +261,13 @@
             : undefined
         // CSS decoding must use this job's context and publish with its HTML.
         // Re-evaluating it in the template restyles the old DOM during a refresh.
-        return (value: string, deferredInlays?: DeferredInlayMarkerRegistry) =>
-            addMetadataToElement(
-                recordChatVariableReads(reads, () => trimMarkdown(value, { ...renderContext, deferredInlays })),
-                model,
-                frozenLawApplies,
-            )
+        const withMetadata = (html: string) => addMetadataToElement(html, model, frozenLawApplies)
+        return {
+            sync: (value: string, deferredInlays?: DeferredInlayMarkerRegistry) =>
+                withMetadata(recordChatVariableReads(reads, () => trimMarkdown(value, { ...renderContext, deferredInlays }))),
+            native: async (value: string, deferredInlays: DeferredInlayMarkerRegistry, signal: AbortSignal) =>
+                withMetadata(await trimNativeMarkdown(value, { ...renderContext, deferredInlays }, reads, signal)),
+        }
     }
 
     function getCbsCondition(){
@@ -376,8 +378,11 @@
             if (destroyed || job.disposed || activeParseJob !== job)
                 return lastParsed
         }
-        const parseForRender = (value:string, mode:'normal'|'back'|'pretranslate'|'notrim') => (
-            ParseMarkdown(value, renderCharacter, mode, chatID, getCbsCondition(), {
+        const parseForRender = (value:string, mode:'normal'|'back'|'pretranslate'|'notrim') => {
+            // Each retry or translation pass replaces the result of any cache probe.
+            job.nativeMarkup = false
+            return ParseMarkdown(value, renderCharacter, mode, chatID, getCbsCondition(), {
+                onNativeMarkup: () => { job.nativeMarkup = true },
                 streamingThoughtMode: thoughtMode,
                 signal: job.controller.signal,
                 deferredInlays: job.deferredInlays,
@@ -397,7 +402,7 @@
                 variableReads: job.reads,
                 displayRequestOrder: job.displayRequestOrder,
             })
-        )
+        }
         // track 'translated' and 'retranslate' state
         translated;
         retranslate;
@@ -454,7 +459,7 @@
                     const pendingMarkup = lastParsed
                     queueMicrotask(() => {
                         if (!destroyed && !job.disposed && activeParseJob === job && !displayedParseJob) {
-                            displayedHtml = job.finalizeMarkup(pendingMarkup)
+                            displayedHtml = job.finalizeMarkup.sync(pendingMarkup)
                         }
                     })
                 }
@@ -676,6 +681,7 @@
             removeExternalAbortListener: () => externalSignal?.removeEventListener('abort', abort),
             promise: Promise.resolve(''),
             finalizeMarkup: createMarkupFinalizer(reads),
+            nativeMarkup: false,
             deferredInlays: new DeferredInlayMarkerRegistry(),
             disposed: false,
             generation: ++parseGeneration,
@@ -740,7 +746,16 @@
                 return
             }
             // Keep the current DOM and its media leases until the replacement is ready.
-            let html = job.finalizeMarkup(parsed, job.deferredInlays)
+            let html: string
+            if (job.nativeMarkup && /<risu-style\b/i.test(parsed)) {
+                html = await job.finalizeMarkup.native(parsed, job.deferredInlays, job.controller.signal)
+                if (destroyed || job.disposed || job.controller.signal.aborted || job !== markParsingResult) {
+                    if (job !== displayedParseJob) disposeParseJob(job)
+                    return
+                }
+            } else {
+                html = job.finalizeMarkup.sync(parsed, job.deferredInlays)
+            }
             if ((captureContext?.settings ?? DBState.db).newImageHandlingBeta && /<img\b/i.test(html)) {
                 const template = document.createElement('template')
                 template.innerHTML = html

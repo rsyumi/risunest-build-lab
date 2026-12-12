@@ -11,7 +11,7 @@ use risunest_providers::openai_compatible::{
     owner::{read_buffered, BufferedReply},
     project::Projected,
     reformat::reformat,
-    request::{build_request, check_direct_reply_with_tools, check_ordinary_direct_reply, BuiltRequest},
+    request::{build_request, check_direct_reply_with_bias, check_direct_reply_with_tools, check_ordinary_direct_reply, BuiltRequest},
     response::{Buffered, ParseContext},
     responses_response::{self, ResponsesContext, ResponsesOutcome},
     responses_stream,
@@ -32,6 +32,7 @@ pub(super) struct OpenAiConfig {
     offered: Vec<ToolSpec>,
     mode: &'static str,
     no_multi_gen: bool,
+    caller_bias: Vec<(Text, f64)>,
     #[cfg(test)]
     direct_test_url: Option<String>,
     continuing: bool,
@@ -58,12 +59,17 @@ impl OpenAiConfig {
     pub(super) fn new(projected: Projected, retry_count: u32) -> Self {
         Self { projected, retry_count, streaming: false, local_idle: None, tool_records: ToolRecords::default(),
             tool_loop: ToolLoopSettings::default(), offered: Vec::new(), mode: "model", no_multi_gen: false, #[cfg(test)] direct_test_url: None,
-            continuing: false }
+            continuing: false, caller_bias: Vec::new() }
     }
 
     pub(super) fn with_mode(mut self, mode: &'static str, no_multi_gen: bool) -> Self {
         self.mode = mode;
         self.no_multi_gen = no_multi_gen;
+        self
+    }
+
+    pub(super) fn with_bias(mut self, bias: Vec<(Text, f64)>) -> Self {
+        self.caller_bias = bias;
         self
     }
 
@@ -220,9 +226,11 @@ pub(super) fn build(messages: Vec<PromptMessage>, config: &OpenAiConfig, budget:
     let built = if config.is_responses() {
         projected.build_responses_request(&call, &mut |marker| records.decode(marker, budget), budget)?
     } else {
-        let built = build_request(&call, &projected.inputs(&[], config.multi_gen()), &mut |marker| records.chat(marker, budget), budget)?;
+        let built = build_request(&call, &projected.inputs(&config.caller_bias, config.multi_gen()), &mut |marker| records.chat(marker, budget), budget)?;
         if projected.provider_is_openai || config.is_openrouter() || config.is_nanogpt() || config.is_deepseek() || config.is_deepinfra() {
-            if tool_rounds { check_direct_reply_with_tools(&built)?; } else { check_ordinary_direct_reply(&built)?; }
+            if tool_rounds { check_direct_reply_with_tools(&built)?; }
+            else if !config.caller_bias.is_empty() { check_direct_reply_with_bias(&built)?; }
+            else { check_ordinary_direct_reply(&built)?; }
         }
         built
     };

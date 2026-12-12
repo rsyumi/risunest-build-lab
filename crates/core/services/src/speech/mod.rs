@@ -26,8 +26,9 @@ pub use crate::translation::Session;
 pub use voices::{VoiceList, VoiceOutcome, VoiceSettings, Voices};
 
 use crate::exchange::{HttpNeed, HttpResponse, Machine, Need, Reply, ServiceError, Step, Transport};
+use crate::fetch::{global_fetch, header_value, Fetch};
 use crate::js::{self, encode_uri_component, lossy, read, response_json, response_text, thrown, to_string, trim, units, utf16, Fault, Held, Js, Units};
-use crate::translation::{self, fetch_url, header_value, Call, Entry, ErrorMode, FetchUrl, Translation};
+use crate::translation::{self, Call, Entry, ErrorMode, Translation};
 use risunest_ir::budget::Charge;
 use risunest_ir::chat::AssetRef;
 use risunest_ir::provider::{HttpMethod, HttpRequestSpec, ResponseKind};
@@ -279,34 +280,6 @@ fn fetch(url: &[u16], method: HttpMethod, headers: &[(&str, Units)], body: Vec<u
     }
     let request = HttpRequestSpec { method, url: lossy(url), headers: wire, body, response: ResponseKind::Buffered };
     Ok(Need::Http(HttpNeed { request, transport: Transport::WebView, max_response_bytes, read_body: crate::exchange::ReadBody::Always, idle_timeout_ms: None }))
-}
-
-/// A request `globalFetch` sends, or the text it returns as `data` for a request it fails before sending.
-enum Fetch {
-    Need(Need),
-    Failed(Units),
-}
-
-/// `globalFetch(url, { method, headers, body })` in the app: `new URL` checks the URL, `Content-Type:
-/// application/json` comes first and a header of the same name replaces it, and a URL with credentials, a header value
-/// `fetch` refuses or a scheme it does not fetch fails before sending.
-fn global_fetch(url: &[u16], method: HttpMethod, headers: &[(&str, Units)], body: Vec<u8>, transport: Transport, max_response_bytes: u64, budget: &Budget) -> Result<Fetch, Fault> {
-    let url = match fetch_url(&lossy(url), budget)? {
-        FetchUrl::Failed(error) => return Ok(Fetch::Failed(utf16(error))),
-        FetchUrl::Refused => None,
-        FetchUrl::Send(url) => Some(url),
-    };
-    let mut wire: Vec<(String, String)> = vec![("Content-Type".to_owned(), "application/json".to_owned())];
-    for (name, value) in headers {
-        let Some(value) = header_value(value) else { return Ok(Fetch::Failed(utf16("TypeError: Invalid header value"))) };
-        match wire.iter_mut().find(|(existing, _)| existing == name) {
-            Some(entry) => entry.1 = value,
-            None => wire.push(((*name).to_owned(), value)),
-        }
-    }
-    let Some(url) = url else { return Ok(Fetch::Failed(utf16("TypeError: Unsupported URL scheme"))) };
-    let request = HttpRequestSpec { method, url, headers: wire, body, response: ResponseKind::Buffered };
-    Ok(Fetch::Need(Need::Http(HttpNeed { request, transport, max_response_bytes, read_body: crate::exchange::ReadBody::Always, idle_timeout_ms: None })))
 }
 
 /// A completed response, or what `fetch` threw.
@@ -589,7 +562,7 @@ impl Speech {
         let mut headers = vec![("Content-Type", utf16("application/json"))];
         if !key.is_empty() { headers.push(("Authorization", joined(&[&utf16("Bearer "), &key]))); }
         let url = joined(&[&base, &utf16("/audio/speech")]);
-        match global_fetch(&url, HttpMethod::Post, &headers, body, self.transport(), MAX_AUDIO_BYTES, budget)? {
+        match global_fetch(&lossy(&url), HttpMethod::Post, &headers, || body, self.transport(), MAX_AUDIO_BYTES, budget)? {
             Fetch::Need(need) => {
                 self.waiting = Waiting::OpenAi;
                 Ok(Flow::Need(need))
@@ -628,7 +601,7 @@ impl Speech {
         let version = stored_js(read(config, "version", budget)?, budget)?;
         let url = joined(&[&utf16(&format!("https://api.novelai.net/ai/generate-voice?text={text}&voice=-1&seed={seed}&opus=false&version=")), &version]);
         let authorization = joined(&[&utf16("Bearer "), &stored(&self.settings.novelai_key, budget)?]);
-        match global_fetch(&url, HttpMethod::Get, &[("Authorization", authorization)], Vec::new(), self.transport(), MAX_AUDIO_BYTES, budget)? {
+        match global_fetch(&lossy(&url), HttpMethod::Get, &[("Authorization", authorization)], Vec::new, self.transport(), MAX_AUDIO_BYTES, budget)? {
             Fetch::Need(need) => {
                 self.waiting = Waiting::NovelAi;
                 Ok(Flow::Need(need))
@@ -724,7 +697,7 @@ impl Speech {
         }
         let url = self.gpt_url("/get_path", budget)?;
         // `plainFetchDeforce`: always the native client.
-        match global_fetch(&url, HttpMethod::Get, &[("Content-Type", utf16("application/json"))], Vec::new(), Transport::Native, MAX_JSON_BYTES, budget)? {
+        match global_fetch(&lossy(&url), HttpMethod::Get, &[("Content-Type", utf16("application/json"))], Vec::new, Transport::Native, MAX_JSON_BYTES, budget)? {
             Fetch::Need(need) => {
                 self.waiting = Waiting::GptPath { audio };
                 Ok(Flow::Need(need))
@@ -777,7 +750,7 @@ impl Speech {
             ("ref_free", reference_free),
         ], budget)?;
         let url = self.gpt_url("/tts", budget)?;
-        match global_fetch(&url, HttpMethod::Post, &[("Content-Type", utf16("application/json"))], body, self.transport(), MAX_AUDIO_BYTES, budget)? {
+        match global_fetch(&lossy(&url), HttpMethod::Post, &[("Content-Type", utf16("application/json"))], || body, self.transport(), MAX_AUDIO_BYTES, budget)? {
             Fetch::Need(need) => {
                 self.waiting = Waiting::GptSpeech;
                 Ok(Flow::Need(need))
@@ -830,7 +803,7 @@ impl Speech {
         ], budget)?;
         let authorization = joined(&[&utf16("Bearer "), &stored(&self.settings.fish_speech_key, budget)?]);
         let headers = [("Content-Type", utf16("application/json")), ("Authorization", authorization)];
-        match global_fetch(&utf16("https://api.fish.audio/v1/tts"), HttpMethod::Post, &headers, body, self.transport(), MAX_AUDIO_BYTES, budget)? {
+        match global_fetch("https://api.fish.audio/v1/tts", HttpMethod::Post, &headers, || body, self.transport(), MAX_AUDIO_BYTES, budget)? {
             Fetch::Need(need) => {
                 self.waiting = Waiting::Fish;
                 Ok(Flow::Need(need))

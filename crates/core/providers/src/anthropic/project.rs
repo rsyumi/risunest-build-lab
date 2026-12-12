@@ -11,7 +11,7 @@ use crate::stored::Reader;
 use risunest_ir::provider::{LlmFormat, ModelDescriptor};
 use risunest_ir::{Budget, Error, Text, Value};
 
-/// Fields read by the Messages projection. Bedrock credentials and signing belong to its owner.
+/// Fields read by the Messages projection. The owner supplies the signing clock for Bedrock.
 pub const FIELDS: &[&str] = &[
     "aiModel", "enableCustomFlags", "customFlags", "customAPIFormat", "customProxyRequestModel", "reverseProxyOobaMode",
     "claudeAPIKey", "proxyKey", "forceReplaceUrl", "maxResponse", "temperature", "top_k", "top_p", "frequencyPenalty",
@@ -83,8 +83,7 @@ impl std::fmt::Debug for Projected {
     }
 }
 
-/// The stored main-model settings for an Anthropic Messages request. Static Bedrock entries are available from
-/// the catalog; their packed key and signing are outside this projection.
+/// The stored main-model settings for an Anthropic Messages or Bedrock Claude request.
 pub fn project(source: &dyn Source, budget: &Budget) -> Result<Projected, BuildError> {
     project_in_mode(source, &js::text("model", budget)?, budget)
 }
@@ -100,7 +99,8 @@ pub fn project_in_mode(source: &dyn Source, mode: &Text, budget: &Budget) -> Res
             .ok_or(BuildError::Unsupported("format"))?;
         descriptor.internal_id = Some(reader.text("customProxyRequestModel")?);
     }
-    if !matches!(descriptor.format, LlmFormat::Anthropic | LlmFormat::AnthropicLegacy) {
+    if !matches!(descriptor.format, LlmFormat::Anthropic | LlmFormat::AnthropicLegacy)
+        && !ai_model.as_unicode().is_some_and(catalog::is_bedrock_claude) {
         return Err(BuildError::Unsupported("format"));
     }
     let key_field = if reverse { "proxyKey" } else { "claudeAPIKey" };

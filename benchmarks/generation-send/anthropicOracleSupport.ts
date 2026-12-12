@@ -44,11 +44,15 @@ const TOKENIZER_PATH = '/token/claude/claude.json'
 const CLAUDE_KEY = 'synthetic-an3-key-claude'
 const PROXY_KEY = 'synthetic-an3-key-proxy'
 const OLLAMA_KEY = 'synthetic-an16-key-ollama-cloud'
+const BEDROCK_HOST = 'bedrock-runtime.us-east-1.amazonaws.com'
+const BEDROCK_KEY = 'synthetic-an15-id:synthetic-an15-secret:us-east-1'
 const REDACTED = '<redacted>'
 
 type Case = Overrides & {
     id: string
-    credential?: 'missing' | 'null' | 'empty'
+    credential?: 'missing' | 'null' | 'empty' | 'invalid'
+    nowMs?: number
+    failure?: boolean
     ollamaKey?: 'empty'
     shippedPreset?: boolean
     expectPath?: string
@@ -107,11 +111,12 @@ function safeHeaders(headers: [string, unknown][]) {
     })
 }
 
-function captureNetwork(fixture: Fixture, elapsed: () => number) {
+function captureNetwork(fixture: Fixture, elapsed: () => number, bedrockPath?: string) {
     let blocked = 0
     const exchange = observeFetch(url => {
         if (url === TOKENIZER_PATH) return null
         const parsed = new URL(url)
+        if (bedrockPath && url === 'https://' + BEDROCK_HOST + bedrockPath) return fixture.origin + bedrockPath
         if (parsed.origin === API_ORIGIN && parsed.pathname === MESSAGES_PATH && !parsed.search) {
             return fixture.origin + MESSAGES_PATH
         }
@@ -276,18 +281,21 @@ function caseMessages(entry: Case) {
     ]
 }
 
-export async function recordAnthropicSend(name: 'send' | 'owner-response' | 'keepalive' | 'cloud-send') {
+export async function recordAnthropicSend(name: 'send' | 'owner-response' | 'keepalive' | 'cloud-send' | 'bedrock-send') {
     for (const level of ['log', 'debug', 'warn', 'error'] as const) vi.spyOn(console, level).mockImplementation(() => {})
     const storeSet = readOracleCases<Case>('native-generation/anthropic', name)
     const base = readBase(storeSet)
     const { fixture, dispose } = await startFixture(startAnthropicFixture)
+    const bedrock = name === 'bedrock-send'
     const observer = name === 'keepalive' ? captureObserverInterval() : undefined
     let restoreAsset: (() => void) | undefined
     const results: { database: { root?: RecordValue } }[] = []
     try {
         restoreAsset = await installTokenizerAsset(storeSet.root)
+        if (bedrock) vi.useFakeTimers({ toFake: ['Date'] })
         for (const entry of storeSet.cases) {
             fixture.reset()
+            if (bedrock) vi.setSystemTime(entry.nowMs!)
             scripted(fixture, entry)
             // The shipped preset goes through the same binding and reload as the synthetic presets.
             const profile = entry.shippedPreset
@@ -296,14 +304,14 @@ export async function recordAnthropicSend(name: 'send' | 'owner-response' | 'kee
             const input = databaseFor(withOrigins(profile, fixture), withOrigins({
                 ...entry, messages: caseMessages(entry),
                 root: { ...entry.root, ...(entry.credential === 'missing' ? {} : { claudeAPIKey: entry.credential === 'null' ? null
-                    : entry.credential === 'empty' ? '' : CLAUDE_KEY }),
+                    : entry.credential === 'empty' ? '' : entry.credential === 'invalid' ? 'invalid' : bedrock ? BEDROCK_KEY : CLAUDE_KEY }),
                 ...(entry.preset?.aiModel === 'ollama-cloud' ? { ollamaApiKey: entry.ollamaKey === 'empty' ? '' : OLLAMA_KEY } : {}) },
                 preset: { ...entry.preset, ...(entry.preset?.aiModel === 'reverse_proxy' ? { proxyKey: PROXY_KEY } : {}) },
             }, fixture))
             const runtime = await installCase(input, 'anthropic-' + entry.id, activateRoots)
             const effective = getDatabase()
             expect(effective.aiModel, entry.id).toBe(entry.preset?.aiModel ?? base.preset.aiModel)
-            expect(effective.useStreaming, entry.id).toBeFalsy()
+            expect(Boolean(effective.useStreaming), entry.id).toBe(entry.root?.useStreaming === true)
             expectEffective(entry.id, entry, fixture)
             if (entry.shippedPreset) {
                 expect(effective.maxContext, entry.id).toBe(16_000)
@@ -314,7 +322,7 @@ export async function recordAnthropicSend(name: 'send' | 'owner-response' | 'kee
             const alerts = observeAlerts()
             const controller = new AbortController()
             const sleeps = observeRetrySleeps(entry.overload === true)
-            const exchange = captureNetwork(fixture, sleeps.elapsed)
+            const exchange = captureNetwork(fixture, sleeps.elapsed, bedrock ? entry.expectPath : undefined)
             const requestDelays = exchange.requestDelays
             const started = Date.now()
             let returned: boolean | undefined
@@ -383,7 +391,13 @@ export async function recordAnthropicSend(name: 'send' | 'owner-response' | 'kee
             expect(fixture.requestCount, entry.id + ' ' + outcome).toBe(count)
             expect(exchange.calls, entry.id).toHaveLength(count)
             expect(exchange.blocked(), entry.id).toBe(0)
-            if (name !== 'owner-response') {
+            if (bedrock && entry.credential === 'invalid') {
+                expect(thrown, entry.id).toBe('Error: The key assigned to this request is invalid.')
+                expect(alerts.shown, entry.id).toEqual([])
+            } else if (bedrock && entry.failure) {
+                expect(returned, entry.id).toBeFalsy()
+                expect(alerts.shown, entry.id).toHaveLength(1)
+            } else if (name !== 'owner-response') {
                 expect(returned, entry.id).toBe(true)
                 expect(alerts.shown, entry.id).toEqual([])
             }
@@ -403,17 +417,27 @@ export async function recordAnthropicSend(name: 'send' | 'owner-response' | 'kee
                 expect(received.body.equals(Buffer.from(call.body ?? '')), entry.id).toBe(true)
                 const actualKey = received.headers['x-api-key']
                 const configured = entry.preset?.aiModel === 'reverse_proxy' ? PROXY_KEY : CLAUDE_KEY
-                if (entry.preset?.aiModel === 'ollama-cloud') {
+                if (bedrock) {
+                    expect(actualKey, entry.id).toBeUndefined()
+                    expect(exchange.adapters[index], entry.id).toBe('plain-fetch')
+                    const signed = new Headers(call.headers)
+                    expect(signed.get('host'), entry.id).toBe(BEDROCK_HOST)
+                    expect(signed.get('x-amz-content-sha256'), entry.id).toBe(digest(call.body!).sha256)
+                    expect(signed.get('authorization'), entry.id).toBe(received.headers.authorization)
+                    expect(received.headers.authorization, entry.id).toMatch(/^AWS4-HMAC-SHA256 Credential=synthetic-an15-id\//)
+                } else if (entry.preset?.aiModel === 'ollama-cloud') {
                     expect(actualKey, entry.id).toBeUndefined()
                     const authorization = entry.ollamaKey === 'empty' ? 'Bearer' : 'Bearer ' + OLLAMA_KEY
                     expect(received.headers.authorization === authorization, entry.id + ' exact synthetic Ollama key').toBe(true)
                 } else if (!entry.credential) expect(actualKey === configured, entry.id + ' exact synthetic key').toBe(true)
                 const named = call.headers.map(([header]) => header.toLowerCase())
                 return {
-                    url: call.url, adapter: exchange.adapters[index], method: call.method, headers: safeHeaders(call.headers),
+                    url: call.url, adapter: exchange.adapters[index], method: call.method, headers: bedrock ? call.headers : safeHeaders(call.headers),
                     body: entry.shippedPreset ? defaultBody(call.body!) : call.body,
                     wire: { origin: received.origin, path: received.path, headers: safeHeaders(named.filter(header => received.headers[header] !== undefined)
-                        .map(header => [header, received.headers[header]])) },
+                        // Fetch derives Host from the loopback URL. The signed host remains in call.headers.
+                        .map(header => [header, header === 'host' && received.headers.host === new URL(fixture.origin).host
+                            ? '{fixture-host}' : received.headers[header]])) },
                 }
             })
             if (entry.overload) {
@@ -434,7 +458,7 @@ export async function recordAnthropicSend(name: 'send' | 'owner-response' | 'kee
                 historyTokenizer = { claude, cl100k }
             }
             const first = requests[0]
-            const requestTape = requests.every(request => JSON.stringify(request) === JSON.stringify(first)) ? [first] : requests
+            const requestTape = requests.length > 1 && requests.every(request => JSON.stringify(request) === JSON.stringify(first)) ? [first] : requests
             let keepAlive: Awaited<ReturnType<typeof driveKeepAlive>> | undefined
             if (entry.keepAliveTicks) {
                 // The registration falls between these two reads, so the first tick that is 4.5 minutes after it is known.
@@ -458,14 +482,16 @@ export async function recordAnthropicSend(name: 'send' | 'owner-response' | 'kee
             }, fixture))
         }
     } finally {
+        if (bedrock) vi.useRealTimers()
         observer?.restore()
         restoreAsset?.()
         await dispose()
     }
-    for (const secret of [CLAUDE_KEY, PROXY_KEY, OLLAMA_KEY]) expect(secretPaths(results, secret)).toEqual([])
+    for (const secret of [CLAUDE_KEY, PROXY_KEY, OLLAMA_KEY, BEDROCK_KEY.split(':')[1]]) expect(secretPaths(results, secret)).toEqual([])
     const compact = compactRoots(results)
     const variable = { send: 'RISUNEST_ANTHROPIC_SEND_ORACLE', 'owner-response': 'RISUNEST_ANTHROPIC_OWNER_RESPONSE_ORACLE',
-        keepalive: 'RISUNEST_ANTHROPIC_KEEPALIVE_ORACLE', 'cloud-send': 'RISUNEST_ANTHROPIC_CLOUD_SEND_ORACLE' }[name]
+        keepalive: 'RISUNEST_ANTHROPIC_KEEPALIVE_ORACLE', 'cloud-send': 'RISUNEST_ANTHROPIC_CLOUD_SEND_ORACLE',
+        'bedrock-send': 'RISUNEST_ANTHROPIC_BEDROCK_SEND_ORACLE' }[name]
     writeFreshCapture(variable, { schema: storeSet.schema, cases: storeSet.cases.map((entry, index) => ({ id: entry.id, result: compact[index] })) })
     return settleOracle(storeSet, compact, {
         generator: 'benchmarks/generation-send/anthropic-' + (name === 'owner-response' ? 'owner-response-' : '') + 'oracle.test.ts',

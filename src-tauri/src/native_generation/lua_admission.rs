@@ -486,6 +486,11 @@ pub(super) fn screen_output(character: &Value, buffered_append: bool) -> Result<
     Ok(())
 }
 
+pub(super) fn has_request_listener(code: &str) -> bool {
+    identifiers(code).any(|(at, word)| matches!(word, "editRequestFuncs" | "callListenMain" | "editRequest")
+        || word == "listenEdit" && !matches!(listener(&code[at + word.len()..]), Some(("editDisplay" | "editOutput" | "editInput", _))))
+}
+
 fn lua_sources(character: &Value) -> impl Iterator<Item = Cow<'_, str>> {
     array(&character["triggerscript"]).iter().flat_map(|trigger| array(&trigger["effect"]))
         .filter(|effect| effect["type"] == "triggerlua").map(code_text)

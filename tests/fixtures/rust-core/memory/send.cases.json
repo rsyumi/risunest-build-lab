@@ -789,11 +789,18 @@
       "summaryCount": 1
     },
     {
-      "id": "decline-memory-model-fallback",
+      "id": "supa-summary-ollama-fallback",
       "mode": "supa",
-      "nativeDecline": "memory-model",
+      "nativeDecline": null,
       "preset": {
         "maxContext": 280,
+        "seperateModelsForAxModels": true,
+        "seperateModels": {
+          "memory": "novelai",
+          "emotion": "",
+          "translate": "",
+          "otherAx": ""
+        },
         "fallbackModels": {
           "model": [],
           "memory": [

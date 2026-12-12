@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 
 import { beforeEach, expect, it, vi } from 'vitest'
-import { flushSync } from 'svelte'
+import { flushSync, mount, unmount } from 'svelte'
 import { toStore, writable } from 'svelte/store'
 
 const selection = vi.hoisted(() => {
@@ -12,6 +12,8 @@ const selection = vi.hoisted(() => {
 vi.mock('../platform', async () => (await import('../platform.testSupport')).platformModule({ runtime: 'tauri', os: 'windows' }))
 vi.mock('@tauri-apps/api/core', async () => (await import('../globalApi.testSupport')).tauriCoreModule())
 vi.mock('@tauri-apps/api/webviewWindow', async () => (await import('../globalApi.testSupport')).webviewWindowModule())
+vi.mock('../process/index.svelte', () => import('../process/generationState'))
+vi.mock('../process/request/request', () => ({ requestChatData: vi.fn() }))
 
 vi.mock(import('../storage/database.svelte'), () => ({
     appVer: '1.0.0',
@@ -56,6 +58,7 @@ vi.mock(import('../process/scripts'), () => ({
 } as unknown as typeof import('../process/scripts')))
 
 import { invoke } from '@tauri-apps/api/core'
+import ChatBody from '../../lib/ChatScreens/ChatBody.svelte'
 import { DBState } from '../stores.svelte'
 import { ParseMarkdown, type simpleCharacterArgument } from './parser.svelte'
 import { processScriptFull } from '../process/scripts'
@@ -81,6 +84,78 @@ beforeEach(() => {
     vi.mocked(invoke).mockReset()
     vi.mocked(processScriptFull).mockClear()
     selection.current = selection.selected
+})
+
+const stylePage = (html: string) => ({ session: null, step: {
+    kind: 'done', html, registrations: [], trim: true, styleHistory: true,
+} })
+
+it('batches only sanitized style elements and evaluates duplicate CBS in order', async () => {
+    expect(updateNativeDisplayRender(true)).toBe(true)
+    const dynamic = '.row{order:{{randint::1::2}}}'
+    const payloads = ['p{content:"</STYLE><img src=x>"}', dynamic, '.bad{'].map(text => Buffer.from(text).toString('hex'))
+    const tag = (payload: string) => `<risu-style>${payload}</risu-style>`
+    const page = stylePage(`<script>${tag('aa')}</script><p title="${tag('bb')}">x</p>`
+        + [0, 1, 2, 1].map(index => tag(payloads[index])).join(''))
+    const random = vi.spyOn(Math, 'random')
+    try {
+        vi.mocked(invoke).mockImplementation(async command => {
+            if (command === 'render_display_start') return page
+            random.mockReturnValueOnce(0).mockReturnValueOnce(0.9)
+            return [{ css: '.chattext p{content:"</STYLE><img src=x>";}' }, { decoded: dynamic }, { fallback: 'CSS ERROR: <b>bad</b>' }]
+        })
+        const html = await ParseMarkdown('first', character, 'normal', 0, {}, { returnCSSError: true })
+        expect(vi.mocked(invoke).mock.calls.filter(([name]) => name === 'render_display_styles'))
+            .toEqual([['render_display_styles', { payloads, returnCssError: true }]])
+        expect(html).toContain('<style>.chattext p{content:"<\\/STYLE><img src=x>";}</style>')
+        expect(html).toContain('<style>.chattext .x-risu-row{order:1;}</style>CSS ERROR: &lt;b&gt;bad&lt;/b&gt;'
+            + '<style>.chattext .x-risu-row{order:2;}</style>')
+    } finally {
+        random.mockRestore()
+    }
+})
+
+it('waits for the native style batch when ChatBody trims mixed-case markup after rendering', async () => {
+    expect(updateNativeDisplayRender(true)).toBe(true)
+    const page = stylePage('<p>row</p><RISU-STYLE>' + Buffer.from('.box{color:red}').toString('hex') + '</RISU-STYLE>')
+    page.step.trim = false
+    let resolveStyles: () => void
+    const styles = new Promise(resolve => { resolveStyles = () => resolve([{ css: '.chattext .x-risu-box{color:red;}' }]) })
+    vi.mocked(invoke).mockImplementation(async command => command === 'render_display_start' ? page : styles)
+    const target = document.createElement('div')
+    const mounted = mount(ChatBody, { target, props: {
+        msgDisplay: 'first', role: 'char', bodyRoot: target, modelShortName: '', translated: false, translating: false, retranslate: false,
+    } })
+    try {
+        await vi.waitFor(() => expect(commands()).toContain('render_display_styles'))
+        expect(target.querySelector('p')).toBeNull()
+        resolveStyles()
+        await vi.waitFor(() => expect(target.querySelector('p')?.textContent).toBe('row'))
+        expect(target.querySelector('style')?.textContent).toBe('.chattext .x-risu-box{color:red;}')
+    } finally {
+        resolveStyles()
+        await unmount(mounted)
+    }
+})
+
+it('uses the existing script result if native style processing is unavailable and honors cancellation', async () => {
+    expect(updateNativeDisplayRender(true)).toBe(true)
+    const page = stylePage('<b>scripted</b><risu-style>' + Buffer.from('.box{color:red}').toString('hex') + '</risu-style>')
+    const controller = new AbortController()
+    vi.mocked(invoke).mockImplementation(async command => {
+        if (command === 'render_display_start') return { session: 4, step: { kind: 'scripts', text: 'first' } }
+        if (command === 'render_display_resume') return page
+        throw new Error('command unavailable')
+    })
+    expect(await ParseMarkdown('first', character)).toBe('<b>scripted</b><style>.chattext .x-risu-box{color:red;}</style>')
+    expect(vi.mocked(processScriptFull).mock.calls.map(([, data]) => data)).toEqual(['first'])
+    vi.mocked(invoke).mockImplementation(async command => {
+        if (command === 'render_display_start') return page
+        controller.abort()
+        return null
+    })
+    await expect(ParseMarkdown('first', character, 'normal', 0, {}, { signal: controller.signal }))
+        .rejects.toMatchObject({ name: 'AbortError' })
 })
 
 it('renders a message the routing rule leaves to TS in TS', async () => {

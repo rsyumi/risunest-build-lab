@@ -1,4 +1,5 @@
 use super::{
+    aux_request,
     cbs::HostCapture,
     host_port::{HostAnswerPart, HostExchange, HostPort},
     inputs::{HistoryWindowRequest, LocalEmbedding, OllamaIntent, PreparationError},
@@ -1814,6 +1815,27 @@ pub(super) async fn preview_limited<R: Runtime>(app: AppHandle<R>, request: Prev
         Outcome::Preparation(error) => Preview::Failure { failure: preparation_failure(&error, preparation_live_diagnostic(Some(error.clone())).as_ref()) },
         Outcome::Request(diagnostic) => Preview::Failure { failure: preview_failure(diagnostic) },
     })
+}
+
+pub(super) async fn auxiliary<R: Runtime>(app: AppHandle<R>, request: aux_request::Request) -> StoreResult<aux_request::Response> {
+    let registration = aux_request::Registration::start(&request.request_id)?;
+    if registration.cancel.is_cancelled() { return Ok(aux_request::Response::aborted()); }
+    let host = owner_host().get().cloned().ok_or_else(|| invalid("host-uninitialized"))?;
+    let prepared = blocking(&app, move |store| request.capture(store, host.user_agent())).await?;
+    Ok(match prepared {
+        Err(refusal) => refusal,
+        Ok(request) => request.execute(&registration.cancel).await,
+    })
+}
+
+#[tauri::command]
+pub(crate) async fn native_generation_aux_request(app: AppHandle, request: aux_request::Request) -> Result<aux_request::Response, StoreError> {
+    logged("native_generation_aux_request", Box::pin(auxiliary(app, request)).await)
+}
+
+#[tauri::command]
+pub(crate) async fn native_generation_aux_cancel(request_id: String) {
+    aux_request::cancel(request_id);
 }
 
 #[tauri::command]

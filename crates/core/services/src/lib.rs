@@ -10,4 +10,5 @@ pub mod speech;
 pub mod tools;
 pub mod translation;
 
+mod fetch;
 mod js;

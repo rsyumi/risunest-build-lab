@@ -544,10 +544,19 @@ async fn memory_send_owner_matches_real_typescript_and_refuses_deferred_rows_bef
     let observations = expected["cases"].as_array().unwrap();
     assert_eq!(entries.len(), 24);
     assert_eq!(observations.len(), entries.len());
-    assert_eq!(entries.iter().filter(|entry| entry["nativeDecline"].is_null()).count(), 18);
+    assert_eq!(entries.iter().filter(|entry| entry["nativeDecline"].is_null()).count(), 19);
     for (entry, observation) in entries.iter().zip(observations) {
         assert_eq!(entry["id"], observation["id"]);
-        if let Some(reason) = entry["nativeDecline"].as_str() {
+        if entry["id"] == "supa-summary-ollama-fallback" {
+            assert!(entry["nativeDecline"].is_null());
+            compare_send(&cases["base"], entry, &observation["result"]).await;
+            // Even an unsupported later target must decline before sending the summary to the first model.
+            let mut unsupported = entry.clone();
+            unsupported["preset"]["fallbackModels"]["memory"].as_array_mut().unwrap().push(json!("unsupported-summary"));
+            let server = serve(Vec::new()).await;
+            let harness = setup_database(database(&cases["base"], &unsupported, &server.origin));
+            verify_refusal(&server, harness, "memory-model", "unsupported second memory fallback");
+        } else if let Some(reason) = entry["nativeDecline"].as_str() {
             let server = serve(Vec::new()).await;
             let harness = setup_database(database(&cases["base"], entry, &server.origin));
             verify_refusal(&server, harness, reason, entry["id"].as_str().unwrap());

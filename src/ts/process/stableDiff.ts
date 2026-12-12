@@ -34,6 +34,7 @@ export async function stableDiff(currentChar:character,prompt:string){
     ]
 
     const rq = await requestChatData({
+        nativeAux: true,
         formated: promptbody,
         currentChar: currentChar,
         temperature: 0.2,

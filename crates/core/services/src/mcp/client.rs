@@ -4,6 +4,7 @@
 use super::runtime::{BodyItem, Boxed, Ctx, Delivery, Head, IdKey, State};
 use super::{oauth, Call};
 use crate::exchange::{HttpNeed, ServiceError, Transport};
+use crate::fetch::header_value;
 use crate::js::{self, lossy, read, starts_with, thrown, to_string, trim, utf16, Fault, Js, Units};
 use risunest_ir::budget::Charge;
 use risunest_ir::provider::{HttpMethod, HttpRequestSpec, ResponseKind};
@@ -68,10 +69,6 @@ impl Response {
     /// `response.headers.get(name)`.
     fn header(&self, name: &str) -> Option<String> { self.head.headers.header(name) }
 }
-
-/// A header value as `fetch` takes it: leading and trailing HTTP whitespace removed; `None` is the `TypeError` `fetch`
-/// throws for a value that is not a byte string or holds NUL, CR or LF.
-fn header_value(value: &[u16]) -> Option<String> { crate::translation::header_value(value) }
 
 /// `fetchNative(url, { method, headers, body })` on the native client. `String(url)` is the URL; `new Request`
 /// rejects a URL it cannot parse, one with credentials and a header value `fetch` refuses, and `fetch` a scheme the

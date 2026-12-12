@@ -194,6 +194,7 @@ fn send_model_info(settings: &Settings<'_>, model_value: Option<&Value>, budget:
     Ok(match model_value {
         Some(Value::Text(id)) if id.equals_ascii(b"reverse_proxy") || id.equals_ascii(b"openrouter") || id.equals_ascii(b"nanogpt")
             || id.as_unicode().is_some_and(|id| id.starts_with("xcustom:::") || risunest_providers::catalog::is_direct_anthropic(id)
+                || risunest_providers::catalog::is_bedrock_claude(id)
                 || risunest_providers::catalog::is_direct_openai_chat(id)
                 || risunest_providers::catalog::is_direct_openai_responses(id)
                 || risunest_providers::catalog::is_direct_deepseek(id)

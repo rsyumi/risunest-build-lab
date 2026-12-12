@@ -166,6 +166,12 @@ pub fn is_direct_anthropic(id: &str) -> bool {
         && matches!(entry.format, LlmFormat::Anthropic | LlmFormat::AnthropicLegacy))
 }
 
+/// Stock AWS Bedrock Claude models, signed and sent to the regional Bedrock endpoint.
+pub fn is_bedrock_claude(id: &str) -> bool {
+    anthropic::ENTRIES.iter().any(|entry| entry.id == id && entry.provider == Provider::Aws
+        && entry.format == LlmFormat::AWSBedrockClaude)
+}
+
 /// Stock Google AI Studio Gemini models that answer with text only.
 pub fn is_direct_gemini(id: &str) -> bool { google::ENTRIES.iter().any(|entry| entry.id == id) }
 

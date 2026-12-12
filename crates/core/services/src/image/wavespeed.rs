@@ -3,9 +3,9 @@
 //! URL as raw bytes.
 
 use super::comfy::caught;
-use super::wire::{base64, global_fetch, json_text, kept, raw_fetched, RawData, Request};
+use super::wire::{base64, global_fetch, json_text, kept, raw_fetched, RawData, Request, MAX_RESPONSE_BYTES};
 use super::{concat, copy, is, stored_string, Finish, Flow, Generation, Session, Waiting};
-use crate::exchange::{Need, Reply, ServiceError};
+use crate::exchange::{Need, Reply, ServiceError, Transport};
 use crate::js::{lossy, read, response_json, text, thrown, trim, units, utf16, Fault, Js, Units};
 use risunest_ir::budget::{Charge, OwnedVec};
 use risunest_ir::chat::AssetRef;
@@ -55,16 +55,9 @@ fn status_fetched(reply: Reply, budget: &Budget) -> Result<Status, Fault> {
     }
 }
 
-/// `globalFetch(url, { method: 'GET', headers })`: the request `globalFetch` would `POST`, without a body.
 fn global_get(url: &str, headers: &[(&str, Units)], plain_fetch: bool, budget: &Budget) -> Result<Request, Error> {
-    Ok(match global_fetch(url, headers, &[], plain_fetch, budget)? {
-        Request::Need(Need::Http(mut need)) => {
-            need.request.method = HttpMethod::Get;
-            need.request.body.clear();
-            Request::Need(Need::Http(need))
-        }
-        other => other,
-    })
+    let transport = if plain_fetch { Transport::WebView } else { Transport::Native };
+    crate::fetch::global_fetch(url, HttpMethod::Get, headers, Vec::new, transport, MAX_RESPONSE_BYTES, budget)
 }
 
 fn no_result() -> Finish { Finish::falsy().message(utf16("Task finished but no result URL")) }

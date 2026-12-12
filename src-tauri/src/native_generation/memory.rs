@@ -188,7 +188,7 @@ fn qualify(snapshot: &PreparationSnapshot, db: &Value, model_type: &Text) -> Res
         return Ok(());
     }
     // The summary is a requestChatData call in the memory mode.
-    aux_request::resolve("memory", Overrides { no_multi_gen: true }, snapshot, db, snapshot.host.as_ref(), "")
+    aux_request::resolve("memory", Overrides { no_multi_gen: true, ..Default::default() }, snapshot, db, snapshot.host.as_ref(), "")
         .map(drop).map_err(|error| match error {
             PreparationError::Unsupported(name) => StageError::Unsupported(Cow::Owned(name)),
             _ => decline("memory-model"),

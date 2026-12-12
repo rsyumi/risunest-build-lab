@@ -1,4 +1,4 @@
-// Writes the two synthetic Anthropic Send fixture inputs.
+// Writes the synthetic Anthropic Send fixture inputs.
 import { mkdirSync, writeFileSync } from 'node:fs'
 
 const output = new URL('../../tests/fixtures/rust-core/native-generation/anthropic/', import.meta.url)
@@ -155,6 +155,27 @@ const cloud = [
         expectPath: '/v1/chat/completions', replies: [{ kind: 'json', body: { choices: [{ message: { role: 'assistant', content: 'Synthetic reply.' } }] } }] },
 ]
 
+const bedrockUs = 'anthropic.claude-opus-4-1-20250805-v1:0'
+const bedrockGlobal = 'anthropic.claude-sonnet-4-5-20250929-v1:0'
+const bedrock = [
+    { id: 'bedrock-us' },
+    { id: 'bedrock-global-thinking', preset: { aiModel: bedrockGlobal, maxContext: 8192, maxResponse: 4096,
+        thinkingTokens: 2048, temperature: 45, top_k: 20, top_p: 0.75 },
+        root: { useStreaming: true, claudeRetrivalCaching: true },
+        replies: [{ kind: 'json', body: { content: [
+            { type: 'thinking', thinking: 'Synthetic thought.' }, { type: 'text', text: 'Synthetic reply.' },
+        ] } }] },
+    { id: 'bedrock-non-ok', failure: true, root: { requestRetrys: 1, antiServerOverloads: true },
+        replies: [overloaded], attempts: 2, repeatReply: true },
+    { id: 'bedrock-error', failure: true, replies: [{ kind: 'json', body: { error: { message: 'Synthetic failure.' } } }] },
+    { id: 'bedrock-empty', failure: true, replies: [{ kind: 'json', body: { content: [] } }] },
+    { id: 'bedrock-invalid-key', failure: true, credential: 'invalid', attempts: 0 },
+].map(entry => ({
+    ...entry, nowMs: 1767225600000, preset: entry.preset ?? { aiModel: bedrockUs },
+    root: { requestRetrys: 0, ...entry.root },
+    expectPath: '/model/' + (entry.preset ? 'global.' + bedrockGlobal : 'us.' + bedrockUs) + '/invoke',
+}))
+
 // Retrieval caching: the Send, then the observer's 20-second ticks driven past its five keep-alive requests.
 const keepalive = [
     { id: 'retrieval-caching', root: { claudeRetrivalCaching: true }, keepAliveTicks: 100 },
@@ -165,6 +186,6 @@ const keepalive = [
         keepAliveTicks: 15 },
 ]
 
-for (const [name, cases] of [['send', send], ['owner-response', owner], ['keepalive', keepalive], ['cloud-send', cloud]]) {
+for (const [name, cases] of [['send', send], ['owner-response', owner], ['keepalive', keepalive], ['cloud-send', cloud], ['bedrock-send', bedrock]]) {
     writeFileSync(new URL(name + '.cases.json', output), JSON.stringify({ schema: 1, base, cases }, null, 2) + '\n')
 }

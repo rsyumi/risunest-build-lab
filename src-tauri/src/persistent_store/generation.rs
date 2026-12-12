@@ -1874,7 +1874,7 @@ impl PersistentStore {
             hypa_v3_window: None, record_units: None }, fence))
     }
 
-    fn generation_selected_preset_at_lease(&self, root: &Value, lease: &str) -> StoreResult<Option<String>> {
+    pub(crate) fn generation_selected_preset_at_lease(&self, root: &Value, lease: &str) -> StoreResult<Option<String>> {
         // Resolve the GUI selection using the same ID/index/default rules as working-set export.
         let presets = self.query_presets(Some(lease))?.items;
         let selected = match root.get("botPresetsId") {

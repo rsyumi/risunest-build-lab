@@ -141,12 +141,17 @@ fn classify(url: &Text, key: &str, registered: Option<&[String]>, budget: &Budge
 /// the selection the send's tool owner starts from.
 pub(super) fn admit(snapshot: &PreparationSnapshot, modules: &SelectedModules, budget: &Budget) -> Result<ToolSelection, PreparationError> {
     let registered = snapshot.host.as_ref().and_then(|host| host.plugins.as_ref()).map(|report| report.mcp_ids.as_slice());
-    let selection = selection(modules, registered, budget).map_err(|error| match error {
+    let mut selection = selection(modules, registered, budget).map_err(|error| match error {
         StageError::Limit(name) => PreparationError::Invalid(format!("limit:{name}")),
         StageError::Cancelled => PreparationError::Invalid("cancelled".into()),
         _ => PreparationError::Invalid("tool-entries".into()),
     })?;
-    admit_entries(&selection.entries, cfg!(mobile))?;
+    // Bedrock never offers tools. Keep the selection so the registry retains its sessions and order.
+    if snapshot.is_bedrock_claude() {
+        selection.entries.clear();
+    } else {
+        admit_entries(&selection.entries, cfg!(mobile))?;
+    }
     Ok(selection)
 }
 

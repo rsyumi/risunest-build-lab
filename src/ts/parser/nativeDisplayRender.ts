@@ -29,6 +29,28 @@ function wireOrNull(value: string | null | undefined): WireText | null {
     return value === null || value === undefined ? null : wire(value)
 }
 
+type DisplayStyle<T> = { css: T } | { fallback: T } | { decoded: T }
+export type NativeStyleTable = Map<string, DisplayStyle<string>>
+
+/** The table is in first-seen payload order. A missing command or a budget decline leaves scoping to the page. */
+export async function nativeDisplayStyles(payloads: string[], returnCssError: boolean): Promise<NativeStyleTable | undefined> {
+    const keys = [...new Set(payloads)]
+    try {
+        const entries = await invoke<DisplayStyle<WireText>[] | null>('render_display_styles', {
+            payloads: keys.map(wire), returnCssError,
+        })
+        if (entries?.length !== keys.length) return
+        const table: NativeStyleTable = new Map()
+        entries.forEach((entry, i) => {
+            table.set(keys[i], 'css' in entry ? { css: read(entry.css) }
+                : 'fallback' in entry ? { fallback: read(entry.fallback) } : { decoded: read(entry.decoded) })
+        })
+        return table
+    } catch {
+        return
+    }
+}
+
 export type NativeDisplayMode = 'normal' | 'back' | 'pretranslate' | 'notrim'
 
 /** What `parseMarkdownForDisplay` reads for one render, before the host answers anything. */

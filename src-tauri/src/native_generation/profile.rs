@@ -90,7 +90,7 @@ impl Profile {
             Some("nanogpt") => Ok(Self::OpenAiCompatible),
             Some(id) if catalog::is_direct_openai_chat(id) || catalog::is_direct_openai_responses(id)
                 || catalog::is_direct_deepseek(id) || catalog::is_direct_deepinfra(id) => Ok(Self::OpenAiCompatible),
-            Some(id) if catalog::is_direct_anthropic(id) => Ok(Self::Anthropic),
+            Some(id) if catalog::is_direct_anthropic(id) || catalog::is_bedrock_claude(id) => Ok(Self::Anthropic),
             Some(id) if catalog::is_direct_gemini(id) => Ok(Self::Gemini),
             Some(id) if catalog::is_direct_mistral(id) => Ok(Self::Mistral),
             Some(id) if catalog::is_horde(id) => Ok(Self::TextTemplate(TextModel::Horde)),
@@ -164,7 +164,7 @@ impl Profile {
             };
         }
         if self == Self::Anthropic {
-            if truth(&db["claudeBatching"]) { return Err(unsupported("claudeBatching")); }
+            if truth(&db["claudeBatching"]) && !snapshot.is_bedrock_claude() { return Err(unsupported("claudeBatching")); }
             if !array(&db["bias"]).is_empty() || !array(&snapshot.history.character["bias"]).is_empty() {
                 return Err(unsupported("logitBias"));
             }
@@ -403,14 +403,15 @@ fn count_service(internal_id: Text, db: &Value, budget: &Budget) -> Result<Optio
 
 #[cfg(test)]
 #[test]
-fn the_anthropic_catalog_capture_selects_only_direct_messages_models() {
+fn the_anthropic_catalog_capture_selects_direct_messages_and_bedrock_claude_models() {
     let catalog: Value = serde_json::from_str(include_str!("../../../tests/fixtures/rust-core/providers/anthropic/catalog.expected.json")).unwrap();
     let budget = Budget::new(PREPARATION_LIMITS, Arc::default()).unwrap();
     let entries = catalog["cases"][0]["result"]["entries"].as_array().unwrap();
     for entry in entries {
         let record = &entry["record"];
         let preset = serde_json::json!({"aiModel":record["id"]});
-        if record["provider"] == 1 && (record["format"] == 2 || record["format"] == 3) {
+        if record["provider"] == 1 && (record["format"] == 2 || record["format"] == 3)
+            || record["provider"] == 11 && record["format"] == 17 {
             assert!(matches!(Profile::select(&preset, &Value::Null), Ok(Profile::Anthropic)), "{}", record["id"]);
             assert_eq!(route_tokenizer(&preset["aiModel"], &Value::Null, &budget).unwrap(), TokenizerId::Claude);
         } else {

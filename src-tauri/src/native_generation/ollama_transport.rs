@@ -668,7 +668,7 @@ fn format_thinking(thinking: Value, content: Value, budget: &Budget) -> Result<V
 #[derive(Clone, Copy)]
 enum ReplyNames<'a> {
     Main(&'a PreparedOllamaTurn),
-    Memory { user_name: &'a Text, messages: &'a [PromptMessage] },
+    Auxiliary { user_name: &'a Text, character_name: Option<&'a Text>, messages: &'a [PromptMessage] },
 }
 impl<'a> From<&'a PreparedOllamaTurn> for ReplyNames<'a> {
     fn from(value: &'a PreparedOllamaTurn) -> Self { Self::Main(value) }
@@ -688,8 +688,8 @@ fn markers(names: ReplyNames<'_>, budget: &Budget, mut visit: impl FnMut(Text) -
         }
     }
         }
-        ReplyNames::Memory { user_name, messages } => {
-            for name in std::iter::once(user_name).chain(messages.iter().filter_map(|message| message.name.as_ref())) {
+        ReplyNames::Auxiliary { user_name, character_name, messages } => {
+            for name in character_name.into_iter().chain(std::iter::once(user_name)).chain(messages.iter().filter_map(|message| message.name.as_ref())) {
                 budget.work(1).map_err(|error| at(Stage::Transform, error))?;
                 if name.len_units() == 0 { continue; }
                 for suffix in [":", "：", ": ", "： "] {
@@ -1068,12 +1068,13 @@ pub(crate) struct BufferedOllamaRequest<'a> {
     pub body: &'a Value,
     pub messages: &'a [PromptMessage],
     pub user_name: &'a Text,
+    pub character_name: Option<&'a Text>,
 }
 // A subrequest shares the main transport's request, decoding and cleanup, without a generation delivery sink.
 pub(crate) async fn buffered(request: BufferedOllamaRequest<'_>, config: &CapturedOllamaConfig<'_>, limits: TransportLimits,
     budget: &Budget, cancel: &Cancellation) -> Result<Value, Failure> {
     let response = response_body(RequestPayload::Memory(request.body), config, None, limits, budget, cancel, None).await?;
-    let names = ReplyNames::Memory { user_name: request.user_name, messages: request.messages };
+    let names = ReplyNames::Auxiliary { user_name: request.user_name, character_name: request.character_name, messages: request.messages };
     let value = buffered_body(response.body, names, limits, budget, cancel).await?;
     budget.check().map_err(|error| at(Stage::Transform, error))?;
     output_value_units(&value, limits.max_output_value_units, budget)?;

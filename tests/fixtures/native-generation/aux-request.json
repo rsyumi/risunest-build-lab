@@ -1,0 +1,2263 @@
+{
+  "defaults": {
+    "aiModel": "gpt4o",
+    "subModel": "gpt41-mini",
+    "openAIKey": "synthetic-openai",
+    "claudeAPIKey": "synthetic-claude",
+    "usePlainFetch": true,
+    "useStreaming": true,
+    "genTime": 1,
+    "requestRetrys": 0,
+    "antiServerOverloads": false,
+    "maxResponse": 321,
+    "temperature": 80,
+    "top_p": 0.9,
+    "top_k": 30,
+    "frequencyPenalty": 20,
+    "PresensePenalty": 30,
+    "thinkingType": "off",
+    "thinkingTokens": 1024,
+    "fallbackWhenBlankResponse": false,
+    "seperateModelsForAxModels": false,
+    "seperateModels": {
+      "memory": "gpt4om",
+      "emotion": "gpt41-nano",
+      "translate": "gpt4om",
+      "otherAx": "gpt41-nano"
+    }
+  },
+  "cases": [
+    {
+      "id": "model-shared",
+      "mode": "model",
+      "settings": {},
+      "options": {
+        "bias": {}
+      },
+      "messages": [
+        {
+          "role": "user",
+          "content": "The tide rose."
+        }
+      ],
+      "replies": [
+        {
+          "status": 200,
+          "body": {
+            "choices": [
+              {
+                "message": {
+                  "role": "assistant",
+                  "content": "Accepted"
+                }
+              }
+            ]
+          }
+        }
+      ],
+      "requests": [
+        {
+          "method": "POST",
+          "path": "/v1/chat/completions",
+          "body": {
+            "model": "gpt-4o",
+            "messages": [
+              {
+                "role": "user",
+                "content": "The tide rose."
+              }
+            ],
+            "max_tokens": 321,
+            "stream": false,
+            "temperature": 0.8,
+            "top_p": 0.9,
+            "frequency_penalty": 0.2,
+            "presence_penalty": 0.3
+          }
+        }
+      ],
+      "result": {
+        "type": "success",
+        "result": "Accepted"
+      }
+    },
+    {
+      "id": "model-separate",
+      "mode": "model",
+      "settings": {
+        "seperateModelsForAxModels": true,
+        "seperateParametersEnabled": true,
+        "seperateParameters": {
+          "memory": {
+            "temperature": 15,
+            "top_p": 0.75,
+            "presence_penalty": 5,
+            "frequency_penalty": 10
+          },
+          "emotion": {
+            "temperature": 25,
+            "top_p": 0.75,
+            "presence_penalty": 5,
+            "frequency_penalty": 10
+          },
+          "translate": {
+            "temperature": 35,
+            "top_p": 0.75,
+            "presence_penalty": 5,
+            "frequency_penalty": 10
+          },
+          "otherAx": {
+            "temperature": 45,
+            "top_p": 0.75,
+            "presence_penalty": 5,
+            "frequency_penalty": 10
+          },
+          "overrides": {}
+        }
+      },
+      "options": {
+        "bias": {}
+      },
+      "messages": [
+        {
+          "role": "user",
+          "content": "The tide rose."
+        }
+      ],
+      "replies": [
+        {
+          "status": 200,
+          "body": {
+            "choices": [
+              {
+                "message": {
+                  "role": "assistant",
+                  "content": "Accepted"
+                }
+              }
+            ]
+          }
+        }
+      ],
+      "requests": [
+        {
+          "method": "POST",
+          "path": "/v1/chat/completions",
+          "body": {
+            "model": "gpt-4o",
+            "messages": [
+              {
+                "role": "user",
+                "content": "The tide rose."
+              }
+            ],
+            "max_tokens": 321,
+            "stream": false,
+            "temperature": 0.8,
+            "top_p": 0.9,
+            "frequency_penalty": 0.2,
+            "presence_penalty": 0.3
+          }
+        }
+      ],
+      "result": {
+        "type": "success",
+        "result": "Accepted"
+      }
+    },
+    {
+      "id": "submodel-shared",
+      "mode": "submodel",
+      "settings": {},
+      "options": {
+        "bias": {}
+      },
+      "messages": [
+        {
+          "role": "user",
+          "content": "The tide rose."
+        }
+      ],
+      "replies": [
+        {
+          "status": 200,
+          "body": {
+            "choices": [
+              {
+                "message": {
+                  "role": "assistant",
+                  "content": "Accepted"
+                }
+              }
+            ]
+          }
+        }
+      ],
+      "requests": [
+        {
+          "method": "POST",
+          "path": "/v1/chat/completions",
+          "body": {
+            "model": "gpt-4.1-mini",
+            "messages": [
+              {
+                "role": "user",
+                "content": "The tide rose."
+              }
+            ],
+            "max_tokens": 321,
+            "stream": false,
+            "temperature": 0.8,
+            "top_p": 0.9,
+            "frequency_penalty": 0.2,
+            "presence_penalty": 0.3
+          }
+        }
+      ],
+      "result": {
+        "type": "success",
+        "result": "Accepted"
+      }
+    },
+    {
+      "id": "submodel-separate",
+      "mode": "submodel",
+      "settings": {
+        "seperateModelsForAxModels": true,
+        "seperateParametersEnabled": true,
+        "seperateParameters": {
+          "memory": {
+            "temperature": 15,
+            "top_p": 0.75,
+            "presence_penalty": 5,
+            "frequency_penalty": 10
+          },
+          "emotion": {
+            "temperature": 25,
+            "top_p": 0.75,
+            "presence_penalty": 5,
+            "frequency_penalty": 10
+          },
+          "translate": {
+            "temperature": 35,
+            "top_p": 0.75,
+            "presence_penalty": 5,
+            "frequency_penalty": 10
+          },
+          "otherAx": {
+            "temperature": 45,
+            "top_p": 0.75,
+            "presence_penalty": 5,
+            "frequency_penalty": 10
+          },
+          "overrides": {}
+        }
+      },
+      "options": {
+        "bias": {}
+      },
+      "messages": [
+        {
+          "role": "user",
+          "content": "The tide rose."
+        }
+      ],
+      "replies": [
+        {
+          "status": 200,
+          "body": {
+            "choices": [
+              {
+                "message": {
+                  "role": "assistant",
+                  "content": "Accepted"
+                }
+              }
+            ]
+          }
+        }
+      ],
+      "requests": [
+        {
+          "method": "POST",
+          "path": "/v1/chat/completions",
+          "body": {
+            "model": "gpt-4.1-mini",
+            "messages": [
+              {
+                "role": "user",
+                "content": "The tide rose."
+              }
+            ],
+            "max_tokens": 321,
+            "stream": false,
+            "temperature": 0.45,
+            "top_p": 0.75,
+            "frequency_penalty": 0.1,
+            "presence_penalty": 0.05
+          }
+        }
+      ],
+      "result": {
+        "type": "success",
+        "result": "Accepted"
+      }
+    },
+    {
+      "id": "memory-shared",
+      "mode": "memory",
+      "settings": {},
+      "options": {
+        "bias": {}
+      },
+      "messages": [
+        {
+          "role": "user",
+          "content": "The tide rose."
+        }
+      ],
+      "replies": [
+        {
+          "status": 200,
+          "body": {
+            "choices": [
+              {
+                "message": {
+                  "role": "assistant",
+                  "content": "Accepted"
+                }
+              }
+            ]
+          }
+        }
+      ],
+      "requests": [
+        {
+          "method": "POST",
+          "path": "/v1/chat/completions",
+          "body": {
+            "model": "gpt-4.1-mini",
+            "messages": [
+              {
+                "role": "user",
+                "content": "The tide rose."
+              }
+            ],
+            "max_tokens": 321,
+            "stream": false,
+            "temperature": 0.8,
+            "top_p": 0.9,
+            "frequency_penalty": 0.2,
+            "presence_penalty": 0.3
+          }
+        }
+      ],
+      "result": {
+        "type": "success",
+        "result": "Accepted"
+      }
+    },
+    {
+      "id": "memory-separate",
+      "mode": "memory",
+      "settings": {
+        "seperateModelsForAxModels": true,
+        "seperateParametersEnabled": true,
+        "seperateParameters": {
+          "memory": {
+            "temperature": 15,
+            "top_p": 0.75,
+            "presence_penalty": 5,
+            "frequency_penalty": 10
+          },
+          "emotion": {
+            "temperature": 25,
+            "top_p": 0.75,
+            "presence_penalty": 5,
+            "frequency_penalty": 10
+          },
+          "translate": {
+            "temperature": 35,
+            "top_p": 0.75,
+            "presence_penalty": 5,
+            "frequency_penalty": 10
+          },
+          "otherAx": {
+            "temperature": 45,
+            "top_p": 0.75,
+            "presence_penalty": 5,
+            "frequency_penalty": 10
+          },
+          "overrides": {}
+        }
+      },
+      "options": {
+        "bias": {}
+      },
+      "messages": [
+        {
+          "role": "user",
+          "content": "The tide rose."
+        }
+      ],
+      "replies": [
+        {
+          "status": 200,
+          "body": {
+            "choices": [
+              {
+                "message": {
+                  "role": "assistant",
+                  "content": "Accepted"
+                }
+              }
+            ]
+          }
+        }
+      ],
+      "requests": [
+        {
+          "method": "POST",
+          "path": "/v1/chat/completions",
+          "body": {
+            "model": "gpt-4o-mini",
+            "messages": [
+              {
+                "role": "user",
+                "content": "The tide rose."
+              }
+            ],
+            "max_tokens": 321,
+            "stream": false,
+            "temperature": 0.15,
+            "top_p": 0.75,
+            "frequency_penalty": 0.1,
+            "presence_penalty": 0.05
+          }
+        }
+      ],
+      "result": {
+        "type": "success",
+        "result": "Accepted"
+      }
+    },
+    {
+      "id": "emotion-shared",
+      "mode": "emotion",
+      "settings": {},
+      "options": {
+        "bias": {}
+      },
+      "messages": [
+        {
+          "role": "user",
+          "content": "The tide rose."
+        }
+      ],
+      "replies": [
+        {
+          "status": 200,
+          "body": {
+            "choices": [
+              {
+                "message": {
+                  "role": "assistant",
+                  "content": "Accepted"
+                }
+              }
+            ]
+          }
+        }
+      ],
+      "requests": [
+        {
+          "method": "POST",
+          "path": "/v1/chat/completions",
+          "body": {
+            "model": "gpt-4.1-mini",
+            "messages": [
+              {
+                "role": "user",
+                "content": "The tide rose."
+              }
+            ],
+            "max_tokens": 321,
+            "stream": false,
+            "temperature": 0.8,
+            "top_p": 0.9,
+            "frequency_penalty": 0.2,
+            "presence_penalty": 0.3
+          }
+        }
+      ],
+      "result": {
+        "type": "success",
+        "result": "Accepted"
+      }
+    },
+    {
+      "id": "emotion-separate",
+      "mode": "emotion",
+      "settings": {
+        "seperateModelsForAxModels": true,
+        "seperateParametersEnabled": true,
+        "seperateParameters": {
+          "memory": {
+            "temperature": 15,
+            "top_p": 0.75,
+            "presence_penalty": 5,
+            "frequency_penalty": 10
+          },
+          "emotion": {
+            "temperature": 25,
+            "top_p": 0.75,
+            "presence_penalty": 5,
+            "frequency_penalty": 10
+          },
+          "translate": {
+            "temperature": 35,
+            "top_p": 0.75,
+            "presence_penalty": 5,
+            "frequency_penalty": 10
+          },
+          "otherAx": {
+            "temperature": 45,
+            "top_p": 0.75,
+            "presence_penalty": 5,
+            "frequency_penalty": 10
+          },
+          "overrides": {}
+        }
+      },
+      "options": {
+        "bias": {}
+      },
+      "messages": [
+        {
+          "role": "user",
+          "content": "The tide rose."
+        }
+      ],
+      "replies": [
+        {
+          "status": 200,
+          "body": {
+            "choices": [
+              {
+                "message": {
+                  "role": "assistant",
+                  "content": "Accepted"
+                }
+              }
+            ]
+          }
+        }
+      ],
+      "requests": [
+        {
+          "method": "POST",
+          "path": "/v1/chat/completions",
+          "body": {
+            "model": "gpt-4.1-nano",
+            "messages": [
+              {
+                "role": "user",
+                "content": "The tide rose."
+              }
+            ],
+            "max_tokens": 321,
+            "stream": false,
+            "temperature": 0.25,
+            "top_p": 0.75,
+            "frequency_penalty": 0.1,
+            "presence_penalty": 0.05
+          }
+        }
+      ],
+      "result": {
+        "type": "success",
+        "result": "Accepted"
+      }
+    },
+    {
+      "id": "translate-shared",
+      "mode": "translate",
+      "settings": {},
+      "options": {
+        "bias": {}
+      },
+      "messages": [
+        {
+          "role": "user",
+          "content": "The tide rose."
+        }
+      ],
+      "replies": [
+        {
+          "status": 200,
+          "body": {
+            "choices": [
+              {
+                "message": {
+                  "role": "assistant",
+                  "content": "Accepted"
+                }
+              }
+            ]
+          }
+        }
+      ],
+      "requests": [
+        {
+          "method": "POST",
+          "path": "/v1/chat/completions",
+          "body": {
+            "model": "gpt-4.1-mini",
+            "messages": [
+              {
+                "role": "user",
+                "content": "The tide rose."
+              }
+            ],
+            "max_tokens": 321,
+            "stream": false,
+            "temperature": 0.8,
+            "top_p": 0.9,
+            "frequency_penalty": 0.2,
+            "presence_penalty": 0.3
+          }
+        }
+      ],
+      "result": {
+        "type": "success",
+        "result": "Accepted"
+      }
+    },
+    {
+      "id": "translate-separate",
+      "mode": "translate",
+      "settings": {
+        "seperateModelsForAxModels": true,
+        "seperateParametersEnabled": true,
+        "seperateParameters": {
+          "memory": {
+            "temperature": 15,
+            "top_p": 0.75,
+            "presence_penalty": 5,
+            "frequency_penalty": 10
+          },
+          "emotion": {
+            "temperature": 25,
+            "top_p": 0.75,
+            "presence_penalty": 5,
+            "frequency_penalty": 10
+          },
+          "translate": {
+            "temperature": 35,
+            "top_p": 0.75,
+            "presence_penalty": 5,
+            "frequency_penalty": 10
+          },
+          "otherAx": {
+            "temperature": 45,
+            "top_p": 0.75,
+            "presence_penalty": 5,
+            "frequency_penalty": 10
+          },
+          "overrides": {}
+        }
+      },
+      "options": {
+        "bias": {}
+      },
+      "messages": [
+        {
+          "role": "user",
+          "content": "The tide rose."
+        }
+      ],
+      "replies": [
+        {
+          "status": 200,
+          "body": {
+            "choices": [
+              {
+                "message": {
+                  "role": "assistant",
+                  "content": "Accepted"
+                }
+              }
+            ]
+          }
+        }
+      ],
+      "requests": [
+        {
+          "method": "POST",
+          "path": "/v1/chat/completions",
+          "body": {
+            "model": "gpt-4o-mini",
+            "messages": [
+              {
+                "role": "user",
+                "content": "The tide rose."
+              }
+            ],
+            "max_tokens": 321,
+            "stream": false,
+            "temperature": 0.35,
+            "top_p": 0.75,
+            "frequency_penalty": 0.1,
+            "presence_penalty": 0.05
+          }
+        }
+      ],
+      "result": {
+        "type": "success",
+        "result": "Accepted"
+      }
+    },
+    {
+      "id": "otherAx-shared",
+      "mode": "otherAx",
+      "settings": {},
+      "options": {
+        "bias": {}
+      },
+      "messages": [
+        {
+          "role": "user",
+          "content": "The tide rose."
+        }
+      ],
+      "replies": [
+        {
+          "status": 200,
+          "body": {
+            "choices": [
+              {
+                "message": {
+                  "role": "assistant",
+                  "content": "Accepted"
+                }
+              }
+            ]
+          }
+        }
+      ],
+      "requests": [
+        {
+          "method": "POST",
+          "path": "/v1/chat/completions",
+          "body": {
+            "model": "gpt-4.1-mini",
+            "messages": [
+              {
+                "role": "user",
+                "content": "The tide rose."
+              }
+            ],
+            "max_tokens": 321,
+            "stream": false,
+            "temperature": 0.8,
+            "top_p": 0.9,
+            "frequency_penalty": 0.2,
+            "presence_penalty": 0.3
+          }
+        }
+      ],
+      "result": {
+        "type": "success",
+        "result": "Accepted"
+      }
+    },
+    {
+      "id": "otherAx-separate",
+      "mode": "otherAx",
+      "settings": {
+        "seperateModelsForAxModels": true,
+        "seperateParametersEnabled": true,
+        "seperateParameters": {
+          "memory": {
+            "temperature": 15,
+            "top_p": 0.75,
+            "presence_penalty": 5,
+            "frequency_penalty": 10
+          },
+          "emotion": {
+            "temperature": 25,
+            "top_p": 0.75,
+            "presence_penalty": 5,
+            "frequency_penalty": 10
+          },
+          "translate": {
+            "temperature": 35,
+            "top_p": 0.75,
+            "presence_penalty": 5,
+            "frequency_penalty": 10
+          },
+          "otherAx": {
+            "temperature": 45,
+            "top_p": 0.75,
+            "presence_penalty": 5,
+            "frequency_penalty": 10
+          },
+          "overrides": {}
+        }
+      },
+      "options": {
+        "bias": {}
+      },
+      "messages": [
+        {
+          "role": "user",
+          "content": "The tide rose."
+        }
+      ],
+      "replies": [
+        {
+          "status": 200,
+          "body": {
+            "choices": [
+              {
+                "message": {
+                  "role": "assistant",
+                  "content": "Accepted"
+                }
+              }
+            ]
+          }
+        }
+      ],
+      "requests": [
+        {
+          "method": "POST",
+          "path": "/v1/chat/completions",
+          "body": {
+            "model": "gpt-4.1-nano",
+            "messages": [
+              {
+                "role": "user",
+                "content": "The tide rose."
+              }
+            ],
+            "max_tokens": 321,
+            "stream": false,
+            "temperature": 0.45,
+            "top_p": 0.75,
+            "frequency_penalty": 0.1,
+            "presence_penalty": 0.05
+          }
+        }
+      ],
+      "result": {
+        "type": "success",
+        "result": "Accepted"
+      }
+    },
+    {
+      "id": "suggestion",
+      "mode": "submodel",
+      "settings": {},
+      "options": {
+        "bias": {}
+      },
+      "messages": [
+        {
+          "role": "system",
+          "content": "Suggest a reply."
+        },
+        {
+          "role": "user",
+          "content": "Synthetic User:Hello,Synthetic Character:hello."
+        }
+      ],
+      "replies": [
+        {
+          "status": 200,
+          "body": {
+            "choices": [
+              {
+                "message": {
+                  "role": "assistant",
+                  "content": "Accepted"
+                }
+              }
+            ]
+          }
+        }
+      ],
+      "requests": [
+        {
+          "method": "POST",
+          "path": "/v1/chat/completions",
+          "body": {
+            "model": "gpt-4.1-mini",
+            "messages": [
+              {
+                "role": "system",
+                "content": "Suggest a reply."
+              },
+              {
+                "role": "user",
+                "content": "Synthetic User:Hello,Synthetic Character:{hello}."
+              }
+            ],
+            "max_tokens": 321,
+            "stream": false,
+            "temperature": 0.8,
+            "top_p": 0.9,
+            "frequency_penalty": 0.2,
+            "presence_penalty": 0.3
+          }
+        }
+      ],
+      "result": {
+        "type": "success",
+        "result": "Accepted"
+      }
+    },
+    {
+      "id": "image-prompt",
+      "mode": "submodel",
+      "settings": {
+        "genTime": 2
+      },
+      "options": {
+        "bias": {},
+        "temperature": 0.2,
+        "maxTokens": 300,
+        "noMultiGen": true,
+        "useStreaming": false
+      },
+      "messages": [
+        {
+          "role": "system",
+          "content": "Describe the scene."
+        },
+        {
+          "role": "user",
+          "content": "Chat:\nThe tide rose."
+        }
+      ],
+      "replies": [
+        {
+          "status": 200,
+          "body": {
+            "choices": [
+              {
+                "message": {
+                  "role": "assistant",
+                  "content": "Accepted"
+                }
+              }
+            ]
+          }
+        }
+      ],
+      "requests": [
+        {
+          "method": "POST",
+          "path": "/v1/chat/completions",
+          "body": {
+            "model": "gpt-4.1-mini",
+            "messages": [
+              {
+                "role": "system",
+                "content": "Describe the scene."
+              },
+              {
+                "role": "user",
+                "content": "Chat:\nThe tide rose."
+              }
+            ],
+            "max_tokens": 300,
+            "stream": false,
+            "temperature": 0.8,
+            "top_p": 0.9,
+            "frequency_penalty": 0.2,
+            "presence_penalty": 0.3
+          }
+        }
+      ],
+      "result": {
+        "type": "success",
+        "result": "Accepted"
+      }
+    },
+    {
+      "id": "emotion-bias",
+      "mode": "emotion",
+      "settings": {},
+      "options": {
+        "bias": {
+          "23": -8,
+          "401": 4
+        },
+        "maxTokens": 30
+      },
+      "messages": [
+        {
+          "role": "user",
+          "content": "The tide rose."
+        }
+      ],
+      "replies": [
+        {
+          "status": 200,
+          "body": {
+            "choices": [
+              {
+                "message": {
+                  "role": "assistant",
+                  "content": "Accepted"
+                }
+              }
+            ]
+          }
+        }
+      ],
+      "requests": [
+        {
+          "method": "POST",
+          "path": "/v1/chat/completions",
+          "body": {
+            "model": "gpt-4.1-mini",
+            "messages": [
+              {
+                "role": "user",
+                "content": "The tide rose."
+              }
+            ],
+            "max_tokens": 30,
+            "logit_bias": {
+              "23": -8,
+              "401": 4
+            },
+            "stream": false,
+            "temperature": 0.8,
+            "top_p": 0.9,
+            "frequency_penalty": 0.2,
+            "presence_penalty": 0.3
+          }
+        }
+      ],
+      "result": {
+        "type": "success",
+        "result": "Accepted"
+      }
+    },
+    {
+      "id": "missing-model-parameters",
+      "mode": "translate",
+      "settings": {
+        "seperateModelsForAxModels": true,
+        "seperateParametersEnabled": true,
+        "seperateParameters": {
+          "memory": {
+            "temperature": 15,
+            "top_p": 0.75,
+            "presence_penalty": 5,
+            "frequency_penalty": 10
+          },
+          "emotion": {
+            "temperature": 25,
+            "top_p": 0.75,
+            "presence_penalty": 5,
+            "frequency_penalty": 10
+          },
+          "translate": {
+            "temperature": 35,
+            "top_p": 0.75,
+            "presence_penalty": 5,
+            "frequency_penalty": 10
+          },
+          "otherAx": {
+            "temperature": 45,
+            "top_p": 0.75,
+            "presence_penalty": 5,
+            "frequency_penalty": 10
+          },
+          "overrides": {}
+        },
+        "seperateParametersByModel": true
+      },
+      "options": {
+        "bias": {}
+      },
+      "messages": [
+        {
+          "role": "user",
+          "content": "The tide rose."
+        }
+      ],
+      "replies": [],
+      "requests": [],
+      "thrown": "No seperate parameters found for model gpt4om in model mode translate. Please set parameters for this model"
+    },
+    {
+      "id": "fallback-replaces-separate",
+      "mode": "memory",
+      "settings": {
+        "seperateModelsForAxModels": true,
+        "seperateParametersEnabled": true,
+        "seperateParameters": {
+          "memory": {
+            "temperature": 15,
+            "top_p": 0.75,
+            "presence_penalty": 5,
+            "frequency_penalty": 10
+          },
+          "emotion": {
+            "temperature": 25,
+            "top_p": 0.75,
+            "presence_penalty": 5,
+            "frequency_penalty": 10
+          },
+          "translate": {
+            "temperature": 35,
+            "top_p": 0.75,
+            "presence_penalty": 5,
+            "frequency_penalty": 10
+          },
+          "otherAx": {
+            "temperature": 45,
+            "top_p": 0.75,
+            "presence_penalty": 5,
+            "frequency_penalty": 10
+          },
+          "overrides": {}
+        },
+        "fallbackModels": {
+          "model": [],
+          "memory": [
+            "gpt4o"
+          ],
+          "emotion": [],
+          "translate": [],
+          "otherAx": []
+        }
+      },
+      "options": {
+        "bias": {}
+      },
+      "messages": [
+        {
+          "role": "user",
+          "content": "The tide rose."
+        }
+      ],
+      "replies": [
+        {
+          "status": 200,
+          "body": {
+            "choices": [
+              {
+                "message": {
+                  "role": "assistant",
+                  "content": "Accepted"
+                }
+              }
+            ]
+          }
+        }
+      ],
+      "requests": [
+        {
+          "method": "POST",
+          "path": "/v1/chat/completions",
+          "body": {
+            "model": "gpt-4o",
+            "messages": [
+              {
+                "role": "user",
+                "content": "The tide rose."
+              }
+            ],
+            "max_tokens": 321,
+            "stream": false,
+            "temperature": 0.15,
+            "top_p": 0.75,
+            "frequency_penalty": 0.1,
+            "presence_penalty": 0.05
+          }
+        }
+      ],
+      "result": {
+        "type": "success",
+        "result": "Accepted",
+        "model": "gpt4o"
+      }
+    },
+    {
+      "id": "fallback-after-retries",
+      "mode": "memory",
+      "settings": {
+        "requestRetrys": 1,
+        "fallbackModels": {
+          "model": [],
+          "memory": [
+            "gpt4o",
+            "gpt41-nano"
+          ],
+          "emotion": [],
+          "translate": [],
+          "otherAx": []
+        }
+      },
+      "options": {
+        "bias": {}
+      },
+      "messages": [
+        {
+          "role": "user",
+          "content": "The tide rose."
+        }
+      ],
+      "replies": [
+        {
+          "status": 400,
+          "body": {
+            "error": {
+              "message": "First model failed"
+            }
+          }
+        },
+        {
+          "status": 400,
+          "body": {
+            "error": {
+              "message": "First model failed"
+            }
+          }
+        },
+        {
+          "status": 400,
+          "body": {
+            "error": {
+              "message": "First model failed"
+            }
+          }
+        },
+        {
+          "status": 200,
+          "body": {
+            "choices": [
+              {
+                "message": {
+                  "role": "assistant",
+                  "content": "Second model"
+                }
+              }
+            ]
+          }
+        }
+      ],
+      "requests": [
+        {
+          "method": "POST",
+          "path": "/v1/chat/completions",
+          "body": {
+            "model": "gpt-4o",
+            "messages": [
+              {
+                "role": "user",
+                "content": "The tide rose."
+              }
+            ],
+            "max_tokens": 321,
+            "stream": false,
+            "temperature": 0.8,
+            "top_p": 0.9,
+            "frequency_penalty": 0.2,
+            "presence_penalty": 0.3
+          }
+        },
+        {
+          "method": "POST",
+          "path": "/v1/chat/completions",
+          "body": {
+            "model": "gpt-4o",
+            "messages": [
+              {
+                "role": "user",
+                "content": "The tide rose."
+              }
+            ],
+            "max_tokens": 321,
+            "stream": false,
+            "temperature": 0.8,
+            "top_p": 0.9,
+            "frequency_penalty": 0.2,
+            "presence_penalty": 0.3
+          }
+        },
+        {
+          "method": "POST",
+          "path": "/v1/chat/completions",
+          "body": {
+            "model": "gpt-4.1-nano",
+            "messages": [
+              {
+                "role": "user",
+                "content": "The tide rose."
+              }
+            ],
+            "max_tokens": 321,
+            "stream": false,
+            "temperature": 0.8,
+            "top_p": 0.9,
+            "frequency_penalty": 0.2,
+            "presence_penalty": 0.3
+          }
+        },
+        {
+          "method": "POST",
+          "path": "/v1/chat/completions",
+          "body": {
+            "model": "gpt-4.1-nano",
+            "messages": [
+              {
+                "role": "user",
+                "content": "The tide rose."
+              }
+            ],
+            "max_tokens": 321,
+            "stream": false,
+            "temperature": 0.8,
+            "top_p": 0.9,
+            "frequency_penalty": 0.2,
+            "presence_penalty": 0.3
+          }
+        }
+      ],
+      "result": {
+        "type": "success",
+        "result": "Second model",
+        "model": "gpt41-nano"
+      }
+    },
+    {
+      "id": "last-failure",
+      "mode": "memory",
+      "settings": {
+        "fallbackModels": {
+          "model": [],
+          "memory": [
+            "gpt4o",
+            "gpt41-nano"
+          ],
+          "emotion": [],
+          "translate": [],
+          "otherAx": []
+        }
+      },
+      "options": {
+        "bias": {}
+      },
+      "messages": [
+        {
+          "role": "user",
+          "content": "The tide rose."
+        }
+      ],
+      "replies": [
+        {
+          "status": 400,
+          "body": {
+            "error": {
+              "message": "First model failed"
+            }
+          }
+        },
+        {
+          "status": 400,
+          "body": {
+            "error": {
+              "message": "Last model failed"
+            }
+          }
+        }
+      ],
+      "requests": [
+        {
+          "method": "POST",
+          "path": "/v1/chat/completions",
+          "body": {
+            "model": "gpt-4o",
+            "messages": [
+              {
+                "role": "user",
+                "content": "The tide rose."
+              }
+            ],
+            "max_tokens": 321,
+            "stream": false,
+            "temperature": 0.8,
+            "top_p": 0.9,
+            "frequency_penalty": 0.2,
+            "presence_penalty": 0.3
+          }
+        },
+        {
+          "method": "POST",
+          "path": "/v1/chat/completions",
+          "body": {
+            "model": "gpt-4.1-nano",
+            "messages": [
+              {
+                "role": "user",
+                "content": "The tide rose."
+              }
+            ],
+            "max_tokens": 321,
+            "stream": false,
+            "temperature": 0.8,
+            "top_p": 0.9,
+            "frequency_penalty": 0.2,
+            "presence_penalty": 0.3
+          }
+        }
+      ],
+      "result": {
+        "type": "fail",
+        "result": "Error: error in request:Last model failed"
+      }
+    },
+    {
+      "id": "blank-switch",
+      "mode": "memory",
+      "settings": {
+        "fallbackWhenBlankResponse": true,
+        "fallbackModels": {
+          "model": [],
+          "memory": [
+            "gpt4o",
+            "gpt41-nano"
+          ],
+          "emotion": [],
+          "translate": [],
+          "otherAx": []
+        }
+      },
+      "options": {
+        "bias": {}
+      },
+      "messages": [
+        {
+          "role": "user",
+          "content": "The tide rose."
+        }
+      ],
+      "replies": [
+        {
+          "status": 200,
+          "body": {
+            "choices": [
+              {
+                "message": {
+                  "role": "assistant",
+                  "content": " \n"
+                }
+              }
+            ]
+          }
+        },
+        {
+          "status": 200,
+          "body": {
+            "choices": [
+              {
+                "message": {
+                  "role": "assistant",
+                  "content": "Second model"
+                }
+              }
+            ]
+          }
+        }
+      ],
+      "requests": [
+        {
+          "method": "POST",
+          "path": "/v1/chat/completions",
+          "body": {
+            "model": "gpt-4o",
+            "messages": [
+              {
+                "role": "user",
+                "content": "The tide rose."
+              }
+            ],
+            "max_tokens": 321,
+            "stream": false,
+            "temperature": 0.8,
+            "top_p": 0.9,
+            "frequency_penalty": 0.2,
+            "presence_penalty": 0.3
+          }
+        },
+        {
+          "method": "POST",
+          "path": "/v1/chat/completions",
+          "body": {
+            "model": "gpt-4.1-nano",
+            "messages": [
+              {
+                "role": "user",
+                "content": "The tide rose."
+              }
+            ],
+            "max_tokens": 321,
+            "stream": false,
+            "temperature": 0.8,
+            "top_p": 0.9,
+            "frequency_penalty": 0.2,
+            "presence_penalty": 0.3
+          }
+        }
+      ],
+      "result": {
+        "type": "success",
+        "result": "Second model",
+        "model": "gpt41-nano"
+      }
+    },
+    {
+      "id": "blank-accepted",
+      "mode": "memory",
+      "settings": {
+        "fallbackModels": {
+          "model": [],
+          "memory": [
+            "gpt4o",
+            "gpt41-nano"
+          ],
+          "emotion": [],
+          "translate": [],
+          "otherAx": []
+        }
+      },
+      "options": {
+        "bias": {}
+      },
+      "messages": [
+        {
+          "role": "user",
+          "content": "The tide rose."
+        }
+      ],
+      "replies": [
+        {
+          "status": 200,
+          "body": {
+            "choices": [
+              {
+                "message": {
+                  "role": "assistant",
+                  "content": ""
+                }
+              }
+            ]
+          }
+        }
+      ],
+      "requests": [
+        {
+          "method": "POST",
+          "path": "/v1/chat/completions",
+          "body": {
+            "model": "gpt-4o",
+            "messages": [
+              {
+                "role": "user",
+                "content": "The tide rose."
+              }
+            ],
+            "max_tokens": 321,
+            "stream": false,
+            "temperature": 0.8,
+            "top_p": 0.9,
+            "frequency_penalty": 0.2,
+            "presence_penalty": 0.3
+          }
+        }
+      ],
+      "result": {
+        "type": "success",
+        "result": "",
+        "model": "gpt4o"
+      }
+    },
+    {
+      "id": "blank-exhausted",
+      "mode": "memory",
+      "settings": {
+        "fallbackWhenBlankResponse": true,
+        "fallbackModels": {
+          "model": [],
+          "memory": [
+            "gpt4o"
+          ],
+          "emotion": [],
+          "translate": [],
+          "otherAx": []
+        }
+      },
+      "options": {
+        "bias": {}
+      },
+      "messages": [
+        {
+          "role": "user",
+          "content": "The tide rose."
+        }
+      ],
+      "replies": [
+        {
+          "status": 200,
+          "body": {
+            "choices": [
+              {
+                "message": {
+                  "role": "assistant",
+                  "content": ""
+                }
+              }
+            ]
+          }
+        }
+      ],
+      "requests": [
+        {
+          "method": "POST",
+          "path": "/v1/chat/completions",
+          "body": {
+            "model": "gpt-4o",
+            "messages": [
+              {
+                "role": "user",
+                "content": "The tide rose."
+              }
+            ],
+            "max_tokens": 321,
+            "stream": false,
+            "temperature": 0.8,
+            "top_p": 0.9,
+            "frequency_penalty": 0.2,
+            "presence_penalty": 0.3
+          }
+        }
+      ],
+      "result": {
+        "type": "success",
+        "result": ""
+      }
+    },
+    {
+      "id": "banned-script",
+      "mode": "submodel",
+      "settings": {
+        "banCharacterset": [
+          "Hangul"
+        ]
+      },
+      "options": {
+        "bias": {}
+      },
+      "messages": [
+        {
+          "role": "user",
+          "content": "The tide rose."
+        }
+      ],
+      "replies": [
+        {
+          "status": 200,
+          "body": {
+            "choices": [
+              {
+                "message": {
+                  "role": "assistant",
+                  "content": "안녕"
+                }
+              }
+            ]
+          }
+        },
+        {
+          "status": 200,
+          "body": {
+            "choices": [
+              {
+                "message": {
+                  "role": "assistant",
+                  "content": "Hello"
+                }
+              }
+            ]
+          }
+        }
+      ],
+      "requests": [
+        {
+          "method": "POST",
+          "path": "/v1/chat/completions",
+          "body": {
+            "model": "gpt-4.1-mini",
+            "messages": [
+              {
+                "role": "user",
+                "content": "The tide rose."
+              }
+            ],
+            "max_tokens": 321,
+            "stream": false,
+            "temperature": 0.8,
+            "top_p": 0.9,
+            "frequency_penalty": 0.2,
+            "presence_penalty": 0.3
+          }
+        },
+        {
+          "method": "POST",
+          "path": "/v1/chat/completions",
+          "body": {
+            "model": "gpt-4.1-mini",
+            "messages": [
+              {
+                "role": "user",
+                "content": "The tide rose."
+              }
+            ],
+            "max_tokens": 321,
+            "stream": false,
+            "temperature": 0.8,
+            "top_p": 0.9,
+            "frequency_penalty": 0.2,
+            "presence_penalty": 0.3
+          }
+        }
+      ],
+      "result": {
+        "type": "success",
+        "result": "Hello"
+      }
+    },
+    {
+      "id": "overload-recovery",
+      "mode": "submodel",
+      "settings": {
+        "subModel": "claude-sonnet-4-6",
+        "antiServerOverloads": true,
+        "requestRetrys": 1
+      },
+      "options": {
+        "bias": {}
+      },
+      "messages": [
+        {
+          "role": "user",
+          "content": "The tide rose."
+        }
+      ],
+      "replies": [
+        {
+          "status": 529,
+          "body": {
+            "type": "error",
+            "error": {
+              "type": "overloaded_error",
+              "message": "Overloaded"
+            }
+          }
+        },
+        {
+          "status": 529,
+          "body": {
+            "type": "error",
+            "error": {
+              "type": "overloaded_error",
+              "message": "Overloaded"
+            }
+          }
+        },
+        {
+          "status": 200,
+          "body": {
+            "type": "message",
+            "role": "assistant",
+            "content": [
+              {
+                "type": "text",
+                "text": "Recovered"
+              }
+            ],
+            "stop_reason": "end_turn"
+          }
+        }
+      ],
+      "requests": [
+        {
+          "method": "POST",
+          "path": "/v1/messages",
+          "body": {
+            "model": "claude-sonnet-4-6",
+            "messages": [
+              {
+                "role": "user",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "The tide rose."
+                  }
+                ]
+              }
+            ],
+            "max_tokens": 321,
+            "stream": false,
+            "temperature": 0.8,
+            "top_k": 30,
+            "top_p": 0.9
+          }
+        },
+        {
+          "method": "POST",
+          "path": "/v1/messages",
+          "body": {
+            "model": "claude-sonnet-4-6",
+            "messages": [
+              {
+                "role": "user",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "The tide rose."
+                  }
+                ]
+              }
+            ],
+            "max_tokens": 321,
+            "stream": false,
+            "temperature": 0.8,
+            "top_k": 30,
+            "top_p": 0.9
+          }
+        },
+        {
+          "method": "POST",
+          "path": "/v1/messages",
+          "body": {
+            "model": "claude-sonnet-4-6",
+            "messages": [
+              {
+                "role": "user",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "The tide rose."
+                  }
+                ]
+              }
+            ],
+            "max_tokens": 321,
+            "stream": false,
+            "temperature": 0.8,
+            "top_k": 30,
+            "top_p": 0.9
+          }
+        }
+      ],
+      "result": {
+        "type": "success",
+        "result": "Recovered"
+      }
+    },
+    {
+      "id": "overload-failure",
+      "mode": "submodel",
+      "settings": {
+        "subModel": "claude-sonnet-4-6"
+      },
+      "options": {
+        "bias": {}
+      },
+      "messages": [
+        {
+          "role": "user",
+          "content": "The tide rose."
+        }
+      ],
+      "replies": [
+        {
+          "status": 529,
+          "body": {
+            "type": "error",
+            "error": {
+              "type": "overloaded_error",
+              "message": "Overloaded"
+            }
+          }
+        }
+      ],
+      "requests": [
+        {
+          "method": "POST",
+          "path": "/v1/messages",
+          "body": {
+            "model": "claude-sonnet-4-6",
+            "messages": [
+              {
+                "role": "user",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "The tide rose."
+                  }
+                ]
+              }
+            ],
+            "max_tokens": 321,
+            "stream": false,
+            "temperature": 0.8,
+            "top_k": 30,
+            "top_p": 0.9
+          }
+        }
+      ],
+      "result": {
+        "type": "fail",
+        "result": "{\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\",\"message\":\"Overloaded\"}}",
+        "failByServerError": true
+      }
+    },
+    {
+      "id": "anthropic-failure",
+      "mode": "submodel",
+      "settings": {
+        "subModel": "claude-sonnet-4-6"
+      },
+      "options": {
+        "bias": {}
+      },
+      "messages": [
+        {
+          "role": "user",
+          "content": "The tide rose."
+        }
+      ],
+      "replies": [
+        {
+          "status": 400,
+          "body": {
+            "error": {
+              "message": "First model failed"
+            }
+          }
+        }
+      ],
+      "requests": [
+        {
+          "method": "POST",
+          "path": "/v1/messages",
+          "body": {
+            "model": "claude-sonnet-4-6",
+            "messages": [
+              {
+                "role": "user",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "The tide rose."
+                  }
+                ]
+              }
+            ],
+            "max_tokens": 321,
+            "stream": false,
+            "temperature": 0.8,
+            "top_k": 30,
+            "top_p": 0.9
+          }
+        }
+      ],
+      "result": {
+        "type": "fail",
+        "result": "{\"error\":{\"message\":\"First model failed\"}}",
+        "failByServerError": false
+      }
+    },
+    {
+      "id": "anthropic-empty",
+      "mode": "submodel",
+      "settings": {
+        "subModel": "claude-sonnet-4-6"
+      },
+      "options": {
+        "bias": {}
+      },
+      "messages": [
+        {
+          "role": "user",
+          "content": "The tide rose."
+        }
+      ],
+      "replies": [
+        {
+          "status": 200,
+          "body": {
+            "content": []
+          }
+        }
+      ],
+      "requests": [
+        {
+          "method": "POST",
+          "path": "/v1/messages",
+          "body": {
+            "model": "claude-sonnet-4-6",
+            "messages": [
+              {
+                "role": "user",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "The tide rose."
+                  }
+                ]
+              }
+            ],
+            "max_tokens": 321,
+            "stream": false,
+            "temperature": 0.8,
+            "top_k": 30,
+            "top_p": 0.9
+          }
+        }
+      ],
+      "result": {
+        "type": "fail",
+        "result": "{\"content\":[]}"
+      }
+    },
+    {
+      "id": "overload-fallback",
+      "mode": "memory",
+      "settings": {
+        "fallbackModels": {
+          "model": [],
+          "memory": [
+            "claude-sonnet-4-6",
+            "gpt4o"
+          ],
+          "emotion": [],
+          "translate": [],
+          "otherAx": []
+        }
+      },
+      "options": {
+        "bias": {}
+      },
+      "messages": [
+        {
+          "role": "user",
+          "content": "The tide rose."
+        }
+      ],
+      "replies": [
+        {
+          "status": 529,
+          "body": {
+            "type": "error",
+            "error": {
+              "type": "overloaded_error",
+              "message": "Overloaded"
+            }
+          }
+        },
+        {
+          "status": 200,
+          "body": {
+            "choices": [
+              {
+                "message": {
+                  "role": "assistant",
+                  "content": "Second model"
+                }
+              }
+            ]
+          }
+        }
+      ],
+      "requests": [
+        {
+          "method": "POST",
+          "path": "/v1/messages",
+          "body": {
+            "model": "claude-sonnet-4-6",
+            "messages": [
+              {
+                "role": "user",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "The tide rose."
+                  }
+                ]
+              }
+            ],
+            "max_tokens": 321,
+            "stream": false,
+            "temperature": 0.8,
+            "top_k": 30,
+            "top_p": 0.9
+          }
+        },
+        {
+          "method": "POST",
+          "path": "/v1/chat/completions",
+          "body": {
+            "model": "gpt-4o",
+            "messages": [
+              {
+                "role": "user",
+                "content": "The tide rose."
+              }
+            ],
+            "max_tokens": 321,
+            "stream": false,
+            "temperature": 0.8,
+            "top_p": 0.9,
+            "frequency_penalty": 0.2,
+            "presence_penalty": 0.3
+          }
+        }
+      ],
+      "result": {
+        "type": "success",
+        "result": "Second model",
+        "model": "gpt4o"
+      }
+    },
+    {
+      "id": "plugin-early-return",
+      "mode": "emotion",
+      "settings": {
+        "fallbackModels": {
+          "model": [],
+          "memory": [],
+          "emotion": [
+            "custom",
+            "gpt4o"
+          ],
+          "translate": [],
+          "otherAx": []
+        }
+      },
+      "options": {
+        "bias": {}
+      },
+      "messages": [
+        {
+          "role": "user",
+          "content": "The tide rose."
+        }
+      ],
+      "replies": [],
+      "unsupported": "model",
+      "requests": [],
+      "result": {
+        "type": "fail",
+        "result": "Unknown Plugin detected. Please change the model or enable the corresponding plugin.",
+        "model": "custom"
+      }
+    },
+    {
+      "id": "cancel-before",
+      "mode": "submodel",
+      "settings": {},
+      "options": {
+        "bias": {}
+      },
+      "messages": [
+        {
+          "role": "user",
+          "content": "The tide rose."
+        }
+      ],
+      "replies": [],
+      "cancel": "before",
+      "requests": [],
+      "result": {
+        "type": "fail",
+        "result": "Aborted"
+      }
+    },
+    {
+      "id": "cancel-during",
+      "mode": "memory",
+      "settings": {
+        "fallbackModels": {
+          "model": [],
+          "memory": [
+            "gpt4o",
+            "gpt41-nano"
+          ],
+          "emotion": [],
+          "translate": [],
+          "otherAx": []
+        }
+      },
+      "options": {
+        "bias": {}
+      },
+      "messages": [
+        {
+          "role": "user",
+          "content": "The tide rose."
+        }
+      ],
+      "replies": [
+        {
+          "status": 200,
+          "body": {
+            "choices": [
+              {
+                "message": {
+                  "role": "assistant",
+                  "content": "Accepted"
+                }
+              }
+            ]
+          }
+        }
+      ],
+      "cancel": "during",
+      "requests": [
+        {
+          "method": "POST",
+          "path": "/v1/chat/completions",
+          "body": {
+            "model": "gpt-4o",
+            "messages": [
+              {
+                "role": "user",
+                "content": "The tide rose."
+              }
+            ],
+            "max_tokens": 321,
+            "stream": false,
+            "temperature": 0.8,
+            "top_p": 0.9,
+            "frequency_penalty": 0.2,
+            "presence_penalty": 0.3
+          }
+        }
+      ],
+      "result": {
+        "type": "fail",
+        "result": "Aborted"
+      }
+    }
+  ]
+}

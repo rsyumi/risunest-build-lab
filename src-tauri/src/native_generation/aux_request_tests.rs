@@ -35,12 +35,16 @@ fn fixture(family: &str) -> Json {
 
 // The stored records of the database TS read: every setting in the root, and each preset mirror in the bound preset
 // under its preset name, as `setPreset` would leave it.
-fn snapshot(settings: &Json) -> (tempfile::TempDir, PreparationSnapshot) {
+fn records(settings: &Json) -> Json {
     let mut preset = json!({});
     for (key, value) in settings.as_object().unwrap() {
         if let Some((_, name)) = MIRRORS.iter().find(|(field, _)| field == key) { preset[*name] = value.clone(); }
     }
-    let (directory, mut store, intent) = stored(&database(&json!({"root": settings, "preset": preset})));
+    json!({"root": settings, "preset": preset})
+}
+
+fn snapshot(settings: &Json) -> (tempfile::TempDir, PreparationSnapshot) {
+    let (directory, mut store, intent) = stored(&database(&records(settings)));
     let snapshot = store.generation_preparation_snapshot(&intent).unwrap();
     (directory, snapshot)
 }
@@ -54,7 +58,7 @@ fn settings(fixture: &Json, patch: &Json) -> Json {
 fn plan(settings: &Json, host: Option<&HostCapture>) -> Result<AuxPlan, PreparationError> {
     let (_directory, snapshot) = snapshot(settings);
     let db = effective_settings(&snapshot).unwrap();
-    resolve("memory", Overrides { no_multi_gen: true }, &snapshot, &db, host, AGENT)
+    resolve("memory", Overrides { no_multi_gen: true, ..Default::default() }, &snapshot, &db, host, AGENT)
 }
 
 fn budget() -> Budget { Budget::new(OwnerLimits::production().compat, Arc::new(AtomicBool::new(false))).unwrap() }
@@ -95,6 +99,121 @@ fn numbers_as_f64(value: &Json) -> Json {
 
 fn text(value: &Text) -> String { String::from_utf16(&value.units().collect::<Vec<_>>()).unwrap() }
 
+fn page_request(id: &str, revision: i64, mode: &str, messages: &Json, options: &Json) -> super::Request {
+    serde_json::from_value(json!({
+        "requestId": id, "mode": mode, "expectedRevision": revision, "messages": messages, "options": options,
+        "characterId": "character", "conversationId": "conversation",
+        "host": { "timeZone": { "transitions": [[0, 0]], "end": 1000 }, "regexExcluded": false }
+    })).unwrap()
+}
+
+#[tokio::test]
+async fn web_requests_replay_the_typescript_attempts_and_results() {
+    let fixture: Json = serde_json::from_str(include_str!("../../../tests/fixtures/native-generation/aux-request.json")).unwrap();
+    let cases = fixture["cases"].as_array().unwrap();
+    assert!(!cases.is_empty());
+    for case in cases {
+        let id = case["id"].as_str().unwrap();
+        let mut settings = fixture["defaults"].clone();
+        for (key, value) in case["settings"].as_object().unwrap() { settings[key] = value.clone(); }
+        let (_directory, mut store, intent) = stored(&database(&records(&settings)));
+        let mut options = case["options"].clone();
+        if matches!(id, "suggestion" | "image-prompt") { options["hasCurrentChar"] = json!(true); }
+        if settings["banCharacterset"].is_array() { options["banCharacterset"] = settings["banCharacterset"].clone(); }
+        let request = page_request(id, intent.target.expected_revision, case["mode"].as_str().unwrap(), &case["messages"], &options);
+        let registration = super::Registration::start(id).unwrap();
+        let prepared = request.capture(&mut store, AGENT).unwrap();
+        let mut prepared = match prepared {
+            Ok(prepared) => prepared,
+            Err(response) => {
+                let refusal = serde_json::to_value(response).unwrap();
+                assert_eq!(refusal["unsupported"], case["unsupported"], "{id}");
+                continue;
+            }
+        };
+        assert!(case.get("unsupported").is_none(), "{id}: expected static refusal");
+        let server = serve(|_, _| if case["cancel"] == "during" { vec![Reply::HoldHeaders] } else {
+            case["replies"].as_array().unwrap().iter().map(|reply| {
+                respond(&format!("{} Fixture", reply["status"]), &[("Content-Type", "application/json")],
+                    vec![serde_json::to_vec(&reply["body"]).unwrap()], End::Finish)
+            }).collect()
+        }).await;
+        for target in &mut prepared.plan.targets {
+            match &mut target.attempt {
+                super::Attempt::Compatible(provider) => point(provider, &server.origin),
+                super::Attempt::Thrown(_) => {}
+                super::Attempt::Ollama(_) => panic!("{id}: unexpected Ollama request"),
+            }
+        }
+        if case["cancel"] == "before" { super::cancel(id.into()); }
+        let response = tokio::time::timeout(Duration::from_secs(30), async {
+            let pending = prepared.execute(&registration.cancel);
+            tokio::pin!(pending);
+            if case["cancel"] == "during" {
+                tokio::select! {
+                    _ = server.seen() => super::cancel(id.into()),
+                    _ = &mut pending => panic!("{id}: settled before cancellation"),
+                }
+            }
+            pending.await
+        }).await.unwrap_or_else(|_| panic!("{id}: request did not settle"));
+        let captured = server.requests();
+        let sent = case["requests"].as_array().unwrap();
+        assert_eq!(captured.len(), sent.len(), "{id}: request count");
+        for (index, (actual, expected)) in captured.iter().zip(sent).enumerate() {
+            let body: Json = serde_json::from_slice(&actual.body).unwrap();
+            let request = json!({ "method": actual.method, "path": actual.path, "body": body });
+            assert_eq!(numbers_as_f64(&request), numbers_as_f64(expected), "{id}: request {index}");
+        }
+        let expected = if let Some(thrown) = case.get("thrown") { json!({"type":"fail","result":thrown,"thrown":true}) }
+            else { case["result"].clone() };
+        assert_eq!(serde_json::to_value(response).unwrap(), expected, "{id}");
+    }
+}
+
+#[test]
+fn web_requests_refuse_unserved_options_and_only_selected_request_hooks() {
+    let lua = json!({"type":"start","effect":[{"type":"triggerlua","code":"listenEdit('editRequest', function(id, data) return data end)"}]});
+    let request = json!({"type":"request","effect":[{"type":"v2SetVar"}]});
+    let cases = [
+        ("explicit tools", json!({}), json!({"hasTools":true}), json!({}), json!({}), "tools"),
+        ("stream", json!({"useStreaming":true}), json!({"useStreaming":true}), json!({}), json!({}), "useStreaming"),
+        ("forced stream", json!({}), json!({"forceStreaming":true}), json!({}), json!({}), "useStreaming"),
+        ("schema", json!({}), json!({"hasSchema":true}), json!({}), json!({}), "jsonSchema"),
+        ("stored schema", json!({"jsonSchemaEnabled":true}), json!({}), json!({}), json!({}), "jsonSchema"),
+        ("custom flags", json!({"enableCustomFlags":true}), json!({}), json!({}), json!({}), "customFlags"),
+        ("multiple choices", json!({"genTime":2}), json!({}), json!({}), json!({}), "multiGen"),
+        ("stale ban", json!({"banCharacterset":["Latin"]}), json!({}), json!({}), json!({}), "banCharacterset"),
+        ("unknown script", json!({"banCharacterset":["NotAScript"]}), json!({"banCharacterset":["NotAScript"]}), json!({}), json!({}), "banCharacterset"),
+        ("unwired model", json!({"subModel":"novelai"}), json!({}), json!({}), json!({}), "model"),
+        ("before", json!({}), json!({}), json!({"replacerBeforeRequest":1}), json!({}), "plugins"),
+        ("after", json!({}), json!({}), json!({"replacerAfterRequest":1}), json!({}), "plugins"),
+        ("interceptor", json!({}), json!({}), json!({"bodyIntercepters":1}), json!({}), "plugins"),
+        ("plugin MCP", json!({}), json!({}), json!({"mcpIds":["plugin:aux"]}), json!({}), "tools"),
+        ("card trigger", json!({}), json!({}), json!({}), json!({"triggerscript":[request]}), "triggers"),
+        ("card Lua", json!({}), json!({}), json!({}), json!({"triggerscript":[lua]}), "lua-edit-request"),
+        ("module MCP", json!({"modules":[{"id":"m","mcp":{"url":"internal:dice"}}],"enabledModules":["m"]}),
+            json!({}), json!({}), json!({}), "tools"),
+        ("module Lua", json!({"modules":[{"id":"m","trigger":[lua]}]}), json!({}), json!({}), json!({"modules":["m"]}), "lua-edit-request"),
+        ("module trigger", json!({"modules":[{"id":"m","trigger":[request]}],"moduleIntergration":"m"}),
+            json!({}), json!({}), json!({}), "triggers"),
+        ("inactive module", json!({"modules":[{"id":"m","trigger":[request,lua]}]}), json!({}), json!({}), json!({}), ""),
+    ];
+    for (label, patch, options, plugins, card, expected) in cases {
+        let mut settings = json!({"subModel":"gpt4o","openAIKey":"synthetic"});
+        settings.as_object_mut().unwrap().extend(patch.as_object().unwrap().clone());
+        let mut database_patch = records(&settings);
+        database_patch["character"] = card;
+        let (_directory, mut store, intent) = stored(&database(&database_patch));
+        let mut request = page_request(label, intent.target.expected_revision, "submodel", &json!([{"role":"user","content":"Hi"}]), &options);
+        let mut report = json!(PluginCapture { settled: true, ..Default::default() });
+        report.as_object_mut().unwrap().extend(plugins.as_object().unwrap().clone());
+        request.host.plugins = Some(serde_json::from_value(report).unwrap());
+        let refusal = request.capture(&mut store, AGENT).unwrap().err().map(|r| serde_json::to_value(r).unwrap());
+        assert_eq!(refusal, (!expected.is_empty()).then(|| json!({"unsupported":expected})), "{label}");
+    }
+}
+
 // Each case runs `requestChatData(..., 'memory')` as TS ran it against the same provider replies: the same requests,
 // in the same number, and the result TS returned or the error it threw.
 #[tokio::test]
@@ -119,7 +238,7 @@ async fn memory_summaries_replay_the_typescript_request_chat_data_oracle() {
             let cancel = Cancellation::new();
             let retained = budget.owned_bytes();
             let result = tokio::time::timeout(Duration::from_secs(30), async {
-                let context = AuxContext { limits: OwnerLimits::production().transport, budget: &budget, user_name: &user, hypa_v3: false };
+                let context = AuxContext { limits: OwnerLimits::production().transport, budget: &budget, user_name: &user, character_name: None, hypa_v3: false };
                 let pending = run(&mut plan, &request, context, &cancel);
                 tokio::pin!(pending);
                 if cancel_in_flight {
@@ -210,7 +329,7 @@ fn memory_summary_plans_refuse_what_the_native_requests_do_not_reproduce() {
         host
     };
     let cases = [
-        ("fallback list", &openai, json!({"fallbackModels":{"memory":["gpt4om"],"emotion":[],"translate":[],"otherAx":[],"model":[]}}), None, "memory-model"),
+        ("unwired fallback", &openai, json!({"fallbackModels":{"memory":["gpt4om","novelai"],"emotion":[],"translate":[],"otherAx":[],"model":[]}}), None, "memory-model"),
         ("unwired family", &openai, json!({"subModel":"novelai"}), None, "memory-model"),
         ("unwired separate model", &openai, json!({"seperateModelsForAxModels":true,
             "seperateModels":{"memory":"novelai","emotion":"","translate":"","otherAx":""}}), None, "memory-model"),
@@ -233,12 +352,40 @@ fn memory_summary_plans_refuse_what_the_native_requests_do_not_reproduce() {
     for fixture in [&openai, &anthropic] {
         assert!(plan(&settings(fixture, &json!({})), None).unwrap().provider_mut().is_some());
     }
+    // The memory target determines batching eligibility independently of the main model.
+    let bedrock = "anthropic.claude-opus-4-6-v1";
+    let mut summary = plan(&settings(&anthropic, &json!({"subModel": bedrock, "claudeBatching": true,
+        "claudeAPIKey": "synthetic-id:synthetic-secret:us-east-1"})), None).unwrap();
+    let Some(CompatibleProvider::Anthropic(config)) = summary.provider_mut() else { panic!("expected Bedrock Claude") };
+    assert_eq!(config.model_label(), bedrock);
     // Loading the database gives a nullish subModel the default model, which a preset without one keeps.
     let mut absent = openai["settings"].clone();
     absent.as_object_mut().unwrap().remove("subModel");
     let mut default = plan(&absent, None).unwrap();
     let Some(CompatibleProvider::Gemini(config)) = default.provider_mut() else { panic!("expected the default Gemini model") };
     assert_eq!(config.model_label(), "gemini-3-flash-preview");
+}
+
+#[tokio::test]
+async fn hypa_v3_ollama_http_throw_never_sends_the_summary_to_a_fallback() {
+    let fixture = fixture("openai");
+    let server = serve(|_, _| vec![respond("400 Bad Request", &[("Content-Type", "application/json")],
+        vec![br#"{"error":"synthetic"}"#.to_vec()], End::Finish)]).await;
+    let mut plan = plan(&settings(&fixture, &json!({
+        "fallbackModels":{"memory":["ollama-hosted","gpt4o"]}, "ollamaURL":server.origin, "ollamaModel":"synthetic"
+    })), None).unwrap();
+    for target in &mut plan.targets {
+        if let super::Attempt::Compatible(provider) = &mut target.attempt { point(provider, &server.origin); }
+    }
+    let budget = budget();
+    let user = Text::from_str("Synthetic user", &budget).unwrap();
+    let context = AuxContext { limits: OwnerLimits::production().transport, budget: &budget, user_name: &user, character_name: None, hypa_v3: true };
+    let result = run(&mut plan, &request(&fixture, &budget), context, &Cancellation::new()).await.unwrap();
+    assert_eq!(server.requests().len(), 1);
+    let HostReply::Llm(Err(failure)) = result else { panic!("{result:?}") };
+    assert_eq!(failure.category, FailureCategory::Http);
+    assert_eq!(failure.http_status, Some(400));
+    assert_eq!(text(failure.sdk_message.as_ref().unwrap()), "synthetic");
 }
 
 #[tokio::test]
@@ -251,7 +398,7 @@ async fn memory_summary_plan_serves_only_its_own_mode() {
     let user = Text::from_str("Synthetic user", &budget).unwrap();
     let mut request = request(&fixture, &budget);
     request.mode = Text::from_str("emotion", &budget).unwrap();
-    let context = AuxContext { limits: OwnerLimits::production().transport, budget: &budget, user_name: &user, hypa_v3: false };
+    let context = AuxContext { limits: OwnerLimits::production().transport, budget: &budget, user_name: &user, character_name: None, hypa_v3: false };
     let result = run(&mut plan, &request, context, &Cancellation::new()).await;
     assert!(matches!(result, Err(StageError::Invalid(ref name)) if name == "aux-request-mode"), "{result:?}");
     assert!(server.requests().is_empty());
@@ -280,6 +427,10 @@ fn buffered_attempts_count_server_errors_as_request_chat_data_does() {
     assert_eq!(sequence(BufferedAttempts::Gemini { rule: attempts(false), tries: 0.0 }, true), [(1000, retry(0)), (1000, stop)]);
     assert_eq!(sequence(BufferedAttempts::Gemini { rule: attempts(false), tries: 0.0 }, false), [(0, retry(0)), (0, stop)]);
     assert_eq!(sequence(BufferedAttempts::OpenAi { remaining: 1 }, false), [(0, retry(0)), (0, stop)]);
+    let anthropic = BufferedAttempts::Anthropic { rule: attempts(true), tries: 2.0 };
+    assert_eq!(anthropic.fallback_wait_ms(true), 1000);
+    assert_eq!(anthropic.fallback_wait_ms(false), 0);
+    assert_eq!(BufferedAttempts::Gemini { rule: attempts(false), tries: 2.0 }.fallback_wait_ms(true), 0);
     // An offered reply is never sent again.
     for mut attempts in [BufferedAttempts::OpenAi { remaining: 1 }, BufferedAttempts::Anthropic { rule: attempts(false), tries: 0.0 },
         BufferedAttempts::Gemini { rule: attempts(false), tries: 0.0 }] {

@@ -23,7 +23,8 @@ import { getInlayAssetMetadata } from '../process/files/inlays';
 import { DeferredInlayMarkerRegistry, getInlayRenderSources, renderDeferredInlaySourceMarkup, type InlayRenderSource } from '../process/files/inlayRenderSource';
 import { supportsImageReservation } from '../process/files/imageGeometryRender';
 import { routesDisplayNatively } from './nativeDisplayRouting';
-import { renderDisplayNatively, type NativeDisplayHost, type NativeDisplayMode, type NativeDisplayRequest, type NativeDisplayResult } from './nativeDisplayRender';
+import { nativeDisplayStyles, renderDisplayNatively, type NativeDisplayHost, type NativeDisplayMode, type NativeDisplayRequest,
+    type NativeDisplayResult, type NativeStyleTable } from './nativeDisplayRender';
 import { getModuleAssets, getModuleLorebooks, getModules, type RisuModule } from '../process/modules';
 import hljs from 'highlight.js/lib/core'
 import 'highlight.js/styles/atom-one-dark.min.css'
@@ -733,6 +734,8 @@ export interface ParseMarkdownRenderContext {
     projectedChatID?: number
     /** Collects the chat variables this render reads. */
     variableReads?: DisplayReadRecord
+    /** A notrim caller sanitizes the native HTML later, after any translation. */
+    onNativeMarkup?: () => void
     /** When the view asked for this render, from `nextDisplayListenerOrder`. */
     displayRequestOrder?: number
 }
@@ -947,7 +950,7 @@ async function parseMarkdownForDisplay(
             renderContext = { ...renderContext, scriptContext: { ...context,
                 parserContext: { ...context.parserContext, historyAccess } } }
         }
-        return recordChatVariableReads(renderContext.variableReads, () => trimMarkdown(data, {
+        const context: TrimMarkdownRenderContext = {
             hideAllImages: renderContext.hideAllImages,
             returnCSSError: renderContext.returnCSSError,
             parserContext: renderContext.scriptContext?.parserContext,
@@ -955,7 +958,9 @@ async function parseMarkdownForDisplay(
             projectedChatID: renderContext.projectedChatID,
             cbsConditions,
             deferredInlays: renderContext.deferredInlays,
-        }))
+        }
+        if (native?.kind === 'done') return trimNativeMarkdown(data, context, renderContext.variableReads, renderContext.signal)
+        return recordChatVariableReads(renderContext.variableReads, () => trimMarkdown(data, context))
     }
 
     // A message the app core declines renders here, from the script result once the scripts have run.
@@ -966,7 +971,9 @@ async function parseMarkdownForDisplay(
             nativeDisplayHost(char, displayScripts, renderContext.deferredInlays!, renderContext, reads), recordStored)
     }
     if(native?.kind === 'done'){
-        return native.trim ? await trimDisplay(native.html, native.styleHistory) : native.html
+        if (native.trim) return trimDisplay(native.html, native.styleHistory)
+        renderContext.onNativeMarkup?.()
+        return native.html
     }
     const scripted = native?.scripted
 
@@ -1060,13 +1067,28 @@ export function trimMarkdown(
     data:string,
     options: boolean | TrimMarkdownRenderContext = {},
 ){
-    if (!data) {
-        return ''
-    }
-
     const renderContext = typeof options === 'boolean'
         ? { hideAllImages: options }
         : options
+    const root = sanitizeMarkdown(data, renderContext)
+    if (typeof root === 'string') return root
+    return applyStyles(root, Array.from(root.querySelectorAll('risu-style')), renderContext)
+}
+
+export async function trimNativeMarkdown(data: string, context: TrimMarkdownRenderContext, reads?: DisplayReadRecord, signal?: AbortSignal) {
+    signal?.throwIfAborted()
+    const root = sanitizeMarkdown(data, context)
+    if (typeof root === 'string') return root
+    const elements = Array.from(root.querySelectorAll('risu-style'))
+    if (!elements.length) return root.innerHTML
+    const table = await nativeDisplayStyles(elements.map(el => el.textContent ?? ''),
+        context.returnCSSError ?? DBState.db.returnCSSError ?? false)
+    signal?.throwIfAborted()
+    return recordChatVariableReads(reads, () => applyStyles(root, elements, context, table))
+}
+
+function sanitizeMarkdown(data: string, renderContext: TrimMarkdownRenderContext): string | HTMLElement {
+    if (!data) return ''
     const purifyConfig = renderContext.variableBindingAttributes?.length
         ? { ...trimPurifyConfig, ADD_ATTR: [...trimPurifyConfig.ADD_ATTR, ...renderContext.variableBindingAttributes] }
         : trimPurifyConfig
@@ -1077,7 +1099,7 @@ export function trimMarkdown(
         // Note that the risu-style tag itself is not trusted input:
         // risu-style is in ADD_TAGS, so cards, model output and user scripts can
         // author one directly. Only its position in the parsed tree is relied on.
-        if(!data.includes('<risu-style') && !renderContext.deferredInlays?.hasAssetImages){
+        if(!/<risu-style\b/i.test(data) && !renderContext.deferredInlays?.hasAssetImages){
             return DOMPurify.sanitize(data, purifyConfig)
         }
 
@@ -1099,27 +1121,30 @@ export function trimMarkdown(
             renderContext.deferredInlays?.applyAssetImageHints(root)
         }
 
-        // Only real <risu-style> elements are decoded. A <risu-style> that survived
-        // inside an attribute value is not an element, so it is left as inert text
-        // and a <style> tag can never be restored into an attribute context.
-        for(const el of Array.from(root.querySelectorAll('risu-style'))){
-            const decoded = decodeStyleContent(el.textContent ?? '', renderContext)
-            if(decoded.css === undefined){
-                el.replaceWith(root.ownerDocument.createTextNode(decoded.fallback ?? ''))
-                continue
-            }
-            const style = root.ownerDocument.createElement('style')
-            // <style> is RAWTEXT, so '</style' is the only sequence that can end the
-            // block early and leak the rest of the CSS as markup once this string is
-            // parsed again ('\/' is still '/' inside CSS).
-            style.textContent = decoded.css.replaceAll(/<\/(?=style)/gi, '<\\/')
-            el.replaceWith(style)
-        }
-
-        return root.innerHTML
+        return root
     } finally {
         activeSanitizeHideAllImages = previousHideAllImages
     }
+}
+
+// Only actual elements in the sanitized tree can become styles. Attribute text stays inert.
+function applyStyles(root: HTMLElement, elements: Element[], context: TrimMarkdownRenderContext, table?: NativeStyleTable) {
+    for (const el of elements) {
+        const payload = el.textContent ?? ''
+        const entry = table?.get(payload)
+        // The native style table has no row context yet. Run CBS for each occurrence, in DOM order.
+        const decoded = !entry ? decodeStyleContent(payload, context)
+            : 'decoded' in entry ? decodeStyleContent(payload, context, entry.decoded) : entry
+        if ('fallback' in decoded) {
+            el.replaceWith(root.ownerDocument.createTextNode(decoded.fallback))
+            continue
+        }
+        const style = root.ownerDocument.createElement('style')
+        // Escape RAWTEXT end tags before the serialized HTML is parsed again.
+        style.textContent = decoded.css.replaceAll(/<\/(?=style)/gi, '<\\/')
+        el.replaceWith(style)
+    }
+    return root.innerHTML
 }
 
 const metaCodes = [
@@ -1285,9 +1310,10 @@ subscribeRuntimePerformanceProfile(() => {
 function decodeStyleContent(
     hexText:string,
     renderContext: TrimMarkdownRenderContext,
-):{css?:string, fallback?:string}{
+    decoded?: string,
+):{css:string} | {fallback:string}{
     try {
-        let text = Buffer.from(hexText, 'hex').toString('utf-8')
+        let text = decoded ?? Buffer.from(hexText, 'hex').toString('utf-8')
         const parser = renderContext.parserContext
         text = risuChatParser(text, parser ? {
             chatID: renderContext.chatID,

@@ -878,6 +878,8 @@ function hasNativeSendProfile(
             && model.provider === LLMProvider.GoogleCloud && model.format === LLMFormat.GoogleCloud
             && model.tokenizer === LLMTokenizer.GoogleCloud
             && !model.flags.includes(LLMFlags.hasImageOutput) && !model.flags.includes(LLMFlags.hasAudioOutput)))
+        || (!continuing && LLMModels.some(model => model.id === aiModel
+            && model.provider === LLMProvider.AWS && model.format === LLMFormat.AWSBedrockClaude))
         || AnthropicModels.some(model => model.id === aiModel
             && model.provider === LLMProvider.Anthropic
             && (model.format === LLMFormat.Anthropic || model.format === LLMFormat.AnthropicLegacy))

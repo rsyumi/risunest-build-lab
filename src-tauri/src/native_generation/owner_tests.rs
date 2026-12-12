@@ -2277,6 +2277,121 @@ fn anthropic_wire(request: &loopback::Request, captured: &Value, key: &str, id: 
     assert_eq!(request.header("anthropic-dangerous-direct-browser-access"), None, "{id}");
 }
 
+const BEDROCK_KEY: &str = "synthetic-an15-id:synthetic-an15-secret:us-east-1";
+
+fn bedrock_oracle() -> (Value, Value) {
+    buffered_oracle(
+        include_bytes!("../../../tests/fixtures/rust-core/native-generation/anthropic/bedrock-send.cases.json"),
+        include_bytes!("../../../tests/fixtures/rust-core/native-generation/anthropic/bedrock-send.expected.json"),
+    )
+}
+
+#[tokio::test]
+async fn bedrock_reserved_send_matches_the_typescript_oracle() {
+    use super::{anthropic_keepalive::tests::Driven, anthropic_transport::tests::completion};
+
+    let (definitions, oracle) = bedrock_oracle();
+    let first = &oracle["cases"][0]["result"];
+    let cases = definitions["cases"].as_array().unwrap();
+    assert!(!cases.is_empty());
+    for (definition, record) in cases.iter().zip(oracle["cases"].as_array().unwrap()) {
+        assert_eq!(definition["id"], record["id"]);
+        let id = record["id"].as_str().unwrap();
+        let result = &record["result"];
+        let capture = &result["requests"];
+        let count = capture["count"].as_u64().unwrap() as usize;
+        let now_ms = definition["nowMs"].as_i64().unwrap();
+        let reply = &definition["replies"][0];
+        let status = match reply["status"].as_u64().unwrap_or(200) {
+            200 => "200 OK",
+            529 => "529 Overloaded",
+            status => panic!("{id}: unexpected fixture status {status}"),
+        };
+        let body = reply.get("body").cloned().unwrap_or_else(|| completion("Synthetic reply.")).to_string();
+        let server = serve((0..count).map(|_| Reply::Respond { status, body: body.as_bytes().to_vec() }).collect()).await;
+        let driven = Driven::new(&server.origin, now_ms);
+        let mut database = buffered_oracle_database(first, result, &server.origin);
+        let invalid = definition["credential"] == "invalid";
+        database["claudeAPIKey"] = json!(if invalid { "invalid" } else { BEDROCK_KEY });
+        // A stale root and unused Messages options must not override the bound Bedrock preset.
+        database["aiModel"] = json!("claude-sonnet-4-6");
+        database["claudeBatching"] = json!(true);
+        database["modules"] = json!([{"id":"tool","mcp":{"url":"internal:dice"}}]);
+        database["enabledModules"] = json!(["tool"]);
+        let mut harness = setup_database(database);
+        let (ticket, streaming, ..) = service::reserve_ollama_with_route(&mut harness.store, &harness.intent, None).unwrap();
+        assert!(!streaming, "{id}");
+        let mut ready = harness.ready_for(&ticket, RegistryLimits::PRODUCTION).await;
+        ready.set_bedrock_test_origin(&server.origin, now_ms);
+        let registry = crate::native_mcp::McpOwner::default();
+        let previous = registry.order(&["internal:dice".into(), "internal:risuai".into()], &[]);
+        ready.attach_tools(registry.clone());
+        let execution = finish(harness.execute(ready)).await;
+        assert_eq!(registry.order(&["internal:risuai".into(), "internal:dice".into()], &[]), previous, "{id}");
+        let requests = server.requests();
+        assert_eq!(requests.len(), count, "{id}: {execution:?}");
+        assert!(!driven.holds_request(), "{id}: registered a Bedrock keep-alive");
+        for (index, request) in requests.iter().enumerate() {
+            let tape = capture["tape"].as_array().unwrap();
+            let expected = &tape[if tape.len() == 1 { 0 } else { index }];
+            assert_eq!(Some(request.method.as_str()), expected["method"].as_str(), "{id}");
+            assert_eq!(Some(request.path.as_str()), expected["wire"]["path"].as_str(), "{id}");
+            assert_eq!(request.body, expected["body"].as_str().unwrap().as_bytes(), "{id}");
+            assert_eq!(request.header("x-api-key"), None, "{id}");
+            assert_eq!(request.header("host"), Some("bedrock-runtime.us-east-1.amazonaws.com"), "{id}");
+            for pair in expected["headers"].as_array().unwrap() {
+                let name = pair[0].as_str().unwrap().to_ascii_lowercase();
+                assert_eq!(request.header(&name), pair[1].as_str(), "{id}: {name}");
+            }
+        }
+        assert_buffered_output(&harness, &execution, &result["stored"]["outputs"][0], id);
+        assert_eq!(harness.messages().len() as u64, result["stored"]["messageCount"].as_u64().unwrap(), "{id}");
+        if definition["failure"] == true {
+            assert_eq!(phase(&execution), Phase::Failed, "{id}");
+            let message = String::from_utf16_lossy(&execution.diagnostic.unwrap().message.unwrap());
+            if invalid {
+                let thrown = result["thrown"].as_str().unwrap();
+                assert_eq!(message, thrown.strip_prefix("Error: ").unwrap_or(thrown), "{id}");
+            } else {
+                assert_eq!(message, result["alerts"][0]["text"], "{id}");
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn bedrock_scrubs_echoed_credentials_and_signatures() {
+    let (definitions, oracle) = bedrock_oracle();
+    let first = &oracle["cases"][0]["result"];
+    let headers = first["requests"]["tape"][0]["headers"].as_array().unwrap();
+    let auth = headers.iter().find(|pair| pair[0].as_str().unwrap().eq_ignore_ascii_case("authorization")).unwrap()[1].as_str().unwrap();
+    let signature = auth.rsplit_once("Signature=").unwrap().1;
+    let text = format!("{} / {signature}", BEDROCK_KEY.replace(':', " / "));
+    for success in [false, true] {
+        let body = if success { super::anthropic_transport::tests::completion(&text) } else { json!({"error": text}) };
+        let server = serve(vec![Reply::Respond { status: "200 OK", body: body.to_string().into_bytes() }]).await;
+        let mut database = buffered_oracle_database(first, first, &server.origin);
+        database["claudeAPIKey"] = json!(BEDROCK_KEY);
+        let mut harness = setup_database(database);
+        let mut ready = harness.ready().await;
+        ready.set_bedrock_test_origin(&server.origin, definitions["cases"][0]["nowMs"].as_i64().unwrap());
+        let execution = finish(harness.execute(ready)).await;
+        assert_eq!(server.requests()[0].header("authorization"), Some(auth));
+        let shown = if success {
+            assert_eq!(phase(&execution), Phase::Completed);
+            harness.messages().last().unwrap()["data"].as_str().unwrap().to_owned()
+        } else {
+            assert_eq!(phase(&execution), Phase::Failed);
+            String::from_utf16_lossy(&execution.diagnostic.unwrap().message.unwrap())
+        };
+        assert!(shown.contains("[redacted] / [redacted] / [redacted] / [redacted]"));
+        let journal = journal(&harness.store);
+        for needle in BEDROCK_KEY.split(':').chain([signature]) {
+            assert!(!shown.contains(needle) && !journal.contains(needle));
+        }
+    }
+}
+
 #[tokio::test]
 async fn buffered_anthropic_reserved_send_matches_the_typescript_request_oracle() {
     use super::anthropic_transport::tests::{completion, shipped_oai2_template, KEY, PROXY_KEY};

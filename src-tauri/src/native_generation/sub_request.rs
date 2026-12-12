@@ -10,6 +10,7 @@ use std::borrow::Cow;
 // Resolved from the admitted Ollama sub-model and the send's captured effective user identity.
 pub(crate) struct MemoryRequestConfig<'a> {
     pub user_name: Text,
+    pub character_name: Option<&'a Text>,
     pub ollama: CapturedOllamaConfig<'a>,
 }
 
@@ -96,7 +97,7 @@ pub(crate) async fn execute(request: &SubRequest, config: &MemoryRequestConfig<'
     if cancel.is_cancelled() { return Ok(returned_cancelled(returned_abort)); }
     let thrown_abort = Text::from_str("This operation was aborted", budget)?;
     let body = body(request, config, budget)?;
-    let wire = BufferedOllamaRequest { body: &body, messages: &request.messages, user_name: &config.user_name };
+    let wire = BufferedOllamaRequest { body: &body, messages: &request.messages, user_name: &config.user_name, character_name: config.character_name };
     match transport::buffered(wire, &config.ollama, limits, budget, cancel).await {
         Ok(value) => completed(value, cancel, returned_abort, hypa_v3, budget),
         Err(error) => failure(error, thrown_abort, hypa_v3, budget),

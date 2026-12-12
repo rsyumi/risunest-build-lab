@@ -23,6 +23,18 @@ fn wire(response: &RenderDisplayResponse) -> Value {
     serde_json::to_value(response).expect("response")
 }
 
+#[test]
+fn style_batch_returns_scoped_css_deferred_cbs_and_error_text_in_payload_order() {
+    let sessions = RenderDisplaySessions::default();
+    let payloads = [".box{color:red}", ".box{color:{{getvar::tone}}}", ".box{color:red}", ".broken{"]
+        .map(|css| WireText::Text(css.bytes().map(|byte| format!("{byte:02x}")).collect()));
+    let styles = serde_json::to_value(sessions.styles(&payloads, true)).unwrap();
+    assert_eq!(styles[0], json!({"css": ".chattext .x-risu-box{color:red;}"}));
+    assert_eq!(styles[1], json!({"decoded": ".box{color:{{getvar::tone}}}"}));
+    assert!(styles[2]["fallback"].as_str().unwrap().starts_with("CSS ERROR: "));
+    assert_eq!(serde_json::to_value(sessions.styles(&payloads[3..], false)).unwrap(), json!([{"fallback": ""}]));
+}
+
 /// Starts a render that waits for its KaTeX answer and returns its session.
 fn waiting(sessions: &RenderDisplaySessions) -> u32 {
     let response = wire(&sessions.start(request(json!("$$x$$"), "normal")));

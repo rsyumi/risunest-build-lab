@@ -115,6 +115,8 @@ pub(super) fn prepare_request(request: HttpRequestSpec, limits: TransportLimits,
     Ok((wire, body_charge))
 }
 
+pub(super) const BEDROCK_SOURCE: &str = "native-generation-anthropic-bedrock";
+
 pub(super) async fn exchange(request: HttpRequestSpec, limits: TransportLimits, context: &TransportContext, source: &str) -> Result<OpenResponse, Failure> {
     exchange_with_idle(request, limits, context, source, None).await
 }
@@ -148,7 +150,15 @@ pub(super) async fn exchange_prepared(wire: reqwest::Request, limits: TransportL
     let idle = stream_idle.map(|local| if local_stream_url(wire.url()) { local } else { DEFAULT_STREAM_IDLE });
     let client = plugin_client_with_idle_timeout(idle).map_err(|_| network_failure(Stage::Request))?;
     let execute = async {
-        let response = risunest_network_log::reqwest::execute(&client, wire, source);
+        let response = async {
+            if source == BEDROCK_SOURCE {
+                // Region is part of the packed key, and a provider error can echo the signed headers.
+                let url = format!("https://bedrock-runtime.redacted.amazonaws.com{}", wire.url().path());
+                risunest_network_log::reqwest::execute_metadata(&client, wire, source, &url).await
+            } else {
+                risunest_network_log::reqwest::execute(&client, wire, source).await
+            }
+        };
         if let Some(idle) = idle {
             tokio::time::timeout(idle, response).await.map_err(|_| header_timeout())?
                 .map_err(|error| if error.is_timeout() { header_timeout() } else { network_failure(Stage::Headers) })
@@ -314,6 +324,10 @@ pub(super) struct DiagnosticSecrets {
 impl DiagnosticSecrets {
     pub(super) fn new<'a>(values: impl Iterator<Item = &'a str>, budget: &Budget) -> Result<Self, Failure> {
         Self::collect(values, 8, budget)
+    }
+
+    pub(super) fn credentials<'a>(values: impl Iterator<Item = &'a str>, budget: &Budget) -> Result<Self, Failure> {
+        Self::collect(values, 1, budget)
     }
 
     pub(super) fn for_credential(value: Option<&str>, budget: &Budget) -> Result<Self, Failure> {

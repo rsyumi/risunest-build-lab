@@ -65,10 +65,14 @@ pub(crate) struct PreparationSnapshot {
 }
 
 impl PreparationSnapshot {
-    /// The delivery the send asks for before the provider's own rule: the choice pinned at reservation, else
-    /// `useStreaming` unless the character escapes its output, which turns streaming off for every provider.
+    pub(super) fn is_bedrock_claude(&self) -> bool {
+        self.preset["aiModel"].as_str().is_some_and(risunest_providers::catalog::is_bedrock_claude)
+    }
+
+    /// The reserved delivery mode, or the request setting unless the character or Bedrock forces a buffered response.
     pub(crate) fn requested_streaming(&self) -> bool {
-        self.streaming.unwrap_or_else(|| truth(&self.root["useStreaming"]) && !truth(&self.history.character["escapeOutput"]))
+        self.streaming.unwrap_or_else(|| truth(&self.root["useStreaming"]) && !truth(&self.history.character["escapeOutput"])
+            && !self.is_bedrock_claude())
     }
 
     pub(crate) fn streaming_display_deferred(&self) -> bool {

@@ -41,6 +41,7 @@ export interface OutputPluginDispatch {
 }
 
 interface requestDataArgument{
+    nativeAux?: boolean
     formated: OpenAIChat[]
     bias: {[key:number]:number}
     biasString?: [string,number][]
@@ -228,6 +229,11 @@ export async function requestChatData(
 
 async function requestChatDataUnderHold(arg:requestDataArgument, model:ModelModeExtended, abortSignal:AbortSignal=null):Promise<requestDataResponse> {
     if (pluginStartupGate.refuse()) return { type: 'fail', result: language.risuNest.pluginStartup.requestRefused }
+    if (arg.nativeAux) {
+        const { requestNativeAux } = await import('./nativeAuxRequest')
+        const response = await requestNativeAux(arg, model, abortSignal)
+        if (response) return response
+    }
     const beforePlugin = arg.pluginDispatch?.beforePlugin
     const db = getDatabase()
     const fallBackModels:string[] = safeStructuredClone(db?.fallbackModels?.[model] ?? [])

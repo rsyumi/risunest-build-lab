@@ -223,7 +223,7 @@ impl Resources {
         if self.memory.is_some() { return Ok(()); }
         let host = self.host.as_ref().ok_or_else(|| StageError::Invalid("memory-config".into()))?;
         // Reservation admitted this plan from the same records.
-        let plan = effective_settings(snapshot).ok().and_then(|db| aux_request::resolve("memory", Overrides { no_multi_gen: true },
+        let plan = effective_settings(snapshot).ok().and_then(|db| aux_request::resolve("memory", Overrides { no_multi_gen: true, ..Default::default() },
             snapshot, &db, snapshot.host.as_ref(), host.user_agent()).ok()).ok_or_else(|| StageError::Invalid("memory-config".into()))?;
         let budget = self.operation.budget();
         self.memory = Some(MemoryConfig::new(&Text::from_str(&names.user_name, budget)?, plan, budget)?);
@@ -307,7 +307,7 @@ async fn memory_call(request: &risunest_ir::stage::SubRequest, config: &mut Memo
         .and_then(|bytes| bytes.checked_add(size_of::<AuxContext<'_>>())).ok_or_else(http::limit)?;
     let _io_charge = operation.budget().reserve_owned(controls)?;
     let io = Cancellation::new();
-    let context = AuxContext { limits: transport, budget: operation.budget(), user_name: &config.user_name, hypa_v3 };
+    let context = AuxContext { limits: transport, budget: operation.budget(), user_name: &config.user_name, character_name: None, hypa_v3 };
     let pending = aux_request::run(&mut config.plan, request, context, &io);
     tokio::pin!(pending);
     let (mut hard, mut soft) = (false, false);

@@ -687,6 +687,14 @@ impl ReadyOllama {
     }
 
     #[cfg(test)]
+    pub(super) fn set_bedrock_test_origin(&mut self, origin: &str, now_ms: i64) {
+        let ReadyConfig::Compatible { provider: CompatibleProvider::Anthropic(config), .. } = &mut self.config else {
+            panic!("expected the stored preset to select Bedrock Claude");
+        };
+        config.set_bedrock_test_origin(origin, now_ms);
+    }
+
+    #[cfg(test)]
     pub(super) fn set_gemini_test_origin(&mut self, origin: &str) {
         let ReadyConfig::Compatible { provider: CompatibleProvider::Gemini(config), .. } = &mut self.config else {
             panic!("expected the stored preset to select Gemini");

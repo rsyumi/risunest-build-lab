@@ -3,7 +3,8 @@
 
 use crate::exchange::{HttpNeed, Need, Reply, ServiceError, Transport};
 use crate::js::{json_string, lossy, response_json, thrown, to_string, units, utf16, Fault, Held, Js, Units};
-use crate::translation::{fetch_url, header_value, FetchUrl};
+use crate::fetch::header_value;
+pub(super) use crate::fetch::Fetch as Request;
 use risunest_ir::num::{to_int32, to_number};
 use risunest_ir::provider::{HttpMethod, HttpRequestSpec, ResponseKind};
 use risunest_ir::rng::Rng;
@@ -18,34 +19,13 @@ pub(super) struct Fetched {
     pub data: Value,
 }
 
-/// A request `globalFetch` sends, or the `data` of the failed result it returns without sending one.
-pub(super) enum Request {
-    Need(Need),
-    Failed(Units),
-}
-
 /// `globalFetch(url, { body, headers })` on Tauri: a `POST` of `JSON.stringify(body)` through the HTTP plugin, or the
 /// WebView's `fetch` when `usePlainFetch` is set, with `Content-Type: application/json` first and the given headers
 /// over it. A URL `new URL` rejects, credentials or a header value `new Request` rejects, and a scheme `fetch` refuses
 /// end in a failed result.
 pub(super) fn global_fetch(url: &str, headers: &[(&str, Units)], body: &[u16], plain_fetch: bool, budget: &Budget) -> Result<Request, Error> {
-    let url = match fetch_url(url, budget)? {
-        FetchUrl::Failed(error) => return Ok(Request::Failed(utf16(error))),
-        FetchUrl::Refused => None,
-        FetchUrl::Send(url) => Some(url),
-    };
-    let mut wire: Vec<(String, String)> = vec![("Content-Type".to_owned(), "application/json".to_owned())];
-    for (name, value) in headers {
-        let Some(value) = header_value(value) else { return Ok(Request::Failed(utf16("TypeError: Invalid header value"))) };
-        match wire.iter_mut().find(|(existing, _)| existing == name) {
-            Some(entry) => entry.1 = value,
-            None => wire.push(((*name).to_owned(), value)),
-        }
-    }
-    let Some(url) = url else { return Ok(Request::Failed(utf16("TypeError: Unsupported URL scheme"))) };
-    let request = HttpRequestSpec { method: HttpMethod::Post, url, headers: wire, body: lossy(body).into_bytes(), response: ResponseKind::Buffered };
     let transport = if plain_fetch { Transport::WebView } else { Transport::Native };
-    Ok(Request::Need(Need::Http(HttpNeed { request, transport, max_response_bytes: MAX_RESPONSE_BYTES, read_body: crate::exchange::ReadBody::Always, idle_timeout_ms: None })))
+    crate::fetch::global_fetch(url, HttpMethod::Post, headers, || lossy(body).into_bytes(), transport, MAX_RESPONSE_BYTES, budget)
 }
 
 /// The result `globalFetch` resolves to for the reply: a body that is not JSON, or a request that did not complete,

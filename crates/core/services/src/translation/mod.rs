@@ -19,10 +19,10 @@ mod replay;
 pub use cache::{ByteBudgetCache, TranslationCache};
 
 use crate::exchange::{HttpNeed, HttpResponse, Machine, Need, ReadBody, Reply, ServiceError, Step, Transport, FETCH_NATIVE_IDLE_TIMEOUT_MS};
+use crate::fetch::{global_fetch, Fetch};
 use crate::js::{self, encode_uri_component, json_string, lossy, read, response_json, starts_with, thrown, to_string, to_upper_case, trim, utf16, Fault, Held, Js, Units};
 use risunest_ir::provider::{HttpMethod, HttpRequestSpec, ResponseKind};
-use risunest_ir::{Budget, Error, Text, Value};
-use risunest_url::{FetchTarget, Url};
+use risunest_ir::{Budget, Text, Value};
 
 /// The largest reply body a translation request accepts.
 const MAX_RESPONSE_BYTES: u64 = 16 << 20;
@@ -143,12 +143,6 @@ enum Flow {
     Returned(Units, Option<Units>),
 }
 
-/// A request `globalFetch` sends, or the failure it returns before sending anything.
-enum Fetch {
-    Need(Need),
-    Failed(Units),
-}
-
 /// One `translate` or `runTranslator` call.
 pub struct Translation {
     db: Db,
@@ -232,40 +226,6 @@ fn returned_text(value: Js<'_>) -> Result<Units, Fault> {
         Js::Value(Value::Null) => Err(thrown("TypeError: Cannot read properties of null (reading 'startsWith')")),
         _ => Err(thrown("TypeError: result.startsWith is not a function")),
     }
-}
-
-/// A header value as `fetch` takes it: leading and trailing HTTP whitespace removed. `None` is the `TypeError` `fetch`
-/// throws for a value that is not a byte string or holds NUL, CR or LF. A character from U+0080 to U+00FF stays, and the
-/// host sends it as that byte.
-pub(crate) fn header_value(value: &[u16]) -> Option<String> {
-    let space = |unit: &u16| matches!(unit, 0x09 | 0x0a | 0x0d | 0x20);
-    let start = value.iter().position(|unit| !space(unit)).unwrap_or(value.len());
-    let end = value.iter().rposition(|unit| !space(unit)).map_or(start, |index| index + 1);
-    let value = &value[start..end];
-    if value.iter().any(|&unit| unit > 0xff || matches!(unit, 0x00 | 0x0a | 0x0d)) { return None; }
-    Some(lossy(value))
-}
-
-/// The URL of a `globalFetch` call as the request goes out.
-pub(crate) enum FetchUrl {
-    /// The serialized URL: `http:` and `https:` are fetched, and a `data:` URL is answered with its decoded body.
-    Send(String),
-    /// The `TypeError` `new URL` throws for a URL that does not parse, or `new Request` for one with credentials, which
-    /// `globalFetch` returns as its failed result.
-    Failed(&'static str),
-    /// A scheme the platform `fetch` refuses once the headers are read, which also ends as the failed result.
-    Refused,
-}
-
-/// `new URL(url)` and the checks `new Request(url)` makes of it, for the services that call `globalFetch`. A relative
-/// URL does not parse: nothing resolves it against a page.
-pub(crate) fn fetch_url(url: &str, budget: &Budget) -> Result<FetchUrl, Error> {
-    let Ok(url) = Url::parse_in(url, None, budget)? else { return Ok(FetchUrl::Failed("TypeError: Invalid URL")) };
-    if url.has_credentials() { return Ok(FetchUrl::Failed("TypeError: URL includes credentials")); }
-    Ok(match url.fetch_target() {
-        FetchTarget::Http | FetchTarget::Data => FetchUrl::Send(url.href().to_owned()),
-        FetchTarget::Refused => FetchUrl::Refused,
-    })
 }
 
 fn json_text(units: &[u16]) -> Vec<u8> { lossy(units).into_bytes() }
@@ -372,28 +332,6 @@ impl Translation {
         }
     }
 
-    /// `globalFetch(url, { method, headers, body })`: the request, or the failure `globalFetch` returns for a URL
-    /// `new URL` rejects, a request `new Request` rejects (credentials, a header value) or a scheme `fetch` refuses.
-    /// `fetch` itself adds `Content-Type: application/json` first.
-    fn global_fetch(&self, url: &[u16], method: HttpMethod, headers: &[(&str, Units)], body: Vec<u8>, transport: Transport, budget: &Budget) -> Result<Fetch, Fault> {
-        let url = match fetch_url(&lossy(url), budget)? {
-            FetchUrl::Failed(error) => return Ok(Fetch::Failed(utf16(error))),
-            FetchUrl::Refused => None,
-            FetchUrl::Send(url) => Some(url),
-        };
-        let mut wire: Vec<(String, String)> = vec![("Content-Type".to_owned(), "application/json".to_owned())];
-        for (name, value) in headers {
-            let Some(value) = header_value(value) else { return Ok(Fetch::Failed(utf16("TypeError: Invalid header value"))) };
-            match wire.iter_mut().find(|(existing, _)| existing == name) {
-                Some(entry) => entry.1 = value,
-                None => wire.push(((*name).to_owned(), value)),
-            }
-        }
-        let Some(url) = url else { return Ok(Fetch::Failed(utf16("TypeError: Unsupported URL scheme"))) };
-        let request = HttpRequestSpec { method, url, headers: wire, body, response: ResponseKind::Buffered };
-        Ok(Fetch::Need(Need::Http(HttpNeed { request, transport, max_response_bytes: MAX_RESPONSE_BYTES, read_body: ReadBody::Always, idle_timeout_ms: None })))
-    }
-
     fn page(&mut self, session: &mut Session, text: Units, budget: &Budget) -> Result<Main, Fault> {
         // TS asks inside a `try` that ignores every failure and goes on to `translate_a/single`.
         let Ok(query) = encode_uri_component(&text) else { return self.google(session, text, budget) };
@@ -401,7 +339,7 @@ impl Translation {
         budget.work(url.len() + 1)?;
         let headers = [("User-Agent", self.db.user_agent.clone()), ("Accept", utf16("*/*"))];
         let transport = if self.db.use_plain_fetch { Transport::WebView } else { Transport::Native };
-        match self.global_fetch(&url, HttpMethod::Get, &headers, Vec::new(), transport, budget)? {
+        match global_fetch(&lossy(&url), HttpMethod::Get, &headers, Vec::new, transport, MAX_RESPONSE_BYTES, budget)? {
             Fetch::Need(need) => {
                 self.waiting = Waiting::Page { text };
                 Ok(Main::Need(need))
@@ -520,7 +458,7 @@ impl Translation {
         authorization.extend_from_slice(&self.db.deepl_key);
         let headers = [("Authorization", authorization), ("Content-Type", utf16("application/json"))];
         let transport = if self.db.use_plain_fetch { Transport::WebView } else { Transport::Native };
-        match self.global_fetch(&url, HttpMethod::Post, &headers, json_text(&body), transport, budget)? {
+        match global_fetch(&lossy(&url), HttpMethod::Post, &headers, || json_text(&body), transport, MAX_RESPONSE_BYTES, budget)? {
             Fetch::Need(need) => {
                 self.waiting = Waiting::Deepl;
                 Ok(Main::Need(need))
@@ -546,7 +484,7 @@ impl Translation {
         body.extend(utf16(",\"source_lang\":"));
         json_string(&to_upper_case(&self.source), &mut body, budget)?;
         body.push(u16::from(b'}'));
-        match self.global_fetch(&url, HttpMethod::Post, &headers, json_text(&body), Transport::WebView, budget)? {
+        match global_fetch(&lossy(&url), HttpMethod::Post, &headers, || json_text(&body), Transport::WebView, MAX_RESPONSE_BYTES, budget)? {
             Fetch::Need(need) => {
                 self.waiting = Waiting::DeeplX;
                 Ok(Main::Need(need))

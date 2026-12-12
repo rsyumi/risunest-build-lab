@@ -3,7 +3,7 @@ use super::{
     provider_http::{self as http, BufferedResponse, DiagnosticSecrets},
     tool_records::ToolRecords,
 };
-use risunest_ir::{chat::PromptMessage, provider::{FailureCategory, ProviderCall}, Budget, Text, Value};
+use risunest_ir::{chat::PromptMessage, clock::{Clock, System}, provider::{FailureCategory, LlmFormat, ProviderCall}, Budget, Text, Value};
 use risunest_providers::{
     anthropic::{
         owner::{read_buffered, BufferedReply},
@@ -25,6 +25,8 @@ pub(super) struct AnthropicConfig {
     tool_records: ToolRecords,
     #[cfg(test)]
     direct_url: Option<String>,
+    #[cfg(test)]
+    bedrock_target: Option<(String, i64)>,
 }
 
 impl std::fmt::Debug for AnthropicConfig {
@@ -37,10 +39,18 @@ impl AnthropicConfig {
     pub(super) fn new(mut projected: Projected, extract_json: Option<Text>) -> Self {
         projected.settings.use_plain_fetch = false;
         Self { projected, extract_json, streaming: false, mode: "model", retrieval_caching: false, tool_records: ToolRecords::default(),
-            #[cfg(test)] direct_url: None }
+            #[cfg(test)] direct_url: None, #[cfg(test)] bedrock_target: None }
     }
 
-    pub(super) fn with_streaming(mut self, streaming: bool) -> Self { self.streaming = streaming; self }
+    fn bedrock(&self) -> bool { self.projected.descriptor.format == LlmFormat::AWSBedrockClaude }
+
+    fn signing_time(&self) -> i64 {
+        #[cfg(test)]
+        if let Some((_, now_ms)) = &self.bedrock_target { return *now_ms; }
+        System.now_ms() as i64
+    }
+
+    pub(super) fn with_streaming(mut self, streaming: bool) -> Self { self.streaming = streaming && !self.bedrock(); self }
 
     pub(super) fn with_mode(mut self, mode: &'static str) -> Self { self.mode = mode; self }
 
@@ -52,7 +62,7 @@ impl AnthropicConfig {
 
     // Retrieval caching keeps every attempt's request as built, before it is sent, as `requestClaude` registers it.
     fn keep_alive(&self, built: &BuiltRequest, limits: TransportLimits) {
-        if self.retrieval_caching { super::anthropic_keepalive::register(&built.spec, limits); }
+        if self.retrieval_caching && !self.bedrock() { super::anthropic_keepalive::register(&built.spec, limits); }
     }
 
     pub(super) fn attempt_rule(&self) -> AttemptRule { self.projected.attempts }
@@ -80,6 +90,13 @@ impl AnthropicConfig {
         *url = Text::from_str(&format!("{origin}/v1/messages"), &budget).unwrap();
     }
 
+    #[cfg(test)]
+    pub(super) fn set_bedrock_test_origin(&mut self, origin: &str, now_ms: i64) {
+        assert!(self.bedrock());
+        assert!(origin.strip_prefix("http://127.0.0.1:").is_some_and(|port| port.parse::<u16>().is_ok()));
+        self.bedrock_target = Some((origin.to_owned(), now_ms));
+    }
+
     fn key(&self) -> impl Iterator<Item = &str> {
         self.projected.key.as_ref().and_then(Text::as_unicode).into_iter().flat_map(raw_and_trimmed)
     }
@@ -101,7 +118,14 @@ impl AnthropicConfig {
         let sent = headers.iter().filter(|(name, value)| {
             auth_header(name) && !(name.eq_ignore_ascii_case("x-api-key") && missing == Some(value.as_str()))
         });
-        DiagnosticSecrets::new(sent.flat_map(|(name, value)| header_secrets(name, value)), budget)
+        let values = sent.flat_map(|(name, value)| header_secrets(name, value));
+        if self.bedrock() {
+            let parts = self.key().flat_map(|key| key.split(':').take(3)).flat_map(raw_and_trimmed);
+            let signatures = headers.iter().filter(|(name, _)| name.eq_ignore_ascii_case("authorization"))
+                .filter_map(|(_, value)| value.rsplit_once("Signature=").map(|(_, signature)| signature));
+            return DiagnosticSecrets::credentials(parts.chain(signatures).chain(values), budget);
+        }
+        DiagnosticSecrets::new(values, budget)
     }
 }
 
@@ -133,14 +157,25 @@ pub(super) fn build(messages: Vec<PromptMessage>, config: &AnthropicConfig, budg
         bias: Vec::new(), tools: Vec::new(), schema: None, stream: config.is_streaming(), mode: Text::from_str(config.mode, budget)?,
     };
     let records = &config.tool_records;
-    let request = build_request(&call, &projected.http_inputs(), &mut |marker| records.anthropic(marker, budget), budget)?;
-    if requests_streaming(&request) != config.is_streaming() { return Err(BuildError::Unsupported("useStreaming")); }
-    if requests_tools(&request) { return Err(BuildError::Unsupported("tools")); }
+    let mut inputs = projected.http_inputs();
+    if config.bedrock() { inputs.now_ms = config.signing_time(); }
+    let request = build_request(&call, &inputs, &mut |marker| records.anthropic(marker, budget), budget)?;
+    if !config.bedrock() {
+        if requests_streaming(&request) != config.is_streaming() { return Err(BuildError::Unsupported("useStreaming")); }
+        if requests_tools(&request) { return Err(BuildError::Unsupported("tools")); }
+    }
     #[cfg(test)]
     let request = if let Some(url) = &config.direct_url {
         let mut request = request;
         assert_eq!(request.spec.url, "https://api.anthropic.com/v1/messages");
         request.spec.url = url.clone();
+        request
+    } else if let Some((origin, _)) = &config.bedrock_target {
+        let mut request = request;
+        let url = url::Url::parse(&request.spec.url).unwrap();
+        assert_eq!(url.scheme(), "https");
+        assert_eq!(url.host_str(), Some("bedrock-runtime.us-east-1.amazonaws.com"));
+        request.spec.url = format!("{origin}{}", url.path());
         request
     } else { request };
     Ok(request)
@@ -175,13 +210,18 @@ async fn execute(messages: Vec<PromptMessage>, config: &AnthropicConfig, limits:
     let budget = &context.budget;
     let mut built = build(messages, config, budget).map_err(|error| build_failure(error, config, budget))?;
     #[cfg(test)]
-    assert_test_origin(&built);
+    {
+        assert_test_origin(&built);
+        if config.bedrock() { assert!(built.spec.url.starts_with("http://127.0.0.1:")); }
+    }
     config.keep_alive(&built, limits);
     http::global_fetch_url_refusal(&built)?;
     let reply_keys = config.reply_keys(&built.spec.headers, budget)?;
-    http::intercept(&mut built.spec, "anthropic_http", http::BodyForm::Object, context).await?;
+    let (label, source) = if config.bedrock() { ("anthropic_bedrock", http::BEDROCK_SOURCE) }
+        else { ("anthropic_http", "native-generation-anthropic") };
+    http::intercept(&mut built.spec, label, http::BodyForm::Object, context).await?;
     http::fetch_refusal(built.fetch_error)?;
-    let opened = http::exchange(built.spec, limits, context, "native-generation-anthropic").await?;
+    let opened = http::exchange(built.spec, limits, context, source).await?;
     let stage = Stage::BufferedJson;
     let at = |error| transport::at(stage, error);
     let (status, data) = match http::read_buffered(opened, limits, context).await? {
@@ -192,7 +232,7 @@ async fn execute(messages: Vec<PromptMessage>, config: &AnthropicConfig, limits:
         }
     };
     let empty = Text::from_str("", budget).map_err(at)?;
-    let parse = ParseContext { extract_json: config.extract_json.as_ref(), additional_output: &empty, bedrock: false };
+    let parse = ParseContext { extract_json: config.extract_json.as_ref(), additional_output: &empty, bedrock: config.bedrock() };
     let outcome = read_buffered(&BufferedReply::Json { status, data: &data }, &parse, budget);
     drop(data);
     match outcome {
@@ -201,6 +241,7 @@ async fn execute(messages: Vec<PromptMessage>, config: &AnthropicConfig, limits:
             Buffered::Fail { text, server_error } => {
                 *overloaded = server_error;
                 let category = if outcome.failure.is_some_and(|failure| failure.category == FailureCategory::Http) { "http" } else { "decode" };
+                let text = if config.bedrock() { reply_keys.output(text, budget)? } else { text };
                 Err(http::diagnostic(category, stage, None, Some(status), Some(config.secrets(budget)?.shown(&text, budget)?)))
             }
             Buffered::ToolUse(_) => {

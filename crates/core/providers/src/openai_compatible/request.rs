@@ -434,12 +434,15 @@ pub fn build_request(
 
 /// The direct native owner consumes one ordinary text reply. Additional parameters can change the final body. An `n`
 /// they set needs no check: the decoders read choice 0 of a buffered reply and join every streamed choice, as TS does.
-pub fn check_ordinary_direct_reply(request: &BuiltRequest) -> Result<(), BuildError> { check_direct_reply(request, false) }
+pub fn check_ordinary_direct_reply(request: &BuiltRequest) -> Result<(), BuildError> { check_direct_reply(request, false, false) }
+
+/// A buffered auxiliary request can carry token biases supplied by the caller.
+pub fn check_direct_reply_with_bias(request: &BuiltRequest) -> Result<(), BuildError> { check_direct_reply(request, false, true) }
 
 /// [`check_ordinary_direct_reply`] for a request whose tool rounds the owner runs: a reply with tool calls is served.
-pub fn check_direct_reply_with_tools(request: &BuiltRequest) -> Result<(), BuildError> { check_direct_reply(request, true) }
+pub fn check_direct_reply_with_tools(request: &BuiltRequest) -> Result<(), BuildError> { check_direct_reply(request, true, false) }
 
-fn check_direct_reply(request: &BuiltRequest, tool_rounds: bool) -> Result<(), BuildError> {
+fn check_direct_reply(request: &BuiltRequest, tool_rounds: bool, caller_bias: bool) -> Result<(), BuildError> {
     let member = |name| js::get(&request.body, name).filter(|value| !matches!(value, J::Undefined | J::Null));
     // The legacy `functions` reply is not a tool round.
     let checked = |name: &&str| !(tool_rounds && matches!(*name, "tools" | "tool_choice"));
@@ -451,7 +454,7 @@ fn check_direct_reply(request: &BuiltRequest, tool_rounds: bool) -> Result<(), B
     if member("response_format").is_some_and(|value| !matches!(js::get(value, "type"), Some(J::Str(text)) if text.equals_ascii(b"text"))) {
         return Err(BuildError::Unsupported("jsonSchema"));
     }
-    if member("logit_bias").is_some_and(|value| !matches!(value, J::Obj(entries) if entries.is_empty())) {
+    if !caller_bias && member("logit_bias").is_some_and(|value| !matches!(value, J::Obj(entries) if entries.is_empty())) {
         return Err(BuildError::Unsupported("logitBias"));
     }
     Ok(())

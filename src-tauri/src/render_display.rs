@@ -1,7 +1,8 @@
-//! The display render of `parseMarkdownForDisplay` in Rust (`risunest-render`'s `DisplaySession`), behind three
+//! The display render of `parseMarkdownForDisplay` in Rust (`risunest-render`'s `DisplaySession`), behind four
 //! commands. `render_display_start` runs a message up to the first request the WebView answers, `render_display_resume`
 //! takes that answer and runs on to the next request or the HTML, and `render_display_cancel` drops a session the page
 //! no longer needs. Open sessions live in a capped map that a reload of the main page empties.
+//! After sanitizing the HTML the page sends surviving style payloads to `render_display_styles` in one batch.
 //!
 //! Strings travel as JSON strings, or as `{ "u": [...] }` UTF-16 units when they hold an isolated surrogate, which a
 //! JSON string cannot carry into Rust.
@@ -10,7 +11,7 @@ use risunest_ir::budget::{Budget, Limits};
 use risunest_ir::Text;
 use risunest_render::{
     AssetPath, AssetTag, DisplayCharacter, DisplayMode, DisplayReply, DisplayRequest, DisplaySession, DisplayStep, HighlightKind, InlayEntry,
-    InlayKind, InlaySource, JsEngine, QuoteSettings, RenderError, ThoughtMode, UnicodeVersion,
+    InlayKind, InlaySource, JsEngine, QuoteSettings, RenderError, StyleOutcome, ThoughtMode, UnicodeVersion,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -68,6 +69,14 @@ impl WireText {
 
 fn texts(list: &[WireText], budget: &Budget) -> Result<Vec<Text>, RenderError> {
     list.iter().map(|value| value.text(budget)).collect()
+}
+
+#[derive(Serialize)]
+#[serde(untagged)]
+pub enum WireStyle {
+    Css { css: WireText },
+    Fallback { fallback: WireText },
+    Decoded { decoded: WireText },
 }
 
 fn optional(value: &Option<WireText>, budget: &Budget) -> Result<Option<Text>, RenderError> {
@@ -482,6 +491,18 @@ impl RenderDisplaySessions {
         }
     }
 
+    // Done has already closed the session. Take a fresh budget under the same render and reload limits.
+    fn styles(&self, payloads: &[WireText], return_css_error: bool) -> Option<Vec<WireStyle>> {
+        let (_run, budget) = self.begin().ok()?;
+        let payloads = texts(payloads, &budget).ok()?;
+        let table = risunest_render::style_table(&payloads, return_css_error, &budget).ok()?;
+        Some(table.into_iter().map(|entry| match entry.outcome {
+            Some(StyleOutcome::Style(css)) => WireStyle::Css { css: WireText::of(&css) },
+            Some(StyleOutcome::Fallback(text)) => WireStyle::Fallback { fallback: WireText::of(&text) },
+            None => WireStyle::Decoded { decoded: WireText::of(&entry.decoded) },
+        }).collect())
+    }
+
     fn render_start(&self, run: Run, budget: Budget, request: RenderDisplayRequest) -> RenderDisplayResponse {
         let started = request.request(&budget).and_then(|request| DisplaySession::start(request, &budget));
         drop(request);
@@ -583,6 +604,13 @@ pub async fn render_display_resume(state: tauri::State<'_, RenderDisplaySessions
     -> Result<RenderDisplayResponse, String> {
     let sessions = state.inner().clone();
     crate::native_log::logged_without_detail("render_display_resume", on_render_thread(move || sessions.resume(session, reply)).await)
+}
+
+#[tauri::command]
+pub async fn render_display_styles(state: tauri::State<'_, RenderDisplaySessions>, payloads: Vec<WireText>, return_css_error: bool)
+    -> Result<Option<Vec<WireStyle>>, String> {
+    let sessions = state.inner().clone();
+    crate::native_log::logged_without_detail("render_display_styles", on_render_thread(move || sessions.styles(&payloads, return_css_error)).await)
 }
 
 #[tauri::command]
