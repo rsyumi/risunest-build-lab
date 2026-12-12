@@ -2964,7 +2964,7 @@ export const languageKorean = {
             title: '백업·복원',
             groupFiles: '백업 파일',
             filesHelp:
-                'RisuAI와 호환되는 백업 파일입니다. 다른 기기로 옮기거나 보관할 때 씁니다.',
+                '가져오기는 백업 파일을 복원하며, 내보내기는 DB만 .risudat 파일로 저장합니다. 에셋과 채팅 첨부 파일을 포함하려면 앱에서 계정 & 파일 → RisuNest 전체 백업 (.risunest)을 선택하세요.',
             importFile: '가져오기',
             exportFile: '내보내기',
             groupRestore: '복원',
@@ -3234,10 +3234,6 @@ export const languageKorean = {
 
             iosNotificationsHelp: '디스플레이 설정에서 완료 알림을 켤 수 있습니다. 대화 내용 없이 완료 메시지만 표시합니다.',
             iosBackgroundHelp: '응답 생성, 백업, 복원, 동기화, 가져오기 및 내보내기 중 백그라운드 실행 시간을 요청합니다. 앱 전환 또는 화면 잠금 후 iOS가 작업을 중단할 수 있으며, 중단된 생성의 부분 응답은 앱이 실행될 수 있을 때 저장됩니다.',
-            iosPreventFocusZoom: '입력 포커스 자동 확대 방지',
-            iosPreventFocusZoomHelp: '입력란을 선택해도 현재 확대 배율을 유지합니다. 확대 설정을 적용하려면 앱을 완전히 종료한 뒤 다시 실행하세요.',
-            iosAllowPinchZoom: '핀치 줌 허용',
-            iosAllowPinchZoomHelp: '두 손가락을 벌리거나 오므려 화면을 확대하거나 축소할 수 있습니다.',
             title: '플랫폼',
             notifications: '알림',
             notificationsHelp: '응답 생성 진행 상황을 알림으로 보여줍니다.',

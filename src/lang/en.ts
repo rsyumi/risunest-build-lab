@@ -3145,7 +3145,7 @@ export const languageEnglish = {
             title: 'Backup & restore',
             groupFiles: 'Backup files',
             filesHelp:
-                'A backup file compatible with RisuAI. Use it to move data to another device or keep a copy.',
+                'Import restores a backup file. Export saves only the database (.risudat). To include assets and chat attachments, choose Account & Files → RisuNest full backup (.risunest) in the app.',
             importFile: 'Import',
             exportFile: 'Export',
             groupRestore: 'Restore',
@@ -3414,10 +3414,6 @@ export const languageEnglish = {
 
             iosNotificationsHelp: 'Enable completion alerts in Display settings. Only a completion message is shown, without conversation text.',
             iosBackgroundHelp: 'RisuNest requests background time for response generation, backup, restore, sync, import and export. iOS may stop work after switching apps or locking the screen. Interrupted generation preserves its partial response when the app can run.',
-            iosPreventFocusZoom: 'Prevent input focus zoom',
-            iosPreventFocusZoomHelp: 'Keep the current zoom level when focusing a text field. Fully quit and reopen the app to apply zoom settings.',
-            iosAllowPinchZoom: 'Allow pinch to zoom',
-            iosAllowPinchZoomHelp: 'Spread two fingers apart to zoom in or pinch them together to zoom out.',
             title: 'Platform',
             notifications: 'Notifications',
             notificationsHelp: 'Shows generation progress as notifications.',
