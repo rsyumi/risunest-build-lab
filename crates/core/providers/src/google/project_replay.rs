@@ -109,6 +109,11 @@ fn projected_google_requests_match_oracle() {
         let thrown_matches = |text: &Text| {
             assert_eq!(want.need("type").string(), "thrown", "{id}: threw `{}`", s(text));
             let shown = want.need("error").string();
+            if id == "stored-signature-throws" {
+                assert!(shown.starts_with("SyntaxError:"), "{id}: {shown}");
+                assert_eq!(s(text), "Invalid Gemini signature JSON after base64 decoding");
+                return;
+            }
             assert!(shown.ends_with(&format!(": {}", s(text))), "{id}: threw `{}`, TypeScript `{shown}`", s(text));
         };
         let projected = match project(&stored, &b) {
@@ -164,7 +169,7 @@ fn projected_google_requests_match_oracle() {
     let mut table: Vec<_> = REFUSED.iter().map(|(id, _)| id.to_string()).collect();
     table.sort();
     assert_eq!(refused, table, "every refusal in the table is reached");
-    assert_eq!((built, thrown, declined), (78, 3, 1), "the replayed cases changed");
+    assert_eq!((built, thrown, declined), (82, 4, 0), "the replayed cases changed");
 }
 
 /// The `key` query value of a sent AI Studio URL, decoded.

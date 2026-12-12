@@ -3,10 +3,10 @@
 
 use crate::common::built::{finish, url_text, BuiltRequest};
 use crate::common::js::{self, J};
-use crate::common::params;
+use crate::common::{jsprop, params};
 use crate::common::settings::SamplingSettings;
 use crate::common::BuildError;
-use crate::openai_compatible::request::DecodedToolCall;
+use crate::openai_compatible::request::{user_content, DecodedToolCall};
 use risunest_ir::chat::Role;
 use risunest_ir::provider::{LlmFlag, LlmFormat, ProviderCall};
 use risunest_ir::{Budget, Error, Text};
@@ -19,6 +19,7 @@ pub struct MistralSettings {
     pub mistral_key: Text,
     /// `db.newOAIHandle`.
     pub new_oai_handle: bool,
+    pub gpt_vision_quality: Text,
     /// `db.reverseProxyOobaMode`.
     pub reverse_proxy_ooba_mode: bool,
 }
@@ -47,24 +48,18 @@ pub struct MistralInputs<'a> {
 /// A chat entry as the fold reads it: `role` and `content`.
 struct Entry {
     role: &'static str,
-    content: Text,
+    content: J,
 }
 
 fn role_name(role: Role) -> &'static str {
     match role { Role::System => "system", Role::User => "user", Role::Assistant => "assistant", Role::Function => "function" }
 }
 
-fn entry_json(entry: &Entry, budget: &Budget) -> Result<J, BuildError> {
+fn entry_json(entry: Entry, budget: &Budget) -> Result<J, BuildError> {
     let mut object = js::new_object();
     js::set_str(&mut object, "role", js::str_value(entry.role, budget)?, budget)?;
-    js::set_str(&mut object, "content", J::Str(entry.content.copy(budget)?), budget)?;
+    js::set_str(&mut object, "content", entry.content, budget)?;
     Ok(object)
-}
-
-fn join(parts: &[&Text], budget: &Budget) -> Result<Text, BuildError> {
-    let mut output = js::text("", budget)?;
-    for part in parts { output.append(part)?; }
-    Ok(output)
 }
 
 /// `processToolCalls(text, originalMessage)` as the fold reads its result: role, content and whether `newOAIHandle`
@@ -98,8 +93,7 @@ fn process_tool_calls(
 }
 
 /// Builds the request. `call.messages` are the messages after `reformat`. `decode_tool_call` answers `decodeToolCall`
-/// for a `<tool_call>` marker in message content. User images turn the message into content parts, which this branch
-/// does not model; they are declined.
+/// for a `<tool_call>` marker in message content.
 pub fn build_request(
     call: &ProviderCall, inputs: &MistralInputs<'_>, decode_tool_call: &mut dyn FnMut(&Text) -> Result<Option<DecodedToolCall>, Error>,
     budget: &Budget,
@@ -108,75 +102,72 @@ pub fn build_request(
     if call.model.format != LlmFormat::Mistral { return Err(BuildError::Unsupported("format")); }
 
     // The preparation `requestOpenAI` does for every format.
-    let mut chat: Vec<(&'static str, Text, bool)> = Vec::new();
+    let mut chat: Vec<(&'static str, J, bool)> = Vec::new();
     for message in &call.messages {
         let new_chat = settings.new_oai_handle && message.memo.as_ref().is_some_and(|memo| js::starts_with(memo, "NewChat"));
         let marker = js::find_units(&js::units(&message.content), &js::utf16("<tool_call>"), 0).is_some();
         if message.content.len_units() != 0 && marker {
-            chat.extend(process_tool_calls(&message.content, new_chat, decode_tool_call, budget)?);
+            chat.extend(process_tool_calls(&message.content, new_chat, decode_tool_call, budget)?
+                .into_iter().map(|(role, text, keep)| (role, J::Str(text), keep)));
             continue;
         }
-        if message.role == Role::User && message.multimodals.as_ref().is_some_and(|items| !items.is_empty()) {
-            return Err(BuildError::Unsupported("multimodal-user-message"));
-        }
-        let mut content = message.content.copy(budget)?;
-        let mut keeps_media = false;
-        if message.role != Role::Function {
-            if new_chat { content = js::text("", budget)?; }
+        let media = message.multimodals.as_deref().unwrap_or_default();
+        let content = if new_chat && message.role != Role::Function {
+            J::Str(js::text("", budget)?)
+        } else if message.role == Role::User && !media.is_empty() {
+            user_content(media, &message.content, &settings.gpt_vision_quality, budget)?
         } else {
-            keeps_media = message.multimodals.as_ref().is_some_and(|items| !items.is_empty());
-        }
-        chat.push((role_name(message.role), content, keeps_media));
+            J::Str(message.content.copy(budget)?)
+        };
+        chat.push((role_name(message.role), content, message.role == Role::Function && !media.is_empty()));
     }
     if inputs.ai_model.equals_ascii(b"reverse_proxy") && settings.reverse_proxy_ooba_mode {
         let mut system = Vec::new();
         for (role, content, _) in &mut chat {
-            if *role == "system" { system.push(std::mem::replace(content, js::text("", budget)?)); }
+            if let ("system", J::Str(text)) = (*role, content) {
+                system.push(std::mem::replace(text, js::text("", budget)?));
+            }
         }
         if !system.is_empty() {
             let parts: Vec<_> = system.iter().collect();
-            chat.push(("system", js::join(&parts, "\n", budget)?, false));
+            chat.push(("system", J::Str(js::join(&parts, "\n", budget)?), false));
         }
     }
-    if settings.new_oai_handle { chat.retain(|(_, content, kept)| content.len_units() != 0 || *kept); }
+    if settings.new_oai_handle { chat.retain(|(_, content, kept)| *kept || !matches!(content, J::Str(text) if text.len_units() == 0)); }
     let developer = call.model.flags.contains(&LlmFlag::DeveloperRole);
 
     // The fold into alternating roles.
     let mut folded: Vec<Entry> = Vec::new();
-    for (index, (role, content, _)) in chat.iter().enumerate() {
-        let name = if developer && *role == "system" { "developer" } else { *role };
-        if index == 0 {
+    for (role, content, _) in chat {
+        let name = if developer && role == "system" { "developer" } else { role };
+        if folded.is_empty() {
             if name == "user" || name == "system" {
-                folded.push(Entry { role: if name == "user" { "user" } else { "system" }, content: content.copy(budget)? });
+                folded.push(Entry { role: name, content });
             } else {
-                let colon = js::text(":", budget)?;
                 let label = js::text(name, budget)?;
-                folded.push(Entry { role: "system", content: join(&[&label, &colon, content], budget)? });
+                let text = jsprop::to_text(&content, budget)?;
+                folded.push(Entry { role: "system", content: J::Str(js::join(&[&label, &text], ":", budget)?) });
             }
             continue;
         }
-        let newline = js::text("\n", budget)?;
-        if folded.last().is_some_and(|previous| previous.role == name) {
-            let last = folded.last_mut().expect("checked");
-            last.content = join(&[&last.content, &newline, content], budget)?;
+        let last = folded.last_mut().expect("nonempty");
+        if last.role == name || (name == "system" && last.role == "user") {
+            // Only the concatenation arms coerce a content array to a comma-separated string.
+            let separator = if last.role == name { "\n" } else { "\nSystem:" };
+            let previous = jsprop::to_text(&last.content, budget)?;
+            let next = jsprop::to_text(&content, budget)?;
+            last.content = J::Str(js::join(&[&previous, &next], separator, budget)?);
         } else if name == "system" {
-            let label = js::text("System:", budget)?;
-            if folded.last().is_some_and(|previous| previous.role == "user") {
-                let last = folded.last_mut().expect("checked");
-                last.content = join(&[&last.content, &newline, &label, content], budget)?;
-            } else {
-                folded.push(Entry { role: "user", content: join(&[&label, content], budget)? });
-            }
-        } else if name == "function" {
-            folded.push(Entry { role: "user", content: content.copy(budget)? });
+            let text = jsprop::to_text(&content, budget)?;
+            folded.push(Entry { role: "user", content: J::Str(js::concat(&js::text("System:", budget)?, &text, budget)?) });
         } else {
-            folded.push(Entry { role: name, content: content.copy(budget)? });
+            folded.push(Entry { role: if name == "function" { "user" } else { name }, content });
         }
     }
 
     let mut body = js::new_object();
     js::set_str(&mut body, "model", J::Str(inputs.ai_model.copy(budget)?), budget)?;
-    let messages = folded.iter().map(|entry| entry_json(entry, budget)).collect::<Result<Vec<_>, _>>()?;
+    let messages = folded.into_iter().map(|entry| entry_json(entry, budget)).collect::<Result<Vec<_>, _>>()?;
     js::set_str(&mut body, "messages", J::Arr(messages), budget)?;
     js::set_str(&mut body, "safe_prompt", J::Bool(false), budget)?;
     js::set_str(&mut body, "max_tokens", J::Num(inputs.max_tokens), budget)?;

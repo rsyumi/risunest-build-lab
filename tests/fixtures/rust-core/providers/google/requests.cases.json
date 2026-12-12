@@ -508,6 +508,60 @@
       ]
     },
     {
+      "id": "audio-only",
+      "model": "gemini-2.5-pro",
+      "clock": "2026-01-02T03:04:05Z",
+      "db": {
+        "enableCustomFlags": true,
+        "customFlags": [
+          2
+        ]
+      },
+      "messages": [
+        {
+          "role": "user",
+          "content": "Play.",
+          "multimodals": [
+            {
+              "type": "audio",
+              "base64": "data:audio/wav;base64,CCCC"
+            },
+            {
+              "type": "video",
+              "base64": "data:video/mp4;base64,DDDD"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "video-only",
+      "model": "gemini-2.5-pro",
+      "clock": "2026-01-02T03:04:05Z",
+      "db": {
+        "enableCustomFlags": true,
+        "customFlags": [
+          12
+        ]
+      },
+      "messages": [
+        {
+          "role": "user",
+          "content": "Play.",
+          "multimodals": [
+            {
+              "type": "audio",
+              "base64": "data:audio/wav;base64,CCCC"
+            },
+            {
+              "type": "video",
+              "base64": "data:video/mp4;base64,DDDD"
+            }
+          ]
+        }
+      ]
+    },
+    {
       "id": "image-unsupported-model",
       "model": "gemini-2.5-flash-image-preview",
       "clock": "2026-01-02T03:04:05Z",
@@ -677,18 +731,26 @@
         },
         {
           "role": "user",
-          "content": "Hi",
+          "content": "Hi"
+        },
+        {
+          "role": "assistant",
+          "content": "Signed.",
           "multimodals": [
             {
               "type": "signature",
-              "base64": "e30="
+              "base64": "{\"source\":\"gemini-2.5-pro\",\"sourceFormat\":5,\"signatures\":[{\"type\":\"text\",\"content\":\"Signed.\"}]}"
             }
           ]
+        },
+        {
+          "role": "user",
+          "content": "Again"
         }
       ]
     },
     {
-      "id": "signature-with-setting-declines",
+      "id": "stored-signature-throws",
       "model": "gemini-2.5-pro",
       "clock": "2026-01-02T03:04:05Z",
       "db": {
@@ -701,16 +763,79 @@
         },
         {
           "role": "user",
-          "content": "Hi",
+          "content": "Hi"
+        },
+        {
+          "role": "assistant",
+          "content": "Signed.",
+          "multimodals": [
+            {
+              "type": "signature",
+              "base64": "{\"source\":\"gemini-2.5-pro\",\"sourceFormat\":5,\"signatures\":[{\"type\":\"text\",\"content\":\"Signed.\"}]}"
+            }
+          ]
+        },
+        {
+          "role": "user",
+          "content": "Again"
+        }
+      ]
+    },
+    {
+      "id": "encoded-signature",
+      "model": "gemini-2.5-pro",
+      "clock": "2026-01-02T03:04:05Z",
+      "db": {
+        "saveSignatures": true
+      },
+      "messages": [
+        {
+          "role": "user",
+          "content": "Hi"
+        },
+        {
+          "role": "assistant",
+          "content": "Signed.",
+          "multimodals": [
+            {
+              "type": "signature",
+              "base64": "eyJzb3VyY2UiOiJnZW1pbmktMi41LXBybyIsInNvdXJjZUZvcm1hdCI6NSwic2lnbmF0dXJlcyI6W3sidHlwZSI6InRleHQiLCJjb250ZW50IjoiU2lnbmVkLiJ9XX0="
+            }
+          ]
+        },
+        {
+          "role": "user",
+          "content": "Again"
+        }
+      ]
+    },
+    {
+      "id": "encoded-signature-other-model",
+      "model": "gemini-2.5-pro",
+      "clock": "2026-01-02T03:04:05Z",
+      "db": {
+        "saveSignatures": true
+      },
+      "messages": [
+        {
+          "role": "user",
+          "content": "Hi"
+        },
+        {
+          "role": "assistant",
+          "content": "Signed.",
           "multimodals": [
             {
               "type": "signature",
               "base64": "e30="
             }
           ]
+        },
+        {
+          "role": "user",
+          "content": "Again"
         }
-      ],
-      "declines": "signature-multimodal"
+      ]
     },
     {
       "id": "tools-declared",

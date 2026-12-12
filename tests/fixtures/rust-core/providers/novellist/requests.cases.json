@@ -43,6 +43,26 @@
   },
   "cases": [
     {
+      "id": "multimodals-ignored",
+      "model": "novellist",
+      "messages": [
+        {
+          "role": "system",
+          "content": "Be brief."
+        },
+        {
+          "role": "user",
+          "content": "Look.",
+          "multimodals": [
+            {
+              "type": "image",
+              "base64": "data:image/png;base64,AAAA"
+            }
+          ]
+        }
+      ]
+    },
+    {
       "id": "basic",
       "model": "novellist",
       "messages": [

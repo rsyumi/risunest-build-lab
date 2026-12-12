@@ -58,6 +58,7 @@ const model = 'horde:::koboldcpp/Synth-7B'
 function writeRequests() {
     const cases = []
     const add = (id, entry) => cases.push({ id, model, messages: chat, replies: [queued(), finished('ok')], ...entry })
+    add('multimodals-ignored', { messages: [sys('Be brief.'), { ...user('Look.'), multimodals: [{ type: 'image', base64: 'data:image/png;base64,AAAA' }] }] })
     add('basic', {})
     add('multi-turn', { messages: talk })
     add('auto-model', { model: 'horde:::auto' })

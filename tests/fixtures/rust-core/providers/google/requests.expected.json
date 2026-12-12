@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "generator": "benchmarks/rust-core-oracles/providers-google.oracle.test.ts",
-  "fixtureSha256": "a108fb26872a35b1d2f533cdd36e6c826a84a6d611dab88b2b8aff05764bbf29",
+  "fixtureSha256": "3b44fc382135875c086e2a68de84491a7f7f1c43171fc951a72c27fe712bc9ae",
   "tsSourceSha256": {
     "src/ts/process/request/request.ts": "3e1f7e935f2a5ef19f5fcff2a470d3fc28e5a1be051a981f74bb3435a28ccef4",
     "src/ts/process/request/shared.ts": "886da326d52400866db54da16ef203666892d8d5f68eba646bab86d12da640e1",
@@ -1354,6 +1354,100 @@
       }
     },
     {
+      "id": "audio-only",
+      "result": {
+        "model": {
+          "id": "gemini-2.5-pro",
+          "internalID": "gemini-2.5-pro",
+          "format": 5,
+          "flags": [
+            "hasAudioInput"
+          ],
+          "parameters": [
+            "thinking_tokens",
+            "temperature",
+            "top_k",
+            "top_p",
+            "presence_penalty",
+            "frequency_penalty"
+          ],
+          "provider": 2
+        },
+        "preview": {
+          "type": "success",
+          "result": "{\"url\":\"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-pro:generateContent?key=AIza-synthetic_key\",\"body\":{\"contents\":[{\"role\":\"user\",\"parts\":[{\"text\":\"Play.\"},{\"inlineData\":{\"mimeType\":\"audio/wav\",\"data\":\"CCCC\"}}]}],\"generation_config\":{\"maxOutputTokens\":300,\"temperature\":0.8,\"topP\":0.9,\"topK\":40,\"presencePenalty\":0.3,\"frequencyPenalty\":0.2},\"safetySettings\":[{\"category\":\"HARM_CATEGORY_SEXUALLY_EXPLICIT\",\"threshold\":\"BLOCK_NONE\"},{\"category\":\"HARM_CATEGORY_HATE_SPEECH\",\"threshold\":\"BLOCK_NONE\"},{\"category\":\"HARM_CATEGORY_HARASSMENT\",\"threshold\":\"BLOCK_NONE\"},{\"category\":\"HARM_CATEGORY_DANGEROUS_CONTENT\",\"threshold\":\"BLOCK_NONE\"},{\"category\":\"HARM_CATEGORY_CIVIC_INTEGRITY\",\"threshold\":\"BLOCK_NONE\"}]},\"headers\":{\"Content-Type\":\"application/json\"}}"
+        },
+        "previewRequests": [],
+        "requests": [
+          {
+            "url": "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-pro:generateContent?key=AIza-synthetic_key",
+            "method": "POST",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ]
+            ],
+            "body": "{\"contents\":[{\"role\":\"user\",\"parts\":[{\"text\":\"Play.\"},{\"inlineData\":{\"mimeType\":\"audio/wav\",\"data\":\"CCCC\"}}]}],\"generation_config\":{\"maxOutputTokens\":300,\"temperature\":0.8,\"topP\":0.9,\"topK\":40,\"presencePenalty\":0.3,\"frequencyPenalty\":0.2},\"safetySettings\":[{\"category\":\"HARM_CATEGORY_SEXUALLY_EXPLICIT\",\"threshold\":\"BLOCK_NONE\"},{\"category\":\"HARM_CATEGORY_HATE_SPEECH\",\"threshold\":\"BLOCK_NONE\"},{\"category\":\"HARM_CATEGORY_HARASSMENT\",\"threshold\":\"BLOCK_NONE\"},{\"category\":\"HARM_CATEGORY_DANGEROUS_CONTENT\",\"threshold\":\"BLOCK_NONE\"},{\"category\":\"HARM_CATEGORY_CIVIC_INTEGRITY\",\"threshold\":\"BLOCK_NONE\"}]}"
+          }
+        ],
+        "cache": {
+          "token": "ya29.cached-synthetic",
+          "expires": 1767326645000
+        },
+        "outcome": {
+          "type": "success"
+        }
+      }
+    },
+    {
+      "id": "video-only",
+      "result": {
+        "model": {
+          "id": "gemini-2.5-pro",
+          "internalID": "gemini-2.5-pro",
+          "format": 5,
+          "flags": [
+            "hasVideoInput"
+          ],
+          "parameters": [
+            "thinking_tokens",
+            "temperature",
+            "top_k",
+            "top_p",
+            "presence_penalty",
+            "frequency_penalty"
+          ],
+          "provider": 2
+        },
+        "preview": {
+          "type": "success",
+          "result": "{\"url\":\"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-pro:generateContent?key=AIza-synthetic_key\",\"body\":{\"contents\":[{\"role\":\"user\",\"parts\":[{\"text\":\"Play.\"},{\"inlineData\":{\"mimeType\":\"video/mp4\",\"data\":\"DDDD\"}}]}],\"generation_config\":{\"maxOutputTokens\":300,\"temperature\":0.8,\"topP\":0.9,\"topK\":40,\"presencePenalty\":0.3,\"frequencyPenalty\":0.2},\"safetySettings\":[{\"category\":\"HARM_CATEGORY_SEXUALLY_EXPLICIT\",\"threshold\":\"BLOCK_NONE\"},{\"category\":\"HARM_CATEGORY_HATE_SPEECH\",\"threshold\":\"BLOCK_NONE\"},{\"category\":\"HARM_CATEGORY_HARASSMENT\",\"threshold\":\"BLOCK_NONE\"},{\"category\":\"HARM_CATEGORY_DANGEROUS_CONTENT\",\"threshold\":\"BLOCK_NONE\"},{\"category\":\"HARM_CATEGORY_CIVIC_INTEGRITY\",\"threshold\":\"BLOCK_NONE\"}]},\"headers\":{\"Content-Type\":\"application/json\"}}"
+        },
+        "previewRequests": [],
+        "requests": [
+          {
+            "url": "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-pro:generateContent?key=AIza-synthetic_key",
+            "method": "POST",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ]
+            ],
+            "body": "{\"contents\":[{\"role\":\"user\",\"parts\":[{\"text\":\"Play.\"},{\"inlineData\":{\"mimeType\":\"video/mp4\",\"data\":\"DDDD\"}}]}],\"generation_config\":{\"maxOutputTokens\":300,\"temperature\":0.8,\"topP\":0.9,\"topK\":40,\"presencePenalty\":0.3,\"frequencyPenalty\":0.2},\"safetySettings\":[{\"category\":\"HARM_CATEGORY_SEXUALLY_EXPLICIT\",\"threshold\":\"BLOCK_NONE\"},{\"category\":\"HARM_CATEGORY_HATE_SPEECH\",\"threshold\":\"BLOCK_NONE\"},{\"category\":\"HARM_CATEGORY_HARASSMENT\",\"threshold\":\"BLOCK_NONE\"},{\"category\":\"HARM_CATEGORY_DANGEROUS_CONTENT\",\"threshold\":\"BLOCK_NONE\"},{\"category\":\"HARM_CATEGORY_CIVIC_INTEGRITY\",\"threshold\":\"BLOCK_NONE\"}]}"
+          }
+        ],
+        "cache": {
+          "token": "ya29.cached-synthetic",
+          "expires": 1767326645000
+        },
+        "outcome": {
+          "type": "success"
+        }
+      }
+    },
+    {
       "id": "image-unsupported-model",
       "result": {
         "model": {
@@ -1752,7 +1846,7 @@
         },
         "preview": {
           "type": "success",
-          "result": "{\"url\":\"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-pro:generateContent?key=AIza-synthetic_key\",\"body\":{\"contents\":[{\"role\":\"user\",\"parts\":[{\"text\":\"Hi\"}]}],\"generation_config\":{\"maxOutputTokens\":300,\"temperature\":0.8,\"topP\":0.9,\"topK\":40,\"presencePenalty\":0.3,\"frequencyPenalty\":0.2,\"thinkingConfig\":{\"thinkingBudget\":1024,\"includeThoughts\":true}},\"safetySettings\":[{\"category\":\"HARM_CATEGORY_SEXUALLY_EXPLICIT\",\"threshold\":\"BLOCK_NONE\"},{\"category\":\"HARM_CATEGORY_HATE_SPEECH\",\"threshold\":\"BLOCK_NONE\"},{\"category\":\"HARM_CATEGORY_HARASSMENT\",\"threshold\":\"BLOCK_NONE\"},{\"category\":\"HARM_CATEGORY_DANGEROUS_CONTENT\",\"threshold\":\"BLOCK_NONE\"},{\"category\":\"HARM_CATEGORY_CIVIC_INTEGRITY\",\"threshold\":\"BLOCK_NONE\"}],\"systemInstruction\":{\"parts\":[{\"text\":\"Be brief.\"}]}},\"headers\":{\"Content-Type\":\"application/json\"}}"
+          "result": "{\"url\":\"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-pro:generateContent?key=AIza-synthetic_key\",\"body\":{\"contents\":[{\"role\":\"user\",\"parts\":[{\"text\":\"Hi\"}]},{\"role\":\"model\",\"parts\":[{\"text\":\"Signed.\"}]},{\"role\":\"user\",\"parts\":[{\"text\":\"Again\"}]}],\"generation_config\":{\"maxOutputTokens\":300,\"temperature\":0.8,\"topP\":0.9,\"topK\":40,\"presencePenalty\":0.3,\"frequencyPenalty\":0.2,\"thinkingConfig\":{\"thinkingBudget\":1024,\"includeThoughts\":true}},\"safetySettings\":[{\"category\":\"HARM_CATEGORY_SEXUALLY_EXPLICIT\",\"threshold\":\"BLOCK_NONE\"},{\"category\":\"HARM_CATEGORY_HATE_SPEECH\",\"threshold\":\"BLOCK_NONE\"},{\"category\":\"HARM_CATEGORY_HARASSMENT\",\"threshold\":\"BLOCK_NONE\"},{\"category\":\"HARM_CATEGORY_DANGEROUS_CONTENT\",\"threshold\":\"BLOCK_NONE\"},{\"category\":\"HARM_CATEGORY_CIVIC_INTEGRITY\",\"threshold\":\"BLOCK_NONE\"}],\"systemInstruction\":{\"parts\":[{\"text\":\"Be brief.\"}]}},\"headers\":{\"Content-Type\":\"application/json\"}}"
         },
         "previewRequests": [],
         "requests": [
@@ -1765,7 +1859,7 @@
                 "application/json"
               ]
             ],
-            "body": "{\"contents\":[{\"role\":\"user\",\"parts\":[{\"text\":\"Hi\"}]}],\"generation_config\":{\"maxOutputTokens\":300,\"temperature\":0.8,\"topP\":0.9,\"topK\":40,\"presencePenalty\":0.3,\"frequencyPenalty\":0.2,\"thinkingConfig\":{\"thinkingBudget\":1024,\"includeThoughts\":true}},\"safetySettings\":[{\"category\":\"HARM_CATEGORY_SEXUALLY_EXPLICIT\",\"threshold\":\"BLOCK_NONE\"},{\"category\":\"HARM_CATEGORY_HATE_SPEECH\",\"threshold\":\"BLOCK_NONE\"},{\"category\":\"HARM_CATEGORY_HARASSMENT\",\"threshold\":\"BLOCK_NONE\"},{\"category\":\"HARM_CATEGORY_DANGEROUS_CONTENT\",\"threshold\":\"BLOCK_NONE\"},{\"category\":\"HARM_CATEGORY_CIVIC_INTEGRITY\",\"threshold\":\"BLOCK_NONE\"}],\"systemInstruction\":{\"parts\":[{\"text\":\"Be brief.\"}]}}"
+            "body": "{\"contents\":[{\"role\":\"user\",\"parts\":[{\"text\":\"Hi\"}]},{\"role\":\"model\",\"parts\":[{\"text\":\"Signed.\"}]},{\"role\":\"user\",\"parts\":[{\"text\":\"Again\"}]}],\"generation_config\":{\"maxOutputTokens\":300,\"temperature\":0.8,\"topP\":0.9,\"topK\":40,\"presencePenalty\":0.3,\"frequencyPenalty\":0.2,\"thinkingConfig\":{\"thinkingBudget\":1024,\"includeThoughts\":true}},\"safetySettings\":[{\"category\":\"HARM_CATEGORY_SEXUALLY_EXPLICIT\",\"threshold\":\"BLOCK_NONE\"},{\"category\":\"HARM_CATEGORY_HATE_SPEECH\",\"threshold\":\"BLOCK_NONE\"},{\"category\":\"HARM_CATEGORY_HARASSMENT\",\"threshold\":\"BLOCK_NONE\"},{\"category\":\"HARM_CATEGORY_DANGEROUS_CONTENT\",\"threshold\":\"BLOCK_NONE\"},{\"category\":\"HARM_CATEGORY_CIVIC_INTEGRITY\",\"threshold\":\"BLOCK_NONE\"}],\"systemInstruction\":{\"parts\":[{\"text\":\"Be brief.\"}]}}"
           }
         ],
         "cache": {
@@ -1778,7 +1872,50 @@
       }
     },
     {
-      "id": "signature-with-setting-declines",
+      "id": "stored-signature-throws",
+      "result": {
+        "model": {
+          "id": "gemini-2.5-pro",
+          "internalID": "gemini-2.5-pro",
+          "format": 5,
+          "flags": [
+            "hasImageInput",
+            "poolSupported",
+            "hasAudioInput",
+            "hasVideoInput",
+            "hasStreaming",
+            "requiresAlternateRole",
+            "geminiThinking",
+            "hasFirstSystemPrompt"
+          ],
+          "parameters": [
+            "thinking_tokens",
+            "temperature",
+            "top_k",
+            "top_p",
+            "presence_penalty",
+            "frequency_penalty"
+          ],
+          "provider": 2
+        },
+        "preview": {
+          "type": "thrown",
+          "error": "SyntaxError: Unexpected token '�', \"���q�\u001e�)��\"... is not valid JSON"
+        },
+        "previewRequests": [],
+        "requests": [],
+        "cache": {
+          "token": "ya29.cached-synthetic",
+          "expires": 1767326645000
+        },
+        "outcome": {
+          "type": "thrown",
+          "error": "SyntaxError: Unexpected token '�', \"���q�\u001e�)��\"... is not valid JSON"
+        }
+      }
+    },
+    {
+      "id": "encoded-signature",
       "result": {
         "model": {
           "id": "gemini-2.5-pro",
@@ -1806,7 +1943,7 @@
         },
         "preview": {
           "type": "success",
-          "result": "{\"url\":\"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-pro:generateContent?key=AIza-synthetic_key\",\"body\":{\"contents\":[{\"role\":\"user\",\"parts\":[{\"text\":\"Hi\"}]}],\"generation_config\":{\"maxOutputTokens\":300,\"temperature\":0.8,\"topP\":0.9,\"topK\":40,\"presencePenalty\":0.3,\"frequencyPenalty\":0.2,\"thinkingConfig\":{\"thinkingBudget\":1024,\"includeThoughts\":true}},\"safetySettings\":[{\"category\":\"HARM_CATEGORY_SEXUALLY_EXPLICIT\",\"threshold\":\"BLOCK_NONE\"},{\"category\":\"HARM_CATEGORY_HATE_SPEECH\",\"threshold\":\"BLOCK_NONE\"},{\"category\":\"HARM_CATEGORY_HARASSMENT\",\"threshold\":\"BLOCK_NONE\"},{\"category\":\"HARM_CATEGORY_DANGEROUS_CONTENT\",\"threshold\":\"BLOCK_NONE\"},{\"category\":\"HARM_CATEGORY_CIVIC_INTEGRITY\",\"threshold\":\"BLOCK_NONE\"}],\"systemInstruction\":{\"parts\":[{\"text\":\"Be brief.\"}]}},\"headers\":{\"Content-Type\":\"application/json\"}}"
+          "result": "{\"url\":\"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-pro:generateContent?key=AIza-synthetic_key\",\"body\":{\"contents\":[{\"role\":\"user\",\"parts\":[{\"text\":\"Hi\"}]},{\"role\":\"model\",\"parts\":[{\"text\":\"Signed.\"},{\"thought\":true,\"thoughtSignature\":\"Signed.\"}]},{\"role\":\"user\",\"parts\":[{\"text\":\"Again\"}]}],\"generation_config\":{\"maxOutputTokens\":300,\"temperature\":0.8,\"topP\":0.9,\"topK\":40,\"presencePenalty\":0.3,\"frequencyPenalty\":0.2,\"thinkingConfig\":{\"thinkingBudget\":1024,\"includeThoughts\":true}},\"safetySettings\":[{\"category\":\"HARM_CATEGORY_SEXUALLY_EXPLICIT\",\"threshold\":\"BLOCK_NONE\"},{\"category\":\"HARM_CATEGORY_HATE_SPEECH\",\"threshold\":\"BLOCK_NONE\"},{\"category\":\"HARM_CATEGORY_HARASSMENT\",\"threshold\":\"BLOCK_NONE\"},{\"category\":\"HARM_CATEGORY_DANGEROUS_CONTENT\",\"threshold\":\"BLOCK_NONE\"},{\"category\":\"HARM_CATEGORY_CIVIC_INTEGRITY\",\"threshold\":\"BLOCK_NONE\"}]},\"headers\":{\"Content-Type\":\"application/json\"}}"
         },
         "previewRequests": [],
         "requests": [
@@ -1819,7 +1956,61 @@
                 "application/json"
               ]
             ],
-            "body": "{\"contents\":[{\"role\":\"user\",\"parts\":[{\"text\":\"Hi\"}]}],\"generation_config\":{\"maxOutputTokens\":300,\"temperature\":0.8,\"topP\":0.9,\"topK\":40,\"presencePenalty\":0.3,\"frequencyPenalty\":0.2,\"thinkingConfig\":{\"thinkingBudget\":1024,\"includeThoughts\":true}},\"safetySettings\":[{\"category\":\"HARM_CATEGORY_SEXUALLY_EXPLICIT\",\"threshold\":\"BLOCK_NONE\"},{\"category\":\"HARM_CATEGORY_HATE_SPEECH\",\"threshold\":\"BLOCK_NONE\"},{\"category\":\"HARM_CATEGORY_HARASSMENT\",\"threshold\":\"BLOCK_NONE\"},{\"category\":\"HARM_CATEGORY_DANGEROUS_CONTENT\",\"threshold\":\"BLOCK_NONE\"},{\"category\":\"HARM_CATEGORY_CIVIC_INTEGRITY\",\"threshold\":\"BLOCK_NONE\"}],\"systemInstruction\":{\"parts\":[{\"text\":\"Be brief.\"}]}}"
+            "body": "{\"contents\":[{\"role\":\"user\",\"parts\":[{\"text\":\"Hi\"}]},{\"role\":\"model\",\"parts\":[{\"text\":\"Signed.\"},{\"thought\":true,\"thoughtSignature\":\"Signed.\"}]},{\"role\":\"user\",\"parts\":[{\"text\":\"Again\"}]}],\"generation_config\":{\"maxOutputTokens\":300,\"temperature\":0.8,\"topP\":0.9,\"topK\":40,\"presencePenalty\":0.3,\"frequencyPenalty\":0.2,\"thinkingConfig\":{\"thinkingBudget\":1024,\"includeThoughts\":true}},\"safetySettings\":[{\"category\":\"HARM_CATEGORY_SEXUALLY_EXPLICIT\",\"threshold\":\"BLOCK_NONE\"},{\"category\":\"HARM_CATEGORY_HATE_SPEECH\",\"threshold\":\"BLOCK_NONE\"},{\"category\":\"HARM_CATEGORY_HARASSMENT\",\"threshold\":\"BLOCK_NONE\"},{\"category\":\"HARM_CATEGORY_DANGEROUS_CONTENT\",\"threshold\":\"BLOCK_NONE\"},{\"category\":\"HARM_CATEGORY_CIVIC_INTEGRITY\",\"threshold\":\"BLOCK_NONE\"}]}"
+          }
+        ],
+        "cache": {
+          "token": "ya29.cached-synthetic",
+          "expires": 1767326645000
+        },
+        "outcome": {
+          "type": "success"
+        }
+      }
+    },
+    {
+      "id": "encoded-signature-other-model",
+      "result": {
+        "model": {
+          "id": "gemini-2.5-pro",
+          "internalID": "gemini-2.5-pro",
+          "format": 5,
+          "flags": [
+            "hasImageInput",
+            "poolSupported",
+            "hasAudioInput",
+            "hasVideoInput",
+            "hasStreaming",
+            "requiresAlternateRole",
+            "geminiThinking",
+            "hasFirstSystemPrompt"
+          ],
+          "parameters": [
+            "thinking_tokens",
+            "temperature",
+            "top_k",
+            "top_p",
+            "presence_penalty",
+            "frequency_penalty"
+          ],
+          "provider": 2
+        },
+        "preview": {
+          "type": "success",
+          "result": "{\"url\":\"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-pro:generateContent?key=AIza-synthetic_key\",\"body\":{\"contents\":[{\"role\":\"user\",\"parts\":[{\"text\":\"Hi\"}]},{\"role\":\"model\",\"parts\":[{\"text\":\"Signed.\"}]},{\"role\":\"user\",\"parts\":[{\"text\":\"Again\"}]}],\"generation_config\":{\"maxOutputTokens\":300,\"temperature\":0.8,\"topP\":0.9,\"topK\":40,\"presencePenalty\":0.3,\"frequencyPenalty\":0.2,\"thinkingConfig\":{\"thinkingBudget\":1024,\"includeThoughts\":true}},\"safetySettings\":[{\"category\":\"HARM_CATEGORY_SEXUALLY_EXPLICIT\",\"threshold\":\"BLOCK_NONE\"},{\"category\":\"HARM_CATEGORY_HATE_SPEECH\",\"threshold\":\"BLOCK_NONE\"},{\"category\":\"HARM_CATEGORY_HARASSMENT\",\"threshold\":\"BLOCK_NONE\"},{\"category\":\"HARM_CATEGORY_DANGEROUS_CONTENT\",\"threshold\":\"BLOCK_NONE\"},{\"category\":\"HARM_CATEGORY_CIVIC_INTEGRITY\",\"threshold\":\"BLOCK_NONE\"}]},\"headers\":{\"Content-Type\":\"application/json\"}}"
+        },
+        "previewRequests": [],
+        "requests": [
+          {
+            "url": "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-pro:generateContent?key=AIza-synthetic_key",
+            "method": "POST",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ]
+            ],
+            "body": "{\"contents\":[{\"role\":\"user\",\"parts\":[{\"text\":\"Hi\"}]},{\"role\":\"model\",\"parts\":[{\"text\":\"Signed.\"}]},{\"role\":\"user\",\"parts\":[{\"text\":\"Again\"}]}],\"generation_config\":{\"maxOutputTokens\":300,\"temperature\":0.8,\"topP\":0.9,\"topK\":40,\"presencePenalty\":0.3,\"frequencyPenalty\":0.2,\"thinkingConfig\":{\"thinkingBudget\":1024,\"includeThoughts\":true}},\"safetySettings\":[{\"category\":\"HARM_CATEGORY_SEXUALLY_EXPLICIT\",\"threshold\":\"BLOCK_NONE\"},{\"category\":\"HARM_CATEGORY_HATE_SPEECH\",\"threshold\":\"BLOCK_NONE\"},{\"category\":\"HARM_CATEGORY_HARASSMENT\",\"threshold\":\"BLOCK_NONE\"},{\"category\":\"HARM_CATEGORY_DANGEROUS_CONTENT\",\"threshold\":\"BLOCK_NONE\"},{\"category\":\"HARM_CATEGORY_CIVIC_INTEGRITY\",\"threshold\":\"BLOCK_NONE\"}]}"
           }
         ],
         "cache": {

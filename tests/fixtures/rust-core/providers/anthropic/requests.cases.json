@@ -758,6 +758,37 @@
       ]
     },
     {
+      "id": "merged-assistant-image-cache",
+      "model": "claude-opus-4-6",
+      "messages": [
+        {
+          "role": "user",
+          "content": "Hi"
+        },
+        {
+          "role": "assistant",
+          "content": "First.",
+          "multimodals": [
+            {
+              "type": "image",
+              "base64": "data:image/png;base64,AAAA"
+            }
+          ]
+        },
+        {
+          "role": "assistant",
+          "content": "Second.",
+          "multimodals": [
+            {
+              "type": "image",
+              "base64": "data:image/jpeg;base64,BBBB"
+            }
+          ],
+          "cachePoint": true
+        }
+      ]
+    },
+    {
       "id": "image-without-comma",
       "model": "claude-opus-4-6",
       "messages": [

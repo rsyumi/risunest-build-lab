@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "generator": "benchmarks/rust-core-oracles/providers-novellist.oracle.test.ts",
-  "fixtureSha256": "db0dfdb0dbdea54389560e325472c37b18e9b66995a61e671231e10f280b405e",
+  "fixtureSha256": "fa783b5297966b433738a980c3f2b7fb623977adf7dcf75e3c0f3ff8e4e8c7f7",
   "tsSourceSha256": {
     "src/ts/process/request/request.ts": "3e1f7e935f2a5ef19f5fcff2a470d3fc28e5a1be051a981f74bb3435a28ccef4",
     "src/ts/process/request/shared.ts": "886da326d52400866db54da16ef203666892d8d5f68eba646bab86d12da640e1",
@@ -15,6 +15,53 @@
   "unicode": "16.0",
   "vitest": "4.1.11",
   "cases": [
+    {
+      "id": "multimodals-ignored",
+      "result": {
+        "names": {
+          "char": "Aria",
+          "user": "Mina"
+        },
+        "model": {
+          "id": "novellist",
+          "internalID": "novellist",
+          "format": 7,
+          "flags": [],
+          "parameters": [],
+          "endpoint": null
+        },
+        "preview": {
+          "type": "success",
+          "result": "{\"url\":\"https://api.tringpt.com//api\",\"body\":{\"text\":\"system: Be brief.\\n\\nLook.NaN\",\"length\":300,\"temperature\":0.8,\"top_p\":0.7,\"top_k\":140,\"rep_pen\":1.0625,\"top_a\":0.08,\"rep_pen_slope\":1.7,\"rep_pen_range\":1024,\"typical_p\":1,\"badwords\":\"\",\"model\":\"supertrin\",\"stoptokens\":\"「\"},\"headers\":{\"Authorization\":\"Bearer sk-synthetic-novellist\",\"Content-Type\":\"application/json\"}}"
+        },
+        "requests": [
+          {
+            "url": "https://api.tringpt.com//api",
+            "method": "POST",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ],
+              [
+                "Authorization",
+                "Bearer sk-synthetic-novellist"
+              ]
+            ],
+            "body": "{\"text\":\"system: Be brief.\\n\\nLook.NaN\",\"length\":300,\"temperature\":0.8,\"top_p\":0.7,\"top_k\":140,\"rep_pen\":1.0625,\"top_a\":0.08,\"rep_pen_slope\":1.7,\"rep_pen_range\":1024,\"typical_p\":1,\"badwords\":\"\",\"model\":\"supertrin\",\"stoptokens\":\"「\"}"
+          }
+        ],
+        "outcome": {
+          "type": "multiline",
+          "result": [
+            [
+              "char",
+              "「ok」"
+            ]
+          ]
+        }
+      }
+    },
     {
       "id": "basic",
       "result": {

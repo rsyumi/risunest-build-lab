@@ -1942,7 +1942,7 @@ fn lua_request_multimodals_count_as_the_recorded_send_counted_them() {
             let kind = match entry.kind {
                 MultimodalKind::Image => "image", MultimodalKind::Video => "video", MultimodalKind::Audio => "audio", MultimodalKind::Signature => "signature",
             };
-            let MultimodalData::Inline(data) = &entry.data else { panic!("an asset entry") };
+            let MultimodalData::Inline(data) = &entry.data;
             json!([kind, data.as_unicode(), entry.width.map_or(Value::Null, |width| json!(width)), entry.height.map_or(Value::Null, |height| json!(height))])
         }).collect::<Vec<_>>());
         json!([role, message.content.as_unicode(), entries])

@@ -10,9 +10,9 @@ use crate::common::schema::simplify_schema;
 use crate::common::settings::SamplingSettings;
 use crate::common::tools::{tool_call_matches, DecodedToolCall, ToolResponsePart};
 use crate::common::{wire, BuildError};
-use risunest_ir::chat::{Multimodal, MultimodalData, MultimodalKind, Role};
+use risunest_ir::chat::{MultimodalData, MultimodalKind, Role};
 use risunest_ir::provider::{LlmFlag, LlmFormat, ProviderCall, ResponseKind};
-use risunest_ir::{Budget, Error, Text};
+use risunest_ir::{json, Budget, Error, Text, Value};
 use risunest_url::Url;
 
 /// What `requestGoogleCloudVertex` takes from `arg` besides the [`ProviderCall`].
@@ -66,6 +66,34 @@ fn inline_part(data: &Text, budget: &Budget) -> Result<J, Error> {
     let mut part = js::new_object();
     js::set_str(&mut part, "inlineData", inline, budget)?;
     Ok(part)
+}
+
+// History carries JSON text, but Google decodes this field as base64 before parsing it.
+// A request hook can supply an encoded signature that does parse.
+fn signature_part(data: &Text, internal_id: &Text, id: &Text, budget: &Budget) -> Result<Option<J>, BuildError> {
+    let invalid = || thrown("Invalid Gemini signature JSON after base64 decoding", budget);
+    budget.work(data.len_units())?;
+    let encoded = data.units().take_while(|unit| *unit != 61).filter_map(|unit| match u8::try_from(unit).ok()? {
+        b'-' => Some(b'+'),
+        b'_' => Some(b'/'),
+        byte if byte.is_ascii_alphanumeric() || matches!(byte, b'+' | b'/') => Some(byte),
+        _ => None,
+    }).collect();
+    let bytes = super::token::decode_base64(encoded).ok_or_else(invalid)?;
+    let signature = match json::parse_json(&String::from_utf8_lossy(&bytes), budget) {
+        Err(Error::Syntax { .. }) | Ok(Value::Null) => return Err(invalid()),
+        other => other?,
+    };
+    let Some(Value::Text(source)) = signature.get(b"source", budget)? else { return Ok(None) };
+    if !source.equals(internal_id) && !source.equals(id) { return Ok(None); }
+    let first = signature.get(b"signatures", budget)?.and_then(Value::array).and_then(|items| items.first())
+        .filter(|item| !matches!(item, Value::Null)).ok_or_else(|| thrown("Missing Gemini signature entry", budget))?;
+    let mut part = js::new_object();
+    js::set_str(&mut part, "thought", J::Bool(true), budget)?;
+    if let Some(content) = first.get(b"content", budget)? {
+        js::set_str(&mut part, "thoughtSignature", js::from_value(content, budget)?, budget)?;
+    }
+    Ok(Some(part))
 }
 
 fn has(flags: &[LlmFlag], flag: LlmFlag) -> bool { flags.contains(&flag) }
@@ -148,8 +176,11 @@ pub fn build_request(
                     MultimodalKind::Video => has(flags, LlmFlag::HasVideoInput),
                     MultimodalKind::Signature => false,
                 };
-                if allowed { parts.push(inline_part(inline_data(modal)?, budget)?); }
-                if modal.kind == MultimodalKind::Signature && settings.save_signatures { return Err(BuildError::Unsupported("signature-multimodal")); }
+                let MultimodalData::Inline(data) = &modal.data;
+                if allowed { parts.push(inline_part(data, budget)?); }
+                if modal.kind == MultimodalKind::Signature && settings.save_signatures {
+                    if let Some(part) = signature_part(data, internal_id, &call.model.id, budget)? { parts.push(part); }
+                }
             }
             chats.push(Chat { role: Some(model_role), parts });
         } else if message.role == Role::System {
@@ -385,8 +416,4 @@ pub fn build_request(
     let kind = if stream { ResponseKind::Sse } else { ResponseKind::Buffered };
     let (spec, fetch_error) = wire_spec(&url, wire_headers(&headers, ResponseKind::Sse)?, bytes, kind, budget)?;
     Ok(BuiltRequest { spec, raw_url: url, fetch_error, body, headers })
-}
-
-fn inline_data(modal: &Multimodal) -> Result<&Text, BuildError> {
-    match &modal.data { MultimodalData::Inline(data) => Ok(data), MultimodalData::Asset(_) => Err(BuildError::Unsupported("multimodal-asset-reference")) }
 }

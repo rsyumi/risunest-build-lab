@@ -527,8 +527,11 @@
       ]
     },
     {
-      "id": "image-on-user-declines",
+      "id": "image-on-user",
       "model": "mistral-large-latest",
+      "db": {
+        "gptVisionQuality": "high"
+      },
       "messages": [
         {
           "role": "system",
@@ -544,8 +547,72 @@
             }
           ]
         }
-      ],
-      "declines": "multimodal-user-message"
+      ]
+    },
+    {
+      "id": "image-first",
+      "model": "mistral-large-latest",
+      "db": {
+        "gptVisionQuality": "low"
+      },
+      "messages": [
+        {
+          "role": "user",
+          "content": "",
+          "multimodals": [
+            {
+              "type": "image",
+              "base64": "data:image/png;base64,AAAA"
+            },
+            {
+              "type": "audio",
+              "base64": "data:audio/wav;base64,CCCC"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "image-new-chat-reset",
+      "model": "mistral-large-latest",
+      "messages": [
+        {
+          "role": "user",
+          "content": "Look",
+          "memo": "NewChatExample",
+          "multimodals": [
+            {
+              "type": "image",
+              "base64": "data:image/png;base64,AAAA"
+            }
+          ]
+        },
+        {
+          "role": "user",
+          "content": "Hi"
+        }
+      ]
+    },
+    {
+      "id": "image-new-chat-kept",
+      "model": "mistral-large-latest",
+      "db": {
+        "newOAIHandle": false,
+        "gptVisionQuality": "auto"
+      },
+      "messages": [
+        {
+          "role": "user",
+          "content": "Look",
+          "memo": "NewChatExample",
+          "multimodals": [
+            {
+              "type": "image",
+              "base64": "data:image/png;base64,AAAA"
+            }
+          ]
+        }
+      ]
     },
     {
       "id": "tool-call-marker-decoded",
@@ -1638,6 +1705,152 @@
         {
           "role": "user",
           "content": "Hello"
+        }
+      ]
+    },
+    {
+      "id": "image-then-user",
+      "model": "xcustom:::one",
+      "customModels": [
+        {
+          "id": "xcustom:::one",
+          "name": "One",
+          "internalId": "my-model",
+          "url": "https://llm.example.test/v1/chat",
+          "key": "sk-synthetic-custom",
+          "format": 4,
+          "flags": [
+            6
+          ],
+          "tokenizer": 0,
+          "params": ""
+        }
+      ],
+      "messages": [
+        {
+          "role": "user",
+          "content": "Look",
+          "multimodals": [
+            {
+              "type": "image",
+              "base64": "data:image/png;base64,AAAA"
+            }
+          ]
+        },
+        {
+          "role": "user",
+          "content": "Again"
+        }
+      ]
+    },
+    {
+      "id": "image-then-system",
+      "model": "xcustom:::one",
+      "customModels": [
+        {
+          "id": "xcustom:::one",
+          "name": "One",
+          "internalId": "my-model",
+          "url": "https://llm.example.test/v1/chat",
+          "key": "sk-synthetic-custom",
+          "format": 4,
+          "flags": [
+            6
+          ],
+          "tokenizer": 0,
+          "params": ""
+        }
+      ],
+      "messages": [
+        {
+          "role": "user",
+          "content": "Look",
+          "multimodals": [
+            {
+              "type": "image",
+              "base64": "data:image/png;base64,AAAA"
+            }
+          ]
+        },
+        {
+          "role": "system",
+          "content": "Reminder"
+        }
+      ]
+    },
+    {
+      "id": "user-then-image",
+      "model": "xcustom:::one",
+      "customModels": [
+        {
+          "id": "xcustom:::one",
+          "name": "One",
+          "internalId": "my-model",
+          "url": "https://llm.example.test/v1/chat",
+          "key": "sk-synthetic-custom",
+          "format": 4,
+          "flags": [
+            6
+          ],
+          "tokenizer": 0,
+          "params": ""
+        }
+      ],
+      "messages": [
+        {
+          "role": "user",
+          "content": "First"
+        },
+        {
+          "role": "user",
+          "content": "Look",
+          "multimodals": [
+            {
+              "type": "image",
+              "base64": "data:image/png;base64,AAAA"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "image-then-image",
+      "model": "xcustom:::one",
+      "customModels": [
+        {
+          "id": "xcustom:::one",
+          "name": "One",
+          "internalId": "my-model",
+          "url": "https://llm.example.test/v1/chat",
+          "key": "sk-synthetic-custom",
+          "format": 4,
+          "flags": [
+            6
+          ],
+          "tokenizer": 0,
+          "params": ""
+        }
+      ],
+      "messages": [
+        {
+          "role": "user",
+          "content": "Look",
+          "multimodals": [
+            {
+              "type": "image",
+              "base64": "data:image/png;base64,AAAA"
+            }
+          ]
+        },
+        {
+          "role": "user",
+          "content": "Look",
+          "multimodals": [
+            {
+              "type": "image",
+              "base64": "data:image/png;base64,AAAA"
+            }
+          ]
         }
       ]
     },

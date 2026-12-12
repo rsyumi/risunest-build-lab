@@ -775,7 +775,7 @@ impl Request {
         let plan = resolve(mode, self.options, &snapshot, &db, snapshot.host.as_ref(), user_agent)?;
         let mut messages = Vec::new();
         for raw in self.messages {
-            if !array(&raw["multimodals"]).is_empty() { return Err(unsupported("multimodal-asset-reference")); }
+            if !array(&raw["multimodals"]).is_empty() { return Err(unsupported("requestBuild")); }
             let value = prepare::ir_value(&raw, 0, &budget).map_err(budget_refusal)?;
             messages.push(PromptMessage::from_value(value, &budget).map_err(|_| unsupported("requestBuild"))?);
         }

@@ -185,6 +185,7 @@ function writeRequests() {
   add('deepseek-v4-thinking-disabled', { model: 'deepseek-v4-pro', messages: [sys('A'), user('hi')] })
   add('deepseek-reasoner-no-parameters', { model: 'deepseek-reasoner', messages: [sys('A'), user('hi')] })
   add('deepinfra-model', { model: 'deepinfra_deepseek-ai/DeepSeek-V3', messages: [sys('A'), user('hi'), bot('x')] })
+  add('deepinfra-image', { model: 'deepinfra_deepseek-ai/DeepSeek-V3', messages: [{ ...user('Look.'), multimodals: [image('data:image/png;base64,AAAA')] }] })
   add('deepseek-missing-key-identifier', { model: 'deepseek-chat', db: { OaiCompAPIKeys: {} }, messages: [sys('A'), user('hi')] })
 
   // OpenRouter.

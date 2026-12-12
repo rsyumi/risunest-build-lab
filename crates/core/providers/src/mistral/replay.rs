@@ -48,7 +48,10 @@ fn prepare(fixture: &Jv, entry: &Jv, model: &Jv, b: &Budget) -> Result<Prepared,
     let db = Db::new(fixture, entry);
     let ai_model = entry.need("model").text(b);
     let custom_models: Vec<Jv> = entry.get("customModels").map(|items| items.list().to_vec()).unwrap_or_default();
-    let settings = MistralSettings { mistral_key: db.text("mistralKey", b), new_oai_handle: db.flag("newOAIHandle"), reverse_proxy_ooba_mode: db.flag("reverseProxyOobaMode") };
+    let settings = MistralSettings {
+        mistral_key: db.text("mistralKey", b), new_oai_handle: db.flag("newOAIHandle"), reverse_proxy_ooba_mode: db.flag("reverseProxyOobaMode"),
+        gpt_vision_quality: db.get("gptVisionQuality").map_or_else(|| t("low", b), |value| value.text(b)),
+    };
     let mode = entry.get("mode").map(Jv::string).unwrap_or_else(|| "model".to_owned());
     let mut descriptor = model_descriptor(model, b);
 
@@ -102,8 +105,8 @@ fn assert_request(id: &str, spec: &HttpRequestSpec, want: &Jv) {
     assert_eq!(String::from_utf8(spec.body.clone()).expect("utf-8"), want.need("body").string(), "{id}: body");
 }
 
-const REQUEST_CASES: usize = 73;
-const REQUEST_DECLINED: [&str; 2] = ["image-on-user-declines", "other-format-declines"];
+const REQUEST_CASES: usize = 80;
+const REQUEST_DECLINED: [&str; 1] = ["other-format-declines"];
 
 #[test]
 fn request_bytes_match_the_typescript_requests() {
@@ -156,7 +159,7 @@ fn request_bytes_match_the_typescript_requests() {
             (kind, other) => panic!("{id}: TypeScript ended with {kind}, native with {other:?}"),
         }
     }
-    assert_eq!((sent, thrown, failed, declined, refused), (66, 3, 0, 2, 2));
+    assert_eq!((sent, thrown, failed, declined, refused), (74, 3, 0, 1, 2));
 }
 
 fn json_text(value: &Jv) -> String {
@@ -291,7 +294,9 @@ fn projected_stored_settings_build_the_typescript_requests() {
                 refused += 1;
             }
             ("success", Ok((projected, built))) => {
-                assert_request(&id, &built.spec, &result.need("requests").list()[0]);
+                let requests = result.need("requests").list();
+                assert_eq!(requests.len(), 1, "{id}: sent requests");
+                assert_request(&id, &built.spec, &requests[0]);
                 let model = prepare(&fixture, entry, result.need("model"), &b).unwrap().call.model;
                 assert_eq!(projected.descriptor.format, model.format, "{id}");
                 assert_eq!(projected.descriptor.flags, model.flags, "{id}");
@@ -302,7 +307,7 @@ fn projected_stored_settings_build_the_typescript_requests() {
             (kind, other) => panic!("{id}: TypeScript ended with {kind}, the projection with {other:?}"),
         }
     }
-    assert_eq!((sent, thrown, declined, refused), (43, 3, 2, 2));
+    assert_eq!((sent, thrown, declined, refused), (47, 3, 1, 2));
 }
 
 #[test]

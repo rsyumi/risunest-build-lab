@@ -69,7 +69,7 @@ fn role_name(role: Role) -> &'static str {
 }
 
 fn multimodal_to_j(item: &Multimodal, budget: &Budget) -> Result<J, BuildError> {
-    let MultimodalData::Inline(data) = &item.data else { return Err(BuildError::Unsupported("multimodal-asset-reference")) };
+    let MultimodalData::Inline(data) = &item.data;
     let mut object = js::new_object();
     let kind = match item.kind {
         risunest_ir::chat::MultimodalKind::Image => "image",
@@ -174,6 +174,25 @@ fn autofill_url(url: &Text, budget: &Budget) -> Result<Text, Error> {
     js::concat(url, &js::text(suffix, budget)?, budget)
 }
 
+pub(crate) fn user_content(items: &[Multimodal], text: &Text, quality: &Text, budget: &Budget) -> Result<J, BuildError> {
+    let mut parts = Vec::new();
+    for item in items {
+        let MultimodalData::Inline(data) = &item.data;
+        let mut url = js::new_object();
+        js::set_str(&mut url, "url", J::Str(data.copy(budget)?), budget)?;
+        js::set_str(&mut url, "detail", J::Str(quality.copy(budget)?), budget)?;
+        let mut part = js::new_object();
+        js::set_str(&mut part, "type", js::str_value("image_url", budget)?, budget)?;
+        js::set_str(&mut part, "image_url", url, budget)?;
+        parts.push(part);
+    }
+    let mut text_part = js::new_object();
+    js::set_str(&mut text_part, "type", js::str_value("text", budget)?, budget)?;
+    js::set_str(&mut text_part, "text", J::Str(text.copy(budget)?), budget)?;
+    parts.push(text_part);
+    Ok(J::Arr(parts))
+}
+
 /// Builds the request `requestOpenAI` sends for `LLMFormat.OpenAICompatible`.
 ///
 /// `convertInterfaceToSchema` (an interface text rendered through `risuChatParser`) runs in the owner: `call.schema`
@@ -207,22 +226,8 @@ pub fn build_request(
             chat.extend(process_tool_calls(&message.content, &wire, decode_tool_call, budget)?);
         } else if message.role == Role::User && message.multimodals.as_ref().is_some_and(|items| !items.is_empty()) {
             let mut value = wire;
-            let mut parts = Vec::new();
-            for item in message.multimodals.as_ref().expect("checked") {
-                let MultimodalData::Inline(data) = &item.data else { return Err(BuildError::Unsupported("multimodal-asset-reference")) };
-                let mut url = js::new_object();
-                js::set_str(&mut url, "url", J::Str(data.copy(budget)?), budget)?;
-                js::set_str(&mut url, "detail", J::Str(settings.gpt_vision_quality.copy(budget)?), budget)?;
-                let mut part = js::new_object();
-                js::set_str(&mut part, "type", js::str_value("image_url", budget)?, budget)?;
-                js::set_str(&mut part, "image_url", url, budget)?;
-                parts.push(part);
-            }
-            let mut text_part = js::new_object();
-            js::set_str(&mut text_part, "type", js::str_value("text", budget)?, budget)?;
-            js::set_str(&mut text_part, "text", J::Str(message.content.copy(budget)?), budget)?;
-            parts.push(text_part);
-            js::set_str(&mut value, "content", J::Arr(parts), budget)?;
+            let parts = user_content(message.multimodals.as_ref().expect("checked"), &message.content, &settings.gpt_vision_quality, budget)?;
+            js::set_str(&mut value, "content", parts, budget)?;
             chat.push(value);
         } else {
             chat.push(wire);

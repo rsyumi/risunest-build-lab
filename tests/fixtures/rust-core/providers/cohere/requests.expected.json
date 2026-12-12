@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "generator": "benchmarks/rust-core-oracles/providers-cohere.oracle.test.ts",
-  "fixtureSha256": "7e7597157085a838a542de7dde439a100063cf5978363c8a720308a97958b5a7",
+  "fixtureSha256": "66694093e604b443b36a605cb56a31641f713b19b4938a0bdf80d08b4f5d65e3",
   "tsSourceSha256": {
     "src/ts/process/request/request.ts": "3e1f7e935f2a5ef19f5fcff2a470d3fc28e5a1be051a981f74bb3435a28ccef4",
     "src/ts/process/request/shared.ts": "886da326d52400866db54da16ef203666892d8d5f68eba646bab86d12da640e1",
@@ -14,6 +14,55 @@
   "unicode": "16.0",
   "vitest": "4.1.11",
   "cases": [
+    {
+      "id": "multimodals-ignored",
+      "result": {
+        "model": {
+          "id": "cohere-command-r",
+          "internalID": "command-r",
+          "format": 8,
+          "flags": [
+            "hasFirstSystemPrompt",
+            "requiresAlternateRole",
+            "mustStartWithUserInput"
+          ],
+          "parameters": [
+            "temperature",
+            "top_k",
+            "top_p",
+            "presence_penalty",
+            "frequency_penalty"
+          ],
+          "endpoint": null,
+          "keyIdentifier": null,
+          "provider": 7
+        },
+        "preview": {
+          "type": "success",
+          "result": "{\"url\":\"https://api.cohere.com/v1/chat\",\"body\":{\"message\":\"system: Be brief.\",\"chat_history\":[],\"temperature\":0.8,\"k\":40,\"p\":0.9,\"presence_penalty\":0.3,\"frequency_penalty\":0.2,\"safety_mode\":\"NONE\"},\"headers\":{\"Authorization\":\"Bearer sk-synthetic-cohere\",\"Content-Type\":\"application/json\"}}"
+        },
+        "requests": [
+          {
+            "url": "https://api.cohere.com/v1/chat",
+            "method": "POST",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ],
+              [
+                "Authorization",
+                "Bearer sk-synthetic-cohere"
+              ]
+            ],
+            "body": "{\"message\":\"system: Be brief.\",\"chat_history\":[],\"temperature\":0.8,\"k\":40,\"p\":0.9,\"presence_penalty\":0.3,\"frequency_penalty\":0.2,\"safety_mode\":\"NONE\"}"
+          }
+        ],
+        "outcome": {
+          "type": "success"
+        }
+      }
+    },
     {
       "id": "basic",
       "result": {

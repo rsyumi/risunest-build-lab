@@ -38,6 +38,46 @@
   },
   "cases": [
     {
+      "id": "multimodals-ignored",
+      "model": "horde:::koboldcpp/Synth-7B",
+      "messages": [
+        {
+          "role": "system",
+          "content": "Be brief."
+        },
+        {
+          "role": "user",
+          "content": "Look.",
+          "multimodals": [
+            {
+              "type": "image",
+              "base64": "data:image/png;base64,AAAA"
+            }
+          ]
+        }
+      ],
+      "replies": [
+        {
+          "status": 202,
+          "json": {
+            "id": "job-1",
+            "kudos": 10
+          }
+        },
+        {
+          "json": {
+            "is_possible": true,
+            "done": true,
+            "generations": [
+              {
+                "text": "ok"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
       "id": "basic",
       "model": "horde:::koboldcpp/Synth-7B",
       "messages": [

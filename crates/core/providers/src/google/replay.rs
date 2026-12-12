@@ -187,9 +187,9 @@ fn assert_request(id: &str, which: &str, spec: &HttpRequestSpec, want: &Jv) {
     assert_eq!(text_of(&spec.body), want.need("body").string(), "{id}: {which} body");
 }
 
-const REQUEST_CASES: usize = 178;
-const REQUEST_DECLINED: [&str; 7] = [
-    "signature-with-setting-declines", "json-schema-enabled-declines", "schema-argument-declines", "token-key-not-base64-declines",
+const REQUEST_CASES: usize = 182;
+const REQUEST_DECLINED: [&str; 6] = [
+    "json-schema-enabled-declines", "schema-argument-declines", "token-key-not-base64-declines",
     "token-key-bad-length-declines", "token-key-not-der-declines", "token-reply-number-token-declines",
 ];
 
@@ -271,6 +271,14 @@ fn requests_and_tokens_match_the_typescript_run() {
 
         let built = match build(&prepared, bearer.as_ref(), &b) {
             Ok(built) => built,
+            Err(BuildError::Thrown(text)) if id == "stored-signature-throws" => {
+                assert!(matches!(want, Ended::Thrown(ref error) if error.starts_with("SyntaxError:")), "{id}: {want:?}");
+                assert_eq!(result.need("outcome").need("type").string(), "thrown", "{id}");
+                assert!(wire_requests.is_empty() && preview_requests.is_empty(), "{id}");
+                assert_eq!(s(&text), "Invalid Gemini signature JSON after base64 decoding");
+                compared += 1;
+                continue;
+            }
             Err(BuildError::Thrown(text)) => {
                 assert!(want_text(&want).ends_with(&format!(": {}", s(&text))), "{id}: threw `{}`, TypeScript `{}`", s(&text), want_text(&want));
                 compared += 1;

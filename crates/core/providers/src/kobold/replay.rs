@@ -107,7 +107,7 @@ fn request_bytes_match_the_typescript_requests() {
     let b = budget();
     let fixture = parse(CASES[0], &b);
     assert!(ids_of(fixture.need("cases").list(), "declines").is_empty());
-    assert_eq!(replay(0, false), (33, 4, 0, 0, 2));
+    assert_eq!(replay(0, false), (34, 4, 0, 0, 2));
 }
 
 #[test]

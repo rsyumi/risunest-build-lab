@@ -56,6 +56,7 @@ function write(name, cases) {
 function writeRequests() {
     const cases = []
     const add = (id, entry) => cases.push({ id, model: 'novellist', messages: chat, ...entry })
+    add('multimodals-ignored', { messages: [sys('Be brief.'), { ...user('Look.'), multimodals: [{ type: 'image', base64: 'data:image/png;base64,AAAA' }] }] })
     add('basic', {})
     add('damsel', { model: 'novellist_damsel' })
     add('multi-turn-quotes', { messages: talk })

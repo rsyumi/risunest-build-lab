@@ -151,6 +151,66 @@
   },
   "cases": [
     {
+      "id": "messages-image",
+      "model": "ollama-cloud",
+      "format": 2,
+      "messages": [
+        {
+          "role": "system",
+          "content": "Be brief."
+        },
+        {
+          "role": "user",
+          "content": "Look.",
+          "multimodals": [
+            {
+              "type": "image",
+              "base64": "data:image/png;base64,AAAA"
+            }
+          ]
+        }
+      ],
+      "db": {
+        "ollamaRequestFormat": 2
+      }
+    },
+    {
+      "id": "chat-image",
+      "model": "ollama-cloud",
+      "format": 0,
+      "messages": [
+        {
+          "role": "system",
+          "content": "Be brief."
+        },
+        {
+          "role": "user",
+          "content": "Look.",
+          "multimodals": [
+            {
+              "type": "image",
+              "base64": "data:image/png;base64,AAAA"
+            }
+          ]
+        }
+      ],
+      "db": {
+        "ollamaRequestFormat": 0
+      },
+      "reply": {
+        "json": {
+          "choices": [
+            {
+              "message": {
+                "role": "assistant",
+                "content": "ok"
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
       "id": "messages-basic",
       "model": "ollama-cloud",
       "format": 2,

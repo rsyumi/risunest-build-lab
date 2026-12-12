@@ -72,6 +72,26 @@
   },
   "cases": [
     {
+      "id": "ooba-multimodals-ignored",
+      "model": "ooba",
+      "messages": [
+        {
+          "role": "system",
+          "content": "Be brief."
+        },
+        {
+          "role": "user",
+          "content": "Look.",
+          "multimodals": [
+            {
+              "type": "image",
+              "base64": "data:image/png;base64,AAAA"
+            }
+          ]
+        }
+      ]
+    },
+    {
       "id": "ooba-basic",
       "model": "ooba",
       "messages": [
@@ -806,6 +826,26 @@
           "flags": [],
           "tokenizer": 0,
           "params": "seed=9"
+        }
+      ]
+    },
+    {
+      "id": "legacy-multimodals-ignored",
+      "model": "mancer",
+      "messages": [
+        {
+          "role": "system",
+          "content": "Be brief."
+        },
+        {
+          "role": "user",
+          "content": "Look.",
+          "multimodals": [
+            {
+              "type": "image",
+              "base64": "data:image/png;base64,AAAA"
+            }
+          ]
         }
       ]
     },

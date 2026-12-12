@@ -133,6 +133,7 @@ function writeRequests() {
     add('image-with-cache-marks-the-image', { messages: [sys('Be brief.'), user('Look.', { multimodals: [image()], cachePoint: true })] })
     add('image-in-merged-message', { messages: [sys('Be brief.'), user('One'), user('Look.', { multimodals: [image()] })] })
     add('image-in-assistant-message', { messages: [sys('Be brief.'), user('One'), bot('Seen.', { multimodals: [image()] })] })
+    add('merged-assistant-image-cache', { messages: [user('Hi'), bot('First.', { multimodals: [image()] }), bot('Second.', { multimodals: [image('data:image/jpeg;base64,BBBB')], cachePoint: true })] })
     add('image-without-comma', { messages: [sys('Be brief.'), user('Look.', { multimodals: [image('plain')] })] })
     add('image-without-media-type', { messages: [sys('Be brief.'), user('Look.', { multimodals: [image('base64,AAAA')] })] })
     add('video-ignored', { messages: [sys('Be brief.'), user('Look.', { multimodals: [{ type: 'video', base64: 'data:video/mp4;base64,AAAA' }] })] })
@@ -847,6 +848,9 @@ function writeCloud() {
     const answer = { reply: { json: { choices: [{ message: { role: 'assistant', content: 'ok' } }] } } }
     const extra = { applyAdditionalParamsToAll: true, additionalParams: [['top_k', '7'], ['header::x-route', 'r']] }
 
+    const withImage = [sys('Be brief.'), user('Look.', { multimodals: [image()] })]
+    add('messages-image', 2, { messages: withImage })
+    add('chat-image', 0, { messages: withImage, ...answer })
     add('messages-basic', 2)
     add('messages-stream', 2, { stream: true })
     add('messages-multi-turn', 2, { messages: talk })

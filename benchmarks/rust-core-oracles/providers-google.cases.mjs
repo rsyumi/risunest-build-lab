@@ -127,6 +127,9 @@ function writeRequests() {
     add('two-images', { messages: [sys('Be brief.'), user('Look.', { multimodals: [media('image', 'data:image/png;base64,AAAA'), media('image', 'data:image/jpeg;base64,BBBB')] })] })
     add('audio', { messages: [sys('Be brief.'), user('Listen.', { multimodals: [media('audio', 'data:audio/wav;base64,CCCC')] })] })
     add('video', { messages: [sys('Be brief.'), user('Watch.', { multimodals: [media('video', 'data:video/mp4;base64,DDDD')] })] })
+    const mixed = [user('Play.', { multimodals: [media('audio', 'data:audio/wav;base64,CCCC'), media('video', 'data:video/mp4;base64,DDDD')] })]
+    add('audio-only', { db: flags('hasAudioInput'), messages: mixed })
+    add('video-only', { db: flags('hasVideoInput'), messages: mixed })
     add('image-unsupported-model', { model: 'gemini-2.5-flash-image-preview', db: flags('hasFirstSystemPrompt'), messages: [sys('Be brief.'), user('Look.', { multimodals: [media('video', 'data:video/mp4;base64,DDDD')] })] })
     add('image-on-assistant', { messages: [sys('Be brief.'), user('Hi'), bot('Here.', { multimodals: [media('image', 'data:image/png;base64,AAAA')] })] })
     add('image-without-comma', { messages: [sys('Be brief.'), user('Look.', { multimodals: [media('image', 'data:image/png;base64')] })] })
@@ -134,8 +137,14 @@ function writeRequests() {
     add('image-three-commas', { messages: [sys('Be brief.'), user('Look.', { multimodals: [media('image', 'data:image/png;base64,AA,AA')] })] })
     add('media-on-system-is-model-role', { messages: [sys('Be brief.'), user('Hi'), sys('Note.', { multimodals: [media('image', 'data:image/png;base64,AAAA')] })] })
     add('media-chat-merges-with-next', { messages: [sys('Be brief.'), user('Look.', { multimodals: [media('image', 'data:image/png;base64,AAAA')] }), user('Again.')] })
-    add('signature-ignored-without-setting', { messages: [sys('Be brief.'), user('Hi', { multimodals: [media('signature', 'e30=')] })] })
-    add('signature-with-setting-declines', { db: { saveSignatures: true }, messages: [sys('Be brief.'), user('Hi', { multimodals: [media('signature', 'e30=')] })], declines: 'signature-multimodal' })
+    const signature = media('signature', JSON.stringify({ source: G, sourceFormat: 5, signatures: [{ type: 'text', content: 'Signed.' }] }))
+    const signed = [sys('Be brief.'), user('Hi'), bot('Signed.', { multimodals: [signature] }), user('Again')]
+    add('signature-ignored-without-setting', { messages: signed })
+    add('stored-signature-throws', { db: { saveSignatures: true }, messages: signed })
+    // A request hook can supply base64 instead of the JSON text read from history.
+    const encoded = media('signature', Buffer.from(signature.base64).toString('base64'))
+    add('encoded-signature', { db: { saveSignatures: true }, messages: [user('Hi'), bot('Signed.', { multimodals: [encoded] }), user('Again')] })
+    add('encoded-signature-other-model', { db: { saveSignatures: true }, messages: [user('Hi'), bot('Signed.', { multimodals: [media('signature', 'e30=')] }), user('Again')] })
 
     // Tool-call markers inside message content.
     const call = (id, name, arg) => ({ call: { id, name, arg }, response: [{ type: 'text', text: `${name} done` }] })

@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "generator": "benchmarks/rust-core-oracles/providers-openai-compatible.oracle.test.ts",
-  "fixtureSha256": "23d38ed55dd26f0fdf51e75a9d99368ba24688459b01392e494a5e4b8c7b3be7",
+  "fixtureSha256": "0ac3ff3a1b730b5f0d8eaa15a57c3e1060c024a2d41307a83538d48bb0f5be12",
   "tsSourceSha256": {
     "src/ts/process/request/request.ts": "3e1f7e935f2a5ef19f5fcff2a470d3fc28e5a1be051a981f74bb3435a28ccef4",
     "src/ts/process/request/shared.ts": "886da326d52400866db54da16ef203666892d8d5f68eba646bab86d12da640e1",
@@ -3237,6 +3237,58 @@
               ]
             ],
             "body": "{\"model\":\"deepseek-ai/DeepSeek-V3\",\"messages\":[{\"role\":\"system\",\"content\":\"A\"},{\"role\":\"user\",\"content\":\"hi\"},{\"role\":\"assistant\",\"content\":\"x\"}],\"max_tokens\":300,\"stream\":false,\"frequency_penalty\":0.2,\"presence_penalty\":0.3,\"temperature\":0.8,\"top_p\":0.9}"
+          }
+        ],
+        "outcome": {
+          "type": "success"
+        }
+      }
+    },
+    {
+      "id": "deepinfra-image",
+      "result": {
+        "model": {
+          "id": "deepinfra_deepseek-ai/DeepSeek-V3",
+          "internalID": "deepseek-ai/DeepSeek-V3",
+          "format": 0,
+          "flags": [
+            "hasFirstSystemPrompt",
+            "requiresAlternateRole",
+            "mustStartWithUserInput",
+            "hasPrefill",
+            "deepSeekThinkingOutput",
+            "hasStreaming"
+          ],
+          "parameters": [
+            "frequency_penalty",
+            "presence_penalty",
+            "temperature",
+            "top_p"
+          ],
+          "endpoint": "https://api.deepinfra.com/v1/openai/chat/completions",
+          "keyIdentifier": "deepinfra",
+          "provider": 13,
+          "mainImageInput": false
+        },
+        "preview": {
+          "type": "success",
+          "result": "{\"url\":\"https://api.deepinfra.com/v1/openai/chat/completions\",\"body\":{\"model\":\"deepseek-ai/DeepSeek-V3\",\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"image_url\",\"image_url\":{\"url\":\"data:image/png;base64,AAAA\",\"detail\":\"low\"}},{\"type\":\"text\",\"text\":\"Look.\"}]}],\"max_tokens\":300,\"stream\":false,\"frequency_penalty\":0.2,\"presence_penalty\":0.3,\"temperature\":0.8,\"top_p\":0.9},\"headers\":{\"Authorization\":\"Bearer sk-synthetic-deepinfra\",\"Content-Type\":\"application/json\"}}"
+        },
+        "requests": [
+          {
+            "url": "https://api.deepinfra.com/v1/openai/chat/completions",
+            "method": "POST",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ],
+              [
+                "Authorization",
+                "Bearer sk-synthetic-deepinfra"
+              ]
+            ],
+            "body": "{\"model\":\"deepseek-ai/DeepSeek-V3\",\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"image_url\",\"image_url\":{\"url\":\"data:image/png;base64,AAAA\",\"detail\":\"low\"}},{\"type\":\"text\",\"text\":\"Look.\"}]}],\"max_tokens\":300,\"stream\":false,\"frequency_penalty\":0.2,\"presence_penalty\":0.3,\"temperature\":0.8,\"top_p\":0.9}"
           }
         ],
         "outcome": {

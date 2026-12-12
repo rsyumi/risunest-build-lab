@@ -91,6 +91,8 @@ async fn each_wired_family_previews_the_typescript_prompt_and_body_and_stores_no
         "ollama-hosted-escape-stream", "openai-direct-escape-stream", "openai-direct-multigen",
         "reverse-proxy-responses", "ollama-cloud-responses", "custom-openai", "custom-openai-responses", "custom-anthropic",
         "custom-gemini", "custom-cohere", "custom-mistral", "proxy-ooba-openai", "proxy-ooba-mistral",
+        "anthropic-direct-image", "gemini-flash-image", "mistral-direct-image", "openai-compatible-reverse-proxy-image",
+        "ollama-hosted-image", "ollama-cloud-image", "echo-image",
     ]);
     let first = &cases[0]["result"];
     for case in cases {

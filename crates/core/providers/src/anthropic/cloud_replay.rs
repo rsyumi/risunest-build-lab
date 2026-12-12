@@ -19,7 +19,7 @@ use risunest_ir::{Budget, Error, Text, Value};
 
 const CASES: &[u8] = include_bytes!("../../../../../tests/fixtures/rust-core/providers/anthropic/cloud.cases.json");
 const EXPECTED: &[u8] = include_bytes!("../../../../../tests/fixtures/rust-core/providers/anthropic/cloud.expected.json");
-const CASE_COUNT: usize = 22;
+const CASE_COUNT: usize = 24;
 const DIFFERENCES: [(&str, &str); 1] = [("messages-empty-key-sends-the-claude-key", "cloud-anthropic-key")];
 
 struct Stored {

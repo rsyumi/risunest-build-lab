@@ -152,7 +152,7 @@ fn replay(set: usize) -> (usize, usize, usize) {
 fn create_requests_match_the_typescript_requests() {
     let b = budget();
     assert!(ids_of(parse(CASES[0], &b).need("cases").list(), "declines").is_empty());
-    assert_eq!(replay(0), (23, 1, 0));
+    assert_eq!(replay(0), (24, 1, 0));
 }
 
 #[test]

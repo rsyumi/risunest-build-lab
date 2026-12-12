@@ -146,7 +146,7 @@ fn sent_headers(request: &Jv) -> Vec<(String, String)> {
 // ---------------------------------------------------------------------------------------------------------------
 // Requests.
 
-const REQUEST_CASES: usize = 114;
+const REQUEST_CASES: usize = 115;
 /// The URLs `fetch` rejects before any request.
 const REQUEST_REFUSED: [&str; 4] = [
     "proxy-empty-url-fails", "custom-model-empty-url-fails", "custom-model-userinfo-url-fails", "custom-model-userinfo-url-stream-throws",

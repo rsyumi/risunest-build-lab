@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "generator": "benchmarks/rust-core-oracles/providers-anthropic.oracle.test.ts",
-  "fixtureSha256": "7ed186f95d5ceed8a86563d61981cc260fc5c608fa662e323a962e5d1950d58a",
+  "fixtureSha256": "6867638f23a50307a720b2bd6354c61e14f2c6fda56ac3bc9af2917e9cb7087f",
   "tsSourceSha256": {
     "src/ts/process/request/request.ts": "3e1f7e935f2a5ef19f5fcff2a470d3fc28e5a1be051a981f74bb3435a28ccef4",
     "src/ts/process/request/shared.ts": "886da326d52400866db54da16ef203666892d8d5f68eba646bab86d12da640e1",
@@ -2290,6 +2290,69 @@
               ]
             ],
             "body": "{\"model\":\"claude-opus-4-6\",\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"One\"}]},{\"role\":\"assistant\",\"content\":[{\"type\":\"image\",\"source\":{\"type\":\"base64\",\"media_type\":\"image/png\",\"data\":\"AAAA\"}},{\"type\":\"text\",\"text\":\"Seen.\"}]}],\"system\":\"Be brief.\",\"max_tokens\":300,\"stream\":false,\"temperature\":0.8,\"top_k\":40,\"top_p\":0.9,\"thinking\":{\"budget_tokens\":1024,\"type\":\"enabled\",\"display\":\"summarized\"}}"
+          }
+        ],
+        "outcome": {
+          "type": "success"
+        }
+      }
+    },
+    {
+      "id": "merged-assistant-image-cache",
+      "result": {
+        "model": {
+          "id": "claude-opus-4-6",
+          "internalID": "claude-opus-4-6",
+          "format": 2,
+          "flags": [
+            "hasImageInput",
+            "hasFirstSystemPrompt",
+            "hasStreaming",
+            "claudeThinking",
+            "claudeAdaptiveThinking"
+          ],
+          "parameters": [
+            "temperature",
+            "top_k",
+            "top_p",
+            "thinking_tokens"
+          ],
+          "endpoint": null,
+          "keyIdentifier": null,
+          "provider": 1,
+          "mainImageInput": true
+        },
+        "preview": {
+          "type": "success",
+          "result": "{\"url\":\"https://api.anthropic.com/v1/messages\",\"body\":{\"model\":\"claude-opus-4-6\",\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"Hi\"}]},{\"role\":\"assistant\",\"content\":[{\"type\":\"image\",\"source\":{\"type\":\"base64\",\"media_type\":\"image/jpeg\",\"data\":\"BBBB\"}},{\"type\":\"image\",\"source\":{\"type\":\"base64\",\"media_type\":\"image/png\",\"data\":\"AAAA\"}},{\"type\":\"text\",\"text\":\"First.\\n\\nSecond.\",\"cache_control\":{\"type\":\"ephemeral\"}}]}],\"max_tokens\":300,\"stream\":false,\"temperature\":0.8,\"top_k\":40,\"top_p\":0.9,\"thinking\":{\"budget_tokens\":1024,\"type\":\"enabled\",\"display\":\"summarized\"}},\"headers\":{\"Content-Type\":\"application/json\",\"x-api-key\":\"sk-ant-synthetic\",\"anthropic-version\":\"2023-06-01\",\"accept\":\"application/json\",\"anthropic-dangerous-direct-browser-access\":\"true\"}}"
+        },
+        "requests": [
+          {
+            "url": "https://api.anthropic.com/v1/messages",
+            "method": "POST",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ],
+              [
+                "x-api-key",
+                "sk-ant-synthetic"
+              ],
+              [
+                "anthropic-version",
+                "2023-06-01"
+              ],
+              [
+                "accept",
+                "application/json"
+              ],
+              [
+                "anthropic-dangerous-direct-browser-access",
+                "true"
+              ]
+            ],
+            "body": "{\"model\":\"claude-opus-4-6\",\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"Hi\"}]},{\"role\":\"assistant\",\"content\":[{\"type\":\"image\",\"source\":{\"type\":\"base64\",\"media_type\":\"image/jpeg\",\"data\":\"BBBB\"}},{\"type\":\"image\",\"source\":{\"type\":\"base64\",\"media_type\":\"image/png\",\"data\":\"AAAA\"}},{\"type\":\"text\",\"text\":\"First.\\n\\nSecond.\",\"cache_control\":{\"type\":\"ephemeral\"}}]}],\"max_tokens\":300,\"stream\":false,\"temperature\":0.8,\"top_k\":40,\"top_p\":0.9,\"thinking\":{\"budget_tokens\":1024,\"type\":\"enabled\",\"display\":\"summarized\"}}"
           }
         ],
         "outcome": {

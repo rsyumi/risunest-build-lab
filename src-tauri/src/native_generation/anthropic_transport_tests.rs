@@ -61,6 +61,13 @@ pub(in crate::native_generation) fn messages(budget: &Budget) -> Vec<PromptMessa
     ].into_iter().map(|(role, text)| PromptMessage::new(role, Text::from_str(text, budget).unwrap())).collect()
 }
 
+pub(in crate::native_generation) fn messages_with_image(budget: &Budget) -> Vec<PromptMessage> {
+    let image = json::parse_json(r#"{"type":"image","base64":"data:image/png;base64,QUJD"}"#, budget).unwrap();
+    let mut chat = messages(budget);
+    chat.last_mut().unwrap().multimodals = Some(vec![risunest_ir::chat::Multimodal::from_value(image, budget).unwrap()]);
+    chat
+}
+
 pub(in crate::native_generation) fn oracle_file(bytes: &str, id: &str) -> Json {
     let records: Json = serde_json::from_str(bytes).unwrap();
     records["cases"].as_array().unwrap().iter().find(|record| record["id"] == id).expect("oracle case").clone()
@@ -260,6 +267,21 @@ fn failure(outcome: &Outcome) -> (&str, Option<u16>, Option<&str>, String) {
     assert_eq!(*prefix, None);
     assert!(outcome.last_accepted.is_none() && outcome.in_flight.is_none());
     (*category, *status, *detail, String::from_utf16_lossy(message.as_deref().unwrap_or(&[])))
+}
+
+#[tokio::test]
+async fn anthropic_sends_inline_image_before_the_user_text() {
+    let server = serve(|_, _| vec![reply("200 OK", completion("Synthetic reply.").to_string())]).await;
+    let limits = OwnerLimits::production();
+    let context = TransportContext::new(limits.compat, Cancellation::new()).unwrap();
+    let config = config(format!("{}{PATH}", server.origin), json!({}), &context.budget);
+    let (outcome, _) = generate(messages_with_image(&context.budget), &config, limits.transport, &context, &mut Sink::default()).await;
+    assert!(matches!(outcome.settlement, Settlement::Normal), "{outcome:?}");
+    let body: Json = serde_json::from_slice(&server.requests()[0].body).unwrap();
+    assert_eq!(body["messages"].as_array().unwrap().last().unwrap()["content"], json!([
+        {"type":"image","source":{"type":"base64","media_type":"image/png","data":"QUJD"}},
+        {"type":"text","text":"Second question."},
+    ]));
 }
 
 #[tokio::test]

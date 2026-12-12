@@ -15,7 +15,7 @@ use risunest_ir::{Budget, Error, Text, Value};
 /// The database fields [`project`] and [`catalog::describe`] read, by their TS names.
 pub const FIELDS: &[&str] = &[
     "aiModel", "enableCustomFlags", "customFlags", "customAPIFormat", "forceReplaceUrl", "proxyKey", "customProxyRequestModel",
-    "reverseProxyOobaMode", "newOAIHandle", "mistralKey", "maxResponse", "temperature", "top_k", "repetition_penalty", "min_p",
+    "reverseProxyOobaMode", "newOAIHandle", "gptVisionQuality", "mistralKey", "maxResponse", "temperature", "top_k", "repetition_penalty", "min_p",
     "top_a", "top_p", "frequencyPenalty", "PresensePenalty", "thinkingTokens", "reasoningEffort", "verbosity",
     "seperateParametersEnabled", "seperateParametersByModel", "seperateParameters", "systemContentReplacement",
     "systemRoleReplacement",
@@ -129,7 +129,10 @@ pub fn project_in_mode(source: &dyn Source, mode: &Text, budget: &Budget) -> Res
     let (mistral_key, stored_key) = mistral_key(reader.get("mistralKey"), budget)?;
     Ok(Projected {
         descriptor,
-        settings: MistralSettings { mistral_key, new_oai_handle: reader.flag("newOAIHandle"), reverse_proxy_ooba_mode },
+        settings: MistralSettings {
+            mistral_key, new_oai_handle: reader.flag("newOAIHandle"), reverse_proxy_ooba_mode,
+            gpt_vision_quality: reader.text("gptVisionQuality")?,
+        },
         label,
         key: target.key,
         custom_url: target.custom_url,

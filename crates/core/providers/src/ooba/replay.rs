@@ -47,10 +47,10 @@ fn build(fixture: &Jv, entry: &Jv, result: &Jv, b: &Budget) -> Built {
     let stream = entry.get("stream").is_some_and(Jv::flag);
     let legacy = common.descriptor.format == LlmFormat::OobaLegacy;
     let call = ProviderCall {
-        model: common.descriptor, messages: Vec::new(), sampling: Vec::new(), bias: Vec::new(), tools: Vec::new(), schema: None, stream, mode: common.mode,
+        model: common.descriptor, messages, sampling: Vec::new(), bias: Vec::new(), tools: Vec::new(), schema: None, stream, mode: common.mode,
     };
     let request = if legacy { legacy::build_request(&call, &inputs, b) } else { completions::build_request(&call, &inputs, b) };
-    Built { request, legacy, messages }
+    Built { request, legacy, messages: call.messages }
 }
 
 /// Reads a reply the way the family of the case does.
@@ -132,7 +132,7 @@ fn request_bytes_match_the_typescript_requests() {
     assert_eq!(ids_of(fixture.need("cases").list(), "declines"), [
         "legacy-stream-declines",
     ]);
-    assert_eq!(replay(0, false), (55, 1, 1, 0, 3));
+    assert_eq!(replay(0, false), (57, 1, 1, 0, 3));
 }
 
 #[test]

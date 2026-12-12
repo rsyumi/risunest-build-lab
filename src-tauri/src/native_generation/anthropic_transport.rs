@@ -147,9 +147,6 @@ fn raw_and_trimmed(value: &str) -> impl Iterator<Item = &str> {
 }
 
 pub(super) fn build(messages: Vec<PromptMessage>, config: &AnthropicConfig, budget: &Budget) -> Result<BuiltRequest, BuildError> {
-    if messages.iter().any(|message| message.multimodals.as_ref().is_some_and(|items| !items.is_empty())) {
-        return Err(BuildError::Unsupported("multimodal-asset-reference"));
-    }
     let projected = &config.projected;
     let messages = reformat(messages, &projected.descriptor.flags, &projected.system_replacement(), budget)?;
     let call = ProviderCall {

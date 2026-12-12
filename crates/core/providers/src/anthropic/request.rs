@@ -63,7 +63,7 @@ fn split_part(value: &[u16], separator: u16, index: usize, budget: &Budget) -> R
 
 /// An image part: `dataurl.split(',')[1]` is the data and `dataurl.split(';')[0].split(':')[1]` the media type.
 fn image_block(item: &Multimodal, budget: &Budget) -> Result<J, BuildError> {
-    let MultimodalData::Inline(data) = &item.data else { return Err(BuildError::Unsupported("multimodal-asset-reference")) };
+    let MultimodalData::Inline(data) = &item.data;
     let all = js::units(data);
     let base64 = split_part(&all, 44, 1, budget)?;
     let head = split_part(&all, 59, 0, budget)?.expect("a split has a first part");

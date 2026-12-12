@@ -63,6 +63,10 @@ fn der_of(key: &Text) -> Result<Vec<u8>, BuildError> {
         for _ in 0..2 { if data.last() == Some(&b'=') { data.pop(); } }
     }
     if data.len() % 4 == 1 { return Err(BuildError::Unsupported("vertex-key-base64")); }
+    decode_base64(data).ok_or(BuildError::Unsupported("vertex-key-base64"))
+}
+
+pub(super) fn decode_base64(data: Vec<u8>) -> Option<Vec<u8>> {
     let mut bytes = Vec::with_capacity(data.len() * 3 / 4);
     let (mut accumulator, mut bits) = (0u32, 0u32);
     for byte in data {
@@ -72,13 +76,13 @@ fn der_of(key: &Text) -> Result<Vec<u8>, BuildError> {
             b'0'..=b'9' => byte - b'0' + 52,
             b'+' => 62,
             b'/' => 63,
-            _ => return Err(BuildError::Unsupported("vertex-key-base64")),
+            _ => return None,
         };
         accumulator = (accumulator << 6) | u32::from(value);
         bits += 6;
         if bits >= 8 { bits -= 8; bytes.push((accumulator >> bits) as u8); accumulator &= (1 << bits) - 1; }
     }
-    Ok(bytes)
+    Some(bytes)
 }
 
 /// `base64url` of `util.ts`: the standard alphabet with `-` and `_`, without padding.

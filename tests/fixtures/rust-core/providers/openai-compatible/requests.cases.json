@@ -1833,6 +1833,22 @@
       ]
     },
     {
+      "id": "deepinfra-image",
+      "model": "deepinfra_deepseek-ai/DeepSeek-V3",
+      "messages": [
+        {
+          "role": "user",
+          "content": "Look.",
+          "multimodals": [
+            {
+              "type": "image",
+              "base64": "data:image/png;base64,AAAA"
+            }
+          ]
+        }
+      ]
+    },
+    {
       "id": "deepseek-missing-key-identifier",
       "model": "deepseek-chat",
       "db": {

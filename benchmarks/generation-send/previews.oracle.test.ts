@@ -2,6 +2,7 @@ import { afterAll, expect, it, vi } from 'vitest'
 import 'fake-indexeddb/auto'
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
+import { createRequire } from 'node:module'
 import { isDeepStrictEqual } from 'node:util'
 
 const startup = vi.hoisted(() => ({ roots: [] as (() => void)[], ready: false, dispose: [] as (() => void)[] }))
@@ -20,13 +21,14 @@ vi.mock('@mlc-ai/web-tokenizers', async original => {
     return { ...(globalThis as { tokenizers?: object }).tokenizers }
 })
 
+import { luaAssetResponse } from './happyDomLuaRuntime'
 import * as send from '../../src/ts/process/index.svelte'
 import { resetScriptCache } from '../../src/ts/process/scripts'
 import { getPersistentDataStore } from '../../src/ts/storage/persistentDataStoreFactory'
 import { readOracleCases, settleOracle } from '../rust-core-oracles/oracleFile'
 import { compactRoots, databaseFor, installCase, observeAlerts, readBase, storedRecords, tsSources, type Overrides } from './openaiOracleSupport'
 
-type Case = Overrides & { id: string; family: string }
+type Case = Overrides & { id: string; family: string; image?: boolean }
 const set = readOracleCases<Case>('native-generation/previews', 'preview')
 const base = readBase(set)
 
@@ -39,6 +41,20 @@ afterAll(() => {
     for (const dispose of startup.dispose.splice(0)) dispose()
     vi.restoreAllMocks()
 })
+
+// Lua iterates table keys in an unspecified order. Keep the prompt fields in their
+// canonical order, including in Chat Completions, which forwards the message objects.
+function orderLuaFields(_key: string, value: unknown) {
+    if (value && typeof value === 'object' && 'role' in value && 'content' in value) {
+        const { role, content, name, memo, attr, multimodals, thoughts, removable, cachePoint, ...other } = value as Fields
+        return { role, content, name, memo, attr, multimodals, thoughts, removable, cachePoint, ...other }
+    }
+    if (value && typeof value === 'object' && 'type' in value && 'base64' in value) {
+        const { type, base64, ...other } = value
+        return { type, base64, ...other }
+    }
+    return value
+}
 
 type Records = Awaited<ReturnType<typeof storedRecords>>
 type Fields = Record<string, unknown>
@@ -66,13 +82,17 @@ it('captures the prompt and request body each wired family previews in TypeScrip
     } finally {
         Object.defineProperty(process.versions, 'node', node)
     }
+    const luaWasm = createRequire(import.meta.url).resolve('wasmoon/dist/glue.wasm')
     const forward = globalThis.fetch
     const unexpected: string[] = []
     let counts: { url: string; method: string; body: string; totalTokens: number }[] = []
     // Tokenizer models are served from the repository, and the Google count API answers each text with a total derived
     // from its length; a preview sends nothing else.
     globalThis.fetch = async (input, init) => {
+        const luaAsset = luaAssetResponse(input)
+        if (luaAsset) return luaAsset
         const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
+        if (url === luaWasm) return new Response(new Uint8Array(readFileSync(luaWasm)), { headers: { 'Content-Type': 'application/wasm' } })
         if (url.startsWith('/token/')) return new Response(new Uint8Array(readFileSync(resolve('public' + url))))
         if (/^https:\/\/generativelanguage\.googleapis\.com\/v1beta\/models\/[^/?]+:countTokens\?key=/.test(url) && typeof init?.body === 'string') {
             const text: string = JSON.parse(init.body).contents[0].parts[0].text
@@ -87,7 +107,21 @@ it('captures the prompt and request body each wired family previews in TypeScrip
     const results = []
     try {
         for (const entry of set.cases) {
-            const runtime = await installCase(databaseFor(base, entry), `preview-${entry.id}`, activateRoots)
+            const input = databaseFor(base, entry)
+            if (entry.image) {
+                input.characters[0].triggerscript = [{
+                    comment: '', type: 'start', conditions: [], effect: [{ type: 'triggerlua', code: `listenEdit("editRequest", function(id, messages)
+  for i = #messages, 1, -1 do
+    if messages[i].role == "user" then
+      messages[i].multimodals = { { type = "image", base64 = "data:image/png;base64,AAAA" } }
+      break
+    end
+  end
+  return messages
+end)` }],
+                }]
+            }
+            const runtime = await installCase(input, `preview-${entry.id}`, activateRoots)
             const database = await storedRecords()
             const revision = (await store.readRoot()).revision
             const alerts = observeAlerts()
@@ -98,11 +132,16 @@ it('captures the prompt and request body each wired family previews in TypeScrip
             try {
                 resetScriptCache()
                 const promptReturned = await send.sendChat({ preview: true, historyLimit: false })
-                prompt = JSON.parse(JSON.stringify(send.previewFormated))
+                prompt = JSON.parse(JSON.stringify(send.previewFormated, entry.image ? orderLuaFields : undefined))
+                if (entry.image) {
+                    expect(send.previewFormated.some(message => message.role === 'user'
+                        && message.multimodals?.some(media => media.base64 === 'data:image/png;base64,AAAA')), entry.id).toBe(true)
+                }
                 resetScriptCache()
                 const bodyReturned = await send.sendChat({ previewPrompt: true, historyLimit: false })
                 // A character that escapes its output shows the escaped body, which is no longer JSON.
                 body = entry.character?.escapeOutput ? send.previewBody : JSON.parse(send.previewBody)
+                if (entry.image && entry.family === 'openai-compatible') body = JSON.parse(JSON.stringify(body, orderLuaFields))
                 returned = { prompt: promptReturned, body: bodyReturned }
                 await runtime.flushPendingDataLocally(`preview-${entry.id}-result`)
                 await alerts.drain()

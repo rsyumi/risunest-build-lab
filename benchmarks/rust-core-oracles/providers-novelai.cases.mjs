@@ -63,6 +63,7 @@ const settings = extra => ({ NAIsettings: { ...NAIsettings, ...extra } })
 function writeRequests() {
     const cases = []
     const add = (id, entry) => cases.push({ id, model: 'novelai', messages: chat, ...entry })
+    add('multimodals-ignored', { messages: [sys('Be brief.'), { ...user('Look.'), multimodals: [{ type: 'image', base64: 'data:image/png;base64,AAAA' }] }] })
     add('basic', {})
     add('kayra', { model: 'novelai_kayra' })
     add('multi-turn', { messages: talk })

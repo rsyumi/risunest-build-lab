@@ -11,7 +11,7 @@ use super::response::{Buffered, ParseContext, ToolCallEntry};
 use super::settings::{OpenRouterProvider, Settings};
 use super::stream::{SessionOptions, StreamContext, StreamEnd, StreamSession};
 use super::BuildError;
-use risunest_ir::chat::{MultimodalData, PromptMessage, Role};
+use risunest_ir::chat::{PromptMessage, Role};
 use risunest_ir::provider::{FailureCategory, FailureStage, LlmFlag, LlmFormat, ProviderCall, ProviderFailure, ToolSpec};
 use risunest_ir::{json, Budget, Error, Text, Value};
 use crate::common::replay_kit::{lossy, message, model_descriptor, pair_list, parse, same_hash, sampling_settings, t, to_value, Db, Jv};
@@ -238,7 +238,7 @@ fn assert_declined(id: &str, entry: &Jv, error: BuildError, progress: Progress, 
 // ---------------------------------------------------------------------------------------------------------------
 // Requests.
 
-const REQUEST_CASES: usize = 164;
+const REQUEST_CASES: usize = 165;
 /// The URLs `fetch` rejects before any request.
 const REQUEST_REFUSED: [&str; 14] = [
     "proxy-url-userinfo-fails", "proxy-url-userinfo-stream-throws", "proxy-url-not-a-url-fails", "proxy-url-not-a-url-stream-throws",
@@ -356,11 +356,6 @@ fn unsupported_inputs_decline_instead_of_guessing() {
     assert_eq!(declined(&prepared), "openrouter-free-model-unresolved");
     prepared.settings.openrouter_request_model = t("openai/gpt-4o-mini", &b);
     assert!(build(&prepared, &b).is_ok());
-
-    let (entry, record) = find("gpt4o-image-low");
-    let mut prepared = prepare(&fixture, entry, record.need("result").need("model"), &b);
-    prepared.call.messages[1].multimodals.as_mut().unwrap()[0].data = MultimodalData::Asset(risunest_ir::chat::AssetRef(t("asset-1", &b)));
-    assert_eq!(declined(&prepared), "multimodal-asset-reference");
 
     let (entry, record) = find("gpt4o-basic");
     let mut prepared = prepare(&fixture, entry, record.need("result").need("model"), &b);

@@ -65,6 +65,7 @@ const K = 'kobold'
 function writeRequests() {
     const cases = []
     const add = (id, entry) => cases.push({ id, model: K, messages: chat, ...entry })
+    add('multimodals-ignored', { messages: [sys('Be brief.'), { ...user('Look.'), multimodals: [{ type: 'image', base64: 'data:image/png;base64,AAAA' }] }] })
     add('basic', {})
     add('multi-turn', { messages: talk })
     add('unicode-and-escapes', { messages: [sys('日本語 \u{1F600}'), user('"quoted" \\ back\nline  ')] })

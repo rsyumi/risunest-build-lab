@@ -1,6 +1,6 @@
 //! Contracts of the `ir` bodies that the Node oracle sets cannot express: refusals, limits and entropy.
 
-use risunest_ir::chat::{AssetRef, Multimodal, MultimodalData, MultimodalKind, PromptMessage, Role};
+use risunest_ir::chat::{PromptMessage, Role};
 use risunest_ir::rng::{OsEntropy, Rng};
 use risunest_ir::{json, num, parse_json, Budget, Error, Limits, Text, Value};
 use std::sync::{atomic::AtomicBool, Arc};
@@ -49,14 +49,8 @@ fn prompt_message_refuses_shapes_that_have_no_openai_chat_form() {
 }
 
 #[test]
-fn unresolved_asset_and_hand_built_duplicates_follow_the_javascript_object_model() {
+fn hand_built_duplicates_follow_the_javascript_object_model() {
     let budget = budget();
-    let asset = Multimodal { kind: MultimodalKind::Image, data: MultimodalData::Asset(AssetRef(Text::from_str("a", &budget).unwrap())),
-        width: None, height: None, extra: Vec::new() };
-    assert_eq!(asset.to_value(&budget).unwrap_err(), Error::Invariant("multimodal-asset-unresolved"));
-    let mut message = PromptMessage::new(Role::User, Text::from_str("x", &budget).unwrap());
-    message.multimodals = Some(vec![asset]);
-    assert_eq!(message.to_value(&budget).unwrap_err(), Error::Invariant("multimodal-asset-unresolved"));
     // An extra property named like a field replaces it in place, as Object.assign would.
     let mut message = PromptMessage::new(Role::User, Text::from_str("x", &budget).unwrap());
     message.extra.push((Text::from_str("role", &budget).unwrap(), Value::Null));

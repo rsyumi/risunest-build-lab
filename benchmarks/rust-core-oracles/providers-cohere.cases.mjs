@@ -79,6 +79,7 @@ const C = 'cohere-command-r'
 function writeRequests() {
     const cases = []
     const add = (id, entry) => cases.push({ id, model: C, ...entry })
+    add('multimodals-ignored', { messages: [sys('Be brief.'), { ...user('Look.'), multimodals: [{ type: 'image', base64: 'data:image/png;base64,AAAA' }] }] })
     add('basic', { messages: chat })
     add('multi-turn', { messages: talk })
     add('no-system-user-first', { messages: [user('Hello'), bot('Hey.'), user('Again')] })

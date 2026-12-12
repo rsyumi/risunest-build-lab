@@ -10,7 +10,7 @@
 //! natively yet are refused as `StageError::Unsupported(name)`, including group chats and preset chains.
 
 use crate::{accounting, examples, history, items, notes, placement::Placement};
-use risunest_ir::chat::{AssetRef, Multimodal, MultimodalData, PromptMessage, Role};
+use risunest_ir::chat::{Multimodal, MultimodalData, PromptMessage, Role};
 use risunest_ir::stage::{
     Effect, HostReply, HostRequest, LoreOutput, LoreSelector, LuaMode, LuaReply, LuaTrigger, LuaView, MemoryInput, MemoryOutput,
     MemoryStage, ScriptRequest, ScriptRunner, StageError, Step, TextContext, TextProcessor, TokenCounter, TokenInput, TriggerMode,
@@ -486,10 +486,8 @@ pub(crate) fn clone_message(message: &PromptMessage, budget: &Budget) -> Result<
         Some(values) => {
             let mut output = Vec::with_capacity(values.len());
             for value in values {
-                let data = match &value.data {
-                    MultimodalData::Inline(text) => MultimodalData::Inline(text.copy(budget)?),
-                    MultimodalData::Asset(AssetRef(text)) => MultimodalData::Asset(AssetRef(text.copy(budget)?)),
-                };
+                let MultimodalData::Inline(text) = &value.data;
+                let data = MultimodalData::Inline(text.copy(budget)?);
                 output.push(Multimodal { kind: value.kind, data, width: value.width, height: value.height, extra: copy_extra(&value.extra, budget)? });
             }
             Some(output)

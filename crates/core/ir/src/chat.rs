@@ -191,7 +191,7 @@ impl PromptMessage {
 #[serde(rename_all = "lowercase")]
 pub enum MultimodalKind { Image, Video, Audio, Signature }
 
-/// A stored asset the host resolves to bytes, so prompt arrays need not carry the payload.
+/// A stored asset the host resolves to bytes.
 #[derive(Debug, PartialEq, Eq)]
 pub struct AssetRef(pub Text);
 
@@ -199,7 +199,6 @@ pub struct AssetRef(pub Text);
 pub enum MultimodalData {
     /// The `base64` field as TS holds it.
     Inline(Text),
-    Asset(AssetRef),
 }
 
 /// `MultiModal` (`src/ts/process/index.svelte.ts:169-174`).
@@ -216,10 +215,9 @@ impl Multimodal {
     /// The `MultiModal` object TS holds, with keys in the order its builders use
     /// (`src/ts/process/index.svelte.ts:1962-1967`, `src/ts/process/scriptings.ts:929-934`): `type`, `base64`, `width`,
     /// `height`, then `extra`, with a `None` field left out. An array-index key in `extra` comes first, before `type`, as
-    /// in any JS object; the other `extra` keys follow in stored order. `MultimodalData::Asset` has no TS form, so
-    /// the owner resolves it to `Inline` first.
+    /// in any JS object; the other `extra` keys follow in stored order.
     pub fn to_value(&self, budget: &Budget) -> Result<Value, Error> {
-        let MultimodalData::Inline(base64) = &self.data else { return Err(Error::Invariant("multimodal-asset-unresolved")) };
+        let MultimodalData::Inline(base64) = &self.data;
         let mut properties = OwnedVec::new(budget)?;
         let kind = match self.kind {
             MultimodalKind::Image => "image", MultimodalKind::Video => "video",

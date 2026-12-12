@@ -73,9 +73,6 @@ impl GeminiConfig {
     }
 
     pub(super) fn build(&self, messages: Vec<PromptMessage>, budget: &Budget) -> Result<BuiltRequest, BuildError> {
-        if messages.iter().any(|message| message.multimodals.as_ref().is_some_and(|items| !items.is_empty())) {
-            return Err(BuildError::Unsupported("multimodal-asset-reference"));
-        }
         let projected = &self.projected;
         let messages = reformat(messages, &projected.descriptor.flags, &projected.system_replacement(), budget)?;
         let mut tools = Vec::new();
@@ -272,7 +269,7 @@ pub(super) async fn generate(messages: Vec<PromptMessage>, config: &mut GeminiCo
 mod tests {
     use super::*;
     use crate::native_generation::{
-        anthropic_transport::tests::{assert_stalled_preview, messages, Sink, TestSource},
+        anthropic_transport::tests::{assert_stalled_preview, messages, messages_with_image, Sink, TestSource},
         ollama_decode::Cancellation, ollama_transport::Settlement,
         ollama_transport_tests::generation::loopback::{respond, serve, End}, owner::OwnerLimits,
     };
@@ -306,7 +303,7 @@ mod tests {
             } else { format!("Request rejected for ?key={KEY}") };
             let server = serve(|_, _| vec![respond(status, &[], vec![body.into_bytes()], End::Finish)]).await;
             config.set_test_origin(&server.origin);
-            let (outcome, _, allow_retry) = generate(messages(&context.budget), &mut config, limits.transport, &context, &mut Sink::default()).await;
+            let (outcome, _, allow_retry) = generate(messages_with_image(&context.budget), &mut config, limits.transport, &context, &mut Sink::default()).await;
             match outcome.settlement {
                 Settlement::Normal if status == "200 OK" => {
                     let snapshot = outcome.last_accepted.unwrap();
@@ -321,6 +318,11 @@ mod tests {
                 }
                 other => panic!("unexpected settlement {other:?}"),
             }
+            let body: serde_json::Value = serde_json::from_slice(&server.requests()[0].body).unwrap();
+            assert_eq!(body["contents"].as_array().unwrap().last().unwrap()["parts"], serde_json::json!([
+                {"text": "Second question."},
+                {"inlineData": {"mimeType":"image/png","data":"QUJD"}},
+            ]));
             assert!(server.requests()[0].path.contains(&format!("?key={KEY}")));
         }
     }

@@ -118,7 +118,7 @@ fn decode_remembered(
 }
 
 fn input_part(item: &Multimodal, quality: &Text, budget: &Budget) -> Result<J, BuildError> {
-    let MultimodalData::Inline(data) = &item.data else { return Err(BuildError::Unsupported("multimodal-asset-reference")) };
+    let MultimodalData::Inline(data) = &item.data;
     Ok(if item.kind == MultimodalKind::Image {
         object(vec![("type", s("input_image", budget)?), ("detail", J::Str(quality.copy(budget)?)), ("image_url", J::Str(data.copy(budget)?))], budget)?
     } else {

@@ -177,7 +177,7 @@ mod tests {
             assert_request(&id, &built.spec, &result.need("requests").list()[0]);
             sent += 1;
         }
-        assert_eq!((sent, declined), (23, 1));
+        assert_eq!((sent, declined), (24, 1));
     }
 
     #[test]
