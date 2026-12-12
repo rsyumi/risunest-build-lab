@@ -41,6 +41,7 @@ mod openai_transport;
 mod tool_records;
 mod chat_template;
 mod text_template_transport;
+mod horde_transport;
 mod novelai_transport;
 mod legacy_instruct_transport;
 mod echo_transport;

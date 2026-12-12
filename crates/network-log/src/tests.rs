@@ -114,6 +114,7 @@ fn finite_auth_masking_preserves_duplicates_and_does_not_scrub_other_content() {
         "authorization",
         "Basic synthetic-credentials".parse().unwrap(),
     );
+    headers.insert("apikey", secret.parse().unwrap());
     headers.insert("x-unknown-key", "unchanged-unknown-secret".parse().unwrap());
     headers.insert("cookie", "session=synthetic".parse().unwrap());
     let query_key = "AIzaSy_synthetic_only_query_key_7vQ9m2";
@@ -166,11 +167,12 @@ fn finite_auth_masking_preserves_duplicates_and_does_not_scrub_other_content() {
         .headers
         .iter()
         .any(|h| h.value == format!("Bearer {secret}")));
+    assert!(unhidden.request.headers.iter().any(|h| h.name == "apikey" && h.value == secret));
     assert_eq!(unhidden.request.url, url);
 }
 #[test]
 fn known_header_rules_are_deterministic_and_short_or_structured_tokens_are_hidden() {
-    for name in ["X-Api-Key", "api-key", "X-Goog-API-KEY"] {
+    for name in ["X-Api-Key", "api-key", "ApiKey", "X-Goog-API-KEY"] {
         assert_eq!(masking::mask(name, b"short"), Some("[REDACTED]".into()));
         assert_eq!(
             masking::mask(name, b"abcdefghijklmnop"),

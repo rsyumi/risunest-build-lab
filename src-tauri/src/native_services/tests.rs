@@ -18,6 +18,8 @@ pub(crate) enum Answer {
     Respond { status: u16, body: Vec<u8> },
     /// A response with these headers too.
     Headed { status: u16, headers: Vec<(&'static str, String)>, body: Vec<u8> },
+    /// A complete wire response, including headers that are not UTF-8.
+    Raw(Vec<u8>),
     /// Close the connection without a response.
     Close,
     /// Keep the connection open without answering.
@@ -85,6 +87,10 @@ impl Server {
                 let (status, headers, body) = match reply {
                     Answer::Respond { status, body } => (status, Vec::new(), body),
                     Answer::Headed { status, headers, body } => (status, headers, body),
+                    Answer::Raw(bytes) => {
+                        let _ = stream.write_all(&bytes);
+                        continue;
+                    }
                     Answer::Close => continue,
                     Answer::Hold => {
                         let closes = closes.clone();

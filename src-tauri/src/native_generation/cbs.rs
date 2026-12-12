@@ -200,6 +200,7 @@ fn send_model_info(settings: &Settings<'_>, model_value: Option<&Value>, budget:
                 || risunest_providers::catalog::is_direct_deepinfra(id)
                 || risunest_providers::catalog::is_direct_gemini(id)
                 || risunest_providers::catalog::is_direct_mistral(id)
+                || risunest_providers::catalog::is_horde(id)
                 || risunest_providers::catalog::is_text_template(id)
                 || risunest_providers::catalog::is_direct_novelai(id)
                 || risunest_providers::catalog::is_direct_legacy_instruct(id)
@@ -499,6 +500,7 @@ fn buffered_cbs_reads_the_catalog_model_from_the_bound_preset() {
         ("novelai_kayra", "Kayra", "Kayra", 9, 8, 5),
         ("instructgpt35", "InstructGPT-3.5", "InstructGPT-3.5", 1, 0, 1),
         ("echo_model", "Echo", "Echo", 19, 14, 0),
+        ("horde:::worker/Model", "worker/Model", "worker/Model", 16, 10, 0),
     ] {
         let card = database(&json!({"root":{"aiModel":"ollama-hosted"},"preset":{"aiModel":id}}));
         let (_directory, mut store, intent) = stored(&card);
@@ -516,7 +518,7 @@ fn buffered_cbs_reads_the_catalog_model_from_the_bound_preset() {
             "{{metadata::modelName}} / {{metadata::modelshortname}} / {{metadata::modelinternalid}} / ",
             "{{metadata::modelformat}} / {{metadata::modelprovider}} / {{metadata::modeltokenizer}}"), &budget).unwrap();
         let result = cbs.process(&source, &TextContext::default(), &budget).unwrap();
-        let internal = if id == "instructgpt35" { "gpt-3.5-turbo-instruct" } else { id };
+        let internal = if id == "instructgpt35" { "gpt-3.5-turbo-instruct" } else { id.strip_prefix("horde:::").unwrap_or(id) };
         let expected = format!("Prefill=0. {expected_name} / {short_name} / {internal} / {format} / {provider} / {tokenizer}");
         assert_eq!(result.text.as_unicode(), Some(expected.as_str()));
         let browser = Text::from_str("{{metadata::browserlanguage}}", &budget).unwrap();

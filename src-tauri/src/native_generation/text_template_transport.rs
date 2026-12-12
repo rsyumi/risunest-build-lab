@@ -6,18 +6,20 @@ use super::{
 use risunest_ir::{chat::PromptMessage, provider::{FailureCategory, ModelDescriptor, ProviderCall, ProviderFailure}, Budget, Text};
 use risunest_providers::{
     common::{built::BuiltRequest, owner::BufferedReply, reformat::reformat, BuildError},
+    horde::{self, project::Projected as HordeProjected},
     kobold::{self, project::Projected as KoboldProjected, KoboldOutcome},
     ooba::{completions, legacy, project::Projected as OobaProjected, OobaOutcome},
 };
 
-/// The stock models that send the rendered chat template: `kobold` (`requestKobold`), `ooba` (`requestOoba`) and
-/// `mancer` (`requestOobaLegacy`). Each sends one buffered request.
-pub(super) enum Family { Kobold(KoboldProjected), Ooba(OobaProjected) }
+/// Models that send the rendered chat template. Horde also polls for the buffered reply.
+pub(super) enum Family { Kobold(KoboldProjected), Ooba(OobaProjected), Horde(HordeProjected) }
 
 pub(super) struct TextTemplateConfig {
     family: Family,
     template: ChatTemplate,
     retry_count: u32,
+    #[cfg(test)]
+    pub(super) horde_loopback: Option<super::horde_transport::Loopback>,
 }
 
 /// A request built from one attempt's messages, with the messages after `reformater`, which the legacy reply cleanup
@@ -28,15 +30,18 @@ struct Built { request: BuiltRequest, formated: Vec<PromptMessage> }
 enum Read { Success(Text), Fail(Text, Option<ProviderFailure>) }
 
 impl TextTemplateConfig {
-    pub(super) fn new(family: Family, template: ChatTemplate, retry_count: u32) -> Self { Self { family, template, retry_count } }
+    pub(super) fn new(family: Family, template: ChatTemplate, retry_count: u32) -> Self { Self { family, template, retry_count, #[cfg(test)] horde_loopback: None } }
 
     pub(super) fn retry_count(&self) -> u32 { self.retry_count }
 
-    /// `requestKobold` fails with `noRetry`, and what it throws is not repeated either.
-    pub(super) fn retries(&self) -> bool { !matches!(self.family, Family::Kobold(_)) }
+    fn retries(&self) -> bool { matches!(self.family, Family::Ooba(_)) }
 
     pub(super) fn model_label(&self) -> String {
-        let label = match &self.family { Family::Kobold(projected) => &projected.ai_model, Family::Ooba(projected) => &projected.ai_model };
+        let label = match &self.family {
+            Family::Kobold(projected) => &projected.ai_model,
+            Family::Ooba(projected) => &projected.ai_model,
+            Family::Horde(projected) => &projected.descriptor.id,
+        };
         label.as_unicode().map(str::to_owned).unwrap_or_else(|| String::from_utf16_lossy(&label.units().collect::<Vec<_>>()))
     }
 
@@ -49,7 +54,11 @@ impl TextTemplateConfig {
     }
 
     fn descriptor(&self, budget: &Budget) -> Result<ModelDescriptor, risunest_ir::Error> {
-        match &self.family { Family::Kobold(projected) => projected.model_copy(budget), Family::Ooba(projected) => projected.model_copy(budget) }
+        match &self.family {
+            Family::Kobold(projected) => projected.model_copy(budget),
+            Family::Ooba(projected) => projected.model_copy(budget),
+            Family::Horde(projected) => projected.model_copy(budget),
+        }
     }
 
     fn legacy(&self) -> bool { matches!(&self.family, Family::Ooba(projected) if projected.legacy()) }
@@ -60,6 +69,7 @@ impl TextTemplateConfig {
             schema: None, stream: false, mode: Text::from_str("model", budget)?,
         };
         match &self.family {
+            Family::Horde(projected) => horde::build_request(&call, &projected.inputs(prompt), budget),
             Family::Kobold(projected) => kobold::build_request(&call, &projected.inputs(prompt), budget),
             Family::Ooba(projected) if projected.legacy() => legacy::build_request(&call, &projected.inputs(prompt), budget),
             Family::Ooba(projected) => completions::build_request(&call, &projected.inputs(prompt), budget),
@@ -73,6 +83,7 @@ impl TextTemplateConfig {
 
     fn built(&self, messages: Vec<PromptMessage>, budget: &Budget) -> Result<Built, Failure> {
         let (flags, replacement) = match &self.family {
+            Family::Horde(projected) => (&projected.descriptor.flags, projected.system_replacement()),
             Family::Kobold(projected) => (&projected.descriptor.flags, projected.system_replacement()),
             Family::Ooba(projected) => (&projected.descriptor.flags, projected.system_replacement()),
         };
@@ -84,12 +95,10 @@ impl TextTemplateConfig {
 
     // The `previewBody` result: the request `build` makes for these messages, as TS shows it instead of sending.
     pub(super) fn preview(&self, messages: Vec<PromptMessage>, budget: &Budget) -> Result<Text, Failure> {
+        if matches!(self.family, Family::Horde(_)) {
+            return Text::from_str(horde::PREVIEW_RESULT, budget).map_err(|error| transport::at(Stage::Request, error));
+        }
         self.built(messages, budget)?.request.preview(budget).map_err(build_failure)
-    }
-
-    /// The stored credential a request carries in a header: `db.mancerHeader` for `mancer`.
-    fn credential(&self) -> Option<&Text> {
-        match &self.family { Family::Kobold(_) => None, Family::Ooba(projected) => projected.credential() }
     }
 
     fn read(&self, reply: &BufferedReply<'_>, formated: &[PromptMessage], budget: &Budget) -> Result<Read, BuildError> {
@@ -125,7 +134,10 @@ async fn execute(messages: Vec<PromptMessage>, config: &TextTemplateConfig, limi
     -> Result<Text, Failure> {
     let budget = &context.budget;
     let Built { request, formated } = config.built(messages, budget)?;
-    let credential = config.credential().and_then(Text::as_unicode);
+    let credential = match &config.family {
+        Family::Ooba(projected) => projected.credential().and_then(Text::as_unicode),
+        _ => None,
+    };
     let secrets = DiagnosticSecrets::for_credential(credential, budget)?;
     http::fetch_refusal(request.fetch_error)?;
     let opened = http::exchange(request.spec, limits, context, "native-generation-text-template").await?;
@@ -153,6 +165,14 @@ async fn execute(messages: Vec<PromptMessage>, config: &TextTemplateConfig, limi
 /// One attempt. The third value is whether a failed attempt may be repeated.
 pub(super) async fn generate(messages: Vec<PromptMessage>, config: &TextTemplateConfig, limits: TransportLimits,
     context: &TransportContext, sink: &mut dyn OutputSink) -> (Outcome, bool, bool) {
+    if matches!(config.family, Family::Horde(_)) {
+        let Built { request, formated } = match config.built(messages, &context.budget) {
+            Ok(built) => built,
+            Err(failure) => return (http::deliver(Err(failure), limits, context, sink).await, false, false),
+        };
+        return super::horde_transport::generate(request, formated, config.template.names(), limits, context, sink,
+            #[cfg(test)] config.horde_loopback.as_ref().expect("Horde tests require a loopback server")).await;
+    }
     let mut result = execute(messages, config, limits, context).await;
     // Every `fail` result of `requestOoba` and `requestOobaLegacy` starts with `language.errors.httpError`; a Kobold
     // failure is the reply as it is.

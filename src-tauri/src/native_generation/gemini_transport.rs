@@ -272,10 +272,23 @@ pub(super) async fn generate(messages: Vec<PromptMessage>, config: &mut GeminiCo
 mod tests {
     use super::*;
     use crate::native_generation::{
-        anthropic_transport::tests::{messages, Sink, TestSource},
+        anthropic_transport::tests::{assert_stalled_preview, messages, Sink, TestSource},
         ollama_decode::Cancellation, ollama_transport::Settlement,
         ollama_transport_tests::generation::loopback::{respond, serve, End}, owner::OwnerLimits,
     };
+
+    #[tokio::test]
+    async fn stream_ready_releases_stalled_gemini_preview() {
+        let frame = serde_json::json!({"candidates":[{"content":{"parts":[{"text":"Partial"}]}}]});
+        assert_stalled_preview(frame, async |origin, context, limits, sink| {
+            let fields = serde_json::json!({"aiModel": "gemini-flash-latest", "google": {"accessToken": "synthetic-key"}});
+            let source = TestSource(risunest_ir::json::parse_json(&fields.to_string(), &context.budget).unwrap());
+            let projected = risunest_providers::google::project::project(&source, &context.budget).unwrap();
+            let mut config = GeminiConfig::new(projected, true);
+            config.set_test_origin(origin);
+            generate(messages(&context.budget), &mut config, limits, context, sink).await.0
+        }).await;
+    }
 
     #[tokio::test]
     async fn gemini_reads_status_200_without_mime_and_redacts_echoed_query_keys() {

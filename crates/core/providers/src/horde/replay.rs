@@ -6,7 +6,7 @@
 use super::{build_request, HordeInputs, HordeOutcome, HordeReply, HordeSession, HordeSettings, ReplyContext, Step, PREVIEW_RESULT};
 use crate::common::js::tests::budget;
 use crate::common::owner::{settle, Progress, Settled};
-use crate::common::replay_kit::{parse, same_hash, t, Jv};
+use crate::common::replay_kit::{parse, same_hash, t, to_value, Jv};
 use crate::common::BuildError;
 use crate::text_completion::testkit::{assert_request, assert_thrown, common, ids_of, messages, reply_bytes, s};
 use risunest_ir::provider::{FailureStage, HttpRequestSpec, ProviderCall, ResponseKind};
@@ -19,6 +19,15 @@ const EXPECTED: [&[u8]; 2] = [
     include_bytes!("../../../../../tests/fixtures/rust-core/providers/horde/requests.expected.json"),
     include_bytes!("../../../../../tests/fixtures/rust-core/providers/horde/responses.expected.json"),
 ];
+
+struct Stored(Vec<(&'static str, risunest_ir::Value)>);
+
+impl crate::catalog::Source for Stored {
+    fn get(&self, name: &str) -> Option<&risunest_ir::Value> {
+        self.0.iter().find(|(key, _)| *key == name).map(|(_, value)| value)
+    }
+    fn default(&self, _: &str) -> Option<&risunest_ir::Value> { None }
+}
 
 /// A request the machine asked for, with whether it carries the abort signal.
 struct Sent { spec: HttpRequestSpec, abortable: bool }
@@ -43,15 +52,28 @@ fn replay(set: usize) -> (usize, usize, usize) {
         let common = common(&fixture, entry, result.need("model"), &b);
         let formated = messages(entry, &common, &b).expect("reformat");
         let db = &common.db;
-        let settings = HordeSettings {
-            api_key: db.need("hordeConfig").need("apiKey").text(&b), max_context: db.num("maxContext"), max_response: db.num("maxResponse"),
-            temperature: db.num("temperature"), top_k: db.num("top_k"), top_p: db.num("top_p"), additional_params: common.additional_params,
+        let (model, settings) = if entry.need("model").string().starts_with("horde:::") {
+            let stored = Stored(super::project::FIELDS.iter().map(|&key| {
+                let value = if key == "aiModel" { entry.need("model") } else { db.need(key) };
+                (key, to_value(value, &b))
+            }).collect());
+            let projected = super::project::project(&stored, &b).unwrap();
+            let model = projected.model_copy(&b).unwrap();
+            assert_eq!(model.internal_id.as_ref().map(s), common.descriptor.internal_id.as_ref().map(s), "{id}");
+            assert_eq!(model.flags, common.descriptor.flags, "{id}");
+            assert_eq!(model.parameters.iter().map(s).collect::<Vec<_>>(), common.descriptor.parameters.iter().map(s).collect::<Vec<_>>(), "{id}");
+            (model, projected.settings)
+        } else {
+            (common.descriptor, HordeSettings {
+                api_key: db.need("hordeConfig").need("apiKey").text(&b), max_context: db.num("maxContext"), max_response: db.num("maxResponse"),
+                temperature: db.num("temperature"), top_k: db.num("top_k"), top_p: db.num("top_p"), additional_params: common.additional_params,
+            })
         };
         let prompt = result.need("prompts").list().first().map(|value| value.text(&b)).unwrap_or_else(|| panic!("{id}: no rendered template"));
         let names = result.need("names");
         let (char_name, user_name) = (names.need("char").text(&b), names.need("user").text(&b));
         let call = ProviderCall {
-            model: common.descriptor, messages: formated, sampling: Vec::new(), bias: Vec::new(), tools: Vec::new(), schema: None, stream: false, mode: common.mode,
+            model, messages: formated, sampling: Vec::new(), bias: Vec::new(), tools: Vec::new(), schema: None, stream: false, mode: common.mode,
         };
         let built = match build_request(&call, &HordeInputs { ai_model: &common.ai_model, prompt: &prompt, settings: &settings }, &b) {
             Err(BuildError::Thrown(text)) => { assert!(wanted.is_empty(), "{id}"); assert_thrown(&id, outcome, &text); thrown += 1; continue; }
@@ -64,7 +86,7 @@ fn replay(set: usize) -> (usize, usize, usize) {
         let mut replies = entry.need("replies").list().iter();
         let (mut sent, mut sleeps): (Vec<Sent>, Vec<u32>) = (Vec::new(), Vec::new());
         let ended = (|| {
-            let (mut session, mut step) = HordeSession::start(&built, &b)?;
+            let (mut session, mut step) = HordeSession::start(built, &b)?;
             loop {
                 step = match step {
                     Step::Send(request) => {

@@ -147,8 +147,8 @@ pub fn letterbox(width: u32, height: u32, side: u32) -> Placement {
 #[derive(Clone, PartialEq, Eq)]
 pub struct HttpResponse {
     pub status: u16,
-    /// Names and values in the order the response carried them, each byte of a value as one character, as `fetch`
-    /// gives them.
+    /// Names and values in response order. Native HTTP decodes UTF-8, preserving opaque MCP session IDs
+    /// and values that are not UTF-8 as one character per byte.
     pub headers: Vec<(String, String)>,
     /// The body after content decoding.
     pub body: Vec<u8>,

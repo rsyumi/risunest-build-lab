@@ -171,9 +171,7 @@ pub(super) async fn run(http: Arc<Result<Http, String>>, request: u64, need: Htt
         ))).await;
         return;
     }
-    let headers = response.headers().iter()
-        .map(|(name, value)| (name.as_str().to_owned(), value.as_bytes().iter().map(|&byte| char::from(byte)).collect()))
-        .collect();
+    let headers = crate::native_services::http::response_headers(response.headers());
     let status_text = response.status().canonical_reason().unwrap_or_default().to_owned();
     if !report(Transfer::Head { status, status_text, headers }).await || NULL_BODY.contains(&status) { return; }
     if read_body == ReadBody::WhenOk && !(200..=299).contains(&status) {

@@ -126,6 +126,62 @@ async fn run_streamed(server: &Server, extra: Json) -> (Outcome, bool, bool, Sin
 
 fn event(event: Json) -> Vec<u8> { format!("data: {event}\n\n").into_bytes() }
 
+// The display can wake before its timer. Hold the connection open after one event so only
+// readiness can release the preview, then stop the request after observing it.
+pub(in crate::native_generation) async fn assert_stalled_preview(frame: Json,
+    send: impl AsyncFnOnce(&str, &TransportContext, TransportLimits, &mut dyn OutputSink) -> Outcome) {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::Duration;
+
+    struct Display {
+        ready: Arc<AtomicBool>,
+        cancel: Cancellation,
+        preview: Option<Arc<Snapshot>>,
+    }
+
+    #[async_trait]
+    impl OutputSink for Display {
+        fn stream_ready_at(&self) -> Option<tokio::time::Instant> {
+            Some(tokio::time::Instant::now() + Duration::from_secs(60))
+        }
+        fn stream_ready(&self) -> Option<transport::StreamReady> {
+            let ready = self.ready.clone();
+            Some(Box::pin(async move {
+                tokio::task::yield_now().await;
+                ready.store(true, Ordering::Release);
+            }))
+        }
+        async fn credit(&mut self) -> Result<(), ConsumerStop> { Ok(()) }
+        async fn offer(&mut self, snapshot: Arc<Snapshot>) -> OfferResult {
+            assert!(self.ready.load(Ordering::Acquire), "preview arrived before the display was ready");
+            self.preview = Some(snapshot);
+            self.cancel.cancel_as(CancelOrigin::Caller);
+            OfferResult::Observed
+        }
+    }
+
+    let server = serve(|_, _| vec![respond("200 OK", &[("Content-Type", "text/event-stream")], vec![event(frame)], End::Hold)]).await;
+    let limits = OwnerLimits::production();
+    let context = TransportContext::new(limits.compat, Cancellation::new()).unwrap();
+    let mut sink = Display { ready: Arc::default(), cancel: context.cancel.clone(), preview: None };
+    let outcome = tokio::time::timeout(Duration::from_secs(10), send(&server.origin, &context, limits.transport, &mut sink))
+        .await.expect("a stalled stream held a ready preview");
+    assert!(matches!(outcome.settlement, Settlement::Cancelled(_)), "{outcome:?}");
+    let preview = sink.preview.unwrap();
+    assert!(!preview.terminal && !preview.buffered && outcome.last_accepted.is_none());
+    let Value::Text(text) = &preview.value else { panic!("expected preview text"); };
+    assert_eq!(text.as_unicode(), Some("Partial"));
+}
+
+#[tokio::test]
+async fn stream_ready_releases_stalled_anthropic_preview() {
+    let frame = json!({"type":"content_block_delta","delta":{"type":"text_delta","text":"Partial"}});
+    assert_stalled_preview(frame, async |origin, context, limits, sink| {
+        let config = config(format!("{origin}{PATH}"), json!({}), &context.budget).with_streaming(true);
+        generate_streamed(messages(&context.budget), &config, limits, context, sink).await.0
+    }).await;
+}
+
 #[tokio::test]
 async fn streamed_anthropic_uses_status_and_decodes_split_thinking_without_leaking_auth() {
     let thought = event(json!({"type":"content_block_delta","delta":{"type":"thinking_delta","thinking":"합성🐿️"}}));

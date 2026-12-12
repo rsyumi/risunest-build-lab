@@ -708,6 +708,16 @@ impl ReadyOllama {
     }
 
     #[cfg(test)]
+    pub(super) fn set_horde_test_origin(&mut self, origin: &str) -> Arc<tokio::sync::Notify> {
+        let ReadyConfig::Compatible { provider: CompatibleProvider::TextTemplate(config), .. } = &mut self.config else {
+            panic!("expected the stored preset to select a text template");
+        };
+        let waiting = Arc::new(tokio::sync::Notify::new());
+        config.horde_loopback = Some(super::horde_transport::Loopback::new(origin, waiting.clone()));
+        waiting
+    }
+
+    #[cfg(test)]
     pub(super) fn set_novelai_test_origin(&mut self, origin: &str) {
         let ReadyConfig::Compatible { provider: CompatibleProvider::NovelAi(config), .. } = &mut self.config else {
             panic!("expected the stored preset to select NovelAI");

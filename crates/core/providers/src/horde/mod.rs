@@ -12,6 +12,8 @@
 //! Declines (`BuildError::Unsupported`) after the create request has been answered leave a job on the server, so the
 //! owner must treat them as terminal (a request that has done work), never as a fall back to the TS path.
 
+pub mod project;
+
 #[cfg(test)]
 mod replay;
 
@@ -188,9 +190,9 @@ fn decline(failed: Failed) -> BuildError { failed.into() }
 
 impl HordeSession {
     /// The create request of `built`, which [`build_request`] made.
-    pub fn start(built: &BuiltRequest, budget: &Budget) -> Result<(Self, Step), BuildError> {
+    pub fn start(built: BuiltRequest, budget: &Budget) -> Result<(Self, Step), BuildError> {
         let session = Self { url: String::new(), warn: js::text("", budget)?, phase: Phase::Creating };
-        Ok((session, Step::Send(HordeRequest { spec: built.spec.clone(), abortable: true })))
+        Ok((session, Step::Send(HordeRequest { spec: built.spec, abortable: true })))
     }
 
     fn finish(&mut self, outcome: HordeOutcome, detached: Option<HttpRequestSpec>) -> Step {

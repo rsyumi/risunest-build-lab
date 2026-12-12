@@ -35,7 +35,7 @@ pub trait Source {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
 pub(crate) enum Provider { OpenAI = 0, Anthropic = 1, GoogleCloud = 2, AsIs = 4, Mistral = 5, Cohere = 7, Aws = 11, DeepSeek = 12, DeepInfra = 13, NanoGPT = 15, Ollama = 16,
-    NovelAI = 8, Echo = 14 }
+    NovelAI = 8, Horde = 10, Echo = 14 }
 
 /// One `LLMModels` entry with the fields [`ModelDescriptor`] does not carry.
 pub(crate) struct Entry {
@@ -184,12 +184,30 @@ pub fn is_echo(id: &str) -> bool { echo::ENTRIES.iter().any(|entry| entry.id == 
 /// Stock models of the Cohere `v1/chat` API.
 pub fn is_direct_cohere(id: &str) -> bool { cohere::ENTRIES.iter().any(|entry| entry.id == id) }
 
-/// The static model's `LLMTokenizer` number.
-pub fn model_tokenizer(id: &Text) -> Option<u8> { entry(id).map(|entry| entry.tokenizer) }
+/// Horde model ids come from the worker list, outside the static catalog.
+const HORDE_PREFIX: &str = "horde:::";
+
+pub fn is_horde(id: &str) -> bool { id.starts_with(HORDE_PREFIX) }
+
+fn horde_id(id: &Text) -> bool { id.units().take(HORDE_PREFIX.len()).eq(HORDE_PREFIX.encode_utf16()) }
+
+pub fn model_tokenizer(id: &Text) -> Option<u8> {
+    if horde_id(id) { return Some(0); }
+    entry(id).map(|entry| entry.tokenizer)
+}
 
 /// `getModelInfo(id)`: the catalog entry, with `db.customFlags` as its flags when `db.enableCustomFlags` is set. A
 /// stored flag that is not one of the `LLMFlags` numbers matches no flag, as `flags.includes` finds none for it.
 pub fn describe(model_id: &Text, source: &dyn Source, budget: &Budget) -> Result<ModelDescriptor, BuildError> {
+    // Dynamic models bypass the custom flags override in getModelInfo.
+    if horde_id(model_id) {
+        return Ok(ModelDescriptor {
+            id: model_id.copy(budget)?, internal_id: Some(model_id.slice(HORDE_PREFIX.len(), model_id.len_units(), budget)?),
+            format: LlmFormat::Horde, flags: Vec::new(), endpoint: None,
+            parameters: ["temperature", "top_p", "frequency_penalty", "presence_penalty"].into_iter()
+                .map(|key| Text::from_str(key, budget)).collect::<Result<_, _>>()?,
+        });
+    }
     let entry = entry(model_id).ok_or(BuildError::Unsupported("model"))?;
     let responses = model_id.as_unicode().is_some_and(is_direct_openai_responses);
     let flags = if stored::truthy(source.get("enableCustomFlags")) {
@@ -219,8 +237,21 @@ pub fn describe(model_id: &Text, source: &dyn Source, budget: &Budget) -> Result
 /// The fields read by the CBS model functions. Custom flags retain the stored array, including values that do
 /// not match a request flag. The reverse proxy uses its configured API format.
 pub fn model_record(model_id: &Text, source: &dyn Source, budget: &Budget) -> Result<Value, BuildError> {
-    let entry = entry(model_id).ok_or(BuildError::Unsupported("model"))?;
     let text = |value| Text::from_str(value, budget).map(Value::Text);
+    if horde_id(model_id) {
+        let name = model_id.slice(HORDE_PREFIX.len(), model_id.len_units(), budget)?;
+        let mut record = Value::Object(OwnedVec::new(budget)?);
+        for (key, value) in [
+            ("id", Value::Text(model_id.copy(budget)?)), ("name", Value::Text(name.copy(budget)?)),
+            ("shortName", Value::Text(name.copy(budget)?)), ("internalID", Value::Text(name)), ("provider", Value::Number(Provider::Horde as u8 as f64)),
+            ("format", Value::Number(LlmFormat::Horde as u8 as f64)), ("flags", Value::Array(OwnedVec::new(budget)?)),
+            ("tokenizer", Value::Number(0.0)),
+        ] {
+            record.define(Text::from_str(key, budget)?, value, budget)?;
+        }
+        return Ok(record);
+    }
+    let entry = entry(model_id).ok_or(BuildError::Unsupported("model"))?;
     let responses = model_id.as_unicode().is_some_and(is_direct_openai_responses);
     let format = if responses {
         Value::Number(LlmFormat::OpenAIResponseAPI as u8 as f64)

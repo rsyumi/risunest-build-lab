@@ -198,7 +198,7 @@ async function runImage(call: Extract<NativeHostCall, { kind: 'image' }>, signal
         const { writeInlayImage, removeInlayAsset } = await import('./files/inlays')
         signal.throwIfAborted()
         const options = call.orientation ? { orientation: call.orientation } : undefined
-        const generated = await generateAIImage(call.negative, call.character, call.prompt, 'inlay', options, signal)
+        const generated = await generateAIImage(call.prompt, call.character, call.negative, 'inlay', options, signal)
         signal.throwIfAborted()
         if (!generated) return replacerAnswer(call.v2 ? 'null' : 'Error: Image generation failed')
         const image = new Image()

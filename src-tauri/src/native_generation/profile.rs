@@ -20,6 +20,7 @@ use risunest_providers::{
     catalog::{self, Source},
     cohere::project as cohere,
     google::project as gemini,
+    horde::project as horde,
     kobold::project as kobold,
     mistral::project as mistral,
     ooba::project as ooba,
@@ -38,9 +39,9 @@ pub(super) enum Profile {
     Ollama, OllamaCloud, OpenAiCompatible, Anthropic, Gemini, Mistral, TextTemplate(TextModel), NovelAi, LegacyInstruct, Echo, Cohere,
 }
 
-/// The stock model of a [`Profile::TextTemplate`] send.
+/// The model of a [`Profile::TextTemplate`] send.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(super) enum TextModel { Kobold, Ooba, Mancer }
+pub(super) enum TextModel { Kobold, Ooba, Mancer, Horde }
 
 impl Profile {
     pub(super) fn select(preset: &Value) -> Result<Self, PreparationError> {
@@ -73,6 +74,7 @@ impl Profile {
             Some(id) if catalog::is_direct_anthropic(id) => Ok(Self::Anthropic),
             Some(id) if catalog::is_direct_gemini(id) => Ok(Self::Gemini),
             Some(id) if catalog::is_direct_mistral(id) => Ok(Self::Mistral),
+            Some(id) if catalog::is_horde(id) => Ok(Self::TextTemplate(TextModel::Horde)),
             Some("kobold") => Ok(Self::TextTemplate(TextModel::Kobold)),
             Some("ooba") => Ok(Self::TextTemplate(TextModel::Ooba)),
             Some("mancer") => Ok(Self::TextTemplate(TextModel::Mancer)),
@@ -122,7 +124,7 @@ impl Profile {
         }
         // So does `requestCohere`.
         if self == Self::Cohere { return if mode.is_ordinary() { Ok(false) } else { Err(unsupported("sendMode.continue")) }; }
-        // Kobold and Ooba send a buffered request whatever `useStreaming` says; a streamed Mancer reply arrives over a
+        // Horde, Kobold and Ooba send a buffered request whatever `useStreaming` says; a streamed Mancer reply arrives over a
         // WebSocket.
         if let Self::TextTemplate(model) = self {
             if !mode.is_ordinary() { return Err(unsupported("sendMode.continue")); }
@@ -222,8 +224,9 @@ impl Profile {
                 &provider_fields
             }
             // `db.username` is the selected persona's name.
-            Self::TextTemplate(_) => {
-                provider_fields = [ooba::FIELDS, &chat_template::FIELDS, &["personas", "selectedPersona"]].concat();
+            Self::TextTemplate(model) => {
+                let fields = if model == TextModel::Horde { horde::FIELDS } else { ooba::FIELDS };
+                provider_fields = [fields, &chat_template::FIELDS, &["personas", "selectedPersona"]].concat();
                 &provider_fields
             }
             Self::NovelAi => novelai::FIELDS,
@@ -282,6 +285,7 @@ impl Profile {
             }
             Self::TextTemplate(model) => {
                 let family = match model {
+                    TextModel::Horde => Family::Horde(horde::project(&source, &budget).map_err(build_error)?),
                     TextModel::Kobold => Family::Kobold(kobold::project(&source, &budget).map_err(build_error)?),
                     TextModel::Ooba | TextModel::Mancer => Family::Ooba(ooba::project(&source, &budget).map_err(build_error)?),
                 };
@@ -743,7 +747,7 @@ fn ordinary_compatible_providers_respect_the_reserved_streaming_mode() {
 fn chat_template_models_send_one_buffered_ordinary_request() {
     let streamed = serde_json::json!({"useStreaming": true});
     let continuing = SendMode::Continue { used_continue_tokens: 0 };
-    for (id, model) in [("kobold", TextModel::Kobold), ("ooba", TextModel::Ooba), ("mancer", TextModel::Mancer)] {
+    for (id, model) in [("kobold", TextModel::Kobold), ("ooba", TextModel::Ooba), ("mancer", TextModel::Mancer), ("horde:::auto", TextModel::Horde)] {
         let profile = Profile::select(&serde_json::json!({"aiModel": id})).unwrap();
         assert!(profile == Profile::TextTemplate(model), "{id}");
         assert_eq!(profile.check_streaming(continuing, &serde_json::json!({}), false), Err(unsupported("sendMode.continue")), "{id}");

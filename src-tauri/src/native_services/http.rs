@@ -127,9 +127,7 @@ impl NativeHttp {
         }
         let mut response = builder.send_logged("native-services").await.map_err(|error| error.to_string())?;
         let status = response.status().as_u16();
-        let headers = response.headers().iter()
-            .map(|(name, value)| (name.as_str().to_owned(), value.as_bytes().iter().map(|&byte| char::from(byte)).collect()))
-            .collect();
+        let headers = response_headers(response.headers());
         if read_body == ReadBody::WhenOk && !(200..=299).contains(&status) {
             // Dropping the response unread closes its connection, as TS cancels the body.
             return Ok((HttpResponse { status, headers, body: Vec::new() }, None));
@@ -153,6 +151,19 @@ impl NativeHttp {
         }
         Ok((HttpResponse { status, headers, body }, held))
     }
+}
+
+/// Decode UTF-8 like the HTTP plugin. An opaque MCP session ID must round-trip through the
+/// one-byte request writer. Keep those bytes and any non-UTF-8 values one-to-one.
+pub(crate) fn response_headers(headers: &HeaderMap) -> Vec<(String, String)> {
+    headers.iter().map(|(name, value)| {
+        let bytes = value.as_bytes();
+        let decoded = match std::str::from_utf8(bytes) {
+            Ok(text) if name != "mcp-session-id" => text.to_owned(),
+            _ => bytes.iter().copied().map(char::from).collect(),
+        };
+        (name.as_str().to_owned(), decoded)
+    }).collect()
 }
 
 /// What the HTTP plugin answers for a `data:` URL, which it reads without a request: a `200` whose only header is the
@@ -422,6 +433,20 @@ mod tests {
         assert_eq!(answered("data:text/plain", u64::MAX), Err("failed to process data url".to_owned()));
         assert_eq!(answered("data:,12345678", 8), content("text/plain;charset=US-ASCII", b"12345678"));
         assert_eq!(answered("data:,123456789", 8), Err(too_large(8)));
+    }
+
+    #[test]
+    fn response_headers_decode_utf8_and_keep_opaque_bytes() {
+        use crate::native_services::tests::{Answer, Server};
+        let server = Server::start(|_| Answer::Raw([
+            "HTTP/1.1 200 OK\r\nContent-Type: audio/mpeg; name=\"café 한글\"\r\n".as_bytes(),
+            b"X-Tag: first\r\nX-Tag: opaque-\xff\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok",
+        ].concat()));
+        let (status, headers, body) = answered(&format!("http://127.0.0.1:{}/", server.port), 64).unwrap();
+        assert_eq!((status, body), (200, b"ok".to_vec()));
+        assert!(headers.contains(&("content-type".to_owned(), "audio/mpeg; name=\"café 한글\"".to_owned())), "{headers:?}");
+        let tags: Vec<_> = headers.iter().filter(|(name, _)| name == "x-tag").map(|(_, value)| value.as_str()).collect();
+        assert_eq!(tags, ["first", "opaque-\u{ff}"]);
     }
 
     fn pairs(list: &[(&str, &str)]) -> Vec<(String, String)> {

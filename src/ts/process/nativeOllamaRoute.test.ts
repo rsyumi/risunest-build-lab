@@ -2424,7 +2424,7 @@ describe('ordinary native Send', () => {
         expect(h.reserveRequests).toEqual([])
     })
 
-    it.each(['kobold', 'ooba', 'mancer'])('routes ordinary chat-template model %s for the bound preset', async model => {
+    it.each(['kobold', 'ooba', 'mancer', 'horde:::worker/Model', 'horde:::auto'])('routes ordinary chat-template model %s for the bound preset', async model => {
         const h = await fixture({ messageCount: 2 })
         const { getNativeOllamaSendRoute } = await import('./index.svelte')
         const selectedPreset = h.database.botPresets[h.database.botPresetsId]

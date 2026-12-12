@@ -168,3 +168,120 @@ async fn a_missing_chat_template_fails_the_send_with_the_typescript_message() {
         assert_eq!(harness.messages(), before, "{model}");
     }
 }
+
+const HORDE_KEY: &str = "synthetic-horde-header-e8f4";
+
+fn horde_harness() -> Harness {
+    text_harness(json!({"aiModel":"horde:::koboldcpp/Synth-7B","instructChatTemplate":"chatml","maxResponse":300,
+        "temperature":80,"top_k":40,"top_p":0.9}), json!({"useStreaming":true,"requestRetrys":1,"hordeConfig":{"apiKey":HORDE_KEY}}))
+}
+
+fn horde_case(id: &str) -> (Vec<Reply>, Value) {
+    let (definitions, oracle) = super::buffered_oracle(
+        include_bytes!("../../../tests/fixtures/rust-core/providers/horde/responses.cases.json"),
+        include_bytes!("../../../tests/fixtures/rust-core/providers/horde/responses.expected.json"),
+    );
+    let index = definitions["cases"].as_array().unwrap().iter().position(|case| case["id"] == id).unwrap();
+    assert_eq!(oracle["cases"][index]["id"], id);
+    let replies = definitions["cases"][index]["replies"].as_array().unwrap().iter().map(|row| {
+        let status = match row["status"].as_u64().unwrap_or(200) { 202 => "202 Accepted", 200 => "200 OK", _ => panic!("{id}") };
+        Reply::Respond { status, body: row["json"].to_string().into_bytes() }
+    }).collect();
+    (replies, oracle["cases"][index]["result"].clone())
+}
+
+fn assert_horde_wire(requests: &[loopback::Request], oracle: &Value) {
+    let expected = oracle["requests"].as_array().unwrap();
+    assert_eq!(requests.len(), expected.len());
+    for (request, row) in requests.iter().zip(expected) {
+        assert_eq!(request.method, row["method"]);
+        assert_eq!(format!("https://stablehorde.net{}", request.path), row["url"]);
+        if request.method == "POST" {
+            assert_eq!(request.header("apikey"), Some(HORDE_KEY));
+            assert_eq!(request.header("content-type"), Some("application/json"));
+            assert_eq!(request.header("origin"), None);
+            assert!(request.header("user-agent").unwrap().starts_with("tauri-plugin-http/"));
+            // The owner fixture has its own conversation and private key.
+            let sent = body(request);
+            let prompt = sent["prompt"].as_str().unwrap();
+            assert!(prompt.starts_with("<|im_start|>user\nsystem: Synthetic main."), "{prompt}");
+            assert!(prompt.contains("<|im_start|>user\nSecond question."), "{prompt}");
+            let mut expected: Value = serde_json::from_str(row["body"].as_str().unwrap()).unwrap();
+            expected["prompt"] = sent["prompt"].clone();
+            assert_eq!(sent, expected);
+        } else {
+            assert!(request.body.is_empty());
+            assert_eq!(request.header("apikey"), None);
+        }
+    }
+}
+
+#[tokio::test]
+async fn horde_retries_a_rejected_create_then_polls_one_job_until_it_has_a_generation() {
+    let (mut replies, rejected) = horde_case("create-200-rejected");
+    let (polls, oracle) = horde_case("done-empty-generations-polls");
+    replies.extend(polls);
+    let server = loopback::serve(replies).await;
+    let mut harness = horde_harness();
+    let before = harness.messages();
+    let mut ready = harness.ready().await;
+    ready.set_horde_test_origin(&server.origin);
+    let ticket = ready.ticket().clone();
+    let execution = finish(harness.execute(ready)).await;
+    assert_eq!(phase(&execution), Phase::Completed, "{execution:?}");
+    assert_eq!(harness.store.generation_execution(&ticket).unwrap().unwrap().dispatch_attempts, 2);
+    let requests = server.requests();
+    assert_horde_wire(&requests[..1], &rejected);
+    assert_horde_wire(&requests[1..], &oracle);
+    assert_eq!(stored_reply(&harness, &before), (oracle["outcome"]["result"].clone(), oracle["model"]["id"].clone()));
+    assert!(!journal(&harness.store).contains(HORDE_KEY));
+}
+
+#[tokio::test]
+async fn horde_impossible_job_deletes_without_waiting_or_retrying() {
+    let (mut replies, oracle) = horde_case("not-possible-with-message");
+    replies.push(Reply::HoldHeaders);
+    let server = loopback::serve(replies).await;
+    let mut harness = horde_harness();
+    let before = harness.messages();
+    let mut ready = harness.ready().await;
+    ready.set_horde_test_origin(&server.origin);
+    let execution = finish(harness.execute(ready)).await;
+    assert_eq!(phase(&execution), Phase::Failed);
+    assert_eq!(shown(&execution).3, oracle["outcome"]["result"]);
+    while server.requests().len() < 3 { server.seen().await; }
+    assert_horde_wire(&server.requests(), &oracle);
+    assert_eq!(harness.messages(), before);
+}
+
+#[tokio::test]
+async fn horde_invalid_job_id_is_terminal_after_create() {
+    let (replies, _) = horde_case("id-form-declines");
+    let server = loopback::serve(replies).await;
+    let mut harness = horde_harness();
+    let before = harness.messages();
+    let mut ready = harness.ready().await;
+    ready.set_horde_test_origin(&server.origin);
+    let execution = finish(harness.execute(ready)).await;
+    assert_eq!(phase(&execution), Phase::Failed);
+    assert_eq!(server.requests().len(), 1);
+    assert_eq!(harness.messages(), before);
+}
+
+#[tokio::test]
+async fn horde_stop_during_poll_delay_sends_neither_a_poll_nor_a_delete() {
+    let (replies, _) = horde_case("done-first-poll");
+    let server = loopback::serve(replies).await;
+    let mut harness = horde_harness();
+    let before = harness.messages();
+    let mut ready = harness.ready().await;
+    let waiting = ready.set_horde_test_origin(&server.origin);
+    let ticket = ready.ticket().clone();
+    let task = harness.execute(ready);
+    tokio::time::timeout(std::time::Duration::from_secs(30), waiting.notified()).await.unwrap();
+    service::cancel_generation(&mut harness.store, &ticket).unwrap();
+    let execution = finish(task).await;
+    assert_eq!(phase(&execution), Phase::Cancelled);
+    assert_eq!(server.requests().len(), 1);
+    assert_eq!(harness.messages(), before);
+}

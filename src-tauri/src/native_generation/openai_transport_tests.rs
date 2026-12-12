@@ -121,6 +121,15 @@ async fn run_streamed(server: &Server, extra: Json, idle: Option<Duration>) -> (
 }
 
 #[tokio::test]
+async fn stream_ready_releases_stalled_openai_preview() {
+    let frame = json!({"choices":[{"index":0,"delta":{"content":"Partial"}}]});
+    crate::native_generation::anthropic_transport::tests::assert_stalled_preview(frame, async |origin, context, limits, sink| {
+        let config = config(&format!("{origin}{PATH}"), json!({}), &context.budget).with_streaming(true, None);
+        generate_streamed(messages(&context.budget), &config, limits, context, sink).await.0
+    }).await;
+}
+
+#[tokio::test]
 async fn streamed_request_decodes_gzip_and_publishes_cumulative_sse_text() {
     let first = "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"합성🐿️\"}}]}\n\n";
     let tail = format!("data: {{\"choices\":[{{\"index\":0,\"delta\":{{\"content\":\" {KEY} development 끝\"}}}}]}}\n\ndata: [DONE]\n\n");

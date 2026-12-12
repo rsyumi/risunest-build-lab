@@ -280,7 +280,10 @@ fn calls(seen: &[Seen]) -> Vec<String> { seen.iter().map(Seen::query).filter(|qu
 #[test]
 fn native_mcp_json_reply() {
     run(async {
-        let server = peer(streamable).await;
+        let server = peer(|seen| match seen.rpc_method().as_str() {
+            "initialize" => json_answer(200, result(seen, init_result()), &[("mcp-session-id", "s-café-한글")]),
+            _ => streamable(seen),
+        }).await;
         let owner = standard();
         let instance = owner.open("entry-a", &format!("{}/mcp", server.origin)).await.unwrap();
         let Some(Reply::Returned { value, server_info }) = owner.connect(instance).await else { panic!("handshake") };
@@ -298,7 +301,7 @@ fn native_mcp_json_reply() {
             assert!(request.header("accept-encoding").is_some_and(|value| value.contains("gzip")), "{request:?}");
         }
         assert_eq!(seen[0].header("mcp-session-id"), None);
-        assert!(seen[1..].iter().all(|request| request.header("mcp-session-id") == Some("s-1")));
+        assert!(seen[1..].iter().all(|request| request.header("mcp-session-id") == Some("s-café-한글")));
         owner.reset();
     });
 }
@@ -712,6 +715,20 @@ async fn transfers(inbox: &mut mpsc::Receiver<Msg>, count: usize) -> Vec<String>
         if last { break; }
     }
     reported
+}
+
+#[test]
+fn native_mcp_response_headers_decode_utf8() {
+    run(async {
+        let server = peer(|_| Answer::Whole(200, vec![("content-type", "application/json; name=café".to_owned())], b"{}".to_vec())).await;
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let http = Arc::new(Ok(Http::for_tests(client, http::IDLE, |url| Ok(url.to_owned()))));
+        let (out, mut inbox) = mpsc::channel(8);
+        tokio::spawn(http::run(http, 1, need(server.origin.clone()), out));
+        let Some(Msg::Http { transfer: Transfer::Head { headers, .. }, .. }) = inbox.recv().await else { panic!("expected response headers") };
+        assert!(headers.contains(&("content-type".to_owned(), "application/json; name=café".to_owned())), "{headers:?}");
+        assert_eq!(transfers(&mut inbox, 2).await, ["chunk {}", "end"]);
+    });
 }
 
 #[test]

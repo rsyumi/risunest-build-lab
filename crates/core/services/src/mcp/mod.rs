@@ -62,8 +62,9 @@ pub enum Call {
 /// What the owner tells the core.
 pub enum Event {
     Start { op: u64, call: Call },
-    /// The response head of a request. `headers` are names and values in the order the response carried them, each byte
-    /// of a value as one character. A status without a body (101, 103, 204, 205, 304) is followed by nothing more.
+    /// The response head, with headers in response order. Native HTTP decodes UTF-8, preserving the opaque
+    /// `Mcp-Session-Id` and non-UTF-8 values as one character per byte. A status without a body (101, 103,
+    /// 204, 205, 304) is followed by nothing more.
     Head { request: u64, status: u16, status_text: String, headers: Vec<(String, String)> },
     /// The next bytes of a response body, after content decoding.
     Chunk { request: u64, bytes: Vec<u8> },
