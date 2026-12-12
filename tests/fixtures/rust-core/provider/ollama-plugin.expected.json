@@ -5,7 +5,7 @@
   "tsSourceSha256": {
     "src/ts/process/index.svelte.ts": "0190774043c32db038207c6afeb08db4a99f39a791eb98a2bd82cb30bd4cb1ea",
     "src/ts/process/request/request.ts": "3e1f7e935f2a5ef19f5fcff2a470d3fc28e5a1be051a981f74bb3435a28ccef4",
-    "src/ts/plugins/apiV3/v3.svelte.ts": "cdc34f72df4ce0bbae9b4b301b7d88faba2479a1c29426072bd68297234a6b0b",
+    "src/ts/plugins/apiV3/v3.svelte.ts": "9904a7b8395405bcd44f538daa624e90d8f7e0809cbd32e15ca12ab0b0160e1e",
     "src/ts/plugins/plugins.svelte.ts": "0482ca7cf534c3a8d037f9f374f2a5d55f834073212f668747dbd325fa3fb21f",
     "src/ts/parser/parser.svelte.ts": "88405723c7b35e175e70771b7a7b7db82420c53f1f6ce5dc3d264107118e85f2",
     "src/ts/plugins/pluginChatOutputListeners.ts": "ec041f2e081ba64af54524c8b98511fadbbad14173f4f4077066f6cf271ceec7",

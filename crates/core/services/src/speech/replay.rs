@@ -284,12 +284,13 @@ fn run_say(id: &str, fixture: &Value, entry: &Value, spoken: Option<Text>, trans
         waits: Vec::new(),
         reads: Vec::new(),
         ops: Vec::new(),
-        outcome: Some(Outcome { alerts: Vec::new(), playback: None }),
+        outcome: Some(Outcome { alerts: Vec::new(), playback: None, translations: Vec::new() }),
         replies_left: 0,
         spoken: Vec::new(),
     };
     if let Some(spoken) = spoken {
-        let mut machine = Speech::new(speech_settings(fixture, entry, b), &spoken, b).unwrap_or_else(|error| panic!("{id}: {error:?}"));
+        let mut machine = Speech::new(speech_settings(fixture, entry, b), &spoken, b).unwrap_or_else(|error| panic!("{id}: {error:?}"))
+            .record_translations(1 << 20);
         if let Some(translated) = translated { machine = machine.with_translation(translated, b).unwrap(); }
         let mut step = machine.start(&mut session, b).unwrap_or_else(|error| panic!("{id}: {error:?}"));
         run.outcome = loop {
@@ -393,7 +394,12 @@ fn supplied_translation_replaces_the_embedded_one() {
         let skip = recorded.translation_requests;
         assert!(skip > 0 && recorded.outcome.is_some() && recorded.replies_left == 0, "{id}: the recorded case translates");
         let translated = Text::from_units(&recorded.spoken, &b).unwrap();
+        let translations = &recorded.outcome.as_ref().unwrap().translations;
+        assert_eq!(translations.len(), 1, "{id}");
+        assert!(translations[0].0.equals(&prepared(&fixture, entry, &b).unwrap()), "{id}");
+        assert!(translations[0].1.equals(&translated), "{id}");
         let supplied = run_say(id, &fixture, entry, prepared(&fixture, entry, &b), Some(&translated), &replies[skip..], &b);
+        assert!(supplied.outcome.as_ref().unwrap().translations.is_empty(), "{id}");
         assert_eq!(sent(&supplied, 0), sent(&recorded, skip), "{id}: requests");
         assert!(supplied.ops.is_empty(), "{id}: the translation cache is not read");
         assert_eq!(supplied.replies_left, 0, "{id}: replies left over");
@@ -644,7 +650,7 @@ fn a_long_hugging_face_wait_keeps_one_text() {
     for supplied in [false, true] {
         let small = owned_budget(128 << 10);
         let mut session = Session::new(Box::new(ByteBudgetCache::new(1 << 20)));
-        let mut machine = Speech::new(settings_with(layers, &b), &Text::from_str("Hello", &small).unwrap(), &small).unwrap();
+        let mut machine = Speech::new(settings_with(layers, &b), &Text::from_str("Hello", &small).unwrap(), &small).unwrap().record_translations(1 << 20);
         if supplied { machine = machine.with_translation(&Text::from_str(&long, &small).unwrap(), &small).unwrap(); }
         let mut rounds = 0;
         let mut step = machine.start(&mut session, &small);
@@ -666,5 +672,6 @@ fn a_long_hugging_face_wait_keeps_one_text() {
         assert!(ended.as_ref().is_ok_and(|outcome| outcome.playback.is_some() && outcome.alerts.is_empty()),
             "supplied {supplied}: {:?} after {rounds} rounds", ended.map(|outcome| outcome.alerts.len()));
         assert_eq!(rounds, ROUNDS);
+        assert_eq!(ended.unwrap().translations.len(), if supplied { 0 } else { 2 });
     }
 }

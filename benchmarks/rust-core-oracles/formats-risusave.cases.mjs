@@ -232,13 +232,13 @@ assignIds('assign-ids-character-null', { characters: [null] }, { decline: 'chara
 assignIds('assign-ids-proto-key', { characters: [], extra: protoObject }, { decline: 'protoKey' })
 
 // checkCharOrder
-charOrder('char-order-missing', { characters: [character('a'), character('b')] })
+charOrder('char-order-missing', { characters: [character('a'), character('§playground'), character('b')] })
 charOrder('char-order-null', { characterOrder: null, characters: [character('a')] })
 charOrder('char-order-full', {
     characters: [character('a'), character('b', { trashTime: 5 }), character('§playground'), character('c'), character('d'), character('e')],
     characterOrder: [
-        'a', 'b', 'gone', null, 0, false, '',
-        { id: 'empty', data: [] }, { id: 'emptied', data: ['gone', 'b'] }, { id: 'kept', data: ['gone', 'c', 'gone', 5, null] }, 'e',
+        'a', 'b', 'gone', '§playground', null, 0, false, '',
+        { id: 'empty', data: [] }, { id: 'emptied', data: ['gone', 'b'] }, { id: 'kept', data: ['gone', 'c', '§playground', 'gone', 5, null] }, 'e',
     ],
 })
 charOrder('char-order-duplicate-ids', { characters: [character('x'), character('x')], characterOrder: [] })

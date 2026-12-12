@@ -34,7 +34,7 @@ interface WireSettings {
 let generation = 0
 subscribeRuntimePerformanceProfile(() => { generation++ })
 
-function cacheState() {
+export function cacheState() {
     return { generation, bytes: getRuntimePerformanceBudgets().translationCacheBytes }
 }
 
@@ -43,10 +43,14 @@ export function nativeTranslationRoute(): boolean {
     return isTauri && getNativeOllamaGeneration()
 }
 
-/** The settings a translation reads, or undefined when TS translates with them (an LLM or Bergamot translator, or a value the app core does not take). */
-function wireSettings(db: Database): WireSettings | undefined {
+export function webViewTranslator(db: Database): boolean {
+    return db.translatorType === 'llm' || db.translatorType === 'bergamot'
+}
+
+/** Speech also needs these settings when the page supplies the translation. */
+export function wireSettings(db: Database): WireSettings | undefined {
     const type: unknown = db.translatorType
-    if (typeof type !== 'string' || type === 'llm' || type === 'bergamot') return undefined
+    if (typeof type !== 'string') return undefined
     const { translator, translatorInputLanguage, aiModel } = db as { translator: unknown, translatorInputLanguage: unknown, aiModel: unknown }
     if (typeof translator !== 'string' || typeof translatorInputLanguage !== 'string' || typeof aiModel !== 'string') return undefined
     let deeplKey: WireText = ''
@@ -74,7 +78,7 @@ function wireSettings(db: Database): WireSettings | undefined {
 }
 
 /** What the call threw, from its `String(error)`: an error of the named kind, or the thrown string itself. */
-function thrown(message: string): unknown {
+export function thrown(message: string): unknown {
     const match = /^([A-Za-z]*Error)(?:: ([\s\S]*))?$/.exec(message)
     const constructor = match ? (globalThis as Record<string, unknown>)[match[1]] : undefined
     if (typeof constructor === 'function' && (constructor === Error || constructor.prototype instanceof Error)) {
@@ -121,6 +125,7 @@ export interface NativeTranslation {
 export async function nativeRunTranslator(
     text: string, reverse: boolean, from: string, target: string, db: Database, live: boolean, errorMode: 'alert' | 'throw',
 ): Promise<NativeTranslation | undefined> {
+    if (webViewTranslator(db)) return undefined
     const settings = wireSettings(db)
     if (!settings || typeof text !== 'string' || typeof from !== 'string' || typeof target !== 'string') return undefined
     const request = { settings, text: wire(text), reverse, from: wire(from), target: wire(target), live, throws: errorMode === 'throw', cache: cacheState() }

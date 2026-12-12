@@ -228,13 +228,15 @@ pub(super) enum Target {
     Provider,
     /// A JPEG of the chat copy, at the picture's own size.
     Copy,
+    /// A character reference scaled to fit its square.
+    Reference(u32, u32),
 }
 
 impl Target {
     fn max_side(self) -> u32 {
         match self {
             Self::Provider => MAX_WEBP_SIDE,
-            Self::Copy => MAX_CANVAS_SIDE,
+            Self::Copy | Self::Reference(..) => MAX_CANVAS_SIDE,
         }
     }
 
@@ -242,6 +244,7 @@ impl Target {
         match self {
             Self::Provider => ENCODER_BYTES_PER_PIXEL,
             Self::Copy => JPEG_BYTES_PER_PIXEL,
+            Self::Reference(..) => 0,
         }
     }
 }
@@ -446,6 +449,10 @@ pub(super) struct Header {
 
 impl Header {
     pub(super) fn read(bytes: &[u8]) -> Result<Self, &'static str> {
+        Self::read_header(bytes, true)
+    }
+
+    fn read_header(bytes: &[u8], read_profile: bool) -> Result<Self, &'static str> {
         let format = image::guess_format(bytes).map_err(|_| "format")?;
         if !matches!(format, ImageFormat::Png | ImageFormat::Jpeg | ImageFormat::WebP | ImageFormat::Gif) {
             return Err("format");
@@ -473,7 +480,7 @@ impl Header {
             return Err("decode");
         }
         let orientation = decoder.orientation().unwrap_or(Orientation::NoTransforms);
-        let icc = decoder.icc_profile().map_err(|_| "color profile")?;
+        let icc = if read_profile { decoder.icc_profile().map_err(|_| "color profile")? } else { None };
         // Animation frames always come out as RGBA.
         let color = if frames == FrameSource::Still { decoder.color_type() } else { ColorType::Rgba8 };
         Ok(Self { format, frames, width, height, color, orientation, icc })
@@ -526,7 +533,7 @@ impl Header {
         [decoding, picture, rgba, encoded].into_iter().try_fold(files, u64::checked_add)
     }
 
-    pub(super) fn conversion(self, bytes: &[u8], animated: bool, target: Target) -> Result<Conversion, &'static str> {
+    pub(super) fn conversion(mut self, bytes: &[u8], animated: bool, target: Target) -> Result<Conversion, &'static str> {
         // The page's sniffing and the decoder have to agree on what is drawn.
         if animated != (self.frames != FrameSource::Still) {
             return Err("animation");
@@ -547,8 +554,7 @@ impl Header {
             }
             _ => None,
         };
-        let (width, height) = self.oriented();
-        let source_color = match (png_gamma, self.icc) {
+        let source_color = match (png_gamma, self.icc.take()) {
             (Some(gamma), _) => SourceColor::Gamma(gamma),
             (None, Some(icc)) => SourceColor::Icc(icc),
             (None, None) => SourceColor::Srgb,
@@ -557,9 +563,15 @@ impl Header {
             Some((_, source, target)) => source != target,
             None => false,
         };
+        self.plan(bytes, target, source_color, gray_profile)
+    }
+
+    fn plan(&self, bytes: &[u8], target: Target, source_color: SourceColor, gray_profile: bool) -> Result<Conversion, &'static str> {
+        let (width, height) = self.oriented();
         let output = match target {
             Target::Provider => provider_target(width, height).unwrap_or((width, height)),
             Target::Copy => (width, height),
+            Target::Reference(width, height) => (width, height),
         };
         if output.0.max(output.1) > target.max_side() {
             return Err("dimensions");
@@ -575,6 +587,11 @@ impl Header {
             let encoder = target.encoder_bytes_per_pixel();
             peak_bytes(bytes.len() as u64, decoding, decoded, self.color, self.frames, scaled, gray_profile, encoder)
         });
+        let peak = match target {
+            // Allow for the black square, the RGBA overlay and the growing PNG.
+            Target::Reference(w, h) => peak.and_then(|bytes| bytes.checked_add(u64::from(w.max(h)).pow(2) * 20)),
+            _ => peak,
+        };
         if peak.is_none_or(|peak| peak > MEMORY_BUDGET_BYTES) {
             return Err("memory");
         }
@@ -803,6 +820,44 @@ fn peak_bytes(
     [decoding, decoded, compositing, eight_bit, color_strip, scaling, encoding]
         .into_iter()
         .try_fold(source, u64::checked_add)
+}
+
+/// Draw a NovelAI character reference with the same decoder, orientation,
+/// processing slot and allocation bound as the other canvas conversions.
+pub(crate) fn letterbox_png(ipc: &NativeMediaIpcState, bytes: &[u8], side: u32) -> Result<Vec<u8>, String> {
+    use image::{codecs::png::PngEncoder, ImageEncoder, Rgba};
+    let _processing = DirectProcessing::begin(ipc, None)?;
+    std::panic::catch_unwind(|| {
+        if side == 0 || side > 1472 { return Err("dimensions"); }
+        // A reference must be a square even when browsers disagree on color
+        // profiles or EXIF. Use the decoder's colors and apply its orientation.
+        let header = Header::read_header(bytes, false)?;
+        let (width, height) = header.oriented();
+        let place = risunest_services::exchange::letterbox(width, height, side);
+        let target = Target::Reference(place.width as u32, place.height as u32);
+        let mut canvas = RgbaImage::from_pixel(side, side, Rgba([0, 0, 0, 255]));
+        if place.width > 0.0 && place.height > 0.0 {
+            let conversion = header.plan(bytes, target, SourceColor::Srgb, false)?;
+            let picture = draw(bytes, &conversion)?.into_rgba8();
+            image::imageops::overlay(&mut canvas, &picture, place.x as i64, place.y as i64);
+            // A half-pixel offset spreads a sample equally over its two neighbors.
+            let (dx, dy) = ((place.x.fract() != 0.0) as u32, (place.y.fract() != 0.0) as u32);
+            if dx + dy != 0 {
+                for y in (dy..side).rev() {
+                    for x in (dx..side).rev() {
+                        let previous = *canvas.get_pixel(x - dx, y - dy);
+                        let pixel = canvas.get_pixel_mut(x, y);
+                        for (value, neighbor) in pixel.0.iter_mut().zip(previous.0) {
+                            *value = (u16::from(*value) + u16::from(neighbor)).div_ceil(2) as u8;
+                        }
+                    }
+                }
+            }
+        }
+        let mut png = Vec::new();
+        PngEncoder::new(&mut png).write_image(&canvas, side, side, ColorType::Rgba8.into()).map_err(|_| "encode")?;
+        Ok(png)
+    }).unwrap_or(Err("decode")).map_err(str::to_owned)
 }
 
 /// The output of a conversion: a WebP the page reports at `width` x `height`.

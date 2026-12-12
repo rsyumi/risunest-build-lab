@@ -93,6 +93,8 @@ pub struct Outcome {
     /// The messages `alertError` received, in order. TypeScript raises each before it plays.
     pub alerts: Vec<Text>,
     pub playback: Option<Playback>,
+    /// Successful embedded translations for the caller's live cache, in request order.
+    pub translations: Vec<(Text, Text)>,
 }
 
 /// The text `sayTTS` hands to the preprocessor hooks: `None` for an empty text, where it returns first; otherwise the
@@ -357,6 +359,8 @@ pub struct Speech {
     held: Held,
     /// The text the caller's translation gave.
     translation: Option<Units>,
+    translations: Vec<(Text, Text)>,
+    cache_room: usize,
 }
 
 /// The owned-byte charge of a kept copy of `units` code units, taken before the copy is made.
@@ -378,7 +382,16 @@ impl Speech {
             waiting: Waiting::Nothing,
             held: Held::default(),
             translation: None,
+            translations: Vec::new(),
+            cache_room: 0,
         })
+    }
+
+    /// Also report translations to a caller with its own session cache. A retry can translate the
+    /// previous result again, so bound the copies by the caller's cache budget.
+    pub fn record_translations(mut self, bytes: usize) -> Self {
+        self.cache_room = bytes;
+        self
     }
 
     /// Replaces the text to speak, releasing the charge of the one it replaces.
@@ -461,8 +474,20 @@ impl Speech {
             }
             Step::Done(translation::Outcome::Threw(error)) => Err(Fault::Thrown(units(&error))),
             Step::Done(translation::Outcome::Returned { text, alert }) => {
-                if let Some(alert) = alert { self.alert(units(&alert), budget)?; }
-                self.speak_text(&units(&text), budget)?;
+                let spoken = units(&text);
+                if let Some(alert) = alert {
+                    self.alert(units(&alert), budget)?;
+                } else {
+                    let bytes = (self.text.len() + spoken.len()) * 2 + std::mem::size_of::<(Text, Text)>();
+                    let repeated = self.translations.last().is_some_and(|(source, result)| {
+                        source.units().eq(self.text.iter().copied()) && result.equals(&text)
+                    });
+                    if !repeated && bytes <= self.cache_room {
+                        self.translations.push((js::text(&self.text, budget)?, text));
+                        self.cache_room -= bytes;
+                    }
+                }
+                self.speak_text(&spoken, budget)?;
                 self.speak_translated(budget)
             }
         }
@@ -832,7 +857,7 @@ impl Speech {
         };
         self.waiting = Waiting::Finished;
         let alerts = self.alerts.iter().map(|alert| js::text(alert, budget)).collect::<Result<Vec<_>, _>>()?;
-        Ok(Step::Done(Outcome { alerts, playback }))
+        Ok(Step::Done(Outcome { alerts, playback, translations: std::mem::take(&mut self.translations) }))
     }
 }
 

@@ -7,7 +7,7 @@
     "src/ts/process/scripts.ts": "a9db2f39a06f2a9c3f5edf3a0a16bbc917e77ba990f805520f98850b74495be7",
     "src/ts/process/generationResponseApplication.ts": "56781c5257b3cd42560539a195c86a6c2165ac8e24604a856737adc16457f153",
     "src/ts/plugins/plugins.svelte.ts": "0bd0d75be927b9c8105735bdaffe4f5ebb29066fff7db61221ec6a5976f1b99c",
-    "src/ts/plugins/apiV3/v3.svelte.ts": "927f40634db6c717e6eaf5949f55393a25b4162908f2ef46bf77c7c5b44634e0",
+    "src/ts/plugins/apiV3/v3.svelte.ts": "9904a7b8395405bcd44f538daa624e90d8f7e0809cbd32e15ca12ab0b0160e1e",
     "src/ts/process/request/request.ts": "3e1f7e935f2a5ef19f5fcff2a470d3fc28e5a1be051a981f74bb3435a28ccef4"
   },
   "node": "v24.12.0",

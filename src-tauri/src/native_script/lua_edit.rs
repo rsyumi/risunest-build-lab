@@ -71,7 +71,17 @@ pub(super) fn wrapper() -> Result<(String, String), String> {
 pub(super) enum EditMode { Input, Output, Display, Request }
 
 impl EditMode {
-    fn listener(self) -> &'static str {
+    pub(super) fn from_mode(mode: LuaMode) -> Option<Self> {
+        match mode {
+            LuaMode::Script(ScriptMode::EditInput) => Some(Self::Input),
+            LuaMode::Script(ScriptMode::EditOutput) => Some(Self::Output),
+            LuaMode::Script(ScriptMode::EditDisplay) => Some(Self::Display),
+            LuaMode::EditRequest => Some(Self::Request),
+            _ => None,
+        }
+    }
+
+    pub(super) fn listener(self) -> &'static str {
         match self { Self::Input => "editInput", Self::Output => "editOutput", Self::Display => "editDisplay", Self::Request => "editRequest" }
     }
 }
@@ -1199,7 +1209,25 @@ impl Deadlines {
 }
 
 /// The engine cache key of `scriptings.ts:1649`: owner, mode string, code and deadline class.
-type EngineKey = (String, String, String, LuaDeadline);
+pub(super) type EngineKey = (String, String, String, LuaDeadline);
+
+/// The intermediate value and writes travel with the batch, while globals stay in each listener's VM.
+#[derive(Default)]
+pub(super) struct Listeners {
+    data: Option<Value>,
+    edits: Vec<Edit>,
+    saved: SavedEdits,
+}
+
+impl Listeners {
+    pub(super) fn finish(self, original: Value, status: Result<Option<Status>, String>) -> Result<EditOutcome, EditFailure> {
+        match status {
+            Ok(status) => Ok(EditOutcome { value: self.data.unwrap_or(original), edits: self.edits,
+                saved: self.saved, status: status.unwrap_or(Status::Completed) }),
+            Err(reason) => Err(EditFailure::new(reason, self.edits, self.saved)),
+        }
+    }
+}
 
 enum Init { Ready, Failed(String), Declined(String), Cancelled, Panicked, Unexpected }
 
@@ -1217,6 +1245,8 @@ pub(super) struct LuaHost {
 }
 
 impl LuaHost {
+    pub(super) fn cached(&self) -> bool { !self.engines.is_empty() }
+
     /// `deadlines` bound the top-level code and each call; `capacity` is the `scriptingEngineCacheEntries` budget.
     pub(super) fn new(limits: Limits, deadlines: Deadlines, capacity: usize) -> Result<Self, String> {
         Ok(Self { engines: HashMap::new(), uses: 0, capacity, limits, deadlines, wrapper: wrapper()?, calls: None })
@@ -1271,16 +1301,27 @@ impl LuaHost {
     }
 
     fn run_with_notice(&mut self, batch: Batch<'_>, notice: Option<&RequestListenerNoticeSink>) -> Result<EditOutcome, EditFailure> {
-        let mut edits = Vec::new();
+        let mut listeners = Listeners::default();
+        let status = self.run_listeners(&batch, notice, &mut listeners);
+        listeners.finish(batch.content, status)
+    }
+
+    /// None means that all supplied listeners ran and the batch can continue on another engine.
+    pub(super) fn run_listeners(&mut self, batch: &Batch<'_>, notice: Option<&RequestListenerNoticeSink>,
+        listeners: &mut Listeners) -> Result<Option<Status>, String> {
+        let edits = &mut listeners.edits;
         let journal = Journal::new(batch.budget);
+        journal.borrow_mut().saved = std::mem::take(&mut listeners.saved);
         let notice = notice.filter(|_| matches!(batch.mode, EditMode::Request | EditMode::Output));
         let report = |kind| { if let Some(notice) = notice { notice(kind); } };
         let result = (|| {
             let ir = |error: IrError| format!("ir: {error:?}");
             let budget = batch.budget;
-            let mut data = copy_value(&batch.content, budget).map_err(ir)?;
+            let mut data = match listeners.data.take() {
+                Some(data) => data,
+                None => copy_value(&batch.content, budget).map_err(ir)?,
+            };
             let display = batch.mode == EditMode::Display;
-            let finish = |value: Value, status: Status| Ok((value, status));
             let mut meta = OwnedVec::new(budget).map_err(ir)?;
             if let Some(index) = batch.index { meta.push((Text::from_str("index", budget).map_err(ir)?, Value::Number(index as f64))).map_err(ir)?; }
             let meta = units(&json::stringify(&Value::Object(meta), budget).map_err(ir)?.ok_or("meta has no JSON text")?);
@@ -1288,23 +1329,23 @@ impl LuaHost {
             let mode = utf16(name);
             for code in batch.triggers {
                 self.evict_idle();
-                if batch.cancellation.is_cancelled() { return finish(batch.content, Status::Cancelled); }
+                if batch.cancellation.is_cancelled() { return Ok(Some(Status::Cancelled)); }
                 let key = (batch.owner.to_owned(), name.to_owned(), code.clone(), LuaDeadline::Listener);
-                match self.initialize(&key, batch.source, batch.cancellation, &mut edits, &journal)? {
+                match self.initialize(&key, batch.source, batch.cancellation, edits, &journal)? {
                     Init::Ready => {}
                     // TS discards the engine and the batch returns its original content.
-                    Init::Failed(_) => return finish(batch.content, Status::Completed),
-                    Init::Declined(label) => return finish(batch.content, Status::Declined(label)),
-                    Init::Cancelled => return finish(batch.content, Status::Cancelled),
+                    Init::Failed(_) => return Ok(Some(Status::Completed)),
+                    Init::Declined(label) => return Ok(Some(Status::Declined(label))),
+                    Init::Cancelled => return Ok(Some(Status::Cancelled)),
                     Init::Panicked => return Err(PANICKED.into()),
                     Init::Unexpected => return Err(UNEXPECTED.into()),
                 }
                 let value = match (&data, display) {
                     (Value::Text(text), true) => units(text),
-                    (_, true) => return finish(batch.content, Status::Declined("lua-edit-display-data".into())),
+                    (_, true) => return Ok(Some(Status::Declined("lua-edit-display-data".into()))),
                     (_, false) => match json::stringify(&data, budget).map_err(ir)? {
                         Some(text) => units(&text),
-                        None => return finish(batch.content, Status::Declined("lua-edit-undefined-data".into())),
+                        None => return Ok(Some(Status::Declined("lua-edit-undefined-data".into()))),
                     },
                 };
                 let (timeout, cancellation) = (self.deadlines.listener, batch.cancellation.clone());
@@ -1345,16 +1386,14 @@ impl LuaHost {
                 };
                 // A declined or cancelled engine is never reused.
                 self.engines.remove(&key);
-                return finish(batch.content, status);
+                return Ok(Some(status));
             }
             self.evict_idle();
-            finish(data, Status::Completed)
+            listeners.data = Some(data);
+            Ok(None)
         })();
-        let saved = journal.borrow_mut().take();
-        match result {
-            Ok((value, status)) => Ok(EditOutcome { value, edits, saved, status }),
-            Err(reason) => Err(EditFailure::new(reason, edits, saved)),
-        }
+        listeners.saved = journal.borrow_mut().take();
+        result
     }
 
     #[cfg(test)]
@@ -1541,15 +1580,11 @@ fn answer_boundary(host: &mut LuaHost, request: HostRequest, context: Context<'_
             return trigger_reply(host, call, &view, &context, finish, notice);
         }
     };
-    let mode = match mode {
-        // `runLuaEditTrigger` returns the content for `editprocess` without running Lua.
-        LuaMode::Script(ScriptMode::EditProcess) => return Ok(HostReply::Lua(LuaReply { value: payload, effects: Vec::new(), stop_sending: false })),
-        LuaMode::Script(ScriptMode::EditInput) => EditMode::Input,
-        LuaMode::Script(ScriptMode::EditOutput) => EditMode::Output,
-        LuaMode::Script(ScriptMode::EditDisplay) => EditMode::Display,
-        LuaMode::EditRequest => EditMode::Request,
-        _ => return Ok(unsupported(Cow::Borrowed("lua-trigger"))),
-    };
+    // `runLuaEditTrigger` returns the content for `editprocess` without running Lua.
+    if matches!(mode, LuaMode::Script(ScriptMode::EditProcess)) {
+        return Ok(HostReply::Lua(LuaReply { value: payload, effects: Vec::new(), stop_sending: false }));
+    }
+    let Some(mode) = EditMode::from_mode(mode) else { return Ok(unsupported(Cow::Borrowed("lua-trigger"))) };
     let source = match context.records.source(&view, false, context.budget) {
         Ok(source) => source,
         Err(label) => return Ok(unsupported(Cow::Owned(label))),
@@ -1558,6 +1593,11 @@ fn answer_boundary(host: &mut LuaHost, request: HostRequest, context: Context<'_
     let batch = Batch { owner: context.owner, mode, content: payload, index, triggers: context.triggers, source: &source,
         cancellation: context.cancellation, budget: context.budget };
     let result = host.run_with_notice(batch, notice);
+    edit_reply(result, &*source, finish, raw, matches!(context.records, Records::Live(_)))
+}
+
+pub(super) fn edit_reply(result: Result<EditOutcome, EditFailure>, source: &dyn Conversation, finish: Option<VariableFinish>,
+    raw: bool, live: bool) -> Result<HostReply, EditFailure> {
     let mut outcome = match result {
         Ok(outcome) => outcome,
         Err(mut failure) => {
@@ -1567,7 +1607,7 @@ fn answer_boundary(host: &mut LuaHost, request: HostRequest, context: Context<'_
                     Err(reason) => return Err(EditFailure::new(format!("{}; variable settlement: {reason}", failure.reason), failure.edits, failure.saved)),
                 }
             }
-            else if !matches!(context.records, Records::Live(_)) {
+            else if !live {
                 if let Err(reason) = legacy_variable_effects(&mut failure.saved, &failure.edits, raw) {
                     return Err(EditFailure::new(format!("{}; legacy effects: {reason}", failure.reason), failure.edits, failure.saved));
                 }
@@ -1581,7 +1621,7 @@ fn answer_boundary(host: &mut LuaHost, request: HostRequest, context: Context<'_
             Err(reason) => return Err(EditFailure::new(reason, outcome.edits, outcome.saved)),
         }
     }
-    else if !matches!(context.records, Records::Live(_)) {
+    else if !live {
         if let Err(reason) = legacy_variable_effects(&mut outcome.saved, &outcome.edits, raw) {
             return Err(EditFailure::new(reason, outcome.edits, outcome.saved));
         }

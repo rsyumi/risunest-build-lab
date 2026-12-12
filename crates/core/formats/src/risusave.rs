@@ -314,8 +314,8 @@ pub(crate) fn assign_ids_in(database: &mut Value, ids: &mut dyn Ids, budget: &Bu
     Ok(())
 }
 
-/// `checkCharOrder(database)`: appends each live character missing from `characterOrder` (except `§playground`), then
-/// drops entries and folder members that name no live character, and folders that were empty before that.
+/// `checkCharOrder(database)`: appends missing live characters, removes stale entries and folder members,
+/// and drops folders that were empty before that. The playground stays out of the order.
 pub fn check_char_order(database: &Value, budget: &Budget) -> Result<Value, StageError> {
     if !matches!(database, Value::Object(_)) { return Err(unsupported("database")); }
     if has_proto_key(database, budget)? { return Err(unsupported("protoKey")); }
@@ -350,8 +350,9 @@ pub(crate) fn check_char_order_in(database: &mut Value, budget: &Budget) -> Resu
         if !matches!(character, Value::Object(_)) { return Err(unsupported("characters")); }
         if truthy(field(character, "trashTime", budget)?) { continue; }
         let Some(Value::Text(id)) = field(character, "chaId", budget)? else { return Err(unsupported("chaId")) };
+        if id.equals(&playground) { continue; }
         live.insert(units(id));
-        if !id.equals(&playground) && !ordered.contains(&units(id)) { missing.push(id.copy(budget)?); }
+        if !ordered.contains(&units(id)) { missing.push(id.copy(budget)?); }
     }
     let Some(Value::Array(order)) = field_mut(database, "characterOrder", budget)? else { unreachable!("checked above") };
     for id in missing { order.push(Value::Text(id))?; }

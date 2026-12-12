@@ -414,16 +414,40 @@ struct State {
 enum StoredVariable<'a> { Missing, Value(&'a Value), Json(&'a Json) }
 
 /// The snapshot with the view's effects and this request's writes.
-pub(super) struct Overlay {
+pub(super) struct Overlay<P = PersonaProcessor> {
     snapshot: Arc<ConversationSnapshot>,
     budget: RefCell<Budget>,
     state: RefCell<State>,
-    processor: Option<PersonaProcessor>,
+    processor: Option<P>,
     processor_generation: Cell<u64>,
     record_writes: bool,
 }
 
+// An edit batch moves between engine threads only between listeners. At that point the batch owns the
+// processor outright and no VM still borrows its overlay.
+pub(super) type OwnedOverlay = Overlay<Box<dyn ScopedTextProcessor + Send>>;
+
+impl<P> Overlay<P> {
+    fn map_processor<T>(self, processor: Option<T>) -> Overlay<T> {
+        Overlay { snapshot: self.snapshot, budget: self.budget, state: self.state, processor,
+            processor_generation: self.processor_generation, record_writes: self.record_writes }
+    }
+}
+
+impl OwnedOverlay {
+    pub(super) fn bind(mut self) -> Overlay {
+        let processor = self.processor.take().map(|processor| Rc::new(RefCell::new(processor)));
+        self.map_processor(processor)
+    }
+}
+
 impl Overlay {
+    pub(super) fn into_owned(mut self) -> Result<OwnedOverlay, String> {
+        let processor = self.processor.take().map(|processor| Rc::try_unwrap(processor)
+            .map(RefCell::into_inner).map_err(|_| "lua-processor-busy".to_owned())).transpose()?;
+        Ok(self.map_processor(processor))
+    }
+
     fn budget(&self) -> Budget { self.budget.borrow().clone() }
 
     fn write_raw_variable(&self, key: VariableValue, value: Assigned, force: bool,

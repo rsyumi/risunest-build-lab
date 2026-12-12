@@ -79,7 +79,7 @@ function sharesLiveTranslation(captureContext?: TranslateHTMLContext): boolean {
 }
 
 /** Keeps a translation of the live chat for this session, in both directions. */
-function rememberLiveTranslation(text: string, result: string, reverse: boolean, from: string, target: string, captureContext?: TranslateHTMLContext): void {
+export function rememberLiveTranslation(text: string, result: string, reverse: boolean, from: string, target: string, captureContext?: TranslateHTMLContext): void {
     if(!sharesLiveTranslation(captureContext)){
         return
     }

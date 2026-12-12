@@ -1,5 +1,5 @@
 //! Card and selected-module Lua triggers and edit listeners on the Send route:
-//! the static screen that runs before reservation and the owned run's answers through the one Lua thread of the process.
+//! the static screen that runs before reservation and the owned run's answers through the process's Lua workers.
 
 use super::inputs::{array, truth, unsupported, PreparationError, PreparationSnapshot};
 use crate::native_script::lua_thread::{history_projection, ConversationSnapshot, Deadlines, Gate, HostAnswer, HostCall, LuaFailure, LuaJob,
@@ -588,19 +588,19 @@ fn registry() -> &'static Mutex<Option<LuaThread>> {
     THREAD.get_or_init(|| Mutex::new(None))
 }
 
-/// A Lua thread with the host's limits, TS's deadlines and TS's default engine cache size.
+/// A Lua host with the runtime limits, TS's deadlines and TS's default engine cache size.
 fn spawn() -> std::io::Result<LuaThread> {
     LuaThread::spawn(LuaThreadConfig { limits: Limits::default(), deadlines: Deadlines::default(), capacity: ENGINE_CACHE })
 }
 
-/// Starts the process's Lua thread once; a later call keeps the running one. When it cannot start, a send whose
+/// Starts the process's Lua host once; a later call keeps the running one. When it cannot start, a send whose
 /// triggers hold Lua declines as `lua-host:thread`.
 pub(super) fn start() {
     let mut thread = registry().lock().unwrap_or_else(PoisonError::into_inner);
     if thread.is_none() { *thread = spawn().ok(); }
 }
 
-/// Stops the process's Lua thread on exit: the running call is cancelled and queued ones are answered `Cancelled`.
+/// Stops the process's Lua workers on exit, cancelling active and queued calls.
 pub(crate) fn shutdown() {
     let thread = registry().lock().unwrap_or_else(PoisonError::into_inner).take();
     if let Some(mut thread) = thread { thread.shutdown(); }
@@ -635,11 +635,11 @@ pub(super) fn serve_timers(call: HostCall) -> Served {
 }
 
 /// One Lua request of the owned run, and whether Lua ran for it. A trigger call and the `editRequest` batch go to the
-/// process's Lua thread, and the calling thread blocks until they return: a user stop is checked then, as TS lets a
+/// process's Lua host, and the calling thread blocks until they return: a user stop is checked then, as TS lets a
 /// running call finish, while a hard stop of the send ends the wait. The call runs under the send's `budget`, so after a
 /// hard stop it ends at its next charge or check of that budget, a call still queued then ends without running, and
-/// process shutdown cancels it through the thread. While the call runs, the calling thread answers the calls it makes
-/// of the owner through `serve`; the Lua thread waits for each answer.
+/// process shutdown cancels it through the host. While the call runs, the calling thread answers the calls it makes
+/// of the owner through `serve`; its Lua worker waits for each answer.
 pub(super) fn answer(request: HostRequest, snapshot: &PreparationSnapshot, records: &mut LuaRecords, modules: &[(Text, bool)], budget: &Budget,
     request_listener_notice: Option<RequestListenerNoticeSink>, serve: &mut dyn FnMut(HostCall) -> Served)
     -> Result<(HostReply, bool), StageError> {
@@ -1012,7 +1012,12 @@ mod tests {
     fn a_hard_stop_ends_the_wait_for_a_queued_call() {
         use crate::native_script::lua_thread::{test_hold, TEST_HOLD};
         let (_directory, mut store, intent) = stored(&database(&json!({})));
-        let snapshot = Arc::new(store.generation_preparation_snapshot(&intent).unwrap());
+        let mut snapshot = |name: &str| {
+            let mut snapshot = store.generation_preparation_snapshot(&intent).unwrap();
+            snapshot.history.conversation["scriptstate"] = json!({"$hold": name});
+            Arc::new(snapshot)
+        };
+        let code = format!("function onStart(id) {TEST_HOLD}(getChatVar(id, 'hold')) end");
         let thread = Arc::new(Mutex::new(spawn().ok()));
         let hold = |name: &str| {
             let (entered, running) = tokio::sync::oneshot::channel();
@@ -1021,11 +1026,11 @@ mod tests {
             (running, release)
         };
         let (running, first_release) = hold("queued-first");
-        let first = queued(&thread, &snapshot, &format!("function onStart(id) {TEST_HOLD}('queued-first') end"), &Arc::default());
+        let first = queued(&thread, &snapshot("queued-first"), &code, &Arc::default());
         running.blocking_recv().unwrap();
         let (mut second_running, second_release) = hold("queued-second");
         let stop = Arc::new(AtomicBool::new(false));
-        let second = queued(&thread, &snapshot, &format!("{TEST_HOLD}('queued-second') function onStart(id) end"), &stop);
+        let second = queued(&thread, &snapshot("queued-second"), &code, &stop);
         stop.store(true, std::sync::atomic::Ordering::Release);
         let (reply, ran) = second.join().unwrap();
         assert!(matches!(reply, HostReply::Cancelled) && !ran, "{reply:?}");
@@ -1035,8 +1040,8 @@ mod tests {
         drop(first_release);
         let (reply, ran) = first.join().unwrap();
         assert!(matches!(reply, HostReply::Lua(_)) && ran, "{reply:?}");
-        // The thread answers in order, so this answer follows the queued call's end.
-        let (reply, _) = queued(&thread, &snapshot, "function onStart(id) end", &Arc::default()).join().unwrap();
+        // The same engine answers in order, so this answer follows the queued call's end.
+        let (reply, _) = queued(&thread, &snapshot("queued-third"), &code, &Arc::default()).join().unwrap();
         assert!(matches!(reply, HostReply::Lua(_)), "{reply:?}");
         assert!(second_running.try_recv().is_err(), "the queued call ran after its send's hard stop");
     }
@@ -1118,22 +1123,61 @@ mod tests {
         drop(held);
     }
 
-    // A call queued behind one whose Lua waits for its owner runs once that call has ended.
+    // A second call to the same engine runs once its wait has ended.
     #[test]
     fn a_call_queued_behind_a_wait_runs_after_it() {
         let (_directory, mut store, intent) = stored(&database(&json!({})));
         let snapshot = Arc::new(store.generation_preparation_snapshot(&intent).unwrap());
         let thread = Arc::new(Mutex::new(spawn().ok()));
         let (asked, waiting) = mpsc::channel();
-        let code = "onStart = async(function(id) sleep(id, 300):await() setChatVar(id, 'first', 'woke') end)";
+        let code = "onStart = async(function(id)
+            if not woke then sleep(id, 300):await() woke = true setChatVar(id, 'first', 'woke')
+            else setChatVar(id, 'second', 'ran') end end)";
         let first = served(&thread, &snapshot, code, &Arc::default(), move |call| { let _ = asked.send(Instant::now()); serve_timers(call) });
         let asked_at = waiting.recv_timeout(Duration::from_secs(30)).unwrap();
-        let code = "function onStart(id) setChatVar(id, 'second', 'ran') end";
         let (reply, _) = served(&thread, &snapshot, code, &Arc::default(), serve_timers).join().unwrap();
         assert!(asked_at.elapsed() >= Duration::from_millis(250), "{:?}", asked_at.elapsed());
         assert_eq!(variables(&reply), written(&[("second", "ran")]));
         let (reply, _) = first.join().unwrap();
         assert_eq!(variables(&reply), written(&[("first", "woke")]));
+    }
+
+    #[test]
+    fn a_second_character_runs_the_same_script_while_the_first_sleeps() {
+        super::super::commands::host_init("Mozilla/5.0 (Synthetic) RisuNest-command-test").unwrap();
+        let (_directory, mut store, intent) = stored(&database(&json!({})));
+        let mut snapshot = |id: &str| {
+            let mut snapshot = store.generation_preparation_snapshot(&intent).unwrap();
+            snapshot.history.character["chaId"] = json!(id);
+            snapshot.history.conversation["scriptstate"] = json!({"$owner": id});
+            snapshot
+        };
+        let (first, second) = (snapshot("sleeping-character"), snapshot("sending-character"));
+        let code = "onStart = async(function(id)
+            if getChatVar(id, 'owner') == 'sleeping-character' then sleep(id, 600000):await() end
+            setChatVar(id, 'sent', getChatVar(id, 'owner')) end)";
+        let stop = Arc::new(AtomicBool::new(false));
+        let first_stop = stop.clone();
+        let (asked, waiting) = mpsc::channel();
+        let sleeping = std::thread::spawn(move || {
+            let budget = Budget::new(super::super::prepare::PREPARATION_LIMITS, first_stop).unwrap();
+            answer(call(code, false, &budget), &first, &mut LuaRecords::default(), &[], &budget, None,
+                &mut |call| { let _ = asked.send(()); serve_timers(call) }).unwrap()
+        });
+        waiting.recv_timeout(Duration::from_secs(30)).unwrap();
+        let (done, result) = mpsc::channel();
+        let sending = std::thread::spawn(move || {
+            let budget = Budget::new(super::super::prepare::PREPARATION_LIMITS, Arc::default()).unwrap();
+            let _ = done.send(answer(call(code, false, &budget), &second, &mut LuaRecords::default(), &[], &budget, None,
+                &mut serve_timers).unwrap());
+        });
+        let sent = result.recv_timeout(Duration::from_secs(10));
+        stop.store(true, std::sync::atomic::Ordering::Release);
+        assert!(matches!(sleeping.join().unwrap(), (HostReply::Cancelled, _)));
+        sending.join().unwrap();
+        let (reply, ran) = sent.expect("a sleeping character held another character's send");
+        assert!(ran);
+        assert_eq!(variables(&reply), written(&[("sent", "sending-character")]));
     }
 
     // The app's generation setup starts the process's Lua thread, and the owned preparation of a send answers its start

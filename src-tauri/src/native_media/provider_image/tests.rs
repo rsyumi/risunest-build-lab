@@ -575,6 +575,21 @@ fn webp_with_exif(width: u32, height: u32, orientation: u8) -> Vec<u8> {
 }
 
 #[test]
+fn image_references_keep_their_square_when_canvas_color_or_orientation_differs() {
+    let ipc = NativeMediaIpcState::default();
+    let still = encoded_fixture(ImageFormat::Png, 8, 4);
+    let tagged = with_png_chunks_after(&still, "IHDR", &[png_chunk(b"cICP", &[1, 13, 0, 1])]);
+    for (bytes, portrait) in [(tagged, false), (webp_with_exif(8, 4, 6), true)] {
+        let png = super::letterbox_png(&ipc, &bytes, 8).unwrap();
+        let picture = image::load_from_memory_with_format(&png, ImageFormat::Png).unwrap().into_rgb8();
+        assert_eq!(picture.dimensions(), (8, 8));
+        assert_eq!(picture.get_pixel(0, 0).0, [0; 3]);
+        assert_eq!(picture.get_pixel(4, 0).0 == [0; 3], !portrait);
+        assert_eq!(picture.get_pixel(0, 4).0 == [0; 3], portrait);
+    }
+}
+
+#[test]
 fn leaves_to_the_canvas_what_it_would_draw_differently() {
     let decline = |bytes: &[u8], mime: &str| match decide(&Request { mime, width: None, height: None, bytes, still_frame: true }) {
         Decision::Unsupported(reason) => reason,

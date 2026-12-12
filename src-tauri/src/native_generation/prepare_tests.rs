@@ -973,6 +973,7 @@ fn direct_openai_declines_unsupported_settings_and_protocols_before_dispatch() {
 #[test]
 fn direct_openai_multiple_choices_decline_lua_output_listeners_and_auto_speech() {
     use crate::native_generation::service::{self, GenerationError};
+    crate::native_generation::commands::host_init("Mozilla/5.0 (Synthetic) RisuNest-command-test").unwrap();
     let refused = PreparationError::Unsupported("lua-output".into());
     let speech = PreparationError::Unsupported("multigen-speech".into());
     let listener = json!([{"type":"start","effect":[{"type":"triggerlua","code":"listenEdit('editOutput', function(id, value) return value end)"}]}]);

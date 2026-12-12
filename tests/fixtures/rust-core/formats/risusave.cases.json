@@ -2564,6 +2564,12 @@
             "chats": []
           },
           {
+            "chaId": "§playground",
+            "type": "character",
+            "name": "Character §playground",
+            "chats": []
+          },
+          {
             "chaId": "b",
             "type": "character",
             "name": "Character b",
@@ -2634,6 +2640,7 @@
           "a",
           "b",
           "gone",
+          "§playground",
           null,
           0,
           false,
@@ -2654,6 +2661,7 @@
             "data": [
               "gone",
               "c",
+              "§playground",
               "gone",
               5,
               null

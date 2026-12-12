@@ -38,7 +38,7 @@ pub struct WireSettings {
 }
 
 impl WireSettings {
-    fn settings(&self, budget: &Budget) -> Result<Settings, risunest_ir::Error> {
+    pub(super) fn settings(&self, budget: &Budget) -> Result<Settings, risunest_ir::Error> {
         Ok(Settings {
             translator_type: self.translator_type.text(budget)?,
             translator: self.translator.text(budget)?,
@@ -60,6 +60,10 @@ impl WireSettings {
 pub struct WireCache {
     generation: u64,
     bytes: usize,
+}
+
+impl WireCache {
+    pub(super) fn capacity(&self) -> usize { self.bytes.min(MAX_CACHE_BYTES) }
 }
 
 /// `runTranslator(text, reverse, from, target)` with the database the call reads.
@@ -117,7 +121,7 @@ impl SharedCache {
         let mut state = self.lock();
         if state.cache.is_none() || wire.generation > state.generation {
             state.generation = wire.generation;
-            state.cache = Some(ByteBudgetCache::new(wire.bytes.min(MAX_CACHE_BYTES)));
+            state.cache = Some(ByteBudgetCache::new(wire.capacity()));
         }
     }
 
@@ -186,13 +190,16 @@ impl TranslationState {
     }
 
     /// The context translations run over, for the driver of a family that shares it.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn context(&self) -> &Arc<Shared<Session>> {
         self.driver.shared()
     }
 
+    pub(super) fn prepare_cache(&self, cache: &WireCache) {
+        self.cache.prepare(cache);
+    }
+
     pub(crate) async fn start(&self, request: TranslationRequest) -> TranslationResponse {
-        self.cache.prepare(&request.cache);
+        self.prepare_cache(&request.cache);
         let driven = self.driver.start(move |budget| {
             let settings = request.settings.settings(budget)?;
             let call = Call {

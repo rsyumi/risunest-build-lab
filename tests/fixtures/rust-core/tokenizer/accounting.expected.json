@@ -4,7 +4,7 @@
   "fixtureSha256": "4f2c71e04963c2a2fe9f205efdebcc7ebcb48119207b1a08e6c59c1aba4a02a7",
   "tsSourceSha256": {
     "src/ts/tokenizer.ts": "9e4abd538edf4fca9e94e70870325d89d1092300cb0b39e354c17829e662f550",
-    "src/ts/process/files/inlays.ts": "df7aabb4237215fcd564643992d8ee22c68a0a3e9ae7f9b149d1751f93e1020a",
+    "src/ts/process/files/inlays.ts": "9fe767585a480425afff3d5309afdcf99d0b81ab51b3d6775c7a721b5fa6f134",
     "src/ts/parser/parser.svelte.ts": "88405723c7b35e175e70771b7a7b7db82420c53f1f6ce5dc3d264107118e85f2",
     "src/ts/model/modellist.ts": "ec0625ca2f00e68d00309d7d581fdcf0bc801e32afaef40a1615b992f9edd58b",
     "src/ts/model/providers/anthropic.ts": "b70819d40d0e1398d044e51502c1e5f034df0a00ed0a7d70e7a24685b3b267b4"

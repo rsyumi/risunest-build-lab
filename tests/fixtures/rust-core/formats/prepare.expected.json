@@ -4,10 +4,10 @@
   "fixtureSha256": "4bc1191ff06543b287437df69ecf92de6127f736d78548a4c8d717e03cad5154",
   "tsSourceSha256": {
     "src/ts/storage/database.svelte.ts": "ae66cc5548da267390e4b2fcd78b510cc601e0ecfffd3c03f54176600ef44929",
-    "src/ts/storage/databasePreparation.ts": "a49c3a32007ceecde84e26c00fc19acb4c1d32511d657d23907443293c35057c",
+    "src/ts/storage/databasePreparation.ts": "61710f6737f152ed5ea4a16ad121afe5cf4341b8ff3d98e6b8a9d4b1b51ab0ea",
     "src/ts/translator/presets.ts": "50d6fe9b4126305078a33536125c0dd0fea41d5038a1db487fb82aeb24971268",
     "src/ts/storage/saveCoordinatorHelpers.ts": "cc7678b2f01aaeced11b0cb05e7472b3656d8ed3a9e782b3eab2ccaf412d4880",
-    "src/ts/characters.ts": "01d8ced5c3c4c7ffc226f5b78fb4cd8eb217ea44735ac2428f666a9f6d818ee9"
+    "src/ts/characters.ts": "0f38591fe8c483a69696fc27541ac468b3399fe5cff7197d22337fa0dc66b03b"
   },
   "node": "v24.12.0",
   "unicode": "16.0",

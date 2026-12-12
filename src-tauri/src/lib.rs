@@ -354,6 +354,9 @@ fn reset_renderer_sessions<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
     if let Some(state) = app.try_state::<native_services::translation::TranslationState>() {
         state.reset();
     }
+    if let Some(state) = app.try_state::<native_services::image::ImageState>() {
+        state.reset();
+    }
     let persistent_reset = app
         .try_state::<persistent_store::PersistentStoreState>()
         .and_then(|state| match state.begin_renderer_reset() {
@@ -606,8 +609,12 @@ fn builder_with_main_window(
             setup_native_log_state
                 .configure_file_path_for_run(&app_data_dir, &app.package_info().version.to_string());
             app.manage(setup_native_log_state.clone());
+            app.manage(native_services::speech::SpeechState::new(
+                app.handle(), &app.state::<native_services::translation::TranslationState>(),
+            ));
             slow_log::start_stall_watch();
             app.manage(app_cleanup::CleanupState::initialize(app.handle())?);
+            app.manage(native_services::image::ImageState::new(app.handle()));
             app.manage(native_file_jobs::NativeFileJobState::initialize(
                 app_data_dir.join("native-file-jobs"),
             ));
@@ -940,6 +947,15 @@ pub fn invoke_handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Sen
         native_services::translation::translation_start,
         native_services::translation::translation_resume,
         native_services::translation::translation_cancel,
+        native_services::image::native_image_start,
+        native_services::image::native_image_resume,
+        native_services::image::native_image_resume_raw,
+        native_services::image::native_image_cancel,
+        native_services::speech::speech_start,
+        native_services::speech::speech_resume,
+        native_services::speech::speech_resume_raw,
+        native_services::speech::speech_take,
+        native_services::speech::speech_cancel,
         native_media::native_media_encode_inlay_image,
         native_media::ipc::native_media_encode_canvas_webp,
         native_media::ipc::native_media_encode_canvas_webp_finish,

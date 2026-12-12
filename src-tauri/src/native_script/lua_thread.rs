@@ -1,6 +1,6 @@
-//! The one long-lived thread that runs every `HostRequest::Lua`. It owns the engine cache, so engines never cross
-//! threads; requests and replies cross it as owned, `Send` values.
-use super::lua_edit::{answer_with_notice, Context, EditFailure, LuaHost, Records, PANICKED};
+//! Each Lua engine stays on its own pinned worker. Other engines can run while it waits for its owner.
+use super::lua_edit::{answer_with_notice, edit_reply, Batch, Context, EditFailure, EditMode, EngineKey, Listeners, LuaHost, Records, PANICKED};
+use super::lua_view::{Conversation, Overlay, OwnedOverlay};
 pub(crate) use super::lua_edit::{Deadlines, HostAnswer, HostCall, HostCalls, NestedCall, RequestListenerNotice, RequestListenerNoticeSink};
 #[cfg(test)]
 use super::lua_edit::answer;
@@ -9,10 +9,11 @@ pub(crate) use super::lua_edit::{Gate, HOST_API, MODULES, OWNER_API, PROCESSOR_A
 #[cfg(test)]
 pub(crate) use super::lua_edit::{test_hold, TEST_HOLD};
 pub(crate) use super::lua_view::{history_projection, ConversationSnapshot};
-use risunest_ir::stage::{Effect, HostReply, HostRequest};
-use risunest_ir::Budget;
+use risunest_ir::stage::{Effect, HostReply, HostRequest, LuaDeadline, LuaTrigger};
+use risunest_ir::{Budget, Value};
 use risunest_native_lua_experimental::{Cancellation, Limits};
-use std::{cell::RefCell, panic::{catch_unwind, AssertUnwindSafe}, rc::Rc, sync::{mpsc, Arc}, thread::{self, JoinHandle}};
+use std::{cell::RefCell, collections::VecDeque, ops::ControlFlow, panic::{catch_unwind, AssertUnwindSafe}, rc::Rc,
+    sync::{mpsc, Arc, Mutex}, thread::{self, JoinHandle}};
 
 /// The Lua thread's stack. A Lua call nests C frames up to `LUAI_MAXCCALLS`, which the default 2 MiB of a spawned thread
 /// does not cover on every target.
@@ -67,34 +68,71 @@ impl LuaFailure {
 
 pub(crate) type LuaResponse = Result<HostReply, LuaFailure>;
 
-struct Envelope {
+// Up to four engines (including those waiting for an owner) may run at once. An idle VM keeps its
+// pinned thread until global LRU eviction. Thus there are at most capacity + MAX_ACTIVE stacks and VMs.
+const MAX_ACTIVE: usize = 4;
+
+struct Turn {
     job: LuaJob,
+    index: usize,
+    listeners: Listeners,
+    overlay: Option<OwnedOverlay>,
+}
+
+impl Turn {
+    fn key(&self) -> Option<EngineKey> {
+        let HostRequest::Lua { trigger, mode, .. } = &self.job.request else { return None };
+        let owner = &self.job.owner;
+        match trigger {
+            LuaTrigger::Effect { call, .. } => Some((owner.clone(), call.entry.as_unicode()?.into(),
+                call.code.as_unicode()?.into(), call.deadline)),
+            LuaTrigger::Edit { .. } => Some((owner.clone(), EditMode::from_mode(*mode)?.listener().into(),
+                self.job.triggers.get(self.index)?.clone(), LuaDeadline::Listener)),
+        }
+    }
+}
+
+struct Envelope {
+    turn: Box<Turn>,
     reply: mpsc::Sender<LuaResponse>,
 }
 
-pub(crate) struct LuaThread {
-    sender: Option<mpsc::Sender<Envelope>>,
-    shutdown: Cancellation,
-    handle: Option<JoinHandle<()>>,
+struct Worker {
+    key: Option<EngineKey>,
+    running: bool,
+    sender: mpsc::Sender<Command>,
+    handle: JoinHandle<()>,
 }
 
-impl LuaThread {
-    /// Starts the thread once it has pinned its locale; a thread that cannot pin it does not start.
-    pub(crate) fn spawn(config: LuaThreadConfig) -> std::io::Result<Self> { Self::spawn_pinned(config, locale::pin) }
+enum Command { Run(Envelope), Evict }
 
-    fn spawn_pinned(config: LuaThreadConfig, pin: fn() -> Result<(), String>) -> std::io::Result<Self> {
+struct Queue {
+    config: LuaThreadConfig,
+    pin: fn() -> Result<(), String>,
+    shutdown: Cancellation,
+    // On completion a worker moves to the back. A worker with no key holds no cached VM.
+    workers: Vec<Worker>,
+    pending: VecDeque<(Option<EngineKey>, Envelope)>,
+}
+
+type Shared = Arc<Mutex<Queue>>;
+
+impl Queue {
+    fn add_worker(&mut self, shared: &Shared) -> std::io::Result<()> {
         let (sender, jobs) = mpsc::channel();
         let (pinned, ready) = mpsc::sync_channel(1);
-        let shutdown = Cancellation::default();
-        let cancellation = shutdown.clone();
+        let (config, pin, cancellation, shared) = (self.config, self.pin, self.shutdown.clone(), shared.clone());
         let handle = thread::Builder::new().name("risunest-lua".into()).stack_size(STACK_BYTES).spawn(move || {
             let result = pin();
             let running = result.is_ok();
             let _ = pinned.send(result);
-            if running { serve(config, jobs, cancellation); }
+            if running { serve(config, jobs, cancellation, shared); }
         })?;
         match ready.recv() {
-            Ok(Ok(())) => Ok(Self { sender: Some(sender), shutdown, handle: Some(handle) }),
+            Ok(Ok(())) => {
+                self.workers.push(Worker { key: None, running: false, sender, handle });
+                Ok(())
+            }
             result => {
                 let _ = handle.join();
                 Err(std::io::Error::other(result.ok().and_then(Result::err).unwrap_or_else(|| "lua-thread".into())))
@@ -102,22 +140,86 @@ impl LuaThread {
         }
     }
 
-    /// Queues a request; the receiver gets its one response. Returns the job when the thread has stopped.
+    // The first runnable request keeps arrival order on each engine. A busy key cannot block a
+    // different one. No worker runs Lua or waits on the owner with this lock held.
+    fn dispatch(&mut self, shared: &Shared) {
+        while self.workers.iter().filter(|worker| worker.running).count() < MAX_ACTIVE {
+            let Some(next) = self.pending.iter().position(|(key, _)| key.is_none()
+                || !self.workers.iter().any(|worker| worker.running && worker.key == *key)) else { break };
+            let (key, envelope) = self.pending.remove(next).unwrap();
+            let slot = self.workers.iter().position(|worker| !worker.running && worker.key == key)
+                .or_else(|| self.workers.iter().position(|worker| !worker.running && worker.key.is_none()));
+            let index = match slot {
+                Some(index) => index,
+                None => {
+                    if self.add_worker(shared).is_err() {
+                        let _ = envelope.reply.send(Err(LuaFailure::plain("lua-thread")));
+                        continue;
+                    }
+                    self.workers.len() - 1
+                }
+            };
+            let worker = &mut self.workers[index];
+            worker.key = key;
+            worker.running = true;
+            if let Err(mpsc::SendError(Command::Run(envelope))) = worker.sender.send(Command::Run(envelope)) {
+                let _ = envelope.reply.send(Err(LuaFailure::plain(PANICKED)));
+                let _ = self.workers.remove(index).handle.join();
+            }
+        }
+    }
+
+    fn release(&mut self, cached: bool) {
+        let index = self.workers.iter().position(|worker| worker.handle.thread().id() == thread::current().id()).unwrap();
+        let mut worker = self.workers.remove(index);
+        worker.running = false;
+        if !cached { worker.key = None; }
+        self.workers.push(worker);
+        let mut idle = self.workers.iter_mut().filter(|worker| !worker.running && worker.key.is_some());
+        if let Some(oldest) = idle.next() {
+            if idle.count() >= self.config.capacity {
+                oldest.key = None;
+                let _ = oldest.sender.send(Command::Evict);
+            }
+        }
+    }
+}
+
+pub(crate) struct LuaThread {
+    shared: Shared,
+}
+
+impl LuaThread {
+    /// Pin the first worker before admitting a send. Additional workers use the same pin on demand.
+    pub(crate) fn spawn(config: LuaThreadConfig) -> std::io::Result<Self> { Self::spawn_pinned(config, locale::pin) }
+
+    fn spawn_pinned(config: LuaThreadConfig, pin: fn() -> Result<(), String>) -> std::io::Result<Self> {
+        let shared = Arc::new(Mutex::new(Queue { config, pin, shutdown: Cancellation::default(),
+            workers: Vec::new(), pending: VecDeque::new() }));
+        shared.lock().unwrap().add_worker(&shared)?;
+        Ok(Self { shared })
+    }
+
+    /// Queues a request; the receiver gets its one response. Returns the job when the host has stopped.
     pub(crate) fn submit(&self, job: LuaJob) -> Result<mpsc::Receiver<LuaResponse>, Box<LuaJob>> {
-        let Some(sender) = &self.sender else { return Err(Box::new(job)) };
+        let mut queue = self.shared.lock().unwrap();
+        if queue.shutdown.is_cancelled() { return Err(Box::new(job)); }
         let (reply, response) = mpsc::channel();
-        sender.send(Envelope { job, reply }).map_err(|error| Box::new(error.0.job))?;
+        let turn = Box::new(Turn { job, index: 0, listeners: Listeners::default(), overlay: None });
+        queue.pending.push_back((turn.key(), Envelope { turn, reply }));
+        queue.dispatch(&self.shared);
         Ok(response)
     }
 
-    /// Cancels the running request, answers the queued ones `Cancelled` and joins the thread.
+    /// Cancel every active request and close all worker channels before joining outside the queue lock.
     pub(crate) fn shutdown(&mut self) {
-        self.shutdown.cancel();
-        self.sender.take();
-        if let Some(handle) = self.handle.take() {
-            // A panic outside a request already ended the thread; there is nothing left to stop.
-            let _ = handle.join();
-        }
+        let mut queue = self.shared.lock().unwrap();
+        queue.shutdown.cancel();
+        let pending = std::mem::take(&mut queue.pending);
+        let handles = queue.workers.drain(..).map(|worker| worker.handle).collect::<Vec<_>>();
+        drop(queue);
+        for (_, envelope) in pending { let _ = envelope.reply.send(Ok(HostReply::Cancelled)); }
+        for handle in handles { let _ = handle.join(); }
     }
 }
 
@@ -125,35 +227,50 @@ impl Drop for LuaThread {
     fn drop(&mut self) { self.shutdown(); }
 }
 
-fn serve(config: LuaThreadConfig, jobs: mpsc::Receiver<Envelope>, shutdown: Cancellation) {
+fn serve(config: LuaThreadConfig, jobs: mpsc::Receiver<Command>, shutdown: Cancellation, shared: Shared) {
     let mut host = None;
-    while let Ok(Envelope { job, reply }) = jobs.recv() {
-        let response = if shutdown.is_cancelled() {
-            Ok(HostReply::Cancelled)
-        } else if job.budget.check().is_err() {
-            // A hard stop of the request's send cancelled its budget while it waited behind another: it ends unrun.
-            Ok(HostReply::Cancelled)
+    while let Ok(command) = jobs.recv() {
+        let Command::Run(Envelope { turn, reply }) = command else { host = None; continue };
+        let result = if shutdown.is_cancelled() || turn.job.budget.check().is_err() {
+            drop(turn);
+            ControlFlow::Break(Ok(HostReply::Cancelled))
         } else {
-            match catch_unwind(AssertUnwindSafe(|| handle(&config, &mut host, job, &shutdown))) {
-                Ok(response) => response,
-                // The engines may hold state the panic interrupted.
-                Err(_) => {
-                    host = None;
-                    Err(LuaFailure::plain(PANICKED))
-                }
-            }
+            catch_unwind(AssertUnwindSafe(|| handle(&config, &mut host, turn, &shutdown))).unwrap_or_else(|_| {
+                host = None;
+                ControlFlow::Break(Err(LuaFailure::plain(PANICKED)))
+            })
         };
-        // The owner stopped waiting; nothing reads the response.
-        let _ = reply.send(response);
+        let mut queue = shared.lock().unwrap();
+        if shutdown.is_cancelled() {
+            let _ = reply.send(Ok(HostReply::Cancelled));
+            break;
+        }
+        queue.release(host.as_ref().is_some_and(LuaHost::cached));
+        match result {
+            ControlFlow::Break(response) => { let _ = reply.send(response); }
+            ControlFlow::Continue(turn) => queue.pending.push_back((turn.key(), Envelope { turn, reply })),
+        }
+        queue.dispatch(&shared);
     }
 }
 
-fn handle(config: &LuaThreadConfig, host: &mut Option<LuaHost>, job: LuaJob, shutdown: &Cancellation) -> LuaResponse {
+fn handle(config: &LuaThreadConfig, host: &mut Option<LuaHost>, turn: Box<Turn>, shutdown: &Cancellation)
+    -> ControlFlow<LuaResponse, Box<Turn>> {
     let host = match host {
         Some(host) => host,
-        None => host.insert(LuaHost::new(config.limits, config.deadlines, config.capacity).map_err(LuaFailure::plain)?),
+        None => match LuaHost::new(config.limits, config.deadlines, 1) {
+            Ok(new) => host.insert(new),
+            Err(reason) => return ControlFlow::Break(Err(LuaFailure::plain(reason))),
+        }
     };
-    let LuaJob { request, owner, triggers, snapshot, processor, budget, request_listener_notice, record_writes, calls } = job;
+    if turn.job.triggers.len() > 1 {
+        if let HostRequest::Lua { trigger: LuaTrigger::Edit { index }, mode, .. } = &turn.job.request {
+            if let Some(mode) = EditMode::from_mode(*mode) {
+                return listener(host, mode, *index, turn, shutdown);
+            }
+        }
+    }
+    let LuaJob { request, owner, triggers, snapshot, processor, budget, request_listener_notice, record_writes, calls } = turn.job;
     let processor = processor.map(|processor| Rc::new(RefCell::new(processor)));
     let records = match &processor {
         _ if record_writes => Records::Preparation(&snapshot, processor.as_ref()),
@@ -164,7 +281,46 @@ fn handle(config: &LuaThreadConfig, host: &mut Option<LuaHost>, job: LuaJob, shu
     host.calls = calls;
     let response = answer_with_notice(host, request, context, request_listener_notice.as_ref()).map_err(LuaFailure::from_edit);
     host.calls = None;
-    response
+    ControlFlow::Break(response)
+}
+
+// Two batches can overlap on just one listener. Hand off the owned conversation and journal between
+// listeners, never reserving an engine that the batch has not yet reached.
+fn listener(host: &mut LuaHost, mode: EditMode, index: Option<i64>, mut turn: Box<Turn>, shutdown: &Cancellation)
+    -> ControlFlow<LuaResponse, Box<Turn>> {
+    let job = &mut turn.job;
+    let HostRequest::Lua { payload, view, .. } = &mut job.request else { unreachable!() };
+    let overlay = match turn.overlay.take() {
+        Some(overlay) => overlay.bind(),
+        None => {
+            let mut overlay = match Overlay::new(job.snapshot.clone(), view, false, &job.budget) {
+                Ok(overlay) => overlay,
+                Err(label) => return ControlFlow::Break(Ok(HostReply::Unsupported(label.into()))),
+            };
+            if job.record_writes { overlay = overlay.with_record_writes(); }
+            if let Some(processor) = job.processor.take() { overlay = overlay.with_processor(Rc::new(RefCell::new(processor))); }
+            overlay
+        }
+    };
+    let overlay = Rc::new(overlay);
+    let source: Rc<dyn Conversation> = overlay.clone();
+    let batch = Batch { owner: &job.owner, mode, content: std::mem::replace(payload, Value::Undefined), index,
+        triggers: &job.triggers[turn.index..=turn.index], source: &source, cancellation: shutdown, budget: &job.budget };
+    host.calls = job.calls.take();
+    let status = host.run_listeners(&batch, job.request_listener_notice.as_ref(), &mut turn.listeners);
+    job.calls = host.calls.take();
+    turn.index += 1;
+    if !matches!(status, Ok(None)) || turn.index == job.triggers.len() {
+        let result = turn.listeners.finish(batch.content, status);
+        return ControlFlow::Break(edit_reply(result, &*source, None, true, false).map_err(LuaFailure::from_edit));
+    }
+    *payload = batch.content;
+    drop(source);
+    match Rc::try_unwrap(overlay).map_err(|_| "lua-overlay-busy".to_owned()).and_then(Overlay::into_owned) {
+        Ok(overlay) => turn.overlay = Some(overlay),
+        Err(reason) => return ControlFlow::Break(Err(LuaFailure::plain(reason))),
+    }
+    ControlFlow::Continue(turn)
 }
 
 /// Pins the calling thread's C locale to "C". Lua formats and parses numbers through the C library (`tostring`,
@@ -361,6 +517,118 @@ mod tests {
         match response {
             Ok(HostReply::Lua(LuaReply { value: Value::Number(count), effects, stop_sending: false })) if effects.is_empty() => count,
             reply => panic!("expected an unchanged successful count: {reply:?}"),
+        }
+    }
+
+    fn waiting(thread: &LuaThread, mut job: LuaJob) -> (NestedCall, mpsc::Receiver<LuaResponse>) {
+        let (calls, nested) = mpsc::channel();
+        job.calls = Some(calls);
+        let response = thread.submit(job).ok().unwrap();
+        let call = nested.recv_timeout(Duration::from_secs(10)).expect("the engine did not reach its owner");
+        (call, response)
+    }
+
+    const WAIT: &str = "onStart = async(function(id) sleep(id, 600000):await() end)";
+
+    #[test]
+    fn waiting_serializes_only_its_engine_and_keeps_globals_through_another_engines_panic() {
+        use super::super::lua_edit::TEST_PANIC;
+        let thread = LuaThread::spawn(config()).unwrap();
+        let counter = || job("n = 0 onStart = async(function(id)
+            n = n + 1
+            if n == 1 then sleep(id, 600000):await() end
+            setChatVar(id, 'count', tostring(n)) end)", LuaDeadline::Listener, &budget());
+        let (held, first) = waiting(&thread, counter());
+        let second = thread.submit(counter()).ok().unwrap();
+        let third = thread.submit(counter()).ok().unwrap();
+        let sibling = job(&format!("function onStart(id) {TEST_PANIC}() end"), LuaDeadline::Listener, &budget());
+        let failure = thread.submit(sibling).ok().unwrap().recv_timeout(Duration::from_secs(10))
+            .expect("a different script of the same character must run").unwrap_err();
+        assert_eq!(failure.reason, PANICKED);
+        assert!(matches!(second.try_recv(), Err(mpsc::TryRecvError::Empty)));
+        held.answer.send(HostAnswer::Elapsed).unwrap();
+        for (response, expected) in [(first, "1"), (second, "2"), (third, "3")] {
+            let reply = response_once(response);
+            assert!(matches!(&reply, Ok(HostReply::Lua(LuaReply { effects, .. }))
+                if matches!(effects.as_slice(), [Effect::ChatVariable { value: Value::Text(value), .. }]
+                    if value.as_unicode() == Some(expected))), "expected count {expected}, got {reply:?}");
+        }
+    }
+
+    #[test]
+    fn an_edit_batch_acquires_each_listener_when_reached_with_the_preceding_writes() {
+        use risunest_cbs_experimental::cbs::processor::{Processor, Snapshot};
+        use risunest_ir::rng::Tape;
+        let thread = LuaThread::spawn(config()).unwrap();
+        let shared = "n = 0 listenEdit('editRequest', function(id, value)
+            n = n + 1
+            return value .. (getChatVar(id, 'prefix') == 'yes' and getPersonaDescription(id) or '-') .. tostring(n) end)";
+        let edit = |triggers| {
+            let mut job = job("", LuaDeadline::Listener, &budget());
+            job.request = HostRequest::Lua { trigger: LuaTrigger::Edit { index: None }, mode: LuaMode::EditRequest,
+                payload: Value::Text(Text::from_str("input", &job.budget).unwrap()), view: LuaView::default() };
+            job.triggers = triggers;
+            job
+        };
+        let first = "listenEdit('editRequest', function(id, value)
+            setChatVar(id, 'prefix', 'yes') sleep(id, 600000):await() return value .. '!' end)";
+        let mut batch = edit(vec![first.into(), shared.into()]);
+        batch.snapshot = Arc::new(ConversationSnapshot { root: serde_json::json!({ "personaPrompt": "+{{getvar::prefix}}" }),
+            ..ConversationSnapshot::default() });
+        batch.processor = Some(Box::new(Processor::new(Snapshot::default(), Tape::new(Vec::new()))));
+        let (held, batch) = waiting(&thread, batch);
+        let other = thread.submit(edit(vec![shared.into()])).ok().unwrap().recv_timeout(Duration::from_secs(10))
+            .expect("a later listener must remain available until the batch reaches it");
+        assert_eq!(text(&other), Some("input-1"), "{other:?}");
+        held.answer.send(HostAnswer::Elapsed).unwrap();
+        let reply = response_once(batch);
+        assert_eq!(text(&reply), Some("input!+yes2"), "{reply:?}");
+        assert!(matches!(reply, Ok(HostReply::Lua(LuaReply { effects, .. })) if effects.len() == 1));
+    }
+
+    #[test]
+    fn idle_lru_is_global_while_an_engine_waits() {
+        let thread = LuaThread::spawn(LuaThreadConfig { capacity: 2, ..config() }).unwrap();
+        let (held, running) = waiting(&thread, job(WAIT, LuaDeadline::Listener, &budget()));
+        let use_engine = |owner: &str| {
+            let mut job = job("n = 0 function onStart(id) n = n + 1 return n end", LuaDeadline::Listener, &budget());
+            job.owner = owner.into();
+            count(response_once(thread.submit(job).ok().unwrap()))
+        };
+        assert_eq!([use_engine("a"), use_engine("b"), use_engine("a")], [1., 1., 2.]);
+        assert_eq!([use_engine("c"), use_engine("a"), use_engine("b")], [1., 3., 1.]);
+        held.answer.send(HostAnswer::Elapsed).unwrap();
+        assert!(matches!(response_once(running), Ok(HostReply::Lua(_))));
+    }
+
+    fn sleeper(owner: usize) -> LuaJob {
+        let mut job = job(WAIT, LuaDeadline::Listener, &budget());
+        job.owner = owner.to_string();
+        job
+    }
+
+    #[test]
+    fn saturation_queues_the_next_engine_until_one_finishes() {
+        let thread = LuaThread::spawn(config()).unwrap();
+        let mut waits = (0..MAX_ACTIVE).map(|i| waiting(&thread, sleeper(i))).collect::<Vec<_>>();
+        let next = thread.submit(job("function onStart(id) return 'next' end", LuaDeadline::Listener, &budget())).ok().unwrap();
+        assert!(matches!(next.recv_timeout(Duration::from_millis(200)), Err(mpsc::RecvTimeoutError::Timeout)));
+        let (held, response) = waits.pop().unwrap();
+        held.answer.send(HostAnswer::Elapsed).unwrap();
+        assert!(matches!(response_once(response), Ok(HostReply::Lua(_))));
+        assert_eq!(text(&response_once(next)), Some("next"));
+    }
+
+    #[test]
+    fn shutdown_ends_both_owner_waits_and_cancels_queued_jobs() {
+        let mut thread = LuaThread::spawn(config()).unwrap();
+        let waits = [waiting(&thread, sleeper(0)), waiting(&thread, sleeper(1))];
+        let queued = thread.submit(sleeper(0)).ok().unwrap();
+        thread.shutdown();
+        assert!(matches!(response_once(queued), Ok(HostReply::Cancelled)));
+        for (held, response) in waits {
+            assert!(matches!(response_once(response), Ok(HostReply::Cancelled)));
+            assert!(held.answer.send(HostAnswer::Elapsed).is_err());
         }
     }
 

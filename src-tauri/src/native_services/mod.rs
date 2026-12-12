@@ -17,7 +17,10 @@
 //! ([`Kept`]). The drivers of families whose machines share one context run over one [`Shared`], which a page start
 //! replaces for all of them at once.
 
+mod assets;
 pub(crate) mod http;
+pub(crate) mod image;
+pub(crate) mod speech;
 pub(crate) mod translation;
 
 use base64::{engine::general_purpose::STANDARD, Engine as _};
