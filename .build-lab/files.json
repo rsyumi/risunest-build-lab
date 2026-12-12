@@ -249,8 +249,8 @@
     {
       "path": "benchmarks/ios/buildTestLab.py",
       "mode": "100644",
-      "bytes": 7465,
-      "sha256": "8f17fcef532921b108e32b1cfd701935ebaebe5ac0b47da1f46dfe79d5bea515"
+      "bytes": 7761,
+      "sha256": "24cd988474795ac863b70618aee9ba83b37aefc60f898c7ee213eb44584d26f2"
     },
     {
       "path": "benchmarks/ios/capabilities.test.ts",
@@ -304,7 +304,7 @@
       "path": "benchmarks/ios/native/Cargo.lock",
       "mode": "100644",
       "bytes": 185790,
-      "sha256": "94a5d7bc2c3d1b08fe2e9ab28c99f343324c28fec6f294e59ee873050caf3578"
+      "sha256": "ab903557296a449d9ebfc6be4977e6a3c5e473c940b3a1f2c5af2cb7381af03b"
     },
     {
       "path": "benchmarks/ios/native/Cargo.toml",
@@ -321,8 +321,8 @@
     {
       "path": "benchmarks/ios/native/capabilities/ios.json",
       "mode": "100644",
-      "bytes": 2049,
-      "sha256": "1e3dcd2fc3361e3d1012b118dddf446b26d3580d6ee90150a826a048508e6206"
+      "bytes": 2124,
+      "sha256": "ab9d498ecea435ce2ecdd86699f8bd2f6fcd0bde85df9fffa119be3afc728771"
     },
     {
       "path": "benchmarks/ios/native/src/legacy_restore_memory.rs",
@@ -664,7 +664,7 @@
       "path": "benchmarks/macos/native/Cargo.lock",
       "mode": "100644",
       "bytes": 185620,
-      "sha256": "a4aa42d8f82c4c056c7b253120cb015286e7a558a9a174dae3f8ac2d01517246"
+      "sha256": "ed2daad2c97b84feb18aa6710bf187b972ce8750c2a2c11033ccc53cd546e7f0"
     },
     {
       "path": "benchmarks/macos/native/Cargo.toml",
@@ -2427,8 +2427,8 @@
     {
       "path": "crates/tauri-plugin-ios-native/build.rs",
       "mode": "100644",
-      "bytes": 685,
-      "sha256": "24c6c04a46a04cde64d46bb05e2d98863389ddd1ff447aaec925f034d6374ab3"
+      "bytes": 734,
+      "sha256": "7c2bf896df0c7ef0ba5d17f2b4b6c62875070a2ffdaf69402764e1ae9fb9db65"
     },
     {
       "path": "crates/tauri-plugin-ios-native/ios/Package.swift",
@@ -2455,10 +2455,28 @@
       "sha256": "ea2fdf5e2b98fbd8bc9c06dac67b2adb85411bf93222750a822d1eb57e86d41e"
     },
     {
+      "path": "crates/tauri-plugin-ios-native/ios/Sources/BackgroundAudioHold.swift",
+      "mode": "100644",
+      "bytes": 7349,
+      "sha256": "05a2adeabb25d4f69bd313869854baf51e41f8a17781fddfb665ba444cd3a28a"
+    },
+    {
+      "path": "crates/tauri-plugin-ios-native/ios/Sources/BackgroundWorkText.swift",
+      "mode": "100644",
+      "bytes": 2732,
+      "sha256": "df1a1e04eb18de9d886d3931c6fab81606e0d1210d8f04b54645baa90a60e8c9"
+    },
+    {
       "path": "crates/tauri-plugin-ios-native/ios/Sources/IosNativePlugin.swift",
       "mode": "100644",
-      "bytes": 46915,
-      "sha256": "cb625ee8a4ede7b55c81e84e2a3de51cbce3e8388b60b0f01353d1629605da68"
+      "bytes": 53834,
+      "sha256": "e0eb39d9c099572caff6d18758c70095ebdee6647275727cea4e1d2ca4b01452"
+    },
+    {
+      "path": "crates/tauri-plugin-ios-native/ios/Sources/LiveActivityPresenter.swift",
+      "mode": "100644",
+      "bytes": 5993,
+      "sha256": "5bd59faa581a8e5f3606c4a51b49a1ef0a32c15a37b8c8c43fddeb67a3ac47b6"
     },
     {
       "path": "crates/tauri-plugin-ios-native/ios/Sources/NativeFileState.swift",
@@ -2471,6 +2489,12 @@
       "mode": "100644",
       "bytes": 20071,
       "sha256": "d101e7bba5f43b591f1b8918c0b0965d2f482d75c0cf15f785ce97df66bd0886"
+    },
+    {
+      "path": "crates/tauri-plugin-ios-native/ios/Sources/RisuNestActivityAttributes.swift",
+      "mode": "100644",
+      "bytes": 680,
+      "sha256": "9be74c63c85fb9d6b005eeb4b2ba685f52e90abe25abb4d149fbe30c7c6bbd27"
     },
     {
       "path": "crates/tauri-plugin-ios-native/ios/Sources/ScreenCaptureSnapshot.swift",
@@ -2491,6 +2515,12 @@
       "sha256": "8e0c6fe9fb934843a3e226cf71182361bac84ac448c96e16059b22f2f69d6baa"
     },
     {
+      "path": "crates/tauri-plugin-ios-native/ios/Tests/BackgroundWorkTextTests.swift",
+      "mode": "100644",
+      "bytes": 3020,
+      "sha256": "974f33a68eb95cf4eb9701294f21bcef52a20a77520fd8feaf1474e73b487ffe"
+    },
+    {
       "path": "crates/tauri-plugin-ios-native/ios/Tests/NativeFileStateTests.swift",
       "mode": "100644",
       "bytes": 4526,
@@ -2505,8 +2535,8 @@
     {
       "path": "crates/tauri-plugin-ios-native/src/lib.rs",
       "mode": "100644",
-      "bytes": 9945,
-      "sha256": "9cd1578392ee8338ffb93f0fa40577e73f832601c1719f30efdb8d2e7bbcfbb3"
+      "bytes": 10239,
+      "sha256": "5026412700cf335e91cdf72a8a07d4a4f2afd77a3e0330742ab6a06a96943559"
     },
     {
       "path": "crates/tauri-plugin-single-instance/.cargo-ok",
@@ -3358,7 +3388,7 @@
       "path": "package.json",
       "mode": "100644",
       "bytes": 10899,
-      "sha256": "4139ab9aa4f28476765c38a20273bbf6b2641b14970c9b908c210d2c9bcb6a45"
+      "sha256": "aa0a0d6ed0deb5ced899c862734b138f33887afc720dd6b0438de967e9299ec3"
     },
     {
       "path": "patches/@tauri-apps__plugin-http@2.8.0.patch",
@@ -3933,8 +3963,8 @@
     {
       "path": "scripts/release/package-app.mjs",
       "mode": "100644",
-      "bytes": 19907,
-      "sha256": "949a979de3e13e00ee1229840b8e9ca68247862d1aeddf4d0a3cb75d767b1d69"
+      "bytes": 22023,
+      "sha256": "1c3545c6ca241cf5f569722533788d14f8b9077b8c0937ecf3dae2a3f93a7881"
     },
     {
       "path": "scripts/release/platform/native.mjs",
@@ -3999,8 +4029,8 @@
     {
       "path": "scripts/release/source-check.mjs",
       "mode": "100644",
-      "bytes": 8122,
-      "sha256": "9b4727ae8267b970349673b8838ef87b3e65e6f21d23675aeade5ecd10a2dbc0"
+      "bytes": 8658,
+      "sha256": "1f834d099fcd429e8bcf25b669b801030c67e3f7996189ba1d77ef6c1542d258"
     },
     {
       "path": "scripts/release/tauri-config.mjs",
@@ -4053,8 +4083,8 @@
     {
       "path": "scripts/testIOSPortableSourceContracts.mjs",
       "mode": "100644",
-      "bytes": 11775,
-      "sha256": "244a713ac19d307666eb762925635a6a51420a50b159a67cae834c2ad3ade53d"
+      "bytes": 13283,
+      "sha256": "614701b6b78c3b856e84b95586fe3836e42f6e7ad8634025874b9aa6c0fb0297"
     },
     {
       "path": "scripts/testNative.mjs",
@@ -5098,13 +5128,13 @@
       "path": "src-tauri/Cargo.lock",
       "mode": "100644",
       "bytes": 190283,
-      "sha256": "0719bdd32b16a4e1cef7729f994964d4f7529ef9a65fc50b41eaeb7c6ecede27"
+      "sha256": "75240e9594b09affbce8145579f0b22581a32d24f2b4d459ab30cdd8022b88e0"
     },
     {
       "path": "src-tauri/Cargo.toml",
       "mode": "100644",
       "bytes": 8705,
-      "sha256": "f36e8378d0b63869bb3d34ab00b379fbd4ceae606b5af5d94523cfb4e77bea75"
+      "sha256": "a0ffa53f86deaec9b006dc4e77d761c42d077b7519d9a7c90687cb3c15b76118"
     },
     {
       "path": "src-tauri/Info.plist",
@@ -5127,8 +5157,8 @@
     {
       "path": "src-tauri/capabilities/ios.json",
       "mode": "100644",
-      "bytes": 2017,
-      "sha256": "31437e4e6a21eb3ebdd7a21de6b2c1984edce5953b3fc02801bbc12f1124df80"
+      "bytes": 2092,
+      "sha256": "38a2434960650ed7ec095bb509166e7991d3f1574bcab72e30b5b89a04afc736"
     },
     {
       "path": "src-tauri/capabilities/macos-appearance.json",
@@ -5881,6 +5911,42 @@
       "sha256": "c1758568f4aae3cd361d20d75c4ae7967e245d38dbb05d587e3b73dc41392551"
     },
     {
+      "path": "src-tauri/gen/apple/RisuNestLiveActivity/Assets.xcassets/AppMark.imageset/AppMark@2x.png",
+      "mode": "100644",
+      "bytes": 3612,
+      "sha256": "7392973a7099820c79225d56f01d2da6b6727d44c0d58b64ce28e1a9a786a8f6"
+    },
+    {
+      "path": "src-tauri/gen/apple/RisuNestLiveActivity/Assets.xcassets/AppMark.imageset/AppMark@3x.png",
+      "mode": "100644",
+      "bytes": 5834,
+      "sha256": "7c24594b5ce53e8ccea222de43d772c8e914a8bbf1ae2af6ca3175239a679af9"
+    },
+    {
+      "path": "src-tauri/gen/apple/RisuNestLiveActivity/Assets.xcassets/AppMark.imageset/Contents.json",
+      "mode": "100644",
+      "bytes": 333,
+      "sha256": "64c453ba6df5fa52c6d733f23396270fde80031c86cc934eaa4010c588828ab2"
+    },
+    {
+      "path": "src-tauri/gen/apple/RisuNestLiveActivity/Assets.xcassets/Contents.json",
+      "mode": "100644",
+      "bytes": 60,
+      "sha256": "7b225591af0371e8fea9f152cab6dd13013bf49ed2b277380503c4501698cbb7"
+    },
+    {
+      "path": "src-tauri/gen/apple/RisuNestLiveActivity/Info.plist",
+      "mode": "100644",
+      "bytes": 896,
+      "sha256": "304fe6a5e63d8dc48d680373eae2dce132af86918ef9baff3f37dd906cbc9d96"
+    },
+    {
+      "path": "src-tauri/gen/apple/RisuNestLiveActivity/RisuNestLiveActivity.swift",
+      "mode": "100644",
+      "bytes": 3447,
+      "sha256": "9a147144a4fb24f372ceb484ba57f4e2c2aff24d35ccca80685ad8c2413d2f0d"
+    },
+    {
       "path": "src-tauri/gen/apple/Sources/risunest/bindings/bindings.h",
       "mode": "100644",
       "bytes": 81,
@@ -5895,14 +5961,14 @@
     {
       "path": "src-tauri/gen/apple/project.yml",
       "mode": "100644",
-      "bytes": 4852,
-      "sha256": "c5430ca483fe47326ae0a54a02dfd7f9795b9354186e2b6c9cc82dc30bf3c2eb"
+      "bytes": 5804,
+      "sha256": "81f813708f3f2969fc6bb71197d582c5361423f8b3dac3a33f7fc9a763e36589"
     },
     {
       "path": "src-tauri/gen/apple/risunest.xcodeproj/project.pbxproj",
       "mode": "100644",
-      "bytes": 52828,
-      "sha256": "8b7103aaaf1f377ebbde968f67d38f7247a134dc8741845ce41d9c1e3a670aa8"
+      "bytes": 59137,
+      "sha256": "b6a9ff04a9cc3512a7cdb5ccb085c4b6975b3b369dd25bd6fac4545438d19507"
     },
     {
       "path": "src-tauri/gen/apple/risunest.xcodeproj/project.xcworkspace/contents.xcworkspacedata",
@@ -5925,8 +5991,8 @@
     {
       "path": "src-tauri/gen/apple/risunest_iOS/Info.plist",
       "mode": "100644",
-      "bytes": 3910,
-      "sha256": "9cd3273adc35df3b6ef6936534ea2b6a1e1d871f20253f5a7c1ebd3321b111e0"
+      "bytes": 3981,
+      "sha256": "3cc1b3ea11402c6120b0e99456681a87e33a487214d99d698d913b435801b7b6"
     },
     {
       "path": "src-tauri/gen/apple/risunest_iOS/risunest_iOS.entitlements",
@@ -5937,8 +6003,8 @@
     {
       "path": "src-tauri/gen/schemas/capabilities.json",
       "mode": "100644",
-      "bytes": 4682,
-      "sha256": "16759ef03b019ade731d7cd8f438d7a69f0fa35f707aa8881fd3ed2e319aa8a7"
+      "bytes": 4747,
+      "sha256": "6352342cc24ddd9daa19bdebd448ec1e1e0624f6945765a53f4f87a3125ec3c6"
     },
     {
       "path": "src-tauri/icon-src/logo.svg",
@@ -7359,8 +7425,8 @@
     {
       "path": "src-tauri/src/lib.rs",
       "mode": "100644",
-      "bytes": 66577,
-      "sha256": "3ba59a3a69d3a0603225b3536925d91a461d39c8edec9a20ca0f9afaa2c7004e"
+      "bytes": 67012,
+      "sha256": "86c5cb3708f3da9936b468f49ddefbe0d7ce7d49c56d98034cec7cf9115352bc"
     },
     {
       "path": "src-tauri/src/linux_session.rs",
@@ -7863,8 +7929,8 @@
     {
       "path": "src-tauri/src/native_media/mod.rs",
       "mode": "100644",
-      "bytes": 31519,
-      "sha256": "25390d83f3eac94a57caceb0a1776bb683356aee1aec368d2ff41bd84885266d"
+      "bytes": 34487,
+      "sha256": "ba14e172eed4300d45e644e7798d8d5ec7afb49bc4b7c597391bb2c2cd9fd429"
     },
     {
       "path": "src-tauri/src/native_media/streaming.rs",
@@ -7893,20 +7959,20 @@
     {
       "path": "src-tauri/src/native_media/tests.rs",
       "mode": "100644",
-      "bytes": 32637,
-      "sha256": "9e0a8295fdd86c16889654b2316a892c0405302304c16c6c562d1280071fcf84"
+      "bytes": 36126,
+      "sha256": "2416f73aab2032f7b8dc88e705d1b9c7fc96b232f61ec0badeecc3787ba88c7a"
     },
     {
       "path": "src-tauri/src/native_media/thumbnail.rs",
       "mode": "100644",
-      "bytes": 23134,
-      "sha256": "11b309f27f1d57479d1dbe934fd9abac76bc6b3c650579a76328ffb704f7e76e"
+      "bytes": 23418,
+      "sha256": "2b9458dcb35ec8f4b4715af896999d187915d03259d1482b80282f8fcd556b87"
     },
     {
       "path": "src-tauri/src/native_media/thumbnail/tests.rs",
       "mode": "100644",
-      "bytes": 27380,
-      "sha256": "592d622fb7881c4849a05902d8d18398510d00ccfe3cd83dc65e8cf1aa25df12"
+      "bytes": 27859,
+      "sha256": "611a3e7db18e3d0e20b85d18a1e17e01b4604e427ee593926edb585ba728fbfd"
     },
     {
       "path": "src-tauri/src/native_tokenizer.rs",
@@ -8265,8 +8331,8 @@
     {
       "path": "src-tauri/src/persistent_store/image_geometry.rs",
       "mode": "100644",
-      "bytes": 11977,
-      "sha256": "72e901e56313bb894c8c55f87cba2956b2daef6e8ac6c5cfbcaf1c2d5928b7c3"
+      "bytes": 12973,
+      "sha256": "c47a9d6ed3835612d3749c53a50cbda15805f3b8e0762178c47cf79ae29a2538"
     },
     {
       "path": "src-tauri/src/persistent_store/kei.rs",
@@ -8331,8 +8397,8 @@
     {
       "path": "src-tauri/src/persistent_store/lww_projection.rs",
       "mode": "100644",
-      "bytes": 106920,
-      "sha256": "ac44aede206758b4ea2712e60671d33a639b827d29c419d0d45cf22034711cf2"
+      "bytes": 107109,
+      "sha256": "e1cfe8632e8befa43d66542bce496ceeda14c3c1bae3eb7bf05879ce1658041a"
     },
     {
       "path": "src-tauri/src/persistent_store/lww_quarantine.rs",
@@ -8373,8 +8439,8 @@
     {
       "path": "src-tauri/src/persistent_store/lww_tests.rs",
       "mode": "100644",
-      "bytes": 184969,
-      "sha256": "27776ef4eaa8185440e0797857e42681206cebd2966f839147247624af04a789"
+      "bytes": 186259,
+      "sha256": "61d04fcc565ac741c29328e92a1b7b565bebcfa05be812348390efc202039b0e"
     },
     {
       "path": "src-tauri/src/persistent_store/message_pages.rs",
@@ -9208,7 +9274,7 @@
       "path": "src-tauri/tauri.conf.json",
       "mode": "100644",
       "bytes": 3198,
-      "sha256": "7efe3495cc54d02636e9097c8424af3778327d97e8301a4e980ae3f6d20983a4"
+      "sha256": "f301aa9eccf2793172e50de779e2f106d180c0e329fe05dfc648dd2eeb8f86c7"
     },
     {
       "path": "src-tauri/tauri.ios.conf.json",
@@ -9399,8 +9465,8 @@
     {
       "path": "src/lang/en.ts",
       "mode": "100644",
-      "bytes": 228362,
-      "sha256": "d860d27921a5bd9c67c0c9d861a5446e6e1a7da10ba37cbb92c60a400f4cb7f6"
+      "bytes": 229068,
+      "sha256": "0250b392daa3fa60f4d403c0c473001c7e20888bc861bfb78167dd83b24bae16"
     },
     {
       "path": "src/lang/es.ts",
@@ -9417,8 +9483,8 @@
     {
       "path": "src/lang/ko.ts",
       "mode": "100644",
-      "bytes": 258613,
-      "sha256": "3d3ebf7c11c3fda37936f36cb8225a5d543baa0754472f4f9845ad1705a93d93"
+      "bytes": 259464,
+      "sha256": "d6f28cf071f3761814641a7836c27b19407c0910d1815fc8c5e7fde4b60587d6"
     },
     {
       "path": "src/lang/translations.test.ts",
@@ -9963,14 +10029,14 @@
     {
       "path": "src/lib/Mobile/MobileCharacters.svelte",
       "mode": "100644",
-      "bytes": 7864,
-      "sha256": "a593533482f2d59093d6bf8aa337d34e8884eac9cbd5a7bde52ef6be263d4df7"
+      "bytes": 7995,
+      "sha256": "e70d50149ee88deee2dbb542e4b86a70ec3626ddf29cea63dec14ab048b45571"
     },
     {
       "path": "src/lib/Mobile/MobileCharacters.test.ts",
       "mode": "100644",
-      "bytes": 7532,
-      "sha256": "b4e0a1be9830383503a7e74d01306bc61421ec4cd65a68cbd2a63eee7ba326b3"
+      "bytes": 7615,
+      "sha256": "9661f89dbaee59eb325051a59e97089ec54dc704370947cfea0ce0ec0428c534"
     },
     {
       "path": "src/lib/Mobile/MobileFooter.svelte",
@@ -10107,8 +10173,14 @@
     {
       "path": "src/lib/Others/GridCatalog.svelte",
       "mode": "100644",
-      "bytes": 16564,
-      "sha256": "5f17ad645af0de3ad708a1d9eb6bea0f3410f856d1f10762ed691d8cacbc701a"
+      "bytes": 16695,
+      "sha256": "aa875c5a1e1b5c0ea53a306037d3fec9df8fb529e6ac8ae955a29bd0ef9ff9dd"
+    },
+    {
+      "path": "src/lib/Others/GridCatalog.test.ts",
+      "mode": "100644",
+      "bytes": 2778,
+      "sha256": "fdde6368edb786502ee44b8977a913c49b1ca63018e3914adfda1760a7fa6a0b"
     },
     {
       "path": "src/lib/Others/Help.svelte",
@@ -11079,14 +11151,14 @@
     {
       "path": "src/lib/Setting/Pages/RisuNestIOSPlatform.svelte",
       "mode": "100644",
-      "bytes": 3496,
-      "sha256": "e436d98965f70efdd10af045dc9399255431f12a27083b4279725b1ae13579d5"
+      "bytes": 6638,
+      "sha256": "e9e232a0e40429faf2e07978c4a0ad8185b223a9b139466b504b27a03b1c891c"
     },
     {
       "path": "src/lib/Setting/Pages/RisuNestIOSPlatform.test.ts",
       "mode": "100644",
-      "bytes": 3967,
-      "sha256": "1be273a376434ea4147b9cc58fc38b7481db99a0fb0dacdd6e13e469ed767765"
+      "bytes": 8533,
+      "sha256": "42214c6be2a132e95dab821b5ebda169be9b4e036aadf9378b7de658f474e414"
     },
     {
       "path": "src/lib/Setting/Pages/RisuNestImageGeometry.svelte",
@@ -12417,20 +12489,20 @@
     {
       "path": "src/lib/workingSetNavigation.components.test.ts",
       "mode": "100644",
-      "bytes": 12960,
-      "sha256": "9662ee7b901061940e412a9e410114182e7c4de9fa784cb4903eda5b01a69966"
+      "bytes": 13159,
+      "sha256": "a2b0467ef5fff4f45b992816875012d92e57679c01337d01c2a502a55be18f24"
     },
     {
       "path": "src/lib/workingSetNavigation.test.ts",
       "mode": "100644",
-      "bytes": 5259,
-      "sha256": "4edae60f15fc863aac5d8fdedda7d3784f873197a8ffe6f6e3ac6b4166485b3d"
+      "bytes": 2406,
+      "sha256": "4ed001fea0c72ddec1ac5972d9ffeb6286b77e86de6e3a7b3d35cf926b18eced"
     },
     {
       "path": "src/lib/workingSetNavigation.ts",
       "mode": "100644",
-      "bytes": 2796,
-      "sha256": "eedc7cd6e411b126d8e587a73ff70ccce9ff73a02e132413d61f77837ac5b221"
+      "bytes": 3247,
+      "sha256": "6422423feac3cd5c06a7567e390c64557b23aae0e43ca624cdf99b05397159f9"
     },
     {
       "path": "src/main.startup.test.ts",
@@ -12663,14 +12735,14 @@
     {
       "path": "src/ts/bootstrap.testSupport.ts",
       "mode": "100644",
-      "bytes": 19054,
-      "sha256": "32aaedb05e2ec98c751f5a0d94e6c4e4f44677bb8c6b550f3d735139a38e1a71"
+      "bytes": 19119,
+      "sha256": "c2fc4c79cf3462a9525d1658083438d6b28ce6c508b4915f2b4d544c434a944b"
     },
     {
       "path": "src/ts/bootstrap.ts",
       "mode": "100644",
-      "bytes": 53956,
-      "sha256": "de06742e911f07e1c92c6d8b8d05d689bd02624ed18f5a69b90c9fadab2e3f05"
+      "bytes": 54068,
+      "sha256": "f6aa9ca5dd40f2685f66e7288d8acb3e9c6217dcf801b2c3b4f0e31d4be6b3ad"
     },
     {
       "path": "src/ts/bufferCrypto.ts",
@@ -12741,8 +12813,8 @@
     {
       "path": "src/ts/characters.ts",
       "mode": "100644",
-      "bytes": 50384,
-      "sha256": "c2cabdae30eb87f4bd4d098800ec02359e9feb7dbb6b7096e0825e582bb96efa"
+      "bytes": 50719,
+      "sha256": "6ac7a555d1659e7edf25f99c1745ed1c5152f0d47470b8f89e8ae6bee3381d80"
     },
     {
       "path": "src/ts/chatBindings.svelte.ts",
@@ -13695,14 +13767,14 @@
     {
       "path": "src/ts/hotkey.test.ts",
       "mode": "100644",
-      "bytes": 19760,
-      "sha256": "b4242c991f046ede44961a62a19508561a0d5079df987b015e0459c859ea84fe"
+      "bytes": 21414,
+      "sha256": "d39f59b394eca18b68740fe1563b2cc3b3e5bfc64e10eb2001c716bb965fa42c"
     },
     {
       "path": "src/ts/hotkey.ts",
       "mode": "100644",
-      "bytes": 15798,
-      "sha256": "8dfc434450161953de40b5aa64ee8df5f2a7e487d904c9296f03ee27e0da449e"
+      "bytes": 15971,
+      "sha256": "535efa57a46dedd1675b657f4f97dbc4a6e6bc35afef5c9cf862540519c3081e"
     },
     {
       "path": "src/ts/hotkeyModifier.test.ts",
@@ -13839,14 +13911,32 @@
     {
       "path": "src/ts/iosNative.test.ts",
       "mode": "100644",
-      "bytes": 11813,
-      "sha256": "e261a0656a75ac734a46056db211694422f10c34604cad227b4e5ce3fd1632c2"
+      "bytes": 18586,
+      "sha256": "47122dd9159112ffb171fec9b385697afe775ca47483f82e670a3e5e9033d107"
     },
     {
       "path": "src/ts/iosNative.ts",
       "mode": "100644",
-      "bytes": 9324,
-      "sha256": "a92f6cd97b09ed2ec6b7b6db71c27ef90125c40e9c57c69ebc4691da2bf623d5"
+      "bytes": 13575,
+      "sha256": "d2c83d2f2274382866fe1ecbd86104acf6f7e8ebf7a70ee486ea10274c11969a"
+    },
+    {
+      "path": "src/ts/iosPageAudio.test.ts",
+      "mode": "100644",
+      "bytes": 3569,
+      "sha256": "3a751a0368ba6a2eeba156c4f6ecfd7226db5e5dabbfd43d612112f25d50e9e7"
+    },
+    {
+      "path": "src/ts/iosPageAudio.testSupport.ts",
+      "mode": "100644",
+      "bytes": 1064,
+      "sha256": "95f130334f54f15d6725af65cff092030e640a744358cd01d33f37d6c2cde62b"
+    },
+    {
+      "path": "src/ts/iosPageAudio.ts",
+      "mode": "100644",
+      "bytes": 2897,
+      "sha256": "b4f1b1e4929e10c5e77d8ca15dd5778c462443aed7a7de281c2ef926edfb7a94"
     },
     {
       "path": "src/ts/iosScreenshotArchiveWriter.test.ts",
@@ -13977,8 +14067,8 @@
     {
       "path": "src/ts/mobileBackgroundTask.test.ts",
       "mode": "100644",
-      "bytes": 18284,
-      "sha256": "c0180a3c2b068719074aed0dc59e4af73653c4468eb666e3aeae3b5538d0f5e4"
+      "bytes": 23935,
+      "sha256": "5384f4025dc842a5dcffc1a374ae8f1392d9e1fbf392dcacc0751059d925adf8"
     },
     {
       "path": "src/ts/mobileBackgroundTask.testSupport.ts",
@@ -13989,8 +14079,8 @@
     {
       "path": "src/ts/mobileBackgroundTask.ts",
       "mode": "100644",
-      "bytes": 13679,
-      "sha256": "c7572456167a435ef9ea991b25c3059db5e44033745212b77106dbefb2f0f4ae"
+      "bytes": 15813,
+      "sha256": "a8d7bc7e3342029b7d52f4600117f45754f805dc27b4a4124fc9f235e2a764cb"
     },
     {
       "path": "src/ts/model/modelGrid.ts",
@@ -14465,6 +14555,12 @@
       "mode": "100644",
       "bytes": 5473,
       "sha256": "a8356d2e9991fa84a4bae1bb13e2a4f7f0cdf2ad78a5ff38624b96b5f5af671d"
+    },
+    {
+      "path": "src/ts/playgroundCharacter.ts",
+      "mode": "100644",
+      "bytes": 357,
+      "sha256": "ef4c35d47061b2b6e4ccd5ac09154edcae30c8459d8760f923e3d2afdb5423ab"
     },
     {
       "path": "src/ts/plugins/apiV3/canvasWebp.ts",
@@ -17667,8 +17763,8 @@
     {
       "path": "src/ts/storage/databasePreparation.ts",
       "mode": "100644",
-      "bytes": 11014,
-      "sha256": "a49c3a32007ceecde84e26c00fc19acb4c1d32511d657d23907443293c35057c"
+      "bytes": 11724,
+      "sha256": "61710f6737f152ed5ea4a16ad121afe5cf4341b8ff3d98e6b8a9d4b1b51ab0ea"
     },
     {
       "path": "src/ts/storage/databaseRestore.ts",
@@ -17775,14 +17871,14 @@
     {
       "path": "src/ts/storage/deviceSettings.test.ts",
       "mode": "100644",
-      "bytes": 18594,
-      "sha256": "a35e7a0484c344c35333a79111c501efddedd88baaa68cb1f6ec9c09186b9408"
+      "bytes": 19641,
+      "sha256": "229c7e4f1f84386e4fd4ce69fb117166ba87b300e7b69d80a9665d7351226622"
     },
     {
       "path": "src/ts/storage/deviceSettings.ts",
       "mode": "100644",
-      "bytes": 8093,
-      "sha256": "5ed0512783c1124e28fd1214570eef95213aca99e75716c0a261bde600cfdddd"
+      "bytes": 8566,
+      "sha256": "7a5c705014d474ad50957b7b5e91a4599587ea9a8795730a8f4c63c0dc093f62"
     },
     {
       "path": "src/ts/storage/deviceSettingsStartup.ts",
@@ -19827,8 +19923,8 @@
     {
       "path": "src/ts/storage/tests/databasePreparation.test.ts",
       "mode": "100644",
-      "bytes": 11964,
-      "sha256": "53aa7b4f90e1dc756f2c72dd415a0081992d66b329011063791d8638e15df619"
+      "bytes": 12207,
+      "sha256": "4cee48bcca9d822b673cbe497f28a5ab27c663a8b1c268a1413ea555bfbec116"
     },
     {
       "path": "src/ts/storage/tests/databaseRestore.test.ts",
@@ -20133,8 +20229,8 @@
     {
       "path": "src/ts/storage/windowedNavigation.integration.test.ts",
       "mode": "100644",
-      "bytes": 121860,
-      "sha256": "652ea43fb937c371cce04b099780fcb78a55468905eb25c9e8d21feead7cf688"
+      "bytes": 126005,
+      "sha256": "b99de307ed42ccc5538dca88e152b87cca9bcc88065bb1fcd99dec2843d92c24"
     },
     {
       "path": "src/ts/storage/workingSetCatalog.test.ts",
@@ -21238,7 +21334,7 @@
       "path": "tests/native/native/Cargo.lock",
       "mode": "100644",
       "bytes": 185598,
-      "sha256": "2a60bc3a572c6a3846acb9954d225de8281b05517a4f43dcdbd6b5085befe571"
+      "sha256": "10089f330800f653ffc19aef25a212a6edd9be5b839cfce63fc7516bef4766a5"
     },
     {
       "path": "tests/native/native/Cargo.toml",
@@ -21399,8 +21495,8 @@
     {
       "path": "tests/release/build-native-package.node-test.mjs",
       "mode": "100644",
-      "bytes": 18652,
-      "sha256": "05d7a0c60128744413704e3083c0fdd21edbbb8a0b28f8837ce394696a24d829"
+      "bytes": 20293,
+      "sha256": "8b523e2f2ba81bdd8e5bd9068d8fe9a93584d7c5ff2b71104457efff5242ff01"
     },
     {
       "path": "tests/release/build-runtime-parity.node-test.mjs",
@@ -21411,8 +21507,8 @@
     {
       "path": "tests/release/build-source-check.node-test.mjs",
       "mode": "100644",
-      "bytes": 14355,
-      "sha256": "858aac02029f6026efd38b7c46b6699162e0666fead316af1c0d75091d27276d"
+      "bytes": 15188,
+      "sha256": "c88cad4e883b5a45733328c9aab96656c995aa5d6e3d5479942c7fab9d0cb0f1"
     },
     {
       "path": "tests/release/build-upload.node-test.mjs",
@@ -21676,7 +21772,7 @@
       "path": "version.json",
       "mode": "100644",
       "bytes": 25,
-      "sha256": "403ee9e5ab7b778454b7fa023a7b118d5ca75896c71dd343e7f19d3922e74a07"
+      "sha256": "10266a693066ef77f3e1f1b4c4c04eaea286f97b7a555267c9fcbcb7c138819e"
     },
     {
       "path": "vite.config.ts",
@@ -21708,8 +21804,8 @@
     {
       "path": ".github/RELEASING.md",
       "mode": "100644",
-      "bytes": 6311,
-      "sha256": "d6fd66a3877d2237d3cd5f9ecd0aa74f12deb3ffc3797dc094e85ae7ff89444f",
+      "bytes": 6412,
+      "sha256": "f1ad6843d50167d52b9c11e03de778ac6ee09262c42847d66c07aa8927f6b938",
       "reason": "private-control-or-generated"
     },
     {
@@ -21827,22 +21923,22 @@
     {
       "path": "README.ko.md",
       "mode": "100644",
-      "bytes": 10417,
-      "sha256": "962de5aa6d9b3ce4e8e713f861d4bf3d7e0cd3f65d6b450c810207b1835eab1e",
+      "bytes": 10762,
+      "sha256": "ef98a3b0dc401ebb9b2cdb09c0e25c77b67b31558f8b129ed82ea13bb52a649e",
       "reason": "explanatory-document"
     },
     {
       "path": "README.md",
       "mode": "100644",
-      "bytes": 9808,
-      "sha256": "62b76811d0dc2911acb88cd3b815ef7b56ff5fe33ed652d72a3d663f6ceb3ae9",
+      "bytes": 10057,
+      "sha256": "d776544a9f210963e2d0463f7eb34884a3b572cca6df0c4241e83b3aca34044d",
       "reason": "explanatory-document"
     },
     {
       "path": "alt-source.json",
       "mode": "100644",
-      "bytes": 17308,
-      "sha256": "8515cf428642a932a9f28efe9f423c5521664b1d3aad5ad8031d84641ff4e4d3",
+      "bytes": 18218,
+      "sha256": "f6d388db3462f4e61bcd0b1c04e64ca8f09a6647b8c1df70aa98e940fb8bbe32",
       "reason": "outside-build-inputs"
     },
     {
@@ -22291,6 +22387,13 @@
       "mode": "100644",
       "bytes": 2452,
       "sha256": "d04597f2e8eefb16eba859587e6e5669693dc4ddd553b8b56d4646d950d22828",
+      "reason": "explanatory-document"
+    },
+    {
+      "path": "release-notes/app/1.6.0.md",
+      "mode": "100644",
+      "bytes": 1705,
+      "sha256": "ddd371eca60323cdc239e3d5410d5488ae80ce3780dfc73c90688aeb932e91fa",
       "reason": "explanatory-document"
     },
     {
