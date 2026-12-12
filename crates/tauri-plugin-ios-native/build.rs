@@ -6,6 +6,7 @@ fn main() {
         "request_notifications",
         "notify",
         "open_settings",
+        "leave_app",
         "pick_file",
         "pick_files",
         "pick_backup_source",
@@ -20,8 +21,6 @@ fn main() {
         "take_opened_files",
         "generation_progress",
         "reset_generation",
-        "keep_running",
-        "live_activity",
         "authenticate",
         "cancel_authentication",
     ])

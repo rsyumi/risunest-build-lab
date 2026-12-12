@@ -11,7 +11,6 @@ import {
   initializeIOSNative,
 } from "../../src/ts/iosNative";
 import { isTauriIOS, isTauriDesktop } from "../../src/ts/platform";
-import { initializeDeviceMarkers } from "../../src/ts/storage/deviceMarkers";
 import { nativeDataPath } from "../../src/ts/storage/nativePaths";
 import { persistence, reload, regex, guard, check, pause } from "./contracts";
 import { PersistentBenchmarkMarker } from "./persistentMarker";
@@ -101,6 +100,7 @@ async function main() {
     phase !== "app-restart" &&
     phase !== "onboarding" &&
     phase !== "settings" &&
+    phase !== "sidebar-exit" &&
     phase !== "sync" &&
     phase !== "sync-restart" &&
     phase !== "sync-publish" &&
@@ -113,58 +113,6 @@ async function main() {
     await showNativeHarness();
   }
   await initializeIOSNative();
-  // guard opens the store only on the first launch of an install; a Live Activity arm also launches after a kill.
-  if (/^keepalive-free-la-/.test(phase)) await invoke("pds_open");
-  // The product loads the device settings at startup, before any task can begin.
-  await initializeDeviceMarkers();
-  const liveActivity = /^keepalive-free-(la-[a-z]+)$/.exec(phase);
-  if (liveActivity) {
-    const { LIVE_ACTIVITY_ARMS, liveActivityContract } = await import("./liveActivityContract");
-    const { mobileDeferredHoldsSettled } = await import("../../src/ts/mobileBackgroundTask");
-    installIOSPersistenceLifecycle(async () => {}, { settled: mobileDeferredHoldsSettled });
-    const arm = liveActivity[1] as (typeof LIVE_ACTIVITY_ARMS)[number];
-    check(LIVE_ACTIVITY_ARMS.includes(arm), "known Live Activity arm");
-    // A home-screen launch the harness does not hold; never start from a background launch.
-    while (document.visibilityState !== "visible") await pause(250);
-    const result = await liveActivityContract(
-      arm,
-      (text) => {
-        document.getElementById("status")!.textContent = text;
-      },
-      (sample) => report("keepalive-progress", sample),
-    );
-    await report("keepalive", result);
-    await report("complete", { passed: true });
-    return;
-  }
-  const keepAlive = /^keepalive-([a-z-]+)$/.exec(phase);
-  if (keepAlive) {
-    const { KEEP_ALIVE_ARMS, keepAliveContract } = await import("./keepAliveContract");
-    // The product ends the departure assertion after its save and once routine work settles.
-    const { mobileDeferredHoldsSettled } = await import("../../src/ts/mobileBackgroundTask");
-    installIOSPersistenceLifecycle(async () => {}, { settled: mobileDeferredHoldsSettled });
-    const arm = keepAlive[1] as keyof typeof KEEP_ALIVE_ARMS;
-    check(arm in KEEP_ALIVE_ARMS, "known keep-alive arm");
-    if (KEEP_ALIVE_ARMS[arm].free) {
-      // A home-screen launch the harness does not hold; never start from a background launch.
-      while (document.visibilityState !== "visible") await pause(250);
-    } else {
-      await userStart("Start keepalive work");
-    }
-    const result = await keepAliveContract(
-      arm,
-      (text) => {
-        document.getElementById("status")!.textContent = text;
-      },
-      (sample) => report("keepalive-progress", sample),
-    );
-    await report("keepalive", result);
-    const measured = document.createElement("pre");
-    measured.textContent = "keepalive-result:" + JSON.stringify(result);
-    document.getElementById("benchmark")!.append(measured);
-    await report("complete", { passed: true });
-    return;
-  }
   const generationReloadKey = "ios-synthetic-generation-reload";
   const obsoleteId = sessionStorage.getItem(generationReloadKey);
   if (phase === "contracts" && obsoleteId !== null) {
@@ -237,6 +185,22 @@ async function main() {
   if (phase === "settings") {
     const { productSettings } = await import("./productContracts");
     await report(phase, await productSettings());
+    return;
+  }
+  if (phase === "sidebar-exit") {
+    const { productSidebarExit } = await import("./productContracts");
+    await report(phase, await productSidebarExit());
+    return;
+  }
+  if (phase === "sidebar-exit-restart") {
+    const { productSidebarExitRestart } = await import("./productContracts");
+    const { displayRecovery } = await productSidebarExitRestart();
+    await report(phase, { passed: true });
+    const recovery = document.createElement("pre");
+    recovery.textContent = "sidebar-exit-display-recovery:" + JSON.stringify(displayRecovery ?? null);
+    const result = document.createElement("pre");
+    result.textContent = "sidebar-exit-result:passed";
+    document.getElementById("benchmark")!.append(recovery, result);
     return;
   }
   if (phase === "ui" || phase === "general-files") {

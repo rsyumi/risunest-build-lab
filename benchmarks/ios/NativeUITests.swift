@@ -708,264 +708,6 @@ final class NativeUITests: XCTestCase {
         XCTAssertTrue(app.webViews.staticTexts["passed"].waitForExistence(timeout: 10))
     }
 
-    /// Device Run returns files from Documents only, so keep-alive evidence is also written there.
-    private func keepAliveEvidence() -> URL {
-        let directory = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("keepalive", isDirectory: true)
-        try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        return directory
-    }
-
-    private func attachScreen(_ name: String) {
-        let screenshot = XCUIScreen.main.screenshot()
-        let attachment = XCTAttachment(screenshot: screenshot)
-        attachment.name = name
-        attachment.lifetime = .keepAlways
-        add(attachment)
-        try? screenshot.pngRepresentation.write(to: keepAliveEvidence().appendingPathComponent(name + ".png"))
-    }
-
-    private func waitSeconds(_ seconds: TimeInterval, _ reason: String) {
-        let elapsed = expectation(description: reason)
-        DispatchQueue.main.asyncAfter(deadline: .now() + seconds) { elapsed.fulfill() }
-        wait(for: [elapsed], timeout: seconds + 10)
-    }
-
-    /// Keeps a generation with continued processing on screen while its reported stage stops changing.
-    func testKeepAliveForegroundStall() throws {
-        continueAfterFailure = false
-        let app = XCUIApplication(bundleIdentifier: "io.github.rsyumi.risunest.ios.bench")
-        app.launchEnvironment["RISUNEST_IOS_PHASE"] = "keepalive-foreground-stall"
-        app.launch()
-        let start = app.webViews.buttons["Start keepalive work"]
-        XCTAssertTrue(start.waitForExistence(timeout: 60))
-        start.tap()
-        XCTAssertTrue(app.webViews.staticTexts["keepalive-ready"].waitForExistence(timeout: 30))
-        attachScreen("keepalive-stall-start")
-        waitSeconds(75, "Past the continued-processing cadence")
-        attachScreen("keepalive-stall-75s")
-        let result = app.webViews.staticTexts.containing(NSPredicate(format: "label BEGINSWITH %@", "keepalive-result:")).firstMatch
-        XCTAssertTrue(result.waitForExistence(timeout: 120))
-        print("RISUNEST_KEEPALIVE " + result.label)
-        try? result.label.data(using: .utf8)?.write(to: keepAliveEvidence().appendingPathComponent("keepalive-foreground-stall-result.txt"))
-        attachScreen("keepalive-stall-end")
-    }
-
-    /// Launches from the home screen instead of XCUIApplication.launch, whose RunningBoard assertion
-    /// keeps the app from being suspended. The phase comes from a file pushed into Documents, and the
-    /// test does not query the app until the background period ends, so the app's own files carry the result.
-    private func runFromHomeScreen(locking: Bool) {
-        continueAfterFailure = false
-        let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
-        let icon = springboard.icons["RisuNest iOS Bench"]
-        func openFromHomeScreen() {
-            XCUIDevice.shared.press(.home)
-            waitSeconds(1, "Home screen")
-            XCUIDevice.shared.press(.home)
-            waitSeconds(1, "First page")
-            for _ in 0..<4 where !(icon.exists && icon.isHittable) {
-                springboard.swipeLeft()
-                waitSeconds(1, "Next page")
-            }
-            XCTAssertTrue(icon.isHittable, "Bench icon on the home screen")
-            icon.tap()
-        }
-        let name = locking ? "keepalive-lock" : "keepalive-free"
-        openFromHomeScreen()
-        waitSeconds(25, "Start the work")
-        attachScreen("\(name)-foreground")
-        if locking {
-            XCUIDevice.shared.perform(NSSelectorFromString("pressLockButton"))
-        } else {
-            XCUIDevice.shared.press(.home)
-        }
-        var waited: TimeInterval = 0
-        for seconds in [20.0, 90.0, 180.0, 300.0] {
-            waitSeconds(seconds - waited, "Stay in the background")
-            waited = seconds
-            attachScreen("\(name)-background-\(Int(seconds))s")
-        }
-        if locking {
-            XCUIDevice.shared.press(.home)
-            waitSeconds(1.5, "Wake")
-            springboard.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.98))
-                .press(forDuration: 0.05, thenDragTo: springboard.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.2)))
-            waitSeconds(3, "Unlock")
-            attachScreen("\(name)-unlocked")
-            let app = XCUIApplication(bundleIdentifier: "io.github.rsyumi.risunest.ios.bench")
-            if app.state != .runningForeground { openFromHomeScreen() }
-        } else {
-            openFromHomeScreen()
-        }
-        waitSeconds(30, "Finish the work")
-        attachScreen("\(name)-returned")
-    }
-
-    func testKeepAliveFromHomeScreen() throws { runFromHomeScreen(locking: false) }
-
-    func testKeepAliveLockedFromHomeScreen() throws { runFromHomeScreen(locking: true) }
-
-    // Live Activity arms: the page runs the product's tasks on its own clock from its first visible moment
-    // (about 5 s after the tap), and these tests take screenshots on a matching schedule. The video covers the rest.
-    private let benchId = "io.github.rsyumi.risunest.ios.bench"
-
-    private func openBench(_ springboard: XCUIApplication) {
-        let icon = springboard.icons["RisuNest iOS Bench"]
-        XCUIDevice.shared.press(.home)
-        waitSeconds(1, "Home screen")
-        XCUIDevice.shared.press(.home)
-        waitSeconds(1, "First page")
-        for _ in 0..<4 where !(icon.exists && icon.isHittable) {
-            springboard.swipeLeft()
-            waitSeconds(1, "Next page")
-        }
-        XCTAssertTrue(icon.isHittable, "Bench icon on the home screen")
-        icon.tap()
-    }
-
-    /// Screenshots at these seconds after `start`.
-    private func shots(_ name: String, from start: Date, at seconds: [TimeInterval]) {
-        for second in seconds {
-            let wait = start.addingTimeInterval(second).timeIntervalSinceNow
-            if wait > 0 { waitSeconds(wait, "Next screenshot") }
-            attachScreen("\(name)-\(Int(second))s")
-        }
-    }
-
-    /// Taken last before a return: on iOS 18 the press sometimes opens the app, which then is the return.
-    private func expandIsland(_ name: String, _ springboard: XCUIApplication) {
-        springboard.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.025)).press(forDuration: 1.2)
-        waitSeconds(1.5, "Expanded presentation")
-        attachScreen(name + "-expanded")
-        if XCUIApplication(bundleIdentifier: benchId).state == .runningForeground {
-            attachScreen(name + "-expand-opened-app")
-            return
-        }
-        XCUIDevice.shared.press(.home)
-        waitSeconds(1, "Collapse")
-    }
-
-    private func notificationCenter(_ name: String, _ springboard: XCUIApplication) {
-        springboard.coordinate(withNormalizedOffset: CGVector(dx: 0.25, dy: 0))
-            .press(forDuration: 0.1, thenDragTo: springboard.coordinate(withNormalizedOffset: CGVector(dx: 0.25, dy: 0.75)))
-        waitSeconds(1.5, "Notification Center")
-        attachScreen(name + "-notification-center")
-        XCUIDevice.shared.press(.home)
-        waitSeconds(1, "Close Notification Center")
-    }
-
-    private func lockScreen(_ name: String, _ springboard: XCUIApplication) {
-        XCUIDevice.shared.perform(NSSelectorFromString("pressLockButton"))
-        waitSeconds(3, "Locked")
-        XCUIDevice.shared.press(.home)
-        waitSeconds(2, "Wake")
-        attachScreen(name + "-lockscreen")
-        springboard.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.98))
-            .press(forDuration: 0.05, thenDragTo: springboard.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.2)))
-        waitSeconds(3, "Unlock")
-    }
-
-    private func returnToBench(_ springboard: XCUIApplication) {
-        let app = XCUIApplication(bundleIdentifier: benchId)
-        if app.state != .runningForeground { openBench(springboard) }
-    }
-
-    /// Kept work that starts and ends on screen, then kept work through a departure.
-    func testLiveActivityOnScreen() throws {
-        continueAfterFailure = false
-        let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
-        let name = "la-screen"
-        openBench(springboard)
-        let start = Date()
-        // With a 5 s launch: backup on screen about 5 to 15 s, generation about 19 to 29 s, kept backup from about 33 s.
-        shots(name + "-screen", from: start, at: [5, 8, 11, 14, 17, 20, 23, 26, 29, 32, 36, 40, 48, 56])
-        XCUIDevice.shared.press(.home)
-        let left = Date()
-        shots(name + "-away", from: left, at: [3, 20, 45])
-        notificationCenter(name, springboard)
-        lockScreen(name, springboard)
-        expandIsland(name, springboard)
-        returnToBench(springboard)
-        let back = Date()
-        // The page ends the kept backup about 8 s after the return.
-        shots(name + "-returned", from: back, at: [3, 7, 11, 15])
-        XCUIDevice.shared.press(.home)
-        shots(name + "-after", from: Date(), at: [3, 10])
-        returnToBench(springboard)
-        waitSeconds(10, "Finish")
-    }
-
-    /// Always keep running: a stay of a few minutes with routine work 40 s in, a departure by locking the device
-    /// with the app in front, then the setting turned off on screen.
-    func testLiveActivityAlways() throws {
-        continueAfterFailure = false
-        let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
-        let name = "la-always"
-        openBench(springboard)
-        shots(name + "-screen", from: Date(), at: [15, 25, 30])
-        XCUIDevice.shared.press(.home)
-        let left = Date()
-        shots(name + "-away", from: left, at: [3, 20, 48, 100, 160, 200])
-        lockScreen(name, springboard)
-        expandIsland(name, springboard)
-        returnToBench(springboard)
-        shots(name + "-returned", from: Date(), at: [3, 8])
-        XCUIDevice.shared.perform(NSSelectorFromString("pressLockButton"))
-        let locked = Date()
-        waitSeconds(3, "Locked")
-        XCUIDevice.shared.press(.home)
-        shots(name + "-locked", from: locked, at: [6, 20])
-        springboard.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.98))
-            .press(forDuration: 0.05, thenDragTo: springboard.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.2)))
-        waitSeconds(3, "Unlock")
-        returnToBench(springboard)
-        // The page turns the setting off about 6 s after the return.
-        shots(name + "-unlocked", from: Date(), at: [3, 11])
-        XCUIDevice.shared.press(.home)
-        shots(name + "-off", from: Date(), at: [3, 12])
-        returnToBench(springboard)
-        waitSeconds(10, "Finish")
-    }
-
-    /// Kept work that the page ends 30 s into the stay away; the activity ends after the loop's 5 s linger.
-    func testLiveActivityLinger() throws {
-        continueAfterFailure = false
-        let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
-        let name = "la-linger"
-        openBench(springboard)
-        shots(name + "-screen", from: Date(), at: [15, 30])
-        XCUIDevice.shared.press(.home)
-        let left = Date()
-        shots(name + "-away", from: left, at: [5, 20, 30, 34, 38, 42, 50, 70])
-        lockScreen(name, springboard)
-        returnToBench(springboard)
-        shots(name + "-returned", from: Date(), at: [5])
-        waitSeconds(15, "Finish")
-    }
-
-    /// The test ends the app while kept work runs away from the screen, then launches it again.
-    func testLiveActivityKilled() throws {
-        continueAfterFailure = false
-        let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
-        let name = "la-killed"
-        openBench(springboard)
-        shots(name + "-screen", from: Date(), at: [15, 30])
-        XCUIDevice.shared.press(.home)
-        let left = Date()
-        shots(name + "-away", from: left, at: [5])
-        XCUIApplication(bundleIdentifier: benchId).terminate()
-        let killed = Date()
-        shots(name + "-killed", from: killed, at: [3, 60, 140, 170])
-        lockScreen(name, springboard)
-        expandIsland(name, springboard)
-        returnToBench(springboard)
-        shots(name + "-relaunched", from: Date(), at: [8])
-        XCUIDevice.shared.press(.home)
-        shots(name + "-after", from: Date(), at: [3, 15])
-        returnToBench(springboard)
-        waitSeconds(5, "Finish")
-    }
-
     func testAppLockRetainsDraft() throws {
         continueAfterFailure = false
         let app = XCUIApplication(bundleIdentifier: "io.github.rsyumi.risunest.ios.bench")
@@ -1105,6 +847,53 @@ final class NativeUITests: XCTestCase {
         }, object: nil)
         XCTAssertEqual(XCTWaiter.wait(for: [typed], timeout: 5), .completed)
         attachScreenshot(app, name: "05-product-chat")
+    }
+
+    func testSidebarExitSavesAndReturnsToHomeScreen() throws {
+        continueAfterFailure = false
+        let app = XCUIApplication(bundleIdentifier: "io.github.rsyumi.risunest.ios.bench")
+        app.launchEnvironment["RISUNEST_IOS_PHASE"] = "sidebar-exit"
+        app.launch()
+        let exit = app.webViews.buttons["Exit"]
+        XCTAssertTrue(exit.waitForExistence(timeout: 90))
+        let staleAlertButton = app.buttons["OK"]
+        if staleAlertButton.waitForExistence(timeout: 2) {
+            staleAlertButton.tap()
+        }
+        let pressed = Date()
+        exit.tap()
+        var states: [(state: XCUIApplication.State, seconds: Double)] = []
+        while Date().timeIntervalSince(pressed) < 20 {
+            // State changes reach the runner through its run loop, so a busy loop would keep reading the old state.
+            RunLoop.current.run(until: Date().addingTimeInterval(0.05))
+            let state = app.state
+            if states.last?.state != state { states.append((state, Date().timeIntervalSince(pressed))) }
+            if state == .notRunning { break }
+        }
+        let timeline = states.map { "\($0.state.rawValue)@" + String(format: "%.2f", $0.seconds) }
+        print("RISUNEST_SIDEBAR_EXIT_STATES " + timeline.joined(separator: ","))
+        guard let ended = states.last, ended.state == .notRunning else {
+            let steps = app.webViews.staticTexts.containing(NSPredicate(format: "label BEGINSWITH %@", "sidebar-exit-step:")).firstMatch
+            print("RISUNEST_SIDEBAR_EXIT_STEPS " + (steps.exists ? steps.label : "missing"))
+            print("RISUNEST_SIDEBAR_EXIT_ALERTS " + app.alerts.allElementsBoundByIndex.map { $0.label }.joined(separator: " | "))
+            XCTFail("the app must end after it leaves")
+            return
+        }
+        // Without the Home Screen animation the app would wait about 2 seconds in the foreground before it ends.
+        let backgrounded = states.contains { $0.state == .runningBackground || $0.state == .runningBackgroundSuspended }
+        XCTAssertTrue(backgrounded || ended.seconds < 1.9, "the app must return to the Home Screen before it ends")
+
+        app.launchEnvironment["RISUNEST_IOS_PHASE"] = "sidebar-exit-restart"
+        app.launch()
+        let texts = app.webViews.staticTexts
+        let result = texts.containing(NSPredicate(format: "label BEGINSWITH %@", "sidebar-exit-result:")).firstMatch
+        let failure = texts.containing(NSPredicate(format: "label BEGINSWITH %@", "verification-error:")).firstMatch
+        let settled = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in result.exists || failure.exists }, object: nil)
+        XCTAssertEqual(XCTWaiter().wait(for: [settled], timeout: 90), .completed, "the relaunched app did not read the save back")
+        if failure.exists { XCTFail(failure.label) }
+        let recovery = texts.containing(NSPredicate(format: "label BEGINSWITH %@", "sidebar-exit-display-recovery:")).firstMatch
+        print("RISUNEST_SIDEBAR_EXIT_DISPLAY_RECOVERY " + (recovery.exists ? recovery.label : "missing"))
+        XCTAssertTrue(result.exists, "the edit made as the exit was pressed must survive the exit")
     }
 
     func testSidebarTouchGestures() throws {
