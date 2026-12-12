@@ -1764,6 +1764,39 @@ describe('ordinary native Send', () => {
         }
     })
 
+    it('serves the bound custom provider without any registered hooks', async () => {
+        const h = await fixture({ messageCount: 2 })
+        const { language } = await import('src/lang')
+        const selectedPreset = h.database.botPresets[h.database.botPresetsId]
+        const bound = await h.current.database.addPresetFrom(selectedPreset.id, preset => {
+            preset.aiModel = 'custom'
+            preset.currentPluginProvider = 'missing'
+        })
+        h.current.selected().chats[0].promptPresetId = bound
+        const answers: NativeHostAnswerPart[] = []
+        h.options.onHostExchange = ({ serve, answer }) => {
+            if (!serve) return new Promise(() => {})
+            if (!answer) return {
+                state: 'call', id: '1',
+                call: { kind: 'provider', name: 'missing', argument: null },
+            }
+            answers.push(answer)
+            return { state: 'closed' }
+        }
+        h.options.failure = { category: 'decode', field: 'plugin-rejected', stage: 'buffered-json', httpStatus: null, sdkMessage: language.pluginProviderNotFound }
+        const sending = h.sendChat({ nativeIntent: 'ordinary' })
+        await h.pending()
+        try {
+            await vi.waitFor(() => expect(answers).toHaveLength(1))
+            expect(h.reserveRequests[0].host.plugins.provider).toEqual({ name: 'missing', registered: false, tokenizerFunction: false })
+            expect(JSON.parse(answers[0].text)).toEqual({ ok: true, value: { kind: 'fail', value: language.pluginProviderNotFound } })
+        } finally {
+            await h.finish(true, false)
+            await expect(sending).resolves.toBe(false)
+        }
+        expect(get(h.current.stores.alertStore)).toMatchObject({ type: 'error', msg: language.pluginProviderNotFound })
+    })
+
     it('does not open a plugin exchange solely for an afterRequest hook on a streamed reply', async () => {
         const h = await fixture({ messageCount: 2 })
         h.database.useStreaming = true
@@ -1962,7 +1995,7 @@ describe('ordinary native Send', () => {
         h.options.preparationFailure = true
         h.options.failure = { category: 'plugin', field, stage: 'preparation', httpStatus: null, sdkMessage }
         try {
-            const message = sdkMessage ?? (field === 'result' ? language.risuNest.plugins.generationTextResult : language.risuNest.plugins.generationFailure)
+            const message = sdkMessage ?? (field === 'result' ? language.risuNest.plugins.generationTextResult : language.risuNest.plugins.generationTooLarge)
             await expect(h.sendChat({ nativeIntent: 'ordinary' })).rejects.toMatchObject({ message })
             expect(calls).toEqual([])
             expect(provider).not.toHaveBeenCalled()
@@ -2058,7 +2091,7 @@ describe('ordinary native Send', () => {
         h.options.onHostExchange = ({ serve }) => serve ? { state: 'closed' } : new Promise(() => {})
         h.options.failure = { category: 'plugin', field, stage: 'output', httpStatus: null, sdkMessage }
         try {
-            const message = sdkMessage ?? (field === 'result' ? language.risuNest.plugins.generationTextResult : language.risuNest.plugins.generationFailure)
+            const message = sdkMessage ?? (field === 'result' ? language.risuNest.plugins.generationTextResult : language.risuNest.plugins.generationTooLarge)
             const failure = expect(h.sendChat({ nativeIntent: 'ordinary' })).rejects.toMatchObject({ message })
             await h.pending()
             await h.finish(true)
@@ -2372,6 +2405,8 @@ describe('ordinary native Send', () => {
         { model: 'novelai_kayra', continuing: true, expected: 'unavailable' },
         { model: 'echo_model', continuing: false, expected: 'native' },
         { model: 'echo_model', continuing: true, expected: 'unavailable' },
+        { model: 'pluginmodel:::synthetic', continuing: false, expected: 'native' },
+        { model: 'pluginmodel:::synthetic', continuing: true, expected: 'unavailable' },
     ])('routes bound direct model $model for Continue=$continuing and API count=$remoteCount', async ({ model, continuing, remoteCount, expected }) => {
         const h = await fixture({ messageCount: 2 })
         const { getNativeOllamaSendRoute } = await import('./index.svelte')

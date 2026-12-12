@@ -841,6 +841,7 @@ function hasNativeSendProfile(
             || (!continuing && customAPIFormat === LLMFormat.GoogleCloud)
             || (!continuing && customAPIFormat === LLMFormat.Cohere)
     }
+    if (aiModel === 'custom' || aiModel?.startsWith('pluginmodel:::')) return !continuing
     if (aiModel === 'openrouter') return !continuing && !useInstructPrompt && openrouterRequestModel !== 'risu/free'
     if (aiModel === 'nanogpt') return !continuing
     if (aiModel === 'deepseek-v4-pro' || aiModel === 'deepseek-v4-flash' || aiModel === 'deepseek-chat' || aiModel === 'deepseek-reasoner') {

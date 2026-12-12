@@ -57,8 +57,10 @@ beforeEach(async () => {
     const permissions = createLocalPluginPermissionStore(() => localforageInstance(new Map()) as unknown as LocalForage)
     const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(plugin.script))
     const hash = Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('')
-    await permissions.grant(hash, 'replacer')
-    await permissions.recordGrant(plugin.name, 'replacer', Date.now())
+    for (const permission of ['replacer', 'provider'] as const) {
+        await permissions.grant(hash, permission)
+        await permissions.recordGrant(plugin.name, permission, Date.now())
+    }
     installPluginPermissionStore(permissions)
     await executePluginV3(plugin)
     api = Reflect.get(getV3PluginInstance(plugin.name)!.host, 'apiFactory') as RisuaiAPIV3
@@ -165,7 +167,7 @@ describe('native plugin host exchange', () => {
             undefined: { ok: true, value: null },
             null: { ok: true, value: null },
             unencodable: { ok: true, value: null },
-            oversize: { ok: false, message: language.risuNest.plugins.generationFailure },
+            oversize: { ok: false, message: language.risuNest.plugins.generationTooLarge },
         }
         expect(JSON.parse(answers[0].text)).toEqual(outcomes[result])
     })
@@ -384,6 +386,75 @@ describe('native plugin host exchange', () => {
         try { await run() }
         finally { for (const handler of handlers) await api.removeRisuScriptHandler(mode, handler as never) }
     }
+
+    const provider = { state: 'call', id: '21', call: { kind: 'provider', name: 'synthetic', argument: {
+        prompt_chat: [], mode: 'model', max_tokens: 20, bias: [], temperature: 1, frequency_penalty: 0,
+        presence_penalty: 0, min_p: 0, top_k: 0, top_p: 1, repetition_penalty: 1,
+    } } } satisfies NativeHostExchange
+    const preview = { state: 'call', id: '22', call: { kind: 'script', mode: 'editoutput', text: 'First' } } satisfies NativeHostExchange
+
+    it('waits for the delta acknowledgement while serving an editoutput preview on the held provider', async () => {
+        const chunks = ['First', ' second']
+        const stream = new ReadableStream<string>({
+            pull(controller) {
+                if (chunks.length) controller.enqueue(chunks.shift()!)
+                else controller.close()
+            },
+        }, { highWaterMark: 0 })
+        api.addProvider('synthetic', async () => ({ success: true, content: stream }))
+        const receipt = deferred<NativeHostExchange>()
+        const answers: NativeHostAnswerPart[] = []
+        let previewAnswer: unknown
+        let remaining: string[] = []
+        await withScriptHandlers([text => text + '!'], async () => {
+            await serve(({ serve, holding, answer }) => {
+                if (!serve) {
+                    if (!answer) return holding === provider.id ? observation.promise : new Promise(() => {})
+                    previewAnswer = { holding, id: answer.id, result: JSON.parse(answer.text) }
+                    remaining = [...chunks]
+                    receipt.resolve({ state: 'more' })
+                    return { state: 'idle' }
+                }
+                if (!answer) return provider
+                answers.push(answer)
+                if (answer.index === 1) {
+                    observation.resolve(preview)
+                    return receipt.promise
+                }
+                return answer.chunk ? { state: 'more' } : closed
+            }).finished
+        }, 'editoutput')
+        expect(remaining).toEqual([' second'])
+        expect(previewAnswer).toEqual({ holding: provider.id, id: preview.id, result: { ok: true, value: 'First!' } })
+        expect(answers.map(part => [part.index, part.chunk, JSON.parse(part.text).value])).toEqual([
+            [0, true, { kind: 'open' }], [1, true, { kind: 'delta', value: 'First' }],
+            [2, true, { kind: 'delta', value: ' second' }], [3, undefined, { kind: 'end' }],
+        ])
+    })
+
+    it('cancels a blocked provider read while a preview handler is still pending', async () => {
+        const blocked = deferred<string>()
+        const previewStarted = deferred<void>()
+        let cancelled = false
+        const stream = new ReadableStream<string>({
+            pull() { observation.resolve(preview) },
+            cancel() { cancelled = true },
+        }, { highWaterMark: 0 })
+        api.addProvider('synthetic', async () => ({ success: true, content: stream }))
+        try {
+            await withScriptHandlers([() => { previewStarted.resolve(); return blocked.promise }], async () => {
+                await serve(async ({ serve, holding, answer }) => {
+                    if (serve) return answer ? { state: 'more' } : provider
+                    if (holding !== preview.id) return observation.promise
+                    await previewStarted.promise
+                    return { state: 'cancelled', id: provider.id }
+                }).finished
+            }, 'editoutput')
+            expect(cancelled).toBe(true)
+        } finally {
+            blocked.resolve('late result')
+        }
+    })
 
     const script = { state: 'call', id: '9007199254740996',
         call: { kind: 'script', mode: 'editprocess', text: 'Synthetic entry.' } } satisfies NativeHostExchange

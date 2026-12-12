@@ -67,6 +67,8 @@ pub enum Reply {
     /// A completed ordinary stream. `previous` is the latest text published to the transient output row,
     /// or empty before the first publication. It is visible to script CBS but only the final output is stored.
     Streamed { cumulative: Text, previous: Text },
+    /// EOF without a single snapshot leaves the stream's initial row and runs no output scripts.
+    EmptyStream,
 }
 
 /// What the stage reads from the settings and the plugin registry.
@@ -329,12 +331,13 @@ impl ResponseStage {
     pub fn new(input: ResponseInput, stages: ResponseStages) -> Self {
         let ResponseInput { character, module_triggers, conversation, history_start, reply, continue_generation, generation_id, saying,
             generation_info, prompt_info, settings } = input;
+        let streamed = matches!(reply, Reply::Streamed { .. } | Reply::EmptyStream);
         let (outputs, multiline, stream_previous) = match reply {
+            Reply::EmptyStream => (Vec::new(), false, None),
             Reply::Success(text) => (vec![(MessageRole::Char, text)], false, None),
             Reply::Multiline(outputs) => (outputs, true, None),
             Reply::Streamed { cumulative, previous } => (vec![(MessageRole::Char, cumulative)], false, Some(previous)),
         };
-        let streamed = stream_previous.is_some();
         Self { character, module_triggers, conversation, history_start, outputs, multiline, continue_generation, generation_id, saying,
             streamed, stream_previous, generation_info, prompt_info, settings, stages, trigger: None, phase: Phase::Ready, pending: Vec::new(),
             progressed: false, next: 0, target: None, fallback: None, base: None, variants: Vec::new(), result: None,
@@ -345,6 +348,12 @@ impl ResponseStage {
         if !matches!(self.phase, Phase::Ready) { return Err(invalid("response-started")); }
         self.phase = Phase::Finished;
         self.admit(budget)?;
+        if self.streamed && self.outputs.is_empty() {
+            let empty = Text::from_str("", budget)?;
+            self.share_stream_slot(empty.copy(budget)?, budget)?;
+            self.append_output(MessageRole::Char, &empty, budget)?;
+            self.result = Some(empty);
+        }
         if self.multiline && self.outputs.is_empty() {
             let rows = messages(&self.conversation, budget)?;
             self.fallback = Some(match rows.last() {
@@ -487,6 +496,11 @@ impl ResponseStage {
         }
     }
 
+    fn share_stream_slot(&mut self, previous: Text, budget: &Budget) -> Result<(), StageError> {
+        self.share(&Effect::Message(MessageEdit::Append { role: MessageRole::Char, data: Value::Text(previous),
+            chat_id: self.generation_id.copy(budget)? }), budget)
+    }
+
     fn begin_output(&mut self, budget: &Budget) -> Result<Event, StageError> {
         let output = self.next;
         let length = messages(&self.conversation, budget)?.len();
@@ -495,9 +509,7 @@ impl ResponseStage {
             let snapshot = if self.settings.remove_incomplete_response { trim_until_punctuation(raw, budget)? } else { raw.copy(budget)? };
             let input = snapshot.trim(budget)?;
             self.result = Some(snapshot);
-            let slot = Effect::Message(MessageEdit::Append { role: MessageRole::Char, data: Value::Text(previous),
-                chat_id: self.generation_id.copy(budget)? });
-            self.share(&slot, budget)?;
+            self.share_stream_slot(previous, budget)?;
             return self.run_script(output, false, input, (self.history_start + length) as i64, budget);
         }
         if output == 0 && self.continue_generation {

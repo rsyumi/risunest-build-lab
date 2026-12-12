@@ -1,6 +1,5 @@
 // Writes the synthetic case file of the display regex oracle (tests/fixtures/rust-core/render/display-regex.cases.json):
-// what `processScriptFull(…, 'editdisplay', …)` makes of one row the chat screen renders through a bounded parser
-// projection, with the stored preset, character and module scripts. Add cases here, run
+// what `processScriptFull(…, 'editdisplay', …)` makes of a bounded projection or a live row, with the stored preset, character and module scripts. Add cases here, run
 // `node benchmarks/rust-core-oracles/render-display-regex.cases.mjs`, then regenerate the expected file with
 // RUST_CORE_ORACLE_WRITE=1.
 //
@@ -209,6 +208,47 @@ c('live-startup-excluded', ROW, TEXT, preset(rule('traveler', '@@inject')), { st
 c('live-greeting', -1, 'Welcome.', character(rule('Welcome', '@@repeat_back start')))
 c('live-not-display-inject', ROW, TEXT, character(rule('traveler', '@@inject', undefined, 'editoutput'), rule('Code', 'C')))
 c('live-not-display-trigger', ROW, TEXT, character(rule('traveler', 'x')), { character: { triggerscript: [{ ...displayTrigger, type: 'output' }] } })
+
+// The live pass sees Lua's text and writes before the declarative display trigger. Each plugin appends its index.
+const setDisplay = (value, valueType = 'value') => ({ type: 'v2SetDisplayState', valueType, value, indent: 0 })
+const display = (...effect) => ({ ...displayTrigger, effect })
+const append = (suffix) => display(
+    { type: 'v2GetDisplayState', outputVar: 'cur', indent: 0 },
+    { type: 'v2ConcatString', source1: 'cur', source1Type: 'var', source2: suffix, source2Type: 'value', outputVar: 'cur', indent: 0 },
+    setDisplay('cur', 'var'))
+c('live-trigger-order', 3, 'start', { plugins: 2, previousTriggerId: 'earlier',
+    lua: { value: 'from Lua', setChat: [4, 'new tail'], setVar: ['mood', 'bright'] },
+    character: { triggerscript: [luaTrigger, { ...append('|{{trigger_id}}|{{getvar::mood}}|{{lastmessage}}'),
+        conditions: [{ type: 'chatindex', operator: '=', value: '5' }] }] } },
+    modules({ aTrigger: [append('|module')] }),
+    character(rule('plugin1', '{{getvar::mood}}/{{lastmessage}}/{{trigger_id}}/{{chat_index}}/{{role}}')))
+c('live-trigger-any-mode', ROW, TEXT, { character: {
+    triggerscript: [{ ...luaTrigger, effect: [...luaTrigger.effect, setDisplay('after Lua')] }],
+} }, modules({ aTrigger: [{ ...luaTrigger, effect: [{ type: 'triggercode', code: '' }, ...append('|from code').effect] }] }))
+c('live-trigger-empty', ROW, TEXT, { character: { triggerscript: [display(setDisplay(''))] }, plugins: 1 })
+c('live-trigger-error', ROW, TEXT, { live: true, character: { triggerscript: [display(setDisplay('discard'), setDisplay('bad', 'var'))] },
+    conversation: { scriptstate: { $bad: { toString: 'x' } } }, plugins: 1 })
+c('live-trigger-greeting', -1, 'Welcome', { character: { triggerscript: [append('|{{getvar::tmpl}}')] }, plugins: 1 },
+    character(rule('Welcome', '{{isfirstmsg}}|{{chat_index}}|{{role}}')))
+c('live-recovery-all', ROW, '{{user}}|{{role}}|{{chat_index}}', { recovery: true, plugins: 1,
+    character: { triggerscript: [luaTrigger, append('skip')] } }, character(rule('Rin', 'skip')))
+c('live-inject-cbs', 4, 'Keep secret.', character(rule('Keep', 'KEPT'), rule('secret', '@@inject'), rule('KEPT', '[{{lastmessage}}]')))
+c('live-lua-repeat', 3, 'No number', character(rule('Code [0-9]+', '@@repeat_back end')),
+    { character: { triggerscript: [luaTrigger] }, lua: { setChat: [1, 'Code 88'] } })
+c('live-cache', 3, 'Show', { plugins: 1, repeat: true, character: { triggerscript: [luaTrigger, append('!')] } },
+    character(rule('Show', '@@emo happy'), rule('Show', '{{random::red,blue}}')), { random: [0.75] })
+c('live-no-unsafe-dependencies', 3, '{{chat_index}}|{{role}}|{{previoususerchat}}', { live: true })
+
+c('live-model-flags', 3, '{{prefillsupported}}', { live: true, preset: { enableCustomFlags: true, customFlags: [4] } })
+c('live-model-format', 3, '{{metadata::modelformat}}', { live: true, preset: { aiModel: 'reverse_proxy', customAPIFormat: 2 } })
+c('live-trigger-random', ROW, TEXT, { random: [0.1, 0.8], character: { triggerscript: [display(
+    { type: 'v2Random', min: '1', minType: 'value', max: '10', maxType: 'value', outputVar: 'r', indent: 0 }, setDisplay('r', 'var'))] } },
+    character(rule('[0-9]+', '$&|{{random::red,blue}}')))
+c('live-mixed-writes', ROW, TEXT, { lua: { value: 'post-Lua secret', append: 'appended once', setVar: ['mood', 'new mood'] },
+    character: { triggerscript: [luaTrigger] } }, character(rule('secret', '@@inject'), rule('post-Lua', '{{getvar::mood}}')))
+
+c('live-plugin-failure', ROW, TEXT, { lua: { value: 'changed', append: 'kept on failure' }, plugins: 1, pluginError: 'hook failed',
+    character: { triggerscript: [luaTrigger, append('!')] } }, character(rule('changed', '@@inject')))
 
 // --- the transient reply after the stored messages ---
 c('transient-replace', 0, 'Live reply 5.', reply, character(rule('Live', 'Streamed')))

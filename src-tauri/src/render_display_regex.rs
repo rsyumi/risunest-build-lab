@@ -1,23 +1,24 @@
-//! The regex pass of the native display render: `processScriptFull(char, data, 'editdisplay', chatID, cbsConditions,
-//! { captureContext, cache: 'bypass', projectedChatID })` for a row the chat screen renders through a bounded parser
-//! projection (`parserScriptContext` in `src/lib/ChatScreens/ChatBody.svelte`). The scripts are the stored preset,
-//! character and module lists, their CBS runs through the display CBS context, and the pass writes nothing: the
-//! `@@emo` matches come back to the caller.
+//! The editdisplay pass over stored scripts. A bounded projection or detached reply uses DisplayScripts.
+//! LiveDisplayScripts owns the selected conversation and yields the Lua listeners and plugin hooks to the caller.
 
 use crate::render_display_cbs::{complete_history, DisplayCbs, DisplayHost, DisplayRecords, DisplayRow};
 use crate::script_records;
-use risunest_ir::rng::Rng;
-use risunest_ir::stage::{CbsConditions, ConversationRead, Effect, HostReply, HostRequest, ScriptMode, ScriptRequest, ScriptRunner,
-    StageError, Step, TextContext, TextOutput, TextProcessor};
-use risunest_ir::{Budget, Text, Value};
+use risunest_ir::rng::{OsEntropy, Rng};
+use risunest_ir::stage::{CbsConditions, ConversationRead, Effect, HostReply, HostRequest, ScriptMode, ScriptOutput, ScriptRequest,
+    ScriptRunner, StageError, Step, TextContext, TextOutput, TextProcessor, TokenCounter, TokenInput, TriggerCbsVariables, TriggerMode,
+    TriggerRequest, TriggerRunner};
+use risunest_ir::{Budget, OwnedVec, Text, Value};
 use risunest_prompt::machine::PromptInput;
+use risunest_records::edits::apply_conversation_effect;
 use risunest_records::modules::SelectedModules;
 use risunest_records::root::{copy, is_text, Root};
 use risunest_records::{preset::Preset, settings::Settings};
 use risunest_regex::cache::ResultLimits;
 use risunest_regex::directives;
+use risunest_regex::engine::JsPatternEngine;
 use risunest_regex::runner::{Runner, ScriptRunnerConfig};
 use risunest_regex::script;
+use risunest_triggers::{input::RandomIds, runner::TriggerRun};
 use serde::Deserialize;
 use std::borrow::Cow;
 
@@ -49,13 +50,19 @@ pub(crate) enum DisplayScriptRow<'a> {
 #[derive(Debug)]
 pub(crate) struct DisplayScriptOutput {
     pub(crate) text: Text,
+    /// Unpublished regex writes, in order. The live processor has already seen them.
+    pub(crate) effects: Vec<Effect>,
     /// `(name, image)` of each `@@emo` match in order: the entries `recordScriptEmotion` adds for the character.
     pub(crate) emotions: Vec<(Text, Text)>,
 }
 
-/// The `Unsupported` a stored row or the greeting answers when [`live_dependencies`] finds anything: TypeScript renders
-/// it through the complete projection and the live script branch.
-pub(crate) const LIVE: &str = "display-live";
+fn finish<P: TextProcessor>(runner: &Runner<P>, output: ScriptOutput, budget: &Budget) -> Result<DisplayScriptOutput, StageError> {
+    let mut emotions = Vec::new();
+    for event in &runner.report().emotions {
+        if let Some(image) = &event.image { emotions.push((event.name.copy(budget)?, image.copy(budget)?)); }
+    }
+    Ok(DisplayScriptOutput { text: output.text, effects: output.effects, emotions })
+}
 
 fn starts_with(value: &[u16], prefix: &str) -> bool {
     let prefix: Vec<u16> = prefix.encode_utf16().collect();
@@ -153,8 +160,55 @@ fn same_role(left: Option<&Value>, right: Option<&Value>) -> bool {
     }
 }
 
-/// The `editdisplay` regex pass over one conversation's rows: the scripts, the display CBS context and the static check
-/// are read once, then [`DisplayScripts::run`] renders a row.
+fn config(input: &PromptInput, modules: &SelectedModules, scripts: &DisplayScriptHost, budget: &Budget)
+    -> Result<ScriptRunnerConfig, StageError> {
+    let settings = Settings::derive(Root::new(&input.root)?, input.preset.as_ref().map(Preset::new).transpose()?, budget)?;
+    let mut config = ScriptRunnerConfig::new(script_records::stored_scripts(input, modules, scripts.regex_excluded, budget)?);
+    config.display_recovery = scripts.display_recovery;
+    config.emotions = script_records::emotion_images(&input.character, budget)?;
+    let assets = input.character.get(b"additionalAssets", budget)?.and_then(Value::array).is_some_and(|assets| !assets.is_empty());
+    config.dynamic_assets = settings.truthy("dynamicAssets", budget)? && assets;
+    config.dynamic_assets_edit_display = settings.truthy("dynamicAssetsEditDisplay", budget)?;
+    Ok(config)
+}
+
+fn greeting(input: &PromptInput, budget: &Budget) -> Result<Value, StageError> {
+    let character = &input.character;
+    let greeting = match input.conversation.get(b"fmIndex", budget)? {
+        None | Some(Value::Undefined | Value::Null) => None,
+        Some(Value::Number(index)) if *index == -1.0 => None,
+        Some(Value::Number(index)) if index.fract() == 0.0 && *index >= 0.0 => Some(*index as usize),
+        Some(Value::Text(key)) => Some(array_index(key).unwrap_or(usize::MAX)),
+        Some(_) => Some(usize::MAX),
+    };
+    let greeting = match greeting {
+        None => match character.get(b"firstMessage", budget)? {
+            None | Some(Value::Undefined | Value::Null) => Value::Text(Text::from_str("", budget)?),
+            Some(value) => copy(value, budget)?,
+        },
+        Some(index) => match character.get(b"alternateGreetings", budget)?.and_then(Value::array).and_then(|list| list.get(index)) {
+            Some(value) => copy(value, budget)?,
+            None => Value::Undefined,
+        },
+    };
+    Ok(greeting)
+}
+
+// Walk to the previous row with the same role. Only a missing match falls back to the greeting.
+fn repeat_back(messages: &[Value], chat_index: i64, greeting: impl FnOnce() -> Result<Value, StageError>, budget: &Budget)
+    -> Result<Value, StageError> {
+    let Some(current) = usize::try_from(chat_index).ok().and_then(|index| messages.get(index)) else { return Ok(Value::Undefined) };
+    let role = current.get(b"role", budget)?;
+    for row in messages[..chat_index as usize].iter().rev() {
+        budget.work(1)?;
+        if same_role(row.get(b"role", budget)?, role) {
+            return Ok(row.get(b"data", budget)?.map(|data| copy(data, budget)).transpose()?.unwrap_or(Value::Undefined));
+        }
+    }
+    greeting()
+}
+
+/// The bounded or detached display pass, including the projection's own history.
 pub(crate) struct DisplayScripts<R> {
     runner: Runner<DisplayText<R>>,
     live: Vec<&'static str>,
@@ -170,35 +224,10 @@ impl<R: Rng + Send> DisplayScripts<R> {
         let input = &records.input;
         let modules = script_records::selected_modules(input, budget)?;
         let live = live_dependencies(input, &modules, scripts.plugin_edit_display, budget)?;
-        let settings = Settings::derive(Root::new(&input.root)?, input.preset.as_ref().map(Preset::new).transpose()?, budget)?;
-        let mut config = ScriptRunnerConfig::new(script_records::stored_scripts(input, &modules, scripts.regex_excluded, budget)?);
+        let mut config = config(input, &modules, scripts, budget)?;
         config.capture_context = true;
-        config.display_recovery = scripts.display_recovery;
-        // The captured character is always a `character`, so a group's emotion images count too.
-        config.emotions = script_records::emotion_images(&input.character, budget)?;
-        let assets = input.character.get(b"additionalAssets", budget)?.and_then(Value::array).is_some_and(|assets| !assets.is_empty());
-        config.dynamic_assets = settings.truthy("dynamicAssets", budget)? && assets;
-        config.dynamic_assets_edit_display = settings.truthy("dynamicAssetsEditDisplay", budget)?;
-        // The bounded context passes `cache: 'bypass'`, so no display pass reads or fills the result cache.
         config.result_cache = false;
-        let character = &input.character;
-        let greeting = match input.conversation.get(b"fmIndex", budget)? {
-            None | Some(Value::Undefined | Value::Null) => None,
-            Some(Value::Number(index)) if *index == -1.0 => None,
-            Some(Value::Number(index)) if index.fract() == 0.0 && *index >= 0.0 => Some(*index as usize),
-            Some(Value::Text(key)) => Some(array_index(key).unwrap_or(usize::MAX)),
-            Some(_) => Some(usize::MAX),
-        };
-        let greeting = match greeting {
-            None => match character.get(b"firstMessage", budget)? {
-                None | Some(Value::Undefined | Value::Null) => Value::Text(Text::from_str("", budget)?),
-                Some(value) => copy(value, budget)?,
-            },
-            Some(index) => match character.get(b"alternateGreetings", budget)?.and_then(Value::array).and_then(|list| list.get(index)) {
-                Some(value) => copy(value, budget)?,
-                None => Value::Undefined,
-            },
-        };
+        let greeting = greeting(input, budget)?;
         let messages = records.messages.iter().map(|row| copy(row, budget)).collect::<Result<Vec<_>, _>>()?;
         let stored = messages.len();
         let text = DisplayText { cbs: DisplayCbs::new(records, host, rng, budget)?, messages, index: None, role: None, first_message: false };
@@ -212,16 +241,14 @@ impl<R: Rng + Send> DisplayScripts<R> {
     pub(crate) fn cbs(&mut self) -> &mut DisplayCbs<R> { &mut self.runner.processor().cbs }
 
     /// The pass over `text`, the row's display text. For a transient reply without display recovery TypeScript runs the
-    /// `display` triggers over the projection first, so `text` is what they left. A stored row or the greeting declines as
-    /// [`LIVE`] when [`live_dependencies`] finds anything.
+    /// `display` triggers over the projection first, so `text` is what they left.
     pub(crate) fn run(&mut self, row: DisplayScriptRow<'_>, text: &Text, budget: &Budget) -> Result<DisplayScriptOutput, StageError> {
-        let (chat_index, transient) = match row {
-            DisplayScriptRow::Stored(index) if index < self.stored => (index as i64, false),
+        let chat_index = match row {
+            DisplayScriptRow::Stored(index) if index < self.stored => index as i64,
             DisplayScriptRow::Stored(_) => return Err(StageError::Invalid(Cow::Borrowed("display-row"))),
-            DisplayScriptRow::Greeting => (-1, false),
-            DisplayScriptRow::Transient(_) => (self.stored as i64, true),
+            DisplayScriptRow::Greeting => -1,
+            DisplayScriptRow::Transient(_) => self.stored as i64,
         };
-        if !transient && !self.live.is_empty() { return Err(StageError::Unsupported(Cow::Borrowed(LIVE))); }
         let processor = self.runner.processor();
         if let DisplayScriptRow::Transient(message) = row { processor.messages.push(copy(message, budget)?); }
         let (role, first_message) = match row {
@@ -246,7 +273,7 @@ impl<R: Rng + Send> DisplayScripts<R> {
             match step {
                 Step::Done(output) => break output,
                 Step::NeedsHost(HostRequest::Conversation(ConversationRead::RepeatBackSource { chat_index })) => {
-                    let reply = match self.repeat_back_source(chat_index, budget) {
+                    let reply = match repeat_back(&self.runner.processor().messages, chat_index, || Ok(copy(&self.greeting, budget)?), budget) {
                         Ok(source) => HostReply::Value(source),
                         Err(error) => {
                             let _ = self.runner.resume(HostReply::Cancelled, budget);
@@ -264,28 +291,153 @@ impl<R: Rng + Send> DisplayScripts<R> {
         };
         // The display context keeps every write as text.
         if !output.effects.is_empty() { return Err(StageError::Invalid(Cow::Borrowed("display-effect"))); }
-        let report = self.runner.report();
-        let mut emotions = Vec::new();
-        for event in &report.emotions {
-            if let Some(image) = &event.image { emotions.push((event.name.copy(budget)?, image.copy(budget)?)); }
-        }
-        Ok(DisplayScriptOutput { text: output.text, emotions })
+        finish(&self.runner, output, budget)
+    }
+}
+
+/// The trigger and CBS share the live records. Host writes update both views before the next step.
+struct LiveText<R> {
+    input: PromptInput,
+    modules: SelectedModules,
+    previous_id: Option<Text>,
+    cbs: DisplayCbs<R>,
+}
+
+impl<R: Rng + Send> TextProcessor for LiveText<R> {
+    fn process(&mut self, input: &Text, context: &TextContext, budget: &Budget) -> Result<TextOutput, StageError> {
+        (&mut self.cbs).process(input, context, budget)
     }
 
-    /// `lastChat` of a `@@repeat_back` at `chat_index`: the `data` of the nearest earlier row with that row's role, else
-    /// the greeting. A row past the end is the TypeError TypeScript throws, which skips the rule.
-    fn repeat_back_source(&mut self, chat_index: i64, budget: &Budget) -> Result<Value, StageError> {
-        let greeting = copy(&self.greeting, budget)?;
-        let messages = &self.runner.processor().messages;
-        let Some(current) = usize::try_from(chat_index).ok().and_then(|index| messages.get(index)) else { return Ok(Value::Undefined) };
-        let role = current.get(b"role", budget)?;
-        for row in messages[..chat_index as usize].iter().rev() {
-            budget.work(1)?;
-            if same_role(row.get(b"role", budget)?, role) {
-                return Ok(row.get(b"data", budget)?.map(|data| copy(data, budget)).transpose()?.unwrap_or(Value::Undefined));
+    fn apply(&mut self, effect: &Effect, budget: &Budget) -> Result<(), StageError> {
+        (&mut self.cbs).apply(effect, budget)?;
+        match effect {
+            Effect::CharacterField { field, value } =>
+                self.input.character.define(field.copy(budget)?, Value::Text(value.copy(budget)?), budget)?,
+            Effect::CharacterValue { field, value } =>
+                self.input.character.define(field.copy(budget)?, copy(value, budget)?, budget)?,
+            _ => apply_conversation_effect(&mut self.input.conversation, effect, budget)?,
+        }
+        Ok(())
+    }
+}
+
+// Display triggers never request token counts, append messages or yield host calls.
+struct DisplayTokens;
+impl TokenCounter for DisplayTokens {
+    fn count(&mut self, _: TokenInput<'_>, _: &Budget) -> Result<Step<u32>, StageError> {
+        Err(StageError::Invalid("display-host".into()))
+    }
+    fn resume(&mut self, _: HostReply, _: &Budget) -> Result<Step<u32>, StageError> {
+        Err(StageError::Invalid("display-host".into()))
+    }
+}
+
+impl<R: Rng + Send + Clone> LiveText<R> {
+    fn messages(&self, budget: &Budget) -> Result<&[Value], StageError> {
+        Ok(self.input.conversation.get(b"message", budget)?.unwrap_or(&Value::Undefined).stored_list())
+    }
+
+    fn trigger(&mut self, data: &Text, budget: &Budget) -> Result<Option<Text>, StageError> {
+        let mut input = crate::native_generation::trigger_input(&self.input, &self.modules, budget)?;
+        input.previous_trigger_id = self.previous_id.as_ref().map(|id| id.copy(budget)).transpose()?;
+        let request = TriggerRequest {
+            mode: TriggerMode::Display, display_mode: true, display: Some(data.copy(budget)?), manual_name: None,
+            trigger_id: None, temp_vars: None, cbs_variables: TriggerCbsVariables::Conversation,
+        };
+        let rng = self.cbs.rng().clone();
+        let mut run = TriggerRun::new(input, &mut self.cbs, DisplayTokens, JsPatternEngine::default(), rng, RandomIds(OsEntropy));
+        match run.run(request, budget) {
+            Ok(Step::Done(output)) if output.effects.is_empty() => Ok(output.display),
+            Ok(Step::Done(_)) => Err(StageError::Invalid("display-effect".into())),
+            Ok(Step::NeedsHost(_)) => Err(StageError::Invalid("display-host".into())),
+            // processScriptFull continues with the post-Lua text if runTrigger throws.
+            Err(StageError::Invalid(_) | StageError::Limit(_)) => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+}
+
+/// One active live display. The owner serializes rows and publishes each completed pass's regex writes once.
+/// On error or cancellation discard this view, keeping any Lua writes already committed at the host boundary.
+/// A clone of the RNG must draw from the same source, as both CBS and display triggers use Math.random.
+pub(crate) struct LiveDisplayScripts<R> {
+    runner: Runner<LiveText<R>>,
+    published_lua: usize,
+    live: Vec<&'static str>,
+}
+
+impl<R: Rng + Send + Clone> LiveDisplayScripts<R> {
+    pub(crate) fn new(records: DisplayRecords, host: &DisplayHost, scripts: &DisplayScriptHost,
+        previous_id: Option<Text>, rng: R, budget: &Budget) -> Result<Self, StageError> {
+        let DisplayRecords { mut input, messages } = records;
+        let modules = script_records::selected_modules(&input, budget)?;
+        let live = live_dependencies(&input, &modules, scripts.plugin_edit_display, budget)?;
+        let mut config = config(&input, &modules, scripts, budget)?;
+        config.lua_listeners = live.contains(&"lua");
+        config.plugin_hooks.edit_display = scripts.plugin_edit_display;
+        let mut rows = OwnedVec::new(budget)?;
+        for message in messages { rows.push(message)?; }
+        input.conversation.define(Text::from_str("message", budget)?, Value::Array(rows), budget)?;
+        let cbs = DisplayCbs::live(&input, host, rng, previous_id.as_ref(), budget)?;
+        let text = LiveText { input, modules, previous_id, cbs };
+        // A trigger starting with triggerlua or triggercode can have display effects even under another event.
+        let runner = Runner::new(config, text, ResultLimits::NORMAL).with_display_trigger(LiveText::trigger);
+        Ok(Self { runner, published_lua: 0, live })
+    }
+
+    pub(crate) fn live_dependencies(&self) -> &[&'static str] { &self.live }
+
+    pub(crate) fn cbs(&mut self) -> &mut DisplayCbs<R> { &mut self.runner.processor().cbs }
+
+    pub(crate) fn start(&mut self, row: DisplayScriptRow<'_>, text: &Text, budget: &Budget)
+        -> Result<Step<DisplayScriptOutput>, StageError> {
+        let messages = self.runner.processor().messages(budget)?;
+        let (chat_index, role) = match row {
+            DisplayScriptRow::Greeting => (-1, Some(Text::from_str("char", budget)?)),
+            DisplayScriptRow::Stored(index) if index < messages.len() => {
+                let role = messages[index].get(b"role", budget)?.unwrap_or(&Value::Undefined).stored_text(budget)?;
+                (index as i64, role)
+            }
+            _ => return Err(StageError::Invalid("display-row".into())),
+        };
+        let count = messages.len();
+        if !self.runner.set_message_count(Some(count)) { return Err(StageError::Invalid("script-runner-busy".into())); }
+        self.published_lua = 0;
+        let conditions = CbsConditions { first_message: Some(chat_index < 0), chat_role: role };
+        let request = ScriptRequest { mode: ScriptMode::EditDisplay, input: text.copy(budget)?, chat_index, conditions };
+        let step = self.runner.run(request, budget)?;
+        self.advance(step, budget)
+    }
+
+    /// The host publishes LuaReply.effects before resuming, as runLuaEditTriggerBatch does before plugins run.
+    /// The runner applies them to this view and lists them first. Only the later regex writes leave the adapter.
+    pub(crate) fn resume(&mut self, reply: HostReply, budget: &Budget) -> Result<Step<DisplayScriptOutput>, StageError> {
+        if let HostReply::Lua(lua) = &reply { self.published_lua = lua.effects.len(); }
+        let step = self.runner.resume(reply, budget)?;
+        self.advance(step, budget)
+    }
+
+    fn advance(&mut self, mut step: Step<ScriptOutput>, budget: &Budget) -> Result<Step<DisplayScriptOutput>, StageError> {
+        loop {
+            match step {
+                Step::Done(mut output) => {
+                    output.effects.drain(..std::mem::take(&mut self.published_lua));
+                    return Ok(Step::Done(finish(&self.runner, output, budget)?));
+                }
+                Step::NeedsHost(HostRequest::Conversation(ConversationRead::RepeatBackSource { chat_index })) => {
+                    let text = self.runner.processor();
+                    let source = text.messages(budget).and_then(|rows| repeat_back(rows, chat_index, || greeting(&text.input, budget), budget));
+                    match source {
+                        Ok(value) => step = self.runner.resume(HostReply::Value(value), budget)?,
+                        Err(error) => {
+                            let _ = self.runner.resume(HostReply::Cancelled, budget);
+                            return Err(error);
+                        }
+                    }
+                }
+                Step::NeedsHost(request) => return Ok(Step::NeedsHost(request)),
             }
         }
-        Ok(greeting)
     }
 }
 

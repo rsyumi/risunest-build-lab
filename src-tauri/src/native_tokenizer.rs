@@ -487,6 +487,7 @@ fn count_tiktoken(encoding: Encoding, text: &str) -> Result<u32, NativeTokenizer
 
 #[derive(Clone)]
 pub(crate) enum GenerationCounter {
+    PluginMissing,
     Tiktoken(Encoding),
     Model(Arc<OwnedModel>),
 }
@@ -510,12 +511,12 @@ impl GenerationCounter {
         Self::with_models(id, &NO_MODELS)
     }
 
-    /// Whether a Send counts `id` here: tiktoken and every bundled model family. The plugin, local Hugging Face and
-    /// Google count API tokenizers have no native counter.
-    pub(crate) fn counts(id: TokenizerId) -> bool { id.encoding().is_some() || MODEL_FAMILIES.contains(&id) }
+    /// The missing plugin tokenizer returns `[0]` for every text. A real plugin callback needs a host.
+    pub(crate) fn counts(id: TokenizerId) -> bool { id == TokenizerId::PluginMissing || id.encoding().is_some() || MODEL_FAMILIES.contains(&id) }
 
     pub(crate) fn with_models<A: ModelAssets>(id: TokenizerId, models: &Models<A>) -> Result<Self, &'static str> {
         match id {
+            TokenizerId::PluginMissing => Ok(Self::PluginMissing),
             TokenizerId::Cl100kBase => Ok(Self::Tiktoken(Encoding::Cl100kBase)),
             TokenizerId::O200kBase => Ok(Self::Tiktoken(Encoding::O200kBase)),
             id if MODEL_FAMILIES.contains(&id) => models.ensure(id).map(Self::Model).map_err(|_| "tokenizerModel"),
@@ -527,6 +528,7 @@ impl GenerationCounter {
         use GenerationCountError::{Stage, Tokenizer};
         let too_long = || Stage(StageError::Unsupported(Cow::Borrowed("tokenizer-input-limit")));
         match self {
+            Self::PluginMissing => Ok(1),
             Self::Tiktoken(encoding) => {
                 let lossy;
                 let input = match text.as_unicode() {

@@ -9,6 +9,8 @@ import { localforageInstance } from '../plugins/localforage.testSupport'
 import { pluginStartupGate } from '../plugins/pluginStartupGate'
 import { createLocalPluginPermissionStore, installPluginPermissionStore } from '../storage/nativePluginPermissions'
 import type { NativePluginParticipation } from '../storage/nativeGeneration'
+import { getDatabase } from '../storage/database.svelte'
+import { LLMFlags, LLMFormat, LLMProvider, LLMTokenizer } from '../model/types'
 import { doingChat } from './generationState'
 import { updateStartupExclusions } from '../storage/deviceSettings'
 import { caseUnicode } from './caseUnicode'
@@ -118,7 +120,7 @@ describe('native plugin participation capture', () => {
         const { api } = await startSyntheticPlugin()
         const registrationMethods = {
             addPluginChannelListener: 'outside-route',
-            addProvider: 'outside-route',
+            addProvider: 'reported',
             addRisuChatListener: 'reported',
             addRisuReplacer: 'reported',
             addRisuScriptHandler: 'reported',
@@ -191,6 +193,36 @@ describe('native plugin participation capture', () => {
         expect(report()).toEqual({ ...counted, mcpIds: ['plugin:lone-�'] })
         await loadV3Plugins([])
         expect(report()).toEqual(emptyParticipation)
+    })
+
+    it('captures the selected provider and uses the registered model only for a plugin model', async () => {
+        const { api } = await startSyntheticPlugin()
+        const db = getDatabase()
+        const { aiModel, currentPluginProvider } = db
+        const model = {
+            id: 'pluginmodel:::alpha', name: 'Synthetic', shortName: 'A', fullName: 'Synthetic A', internalID: 'a',
+            provider: LLMProvider.AsIs, format: LLMFormat.Plugin, flags: [LLMFlags.hasImageInput],
+            parameters: ['temperature' as const], tokenizer: LLMTokenizer.Llama,
+        }
+        const reply = async () => ({ success: true, content: 'synthetic' })
+        api.addProvider('alpha', reply, { tokenizer: 'cl100k_base', model })
+        api.addProvider('beta', reply, { tokenizer: 'custom' })
+        const capture = () => captureNativeHost().plugins?.provider
+        try {
+            db.currentPluginProvider = 'beta'
+            db.aiModel = model.id
+            expect(capture()).toEqual({ name: 'alpha', registered: true, tokenizer: 'cl100k_base', tokenizerFunction: false, model })
+            db.aiModel = 'custom'
+            expect(capture()).toEqual({ name: 'beta', registered: true, tokenizer: 'custom', tokenizerFunction: false })
+            db.aiModel = 'ollama-hosted'
+            expect(capture()).toBeUndefined()
+            await loadV3Plugins([])
+            db.aiModel = model.id
+            expect(capture()).toEqual({ name: 'alpha', registered: false, tokenizerFunction: false })
+        } finally {
+            db.aiModel = aiModel
+            db.currentPluginProvider = currentPluginProvider
+        }
     })
 
     it('reports a live script as unsettled until the matching frame reports completion', async () => {

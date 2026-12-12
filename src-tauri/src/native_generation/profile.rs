@@ -1,5 +1,7 @@
 use super::{
     inputs::{array, truth, unsupported, PreparationError, PreparationSnapshot, SendMode},
+    cbs::{HostCapture, PluginProvider},
+    plugin_transport::{self, PluginConfig},
     anthropic_transport::AnthropicConfig,
     chat_template::{self, ChatTemplate},
     cohere_transport::CohereConfig,
@@ -36,7 +38,7 @@ use std::{sync::{atomic::AtomicBool, Arc, OnceLock}, time::Duration};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Profile {
-    Ollama, OllamaCloud, OpenAiCompatible, Anthropic, Gemini, Mistral, TextTemplate(TextModel), NovelAi, LegacyInstruct, Echo, Cohere,
+    Ollama, OllamaCloud, OpenAiCompatible, Anthropic, Gemini, Mistral, TextTemplate(TextModel), NovelAi, LegacyInstruct, Echo, Cohere, Plugin,
 }
 
 /// The model of a [`Profile::TextTemplate`] send.
@@ -59,7 +61,23 @@ pub(super) fn uses_responses(id: &str, preset: &Value, root: &Value) -> bool {
 
 impl Profile {
     pub(super) fn select(preset: &Value, root: &Value) -> Result<Self, PreparationError> {
-        Self::select_model(preset["aiModel"].as_str(), preset, root)
+        Self::select_for(preset, root, None)
+    }
+
+    pub(super) fn select_for(preset: &Value, root: &Value, host: Option<&HostCapture>) -> Result<Self, PreparationError> {
+        let model = preset["aiModel"].as_str();
+        if let Some(id) = model.filter(|id| *id == "custom" || id.starts_with("pluginmodel:::")) {
+            let provider = host.and_then(HostCapture::provider).ok_or_else(|| unsupported("model"))?;
+            if id == "custom" {
+                if preset["currentPluginProvider"].as_str().unwrap_or_default() != provider.name { return Err(unsupported("model")); }
+            } else if provider.model_for(id).is_none() {
+                // An unregistered V3 id falls through to an OpenAI-compatible request in TypeScript.
+                return Err(unsupported("model"));
+            }
+            if provider.tokenizer_function { return Err(unsupported("tokenizer")); }
+            return Ok(Self::Plugin);
+        }
+        Self::select_model(model, preset, root)
     }
 
     /// The profile of `model` read with the effective preset's format and routing settings.
@@ -123,7 +141,7 @@ impl Profile {
     pub(super) fn uses_body_interceptors(self) -> bool {
         match self {
             Self::Ollama | Self::OllamaCloud | Self::OpenAiCompatible | Self::Anthropic | Self::Gemini | Self::Mistral
-            | Self::TextTemplate(_) | Self::NovelAi | Self::LegacyInstruct | Self::Echo | Self::Cohere => false,
+            | Self::TextTemplate(_) | Self::NovelAi | Self::LegacyInstruct | Self::Echo | Self::Cohere | Self::Plugin => false,
         }
     }
 
@@ -136,8 +154,10 @@ impl Profile {
         if matches!(self, Self::NovelAi | Self::LegacyInstruct | Self::Echo) {
             return if mode.is_ordinary() { Ok(false) } else { Err(unsupported("sendMode.continue")) };
         }
-        // So does `requestCohere`.
-        if self == Self::Cohere { return if mode.is_ordinary() { Ok(false) } else { Err(unsupported("sendMode.continue")) }; }
+        // Cohere is buffered. A plugin starts buffered and its reply decides whether to stream.
+        if matches!(self, Self::Cohere | Self::Plugin) {
+            return if mode.is_ordinary() { Ok(false) } else { Err(unsupported("sendMode.continue")) };
+        }
         // Horde, Kobold and Ooba send a buffered request whatever `useStreaming` says; a streamed Mancer reply arrives over a
         // WebSocket.
         if let Self::TextTemplate(model) = self {
@@ -167,6 +187,13 @@ impl Profile {
             if truth(&db["claudeBatching"]) && !snapshot.is_bedrock_claude() { return Err(unsupported("claudeBatching")); }
             if !array(&db["bias"]).is_empty() || !array(&snapshot.history.character["bias"]).is_empty() {
                 return Err(unsupported("logitBias"));
+            }
+            return Ok(());
+        }
+        if self == Self::Plugin {
+            if truth(&db["googleClaudeTokenizing"]) && google_access_token(db).is_some_and(|token| !token.is_string()) {
+                let budget = Budget::new(PREPARATION_LIMITS, Arc::new(AtomicBool::new(false))).map_err(|_| unsupported("requestBudget"))?;
+                google_count(snapshot, db, &budget)?;
             }
             return Ok(());
         }
@@ -239,6 +266,7 @@ impl Profile {
             Self::LegacyInstruct => legacy_instruct::FIELDS,
             Self::Echo => echo_transport::FIELDS,
             Self::Cohere => cohere::FIELDS,
+            Self::Plugin => plugin_transport::FIELDS,
         };
         let custom_fields;
         let fields = if snapshot.preset["aiModel"].as_str().is_some_and(|id| id.starts_with("xcustom:::")) {
@@ -322,6 +350,17 @@ impl Profile {
                 CompatibleProvider::LegacyInstruct(Box::new(config))
             }
             Self::Echo => CompatibleProvider::Echo(Box::new(EchoConfig::capture(&source, &budget)?)),
+            Self::Plugin => {
+                let provider = snapshot.host.as_ref().and_then(HostCapture::provider).ok_or_else(|| unsupported("model"))?;
+                let model = snapshot.preset["aiModel"].as_str().ok_or_else(|| unsupported("model"))?;
+                let flags = if model == "custom" {
+                    let id = Text::from_str(model, &budget).map_err(capture_error)?;
+                    catalog::describe(&id, &source, &budget).map_err(build_error)?.flags
+                } else {
+                    PluginProvider::flags(provider.model_for(model).ok_or_else(|| unsupported("model"))?)
+                };
+                CompatibleProvider::Plugin(Box::new(PluginConfig::capture(&source, &budget, provider.name.clone(), flags, provider.registered)?))
+            }
             Self::Cohere => {
                 let mode = Text::from_str("model", &budget).map_err(|_| unsupported("requestBudget"))?;
                 let projected = cohere::project(&source, &mode, &budget).map_err(build_error)?;
@@ -333,25 +372,46 @@ impl Profile {
     }
 }
 
-pub(super) fn route_tokenizer(model: &Value, root: &Value, budget: &Budget) -> Result<TokenizerId, PreparationError> {
+#[cfg(test)]
+fn route_tokenizer(model: &Value, root: &Value, budget: &Budget) -> Result<TokenizerId, PreparationError> {
+    select_tokenizer(model, root, None, budget)
+}
+
+fn select_tokenizer(model: &Value, root: &Value, provider: Option<&PluginProvider>, budget: &Budget)
+    -> Result<TokenizerId, PreparationError>
+{
     let model = model.as_str().ok_or_else(|| unsupported("model"))?;
-    let custom = custom_model(model, root);
+    let descriptor = custom_model(model, root).or_else(|| provider.and_then(|provider| provider.model_for(model)));
     let invalid = |_| unsupported("requestBudget");
     let model = Text::from_str(model, budget).map_err(invalid)?;
-    let model_tokenizer = match custom {
-        Some(record) => record["tokenizer"].as_f64().unwrap_or(0.0),
+    let model_tokenizer = match descriptor {
+        Some(meta) => meta["tokenizer"].as_f64().unwrap_or_default(),
         None => f64::from(catalog::model_tokenizer(&model).ok_or_else(|| unsupported("model"))?),
     };
+    let option = provider.and_then(|provider| provider.tokenizer.as_deref())
+        .map(|name| Text::from_str(name, budget)).transpose().map_err(invalid)?;
+    let plugin = provider.map(|provider| id::PluginOptions {
+        tokenizer: option.as_ref(), tokenizer_function: provider.tokenizer_function,
+    });
     let custom_tokenizer = root["customTokenizer"].as_str().filter(|_| model.equals_ascii(b"openrouter") || model.equals_ascii(b"reverse_proxy"))
         .map(|name| Text::from_str(name, budget)).transpose().map_err(invalid)?;
     let settings = TokenizerSettings { ai_model: &model, custom_tokenizer: custom_tokenizer.as_ref(),
-        google_claude_tokenizing: false, model_tokenizer: ModelTokenizer::from_number(model_tokenizer), plugin: None };
+        google_claude_tokenizing: false, model_tokenizer: ModelTokenizer::from_number(model_tokenizer), plugin };
     match id::select(&settings) {
         Ok(id) if crate::native_tokenizer::GenerationCounter::counts(id) => Ok(id),
         _ => Err(unsupported("tokenizer")),
     }
 }
 
+pub(super) fn snapshot_counter(snapshot: &PreparationSnapshot, budget: &Budget)
+    -> Result<crate::native_tokenizer::GenerationCounter, PreparationError>
+{
+    let provider = snapshot.host.as_ref().and_then(HostCapture::provider);
+    let id = select_tokenizer(&snapshot.preset["aiModel"], &snapshot.root, provider, budget)?;
+    crate::native_tokenizer::GenerationCounter::resolve(id).map_err(|_| unsupported("tokenizerModel"))
+}
+
+#[cfg(test)]
 pub(super) fn route_counter(model: &Value, root: &Value, budget: &Budget)
     -> Result<crate::native_tokenizer::GenerationCounter, PreparationError>
 {
@@ -370,29 +430,28 @@ impl Source for NoFields {
 
 /// `tokenizeGoogleCloud` uses the device's Google service even when a custom model selects this tokenizer.
 /// Its answers are kept for the session, as TypeScript keeps its count cache.
-pub(super) fn google_count(model: &Value, db: &Value, budget: &Budget) -> Result<Option<GoogleCloud>, PreparationError> {
-    let Some(name) = model.as_str() else { return Ok(None) };
-    let invalid = |_| unsupported("requestBudget");
-    if let Some(record) = custom_model(name, db) {
-        if !truth(&db["googleClaudeTokenizing"]) || record["tokenizer"].as_f64() != Some(10.0) { return Ok(None); }
-        let internal_id = Text::from_str(record["internalId"].as_str().unwrap_or(""), budget).map_err(invalid)?;
-        return count_service(internal_id, db, budget);
-    }
-    if !catalog::is_direct_gemini(name) { return Ok(None); }
-    let model = Text::from_str(name, budget).map_err(invalid)?;
-    let model_tokenizer = catalog::model_tokenizer(&model).ok_or_else(|| unsupported("model"))?;
-    let settings = TokenizerSettings { ai_model: &model, custom_tokenizer: None,
-        google_claude_tokenizing: truth(&db["googleClaudeTokenizing"]),
-        model_tokenizer: ModelTokenizer::from_number(f64::from(model_tokenizer)), plugin: None };
-    if !matches!(id::select(&settings), Ok(TokenizerId::GoogleCloud)) { return Ok(None); }
-    let internal_id = catalog::describe(&model, &NoFields, budget).map_err(build_error)?.internal_id
-        .ok_or_else(|| unsupported("model"))?;
-    count_service(internal_id, db, budget)
+pub(super) fn google_count(snapshot: &PreparationSnapshot, db: &Value, budget: &Budget) -> Result<Option<GoogleCloud>, PreparationError> {
+    google_count_for(&snapshot.preset["aiModel"], db, snapshot.host.as_ref().and_then(HostCapture::provider), budget)
 }
 
-fn count_service(internal_id: Text, db: &Value, budget: &Budget) -> Result<Option<GoogleCloud>, PreparationError> {
+fn google_count_for(model: &Value, db: &Value, provider: Option<&PluginProvider>, budget: &Budget)
+    -> Result<Option<GoogleCloud>, PreparationError> {
     static MEMO: OnceLock<GoogleCloudMemo> = OnceLock::new();
+    if !truth(&db["googleClaudeTokenizing"]) { return Ok(None); }
+    let Some(name) = model.as_str() else { return Ok(None) };
     let invalid = |_| unsupported("requestBudget");
+    let internal_id = if let Some(record) = custom_model(name, db) {
+        if ModelTokenizer::from_number(record["tokenizer"].as_f64().unwrap_or_default()) != ModelTokenizer::GoogleCloud { return Ok(None); }
+        Text::from_str(record["internalId"].as_str().unwrap_or(""), budget).map_err(invalid)?
+    } else if let Some(meta) = provider.and_then(|p| p.model_for(name)) {
+        if ModelTokenizer::from_number(meta["tokenizer"].as_f64().unwrap_or_default()) != ModelTokenizer::GoogleCloud { return Ok(None); }
+        Text::from_str(meta["internalID"].as_str().unwrap_or(name), budget).map_err(invalid)?
+    } else if catalog::is_direct_gemini(name) {
+        let model = Text::from_str(name, budget).map_err(invalid)?;
+        let tokenizer = catalog::model_tokenizer(&model).ok_or_else(|| unsupported("model"))?;
+        if ModelTokenizer::from_number(f64::from(tokenizer)) != ModelTokenizer::GoogleCloud { return Ok(None); }
+        catalog::describe(&model, &NoFields, budget).map_err(build_error)?.internal_id.ok_or_else(|| unsupported("model"))?
+    } else { return Ok(None) };
     let access_token = match google_access_token(db) {
         None => None,
         Some(Value::String(token)) => Some(Text::from_str(token, budget).map_err(invalid)?),
@@ -437,6 +496,113 @@ fn the_google_catalog_capture_selects_text_models_and_the_custom_gemini_format()
     for (format, gemini) in [(serde_json::json!(5), true), (serde_json::json!(6), false), (serde_json::json!("5"), false)] {
         let selected = Profile::select(&serde_json::json!({"aiModel":"reverse_proxy","customAPIFormat":format}), &Value::Null);
         assert_eq!(matches!(selected, Ok(Profile::Gemini)), gemini, "{format}");
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn plugin_profile_uses_the_effective_provider_for_metadata_and_counts() {
+    use super::cbs::{processor, Draws};
+    use crate::persistent_store::generation::preparation_tests::{database, stored};
+    use risunest_ir::stage::TextContext;
+    use serde_json::json;
+
+    let budget = Budget::new(PREPARATION_LIMITS, Arc::default()).unwrap();
+    let id = "pluginmodel:::fixture";
+    let card = database(&json!({"preset":{"aiModel":id, "currentPluginProvider":"other", "enableCustomFlags":true, "customFlags":[]}}));
+    let (_directory, mut store, mut intent) = stored(&card);
+    let mut host = HostCapture::new(Vec::new(), 0);
+    host.plugins = Some(serde_json::from_value(json!({
+        "settled":true,"editProcess":0,"editOutput":0,"replacerBeforeRequest":0,"replacerAfterRequest":0,
+        "chatOutput":0,"bodyIntercepters":0,
+        "provider":{"name":"fixture","registered":true,"tokenizer":"custom","tokenizerFunction":false,
+            "model":{"id":id,"name":"Fixture","shortName":"F","fullName":"Synthetic","internalID":"fixture-v2",
+                "provider":4,"format":12,"flags":[0,6],"parameters":["temperature"],"tokenizer":10}}
+    })).unwrap());
+    assert!(host.needs_exchange(true));
+    host.plugins.as_mut().unwrap().replacer_after_request = 1;
+    assert!(host.has_after_request(true));
+    intent.host = Some(host);
+    let snapshot = store.generation_preparation_snapshot(&intent).unwrap();
+    let host = snapshot.host.as_ref().unwrap();
+    let profile = Profile::select_for(&snapshot.preset, &snapshot.root, Some(host)).unwrap();
+    assert!(profile == Profile::Plugin);
+    assert!(!profile.uses_body_interceptors());
+    assert_eq!(profile.check_streaming(SendMode::Ordinary, &snapshot.root, true), Ok(false));
+    assert_eq!(select_tokenizer(&json!(id), &snapshot.root, host.provider(), &budget), Ok(TokenizerId::Gemma));
+    let google = google_count(&snapshot, &json!({"googleClaudeTokenizing":true}), &budget).unwrap().unwrap();
+    assert_eq!(google.internal_id.as_unicode(), Some("fixture-v2"));
+    let input = super::prepare::prompt_input(&snapshot, &budget).unwrap();
+    let mut cbs = processor(&input, &budget, &Draws::Fresh, Some(host)).unwrap();
+    let source = Text::from_str("{{metadata::modelName}}/{{metadata::modelinternalid}}/{{metadata::modeltokenizer}}", &budget).unwrap();
+    let output = cbs.process(&source, &TextContext::default(), &budget).unwrap();
+    assert_eq!(output.text.as_unicode(), Some("Fixture/fixture-v2/10"));
+
+    let mut host = host.clone();
+    fn provider(host: &mut HostCapture) -> &mut PluginProvider { host.plugins.as_mut().unwrap().provider.as_mut().unwrap() }
+    provider(&mut host).registered = false;
+    assert!(matches!(Profile::select_for(&snapshot.preset, &snapshot.root, Some(&host)), Err(error) if error == unsupported("model")));
+    let legacy = json!({"aiModel":"custom","currentPluginProvider":"fixture"});
+    assert!(matches!(Profile::select_for(&legacy, &snapshot.root, Some(&host)), Ok(Profile::Plugin)));
+    provider(&mut host).registered = true;
+    provider(&mut host).tokenizer_function = true;
+    assert!(matches!(Profile::select_for(&legacy, &snapshot.root, Some(&host)), Err(error) if error == unsupported("tokenizer")));
+}
+
+#[cfg(test)]
+#[test]
+fn plugin_profile_legacy_tokenizer_options_count_custom_without_a_callback() {
+    use crate::persistent_store::generation::preparation_tests::{database, stored};
+    use serde_json::json;
+
+    let budget = Budget::new(PREPARATION_LIMITS, Arc::default()).unwrap();
+    let card = database(&json!({"root":{"googleClaudeTokenizing":false},"character":{"supaMemory":false},
+        "preset":{"aiModel":"custom","currentPluginProvider":"fixture","maxContext":4000}}));
+    let (_directory, mut store, mut intent) = stored(&card);
+    let mut host = HostCapture::new(Vec::new(), 0);
+    let mut provider = PluginProvider { name: "fixture".into(), registered: true, tokenizer_function: false, tokenizer: None, model: None };
+    for (option, expected) in [
+        (None, TokenizerId::O200kBase), (Some(""), TokenizerId::Cl100kBase),
+        (Some("cl100k_base"), TokenizerId::Cl100kBase), (Some("claude"), TokenizerId::Claude),
+        (Some("unknown"), TokenizerId::O200kBase), (Some("custom"), TokenizerId::PluginMissing),
+    ] {
+        provider.tokenizer = option.map(String::from);
+        assert_eq!(select_tokenizer(&json!("custom"), &Value::Null, Some(&provider), &budget), Ok(expected), "{option:?}");
+    }
+    host.plugins = Some(super::cbs::PluginCapture { settled: true, provider: Some(provider), ..Default::default() });
+    intent.host = Some(host);
+    let snapshot = store.generation_preparation_snapshot(&intent).unwrap();
+    let counter = snapshot_counter(&snapshot, &budget).unwrap();
+    for input in ["", "Many tokens still count as one"] {
+        let text = Text::from_str(input, &budget).unwrap();
+        assert_eq!(counter.evaluate(&text, &budget, true).unwrap(), 1);
+    }
+    let (_, window, _) = super::service::history_window_selector(&snapshot, 10, 1.0).unwrap().unwrap();
+    let row = "生成言語のためのテストを続けます。";
+    let expected = risunest_tokenizer::tiktoken::Encoding::O200kBase.count(row).unwrap();
+    assert!(expected > 1);
+    assert_eq!(window.evaluate(&Text::from_str(row, &budget).unwrap(), &budget, true).unwrap() as usize, expected);
+}
+
+#[cfg(test)]
+#[test]
+fn plugin_profile_checks_streamed_memory_before_reserving_even_when_streaming_is_off() {
+    use super::service::{self, GenerationError};
+    use crate::persistent_store::generation::preparation_tests::{database, stored};
+    use serde_json::json;
+
+    for hanurai in [true, false] {
+        let card = database(&json!({"root":{"useStreaming":false,"hypaModel":"MiniLM","hanuraiEnable":hanurai,"hypav2":!hanurai},
+            "character":{"supaMemory":true},"preset":{"aiModel":"custom","currentPluginProvider":"fixture","subModel":"ollama-hosted"}}));
+        let (_directory, mut store, mut intent) = stored(&card);
+        let mut host = HostCapture::new(vec![(0, 0)], 8_640_000_000_000_000);
+        host.local_mini_lm = true;
+        let provider = PluginProvider { name: "fixture".into(), registered: true, tokenizer_function: false, tokenizer: None, model: None };
+        host.plugins = Some(super::cbs::PluginCapture { settled: true, provider: Some(provider), ..Default::default() });
+        intent.host = Some(host);
+        assert!(matches!(service::reserve_ollama(&mut store, &intent),
+            Err(GenerationError::Preparation(error)) if error == unsupported("memory-local-embedding")), "Hanurai: {hanurai}");
+        assert!(service::active_generations(&store).unwrap().is_empty());
     }
 }
 
@@ -497,6 +663,8 @@ fn custom_tokenizers_count_sends_as_the_typescript_web_tokenizers() {
 #[cfg(test)]
 #[test]
 fn custom_model_uses_its_tokenizer_and_separate_google_count_service() {
+    use crate::persistent_store::generation::preparation_tests::{database, stored};
+
     let budget = Budget::new(PREPARATION_LIMITS, Arc::default()).unwrap();
     let id = serde_json::json!("xcustom:::tokenized");
     let mut db = serde_json::json!({"customTokenizer":"claude","customModels":[
@@ -504,11 +672,17 @@ fn custom_model_uses_its_tokenizer_and_separate_google_count_service() {
         {"id":id,"internalId":"synthetic","key":"custom-key","tokenizer":2}],
         "googleClaudeTokenizing":true,"google":{"accessToken":"count-key"}});
     assert_eq!(route_tokenizer(&id, &db, &budget), Ok(TokenizerId::O200kBase));
-    assert!(google_count(&id, &db, &budget).unwrap().is_none());
+    assert!(google_count_for(&id, &db, None, &budget).unwrap().is_none());
     db["customModels"][1]["tokenizer"] = serde_json::json!(10);
-    let count = google_count(&id, &db, &budget).unwrap().unwrap();
+    let count = google_count_for(&id, &db, None, &budget).unwrap().unwrap();
     assert_eq!(count.internal_id.as_unicode(), Some("synthetic"));
     assert_eq!(count.access_token.unwrap().as_unicode(), Some("count-key"));
+
+    let card = database(&serde_json::json!({"root":db, "preset":{"aiModel":id}}));
+    let (_directory, mut store, intent) = stored(&card);
+    let snapshot = store.generation_preparation_snapshot(&intent).unwrap();
+    let reply = Text::from_str("A new custom model reply", &budget).unwrap();
+    assert!(matches!(super::output_count::request(&snapshot, reply, &budget), Ok(Some(_))));
 }
 
 #[cfg(test)]

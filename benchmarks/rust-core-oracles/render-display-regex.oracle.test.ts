@@ -13,10 +13,10 @@ vi.mock('svelte/internal/client', async (original) => {
 // A fixed version, so the recorded results do not move with a release.
 vi.mock('../../src/ts/appVersion', () => ({ appVer: '2026.1.7', appSubVer: '' }))
 
-import { appVer, deriveEffectivePresetMirrors, normalizeDatabaseDefaults, setDatabaseLite, type character, type Chat, type Database, type Message } from '../../src/ts/storage/database.svelte'
+import { appVer, deriveEffectivePresetMirrors, normalizeDatabaseDefaults, setDatabaseLite, getCurrentChat, getCurrentCharacter, type character, type Chat, type Database, type Message } from '../../src/ts/storage/database.svelte'
 import { deriveEffectivePersonaMirrors } from '../../src/ts/storage/effectiveIdentityState'
 import { characterFormatUpdate } from '../../src/ts/characters'
-import { CharEmotion, DBState, selectedCharID } from '../../src/ts/stores.svelte'
+import { CharEmotion, CurrentTriggerIdStore, DBState, selectedCharID } from '../../src/ts/stores.svelte'
 import { snapshotChatScreenshotCharacter } from '../../src/ts/chatScreenshotRange'
 import { getModuleAssets, getModuleLorebooks, getModuleRegexScripts, getModules, getModuleTriggers } from '../../src/ts/process/modules'
 import { getPersonaPrompt, parseKeyValue } from '../../src/ts/util'
@@ -27,7 +27,7 @@ import { prepareCbsHistory, type CbsHistoryReader } from '../../src/ts/prepareCb
 import { CbsHistoryDependencies } from '../../src/ts/cbsHistoryAccess'
 import { createLiveChatParserIndirections, createLiveChatParserSource } from '../../src/ts/liveDisplayParserLease'
 import { collectLiveChatParserUnsafeDependencies, createSelectedConversationLiveParserProjectionResolver } from '../../src/ts/selectedConversationLiveParserProjection'
-import { processScriptFull, type ProcessScriptCaptureContext } from '../../src/ts/process/scripts'
+import { processScriptFull, resetScriptCache, type ProcessScriptCaptureContext } from '../../src/ts/process/scripts'
 import type { CbsConditions } from '../../src/ts/parser/parser.svelte'
 import { localTimeZone } from '../../src/ts/process/nativeHostCapture'
 import { isTauri } from '../../src/ts/platform'
@@ -46,9 +46,37 @@ type DisplayCase = OracleCase & {
     startupExclusions?: RecoveryExclusion[]
     recovery?: boolean
     plugins?: number
+    pluginError?: string
+    lua?: { value?: string; append?: string; setChat?: [number, string]; setVar?: [string, string] }
+    repeat?: boolean
+    live?: boolean
+    previousTriggerId?: string
     random?: number[]
     rustDecline?: string
 }
+type Callback = { kind: 'lua' | 'plugin'; index: number; data: string; reply?: string; error?: string }
+const tape = vi.hoisted(() => ({ entry: null as DisplayCase | null, calls: [] as Callback[] }))
+
+// The host tape stands in for the Lua listeners only. The display trigger runs in processScriptFull.
+vi.mock('../../src/ts/process/scriptings', async (original) => {
+    const actual = await original<typeof import('../../src/ts/process/scriptings')>()
+    const runLuaEditTrigger: typeof actual.runLuaEditTrigger = async (char, mode, content, meta, ...rest) => {
+        if (!tape.entry || mode !== 'editdisplay' || typeof content !== 'string' ||
+            ![...(char.triggerscript ?? []), ...getModuleTriggers()].some(trigger => trigger?.effect?.[0]?.type === 'triggerlua')) {
+            return actual.runLuaEditTrigger(char, mode, content, meta, ...rest)
+        }
+        const lua = tape.entry.lua
+        const chat = getCurrentChat()
+        if (lua?.setChat) chat.message[lua.setChat[0]].data = lua.setChat[1]
+        if (lua?.append) chat.message.push({ role: 'char', data: lua.append, chatId: 'added' })
+        if (lua?.setVar) (chat.scriptstate ??= {})['$' + lua.setVar[0]] = lua.setVar[1]
+        const reply = lua?.value ?? content
+        tape.calls.push({ kind: 'lua', index: (meta as { index: number }).index, data: content, reply })
+        return reply as typeof content
+    }
+    return { ...actual, runLuaEditTrigger }
+})
+
 type Base = { root: RecordValue; preset: RecordValue; character: RecordValue; conversation: RecordValue; messages: Message[] }
 type Defaults = { now: number; timeZone: string; viewport: [number, number] }
 type Current = { character: character; conversation: Chat }
@@ -60,7 +88,7 @@ const tsSources = [
     'src/ts/chatParserContextSeed.svelte.ts', 'src/ts/chatParserHistoryProjection.ts', 'src/ts/chatParserHistory.ts',
     'src/ts/prepareCbsHistory.ts', 'src/ts/selectedConversationLiveParserProjection.ts', 'src/ts/process/scripts.ts',
     'src/ts/process/regexExecutionPlan.ts', 'src/ts/process/regexExecutor.ts', 'src/ts/process/modules.ts',
-    'src/ts/displayRecovery.svelte.ts', 'src/ts/parser/parser.svelte.ts', 'src/ts/cbs.ts',
+    'src/ts/process/triggers.ts', 'src/ts/displayRecovery.svelte.ts', 'src/ts/parser/parser.svelte.ts', 'src/ts/cbs.ts',
 ]
 
 // The records a case stores: the base with the case's fields over each record, and its text in place of the row's or
@@ -249,19 +277,39 @@ function markRecovery() {
     return installDisplayRecovery({ getItem: () => record, setItem() {}, removeItem() {}, flush: async () => {}, settled: async () => {} })
 }
 
-// `parseMarkdownForDisplay`'s script pass for the case's row through its bounded projection.
+// Complete history and unprojected rows run without a capture context.
+async function liveDisplay(entry: DisplayCase, dependencies: string[], reasons: string[]) {
+    const character = getCurrentCharacter()
+    const chat = getCurrentChat()
+    const role = entry.index < 0 ? 'char' : chat.message[entry.index].role
+    const conditions = { firstmsg: entry.index < 0, chatRole: role }
+    const runs = []
+    for (let i = 0; i < (entry.repeat ? 2 : 1); i++) {
+        const outcome = await processScriptFull(character, entry.text, 'editdisplay', entry.index, conditions)
+            .catch((error: unknown) => {
+                if (!entry.pluginError || !(error instanceof Error) || error.message !== entry.pluginError) throw error
+                return { error: error.message }
+            })
+        runs.push({ ...outcome, calls: tape.calls.splice(0), messages: chat.message.map(row => row.data),
+            mood: chat.scriptstate?.$mood ?? null, triggerId: get(CurrentTriggerIdStore),
+            emotions: (get(CharEmotion)[character.chaId] ?? []).map(([name, image]) => [name, image]) })
+    }
+    return { kind: 'complete', dependencies, reasons, runs }
+}
+
 async function display(entry: DisplayCase) {
     const db = prepared(databaseFor(entry))
     setDatabaseLite(db)
     selectedCharID.set(0)
     const current = { character: db.characters[0], conversation: db.characters[0].chats[0] }
     const dependencies = unsafeDependencies(current)
+    if (entry.live) return liveDisplay(entry, dependencies, [])
     const seed = createChatParserContextSeed(createBoundedLiveParserContext(current))
     let projection: Projection
     try {
         projection = entry.transient ? await projectTransient(entry, current) : await project(entry, seed, current)
     } catch (error) {
-        if (error instanceof ChatParserCompleteProjectionRequiredError) return { kind: 'complete', dependencies, reasons: [...error.reasons] }
+        if (error instanceof ChatParserCompleteProjectionRequiredError) return liveDisplay(entry, dependencies, [...error.reasons])
         throw error
     }
     const parser = projection.context.parserContext
@@ -302,21 +350,34 @@ it('records the editdisplay script pass of the chat screen display', async () =>
     expect(set.cases.length).toBeGreaterThanOrEqual(80)
     vi.spyOn(console, 'log').mockImplementation(() => {})
     const previous = DBState.db
+    const previousTriggerId = get(CurrentTriggerIdStore)
     const results: unknown[] = []
     try {
         for (const entry of set.cases) {
             const environment = pinEnvironment(entry)
             // A rule that fails logs and keeps its input.
             vi.spyOn(console, 'error').mockImplementation(() => {})
+            resetScriptCache()
+            CurrentTriggerIdStore.set(entry.previousTriggerId ?? null)
+            tape.entry = entry
             CharEmotion.set({})
             updateStartupExclusions(entry.startupExclusions ?? [])
             if (entry.recovery) await markRecovery()
-            const hooks = Array.from({ length: entry.plugins ?? 0 }, () => async (data: string) => data)
+            const hooks = Array.from({ length: entry.plugins ?? 0 }, (_, index) => async (data: string) => {
+                if (entry.pluginError) {
+                    tape.calls.push({ kind: 'plugin', index, data, error: entry.pluginError })
+                    throw new Error(entry.pluginError)
+                }
+                const reply = data + '|plugin' + index
+                tape.calls.push({ kind: 'plugin', index, data, reply })
+                return reply
+            })
             for (const hook of hooks) pluginV2.editdisplay.add(hook)
             try {
                 const result = await display(entry)
                 results.push({ ...result, draws: environment.draws.count })
             } finally {
+                tape.entry = null
                 for (const hook of hooks) pluginV2.editdisplay.delete(hook)
                 await installDisplayRecovery(null)
                 updateStartupExclusions([])
@@ -326,6 +387,8 @@ it('records the editdisplay script pass of the chat screen display', async () =>
             }
         }
     } finally {
+        resetScriptCache()
+        CurrentTriggerIdStore.set(previousTriggerId)
         setDatabaseLite(previous)
         selectedCharID.set(0)
     }

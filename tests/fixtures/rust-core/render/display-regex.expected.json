@@ -1,9 +1,9 @@
 {
   "schema": 1,
   "generator": "benchmarks/rust-core-oracles/render-display-regex.oracle.test.ts",
-  "fixtureSha256": "3a8b2f77d6692d09ab8c468b79f7481aeb5c8e918f7d96d8d9c57bf24555f6e1",
+  "fixtureSha256": "a2fcbc1957a5492892d596ca69c0d6df4c80467f766ec259a82803886858fc88",
   "tsSourceSha256": {
-    "src/lib/ChatScreens/DefaultChatScreen.svelte": "6f0023ec35aad51062523b9241861f10365c05b94c74fc8208882f3f05a0cdc5",
+    "src/lib/ChatScreens/DefaultChatScreen.svelte": "958c12186b8610027973cc82abc0bd7a91f5429426549182effb50c673d6d673",
     "src/lib/ChatScreens/ChatBody.svelte": "d3c3f490e302e23617e32edd434e63272b276cc103cbd623cbcb0d517a772ebe",
     "src/ts/chatScreenshotRange.ts": "11f7357c24e472aee6dbdbffd33b02dda9cae9f098a53167e2996941b1e1b847",
     "src/ts/chatParserContextSeed.svelte.ts": "1c734a09c521d95b083e0e8eaebc94e130bb92097f73a1ad1942de11ab6f03d7",
@@ -15,6 +15,7 @@
     "src/ts/process/regexExecutionPlan.ts": "29c845dc502c26056253312bcac7f527663e07d292e0b1db78c0dad539372075",
     "src/ts/process/regexExecutor.ts": "15c93b976968998007c42ff20438f5f7326b23d9e160de2d1b96659a9c394374",
     "src/ts/process/modules.ts": "2bda9385874148b88eae3baeaf143d7197dd98eda90f384ae3588c8ec584bcbc",
+    "src/ts/process/triggers.ts": "83429733997250ec05722b0cecc8e6b1fe54924608e237071185a95bf1b862db",
     "src/ts/displayRecovery.svelte.ts": "09cf9b4623f12f6553924ca8a334cb1befbd336a678b806e9ea417aa5dd69326",
     "src/ts/parser/parser.svelte.ts": "88405723c7b35e175e70771b7a7b7db82420c53f1f6ce5dc3d264107118e85f2",
     "src/ts/cbs.ts": "62c99c2a199b046f66147fe5db2e6e3e5835ac5d672919c3940158e9c408b612"
@@ -2533,6 +2534,30 @@
         "reasons": [
           "lua"
         ],
+        "runs": [
+          {
+            "data": "Hi, x. Code 42.",
+            "emoChanged": false,
+            "calls": [
+              {
+                "kind": "lua",
+                "index": 1,
+                "data": "Hi, traveler. Code 42.",
+                "reply": "Hi, traveler. Code 42."
+              }
+            ],
+            "messages": [
+              "Hello there 7.",
+              "Hi, traveler. Code 42.",
+              "How is the harbor?",
+              "Quiet today. Code 9.",
+              "Good to hear."
+            ],
+            "mood": "scripted mood",
+            "triggerId": null,
+            "emotions": []
+          }
+        ],
         "draws": 0
       }
     },
@@ -2545,6 +2570,30 @@
         ],
         "reasons": [
           "lua"
+        ],
+        "runs": [
+          {
+            "data": "Hi, x. Code 42.",
+            "emoChanged": false,
+            "calls": [
+              {
+                "kind": "lua",
+                "index": 1,
+                "data": "Hi, traveler. Code 42.",
+                "reply": "Hi, traveler. Code 42."
+              }
+            ],
+            "messages": [
+              "Hello there 7.",
+              "Hi, traveler. Code 42.",
+              "How is the harbor?",
+              "Quiet today. Code 9.",
+              "Good to hear."
+            ],
+            "mood": "scripted mood",
+            "triggerId": null,
+            "emotions": []
+          }
         ],
         "draws": 0
       }
@@ -2559,6 +2608,23 @@
         "reasons": [
           "display-trigger"
         ],
+        "runs": [
+          {
+            "data": "Hi, traveler. Code 42.",
+            "emoChanged": false,
+            "calls": [],
+            "messages": [
+              "Hello there 7.",
+              "Hi, traveler. Code 42.",
+              "How is the harbor?",
+              "Quiet today. Code 9.",
+              "Good to hear."
+            ],
+            "mood": "scripted mood",
+            "triggerId": null,
+            "emotions": []
+          }
+        ],
         "draws": 0
       }
     },
@@ -2571,6 +2637,30 @@
         ],
         "reasons": [
           "plugin-v2"
+        ],
+        "runs": [
+          {
+            "data": "Hi, x. Code 42.|plugin0",
+            "emoChanged": false,
+            "calls": [
+              {
+                "kind": "plugin",
+                "index": 0,
+                "data": "Hi, traveler. Code 42.",
+                "reply": "Hi, traveler. Code 42.|plugin0"
+              }
+            ],
+            "messages": [
+              "Hello there 7.",
+              "Hi, traveler. Code 42.",
+              "How is the harbor?",
+              "Quiet today. Code 9.",
+              "Good to hear."
+            ],
+            "mood": "scripted mood",
+            "triggerId": null,
+            "emotions": []
+          }
         ],
         "draws": 0
       }
@@ -2585,6 +2675,23 @@
         "reasons": [
           "inject"
         ],
+        "runs": [
+          {
+            "data": "Hi, . Code 42.",
+            "emoChanged": false,
+            "calls": [],
+            "messages": [
+              "Hello there 7.",
+              "Hi, traveler. Code 42.",
+              "How is the harbor?",
+              "Quiet today. Code 9.",
+              "Good to hear."
+            ],
+            "mood": "scripted mood",
+            "triggerId": null,
+            "emotions": []
+          }
+        ],
         "draws": 0
       }
     },
@@ -2598,6 +2705,23 @@
         "reasons": [
           "inject"
         ],
+        "runs": [
+          {
+            "data": "Hi, . Code 42.",
+            "emoChanged": false,
+            "calls": [],
+            "messages": [
+              "Hello there 7.",
+              "Hi, traveler. Code 42.",
+              "How is the harbor?",
+              "Quiet today. Code 9.",
+              "Good to hear."
+            ],
+            "mood": "scripted mood",
+            "triggerId": null,
+            "emotions": []
+          }
+        ],
         "draws": 0
       }
     },
@@ -2610,6 +2734,23 @@
         ],
         "reasons": [
           "repeat-back"
+        ],
+        "runs": [
+          {
+            "data": "Hi, traveler. @@repeat_back end.",
+            "emoChanged": false,
+            "calls": [],
+            "messages": [
+              "Hello there 7.",
+              "Hi, traveler. Code 42.",
+              "How is the harbor?",
+              "Quiet today. Code 9.",
+              "Good to hear."
+            ],
+            "mood": "scripted mood",
+            "triggerId": null,
+            "emotions": []
+          }
         ],
         "draws": 0
       }
@@ -2632,6 +2773,42 @@
           "inject",
           "repeat-back"
         ],
+        "runs": [
+          {
+            "data": "Hi, . @@repeat_back 42.|plugin0|plugin1",
+            "emoChanged": false,
+            "calls": [
+              {
+                "kind": "lua",
+                "index": 1,
+                "data": "Hi, traveler. Code 42.",
+                "reply": "Hi, traveler. Code 42."
+              },
+              {
+                "kind": "plugin",
+                "index": 0,
+                "data": "Hi, traveler. Code 42.",
+                "reply": "Hi, traveler. Code 42.|plugin0"
+              },
+              {
+                "kind": "plugin",
+                "index": 1,
+                "data": "Hi, traveler. Code 42.|plugin0",
+                "reply": "Hi, traveler. Code 42.|plugin0|plugin1"
+              }
+            ],
+            "messages": [
+              "Hello there 7.",
+              "Hi, traveler. Code 42.|plugin0|plugin1",
+              "How is the harbor?",
+              "Quiet today. Code 9.",
+              "Good to hear."
+            ],
+            "mood": "scripted mood",
+            "triggerId": null,
+            "emotions": []
+          }
+        ],
         "draws": 0
       }
     },
@@ -2644,6 +2821,23 @@
         ],
         "reasons": [
           "inject"
+        ],
+        "runs": [
+          {
+            "data": "Hi, traveler. Code 42.",
+            "emoChanged": false,
+            "calls": [],
+            "messages": [
+              "Hello there 7.",
+              "Hi, traveler. Code 42.",
+              "How is the harbor?",
+              "Quiet today. Code 9.",
+              "Good to hear."
+            ],
+            "mood": "scripted mood",
+            "triggerId": null,
+            "emotions": []
+          }
         ],
         "draws": 0
       }
@@ -2658,6 +2852,23 @@
         "reasons": [
           "inject"
         ],
+        "runs": [
+          {
+            "data": "Hi, traveler. Code 42.",
+            "emoChanged": false,
+            "calls": [],
+            "messages": [
+              "Hello there 7.",
+              "Hi, traveler. Code 42.",
+              "How is the harbor?",
+              "Quiet today. Code 9.",
+              "Good to hear."
+            ],
+            "mood": "scripted mood",
+            "triggerId": null,
+            "emotions": []
+          }
+        ],
         "draws": 0
       }
     },
@@ -2670,6 +2881,23 @@
         ],
         "reasons": [
           "repeat-back"
+        ],
+        "runs": [
+          {
+            "data": "@@repeat_back start.",
+            "emoChanged": false,
+            "calls": [],
+            "messages": [
+              "Hello there 7.",
+              "Hi, traveler. Code 42.",
+              "How is the harbor?",
+              "Quiet today. Code 9.",
+              "Good to hear."
+            ],
+            "mood": "scripted mood",
+            "triggerId": null,
+            "emotions": []
+          }
         ],
         "draws": 0
       }
@@ -2741,6 +2969,595 @@
         "emotions": [],
         "transient": null,
         "injected": null,
+        "draws": 0
+      }
+    },
+    {
+      "id": "live-trigger-order",
+      "result": {
+        "kind": "complete",
+        "dependencies": [
+          "lua",
+          "display-trigger",
+          "plugin-v2"
+        ],
+        "reasons": [
+          "lua",
+          "display-trigger",
+          "plugin-v2"
+        ],
+        "runs": [
+          {
+            "data": "from Lua|earlier|bright|new tail|module|plugin0|bright/new tail/earlier/3/char",
+            "emoChanged": false,
+            "calls": [
+              {
+                "kind": "lua",
+                "index": 3,
+                "data": "start",
+                "reply": "from Lua"
+              },
+              {
+                "kind": "plugin",
+                "index": 0,
+                "data": "from Lua|earlier|bright|new tail|module",
+                "reply": "from Lua|earlier|bright|new tail|module|plugin0"
+              },
+              {
+                "kind": "plugin",
+                "index": 1,
+                "data": "from Lua|earlier|bright|new tail|module|plugin0",
+                "reply": "from Lua|earlier|bright|new tail|module|plugin0|plugin1"
+              }
+            ],
+            "messages": [
+              "Hello there 7.",
+              "Hi, traveler. Code 42.",
+              "How is the harbor?",
+              "start",
+              "new tail"
+            ],
+            "mood": "bright",
+            "triggerId": "earlier",
+            "emotions": []
+          }
+        ],
+        "draws": 0
+      }
+    },
+    {
+      "id": "live-trigger-any-mode",
+      "result": {
+        "kind": "complete",
+        "dependencies": [
+          "lua"
+        ],
+        "reasons": [
+          "lua"
+        ],
+        "runs": [
+          {
+            "data": "after Lua|from code",
+            "emoChanged": false,
+            "calls": [
+              {
+                "kind": "lua",
+                "index": 1,
+                "data": "Hi, traveler. Code 42.",
+                "reply": "Hi, traveler. Code 42."
+              }
+            ],
+            "messages": [
+              "Hello there 7.",
+              "Hi, traveler. Code 42.",
+              "How is the harbor?",
+              "Quiet today. Code 9.",
+              "Good to hear."
+            ],
+            "mood": "scripted mood",
+            "triggerId": null,
+            "emotions": []
+          }
+        ],
+        "draws": 0
+      }
+    },
+    {
+      "id": "live-trigger-empty",
+      "result": {
+        "kind": "complete",
+        "dependencies": [
+          "display-trigger",
+          "plugin-v2"
+        ],
+        "reasons": [
+          "display-trigger",
+          "plugin-v2"
+        ],
+        "runs": [
+          {
+            "data": "|plugin0",
+            "emoChanged": false,
+            "calls": [
+              {
+                "kind": "plugin",
+                "index": 0,
+                "data": "",
+                "reply": "|plugin0"
+              }
+            ],
+            "messages": [
+              "Hello there 7.",
+              "Hi, traveler. Code 42.",
+              "How is the harbor?",
+              "Quiet today. Code 9.",
+              "Good to hear."
+            ],
+            "mood": "scripted mood",
+            "triggerId": null,
+            "emotions": []
+          }
+        ],
+        "draws": 0
+      }
+    },
+    {
+      "id": "live-trigger-error",
+      "result": {
+        "kind": "complete",
+        "dependencies": [
+          "display-trigger",
+          "plugin-v2"
+        ],
+        "reasons": [],
+        "runs": [
+          {
+            "data": "Hi, traveler. Code 42.|plugin0",
+            "emoChanged": false,
+            "calls": [
+              {
+                "kind": "plugin",
+                "index": 0,
+                "data": "Hi, traveler. Code 42.",
+                "reply": "Hi, traveler. Code 42.|plugin0"
+              }
+            ],
+            "messages": [
+              "Hello there 7.",
+              "Hi, traveler. Code 42.",
+              "How is the harbor?",
+              "Quiet today. Code 9.",
+              "Good to hear."
+            ],
+            "mood": null,
+            "triggerId": null,
+            "emotions": []
+          }
+        ],
+        "draws": 0
+      }
+    },
+    {
+      "id": "live-trigger-greeting",
+      "result": {
+        "kind": "complete",
+        "dependencies": [
+          "display-trigger",
+          "plugin-v2"
+        ],
+        "reasons": [
+          "display-trigger",
+          "plugin-v2"
+        ],
+        "runs": [
+          {
+            "data": "1|-1|char|template value|plugin0",
+            "emoChanged": false,
+            "calls": [
+              {
+                "kind": "plugin",
+                "index": 0,
+                "data": "Welcome|template value",
+                "reply": "Welcome|template value|plugin0"
+              }
+            ],
+            "messages": [
+              "Hello there 7.",
+              "Hi, traveler. Code 42.",
+              "How is the harbor?",
+              "Quiet today. Code 9.",
+              "Good to hear."
+            ],
+            "mood": "scripted mood",
+            "triggerId": null,
+            "emotions": []
+          }
+        ],
+        "draws": 0
+      }
+    },
+    {
+      "id": "live-recovery-all",
+      "result": {
+        "kind": "complete",
+        "dependencies": [
+          "lua",
+          "display-trigger",
+          "plugin-v2"
+        ],
+        "reasons": [
+          "lua",
+          "display-trigger",
+          "plugin-v2"
+        ],
+        "runs": [
+          {
+            "data": "Rin|char|1",
+            "emoChanged": false,
+            "calls": [],
+            "messages": [
+              "Hello there 7.",
+              "{{user}}|{{role}}|{{chat_index}}",
+              "How is the harbor?",
+              "Quiet today. Code 9.",
+              "Good to hear."
+            ],
+            "mood": "scripted mood",
+            "triggerId": null,
+            "emotions": []
+          }
+        ],
+        "draws": 0
+      }
+    },
+    {
+      "id": "live-inject-cbs",
+      "result": {
+        "kind": "complete",
+        "dependencies": [
+          "inject"
+        ],
+        "reasons": [
+          "inject"
+        ],
+        "runs": [
+          {
+            "data": "[KEPT secret.] .",
+            "emoChanged": false,
+            "calls": [],
+            "messages": [
+              "Hello there 7.",
+              "Hi, traveler. Code 42.",
+              "How is the harbor?",
+              "Quiet today. Code 9.",
+              "KEPT secret."
+            ],
+            "mood": "scripted mood",
+            "triggerId": null,
+            "emotions": []
+          }
+        ],
+        "draws": 0
+      }
+    },
+    {
+      "id": "live-lua-repeat",
+      "result": {
+        "kind": "complete",
+        "dependencies": [
+          "lua",
+          "repeat-back"
+        ],
+        "reasons": [
+          "lua",
+          "repeat-back"
+        ],
+        "runs": [
+          {
+            "data": "No numberCode 88",
+            "emoChanged": false,
+            "calls": [
+              {
+                "kind": "lua",
+                "index": 3,
+                "data": "No number",
+                "reply": "No number"
+              }
+            ],
+            "messages": [
+              "Hello there 7.",
+              "Code 88",
+              "How is the harbor?",
+              "No number",
+              "Good to hear."
+            ],
+            "mood": "scripted mood",
+            "triggerId": null,
+            "emotions": []
+          }
+        ],
+        "draws": 0
+      }
+    },
+    {
+      "id": "live-cache",
+      "result": {
+        "kind": "complete",
+        "dependencies": [
+          "lua",
+          "display-trigger",
+          "plugin-v2"
+        ],
+        "reasons": [
+          "lua",
+          "display-trigger",
+          "plugin-v2"
+        ],
+        "runs": [
+          {
+            "data": "blue!|plugin0",
+            "emoChanged": true,
+            "calls": [
+              {
+                "kind": "lua",
+                "index": 3,
+                "data": "Show",
+                "reply": "Show"
+              },
+              {
+                "kind": "plugin",
+                "index": 0,
+                "data": "Show!",
+                "reply": "Show!|plugin0"
+              }
+            ],
+            "messages": [
+              "Hello there 7.",
+              "Hi, traveler. Code 42.",
+              "How is the harbor?",
+              "Show",
+              "Good to hear."
+            ],
+            "mood": "scripted mood",
+            "triggerId": null,
+            "emotions": [
+              [
+                "happy",
+                "emo-happy"
+              ]
+            ]
+          },
+          {
+            "data": "blue!|plugin0",
+            "emoChanged": false,
+            "calls": [
+              {
+                "kind": "lua",
+                "index": 3,
+                "data": "Show",
+                "reply": "Show"
+              },
+              {
+                "kind": "plugin",
+                "index": 0,
+                "data": "Show!",
+                "reply": "Show!|plugin0"
+              }
+            ],
+            "messages": [
+              "Hello there 7.",
+              "Hi, traveler. Code 42.",
+              "How is the harbor?",
+              "Show",
+              "Good to hear."
+            ],
+            "mood": "scripted mood",
+            "triggerId": null,
+            "emotions": [
+              [
+                "happy",
+                "emo-happy"
+              ]
+            ]
+          }
+        ],
+        "draws": 1
+      }
+    },
+    {
+      "id": "live-no-unsafe-dependencies",
+      "result": {
+        "kind": "complete",
+        "dependencies": [],
+        "reasons": [],
+        "runs": [
+          {
+            "data": "3|char|How is the harbor?",
+            "emoChanged": false,
+            "calls": [],
+            "messages": [
+              "Hello there 7.",
+              "Hi, traveler. Code 42.",
+              "How is the harbor?",
+              "{{chat_index}}|{{role}}|{{previoususerchat}}",
+              "Good to hear."
+            ],
+            "mood": "scripted mood",
+            "triggerId": null,
+            "emotions": []
+          }
+        ],
+        "draws": 0
+      }
+    },
+    {
+      "id": "live-model-flags",
+      "result": {
+        "kind": "complete",
+        "dependencies": [],
+        "reasons": [],
+        "runs": [
+          {
+            "data": "1",
+            "emoChanged": false,
+            "calls": [],
+            "messages": [
+              "Hello there 7.",
+              "Hi, traveler. Code 42.",
+              "How is the harbor?",
+              "{{prefillsupported}}",
+              "Good to hear."
+            ],
+            "mood": "scripted mood",
+            "triggerId": null,
+            "emotions": []
+          }
+        ],
+        "draws": 0
+      }
+    },
+    {
+      "id": "live-model-format",
+      "result": {
+        "kind": "complete",
+        "dependencies": [],
+        "reasons": [],
+        "runs": [
+          {
+            "data": "0",
+            "emoChanged": false,
+            "calls": [],
+            "messages": [
+              "Hello there 7.",
+              "Hi, traveler. Code 42.",
+              "How is the harbor?",
+              "{{metadata::modelformat}}",
+              "Good to hear."
+            ],
+            "mood": "scripted mood",
+            "triggerId": null,
+            "emotions": []
+          }
+        ],
+        "draws": 0
+      }
+    },
+    {
+      "id": "live-trigger-random",
+      "result": {
+        "kind": "complete",
+        "dependencies": [
+          "display-trigger"
+        ],
+        "reasons": [
+          "display-trigger"
+        ],
+        "runs": [
+          {
+            "data": "2|blue",
+            "emoChanged": false,
+            "calls": [],
+            "messages": [
+              "Hello there 7.",
+              "Hi, traveler. Code 42.",
+              "How is the harbor?",
+              "Quiet today. Code 9.",
+              "Good to hear."
+            ],
+            "mood": "scripted mood",
+            "triggerId": null,
+            "emotions": []
+          }
+        ],
+        "draws": 2
+      }
+    },
+    {
+      "id": "live-mixed-writes",
+      "result": {
+        "kind": "complete",
+        "dependencies": [
+          "lua",
+          "inject"
+        ],
+        "reasons": [
+          "lua",
+          "inject"
+        ],
+        "runs": [
+          {
+            "data": "new mood ",
+            "emoChanged": false,
+            "calls": [
+              {
+                "kind": "lua",
+                "index": 1,
+                "data": "Hi, traveler. Code 42.",
+                "reply": "post-Lua secret"
+              }
+            ],
+            "messages": [
+              "Hello there 7.",
+              "post-Lua secret",
+              "How is the harbor?",
+              "Quiet today. Code 9.",
+              "Good to hear.",
+              "appended once"
+            ],
+            "mood": "new mood",
+            "triggerId": null,
+            "emotions": []
+          }
+        ],
+        "draws": 0
+      }
+    },
+    {
+      "id": "live-plugin-failure",
+      "result": {
+        "kind": "complete",
+        "dependencies": [
+          "lua",
+          "display-trigger",
+          "plugin-v2",
+          "inject"
+        ],
+        "reasons": [
+          "lua",
+          "display-trigger",
+          "plugin-v2",
+          "inject"
+        ],
+        "runs": [
+          {
+            "error": "hook failed",
+            "calls": [
+              {
+                "kind": "lua",
+                "index": 1,
+                "data": "Hi, traveler. Code 42.",
+                "reply": "changed"
+              },
+              {
+                "kind": "plugin",
+                "index": 0,
+                "data": "changed!",
+                "error": "hook failed"
+              }
+            ],
+            "messages": [
+              "Hello there 7.",
+              "Hi, traveler. Code 42.",
+              "How is the harbor?",
+              "Quiet today. Code 9.",
+              "Good to hear.",
+              "kept on failure"
+            ],
+            "mood": "scripted mood",
+            "triggerId": null,
+            "emotions": []
+          }
+        ],
         "draws": 0
       }
     },

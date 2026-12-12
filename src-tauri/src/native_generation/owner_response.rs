@@ -234,16 +234,19 @@ impl Response {
         budget: &Budget, max_bytes: usize, cancel: &Cancellation, port: Option<&HostPort>, shown: &mut Option<Vec<u16>>)
         -> Result<StorageText, Refusal> {
         self.refresh_host(&mut snapshot)?;
-        let Value::Text(reply) = value else { return Err(missing_output()); };
+        let reply = match value {
+            Value::Text(reply) => Reply::Streamed { cumulative: reply.copy(budget).map_err(|error| compat(error, "output"))?,
+                previous: output_text(previous, budget)? },
+            Value::Undefined => Reply::EmptyStream,
+            _ => return Err(missing_output()),
+        };
         let evaluation = prepare::admit_response(&snapshot, &self.snapshot.preset).map_err(stage_error)?;
-        let reply = Reply::Streamed { cumulative: reply.copy(budget).map_err(|error| compat(error, "output"))?,
-            previous: output_text(previous, budget)? };
         self.run(&snapshot, evaluation, message_time, reply, Some(previous), budget, max_bytes, Some((port, cancel)), shown)
     }
 
     /// `plugins` is how the run reaches the WebView for the sampled `editoutput` handlers. A streamed run that fails at
     /// a plugin call leaves what the route shows for it in `shown`; a buffered run returns it with its fallback row.
-    /// `previous` is set for a stream, whose `reply` is `Reply::Streamed`.
+    /// `previous` is set for a stream, including a stream that ended before its first snapshot.
     fn run(&self, snapshot: &PreparationSnapshot, evaluation: Evaluation, message_time: u64, reply: Reply, previous: Option<&str>,
         budget: &Budget, max_bytes: usize, plugins: Option<(Option<&HostPort>, &Cancellation)>, shown: &mut Option<Vec<u16>>)
         -> Result<StorageText, Refusal> {

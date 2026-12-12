@@ -2,6 +2,7 @@ use super::{
     anthropic_transport::{self, AnthropicConfig},
     aux_request::BufferedAttempts,
     cohere_transport::{self, CohereConfig},
+    plugin_transport::{self, PluginConfig},
     gemini_transport::{self, GeminiConfig},
     host_port::{HostAnswer, HostCall, HostPort},
     live_output::LiveOutput,
@@ -483,6 +484,7 @@ pub(super) enum CompatibleProvider {
     LegacyInstruct(Box<LegacyInstructConfig>),
     Echo(Box<EchoConfig>),
     Cohere(Box<CohereConfig>),
+    Plugin(Box<PluginConfig>),
 }
 
 impl CompatibleProvider {
@@ -497,6 +499,7 @@ impl CompatibleProvider {
             Self::Echo(_) => BufferedAttempts::OpenAi { remaining: 0 },
             Self::Anthropic(config) => BufferedAttempts::Anthropic { rule: config.attempt_rule(), tries: 0.0 },
             Self::Gemini(config) => BufferedAttempts::Gemini { rule: config.attempt_rule(), tries: 0.0 },
+            Self::Plugin(config) => BufferedAttempts::OpenAi { remaining: config.retry_count() },
             Self::Cohere(config) => BufferedAttempts::OpenAi { remaining: config.retry_count() },
         }
     }
@@ -528,6 +531,7 @@ impl CompatibleProvider {
             Self::LegacyInstruct(config) =>
                 (Box::pin(legacy_instruct_transport::generate(prompt, config, limits, context, sink)).await, false, true),
             Self::Echo(config) => (Box::pin(echo_transport::generate(config, limits, context, sink)).await, false, false),
+            Self::Plugin(_) => unreachable!("only the main owner can serve a plugin provider"),
             Self::Cohere(config) => (Box::pin(cohere_transport::generate(prompt, config, limits, context, sink)).await, false, true),
         }
     }
@@ -544,7 +548,7 @@ impl ReadyConfig {
             Self::Compatible { provider: CompatibleProvider::TextTemplate(_), .. } => false,
             Self::Compatible { provider: CompatibleProvider::NovelAi(_) | CompatibleProvider::LegacyInstruct(_) | CompatibleProvider::Echo(_), .. } =>
                 false,
-            Self::Compatible { provider: CompatibleProvider::Cohere(_), .. } => false,
+            Self::Compatible { provider: CompatibleProvider::Cohere(_) | CompatibleProvider::Plugin(_), .. } => false,
         }
     }
 
@@ -564,6 +568,7 @@ impl ReadyConfig {
                 CompatibleProvider::LegacyInstruct(config) => config.model_label(),
                 CompatibleProvider::Echo(config) => config.model_label(),
                 CompatibleProvider::Cohere(config) => config.model_label(),
+                CompatibleProvider::Plugin(config) => config.model_label(),
             },
         }
     }
@@ -629,6 +634,7 @@ impl ReadyOllama {
     pub(super) fn set_prepared_variables(&mut self, variables: super::preparation_effects::PreparedVariablePlan) { self.variables = variables; }
     pub(super) fn attach_host_port(&mut self, port: impl FnOnce() -> Option<Arc<HostPort>>) {
         if self.response.answers_page_calls() || self.after_request || self.prepared.before_request.is_some()
+            || matches!(self.config, ReadyConfig::Compatible { provider: CompatibleProvider::Plugin(_), .. })
             || matches!(self.config, ReadyConfig::Compatible { before_request: true, .. }) || self.edit_output || self.body_intercepters {
             self.host_port = port();
         }
@@ -830,7 +836,7 @@ fn decode_detail(error: &DecodeError) -> &'static str {
     }
 }
 
-fn units(text: &Text) -> Vec<u16> { text.units().take(MAX_DIAGNOSTIC_UNITS).collect() }
+pub(super) fn units(text: &Text) -> Vec<u16> { text.units().take(MAX_DIAGNOSTIC_UNITS).collect() }
 
 // The journal keeps the typed class; the live message stays in this result only.
 pub(super) fn transport_failure(failure: &Failure) -> Diagnostic {
@@ -1569,15 +1575,19 @@ async fn drive(ready: ReadyOllama, access: Arc<dyn OwnerStore>, limits: OwnerLim
         }
         None => None,
     };
-    let stream = live_output.map(|latest| StreamingOutput {
-        latest, preview: None, ready_at: tokio::time::Instant::now(), idle_at: (!edit_output).then(tokio::time::Instant::now),
-        live: lifecycle.live.as_ref().expect("streaming runs on a live owner").clone(), worker_done: None,
-    });
-    if let Some(stream) = &stream {
+    let begin_stream = |latest: Arc<LiveOutput>, checkpoint: bool| {
+        let stream = StreamingOutput {
+            latest, preview: None, ready_at: tokio::time::Instant::now(), idle_at: (!edit_output).then(tokio::time::Instant::now),
+            live: lifecycle.live.as_ref().expect("streaming runs on a live owner").clone(), worker_done: None,
+        };
         // Closing the live output also ends the checkpoint task when the driver is dropped.
-        drop(tokio::spawn(checkpoint_stream(access.clone(), owner.clone(), lifecycle.id.clone(),
-            stream.latest.clone(), limits.stream_checkpoint_interval)));
-    }
+        if checkpoint {
+            drop(tokio::spawn(checkpoint_stream(access.clone(), owner.clone(), lifecycle.id.clone(),
+                stream.latest.clone(), limits.stream_checkpoint_interval)));
+        }
+        stream
+    };
+    let stream = live_output.map(|output| begin_stream(output, true));
     let mut sink = CheckpointSink { access: Arc::clone(&access), owner: owner.clone(), budget,
         cancel: lifecycle.cancel.clone(), response: Some(Arc::new(response)), stream, max_output_bytes: limits.transport.max_output_bytes,
         state: OfferState::Idle, follow_up: None, refusal: None, after_request,
@@ -1640,7 +1650,31 @@ async fn drive(ready: ReadyOllama, access: Arc<dyn OwnerStore>, limits: OwnerLim
                 else { copy_attempt_messages(&messages, &context.budget).map_err(|error| transport::at(Stage::Request, error)) };
                 first = false;
                 let (outcome, overloaded, allow_retry) = match attempt {
-                    Ok(prompt) => provider.generate_with_tools(prompt, tool_session.as_mut(), limits.transport, &context, &mut sink).await,
+                    Ok(prompt) => if let CompatibleProvider::Plugin(config) = &provider {
+                        match Box::pin(plugin_transport::start(prompt, config, host_port.as_deref(), &context)).await {
+                            Ok(plugin_transport::Reply::Stream { reply, first }) => {
+                                sink.stream = Some(if first.is_some() {
+                                    let stream = begin_stream(lifecycle.start_stream(sink.info.clone()), true);
+                                    super::commands::changed();
+                                    stream
+                                } else {
+                                    begin_stream(Arc::new(LiveOutput::new(sink.info.clone())), false)
+                                });
+                                let outcome = Box::pin(plugin_transport::generate_streamed(reply, first, limits.transport, &context, &mut sink)).await;
+                                (outcome, false, false)
+                            }
+                            result => {
+                                let result = result.map(|reply| match reply {
+                                    plugin_transport::Reply::Buffered(text) => text,
+                                    _ => unreachable!(),
+                                });
+                                let retry = result.as_ref().is_err_and(plugin_transport::retryable);
+                                (Box::pin(super::provider_http::deliver(result, limits.transport, &context, &mut sink)).await, false, retry)
+                            }
+                        }
+                    } else {
+                        provider.generate_with_tools(prompt, tool_session.as_mut(), limits.transport, &context, &mut sink).await
+                    },
                     Err(failure) => (transport::Delivery::new(&context, &mut sink).settle(Err(failure)), false, false),
                 };
                 // Follow-up requests replaced the attempt's dispatch.
@@ -1773,6 +1807,7 @@ async fn offer_tools(send_tools: SendTools, selection: super::tool_entries::Tool
             openai.offer(listed.into_iter().map(|tool| ir::provider::ToolSpec { name: tool.name, description: tool.description,
                 input_schema: tool.input_schema }).collect());
         }
+        ReadyConfig::Compatible { provider: CompatibleProvider::Plugin(_), .. } => {}
         _ => return Err(super::provider_http::diagnostic("unsupported", Stage::Request, Some("tools.loop"), None, None)),
     }
     Ok(tools)

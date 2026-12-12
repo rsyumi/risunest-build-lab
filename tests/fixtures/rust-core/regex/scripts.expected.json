@@ -1,9 +1,10 @@
 {
   "schema": 1,
   "generator": "benchmarks/rust-core-oracles/regex-scripts.oracle.test.ts",
-  "fixtureSha256": "0cd6869f2e67f55c3c8c09a2d58dc1b7addf7b36511fe3575f43636cb4d5e49a",
+  "fixtureSha256": "ec4a6d9d31c2333ce491d225cb3b3dca31da5c844c494f028dd27a1e4a2acf70",
   "tsSourceSha256": {
     "src/ts/process/scripts.ts": "a9db2f39a06f2a9c3f5edf3a0a16bbc917e77ba990f805520f98850b74495be7",
+    "src/ts/process/triggers.ts": "83429733997250ec05722b0cecc8e6b1fe54924608e237071185a95bf1b862db",
     "src/ts/process/regexExecutionPlan.ts": "29c845dc502c26056253312bcac7f527663e07d292e0b1db78c0dad539372075",
     "src/ts/process/regexOperations.ts": "16d53048a01af2ac16e85751781a12ef7e015fe781b327e44224f88dc76b3bbc",
     "src/ts/process/regexExecutor.ts": "15c93b976968998007c42ff20438f5f7326b23d9e160de2d1b96659a9c394374",
@@ -7423,6 +7424,156 @@
     },
     {
       "id": "mode-editdisplay-live",
+      "result": [
+        {
+          "data": "DbD",
+          "emoChanged": false,
+          "lua": [],
+          "hooks": [],
+          "emotions": null,
+          "messages": [],
+          "reads": []
+        }
+      ]
+    },
+    {
+      "id": "display-live-chain",
+      "result": [
+        {
+          "data": "shownq2",
+          "emoChanged": true,
+          "lua": [
+            {
+              "mode": "editdisplay",
+              "data": "row",
+              "index": 3
+            }
+          ],
+          "hooks": [
+            {
+              "mode": "editdisplay",
+              "hook": 0,
+              "data": "from lua"
+            },
+            {
+              "mode": "editdisplay",
+              "hook": 1,
+              "data": "from lua"
+            },
+            {
+              "mode": "editdisplay",
+              "hook": 2,
+              "data": "hook secret"
+            }
+          ],
+          "emotions": [
+            [
+              "happy",
+              "happy.png",
+              1000
+            ]
+          ],
+          "messages": [
+            {
+              "role": "user",
+              "data": "u0 q1"
+            },
+            {
+              "role": "char",
+              "data": "c1 q2 q3"
+            },
+            {
+              "role": "user",
+              "data": "u2"
+            },
+            {
+              "role": "char",
+              "data": "hook secret"
+            }
+          ],
+          "reads": [
+            {
+              "source": "c1 q2 q3"
+            }
+          ]
+        },
+        {
+          "data": "shownq2",
+          "emoChanged": false,
+          "lua": [
+            {
+              "mode": "editdisplay",
+              "data": "row",
+              "index": 3
+            }
+          ],
+          "hooks": [
+            {
+              "mode": "editdisplay",
+              "hook": 0,
+              "data": "from lua"
+            },
+            {
+              "mode": "editdisplay",
+              "hook": 1,
+              "data": "from lua"
+            },
+            {
+              "mode": "editdisplay",
+              "hook": 2,
+              "data": "hook secret"
+            }
+          ],
+          "emotions": [
+            [
+              "happy",
+              "happy.png",
+              1000
+            ]
+          ],
+          "messages": [
+            {
+              "role": "user",
+              "data": "u0 q1"
+            },
+            {
+              "role": "char",
+              "data": "c1 q2 q3"
+            },
+            {
+              "role": "user",
+              "data": "u2"
+            },
+            {
+              "role": "char",
+              "data": "hook secret"
+            }
+          ],
+          "reads": []
+        }
+      ]
+    },
+    {
+      "id": "display-hook-throws",
+      "result": [
+        {
+          "error": "display hook failed",
+          "lua": [],
+          "hooks": [
+            {
+              "mode": "editdisplay",
+              "hook": 0,
+              "data": "aba"
+            }
+          ],
+          "emotions": null,
+          "messages": [],
+          "reads": []
+        }
+      ]
+    },
+    {
+      "id": "display-capture-skips-hosts",
       "result": [
         {
           "data": "DbD",

@@ -83,7 +83,7 @@ fn point(provider: &mut CompatibleProvider, origin: &str) {
         CompatibleProvider::Gemini(config) => config.set_test_origin(origin),
         CompatibleProvider::Mistral(config) => config.set_test_origin(origin),
         CompatibleProvider::TextTemplate(_) | CompatibleProvider::NovelAi(_) | CompatibleProvider::LegacyInstruct(_)
-            | CompatibleProvider::Echo(_) | CompatibleProvider::Cohere(_) => unreachable!("`resolve` refuses these families"),
+            | CompatibleProvider::Echo(_) | CompatibleProvider::Cohere(_) | CompatibleProvider::Plugin(_) => unreachable!("`resolve` refuses these families"),
     }
 }
 

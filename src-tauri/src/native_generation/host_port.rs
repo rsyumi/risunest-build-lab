@@ -20,6 +20,7 @@ pub(crate) enum HostCall {
     /// One call site's chain of script handlers, `pluginV2[mode]`, on one text.
     Script { mode: Text, text: Text },
     BodyIntercepter { label: Text, body: Value },
+    Provider { name: Text, argument: Value },
     /// One `alert*` call of the page, answered with what that function returned.
     Dialog(PageCall),
     Image { prompt: Text, negative: Text, orientation: Option<Text>, v2: bool, character: Value },
@@ -62,6 +63,7 @@ impl fmt::Debug for HostCall {
             Self::Embed { texts, .. } => f.debug_struct("Embed").field("texts", &texts.len()).finish(),
             Self::Script { mode, text } => f.debug_struct("Script")
                 .field("mode_units", &mode.len_units()).field("text_units", &text.len_units()).finish(),
+            Self::Provider { name, .. } => f.debug_struct("Provider").field("name_units", &name.len_units()).finish(),
             Self::BodyIntercepter { label, .. } => f.debug_struct("BodyIntercepter").field("label_units", &label.len_units()).finish(),
             Self::Image { .. } => f.write_str("Image"),
             Self::Dialog(call) => f.debug_struct("Dialog").field("type", &dialog_type(call)).finish(),
@@ -131,6 +133,8 @@ pub(crate) struct HostAnswerPart {
     id: DecimalU64,
     index: u64,
     last: bool,
+    #[serde(default)]
+    chunk: bool,
     // Preserve malformed UTF-16 escapes until after matching the call so a bad part can finish it.
     text: Box<RawValue>,
 }
@@ -150,6 +154,7 @@ struct AnswerParts {
     next: u64,
     text: String,
     charge: Option<Charge>,
+    chunk: bool,
 }
 
 impl AnswerParts {
@@ -196,10 +201,21 @@ struct Call {
     parts: Option<AnswerParts>,
     // A dialog belongs to the document that showed the send; another document never takes it.
     bound: bool,
+    provider: bool,
+}
+
+// A provider waits for credit between complete JSON units.
+struct Paused {
+    call: Call,
+    next: oneshot::Receiver<Result<AnswerParts, HostAnswer>>,
 }
 
 #[derive(Default)]
 struct State {
+    paused: Option<Paused>,
+    // A streamed snapshot can invoke editoutput even while the page waits on its next read.
+    stream: Option<DecimalU64>,
+    script: Option<Call>,
     consumer: Option<Uuid>,
     retired: Vec<Uuid>,
     call: Option<Call>,
@@ -216,9 +232,11 @@ impl State {
         if let Some(previous) = self.consumer {
             if self.retired.len() == MAX_CONSUMERS - 1 { return Err(ConsumerLimit); }
             self.retired.push(previous);
-            if self.call.as_ref().is_some_and(|call| call.parts.is_some() || call.bound) {
+            if self.paused.take().is_some() || self.call.as_ref().is_some_and(|call| call.parts.is_some() || call.bound) {
                 self.call = None; // The old document received the call or owns the dialog. Dropping the sender reports Lost.
             }
+            self.stream = None;
+            self.script = None;
             self.answered = None;
             self.cancelled = None;
             changed.notify_waiters();
@@ -228,29 +246,49 @@ impl State {
     }
 
     fn cancel(&mut self, id: DecimalU64, changed: &Notify) {
-        if self.call.as_ref().is_some_and(|call| call.id == id) {
-            self.call = None;
-            self.cancelled = Some(id);
-            changed.notify_waiters();
+        if self.stream == Some(id) || self.script.as_ref().is_some_and(|call| call.id == id) {
+            self.script = None;
+            self.stream = None;
+            self.paused = None;
+        } else if self.call.as_ref().is_none_or(|call| call.id != id) {
+            return;
         }
+        self.call = None;
+        self.cancelled = Some(id);
+        changed.notify_waiters();
     }
 
     fn observe_cancellation(&mut self, changed: &Notify) {
-        if let Some(id) = self.call.as_ref().filter(|call| call.cancel.is_cancelled()).map(|call| call.id) {
+        if let Some(id) = self.paused.as_ref().map(|paused| &paused.call).or(self.call.as_ref()).or(self.script.as_ref())
+            .filter(|call| call.cancel.is_cancelled()).map(|call| call.id) {
             self.cancel(id, changed);
         }
     }
 
     fn apply(&mut self, part: HostAnswerPart, holding: &mut Option<DecimalU64>) -> Option<HostExchange> {
-        if let Some(call) = self.call.as_mut().filter(|call| call.id == part.id) {
+        let nested = self.script.as_ref().is_some_and(|call| call.id == part.id);
+        let slot = if nested { &mut self.script } else { &mut self.call };
+        if let Some(call) = slot.as_mut().filter(|call| call.id == part.id) {
             if let Some(parts) = call.parts.as_mut() {
                 if part.index < parts.next { return Some(HostExchange::More); }
-                let received = parts.push(&part, &call.budget);
+                let received = if part.chunk && !call.provider { Err(HostAnswer::Invalid) } else { parts.push(&part, &call.budget) };
+                if received.is_ok() && part.last && part.chunk {
+                    let next_index = parts.next;
+                    parts.chunk = true;
+                    self.stream = Some(part.id);
+                    let mut provider = slot.take().expect("delivered provider");
+                    let (reply, next) = oneshot::channel();
+                    let sender = std::mem::replace(&mut provider.reply, reply);
+                    let unit = provider.parts.replace(AnswerParts { next: next_index, ..Default::default() }).unwrap();
+                    self.paused = Some(Paused { call: provider, next });
+                    let _ = sender.send(Ok(unit));
+                    return None;
+                }
                 if received.is_ok() && !part.last { return Some(HostExchange::More); }
-                if let Some(mut call) = self.call.take() {
+                if let Some(mut call) = slot.take() {
                     let _ = call.reply.send(received.map(|()| call.parts.take().unwrap_or_default()));
                 }
-                if part.last { self.answered = Some((part.id, part.index)); }
+                if part.last && !nested { self.answered = Some((part.id, part.index)); }
             }
         }
         // If a reply to the previous final part was lost, it could have carried the next call.
@@ -259,8 +297,11 @@ impl State {
     }
 
     fn deliver(&mut self, holding: Option<DecimalU64>) -> Option<HostExchange> {
-        if holding.is_some() { return None; }
-        let call = self.call.as_mut()?;
+        let call = match holding {
+            None if self.stream.is_none() => self.call.as_mut()?,
+            Some(id) if self.stream == Some(id) => self.script.as_mut()?,
+            _ => return None,
+        };
         call.parts.get_or_insert_with(AnswerParts::default);
         Some(HostExchange::Call { id: call.id, call: call.payload.clone() })
     }
@@ -300,11 +341,20 @@ impl HostPort {
         }
     }
 
+    pub(super) fn provider<'a>(&'a self, name: Text, argument: Value, cancel: &'a Cancellation, budget: &'a Budget)
+        -> Result<ProviderReply<'a>, HostAnswer> {
+        if cancel.is_cancelled() { return Err(HostAnswer::Cancelled); }
+        let (id, first) = self.offer(HostCall::Provider { name, argument }, cancel, budget)?;
+        Ok(ProviderReply { port: self, id, first: Some(first), cancel, budget })
+    }
+
     fn offer(&self, call: HostCall, cancel: &Cancellation, budget: &Budget) -> Result<(DecimalU64, oneshot::Receiver<Result<AnswerParts, HostAnswer>>), HostAnswer> {
         let mut finish_on_stop = false;
         let mut display = None;
         let bound = matches!(call, HostCall::Dialog(_) | HostCall::Image { .. });
         let mut payload = Value::Object(OwnedVec::new(budget)?);
+        let provider = matches!(call, HostCall::Provider { .. });
+        let script = matches!(call, HostCall::Script { .. });
         let (kind, label, selection, name, value) = match call {
             HostCall::ReplacerBefore { mode, messages } => ("replacerBeforeRequest", "mode", mode, "messages", messages),
             HostCall::ReplacerAfter { mode, text } => ("replacerAfterRequest", "mode", mode, "text", Value::Text(text)),
@@ -315,6 +365,7 @@ impl HostPort {
                 ("embed", "model", model, "texts", Value::Array(inputs))
             }
             HostCall::Script { mode, text } => ("script", "mode", mode, "text", Value::Text(text)),
+            HostCall::Provider { name, argument } => ("provider", "name", name, "argument", argument),
             HostCall::BodyIntercepter { label, body } => ("bodyIntercepter", "label", label, "body", body),
             HostCall::Image { prompt, negative, orientation, v2, character } => {
                 payload.define(Text::from_str("character", budget)?, character, budget)?;
@@ -346,11 +397,14 @@ impl HostPort {
         if payload.as_unicode().is_none_or(|json| json.len() > MAX_REQUEST_BYTES) { return Err(HostAnswer::Limit); }
         let mut state = self.state();
         if state.closed { return Err(HostAnswer::Lost); }
-        if state.call.is_some() { return Err(HostAnswer::Invalid); }
+        let nested = state.stream.is_some() && script;
+        let busy = if nested { state.script.is_some() } else { state.call.is_some() || state.stream.is_some() };
+        if busy { return Err(HostAnswer::Invalid); }
         state.last_id = state.last_id.checked_add(1).ok_or(HostAnswer::Limit)?;
         let id = DecimalU64(state.last_id);
         let (reply, receive) = oneshot::channel();
-        state.call = Some(Call { id, payload: Arc::new(WireCall(payload)), budget: budget.clone(), cancel: cancel.clone(), reply, parts: None, bound });
+        let slot = if nested { &mut state.script } else { &mut state.call };
+        *slot = Some(Call { id, payload: Arc::new(WireCall(payload)), budget: budget.clone(), cancel: cancel.clone(), reply, parts: None, bound, provider });
         self.changed.notify_waiters();
         Ok((id, receive))
     }
@@ -358,6 +412,8 @@ impl HostPort {
     pub(crate) async fn exchange(&self, consumer: Uuid, serve: bool, mut holding: Option<DecimalU64>,
         mut answer: Option<HostAnswerPart>, wait: Duration) -> Result<HostExchange, ConsumerLimit> {
         let deadline = Instant::now() + wait;
+        let observing = !serve && answer.is_none() && holding.is_some();
+        let chunk = answer.as_ref().filter(|part| part.last && part.chunk).map(|part| part.id);
         loop {
             let ready = self.changed.notified();
             tokio::pin!(ready);
@@ -368,8 +424,24 @@ impl HostPort {
                 state.observe_cancellation(&self.changed);
                 if let Some(id) = state.cancelled.take() { return Ok(HostExchange::Cancelled { id }); }
                 if state.closed { return Ok(HostExchange::Closed); }
-                if let Some(reply) = answer.take().and_then(|part| state.apply(part, &mut holding)) { return Ok(reply); }
-                if serve {
+                if let Some(part) = answer.take() {
+                    let last = part.last;
+                    let reply = state.apply(part, &mut holding);
+                    if last { self.changed.notify_waiters(); }
+                    if let Some(reply) = reply { return Ok(reply); }
+                }
+                // The foreground can advance from a replacer or preview before its observation returns.
+                // Release the old wait when a new preview needs the observer, not during an idle request.
+                if observing && state.script.is_some() && state.stream != holding && state.script.as_ref().map(|call| call.id) != holding {
+                    return Ok(HostExchange::Idle);
+                }
+                if let Some(id) = chunk {
+                    if state.paused.as_ref().is_none_or(|paused| paused.call.id != id) {
+                        return Ok(if state.call.as_ref().is_some_and(|call| call.id == id) { HostExchange::More }
+                            else { HostExchange::Cancelled { id } });
+                    }
+                }
+                if (serve && holding.is_none()) || observing {
                     if let Some(reply) = state.deliver(holding) { return Ok(reply); }
                 }
             }
@@ -381,6 +453,9 @@ impl HostPort {
         let mut state = self.state();
         state.observe_cancellation(&self.changed);
         state.closed = true;
+        state.script = None;
+        state.stream = None;
+        state.paused = None;
         state.call = None;
         self.changed.notify_waiters();
     }
@@ -393,6 +468,51 @@ impl HostPort {
         cancel.cancel();
         state.observe_cancellation(&self.changed);
         true
+    }
+}
+
+pub(super) struct ProviderReply<'a> {
+    port: &'a HostPort,
+    id: DecimalU64,
+    first: Option<oneshot::Receiver<Result<AnswerParts, HostAnswer>>>,
+    cancel: &'a Cancellation,
+    budget: &'a Budget,
+}
+
+impl ProviderReply<'_> {
+    /// Acknowledging the previous unit grants one read. No callback may be replayed across a document handoff.
+    pub(super) async fn next_chunk(&mut self) -> Result<(Value, bool), HostAnswer> {
+        let answer = if let Some(first) = self.first.take() { first } else {
+            let mut state = self.port.state();
+            state.observe_cancellation(&self.port.changed);
+            if self.cancel.is_cancelled() { return Err(HostAnswer::Cancelled); }
+            let paused = state.paused.take().ok_or(HostAnswer::Lost)?;
+            state.call = Some(paused.call);
+            self.port.changed.notify_waiters();
+            paused.next
+        };
+        let parts = tokio::select! { biased;
+            _ = self.cancel.cancelled() => return Err(HostAnswer::Cancelled),
+            received = answer => received.map_err(|_| HostAnswer::Lost)??,
+        };
+        let chunk = parts.chunk;
+        if !chunk {
+            let mut state = self.port.state();
+            if state.stream == Some(self.id) {
+                state.stream = None;
+                self.port.changed.notify_waiters();
+            }
+        }
+        match parts.decode(self.budget)? {
+            HostAnswer::Value(value) => Ok((value, chunk)),
+            error => Err(error),
+        }
+    }
+}
+
+impl Drop for ProviderReply<'_> {
+    fn drop(&mut self) {
+        self.port.state().cancel(self.id, &self.port.changed);
     }
 }
 
@@ -445,6 +565,53 @@ mod tests {
         let reply = step(port, consumer, true, None, None).await;
         let HostExchange::Call { id, .. } = reply else { panic!("expected a host call, got {reply:?}"); };
         (id, wire(reply))
+    }
+
+    #[tokio::test]
+    async fn plugin_provider_gives_one_read_credit_and_wakes_stale_observers_for_preview_calls() {
+        let port = HostPort::default();
+        let cancel = Cancellation::new();
+        let budget = budget(&cancel);
+        let before = port.call(call(&budget), &cancel, &budget);
+        tokio::pin!(before);
+        started(before.as_mut());
+        let (before_id, _) = take(&port, DOCUMENT).await;
+        let mut observer = Box::pin(port.exchange(DOCUMENT, false, Some(before_id), None, PARK));
+        started(observer.as_mut());
+        step(&port, DOCUMENT, true, Some(before_id), Some(part(before_id, 0, true, r#"{"ok":true}"#))).await;
+        assert!(matches!(before.await, HostAnswer::Unchanged));
+        let mut reply = port.provider(Text::from_str("fixture", &budget).unwrap(), Value::Null, &cancel, &budget).unwrap();
+        let (id, _) = take(&port, DOCUMENT).await;
+        let unit = |index| {
+            let mut value = part(id, index, true, r#"{"ok":true,"value":"delta"}"#);
+            value.chunk = true;
+            value
+        };
+        assert!(matches!(step(&port, DOCUMENT, true, Some(id), Some(unit(0))).await, HostExchange::Idle));
+        assert!(matches!(reply.next_chunk().await, Ok((Value::Text(_), true))));
+        // A duplicate does not open a read until the owner takes the next unit.
+        assert!(matches!(step(&port, DOCUMENT, true, Some(id), Some(unit(0))).await, HostExchange::Idle));
+        for index in 1..=2 {
+            let next = reply.next_chunk();
+            tokio::pin!(next);
+            started(next.as_mut());
+            assert!(matches!(step(&port, DOCUMENT, true, Some(id), Some(unit(index - 1))).await, HostExchange::More));
+            let script = port.call(HostCall::Script { mode: Text::from_str("editoutput", &budget).unwrap(),
+                text: Text::from_str("partial", &budget).unwrap() }, &cancel, &budget);
+            tokio::pin!(script);
+            started(script.as_mut());
+            assert!(matches!(timeout(TEST_DEADLINE, observer).await.unwrap().unwrap(), HostExchange::Idle));
+            let HostExchange::Call { id: nested, .. } = step(&port, DOCUMENT, false, Some(id), None).await else { panic!("nested editoutput"); };
+            observer = Box::pin(port.exchange(DOCUMENT, false, Some(nested), None, PARK));
+            started(observer.as_mut());
+            let response = part(nested, 0, true, r#"{"ok":true}"#);
+            assert!(matches!(step(&port, DOCUMENT, false, Some(id), Some(response)).await, HostExchange::Idle));
+            assert!(matches!(script.await, HostAnswer::Unchanged));
+            assert!(matches!(step(&port, DOCUMENT, true, Some(id), Some(unit(index))).await, HostExchange::Idle));
+            assert!(matches!(next.await, Ok((Value::Text(_), true))));
+        }
+        assert!(matches!(step(&port, RELOAD, true, None, None).await, HostExchange::Idle));
+        assert!(matches!(reply.next_chunk().await, Err(HostAnswer::Lost)));
     }
 
     #[tokio::test]

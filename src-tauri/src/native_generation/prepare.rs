@@ -177,11 +177,13 @@ fn admit_response_prompts(snapshot: &PreparationSnapshot, db: &Value, issued_pre
 // runner yet. The machine refuses the inputs it does not prepare. Returns the `editprocess` scripts the send runs.
 fn admit<'a>(snapshot: &'a PreparationSnapshot, db: &'a Value, allow_nullish_ids: bool) -> Result<(Vec<&'a Value>, bool), PreparationError> {
     let chara = &snapshot.history.character;
-    let profile = Profile::select(&snapshot.preset, &snapshot.root)?;
+    let profile = Profile::select_for(&snapshot.preset, &snapshot.root, snapshot.host.as_ref())?;
     if snapshot.mode.is_continue() && profile != Profile::Ollama && !super::send_mode::compatible_continue(snapshot) {
         return Err(unsupported("sendMode.continue"));
     }
-    let streaming = profile.check_streaming(snapshot.mode, &snapshot.root, snapshot.requested_streaming())?;
+    // A plugin can return either form regardless of useStreaming. Reserve checkpoint support and
+    // screen the stricter streamed paths. The actual reply selects the sink at dispatch.
+    let streaming = profile.check_streaming(snapshot.mode, &snapshot.root, snapshot.requested_streaming())? || profile == Profile::Plugin;
     let live_display = streaming && !snapshot.streaming_display_deferred()
         && !snapshot.host.as_ref().is_some_and(|host| host.display_recovery);
     profile.admit(snapshot, db)?;
@@ -196,7 +198,7 @@ fn admit<'a>(snapshot: &'a PreparationSnapshot, db: &'a Value, allow_nullish_ids
     super::memory::eligibility(snapshot, db)?;
     admit_view_screen(chara)?;
     admit_response_prompts(snapshot, db, &snapshot.preset, streaming)?;
-    if truth(&db["enableCustomFlags"]) { return Err(unsupported("customFlags")); }
+    if profile != Profile::Plugin && truth(&db["enableCustomFlags"]) { return Err(unsupported("customFlags")); }
     let responses = snapshot.preset["aiModel"].as_str().is_some_and(|id| profile::uses_responses(id, &snapshot.preset, &snapshot.root));
     if responses { super::tool_entries::admit_model_tools(db)?; }
     if profile.is_ollama() && !responses && truth(&db["applyAdditionalParamsToAll"])
@@ -587,7 +589,7 @@ fn admit_output_scripts(snapshot: &PreparationSnapshot, db: &Value, evaluation: 
 // page answers, and the record fields it can write.
 fn admit_stored(snapshot: &PreparationSnapshot, db: &Value, scripts: &[&Value], evaluation: &Evaluation, budget: &Budget)
     -> Result<(bool, bool, Vec<&'static str>), PreparationError> {
-    profile::route_counter(&snapshot.preset["aiModel"], &snapshot.root, budget)?;
+    profile::snapshot_counter(snapshot, budget)?;
     let check = || -> Result<(bool, bool, Vec<&'static str>), StageError> {
         let (input, modules) = (&evaluation.input, &evaluation.modules);
         super::lore::admit(input, modules, &snapshot.history.messages, &snapshot.history.character, budget)?;
@@ -796,21 +798,25 @@ impl RawMachineCompletion {
 /// The `ChatTokenizer` of the send with what its `tokenizeMultiModal` reads: whether the main model (`db.aiModel`,
 /// with the custom flags when they are on) takes image input, and whether `gptVisionQuality` is `'low'`, which is also
 /// the load default of a missing or null field.
-fn chat_accounting(settings: &Settings<'_>, budget: &Budget) -> Result<risunest_tokenizer::counter::ChatAccounting, StageError> {
+fn chat_accounting(settings: &Settings<'_>, host: Option<&HostCapture>, budget: &Budget) -> Result<risunest_tokenizer::counter::ChatAccounting, StageError> {
     let MessageAccounting { additional_tokens, use_name } = message_accounting(settings, budget)?;
     let model = match settings.text("aiModel", budget)? { Some(model) => model, None => Text::from_str("gemini-3-flash-preview", budget)? };
-    let source = profile::ProviderSource::new(settings, &["enableCustomFlags", "customFlags", "customModels"], budget)?;
-    let model = risunest_providers::catalog::describe(&model, &source, budget).map_err(|error| match error {
-        risunest_providers::openai_compatible::BuildError::Budget(error) => StageError::from(error),
-        _ => StageError::Unsupported(Cow::Borrowed("model")),
-    })?;
+    let flags = if let Some(meta) = host.and_then(HostCapture::provider).and_then(|p| p.model_for(model.as_unicode()?)) {
+        super::cbs::PluginProvider::flags(meta)
+    } else {
+        let source = profile::ProviderSource::new(settings, &["enableCustomFlags", "customFlags", "customModels"], budget)?;
+        risunest_providers::catalog::describe(&model, &source, budget).map_err(|error| match error {
+            risunest_providers::openai_compatible::BuildError::Budget(error) => StageError::from(error),
+            _ => StageError::Unsupported(Cow::Borrowed("model")),
+        })?.flags
+    };
     let low_vision_quality = match settings.get("gptVisionQuality", budget)? {
         None | Some(Ir::Null) => true,
         Some(Ir::Text(quality)) => quality.equals_ascii(b"low"),
         Some(_) => false,
     };
     Ok(risunest_tokenizer::counter::ChatAccounting { additional_tokens, use_name, low_vision_quality,
-        inlay_images: model.flags.contains(&risunest_ir::provider::LlmFlag::HasImageInput) })
+        inlay_images: flags.contains(&risunest_ir::provider::LlmFlag::HasImageInput) })
 }
 
 #[cfg(test)]
@@ -820,7 +826,7 @@ fn the_multimodal_term_reads_the_main_model_flags_and_the_vision_quality() {
     let read = |root: Value, preset: Value| {
         let (root, preset) = (ir_value(&root, 0, &budget).unwrap(), ir_value(&preset, 0, &budget).unwrap());
         let settings = Settings::derive(Root::new(&root).unwrap(), Some(Preset::new(&preset).unwrap()), &budget).unwrap();
-        chat_accounting(&settings, &budget).map(|read| (read.additional_tokens, read.use_name, read.inlay_images, read.low_vision_quality))
+        chat_accounting(&settings, None, &budget).map(|read| (read.additional_tokens, read.use_name, read.inlay_images, read.low_vision_quality))
     };
     let model = |id: &str| json!({"aiModel": id});
     // A missing or null quality reads as the load default `'low'`; any other value, text or not, is not low.
@@ -836,8 +842,10 @@ fn the_multimodal_term_reads_the_main_model_flags_and_the_vision_quality() {
     assert_eq!(read(json!({}), flags("openrouter", true, json!([6, 8]))), Ok((3, true, false, true)));
     assert_eq!(read(json!({}), flags("reverse_proxy", false, json!([0]))), Ok((3, true, false, true)));
     assert_eq!(read(json!({}), flags("openrouter", false, json!([]))), Ok((3, true, true, true)));
+    assert_eq!(read(json!({}), model("custom")), Ok((3, true, false, true)));
+    assert_eq!(read(json!({}), flags("custom", true, json!([0]))), Ok((3, true, true, true)));
     // A model the catalog does not hold cannot say whether it takes images, so the send does not run.
-    assert_eq!(read(json!({}), model("custom")), Err(StageError::Unsupported(Cow::Borrowed("model"))));
+    assert_eq!(read(json!({}), model("pluginmodel:::missing")), Err(StageError::Unsupported(Cow::Borrowed("model"))));
 }
 
 // `tokenizeGoogleCloud` asks the count API for the texts only; TS adds each `tokenizeMultiModal` term after the text
@@ -876,10 +884,10 @@ fn build_machine(snapshot: &PreparationSnapshot, db: &Value, scripts: &[&Value],
             PreparationError::Unsupported(name) => StageError::Unsupported(Cow::Owned(name)),
             _ => invalid("provider-profile"),
         };
-        let counter = profile::route_counter(&snapshot.preset["aiModel"], &snapshot.root, budget).map_err(to_stage)?;
-        let google = profile::google_count(&snapshot.preset["aiModel"], db, budget).map_err(to_stage)?.map(Arc::new);
+        let counter = profile::snapshot_counter(snapshot, budget).map_err(to_stage)?;
+        let google = profile::google_count(snapshot, db, budget).map_err(to_stage)?.map(Arc::new);
         let preset = input.preset.as_ref().map(Preset::new).transpose()?;
-        let accounting = chat_accounting(&Settings::derive(Root::new(&input.root)?, preset, budget)?, budget)?;
+        let accounting = chat_accounting(&Settings::derive(Root::new(&input.root)?, preset, budget)?, snapshot.host.as_ref(), budget)?;
         let capture = super::lore::capture(&input, &modules, &snapshot.history.messages, &snapshot.history.character, budget)?;
         let trigger = super::triggers::input(&input, &modules, budget)?;
         let trigger_counts = super::triggers::reaches_counts(&trigger, budget)?;
@@ -1017,7 +1025,7 @@ fn prepared_turn(output: PromptOutput, variables: &PreparedVariablePlan, names: 
 {
     let (messages, before_request, buffered_messages) = match profile {
         Profile::OpenAiCompatible | Profile::Anthropic | Profile::Gemini | Profile::Mistral | Profile::TextTemplate(_)
-            | Profile::NovelAi | Profile::LegacyInstruct | Profile::Echo | Profile::Cohere => (Vec::new(), None, Some(output.messages)),
+            | Profile::NovelAi | Profile::LegacyInstruct | Profile::Echo | Profile::Cohere | Profile::Plugin => (Vec::new(), None, Some(output.messages)),
         Profile::Ollama | Profile::OllamaCloud if before_request => (Vec::new(), Some(output.messages), None),
         Profile::Ollama | Profile::OllamaCloud => (lower_messages(&output.messages, unescape), None, Some(output.messages)),
     };
@@ -1045,7 +1053,7 @@ pub(crate) fn admit_ollama(snapshot: &PreparationSnapshot) -> Result<Admission, 
     super::tool_entries::admit(snapshot, &evaluation.modules, &budget)?;
     admit_module_start(snapshot, &evaluation, streaming)?;
     super::lua_admission::require_thread(&snapshot.history.character, !evaluation.module_lua.as_slice().is_empty())?;
-    Profile::select(&snapshot.preset, &snapshot.root)?.capture_provider(snapshot)?;
+    Profile::select_for(&snapshot.preset, &snapshot.root, snapshot.host.as_ref())?.capture_provider(snapshot)?;
     names(snapshot, &db, &budget)?;
     admit_output_scripts(snapshot, &db, &evaluation, &budget, streaming)?;
     let image = super::lua_admission::needs_image(&snapshot.history.character, evaluation.module_lua.as_slice(),
@@ -1142,7 +1150,7 @@ fn finish_preparation(snapshot: &PreparationSnapshot, machine: Machine, names: N
             conversion?;
             qualify_continue_edits(snapshot, variables)?;
             let before_request = snapshot.host.as_ref().is_some_and(HostCapture::has_before_request);
-            let profile = Profile::select(&snapshot.preset, &snapshot.root)?.transport(&snapshot.root);
+            let profile = Profile::select_for(&snapshot.preset, &snapshot.root, snapshot.host.as_ref())?.transport(&snapshot.root);
             let stop_strings = local_stop_strings(snapshot, profile, machine.text, budget)?;
             let mut turn = prepared_turn(output, variables, names, profile, before_request)?;
             turn.stop_strings = stop_strings;

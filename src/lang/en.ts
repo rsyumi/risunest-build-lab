@@ -2501,6 +2501,7 @@ export const languageEnglish = {
         plugins: {
             generationPromptResult: 'The prompt returned by a plugin could not be used.',
             generationTextResult: 'The text returned by a plugin could not be used.',
+            generationTooLarge: 'The plugin data exceeds the size limit.',
             generationFailure: 'The message could not be sent because of a plugin error.',
             unsupportedApiVersionInstall:
                 'Plugin API {version} is not supported. Install a version updated to API 3.0.',

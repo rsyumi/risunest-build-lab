@@ -107,7 +107,8 @@ fn local_mini_lm(snapshot: &PreparationSnapshot, db: &Value, policy: LocalEmbedd
 
 fn full_history_local_embedding(snapshot: &PreparationSnapshot, db: &Value) -> bool {
     snapshot.mode.is_ordinary() && snapshot.history.window.is_none()
-        && !snapshot.requested_streaming()
+        // A plugin may stream even with useStreaming off. Screen that possibility before reservation.
+        && !snapshot.requested_streaming() && snapshot.host.as_ref().and_then(HostCapture::provider).is_none()
         && local_mini_lm(snapshot, db, LocalEmbedding::FinishOnStop)
 }
 

@@ -108,6 +108,7 @@ fn body(provider: CompatibleProvider, mut messages: Vec<PromptMessage>, before_r
         CompatibleProvider::LegacyInstruct(config) => config.preview(budget)?,
         CompatibleProvider::Echo(_) => unreachable!("an Echo preview has no request body"),
         CompatibleProvider::Cohere(config) => config.preview(messages, budget)?,
+        CompatibleProvider::Plugin(_) => return Ok(r#"{"error":"Plugin is not supported in preview mode"}"#.to_owned()),
     };
     text.as_unicode().map(str::to_owned).ok_or(Failure::Type { stage: Stage::Request, operation: "serialize-request" })
 }

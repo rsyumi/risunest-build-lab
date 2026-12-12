@@ -4,6 +4,7 @@ import { Buffer } from 'buffer'
 import { language } from 'src/lang'
 import { alertConfirm, alertError, alertInput, alertNormal, alertSelect } from '../alert'
 import { capturePluginParticipation, pluginV2 } from '../plugins/plugins.svelte'
+import { getDatabase } from '../storage/database.svelte'
 import { bodyIntercepterStore, loadedStore } from '../stores.svelte'
 import {
     isUnknownNativeGenerationTicket, nativeGenerationCancel, nativeGenerationHostExchange, NATIVE_GENERATION_STATUS_WAIT_CAP_MS,
@@ -62,7 +63,7 @@ function encodeAnswer(id: NativeGenerationDecimal, json: string): NativeHostAnsw
         }
         if (parts.at(-1)?.last) return parts
     }
-    return [{ id, index: 0, last: true, text: failureAnswer(language.risuNest.plugins.generationFailure) }]
+    return [{ id, index: 0, last: true, text: failureAnswer(language.risuNest.plugins.generationTooLarge) }]
 }
 
 function waitWhileLive<T>(operation: Promise<T>, signal: AbortSignal): Promise<T> {
@@ -215,7 +216,94 @@ async function runImage(call: Extract<NativeHostCall, { kind: 'image' }>, signal
     }
 }
 
-function runPluginCall(call: NativeHostCall, signal: AbortSignal): Promise<string> {
+type ProviderCall = Extract<NativeHostCall, { kind: 'provider' }>
+type ProviderUnit = { kind: 'open' | 'end' } | { kind: 'success' | 'fail' | 'delta' | 'error'; value: string }
+
+async function* providerAnswers(call: ProviderCall, signal: AbortSignal): AsyncGenerator<ProviderUnit> {
+    const provider = pluginV2.providers.get(call.name)
+    if (!provider || call.argument === null) {
+        yield { kind: 'fail', value: language.pluginProviderNotFound }
+        return
+    }
+    let reader: ReadableStreamDefaultReader<string>
+    try {
+        const result = await provider(call.argument, signal)
+        if (signal.aborted) {
+            if (result?.content instanceof ReadableStream) void result.content.cancel(signal.reason).catch(() => {})
+            return
+        }
+        if (!result) {
+            yield { kind: 'fail', value: language.errors.unknownModel }
+            return
+        }
+        const { content } = result
+        if (!result.success) {
+            const value = content instanceof ReadableStream
+                ? await new Response(content.pipeThrough(new TransformStream(), { signal })).text() : content
+            yield { kind: 'fail', value }
+            return
+        }
+        if (!(content instanceof ReadableStream)) {
+            yield { kind: 'success', value: content ?? '' }
+            return
+        }
+        reader = content.getReader()
+    } catch (error) {
+        signal.throwIfAborted()
+        let cause: string
+        try { cause = JSON.stringify(error) }
+        catch { cause = '{}' }
+        const message = `Plugin Error from ${getDatabase().currentPluginProvider}: ${cause}`
+        yield { kind: 'fail', value: message.slice(0, safeEnd(message, 0, DIAGNOSTIC_UNITS)) }
+        return
+    }
+
+    const cancel = () => { void reader.cancel(signal.reason).catch(() => {}) }
+    signal.addEventListener('abort', cancel, { once: true })
+    let done = false
+    try {
+        yield { kind: 'open' }
+        while (!signal.aborted) {
+            const next = await reader.read()
+            if (next.done) {
+                done = true
+                yield { kind: 'end' }
+                return
+            }
+            yield { kind: 'delta', value: String(next.value) }
+        }
+    } catch (error) {
+        signal.throwIfAborted()
+        yield { kind: 'error', value: error instanceof Error ? error.message : String(error) }
+    } finally {
+        signal.removeEventListener('abort', cancel)
+        if (!done && !signal.aborted) cancel()
+        reader.releaseLock()
+    }
+}
+
+type Exchange = (serve: boolean, answer?: NativeHostAnswerPart, waitMs?: number, heldId?: NativeGenerationDecimal) => Promise<NativeHostExchange>
+
+async function serveProvider(id: NativeGenerationDecimal, call: ProviderCall, signal: AbortSignal, exchange: Exchange): Promise<NativeHostExchange> {
+    let index = 0
+    for await (const unit of providerAnswers(call, signal)) {
+        const chunk = unit.kind === 'open' || unit.kind === 'delta'
+        const parts = encodeAnswer(id, replacerAnswer(unit))
+        for (const part of parts) {
+            const answer = { ...part, index: index++, ...(chunk && { chunk: true as const }) }
+            for (;;) {
+                const reply = await exchange(true, answer)
+                if (reply.state === 'closed' || reply.state === 'cancelled' || (!chunk && part.last)) return reply
+                if (reply.state === 'more') break
+                if (!chunk || !part.last || reply.state !== 'idle') throw new Error('Native plugin host did not acknowledge a provider answer part')
+            }
+        }
+    }
+    signal.throwIfAborted()
+    throw new Error('Native plugin provider finished without a reply')
+}
+
+function runPluginCall(call: Exclude<NativeHostCall, ProviderCall>, signal: AbortSignal): Promise<string> {
     if (call.kind === 'embed') throw new Error('Unexpected embedding on the native plugin host')
     if (call.kind === 'script') return runScripts(call, signal)
     if (call.kind === 'bodyIntercepter') return runBodyIntercepters(call.label, call.body, signal)
@@ -288,20 +376,41 @@ async function pumpHost(send: HostSend, controller: AbortController, preparation
     let holding: NativeGenerationDecimal | undefined
     let watching = false
     let watchFailure: { error: unknown } | undefined
-    const exchange = (serve: boolean, answer?: NativeHostAnswerPart) => {
-        const request = { consumer: documentConsumer(), serve, holding, answer, waitMs: NATIVE_GENERATION_STATUS_WAIT_CAP_MS }
+    const exchange: Exchange = (serve, answer, waitMs = NATIVE_GENERATION_STATUS_WAIT_CAP_MS, heldId = holding) => {
+        const request = { consumer: documentConsumer(), serve, holding: heldId, answer, waitMs }
         return waitWhileLive(retryNativeGenerationRead(() => {
             if (serve) preparation?.assertCurrent()
             return send(request)
         }, signal), signal)
     }
+    let holdingProvider = false
+    let previewId: NativeGenerationDecimal | undefined
+    const watchFailed = (error: unknown) => {
+        if (!signal.aborted && !isUnknownNativeGenerationTicket(error)) watchFailure = { error }
+        controller.abort()
+    }
+    // Keep watching for Stop while a preview runs editoutput, even if the provider has no new delta.
+    const answerPreview = async (providerId: NativeGenerationDecimal, id: NativeGenerationDecimal,
+        call: Extract<NativeHostCall, { kind: 'script' }>) => {
+        const json = await runScripts(call, signal)
+        for (const script of encodeAnswer(id, json)) {
+            const receipt = await exchange(false, script, 0, providerId)
+            if (receipt.state === 'closed' || receipt.state === 'cancelled') return stopHost()
+            if (receipt.state !== (script.last ? 'idle' : 'more')) throw new Error('Invalid stream preview acknowledgement')
+        }
+    }
     const watchCancellation = async () => {
         if (watching) return
         watching = true
         try {
-            // A held callback may never return. This exchange can see cancellation without taking a call.
+            // A held callback may never return. The observer also serves editoutput during a provider stream.
             while (holding && !signal.aborted) {
-                const reply = await exchange(false)
+                const reply = await exchange(false, undefined, undefined, previewId ?? holding)
+                if (reply.state === 'call' && holdingProvider && !previewId && reply.call.kind === 'script' && reply.call.mode === 'editoutput') {
+                    previewId = reply.id
+                    void answerPreview(holding, reply.id, reply.call).catch(watchFailed).finally(() => { previewId = undefined })
+                    continue
+                }
                 if (reply.state === 'closed' || reply.state === 'cancelled') {
                     controller.abort()
                     return
@@ -309,8 +418,7 @@ async function pumpHost(send: HostSend, controller: AbortController, preparation
                 if (reply.state !== 'idle') throw new Error('Invalid native plugin host observation')
             }
         } catch (error) {
-            if (!signal.aborted && !isUnknownNativeGenerationTicket(error)) watchFailure = { error }
-            controller.abort()
+            watchFailed(error)
         } finally {
             watching = false
         }
@@ -325,6 +433,7 @@ async function pumpHost(send: HostSend, controller: AbortController, preparation
                 continue
             }
             holding = reply.id
+            holdingProvider = reply.call.kind === 'provider'
             void watchCancellation()
             preparation?.assertCurrent()
             const preparing = (reply.call.kind === 'script' && reply.call.mode === 'editprocess') || reply.call.kind === 'dialog' || reply.call.kind === 'image'
@@ -334,11 +443,17 @@ async function pumpHost(send: HostSend, controller: AbortController, preparation
             const stops = callStop && !(reply.call.kind === 'embed' && reply.call.finishOnStop) ? callStop : undefined
             if (stops?.aborted) stopHost()
             stops?.addEventListener('abort', stopHost, { once: true })
-            const work = options.inputStopped?.() ? Promise.resolve('{"ok":true}')
-                : preparation ? runEmbeddingCall(reply.call, signal, preparation) : runPluginCall(reply.call, signal)
             let json: string
-            try { json = await waitWhileLive(work, signal) }
-            finally { stops?.removeEventListener('abort', stopHost) }
+            try {
+                if (options.inputStopped?.()) json = '{"ok":true}'
+                else if (preparation) json = await waitWhileLive(runEmbeddingCall(reply.call, signal, preparation), signal)
+                else if (reply.call.kind === 'provider') {
+                    reply = await waitWhileLive(serveProvider(holding, reply.call, signal, exchange), signal)
+                    holdingProvider = false
+                    holding = undefined
+                    continue
+                } else json = await waitWhileLive(runPluginCall(reply.call, signal), signal)
+            } finally { stops?.removeEventListener('abort', stopHost) }
             const parts = encodeAnswer(holding, json)
             for (const part of parts) {
                 reply = await exchange(true, part)

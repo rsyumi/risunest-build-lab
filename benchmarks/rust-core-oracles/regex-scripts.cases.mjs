@@ -311,7 +311,18 @@ const modeScripts = [script('a', 'I', 'editinput'), script('a', 'O', 'editoutput
     script('a', 'D', 'editdisplay'), script('a', 'Q', 'editfoo'), script('a', 'R', '')]
 for (const mode of ['editinput', 'editoutput', 'editprocess']) add(`mode-${mode}`, modeScripts, run('aba', mode))
 add('mode-editdisplay-capture', modeScripts, run('aba', 'editdisplay'), { capture: true })
-add('mode-editdisplay-live', modeScripts, run('aba', 'editdisplay', { unsupported: 'editdisplay-live' }))
+add('mode-editdisplay-live', modeScripts, run('aba', 'editdisplay'))
+const displayRun = run('row', 'editdisplay', {
+    chatIndex: 3, lua: { value: 'from lua' }, hooks: [{ null: true }, { value: 'hook secret' }, { undefined: true }],
+})
+add('display-live-chain', [
+    script('hook', '@@emo happy', 'editdisplay'), script(' secret', '@@inject', 'editdisplay'),
+    script('q\\d', '@@repeat_back end', 'editdisplay'), script('hook', 'shown', 'editdisplay'),
+], [displayRun, displayRun], { lua: true, hooks: { editdisplay: 3 }, emotions, chat: talk })
+add('display-hook-throws', modeScripts, run('aba', 'editdisplay', { hooks: [{ throw: 'display hook failed' }] }),
+    { hooks: { editdisplay: 2 } })
+add('display-capture-skips-hosts', modeScripts, run('aba', 'editdisplay', { lua: { value: 'ignored' }, hooks: [{ value: 'ignored' }] }),
+    { capture: true, lua: true, hooks: { editdisplay: 1 } })
 add('mode-all-capture', modeScripts, ['editinput', 'editoutput', 'editprocess', 'editdisplay'].map((mode) => run('aba', mode)), { capture: true })
 add('mode-role-capture', [script('a', 'b', 'editdisplay')], run('aa', 'editdisplay', { role: 'user', chatIndex: 3 }), { capture: true })
 add('mode-no-scripts', [], [run('abc'), run('abc', 'editinput')])

@@ -1,12 +1,14 @@
 use super::*;
 use crate::persistent_store::generation::preparation_tests::stored;
 use crate::render_display_cbs::{read_display_records, DisplayTarget};
+use risunest_ir::chat::MessageRole;
 use risunest_ir::json::parse_json;
 use risunest_ir::rng::Tape;
+use risunest_ir::stage::{LuaMode, LuaReply, LuaTrigger, MessageEdit, PluginHookKind};
 use serde_json::{json, Value as Json};
 use sha2::{Digest, Sha256};
 use std::sync::atomic::AtomicBool;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 const CASES: &[u8] = include_bytes!("../../tests/fixtures/rust-core/render/display-regex.cases.json");
 const EXPECTED: &[u8] = include_bytes!("../../tests/fixtures/rust-core/render/display-regex.expected.json");
@@ -89,6 +91,10 @@ fn replay(file: &Json, case: &Json, expected: &Json, base: &DisplayHost) -> Vec<
     };
     let host: DisplayHost = expected.get("host").map_or_else(|| base.clone(), |host| serde_json::from_value(host.clone()).unwrap());
     let random = case.get("random").and_then(Json::as_array).map_or_else(Vec::new, |values| values.iter().map(|value| value.as_f64().unwrap()).collect());
+    if expected["kind"] == "complete" {
+        return replay_live(file, case, expected, records, &host, Tape::new(random), &budget)
+            .err().into_iter().collect();
+    }
     let mut scripts = match DisplayScripts::new(&records, &host, &scripts_host(case), Tape::new(random), &budget) {
         Ok(scripts) => scripts,
         Err(error) => return vec![format!("scripts: {error:?}")],
@@ -110,14 +116,6 @@ fn replay(file: &Json, case: &Json, expected: &Json, base: &DisplayHost) -> Vec<
     };
     let text = Text::from_str(case["text"].as_str().unwrap(), &budget).unwrap();
     let result = scripts.run(row, &text, &budget);
-    if expected["kind"] == "complete" {
-        match result {
-            Err(StageError::Unsupported(name)) if name == LIVE => {}
-            Err(error) => found.push(format!("expected the decline {LIVE}, got {error:?}")),
-            Ok(_) => found.push(format!("expected the decline {LIVE}, got a result")),
-        }
-        return found;
-    }
     if expected["projection"]["chatID"].as_i64() != Some(index) { found.push(format!("chatID {} != {index}", expected["projection"]["chatID"])); }
     if let Some(decline) = case.get("rustDecline").and_then(Json::as_str) {
         match result {
@@ -145,8 +143,106 @@ fn replay(file: &Json, case: &Json, expected: &Json, base: &DisplayHost) -> Vec<
     found
 }
 
-/// Every case the TS display regex oracle recorded: the text, the `@@emo` matches and the draws of each bounded
-/// projection, the dependencies the static check finds, and the decline of each row TS renders through the live branch.
+#[derive(Clone)]
+struct SharedTape(Arc<Mutex<Tape>>);
+
+impl Rng for SharedTape {
+    fn random(&mut self) -> Result<f64, risunest_ir::Error> { self.0.lock().unwrap().random() }
+}
+
+fn lua_effects(lua: &Json, budget: &Budget) -> Vec<Effect> {
+    let mut effects = Vec::new();
+    if let Some(write) = lua.get("setChat") {
+        effects.push(Effect::Message(MessageEdit::SetData {
+            index: write[0].as_f64().unwrap(), data: parse_json(&write[1].to_string(), budget).unwrap(),
+        }));
+    }
+    if let Some(data) = lua.get("append") {
+        effects.push(Effect::Message(MessageEdit::Append { role: MessageRole::Char, data: parse_json(&data.to_string(), budget).unwrap(),
+            chat_id: Text::from_str("added", budget).unwrap() }));
+    }
+    if let Some(write) = lua.get("setVar") {
+        effects.push(Effect::ChatVariable {
+            name: Text::from_str(write[0].as_str().unwrap(), budget).unwrap(), value: parse_json(&write[1].to_string(), budget).unwrap(),
+        });
+    }
+    effects
+}
+
+// Check requests against the actual input seen by each callback. Only its reply and Lua writes come from the tape.
+fn replay_live(file: &Json, case: &Json, expected: &Json, records: DisplayRecords, host: &DisplayHost, tape: Tape, budget: &Budget)
+    -> Result<(), String> {
+    let id = case["id"].as_str().unwrap();
+    let previous_id = case["previousTriggerId"].as_str().map(|id| Text::from_str(id, budget).unwrap());
+    let mut scripts = LiveDisplayScripts::new(records, host, &scripts_host(case), previous_id, SharedTape(Arc::new(Mutex::new(tape))), budget)
+        .map_err(|error| format!("scripts: {error:?}"))?;
+    assert_eq!(json!(scripts.live_dependencies()), expected["dependencies"], "{id}");
+    let index = case["index"].as_i64().unwrap();
+    let row = usize::try_from(index).map_or(DisplayScriptRow::Greeting, DisplayScriptRow::Stored);
+    let text = Text::from_str(case["text"].as_str().unwrap(), budget).unwrap();
+    let chat = &database(file, case)["characters"][0]["chats"][0];
+    let mut published = parse_json(&chat.to_string(), budget).unwrap();
+    let mut emotions = Vec::new();
+    let runs = expected["runs"].as_array().unwrap();
+    assert_eq!(runs.len(), if case["repeat"] == true { 2 } else { 1 }, "{id}");
+    for run in runs {
+        let mut calls = run["calls"].as_array().unwrap().iter();
+        let mut plugin = 0;
+        let mut step = scripts.start(row, &text, budget);
+        let output = loop {
+            let request = match step {
+                Ok(Step::Done(output)) => break Some(output),
+                Err(StageError::Host(message)) if run.get("error").is_some() => {
+                    assert_eq!(String::from_utf16_lossy(&message), run["error"], "{id}");
+                    break None;
+                }
+                Ok(Step::NeedsHost(request)) => request,
+                Err(error) => return Err(format!("live pass: {error:?}")),
+            };
+            let call = calls.next().ok_or_else(|| format!("unexpected host request {request:?}"))?;
+            let value = || Value::Text(Text::from_str(call["reply"].as_str().unwrap(), budget).unwrap());
+            let (kind, at, data, reply) = match request {
+                HostRequest::Lua { trigger: LuaTrigger::Edit { index: Some(index) }, mode: LuaMode::Script(ScriptMode::EditDisplay),
+                    payload: Value::Text(data), .. } => ("lua", index, data,
+                    HostReply::Lua(LuaReply { value: value(), effects: lua_effects(&case["lua"], budget), stop_sending: false })),
+                HostRequest::PluginHook { kind: PluginHookKind::Script(ScriptMode::EditDisplay), payload: Value::Text(data) } => {
+                    plugin += 1;
+                    let reply = match call["error"].as_str() {
+                        Some(error) => HostReply::Failed { message: Text::from_str(error, budget).unwrap() },
+                        None => HostReply::Value(value()),
+                    };
+                    ("plugin", plugin - 1, data, reply)
+                }
+                other => return Err(format!("unexpected host request {other:?}")),
+            };
+            assert_eq!((kind, at, string(&data)), (call["kind"].as_str().unwrap(), call["index"].as_i64().unwrap(),
+                call["data"].as_str().unwrap().to_owned()), "{id}");
+            if let HostReply::Lua(lua) = &reply {
+                for effect in &lua.effects { apply_conversation_effect(&mut published, effect, budget).unwrap(); }
+            }
+            step = scripts.resume(reply, budget);
+        };
+        assert_eq!(calls.len(), 0, "{id}");
+        if let Some(output) = output {
+            assert_eq!(string(&output.text), run["data"], "{id}");
+            assert_eq!(json!(!output.emotions.is_empty()), run["emoChanged"], "{id}");
+            emotions.extend(output.emotions.iter().map(|(name, image)| [string(name), string(image)]));
+            for effect in &output.effects { apply_conversation_effect(&mut published, effect, budget).unwrap(); }
+        }
+        assert_eq!(json!(&emotions[emotions.len().saturating_sub(5)..]), run["emotions"], "{id}");
+        let json = risunest_ir::json::stringify(&published, budget).unwrap().unwrap();
+        let current: Json = serde_json::from_str(&string(&json)).unwrap();
+        let messages: Vec<_> = current["message"].as_array().unwrap().iter().map(|row| &row["data"]).collect();
+        assert_eq!(json!(messages), run["messages"], "{id}");
+        assert_eq!(current["scriptstate"]["$mood"], run["mood"], "{id}");
+        assert_eq!(case["previousTriggerId"], run["triggerId"], "{id}");
+    }
+    let draws = scripts.cbs().rng().0.lock().unwrap().consumed();
+    assert_eq!(json!(draws), expected["draws"], "{id}");
+    Ok(())
+}
+
+/// The same stored records drive the bounded, detached and live passes as the real processScriptFull oracle.
 #[test]
 fn display_regex_replays_the_typescript_display() {
     on_stack(|| {
@@ -168,7 +264,7 @@ fn display_regex_replays_the_typescript_display() {
             mismatches.extend(replay(&file, case, result, &base).into_iter().map(|line| format!("{}: {line}", case["id"])));
         }
         assert!(mismatches.is_empty(), "{} of {} cases differ:\n{}", mismatches.len(), cases.len(), mismatches.join("\n"));
-        assert_eq!((bounded, transient, live), (72, 28, 11));
+        assert_eq!((bounded, transient, live), (72, 28, 26));
     });
 }
 

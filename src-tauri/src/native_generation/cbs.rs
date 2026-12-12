@@ -104,12 +104,17 @@ impl HostCapture {
     pub(super) fn hanurai_context_limit_error(&self) -> Option<&str> { self.hanurai_context_limit_error.as_deref() }
     pub(super) fn http_error_prefix(&self) -> Option<&str> { self.http_error_prefix.as_deref() }
 
+    pub(super) fn provider(&self) -> Option<&PluginProvider> {
+        self.plugins.as_ref()?.provider.as_ref()
+    }
+
     pub(super) fn has_before_request(&self) -> bool {
         self.plugins.as_ref().is_some_and(|report| report.settled && report.replacer_before_request != 0)
     }
 
     pub(super) fn has_after_request(&self, streaming: bool) -> bool {
-        !streaming && self.plugins.as_ref().is_some_and(|report| report.settled && report.replacer_after_request != 0)
+        (!streaming || self.provider().is_some())
+            && self.plugins.as_ref().is_some_and(|report| report.settled && report.replacer_after_request != 0)
     }
 
     pub(super) fn has_edit_process(&self) -> bool {
@@ -118,7 +123,7 @@ impl HostCapture {
 
     pub(super) fn needs_exchange(&self, streaming: bool) -> bool {
         self.has_before_request() || self.has_after_request(streaming) || self.has_edit_process() || self.has_edit_output()
-            || self.has_body_intercepters()
+            || self.has_body_intercepters() || self.provider().is_some()
     }
 
     /// `editoutput` handlers the reply runs: once on a buffered reply, and on a stream for each processed snapshot.
@@ -148,6 +153,33 @@ pub(crate) struct PluginCapture {
     /// The `plugin:` MCP ids registered in the page, in the form the store keeps text.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) mcp_ids: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) provider: Option<PluginProvider>,
+}
+
+/// Only the provider selected by the effective preset. A legacy `custom` model has no V3 descriptor.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct PluginProvider {
+    pub name: String,
+    pub registered: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tokenizer: Option<String>,
+    #[serde(default)]
+    pub tokenizer_function: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<serde_json::Value>,
+}
+
+impl PluginProvider {
+    pub(super) fn model_for(&self, id: &str) -> Option<&serde_json::Value> {
+        self.model.as_ref().filter(|model| self.registered && id.strip_prefix("pluginmodel:::") == Some(self.name.as_str())
+            && model["id"] == id)
+    }
+
+    pub(super) fn flags(model: &serde_json::Value) -> Vec<risunest_ir::provider::LlmFlag> {
+        super::inputs::array(&model["flags"]).iter().filter_map(|flag| flag.as_f64().and_then(risunest_providers::catalog::flag_of)).collect()
+    }
 }
 
 /// The offsets `Date`'s local getters add: each `[start, offset]` holds from its start until the next one, in
@@ -182,7 +214,7 @@ fn snapshot(input: &PromptInput, budget: &Budget, host: Option<&HostCapture>) ->
 fn snapshot_declining(input: &PromptInput, budget: &Budget, host: Option<&HostCapture>, host_state: &[&'static str])
     -> Result<Snapshot, StageError> {
     let crate::cbs_records::Records { user, mut database } =
-        crate::cbs_records::read(input, budget, |settings, model| send_model_info(settings, model, budget))?;
+        crate::cbs_records::read(input, budget, |settings, model| send_model_info(settings, model, host, budget))?;
     database.model_metadata_only = true;
     database.local_time = host.and_then(HostCapture::time_zone).map(|zone| LocalTime { zone, ..LocalTime::default() });
     let declined = host_state.iter().chain(&UNPROVEN).copied().chain(database.model_info.is_none().then_some("metadata")).collect();
@@ -190,9 +222,13 @@ fn snapshot_declining(input: &PromptInput, budget: &Budget, host: Option<&HostCa
 }
 
 /// `getModelInfo(db.aiModel)` for the models whose record the route builds, from the stored `aiModel`.
-fn send_model_info(settings: &Settings<'_>, model_value: Option<&Value>, budget: &Budget) -> Result<Option<Value>, StageError> {
+fn send_model_info(settings: &Settings<'_>, model_value: Option<&Value>, host: Option<&HostCapture>, budget: &Budget)
+    -> Result<Option<Value>, StageError> {
     Ok(match model_value {
-        Some(Value::Text(id)) if id.equals_ascii(b"reverse_proxy") || id.equals_ascii(b"openrouter") || id.equals_ascii(b"nanogpt")
+        Some(Value::Text(id)) if id.as_unicode().is_some_and(|id| id.starts_with("pluginmodel:::")) =>
+            host.and_then(HostCapture::provider).and_then(|provider| provider.model_for(id.as_unicode()?))
+                .map(|model| super::prepare::ir_value(model, 0, budget)).transpose()?,
+        Some(Value::Text(id)) if id.equals_ascii(b"custom") || id.equals_ascii(b"reverse_proxy") || id.equals_ascii(b"openrouter") || id.equals_ascii(b"nanogpt")
             || id.as_unicode().is_some_and(|id| id.starts_with("xcustom:::") || risunest_providers::catalog::is_direct_anthropic(id)
                 || risunest_providers::catalog::is_bedrock_claude(id)
                 || risunest_providers::catalog::is_direct_openai_chat(id)
@@ -495,6 +531,7 @@ fn buffered_cbs_reads_the_catalog_model_from_the_bound_preset() {
     use serde_json::json;
 
     for (id, expected_name, short_name, format, provider, tokenizer) in [
+        ("custom", "Plugin Legacy", "Plugin Legacy", 12, 4, 0),
         ("reverse_proxy", "Custom API", "Custom API", 0, 4, 0),
         ("claude-sonnet-4-6", "Claude 4.6 Sonnet", "4.6 Sonnet", 2, 1, 6),
         ("gemini-flash-lite-latest", "Gemini Flash Lite Latest", "Gemini Flash Lite Latest", 5, 2, 10),

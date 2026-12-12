@@ -55,6 +55,17 @@ const CUSTOM_PARAMETERS: &[&str] = &["temperature", "top_p", "frequency_penalty"
     "min_p", "top_a", "top_k", "thinking_tokens"];
 
 const ENTRIES: &[Entry] = &[Entry {
+    id: "custom",
+    name: "Plugin Legacy",
+    short_name: None,
+    internal_id: None,
+    tokenizer: 0,
+    provider: Provider::AsIs,
+    format: LlmFormat::Plugin,
+    flags: &[LlmFlag::HasFullSystemPrompt],
+    parameters: CUSTOM_PARAMETERS,
+    key_identifier: None,
+}, Entry {
     id: "reverse_proxy",
     name: "Custom API",
     short_name: None,
@@ -121,6 +132,11 @@ const FLAGS: [LlmFlag; 28] = [
     LlmFlag::ClaudeThinking, LlmFlag::ClaudeAdaptiveThinking, LlmFlag::ClaudeXHighEffort, LlmFlag::DeepSeekThinkingToggle,
     LlmFlag::NoStructuredOutput, LlmFlag::GeminiThinkingNoMinimal, LlmFlag::ClaudeThinkingOnByDefault,
 ];
+
+/// A numeric flag from a stored override or a registered plugin model.
+pub fn flag_of(number: f64) -> Option<LlmFlag> {
+    (number.fract() == 0.0 && (0.0..FLAGS.len() as f64).contains(&number)).then(|| FLAGS[number as usize])
+}
 
 /// `LLMFormat` in TS number order.
 const FORMATS: [LlmFormat; 24] = [
@@ -213,7 +229,7 @@ pub(crate) fn custom_model<'a>(id: &Text, source: &'a dyn Source) -> Option<&'a 
 
 fn flags(items: Option<&Value>) -> Vec<LlmFlag> {
     stored::items(items).iter().filter_map(|item| match item {
-        Value::Number(number) if number.fract() == 0.0 && (0.0..FLAGS.len() as f64).contains(number) => Some(FLAGS[*number as usize]),
+        Value::Number(number) => flag_of(*number),
         _ => None,
     }).collect()
 }

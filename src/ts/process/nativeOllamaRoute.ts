@@ -173,6 +173,7 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
     let serveEditProcess = false
     let serveEditOutput = false
     let servePageCalls = false
+    let serveProvider = false
     let executing: Promise<NativeGenerationStatus> | undefined
     let openRequestPhase: (() => void) | undefined
     let serveBodyIntercepters = false
@@ -281,6 +282,7 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
             }
             ticket = reservation.ticket
             servePageCalls = reservation.pageCalls === true
+            serveProvider = !!host.plugins?.provider
             runtime.assertNativeGenerationPreparationCurrent(token)
             if (!options.isPreparationTargetCurrent()) throw new PersistentMutationFencedError()
             const effectKeys = [
@@ -360,7 +362,7 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
         openRequestPhase?.()
         options.onProgress?.(1)
         runtime.followNativeGenerationStream(status)
-        if (!pluginHost && (serveBeforeRequest || serveBodyIntercepters || (serveAfterRequest && !status.streaming) || serveEditOutput) && !terminal(status) && !signal?.aborted) {
+        if (!pluginHost && (serveProvider || serveBeforeRequest || serveBodyIntercepters || (serveAfterRequest && !status.streaming) || serveEditOutput) && !terminal(status) && !signal?.aborted) {
             const { startNativePluginHost } = await import('./nativePluginHost')
             pluginHost = startNativePluginHost(ticket, signal)
             // A transport error must end the owner's wait as well.

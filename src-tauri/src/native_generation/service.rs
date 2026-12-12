@@ -101,7 +101,7 @@ enum CapturedSettings {
 
 impl CapturedSettings {
     fn capture(snapshot: &PreparationSnapshot) -> Result<Self, PreparationError> {
-        match Profile::select(&snapshot.preset, &snapshot.root)?.capture_provider(snapshot)? {
+        match Profile::select_for(&snapshot.preset, &snapshot.root, snapshot.host.as_ref())?.capture_provider(snapshot)? {
             Some(provider) => Ok(Self::Compatible(provider)),
             None => capture_snapshot_ollama(snapshot).map(Self::Ollama),
         }
@@ -217,10 +217,13 @@ pub(crate) fn history_window_selector(
     };
     let budget = risunest_ir::Budget::new(super::prepare::PREPARATION_LIMITS, Arc::new(AtomicBool::new(false)))
         .map_err(|_| PreparationError::Invalid("history-window-budget".into()))?;
-    let counter = if truth(&db["googleClaudeTokenizing"]) {
+    // Like hasObservableHistoryTokenizer, count older rows locally even when the callback is absent.
+    let plugin_tokenizer = db["aiModel"] == "custom" && snapshot.host.as_ref().and_then(|host| host.provider())
+        .and_then(|provider| provider.tokenizer.as_deref()) == Some("custom");
+    let counter = if truth(&db["googleClaudeTokenizing"]) || plugin_tokenizer {
         crate::native_tokenizer::GenerationCounter::Tiktoken(Encoding::O200kBase)
     } else {
-        super::profile::route_counter(&snapshot.preset["aiModel"], &snapshot.root, &budget)?
+        super::profile::snapshot_counter(snapshot, &budget)?
     };
     let minimum_messages = hypa_v3.map_or(1.0, |settings| settings.query_chat_count.max(1.0));
     Ok(Some((Selector::new(total, token_budget(max_context, multiplier), minimum_messages), counter, hypa_v3)))
@@ -263,8 +266,8 @@ pub(crate) fn history_window_row(
     Ok(())
 }
 
-pub(crate) fn precheck_provider(root: &Value, preset: &Value, mode: SendMode) -> Result<(), GenerationError> {
-    let profile = Profile::select(preset, root)?;
+pub(crate) fn precheck_provider(root: &Value, preset: &Value, mode: SendMode, host: Option<&super::cbs::HostCapture>) -> Result<(), GenerationError> {
+    let profile = Profile::select_for(preset, root, host)?;
     // The character, whose `escapeOutput` turns streaming off, is read after this check, so the streamed Continue
     // refusal waits for the admission.
     let streaming = profile.check_streaming(mode, root, false)?;

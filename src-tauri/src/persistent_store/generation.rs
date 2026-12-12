@@ -1752,14 +1752,14 @@ impl PersistentStore {
         use crate::native_generation::service::{history_window_selector, plan_hypa_v3_window, precheck_provider};
 
         let Some(request) = intent.history_window else {
-            return self.generation_preparation_snapshot_fenced(intent, max_messages, max_bytes, |root, preset| precheck_provider(root, preset, intent.mode))
+            return self.generation_preparation_snapshot_fenced(intent, max_messages, max_bytes, |root, preset| precheck_provider(root, preset, intent.mode, intent.host.as_ref()))
                 .map(|(snapshot, fence)| (snapshot, fence, None));
         };
         if !request.multiplier.is_finite() || request.multiplier < 1.0 {
             return Err(invalid("history-window-multiplier").into());
         }
         self.generation_on_reservation_lease(intent, |store, lease, root, preset| {
-            precheck_provider(&root, &preset, intent.mode)?;
+            precheck_provider(&root, &preset, intent.mode, intent.host.as_ref())?;
             let (mut snapshot, fence) = store.generation_preparation_with_records(intent, lease, HistoryRead::Metadata, max_messages, max_bytes, root, preset)?;
             let total = usize::try_from(fence.count).map_err(|_| invalid("history-gap"))?;
             let Some((mut selector, counter, settings)) = history_window_selector(&snapshot, total, request.multiplier)? else {

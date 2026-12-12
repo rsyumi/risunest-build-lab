@@ -1022,7 +1022,7 @@ fn openrouter_declines_out_of_scope_presets_before_dispatch() {
         let (_directory, mut store, intent) = stored(&card);
         let snapshot = store.generation_preparation_snapshot(&intent).unwrap();
         let refusal = PreparationError::Unsupported(name.into());
-        assert!(matches!(service::precheck_provider(&snapshot.root, &snapshot.preset, intent.mode),
+        assert!(matches!(service::precheck_provider(&snapshot.root, &snapshot.preset, intent.mode, intent.host.as_ref()),
             Err(GenerationError::Preparation(error)) if error == refusal));
         assert_eq!(admitted(&snapshot), Err(refusal.clone()));
         assert!(matches!(service::reserve_ollama(&mut store, &intent), Err(GenerationError::Preparation(error)) if error == refusal));

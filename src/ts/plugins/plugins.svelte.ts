@@ -461,8 +461,8 @@ export const pluginV2 = {
     loaded: false
 }
 const pluginParticipationRegistries = {
-    providers: 'outside-route',
-    providerOptions: 'outside-route',
+    providers: 'reported',
+    providerOptions: 'reported',
     editdisplay: 'reported',
     editoutput: 'reported',
     editprocess: 'reported',
@@ -474,6 +474,23 @@ const pluginParticipationRegistries = {
     loaded: 'outside-route',
 } satisfies Record<keyof typeof pluginV2, 'reported' | 'outside-route'>
 
+function captureProvider(): NativePluginParticipation['provider'] {
+    const db = getDatabase()
+    const custom = db?.aiModel === 'custom'
+    if (!custom && !db?.aiModel?.startsWith('pluginmodel:::')) return
+    const name = custom ? db.currentPluginProvider ?? '' : db.aiModel.slice('pluginmodel:::'.length)
+    const registered = !pluginsOffForThisStart && pluginV2.providers.has(name)
+    const options = registered ? pluginV2.providerOptions.get(name) : undefined
+    const tokenizer: unknown = options?.tokenizer
+    const model = registered && !custom ? customV3ProviderMetaStore.find(model => model.id === db.aiModel) : undefined
+    return {
+        name, registered,
+        ...(tokenizer != null && { tokenizer: typeof tokenizer === 'string' ? tokenizer : tokenizer ? 'none' : '' }),
+        tokenizerFunction: typeof options?.tokenizerFunc === 'function',
+        ...(model && { model: structuredClone(model) }),
+    }
+}
+
 export function capturePluginParticipation(): NativePluginParticipation {
     const count = (registry: {
         [Key in keyof typeof pluginParticipationRegistries]:
@@ -481,6 +498,7 @@ export function capturePluginParticipation(): NativePluginParticipation {
     }[keyof typeof pluginParticipationRegistries]) => pluginsOffForThisStart ? 0 : pluginV2[registry].size
     // Compared with the stored `mcp.url`, so in the form the store keeps text.
     const mcpIds = prepareNativePersistenceValue([...registeredCustomPluginMCPs.keys()], 'plugin MCP ids')
+    const provider = captureProvider()
 
     return {
         settled: pluginsOffForThisStart || (!pluginStartupGate.isWaiting() && activePluginLoads === 0
@@ -493,6 +511,7 @@ export function capturePluginParticipation(): NativePluginParticipation {
         chatOutput: count('chatOutput'),
         bodyIntercepters: pluginsOffForThisStart ? 0 : bodyIntercepterStore.length,
         ...(mcpIds.length ? { mcpIds } : {}),
+        ...(provider && { provider }),
     }
 }
 

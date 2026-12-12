@@ -2,6 +2,8 @@ import { invoke } from '@tauri-apps/api/core'
 import { language } from '../../lang'
 import { isTauri } from '../platform'
 import type { OpenAIChat } from '../process/index.svelte'
+import type { LLMModel } from '../model/types'
+import type { PluginV2ProviderArgument } from '../plugins/plugins.svelte'
 import { NativeGenerationUnknownTicketError, type NativeGenerationPort, type NativeGenerationRouteStatus } from './nativeGenerationPort'
 
 /** An unsigned 64-bit value as decimal text, so it never passes through a JS number. */
@@ -59,9 +61,17 @@ export interface NativePluginParticipation {
     bodyIntercepters: number
     /** The `plugin:` MCP identifiers plugins registered, omitted when there are none. */
     mcpIds?: string[]
+    provider?: {
+        name: string
+        registered: boolean
+        tokenizer?: string
+        tokenizerFunction: boolean
+        model?: LLMModel
+    }
 }
 
 export type NativeHostCall =
+    | { kind: 'provider'; name: string; argument: (PluginV2ProviderArgument & { bias: number[] }) | null }
     | { kind: 'replacerBeforeRequest'; mode: string; messages: OpenAIChat[] }
     | { kind: 'replacerAfterRequest'; mode: string; text: string }
     | { kind: 'embed'; model: 'MiniLM'; texts: string[]; finishOnStop?: true }
@@ -73,6 +83,8 @@ export type NativeHostCall =
     | { kind: 'dialog'; type: 'select'; msg: unknown[]; display?: unknown }
 
 export interface NativeHostAnswerPart {
+    /** A stream unit ends on last, but the provider call remains held for the next unit. */
+    chunk?: true
     id: NativeGenerationDecimal
     index: number
     last: boolean
@@ -338,6 +350,9 @@ const providerErrorCategories: ReadonlySet<NativeGenerationFailureCategory> =
  * does not word return null, so the caller chooses its own text.
  */
 export function nativeGenerationFailureMessage(failure: NativeGenerationFailure): string | null {
+    if (failure.category === 'plugin' && failure.field === 'limit') {
+        return language.risuNest.plugins.generationTooLarge
+    }
     if (failure.category === 'decode' && failure.field === 'unexpected-tool-use') {
         return language.errors.unexpectedToolUse
     }

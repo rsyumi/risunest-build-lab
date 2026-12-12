@@ -2,10 +2,10 @@
 //!
 //! [`Runner`] is `processScriptFullImpl` (`src/ts/process/scripts.ts`) over the scripts in its
 //! [`ScriptRunnerConfig`]. Outside a capture context it first yields the Lua edit listeners (`runLuaEditTrigger`, not
-//! for `editprocess` or a character without `triggerlua`) and then each `pluginV2[mode]` hook in registration order.
+//! for `editprocess` or a character without `triggerlua`), runs the owner's live `editdisplay` trigger and then
+//! yields each `pluginV2[mode]` hook in registration order.
 //! It then parses CBS through the [`TextProcessor`], consults the result cache, and runs the regex execution plan,
-//! reading the conversation from the host for each `@@repeat_back` that runs. A live `editdisplay` run (the display
-//! trigger) and dynamic assets belong to other stages and return `Unsupported`.
+//! reading the conversation from the host for each `@@repeat_back` that runs. Dynamic assets return `Unsupported`.
 //!
 //! The Lua listeners' writes arrive in their reply. The runner feeds each to its processor and returns them first in
 //! [`ScriptOutput::effects`], followed by the CBS writes and the `@@inject` edits in the order the rules make them.
@@ -247,8 +247,11 @@ fn messages_after(length: usize, effect: &Effect) -> Option<usize> {
 /// The source a `@@repeat_back` read returned.
 enum Source { Text(Text), Other, Failed(Vec<u16>) }
 
+type DisplayTrigger<P> = fn(&mut P, &Text, &Budget) -> Result<Option<Text>, StageError>;
+
 pub struct Runner<P> {
     config: ScriptRunnerConfig,
+    display_trigger: Option<DisplayTrigger<P>>,
     processor: P,
     cache: ResultCache,
     patterns: PatternCache,
@@ -262,8 +265,14 @@ pub struct Runner<P> {
 impl<P: TextProcessor> Runner<P> {
     pub fn new(config: ScriptRunnerConfig, processor: P, cache_limits: ResultLimits) -> Self {
         let patterns = PatternCache::new(config.pattern_limits);
-        Self { config, processor, cache: ResultCache::new(cache_limits), patterns, plans: Default::default(), phase: Phase::Idle,
+        Self { config, processor, display_trigger: None, cache: ResultCache::new(cache_limits), patterns, plans: Default::default(), phase: Phase::Idle,
             report: RunReport::default(), served: false }
+    }
+
+    /// Runs the owner's display trigger against the processor's post-Lua view. None keeps the incoming text.
+    pub fn with_display_trigger(mut self, trigger: DisplayTrigger<P>) -> Self {
+        self.display_trigger = Some(trigger);
+        self
     }
 
     pub fn config(&self) -> &ScriptRunnerConfig { &self.config }
@@ -289,7 +298,17 @@ impl<P: TextProcessor> Runner<P> {
         !self.config.capture_context && !(mode == ScriptMode::EditDisplay && self.config.display_recovery)
     }
 
-    fn next_hook(&mut self, pending: Pending, index: usize, budget: &Budget) -> Result<Step<ScriptOutput>, StageError> {
+    fn next_hook(&mut self, mut pending: Pending, index: usize, budget: &Budget) -> Result<Step<ScriptOutput>, StageError> {
+        if pending.mode == ScriptMode::EditDisplay { budget.check()?; }
+        if index == 0 && pending.mode == ScriptMode::EditDisplay && self.live(pending.mode) {
+            if let Some(error) = pending.stale.take() { return Err(after_host(error, self.served)); }
+            if let Some(trigger) = self.display_trigger {
+                if let Some(text) = trigger(&mut self.processor, &pending.data, budget).map_err(|error| after_host(error, self.served))? {
+                    pending.data = text;
+                }
+                budget.check()?;
+            }
+        }
         let count = if self.live(pending.mode) { self.config.plugin_hooks.get(pending.mode) } else { 0 };
         if index < count {
             let payload = Value::Text(pending.data.copy(budget)?);
@@ -332,8 +351,6 @@ impl<P: TextProcessor> Runner<P> {
     }
 
     fn admit(&mut self, mode: ScriptMode, chat_index: i64, budget: &Budget) -> Result<(), StageError> {
-        let live = self.live(mode);
-        if live && mode == ScriptMode::EditDisplay { return Err(unsupported("editdisplay-live")); }
         if (mode == ScriptMode::EditDisplay && self.config.display_recovery) || self.config.scripts.is_empty() { return Ok(()); }
         let assets = mode == ScriptMode::EditOutput || (mode == ScriptMode::EditDisplay && self.config.dynamic_assets_edit_display);
         if self.config.dynamic_assets && assets { return Err(unsupported("dynamicAssets")); }
@@ -762,7 +779,10 @@ impl<P: TextProcessor> Run<'_, P> {
                 let Some(length) = self.state.messages else { return Err(unsupported("@@inject")) };
                 if index >= length { return Err(invalid("inject-message")); }
                 let input = data.text(budget)?.copy(budget)?;
-                self.state.effects.push(Effect::Message(MessageEdit::SetData { index: index as f64, data: Value::Text(input) }));
+                let edit = Effect::Message(MessageEdit::SetData { index: index as f64, data: Value::Text(input) });
+                // Later display rules read the operation's edited chat.
+                if self.mode == ScriptMode::EditDisplay { self.processor.apply(&edit, budget)?; }
+                self.state.effects.push(edit);
                 Ok(Outcome::Data(replaced))
             }
             directive @ (Directive::MoveTop | Directive::MoveBottom) => {
@@ -1235,10 +1255,11 @@ mod tests {
         let scripts = || vec![plain("a", "b", ScriptMode::EditOutput, "", &budget), plain("a", "b", ScriptMode::EditDisplay, "", &budget)];
         let mut config = ScriptRunnerConfig::new(scripts());
         config.dynamic_assets = true;
+        config.dynamic_assets_edit_display = true;
         config.lua_listeners = true;
         config.plugin_hooks.edit_display = 2;
         let mut runner = Runner::new(config, NoCbs, ResultLimits::NORMAL);
-        assert_eq!(runner.run(request(ScriptMode::EditDisplay, "a", &budget), &budget).unwrap_err(), unsupported("editdisplay-live"));
+        assert_eq!(runner.run(request(ScriptMode::EditDisplay, "a", &budget), &budget).unwrap_err(), unsupported("dynamicAssets"));
         assert!(matches!(runner.resume(HostReply::Cancelled, &budget), Err(StageError::Invalid(name)) if name == "script-runner-resume"));
         // Dynamic assets decline before the Lua listeners run.
         assert_eq!(runner.run(request(ScriptMode::EditOutput, "a", &budget), &budget).unwrap_err(), unsupported("dynamicAssets"));
@@ -1338,6 +1359,68 @@ mod tests {
             if self.refuse && matches!(effect, Effect::Message(_)) { return Err(unsupported("effect")); }
             Ok(())
         }
+    }
+
+    #[test]
+    fn display_trigger_reads_lua_edits_before_the_hooks_and_injection_reaches_later_cbs() {
+        struct Row(Text);
+        impl TextProcessor for Row {
+            fn apply(&mut self, edit: &Effect, budget: &Budget) -> Result<(), StageError> {
+                let Effect::Message(MessageEdit::SetData { data: Value::Text(text), .. }) = edit else { return Err(unsupported("edit")) };
+                self.0 = text.copy(budget)?;
+                Ok(())
+            }
+            fn process(&mut self, input: &Text, _: &TextContext, budget: &Budget) -> Result<TextOutput, StageError> {
+                assert_eq!(lossy(input), "{{lastmessage}}");
+                Ok(TextOutput { text: self.0.copy(budget)?, effects: vec![] })
+            }
+        }
+        let budget = budget();
+        let mode = ScriptMode::EditDisplay;
+        let mut config = ScriptRunnerConfig::new(vec![plain("secret", "@@inject", mode, "", &budget),
+            plain("visible", "{{lastmessage}}", mode, "", &budget)]);
+        config.message_count = Some(1);
+        config.lua_listeners = true;
+        config.plugin_hooks.edit_display = 2;
+        let mut runner = Runner::new(config, Row(Text::from_str("stored", &budget).unwrap()), ResultLimits::NORMAL)
+            .with_display_trigger(|row, input, budget| {
+                Ok(Some(Text::from_str(&format!("{} {}", lossy(input), lossy(&row.0)), budget)?))
+            });
+        let value = |s| Value::Text(Text::from_str(s, &budget).unwrap());
+        let run = ScriptRequest { chat_index: 0, ..request(mode, "original", &budget) };
+        assert!(matches!(runner.run(run, &budget), Ok(Step::NeedsHost(HostRequest::Lua { .. }))));
+        let lua = HostReply::Lua(LuaReply { value: value("lua"), effects: vec![set(0.0, "edited", &budget)], stop_sending: false });
+        for reply in [lua, HostReply::Value(Value::Null)] {
+            let Step::NeedsHost(HostRequest::PluginHook { payload: Value::Text(input), .. }) = runner.resume(reply, &budget).unwrap()
+                else { panic!("expected display hook") };
+            assert_eq!(lossy(&input), "lua edited");
+        }
+        let output = finish(runner.resume(HostReply::Value(value("visiblesecret")), &budget));
+        assert_eq!(lossy(&output.text), "visiblesecret");
+        assert_eq!(output.effects.iter().map(describe).collect::<Vec<_>>(), ["set 0 edited", "set 0 visiblesecret"]);
+    }
+
+    #[test]
+    fn display_trigger_declines_only_before_serving_lua_and_skips_capture_and_recovery() {
+        let cancel = Arc::new(AtomicBool::new(false));
+        let budget = budget_with(1 << 26, 1 << 29, cancel.clone());
+        let mut runner = Runner::new(ScriptRunnerConfig::new(vec![]), NoCbs, ResultLimits::NORMAL)
+            .with_display_trigger(|_, _, _| Err(unsupported("display-test")));
+        let run = || request(ScriptMode::EditDisplay, "incoming", &budget);
+        assert_eq!(runner.run(run(), &budget).unwrap_err(), unsupported("display-test"));
+        runner.config_mut().unwrap().lua_listeners = true;
+        for (capture, recovery) in [(true, false), (false, true)] {
+            let config = runner.config_mut().unwrap();
+            config.capture_context = capture;
+            config.display_recovery = recovery;
+            assert_eq!(lossy(&finish(runner.run(run(), &budget)).text), "incoming");
+        }
+        runner.config_mut().unwrap().display_recovery = false;
+        assert!(matches!(runner.run(run(), &budget), Ok(Step::NeedsHost(HostRequest::Lua { .. }))));
+        assert_eq!(runner.resume(lua_writes(vec![]), &budget).unwrap_err(), invalid("display-test-after-host"));
+        assert!(matches!(runner.run(run(), &budget), Ok(Step::NeedsHost(HostRequest::Lua { .. }))));
+        cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+        assert_eq!(runner.resume(lua_writes(vec![]), &budget).unwrap_err(), StageError::Cancelled);
     }
 
     #[test]

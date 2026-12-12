@@ -13,7 +13,7 @@ use risunest_cbs_experimental::cbs::processor::{text_units, CallArgs, HistoryAcc
 use risunest_cbs_experimental::cbs::{units, Units};
 use risunest_ir::clock::Fixed;
 use risunest_ir::rng::Rng;
-use risunest_ir::stage::{CbsConditions, Effect, StageError, TextContext, TextOutput, TextProcessor};
+use risunest_ir::stage::{CbsConditions, Effect, ScopedTextProcessor, StageError, TextContext, TextOutput, TextProcessor, TextScope};
 use risunest_ir::{json::parse_json, Budget, Text, Value};
 use risunest_prompt::machine::PromptInput;
 use risunest_records::modules::{module_lorebooks, ModuleSources, SelectedModules};
@@ -128,18 +128,24 @@ pub(crate) struct DisplayRow<'a> {
     pub(crate) first_message: bool,
 }
 
-/// `getModelInfo(db.aiModel, database)` over the context's database, which holds no custom flags or models.
-fn model_info(model: Option<&Value>, budget: &Budget) -> Result<Option<Value>, StageError> {
-    struct NoFields;
-    impl risunest_providers::catalog::Source for NoFields {
-        fn get(&self, _: &str) -> Option<&Value> { None }
+/// The live database supplies custom flags to getModelInfo. A captured database has no flag overrides.
+fn model_info(model: Option<&Value>, live: Option<&risunest_records::settings::EffectiveSettings>, budget: &Budget)
+    -> Result<Option<Value>, StageError> {
+    struct Flags<'a>(Option<&'a risunest_records::settings::EffectiveSettings>);
+    impl risunest_providers::catalog::Source for Flags<'_> {
+        fn get(&self, name: &str) -> Option<&Value> {
+            match name {
+                "enableCustomFlags" | "customFlags" => self.0?.get(name),
+                _ => None,
+            }
+        }
         fn default(&self, _: &str) -> Option<&Value> { None }
     }
     use risunest_providers::openai_compatible::BuildError;
     Ok(match model {
         Some(Value::Text(id)) if id.equals_ascii(b"ollama-hosted") => Some(parse_json(OLLAMA_HOSTED, budget)?),
         Some(Value::Text(id)) if id.equals_ascii(b"ollama-cloud") => Some(parse_json(OLLAMA_CLOUD, budget)?),
-        Some(Value::Text(id)) => match risunest_providers::catalog::model_record(id, &NoFields, budget) {
+        Some(Value::Text(id)) => match risunest_providers::catalog::model_record(id, &Flags(live), budget) {
             Ok(record) => Some(record),
             Err(BuildError::Budget(error)) => return Err(error.into()),
             Err(_) => None,
@@ -184,16 +190,26 @@ fn capture_variables(template: Option<&Value>, defaults: Option<&Value>, scripts
 /// The display parser context of one conversation, evaluating CBS natively and drawing `Math.random` from its rng.
 pub(crate) struct DisplayCbs<R> {
     processor: Processor<R>,
-    current_time: f64,
+    captured_time: Option<f64>,
     /// `returnCSSError`, which decides a style's fallback text.
     return_css_error: bool,
 }
 
 impl<R: Rng + Send> DisplayCbs<R> {
     pub(crate) fn new(records: &DisplayRecords, host: &DisplayHost, rng: R, budget: &Budget) -> Result<Self, StageError> {
-        let input = &records.input;
+        Self::build(&records.input, host, rng, true, None, budget)
+    }
+
+    /// The live parser reads the selected conversation directly, including edits and the current trigger ID.
+    pub(crate) fn live(input: &PromptInput, host: &DisplayHost, rng: R, previous_id: Option<&Text>, budget: &Budget)
+        -> Result<Self, StageError> {
+        Self::build(input, host, rng, false, previous_id, budget)
+    }
+
+    fn build(input: &PromptInput, host: &DisplayHost, rng: R, capture: bool, previous_id: Option<&Text>, budget: &Budget)
+        -> Result<Self, StageError> {
         let cbs_records::Records { user, mut database } =
-            cbs_records::read(input, budget, |_, model| model_info(model, budget))?;
+            cbs_records::read(input, budget, |settings, model| model_info(model, (!capture).then_some(settings.effective()), budget))?;
         let settings = Settings::derive(Root::new(&input.root)?, input.preset.as_ref().map(Preset::new).transpose()?, budget)?;
         let sources = ModuleSources::for_conversation(&input.root, &input.character, &input.conversation, budget)?;
         let selected = SelectedModules::capture(&sources, settings.get("moduleIntergration", budget)?, budget)?;
@@ -206,8 +222,7 @@ impl<R: Rng + Send> DisplayCbs<R> {
         let records: Vec<&Value> = selected.records().iter().collect();
         database.module_lorebooks = module_lorebooks(&records, budget)?.into_iter().map(|entry| copy(entry, budget)).collect::<Result<_, _>>()?;
         database.modules = modules;
-        // The context's chat variables already hold the defaults.
-        database.template_default_variables = Vec::new();
+        database.trigger_id = previous_id.map(text_units);
         database.viewport = (host.viewport_width, host.viewport_height);
         database.language = cbs_records::optional(settings.get("language", budget)?, budget)?;
         database.platform = Platform { tauri: host.tauri, app_version: units(&host.app_version),
@@ -217,25 +232,27 @@ impl<R: Rng + Send> DisplayCbs<R> {
         let card = database.character.as_mut().ok_or(StageError::Invalid(Cow::Borrowed("character")))?;
         let character = &input.character;
         let conversation = &input.conversation;
-        // `snapshotChatScreenshotCharacter` (src/ts/chatScreenshotRange.ts).
-        card.default_variables = Vec::new();
-        card.first_message.get_or_insert_with(Vec::new);
-        card.emotion_images.get_or_insert_with(Vec::new);
-        card.additional_assets.get_or_insert_with(Vec::new);
-        card.prebuilt_asset_exclude.get_or_insert_with(Vec::new);
         card.global_lore = cbs_records::values(character.get(b"globalLore", budget)?, budget)?.unwrap_or_default();
         card.chat.local_lore = cbs_records::values(conversation.get(b"localLore", budget)?, budget)?.unwrap_or_default();
-        card.chat.variables = capture_variables(settings.get("templateDefaultVariables", budget)?, character.get(b"defaultVariables", budget)?,
-            conversation.get(b"scriptstate", budget)?, budget)?;
-        card.chat.first_message_index = Conversation::new(conversation)?.greeting_index(budget)?.unwrap_or(-1.0);
-        // The captured chat holds the note it reads now and no preset list to resolve a link against.
-        card.chat.author_note_binding = None;
-        card.chat.messages = Vec::new();
-        card.chat.window_start = None;
+        if capture {
+            // `snapshotChatScreenshotCharacter` and the context's chat variables, which include the defaults.
+            database.template_default_variables = Vec::new();
+            card.default_variables = Vec::new();
+            card.first_message.get_or_insert_with(Vec::new);
+            card.emotion_images.get_or_insert_with(Vec::new);
+            card.additional_assets.get_or_insert_with(Vec::new);
+            card.prebuilt_asset_exclude.get_or_insert_with(Vec::new);
+            card.chat.variables = capture_variables(settings.get("templateDefaultVariables", budget)?, character.get(b"defaultVariables", budget)?,
+                conversation.get(b"scriptstate", budget)?, budget)?;
+            card.chat.first_message_index = Conversation::new(conversation)?.greeting_index(budget)?.unwrap_or(-1.0);
+            card.chat.author_note_binding = None;
+            card.chat.messages = Vec::new();
+            card.chat.window_start = None;
+        }
         let snapshot = Snapshot { user, source: Source::Database(Box::new(database)), ..Snapshot::default() };
         Ok(Self {
             processor: Processor::with_clock(snapshot, rng, Arc::new(Fixed(host.current_time))),
-            current_time: host.current_time,
+            captured_time: capture.then_some(host.current_time),
             return_css_error: settings.truthy("returnCSSError", budget)?,
         })
     }
@@ -257,10 +274,12 @@ impl<R: Rng + Send> DisplayCbs<R> {
             }
             None => (-1, -1, None),
         };
-        self.processor.set_call(CallArgs { projected_chat_id: Some(projected_chat_id), history_offset, history_access: Some(history),
-            current_time: Some(self.current_time), trigger_id: None });
+        if let Some(current_time) = self.captured_time {
+            self.processor.set_call(CallArgs { projected_chat_id: Some(projected_chat_id), history_offset, history_access: Some(history),
+                current_time: Some(current_time), trigger_id: None });
+        }
         let chat_role = row.role.map(|role| Text::from_str(role, budget)).transpose()?;
-        let role = if with_role { row.role.map(|role| Text::from_str(role, budget)).transpose()? } else { None };
+        let role = if with_role && self.captured_time.is_some() { row.role.map(|role| Text::from_str(role, budget)).transpose()? } else { None };
         let context = TextContext { chat_index, role, conditions: CbsConditions { first_message: Some(row.first_message), chat_role },
             ..TextContext::default() };
         self.processor.process(text, &context, budget)
@@ -307,6 +326,23 @@ impl<R: Rng + Send> DisplayCbs<R> {
             }
         }
         Ok(effects)
+    }
+}
+
+// A display trigger borrows the live processor so its CBS and the following rules see the same host writes and RNG.
+impl<R: Rng + Send> TextProcessor for &mut DisplayCbs<R> {
+    fn process(&mut self, input: &Text, context: &TextContext, budget: &Budget) -> Result<TextOutput, StageError> {
+        self.processor.process(input, context, budget)
+    }
+
+    fn apply(&mut self, effect: &Effect, budget: &Budget) -> Result<(), StageError> {
+        self.processor.apply(effect, budget)
+    }
+}
+
+impl<R: Rng + Send> ScopedTextProcessor for &mut DisplayCbs<R> {
+    fn process_scoped(&mut self, input: &Text, context: &TextContext, scope: TextScope<'_>, budget: &Budget) -> Result<Text, StageError> {
+        self.processor.process_scoped(input, context, scope, budget)
     }
 }
 

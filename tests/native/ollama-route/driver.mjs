@@ -78,6 +78,9 @@ const streamScenarios = {
     'STREAM-KILL': 'output-regex',
 }
 const pluginOracleScenarios = ['PLUGIN-JS', 'PLUGIN-NATIVE', 'PLUGIN-EDITOUTPUT']
+const providerScenarios = ['PLUG-PROV', 'PLUG-PROV-STOP', 'PLUG-PROV-FAIL', 'PLUG-PROV-STREAM', 'PLUG-PROV-STREAM-STOP']
+const providerName = 'synthetic-route-provider'
+const providerPartial = 'Synthetic native'
 const pluginRoundTripScenarios = {
     'PLUG-REPL': 'forward',
     'PLUG-REPL-STOP': 'hang',
@@ -98,6 +101,50 @@ const pluginFixture = (editOutput, extra = '') => ({
         extra,
     ].filter(Boolean).join('\n'),
 })
+function pluginProviderFixture(name) {
+    return pluginFixture(false, `
+const scenario = ${q(name)};
+const save = value => Risuai.pluginStorage.setItem('ollama-route-x1', value);
+let entries = 0;
+await Risuai.addProvider(${q(providerName)}, async (arg, signal) => {
+    const observed = { entries: ++entries, mode: arg.mode, maxTokens: arg.max_tokens,
+        composer: arg.prompt_chat.findLast(message => message.role === 'user')?.content };
+    await save(observed);
+    if (scenario === 'PLUG-PROV-FAIL') {
+        if (entries === 1) throw new Error('First synthetic failure');
+        return { success: false, content: 'Synthetic failure ' + entries };
+    }
+    if (scenario === 'PLUG-PROV-STOP') {
+        return new Promise(resolve => {
+            const stop = async () => {
+                await save({ ...observed, aborted: true });
+                resolve({ success: true, content: 'Too late' });
+            };
+            if (signal.aborted) stop();
+            else signal.addEventListener('abort', stop, { once: true });
+        });
+    }
+    if (!scenario.includes('STREAM')) return { success: true, content: ${q(reply)} };
+    let pending = Promise.resolve();
+    function record(field) {
+        observed[field] = true;
+        pending = pending.then(() => save({ ...observed }));
+        return pending;
+    }
+    signal.addEventListener('abort', () => record('aborted'), { once: true });
+    return { success: true, content: new ReadableStream({
+        start(controller) {
+            controller.enqueue(${q(providerPartial)});
+            if (!scenario.endsWith('STOP')) {
+                controller.enqueue(${q(reply.slice(providerPartial.length))});
+                controller.close();
+            }
+        },
+        cancel() { return record('cancelled'); }
+    }) };
+});
+`)
+}
 function pluginRoundTripFixture(name) {
     return pluginFixture(false, `
 const mode = ${q(pluginRoundTripScenarios[name])};
@@ -270,7 +317,7 @@ export const singleChatImportScenario = 'IMPORT-SINGLE-CHAT-JSON'
 export const chatImportScenarios = [allChatsImportScenario, singleChatImportScenario]
 export const scenarios = ['SUCC', 'SUCC-UNHELD', 'MULTISEND-NATIVE', poScenario, inputScenario, duplicateChatScenario, ...chatExportScenarios, ...chatImportScenarios,
     directOpenRouterReserve, directNanoGptReserve, directDeepSeekReserve, directRerollReserve, ...Object.keys(directGeminiReserveModels), ...rerollScenarios, 'REROLL-AUTO-CONTINUE', ...continueScenarios, ...autoContinueScenarios, coldModuleScenario, 'NATIVE-NO-PROMOTION', 'JS', 'JS-HISTORY', 'NATIVE-HISTORY', 'UNSUPPORTED', 'LORE', 'MODULE', 'LORE-MODULE',
-    ...Object.keys(triggerScenarios), ...Object.keys(responseScenarios), ...Object.keys(streamScenarios), ...pluginOracleScenarios, ...Object.keys(pluginRoundTripScenarios), ...openAiScenarios, ...Object.keys(anthropicScenarios), ...Object.keys(memoryScenarios), ...Object.keys(embeddingMemoryScenarios), miniLmUnavailableScenario, 'PERR-HTTP', 'PERR-A', 'PERR-JSON', 'PERR-NUMBER', 'CANB', 'CANA', 'CANA-BODY', 'NAV', 'EDIT', 'LOST-HOLD', 'LOST-COMMIT', 'DUP-SEND', 'DUP-RESTART', ...Object.keys(nativeGateCases)]
+    ...Object.keys(triggerScenarios), ...Object.keys(responseScenarios), ...Object.keys(streamScenarios), ...pluginOracleScenarios, ...providerScenarios, ...Object.keys(pluginRoundTripScenarios), ...openAiScenarios, ...Object.keys(anthropicScenarios), ...Object.keys(memoryScenarios), ...Object.keys(embeddingMemoryScenarios), miniLmUnavailableScenario, 'PERR-HTTP', 'PERR-A', 'PERR-JSON', 'PERR-NUMBER', 'CANB', 'CANA', 'CANA-BODY', 'NAV', 'EDIT', 'LOST-HOLD', 'LOST-COMMIT', 'DUP-SEND', 'DUP-RESTART', ...Object.keys(nativeGateCases)]
 export const uncovered = [
     'Native gate observations cover only the selected buffered synthetic route, not all cancellation or streaming edges',
     'PERR: additional request/transform failures beyond HTTP, policy-A array coercion, malformed JSON, numeric content and a streamed error line',
@@ -1503,9 +1550,17 @@ export async function startScenario(driver, name, origin) {
         await driver.seed(origin, true, false, Boolean(postParserLua), null, null, 2, null, 0, seed ? null : scriptstate?.before, seed)
     } else if (pluginOracleScenarios.includes(name)) {
         await driver.seed(origin, name !== 'PLUGIN-JS', false, false, null, null, 2, pluginFixture(name === 'PLUGIN-EDITOUTPUT'))
-    } else if (Object.hasOwn(pluginRoundTripScenarios, name)) {
-        const plugin = pluginRoundTripFixture(name)
+    } else if (providerScenarios.includes(name) || Object.hasOwn(pluginRoundTripScenarios, name)) {
+        const provider = providerScenarios.includes(name)
+        const plugin = provider ? pluginProviderFixture(name) : pluginRoundTripFixture(name)
         let seed = null
+        if (provider) {
+            seed = structuredClone(fixtureData)
+            seed.preset.aiModel = name === 'PLUG-PROV' ? 'custom' : 'pluginmodel:::' + providerName
+            seed.preset.currentPluginProvider = providerName
+            seed.root.requestRetrys = name === 'PLUG-PROV-FAIL' ? 1 : 0
+            seed.root.useStreaming = !name.includes('STREAM')
+        }
         if (name === 'PLUG-AFTER') {
             const source = readFileSync(new URL('../../fixtures/rust-core/provider/ollama-plugin.expected.json', import.meta.url), 'utf8')
             driver.pluginAfter = JSON.parse(source).cases.find(row => row.id === 'after-chain').result
@@ -1516,7 +1571,8 @@ export async function startScenario(driver, name, origin) {
         await driver.seed(origin, true, false, false, null, null, 2, plugin, 0, null, seed)
         const codeHash = sha256(plugin.script)
         // These grants belong to this exact synthetic script in its fresh agent profile.
-        for (const permission of name === 'PLUG-REPL' ? ['replacer', 'db'] : ['replacer']) {
+        const permissions = provider ? ['provider'] : name === 'PLUG-REPL' ? ['replacer', 'db'] : ['replacer']
+        for (const permission of permissions) {
             await driver.invoke('pds_write_plugin_permission', { codeHash, permission, granted: true })
             await driver.invoke('pds_write_plugin_permission_grant', { pluginName: plugin.name, permission, lastGrantAt: Date.now() })
         }
@@ -1939,12 +1995,14 @@ async function runTriggerScenario({ name, driver, fixture, manifest, restart }) 
         request: fixture.requests[0].json }
 }
 
-async function waitForSyntheticPlugin(driver, expected = {}) {
+async function waitForSyntheticPlugin(driver, expected = {}, provider = false) {
     const registrations = { settled: true, button: true, setting: true, editProcess: 0, editOutput: 0, editDisplay: 0,
         replacerBeforeRequest: 0, replacerAfterRequest: 0, chatOutput: 0, bodyIntercepters: 0, editInput: 0, ...expected }
     const plugin = await until(() => driver.evaluate('globalThis.__risunestOllamaPluginWitness?.()'),
         value => value?.settled && value.button && value.setting
+            && (!provider || (value.provider?.registered && value.provider.name === providerName))
             && Object.entries(expected).every(([key, count]) => value[key] === count), 'synthetic plugin registrations')
+    if (provider) registrations.provider = plugin.provider
     assert.deepEqual(plugin, registrations, 'Only the synthetic plugin hooks are active')
     return plugin
 }
@@ -2022,6 +2080,64 @@ function verifyReplacerDelivery(witness, kind = 'replacerBeforeRequest') {
     const [call] = witness.pluginCalls.delivered
     assert.match(call.id, /^[1-9][0-9]*$/)
     assert.deepEqual({ kind: call.kind, mode: call.mode }, { kind, mode: 'model' })
+}
+
+async function runPluginProvider({ name, driver, fixture, manifest }) {
+    const plugin = await waitForSyntheticPlugin(driver, {}, true)
+    const observation = () => driver.evaluate('globalThis.__risunestOllamaPluginRoundTrip()')
+    const stream = name.includes('STREAM')
+    const stop = name.endsWith('STOP')
+    const failed = name === 'PLUG-PROV-FAIL'
+    const entries = failed ? 2 : 1
+    const before = await driver.messages()
+    await driver.begin()
+    await driver.send()
+    const ticket = await driver.ticket()
+    await until(observation, value => value?.entries >= entries, 'synthetic provider reached')
+    if (stop) {
+        if (stream) {
+            const issued = await until(() => driver.status(ticket), value => value.streaming, 'plugin stream opened')
+            assert.equal(issued.phase, 'running')
+            await shownProviderStream(driver, `[data-native-live-reply="${issued.messageId}"] .chattext`, providerPartial, { live: true })
+            await until(() => driver.witness(), value => receivedStreamPartial(value, ticket, providerPartial), 'visible plugin delta')
+        } else {
+            const running = await driver.status(ticket)
+            assert.deepEqual([running.phase, running.streaming], ['running', false])
+        }
+        await driver.stop()
+        await until(observation, value => value?.aborted && (!stream || value.cancelled), 'plugin receives Stop')
+    }
+    const status = await driver.settled(ticket)
+    const committed = !failed && (!stop || stream)
+    assert.deepEqual([status.phase, status.output, status.cancelDecision],
+        [failed ? 'failed' : stop ? 'cancelled' : 'completed', committed ? 'committed' : 'none', stop ? 'user' : null])
+    if (failed) {
+        assert.equal(status.failure.sdkMessage, 'Synthetic failure 2')
+        await driver.error('Synthetic failure 2', { exact: true })
+    }
+    await driver.idle()
+    const rows = await driver.messages()
+    assert.deepEqual(rows.slice(0, before.length), before)
+    assert.equal(rows.length, before.length + (committed ? 2 : 1))
+    assert.deepEqual([rows[before.length].role, rows[before.length].data], ['user', input])
+    if (committed) {
+        const text = stop ? providerPartial : reply
+        const output = rows.at(-1)
+        assert.deepEqual([output.role, output.data, output.chatId], ['char', text, status.messageId])
+        await driver.shown(output.chatId, text, { exactBody: true })
+    }
+    const observed = await observation()
+    assert.deepEqual(observed, { entries, mode: 'v3', maxTokens: fixtureData.preset.maxResponse, composer: input,
+        ...(stop && { aborted: true }), ...(stop && stream && { cancelled: true }) })
+    assert.equal(fixture.requestCount, 0, 'Plugin models issue no HTTP request')
+    const snapshot = await driver.profile(true)
+    const witness = await driver.witness()
+    assertNoJsProcessing(snapshot, manifest)
+    verifyNativeEvents(witness)
+    verifyTerminalWitness(witness, ticket, status.phase)
+    assert.equal(witness.pluginCalls.count, entries)
+    assert.deepEqual(witness.pluginCalls.delivered.map(call => call.kind), Array(entries).fill('provider'))
+    return { name, passed: true, plugin, status, observation: observed, requests: fixture.requestCount, snapshot, witness }
 }
 
 async function runPluginAfterRequest({ name, driver, fixture, manifest }) {
@@ -4239,6 +4355,7 @@ export async function runScenario({ name, driver, fixture, manifest, restart, cr
     if (name === 'LORE' || name === 'MODULE' || name === 'LORE-MODULE') return runLoreScenario({ name, driver, fixture, manifest, restart })
     if (Object.hasOwn(triggerScenarios, name)) return runTriggerScenario({ name, driver, fixture, manifest, restart })
     if (pluginOracleScenarios.includes(name)) return runPluginScenario({ name, driver, fixture, manifest, pluginOracle })
+    if (providerScenarios.includes(name)) return runPluginProvider({ name, driver, fixture, manifest })
     if (name === 'PLUG-AFTER') return runPluginAfterRequest({ name, driver, fixture, manifest })
     if (Object.hasOwn(pluginRoundTripScenarios, name)) return runPluginRoundTrip({ name, driver, fixture, manifest, crash, heap })
     if (rerollScenarios.includes(name)) return runRerollScenario({ name, driver, fixture, manifest, restart, rerollOracle })

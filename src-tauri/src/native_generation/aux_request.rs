@@ -156,6 +156,7 @@ impl AuxPlan {
                 Attempt::Compatible(CompatibleProvider::LegacyInstruct(config)) => size_of_val(config.as_ref()),
                 Attempt::Compatible(CompatibleProvider::Echo(config)) => size_of_val(config.as_ref()),
                 Attempt::Compatible(CompatibleProvider::Cohere(config)) => size_of_val(config.as_ref()),
+                Attempt::Compatible(CompatibleProvider::Plugin(config)) => size_of_val(config.as_ref()),
                 Attempt::Thrown(message) => message.len() * size_of::<u16>(),
             };
             size_of::<Target>() + target.explicit.as_ref().map_or(0, String::len) + bytes
@@ -262,7 +263,7 @@ fn resolve_attempt(mode: &'static str, id: &str, overrides: &Overrides, snapshot
         // capture.
         Profile::TextTemplate(_) => return Err(model_refusal(mode)),
         // The plain text and Cohere requests have no sub-request plan yet.
-        Profile::NovelAi | Profile::LegacyInstruct | Profile::Echo | Profile::Cohere => return Err(model_refusal(mode)),
+        Profile::NovelAi | Profile::LegacyInstruct | Profile::Echo | Profile::Cohere | Profile::Plugin => return Err(model_refusal(mode)),
         profile => {
             screen(profile, id, snapshot, db, host)?;
             compatible(profile, id, mode, overrides, snapshot)
@@ -288,7 +289,7 @@ fn screen(profile: Profile, id: &str, snapshot: &PreparationSnapshot, db: &Value
             if truth(&snapshot.preset["jsonSchemaEnabled"]) { return Err(unsupported("jsonSchema")); }
         }
         Profile::Gemini | Profile::Mistral | Profile::Ollama | Profile::OllamaCloud | Profile::TextTemplate(_) | Profile::NovelAi
-            | Profile::LegacyInstruct | Profile::Echo | Profile::Cohere => {}
+            | Profile::LegacyInstruct | Profile::Echo | Profile::Cohere | Profile::Plugin => {}
     }
     Ok(())
 }

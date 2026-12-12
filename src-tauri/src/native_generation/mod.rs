@@ -46,6 +46,7 @@ mod novelai_transport;
 mod legacy_instruct_transport;
 mod echo_transport;
 mod cohere_transport;
+mod plugin_transport;
 pub(crate) mod sub_request;
 pub(crate) mod memory_http;
 pub(crate) mod memory_retrieval;

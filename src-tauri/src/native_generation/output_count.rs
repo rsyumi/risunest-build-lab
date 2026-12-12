@@ -31,9 +31,10 @@ pub(super) fn request(snapshot: &PreparationSnapshot, result: Text, budget: &Bud
         _ => Refusal::Failed(descriptor("invalid", Some("output-count"), Some("output"))),
     };
     let model = &snapshot.preset["aiModel"];
-    if !model.as_str().is_some_and(catalog::is_direct_gemini) { return Ok(None); }
+    if !model.as_str().is_some_and(|id| catalog::is_direct_gemini(id) || id.starts_with("pluginmodel:::")
+        || id.starts_with("xcustom:::")) { return Ok(None); }
     let db = inputs::effective_settings(snapshot).map_err(refused)?;
-    let Some(cloud) = profile::google_count(model, &db, budget).map_err(refused)? else { return Ok(None) };
+    let Some(cloud) = profile::google_count(snapshot, &db, budget).map_err(refused)? else { return Ok(None) };
     if let Some(total) = cloud.cached(&result, budget).map_err(stage_error)? {
         total.length().map_err(stage_error)?;
         return Ok(None);

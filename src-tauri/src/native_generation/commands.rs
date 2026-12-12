@@ -478,7 +478,7 @@ fn changes() -> &'static watch::Sender<u64> {
     CHANGES.get_or_init(|| watch::channel(0).0)
 }
 
-fn changed() {
+pub(super) fn changed() {
     changes().send_modify(|value| *value = value.wrapping_add(1));
 }
 
