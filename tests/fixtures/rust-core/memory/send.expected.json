@@ -1,9 +1,9 @@
 {
   "schema": 1,
   "generator": "benchmarks/generation-send/ollama-memory-send.oracle.test.ts",
-  "fixtureSha256": "43ba47525677b67ca0b669853a21368acd223b542e48f537e7d6c8f45004db45",
+  "fixtureSha256": "d201c50a12b9fec58f4cd79246de4d31db07af6e431e36f8ef85bb271037d41f",
   "tsSourceSha256": {
-    "src/ts/process/index.svelte.ts": "4e44b0327049cb236bfa83c993398e2776ba3e9b8b24014ac5852b7867e17f79",
+    "src/ts/process/index.svelte.ts": "99015098b304e2cef8c297c4c126f89294579793a83268a7f57e56d5b3cbc800",
     "src/ts/process/memory/supaMemory.ts": "6bb15d32e97c79bd61358143453702a058192685337baf32ea8d91bbd7329c5d",
     "src/ts/process/memory/hypav3.ts": "3da8b301346e469f064f963dd6b098083662faa338e29195152ebdc418fda8ce",
     "src/ts/process/memory/hypav2.ts": "b3b864cd7d119191d6385226cf38a1d976455cddd89a92403823bd3dc1809455",
@@ -12,14 +12,17 @@
     "src/ts/storage/hypaEmbeddingCache.ts": "b6d7f069d90a8e29e34d4c1f356b235a0c74dc90866f5ca5f413146b2d9a0e74",
     "src/ts/globalApi.svelte.ts": "035a378fac987ad12c9907b57b2f97a11551e0d14b604c42943212813a23437d",
     "src/ts/cbs.ts": "62c99c2a199b046f66147fe5db2e6e3e5835ac5d672919c3940158e9c408b612",
-    "src/ts/process/request/request.ts": "f2260df93af15959afd929eb36e68290f54dcb099e58d461d385729dfd435ad2",
+    "src/ts/process/request/request.ts": "b5575467b5cb4e1f8bb1ac0ab330859ec758785fbee0e2e97dfaa9ff57711e1c",
     "src/ts/process/generationState.ts": "074a54e2364e1cc4e9dcb70710ddcfa06e445d38d6d0957354f97629b57c162f",
     "src/ts/tokenizer.ts": "9e4abd538edf4fca9e94e70870325d89d1092300cb0b39e354c17829e662f550",
     "src/ts/storage/database.svelte.ts": "87aa782b096bc613499728516c3d6e8226e6a1f14497fd627bf10bcaa1b94f1b",
     "src/ts/storage/effectiveIdentityState.ts": "342cd2036608a533e4d00eed778ce0af390c9857af5f1a6e7dcb46efbc5606c0",
     "src/ts/storage/persistentDataRuntime.svelte.ts": "4cb3b6f9d899f74e1ce3c9145409fa6bdeab26babb801a8ab7aa644eac92f9f8",
     "src/ts/model/modellist.ts": "ec0625ca2f00e68d00309d7d581fdcf0bc801e32afaef40a1615b992f9edd58b",
-    "benchmarks/generation-send/ollama-memory-send.oracle.test.ts": "11fe869b98929a671892eacec19ddadc177400253ff4873f8b54638110789a29"
+    "src/ts/plugins/apiV3/v3.svelte.ts": "9904a7b8395405bcd44f538daa624e90d8f7e0809cbd32e15ca12ab0b0160e1e",
+    "src/ts/plugins/plugins.svelte.ts": "818ea2e0a83f1407b23bc9c2dd8600c27a7c0cf018ac59f0dd459b62ceb18500",
+    "benchmarks/generation-send/pluginOracleSupport.ts": "18c668e1e2441907ea0d50a685f87d29f2ac34b7b78affeefd7402e385458dc7",
+    "benchmarks/generation-send/ollama-memory-send.oracle.test.ts": "c7b9fef6eed6aad324c332ddd8082a259195817bc053e272c2414088218f533d"
   },
   "node": "v24.12.0",
   "unicode": "16.0",
@@ -351,6 +354,674 @@
           "supaMemoryData": {
             "present": true,
             "value": "memory-message-3\nSynthetic summary A."
+          },
+          "hypaV2Data": {
+            "present": false
+          },
+          "hypaV3Data": {
+            "present": false
+          },
+          "lastMemory": {
+            "present": true,
+            "value": "memory-message-3"
+          }
+        },
+        "violations": []
+      }
+    },
+    {
+      "id": "pp3-supa-hooks",
+      "result": {
+        "id": "pp3-supa-hooks",
+        "trace": [
+          {
+            "phase": "summary",
+            "body": "{\"model\":\"synthetic-memory-model\",\"messages\":[{\"role\":\"user\",\"content\":\"Synthetic user: [Start a new chat]\\n\\nSynthetic character: \\n\\nSynthetic user: Turn 1. A synthetic traveller finds a quiet river beside the ancient forest and returns to the village with a silver lantern.\\n\\nSynthetic character: Turn 2. A synthetic traveller finds a quiet river beside the ancient forest and returns to the village with a silver lantern.\\n\\n!\"},{\"role\":\"system\",\"content\":\"Summarize the synthetic history.\"}],\"stream\":false}",
+            "liveMemory": {
+              "supaMemoryData": {
+                "present": false
+              },
+              "hypaV2Data": {
+                "present": false
+              },
+              "hypaV3Data": {
+                "present": false
+              },
+              "lastMemory": {
+                "present": true,
+                "value": "prior-memory-marker"
+              }
+            },
+            "jsonMemory": {
+              "supaMemoryData": {
+                "present": false
+              },
+              "hypaV2Data": {
+                "present": false
+              },
+              "hypaV3Data": {
+                "present": false
+              },
+              "lastMemory": {
+                "present": true,
+                "value": "prior-memory-marker"
+              }
+            }
+          },
+          {
+            "phase": "main",
+            "body": "{\"model\":\"synthetic-memory-model\",\"messages\":[{\"role\":\"system\",\"content\":\"<Previous Conversation>Synthetic summary A.!</Previous Conversation>\"},{\"role\":\"user\",\"content\":\"Turn 3. A synthetic traveller finds a quiet river beside the ancient forest and returns to the village with a silver lantern.\"},{\"role\":\"assistant\",\"content\":\"Turn 4. A synthetic traveller finds a quiet river beside the ancient forest and returns to the village with a silver lantern.\"},{\"role\":\"user\",\"content\":\"Turn 5. A synthetic traveller finds a quiet river beside the ancient forest and returns to the village with a silver lantern.\"},{\"role\":\"assistant\",\"content\":\"Turn 6. A synthetic traveller finds a quiet river beside the ancient forest and returns to the village with a silver lantern.\"},{\"role\":\"user\",\"content\":\"Turn 7. A synthetic traveller finds a quiet river beside the ancient forest and returns to the village with a silver lantern.\"},{\"role\":\"assistant\",\"content\":\"Turn 8. A synthetic traveller finds a quiet river beside the ancient forest and returns to the village with a silver lantern.\"}],\"stream\":false}",
+            "liveMemory": {
+              "supaMemoryData": {
+                "present": true,
+                "value": "memory-message-3\nSynthetic summary A.!"
+              },
+              "hypaV2Data": {
+                "present": false
+              },
+              "hypaV3Data": {
+                "present": false
+              },
+              "lastMemory": {
+                "present": true,
+                "value": "memory-message-3"
+              }
+            },
+            "jsonMemory": {
+              "supaMemoryData": {
+                "present": true,
+                "value": "memory-message-3\nSynthetic summary A.!"
+              },
+              "hypaV2Data": {
+                "present": false
+              },
+              "hypaV3Data": {
+                "present": false
+              },
+              "lastMemory": {
+                "present": true,
+                "value": "memory-message-3"
+              }
+            }
+          }
+        ],
+        "pluginTape": [
+          {
+            "kind": "before",
+            "mode": "memory",
+            "input": [
+              {
+                "role": "user",
+                "content": "Synthetic user: [Start a new chat]\n\nSynthetic character: \n\nSynthetic user: Turn 1. A synthetic traveller finds a quiet river beside the ancient forest and returns to the village with a silver lantern.\n\nSynthetic character: Turn 2. A synthetic traveller finds a quiet river beside the ancient forest and returns to the village with a silver lantern.\n\n"
+              },
+              {
+                "role": "system",
+                "content": "Summarize the synthetic history."
+              }
+            ],
+            "output": [
+              {
+                "role": "user",
+                "content": "Synthetic user: [Start a new chat]\n\nSynthetic character: \n\nSynthetic user: Turn 1. A synthetic traveller finds a quiet river beside the ancient forest and returns to the village with a silver lantern.\n\nSynthetic character: Turn 2. A synthetic traveller finds a quiet river beside the ancient forest and returns to the village with a silver lantern.\n\n!"
+              },
+              {
+                "role": "system",
+                "content": "Summarize the synthetic history."
+              }
+            ]
+          },
+          {
+            "kind": "after",
+            "mode": "memory",
+            "input": "Synthetic summary A.",
+            "output": "Synthetic summary A.!"
+          },
+          {
+            "kind": "before",
+            "mode": "model",
+            "input": [
+              {
+                "role": "system",
+                "content": "<Previous Conversation>Synthetic summary A.!</Previous Conversation>",
+                "memo": "supaMemory"
+              },
+              {
+                "role": "user",
+                "content": "Turn 3. A synthetic traveller finds a quiet river beside the ancient forest and returns to the village with a silver lantern.",
+                "memo": "memory-message-3",
+                "attr": [],
+                "thoughts": [],
+                "removable": true
+              },
+              {
+                "role": "assistant",
+                "content": "Turn 4. A synthetic traveller finds a quiet river beside the ancient forest and returns to the village with a silver lantern.",
+                "memo": "memory-message-4",
+                "attr": [],
+                "thoughts": [],
+                "removable": true
+              },
+              {
+                "role": "user",
+                "content": "Turn 5. A synthetic traveller finds a quiet river beside the ancient forest and returns to the village with a silver lantern.",
+                "memo": "memory-message-5",
+                "attr": [],
+                "thoughts": [],
+                "removable": true
+              },
+              {
+                "role": "assistant",
+                "content": "Turn 6. A synthetic traveller finds a quiet river beside the ancient forest and returns to the village with a silver lantern.",
+                "memo": "memory-message-6",
+                "attr": [],
+                "thoughts": [],
+                "removable": true
+              },
+              {
+                "role": "user",
+                "content": "Turn 7. A synthetic traveller finds a quiet river beside the ancient forest and returns to the village with a silver lantern.",
+                "memo": "memory-message-7",
+                "attr": [],
+                "thoughts": [],
+                "removable": true
+              },
+              {
+                "role": "assistant",
+                "content": "Turn 8. A synthetic traveller finds a quiet river beside the ancient forest and returns to the village with a silver lantern.",
+                "memo": "memory-message-8",
+                "attr": [],
+                "thoughts": []
+              }
+            ],
+            "output": [
+              {
+                "role": "system",
+                "content": "<Previous Conversation>Synthetic summary A.!</Previous Conversation>",
+                "memo": "supaMemory"
+              },
+              {
+                "role": "user",
+                "content": "Turn 3. A synthetic traveller finds a quiet river beside the ancient forest and returns to the village with a silver lantern.",
+                "memo": "memory-message-3",
+                "attr": [],
+                "thoughts": [],
+                "removable": true
+              },
+              {
+                "role": "assistant",
+                "content": "Turn 4. A synthetic traveller finds a quiet river beside the ancient forest and returns to the village with a silver lantern.",
+                "memo": "memory-message-4",
+                "attr": [],
+                "thoughts": [],
+                "removable": true
+              },
+              {
+                "role": "user",
+                "content": "Turn 5. A synthetic traveller finds a quiet river beside the ancient forest and returns to the village with a silver lantern.",
+                "memo": "memory-message-5",
+                "attr": [],
+                "thoughts": [],
+                "removable": true
+              },
+              {
+                "role": "assistant",
+                "content": "Turn 6. A synthetic traveller finds a quiet river beside the ancient forest and returns to the village with a silver lantern.",
+                "memo": "memory-message-6",
+                "attr": [],
+                "thoughts": [],
+                "removable": true
+              },
+              {
+                "role": "user",
+                "content": "Turn 7. A synthetic traveller finds a quiet river beside the ancient forest and returns to the village with a silver lantern.",
+                "memo": "memory-message-7",
+                "attr": [],
+                "thoughts": [],
+                "removable": true
+              },
+              {
+                "role": "assistant",
+                "content": "Turn 8. A synthetic traveller finds a quiet river beside the ancient forest and returns to the village with a silver lantern.",
+                "memo": "memory-message-8",
+                "attr": [],
+                "thoughts": []
+              }
+            ]
+          },
+          {
+            "kind": "after",
+            "mode": "model",
+            "input": "Synthetic final response.",
+            "output": "Synthetic final response."
+          }
+        ],
+        "before": {
+          "supaMemoryData": {
+            "present": false
+          },
+          "hypaV2Data": {
+            "present": false
+          },
+          "hypaV3Data": {
+            "present": false
+          },
+          "lastMemory": {
+            "present": true,
+            "value": "prior-memory-marker"
+          }
+        },
+        "historyTextTokens": [
+          {
+            "id": "memory-message-1",
+            "count": 25
+          },
+          {
+            "id": "memory-message-2",
+            "count": 25
+          },
+          {
+            "id": "memory-message-3",
+            "count": 25
+          },
+          {
+            "id": "memory-message-4",
+            "count": 25
+          },
+          {
+            "id": "memory-message-5",
+            "count": 25
+          },
+          {
+            "id": "memory-message-6",
+            "count": 25
+          },
+          {
+            "id": "memory-message-7",
+            "count": 25
+          },
+          {
+            "id": "memory-message-8",
+            "count": 25
+          }
+        ],
+        "outcome": {
+          "kind": "returned",
+          "value": true
+        },
+        "alerts": [],
+        "afterFlush": {
+          "supaMemoryData": {
+            "present": true,
+            "value": "memory-message-3\nSynthetic summary A.!"
+          },
+          "hypaV2Data": {
+            "present": false
+          },
+          "hypaV3Data": {
+            "present": false
+          },
+          "lastMemory": {
+            "present": true,
+            "value": "memory-message-3"
+          }
+        },
+        "output": {
+          "role": "char",
+          "data": "Synthetic final response.",
+          "inputTokens": 184,
+          "outputTokens": 8
+        },
+        "afterReload": {
+          "supaMemoryData": {
+            "present": true,
+            "value": "memory-message-3\nSynthetic summary A.!"
+          },
+          "hypaV2Data": {
+            "present": false
+          },
+          "hypaV3Data": {
+            "present": false
+          },
+          "lastMemory": {
+            "present": true,
+            "value": "memory-message-3"
+          }
+        },
+        "afterReloadStored": {
+          "supaMemoryData": {
+            "present": true,
+            "value": "memory-message-3\nSynthetic summary A.!"
+          },
+          "hypaV2Data": {
+            "present": false
+          },
+          "hypaV3Data": {
+            "present": false
+          },
+          "lastMemory": {
+            "present": true,
+            "value": "memory-message-3"
+          }
+        },
+        "violations": []
+      }
+    },
+    {
+      "id": "pp3-supa-provider",
+      "result": {
+        "id": "pp3-supa-provider",
+        "trace": [
+          {
+            "phase": "main",
+            "body": "{\"model\":\"synthetic-memory-model\",\"messages\":[{\"role\":\"system\",\"content\":\"<Previous Conversation>Synthetic summary A.!</Previous Conversation>\"},{\"role\":\"user\",\"content\":\"Turn 3. A synthetic traveller finds a quiet river beside the ancient forest and returns to the village with a silver lantern.\"},{\"role\":\"assistant\",\"content\":\"Turn 4. A synthetic traveller finds a quiet river beside the ancient forest and returns to the village with a silver lantern.\"},{\"role\":\"user\",\"content\":\"Turn 5. A synthetic traveller finds a quiet river beside the ancient forest and returns to the village with a silver lantern.\"},{\"role\":\"assistant\",\"content\":\"Turn 6. A synthetic traveller finds a quiet river beside the ancient forest and returns to the village with a silver lantern.\"},{\"role\":\"user\",\"content\":\"Turn 7. A synthetic traveller finds a quiet river beside the ancient forest and returns to the village with a silver lantern.\"},{\"role\":\"assistant\",\"content\":\"Turn 8. A synthetic traveller finds a quiet river beside the ancient forest and returns to the village with a silver lantern.\"}],\"stream\":false}",
+            "liveMemory": {
+              "supaMemoryData": {
+                "present": true,
+                "value": "memory-message-3\nSynthetic summary A.!"
+              },
+              "hypaV2Data": {
+                "present": false
+              },
+              "hypaV3Data": {
+                "present": false
+              },
+              "lastMemory": {
+                "present": true,
+                "value": "memory-message-3"
+              }
+            },
+            "jsonMemory": {
+              "supaMemoryData": {
+                "present": true,
+                "value": "memory-message-3\nSynthetic summary A.!"
+              },
+              "hypaV2Data": {
+                "present": false
+              },
+              "hypaV3Data": {
+                "present": false
+              },
+              "lastMemory": {
+                "present": true,
+                "value": "memory-message-3"
+              }
+            }
+          }
+        ],
+        "pluginTape": [
+          {
+            "kind": "before",
+            "mode": "memory",
+            "input": [
+              {
+                "role": "user",
+                "content": "Synthetic user: [Start a new chat]\n\nSynthetic character: \n\nSynthetic user: Turn 1. A synthetic traveller finds a quiet river beside the ancient forest and returns to the village with a silver lantern.\n\nSynthetic character: Turn 2. A synthetic traveller finds a quiet river beside the ancient forest and returns to the village with a silver lantern.\n\n"
+              },
+              {
+                "role": "system",
+                "content": "Summarize the synthetic history."
+              }
+            ],
+            "output": [
+              {
+                "role": "user",
+                "content": "Synthetic user: [Start a new chat]\n\nSynthetic character: \n\nSynthetic user: Turn 1. A synthetic traveller finds a quiet river beside the ancient forest and returns to the village with a silver lantern.\n\nSynthetic character: Turn 2. A synthetic traveller finds a quiet river beside the ancient forest and returns to the village with a silver lantern.\n\n!"
+              },
+              {
+                "role": "system",
+                "content": "Summarize the synthetic history."
+              }
+            ]
+          },
+          {
+            "kind": "provider",
+            "mode": "v3",
+            "input": {
+              "prompt_chat": [
+                {
+                  "role": "user",
+                  "content": "Synthetic user: [Start a new chat]\n\nSynthetic character: \n\nSynthetic user: Turn 1. A synthetic traveller finds a quiet river beside the ancient forest and returns to the village with a silver lantern.\n\nSynthetic character: Turn 2. A synthetic traveller finds a quiet river beside the ancient forest and returns to the village with a silver lantern.\n\n!"
+                },
+                {
+                  "role": "system",
+                  "content": "Summarize the synthetic history."
+                }
+              ],
+              "mode": "v3",
+              "bias": [],
+              "max_tokens": 8,
+              "frequency_penalty": 0.7,
+              "presence_penalty": 0.7,
+              "top_k": 0,
+              "top_p": 1,
+              "temperature": 0.8
+            },
+            "output": {
+              "success": true,
+              "content": "Synthetic summary A."
+            }
+          },
+          {
+            "kind": "after",
+            "mode": "memory",
+            "input": "Synthetic summary A.",
+            "output": "Synthetic summary A.!"
+          },
+          {
+            "kind": "before",
+            "mode": "model",
+            "input": [
+              {
+                "role": "system",
+                "content": "<Previous Conversation>Synthetic summary A.!</Previous Conversation>",
+                "memo": "supaMemory"
+              },
+              {
+                "role": "user",
+                "content": "Turn 3. A synthetic traveller finds a quiet river beside the ancient forest and returns to the village with a silver lantern.",
+                "memo": "memory-message-3",
+                "attr": [],
+                "thoughts": [],
+                "removable": true
+              },
+              {
+                "role": "assistant",
+                "content": "Turn 4. A synthetic traveller finds a quiet river beside the ancient forest and returns to the village with a silver lantern.",
+                "memo": "memory-message-4",
+                "attr": [],
+                "thoughts": [],
+                "removable": true
+              },
+              {
+                "role": "user",
+                "content": "Turn 5. A synthetic traveller finds a quiet river beside the ancient forest and returns to the village with a silver lantern.",
+                "memo": "memory-message-5",
+                "attr": [],
+                "thoughts": [],
+                "removable": true
+              },
+              {
+                "role": "assistant",
+                "content": "Turn 6. A synthetic traveller finds a quiet river beside the ancient forest and returns to the village with a silver lantern.",
+                "memo": "memory-message-6",
+                "attr": [],
+                "thoughts": [],
+                "removable": true
+              },
+              {
+                "role": "user",
+                "content": "Turn 7. A synthetic traveller finds a quiet river beside the ancient forest and returns to the village with a silver lantern.",
+                "memo": "memory-message-7",
+                "attr": [],
+                "thoughts": [],
+                "removable": true
+              },
+              {
+                "role": "assistant",
+                "content": "Turn 8. A synthetic traveller finds a quiet river beside the ancient forest and returns to the village with a silver lantern.",
+                "memo": "memory-message-8",
+                "attr": [],
+                "thoughts": []
+              }
+            ],
+            "output": [
+              {
+                "role": "system",
+                "content": "<Previous Conversation>Synthetic summary A.!</Previous Conversation>",
+                "memo": "supaMemory"
+              },
+              {
+                "role": "user",
+                "content": "Turn 3. A synthetic traveller finds a quiet river beside the ancient forest and returns to the village with a silver lantern.",
+                "memo": "memory-message-3",
+                "attr": [],
+                "thoughts": [],
+                "removable": true
+              },
+              {
+                "role": "assistant",
+                "content": "Turn 4. A synthetic traveller finds a quiet river beside the ancient forest and returns to the village with a silver lantern.",
+                "memo": "memory-message-4",
+                "attr": [],
+                "thoughts": [],
+                "removable": true
+              },
+              {
+                "role": "user",
+                "content": "Turn 5. A synthetic traveller finds a quiet river beside the ancient forest and returns to the village with a silver lantern.",
+                "memo": "memory-message-5",
+                "attr": [],
+                "thoughts": [],
+                "removable": true
+              },
+              {
+                "role": "assistant",
+                "content": "Turn 6. A synthetic traveller finds a quiet river beside the ancient forest and returns to the village with a silver lantern.",
+                "memo": "memory-message-6",
+                "attr": [],
+                "thoughts": [],
+                "removable": true
+              },
+              {
+                "role": "user",
+                "content": "Turn 7. A synthetic traveller finds a quiet river beside the ancient forest and returns to the village with a silver lantern.",
+                "memo": "memory-message-7",
+                "attr": [],
+                "thoughts": [],
+                "removable": true
+              },
+              {
+                "role": "assistant",
+                "content": "Turn 8. A synthetic traveller finds a quiet river beside the ancient forest and returns to the village with a silver lantern.",
+                "memo": "memory-message-8",
+                "attr": [],
+                "thoughts": []
+              }
+            ]
+          },
+          {
+            "kind": "after",
+            "mode": "model",
+            "input": "Synthetic final response.",
+            "output": "Synthetic final response."
+          }
+        ],
+        "before": {
+          "supaMemoryData": {
+            "present": false
+          },
+          "hypaV2Data": {
+            "present": false
+          },
+          "hypaV3Data": {
+            "present": false
+          },
+          "lastMemory": {
+            "present": true,
+            "value": "prior-memory-marker"
+          }
+        },
+        "historyTextTokens": [
+          {
+            "id": "memory-message-1",
+            "count": 25
+          },
+          {
+            "id": "memory-message-2",
+            "count": 25
+          },
+          {
+            "id": "memory-message-3",
+            "count": 25
+          },
+          {
+            "id": "memory-message-4",
+            "count": 25
+          },
+          {
+            "id": "memory-message-5",
+            "count": 25
+          },
+          {
+            "id": "memory-message-6",
+            "count": 25
+          },
+          {
+            "id": "memory-message-7",
+            "count": 25
+          },
+          {
+            "id": "memory-message-8",
+            "count": 25
+          }
+        ],
+        "outcome": {
+          "kind": "returned",
+          "value": true
+        },
+        "alerts": [],
+        "afterFlush": {
+          "supaMemoryData": {
+            "present": true,
+            "value": "memory-message-3\nSynthetic summary A.!"
+          },
+          "hypaV2Data": {
+            "present": false
+          },
+          "hypaV3Data": {
+            "present": false
+          },
+          "lastMemory": {
+            "present": true,
+            "value": "memory-message-3"
+          }
+        },
+        "output": {
+          "role": "char",
+          "data": "Synthetic final response.",
+          "inputTokens": 184,
+          "outputTokens": 8
+        },
+        "afterReload": {
+          "supaMemoryData": {
+            "present": true,
+            "value": "memory-message-3\nSynthetic summary A.!"
+          },
+          "hypaV2Data": {
+            "present": false
+          },
+          "hypaV3Data": {
+            "present": false
+          },
+          "lastMemory": {
+            "present": true,
+            "value": "memory-message-3"
+          }
+        },
+        "afterReloadStored": {
+          "supaMemoryData": {
+            "present": true,
+            "value": "memory-message-3\nSynthetic summary A.!"
           },
           "hypaV2Data": {
             "present": false

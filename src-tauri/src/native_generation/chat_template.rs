@@ -3,13 +3,12 @@
 //! the Jinja port needs.
 
 use super::{
-    inputs::{unsupported, PreparationError},
     ollama_transport::{self as transport, Failure, Stage},
     provider_http as http,
 };
 use risunest_ir::{chat::PromptMessage, Budget, Text, Value as Ir};
 use risunest_prompt::templates::chat_template::{render_chat_template, ChatTemplateError, ChatTemplateSettings, JinjaError, RenderOptions};
-use risunest_providers::catalog::Source;
+use risunest_providers::{catalog::Source, common::BuildError};
 
 /// The stored fields [`ChatTemplate::capture`] reads.
 pub(super) const FIELDS: [&str; 2] = ["instructChatTemplate", "JinjaTemplate"];
@@ -55,27 +54,26 @@ pub(super) struct ChatTemplate {
 impl ChatTemplate {
     /// Reads the stored template settings. A Jinja template that calls `strftime_now` reads the WebView's clock and
     /// month names, which the native route does not have, so its send stays on the TypeScript route.
-    pub(super) fn capture(source: &dyn Source, budget: &Budget) -> Result<Self, PreparationError> {
-        let invalid = |_| unsupported("requestBudget");
+    pub(super) fn capture(source: &dyn Source, budget: &Budget) -> Result<Self, BuildError> {
         let kind = match source.get("instructChatTemplate") {
             Some(value) if value.truthy() => Some(match value {
-                Ir::Text(text) => Kind::Text(text.copy(budget).map_err(invalid)?),
+                Ir::Text(text) => Kind::Text(text.copy(budget)?),
                 other => match other.to_text(budget) {
                     Ok(text) => Kind::Other(text),
                     Err(risunest_ir::Error::Type { .. }) => Kind::Unnamed,
-                    Err(_) => return Err(unsupported("requestBudget")),
+                    Err(error) => return Err(error.into()),
                 },
             }),
             _ => None,
         };
         let jinja = match source.get("JinjaTemplate") {
-            Some(Ir::Text(text)) => Ok(text.copy(budget).map_err(invalid)?),
+            Some(Ir::Text(text)) => Ok(text.copy(budget)?),
             None | Some(Ir::Undefined) => Err(Missing::Undefined),
             Some(Ir::Null) => Err(Missing::Null),
             Some(_) => Err(Missing::NotText),
         };
         let template = Self { kind, jinja, char_name: None, user_name: String::new() };
-        if template.reads_clock() { return Err(unsupported("JinjaTemplate")); }
+        if template.reads_clock() { return Err(BuildError::Unsupported("JinjaTemplate")); }
         Ok(template)
     }
 

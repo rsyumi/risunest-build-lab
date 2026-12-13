@@ -444,8 +444,7 @@ impl TokenCounter for Tokens {
     }
 }
 
-// The owner runs no plugin callback but the `editprocess` hooks, nor Lua outside the start trigger and the `editRequest`
-// listeners; the machine ends a send that reaches one.
+// The machine ends the send if the owner cannot serve a yielded host request.
 pub(super) fn host_refusal(request: &HostRequest) -> &'static str {
     match request {
         HostRequest::Lua { .. } => "lua",
@@ -1091,7 +1090,8 @@ fn admit_route(snapshot: &PreparationSnapshot, preview: bool) -> Result<Admissio
     let (local_search, page_calls, records) = admit_stored(snapshot, &db, &scripts, &evaluation, &budget)?;
     // A memory policy keeps its own Stop rule for the page's embedding calls; a trigger search alone finishes on Stop.
     let local_embedding = super::memory::local_embedding(snapshot, &db).or(local_search.then_some(LocalEmbedding::FinishOnStop));
-    Ok(Admission { streaming, local_embedding, page_calls: page_calls || image || igp_page, remote_mcp: tools.has_remote(),
+    let summary_calls = super::memory::summary_page_calls(snapshot);
+    Ok(Admission { streaming, local_embedding, page_calls: page_calls || image || igp_page || summary_calls, remote_mcp: tools.has_remote(),
         record_units: record_units(snapshot, &records)? })
 }
 

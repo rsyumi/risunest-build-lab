@@ -133,7 +133,14 @@ pub(super) fn preview_config(prepared: &mut super::prepare::PreparedOllamaTurn, 
     Ok(CapturedSettings::capture(snapshot)?.ready(prepared, snapshot, host))
 }
 
-struct CapturedOllama { host: String, cloud: Option<CloudRequest>, model: String, streaming: bool, think: Option<Think>, model_label: String }
+pub(super) struct CapturedOllama {
+    pub(super) host: String,
+    pub(super) cloud: Option<CloudRequest>,
+    pub(super) model: String,
+    streaming: bool,
+    pub(super) think: Option<Think>,
+    model_label: String,
+}
 
 impl CapturedOllama {
     fn ready(self, host: &OwnerHost) -> ReadyOllamaConfig {
@@ -147,7 +154,7 @@ fn capture_snapshot_ollama(snapshot: &PreparationSnapshot) -> Result<CapturedOll
     capture_ollama(&snapshot.root, streaming, profile)
 }
 
-fn capture_ollama(settings: &Value, streaming: bool, profile: Profile) -> Result<CapturedOllama, PreparationError> {
+pub(super) fn capture_ollama(settings: &Value, streaming: bool, profile: Profile) -> Result<CapturedOllama, PreparationError> {
     let (host, cloud, model, label_field) = if profile == Profile::OllamaCloud {
         let key = text(settings, "ollamaApiKey", "")?;
         let cloud = CloudRequest::new(key).map_err(|_| super::inputs::unsupported("ollamaApiKey"))?;
@@ -747,7 +754,7 @@ async fn prepare_started_ollama(session: PreparingSession, host: OwnerHost, acce
     }).await?;
     let (session, snapshot) = match captured { CapturedPreparation::Snapshot { session, snapshot } => (session, snapshot), CapturedPreparation::Finished(result) => return Ok(result) };
     let cache = if super::memory::hanurai_active(&snapshot) || super::memory::hypa_v2_active(&snapshot)
-        || super::memory::hypa_v3_similarity_active(&snapshot) || super::memory::legacy_hypa_remote_active(&snapshot)
+        || super::memory::hypa_v3_similarity_active(&snapshot) || super::memory::legacy_hypa_retrieval_active(&snapshot)
         || super::trigger_similarity::may_search(&snapshot) {
         Some(access.memory_cache()?)
     } else { None };

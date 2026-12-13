@@ -453,6 +453,7 @@ export interface PersistentDataRuntime {
 
     readonly store: PersistentDataStore
     readonly revision: DataRevision
+    readonly mutationGeneration: number
     getStorageAuthorityEpoch(): number
     assertPersistentMutationAllowed(expectedAuthorityEpoch?: number): void
     markCommittedWorkingSetRefreshRequired(revision: DataRevision, error: unknown): void
@@ -2583,6 +2584,9 @@ export function createPersistentDataRuntime(
         },
         get revision() {
             return coordinator.revision
+        },
+        get mutationGeneration() {
+            return coordinator.mutationGeneration
         },
         getStorageAuthorityEpoch: () => coordinator.storageAuthorityEpoch,
         assertPersistentMutationAllowed: (expectedAuthorityEpoch) =>

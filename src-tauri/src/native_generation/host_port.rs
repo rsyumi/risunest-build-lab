@@ -326,11 +326,17 @@ pub(crate) struct ConsumerLimit;
 
 #[derive(Default)]
 pub(crate) struct HostPort {
-    state: Mutex<State>,
-    changed: Notify,
+    state: Arc<Mutex<State>>,
+    changed: Arc<Notify>,
+    preparing: bool,
 }
 
 impl HostPort {
+    /// Share the ticket's queue and cancellation, but let summary callbacks run before adoption.
+    pub(super) fn preparing(&self) -> Arc<Self> {
+        Arc::new(Self { state: self.state.clone(), changed: self.changed.clone(), preparing: true })
+    }
+
     fn state(&self) -> MutexGuard<'_, State> { self.state.lock().unwrap_or_else(PoisonError::into_inner) }
 
     pub(crate) async fn call(&self, call: HostCall, cancel: &Cancellation, budget: &Budget) -> HostAnswer {
@@ -434,6 +440,7 @@ impl HostPort {
         payload.define(Text::from_str(label, budget)?, Value::Text(selection), budget)?;
         if !name.is_empty() { payload.define(Text::from_str(name, budget)?, value, budget)?; }
         if let Some(display) = display { payload.define(Text::from_str("display", budget)?, display, budget)?; }
+        if self.preparing { payload.define(Text::from_str("preparing", budget)?, Value::Bool(true), budget)?; }
         if finish_on_stop { payload.define(Text::from_str("finishOnStop", budget)?, Value::Bool(true), budget)?; }
         let payload = json::stringify(&payload, budget)?.ok_or(HostAnswer::Invalid)?;
         if payload.as_unicode().is_none_or(|json| json.len() > limit) { return Err(HostAnswer::Limit); }

@@ -9,6 +9,7 @@ import { getModelInfo } from '../../src/ts/model/modellist'
 import { customV3ProviderMetaStore } from '../../src/ts/plugins/apiV3/v3.svelte'
 import { pluginV2 } from '../../src/ts/plugins/plugins.svelte'
 import { testNetwork } from '../../tests/support/testNetwork'
+import { recordSubrequestPlugin, unloadSyntheticPlugin, type SubrequestPlugin } from './pluginOracleSupport'
 
 // Vitest evaluates Svelte roots before circular imports of the database have settled.
 const startup = vi.hoisted(() => ({ ready: false, roots: [] as (() => void)[], dispose: [] as (() => void)[] }))
@@ -35,8 +36,9 @@ type Case = {
     replies: Reply[]
     cancel?: 'before' | 'during'
     unsupported?: string
+    plugin?: SubrequestPlugin
 }
-type RequestRecord = { method: string; path: string; body: unknown }
+type RequestRecord = { method: string; path: string; body: unknown; url?: string; headers?: Record<string, string> }
 
 const fixturePath = 'tests/fixtures/native-generation/aux-request.json'
 const write = process.env.RUST_CORE_ORACLE_WRITE === '1'
@@ -69,6 +71,33 @@ function row(id: string, mode: Case['mode'], settings: Case['settings'], options
 
 const provider = 'synthetic-provider'
 const pluginModel = 'pluginmodel:::' + provider
+
+const kobold = {
+    koboldURL: 'https://synthetic-kobold.invalid', maxContext: 4096, instructChatTemplate: 'jinja',
+    JinjaTemplate: '{% for message in messages %}[{{ message.role }}|{{ risu_user }}|{{ risu_char }}] {{ message.content }}\n{% endfor %}',
+}
+const customId = 'xcustom:::synthetic-cohere'
+const cohere = { cohereAPIKey: 'synthetic-cohere', systemContentReplacement: 'replacement {{slot}}' }
+
+function profile(id: string, memory: string, settings: Case['settings'], replies: Reply[]): Case {
+    const entry = row('profile-' + id, 'memory', {
+        ...separate, seperateModels: { ...defaults.seperateModels, memory }, ...settings,
+    }, { maxTokens: 94, useStreaming: false, ...(memory === 'ollama-cloud' ? {} : { temperature: 0.26 }) }, replies)
+    entry.messages = [
+        { role: 'system', content: 'Summarize the tide.' },
+        { role: 'user', content: 'The tide rose.' },
+        { role: 'assistant', content: 'The boats moved.' },
+        { role: 'system', content: 'Include the boats.' },
+        { role: 'user', content: 'What happened?' },
+    ]
+    return entry
+}
+
+function cloud(id: string, format: Database['ollamaRequestFormat'], reply: Reply): Case {
+    return profile('cloud-' + id, 'ollama-cloud', {
+        ollamaRequestFormat: format, ollamaApiKey: 'synthetic-ollama', ollamaCloudModel: 'synthetic-cloud:latest',
+    }, [reply])
+}
 const cases: Case[] = [
     ...(['model', 'submodel', 'memory', 'emotion', 'translate', 'otherAx'] as const).flatMap(mode => [
         row(mode + '-shared', mode, {}),
@@ -101,8 +130,8 @@ const cases: Case[] = [
     row('anthropic-empty', 'submodel', { subModel: 'claude-sonnet-4-6' }, {}, [{ status: 200, body: { content: [] } }]),
     row('overload-fallback', 'memory', { fallbackModels: fallback('claude-sonnet-4-6', 'gpt4o') },
         {}, [overload, answer('Second model')]),
-    { ...row('plugin-early-return', 'emotion', { fallbackModels: { ...fallback(), emotion: ['custom', 'gpt4o'] } }, {}, []),
-        unsupported: 'model' },
+    row('plugin-early-return', 'emotion', { currentPluginProvider: 'missing',
+        fallbackModels: { ...fallback(), emotion: ['custom', 'gpt4o'] } }, {}, []),
     { ...row('cancel-before', 'submodel', {}, {}, []), cancel: 'before' },
     { ...row('cancel-during', 'memory', { fallbackModels: fallback('gpt4o', 'gpt41-nano') }), cancel: 'during' },
     { ...row('direct-static', 'memory', { ...separate, fallbackModels: fallback('gpt4o'), banCharacterset: ['Hangul'] },
@@ -114,7 +143,49 @@ const cases: Case[] = [
     { ...row('direct-blocked-configured', 'submodel', { subModel: pluginModel }, { blockPlugins: true, expectedModel: pluginModel }, []), direct: true },
     { ...row('direct-blocked-static', 'model', {}, { blockPlugins: true, staticModel: pluginModel }, []), direct: true },
     { ...row('direct-allowed', 'model', {}, { blockPlugins: false, staticModel: pluginModel }, []), direct: true, unsupported: 'model' },
+    profile('echo', 'echo_model', { echoMessage: 'Echo summary.', echoDelay: 0 }, []),
+    profile('novelai', 'novelai_kayra', { novelai: { token: 'synthetic-novelai', model: 'kayra-v1' }, NAIappendName: true },
+        [{ status: 200, body: { output: 'NovelAI summary.' } }]),
+    profile('instruct', 'instructgpt35', {}, [{ status: 200, body: { choices: [{ text: '##\nInstruct summary.' }] } }]),
+    profile('cohere', 'cohere-command-r-plus-04-2024', cohere, [{ status: 200, body: { text: 'Cohere summary.' } }]),
+    profile('custom-keyless', customId, {
+        ...cohere, customModels: [{
+            id: customId, internalId: 'synthetic', name: 'Synthetic', format: 8, tokenizer: 11, flags: [7],
+            url: 'https://synthetic-cohere.invalid/v1/chat', key: '', params: '',
+        }],
+    }, [{ status: 200, body: { text: 'Keyless summary.' } }]),
+    profile('template', 'kobold', kobold, [{ status: 200, body: { results: [{ text: 'Kobold summary.' }] } }]),
+    { ...profile('cohere-empty', 'cohere-command-r-plus-04-2024', cohere, []),
+        messages: [{ role: 'user', content: 'What happened?' }] },
+    profile('template-noretry', 'kobold', {
+        ...kobold, requestRetrys: 2, fallbackModels: fallback('kobold', 'echo_model'), echoMessage: 'Fallback summary.',
+    }, [failure]),
+    profile('template-ooba', 'ooba', {
+        textgenWebUIBlockingURL: 'https://synthetic-ooba.invalid/api', instructChatTemplate: 'chatml',
+        localStopStrings: ['END', '\\nUser:'],
+    }, [{ status: 200, body: { choices: [{ text: '##\nOoba summary.' }] } }]),
+    profile('template-missing', 'kobold', { ...kobold, seperateParametersByModel: true }, []),
+    cloud('native', 15, { status: 200, body: { message: { role: 'assistant', content: 'Ollama summary.' }, done: true } }),
+    cloud('chat', 0, answer('Chat summary.')),
+    cloud('responses', 18, { status: 200, body: { output_text: 'Responses summary.' } }),
+    cloud('anthropic', 2, recovered),
+    { ...row('pp3-submodel-retry', 'submodel', { requestRetrys: 1 }, {}, [failure, answer('Recovered')]), plugin: 'hooks' },
+    { ...row('pp3-submodel-throw', 'submodel', {}, {}, []), plugin: 'throw' },
+    { ...row('pp3-submodel-custom', 'submodel', { subModel: 'custom', currentPluginProvider: 'synthetic',
+        requestRetrys: 1, min_p: 0, repetition_penalty: 1 }, {}, []), plugin: 'provider' },
+    { ...row('pp3-translate-provider', 'translate', { ...separate, seperateModels: {
+        ...defaults.seperateModels, translate: 'pluginmodel:::synthetic',
+    } }, { maxTokens: 70 }, []), plugin: 'provider' },
 ]
+
+const endpoints = new Set([
+    'https://api.openai.com/v1/chat/completions', 'https://api.anthropic.com/v1/messages',
+    'https://text.novelai.net/ai/generate', 'https://api.openai.com/v1/completions', 'https://api.cohere.com/v1/chat',
+    'https://synthetic-ooba.invalid/v1/completions',
+    'https://synthetic-kobold.invalid/api/v1/generate', 'https://synthetic-cohere.invalid/v1/chat',
+    'https://ollama.com/api/chat', 'https://ollama.com/v1/chat/completions', 'https://ollama.com/v1/responses',
+    'https://ollama.com/v1/messages',
+])
 
 for (const entry of cases) it('auxiliary request ' + entry.id, async () => {
     const database = normalizeDatabaseDefaults({
@@ -134,12 +205,19 @@ for (const entry of cases) it('auxiliary request ' + entry.id, async () => {
     if (entry.cancel === 'before') caller.abort()
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
         const url = new URL(typeof input === 'string' ? input : input instanceof URL ? input.href : input.url)
-        if (!['https://api.openai.com/v1/chat/completions', 'https://api.anthropic.com/v1/messages'].includes(url.href)) {
+        if (!endpoints.has(url.href)) {
             testNetwork.check(input)
             throw Error('Unexpected provider endpoint')
         }
         const body = typeof init?.body === 'string' ? init.body : new TextDecoder().decode(init?.body as Uint8Array)
-        requests.push({ method: init?.method ?? 'GET', path: url.pathname, body: JSON.parse(body) })
+        const request: RequestRecord = { method: init?.method ?? 'GET', path: url.pathname, body: JSON.parse(body) }
+        if (entry.id.startsWith('profile-')) {
+            const headers = new Headers(init?.headers)
+            headers.delete('user-agent') // The Ollama SDK adds platform and version information.
+            request.url = url.href
+            request.headers = Object.fromEntries(headers.entries())
+        }
+        requests.push(request)
         const reply = entry.replies[requests.length - 1]
         if (!reply) throw Error('Unexpected extra request')
         if (entry.cancel === 'during') {
@@ -153,13 +231,17 @@ for (const entry of cases) it('auxiliary request ' + entry.id, async () => {
             customV3ProviderMetaStore.push({ ...getModelInfo('custom'), id: pluginModel, internalID: pluginModel })
             pluginV2.providers.set(provider, async () => ({ success: true, content: 'Plugin reply' }))
         }
+        const pluginTape = entry.plugin && await recordSubrequestPlugin(entry.plugin, entry.id === 'pp3-submodel-custom')
         const currentChar = entry.id === 'suggestion' || entry.id === 'image-prompt' ? getCurrentCharacter() : undefined
         const request = entry.direct ? requestChatDataMain : requestChatData
         const { expectedModel: _expectedModel, ...options } = structuredClone(entry.options)
         const outcome = await request({ currentChar, formated: structuredClone(entry.messages), ...options },
             entry.mode, caller.signal).then(result => ({ result }), (error: Error) => ({ thrown: error.message }))
         expect(requests).toHaveLength(entry.replies.length)
-        const captured = { ...entry, requests, ...outcome }
+        if (entry.plugin === 'throw') expect(outcome).toEqual({ thrown: 'Synthetic before failure' })
+        if (entry.plugin === 'provider') expect(outcome).toMatchObject({ result: { type: 'success', result: 'Synthetic summary A.!' } })
+        if (entry.plugin === 'hooks') expect(requests[1].body).toMatchObject({ synthetic: true })
+        const captured = { ...entry, requests, ...outcome, ...(pluginTape && { pluginTape }) }
         if (write) captures.push(captured)
         else expect(captured).toEqual(expected.cases.find((item: Case) => item.id === entry.id))
     } finally {
@@ -167,6 +249,7 @@ for (const entry of cases) it('auxiliary request ' + entry.id, async () => {
             customV3ProviderMetaStore.pop()
             pluginV2.providers.delete(provider)
         }
+        if (entry.plugin) await unloadSyntheticPlugin()
         vi.restoreAllMocks()
     }
 })

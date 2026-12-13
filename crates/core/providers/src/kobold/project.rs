@@ -70,6 +70,11 @@ impl std::fmt::Debug for Projected {
 
 /// Projects the stored settings onto a main-model Kobold request. Any model but the stock `kobold` declines as `model`.
 pub fn project(source: &dyn Source, budget: &Budget) -> Result<Projected, BuildError> {
+    project_in_mode(source, &Text::from_str("model", budget)?, budget)
+}
+
+/// Select the same separate parameters at projection as at request time.
+pub fn project_in_mode(source: &dyn Source, mode: &Text, budget: &Budget) -> Result<Projected, BuildError> {
     let reader = Reader { source, budget };
     let ai_model = reader.text("aiModel")?;
     if !ai_model.equals_ascii(b"kobold") { return Err(BuildError::Unsupported("model")); }
@@ -79,7 +84,7 @@ pub fn project(source: &dyn Source, budget: &Budget) -> Result<Projected, BuildE
     let sampling = reader.sampling_settings()?;
     // `applyParameters` throws for a missing model-specific set before any request is made.
     let names = PARAMETERS.iter().map(|name| Text::from_str(name, budget)).collect::<Result<Vec<_>, _>>()?;
-    params::apply_parameters(&names, &sampling, &Text::from_str("model", budget)?, &ai_model, budget)?;
+    params::apply_parameters(&names, &sampling, mode, &ai_model, budget)?;
 
     let settings = KoboldSettings {
         kobold_url: reader.text("koboldURL")?,

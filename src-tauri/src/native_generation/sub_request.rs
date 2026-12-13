@@ -1,9 +1,9 @@
 use super::{
     ollama_decode::Cancellation,
-    ollama_transport::{self as transport, BufferedOllamaRequest, CapturedOllamaConfig, Failure, Stage, Think, ThinkLevel, TransportLimits},
+    ollama_transport::{self as transport, BufferedOllamaRequest, CapturedOllamaConfig, CloudRequest, Failure, Stage, Think, ThinkLevel, TransportLimits},
     prepare,
 };
-use risunest_ir::{chat::Role, provider::{FailureCategory, FailureStage, OutputShape, ProviderFailure, ProviderOutput},
+use risunest_ir::{chat::{PromptMessage, Role}, provider::{FailureCategory, FailureStage, OutputShape, ProviderFailure, ProviderOutput},
     stage::{HostReply, StageError, SubRequest}, Budget, Error, OwnedVec, Text, Value};
 use std::borrow::Cow;
 
@@ -12,7 +12,10 @@ pub(crate) struct MemoryRequestConfig<'a> {
     pub user_name: Text,
     pub direct: bool,
     pub character_name: Option<&'a Text>,
+    // The before-request callback already received unescaped content.
+    pub replaced: Option<&'a [PromptMessage]>,
     pub ollama: CapturedOllamaConfig<'a>,
+    pub(super) cloud: Option<&'a CloudRequest>,
 }
 
 fn property(object: &mut OwnedVec<(Text, Value)>, key: &str, value: Value, budget: &Budget) -> Result<(), StageError> {
@@ -21,12 +24,13 @@ fn property(object: &mut OwnedVec<(Text, Value)>, key: &str, value: Value, budge
 }
 pub(super) fn body(request: &SubRequest, config: &MemoryRequestConfig<'_>, streaming: bool, budget: &Budget) -> Result<Value, StageError> {
     let mut messages = OwnedVec::new(budget)?;
-    for message in &request.messages {
+    for message in config.replaced.unwrap_or(&request.messages) {
         budget.work(1)?;
         let role = match message.role { Role::System => "system", Role::User => "user", Role::Assistant => "assistant", Role::Function => continue };
         let mut wire = OwnedVec::new(budget)?;
         property(&mut wire, "role", Value::Text(Text::from_str(role, budget)?), budget)?;
-        let content = if config.direct { message.content.copy(budget)? } else { prepare::unescape_text(&message.content, budget)? };
+        let content = if config.direct || config.replaced.is_some() { message.content.copy(budget)? }
+            else { prepare::unescape_text(&message.content, budget)? };
         property(&mut wire, "content", Value::Text(content), budget)?;
         messages.push(Value::Object(wire))?;
     }
@@ -81,6 +85,7 @@ pub(super) fn failure(failure: Failure, aborted: Text, hypa_v3: bool, budget: &B
         Failure::Limit(kind) => return Err(StageError::Limit(Cow::Borrowed(kind))),
         Failure::Allocation => return Err(Error::Allocation.into()),
         Failure::Network { .. } => Text::from_str("Failed to fetch", budget)?,
+        Failure::Provider { category: "plugin", detail, message, .. } => return super::aux_request::plugin_error(detail, message, budget),
         Failure::Provider { .. } => return Err(StageError::Invalid(Cow::Borrowed("memory-provider"))),
         Failure::Type { operation, .. } => Text::from_str(&format!("Invalid Ollama response ({operation})"), budget)?,
         Failure::Decode(_) => Text::from_str("Response decoding failed", budget)?,
@@ -94,13 +99,16 @@ pub(super) fn failure(failure: Failure, aborted: Text, hypa_v3: bool, budget: &B
 
 // The operation budget belongs to the host; caller cancellation is a separate dependency outcome.
 pub(crate) async fn execute(request: &SubRequest, config: &MemoryRequestConfig<'_>, limits: TransportLimits,
-    budget: &Budget, cancel: &Cancellation, hypa_v3: bool) -> Result<HostReply, StageError> {
+    context: &transport::TransportContext, hypa_v3: bool) -> Result<HostReply, StageError> {
+    let budget = &context.budget;
+    let cancel = &context.cancel;
     let returned_abort = Text::from_str("Aborted", budget)?;
     if cancel.is_cancelled() { return Ok(returned_cancelled(returned_abort)); }
     let thrown_abort = Text::from_str("This operation was aborted", budget)?;
     let body = body(request, config, false, budget)?;
-    let wire = BufferedOllamaRequest { body: &body, messages: &request.messages, user_name: &config.user_name, character_name: config.character_name };
-    match transport::buffered(wire, &config.ollama, limits, budget, cancel).await {
+    let wire = BufferedOllamaRequest { body: &body, messages: config.replaced.unwrap_or(&request.messages),
+        user_name: &config.user_name, character_name: config.character_name };
+    match transport::buffered(wire, &config.ollama, config.cloud, limits, context).await {
         Ok(value) => completed(value, cancel, returned_abort, hypa_v3, budget),
         Err(error) => failure(error, thrown_abort, hypa_v3, budget),
     }

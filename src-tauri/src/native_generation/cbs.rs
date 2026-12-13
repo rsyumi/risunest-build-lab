@@ -128,6 +128,11 @@ impl HostCapture {
             && self.plugins.as_ref().is_some_and(|report| report.settled && report.replacer_after_request != 0)
     }
 
+    pub(super) fn needs_aux_exchange(&self) -> bool {
+        self.has_before_request() || self.has_after_request(false) || self.has_body_intercepters()
+            || self.plugins.as_ref().is_some_and(|report| report.settled && !report.aux_providers.is_empty())
+    }
+
     pub(super) fn has_edit_process(&self) -> bool {
         self.plugins.as_ref().is_some_and(|report| report.settled && report.edit_process != 0)
     }
@@ -166,9 +171,12 @@ pub(crate) struct PluginCapture {
     pub(crate) mcp_ids: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) provider: Option<PluginProvider>,
+    /// Only providers the reserved sub-request can select, including fallback targets.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) aux_providers: Vec<PluginProvider>,
 }
 
-/// Only the provider selected by the effective preset. A legacy `custom` model has no V3 descriptor.
+/// A legacy `custom` model has no V3 descriptor.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct PluginProvider {
@@ -183,6 +191,15 @@ pub(crate) struct PluginProvider {
 }
 
 impl PluginProvider {
+    pub(super) fn matches_model(&self, id: &str, preset: &serde_json::Value, root: &serde_json::Value) -> bool {
+        if id == "custom" {
+            // setPreset keeps the current provider when the preset omits it.
+            preset["currentPluginProvider"].as_str().or_else(|| root["currentPluginProvider"].as_str()).unwrap_or_default() == self.name
+        } else {
+            self.model_for(id).is_some()
+        }
+    }
+
     pub(super) fn model_for(&self, id: &str) -> Option<&serde_json::Value> {
         self.model.as_ref().filter(|model| self.registered && id.strip_prefix("pluginmodel:::") == Some(self.name.as_str())
             && model["id"] == id)

@@ -1684,7 +1684,7 @@ fn supa_admission_checks_summary_capabilities_whenever_memory_is_active() {
     snapshot.preset.as_object_mut().unwrap().remove("subModel");
     snapshot.root.as_object_mut().unwrap().remove("subModel");
     assert_eq!(admitted(&snapshot), Ok(()));
-    snapshot.root["subModel"] = json!("novelai");
+    snapshot.root["subModel"] = json!("unsupported-summary");
     assert_eq!(admitted(&snapshot), refuse("memory-model"));
     snapshot.preset["maxContext"] = json!(280);
     assert_eq!(admitted(&snapshot), refuse("memory-model"));
@@ -1692,7 +1692,7 @@ fn supa_admission_checks_summary_capabilities_whenever_memory_is_active() {
     assert_eq!(admitted(&snapshot), Ok(()));
 
     snapshot.preset["seperateModelsForAxModels"] = json!(true);
-    snapshot.preset["seperateModels"]["memory"] = json!("novelai");
+    snapshot.preset["seperateModels"]["memory"] = json!("unsupported-summary");
     assert_eq!(admitted(&snapshot), refuse("memory-model"));
     snapshot.preset["maxContext"] = json!(4000);
     assert_eq!(admitted(&snapshot), refuse("memory-model"));
@@ -1702,9 +1702,9 @@ fn supa_admission_checks_summary_capabilities_whenever_memory_is_active() {
     let mut host = HostCapture::new(vec![(now - 400 * 86_400_000, 0)], now + 86_400_000).with_regex_excluded(false);
     host.plugins = Some(PluginCapture { settled: true, replacer_after_request: 1, ..PluginCapture::default() });
     snapshot.host = Some(host);
-    assert_eq!(admitted(&snapshot), refuse("memory-request-hooks"));
+    assert!(crate::native_generation::prepare::admit_ollama(&snapshot).unwrap().page_calls);
     snapshot.preset["maxContext"] = json!(280);
-    assert_eq!(admitted(&snapshot), refuse("memory-request-hooks"));
+    assert!(crate::native_generation::prepare::admit_ollama(&snapshot).unwrap().page_calls);
     snapshot.host = None;
     snapshot.root["applyAdditionalParamsToAll"] = json!(true);
     snapshot.root["additionalParams"] = json!([["temperature","1"]]);
@@ -1748,9 +1748,9 @@ fn admission_screens_memory_cards_without_serving_memory_requests() {
         // A memory card that draws is admitted: the owned run draws fresh after the history is trimmed.
         assert_eq!(admitted(&snapshot), Ok(()), "{mode}");
         if mode == "HypaV2" {
-            // The summary model and its hooks refuse whether or not the history reaches a summary.
+            // The summary model and its hooks are checked whether or not the history reaches a summary.
             snapshot.preset["maxContext"] = json!(280);
-            snapshot.preset["subModel"] = json!("novelai");
+            snapshot.preset["subModel"] = json!("unsupported-summary");
             assert_eq!(admitted(&snapshot), Err(PreparationError::Unsupported("memory-model".into())));
             snapshot.preset["maxContext"] = json!(4000);
             assert_eq!(admitted(&snapshot), Err(PreparationError::Unsupported("memory-model".into())));
@@ -1759,9 +1759,9 @@ fn admission_screens_memory_cards_without_serving_memory_requests() {
             let mut host = HostCapture::new(vec![(stamp - 400 * 86_400_000, 0)], stamp + 86_400_000);
             host.plugins = Some(PluginCapture { settled: true, replacer_after_request: 1, ..PluginCapture::default() });
             snapshot.host = Some(host);
-            assert_eq!(admitted(&snapshot), Err(PreparationError::Unsupported("memory-request-hooks".into())));
+            assert!(crate::native_generation::prepare::admit_ollama(&snapshot).unwrap().page_calls);
             snapshot.preset["maxContext"] = json!(280);
-            assert_eq!(admitted(&snapshot), Err(PreparationError::Unsupported("memory-request-hooks".into())));
+            assert!(crate::native_generation::prepare::admit_ollama(&snapshot).unwrap().page_calls);
             snapshot.preset["maxContext"] = json!(4000);
         }
         if mode == "Hanurai" {

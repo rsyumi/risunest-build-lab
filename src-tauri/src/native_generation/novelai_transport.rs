@@ -1,4 +1,5 @@
 use super::{
+    profile::TextOptions,
     ollama_transport::{self as transport, Failure, Outcome, OutputSink, Stage, TransportContext, TransportLimits},
     provider_http::{self as http, BufferedResponse, DiagnosticSecrets},
 };
@@ -13,6 +14,7 @@ use risunest_providers::{
 pub(super) struct NovelAiConfig {
     projected: Projected,
     retry_count: u32,
+    options: TextOptions,
     char_name: String,
     user_name: String,
     #[cfg(test)]
@@ -28,9 +30,11 @@ struct Built {
 }
 
 impl NovelAiConfig {
-    pub(super) fn new(projected: Projected, retry_count: u32, char_name: String, user_name: String) -> Self {
-        Self { projected, retry_count, char_name, user_name, #[cfg(test)] test_origin: None }
+    pub(super) fn new(projected: Projected, options: TextOptions, retry_count: u32, char_name: String, user_name: String) -> Self {
+        Self { projected, options, retry_count, char_name, user_name, #[cfg(test)] test_origin: None }
     }
+
+    pub(super) fn retained_name_bytes(&self) -> usize { self.char_name.len() + self.user_name.len() }
 
     pub(super) fn retry_count(&self) -> u32 { self.retry_count }
 
@@ -51,10 +55,13 @@ impl NovelAiConfig {
         let messages = reformat(messages, &projected.descriptor.flags, &projected.system_replacement(), budget)?;
         let call = ProviderCall {
             model: projected.model_copy(budget)?, messages, sampling: Vec::new(), bias: Vec::new(), tools: Vec::new(),
-            schema: None, stream: false, mode: Text::from_str("model", budget)?,
+            schema: None, stream: false, mode: Text::from_str(self.options.mode, budget)?,
         };
         let (char_name, user_name) = (Text::from_str(&self.char_name, budget)?, Text::from_str(&self.user_name, budget)?);
-        let request: BuiltRequest = build_request(&call, &projected.inputs(&char_name, &user_name), budget)?;
+        let mut inputs = projected.inputs(&char_name, &user_name);
+        if let Some(max_tokens) = self.options.max_tokens { inputs.max_tokens = max_tokens; }
+        if let Some(temperature) = self.options.temperature { inputs.temperature = temperature; }
+        let request: BuiltRequest = build_request(&call, &inputs, budget)?;
         Ok(Built { spec: request.spec, formated: call.messages, char_name, user_name })
     }
 
@@ -73,6 +80,7 @@ impl NovelAiConfig {
         let built = if let Some(origin) = &self.test_origin {
             let spec = built.spec;
             let sent = reqwest::Url::parse(&spec.url).expect("request URL").origin().ascii_serialization();
+            assert_eq!(sent, if self.projected.ai_model.equals_ascii(b"novelai_kayra") { "https://text.novelai.net" } else { "https://api.novelai.net" });
             let path = spec.url.strip_prefix(&sent).expect("request origin").to_owned();
             Built { spec: HttpRequestSpec { url: format!("{origin}{path}"), ..spec }, ..built }
         } else { built };

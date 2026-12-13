@@ -296,7 +296,7 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
             if (signal?.aborted) return
             if (!options.isPreparationTargetCurrent()) throw new PersistentMutationFencedError()
             const host = {
-                ...captureNativeHost(),
+                ...captureNativeHost(undefined, 'memory'),
                 displayRecovery: isDisplayRecoveryMarked(target) || undefined,
                 hanuraiContextLimitError: language.errors.toomuchtoken,
                 httpErrorPrefix: language.errors.httpError,
@@ -379,7 +379,7 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
             if (serveRemoteMcp) serveNativeMcpPage()
             if ((serveEditProcess && !signal?.aborted) || servePageCalls) {
                 const { startNativePluginHost } = await import('./nativePluginHost')
-                // Request-phase calls wait until the preparation's commit is adopted, as they run after it in TS.
+                // Summary callbacks run during preparation. The main request waits for commit adoption.
                 const requestPhase = new Promise<void>(resolve => { openRequestPhase = resolve })
                 // Stop leaves a trigger's dialog open, as TS keeps awaiting it; native cancels the other calls on Stop.
                 pluginHost = startNativePluginHost(ticket, servePageCalls ? undefined : signal, { requestPhase, igpPrimary })
@@ -520,7 +520,7 @@ export interface NativeOllamaPreviewOptions {
 }
 
 /**
- * Prepares the send the native route would make and returns its formatted prompt or request body; nothing is stored.
+ * Returns the formatted prompt or request body without committing preview effects. Plugins may still save directly.
  * A refusal returns `refused`, so the preview takes the JS route. `stopped` marks a preview its start trigger stopped.
  */
 export async function runNativeOllamaPreview(options: NativeOllamaPreviewOptions): Promise<
@@ -530,30 +530,58 @@ export async function runNativeOllamaPreview(options: NativeOllamaPreviewOptions
     const store = runtime.store
     let reply: NativeGenerationPreview
     try {
-        reply = await runtime.withPausedPersistentWrites('native-ollama-preview', async token => {
+        const assertTarget = () => {
             runtime.assertPersistentMutationAllowed(options.authorityEpoch)
             if (!options.isPreparationTargetCurrent()) throw new PersistentMutationFencedError()
+        }
+        const preview = await runtime.withPausedPersistentWrites('native-ollama-preview', async token => {
+            assertTarget()
             if (!store.readLibraryIdentity || !store.lwwBindingState) throw new Error('Native generation storage is unavailable')
             const libraryIdentity = await store.readLibraryIdentity()
             const binding = await store.lwwBindingState()
             await initializeHost()
-            const { serveNativePreview } = await import('./nativePluginHost')
+            const { captureNativePreviewHooks, serveNativePreview } = await import('./nativePluginHost')
             runtime.assertNativeGenerationPreparationCurrent(token)
-            if (!options.isPreparationTargetCurrent()) throw new PersistentMutationFencedError()
-            const operation = crypto.randomUUID()
-            return serveNativePreview(operation, nativeGenerationPreview({
-                operation,
-                ...target, expectedRevision: token.revision, libraryIdentity,
-                bindingAuthority: binding.targetAuthority, effectivePresetId: options.effectivePresetId,
-                intent: options.intent, kind: options.kind,
-                host: {
-                    ...captureNativeHost(),
-                    displayRecovery: isDisplayRecoveryMarked(target) || undefined,
-                    hanuraiContextLimitError: language.errors.toomuchtoken,
-                    pageCalls: true,
-                },
-            }))
+            assertTarget()
+            const host = captureNativeHost(undefined, 'memory')
+            const hooks = captureNativePreviewHooks(host.plugins, options.kind)
+            let { revision, mutationGeneration } = token
+            const assertCurrent = () => {
+                assertTarget()
+                if (revision !== runtime.revision || mutationGeneration !== runtime.mutationGeneration) throw new PersistentMutationFencedError()
+            }
+            const afterHook = () => {
+                assertTarget()
+                revision = runtime.revision
+                mutationGeneration = runtime.mutationGeneration
+            }
+            const run = async () => {
+                assertCurrent()
+                const session = hooks.editProcess ? runtime.getActiveConversationSession() : null
+                const pin = session?.isActive && session.characterId === target.characterId
+                    && session.conversationId === target.conversationId ? session.acquirePin('compatibility') : null
+                try {
+                    const operation = crypto.randomUUID()
+                    const result = await serveNativePreview(operation, nativeGenerationPreview({
+                        operation,
+                        ...target, expectedRevision: revision, libraryIdentity,
+                        bindingAuthority: binding.targetAuthority, effectivePresetId: options.effectivePresetId,
+                        intent: options.intent, kind: options.kind,
+                        host: {
+                            ...host,
+                            displayRecovery: isDisplayRecoveryMarked(target) || undefined,
+                            hanuraiContextLimitError: language.errors.toomuchtoken,
+                            pageCalls: true,
+                        },
+                    }), { ...hooks, target, assertTarget, assertCurrent, afterHook })
+                    assertCurrent()
+                    return result
+                } finally { pin?.release() }
+            }
+            // A plugin can await a write on this same queue. Start its preview only after releasing the pause.
+            return hooks.editProcess || hooks.beforeRequest || hooks.afterRequest ? run : run()
         })
+        reply = typeof preview === 'function' ? await preview() : preview
     } catch (error) {
         if (error && typeof error === 'object' && 'code' in error && error.code === 'validation' && 'message' in error
             && error.message === `native-generation:invalid:${emptyContinueCode}`) throw new RangeError(emptyContinueMessage)

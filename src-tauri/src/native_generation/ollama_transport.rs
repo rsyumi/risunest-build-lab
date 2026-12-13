@@ -73,6 +73,10 @@ impl CloudRequest {
         CLOUD_IDLE_TIMEOUT
     }
 
+    pub(super) fn retained_bytes(&self) -> usize {
+        self.authorization.as_ref().map_or(0, |header| header.as_bytes().len())
+    }
+
     fn credential(&self) -> Option<&str> {
         self.authorization.as_ref()?.to_str().ok()?.strip_prefix("Bearer ")
     }
@@ -274,6 +278,13 @@ impl<'a> Delivery<'a> {
 
     fn with_budget(cancel: &'a Cancellation, budget: &'a Budget, sink: &'a mut dyn OutputSink) -> Self {
         Self { sink, cancel, budget, cloud: false, output_secrets: None, last: None, in_flight: None, next: 1 }
+    }
+
+    fn configure_cloud(&mut self, cloud: Option<&CloudRequest>) -> Result<(), Failure> {
+        self.cloud = cloud.is_some();
+        self.output_secrets = cloud.and_then(CloudRequest::credential)
+            .map(|key| DiagnosticSecrets::for_output_credential(key, self.budget)).transpose()?;
+        Ok(())
     }
 
     pub(super) fn settle(self, result: Result<(), Failure>) -> Outcome {
@@ -990,7 +1001,7 @@ async fn response_body(payload: RequestPayload<'_>, config: &CapturedOllamaConfi
         RequestPayload::Memory(value) => ir_request_body(value, limits, budget)?,
     };
     // The Ollama SDK request of Ollama Cloud passes its JSON text through the plugin body interceptors.
-    if let (Some(context), Some(_), RequestPayload::Main(_)) = (interceptors.filter(|context| context.interceptors.is_some()), cloud, &payload) {
+    if let (Some(context), Some(_)) = (interceptors.filter(|context| context.interceptors.is_some()), cloud) {
         super::provider_http::intercept_body(&mut bytes, "ollama_sdk", super::provider_http::BodyForm::Text, context).await?;
         if bytes.len() > limits.max_request_bytes { return Err(Failure::Limit("request-bytes")); }
         drop((_body_charge, _extra_body_charge.take()));
@@ -1078,13 +1089,27 @@ pub(crate) struct BufferedOllamaRequest<'a> {
     pub user_name: &'a Text,
     pub character_name: Option<&'a Text>,
 }
+
+fn request_failure(failure: Failure, cloud: Option<&CloudRequest>, budget: &Budget) -> Failure {
+    match cloud {
+        Some(cloud) => cloud.redact_failure(failure, budget).unwrap_or_else(|error| error),
+        None => failure,
+    }
+}
+
 // A subrequest shares the main transport's request, decoding and cleanup, without a generation delivery sink.
-pub(crate) async fn buffered(request: BufferedOllamaRequest<'_>, config: &CapturedOllamaConfig<'_>, limits: TransportLimits,
-    budget: &Budget, cancel: &Cancellation) -> Result<Value, Failure> {
-    let response = response_body(RequestPayload::Memory(request.body), config, None, limits, budget, cancel, None).await?;
+pub(super) async fn buffered(request: BufferedOllamaRequest<'_>, config: &CapturedOllamaConfig<'_>, cloud: Option<&CloudRequest>,
+    limits: TransportLimits, context: &TransportContext) -> Result<Value, Failure> {
+    let budget = &context.budget;
+    let cancel = &context.cancel;
+    let response = response_body(RequestPayload::Memory(request.body), config, cloud, limits, budget, cancel, Some(context)).await
+        .map_err(|failure| request_failure(failure, cloud, budget))?;
     let names = ReplyNames::Auxiliary { user_name: request.user_name, character_name: request.character_name, messages: request.messages };
-    let value = buffered_body(response.body, names, limits, budget, cancel).await?;
+    let mut value = buffered_body(response.body, names, limits, budget, cancel).await?;
     budget.check().map_err(|error| at(Stage::Transform, error))?;
+    if let Some(key) = cloud.and_then(CloudRequest::credential) {
+        value = redact_output(value, &DiagnosticSecrets::for_output_credential(key, budget)?, budget)?;
+    }
     output_value_units(&value, limits.max_output_value_units, budget)?;
     if let Value::Text(value) = &value {
         if value.utf8_accounting_len(budget).map_err(|error| at(Stage::Transform, error))? > limits.max_output_bytes {
@@ -1094,10 +1119,12 @@ pub(crate) async fn buffered(request: BufferedOllamaRequest<'_>, config: &Captur
     Ok(value)
 }
 
-pub(super) async fn streamed_sub_request(body: &Value, config: &CapturedOllamaConfig<'_>, limits: TransportLimits,
-    delivery: &mut Delivery<'_>) -> Result<(), Failure> {
-    let response = response_body(RequestPayload::Memory(body), config, None, limits, delivery.budget, delivery.cancel, None).await?;
-    stream(response.body, delivery, limits).await
+pub(super) async fn streamed_sub_request(body: &Value, config: &CapturedOllamaConfig<'_>, cloud: Option<&CloudRequest>,
+    limits: TransportLimits, delivery: &mut Delivery<'_>) -> Result<(), Failure> {
+    delivery.configure_cloud(cloud)?;
+    let response = response_body(RequestPayload::Memory(body), config, cloud, limits, delivery.budget, delivery.cancel, None).await
+        .map_err(|failure| request_failure(failure, cloud, delivery.budget))?;
+    stream(response.body, delivery, limits).await.map_err(|failure| request_failure(failure, cloud, delivery.budget))
 }
 
 async fn execute(prepared: &PreparedOllamaTurn, config: &CapturedOllamaConfig<'_>, cloud: Option<&CloudRequest>, limits: TransportLimits, delivery: &mut Delivery<'_>,
@@ -1123,17 +1150,9 @@ impl TransportContext {
 pub(super) async fn generate(prepared: &PreparedOllamaTurn, config: &CapturedOllamaConfig<'_>, cloud: Option<&CloudRequest>, limits: TransportLimits,
     context: &TransportContext, sink: &mut dyn OutputSink) -> Outcome {
     let mut delivery = Delivery::new(context, sink);
-    delivery.cloud = cloud.is_some();
-    if let Some(key) = cloud.and_then(CloudRequest::credential) {
-        match DiagnosticSecrets::for_output_credential(key, &context.budget) {
-            Ok(secrets) => delivery.output_secrets = Some(secrets),
-            Err(failure) => return delivery.settle(Err(failure)),
-        }
-    }
-    let result = execute(prepared, config, cloud, limits, &mut delivery, context).await.map_err(|failure| match cloud {
-        Some(cloud) => cloud.redact_failure(failure, &context.budget).unwrap_or_else(|error| error),
-        None => failure,
-    });
+    if let Err(failure) = delivery.configure_cloud(cloud) { return delivery.settle(Err(failure)); }
+    let result = execute(prepared, config, cloud, limits, &mut delivery, context).await
+        .map_err(|failure| request_failure(failure, cloud, &context.budget));
     delivery.settle(result)
 }
 #[cfg(test)]

@@ -1,4 +1,5 @@
 use super::*;
+use crate::native_generation::{aux_request::tests::{plugin_capture, replay_plugins}, host_port::HostPort};
 use crate::native_generation::{cbs::HostCapture, memory_http::OPENAI_MEMORY_LOOPBACK, prepare::admit_ollama};
 
 const CASES: &[u8] = include_bytes!("../../../tests/fixtures/rust-core/memory/send.cases.json");
@@ -229,7 +230,34 @@ async fn supa_memory_completion_success_keeps_the_credential_out_of_storage_and_
     }
 }
 
+fn reserve_plugins(harness: &mut Harness, capture: crate::native_generation::cbs::PluginCapture) -> Ticket {
+    let mut host = output_host(false);
+    host.plugins = Some(capture);
+    harness.intent.host = Some(host);
+    let (ticket, _, _, page_calls, ..) = service::reserve_ollama_with_route(&mut harness.store, &harness.intent, None).unwrap();
+    assert!(page_calls, "the page must serve the summary during preparation");
+    ticket
+}
+
+fn preparing_plugins(harness: &Harness, ticket: &Ticket, port: &Arc<HostPort>)
+    -> tokio::task::JoinHandle<service::PreparationServiceResult<ReadyPreparation>> {
+    tokio::spawn(service::prepare_ready_ollama_async(ticket.clone(), harness.host.clone(), harness.access.clone(),
+        Arc::default(), None, Some(port.clone())))
+}
+
 async fn compare_send(base: &Value, entry: &Value, observation: &Value) {
+    let port = entry["plugin"].is_string().then(Arc::<HostPort>::default);
+    let send = Box::pin(compare_recorded_send(base, entry, observation, port.as_ref()));
+    if let Some(port) = port.as_ref() {
+        let replay = replay_plugins(port, observation, "memory");
+        tokio::time::timeout(std::time::Duration::from_secs(60), async { tokio::join!(send, replay) }).await
+            .unwrap_or_else(|_| panic!("plugin operation did not settle: {}", entry["id"]));
+    } else {
+        send.await
+    }
+}
+
+async fn compare_recorded_send(base: &Value, entry: &Value, observation: &Value, port: Option<&Arc<HostPort>>) {
     let id = entry["id"].as_str().unwrap();
     let expectation = entry["expected"].as_str().unwrap();
     let aborts_request = entry["mode"] == "hypav3" && expectation == "aborted";
@@ -256,8 +284,12 @@ async fn compare_send(base: &Value, entry: &Value, observation: &Value) {
     let mut harness = setup_database(database);
     let before = harness.conversation();
     assert_eq!(memory(&before), observation["before"], "{id}");
-    verify_admission(&mut harness, Ok(()), id);
-    let ticket = harness.reserve();
+    let ticket = if let Some(plugin) = entry["plugin"].as_str() {
+        reserve_plugins(&mut harness, plugin_capture(plugin))
+    } else {
+        verify_admission(&mut harness, Ok(()), id);
+        harness.reserve()
+    };
     assert!(server.requests().is_empty(), "{id}: reservation never sends");
     assert_eq!(harness.conversation(), before, "{id}: reservation never commits memory");
 
@@ -285,12 +317,15 @@ async fn compare_send(base: &Value, entry: &Value, observation: &Value) {
         assert_eq!(harness.store.device_store().unwrap().hypa_embedding_usage().unwrap(), usage, "{id}: documents are durable before a query");
         release.notify_one();
         prepared(preparing).await.unwrap()
+    } else if let Some(port) = port {
+        prepared(preparing_plugins(&harness, &ticket, port)).await.unwrap()
     } else {
         prepared(harness.preparing(&ticket)).await.unwrap()
     };
 
     let expected_phase = match result {
-        ReadyPreparation::Ready(ready) => {
+        ReadyPreparation::Ready(mut ready) => {
+            if let Some(port) = port { ready.attach_host_port(|| Some(port.clone())); }
             assert!(matches!(expectation, "success" | "main-failure"), "{id}");
             let execution = harness.execute(ready);
             while server.requests().len() < steps.len() { server.seen().await; }
@@ -542,9 +577,9 @@ async fn memory_send_owner_matches_real_typescript_and_refuses_deferred_rows_bef
     let (cases, expected) = buffered_oracle(CASES, CAPTURE);
     let entries = cases["cases"].as_array().unwrap();
     let observations = expected["cases"].as_array().unwrap();
-    assert_eq!(entries.len(), 24);
+    assert_eq!(entries.len(), 26);
     assert_eq!(observations.len(), entries.len());
-    assert_eq!(entries.iter().filter(|entry| entry["nativeDecline"].is_null()).count(), 19);
+    assert_eq!(entries.iter().filter(|entry| entry["nativeDecline"].is_null()).count(), 21);
     for (entry, observation) in entries.iter().zip(observations) {
         assert_eq!(entry["id"], observation["id"]);
         if entry["id"] == "supa-summary-ollama-fallback" {
@@ -556,6 +591,9 @@ async fn memory_send_owner_matches_real_typescript_and_refuses_deferred_rows_bef
             let server = serve(Vec::new()).await;
             let harness = setup_database(database(&cases["base"], &unsupported, &server.origin));
             verify_refusal(&server, harness, "memory-model", "unsupported second memory fallback");
+        } else if entry["id"] == "decline-memory-model-separate" {
+            // NovelAI can now be selected for memory. This history stays below the summary threshold.
+            compare_send(&cases["base"], entry, &observation["result"]).await;
         } else if let Some(reason) = entry["nativeDecline"].as_str() {
             let server = serve(Vec::new()).await;
             let harness = setup_database(database(&cases["base"], entry, &server.origin));
@@ -576,6 +614,56 @@ async fn memory_send_owner_matches_real_typescript_and_refuses_deferred_rows_bef
             assert!(matches!(entry["mode"].as_str(), Some("supa" | "hypav3")));
             compare_send(&cases["base"], entry, &observation["result"]).await;
         }
+    }
+}
+
+#[tokio::test]
+async fn memory_send_plugin_summary_stop_and_stream_failure_never_dispatch_the_main_request() {
+    use crate::native_generation::host_port::HostExchange;
+    use std::time::Duration;
+
+    let (cases, _) = buffered_oracle(CASES, CAPTURE);
+    for (id, stop) in [("hypav3-summary-success", true), ("pp3-supa-provider", false)] {
+        let entry = cases["cases"].as_array().unwrap().iter().find(|row| row["id"] == id).unwrap();
+        let server = serve(Vec::new()).await;
+        let mut db = database(&cases["base"], entry, &server.origin);
+        db["botPresets"][0]["subModel"] = json!("pluginmodel:::synthetic");
+        let mut harness = setup_database(db);
+        let before = harness.messages();
+        let mut provider = plugin_capture("provider");
+        provider.replacer_before_request = 0;
+        provider.replacer_after_request = 0;
+        let ticket = reserve_plugins(&mut harness, provider);
+        let port = Arc::<HostPort>::default();
+        let preparing = preparing_plugins(&harness, &ticket, &port);
+        let consumer = uuid::Uuid::new_v4();
+        let next = port.exchange(consumer, true, None, None, Duration::from_secs(20)).await.unwrap();
+        let HostExchange::Call { id: call_id, .. } = next else { panic!("{id}: {next:?}") };
+        let call = &serde_json::to_value(next).unwrap()["call"];
+        assert_eq!(call["kind"], "provider", "{id}");
+        assert_eq!(call["preparing"], true, "{id}");
+        assert_eq!(call["argument"]["mode"], "memory", "{id}");
+        let ReadyPreparation::Existing(running) = harness.prepare(&ticket).await.unwrap() else { panic!("summary restarted") };
+        assert_eq!(running.phase, Phase::Running);
+        let phase = if stop {
+            service::cancel_generation(&mut harness.store, &ticket).unwrap();
+            let ReadyPreparation::Existing(status) = prepared(preparing).await.unwrap() else { panic!("Stop lost") };
+            assert_eq!(status.phase, Phase::Cancelled);
+            Phase::Cancelled
+        } else {
+            let open = json!({"ok":true,"value":{"kind":"open"}});
+            let answer = serde_json::from_value(json!({"id":call_id,"index":0,"last":true,"text":open.to_string()})).unwrap();
+            port.exchange(consumer, true, Some(call_id), Some(answer), Duration::ZERO).await.unwrap();
+            let ReadyPreparation::Failed { status, error } = prepared(preparing).await.unwrap() else { panic!("accepted a streamed summary") };
+            assert_eq!(error, PreparationError::Memory("SupaMemory: HTTP: [object ReadableStream]".into()));
+            assert_eq!(status.phase, Phase::Failed);
+            Phase::Failed
+        };
+        let ReadyPreparation::Existing(duplicate) = harness.prepare(&ticket).await.unwrap() else { panic!("summary replayed") };
+        assert_eq!(duplicate.phase, phase);
+        assert_eq!(harness.evidence(&ticket).dispatch, DispatchState::None);
+        assert_eq!(harness.messages(), before);
+        assert!(server.requests().is_empty());
     }
 }
 
@@ -864,12 +952,43 @@ async fn memory_send_keeps_partial_hypa_v3_after_a_non_text_summary_reply() {
 }
 
 #[tokio::test]
+async fn memory_send_uses_the_separate_echo_summary_before_primary_dispatch() {
+    let (cases, expected) = buffered_oracle(CASES, CAPTURE);
+    let id = "supa-summary-success";
+    let entry = cases["cases"].as_array().unwrap().iter().find(|entry| entry["id"] == id).unwrap();
+    let observation = &expected["cases"].as_array().unwrap().iter().find(|entry| entry["id"] == id).unwrap()["result"];
+    let server = serve(vec![response(&entry["steps"][1])]).await;
+    let mut settings = database(&cases["base"], entry, &server.origin);
+    settings["botPresets"][0]["seperateModelsForAxModels"] = json!(true);
+    settings["botPresets"][0]["seperateModels"] = json!({"memory":"echo_model","emotion":"","translate":"","otherAx":""});
+    settings["echoMessage"] = entry["steps"][0]["content"].clone();
+    settings["echoDelay"] = json!(0);
+    let mut harness = setup_database(settings);
+    verify_admission(&mut harness, Ok(()), "separate Echo summary");
+    let ticket = harness.reserve();
+    let ReadyPreparation::Ready(ready) = harness.prepare(&ticket).await.unwrap()
+        else { panic!("Echo summary failed") };
+    assert!(server.requests().is_empty(), "Echo does not contact the primary provider");
+    assert_eq!(memory(&harness.conversation()), observation["trace"][1]["jsonMemory"]);
+    let execution = finish(harness.execute(ready)).await;
+    assert_labeled_output_row(&harness, &ticket, &execution, observation["output"]["data"].as_str().unwrap(),
+        "Ollama Local synthetic-memory-model");
+    verify_requests(&server.requests(), &observation["trace"].as_array().unwrap()[1..], &entry["steps"].as_array().unwrap()[1..], id);
+    let reopened = PersistentStore::open(harness.directory.path()).unwrap();
+    let restored = reopened.read_conversation("character", "conversation", None).unwrap().unwrap().value;
+    assert_eq!(memory(&restored), observation["afterReloadStored"]);
+}
+
+#[tokio::test]
 async fn memory_send_crossing_the_summary_threshold_refuses_unused_unsupported_services() {
     let (cases, _) = buffered_oracle(CASES, CAPTURE);
     for (id, reason) in [("decline-memory-model-separate", "memory-model"),
         ("decline-local-summary-distilbart", "memory-local-summary"), ("decline-local-summary-hypav3", "memory-local-summary")] {
         let mut entry = cases["cases"].as_array().unwrap().iter().find(|entry| entry["id"] == id).unwrap().clone();
         entry["preset"]["maxContext"] = json!(280);
+        if id == "decline-memory-model-separate" {
+            entry["preset"]["seperateModels"]["memory"] = json!("unsupported-summary");
+        }
         let server = serve(Vec::new()).await;
         let harness = setup_database(database(&cases["base"], &entry, &server.origin));
         verify_refusal(&server, harness, reason, id);
@@ -910,13 +1029,12 @@ async fn memory_send_legacy_hypa_qualifies_its_summary_always_and_retrieval_only
     let refuse = serve(Vec::new()).await;
     let mut remote = database(&cases["base"], &entry, &refuse.origin);
     remote["hypaCustomSettings"]["url"] = json!(format!("{}/v1", refuse.origin));
-    // Ranking the stored records needs a remote embedding: the run meets it when it ranks, and the send fails before
-    // any request.
+    // Without the renderer the run fails only when it reaches ranking, before any request.
     let mut local = remote.clone();
     local["hypaModel"] = json!("MiniLM");
     verify_run_failure(&refuse, setup_database(local), "memory-local-embedding", id).await;
     let mut unsupported_summary = remote.clone();
-    unsupported_summary["botPresets"][0]["subModel"] = json!("novelai");
+    unsupported_summary["botPresets"][0]["subModel"] = json!("unsupported-summary");
     verify_refusal(&refuse, setup_database(unsupported_summary), "memory-model", id);
     let mut hooks = setup_database(remote);
     let stamp = i64::try_from(now_millis()).unwrap();
@@ -925,20 +1043,33 @@ async fn memory_send_legacy_hypa_qualifies_its_summary_always_and_retrieval_only
         settled: true, replacer_after_request: 1, ..Default::default()
     });
     hooks.intent.host = Some(host);
-    verify_refusal(&refuse, hooks, "memory-request-hooks", id);
+    let snapshot = hooks.store.generation_preparation_snapshot(&hooks.intent).unwrap();
+    assert!(admit_ollama(&snapshot).unwrap().page_calls, "{id}");
 
-    let main = entry["steps"].as_array().unwrap().last().unwrap();
-    let server = serve(vec![response(main)]).await;
     entry["preset"]["maxContext"] = cases["base"]["preset"]["maxContext"].clone();
     entry["root"]["hypaModel"] = json!("MiniLM");
     // Under the limit the send neither summarizes nor retrieves: the embedding model goes unchecked, the summary model
     // does not.
     let mut under_limit_summary = entry.clone();
-    under_limit_summary["preset"]["subModel"] = json!("novelai");
+    under_limit_summary["preset"]["subModel"] = json!("unsupported-summary");
     verify_refusal(&refuse, setup_database(database(&cases["base"], &under_limit_summary, &refuse.origin)), "memory-model", id);
-    let mut harness = setup_database(database(&cases["base"], &entry, &server.origin));
+    let mut renderer = HostCapture::new(vec![(stamp - 400 * 86_400_000, 0)], stamp + 86_400_000);
+    renderer.local_mini_lm = true;
+    for host in [None, Some(renderer)] {
+        verify_legacy_hypa_under_limit(&cases["base"], &entry, host).await;
+    }
+}
+
+async fn verify_legacy_hypa_under_limit(base: &Value, entry: &Value, host: Option<HostCapture>) {
+    use crate::native_generation::inputs::LocalEmbedding;
+    let main = entry["steps"].as_array().unwrap().last().unwrap();
+    let server = serve(vec![response(main)]).await;
+    let mut harness = setup_database(database(base, entry, &server.origin));
+    harness.intent.host = host;
     let before = harness.conversation();
-    verify_admission(&mut harness, Ok(()), id);
+    let snapshot = harness.store.generation_preparation_snapshot(&harness.intent).unwrap();
+    assert_eq!(admit_ollama(&snapshot).unwrap().local_embedding, harness.intent.host.as_ref().map(|_| LocalEmbedding::FinishOnStop),
+        "under-limit MiniLM remains available when the page offers it");
     let device_revision = harness.store.device_store().unwrap().revision().unwrap();
     let ticket = harness.reserve();
     let ReadyPreparation::Ready(ready) = harness.prepare(&ticket).await.unwrap() else { panic!("under-limit Send is ready") };

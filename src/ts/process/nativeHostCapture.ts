@@ -3,6 +3,7 @@ import { getRuntimePerformanceProfile } from '../runtimePerformanceProfile'
 import { getStartupExclusions } from '../storage/deviceSettings'
 import type { NativeGenerationHost } from '../storage/nativeGeneration'
 import { isStartupExcluded } from '../storage/recoveryMode.svelte'
+import type { ModelModeExtended } from './request/shared'
 
 const hour = 3_600_000
 const day = 24 * hour
@@ -42,11 +43,11 @@ export function localTimeZone(now = Date.now()): NativeGenerationHost['timeZone'
 }
 
 /** The WebView state the native route reads at reservation. */
-export function captureNativeHost(now = Date.now()): NativeGenerationHost {
+export function captureNativeHost(now = Date.now(), auxMode?: ModelModeExtended): NativeGenerationHost {
     return {
         timeZone: localTimeZone(now),
         regexExcluded: isStartupExcluded('regex', getStartupExclusions()),
-        plugins: capturePluginParticipation(),
+        plugins: capturePluginParticipation(auxMode),
         ...(getRuntimePerformanceProfile() === 'low-spec' && { lowSpec: true }),
     }
 }

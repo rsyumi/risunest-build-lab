@@ -11,6 +11,7 @@ import type { OpenAIChat } from "../process/index.svelte";
 import { fetchNative, globalFetch, readImage, saveAsset } from "../globalApi.svelte";
 import { bodyIntercepterStore, DBState, hotReloading } from "../stores.svelte";
 import type { NativePluginParticipation } from "../storage/nativeGeneration";
+import type { ModelModeExtended } from "../process/request/shared";
 import { prepareNativePersistenceValue } from "../storage/nativePersistenceValue";
 import { registeredCustomPluginMCPs } from "../process/mcp/pluginmcp";
 import type { ScriptMode } from "../process/scripts";
@@ -474,15 +475,21 @@ const pluginParticipationRegistries = {
     loaded: 'outside-route',
 } satisfies Record<keyof typeof pluginV2, 'reported' | 'outside-route'>
 
-function captureProvider(): NativePluginParticipation['provider'] {
-    const db = getDatabase()
-    const custom = db?.aiModel === 'custom'
-    if (!custom && !db?.aiModel?.startsWith('pluginmodel:::')) return
-    const name = custom ? db.currentPluginProvider ?? '' : db.aiModel.slice('pluginmodel:::'.length)
+function selectedProvider(id: string) {
+    const custom = id === 'custom'
+    if (!custom && (typeof id !== 'string' || !id.startsWith('pluginmodel:::'))) return
+    const name = custom ? getDatabase().currentPluginProvider ?? '' : id.slice('pluginmodel:::'.length)
     const registered = !pluginsOffForThisStart && pluginV2.providers.has(name)
+    const model = registered && !custom ? customV3ProviderMetaStore.find(model => model.id === id) : undefined
+    return { name, registered, model }
+}
+
+function captureProvider(): NativePluginParticipation['provider'] {
+    const selected = selectedProvider(getDatabase()?.aiModel)
+    if (!selected) return
+    const { name, registered, model } = selected
     const options = registered ? pluginV2.providerOptions.get(name) : undefined
     const tokenizer: unknown = options?.tokenizer
-    const model = registered && !custom ? customV3ProviderMetaStore.find(model => model.id === db.aiModel) : undefined
     return {
         name, registered,
         ...(tokenizer != null && { tokenizer: typeof tokenizer === 'string' ? tokenizer : tokenizer ? 'none' : '' }),
@@ -491,7 +498,26 @@ function captureProvider(): NativePluginParticipation['provider'] {
     }
 }
 
-export function capturePluginParticipation(): NativePluginParticipation {
+// Only the selected auxiliary models need provider facts. Omit tokenizer options and unrelated metadata.
+function captureAuxProviders(mode: ModelModeExtended): NonNullable<NativePluginParticipation['auxProviders']> {
+    const db = getDatabase()
+    const separate = db?.seperateModelsForAxModels && db.seperateModels?.[mode]
+    const selected = separate || (mode === 'model' ? db?.aiModel : db?.subModel)
+    const configured = db?.fallbackModels?.[mode]
+    const fallback = Array.isArray(configured) ? configured : []
+    const ids = [fallback[0] || selected, ...fallback.slice(1)]
+    const providers: NonNullable<NativePluginParticipation['auxProviders']> = []
+    for (const id of new Set(ids)) {
+        const entry = selectedProvider(id)
+        if (!entry) continue
+        const { name, registered, model } = entry
+        const flags = Array.isArray(model?.flags) ? [...model.flags] : []
+        providers.push({ name, registered, ...(model && { model: { id: model.id, flags } }) })
+    }
+    return providers
+}
+
+export function capturePluginParticipation(auxMode?: ModelModeExtended): NativePluginParticipation {
     const count = (registry: {
         [Key in keyof typeof pluginParticipationRegistries]:
             typeof pluginParticipationRegistries[Key] extends 'reported' ? Key : never
@@ -499,6 +525,7 @@ export function capturePluginParticipation(): NativePluginParticipation {
     // Compared with the stored `mcp.url`, so in the form the store keeps text.
     const mcpIds = prepareNativePersistenceValue([...registeredCustomPluginMCPs.keys()], 'plugin MCP ids')
     const provider = captureProvider()
+    const auxProviders = auxMode && captureAuxProviders(auxMode)
 
     return {
         settled: pluginsOffForThisStart || (!pluginStartupGate.isWaiting() && activePluginLoads === 0
@@ -512,6 +539,7 @@ export function capturePluginParticipation(): NativePluginParticipation {
         bodyIntercepters: pluginsOffForThisStart ? 0 : bodyIntercepterStore.length,
         ...(mcpIds.length ? { mcpIds } : {}),
         ...(provider && { provider }),
+        ...(auxProviders?.length && { auxProviders }),
     }
 }
 

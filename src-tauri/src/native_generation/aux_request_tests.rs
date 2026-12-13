@@ -2,11 +2,12 @@ use super::{resolve, run, AuxContext, AuxPlan, BufferedAttempts, Overrides};
 use crate::native_generation::{
     anthropic_keepalive::tests::{Driven, REGISTERED_AT, TICK_MS},
     cbs::{HostCapture, PluginCapture},
+    host_port::{HostExchange, HostPort},
     inputs::{effective_settings, PreparationError, PreparationSnapshot},
     ollama_decode::Cancellation,
     ollama_transport::{Failure, Stage},
     ollama_transport_tests::generation::loopback::{respond, serve, End, Reply},
-    owner::{CompatibleProvider, OwnerLimits},
+    owner::{copy_attempt_messages, CompatibleProvider, OwnerLimits},
 };
 use crate::persistent_store::generation::preparation_tests::{database, stored};
 use risunest_ir::{chat::{PromptMessage, Role}, provider::FailureCategory, stage::{HostReply, StageError, SubRequest}, Budget, Text, Value};
@@ -82,8 +83,12 @@ fn point(provider: &mut CompatibleProvider, origin: &str) {
         CompatibleProvider::Anthropic(config) => config.set_direct_test_url(format!("{origin}/v1/messages")),
         CompatibleProvider::Gemini(config) => config.set_test_origin(origin),
         CompatibleProvider::Mistral(config) => config.set_test_origin(origin),
-        CompatibleProvider::TextTemplate(_) | CompatibleProvider::NovelAi(_) | CompatibleProvider::NovelList(_) | CompatibleProvider::LegacyInstruct(_)
-            | CompatibleProvider::Echo(_) | CompatibleProvider::Cohere(_) | CompatibleProvider::Plugin(_) => unreachable!("`resolve` refuses these families"),
+        CompatibleProvider::NovelList(_) => unreachable!("`resolve` refuses NovelList"),
+        CompatibleProvider::NovelAi(config) => config.set_test_origin(origin),
+        CompatibleProvider::LegacyInstruct(config) => config.set_test_origin(origin),
+        CompatibleProvider::Cohere(config) => config.set_test_origin(origin),
+        CompatibleProvider::Echo(_) | CompatibleProvider::Plugin(_) => {}
+        CompatibleProvider::TextTemplate(_) => panic!("template requests need an owned URL"),
     }
 }
 
@@ -107,22 +112,125 @@ fn page_request(id: &str, revision: i64, mode: &str, messages: &Json, options: &
     })).unwrap()
 }
 
+pub(crate) fn plugin_capture(plugin: &str) -> PluginCapture {
+    let mut capture = PluginCapture { settled: true, ..Default::default() };
+    if plugin != "missing" {
+        capture.replacer_before_request = 1;
+        capture.replacer_after_request = 1;
+    }
+    match plugin {
+        "hooks" => capture.body_intercepters = 1,
+        "provider" => capture.aux_providers.push(serde_json::from_value(json!({"name":"synthetic","registered":true,
+            "model":{"id":"pluginmodel:::synthetic","flags":[6]}})).unwrap()),
+        "missing" => capture.aux_providers.push(serde_json::from_value(json!({"name":"missing","registered":false})).unwrap()),
+        "throw" | "replacers" => {}
+        other => panic!("unrecognized plugin: {other}"),
+    }
+    capture
+}
+
+// Compare the actual port offers with the inputs received by the TS hooks. Only the page adapter's
+// wrapping of a provider result and the API v3 mode substitution happen outside the native request.
+pub(crate) async fn replay_plugins(port: &HostPort, case: &Json, mode: &str) {
+    let consumer = uuid::Uuid::new_v4();
+    let missing = json!([{"kind":"missing","output":case["result"]["result"]}]);
+    let tape = if case["id"] == "plugin-early-return" { &missing } else { &case["pluginTape"] };
+    let tape = tape.as_array().unwrap();
+    assert!(!tape.is_empty());
+    for event in tape {
+        let next = port.exchange(consumer, true, None, None, Duration::from_secs(20)).await.unwrap();
+        let HostExchange::Call { id, .. } = next else { panic!("expected {event}, got {next:?}") };
+        let call = &serde_json::to_value(next).unwrap()["call"];
+        let mut output = event["output"].clone();
+        let mut expected = match event["kind"].as_str().unwrap() {
+            "before" => json!({"kind":"replacerBeforeRequest", "mode":event["mode"], "messages":event["input"]}),
+            "after" => json!({"kind":"replacerAfterRequest", "mode":event["mode"], "text":event["input"]}),
+            "body" => json!({"kind":"bodyIntercepter","label":event["mode"],"body":event["input"]}),
+            "provider" => {
+                let mut argument = event["input"].clone();
+                assert_eq!(argument["mode"], "v3");
+                argument["mode"] = json!(mode);
+                let kind = if output["success"] == true { "success" } else { "fail" };
+                output = json!({"kind":kind,"value":output["content"]});
+                json!({"kind":"provider","name":"synthetic","argument":argument})
+            }
+            "missing" => {
+                output = json!({"kind":"fail","value":output});
+                json!({"kind":"provider","name":"missing","argument":null})
+            }
+            kind => panic!("unexpected event {kind}"),
+        };
+        if mode == "memory" && event["mode"] != "model" { expected["preparing"] = json!(true); }
+        assert_eq!(numbers_as_f64(call), numbers_as_f64(&expected), "{mode}: {event}");
+        let reply = match event.get("error") {
+            Some(error) => json!({"ok":false,"message":error}),
+            None => json!({"ok":true,"value":output}),
+        };
+        let part = serde_json::from_value(json!({"id":id,"index":0,"last":true,"text":reply.to_string()})).unwrap();
+        let ack = port.exchange(consumer, true, Some(id), Some(part), Duration::ZERO).await.unwrap();
+        assert!(matches!(ack, HostExchange::Idle), "{mode}: {ack:?}");
+    }
+}
+
 #[tokio::test]
 async fn web_requests_replay_the_typescript_attempts_and_results() {
+    replay_web_requests(|id| !id.starts_with("profile-")).await;
+}
+
+#[tokio::test]
+async fn web_requests_replay_text_profiles() {
+    replay_web_requests(|id| id.starts_with("profile-") && !id.starts_with("profile-cloud-") && !id.starts_with("profile-template")).await;
+}
+
+#[tokio::test]
+async fn web_requests_replay_template_profiles() {
+    replay_web_requests(|id| id.starts_with("profile-template")).await;
+}
+
+#[tokio::test]
+async fn web_requests_replay_cloud_profiles() {
+    replay_web_requests(|id| id.starts_with("profile-cloud-")).await;
+}
+
+async fn replay_web_requests(selected: fn(&str) -> bool) {
     let fixture: Json = serde_json::from_str(include_str!("../../../tests/fixtures/native-generation/aux-request.json")).unwrap();
     let cases = fixture["cases"].as_array().unwrap();
-    assert!(!cases.is_empty());
+    for plugin_case in ["pp3-translate-provider", "pp3-submodel-custom", "pp3-submodel-retry", "pp3-submodel-throw", "plugin-early-return"] {
+        assert!(cases.iter().any(|case| case["id"] == plugin_case), "{plugin_case}");
+    }
+    let mut cases = cases.iter().filter(|case| selected(case["id"].as_str().unwrap())).peekable();
+    assert!(cases.peek().is_some(), "no matching TypeScript auxiliary requests");
     for case in cases {
         let id = case["id"].as_str().unwrap();
         let mut settings = fixture["defaults"].clone();
         for (key, value) in case["settings"].as_object().unwrap() { settings[key] = value.clone(); }
-        let (_directory, mut store, intent) = stored(&database(&records(&settings)));
+        let server = serve(|_, _| if case["cancel"] == "during" { vec![Reply::HoldHeaders] } else {
+            case["replies"].as_array().unwrap().iter().map(|reply| {
+                respond(&format!("{} Fixture", reply["status"]), &[("Content-Type", "application/json")],
+                    vec![serde_json::to_vec(&reply["body"]).unwrap()], End::Finish)
+            }).collect()
+        }).await;
+        if let Some(url) = settings.get_mut("koboldURL") {
+            assert_eq!(*url, "https://synthetic-kobold.invalid", "{id}");
+            *url = json!(server.origin);
+        }
+        if let Some(url) = settings.get_mut("textgenWebUIBlockingURL") {
+            assert_eq!(*url, "https://synthetic-ooba.invalid/api", "{id}");
+            *url = json!(format!("{}/api", server.origin));
+        }
+        let mut db = database(&records(&settings));
+        db["personas"][0]["name"] = json!("Synthetic User");
+        db["characters"][0]["name"] = json!("Synthetic Character");
+        let (_directory, mut store, intent) = stored(&db);
         let mut options = case["options"].clone();
         if matches!(id, "suggestion" | "image-prompt") { options["hasCurrentChar"] = json!(true); }
         if case["direct"] == true { options["direct"] = json!(true); }
         else if settings["banCharacterset"].is_array() { options["banCharacterset"] = settings["banCharacterset"].clone(); }
-        let request = page_request(id, intent.target.expected_revision, case["mode"].as_str().unwrap(), &case["messages"], &options);
-        let registration = super::Registration::start(id).unwrap();
+        let mode = case["mode"].as_str().unwrap();
+        let mut request = page_request(id, intent.target.expected_revision, mode, &case["messages"], &options);
+        let plugin = if id == "plugin-early-return" { Some("missing") } else { case["plugin"].as_str() };
+        request.host.plugins = plugin.map(plugin_capture);
+        let registration = super::Registration::start(id, request.needs_host()).unwrap();
         let prepared = request.capture(&mut store, AGENT).unwrap();
         let mut prepared = match prepared {
             Ok(prepared) => prepared,
@@ -134,26 +242,44 @@ async fn web_requests_replay_the_typescript_attempts_and_results() {
                     assert_eq!(refusal, case["result"], "{id}");
                     assert_eq!(case["requests"], json!([]), "{id}");
                 }
+                assert!(server.requests().is_empty(), "{id}: static refusal");
                 continue;
             }
         };
         assert!(case.get("unsupported").is_none(), "{id}: expected static refusal");
-        let server = serve(|_, _| if case["cancel"] == "during" { vec![Reply::HoldHeaders] } else {
-            case["replies"].as_array().unwrap().iter().map(|reply| {
-                respond(&format!("{} Fixture", reply["status"]), &[("Content-Type", "application/json")],
-                    vec![serde_json::to_vec(&reply["body"]).unwrap()], End::Finish)
-            }).collect()
-        }).await;
+        let sent = case["requests"].as_array().unwrap();
+        let cloud = settings["seperateModels"]["memory"] == "ollama-cloud";
         for target in &mut prepared.plan.targets {
             match &mut target.attempt {
-                super::Attempt::Compatible(provider) => point(provider, &server.origin),
-                super::Attempt::Thrown(_) => {}
-                super::Attempt::Ollama(_) => panic!("{id}: unexpected Ollama request"),
+                super::Attempt::Compatible(CompatibleProvider::OpenAiCompatible(config)) if cloud =>
+                    config.set_cloud_test_origin(&server.origin),
+                super::Attempt::Compatible(CompatibleProvider::Anthropic(config)) if cloud =>
+                    config.set_cloud_test_origin(&server.origin),
+                super::Attempt::Compatible(CompatibleProvider::TextTemplate(config)) => {
+                    let messages = copy_attempt_messages(&prepared.request.messages, &prepared.budget).unwrap();
+                    let preview = config.preview(messages, &prepared.budget).unwrap();
+                    let request: Json = serde_json::from_str(&text(&preview)).unwrap();
+                    let url = reqwest::Url::parse(request["url"].as_str().unwrap()).unwrap();
+                    assert_eq!(url.origin().ascii_serialization(), server.origin, "{id}: template must target loopback");
+                }
+                super::Attempt::Compatible(provider) => {
+                    if let CompatibleProvider::Cohere(config) = provider {
+                        if let Some(expected) = sent.first() {
+                            let messages = copy_attempt_messages(&prepared.request.messages, &prepared.budget).unwrap();
+                            let preview = config.preview(messages, &prepared.budget).unwrap();
+                            let request: Json = serde_json::from_str(&text(&preview)).unwrap();
+                            assert_eq!(request["url"], expected["url"], "{id}");
+                        }
+                    }
+                    point(provider, &server.origin);
+                }
+                super::Attempt::BlockedPlugin(_) | super::Attempt::Thrown(_) => {}
+                super::Attempt::Ollama(target) => target.cloud.as_mut().expect("Cloud request").use_loopback(&server.origin, None),
             }
         }
         if case["cancel"] == "before" { super::cancel(id.into()); }
         let response = tokio::time::timeout(Duration::from_secs(30), async {
-            let pending = prepared.execute(&registration.cancel);
+            let pending = prepared.execute(&registration.cancel, registration.plugin_port.clone());
             tokio::pin!(pending);
             if case["cancel"] == "during" {
                 tokio::select! {
@@ -161,20 +287,97 @@ async fn web_requests_replay_the_typescript_attempts_and_results() {
                     _ = &mut pending => panic!("{id}: settled before cancellation"),
                 }
             }
-            pending.await
+            if let Some(port) = registration.plugin_port.as_ref() {
+                let (response, ()) = tokio::join!(pending, replay_plugins(port, case, mode));
+                response
+            } else { pending.await }
         }).await.unwrap_or_else(|_| panic!("{id}: request did not settle"));
         let captured = server.requests();
-        let sent = case["requests"].as_array().unwrap();
         assert_eq!(captured.len(), sent.len(), "{id}: request count");
         for (index, (actual, expected)) in captured.iter().zip(sent).enumerate() {
             let body: Json = serde_json::from_slice(&actual.body).unwrap();
-            let request = json!({ "method": actual.method, "path": actual.path, "body": body });
-            assert_eq!(numbers_as_f64(&request), numbers_as_f64(expected), "{id}: request {index}");
+            assert_eq!(actual.method, expected["method"], "{id}: method {index}");
+            assert_eq!(actual.path, expected["path"], "{id}: path {index}");
+            assert_eq!(numbers_as_f64(&body), numbers_as_f64(&expected["body"]), "{id}: body {index}");
+            if let Some(headers) = expected.get("headers") {
+                let mut wire = std::collections::BTreeMap::new();
+                for (name, value) in headers.as_object().unwrap() {
+                    let value = value.as_str().unwrap().trim();
+                    assert!(wire.insert(name.to_ascii_lowercase(), value).is_none(), "{id}: duplicate {name}");
+                }
+                let browser = "anthropic-dangerous-direct-browser-access";
+                assert_eq!(wire.remove(browser), (id == "profile-cloud-anthropic").then_some("true"), "{id}: {browser}");
+                assert_eq!(actual.header(browser), None, "{id}: {browser}");
+                // happy-dom keeps only Kobold's lowercase field. Fetch combines it with globalFetch's JSON default.
+                if matches!(id, "profile-template" | "profile-template-noretry") {
+                    let captured = wire.insert("content-type".into(), "application/json, application/json");
+                    assert_eq!(captured, Some("application/json"), "{id}: captured content-type");
+                }
+                for name in ["authorization", "x-api-key", "api-key"] {
+                    assert!(actual.header(name) == wire.remove(name), "{id}: {name}");
+                }
+                for (name, value) in wire {
+                    assert_eq!(actual.header(&name), Some(value), "{id}: {name}");
+                }
+            }
         }
         let expected = if let Some(thrown) = case.get("thrown") { json!({"type":"fail","result":thrown,"thrown":true}) }
             else { case["result"].clone() };
         assert_eq!(serde_json::to_value(response).unwrap(), expected, "{id}");
     }
+}
+
+#[tokio::test]
+async fn web_requests_reject_a_non_text_replacement_instead_of_using_it_as_an_image_prompt() {
+    let fixture: Json = serde_json::from_str(include_str!("../../../tests/fixtures/native-generation/aux-request.json")).unwrap();
+    let case = fixture["cases"].as_array().unwrap().iter().find(|row| row["id"] == "image-prompt").unwrap();
+    let mut settings = fixture["defaults"].clone();
+    settings.as_object_mut().unwrap().extend(case["settings"].as_object().unwrap().clone());
+    let (_directory, mut store, intent) = stored(&database(&records(&settings)));
+    let mut request = page_request("invalid-prompt", intent.target.expected_revision, "submodel", &case["messages"], &case["options"]);
+    request.options.has_current_char = true;
+    request.host.plugins = Some(PluginCapture { settled: true, replacer_after_request: 1, ..Default::default() });
+    let registration = super::Registration::start("invalid-prompt", request.needs_host()).unwrap();
+    let mut prepared = request.capture(&mut store, AGENT).unwrap().ok().expect("image-prompt admission");
+    let server = serve(|_, _| vec![respond("200 OK", &[("Content-Type", "application/json")],
+        vec![serde_json::to_vec(&case["replies"][0]["body"]).unwrap()], End::Finish)]).await;
+    point(prepared.plan.provider_mut().unwrap(), &server.origin);
+    let port = registration.plugin_port.as_ref().unwrap();
+    let answer = async {
+        let consumer = uuid::Uuid::new_v4();
+        let call = port.exchange(consumer, true, None, None, Duration::from_secs(20)).await.unwrap();
+        let HostExchange::Call { id, .. } = call else { panic!("expected an after-request hook: {call:?}") };
+        assert_eq!(json!(call)["call"]["kind"], "replacerAfterRequest");
+        let reply = json!({"ok":false,"fallbackText":"false"});
+        let part = serde_json::from_value(json!({"id":id,"index":0,"last":true,"text":reply.to_string()})).unwrap();
+        port.exchange(consumer, true, Some(id), Some(part), Duration::ZERO).await.unwrap();
+    };
+    let (result, ()) = tokio::time::timeout(Duration::from_secs(30), async {
+        tokio::join!(prepared.execute(&registration.cancel, Some(port.clone())), answer)
+    }).await.expect("image request did not settle");
+    assert_eq!(json!(result), json!({"type":"fail","thrown":true,"result":"Invalid plugin response"}));
+    assert_eq!(server.requests().len(), 1);
+}
+
+#[tokio::test]
+async fn web_requests_block_plugin_models_without_offering_the_call() {
+    let settings = json!({"subModel":"pluginmodel:::synthetic","requestRetrys":0});
+    let (_directory, mut store, intent) = stored(&database(&records(&settings)));
+    let mut request = page_request("blocked", intent.target.expected_revision, "submodel",
+        &json!([{"role":"user","content":"Hi"}]), &json!({"blockPlugins":true}));
+    let mut capture = plugin_capture("provider");
+    capture.replacer_before_request = 0;
+    capture.replacer_after_request = 0;
+    request.host.plugins = Some(capture);
+    let registration = super::Registration::start("blocked", request.needs_host()).unwrap();
+    let prepared = request.capture(&mut store, AGENT).unwrap().ok().expect("blocked model must return a caller-visible failure");
+    let port = registration.plugin_port.as_ref().unwrap();
+    let result = tokio::select! {
+        result = prepared.execute(&registration.cancel, Some(port.clone())) => result,
+        call = port.exchange(uuid::Uuid::new_v4(), true, None, None, Duration::from_secs(20)) =>
+            panic!("blocked request did not finish before dispatch: {call:?}"),
+    };
+    assert_eq!(json!(result), json!({"type":"fail","result":"Plugin calls are blocked by the caller."}));
 }
 
 #[test]
@@ -188,21 +391,24 @@ fn web_requests_refuse_unserved_options_and_only_selected_request_hooks() {
         ("schema", json!({}), json!({"hasSchema":true}), json!({}), json!({}), "jsonSchema"),
         ("stored schema", json!({"jsonSchemaEnabled":true}), json!({}), json!({}), json!({}), "jsonSchema"),
         ("custom flags", json!({"enableCustomFlags":true}), json!({}), json!({}), json!({}), "customFlags"),
+        ("V3 flags", json!({"subModel":"pluginmodel:::synthetic","enableCustomFlags":true,"customFlags":[]}),
+            json!({}), json!(plugin_capture("provider")), json!({}), ""),
         ("multiple choices", json!({"genTime":2}), json!({}), json!({}), json!({}), "multiGen"),
         ("stale ban", json!({"banCharacterset":["Latin"]}), json!({}), json!({}), json!({}), "banCharacterset"),
         ("unknown script", json!({"banCharacterset":["NotAScript"]}), json!({"banCharacterset":["NotAScript"]}), json!({}), json!({}), "banCharacterset"),
-        ("unwired model", json!({"subModel":"novelai"}), json!({}), json!({}), json!({}), "model"),
+        ("unwired model", json!({"subModel":"unsupported-summary"}), json!({}), json!({}), json!({}), "model"),
         ("unwired NovelList", json!({"subModel":"novellist"}), json!({}), json!({}), json!({}), "model"),
-        ("before", json!({}), json!({}), json!({"replacerBeforeRequest":1}), json!({}), "plugins"),
-        ("after", json!({}), json!({}), json!({"replacerAfterRequest":1}), json!({}), "plugins"),
-        ("interceptor", json!({}), json!({}), json!({"bodyIntercepters":1}), json!({}), "plugins"),
+        ("before", json!({}), json!({}), json!({"replacerBeforeRequest":1}), json!({}), ""),
+        ("after", json!({}), json!({}), json!({"replacerAfterRequest":1}), json!({}), ""),
+        ("interceptor", json!({}), json!({}), json!({"bodyIntercepters":1}), json!({}), ""),
+        ("starting", json!({}), json!({}), json!({"settled":false,"replacerBeforeRequest":1}), json!({}), "plugins.starting"),
         ("plugin MCP", json!({}), json!({}), json!({"mcpIds":["plugin:aux"]}), json!({}), "tools"),
         ("stale direct model", json!({}), json!({"direct":true,"expectedModel":"pluginmodel:::live","blockPlugins":true}),
             json!({}), json!({}), "model"),
         ("direct custom", json!({}), json!({"direct":true,"staticModel":"custom","blockPlugins":true}), json!({}), json!({}), "model"),
         ("direct Ollama formatting", json!({"enableCustomFlags":true,"customFlags":[]}),
             json!({"direct":true,"staticModel":"ollama-hosted"}), json!({}), json!({}), "customFlags"),
-        ("direct interceptor", json!({}), json!({"direct":true,"expectedModel":"gpt4o"}), json!({"bodyIntercepters":1}), json!({}), "plugins"),
+        ("direct interceptor", json!({}), json!({"direct":true,"expectedModel":"gpt4o"}), json!({"bodyIntercepters":1}), json!({}), ""),
         ("direct skips outer hooks", json!({}), json!({"direct":true,"expectedModel":"gpt4o"}),
             json!({"mcpIds":["plugin:aux"],"replacerBeforeRequest":1,"replacerAfterRequest":1}), json!({"triggerscript":[request,lua]}), ""),
         ("card trigger", json!({}), json!({}), json!({}), json!({"triggerscript":[request]}), "triggers"),
@@ -253,7 +459,7 @@ async fn memory_summaries_replay_the_typescript_request_chat_data_oracle() {
             let cancel = Cancellation::new();
             let retained = budget.owned_bytes();
             let result = tokio::time::timeout(Duration::from_secs(30), async {
-                let context = AuxContext { limits: OwnerLimits::production().transport, budget: &budget, user_name: &user, character_name: None, hypa_v3: false };
+                let context = AuxContext { limits: OwnerLimits::production().transport, budget: &budget, user_name: &user, character_name: None, plugin_port: None, hypa_v3: false };
                 let pending = run(&mut plan, &request, context, &cancel);
                 tokio::pin!(pending);
                 if cancel_in_flight {
@@ -344,16 +550,21 @@ fn memory_summary_plans_refuse_what_the_native_requests_do_not_reproduce() {
         host
     };
     let cases = [
-        ("unwired fallback", &openai, json!({"fallbackModels":{"memory":["gpt4om","novelai"],"emotion":[],"translate":[],"otherAx":[],"model":[]}}), None, "memory-model"),
-        ("unwired family", &openai, json!({"subModel":"novelai"}), None, "memory-model"),
+        ("unwired fallback", &openai, json!({"fallbackModels":{"memory":["gpt4om","unsupported-summary"],"emotion":[],"translate":[],"otherAx":[],"model":[]}}), None, "memory-model"),
+        ("unwired family", &openai, json!({"subModel":"unsupported-summary"}), None, "memory-model"),
         ("unwired separate model", &openai, json!({"seperateModelsForAxModels":true,
-            "seperateModels":{"memory":"novelai","emotion":"","translate":"","otherAx":""}}), None, "memory-model"),
-        ("Ollama Cloud", &openai, json!({"subModel":"ollama-cloud"}), None, "memory-model"),
-        ("chat template model", &openai, json!({"subModel":"ooba"}), None, "memory-model"),
-        ("Cohere model", &openai, json!({"subModel":"cohere-command-r"}), None, "memory-model"),
-        ("request replacer", &openai, json!({}), Some(host(PluginCapture { replacer_before_request: 1, ..Default::default() })), "memory-request-hooks"),
-        ("reply replacer", &openai, json!({}), Some(host(PluginCapture { replacer_after_request: 1, ..Default::default() })), "memory-request-hooks"),
-        ("body interceptor", &openai, json!({}), Some(host(PluginCapture { body_intercepters: 1, ..Default::default() })), "plugins"),
+            "seperateModels":{"memory":"unsupported-summary","emotion":"","translate":"","otherAx":""}}), None, "memory-model"),
+        ("invalid Cloud credential", &openai, json!({"subModel":"ollama-cloud","ollamaRequestFormat":15,
+            "ollamaApiKey":"synthetic\ninvalid"}), None, "ollamaApiKey"),
+        ("plugin primary and Cloud system roles", &openai, json!({"aiModel":"pluginmodel:::fixture",
+            "subModel":"ollama-cloud","ollamaRequestFormat":15,"enableCustomFlags":true,"customFlags":[]}), None, "customFlags"),
+        ("chat template CBS stop", &openai, json!({"subModel":"ooba","localStopStrings":["{{char}}"],
+            "ooba":{"formating":{"userPrefix":"user:"}},"instructChatTemplate":"chatml",
+            "textgenWebUIBlockingURL":"https://synthetic-ooba.invalid/api"}), None, "cbs"),
+        ("unknown Cohere model", &openai, json!({"subModel":"cohere-command-unlisted"}), None, "memory-model"),
+        ("different legacy provider", &openai, json!({"subModel":"custom","currentPluginProvider":"other"}),
+            Some(host(plugin_capture("provider"))), "memory-model"),
+        ("unregistered plugin", &openai, json!({"subModel":"pluginmodel:::unknown"}), Some(host(plugin_capture("provider"))), "memory-model"),
         ("cipher chat", &openai, json!({"cipherChat":true}), None, "cipherChat"),
         ("JSON schema", &openai, json!({"jsonSchemaEnabled":true}), None, "jsonSchema"),
         ("Ollama parameters", &openai, json!({"subModel":"ollama-hosted","applyAdditionalParamsToAll":true,
@@ -391,13 +602,145 @@ async fn direct_ollama_preserves_literal_text_and_reports_the_selected_model() {
     let request = page_request("direct-ollama", intent.target.expected_revision, "model", &messages,
         &json!({"direct":true,"staticModel":"ollama-hosted","blockPlugins":true}));
     let prepared = request.capture(&mut store, AGENT).unwrap().unwrap_or_else(|r| panic!("{}", serde_json::to_value(r).unwrap()));
-    let response = prepared.execute(&Cancellation::new()).await;
+    let response = prepared.execute(&Cancellation::new(), None).await;
     assert_eq!(serde_json::to_value(response).unwrap(), json!({"type":"success","result":"Accepted","model":"ollama-hosted"}));
     let requests = server.requests();
     assert_eq!(requests.len(), 1);
     let body: Json = serde_json::from_slice(&requests[0].body).unwrap();
     assert_eq!(body["messages"], messages);
     assert_eq!(body["stream"], false);
+}
+
+#[tokio::test]
+async fn banned_echo_waits_for_stop_without_blocking_the_runtime() {
+    let id = "banned-echo";
+    let settings = json!({"subModel":"echo_model","echoMessage":"안녕","echoDelay":0,
+        "banCharacterset":["Hangul"],"requestRetrys":0});
+    let (_directory, mut store, intent) = stored(&database(&records(&settings)));
+    let request = page_request(id, intent.target.expected_revision, "memory",
+        &json!([{"role":"user","content":"Summarize."}]), &json!({"banCharacterset":["Hangul"]}));
+    let registration = super::Registration::start(id, request.needs_host()).unwrap();
+    let prepared = request.capture(&mut store, AGENT).unwrap()
+        .unwrap_or_else(|refusal| panic!("{}", serde_json::to_value(refusal).unwrap()));
+    let pending = prepared.execute(&registration.cancel, registration.plugin_port.clone());
+    tokio::pin!(pending);
+
+    // A busy first poll also blocks Tokio's timers. Rescue a regression from outside the runtime.
+    let (yielded, observed) = std::sync::mpsc::channel();
+    let rescue = registration.cancel.clone();
+    let watchdog = std::thread::spawn(move || {
+        if observed.recv_timeout(Duration::from_secs(5)).is_err() { rescue.cancel(); }
+    });
+    let settled = tokio::select! { biased;
+        _ = &mut pending => true,
+        _ = std::future::ready(()) => false,
+    };
+    let _ = yielded.send(());
+    watchdog.join().unwrap();
+    assert!(!settled, "banned Echo settled before Stop");
+
+    super::cancel(id.into());
+    let response = tokio::time::timeout(Duration::from_secs(5), pending).await.expect("Stop must end banned Echo");
+    assert_eq!(serde_json::to_value(response).unwrap(), json!({"type":"fail","result":"Aborted"}));
+}
+
+#[tokio::test]
+async fn mancer_retries_an_unreadable_reply_then_uses_the_echo_fallback() {
+    for fallback in [true, false] {
+        let server = serve(|_, _| (0..2).map(|_| respond("200 OK", &[("Content-Type", "application/json")],
+            vec![br#"{"results":[]}"#.to_vec()], End::Finish)).collect()).await;
+        let models = if fallback { json!(["mancer","echo_model"]) } else { json!(["mancer"]) };
+        let settings = json!({
+            "fallbackModels":{"memory":models}, "requestRetrys":1, "useStreaming":true,
+            "textgenWebUIBlockingURL":format!("{}/api", server.origin), "mancerHeader":"synthetic-mancer",
+            "instructChatTemplate":"chatml", "localStopStrings":[], "maxResponse":321, "temperature":80,
+            "echoMessage":"Fallback summary.", "echoDelay":0
+        });
+        let (_directory, mut store, intent) = stored(&database(&records(&settings)));
+        let request = page_request("mancer-summary", intent.target.expected_revision, "memory",
+            &json!([{"role":"user","content":"Summarize the tide."}]),
+            &json!({"useStreaming":false,"maxTokens":94,"temperature":0.26}));
+        let prepared = request.capture(&mut store, AGENT).unwrap()
+            .unwrap_or_else(|refusal| panic!("{}", serde_json::to_value(refusal).unwrap()));
+        let response = serde_json::to_value(prepared.execute(&Cancellation::new(), None).await).unwrap();
+        let requests = server.requests();
+        assert_eq!(requests.len(), 2, "one Mancer retry");
+        for request in requests {
+            assert_eq!((request.method.as_str(), request.path.as_str()), ("POST", "/api/v1/generate"));
+            assert_eq!(request.header("x-api-key"), Some("synthetic-mancer"));
+            let body: Json = serde_json::from_slice(&request.body).unwrap();
+            assert_eq!(body["max_new_tokens"], 321);
+            assert_eq!(body["truncation_length"], 94);
+            assert_eq!(body["temperature"], 0.8);
+        }
+        if fallback {
+            assert_eq!(response, json!({"type":"success","model":"echo_model","result":"Fallback summary."}), "Mancer fallback");
+        } else {
+            assert_eq!(response, json!({"type":"fail","result":"Error: error in request:Invalid Mancer response"}));
+        }
+    }
+}
+
+#[tokio::test]
+async fn cloud_summary_masks_reflections_and_finishes_transport_failures_without_replay() {
+    let key = "synthetic-cloud-summary-key";
+    let server = serve(|_, _| vec![
+        respond("200 OK", &[("Content-Type", "application/json")],
+            vec![json!({"message":{"content":format!("Echo {key} end")}}).to_string().into_bytes()], End::Finish),
+        respond("403 Forbidden", &[("Content-Type", "application/json")],
+            vec![json!({"error":format!("Rejected {key}")}).to_string().into_bytes()], End::Finish),
+        Reply::Close,
+    ]).await;
+    let settings = json!({"subModel":"ollama-cloud","ollamaRequestFormat":15,"ollamaCloudModel":"synthetic-cloud",
+        "ollamaApiKey":key,"ollamaURL":server.origin,"requestRetrys":0});
+    let (_directory, mut store, intent) = stored(&database(&records(&settings)));
+    let mut outcomes = Vec::new();
+    for _ in 0..3 {
+        let mut request = page_request("cloud-summary", intent.target.expected_revision, "memory",
+            &json!([{"role":"user","content":"Summarize the tide."}]), &json!({}));
+        request.host.plugins = Some(PluginCapture { settled: true, body_intercepters: 1, ..Default::default() });
+        let registration = super::Registration::start("cloud-summary", request.needs_host()).unwrap();
+        let mut prepared = request.capture(&mut store, AGENT).unwrap()
+            .unwrap_or_else(|refusal| panic!("{}", serde_json::to_value(refusal).unwrap()));
+        let super::Attempt::Ollama(target) = &mut prepared.plan.targets[0].attempt else { panic!("expected Cloud") };
+        target.cloud.as_mut().unwrap().use_loopback(&server.origin, None);
+        let port = registration.plugin_port.as_ref().unwrap();
+        let consumer = uuid::Uuid::new_v4();
+        let pending = prepared.execute(&registration.cancel, Some(port.clone()));
+        tokio::pin!(pending);
+        let offer = tokio::select! {
+            _ = &mut pending => panic!("Cloud summary settled before interception"),
+            offer = port.exchange(consumer, true, None, None, Duration::from_secs(20)) => offer.unwrap(),
+        };
+        let HostExchange::Call { id, .. } = offer else { panic!("expected Cloud interceptor: {offer:?}") };
+        let call = &json!(offer)["call"];
+        assert_eq!(call["kind"], "bodyIntercepter");
+        assert_eq!(call["label"], "ollama_sdk");
+        let mut body: Json = serde_json::from_str(call["body"].as_str().expect("SDK JSON text")).unwrap();
+        assert_eq!(body["stream"], false);
+        body["options"]["temperature"] = json!(0.7);
+        let reply = json!({"ok":true,"value":body.to_string()});
+        let part = serde_json::from_value(json!({"id":id,"index":0,"last":true,"text":reply.to_string()})).unwrap();
+        port.exchange(consumer, true, Some(id), Some(part), Duration::ZERO).await.unwrap();
+        let result = tokio::select! {
+            result = &mut pending => result,
+            extra = port.exchange(consumer, true, None, None, Duration::from_secs(30)) =>
+                panic!("Cloud summary did not settle after one interception: {extra:?}"),
+        };
+        outcomes.push(serde_json::to_value(result).unwrap());
+    }
+    let requests = server.requests();
+    assert_eq!(requests.len(), 3, "one request per call");
+    for request in requests {
+        assert_eq!(request.header("authorization"), Some("Bearer synthetic-cloud-summary-key"));
+        let body: Json = serde_json::from_slice(&request.body).unwrap();
+        assert_eq!(body["options"]["temperature"], 0.7);
+    }
+    assert_eq!(outcomes, [
+        json!({"type":"success","model":"ollama-cloud","result":"Echo [redacted] end"}),
+        json!({"type":"fail","result":"Rejected [redacted]","thrown":true}),
+        json!({"type":"fail","result":"Failed to fetch","thrown":true}),
+    ]);
 }
 
 #[tokio::test]
@@ -413,7 +756,7 @@ async fn hypa_v3_ollama_http_throw_never_sends_the_summary_to_a_fallback() {
     }
     let budget = budget();
     let user = Text::from_str("Synthetic user", &budget).unwrap();
-    let context = AuxContext { limits: OwnerLimits::production().transport, budget: &budget, user_name: &user, character_name: None, hypa_v3: true };
+    let context = AuxContext { limits: OwnerLimits::production().transport, budget: &budget, user_name: &user, character_name: None, plugin_port: None, hypa_v3: true };
     let result = run(&mut plan, &request(&fixture, &budget), context, &Cancellation::new()).await.unwrap();
     assert_eq!(server.requests().len(), 1);
     let HostReply::Llm(Err(failure)) = result else { panic!("{result:?}") };
@@ -423,12 +766,19 @@ async fn hypa_v3_ollama_http_throw_never_sends_the_summary_to_a_fallback() {
 }
 
 async fn script_request(family: &str, origin: &str) -> HostReply {
-    let fixture = fixture(match family { "ollama" | "custom" => "openai", _ => family });
+    let fixture = fixture(match family { "ollama" | "ollama-cloud" | "custom" => "openai", _ => family });
     let mut settings = settings(&fixture, &json!({
         "ollamaURL":origin, "ollamaModel":"synthetic", "banCharacterset":["Hangul"],
         "fallbackModels":{"submodel":["","ollama-hosted"]}, "fallbackWhenBlankResponse":true,
     }));
     if family == "ollama" { settings["subModel"] = json!("ollama-hosted"); }
+    if family == "ollama-cloud" {
+        settings["subModel"] = json!("ollama-cloud");
+        settings["ollamaRequestFormat"] = json!(15);
+        settings["ollamaCloudModel"] = json!("synthetic-cloud");
+        settings["ollamaApiKey"] = json!("synthetic-cloud-script-key");
+        settings["useStreaming"] = json!(false);
+    }
     if family == "custom" {
         settings["openAIKey"] = json!("synthetic-main-key");
         settings["subModel"] = json!("xcustom:::script");
@@ -437,16 +787,19 @@ async fn script_request(family: &str, origin: &str) -> HostReply {
     }
     let (_directory, snapshot) = snapshot(&settings);
     let db = effective_settings(&snapshot).unwrap();
-    let options = Overrides { no_multi_gen: true, use_streaming: true, ..Default::default() };
+    let options = Overrides { no_multi_gen: true, use_streaming: true, force_streaming: family == "ollama-cloud", ..Default::default() };
     let mut plan = super::resolve_script("submodel", options, &snapshot, &db, None, AGENT).unwrap();
-    if family != "custom" {
+    if family == "ollama-cloud" {
+        let super::Attempt::Ollama(target) = &mut plan.targets[0].attempt else { panic!("expected Cloud") };
+        target.cloud.as_mut().unwrap().use_loopback(origin, None);
+    } else if family != "custom" {
         if let Some(provider) = plan.provider_mut() { point(provider, origin); }
     }
     let budget = budget();
     let user = Text::from_str("Synthetic user", &budget).unwrap();
     let mut request = request(&fixture, &budget);
     request.mode = Text::from_str("submodel", &budget).unwrap();
-    let context = AuxContext { limits: OwnerLimits::production().transport, budget: &budget, user_name: &user, character_name: None, hypa_v3: false };
+    let context = AuxContext { limits: OwnerLimits::production().transport, budget: &budget, user_name: &user, character_name: None, plugin_port: None, hypa_v3: false };
     run(&mut plan, &request, context, &Cancellation::new()).await.unwrap()
 }
 
@@ -482,6 +835,33 @@ async fn script_aux_collects_provider_streams_once() {
 }
 
 #[tokio::test]
+async fn script_aux_cloud_stream_masks_reflected_credentials_in_replies_and_failures() {
+    let server = serve(|_, _| vec![
+        respond("200 OK", &[("Content-Type", "application/x-ndjson")], vec![
+            br#"{"message":{"content":"Echo synthetic-cloud-"},"done":false}"#.to_vec(),
+            br#"{"message":{"content":"script-key end"},"done":true}"#.to_vec(),
+        ], End::Finish),
+        respond("403 Forbidden", &[("Content-Type", "application/json")],
+            vec![br#"{"error":"Rejected synthetic-cloud-script-key"}"#.to_vec()], End::Finish),
+    ]).await;
+    let reply = script_request("ollama-cloud", &server.origin).await;
+    let HostReply::Llm(Ok(output)) = reply else { panic!("unexpected Cloud reply: {reply:?}") };
+    assert_eq!(output.shape, risunest_ir::provider::OutputShape::Streamed);
+    assert_eq!(output.texts.iter().map(text).collect::<Vec<_>>(), ["Echo [redacted] end"]);
+    let failure = script_request("ollama-cloud", &server.origin).await;
+    let HostReply::Failed { message } = failure else { panic!("unexpected Cloud failure: {failure:?}") };
+    assert_eq!(text(&message), "Rejected [redacted]");
+    let requests = server.requests();
+    assert_eq!(requests.len(), 2, "one request per script call");
+    for request in requests {
+        assert_eq!(request.header("authorization"), Some("Bearer synthetic-cloud-script-key"));
+        let body: Json = serde_json::from_slice(&request.body).unwrap();
+        assert_eq!(body["stream"], true);
+        assert_eq!(body["model"], "synthetic-cloud");
+    }
+}
+
+#[tokio::test]
 async fn script_aux_never_replays_a_broken_stream() {
     let partial = json!({"choices":[{"index":0,"delta":{"content":"Partial"}}]});
     let server = serve(|_, _| vec![respond("200 OK", &[("Content-Type", "text/event-stream")],
@@ -501,7 +881,7 @@ async fn memory_summary_plan_serves_only_its_own_mode() {
     let user = Text::from_str("Synthetic user", &budget).unwrap();
     let mut request = request(&fixture, &budget);
     request.mode = Text::from_str("emotion", &budget).unwrap();
-    let context = AuxContext { limits: OwnerLimits::production().transport, budget: &budget, user_name: &user, character_name: None, hypa_v3: false };
+    let context = AuxContext { limits: OwnerLimits::production().transport, budget: &budget, user_name: &user, character_name: None, plugin_port: None, hypa_v3: false };
     let result = run(&mut plan, &request, context, &Cancellation::new()).await;
     assert!(matches!(result, Err(StageError::Invalid(ref name)) if name == "aux-request-mode"), "{result:?}");
     assert!(server.requests().is_empty());

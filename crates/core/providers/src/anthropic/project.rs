@@ -174,6 +174,11 @@ pub const OLLAMA_CLOUD_FIELDS: &[&str] = &[
 /// passes `ollamaApiKey`, the ollama.com Messages URL and `ollamaCloudModel` with three sampling parameters to
 /// `requestClaude`, which then neither autofills the URL nor batches.
 pub fn project_ollama_cloud(source: &dyn Source, budget: &Budget) -> Result<Projected, BuildError> {
+    project_ollama_cloud_in_mode(source, &js::text("model", budget)?, budget)
+}
+
+/// [`project_ollama_cloud`] with the separate parameters for the caller's mode.
+pub fn project_ollama_cloud_in_mode(source: &dyn Source, mode: &Text, budget: &Budget) -> Result<Projected, BuildError> {
     let reader = Reader { source, budget };
     let ai_model = reader.text("aiModel")?;
     if !ai_model.equals_ascii(b"ollama-cloud") { return Err(BuildError::Unsupported("model")); }
@@ -207,7 +212,7 @@ pub fn project_ollama_cloud(source: &dyn Source, budget: &Budget) -> Result<Proj
         additional_params: reader.additional_parameters(&ai_model)?,
     };
     let sampling = params::apply_parameters(&descriptor.parameters, &reader.sampling_settings()?,
-        &js::text("model", budget)?, &ai_model, budget)?;
+        mode, &ai_model, budget)?;
     Ok(Projected {
         descriptor, ai_model, settings, sampling, label,
         key: Some(key),

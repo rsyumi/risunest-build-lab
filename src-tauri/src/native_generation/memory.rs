@@ -32,6 +32,14 @@ pub(super) fn active(snapshot: &PreparationSnapshot, db: &Value) -> bool {
         || truth(&db["hanuraiEnable"]) || truth(&db["hypav2"]) || truth(&db["hypaV3"]))
 }
 
+/// Even a streaming send may run a buffered summary's after-request hook before the commit.
+pub(super) fn summary_page_calls(snapshot: &PreparationSnapshot) -> bool {
+    let db = &snapshot.root;
+    snapshot.host.as_ref().is_some_and(HostCapture::needs_aux_exchange)
+        && active(snapshot, db) && !hanurai_active(snapshot)
+        && (hypa_v3_active(snapshot, db) || db["supaModelType"] == "subModel")
+}
+
 pub(super) fn remote_embedding(db: &Value) -> Option<&str> {
     db["hypaModel"].as_str().filter(|model| matches!(*model, "ada" | "openai3small" | "openai3large" | "custom"))
 }
@@ -49,10 +57,25 @@ pub(super) fn hypa_v3_active(snapshot: &PreparationSnapshot, db: &Value) -> bool
     active(snapshot, db) && !truth(&db["hanuraiEnable"]) && !truth(&db["hypav2"]) && truth(&db["hypaV3"])
 }
 
-pub(super) fn legacy_hypa_remote_active(snapshot: &PreparationSnapshot) -> bool {
-    let db = &snapshot.root;
+fn legacy_hypa_active(snapshot: &PreparationSnapshot, db: &Value) -> bool {
     active(snapshot, db) && !truth(&db["hanuraiEnable"]) && !truth(&db["hypav2"]) && !truth(&db["hypaV3"])
-        && truth(&db["hypaMemory"]) && remote_embedding(db).is_some()
+        && truth(&db["hypaMemory"])
+}
+
+pub(super) fn legacy_hypa_retrieval_active(snapshot: &PreparationSnapshot) -> bool {
+    let db = &snapshot.root;
+    legacy_hypa_active(snapshot, db) && (remote_embedding(db).is_some() || full_history_local_embedding(snapshot, db))
+}
+
+fn mini_lm_selected(db: &Value) -> bool {
+    db["hypaModel"].is_null() || db["hypaModel"] == "MiniLM"
+}
+
+pub(super) fn legacy_hypa_preview_needs_cache(snapshot: &PreparationSnapshot) -> bool {
+    let db = &snapshot.root;
+    // Previews have no embedding port. Only a stored Hypa record can supply chunks for local ranking.
+    legacy_hypa_active(snapshot, db) && (remote_embedding(db).is_some() || (mini_lm_selected(db)
+        && snapshot.history.conversation["supaMemoryData"].as_str().is_some_and(|data| data.starts_with("hypa:"))))
 }
 
 struct V3Preset<'a> { settings: &'a Value, legacy_prompt: Option<&'a str> }
@@ -102,7 +125,7 @@ fn local_mini_lm(snapshot: &PreparationSnapshot, db: &Value, policy: LocalEmbedd
     let finish_on_stop = policy == LocalEmbedding::FinishOnStop;
     snapshot.host.as_ref().is_some_and(|host| host.local_mini_lm
         && (snapshot.streaming.is_none() || host.finish_local_embedding_on_stop == finish_on_stop))
-        && (db["hypaModel"].is_null() || db["hypaModel"] == "MiniLM")
+        && mini_lm_selected(db)
 }
 
 fn full_history_local_embedding(snapshot: &PreparationSnapshot, db: &Value) -> bool {
@@ -114,7 +137,8 @@ fn full_history_local_embedding(snapshot: &PreparationSnapshot, db: &Value) -> b
 
 pub(super) fn local_embedding(snapshot: &PreparationSnapshot, db: &Value) -> Option<LocalEmbedding> {
     if !snapshot.mode.is_ordinary() { return None; }
-    if (hanurai_active(snapshot) || hypa_v2_active(snapshot)) && full_history_local_embedding(snapshot, db) {
+    if (hanurai_active(snapshot) || hypa_v2_active(snapshot) || legacy_hypa_active(snapshot, db))
+        && full_history_local_embedding(snapshot, db) {
         return Some(LocalEmbedding::FinishOnStop);
     }
     if hypa_v3_active(snapshot, db) && local_mini_lm(snapshot, db, LocalEmbedding::InterruptOnStop)
@@ -336,7 +360,7 @@ impl<T: TokenCounter + Send, R: Retrieval + Send> MemoryStage for V3Stage<T, R> 
 
 struct RouteRetrieval<R> {
     /// `None` where the policy never searches: HypaV3 without a similarity share, and SupaMemory without legacy Hypa
-    /// or without a remote embedding model, where `LegacyRetrieval` refuses before it searches.
+    /// or without an available embedding model, where `LegacyRetrieval` refuses before it searches.
     inner: Option<R>,
     cut: DependencyCut,
     dependency: Dependency,
@@ -601,8 +625,10 @@ pub(super) fn stage<T: TokenCounter + Send + 'static>(snapshot: &PreparationSnap
         user_name: Text::from_str(&names.user_name, budget)? };
     let stored = stored_scalar(&snapshot.history.conversation["supaMemoryData"], budget)?
         .stored_text(budget)?.map(Ir::Text);
-    let supported = as_hyper && remote_embedding(db).is_some();
-    let inner = route_retrieval(db, false, cut.clone(), Dependency::Embedding, cache, !supported, budget)?;
+    let local = as_hyper && full_history_local_embedding(snapshot, db);
+    let supported = local || (as_hyper && remote_embedding(db).is_some());
+    let dependency = if local { Dependency::LocalEmbedding } else { Dependency::Embedding };
+    let inner = route_retrieval(db, local, cut.clone(), dependency, cache, !supported, budget)?;
     let retrieval = LegacyRetrieval { inner, cut: cut.clone(), supported };
     Ok(Box::new(SupaStage { policy: SupaMemory::new(config, stored, tokens, retrieval, QualifiedSummary(summary)), cut }))
 }

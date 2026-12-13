@@ -153,6 +153,48 @@ async fn auxiliary_requests_cancel_independently_and_use_the_named_revision() {
     assert_eq!(harness.revision(), revision);
 }
 
+#[tokio::test]
+async fn auxiliary_plugin_calls_end_with_their_request_and_renderer() {
+    use super::host_port::HostExchange;
+    let server = serve("200 OK", &reply(json!("unexpected")), false).await;
+    let harness = setup(&server.origin, json!({"subModel":"ollama-hosted"}), None);
+    let request_id = uuid::Uuid::new_v4().to_string();
+    let consumer = uuid::Uuid::new_v4().to_string();
+    let mut host = page_host(false);
+    host["plugins"] = json!({"settled":true,"editProcess":0,"editOutput":0,"replacerBeforeRequest":1,
+        "replacerAfterRequest":0,"bodyIntercepters":0,"chatOutput":0});
+    let request = serde_json::from_value(json!({
+        "requestId":request_id, "expectedRevision":harness.revision(), "mode":"submodel", "options":{},
+        "characterId":"character", "conversationId":"conversation", "effectivePresetId":"preset-a",
+        "messages":[{"role":"user","content":"Suggest a reply."}], "host":host
+    })).unwrap();
+    let exchange = |holding, answer, wait| commands::auxiliary_host_exchange(
+        request_id.clone(), consumer.clone(), true, holding, answer, Some(wait));
+    assert!(matches!(exchange(None, None, 0).await.unwrap(), HostExchange::Idle));
+    let mut pending = Box::pin(commands::auxiliary(harness.handle(), request));
+    let offered = bounded(async {
+        loop {
+            tokio::select! {
+                _ = &mut pending => panic!("request ended before the plugin ran"),
+                reply = exchange(None, None, 25_000) => match reply.unwrap() {
+                    HostExchange::Idle => continue,
+                    offer => break offer,
+                }
+            }
+        }
+    }).await;
+    let HostExchange::Call { id, .. } = offered else { panic!("expected a before-request replacer: {offered:?}") };
+    let call = &json!(offered)["call"];
+    assert_eq!(call["kind"], "replacerBeforeRequest");
+    assert_eq!(call["mode"], "submodel");
+    harness.state().reset_renderer_session().unwrap();
+    let aborted = bounded(pending).await.unwrap();
+    assert_eq!(json!(aborted), json!({"type":"fail","result":"Aborted"}));
+    let answer = serde_json::from_value(json!({"id":id,"index":0,"last":true,"text":r#"{"ok":true}"#})).unwrap();
+    assert!(matches!(exchange(Some(id), Some(answer), 0).await.unwrap(), HostExchange::Closed));
+    assert_eq!(server.requests(), 0);
+}
+
 fn fixture() -> Value {
     serde_json::from_str(include_str!("../../../tests/fixtures/native-generation/ollama-text.json")).unwrap()
 }
@@ -339,6 +381,11 @@ async fn local_minilm_hypa_v2_without_documents_still_queries_recent_chats() {
     compare_local_minilm("hypav2-remote-embedding", true).await;
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn local_minilm_legacy_hypa_retrieves_before_summary() {
+    compare_local_minilm("legacy-hypa-ranked-stored-resume", false).await;
+}
+
 async fn compare_local_minilm(case_id: &str, no_documents: bool) {
     use super::host_port::HostExchange;
     use base64::{Engine, engine::general_purpose::STANDARD};
@@ -348,9 +395,11 @@ async fn compare_local_minilm(case_id: &str, no_documents: bool) {
     let capture: Value = serde_json::from_str(include_str!("../../../tests/fixtures/rust-core/memory/send.expected.json")).unwrap();
     let entry = corpus["cases"].as_array().unwrap().iter().find(|case| case["id"] == case_id).unwrap();
     let hypa_v2 = entry["mode"] == "hypav2";
-    let drains_on_stop = hypa_v2 || entry["mode"] == "hanurai";
+    let legacy = entry["mode"] == "supa" && entry["root"]["hypaMemory"] == true;
+    let drains_on_stop = hypa_v2 || entry["mode"] == "hanurai" || legacy;
     let steps = entry["steps"].as_array().unwrap();
-    let doc_position = usize::from(hypa_v2);
+    let doc_position = steps.iter().position(|step| step["phase"] == "embedding").unwrap();
+    let embedding_end = steps.iter().rposition(|step| step["phase"] == "embedding").unwrap() + 1;
     let documents = steps[doc_position]["vectors"].as_array().unwrap();
     let dimensions = documents[0].as_array().unwrap().len();
     let result = &capture["cases"].as_array().unwrap().iter().find(|case| case["id"] == case_id).unwrap()["result"];
@@ -359,10 +408,10 @@ async fn compare_local_minilm(case_id: &str, no_documents: bool) {
     let trace = result["trace"].as_array().unwrap();
     let main = trace.last().unwrap()["body"].as_str().unwrap();
     let output = &result["output"]["data"];
-    let summary = (hypa_v2 && !no_documents).then(|| {
-        (trace[0]["body"].as_str().unwrap().as_bytes().to_vec(), reply(steps[0]["content"].clone()))
+    let summary_position = steps.iter().position(|step| step["phase"] == "summary").filter(|_| !no_documents);
+    let summary = summary_position.map(|i| {
+        (trace[i]["body"].as_str().unwrap().as_bytes().to_vec(), reply(steps[i]["content"].clone()))
     });
-    let summary_count = usize::from(summary.is_some());
     let server = loopback::serve_replies("200 OK", &reply(output.clone()), true, summary).await;
     let base = &corpus["base"];
     let mut root = base["root"].as_object().unwrap().clone();
@@ -378,7 +427,7 @@ async fn compare_local_minilm(case_id: &str, no_documents: bool) {
     let mut character = base["character"].clone();
     let mut attempts = vec![("conversation", Phase::Completed), ("warm", Phase::Completed), ("stopped", Phase::Cancelled)];
     if drains_on_stop { attempts.extend([("stopped-documents", Phase::Cancelled), ("stopped-error", Phase::Cancelled)]); }
-    else { attempts.push(("failed", Phase::Failed)); }
+    if !drains_on_stop || legacy { attempts.push(("failed", Phase::Failed)); }
     attempts.push(("lost", Phase::Failed));
     if no_documents { attempts.truncate(1); }
     let conversations = attempts.iter().map(|(id, _)| {
@@ -395,9 +444,12 @@ async fn compare_local_minilm(case_id: &str, no_documents: bool) {
         if let Some(fields) = entry["preset"].as_object() { preset.extend(fields.clone()); }
     }
     let mut harness = setup_database(Value::Object(root), Value::Object(preset), character);
-    let dormant_port = bounded(harness.reservation()).await;
-    assert!(matches!(dormant_port, Reservation::Unsupported { unsupported } if unsupported == "memory-local-embedding"));
-    assert!(harness.active().await.is_empty());
+    // Legacy Hypa needs a renderer only if it reaches ranking, checked by the owner tests.
+    if !legacy {
+        let dormant_port = bounded(harness.reservation()).await;
+        assert!(matches!(dormant_port, Reservation::Unsupported { unsupported } if unsupported == "memory-local-embedding"));
+        assert!(harness.active().await.is_empty());
+    }
 
     let host = json!({"timeZone":{"transitions":[[0,0]],"end":8_640_000_000_000_000_i64},
         "regexExcluded":false,"localMiniLM":true});
@@ -433,14 +485,18 @@ async fn compare_local_minilm(case_id: &str, no_documents: bool) {
         let execution = spawn_execute(&harness, &ticket);
         let first_query = doc_position + 1;
         let first = doc_position + usize::from(!cold || no_documents);
-        let last = if phase == Phase::Completed || (drains && !stop_then_error) { trace.len() - 1 } else { first_query + 1 };
+        let completes_search = phase == Phase::Completed || (drains && !stop_then_error);
+        let last = if completes_search { embedding_end } else { first_query + 1 };
+        let sent_summary = summary_position.filter(|&i| i < doc_position || completes_search);
+        let summary_count = usize::from(sent_summary.is_some());
         for position in first..last {
             let expected_input: Value = serde_json::from_str(trace[position]["body"].as_str().unwrap()).unwrap();
             let texts = if position == doc_position { expected_input["input"].clone() } else { json!([expected_input["input"]]) };
             let offered = exchange(None, None, Some(25_000)).await.unwrap();
             let HostExchange::Call { id, .. } = offered else { panic!("expected a MiniLM call: {offered:?}") };
             assert_eq!(serde_json::to_value(&offered).unwrap()["call"], json!({"kind":"embed","model":"MiniLM","texts":texts}));
-            assert_eq!(server.requests(), requests_before + summary_count, "all inference finishes before primary dispatch");
+            assert_eq!(server.requests(), requests_before + usize::from(summary_position.is_some_and(|i| i < position)),
+                "only a summary preceding retrieval can have been sent");
             if position == first_query { assert_eq!(usage(), cache, "expected document cache before a query"); }
             if drains && position == doc_position + usize::from(!stop_on_documents) {
                 let stopped = commands::cancel(harness.handle(), ticket.clone(), CancelReason::User).await.unwrap();
@@ -480,6 +536,13 @@ async fn compare_local_minilm(case_id: &str, no_documents: bool) {
                     "V2 memory is durable before the held primary response");
                 assert_eq!(saved["lastMemory"], before["lastMemory"]);
             }
+            if legacy {
+                let saved = harness.conversation();
+                for field in ["supaMemoryData", "lastMemory"] {
+                    assert_eq!(saved[field], trace.last().unwrap()["jsonMemory"][field]["value"],
+                        "{field} is durable before the held primary response");
+                }
+            }
             assert!(matches!(commands::release_preparation_host(harness.handle(), ticket.clone(), consumer).await.unwrap(),
                 HostExchange::Closed));
             let issued = harness.status(&ticket).await;
@@ -492,8 +555,8 @@ async fn compare_local_minilm(case_id: &str, no_documents: bool) {
         assert_eq!(status.phase, phase, "{conversation_id}");
         assert_eq!(server.requests(), requests_before + summary_count + usize::from(phase == Phase::Completed));
         let bodies = server.bodies();
-        if summary_count > 0 {
-            assert_eq!(bodies[requests_before].as_slice(), trace[0]["body"].as_str().unwrap().as_bytes(), "exact summary wire");
+        if let Some(i) = sent_summary {
+            assert_eq!(bodies[requests_before].as_slice(), trace[i]["body"].as_str().unwrap().as_bytes(), "exact summary wire");
         }
         let reopened = PersistentStore::open(harness._directory.path()).unwrap();
         let restored = reopened.read_conversation("character", conversation_id, None).unwrap().unwrap().value;
@@ -524,6 +587,11 @@ async fn compare_local_minilm(case_id: &str, no_documents: bool) {
             let mut expected = before;
             if hypa_v2 && drains && !stop_then_error {
                 expected["hypaV2Data"] = result["afterReloadStored"]["hypaV2Data"]["value"].clone();
+            }
+            if legacy && completes_search {
+                for field in ["supaMemoryData", "lastMemory"] {
+                    expected[field] = result["afterReloadStored"][field]["value"].clone();
+                }
             }
             assert_eq!(restored, expected);
             if phase == Phase::Cancelled { assert!(status.failure.is_none()); }
@@ -1928,7 +1996,7 @@ async fn start_trigger_llm_screens_reachable_modes_and_hooks_before_reservation(
     let listener = json!({"id":"module","trigger":[{"type":"start","effect":[
         {"type":"triggerlua","code":"listenEdit('editRequest', function(id, value) return value end)"}]}]});
     for (settings, host, reason) in [
-        (json!({"subModel":"novelai"}), page_host(false), "model"),
+        (json!({"subModel":"unsupported-summary"}), page_host(false), "model"),
         (json!({"subModel":"ollama-hosted","modules":[listener],"enabledModules":["module"]}), page_host(false), "lua-edit-request"),
         (json!({"subModel":"ollama-hosted"}), plugins, "plugins"),
     ] {
@@ -1939,7 +2007,7 @@ async fn start_trigger_llm_screens_reachable_modes_and_hooks_before_reservation(
         assert_eq!(harness.revision(), revision);
     }
     card["lowLevelAccess"] = json!(false);
-    let harness = setup_character(&server.origin, json!({"subModel":"novelai"}), None, card);
+    let harness = setup_character(&server.origin, json!({"subModel":"unsupported-summary"}), None, card);
     assert!(matches!(harness.reservation().await, Reservation::Ticket { .. }));
 }
 
@@ -2030,6 +2098,36 @@ async fn send_inlay_image_reaches_both_previews_and_the_provider_body() {
     let urls = body["messages"].as_array().unwrap().iter().flat_map(|message| message["content"].as_array().into_iter().flatten())
         .filter_map(|part| part["image_url"]["url"].as_str()).collect::<Vec<_>>();
     assert_eq!(urls, ["data:image/png;base64,AQID"; 2], "{body}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn ordinary_send_resolves_page_media_on_the_provider_body() {
+    use super::host_port::HostExchange;
+    let server = serve("200 OK", r#"{"choices":[{"message":{"role":"assistant","content":"Seen."}}]}"#, false).await;
+    let harness = inlay_route(&server.origin, "Look {{asset_prompt::legacy}}", "image/png");
+    let reservation = harness.reservation_with_host(page_host(true)).await;
+    let Reservation::Ticket { ticket, page_calls: true, .. } = reservation else { panic!("{reservation:?}") };
+    let consumer = uuid::Uuid::new_v4().to_string();
+    let exchange = |holding, answer| commands::host_exchange(harness.handle(), ticket.clone(), consumer.clone(), true, holding, answer, Some(25_000));
+    let task = spawn_execute(&harness, &ticket);
+    let offer = bounded(exchange(None, None)).await.unwrap();
+    let HostExchange::Call { id, .. } = offer else {
+        assert_eq!(server.requests(), 0);
+        panic!("ordinary Send lost page media: {offer:?}");
+    };
+    assert_eq!(json!(offer)["call"], json!({"kind":"assetImage","path":"legacy.png"}));
+    let url = "data:image/png;base64,BwgJ";
+    let part = json!({"id":id,"index":0,"last":true,"text":json!({"ok":true,"value":url}).to_string()});
+    let next = bounded(exchange(Some(id), Some(serde_json::from_value(part).unwrap()))).await.unwrap();
+    assert!(matches!(next, HostExchange::Closed));
+    bounded(task).await.unwrap().unwrap();
+    let status = harness.settled(&ticket).await;
+    assert_eq!(status.phase, Phase::Completed, "{:?}", status.failure);
+    assert_eq!(server.requests(), 1);
+    let body = serde_json::from_slice::<Value>(&server.bodies()[0]).unwrap();
+    let urls = body["messages"].as_array().unwrap().iter().flat_map(|message| message["content"].as_array().into_iter().flatten())
+        .filter_map(|part| part["image_url"]["url"].as_str()).collect::<Vec<_>>();
+    assert_eq!(urls, [url]);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

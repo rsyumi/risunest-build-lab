@@ -10,8 +10,9 @@ import { getPersistentDataStore } from '../../storage/persistentDataStoreFactory
 import { MCPs } from '../mcp/mcp'
 import { getModuleMcps } from '../modules'
 import { captureNativeHost } from '../nativeHostCapture'
-import { selectRequestModel, type requestChatData, type requestDataResponse } from './request'
 import type { OpenAIChat } from '../index.svelte'
+import { startNativeAuxHost } from '../nativePluginHost'
+import { selectRequestModel, type requestChatData, type requestDataResponse } from './request'
 import type { ModelModeExtended } from './shared'
 
 type Buffered = Extract<requestDataResponse, { type: 'success' | 'fail' }>
@@ -60,9 +61,11 @@ export async function requestNativeAux(
     let cancelled = false
     let unwatch: (() => void) | undefined
     let requestId: string | undefined
+    let pluginHost: ReturnType<typeof startNativeAuxHost> | undefined
     const cancel = () => {
         if (cancelled) return
         cancelled = true
+        pluginHost?.stop()
         if (requestId) void invoke('native_generation_aux_cancel', { requestId }).catch(() => {})
     }
     signal?.addEventListener('abort', cancel, { once: true })
@@ -96,10 +99,18 @@ export async function requestNativeAux(
                 hasTools: !direct && !!(arg.tools?.length || Object.keys(MCPs).length || getModuleMcps().length),
                 hasSchema: !!arg.schema, hasCurrentChar: !!arg.currentChar, banCharacterset,
             },
-            host: { ...captureNativeHost(), httpErrorPrefix: language.errors.httpError },
+            host: { ...captureNativeHost(undefined, direct ? undefined : mode), httpErrorPrefix: language.errors.httpError },
         }
         requestId = request.requestId
+        const plugins = request.host.plugins
+        // runLLMModel calls the provider directly, bypassing requestChatData's replacers and fallback list.
+        const needsRequestHooks = !direct && (plugins?.replacerBeforeRequest || plugins?.replacerAfterRequest || plugins?.auxProviders?.length)
+        if (plugins?.settled && (plugins.bodyIntercepters || needsRequestHooks)) {
+            pluginHost = startNativeAuxHost(requestId)
+            void pluginHost.finished.catch(cancel)
+        }
         const reply = await invoke<Reply>('native_generation_aux_request', { request })
+        requestId = undefined
         if (cancelled) return aborted
         if ('unsupported' in reply) {
             if (typeof reply.unsupported === 'string' && reply.unsupported && Object.keys(reply).length === 1) return
@@ -109,8 +120,10 @@ export async function requestNativeAux(
         return reply
     } catch (error) {
         if (cancelled) return aborted
+        if (requestId) cancel()
         throw error
     } finally {
+        pluginHost?.stop()
         unwatch?.()
         signal?.removeEventListener('abort', cancel)
         window.removeEventListener('pagehide', cancel)

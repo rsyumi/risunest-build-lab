@@ -70,9 +70,7 @@ impl Profile {
         let model = preset["aiModel"].as_str();
         if let Some(id) = model.filter(|id| *id == "custom" || id.starts_with("pluginmodel:::")) {
             let provider = host.and_then(HostCapture::provider).ok_or_else(|| unsupported("model"))?;
-            if id == "custom" {
-                if preset["currentPluginProvider"].as_str().unwrap_or_default() != provider.name { return Err(unsupported("model")); }
-            } else if provider.model_for(id).is_none() {
+            if !provider.matches_model(id, preset, root) {
                 // An unregistered V3 id falls through to an OpenAI-compatible request in TypeScript.
                 return Err(unsupported("model"));
             }
@@ -252,21 +250,11 @@ impl Profile {
             }
             Self::Gemini => gemini::FIELDS,
             Self::Mistral => mistral::FIELDS,
-            Self::TextTemplate(TextModel::Kobold) => {
-                provider_fields = [kobold::FIELDS, &chat_template::FIELDS].concat();
+            Self::TextTemplate(_) | Self::NovelAi | Self::LegacyInstruct | Self::Echo | Self::Cohere => {
+                provider_fields = text_fields(self);
                 &provider_fields
             }
-            // `db.username` is the selected persona's name.
-            Self::TextTemplate(model) => {
-                let fields = if model == TextModel::Horde { horde::FIELDS } else { ooba::FIELDS };
-                provider_fields = [fields, &chat_template::FIELDS, &["personas", "selectedPersona"]].concat();
-                &provider_fields
-            }
-            Self::NovelAi => novelai::FIELDS,
             Self::NovelList => novellist::FIELDS,
-            Self::LegacyInstruct => legacy_instruct::FIELDS,
-            Self::Echo => echo_transport::FIELDS,
-            Self::Cohere => cohere::FIELDS,
             Self::Plugin => plugin_transport::FIELDS,
         };
         let custom_fields;
@@ -293,7 +281,7 @@ impl Profile {
                 CompatibleProvider::Anthropic(Box::new(config.with_streaming(streaming).with_tool_records(records)))
             }
             Self::OllamaCloud => {
-                let config = ollama_cloud_openai_config(&source, &snapshot.root, &budget)?
+                let config = openai_config("ollama-cloud", &source, &snapshot.root, &budget)?
                     .with_tool_records(ToolRecords::capture(&snapshot.history.conversation));
                 CompatibleProvider::OpenAiCompatible(Box::new(config.with_streaming(streaming, None)))
             }
@@ -323,25 +311,10 @@ impl Profile {
                 let records = ToolRecords::capture(&snapshot.history.conversation);
                 CompatibleProvider::Mistral(Box::new(MistralConfig::new(projected, retry_count).with_tool_records(records)))
             }
-            Self::TextTemplate(model) => {
-                let family = match model {
-                    TextModel::Horde => Family::Horde(horde::project(&source, &budget).map_err(build_error)?),
-                    TextModel::Kobold => Family::Kobold(kobold::project(&source, &budget).map_err(build_error)?),
-                    TextModel::Ooba | TextModel::Mancer => Family::Ooba(ooba::project(&source, &budget).map_err(build_error)?),
-                };
-                let template = ChatTemplate::capture(&source, &budget)?;
-                let retry_count = snapshot.root["requestRetrys"].as_f64().unwrap_or(2.0) as u32;
-                let config = TextTemplateConfig::new(family, template, retry_count);
-                config.check(&budget).map_err(build_error)?;
-                CompatibleProvider::TextTemplate(Box::new(config))
-            }
-            Self::NovelAi => {
-                let projected = novelai::project(&source, &budget).map_err(build_error)?;
-                let retry_count = snapshot.root["requestRetrys"].as_f64().unwrap_or(2.0) as u32;
-                let names = super::prepare::names(snapshot, &super::inputs::effective_settings(snapshot)?, &budget)?;
-                let config = NovelAiConfig::new(projected, retry_count, names.character_name, names.user_name);
-                config.check(&budget).map_err(build_error)?;
-                CompatibleProvider::NovelAi(Box::new(config))
+            Self::TextTemplate(_) | Self::NovelAi | Self::LegacyInstruct | Self::Echo | Self::Cohere => {
+                let names = if self == Self::NovelAi { Some(text_names(snapshot, &budget)?) } else { None };
+                let options = TextOptions { mode: "model", max_tokens: None, temperature: None };
+                text_config(self, &source, snapshot, options, names, &budget).map_err(build_error)?
             }
             Self::NovelList => {
                 let projected = novellist::project(&source, &budget).map_err(build_error)?;
@@ -351,34 +324,90 @@ impl Profile {
                 config.check(&budget).map_err(build_error)?;
                 CompatibleProvider::NovelList(Box::new(config))
             }
-            Self::LegacyInstruct => {
-                let projected = legacy_instruct::project(&source, &budget).map_err(build_error)?;
-                let retry_count = snapshot.root["requestRetrys"].as_f64().unwrap_or(2.0) as u32;
-                let config = LegacyInstructConfig::new(projected, retry_count);
-                config.check(&budget).map_err(build_error)?;
-                CompatibleProvider::LegacyInstruct(Box::new(config))
-            }
-            Self::Echo => CompatibleProvider::Echo(Box::new(EchoConfig::capture(&source, &budget)?)),
             Self::Plugin => {
                 let provider = snapshot.host.as_ref().and_then(HostCapture::provider).ok_or_else(|| unsupported("model"))?;
                 let model = snapshot.preset["aiModel"].as_str().ok_or_else(|| unsupported("model"))?;
-                let flags = if model == "custom" {
-                    let id = Text::from_str(model, &budget).map_err(capture_error)?;
-                    catalog::describe(&id, &source, &budget).map_err(build_error)?.flags
-                } else {
-                    PluginProvider::flags(provider.model_for(model).ok_or_else(|| unsupported("model"))?)
-                };
-                CompatibleProvider::Plugin(Box::new(PluginConfig::capture(&source, &budget, provider.name.clone(), flags, provider.registered)?))
-            }
-            Self::Cohere => {
-                let mode = Text::from_str("model", &budget).map_err(|_| unsupported("requestBudget"))?;
-                let projected = cohere::project(&source, &mode, &budget).map_err(build_error)?;
-                let retry_count = snapshot.root["requestRetrys"].as_f64().unwrap_or(2.0) as u32;
-                CompatibleProvider::Cohere(Box::new(CohereConfig::new(projected, retry_count)))
+                CompatibleProvider::Plugin(Box::new(PluginConfig::capture(&source, &budget, model, "model", provider)?))
             }
         };
         Ok(Some(provider))
     }
+}
+
+pub(super) fn text_fields(profile: Profile) -> Vec<&'static str> {
+    match profile {
+        Profile::TextTemplate(TextModel::Kobold) => [kobold::FIELDS, &chat_template::FIELDS].concat(),
+        // `db.username` is the selected persona's name.
+        Profile::TextTemplate(model) => {
+            let fields = if model == TextModel::Horde { horde::FIELDS } else { ooba::FIELDS };
+            [fields, &chat_template::FIELDS, &["personas", "selectedPersona"]].concat()
+        }
+        Profile::NovelAi => novelai::FIELDS.to_vec(),
+        Profile::LegacyInstruct => legacy_instruct::FIELDS.to_vec(),
+        Profile::Echo => echo_transport::FIELDS.to_vec(),
+        Profile::Cohere => cohere::FIELDS.to_vec(),
+        _ => unreachable!("not a text profile"),
+    }
+}
+
+// A caller's arguments can differ from the stored values in the same request (legacy Ooba).
+pub(super) struct TextOptions {
+    pub(super) mode: &'static str,
+    pub(super) max_tokens: Option<f64>,
+    pub(super) temperature: Option<f64>,
+}
+
+fn text_names(snapshot: &PreparationSnapshot, budget: &Budget) -> Result<super::prepare::Names, PreparationError> {
+    super::prepare::names(snapshot, &super::inputs::effective_settings(snapshot)?, budget)
+}
+
+pub(super) fn text_config_in_mode(profile: Profile, source: &dyn Source, snapshot: &PreparationSnapshot, mode: &'static str,
+    max_tokens: Option<f64>, temperature: Option<f64>, budget: &Budget) -> Result<CompatibleProvider, BuildError> {
+    // Unlike a main send, an auxiliary call has no later preparation step to supply the template's names.
+    let names = if matches!(profile, Profile::NovelAi | Profile::TextTemplate(_)) {
+        Some(text_names(snapshot, budget).map_err(|_| BuildError::Unsupported("requestBudget"))?)
+    } else { None };
+    text_config(profile, source, snapshot, TextOptions { mode, max_tokens, temperature }, names, budget)
+}
+
+fn text_config(profile: Profile, source: &dyn Source, snapshot: &PreparationSnapshot, options: TextOptions,
+    names: Option<super::prepare::Names>, budget: &Budget) -> Result<CompatibleProvider, BuildError> {
+    let retry_count = snapshot.root["requestRetrys"].as_f64().unwrap_or(2.0) as u32;
+    Ok(match profile {
+        Profile::TextTemplate(model) => {
+            let family = match model {
+                TextModel::Horde => Family::Horde(horde::project(source, budget)?),
+                TextModel::Kobold => Family::Kobold(kobold::project_in_mode(source, &Text::from_str(options.mode, budget)?, budget)?),
+                TextModel::Ooba | TextModel::Mancer => Family::Ooba(ooba::project(source, budget)?),
+            };
+            let mut template = ChatTemplate::capture(source, budget)?;
+            if let Some(names) = names {
+                let character = (!snapshot.history.character["name"].is_null()).then_some(names.character_name);
+                template.set_names(character, names.user_name);
+            }
+            let config = TextTemplateConfig::new(family, template, options, retry_count);
+            config.check(budget)?;
+            CompatibleProvider::TextTemplate(Box::new(config))
+        }
+        Profile::NovelAi => {
+            let projected = novelai::project(source, budget)?;
+            let names = names.expect("NovelAI captures the names used for reply cleanup");
+            let config = NovelAiConfig::new(projected, options, retry_count, names.character_name, names.user_name);
+            config.check(budget)?;
+            CompatibleProvider::NovelAi(Box::new(config))
+        }
+        Profile::LegacyInstruct => {
+            let config = LegacyInstructConfig::new(legacy_instruct::project(source, budget)?, options, retry_count);
+            config.check(budget)?;
+            CompatibleProvider::LegacyInstruct(Box::new(config))
+        }
+        Profile::Echo => CompatibleProvider::Echo(Box::new(EchoConfig::capture(source, budget)?)),
+        Profile::Cohere => {
+            let projected = cohere::project(source, &Text::from_str(options.mode, budget)?, budget)?;
+            CompatibleProvider::Cohere(Box::new(CohereConfig::new(projected, retry_count)))
+        }
+        _ => unreachable!("not a text profile"),
+    })
 }
 
 #[cfg(test)]
@@ -923,18 +952,13 @@ pub(super) fn openai_config_in_mode(id: &str, source: &dyn Source, raw_root: &Va
     let id = Text::from_str(id, budget)?;
     let model_mode = Text::from_str(mode, budget)?;
     let model = catalog::describe(&id, source, budget)?;
-    let projected = openai::project(source, model, &model_mode, budget)?;
+    let projected = if id.equals_ascii(b"ollama-cloud") {
+        openai::project_ollama_cloud(source, model, &model_mode, cloud_format(raw_root) == CloudFormat::Responses, budget)?
+    } else {
+        openai::project(source, model, &model_mode, budget)?
+    };
     let retry_count = raw_root["requestRetrys"].as_f64().unwrap_or(2.0) as u32;
     Ok(OpenAiConfig::new(projected, retry_count).with_mode(mode, no_multi_gen))
-}
-
-fn ollama_cloud_openai_config(source: &ProviderSource<'_>, raw_root: &Value, budget: &Budget) -> Result<OpenAiConfig, PreparationError> {
-    let id = Text::from_str("ollama-cloud", budget).map_err(|_| unsupported("requestBudget"))?;
-    let mode = Text::from_str("model", budget).map_err(|_| unsupported("requestBudget"))?;
-    let model = catalog::describe(&id, source, budget).map_err(build_error)?;
-    let projected = openai::project_ollama_cloud(source, model, &mode, cloud_format(raw_root) == CloudFormat::Responses, budget).map_err(build_error)?;
-    let retry_count = raw_root["requestRetrys"].as_f64().unwrap_or(2.0) as u32;
-    Ok(OpenAiConfig::new(projected, retry_count).with_tool_loop(tool_loop_settings(raw_root)))
 }
 
 /// The request format `requestOllama` selects for `ollama-cloud`; it compares `db.ollamaRequestFormat` with `===`, and
@@ -1008,16 +1032,17 @@ fn anthropic_config(source: &ProviderSource<'_>, budget: &Budget) -> Result<Anth
         && source.get("seperateParametersByModel").is_some_and(Ir::truthy) {
         return Err(unsupported("seperateParameters"));
     }
-    // The main model `ollama-cloud` in the Anthropic format sends Ollama Cloud's Messages request.
-    let cloud = matches!(source.get("aiModel"), Some(Ir::Text(model)) if model.equals_ascii(b"ollama-cloud"));
-    if !cloud { return anthropic_config_in_mode(source, "model", budget).map_err(build_error); }
-    let projected = anthropic::project_ollama_cloud(source, budget).map_err(build_error)?;
-    anthropic_config_with(projected, source, "model", budget).map_err(build_error)
+    anthropic_config_in_mode(source, "model", budget).map_err(build_error)
 }
 
-/// The direct Anthropic request of a call in model mode `mode`, whose `aiModel` is the model the call targets.
+/// The Messages request of a call in model mode `mode`, whose `aiModel` is the model the call targets.
 pub(super) fn anthropic_config_in_mode(source: &dyn Source, mode: &'static str, budget: &Budget) -> Result<AnthropicConfig, BuildError> {
-    let projected = anthropic::project_in_mode(source, &Text::from_str(mode, budget)?, budget)?;
+    let model_mode = Text::from_str(mode, budget)?;
+    let projected = if matches!(source.get("aiModel"), Some(Ir::Text(model)) if model.equals_ascii(b"ollama-cloud")) {
+        anthropic::project_ollama_cloud_in_mode(source, &model_mode, budget)?
+    } else {
+        anthropic::project_in_mode(source, &model_mode, budget)?
+    };
     anthropic_config_with(projected, source, mode, budget)
 }
 

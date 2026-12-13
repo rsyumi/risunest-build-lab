@@ -69,9 +69,11 @@ export interface NativePluginParticipation {
         tokenizerFunction: boolean
         model?: LLMModel
     }
+    auxProviders?: { name: string; registered: boolean; model?: Pick<LLMModel, 'id' | 'flags'> }[]
 }
 
-export type NativeHostCall =
+/** A summary can invoke the same request callbacks as the main response, before adoption. */
+export type NativeHostCall = { preparing?: true } & (
     | { kind: 'provider'; name: string; argument: (PluginV2ProviderArgument & { bias: number[] }) | null }
     | { kind: 'igpPrimary'; messageId: string; outputHash: string }
     | { kind: 'replacerBeforeRequest'; mode: string; messages: OpenAIChat[] }
@@ -86,6 +88,7 @@ export type NativeHostCall =
         character: { chaId: string; image?: string } }
     | { kind: 'dialog'; type: 'normal' | 'error' | 'input' | 'confirm'; msg: unknown }
     | { kind: 'dialog'; type: 'select'; msg: unknown[]; display?: unknown }
+)
 
 export interface NativeHostAnswerPart {
     /** A stream unit ends on last, but the provider call remains held for the next unit. */

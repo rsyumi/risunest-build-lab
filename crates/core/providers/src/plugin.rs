@@ -19,6 +19,7 @@ pub struct Projected {
     pub ai_model: Text,
     pub current_provider: Text,
     pub retry_count: u32,
+    mode: &'static str,
     flags: Vec<LlmFlag>,
     sampling: SamplingSettings,
     max_tokens: f64,
@@ -37,9 +38,18 @@ impl Projected {
             system_content: reader.optional_text("systemContentReplacement")?,
             system_role: reader.role("systemRoleReplacement")?,
             sampling: reader.sampling_settings()?,
+            mode: "model",
             flags,
         })
     }
+
+    pub fn with_mode(mut self, mode: &'static str) -> Self {
+        self.mode = mode;
+        self
+    }
+
+    /// Heap storage outside the IR budget.
+    pub fn retained_bytes(&self) -> usize { self.flags.capacity() * std::mem::size_of::<LlmFlag>() }
 
     pub fn argument(&self, messages: Vec<PromptMessage>, budget: &Budget) -> Result<Value, BuildError> {
         let replacement = SystemReplacement { content: self.system_content.as_ref(), role: self.system_role };
@@ -47,7 +57,7 @@ impl Projected {
         let mut prompt = OwnedVec::new(budget)?;
         for message in messages { prompt.push(message.to_value(budget)?)?; }
         let text = |value| Text::from_str(value, budget);
-        let mode = text("model")?;
+        let mode = text(self.mode)?;
         let names = PARAMETERS.iter().map(|name| text(name)).collect::<Result<Vec<_>, _>>()?;
         // The provider wrapper catches only the throw inside requestPlugin, after reformatting.
         let parameters = apply_parameters(&names, &self.sampling, &mode, &self.ai_model, budget).map_err(|error| match error {

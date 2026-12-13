@@ -6,7 +6,10 @@ import { createHash } from 'node:crypto'
 import { fetch as tauriFetch } from '@tauri-apps/plugin-http'
 import { bootChatInteractionApp, interactionCharacterId as characterId, interactionConversationId as conversationId } from '../../lib/ChatScreens/chatInteractionApp.testSupport'
 import type { Message } from '../storage/database.svelte'
-import type { NativeGenerationFailure, NativeGenerationStatus, NativeGenerationStreamUpdate, NativeGenerationTicket, NativeHostAnswerPart, NativeHostExchange } from '../storage/nativeGeneration'
+import type {
+    NativeGenerationFailure, NativeGenerationPreview, NativeGenerationStatus, NativeGenerationStreamUpdate, NativeGenerationTicket,
+    NativeHostAnswerPart, NativeHostCall, NativeHostExchange,
+} from '../storage/nativeGeneration'
 import type { PersistentRevisionLease } from '../storage/persistentDataStore'
 import { deferred } from '../storage/saveCoordinator.testSupport'
 import type { ConversationHistoryMapping } from '../storage/conversationJournalRebase'
@@ -172,7 +175,8 @@ async function fixture(seed: Parameters<typeof bootChatInteractionApp>[0] = {}) 
         // The record units the reservation names, which the send's triggers and Lua can write.
         recordKeys: [] as string[],
         onReserve: undefined as undefined | (() => void | Promise<void>), onExecute: undefined as undefined | (() => void),
-        onPreview: undefined as undefined | (() => Promise<void>),
+        onPreview: undefined as undefined | (() => Promise<void | NativeGenerationPreview>),
+        onPreviewClose: undefined as undefined | (() => void),
         onEmbeddingPreparation: undefined as undefined | (() => Promise<void>),
         // Runs while the native preparation is in progress, before its commit.
         onPreparation: undefined as undefined | (() => Promise<void>),
@@ -270,11 +274,13 @@ async function fixture(seed: Parameters<typeof bootChatInteractionApp>[0] = {}) 
                     ...(options.pageCalls && { pageCalls: true }) }
             case 'native_generation_preview_host_exchange':
                 previewPorts.push(args)
+                if (args.close) options.onPreviewClose?.()
                 if (args.close || !options.onHostExchange) return { state: 'closed' }
                 return options.onHostExchange({ serve: args.serve, preparation: false, releasePreparation: false, answer: args.answer })
             case 'native_generation_preview':
                 previewRequests.push(args.request)
-                await options.onPreview?.()
+                const result = await options.onPreview?.()
+                if (result) return result
                 if (options.unsupported) return { unsupported: options.unsupported }
                 return args.request.kind === 'prompt' ? { prompt: [{ role: 'user', content: 'Synthetic native prompt' }] }
                     : { body: JSON.stringify({ url: 'synthetic-native-url', body: { messages: [] } }) }
@@ -1962,6 +1968,41 @@ describe('ordinary native Send', () => {
             expect(await h.visibleReply()).toBe(fallbackText)
         } finally {
             api.removeRisuReplacer(kind, replacer)
+        }
+    })
+
+    it('runs memory replacers during preparation and exposes the adopted effects to the main request', async () => {
+        const h = await fixture({ messageCount: 2 })
+        const api = (await import('../plugins/plugins.svelte')).getV2PluginAPIs()
+        const replace = (messages: OpenAIChat[], mode: string) => h.runtime.withPausedPersistentWrites('synthetic-plugin-read', async () => [
+            { ...messages[0], content: `${mode}: ${h.current.database.getDatabase().statics.messages}` },
+        ])
+        const prepared = deferred<void>()
+        const answers: NativeHostAnswerPart[] = []
+        const messages = [{ role: 'user' as const, content: 'synthetic' }]
+        h.options.pageCalls = true
+        h.options.onPreparation = () => prepared.promise
+        h.options.onHostExchange = ({ serve, answer }) => {
+            if (!serve) return new Promise(() => {})
+            if (!answer) return { state: 'call', id: '1', call: { kind: 'replacerBeforeRequest', mode: 'memory', messages, preparing: true } }
+            answers.push(answer)
+            if (answer.id === '1') return { state: 'call', id: '2', call: { kind: 'replacerBeforeRequest', mode: 'model', messages } }
+            return { state: 'closed' }
+        }
+        const original = h.database.statics.messages
+        api.addRisuReplacer('beforeRequest', replace)
+        const sending = h.sendChat({ nativeIntent: 'ordinary' })
+        const replacements = () => answers.map(answer => JSON.parse(answer.text).value[0].content)
+        try {
+            await vi.waitFor(() => expect(replacements()).toEqual([`memory: ${original}`]))
+            prepared.resolve()
+            await vi.waitFor(() => expect(replacements()).toEqual([`memory: ${original}`, 'model: 73']))
+        } finally {
+            prepared.resolve()
+            api.removeRisuReplacer('beforeRequest', replace)
+            await h.pending()
+            await h.finish()
+            await expect(sending).resolves.toBe(true)
         }
     })
 
@@ -4301,7 +4342,7 @@ describe('native Send from the plugin API and the DevTool autopilot', () => {
         return (await h.current.raw.readConversationWindow({ characterId, conversationId, startIndex: start, limit: total - start }))!.value.messages
     }
 
-    async function loadSendChatPlugin() {
+    async function loadSendChatPlugin(permission: 'sendChat' | 'replacer' = 'sendChat') {
         const { createLocalPluginPermissionStore, installPluginPermissionStore } = await import('../storage/nativePluginPermissions')
         const { localforageInstance } = await import('../plugins/localforage.testSupport')
         const { hasher } = await import('../parser/parser.svelte')
@@ -4311,12 +4352,18 @@ describe('native Send from the plugin API and the DevTool autopilot', () => {
             realArg: {}, arguments: {}, customLink: [], argMeta: {},
         } satisfies import('../plugins/plugins.svelte').RisuPlugin
         const permissions = createLocalPluginPermissionStore(() => localforageInstance(new Map()) as unknown as LocalForage)
-        await permissions.grant(await hasher(new TextEncoder().encode(plugin.script)), 'sendChat')
+        const hash = await hasher(new TextEncoder().encode(plugin.script))
+        if (permission === 'sendChat') await permissions.grant(hash, permission)
+        else for (const action of ['replacer', 'dbWrite'] as const) {
+            await permissions.grant(hash, action)
+            await permissions.recordGrant(plugin.name, action, Date.now())
+        }
         installPluginPermissionStore(permissions)
         boundary.native = false
         try { await v3.executePluginV3(plugin) } finally { boundary.native = true }
         const api = Reflect.get(v3.getV3PluginInstance(plugin.name)!.host, 'apiFactory') as import('../plugins/apiV3/v3.svelte').RisuaiAPIV3
         return {
+            api, name: plugin.name,
             sendChat: (message: string) => api.sendChat(message),
             async unload() {
                 boundary.native = false
@@ -4324,6 +4371,215 @@ describe('native Send from the plugin API and the DevTool autopilot', () => {
             },
         }
     }
+
+    function previewPort(h: Harness, first: NativeHostCall, next: (answer: NativeHostAnswerPart) => NativeHostCall | NativeGenerationPreview) {
+        const result = deferred<NativeGenerationPreview>()
+        const observation = deferred<NativeHostExchange>()
+        h.options.onPreview = () => result.promise
+        h.options.onPreviewClose = () => {
+            observation.resolve({ state: 'closed' })
+            result.resolve({ stopped: true })
+        }
+        h.options.onHostExchange = ({ serve, answer }) => {
+            if (!serve) return observation.promise
+            if (!answer) return { state: 'call', id: '1', call: first }
+            const reply = next(answer)
+            if ('kind' in reply) return { state: 'call', id: String(Number(answer.id) + 1), call: reply }
+            result.resolve(reply)
+            return { state: 'closed' }
+        }
+    }
+
+    it.each([false, true])('preview hooks persist an awaited plugin save and return the edited messages once (complete=%s)', async complete => {
+        const h = await fixture({ messageCount: 2 })
+        h.database.useStreaming = true
+        const plugin = await loadSendChatPlugin('replacer')
+        const send = await import('./index.svelte')
+        const provider = h.stubProvider()
+        const previous = await h.lastStoredMessage()
+        const lease = complete ? await h.runtime.acquireCompleteConversation('preview-patch') : null
+        const events: string[] = []
+        const patches: string[] = []
+        const saveVariable = async (mutationId: string) => {
+            const result = await plugin.api.risunestPatchConversation({
+                characterId, conversationId, mutationId, chatVariables: [{ key: '$' + mutationId, value: true }],
+            })
+            patches.push(result.status)
+        }
+        const process = async (text: string) => {
+            events.push('process')
+            await saveVariable('process')
+            await plugin.api._setPluginStorage('preview', text)
+            return text + ' processed'
+        }
+        plugin.api.addRisuScriptHandler('editprocess', process)
+        try {
+            expect(!!h.runtime.getActiveConversationSession()).toBe(complete)
+            await plugin.api.addRisuReplacer('beforeRequest', async (messages: OpenAIChat[], mode: string) => {
+                events.push('before:' + mode)
+                await saveVariable('before')
+                const write = await plugin.api.risunestPatchConversation({
+                    characterId, conversationId, mutationId: 'rewrite',
+                    messages: [{ index: 1, messageId: 'interaction-1', set: { data: 'Blocked rewrite' } }],
+                })
+                patches.push(write.status)
+                await plugin.api.addRisuReplacer('afterRequest', (text: string) => {
+                    events.push('late')
+                    return text
+                })
+                return messages.map(message => ({ ...message, content: message.content + ' replaced' }))
+            })
+            await plugin.api.addRisuReplacer('afterRequest', async (text: string, mode: string) => {
+                events.push('after:' + mode)
+                await saveVariable('after')
+                const body = JSON.parse(text)
+                await plugin.api._setPluginStorage('lastBody', body)
+                return JSON.stringify({ ...body, edited: true })
+            })
+            const frame = document.querySelector<HTMLIFrameElement>('iframe[data-risu-plugin-frame]')!
+            window.dispatchEvent(new MessageEvent('message', { source: frame.contentWindow, data: { type: 'SCRIPT_SETTLED' } }))
+            previewPort(h, { kind: 'script', mode: 'editprocess', text: 'Synthetic row' }, answer => {
+                const { value } = JSON.parse(answer.text)
+                return answer.id === '1'
+                    ? { kind: 'replacerBeforeRequest', mode: 'model', messages: [{ role: 'user', content: value }] }
+                    : { body: JSON.stringify({ messages: value }) }
+            })
+            await expect(h.sendChat({ previewPrompt: true }), 'preview hooks finish after the plugin save').resolves.toBe(true)
+            expect(h.previewRequests.map(request => request.host.plugins)).toEqual([
+                expect.objectContaining({ settled: true, editProcess: 1, replacerBeforeRequest: 1, replacerAfterRequest: 1 }),
+            ])
+            expect(events, 'preview hooks use only captured handlers').toEqual(['process', 'before:model', 'after:model'])
+            expect(patches, 'preview hooks persist the selected conversation patch').toEqual(['busy', 'applied', 'busy', 'applied'])
+            const stored = (await h.current.raw.readConversation(characterId, conversationId))!.value
+            expect(stored.scriptstate).toEqual({ $before: true, $after: true })
+            expect((await h.current.raw.readPluginStorage(plugin.name, 'preview'))?.value).toBe('Synthetic row')
+            const messages = [{ role: 'user', content: 'Synthetic row processed replaced' }]
+            expect((await h.current.raw.readPluginStorage(plugin.name, 'lastBody'))?.value).toEqual({ messages })
+            expect(JSON.parse(send.previewBody)).toEqual({ messages, edited: true })
+            expect(await h.lastStoredMessage()).toEqual(previous)
+            expect(provider).not.toHaveBeenCalled()
+        } finally {
+            lease?.release()
+            plugin.api.removeRisuScriptHandler('editprocess', process)
+            await plugin.unload()
+        }
+    })
+
+    it('preview hooks report an afterRequest error without replay', async () => {
+        const h = await fixture({ messageCount: 2 })
+        const api = (await import('../plugins/plugins.svelte')).getV2PluginAPIs()
+        const send = await import('./index.svelte')
+        const original = send.previewBody
+        const failure = new Error('Synthetic afterRequest failure')
+        const after = vi.fn(() => { throw failure })
+        api.addRisuReplacer('afterRequest', after)
+        try {
+            await expect(h.sendChat({ preview: true })).resolves.toBe(true)
+            expect(after).not.toHaveBeenCalled()
+            await expect(h.sendChat({ previewPrompt: true }), 'preview hooks propagate afterRequest errors').rejects.toThrow(failure.message)
+            expect(after).toHaveBeenCalledTimes(1)
+            expect(h.previewRequests.map(request => request.kind)).toEqual(['prompt', 'body'])
+            expect(send.previewBody).toBe(original)
+        } finally { api.removeRisuReplacer('afterRequest', after) }
+    })
+
+    it('preview hooks reject an output script before it runs', async () => {
+        const h = await fixture({ messageCount: 2 })
+        const api = (await import('../plugins/plugins.svelte')).getV2PluginAPIs()
+        const output = vi.fn((text: string) => text + ' output')
+        api.addRisuScriptHandler('editoutput', output)
+        try {
+            previewPort(h, { kind: 'script', mode: 'editoutput', text: 'Synthetic reply' }, () => ({ stopped: true }))
+            await expect(h.sendChat({ preview: true }), 'preview hooks forbid editoutput').rejects.toThrow('Unexpected native preview call')
+            expect(output).not.toHaveBeenCalled()
+        } finally { api.removeRisuScriptHandler('editoutput', output) }
+    })
+
+    it('preview hooks discard an answer after selection loss', async () => {
+        const h = await fixture({ messageCount: 2 })
+        const send = await import('./index.svelte')
+        const original = send.previewBody
+        const api = (await import('../plugins/plugins.svelte')).getV2PluginAPIs()
+        const process = (text: string) => {
+            h.current.stores.selectedCharID.set(-1)
+            return text + ' processed'
+        }
+        const next = vi.fn((text: string) => text + ' late')
+        api.addRisuScriptHandler('editprocess', process)
+        api.addRisuScriptHandler('editprocess', next)
+        try {
+            previewPort(h, { kind: 'script', mode: 'editprocess', text: 'Synthetic row' }, answer => ({ body: answer.text }))
+            await expect(h.sendChat({ previewPrompt: true }), 'preview hooks fence stale Body results')
+                .rejects.toMatchObject({ name: 'PersistentMutationFencedError' })
+            expect(next, 'preview hooks stop the handler chain').not.toHaveBeenCalled()
+            expect(send.previewBody).toBe(original)
+        } finally {
+            api.removeRisuScriptHandler('editprocess', next)
+            api.removeRisuScriptHandler('editprocess', process)
+        }
+    })
+
+    it.each([{ kind: 'editprocess' }, { kind: 'afterRequest' }] as const)('preview hooks release a pending $kind on selection loss', async ({ kind }) => {
+        const h = await fixture({ messageCount: 2 })
+        const send = await import('./index.svelte')
+        const { doingChat, reserveGeneration } = await import('./generationState')
+        const { pluginV2 } = await import('../plugins/plugins.svelte')
+        const original = send.previewBody
+        const entered = deferred<void>()
+        const pending = deferred<string>()
+        const blocked = () => {
+            entered.resolve()
+            return pending.promise
+        }
+        const handlers = kind === 'editprocess' ? pluginV2.editprocess : pluginV2.replacerafterRequest
+        handlers.add(blocked)
+        if (kind === 'editprocess') {
+            previewPort(h, { kind: 'script', mode: 'editprocess', text: 'Synthetic row' }, answer => ({ body: answer.text }))
+        }
+        vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
+        const outcome = h.sendChat({ previewPrompt: true }).catch(error => error)
+        try {
+            await Promise.race([entered.promise, outcome])
+            await vi.advanceTimersByTimeAsync(1000)
+            expect(get(doingChat)).toBe(true)
+            h.current.stores.selectedCharID.set(-1)
+            await vi.advanceTimersByTimeAsync(1000)
+            await vi.waitFor(() => expect(get(doingChat), 'preview hooks release on target loss').toBe(false))
+            expect(await outcome).toMatchObject({ name: 'PersistentMutationFencedError' })
+            const next = reserveGeneration()
+            try { expect(next?.isCurrent()).toBe(true) }
+            finally { next?.release() }
+            expect(send.previewBody).toBe(original)
+        } finally {
+            pending.resolve('Late edit')
+            await outcome
+            handlers.delete(blocked)
+            vi.useRealTimers()
+        }
+        expect(send.previewBody).toBe(original)
+    })
+
+    it('preview hooks stop on pagehide while the plugin is pending', async () => {
+        const h = await fixture({ messageCount: 2 })
+        const send = await import('./index.svelte')
+        const original = send.previewFormated
+        const api = (await import('../plugins/plugins.svelte')).getV2PluginAPIs()
+        const pending = deferred<string>()
+        const process = () => {
+            window.dispatchEvent(new Event('pagehide'))
+            return pending.promise
+        }
+        api.addRisuScriptHandler('editprocess', process)
+        try {
+            previewPort(h, { kind: 'script', mode: 'editprocess', text: 'Synthetic row' }, () => ({ stopped: true }))
+            await expect(h.sendChat({ preview: true }), 'preview hooks abort on pagehide').rejects.toMatchObject({ name: 'AbortError' })
+            expect(h.previewPorts.at(-1)).toMatchObject({ operation: h.previewRequests[0].operation, close: true })
+            expect(send.previewFormated).toBe(original)
+        } finally {
+            pending.resolve('Late edit')
+            api.removeRisuScriptHandler('editprocess', process)
+        }
+    })
 
     it('sends a plugin message natively from the revision that holds its row', async () => {
         const h = await fixture({ messageCount: 2 })

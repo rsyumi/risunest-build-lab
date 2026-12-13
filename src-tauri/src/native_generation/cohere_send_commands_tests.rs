@@ -100,6 +100,21 @@ async fn custom_api_cohere_retries_a_failed_reply_and_records_the_custom_label()
 }
 
 #[tokio::test]
+async fn cohere_rejects_proxy_url_credentials_before_sending() {
+    let server = loopback::serve(vec![answer("Unexpected reply.")]).await;
+    let origin = server.origin.replacen("http://", "http://synthetic:password@", 1);
+    let mut harness = cohere_harness(custom_api_preset(&origin), json!({"requestRetrys":0,"customTokenizer":"cohere"}), None);
+    let before = harness.messages();
+    let execution = send(&mut harness, None).await;
+    assert_eq!(phase(&execution), Phase::Failed, "{execution:?}");
+    assert!(server.requests().is_empty());
+    let diagnostic = execution.diagnostic.as_ref().unwrap();
+    assert_eq!((diagnostic.failure.category.as_str(), diagnostic.failure.http_status), ("network", None));
+    assert_eq!(String::from_utf16_lossy(diagnostic.message.as_ref().unwrap()), json!("TypeError: URL includes credentials").to_string());
+    assert_eq!(harness.messages(), before);
+}
+
+#[tokio::test]
 async fn a_failed_cohere_reply_shows_the_reply_json_without_a_prefix() {
     let mut harness = cohere_harness(json!({"aiModel":"cohere-command-r"}), json!({"cohereAPIKey":KEY}), None);
     let before = harness.messages();

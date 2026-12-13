@@ -447,6 +447,26 @@ describe('native plugin host exchange', () => {
     } } } satisfies NativeHostExchange
     const preview = { state: 'call', id: '22', call: { kind: 'script', mode: 'editoutput', text: 'First' } } satisfies NativeHostExchange
 
+    it('cancels a memory provider stream without reading a chunk', async () => {
+        const streamEvents: string[] = []
+        const stream = new ReadableStream<string>({
+            pull(controller) { streamEvents.push('read'); controller.close() },
+            cancel() { streamEvents.push('cancel') },
+        }, { highWaterMark: 0 })
+        api.addProvider('synthetic', async () => ({ success: true, content: stream }))
+        const answers: NativeHostAnswerPart[] = []
+        await serve(({ serve, answer }) => {
+            if (!serve) return observation.promise
+            if (!answer) return { ...provider, call: { ...provider.call, preparing: true } }
+            answers.push(answer)
+            return closed
+        }).finished
+        expect(streamEvents).toEqual(['cancel'])
+        expect(answers.map(part => [part.chunk, JSON.parse(part.text)])).toEqual([
+            [undefined, { ok: true, value: { kind: 'open' } }],
+        ])
+    })
+
     it('waits for the delta acknowledgement while serving an editoutput preview on the held provider', async () => {
         const chunks = ['First', ' second']
         const stream = new ReadableStream<string>({

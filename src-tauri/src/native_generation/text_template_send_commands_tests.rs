@@ -125,6 +125,19 @@ async fn a_streamed_mancer_send_is_refused_before_reservation() {
     assert!(server.requests().is_empty());
 }
 
+#[tokio::test]
+async fn kobold_rejects_url_credentials_before_sending() {
+    let server = loopback::serve(vec![ok(json!({"results":[{"text":"Unexpected reply."}]}))]).await;
+    let url = server.origin.replacen("http://", "http://synthetic:password@", 1);
+    let mut harness = text_harness(json!({"aiModel":"kobold","koboldURL":url}), json!({"requestRetrys":0}));
+    let before = harness.messages();
+    let execution = send(&mut harness).await;
+    assert_eq!(phase(&execution), Phase::Failed, "{execution:?}");
+    assert!(server.requests().is_empty());
+    assert_eq!(shown(&execution), ("network".into(), None, None, json!("TypeError: URL includes credentials").to_string()));
+    assert_eq!(harness.messages(), before);
+}
+
 // `requestKobold` fails with `noRetry` and the reply as it is.
 #[tokio::test]
 async fn a_failed_kobold_reply_is_not_sent_again() {

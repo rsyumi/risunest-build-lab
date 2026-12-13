@@ -82,7 +82,7 @@ pub(crate) enum Reservation {
         /// The record unit keys the send can write, which the page guards beside the target.
         #[serde(rename = "recordKeys", skip_serializing_if = "Vec::is_empty")]
         record_keys: Vec<String>,
-        /// The start trigger can show a dialog, so the page serves the send's page calls.
+        /// Preparation can call the page before the main request starts.
         #[serde(rename = "pageCalls", skip_serializing_if = "std::ops::Not::not")]
         page_calls: bool,
         #[serde(rename = "remoteMcp", skip_serializing_if = "std::ops::Not::not")]
@@ -1821,7 +1821,7 @@ pub(super) async fn preview_limited<R: Runtime>(app: AppHandle<R>, request: Prev
     let session = request.operation.as_deref().map(begin_preview).transpose()?;
     let maintenance = Arc::new(AtomicBool::new(false));
     app.state::<PersistentStoreState>().cancel_on_renderer_maintenance(&maintenance)?;
-    // A preview can only ask the page for media. It never runs side-effecting page scripts or cached embeddings.
+    // Only media reads and the captured preview hooks may use the port.
     let capture = capture.map(|mut capture| {
         capture.page_calls = false;
         capture.local_mini_lm = false;
@@ -1834,7 +1834,7 @@ pub(super) async fn preview_limited<R: Runtime>(app: AppHandle<R>, request: Prev
         Ok(snapshot) => snapshot,
         Err(error) => return refused(error),
     };
-    if let Err(error) = super::preview::admit(&snapshot, kind) { return refused(error.into()); }
+    if let Err(error) = super::preview::admit(&snapshot, kind, session.is_some()) { return refused(error.into()); }
     let over = |bytes: usize| if bytes > max_bytes { Err(invalid("preview-limit")) } else { Ok(()) };
     let port = session.as_ref().map(|guard| guard.port());
     let host = host.with_inlays(app.clone());
@@ -1867,19 +1867,51 @@ pub(super) async fn preview_limited<R: Runtime>(app: AppHandle<R>, request: Prev
 }
 
 pub(super) async fn auxiliary<R: Runtime>(app: AppHandle<R>, request: aux_request::Request) -> StoreResult<aux_request::Response> {
-    let registration = aux_request::Registration::start(&request.request_id)?;
+    let registration = aux_request::Registration::start(&request.request_id, request.needs_host())?;
+    if registration.plugin_port.is_some() {
+        app.state::<PersistentStoreState>().cancel_on_renderer_maintenance(&registration.cancel.flag())?;
+    }
     if registration.cancel.is_cancelled() { return Ok(aux_request::Response::aborted()); }
     let host = owner_host().get().cloned().ok_or_else(|| invalid("host-uninitialized"))?;
     let prepared = blocking(&app, move |store| request.capture(store, host.user_agent())).await?;
-    Ok(match prepared {
-        Err(refusal) => refusal,
-        Ok(request) => request.execute(&registration.cancel).await,
-    })
+    if registration.cancel.is_cancelled() { return Ok(aux_request::Response::aborted()); }
+    let request = match prepared { Ok(request) => request, Err(refusal) => return Ok(refusal) };
+    let mut executing = Box::pin(request.execute(&registration.cancel, registration.plugin_port.clone()));
+    // A renderer reset sets the cancellation flag without waking the plugin's pending answer.
+    loop {
+        tokio::select! {
+            reply = &mut executing => return Ok(reply),
+            _ = tokio::time::sleep(MAINTENANCE_POLL), if registration.plugin_port.is_some() => {
+                if registration.cancel.is_cancelled() { return Ok(aux_request::Response::aborted()); }
+            }
+        }
+    }
+}
+
+pub(super) async fn auxiliary_host_exchange(request_id: String, consumer: String, serve: bool, holding: Option<DecimalU64>,
+    answer: Option<HostAnswerPart>, wait_ms: Option<u64>) -> StoreResult<HostExchange> {
+    let consumer = uuid::Uuid::parse_str(&consumer).ok().filter(|_| consumer.len() == 36).ok_or_else(|| invalid("host-consumer"))?;
+    let wait = Duration::from_millis(wait_ms.unwrap_or(0).min(MAX_STATUS_WAIT_MS));
+    let Some(port) = aux_request::Registration::port(&request_id) else {
+        // IPC can deliver the first poll before the request. Only an initial poll can precede registration.
+        if !serve || holding.is_some() || answer.is_some() { return Ok(HostExchange::Closed); }
+        tokio::time::sleep(wait.min(Duration::from_millis(25))).await;
+        return Ok(HostExchange::Idle);
+    };
+    port.exchange(consumer, serve, holding, answer, wait).await.map_err(|_| invalid("host-consumer-limit"))
 }
 
 #[tauri::command]
-pub(crate) async fn native_generation_aux_request(app: AppHandle, request: aux_request::Request) -> Result<aux_request::Response, StoreError> {
-    logged("native_generation_aux_request", Box::pin(auxiliary(app, request)).await)
+pub(crate) async fn native_generation_aux_host_exchange(webview: tauri::Webview, request_id: String, consumer: String, serve: bool,
+    holding: Option<DecimalU64>, answer: Option<HostAnswerPart>, wait_ms: Option<u64>) -> Result<HostExchange, StoreError> {
+    if webview.label() != "main" { return Err(invalid("aux-host-access-denied")); }
+    logged("native_generation_aux_host_exchange", Box::pin(auxiliary_host_exchange(request_id, consumer, serve, holding, answer, wait_ms)).await)
+}
+
+#[tauri::command]
+pub(crate) async fn native_generation_aux_request(webview: tauri::Webview, request: aux_request::Request) -> Result<aux_request::Response, StoreError> {
+    if request.needs_host() && webview.label() != "main" { return Err(invalid("aux-host-access-denied")); }
+    logged("native_generation_aux_request", Box::pin(auxiliary(webview.app_handle().clone(), request)).await)
 }
 
 #[tauri::command]

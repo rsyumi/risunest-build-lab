@@ -1,11 +1,10 @@
 use super::{
-    inputs::{unsupported, PreparationError},
     ollama_decode::Cancellation,
     ollama_transport::{self as transport, Failure, Outcome, OutputSink, Stage, TransportContext, TransportLimits},
     provider_http as http,
 };
 use risunest_ir::{Budget, Text, Value as Ir};
-use risunest_providers::{catalog::Source, echo};
+use risunest_providers::{catalog::Source, common::BuildError, echo};
 use std::time::Duration;
 
 /// The database fields `requestEcho` reads, and the model the generation records.
@@ -20,17 +19,18 @@ pub(super) struct EchoConfig {
 }
 
 impl EchoConfig {
-    pub(super) fn capture(source: &dyn Source, budget: &Budget) -> Result<Self, PreparationError> {
-        let invalid = |_| unsupported("requestBudget");
+    pub(super) fn capture(source: &dyn Source, budget: &Budget) -> Result<Self, BuildError> {
         let read = |name| source.get(name).unwrap_or(&Ir::Undefined);
-        let message = read("echoMessage").stored_text(budget).map_err(invalid)?;
-        let delay = read("echoDelay").stored_number(budget).map_err(invalid)?;
-        let label = read("aiModel").stored_text(budget).map_err(invalid)?
+        let message = read("echoMessage").stored_text(budget)?;
+        let delay = read("echoDelay").stored_number(budget)?;
+        let label = read("aiModel").stored_text(budget)?
             .map(|label| String::from_utf16_lossy(&label.units().collect::<Vec<_>>())).unwrap_or_default();
-        let plan = echo::plan(message, delay, budget).map_err(invalid)?;
+        let plan = echo::plan(message, delay, budget)?;
         let message = plan.output.texts.into_iter().next().expect("Echo answers one text");
         Ok(Self { message, delay: plan.requested_delay_ms.map(timer_delay), label })
     }
+
+    pub(super) fn retained_name_bytes(&self) -> usize { self.label.len() }
 
     pub(super) fn model_label(&self) -> String { self.label.clone() }
 

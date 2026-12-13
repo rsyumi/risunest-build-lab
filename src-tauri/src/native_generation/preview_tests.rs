@@ -32,11 +32,15 @@ fn setup(root: &Value, preset: &Value, character: &Value) -> Harness {
 impl Harness {
     fn handle(&self) -> AppHandle<MockRuntime> { self.app.handle().clone() }
     fn request(&self, kind: &str, host: Option<Value>) -> PreviewRequest {
+        self.preview_request(kind, host, None)
+    }
+    fn preview_request(&self, kind: &str, host: Option<Value>, operation: Option<&str>) -> PreviewRequest {
         let state = self.app.state::<PersistentStoreState>();
         let (revision, library, authority) = with_store(state, |store| Ok((store.revision()?, store.library_identity()?, store.lww_binding_authority()?))).unwrap();
         let mut request = json!({ "characterId": "character", "conversationId": "conversation", "expectedRevision": revision,
             "libraryIdentity": library, "bindingAuthority": authority, "effectivePresetId": "preset-a", "intent": { "kind": "ordinary" }, "kind": kind });
         if let Some(host) = host { request["host"] = host; }
+        if let Some(operation) = operation { request["operation"] = json!(operation); }
         serde_json::from_value(request).unwrap()
     }
     async fn stored(&self) -> Stored {
@@ -240,6 +244,47 @@ fn case_records(id: &str) -> (Value, Value, Value) {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn legacy_minilm_previews_defer_only_with_stored_hypa_memory() {
+    let corpus: Value = serde_json::from_str(include_str!("../../../tests/fixtures/rust-core/memory/send.cases.json")).unwrap();
+    let base = &corpus["base"];
+    let ranked = corpus["cases"].as_array().unwrap().iter().find(|case| case["id"] == "legacy-hypa-ranked-stored-resume").unwrap();
+    let server = serve(|_, _| vec![]).await;
+    let mut root = base["root"].clone();
+    root["ollamaURL"] = json!(server.origin);
+    root["hypaMemory"] = json!(true);
+    root.as_object_mut().unwrap().remove("hypaModel");
+    let mut conversation = base["conversation"].clone();
+    conversation["message"] = base["messages"].clone();
+    for stored in [false, true] {
+        let mut preset = base["preset"].clone();
+        if stored {
+            conversation["supaMemoryData"] = ranked["conversation"]["supaMemoryData"].clone();
+            preset["maxContext"] = ranked["preset"]["maxContext"].clone();
+        }
+        let mut character = base["character"].clone();
+        character["chats"] = json!([conversation]);
+        for explicit in [false, true] {
+            let mut root = root.clone();
+            if explicit { root["hypaModel"] = json!("MiniLM"); }
+            let harness = setup(&root, &preset, &character);
+            let before = harness.stored().await;
+            for kind in ["prompt", "body"] {
+                let reply = commands::preview(harness.handle(), harness.request(kind, None)).await.unwrap();
+                if stored {
+                    assert!(matches!(reply, Preview::Unsupported { unsupported } if unsupported == "memory-cache"),
+                        "ranked MiniLM must defer before preparation: {kind}, explicit={explicit}");
+                } else {
+                    assert!(matches!((kind, reply), ("prompt", Preview::Prompt { .. }) | ("body", Preview::Body { .. })),
+                        "no saved Hypa memory: {kind}, explicit={explicit}");
+                }
+            }
+            assert_eq!(harness.stored().await, before);
+        }
+    }
+    assert!(server.requests().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_preview_above_the_history_bound_is_an_error_and_stores_nothing() {
     let (root, preset, character) = case_records("openai-compatible-reverse-proxy");
     let harness = setup(&root, &preset, &character);
@@ -253,26 +298,171 @@ async fn a_preview_above_the_history_bound_is_an_error_and_stores_nothing() {
     assert_eq!(harness.stored().await, before);
 }
 
+fn hook_setup(id: &str) -> Harness {
+    let (mut root, preset, character) = case_records(id);
+    root["plugins"] = json!([{ "name": "synthetic", "enabled": true, "version": "3.0" }]);
+    if id == "ollama-hosted" { root["useStreaming"] = json!(true); }
+    if id == "openai-direct-escape-stream" { root["openAIKey"] = json!(""); }
+    setup(&root, &preset, &character)
+}
+
+fn hook_host(process: bool, before: bool, after: bool) -> Value {
+    json!({ "timeZone": { "transitions": [[0, 0]], "end": 8_640_000_000_000_000_i64 }, "regexExcluded": false,
+        "plugins": { "settled": true, "editProcess": u32::from(process), "editOutput": 0,
+            "replacerBeforeRequest": u32::from(before), "replacerAfterRequest": u32::from(after),
+            "chatOutput": 0, "bodyIntercepters": 0 } })
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_body_preview_with_a_before_request_hook_is_refused_before_preparation_and_stores_nothing() {
-    // Ollama runs a before-request hook natively, so only the preview refuses it.
-    let (mut root, preset, character) = case_records("ollama-hosted");
-    root["plugins"] = json!([{ "name": "synthetic", "enabled": true, "version": "3.0" }]);
-    let harness = setup(&root, &preset, &character);
+    let harness = hook_setup("ollama-hosted");
     let before = harness.stored().await;
-    let host = json!({ "timeZone": { "transitions": [[0, 0]], "end": 8_640_000_000_000_000_i64 }, "regexExcluded": false,
-        "plugins": { "settled": true, "editProcess": 0, "editOutput": 0, "replacerBeforeRequest": 1, "replacerAfterRequest": 0,
-            "chatOutput": 0, "bodyIntercepters": 0 } });
+    let host = hook_host(false, true, false);
+    let after = commands::preview(harness.handle(), harness.request("body", Some(hook_host(false, false, true)))).await.unwrap();
+    let Preview::Body { body } = after else { panic!("after-only needs no native port") };
+    let actual: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(actual["stream"], true);
+    assert_eq!(actual["body"]["stream"], true);
     let refused = commands::preview(harness.handle(), harness.request("body", Some(host.clone()))).await.unwrap();
     assert_eq!(serde_json::to_value(refused).unwrap(), json!({ "unsupported": "plugins.beforeRequest" }));
-    // The prompt is the machine's list before any hook, as TS shows it.
+    // The prompt is the machine's list before request replacers, as TS shows it.
     assert!(matches!(commands::preview(harness.handle(), harness.request("prompt", Some(host.clone()))).await, Ok(Preview::Prompt { .. })));
-    let mut process = host;
-    process["plugins"]["editProcess"] = json!(1);
-    process["plugins"]["replacerBeforeRequest"] = json!(0);
+    let process = hook_host(true, false, false);
     for kind in ["prompt", "body"] {
         let refused = commands::preview(harness.handle(), harness.request(kind, Some(process.clone()))).await.unwrap();
         assert_eq!(serde_json::to_value(refused).unwrap(), json!({ "unsupported": "plugins.editProcess" }));
     }
     assert_eq!(harness.stored().await, before);
+
+    // Preview hooks cannot serve the callbacks of a nested summary request.
+    let (mut root, mut preset, mut character) = case_records("ollama-hosted");
+    root["plugins"] = json!([{ "name": "synthetic", "enabled": true, "version": "3.0" }]);
+    let server = serve(|_, _| Vec::new()).await;
+    root["ollamaURL"] = json!(server.origin);
+    root["supaModelType"] = json!("subModel");
+    preset["subModel"] = json!("ollama-hosted");
+    character["supaMemory"] = json!(true);
+    let host = hook_host(false, false, true);
+    let harness = setup(&root, &preset, &character);
+    let before = harness.stored().await;
+    for kind in ["prompt", "body"] {
+        let refused = commands::preview(harness.handle(), harness.request(kind, Some(host.clone()))).await.unwrap();
+        assert_eq!(serde_json::to_value(refused).unwrap(), json!({ "unsupported": "plugins" }), "{kind}");
+    }
+    assert_eq!(harness.stored().await, before);
+}
+
+// Serve the same operation-specific exchanges as the page. None simulates losing the document mid-call.
+async fn hooked(harness: &Harness, kind: &str, host: Value, mut reply: impl FnMut(&Value) -> Option<Value>) -> Preview {
+    use super::host_port::HostExchange;
+    use crate::native_script::input_host::{self, HostEnd};
+    let operation = uuid::Uuid::new_v4().to_string();
+    let consumer = uuid::Uuid::new_v4().to_string();
+    let request = harness.preview_request(kind, Some(host), Some(&operation));
+    let task = tokio::spawn(commands::preview(harness.handle(), request));
+    let exchange = |holding, answer, end| input_host::exchange(commands::previews(), &operation, &consumer, true,
+        holding, answer, Some(25_000), end);
+    let mut next = exchange(None, None, None).await.unwrap();
+    assert!(matches!(next, HostExchange::Call { .. }), "expected preview hook");
+    while let HostExchange::Call { id, .. } = next {
+        let Some(answer) = reply(&serde_json::to_value(&next).unwrap()["call"]) else {
+            exchange(Some(id), None, Some(HostEnd::Close)).await.unwrap();
+            break;
+        };
+        let part = json!({"id":id,"index":0,"last":true,"text":answer.to_string()});
+        next = exchange(Some(id), Some(serde_json::from_value(part).unwrap()), None).await.unwrap();
+        assert!(matches!(next, HostExchange::Call { .. } | HostExchange::Closed), "preview exchange stalled");
+    }
+    tokio::time::timeout(std::time::Duration::from_secs(60), task).await.expect("preview did not finish").unwrap().unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn preview_hooks_transform_prompt_and_body_in_order() {
+    let oracle = oracle();
+    let cases = oracle["cases"].as_array().unwrap();
+    for (id, kind) in [
+        ("ollama-hosted-escape-stream", "prompt"),
+        ("ollama-hosted-escape-stream", "body"),
+        ("openai-direct-escape-stream", "body"),
+        ("openai-legacy-instruct", "body"),
+        ("echo", "body"),
+    ] {
+        let result = &cases.iter().find(|case| case["id"] == id).unwrap()["result"];
+        let harness = hook_setup(id);
+        let stored = harness.stored().await;
+        let mut edited = false;
+        let mut requested = false;
+        // The page applies afterRequest to the returned string. A native call would run it twice.
+        let preview = hooked(&harness, kind, hook_host(true, true, true), |call| {
+            match call["kind"].as_str().unwrap() {
+                "script" => {
+                    assert!(!requested);
+                    assert_eq!(call["mode"], "editprocess");
+                    if call["text"] == "First question." {
+                        assert!(!edited);
+                        edited = true;
+                        return Some(json!({"ok":true,"value":"Processed."}));
+                    }
+                    Some(json!({"ok":true}))
+                }
+                "replacerBeforeRequest" => {
+                    assert!(kind == "body" && edited && !requested);
+                    requested = true;
+                    assert_eq!(call["mode"], "model");
+                    let mut messages = call["messages"].clone();
+                    let rows = messages.as_array_mut().unwrap();
+                    assert!(rows.iter().any(|message| message["content"] == "Second question with {escaped} braces."));
+                    let row = rows.iter_mut().find(|message| message["content"] == "Processed.").expect("editprocess reaches beforeRequest");
+                    row["content"] = json!("Replaced {once}.");
+                    Some(json!({"ok":true,"value":messages}))
+                }
+                _ => panic!("unexpected preview hook"),
+            }
+        }).await;
+        match preview {
+            Preview::Prompt { prompt } if kind == "prompt" => {
+                let mut expected = result["prompt"].clone();
+                let question = expected.as_array_mut().unwrap().iter_mut().find(|message| message["memo"] == "message-a").unwrap();
+                question["content"] = json!("Processed.");
+                assert_eq!(serde_json::from_str::<Value>(prompt.get()).unwrap(), expected);
+            }
+            Preview::Body { body } if kind == "body" => {
+                assert!(requested, "beforeRequest runs even for a fixed preview");
+                let replacement = "Replaced \u{e9b8}once\u{e9b9}.";
+                if id == "openai-direct-escape-stream" {
+                    assert!(body.contains(replacement), "compatible preview uses replaced messages");
+                } else {
+                    let expected = match result["body"].as_str() {
+                        Some(body) => body.replace("First question.", replacement),
+                        None => result["body"].to_string(),
+                    };
+                    assert!(body == expected, "preview returns the escaped provider body");
+                }
+            }
+            _ => panic!("expected {kind} for {id}"),
+        }
+        assert_eq!(harness.stored().await, stored);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn preview_hooks_fail_without_replay() {
+    let harness = hook_setup("ollama-hosted");
+    let host = hook_host(false, true, true);
+    let stored = harness.stored().await;
+    for lost in [false, true] {
+        let mut called = false;
+        let preview = hooked(&harness, "body", host.clone(), |call| {
+            assert!(!called, "failed preview callback replayed");
+            called = true;
+            assert_eq!(call["kind"], "replacerBeforeRequest");
+            (!lost).then(|| json!({"ok":false,"message":"Synthetic callback failure"}))
+        }).await;
+        let Preview::Failure { failure } = preview else { panic!("failed preview must not fall back") };
+        if !lost {
+            assert_eq!(failure.category, "plugin");
+            assert_eq!(failure.sdk_message.as_deref(), Some("Synthetic callback failure"));
+        }
+        assert_eq!(harness.stored().await, stored);
+    }
 }

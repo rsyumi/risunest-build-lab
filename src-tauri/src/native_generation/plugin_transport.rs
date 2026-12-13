@@ -1,11 +1,12 @@
 use super::{
+    cbs::PluginProvider,
     host_port::{HostAnswer, HostPort, ProviderReply},
     inputs::{unsupported, PreparationError},
     ollama_transport::{self as transport, Delivery, Failure, Outcome, OutputSink, Stage, TransportContext, TransportLimits},
     provider_http::diagnostic,
 };
-use risunest_ir::{chat::PromptMessage, provider::LlmFlag, Budget, Error, Text, Value};
-use risunest_providers::{catalog::Source, common::BuildError, plugin::Projected};
+use risunest_ir::{chat::PromptMessage, Budget, Error, Text, Value};
+use risunest_providers::{catalog::{self, Source}, common::BuildError, plugin::Projected};
 
 pub(super) use risunest_providers::plugin::FIELDS;
 
@@ -16,11 +17,19 @@ pub(super) struct PluginConfig {
 }
 
 impl PluginConfig {
-    pub(super) fn capture(source: &dyn Source, budget: &Budget, name: String, flags: Vec<LlmFlag>, registered: bool)
+    pub(super) fn capture(source: &dyn Source, budget: &Budget, model: &str, mode: &'static str, provider: &PluginProvider)
         -> Result<Self, PreparationError> {
-        let projected = Projected::capture(source, flags, budget).map_err(|_| unsupported("requestBudget"))?;
-        Ok(Self { name, registered, projected })
+        let flags = if model == "custom" {
+            let id = Text::from_str(model, budget).map_err(|_| unsupported("requestBudget"))?;
+            catalog::describe(&id, source, budget).map_err(super::profile::build_error)?.flags
+        } else {
+            PluginProvider::flags(provider.model_for(model).ok_or_else(|| unsupported("model"))?)
+        };
+        let projected = Projected::capture(source, flags, budget).map_err(|_| unsupported("requestBudget"))?.with_mode(mode);
+        Ok(Self { name: provider.name.clone(), registered: provider.registered, projected })
     }
+
+    pub(super) fn retained_bytes(&self) -> usize { self.name.len() + self.projected.retained_bytes() }
 
     pub(super) fn retry_count(&self) -> u32 { self.projected.retry_count }
     pub(super) fn model_label(&self) -> String { super::preparation_effects::saved_text(&self.projected.ai_model) }
@@ -60,7 +69,7 @@ pub(super) enum Reply<'a> {
     Stream { reply: ProviderReply<'a>, first: Option<Text> },
 }
 
-enum Unit { Success(Text), Open, Delta(Text), End }
+enum Unit { Success(Text), Open { chunked: bool }, Delta(Text), End }
 
 async fn receive(reply: &mut ProviderReply<'_>, budget: &Budget, streaming: bool) -> Result<Unit, Failure> {
     let (mut value, chunk) = reply.next_chunk().await.map_err(failure)?;
@@ -70,7 +79,7 @@ async fn receive(reply: &mut ProviderReply<'_>, budget: &Budget, streaming: bool
     match (streaming, chunk, kind, text) {
         (false, false, Some("success"), Some(Value::Text(text))) => Ok(Unit::Success(text)),
         (false, false, Some("fail"), Some(Value::Text(text))) => Err(rejected(&text)),
-        (false, true, Some("open"), None) => Ok(Unit::Open),
+        (false, chunked, Some("open"), None) => Ok(Unit::Open { chunked }),
         (true, true, Some("delta"), Some(Value::Text(text))) => Ok(Unit::Delta(text)),
         (true, false, Some("end"), None) => Ok(Unit::End),
         (true, false, Some("error"), Some(Value::Text(text))) => Err(diagnostic("decode", Stage::StreamJson,
@@ -79,8 +88,8 @@ async fn receive(reply: &mut ProviderReply<'_>, budget: &Budget, streaming: bool
     }
 }
 
-pub(super) async fn start<'a>(messages: Vec<PromptMessage>, config: &PluginConfig, port: Option<&'a HostPort>,
-    context: &'a TransportContext) -> Result<Reply<'a>, Failure> {
+async fn request_provider<'a>(messages: Vec<PromptMessage>, config: &PluginConfig, port: Option<&'a HostPort>,
+    context: &'a TransportContext) -> Result<(Unit, ProviderReply<'a>), Failure> {
     let budget = &context.budget;
     let port = port.ok_or_else(|| failure(HostAnswer::Lost))?;
     let name = Text::from_str(&config.name, budget).map_err(request)?;
@@ -89,9 +98,28 @@ pub(super) async fn start<'a>(messages: Vec<PromptMessage>, config: &PluginConfi
         config.projected.argument(messages, budget).map_err(|error| build_failure(error, config, budget))?
     } else { Value::Null };
     let mut reply = port.provider(name, argument, &context.cancel, budget).map_err(failure)?;
-    match receive(&mut reply, budget, false).await? {
+    let first = receive(&mut reply, budget, false).await?;
+    Ok((first, reply))
+}
+
+// These callers reject streams by shape. Do not wait for a first delta, which may never arrive.
+pub(super) async fn buffered(messages: Vec<PromptMessage>, config: &PluginConfig, port: Option<&HostPort>,
+    context: &TransportContext) -> Result<Option<Text>, Failure> {
+    match request_provider(messages, config, port, context).await?.0 {
+        Unit::Success(text) => Ok(Some(text)),
+        Unit::Open { .. } => Ok(None),
+        _ => unreachable!(),
+    }
+}
+
+pub(super) async fn start<'a>(messages: Vec<PromptMessage>, config: &PluginConfig, port: Option<&'a HostPort>,
+    context: &'a TransportContext) -> Result<Reply<'a>, Failure> {
+    let budget = &context.budget;
+    let (first, mut reply) = request_provider(messages, config, port, context).await?;
+    match first {
         Unit::Success(text) => Ok(Reply::Buffered(text)),
-        Unit::Open => {
+        Unit::Open { chunked: false } => Err(failure(HostAnswer::Invalid)),
+        Unit::Open { chunked: true } => {
             let first = match receive(&mut reply, budget, true).await? {
                 Unit::Delta(text) => Some(text),
                 Unit::End => None,

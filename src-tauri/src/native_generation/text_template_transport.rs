@@ -1,4 +1,5 @@
 use super::{
+    profile::TextOptions,
     chat_template::ChatTemplate,
     ollama_transport::{self as transport, Failure, Outcome, OutputSink, Stage, TransportContext, TransportLimits},
     provider_http::{self as http, BufferedResponse, DiagnosticSecrets},
@@ -18,6 +19,7 @@ pub(super) struct TextTemplateConfig {
     family: Family,
     template: ChatTemplate,
     retry_count: u32,
+    options: TextOptions,
     #[cfg(test)]
     pub(super) horde_loopback: Option<super::horde_transport::Loopback>,
 }
@@ -30,9 +32,18 @@ struct Built { request: BuiltRequest, formated: Vec<PromptMessage> }
 enum Read { Success(Text), Fail(Text, Option<ProviderFailure>) }
 
 impl TextTemplateConfig {
-    pub(super) fn new(family: Family, template: ChatTemplate, retry_count: u32) -> Self { Self { family, template, retry_count, #[cfg(test)] horde_loopback: None } }
+    pub(super) fn new(family: Family, template: ChatTemplate, options: TextOptions, retry_count: u32) -> Self {
+        Self { family, template, options, retry_count, #[cfg(test)] horde_loopback: None }
+    }
+
+    pub(super) fn retained_name_bytes(&self) -> usize {
+        let (character, user) = self.template.names();
+        character.len() + user.len()
+    }
 
     pub(super) fn retry_count(&self) -> u32 { self.retry_count }
+
+    pub(super) fn is_horde(&self) -> bool { matches!(self.family, Family::Horde(_)) }
 
     fn retries(&self) -> bool { matches!(self.family, Family::Ooba(_)) }
 
@@ -66,13 +77,22 @@ impl TextTemplateConfig {
     fn request(&self, prompt: &Text, budget: &Budget) -> Result<BuiltRequest, BuildError> {
         let call = ProviderCall {
             model: self.descriptor(budget)?, messages: Vec::new(), sampling: Vec::new(), bias: Vec::new(), tools: Vec::new(),
-            schema: None, stream: false, mode: Text::from_str("model", budget)?,
+            schema: None, stream: false, mode: Text::from_str(self.options.mode, budget)?,
         };
         match &self.family {
             Family::Horde(projected) => horde::build_request(&call, &projected.inputs(prompt), budget),
-            Family::Kobold(projected) => kobold::build_request(&call, &projected.inputs(prompt), budget),
-            Family::Ooba(projected) if projected.legacy() => legacy::build_request(&call, &projected.inputs(prompt), budget),
-            Family::Ooba(projected) => completions::build_request(&call, &projected.inputs(prompt), budget),
+            Family::Kobold(projected) => {
+                let mut inputs = projected.inputs(prompt);
+                if let Some(max_tokens) = self.options.max_tokens { inputs.max_tokens = max_tokens; }
+                kobold::build_request(&call, &inputs, budget)
+            }
+            Family::Ooba(projected) => {
+                let mut inputs = projected.inputs(prompt);
+                if let Some(max_tokens) = self.options.max_tokens { inputs.max_tokens = max_tokens; }
+                if projected.legacy() { return legacy::build_request(&call, &inputs, budget); }
+                if let Some(temperature) = self.options.temperature { inputs.temperature = temperature; }
+                completions::build_request(&call, &inputs, budget)
+            }
         }
     }
 
@@ -156,7 +176,8 @@ async fn execute(messages: Vec<PromptMessage>, config: &TextTemplateConfig, limi
         }
         Err(BuildError::Budget(error)) => Err(transport::at(stage, error)),
         // `requestOobaLegacy` catches a reply it cannot read and fails, which TS repeats.
-        Err(_) if config.legacy() => Err(http::diagnostic("decode", stage, Some("reply-shape"), Some(status), None)),
+        Err(_) if config.legacy() => Err(http::diagnostic("decode", stage,
+            Some("reply-shape"), Some(status), Some("Invalid Mancer response".encode_utf16().collect()))),
         // A reply TS throws on, which it does not repeat.
         Err(_) => Err(http::diagnostic("decode", stage, Some("unsupported-reply"), Some(status), None)),
     }
@@ -165,7 +186,7 @@ async fn execute(messages: Vec<PromptMessage>, config: &TextTemplateConfig, limi
 /// One attempt. The third value is whether a failed attempt may be repeated.
 pub(super) async fn generate(messages: Vec<PromptMessage>, config: &TextTemplateConfig, limits: TransportLimits,
     context: &TransportContext, sink: &mut dyn OutputSink) -> (Outcome, bool, bool) {
-    if matches!(config.family, Family::Horde(_)) {
+    if config.is_horde() {
         let Built { request, formated } = match config.built(messages, &context.budget) {
             Ok(built) => built,
             Err(failure) => return (http::deliver(Err(failure), limits, context, sink).await, false, false),

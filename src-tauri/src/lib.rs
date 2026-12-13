@@ -938,6 +938,7 @@ pub fn invoke_handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Sen
         native_generation::commands::native_generation_proof,
         native_generation::commands::native_generation_preview,
         native_generation::commands::native_generation_aux_request,
+        native_generation::commands::native_generation_aux_host_exchange,
         native_generation::commands::native_generation_aux_cancel,
         native_generation::commands::native_generation_preview_host_exchange,
         native_log::native_log_file_path,

@@ -28,7 +28,9 @@ pub(super) fn enabled(root: &Value) -> bool {
 
 fn resolve(snapshot: &PreparationSnapshot, db: &Value, budget: &Budget, user_agent: &str) -> Result<AuxPlan, PreparationError> {
     aux_request::screen_request(snapshot, db, budget)?;
-    aux_request::resolve("emotion", Overrides::default(), snapshot, db, snapshot.host.as_ref(), user_agent)
+    let plan = aux_request::resolve("emotion", Overrides::default(), snapshot, db, snapshot.host.as_ref(), user_agent)?;
+    if plan.needs_plugin_port() { return Err(unsupported("plugins")); }
+    Ok(plan)
 }
 
 pub(super) fn admit(snapshot: &PreparationSnapshot, db: &Value, budget: &Budget) -> Result<(), PreparationError> {
@@ -82,7 +84,7 @@ pub(super) fn prepare(snapshot: &PreparationSnapshot, budget: &Budget, draws: &D
 
 impl Request {
     pub(super) async fn send(mut self, limits: TransportLimits, budget: &Budget, cancel: &Cancellation) -> Option<String> {
-        let context = AuxContext { limits, budget, user_name: &self.user_name, character_name: None, hypa_v3: false };
+        let context = AuxContext { limits, budget, user_name: &self.user_name, character_name: None, hypa_v3: false, plugin_port: None };
         match aux_request::run(&mut self.plan, &self.request, context, cancel).await {
             Ok(HostReply::Llm(Ok(output))) if !cancel.is_cancelled() => output.texts.first().map(saved_text).filter(|text| !text.is_empty()),
             _ => None,

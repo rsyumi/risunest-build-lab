@@ -250,6 +250,7 @@ async_commands![
     native_mcp::native_mcp_page_next,
     native_generation::commands::native_generation_preview,
     native_generation::commands::native_generation_aux_request,
+    native_generation::commands::native_generation_aux_host_exchange,
     native_generation::commands::native_generation_aux_cancel,
     native_generation::commands::native_generation_preview_host_exchange,
     native_media::copy_rendition::native_media_copy_rendition,

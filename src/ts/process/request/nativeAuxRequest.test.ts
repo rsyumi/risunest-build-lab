@@ -19,6 +19,9 @@ import { tick } from 'svelte'
 import { language } from 'src/lang'
 import { getCurrentCharacter, getDatabase, setDatabaseLite, type Database } from '../../storage/database.svelte'
 import { loadDeviceSettings, updateNativeOllamaGeneration } from '../../storage/deviceSettings'
+import { pluginV2 } from '../../plugins/plugins.svelte'
+import type { NativeHostAnswerPart, NativeHostExchange } from '../../storage/nativeGeneration'
+import { deferred } from '../../storage/saveCoordinator.testSupport'
 import { selectedCharID } from '../../stores.svelte'
 import { executePluginV3, loadV3Plugins } from '../../plugins/apiV3/v3.svelte'
 import { configurePluginStartup, pluginStartupState } from '../../plugins/pluginStartupGate'
@@ -30,7 +33,10 @@ const input = () => ({ nativeAux: true, formated: [{ role: 'user' as const, cont
 const success = { type: 'success', result: 'native reply', model: 'synthetic' }
 const aborted = { type: 'fail', result: 'Aborted' }
 
-function bridge(reply: (request: Record<string, any>) => unknown, onCancel?: (id: string) => void) {
+type AuxExchange = { requestId: string; serve: boolean; answer: NativeHostAnswerPart | null }
+
+function bridge(reply: (request: Record<string, any>) => unknown, onCancel?: (id: string) => void,
+    exchange?: (args: AuxExchange) => NativeHostExchange | Promise<NativeHostExchange>) {
     vi.mocked(invoke).mockImplementation((async (command: string, args?: Record<string, any>) => {
         switch (command) {
             case 'pds_begin_plugin_claim_session': return null
@@ -39,6 +45,9 @@ function bridge(reply: (request: Record<string, any>) => unknown, onCancel?: (id
             case 'pds_read_revision': return 42
             case 'native_generation_aux_request': return reply(args!.request)
             case 'native_generation_aux_cancel': return onCancel?.(args!.requestId)
+            case 'native_generation_aux_host_exchange':
+                if (!exchange) throw new Error('Unexpected auxiliary host exchange')
+                return exchange(args as AuxExchange)
             case 'native_mcp_order': return []
             case 'native_image_start': return { done: { outcome: { returned: args!.request.prompt }, alerts: [], emotion: null } }
             default: throw new Error('Unexpected command ' + command)
@@ -107,6 +116,7 @@ it('sends a direct V3 request with the effective model, original prompt and prov
     db.subModel = 'pluginmodel:::other'
     db.seperateModelsForAxModels = true
     db.seperateModels = { memory: '', emotion: '', translate: '', otherAx: 'echo_model' }
+    db.fallbackModels = { model: [], memory: [], emotion: [], translate: [], otherAx: ['pluginmodel:::other'] }
     db.banCharacterset = ['Latin']
     const messages = [{ role: 'user', content: '\uE9B8hello\uE9B9', attr: ['plain'] }]
     const requests: unknown[] = []
@@ -116,8 +126,17 @@ it('sends a direct V3 request with the effective model, original prompt and prov
         await tick()
         return success
     })
-    expect((await run({ mode: 'otherAx', messages, staticModel: '' })).result).toStrictEqual(success)
-    expect((await run({ mode: 'memory', messages, staticModel: 'echo_model', allowPlugins: true })).result).toStrictEqual(success)
+    const replace = (text: string) => text + '!'
+    pluginV2.replacerafterRequest.add(replace)
+    try {
+        const selected = await run({ mode: 'otherAx', messages, staticModel: '' })
+        const explicit = await run({ mode: 'memory', messages, staticModel: 'echo_model', allowPlugins: true })
+        expect(vi.mocked(invoke).mock.calls.map(([command]) => command)).not.toContain('native_generation_aux_host_exchange')
+        expect(selected.result).toStrictEqual(success)
+        expect(explicit.result).toStrictEqual(success)
+    } finally {
+        pluginV2.replacerafterRequest.delete(replace)
+    }
     const direct = { direct: true, hasTools: false, hasSchema: false, hasCurrentChar: false, bias: {}, banCharacterset: [] }
     expect(requests).toEqual([
         {
@@ -370,8 +389,97 @@ it('rethrows missing separate parameters and never replays a rejected command', 
     const message = 'No seperate parameters found for model synthetic in model mode submodel'
     bridge(() => ({ type: 'fail', result: message, thrown: true }))
     await expect(requestChatData(input(), 'submodel')).rejects.toThrow(message)
-    bridge(() => Promise.reject(new Error('lost reply')))
+    let sent: string
+    let cancelled: string
+    bridge(request => {
+        sent = request.requestId
+        throw new Error('lost reply')
+    }, id => { cancelled = id })
     await expect(requestChatData(input(), 'submodel')).rejects.toThrow('lost reply')
+    expect(cancelled).toEqual(expect.any(String))
+    expect(cancelled).toBe(sent)
+})
+
+it('keeps overlapping auxiliary callbacks separate and discards the cancelled replacement', async () => {
+    const stopped = new AbortController()
+    const release = deferred<void>()
+    const cancelled = deferred<typeof success>()
+    let cancelledId: string
+    const active = deferred<typeof success>()
+    const requests = new Map<string, string>()
+    const answers: unknown[] = []
+    const entered: string[] = []
+    const replace = async (text: string, mode: string) => {
+        entered.push(mode)
+        await release.promise
+        return `${mode}: ${text}`
+    }
+    bridge(({ requestId, mode }) => {
+        requests.set(mode, requestId)
+        return mode === 'translate' ? cancelled.promise : active.promise
+    }, id => { cancelledId = id }, ({ requestId, serve, answer }) => {
+        if (!serve) return new Promise(() => {})
+        if (!answer) return { state: 'call', id: '1', call: { kind: 'replacerAfterRequest', text: 'sky',
+            mode: requestId === requests.get('translate') ? 'translate' : 'submodel' } }
+        answers.push({ requestId, reply: JSON.parse(answer.text) })
+        return { state: 'closed' }
+    })
+    pluginV2.replacerafterRequest.add(replace)
+    const first = requestChatData(input(), 'translate', stopped.signal)
+    const second = requestChatData(input(), 'submodel')
+    try {
+        await vi.waitFor(() => expect([...entered].sort()).toEqual(['submodel', 'translate']))
+        stopped.abort()
+        expect(cancelledId).toBe(requests.get('translate'))
+        release.resolve()
+        await vi.waitFor(() => expect(answers).toEqual([
+            { requestId: requests.get('submodel'), reply: { ok: true, value: 'submodel: sky' } },
+        ]))
+        active.resolve(success)
+        cancelled.resolve(success)
+        await expect(first).resolves.toEqual(aborted)
+        await expect(second).resolves.toEqual(success)
+    } finally {
+        pluginV2.replacerafterRequest.delete(replace)
+        release.resolve()
+        cancelled.resolve(success)
+        active.resolve(success)
+        await Promise.allSettled([first, second])
+    }
+})
+
+it('cancels a lost auxiliary exchange without replaying a completed plugin callback', async () => {
+    const pending = deferred<typeof success>()
+    const replaced: string[] = []
+    const replace = (text: string) => {
+        replaced.push(text)
+        return text + '!'
+    }
+    let sent: string
+    let cancelled: string
+    bridge(request => {
+        sent = request.requestId
+        return pending.promise
+    }, id => {
+        cancelled = id
+        pending.resolve(success)
+    }, ({ serve, answer }) => {
+        if (!serve) return new Promise(() => {})
+        if (answer) throw new Error('Lost exchange')
+        return { state: 'call', id: '1', call: { kind: 'replacerAfterRequest', text: 'sky', mode: 'submodel' } }
+    })
+    pluginV2.replacerafterRequest.add(replace)
+    const result = requestChatData(input(), 'submodel')
+    try {
+        await vi.waitFor(() => expect(cancelled).toEqual(expect.any(String)))
+        expect(cancelled).toBe(sent)
+        await expect(result).resolves.toEqual(aborted)
+        expect(replaced).toEqual(['sky'])
+    } finally {
+        pluginV2.replacerafterRequest.delete(replace)
+        pending.resolve(success)
+        await result
+    }
 })
 
 it('returns Aborted without dispatch for an already cancelled request', async () => {

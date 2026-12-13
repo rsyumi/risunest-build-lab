@@ -1,4 +1,5 @@
 use super::{
+    profile::TextOptions,
     ollama_transport::{self as transport, Failure, Outcome, OutputSink, Stage, TransportContext, TransportLimits},
     provider_http::{self as http, BufferedResponse, DiagnosticSecrets},
 };
@@ -12,13 +13,14 @@ use risunest_providers::{
 pub(super) struct LegacyInstructConfig {
     projected: Projected,
     retry_count: u32,
+    options: TextOptions,
     #[cfg(test)]
     test_origin: Option<String>,
 }
 
 impl LegacyInstructConfig {
-    pub(super) fn new(projected: Projected, retry_count: u32) -> Self {
-        Self { projected, retry_count, #[cfg(test)] test_origin: None }
+    pub(super) fn new(projected: Projected, options: TextOptions, retry_count: u32) -> Self {
+        Self { projected, options, retry_count, #[cfg(test)] test_origin: None }
     }
 
     pub(super) fn retry_count(&self) -> u32 { self.retry_count }
@@ -40,9 +42,12 @@ impl LegacyInstructConfig {
         let messages = reformat(messages, &projected.descriptor.flags, &projected.system_replacement(), budget)?;
         let call = ProviderCall {
             model: projected.model_copy(budget)?, messages, sampling: Vec::new(), bias: Vec::new(), tools: Vec::new(),
-            schema: None, stream: false, mode: Text::from_str("model", budget)?,
+            schema: None, stream: false, mode: Text::from_str(self.options.mode, budget)?,
         };
-        build_request(&call, &projected.inputs(), budget)
+        let mut inputs = projected.inputs();
+        if let Some(max_tokens) = self.options.max_tokens { inputs.max_tokens = max_tokens; }
+        if let Some(temperature) = self.options.temperature { inputs.temperature = temperature; }
+        build_request(&call, &inputs, budget)
     }
 
     // The request the stored settings make, built once at capture so that a setting the request cannot hold refuses
@@ -59,6 +64,7 @@ impl LegacyInstructConfig {
         #[cfg(test)]
         let spec = if let Some(origin) = &self.test_origin {
             let sent = reqwest::Url::parse(&spec.url).expect("request URL").origin().ascii_serialization();
+            assert_eq!(sent, "https://api.openai.com");
             let path = spec.url.strip_prefix(&sent).expect("request origin").to_owned();
             HttpRequestSpec { url: format!("{origin}{path}"), ..spec }
         } else { spec };

@@ -1027,11 +1027,15 @@ export async function sendChat(arg: SendChatArgs = {}, inheritedReservation?: Ge
             if (typeof presetId !== 'string') {
                 diagnostics.admission({ ...lifecycle.admission, fallback: 'native-preset-unavailable' })
             } else if ((arg.preview || arg.previewPrompt) && hasNativeSendProfile(DBState.db, DBState.db, arg.continue)) {
+                const runtime = getPersistentDataRuntime()
+                const previewCurrent = () => documentCurrent && reservation.isCurrent() && !arg.signal?.aborted
+                    && !background?.signal.aborted && getPersistentDataRuntime() === runtime && isTargetCurrent()
                 const preview = await runNativeOllamaPreview({
-                    runtime: getPersistentDataRuntime(), target: lifecycle.generationTarget, effectivePresetId: presetId, authorityEpoch,
+                    runtime, target: lifecycle.generationTarget, effectivePresetId: presetId, authorityEpoch,
                     intent: arg.continue ? { kind: 'continue', usedContinueTokens: arg.usedContinueTokens } : { kind: 'ordinary' },
-                    kind: arg.preview ? 'prompt' : 'body', isPreparationTargetCurrent: isTargetCurrent,
+                    kind: arg.preview ? 'prompt' : 'body', isPreparationTargetCurrent: previewCurrent,
                 })
+                if (!previewCurrent()) throw new PersistentMutationFencedError()
                 // A refusal came before any native preparation, so the preview takes the TS route.
                 if (!('refused' in preview)) {
                     if ('prompt' in preview) previewFormated = preview.prompt
@@ -1274,7 +1278,7 @@ export async function sendChat(arg: SendChatArgs = {}, inheritedReservation?: Ge
             generationReturned = true
             return false
         }
-        if (!nativeRouteSelected && !arg.preview && (error instanceof PersistentMutationFencedError || !lifecycle.isTargetCurrent())) {
+        if (!nativeRouteSelected && !arg.preview && !arg.previewPrompt && (error instanceof PersistentMutationFencedError || !lifecycle.isTargetCurrent())) {
             generationReturned = true
             return false
         }

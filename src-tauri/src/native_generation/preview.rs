@@ -1,16 +1,18 @@
 use super::{
     cbs::HostCapture,
+    host_port::HostPort,
     inputs::{truth, unsupported, PreparationError, PreparationSnapshot},
-    ollama_transport::{self as transport, Failure, Stage},
+    ollama_transport::{self as transport, Failure, Stage, TransportContext},
     owner::{self, CompatibleProvider, Diagnostic, OwnerHost, OwnerLimits, ReadyConfig},
+    preparation_effects::saved_text,
     preparation_owner::{self, CompletionValue, OwnerError, Resources},
-    prepare::{unescape_messages, PreparedSend},
+    prepare::{lower_messages, unescape_messages, PreparedOllamaTurn, PreparedSend},
     service,
 };
 use risunest_ir::{chat::PromptMessage, json, Budget, OwnedVec, Value as Ir};
 use serde::Deserialize;
 use serde_json::Value;
-use std::sync::{atomic::AtomicBool, Arc};
+use std::sync::Arc;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -29,17 +31,20 @@ pub(super) enum Outcome {
     Request(Diagnostic),
 }
 
-// What only a run with a store write or a host exchange can do; TS previews these. Static, before preparation.
-pub(super) fn admit(snapshot: &PreparationSnapshot, kind: PreviewKind) -> Result<(), PreparationError> {
-    if snapshot.host.as_ref().is_some_and(HostCapture::has_edit_process) {
-        return Err(unsupported("plugins.editProcess"));
+// Refuse missing capabilities before preparation can run any plugin.
+pub(super) fn admit(snapshot: &PreparationSnapshot, kind: PreviewKind, has_port: bool) -> Result<(), PreparationError> {
+    if !has_port {
+        if snapshot.host.as_ref().is_some_and(HostCapture::has_edit_process) {
+            return Err(unsupported("plugins.editProcess"));
+        }
+        if kind == PreviewKind::Body && snapshot.host.as_ref().is_some_and(HostCapture::has_before_request) {
+            return Err(unsupported("plugins.beforeRequest"));
+        }
     }
-    if kind == PreviewKind::Body && snapshot.host.as_ref().is_some_and(HostCapture::has_before_request) {
-        return Err(unsupported("plugins.beforeRequest"));
-    }
+    if super::memory::summary_page_calls(snapshot) { return Err(unsupported("plugins")); }
     // The owned run keeps embeddings in the device store's cache.
     if super::memory::hanurai_active(snapshot) || super::memory::hypa_v2_active(snapshot)
-        || super::memory::hypa_v3_similarity_active(snapshot) || super::memory::legacy_hypa_remote_active(snapshot) {
+        || super::memory::hypa_v3_similarity_active(snapshot) || super::memory::legacy_hypa_preview_needs_cache(snapshot) {
         return Err(unsupported("memory-cache"));
     }
     Ok(())
@@ -47,20 +52,19 @@ pub(super) fn admit(snapshot: &PreparationSnapshot, kind: PreviewKind) -> Result
 
 /// The owned preparation of the send `snapshot` describes, with fresh draws and no cache, embedding port or stop. Its
 /// variable and memory plans are dropped.
-pub(super) async fn prepare(snapshot: PreparationSnapshot, kind: PreviewKind, host: &OwnerHost, port: Option<Arc<super::host_port::HostPort>>) -> Outcome {
+pub(super) async fn prepare(snapshot: PreparationSnapshot, kind: PreviewKind, host: &OwnerHost, port: Option<Arc<HostPort>>) -> Outcome {
     let operation = match preparation_owner::admit(Arc::new(())) {
         Ok(operation) => operation,
         Err(error) => return Outcome::Preparation(service::owner_error(&OwnerError::Http(error))),
     };
     let cancel = operation.cancel().clone();
-    let document = port.clone();
     let resources = match Resources::for_snapshot(operation, OwnerLimits::production().transport, host, None, None) {
-        Ok(resources) => resources.with_plugin_port(port),
+        Ok(resources) => resources.with_plugin_port(port.clone()),
         Err(error) => return Outcome::Preparation(service::owner_error(&OwnerError::Http(error))),
     };
     let preparing = preparation_owner::prepare(snapshot, resources);
     tokio::pin!(preparing);
-    let result = if let Some(port) = document {
+    let result = if let Some(port) = &port {
         tokio::select! { biased;
             _ = port.closed() => { cancel.cancel(); preparing.await }
             result = &mut preparing => result,
@@ -77,26 +81,55 @@ pub(super) async fn prepare(snapshot: PreparationSnapshot, kind: PreviewKind, ho
         Err(error) => return Outcome::Preparation(error),
     };
     let limits = OwnerLimits::production();
-    let budget = match Budget::new(limits.compat, Arc::new(AtomicBool::new(false))) {
-        Ok(budget) => budget,
+    let context = match TransportContext::new(limits.compat, cancel.clone()) {
+        Ok(context) => context,
         Err(_) => return Outcome::Preparation(PreparationError::Invalid("preview-limits".into())),
     };
-    let result = match kind {
-        PreviewKind::Prompt => {
-            let messages = prepared.before_request.as_deref().or(prepared.buffered_messages.as_deref()).unwrap_or_default();
-            prompt(messages, &budget).map(Outcome::Prompt)
-        }
-        PreviewKind::Body => match service::preview_config(&mut prepared, &snapshot, host) {
-            Ok(ReadyConfig::Ollama(config)) => transport::preview(&prepared, &config.captured(), config.cloud(),
-                &ollama_source(&snapshot.root), ollama_stream(&snapshot).as_ref(), limits.transport, &budget),
-            // `requestEcho` ignores `previewBody`: it waits, then the preview shows its answer.
-            Ok(ReadyConfig::Compatible { provider: CompatibleProvider::Echo(config), .. }) => config.preview(&budget).await
-                .map(|text| String::from_utf16_lossy(&text.units().collect::<Vec<_>>())),
-            Ok(ReadyConfig::Compatible { provider, messages, before_request }) => body(provider, messages, before_request, &budget),
-            Err(error) => return Outcome::Preparation(error),
-        }.map(|text| Outcome::Body(escaped(&snapshot, text))),
+    if kind == PreviewKind::Prompt {
+        let messages = prepared.before_request.as_deref().or(prepared.buffered_messages.as_deref()).unwrap_or_default();
+        return prompt(messages, &context.budget).map(Outcome::Prompt)
+            .unwrap_or_else(|failure| Outcome::Request(owner::transport_failure(&failure)));
+    }
+    let config = match service::preview_config(&mut prepared, &snapshot, host) {
+        Ok(config) => config,
+        Err(error) => return Outcome::Preparation(error),
     };
-    result.unwrap_or_else(|failure| Outcome::Request(owner::transport_failure(&failure)))
+    let rendering = render_body(&snapshot, &mut prepared, config, port.as_deref(), &context);
+    let result = if let Some(port) = &port {
+        tokio::select! { biased;
+            _ = port.closed() => { cancel.cancel(); Err(owner::transport_failure(&Failure::Cancelled)) }
+            result = rendering => result,
+        }
+    } else { rendering.await };
+    result.map(Outcome::Body).unwrap_or_else(Outcome::Request)
+}
+
+async fn render_body(snapshot: &PreparationSnapshot, prepared: &mut PreparedOllamaTurn, config: ReadyConfig,
+    port: Option<&HostPort>, context: &TransportContext) -> Result<String, Diagnostic> {
+    let budget = &context.budget;
+    let replace = |messages| owner::replace_before_request(messages, port, context);
+    let raw = match config {
+        ReadyConfig::Ollama(config) => {
+            if let Some(messages) = prepared.before_request.take() {
+                let messages = replace(messages).await.map_err(|error| error.diagnostic("replacer-before"))?;
+                prepared.messages = lower_messages(&messages, saved_text);
+            }
+            transport::preview(prepared, &config.captured(), config.cloud(), &ollama_source(&snapshot.root),
+                ollama_stream(snapshot).as_ref(), OwnerLimits::production().transport, budget)
+        }
+        ReadyConfig::Compatible { provider, messages, before_request } => {
+            let messages = if before_request {
+                replace(messages).await.map_err(|error| error.diagnostic("replacer-before"))?
+            } else { messages };
+            match provider {
+                // `requestEcho` ignores `previewBody`: it waits, then the preview shows its answer.
+                CompatibleProvider::Echo(config) => config.preview(budget).await.map(|text| saved_text(&text)),
+                provider => body(provider, messages, before_request, budget),
+            }
+        }
+    }.map_err(|failure| owner::transport_failure(&failure))?;
+    // The page applies afterRequest to the same escaped body it receives for display.
+    Ok(escaped(snapshot, raw))
 }
 
 fn prompt(messages: &[PromptMessage], budget: &Budget) -> Result<String, Failure> {

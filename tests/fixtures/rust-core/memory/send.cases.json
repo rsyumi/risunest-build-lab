@@ -214,6 +214,45 @@
       "summaryCount": 1
     },
     {
+      "id": "pp3-supa-hooks",
+      "mode": "supa",
+      "nativeDecline": null,
+      "plugin": "replacers",
+      "preset": {
+        "maxContext": 280
+      },
+      "steps": [
+        {
+          "phase": "summary",
+          "content": "Synthetic summary A."
+        },
+        {
+          "phase": "main",
+          "content": "Synthetic final response."
+        }
+      ],
+      "expected": "success",
+      "summaryCount": 1
+    },
+    {
+      "id": "pp3-supa-provider",
+      "mode": "supa",
+      "nativeDecline": null,
+      "plugin": "provider",
+      "preset": {
+        "maxContext": 280,
+        "subModel": "pluginmodel:::synthetic"
+      },
+      "steps": [
+        {
+          "phase": "main",
+          "content": "Synthetic final response."
+        }
+      ],
+      "expected": "success",
+      "summaryCount": 1
+    },
+    {
       "id": "supa-summary-retained-after-main-failure",
       "mode": "supa",
       "nativeDecline": null,

@@ -198,7 +198,7 @@ describe('native plugin participation capture', () => {
     it('captures the selected provider and uses the registered model only for a plugin model', async () => {
         const { api } = await startSyntheticPlugin()
         const db = getDatabase()
-        const { aiModel, currentPluginProvider } = db
+        const { aiModel, currentPluginProvider, subModel, seperateModelsForAxModels, seperateModels } = db
         const model = {
             id: 'pluginmodel:::alpha', name: 'Synthetic', shortName: 'A', fullName: 'Synthetic A', internalID: 'a',
             provider: LLMProvider.AsIs, format: LLMFormat.Plugin, flags: [LLMFlags.hasImageInput],
@@ -216,12 +216,22 @@ describe('native plugin participation capture', () => {
             expect(capture()).toEqual({ name: 'beta', registered: true, tokenizer: 'custom', tokenizerFunction: false })
             db.aiModel = 'ollama-hosted'
             expect(capture()).toBeUndefined()
+            db.subModel = 'custom'
+            db.seperateModelsForAxModels = true
+            db.seperateModels = { ...seperateModels, memory: model.id }
+            const summary = () => captureNativeHost(undefined, 'memory').plugins?.auxProviders
+            expect(summary()).toEqual([{ name: 'alpha', registered: true, model: { id: model.id, flags: model.flags } }])
+            expect(captureNativeHost(undefined, 'submodel').plugins?.auxProviders).toEqual([{ name: 'beta', registered: true }])
             await loadV3Plugins([])
+            expect(summary()).toEqual([{ name: 'alpha', registered: false }])
             db.aiModel = model.id
             expect(capture()).toEqual({ name: 'alpha', registered: false, tokenizerFunction: false })
         } finally {
             db.aiModel = aiModel
             db.currentPluginProvider = currentPluginProvider
+            db.subModel = subModel
+            db.seperateModelsForAxModels = seperateModelsForAxModels
+            db.seperateModels = seperateModels
         }
     })
 

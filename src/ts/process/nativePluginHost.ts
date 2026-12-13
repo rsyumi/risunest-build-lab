@@ -5,11 +5,13 @@ import { language } from 'src/lang'
 import { alertConfirm, alertError, alertInput, alertNormal, alertSelect } from '../alert'
 import { capturePluginParticipation, pluginV2 } from '../plugins/plugins.svelte'
 import { getDatabase } from '../storage/database.svelte'
+import type { GeneratingConversation } from '../storage/persistentDataStore'
+import { openGenerationRequestPhase } from './generationRequestPhase'
 import { bodyIntercepterStore, loadedStore } from '../stores.svelte'
 import {
     isUnknownNativeGenerationTicket, nativeGenerationCancel, nativeGenerationHostExchange, NATIVE_GENERATION_STATUS_WAIT_CAP_MS,
     retryNativeGenerationRead, type NativeGenerationDecimal, type NativeGenerationTicket,
-    type NativeHostAnswerPart, type NativeHostCall, type NativeHostExchange,
+    type NativeHostAnswerPart, type NativeHostCall, type NativeHostExchange, type NativeGenerationPreview, type NativePluginParticipation,
 } from '../storage/nativeGeneration'
 
 const PART_UNITS = 262_144
@@ -71,11 +73,20 @@ function encodeAnswer(id: NativeGenerationDecimal, kind: NativeHostCall['kind'],
     return [{ id, index: 0, last: true, text: failureAnswer(language.risuNest.plugins.generationTooLarge) }]
 }
 
-function waitWhileLive<T>(operation: Promise<T>, signal: AbortSignal): Promise<T> {
+function waitWhileLive<T>(operation: Promise<T>, signal: AbortSignal, assertTarget?: () => void): Promise<T> {
     return new Promise((resolve, reject) => {
-        const abort = () => reject(signal.reason)
+        const cleanup = () => {
+            signal.removeEventListener('abort', abort)
+            if (watch !== undefined) clearInterval(watch)
+        }
+        const abort = () => { cleanup(); reject(signal.reason) }
+        // A preview hook can outlive its page selection and the native command. Only loss of ownership ends the wait.
+        const watch = assertTarget && setInterval(() => {
+            try { assertTarget() }
+            catch (error) { cleanup(); reject(error) }
+        }, 100)
         signal.addEventListener('abort', abort, { once: true })
-        operation.then(resolve, reject).finally(() => signal.removeEventListener('abort', abort))
+        operation.then(resolve, reject).finally(cleanup)
         if (signal.aborted) abort()
     })
 }
@@ -99,12 +110,14 @@ function textReplacerAnswer(value: unknown): string {
 
 async function runReplacers<T>(
     replacers: ReadonlySet<(input: T, mode: string) => T | Promise<T>>, value: T, mode: string, signal: AbortSignal,
-    answer: (value: T) => string,
+    answer: (value: T) => string, captured?: typeof replacers, assertTarget?: () => void,
 ): Promise<string> {
     if (replacers.size === 0) return '{"ok":true}'
     try {
-        for (const replacer of replacers) {
+        for (const replacer of captured ?? replacers) {
+            if (captured && !replacers.has(replacer)) continue
             signal.throwIfAborted()
+            assertTarget?.()
             value = await replacer(value, mode)
         }
     } catch (error) {
@@ -119,12 +132,14 @@ async function runReplacers<T>(
 
 // One call site's chain of script handlers, with `processScriptFull`'s nullish rule. A chain that ends with something
 // other than text answers a non-text value, which the native runner rejects.
-async function runScripts(call: Extract<NativeHostCall, { kind: 'script' }>, signal: AbortSignal): Promise<string> {
+async function runScripts(call: Extract<NativeHostCall, { kind: 'script' }>, signal: AbortSignal, preview?: NativePreviewHost): Promise<string> {
     const handlers = pluginV2[call.mode]
     if (handlers.size === 0) return '{"ok":true}'
     let data: unknown = call.text
     try {
-        for (const handler of handlers) {
+        for (const handler of preview?.editProcess ?? handlers) {
+            if (preview && !handlers.has(handler)) continue
+            preview?.assertTarget()
             const result = await handler(data as string)
             signal.throwIfAborted()
             if (result !== null && result !== undefined) data = result
@@ -228,7 +243,7 @@ async function runImage(call: Extract<NativeHostCall, { kind: 'image' }>, signal
 type ProviderCall = Extract<NativeHostCall, { kind: 'provider' }>
 type ProviderUnit = { kind: 'open' | 'end' } | { kind: 'success' | 'fail' | 'delta' | 'error'; value: string }
 
-async function* providerAnswers(call: ProviderCall, signal: AbortSignal): AsyncGenerator<ProviderUnit> {
+async function* providerAnswers(call: ProviderCall, signal: AbortSignal, buffered: boolean): AsyncGenerator<ProviderUnit> {
     const provider = pluginV2.providers.get(call.name)
     if (!provider || call.argument === null) {
         yield { kind: 'fail', value: language.pluginProviderNotFound }
@@ -254,6 +269,12 @@ async function* providerAnswers(call: ProviderCall, signal: AbortSignal): AsyncG
         }
         if (!(content instanceof ReadableStream)) {
             yield { kind: 'success', value: content ?? '' }
+            return
+        }
+        if (buffered) {
+            // A buffered caller rejects a stream as a response type. Keep the pump available for the next call.
+            void content.cancel().catch(() => {})
+            yield { kind: 'open' }
             return
         }
         reader = content.getReader()
@@ -293,11 +314,12 @@ async function* providerAnswers(call: ProviderCall, signal: AbortSignal): AsyncG
 
 type Exchange = (serve: boolean, answer?: NativeHostAnswerPart, waitMs?: number, heldId?: NativeGenerationDecimal) => Promise<NativeHostExchange>
 
-async function serveProvider(id: NativeGenerationDecimal, call: ProviderCall, signal: AbortSignal, exchange: Exchange): Promise<NativeHostExchange> {
+async function serveProvider(id: NativeGenerationDecimal, call: ProviderCall, signal: AbortSignal, exchange: Exchange,
+    buffered: boolean): Promise<NativeHostExchange> {
     let index = 0
-    for await (const unit of providerAnswers(call, signal)) {
+    for await (const unit of providerAnswers(call, signal, buffered)) {
         signal.throwIfAborted()
-        const chunk = unit.kind === 'open' || unit.kind === 'delta'
+        const chunk = !buffered && (unit.kind === 'open' || unit.kind === 'delta')
         const parts = encodeAnswer(id, call.kind, replacerAnswer(unit))
         for (const part of parts) {
             const answer = { ...part, index: index++, ...(chunk && { chunk: true as const }) }
@@ -354,20 +376,21 @@ async function runMediaRead(call: MediaRead, signal: AbortSignal): Promise<strin
 }
 
 function runPluginCall(call: Exclude<NativeHostCall, ProviderCall>, signal: AbortSignal, options: NativePluginHostOptions): Promise<string> {
+    const { preview } = options
     if (call.kind === 'igpPrimary') {
         if (!options.igpPrimary) throw new Error('IGP reply belongs to the initiating Send')
         return options.igpPrimary(call.messageId, call.outputHash, signal).then(() => '{"ok":true}')
     }
     if (isMediaRead(call)) return runMediaRead(call, signal)
     if (call.kind === 'embed') throw new Error('Unexpected embedding on the native plugin host')
-    if (call.kind === 'script') return runScripts(call, signal)
+    if (call.kind === 'script') return runScripts(call, signal, preview)
     if (call.kind === 'bodyIntercepter' || call.kind === 'toolRoundIntercepter') {
         return runBodyIntercepters(call.label, call.body, signal, call.kind === 'toolRoundIntercepter')
     }
     if (call.kind === 'dialog') return runDialog(call)
     if (call.kind === 'image') return runImage(call, signal)
     return call.kind === 'replacerBeforeRequest'
-        ? runReplacers(pluginV2.replacerbeforeRequest, call.messages, call.mode, signal, replacerAnswer)
+        ? runReplacers(pluginV2.replacerbeforeRequest, call.messages, call.mode, signal, replacerAnswer, preview?.beforeRequest, preview?.assertTarget)
         : runReplacers(pluginV2.replacerafterRequest, call.text, call.mode, signal, textReplacerAnswer)
 }
 
@@ -413,12 +436,33 @@ async function runEmbeddingCall(call: NativeHostCall, signal: AbortSignal, prepa
     }
 }
 
+export function captureNativePreviewHooks(plugins: NativePluginParticipation | undefined, kind: 'prompt' | 'body') {
+    const body = kind === 'body' && plugins?.settled
+    return {
+        editProcess: plugins?.settled && plugins.editProcess > 0 ? new Set(pluginV2.editprocess) : undefined,
+        beforeRequest: body && plugins.replacerBeforeRequest > 0 ? new Set(pluginV2.replacerbeforeRequest) : undefined,
+        afterRequest: body && plugins.replacerAfterRequest > 0 ? new Set(pluginV2.replacerafterRequest) : undefined,
+    }
+}
+
+type NativePreviewHost = ReturnType<typeof captureNativePreviewHooks> & {
+    target: GeneratingConversation
+    assertTarget(): void
+    assertCurrent(): void
+    afterHook(): void
+}
+
+function previewHook(preview: NativePreviewHost, call: NativeHostCall): boolean {
+    if (call.kind === 'script') return !!preview.editProcess && call.mode === 'editprocess'
+    return call.kind === 'replacerBeforeRequest' && !!preview.beforeRequest && call.mode === 'model'
+}
+
 interface NativePluginHostOptions {
     igpPrimary?(messageId: string, outputHash: string, signal: AbortSignal): Promise<void>
-    /** Preview may read media but never run a script or generate an image. */
-    preview?: boolean
-    /** Request and response callbacks wait for the preparation commit. */
+    preview?: NativePreviewHost
+    /** Settles once the page has adopted the preparation commit. */
     requestPhase?: Promise<void>
+    bufferedProviders?: true
     /** Stops the host during or before a call native does not mark `finishOnStop`. */
     callStop?: AbortSignal
     /** A pending input call may outlive the selection that started it. */
@@ -440,6 +484,8 @@ async function pumpHost(send: HostSend, controller: AbortController, preparation
         const request = { consumer: documentConsumer(), serve, holding: heldId, answer, waitMs }
         return waitWhileLive(retryNativeGenerationRead(() => {
             if (serve) preparation?.assertCurrent()
+            if (serve) options.preview?.assertCurrent()
+            else options.preview?.assertTarget()
             return send(request)
         }, signal), signal)
     }
@@ -495,11 +541,13 @@ async function pumpHost(send: HostSend, controller: AbortController, preparation
             }
             holding = reply.id
             holdingProvider = reply.call.kind === 'provider'
-            void watchCancellation()
             preparation?.assertCurrent()
+            options.preview?.assertCurrent()
             const media = isMediaRead(reply.call)
-            if (options.preview && !media) throw new Error('Unexpected native preview call')
-            const preparing = media || (reply.call.kind === 'script' && reply.call.mode === 'editprocess')
+            const hook = options.preview && previewHook(options.preview, reply.call) ? options.preview : undefined
+            if (options.preview && !media && !hook) throw new Error('Unexpected native preview call')
+            void watchCancellation()
+            const preparing = reply.call.preparing || media || (reply.call.kind === 'script' && reply.call.mode === 'editprocess')
                 || reply.call.kind === 'dialog' || reply.call.kind === 'image'
             if (options.requestPhase && !preparing) await waitWhileLive(options.requestPhase, signal)
             // A call native marks `finishOnStop` (a trigger's similarity search) finishes after Stop; any other stops the host.
@@ -508,18 +556,25 @@ async function pumpHost(send: HostSend, controller: AbortController, preparation
             if (stops?.aborted) stopHost()
             stops?.addEventListener('abort', stopHost, { once: true })
             let json: string
+            let closeRequestPhase: (() => Promise<void>) | undefined
             try {
                 signal.throwIfAborted()
+                if (hook && reply.call.kind === 'replacerBeforeRequest') closeRequestPhase = openGenerationRequestPhase(hook.target)
                 if (options.inputStopped?.()) json = '{"ok":true}'
                 else if (preparation) json = await waitWhileLive(runEmbeddingCall(reply.call, signal, preparation), signal)
                 else if (reply.call.kind === 'provider') {
-                    reply = await waitWhileLive(serveProvider(holding, reply.call, signal, exchange), signal)
+                    const buffered = !!(reply.call.preparing || options.bufferedProviders)
+                    reply = await waitWhileLive(serveProvider(holding, reply.call, signal, exchange, buffered), signal)
                     holdingProvider = false
                     holding = undefined
                     continue
-                } else json = await waitWhileLive(runPluginCall(reply.call, signal, options), signal)
-            } finally { stops?.removeEventListener('abort', stopHost) }
+                } else json = await waitWhileLive(runPluginCall(reply.call, signal, options), signal, hook?.assertTarget)
+            } finally {
+                stops?.removeEventListener('abort', stopHost)
+                if (closeRequestPhase) await closeRequestPhase()
+            }
             signal.throwIfAborted()
+            hook?.afterHook()
             const parts = encodeAnswer(holding, reply.call.kind, json)
             for (const part of parts) {
                 reply = await exchange(true, part)
@@ -616,26 +671,61 @@ function startPump(
     return host
 }
 
-/** A preview has no generation ticket. Its read-only port lives only as long as its initiating page and command. */
-export async function serveNativePreview<T>(operation: string, reply: Promise<T>): Promise<T> {
-    const exchange = (request: Parameters<HostSend>[0], close = false) => invoke<NativeHostExchange>(
-        'native_generation_preview_host_exchange', {
+/** A preview has no generation ticket. Its port lives only as long as its initiating page and command. */
+export async function serveNativePreview(operation: string, reply: Promise<NativeGenerationPreview>,
+    preview: NativePreviewHost): Promise<NativeGenerationPreview> {
+    const lost = new AbortController()
+    let served = false
+    let pending = false
+    const exchange = async (request: Parameters<HostSend>[0], close = false) => {
+        if (request.answer?.last) pending = false
+        const response = await invoke<NativeHostExchange>('native_generation_preview_host_exchange', {
             operation, ...request, holding: request.holding ?? null, answer: request.answer ?? null, close,
         })
-    const host = startPump(JSON.stringify(['preview', operation]), exchange, undefined, undefined, { preview: true })
-    let closing: Promise<NativeHostExchange> | undefined
-    const close = () => {
-        host.stop()
-        return closing ??= retryNativeGenerationRead(() => exchange({ consumer: documentConsumer(), serve: false, waitMs: 0 }, true))
+        if (response.state === 'call') {
+            served = true
+            pending = true
+        }
+        // Normal completion closes the observer after the last answer. Earlier closure loses the call.
+        if (response.state === 'cancelled' || (pending && response.state === 'closed')) lost.abort()
+        return response
     }
-    const losePage = () => { void close().catch(() => {}) }
+    const host = startPump(JSON.stringify(['preview', operation]), exchange, lost.signal, undefined, { preview })
+    const losePage = () => lost.abort()
     window.addEventListener('pagehide', losePage, { once: true })
-    void host.finished.catch(losePage)
-    try { return await reply }
-    finally {
+    void host.finished.catch(error => lost.abort(error))
+    try {
+        const result = await waitWhileLive(reply, lost.signal)
+        if (served && 'unsupported' in result) throw new Error('Native preview refused after preparation started')
+        if (pending) throw new Error('Native preview ended before the host answered')
+        host.stop()
+        // The successful Body is already escaped. Keep it on the page for the normal afterRequest chain.
+        if (preview.afterRequest && 'body' in result) {
+            for (const replacer of preview.afterRequest) {
+                if (!pluginV2.replacerafterRequest.has(replacer)) continue
+                lost.signal.throwIfAborted()
+                preview.assertCurrent()
+                const closeRequestPhase = openGenerationRequestPhase(preview.target)
+                try {
+                    result.body = await waitWhileLive(Promise.resolve(replacer(result.body, 'model')), lost.signal, preview.assertTarget)
+                } finally { await closeRequestPhase() }
+                preview.afterHook()
+            }
+        }
+        return result
+    } finally {
+        host.stop()
         window.removeEventListener('pagehide', losePage)
-        await close().catch(() => {})
+        await retryNativeGenerationRead(() => exchange({ consumer: documentConsumer(), serve: false, waitMs: 0 }, true)).catch(() => {})
     }
+}
+
+/** A standalone request owns its own pump, even when a running Send is waiting on the same plugin. */
+export function startNativeAuxHost(requestId: string): NativePluginHost {
+    return startPump(JSON.stringify(['aux', requestId]), ({ consumer, serve, holding, answer, waitMs }) =>
+        invoke<NativeHostExchange>('native_generation_aux_host_exchange', {
+            requestId, consumer, serve, holding: holding ?? null, answer: answer ?? null, waitMs,
+        }), undefined, undefined, { bufferedProviders: true })
 }
 
 function inputHostExchange(operation: string, request: Parameters<HostSend>[0], end?: 'withdraw' | 'close'): Promise<NativeHostExchange> {

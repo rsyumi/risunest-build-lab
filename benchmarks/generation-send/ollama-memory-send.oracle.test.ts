@@ -40,6 +40,7 @@ import { hypaCacheKeys, hypaEmbeddingIdentity } from '../../src/ts/process/memor
 import { getHypaEmbeddingCache } from '../../src/ts/storage/hypaEmbeddingCache'
 import localforage from 'localforage'
 import { luaAssetResponse } from './happyDomLuaRuntime'
+import { recordSubrequestPlugin, unloadSyntheticPlugin, type SubrequestPlugin } from './pluginOracleSupport'
 
 type RecordValue = Record<string, unknown>
 // `summary` and `main` go to the hosted Ollama model; `completions` and `embedding` are `globalFetch` calls, answered with
@@ -49,7 +50,7 @@ type Step = { phase: 'summary' | 'main' | 'completions' | 'embedding'; content?:
 // `nativeDecline` is the refusal the native route's memory admission applies to the row, or null when it sends natively.
 type Entry = { id: string; mode: 'supa' | 'hypav3' | 'hypav2' | 'hanurai'; nativeDecline: string | null; root?: RecordValue; preset?: RecordValue;
     conversation?: RecordValue; steps: Step[]; expected: 'success' | 'main-failure' | 'memory-failure' | 'aborted'; summaryCount: number;
-    summaryMemos?: string[]; alert?: string; consoleError?: string }
+    summaryMemos?: string[]; alert?: string; consoleError?: string; plugin?: SubrequestPlugin }
 type Base = { root: RecordValue; preset: RecordValue; character: RecordValue; conversation: RecordValue; messages: unknown[]; randomSeed: number }
 const set = readOracleCases<Entry>('memory', 'send')
 const base = (JSON.parse(readFileSync(set.casesPath, 'utf8')) as { base: Base }).base
@@ -124,31 +125,35 @@ async function activate(entry: Entry, retainEmbeddings = false) {
     return runtime
 }
 
-interface LocalV2Reference {
+interface LocalEmbeddingReference {
     id: string
     trace: { phase: Step['phase']; body: string }[]
     afterReloadStored: ReturnType<typeof memory>
 }
 
-async function checkLocalV2(
-    reference: LocalV2Reference,
+// The transformer keeps one extractor alive across both profiles.
+const extract = vi.fn<(texts: string[]) => Promise<{ data: Float32Array }>>()
+
+async function checkLocalMiniLM(
+    base: Base, remote: Entry,
+    reference: LocalEmbeddingReference,
     serve: (handler: (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>) => void,
 ) {
-    const remote = set.cases.find(entry => entry.id === reference.id)!
     const root = { ...remote.root }
     delete root.hypaModel
+    delete root.hypaCustomSettings
     const hosted = reference.trace.filter(step => step.phase !== 'embedding')
     const inputs = reference.trace.filter(step => step.phase === 'embedding').map(step => {
         const { input } = JSON.parse(step.body) as { input: string | string[] }
         return Array.isArray(input) ? input : [input]
     })
     const vectors = remote.steps.filter(step => step.phase === 'embedding').map(step => step.vectors!)
-    const [documentKey] = await hypaCacheKeys(inputs[0].map(content => ({
+    const documentKeys = await hypaCacheKeys(inputs[0].map(content => ({
         producer: 'hypa-v1-text', content, identity: hypaEmbeddingIdentity('MiniLM'),
     })))
+    const sortedKeys = [...documentKeys].sort()
     const store = getPersistentDataStore()
     const queryError = 'Synthetic MiniLM query failure.'
-    let extract: (texts: string[]) => Promise<{ data: Float32Array }>
     inference.pipeline.mockImplementation(async (task: string, model: string, options: unknown) => {
         expect(task).toBe('feature-extraction')
         expect(model).toBe('Xenova/all-MiniLM-L6-v2')
@@ -161,7 +166,7 @@ async function checkLocalV2(
     vi.stubGlobal('caches', { open: async () => ({}) })
 
     for (const scenario of ['success', 'stop', 'warm', 'query failure', 'stopped query failure'] as const) {
-        const id = `hypav2-local-${scenario}`
+        const id = `${remote.id}-local-${scenario}`
         const controller = new AbortController()
         const stopped = scenario === 'stop' || scenario === 'stopped query failure'
         const failed = scenario === 'query failure' || scenario === 'stopped query failure'
@@ -187,17 +192,17 @@ async function checkLocalV2(
                 return Response.json({ model: 'synthetic-memory-model', done: true,
                     message: { role: 'assistant', content: remote.steps.find(value => value.phase === step.phase)!.content } })
             })
-            extract = async texts => {
+            extract.mockImplementation(async texts => {
                 const index = firstCall + called.length
                 called.push(texts)
-                expect(texts, id).toEqual(inputs[index])
+                expect(texts, `${id} embedding input ${index}`).toEqual(inputs[index])
                 if (index === 1) {
-                    expect(await vectorStore.keys(), `${id} document cache before first query`).toEqual([documentKey])
+                    expect((await vectorStore.keys()).sort(), `${id} document cache before first query`).toEqual(sortedKeys)
                     if (stopped) controller.abort()
                     if (failed) throw new Error(queryError)
                 }
                 return { data: Float32Array.from(vectors[index].flat()) }
-            }
+            })
             resetScriptCache()
             const reservation = reserveGeneration()
             expect(reservation, id).not.toBeNull()
@@ -205,9 +210,11 @@ async function checkLocalV2(
                 .finally(() => reservation!.release())
             if (failed && !stopped) await expect(sending, id).rejects.toMatchObject({ name: 'Error', message: queryError })
             else await expect(sending, id).resolves.toBe(completed)
-            expect(requests, id).toEqual(completed ? ['summary', 'main'] : ['summary'])
+            // Legacy Hypa ranks before summary. V2 has already summarized when the query fails.
+            const summarySent = !failed || remote.mode === 'hypav2'
+            expect(requests, id).toEqual(completed ? ['summary', 'main'] : summarySent ? ['summary'] : [])
             expect(called, id).toEqual(expectedCalls)
-            expect(await vectorStore.keys(), id).toEqual([documentKey])
+            expect((await vectorStore.keys()).sort(), id).toEqual(sortedKeys)
             expect(alerts.errors, id).toEqual([])
             await runtime.flushPendingDataLocally(`${id}-persist`)
             await reload(`${id}-reopen`)
@@ -216,10 +223,13 @@ async function checkLocalV2(
             expect(saved.message.slice(0, before.message.length), id).toEqual(before.message)
             expect(saved.message, id).toHaveLength(before.message.length + Number(completed))
             if (completed) expect(saved.message.at(-1)?.data, id).toBe('Synthetic final response.')
-            expect(await vectorStore.keys(), id).toEqual([documentKey])
-            const cached = (await getHypaEmbeddingCache().read([documentKey])).get(documentKey)
-            expect(cached?.dimensions, id).toBe(vectors[0][0].length)
-            expect(Array.from(cached?.vector ?? []), id).toEqual(vectors[0][0])
+            expect((await vectorStore.keys()).sort(), id).toEqual(sortedKeys)
+            const cached = await getHypaEmbeddingCache().read(documentKeys)
+            for (const [index, key] of documentKeys.entries()) {
+                const row = cached.get(key)
+                expect(row?.dimensions, id).toBe(vectors[0][index].length)
+                expect(Array.from(row?.vector ?? []), id).toEqual(vectors[0][index])
+            }
         } finally {
             controller.abort()
             clock.mockRestore()
@@ -299,12 +309,13 @@ it('captures memory Send requests and persisted memory through real closed bound
             const runtime = await activate(entry)
             alerts.errors.length = 0
             expect(getDatabase().aiModel).toBe('ollama-hosted')
-            expect(getDatabase().subModel).toBe('ollama-hosted')
+            expect(getDatabase().subModel).toBe(entry.preset?.subModel ?? 'ollama-hosted')
             expect(getDatabase().characters[0].supaMemory).toBe(true)
             expect(getDatabase().characters[0].triggerscript).toEqual([])
             expect(getDatabase().modules).toEqual([])
             expect(getDatabase().enabledModules).toEqual([])
             for (const hooks of [pluginV2.replacerbeforeRequest, pluginV2.replacerafterRequest, pluginV2.chatOutput]) expect(hooks.size).toBe(0)
+            if (entry.plugin) observation.pluginTape = await recordSubrequestPlugin(entry.plugin)
             // The send reads the row's settings, so a decline row's setting survives normalization and the preset mirror.
             expect(getDatabase(), entry.id).toMatchObject({ ...entry.root, ...entry.preset })
             const before = (await store.readConversation('character', 'conversation'))!.value
@@ -408,7 +419,7 @@ it('captures memory Send requests and persisted memory through real closed bound
                     expect(saved.supaMemoryData, entry.id).toBe(before.supaMemoryData)
                     expect(saved.lastMemory, entry.id).toBe(before.lastMemory)
                 } else {
-                    expect(saved.supaMemoryData, entry.id).toContain('Synthetic summary A.')
+                    expect(saved.supaMemoryData, entry.id).toContain(entry.plugin ? 'Synthetic summary A.!' : 'Synthetic summary A.')
                     if (entry.root?.hypaMemory === true) {
                         expect(saved.supaMemoryData, entry.id).toMatch(/^hypa:\n/)
                         const records = JSON.parse(saved.supaMemoryData!.slice('hypa:\n'.length)) as { id: string }[]
@@ -449,6 +460,7 @@ it('captures memory Send requests and persisted memory through real closed bound
             restoreClock.mockRestore()
             restoreRandom.mockRestore()
             restoreError.mockRestore()
+            if (entry.plugin) await unloadSyntheticPlugin()
         }
     }
     expect(outside).toEqual([])
@@ -460,10 +472,13 @@ it('captures memory Send requests and persisted memory through real closed bound
         'src/ts/process/request/request.ts', 'src/ts/process/generationState.ts', 'src/ts/tokenizer.ts',
         'src/ts/storage/database.svelte.ts', 'src/ts/storage/effectiveIdentityState.ts',
         'src/ts/storage/persistentDataRuntime.svelte.ts', 'src/ts/model/modellist.ts',
-        'benchmarks/generation-send/ollama-memory-send.oracle.test.ts',
+        'src/ts/plugins/apiV3/v3.svelte.ts', 'src/ts/plugins/plugins.svelte.ts',
+        'benchmarks/generation-send/pluginOracleSupport.ts', 'benchmarks/generation-send/ollama-memory-send.oracle.test.ts',
     ] })).toMatch(/written|matched/)
-    const hypaV2Reference = (results as LocalV2Reference[]).find(entry => entry.id === 'hypav2-remote-embedding')!
-    await checkLocalV2(hypaV2Reference, handler => { fetchHandler = handler })
+    for (const id of ['hypav2-remote-embedding', 'legacy-hypa-ranked-stored-resume']) {
+        const reference = (results as LocalEmbeddingReference[]).find(entry => entry.id === id)!
+        await checkLocalMiniLM(base, set.cases.find(entry => entry.id === id)!, reference, handler => { fetchHandler = handler })
+    }
     fetchHandler = undefined
     expect(outside).toEqual([])
 }, 120000)

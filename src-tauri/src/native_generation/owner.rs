@@ -550,7 +550,7 @@ impl CompatibleProvider {
             Self::LegacyInstruct(config) =>
                 (Box::pin(legacy_instruct_transport::generate(prompt, config, limits, context, sink)).await, false, true),
             Self::Echo(config) => (Box::pin(echo_transport::generate(config, limits, context, sink)).await, false, false),
-            Self::Plugin(_) => unreachable!("only the main owner can serve a plugin provider"),
+            Self::Plugin(_) => unreachable!("plugin providers dispatch through the host port"),
             Self::Cohere(config) => (Box::pin(cohere_transport::generate(prompt, config, limits, context, sink)).await, false, true),
         }
     }
@@ -1472,7 +1472,7 @@ async fn retained_segment<T: Send + 'static>(access: &Arc<dyn OwnerStore>, data:
     }
 }
 
-enum ReplacerFailure {
+pub(super) enum ReplacerFailure {
     Cancelled,
     Failed { detail: &'static str, message: Option<Vec<u16>> },
 }
@@ -1488,11 +1488,18 @@ impl From<CompatError> for ReplacerFailure {
 }
 
 impl ReplacerFailure {
+    pub(super) fn diagnostic(self, stage: &str) -> Diagnostic {
+        match self {
+            Self::Cancelled => transport_failure(&Failure::Cancelled),
+            Self::Failed { detail, message } => replacer_diagnostic(stage, detail, message),
+        }
+    }
+
     fn decision(self, lifecycle: &Lifecycle, diagnostic: &mut Option<Diagnostic>) -> TerminalDecision {
         match self {
             Self::Cancelled => TerminalDecision::Cancelled { reason: lifecycle.reason() },
-            Self::Failed { detail, message } => {
-                let value = replacer_diagnostic("replacer-before", detail, message);
+            failure => {
+                let value = failure.diagnostic("replacer-before");
                 let failure = value.failure.clone();
                 *diagnostic = Some(value);
                 TerminalDecision::Failed { failure }
@@ -1535,17 +1542,17 @@ fn replacer_result(reply: HostAnswer) -> Result<Option<ir::Value>, ReplacerFailu
     }
 }
 
-async fn ask_before_request(messages: ir::Value, port: Option<&HostPort>, context: &TransportContext)
+async fn ask_before_request(messages: ir::Value, port: Option<&HostPort>, context: &TransportContext, mode: &str)
     -> Result<Option<ir::Value>, ReplacerFailure> {
     let budget = &context.budget;
-    let call = HostCall::ReplacerBefore { mode: Text::from_str("model", budget)?, messages };
+    let call = HostCall::ReplacerBefore { mode: Text::from_str(mode, budget)?, messages };
     match replacer_result(ask_replacer(call, port, &context.cancel, budget).await?)? {
         Some(value) if !matches!(value, ir::Value::Array(_)) => Err(ReplacerFailure::Failed { detail: "result", message: None }),
         result => Ok(result),
     }
 }
 
-enum AfterRequest {
+pub(super) enum AfterRequest {
     Unchanged,
     Replace(Text),
     // Ordinary Send stores the text of an invalid primitive and still ends with the callback result error.
@@ -1555,7 +1562,12 @@ enum AfterRequest {
 async fn replace_after_request(value: &ir::Value, port: Option<&HostPort>, cancel: &Cancellation, budget: &Budget)
     -> Result<AfterRequest, ReplacerFailure> {
     let ir::Value::Text(text) = value else { return Err(ReplacerFailure::Failed { detail: "input", message: None }) };
-    let call = HostCall::ReplacerAfter { mode: Text::from_str("model", budget)?, text: text.copy(budget)? };
+    replace_after_text(text, "model", port, cancel, budget).await
+}
+
+pub(super) async fn replace_after_text(text: &Text, mode: &str, port: Option<&HostPort>, cancel: &Cancellation, budget: &Budget)
+    -> Result<AfterRequest, ReplacerFailure> {
+    let call = HostCall::ReplacerAfter { mode: Text::from_str(mode, budget)?, text: text.copy(budget)? };
     let answer = ask_replacer(call, port, cancel, budget).await?;
     if let HostAnswer::Fallback { text } = answer { return Ok(AfterRequest::Fallback(text)); }
     match replacer_result(answer)? {
@@ -1571,30 +1583,30 @@ fn read_replacer_messages(value: ir::Value, budget: &Budget) -> Result<Vec<Promp
         std::mem::replace(value, ir::Value::Undefined), budget)).collect()
 }
 
-async fn replace_before_request(mut messages: Vec<PromptMessage>, port: Option<&HostPort>, context: &TransportContext)
+pub(super) async fn replace_before_request(mut messages: Vec<PromptMessage>, port: Option<&HostPort>, context: &TransportContext)
     -> Result<Vec<PromptMessage>, ReplacerFailure> {
     let budget = &context.budget;
     let payload = hook_messages(&mut messages, budget, true)?;
-    if let Some(replaced) = ask_before_request(payload, port, context).await? {
+    if let Some(replaced) = ask_before_request(payload, port, context, "model").await? {
         drop(messages);
         return Ok(read_replacer_messages(replaced, budget)?);
     }
     Ok(messages)
 }
 
-fn copy_attempt_messages(messages: &[PromptMessage], budget: &Budget) -> Result<Vec<PromptMessage>, CompatError> {
+pub(super) fn copy_attempt_messages(messages: &[PromptMessage], budget: &Budget) -> Result<Vec<PromptMessage>, CompatError> {
     // Formatting owns and can mutate its input.
     messages.iter().map(|message| PromptMessage::from_value(message.to_value(budget)?, budget)).collect()
 }
 
-async fn buffered_hook_attempt(messages: &mut Vec<PromptMessage>, previous: &mut Option<Text>, port: Option<&HostPort>,
-    context: &TransportContext, first: bool, retry_available: bool) -> Result<Vec<PromptMessage>, ReplacerFailure> {
+pub(super) async fn buffered_hook_attempt(messages: &mut Vec<PromptMessage>, previous: &mut Option<Text>, port: Option<&HostPort>,
+    context: &TransportContext, first: bool, retry_available: bool, mode: &str) -> Result<Vec<PromptMessage>, ReplacerFailure> {
     let budget = &context.budget;
     let payload = match previous {
         Some(previous) => ir::json::parse_json_text(previous, budget)?,
         None => hook_messages(messages, budget, first)?,
     };
-    let replaced = ask_before_request(payload, port, context).await?;
+    let replaced = ask_before_request(payload, port, context, mode).await?;
     if let Some(replaced) = replaced {
         messages.clear();
         // Keep the returned JSON shape for the next callback. The provider reader can normalize optional fields.
@@ -1795,7 +1807,7 @@ async fn drive(ready: ReadyOllama, access: Arc<dyn OwnerStore>, limits: OwnerLim
                     // The Google handler repeats the wire request before returning to the outer hook/retry loop.
                     Ok(Vec::new())
                 } else if before_request {
-                    match buffered_hook_attempt(&mut messages, &mut previous_hook_result, host_port.as_deref(), &context, first, may_retry).await {
+                    match buffered_hook_attempt(&mut messages, &mut previous_hook_result, host_port.as_deref(), &context, first, may_retry, "model").await {
                         Ok(prompt) => Ok(prompt),
                         Err(refusal) => {
                             let decision = refusal.decision(&lifecycle, &mut execution.diagnostic);

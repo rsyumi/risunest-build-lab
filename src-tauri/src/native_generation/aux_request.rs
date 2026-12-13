@@ -2,18 +2,20 @@ use super::{
     anthropic_transport,
     cbs::HostCapture,
     gemini_transport::GeminiConfig,
-    inputs::{array, effective_settings, truth, unsupported, PreparationError, PreparationSnapshot},
+    host_port::HostPort,
+    inputs::{array, effective_settings, truth, unsupported, PreparationError, PreparationSnapshot, SendMode},
     memory,
     mistral_transport::MistralConfig,
     ollama_decode::Cancellation,
-    ollama_transport::{self, CapturedOllamaConfig, ConsumerStop, Delivery, Failure, OfferResult, OutputSink, Settlement, Snapshot, Think,
+    ollama_transport::{self, CapturedOllamaConfig, CloudRequest, ConsumerStop, Delivery, Failure, OfferResult, OutputSink, Settlement, Snapshot, Think,
         TransportContext, TransportLimits},
     openai_transport,
     operation::StoredHistory,
     owner::{CompatibleProvider, OwnerLimits},
+    plugin_transport::{self, PluginConfig},
     preparation_effects::{saved_text, stored},
     prepare::{self, PREPARATION_LIMITS},
-    profile::{self, Profile, ProviderSource},
+    profile::{self, Profile, ProviderSource, TextModel},
     sub_request::{self, MemoryRequestConfig},
     tool_records::ToolRecords,
 };
@@ -76,8 +78,8 @@ impl BufferedAttempts {
         if overloaded && matches!(self, Self::Anthropic { .. }) { 1000 } else { 0 }
     }
 
-    // A banned answer counts toward the next failure's retry bound but never ends the loop itself.
-    fn after_banned(&mut self) {
+    // A banned answer and a caller-blocked model both consume a try without a transport failure.
+    fn count_attempt(&mut self) {
         match self {
             Self::OpenAi { remaining } => *remaining = remaining.saturating_sub(1),
             Self::Anthropic { tries, .. } | Self::Gemini { tries, .. } | Self::Vertex { tries, .. } => *tries += 1.0,
@@ -110,9 +112,7 @@ impl BufferedAttempts {
 pub(super) struct Overrides {
     pub(super) no_multi_gen: bool,
     pub(super) max_tokens: Option<f64>,
-    // Buffered chat builders read the preset's sampling parameters even when the image caller passes a temperature.
-    #[serde(rename = "temperature")]
-    pub(super) _temperature: Option<f64>,
+    pub(super) temperature: Option<f64>,
     pub(super) bias: BTreeMap<String, Option<f64>>,
     pub(super) direct: bool,
     pub(super) expected_model: Option<String>,
@@ -140,6 +140,9 @@ pub(super) struct AuxPlan {
     targets: Vec<Target>,
     blank_fallback: bool,
     banned: Vec<risunest_regex::engine::CompiledPattern>,
+    before_request: bool,
+    after_request: bool,
+    body_intercepters: bool,
 }
 
 struct Target {
@@ -150,30 +153,57 @@ struct Target {
 enum Attempt {
     Ollama(OllamaTarget),
     Compatible(CompatibleProvider),
+    BlockedPlugin(u32),
     /// The request builder throws before anything is sent, with this message.
     Thrown(Vec<u16>),
 }
 
-struct OllamaTarget { host: String, model: String, streaming: bool, think: Option<Think>, user_agent: String }
+struct OllamaTarget { host: String, model: String, streaming: bool, think: Option<Think>, user_agent: String, cloud: Option<CloudRequest> }
+
+impl Attempt {
+    fn intercepts_body(&self) -> bool {
+        matches!(self, Self::Ollama(OllamaTarget { cloud: Some(_), .. }) |
+            Self::Compatible(CompatibleProvider::OpenAiCompatible(_) | CompatibleProvider::Anthropic(_) |
+                CompatibleProvider::Gemini(_) | CompatibleProvider::Mistral(_)))
+    }
+
+    fn can_replace_after(&self) -> bool {
+        match self {
+            Self::Ollama(target) => !target.streaming,
+            Self::Compatible(CompatibleProvider::OpenAiCompatible(config)) => !config.is_streaming(),
+            Self::Compatible(CompatibleProvider::Anthropic(config)) => !config.is_streaming(),
+            Self::Compatible(CompatibleProvider::Gemini(config)) => !config.is_streaming(),
+            Self::Compatible(_) => true,
+            Self::BlockedPlugin(_) | Self::Thrown(_) => false,
+        }
+    }
+}
 
 impl AuxPlan {
+    pub(super) fn needs_plugin_port(&self) -> bool {
+        self.before_request || self.after_request || self.body_intercepters
+            || self.targets.iter().any(|target| matches!(target.attempt, Attempt::Compatible(CompatibleProvider::Plugin(_))))
+    }
+
     /// The heap the plan holds outside any budget.
     pub(super) fn retained_bytes(&self) -> usize {
         let scripts = self.banned.iter().map(|pattern| size_of_val(pattern) + pattern.compiled_bytes()).sum::<usize>();
         self.http_error_prefix.len() + scripts + self.targets.iter().map(|target| {
             let bytes = match &target.attempt {
-                Attempt::Ollama(target) => target.host.len() + target.model.len() + target.user_agent.len(),
+                Attempt::Ollama(target) => target.host.len() + target.model.len() + target.user_agent.len()
+                    + target.cloud.as_ref().map_or(0, CloudRequest::retained_bytes),
                 Attempt::Compatible(CompatibleProvider::OpenAiCompatible(config)) => size_of_val(config.as_ref()),
                 Attempt::Compatible(CompatibleProvider::Anthropic(config)) => size_of_val(config.as_ref()),
                 Attempt::Compatible(CompatibleProvider::Gemini(config)) => size_of_val(config.as_ref()),
                 Attempt::Compatible(CompatibleProvider::Mistral(config)) => size_of_val(config.as_ref()),
-                Attempt::Compatible(CompatibleProvider::TextTemplate(config)) => size_of_val(config.as_ref()),
-                Attempt::Compatible(CompatibleProvider::NovelAi(config)) => size_of_val(config.as_ref()),
+                Attempt::Compatible(CompatibleProvider::TextTemplate(config)) => size_of_val(config.as_ref()) + config.retained_name_bytes(),
+                Attempt::Compatible(CompatibleProvider::NovelAi(config)) => size_of_val(config.as_ref()) + config.retained_name_bytes(),
                 Attempt::Compatible(CompatibleProvider::NovelList(config)) => size_of_val(config.as_ref()),
                 Attempt::Compatible(CompatibleProvider::LegacyInstruct(config)) => size_of_val(config.as_ref()),
-                Attempt::Compatible(CompatibleProvider::Echo(config)) => size_of_val(config.as_ref()),
+                Attempt::Compatible(CompatibleProvider::Echo(config)) => size_of_val(config.as_ref()) + config.retained_name_bytes(),
                 Attempt::Compatible(CompatibleProvider::Cohere(config)) => size_of_val(config.as_ref()),
-                Attempt::Compatible(CompatibleProvider::Plugin(config)) => size_of_val(config.as_ref()),
+                Attempt::Compatible(CompatibleProvider::Plugin(config)) => size_of_val(config.as_ref()) + config.retained_bytes(),
+                Attempt::BlockedPlugin(_) => 0,
                 Attempt::Thrown(message) => message.len() * size_of::<u16>(),
             };
             size_of::<Target>() + target.explicit.as_ref().map_or(0, String::len) + bytes
@@ -182,9 +212,9 @@ impl AuxPlan {
 
     #[cfg(test)]
     pub(super) fn ollama(host: &str, model: &str, user_agent: &str) -> Self {
-        let attempt = Attempt::Ollama(OllamaTarget { host: host.into(), model: model.into(), streaming: false, think: None, user_agent: user_agent.into() });
+        let attempt = Attempt::Ollama(OllamaTarget { host: host.into(), model: model.into(), streaming: false, think: None, user_agent: user_agent.into(), cloud: None });
         Self { mode: "memory", direct: false, http_error_prefix: DEFAULT_HTTP_ERROR_PREFIX.into(), targets: vec![Target { explicit: None, attempt }],
-            blank_fallback: false, banned: Vec::new() }
+            blank_fallback: false, banned: Vec::new(), before_request: false, after_request: false, body_intercepters: false }
     }
 
     #[cfg(test)]
@@ -216,10 +246,6 @@ fn model_refusal(mode: &str) -> PreparationError {
     if mode == "memory" { unsupported("memory-model") } else { unsupported("model") }
 }
 
-fn hooks_refusal(mode: &str) -> PreparationError {
-    if mode == "memory" { unsupported("memory-request-hooks") } else { unsupported("plugins") }
-}
-
 fn budget_refusal<E>(_: E) -> PreparationError { unsupported("requestBudget") }
 
 /// The plan of a `requestChatData` call in `mode`, or the refusal of a request the native transports do not send as TS
@@ -235,7 +261,6 @@ pub(super) fn resolve_script(mode: &'static str, overrides: Overrides, snapshot:
     host: Option<&HostCapture>, user_agent: &str) -> Result<AuxPlan, PreparationError> {
     if overrides.has_schema { return Err(unsupported("jsonSchema")); }
     if overrides.has_tools { return Err(unsupported("tools")); }
-    if host.is_some_and(|host| host.has_before_request() || host.has_after_request(false)) { return Err(hooks_refusal(mode)); }
     let mut banned = Vec::new();
     for entry in array(&db["banCharacterset"]) {
         let script = entry.as_str().filter(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphabetic() || b == b'_'))
@@ -256,7 +281,10 @@ pub(super) fn resolve_script(mode: &'static str, overrides: Overrides, snapshot:
     }
     let http_error_prefix = host.and_then(HostCapture::http_error_prefix).unwrap_or(DEFAULT_HTTP_ERROR_PREFIX).into();
     let blank_fallback = single.is_none() && !fallback.is_empty() && truth(&db["fallbackWhenBlankResponse"]);
-    Ok(AuxPlan { mode, direct: false, http_error_prefix, targets, blank_fallback, banned })
+    let after_request = host.is_some_and(|host| host.has_after_request(false)) && targets.iter().any(|target| target.attempt.can_replace_after());
+    let body_intercepters = host.is_some_and(HostCapture::has_body_intercepters) && targets.iter().any(|target| target.attempt.intercepts_body());
+    Ok(AuxPlan { mode, direct: false, http_error_prefix, targets, blank_fallback, banned,
+        before_request: host.is_some_and(HostCapture::has_before_request), after_request, body_intercepters })
 }
 
 fn resolve_attempt(mode: &'static str, id: &str, overrides: &Overrides, snapshot: &PreparationSnapshot, db: &Value,
@@ -264,46 +292,49 @@ fn resolve_attempt(mode: &'static str, id: &str, overrides: &Overrides, snapshot
     if !overrides.no_multi_gen && id.starts_with("gpt") && db["genTime"].as_f64().is_some_and(|n| n > 1.0) {
         return Err(unsupported("multiGen"));
     }
-    // A plugin result can end the fallback list early. Until its callback is wired, TS owns that whole list.
-    if overrides.block_plugins && id.starts_with("pluginmodel:::") { return Err(model_refusal(mode)); }
-    let profile = Profile::select_model(Some(id), &snapshot.preset, &snapshot.root).map_err(|error| match error {
-        PreparationError::Unsupported(name) if name == "model" => model_refusal(mode),
-        error => error,
-    })?;
-    match profile {
+    if overrides.block_plugins && id.starts_with("pluginmodel:::") {
+        return Ok(Attempt::BlockedPlugin(snapshot.root["requestRetrys"].as_f64().unwrap_or(2.0) as u32));
+    }
+    let profile = if id == "custom" || id.starts_with("pluginmodel:::") {
+        Profile::Plugin
+    } else {
+        Profile::select_model(Some(id), &snapshot.preset, &snapshot.root).map_err(|error| match error {
+            PreparationError::Unsupported(name) if name == "model" => model_refusal(mode),
+            error => error,
+        })?
+    };
+    let transport = profile.transport(&snapshot.root);
+    let streaming = transport.check_streaming(SendMode::Ordinary, &snapshot.root, overrides.streaming(db))?;
+    // The Ollama SDK sub-request builds messages without the flag-dependent reformatter.
+    if transport.is_ollama() && truth(&db["enableCustomFlags"]) { return Err(unsupported("customFlags")); }
+    if profile != Profile::Ollama { screen(transport, id, snapshot, db)?; }
+    if profile.is_ollama() && !profile::uses_responses(id, &snapshot.preset, &snapshot.root)
+        && truth(&db["applyAdditionalParamsToAll"])
+        && array(&db["additionalParams"]).iter().any(|pair| truth(&pair[0]) && truth(&pair[1])) {
+        return Err(unsupported("additionalParams"));
+    }
+    match transport {
         Profile::Ollama => {
-            if truth(&db["applyAdditionalParamsToAll"])
-                && array(&db["additionalParams"]).iter().any(|pair| truth(&pair[0]) && truth(&pair[1])) {
-                return Err(unsupported("additionalParams"));
-            }
             let config = memory::ollama_config(db, user_agent).map_err(|_| model_refusal(mode))?;
-            Ok(Attempt::Ollama(OllamaTarget { host: config.host.into(), model: config.model.into(), streaming: overrides.streaming(db),
-                think: config.think, user_agent: user_agent.into() }))
+            Ok(Attempt::Ollama(OllamaTarget { host: config.host.into(), model: config.model.into(), streaming, think: config.think,
+                user_agent: user_agent.into(), cloud: None }))
         }
-        // The sub-request transport has no Ollama Cloud request.
-        Profile::OllamaCloud => return Err(model_refusal(mode)),
-        // A chat template request renders with the send's names and CBS stop strings, which a sub-request does not
-        // capture.
-        Profile::TextTemplate(_) => return Err(model_refusal(mode)),
-        // The plain text and Cohere requests have no sub-request plan yet.
-        Profile::NovelAi | Profile::NovelList | Profile::LegacyInstruct | Profile::Echo | Profile::Cohere | Profile::Plugin => return Err(model_refusal(mode)),
-        profile => {
-            screen(profile, id, snapshot, db, host)?;
-            compatible(profile, id, mode, overrides, snapshot, overrides.streaming(db))
+        Profile::OllamaCloud => {
+            let config = super::service::capture_ollama(&snapshot.root, streaming, profile)?;
+            Ok(Attempt::Ollama(OllamaTarget { host: config.host, model: config.model, streaming, think: config.think,
+                user_agent: user_agent.into(), cloud: config.cloud }))
         }
+        _ => compatible(transport, id, mode, overrides, snapshot, host, streaming),
     }
 }
 
 // The settings each compatible request reads that its native build does not reproduce.
-fn screen(profile: Profile, id: &str, snapshot: &PreparationSnapshot, db: &Value, host: Option<&HostCapture>)
-    -> Result<(), PreparationError> {
-    // globalFetch passes every compatible request through the plugins' body interceptors.
-    if host.and_then(|host| host.plugins.as_ref()).is_some_and(|report| report.body_intercepters != 0) {
-        return Err(unsupported("plugins"));
-    }
+fn screen(profile: Profile, id: &str, snapshot: &PreparationSnapshot, db: &Value) -> Result<(), PreparationError> {
     match profile {
         // A Messages batch returns a stream even for a caller that requested a buffered sub-request.
-        Profile::Anthropic => if !catalog::is_bedrock_claude(id) && truth(&db["claudeBatching"]) { return Err(unsupported("useStreaming")); },
+        Profile::Anthropic => if id != "ollama-cloud" && !catalog::is_bedrock_claude(id) && truth(&db["claudeBatching"]) {
+            return Err(unsupported("useStreaming"));
+        },
         Profile::OpenAiCompatible => {
             if profile::uses_responses(id, &snapshot.preset, &snapshot.root) {
                 super::tool_entries::admit_model_tools(db)?;
@@ -332,25 +363,34 @@ impl Source for TargetSource<'_> {
     fn default(&self, name: &str) -> Option<&Ir> { self.settings.default(name) }
 }
 
-fn compatible(profile: Profile, id: &str, mode: &'static str, overrides: &Overrides, snapshot: &PreparationSnapshot, streaming: bool)
-    -> Result<Attempt, PreparationError> {
-    let provider_fields;
+fn compatible(profile: Profile, id: &str, mode: &'static str, overrides: &Overrides, snapshot: &PreparationSnapshot,
+    host: Option<&HostCapture>, streaming: bool) -> Result<Attempt, PreparationError> {
+    let mut provider_fields;
     let fields = match profile {
         Profile::Anthropic => {
-            provider_fields = [anthropic::FIELDS, &["jsonSchemaEnabled", "extractJson", "jsonSchema"]].concat();
+            let fields = if id == "ollama-cloud" { anthropic::OLLAMA_CLOUD_FIELDS } else { anthropic::FIELDS };
+            provider_fields = [fields, &["jsonSchemaEnabled", "extractJson", "jsonSchema"]].concat();
             &provider_fields
         }
         Profile::Gemini => gemini::FIELDS,
         Profile::Mistral => mistral::FIELDS,
-        Profile::OpenAiCompatible if streaming => {
-            provider_fields = [openai::FIELDS, &["localNetworkMode", "localNetworkTimeoutSec"]].concat();
+        Profile::Plugin => plugin_transport::FIELDS,
+        Profile::OpenAiCompatible => {
+            provider_fields = openai::FIELDS.to_vec();
+            if id == "ollama-cloud" { provider_fields.extend_from_slice(openai::OLLAMA_CLOUD_FIELDS); }
+            if streaming { provider_fields.extend(["localNetworkMode", "localNetworkTimeoutSec"]); }
             &provider_fields
         }
-        _ => openai::FIELDS,
+        Profile::Ollama | Profile::OllamaCloud | Profile::NovelList => return Err(model_refusal(mode)),
+        _ => {
+            provider_fields = profile::text_fields(profile);
+            &provider_fields
+        }
     };
     let budget = Budget::new(PREPARATION_LIMITS, Arc::new(AtomicBool::new(false))).map_err(budget_refusal)?;
     let custom_fields;
-    let fields = if id.starts_with("xcustom:::") || snapshot.preset["aiModel"].as_str().is_some_and(|main| main.starts_with("xcustom:::")) {
+    let fields = if id.starts_with("xcustom:::") || (profile == Profile::OpenAiCompatible
+        && snapshot.preset["aiModel"].as_str().is_some_and(|main| main.starts_with("xcustom:::"))) {
         custom_fields = [fields, &["customModels"]].concat();
         &custom_fields[..]
     } else { fields };
@@ -364,10 +404,23 @@ fn compatible(profile: Profile, id: &str, mode: &'static str, overrides: &Overri
     // OpenAI's image support depends on the main model even on a sub-request.
     let ai_model = if profile == Profile::OpenAiCompatible { None }
         else { Some(Ir::Text(Text::from_str(id, &budget).map_err(budget_refusal)?)) };
-    let target = TargetSource { settings: &source, ai_model, max_tokens: overrides.max_tokens.map(Ir::Number) };
+    // Text builders distinguish caller overrides from the stored values, even within a single request.
+    let text = matches!(profile, Profile::TextTemplate(_) | Profile::NovelAi | Profile::LegacyInstruct | Profile::Echo | Profile::Cohere);
+    let max_tokens = if text { None } else { overrides.max_tokens.map(Ir::Number) };
+    let target = TargetSource { settings: &source, ai_model, max_tokens };
+    if profile == Profile::Plugin {
+        let provider = host.and_then(|host| host.plugins.as_ref()).filter(|report| report.settled)
+            .and_then(|report| report.aux_providers.iter().find(|provider| provider.matches_model(id, &snapshot.preset, &snapshot.root)))
+            .ok_or_else(|| model_refusal(mode))?;
+        let config = PluginConfig::capture(&target, &budget, id, mode, provider)?;
+        return Ok(Attempt::Compatible(CompatibleProvider::Plugin(Box::new(config))));
+    }
     // The request builders replay `<tool_call>` markers from the conversation being sent, as `decodeToolCall` reads it.
     let records = || ToolRecords::capture(&snapshot.history.conversation);
     let built = (|| -> Result<CompatibleProvider, BuildError> {
+        if text {
+            return profile::text_config_in_mode(profile, &target, snapshot, mode, overrides.max_tokens, overrides.temperature, &budget);
+        }
         // A one-message request shows what every request of this plan refuses or throws.
         let messages = vec![PromptMessage::new(Role::User, Text::from_str(".", &budget)?)];
         Ok(match profile {
@@ -401,7 +454,16 @@ fn compatible(profile: Profile, id: &str, mode: &'static str, overrides: &Overri
         })
     })();
     match built {
-        Ok(provider) => Ok(Attempt::Compatible(provider)),
+        Ok(mut provider) => {
+            if matches!(profile, Profile::TextTemplate(TextModel::Ooba | TextModel::Mancer)) {
+                let stops = profile::local_stop_strings(snapshot, &budget)?;
+                if stops.iter().flatten().any(|stop| risunest_cbs_experimental::cbs::parser::has_cbs_syntax(&stop.units().collect::<Vec<_>>())) {
+                    return Err(unsupported("cbs"));
+                }
+                if let CompatibleProvider::TextTemplate(config) = &mut provider { config.set_stop_strings(stops); }
+            }
+            Ok(Attempt::Compatible(provider))
+        }
         Err(BuildError::Thrown(message)) => Ok(Attempt::Thrown(message.units().collect())),
         Err(BuildError::Unsupported(name)) => Err(unsupported(name)),
         Err(BuildError::Fail(_)) => Err(unsupported("requestBuild")),
@@ -415,6 +477,7 @@ pub(super) struct AuxContext<'a> {
     pub(super) user_name: &'a Text,
     pub(super) character_name: Option<&'a Text>,
     pub(super) hypa_v3: bool,
+    pub(super) plugin_port: Option<Arc<HostPort>>,
 }
 
 /// `requestChatData` for one planned request: its attempts and retries, until a reply, a failure TS returns, or
@@ -424,47 +487,130 @@ pub(super) async fn run(plan: &mut AuxPlan, request: &SubRequest, context: AuxCo
     run_targets(plan, request, context, cancel).await.map(|answer| answer.reply)
 }
 
+#[derive(Default)]
+struct FailureFlags {
+    server_error: Option<bool>,
+    no_retry: bool,
+}
+
 struct Answer {
     reply: HostReply,
     model: Option<String>,
-    server_error: Option<bool>,
+    flags: FailureFlags,
+}
+
+impl Answer {
+    fn terminal(reply: HostReply) -> Self { Self { reply, model: None, flags: FailureFlags::default() } }
+}
+
+pub(super) fn plugin_error(detail: Option<&str>, message: Option<Vec<u16>>, budget: &Budget) -> Result<HostReply, StageError> {
+    let message = match message {
+        Some(message) => Text::from_units(&message, budget)?,
+        None if detail == Some("limit") => Text::from_str("Plugin request exceeded the size limit", budget)?,
+        None => Text::from_str("Invalid plugin response", budget)?,
+    };
+    Ok(HostReply::Failed { message })
+}
+
+fn replacer_error(error: super::owner::ReplacerFailure, budget: &Budget) -> Result<Answer, StageError> {
+    use super::owner::ReplacerFailure;
+    match error {
+        ReplacerFailure::Cancelled => aborted(budget),
+        ReplacerFailure::Failed { detail, message } => plugin_error(Some(detail), message, budget),
+    }.map(Answer::terminal)
 }
 
 async fn run_targets(plan: &mut AuxPlan, request: &SubRequest, context: AuxContext<'_>, cancel: &Cancellation)
     -> Result<Answer, StageError> {
     if !request.mode.equals_ascii(plan.mode.as_bytes()) { return Err(invalid("aux-request-mode")); }
     let budget = context.budget;
+    if cancel.is_cancelled() { return Ok(Answer::terminal(aborted(budget)?)); }
+    let port = context.plugin_port.as_deref();
+    let interceptors = if plan.body_intercepters { context.plugin_port.clone() } else { None };
+    if port.is_none() && plan.needs_plugin_port() {
+        return Ok(Answer::terminal(HostReply::Failed { message: Text::from_str("Plugin sandbox terminated", budget)? }));
+    }
+    let transport = TransportContext { budget: budget.clone(), cancel: cancel.clone(), interceptors };
     let count = plan.targets.len();
     for (index, target) in plan.targets.iter_mut().enumerate() {
-        let mut attempts = match &target.attempt {
-            Attempt::Compatible(provider) => provider.attempts(),
+        let mut attempts = match &mut target.attempt {
+            Attempt::Compatible(provider) => {
+                if let CompatibleProvider::Gemini(config) = provider { config.clear_retry_request(); }
+                provider.attempts()
+            }
+            Attempt::BlockedPlugin(remaining) => BufferedAttempts::OpenAi { remaining: *remaining },
             _ => BufferedAttempts::OpenAi { remaining: 0 },
         };
+        // Each fallback starts from the original prompt. Retries keep the last before-request edits.
+        let mut messages = if plan.before_request || matches!(target.attempt, Attempt::Compatible(_)) {
+            super::owner::copy_attempt_messages(&request.messages, budget)?
+        } else { Vec::new() };
+        if !plan.direct && !plan.before_request { prepare::unescape_messages(&mut messages, budget)?; }
+        let mut previous = None;
+        let mut first = true;
         loop {
-            let mut server_error = None;
-            let reply = match &mut target.attempt {
+            if cancel.is_cancelled() { return Ok(Answer::terminal(aborted(budget)?)); }
+            let retain = !plan.direct && (attempts.may_retry() || !plan.banned.is_empty());
+            let prompt = if matches!(&target.attempt, Attempt::Compatible(CompatibleProvider::Gemini(config)) if config.has_retry_request()) {
+                // A Google wire repeat is internal to one requestChatDataMain call.
+                Vec::new()
+            } else if plan.before_request {
+                match super::owner::buffered_hook_attempt(&mut messages, &mut previous, port, &transport, first, retain, plan.mode).await {
+                    Ok(prompt) => prompt,
+                    Err(error) => return replacer_error(error, budget),
+                }
+            } else if retain { super::owner::copy_attempt_messages(&messages, budget)? }
+            else { std::mem::take(&mut messages) };
+            first = false;
+            let mut flags = FailureFlags::default();
+            let mut reply = match &mut target.attempt {
                 Attempt::Ollama(target) => {
                     let config = MemoryRequestConfig {
                         user_name: context.user_name.copy(budget)?, character_name: context.character_name, direct: plan.direct,
+                        replaced: plan.before_request.then_some(prompt.as_slice()),
+                        cloud: target.cloud.as_ref(),
                         ollama: CapturedOllamaConfig { host: &target.host, model: &target.model, streaming: target.streaming,
                             think: target.think, browser_user_agent: &target.user_agent },
                     };
                     if target.streaming {
-                        Box::pin(stream_ollama(request, &config, &context, cancel)).await?
+                        Box::pin(stream_ollama(request, &config, context.limits, &transport)).await?
                     } else {
-                        sub_request::execute(request, &config, context.limits, budget, cancel, context.hypa_v3).await?
+                        sub_request::execute(request, &config, context.limits, &transport, context.hypa_v3).await?
                     }
                 }
-                Attempt::Thrown(_) if cancel.is_cancelled() => aborted(budget)?,
+                Attempt::BlockedPlugin(_) => {
+                    // requestChatDataMain rejects this model without invoking the provider or naming a response model.
+                    if plan.before_request && attempts.may_retry() {
+                        attempts.count_attempt();
+                        continue;
+                    }
+                    HostReply::Llm(Err(ProviderFailure { category: FailureCategory::Sdk, stage: None, http_status: None,
+                        sdk_message: Some(Text::from_str("Plugin calls are blocked by the caller.", budget)?), body_failure: None }))
+                }
                 Attempt::Thrown(message) => HostReply::Failed { message: Text::from_units(message, budget)? },
-                Attempt::Compatible(provider) => send(provider, request, &context, &plan.http_error_prefix, cancel,
-                    &mut attempts, &mut server_error, plan.direct).await?,
+                Attempt::Compatible(provider) => match send(provider, prompt, &context, &plan.http_error_prefix, &transport,
+                    &mut attempts, &mut flags, plan.direct).await? {
+                    Dispatch::Retry => continue,
+                    Dispatch::Done(reply) => reply,
+                },
             };
-            let mut model = None;
-            let advance = match &reply {
-                // requestChatData only checks a buffered success for banned characters or a blank fallback.
+            let mut model = match &target.attempt {
+                Attempt::Compatible(CompatibleProvider::Plugin(config)) => Some(config.model_label()),
+                _ => None,
+            };
+            let advance = match &mut reply {
                 HostReply::Llm(Ok(output)) if output.shape == OutputShape::Text => {
-                    let text = output.texts.first().ok_or_else(|| invalid("aux-output"))?;
+                    let text = output.texts.first_mut().ok_or_else(|| invalid("aux-output"))?;
+                    if plan.after_request {
+                        use super::owner::AfterRequest;
+                        match super::owner::replace_after_text(text, plan.mode, port, cancel, budget).await {
+                            Ok(AfterRequest::Unchanged) => {}
+                            Ok(AfterRequest::Replace(value)) => *text = value,
+                            // A failed main Send can show the primitive. It is never a usable summary or prompt.
+                            Ok(AfterRequest::Fallback(_)) => return plugin_error(None, None, budget).map(Answer::terminal),
+                            Err(error) => return replacer_error(error, budget),
+                        }
+                    }
                     if !plan.banned.is_empty() {
                         let value = text.units().collect::<Vec<_>>();
                         let mut banned = false;
@@ -472,30 +618,44 @@ async fn run_targets(plan: &mut AuxPlan, request: &SubRequest, context: AuxConte
                             if pattern.test(&value, risunest_regex::engine::DEFAULT_MATCH_LIMITS, budget)? { banned = true; break; }
                         }
                         if banned {
-                            attempts.after_banned();
+                            // Without request hooks Echo repeats the same text until Stop.
+                            if !plan.before_request && !plan.after_request && matches!(target.attempt, Attempt::Compatible(CompatibleProvider::Echo(_))) {
+                                drop(value);
+                                drop(reply);
+                                cancel.cancelled().await;
+                                return Ok(Answer { reply: aborted(budget)?, model: None, flags });
+                            }
+                            attempts.count_attempt();
                             // This sequential request repeats without a retry limit, retaining only the prompt and plan.
                             budget.clone().restart_interval()?;
                             continue;
                         }
                     }
                     let blank = plan.blank_fallback && text.trim(budget)?.len_units() == 0;
-                    if !blank { model = target.explicit.clone(); }
-                    if model.is_none() && matches!(target.attempt, Attempt::Ollama(_)) { model = Some("ollama-hosted".into()); }
+                    if !blank && model.is_none() { model = target.explicit.clone(); }
+                    if let Attempt::Ollama(ollama) = &target.attempt {
+                        model.get_or_insert_with(|| if ollama.cloud.is_some() { "ollama-cloud".into() } else { "ollama-hosted".into() });
+                    }
                     blank
                 }
+                // A noRetry result ends the entire fallback list and names an explicitly selected model.
+                HostReply::Llm(Err(_)) if flags.no_retry => {
+                    model = target.explicit.clone();
+                    false
+                }
                 // Ollama HTTP errors throw in requestChatData. HypaV3 represents that throw as a failed dependency.
-                HostReply::Llm(Err(failure)) => !matches!(target.attempt, Attempt::Ollama(_))
+                HostReply::Llm(Err(failure)) => model.is_none() && !matches!(target.attempt, Attempt::Ollama(_))
                     && failure.category != FailureCategory::Cancelled,
                 _ => false,
             };
             if advance && index + 1 < count {
-                let delay = attempts.fallback_wait_ms(server_error == Some(true));
+                let delay = attempts.fallback_wait_ms(flags.server_error == Some(true));
                 if delay != 0 && wait(cancel, delay).await.is_err() {
-                    return Ok(Answer { reply: aborted(budget)?, model: None, server_error: None });
+                    return Ok(Answer { reply: aborted(budget)?, model: None, flags: FailureFlags::default() });
                 }
                 break;
             }
-            return Ok(Answer { reply, model, server_error });
+            return Ok(Answer { reply, model, flags });
         }
     }
     Err(invalid("aux-request-model"))
@@ -518,15 +678,15 @@ impl OutputSink for Accept {
     async fn offer(&mut self, _: Arc<Snapshot>) -> OfferResult { OfferResult::Accepted }
 }
 
-async fn stream_ollama(request: &SubRequest, config: &MemoryRequestConfig<'_>, context: &AuxContext<'_>, cancel: &Cancellation)
+async fn stream_ollama(request: &SubRequest, config: &MemoryRequestConfig<'_>, limits: TransportLimits, transport: &TransportContext)
     -> Result<HostReply, StageError> {
-    let budget = context.budget;
+    let budget = &transport.budget;
+    let cancel = &transport.cancel;
     if cancel.is_cancelled() { return aborted(budget); }
     let body = sub_request::body(request, config, true, budget)?;
-    let transport = TransportContext { budget: budget.clone(), cancel: cancel.clone(), interceptors: None };
     let mut sink = Accept;
-    let mut delivery = Delivery::new(&transport, &mut sink);
-    let result = ollama_transport::streamed_sub_request(&body, &config.ollama, context.limits, &mut delivery).await;
+    let mut delivery = Delivery::new(transport, &mut sink);
+    let result = ollama_transport::streamed_sub_request(&body, &config.ollama, config.cloud, limits, &mut delivery).await;
     match result {
         Ok(()) => completed(delivery.settle(Ok(())).last_accepted, budget, cancel),
         Err(error) => sub_request::failure(error, Text::from_str(THROWN_ABORT, budget)?, false, budget),
@@ -549,63 +709,80 @@ async fn wait(cancel: &Cancellation, wait_ms: u32) -> Result<(), Failure> {
     }
 }
 
-fn copy_messages(messages: &[PromptMessage], budget: &Budget) -> Result<Vec<PromptMessage>, Error> {
-    messages.iter().map(|message| PromptMessage::from_value(message.to_value(budget)?, budget)).collect()
-}
+enum Dispatch { Retry, Done(HostReply) }
 
-async fn send(provider: &mut CompatibleProvider, request: &SubRequest, context: &AuxContext<'_>, http_error_prefix: &str,
-    cancel: &Cancellation, attempts: &mut BufferedAttempts, server_error: &mut Option<bool>, direct: bool) -> Result<HostReply, StageError> {
+async fn send(provider: &mut CompatibleProvider, prompt: Vec<PromptMessage>, context: &AuxContext<'_>, http_error_prefix: &str,
+    transport: &TransportContext, attempts: &mut BufferedAttempts, flags: &mut FailureFlags, direct: bool) -> Result<Dispatch, StageError> {
     let budget = context.budget;
-    if cancel.is_cancelled() { return aborted(budget); }
-    let mut messages = copy_messages(&request.messages, budget)?;
-    if !direct { prepare::unescape_messages(&mut messages, budget)?; }
-    if let CompatibleProvider::Gemini(config) = provider { config.clear_retry_request(); }
-    // A sub-request does not call the plugin body interceptors: the plan refuses a send that registered any.
-    let transport = TransportContext { budget: budget.clone(), cancel: cancel.clone(), interceptors: None };
+    let cancel = &transport.cancel;
+    if cancel.is_cancelled() { return aborted(budget).map(Dispatch::Done); }
     let mut sink = Accept;
-    let (outcome, returned) = loop {
-        let may_retry = !direct && attempts.may_retry();
-        let prompt = if matches!(provider, CompatibleProvider::Gemini(config) if config.has_retry_request()) { Vec::new() }
-            else if !may_retry { std::mem::take(&mut messages) }
-            else { copy_messages(&messages, budget)? };
-        let (outcome, overloaded, allow_retry) = provider.generate(prompt, context.limits, &transport, &mut sink).await;
-        if !allow_retry { break (outcome, false); }
-        *server_error = if overloaded { Some(true) }
+    let (outcome, overloaded, allow_retry) = if let CompatibleProvider::Plugin(config) = provider {
+        let result = match plugin_transport::buffered(prompt, config, context.plugin_port.as_deref(), transport).await {
+            Ok(Some(text)) => Ok(text),
+            Ok(None) => {
+                if cancel.is_cancelled() { return aborted(budget).map(Dispatch::Done); }
+                // Memory distinguishes a stream from a returned failure without reading its content.
+                return Ok(Dispatch::Done(HostReply::Llm(Ok(ProviderOutput {
+                    texts: vec![Text::from_str("", budget)?], shape: OutputShape::Streamed,
+                    thoughts: Vec::new(), tool_calls: Vec::new(), usage: None, finish: None,
+                }))));
+            }
+            Err(error) => Err(error),
+        };
+        let retry = result.as_ref().is_err_and(plugin_transport::retryable);
+        (super::provider_http::deliver(result, context.limits, transport, &mut sink).await, false, retry)
+    } else {
+        provider.generate(prompt, context.limits, transport, &mut sink).await
+    };
+    if !allow_retry {
+        // Kobold failures and Horde poll failures return noRetry. A failed Horde fetch throws instead.
+        if let (CompatibleProvider::TextTemplate(config), Settlement::Failed(Failure::Provider { category, .. })) =
+            (&*provider, &outcome.settlement) {
+            if config.is_horde() && *category == "network" {
+                return Ok(Dispatch::Done(HostReply::Failed { message: Text::from_str("Failed to fetch", budget)? }));
+            }
+            flags.no_retry = true;
+        }
+    } else {
+        flags.server_error = if overloaded { Some(true) }
             else if matches!(provider, CompatibleProvider::Anthropic(_))
                 && matches!(outcome.settlement, Settlement::Failed(Failure::Provider { category: "http", .. })) { Some(false) }
             else { None };
-        let Settlement::Failed(failure) = &outcome.settlement else { break (outcome, true); };
-        // A direct call skips requestChatData's retry policy. Gemini can repeat its own wire request inside requestGoogle.
-        if direct && !matches!(provider, CompatibleProvider::Gemini(config) if config.has_retry_request()) {
-            break (outcome, true);
-        }
-        let offered = outcome.last_accepted.is_some() || outcome.in_flight.is_some();
-        // requestChatData waits after a server error even if the failure exhausts the retry count.
-        let overload_wait = attempts.overload_wait_ms(overloaded);
-        let next = attempts.after_failure(failure, overloaded, offered);
-        let wait_ms = match next { Next::Retry { wait_ms } => overload_wait.saturating_add(wait_ms), Next::Stop => overload_wait };
-        if wait_ms != 0 && wait(cancel, wait_ms).await.is_err() {
+        // Direct calls skip the outer retry policy. Google can repeat its own wire request.
+        let retry = !direct || matches!(provider, CompatibleProvider::Gemini(config) if config.has_retry_request());
+        if let (true, Settlement::Failed(failure)) = (retry, &outcome.settlement) {
+            let offered = outcome.last_accepted.is_some() || outcome.in_flight.is_some();
+            // requestChatData waits after a server error even if the failure exhausts the retry count.
+            let overload_wait = attempts.overload_wait_ms(overloaded);
+            let next = attempts.after_failure(failure, overloaded, offered);
+            let wait_ms = match next { Next::Retry { wait_ms } => overload_wait.saturating_add(wait_ms), Next::Stop => overload_wait };
+            if wait_ms != 0 { let _ = wait(cancel, wait_ms).await; }
             // The signal is read only when the loop tries again.
-            if next == Next::Stop { break (outcome, true); }
-            return aborted(budget);
+            if next != Next::Stop { return Ok(Dispatch::Retry); }
         }
-        if next == Next::Stop { break (outcome, true); }
-    };
+    }
     let gemini = matches!(provider, CompatibleProvider::Gemini(_));
-    match outcome.settlement {
+    let reply = match outcome.settlement {
         Settlement::Normal => completed(outcome.last_accepted, budget, cancel),
         // requestGoogle calls fetchNative, which rejects when the signal aborts the request.
         Settlement::Cancelled(_) if gemini => Ok(HostReply::Failed { message: Text::from_str(THROWN_ABORT, budget)? }),
         Settlement::Cancelled(_) => aborted(budget),
         Settlement::ConsumerCancelled => Err(invalid("aux-delivery")),
+        Settlement::Failed(Failure::Provider { category: "type", detail: Some("cohere-request" | "chat-template" | "thrown"), message: Some(message), .. }) =>
+            Ok(HostReply::Failed { message: Text::from_units(&message, budget)? }),
+        Settlement::Failed(Failure::Provider { detail: Some("unsupported-reply"), .. }) if matches!(provider,
+            CompatibleProvider::TextTemplate(_) | CompatibleProvider::NovelAi(_) | CompatibleProvider::LegacyInstruct(_) | CompatibleProvider::Cohere(_)) =>
+            Ok(HostReply::Failed { message: Text::from_str("Invalid provider response", budget)? }),
         // A thrown fetch or stream read cannot advance to another fallback model.
-        Settlement::Failed(failure) if !returned => match failed(failure, http_error_prefix, budget)? {
+        Settlement::Failed(failure) if !allow_retry && !flags.no_retry => match failed(failure, http_error_prefix, budget)? {
             HostReply::Llm(Err(ProviderFailure { sdk_message: Some(message), .. })) => Ok(HostReply::Failed { message }),
             HostReply::Unsupported(reason) => Ok(HostReply::Failed { message: Text::from_str(&reason, budget)? }),
             reply => Ok(reply),
         },
         Settlement::Failed(failure) => failed(failure, http_error_prefix, budget),
-    }
+    }?;
+    Ok(Dispatch::Done(reply))
 }
 
 const THROWN_ABORT: &str = "This operation was aborted";
@@ -614,6 +791,9 @@ const THROWN_ABORT: &str = "This operation was aborted";
 // memory policies read it as a returned failure rather than a thrown HTTP error.
 fn failed(failure: Failure, http_error_prefix: &str, budget: &Budget) -> Result<HostReply, StageError> {
     let (category, status, message) = match failure {
+        Failure::Provider { category: "plugin", detail, message, .. } => return plugin_error(detail, message, budget),
+        Failure::Provider { category: "type", detail: Some("plugin-request" | "anthropic-request"), message: Some(message), .. } =>
+            return Ok(HostReply::Failed { message: Text::from_units(&message, budget)? }),
         Failure::Provider { category, detail, status, message: Some(message), prefix, .. } => {
             let category = match category { "http" => FailureCategory::Http, "network" => FailureCategory::Network,
                 "decode" => FailureCategory::Decode, _ => return Ok(HostReply::Unsupported(Cow::Borrowed(detail.unwrap_or(category)))) };
@@ -674,6 +854,10 @@ pub(crate) enum Response {
         thrown: bool,
         #[serde(rename = "failByServerError", skip_serializing_if = "Option::is_none")]
         server_error: Option<bool>,
+        #[serde(rename = "noRetry", skip_serializing_if = "std::ops::Not::not")]
+        no_retry: bool,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        model: Option<String>,
     },
 }
 
@@ -682,10 +866,10 @@ impl From<PreparationError> for Response {
 }
 
 impl Response {
-    pub(super) fn aborted() -> Self { Self::fail("Aborted".into(), false, None) }
+    pub(super) fn aborted() -> Self { Self::fail("Aborted".into(), false) }
 
-    fn fail(result: String, thrown: bool, server_error: Option<bool>) -> Self {
-        Self::Failure { kind: "fail", result, thrown, server_error }
+    fn fail(result: String, thrown: bool) -> Self {
+        Self::Failure { kind: "fail", result, thrown, server_error: None, no_retry: false, model: None }
     }
 
     fn refused(error: PreparationError) -> Self {
@@ -699,16 +883,20 @@ impl Response {
 
 #[derive(Default)]
 struct Registry {
-    running: HashMap<String, Cancellation>,
+    running: HashMap<String, (Cancellation, Option<Arc<HostPort>>)>,
     early: VecDeque<String>,
 }
 
 static REGISTRY: LazyLock<Mutex<Registry>> = LazyLock::new(Default::default);
 
-pub(super) struct Registration { id: String, pub(super) cancel: Cancellation }
+pub(super) struct Registration {
+    id: String,
+    pub(super) cancel: Cancellation,
+    pub(super) plugin_port: Option<Arc<HostPort>>,
+}
 
 impl Registration {
-    pub(super) fn start(id: &str) -> StoreResult<Self> {
+    pub(super) fn start(id: &str, needs_host: bool) -> StoreResult<Self> {
         let mut requests = REGISTRY.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         if id.is_empty() || id.len() > 128 || requests.running.contains_key(id) {
             return Err(StoreError::Validation { message: "native-generation:aux-request-id".into() });
@@ -718,20 +906,27 @@ impl Registration {
             requests.early.remove(index);
             cancel.cancel();
         }
-        requests.running.insert(id.into(), cancel.clone());
-        Ok(Self { id: id.into(), cancel })
+        let plugin_port = needs_host.then(Arc::default);
+        requests.running.insert(id.into(), (cancel.clone(), plugin_port.clone()));
+        Ok(Self { id: id.into(), cancel, plugin_port })
+    }
+
+    pub(super) fn port(id: &str) -> Option<Arc<HostPort>> {
+        let requests = REGISTRY.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        requests.running.get(id).and_then(|(_, port)| port.clone())
     }
 }
 
 impl Drop for Registration {
     fn drop(&mut self) {
         REGISTRY.lock().unwrap_or_else(std::sync::PoisonError::into_inner).running.remove(&self.id);
+        if let Some(port) = &self.plugin_port { port.close(); }
     }
 }
 
 pub(super) fn cancel(id: String) {
     let mut requests = REGISTRY.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    if let Some(cancel) = requests.running.get(&id) {
+    if let Some((cancel, _)) = requests.running.get(&id) {
         cancel.cancel();
     } else if !id.is_empty() && id.len() <= 128 {
         // IPC can deliver the cancel first. Bound the IDs left behind by cancels that arrived after completion.
@@ -755,11 +950,15 @@ fn screen_triggers(triggers: &[Value]) -> Result<(), PreparationError> {
 }
 
 pub(super) fn screen_request(snapshot: &PreparationSnapshot, db: &Value, budget: &Budget) -> Result<(), PreparationError> {
-    prepare::plugin_participation(db, snapshot.host.as_ref(), true, false)?;
+    if truth(&db["enableCustomFlags"]) { return Err(unsupported("customFlags")); }
+    screen_web(snapshot, db, budget)
+}
+
+fn screen_web(snapshot: &PreparationSnapshot, db: &Value, budget: &Budget) -> Result<(), PreparationError> {
+    prepare::plugin_participation(db, snapshot.host.as_ref(), false, false)?;
     if snapshot.host.as_ref().and_then(|host| host.plugins.as_ref()).is_some_and(|p| !p.mcp_ids.is_empty()) {
         return Err(unsupported("tools"));
     }
-    if truth(&db["enableCustomFlags"]) { return Err(unsupported("customFlags")); }
     if truth(&snapshot.preset["jsonSchemaEnabled"]) { return Err(unsupported("jsonSchema")); }
     screen_triggers(array(&snapshot.history.character["triggerscript"]))?;
     let source = profile::provider_record(db, false, &["modules", "moduleIntergration", "enabledModules"], budget).map_err(budget_refusal)?;
@@ -794,16 +993,15 @@ fn direct_plan(mode: &'static str, options: &Overrides, snapshot: &PreparationSn
         }
     };
     if options.block_plugins && id.starts_with("pluginmodel:::") {
-        return Err(Response::fail("Plugin calls are blocked by the caller.".into(), false, None));
+        return Err(Response::fail("Plugin calls are blocked by the caller.".into(), false));
     }
     // The page owns the provider permission check and can transfer a live stream back to the caller.
     if id == "custom" || id.starts_with("pluginmodel:::") { return Err(model_refusal(mode).into()); }
-    // The hosted Ollama sub-request builds messages without the flag-dependent reformatter.
-    if id == "ollama-hosted" && truth(&db["enableCustomFlags"]) { return Err(unsupported("customFlags").into()); }
     let attempt = resolve_attempt(mode, id, options, snapshot, db, host, user_agent)?;
     let http_error_prefix = host.and_then(HostCapture::http_error_prefix).unwrap_or(DEFAULT_HTTP_ERROR_PREFIX).into();
+    let body_intercepters = host.is_some_and(HostCapture::has_body_intercepters) && attempt.intercepts_body();
     Ok(AuxPlan { mode, direct: true, http_error_prefix, targets: vec![Target { explicit: None, attempt }],
-        blank_fallback: false, banned: Vec::new() })
+        blank_fallback: false, banned: Vec::new(), before_request: false, after_request: false, body_intercepters })
 }
 
 pub(super) struct Prepared {
@@ -815,6 +1013,10 @@ pub(super) struct Prepared {
 }
 
 impl Request {
+    pub(super) fn needs_host(&self) -> bool {
+        if self.options.direct { self.host.has_body_intercepters() } else { self.host.needs_aux_exchange() }
+    }
+
     fn read(&self, store: &PersistentStore, lease: &str) -> StoreResult<Option<PreparationSnapshot>> {
         let root = store.read_root(Some(lease))?.value;
         let selected = match &self.effective_preset_id {
@@ -859,12 +1061,17 @@ impl Request {
         let plan = if self.options.direct {
             direct_plan(mode, &self.options, &snapshot, &db, user_agent)?
         } else {
-            screen_request(&snapshot, &db, &budget)?;
+            screen_web(&snapshot, &db, &budget)?;
             // The WebView cancels on changes to its live ban list. Never start with a different stored list.
             if array(&db["banCharacterset"]).iter().map(Value::as_str).ne(self.options.ban_characterset.iter().map(|s| Some(s.as_str()))) {
                 return Err(unsupported("banCharacterset").into());
             }
-            resolve(mode, self.options, &snapshot, &db, snapshot.host.as_ref(), user_agent)?
+            let plan = resolve(mode, self.options, &snapshot, &db, snapshot.host.as_ref(), user_agent)?;
+            if truth(&db["enableCustomFlags"]) && plan.targets.iter().any(|target| !matches!(target.attempt,
+                Attempt::Compatible(CompatibleProvider::Plugin(_)) | Attempt::BlockedPlugin(_))) {
+                return Err(unsupported("customFlags").into());
+            }
+            plan
         };
         let mut messages = Vec::new();
         for raw in self.messages {
@@ -881,23 +1088,26 @@ impl Request {
 }
 
 impl Prepared {
-    pub(super) async fn execute(mut self, cancel: &Cancellation) -> Response {
+    pub(super) async fn execute(mut self, cancel: &Cancellation, plugin_port: Option<Arc<HostPort>>) -> Response {
         let context = AuxContext { limits: OwnerLimits::production().transport, budget: &self.budget, user_name: &self.user_name,
-            character_name: self.character_name.as_ref(), hypa_v3: false };
+            character_name: self.character_name.as_ref(), hypa_v3: false, plugin_port };
         let answer = run_targets(&mut self.plan, &self.request, context, cancel).await;
         if cancel.is_cancelled() { return Response::aborted(); }
         // No post-dispatch error can re-enter the WebView's request loop.
         match answer {
+            Ok(Answer { reply: HostReply::Llm(Ok(output)), .. }) if output.shape == OutputShape::Streamed =>
+                Response::fail("Unexpected response type".into(), false),
             Ok(Answer { reply: HostReply::Llm(Ok(output)), model, .. }) => Response::Success {
                 kind: "success", result: saved_text(&output.texts[0]), model },
-            Ok(Answer { reply: HostReply::Llm(Err(ProviderFailure { sdk_message: Some(message), .. })), server_error, .. }) =>
-                Response::fail(saved_text(&message), false, server_error),
-            Ok(Answer { reply: HostReply::Failed { message }, .. }) => Response::fail(saved_text(&message), true, None),
-            _ => Response::fail("Invalid auxiliary model response".into(), false, None),
+            Ok(Answer { reply: HostReply::Llm(Err(ProviderFailure { sdk_message: Some(message), .. })), model, flags }) =>
+                Response::Failure { kind: "fail", result: saved_text(&message), thrown: false, server_error: flags.server_error,
+                    no_retry: flags.no_retry, model },
+            Ok(Answer { reply: HostReply::Failed { message }, .. }) => Response::fail(saved_text(&message), true),
+            _ => Response::fail("Invalid auxiliary model response".into(), false),
         }
     }
 }
 
 #[cfg(test)]
 #[path = "aux_request_tests.rs"]
-mod tests;
+pub(super) mod tests;

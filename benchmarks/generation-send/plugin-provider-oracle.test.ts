@@ -5,15 +5,13 @@ import { language } from '../../src/lang'
 import { alertStore, selectedCharID } from '../../src/ts/stores.svelte'
 import { characterFormatUpdate } from '../../src/ts/characters'
 import { getModelInfo, LLMFormat } from '../../src/ts/model/modellist'
-import { executePluginV3, getV3PluginInstance, loadV3Plugins, type RisuaiAPIV3 } from '../../src/ts/plugins/apiV3/v3.svelte'
-import { capturePluginParticipation, type PluginV2ProviderArgument, type RisuPlugin } from '../../src/ts/plugins/plugins.svelte'
-import { localforageInstance } from '../../src/ts/plugins/localforage.testSupport'
+import { loadSyntheticPlugin, unloadSyntheticPlugin } from './pluginOracleSupport'
+import { capturePluginParticipation, type PluginV2ProviderArgument } from '../../src/ts/plugins/plugins.svelte'
 import { startNativePluginHost } from '../../src/ts/process/nativePluginHost'
 import { requestChatData } from '../../src/ts/process/request/request'
 import { applyConversationPresetBinding, deriveEffectivePresetMirrors, getDatabase, normalizeDatabaseDefaults,
     setDatabase } from '../../src/ts/storage/database.svelte'
 import type { NativeHostAnswerPart, NativeHostCall, NativeHostExchange } from '../../src/ts/storage/nativeGeneration'
-import { createLocalPluginPermissionStore, installPluginPermissionStore } from '../../src/ts/storage/nativePluginPermissions'
 import { getPersistentDataStore } from '../../src/ts/storage/persistentDataStoreFactory'
 import { deferred } from '../../src/ts/storage/saveCoordinator.testSupport'
 
@@ -29,10 +27,6 @@ vi.runAllTicks()
 vi.useRealTimers()
 
 const fixture = JSON.parse(readFileSync('tests/fixtures/native-generation/ollama-text.json', 'utf8'))
-const plugin: RisuPlugin = {
-    name: 'synthetic-provider-oracle', version: '3.0', enabled: true, script: '',
-    realArg: {}, arguments: {}, customLink: [], argMeta: {},
-}
 const name = 'synthetic'
 const model = 'pluginmodel:::' + name
 const prompt = [{ role: 'user' as const, content: 'Hello' }]
@@ -62,23 +56,12 @@ async function prepare({ custom = false, denied = false, bound = false, retries 
     deriveEffectivePresetMirrors(current)
     await applyConversationPresetBinding(current, current.characters[0].chats[0])
     expect(current.aiModel).toBe(preset.aiModel)
-
-    const permissions = createLocalPluginPermissionStore(() => localforageInstance(new Map()) as unknown as LocalForage)
-    const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(plugin.script))
-    const hash = Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('')
-    for (const permission of denied ? ['replacer'] : ['provider', 'replacer']) {
-        await permissions.grant(hash, permission)
-        await permissions.recordGrant(plugin.name, permission, Date.now())
-    }
-    installPluginPermissionStore(permissions)
-    await executePluginV3(plugin)
-    return Reflect.get(getV3PluginInstance(plugin.name)!.host, 'apiFactory') as RisuaiAPIV3
+    return loadSyntheticPlugin(denied)
 }
 
 afterEach(async () => {
     boundary.native = false
-    await loadV3Plugins([])
-    installPluginPermissionStore(null)
+    await unloadSyntheticPlugin()
 })
 
 const request = () => requestChatData({ formated: structuredClone(prompt), bias: {}, tools: [] }, 'model')

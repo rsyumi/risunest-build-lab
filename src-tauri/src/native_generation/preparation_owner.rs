@@ -312,13 +312,16 @@ impl Completion {
 }
 
 async fn aux_call(request: &risunest_ir::stage::SubRequest, config: &mut AuxConfig, transport: TransportLimits,
-    operation: &Operation, stop: Option<&Cancellation>, hypa_v3: bool) -> Result<HostReply, OwnerError> {
+    operation: &Operation, stop: Option<&Cancellation>, hypa_v3: bool, plugin_port: Option<&HostPort>) -> Result<HostReply, OwnerError> {
+    let port_bytes = if plugin_port.is_some() { http::arc_bytes::<HostPort>()? } else { 0 };
     let controls = http::arc_bytes::<AtomicBool>()?.checked_add(http::arc_bytes::<AtomicU8>()?)
         .and_then(|bytes| bytes.checked_add(http::arc_bytes::<tokio::sync::Notify>().ok()?))
+        .and_then(|bytes| bytes.checked_add(port_bytes))
         .and_then(|bytes| bytes.checked_add(size_of::<AuxContext<'_>>())).ok_or_else(http::limit)?;
     let _io_charge = operation.budget().reserve_owned(controls)?;
     let io = Cancellation::new();
-    let context = AuxContext { limits: transport, budget: operation.budget(), user_name: &config.user_name, character_name: None, hypa_v3 };
+    let context = AuxContext { limits: transport, budget: operation.budget(), user_name: &config.user_name, character_name: None,
+        hypa_v3, plugin_port: plugin_port.map(HostPort::preparing) };
     let pending = aux_request::run(&mut config.plan, request, context, &io);
     tokio::pin!(pending);
     let (mut hard, mut soft) = (false, false);
@@ -539,7 +542,7 @@ async fn drive(mut work: Work, mut resources: Resources) -> Completion {
                         }
                     }
                     HostRequest::Embed(request) if core.waiting_on_local_embedding() && context.is_some() => {
-                        // Hanurai, HypaV2 and a trigger search finish their reached inference after a user Stop, while
+                        // Hanurai, legacy Hypa, HypaV2 and trigger searches finish inference after a user Stop, while
                         // HypaV3 can interrupt this dependency. A trigger search's call asks a page that stops on Stop to
                         // finish it. Renderer loss and hard cancellation still close the port.
                         let stop = resources.stop.as_ref().filter(|_| core.waiting_on_hypa_v3_embedding());
@@ -564,15 +567,17 @@ async fn drive(mut work: Work, mut resources: Resources) -> Completion {
                     }
                     HostRequest::Llm(request) if resources.host.is_none() && resources.memory.is_some()
                         || resources.host.is_some() && core.waiting_on_summary() && context.is_some() => {
-                        if let Some((snapshot, names)) = context.as_ref() {
+                        let summary_port = if let Some((snapshot, names)) = context.as_ref() {
                             if let Err(error) = resources.capture_summary(snapshot, names) {
                                 return Completion::failed(error, FailureState::Core(core), resources);
                             }
-                        }
+                            // A summary enabled after reservation must not wait on a main-only pump.
+                            resources.plugin_port.as_deref().filter(|_| snapshot.host.as_ref().is_some_and(|host| host.page_calls || host.has_edit_process()))
+                        } else { None };
                         let hypa_v3 = core.waiting_on_hypa_v3_summary();
                         let stop = resources.stop.as_ref().filter(|_| hypa_v3 || resources.host.is_none());
                         let reply = aux_call(&request, resources.memory.as_mut().unwrap(), resources.transport,
-                            &resources.operation, stop, hypa_v3).await;
+                            &resources.operation, stop, hypa_v3, summary_port).await;
                         match reply {
                             Ok(reply) => work = Work::Resume { core, reply },
                             Err(error) => return Completion::failed(error, FailureState::Core(core), resources),
@@ -582,7 +587,7 @@ async fn drive(mut work: Work, mut resources: Resources) -> Completion {
                         let (snapshot, names) = context.as_ref().unwrap();
                         // Start triggers pass no abort signal. A user Stop keeps their writes, a hard stop cancels the call.
                         let result = match resources.trigger_config(snapshot, names, &request) {
-                            Ok(mut config) => aux_call(&request, &mut config, resources.transport, &resources.operation, None, false).await,
+                            Ok(mut config) => aux_call(&request, &mut config, resources.transport, &resources.operation, None, false, None).await,
                             Err(error) => Err(error.into()),
                         };
                         match result {
