@@ -1047,14 +1047,24 @@ async fn direct_openai_multiple_choices_store_the_typescript_response_variants()
             .map(|(index, content)| json!({"index":index,"message":{"role":"assistant","content":content},"finish_reason":"stop"})).collect();
         let server = serve(vec![Reply::Respond { status: "200 OK", body: json!({"choices":choices}).to_string().into_bytes() }]).await;
         let mut harness = setup_database(buffered_oracle_database(first, result, &server.origin));
-        // The WebView's capture, which a send with stored output scripts carries.
-        harness.intent.host = Some(output_host(false));
+        let hooks = result["hooks"].as_array();
+        if hooks.is_some() { harness = plugin_editoutput::sampled(harness, 1, 0); }
+        else { harness.intent.host = Some(output_host(false)); }
         let spoken = Arc::new(Mutex::new(Vec::new()));
         let sink = spoken.clone();
         harness.host = harness.host.clone().with_speech(Arc::new(move |text: String, streamed: bool| sink.lock().unwrap().push((text, streamed))));
         let mut ready = harness.ready().await;
         ready.set_openai_direct_test_url(format!("{}/v1/chat/completions", server.origin));
-        let execution = finish(harness.execute(ready)).await;
+        let execution = if let Some(hooks) = hooks {
+            assert_eq!(hooks.len(), choices.len());
+            let execution = plugin_editoutput::replay_multigen(&harness, ready, hooks).await;
+            let speech: Vec<_> = spoken.lock().unwrap().iter().map(|(text, streamed)| {
+                assert!(!streamed);
+                text.clone()
+            }).collect();
+            assert_eq!(json!(speech), result["speech"], "{id}");
+            execution
+        } else { finish(harness.execute(ready)).await };
         assert_eq!(phase(&execution), Phase::Completed, "{id}: {execution:?}");
         let requests = server.requests();
         assert_eq!(requests.len(), 1, "{id}");
@@ -5054,6 +5064,56 @@ async fn response_rechecks_follow_up_settings_changed_after_dispatch() {
             assert_eq!(evidence.status.follow_up, follow_up);
         }
         assert_eq!(server.requests().len(), 1, "{path:?}");
+    }
+}
+
+#[tokio::test]
+async fn multiline_rechecks_lua_edits_after_dispatch() {
+    super::commands::host_init("Mozilla/5.0 (Synthetic) RisuNest-command-test").unwrap();
+    // A change to genTime affects the next request. The held one still returns a multiline reply.
+    let listener = r#"listenEdit("editOutput", function(id, value) return value end)"#;
+    let trigger = "function onOutput(id) setChatVar(id, 'seen', 'yes') end";
+    for (code, empty) in [(listener, false), (listener, true), (trigger, false)] {
+        let release = Arc::new(Notify::new());
+        let choices = if empty { json!([]) } else { json!([
+            {"index":0,"message":{"role":"assistant","content":"  Paid first.  "}},
+            {"index":1,"message":{"role":"assistant","content":"Second."}}
+        ]) };
+        let response = Reply::Respond { status: "200 OK", body: json!({"choices":choices}).to_string().into_bytes() };
+        let server = serve(vec![gated(&release, response)]).await;
+        let mut harness = output_harness(&server.origin, &json!({
+            "root":{"genTime":2,"openAIKey":"synthetic-key"},"preset":{"aiModel":"gpt-5.5"}
+        }));
+        let mut ready = harness.ready().await;
+        ready.set_openai_direct_test_url(format!("{}/v1/chat/completions", server.origin));
+        let ticket = ready.ticket().clone();
+        let task = harness.execute(ready);
+        server.seen().await;
+        let triggers = json!([{"comment":"","type":"manual","conditions":[],"effect":[{"type":"triggerlua","code":code}]}]);
+        harness.commit(WorkingSetCommit { unit_mutations: Some(vec![
+            lww::UnitMutation::Set { key: UnitKey::new(&["character", "character", "triggerscript"]).unwrap(), value: triggers },
+            lww::UnitMutation::Set { key: UnitKey::new(&["root", "genTime"]).unwrap(), value: json!(1) },
+        ]), ..Default::default() });
+        release.notify_one();
+        let execution = finish(task).await;
+        let requests = server.requests();
+        assert_eq!(requests.len(), 1);
+        assert_eq!(serde_json::from_slice::<Value>(&requests[0].body).unwrap()["n"], 2);
+        let rows = harness.messages();
+        if empty {
+            assert_eq!((phase(&execution), harness.evidence(&ticket).output), (Phase::Completed, OutputState::EmptyChoices));
+            assert_eq!(rows.len(), harness.message_count);
+        } else if code == listener {
+            assert_eq!(rows.get(harness.message_count).map(|row| &row["data"]), Some(&json!("Paid first.")));
+            assert_eq!(rows.len(), harness.message_count + 1);
+            assert_eq!(rows[harness.message_count]["role"], "char");
+            assert!(rows[harness.message_count].get("responseVariants").is_none());
+            assert_eq!(phase(&execution), Phase::Failed);
+            assert_eq!(harness.evidence(&ticket).failure, failure("unsupported-output", Some("lua-output"), Some("output")));
+        } else {
+            assert_eq!(phase(&execution), Phase::Completed, "{execution:?}");
+            assert_eq!(harness.conversation()["scriptstate"]["$seen"], "yes");
+        }
     }
 }
 

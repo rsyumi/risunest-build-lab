@@ -91,7 +91,7 @@ export type NativeHostCall = { preparing?: true } & (
     | { kind: 'replacerBeforeRequest'; mode: string; messages: OpenAIChat[] }
     | { kind: 'replacerAfterRequest'; mode: string; text: string }
     | { kind: 'embed'; model: LocalModel; texts: string[]; finishOnStop?: true }
-    | { kind: 'script'; mode: 'editprocess' | 'editoutput' | 'editinput'; text: string }
+    | { kind: 'script'; mode: 'editprocess' | 'editoutput' | 'editinput'; text: string; processedChoice?: string }
     | { kind: 'bodyIntercepter'; label: string; body: unknown }
     | { kind: 'toolRoundIntercepter'; label: string; body: unknown }
     | { kind: 'inlayImage' | 'inlayCaption'; key: string }

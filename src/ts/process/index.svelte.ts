@@ -1157,7 +1157,7 @@ export async function sendChat(arg: SendChatArgs = {}, inheritedReservation?: Ge
                             if (!joined.signal?.aborted && current()) lifecycle.responseCompleted = true
                         } finally { joined.release() }
                     },
-                    speakFailedOutput: speech => speak(speech, false),
+                    speakBufferedOutput: speech => speak(speech, false),
                 })
                 if ('refused' in result) {
                     // The refusal came before any native effect, so this send takes the TS route as if it never tried.

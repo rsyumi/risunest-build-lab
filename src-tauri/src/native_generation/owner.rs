@@ -680,9 +680,9 @@ impl ReadyOllama {
         snapshot: super::inputs::PreparationSnapshot, variables: super::preparation_effects::PreparedVariablePlan) -> Self {
         let streaming = config.is_streaming();
         let after_request = snapshot.host.as_ref().is_some_and(|host| host.has_after_request(streaming));
-        let edit_output = snapshot.host.as_ref().is_some_and(|host| host.has_edit_output());
         let body_intercepters = snapshot.host.as_ref().is_some_and(|host| host.has_body_intercepters());
         let response = owner_response::Response::new(snapshot, status.message_id.clone());
+        let edit_output = response.has_edit_output();
         Self { variables, owner, lifecycle, prepared, config, status, response, after_request, preparation_retention: None, host_port: None,
             edit_output, body_intercepters, tools: None }
     }
@@ -1011,6 +1011,26 @@ fn offer_segment(store: &mut PersistentStore, owner: &Owner, checkpoint: &Checkp
     })
 }
 
+// The first choice must be durable before the next host call. Resolve a lost acknowledgement by
+// its exact receipt without replaying the write. Neither outcome decides terminal delivery.
+fn offer_first_choice(access: &dyn OwnerStore, owner: &Owner, info: &OutputInfo, role: ir::chat::MessageRole, text: &str)
+    -> Result<OutputReceipt, Refusal> {
+    let checkpoint = Checkpoint { sequence: 1, text: text.to_owned() };
+    let rows = CheckpointRows::FirstChoice { role };
+    let hash = rows.hash(text);
+    let offered = run_segment(access, |store| offer_segment(store, owner, &checkpoint, &hash,
+        &PreparedVariablePlan::default(), info, false, rows));
+    match offered {
+        Ok(Offered::Committed(receipt)) => Ok(receipt),
+        Ok(Offered::Uncommitted { closed: true }) => Err(Refusal::Cancelled),
+        Ok(Offered::Uncommitted { closed: false }) => Err(Refusal::Failed(descriptor("consumer", None, Some("offer")))),
+        Ok(Offered::Unresolved) | Err(_) => match run_segment(access, |store| store.generation_resolve_output(owner, checkpoint.sequence, &hash)) {
+            Ok(OutputResolution::Committed(receipt)) => Ok(receipt),
+            _ => Err(Refusal::Failed(descriptor("consumer", Some("delivery-unknown"), Some("offer")))),
+        },
+    }
+}
+
 // The store segment handle lives here, not in the offer future, so a dropped offer is still joined.
 struct CheckpointSink {
     access: Arc<dyn OwnerStore>,
@@ -1022,6 +1042,10 @@ struct CheckpointSink {
     stream: Option<StreamingOutput>,
     max_output_bytes: usize,
     state: OfferState,
+    // The first choice can survive cancellation of the response worker. It cannot complete the send.
+    first_choice: Option<Arc<OnceLock<OutputReceipt>>>,
+    live: Arc<()>,
+    worker_done: Option<tokio::sync::oneshot::Receiver<()>>,
     follow_up: Option<FollowUp>,
     resend_chat: bool,
     refusal: Option<Diagnostic>,
@@ -1046,8 +1070,6 @@ struct StreamingOutput {
     ready_at: tokio::time::Instant,
     // When it is processed without one. A send with `editoutput` handlers processes partial text only on demand.
     idle_at: Option<tokio::time::Instant>,
-    live: Arc<()>,
-    worker_done: Option<tokio::sync::oneshot::Receiver<()>>,
 }
 
 async fn checkpoint_stream(access: Arc<dyn OwnerStore>, owner: Owner, lifecycle_id: String,
@@ -1100,18 +1122,18 @@ impl CheckpointSink {
         -> Result<T, Refusal> {
         let fault = || Refusal::Failed(descriptor("stage", Some("response-worker"), Some("output")));
         let (sender, result) = tokio::sync::oneshot::channel();
-        let stream_guard = self.stream.as_mut().map(|stream| {
+        let worker_guard = (self.stream.is_some() || self.first_choice.is_some()).then(|| {
             let (done, wait) = tokio::sync::oneshot::channel::<()>();
-            stream.worker_done = Some(wait);
-            // A dropped driver keeps its slot until the streamed worker releases this witness.
-            (stream.live.clone(), done)
+            self.worker_done = Some(wait);
+            // A dropped driver keeps its slot until the worker can no longer publish or checkpoint.
+            (self.live.clone(), done)
         });
         let runtime = tokio::runtime::Handle::current();
         std::thread::Builder::new().name("risunest-response".into()).stack_size(8 * 1024 * 1024)
             .spawn(move || {
                 let _entered = runtime.enter();
                 let _ = sender.send(work());
-                drop(stream_guard);
+                drop(worker_guard);
             }).map_err(|_| fault())?;
         result.await.map_err(|_| fault())?
     }
@@ -1190,7 +1212,10 @@ impl CheckpointSink {
     async fn run_igp(&mut self) -> Result<(), Refusal> {
         if self.follow_up.is_some() || self.cancel.is_cancelled() { return Ok(()); }
         let Some(response) = self.igp.take() else { return Ok(()) };
-        let OfferState::Committed { sequence: 1, output_hash, failure: None, .. } = &self.state else { return Ok(()) };
+        let OfferState::Committed { receipt, output_hash, failure: None, .. } = &self.state else { return Ok(()) };
+        let receipt = receipt.clone();
+        let sequence = receipt.source_sequence.checked_add(1)
+            .ok_or_else(|| Refusal::Failed(descriptor("limit", Some("checkpoint-sequence"), Some("igp"))))?;
         // The initiating page speaks and runs chatOutput before IGP, outside any storage segment.
         if let Some(port) = self.host_port.as_ref().filter(|_| response.answers_page_calls()) {
             let call = response.igp_primary_call(output_hash, &self.budget)?;
@@ -1211,7 +1236,10 @@ impl CheckpointSink {
             let Some(serde_json::Value::String(primary)) = primary else {
                 return Err(Refusal::Failed(descriptor("store", Some("missing-output"), Some("igp"))));
             };
-            let claimed = run_segment(&*access, |store| store.generation_claim_igp(&owner, &primary))
+            if risunest_sync_wire::hash(primary.as_bytes()) != receipt.output_hash {
+                return Err(Refusal::Failed(descriptor("store", Some("output-evidence-unavailable"), Some("igp"))));
+            }
+            let claimed = run_segment(&*access, |store| store.generation_claim_igp(&owner, &receipt))
                 .map_err(|_| Refusal::Failed(descriptor("store", Some("igp-claim"), Some("igp"))))?;
             Ok(claimed.then_some((request, primary)))
         }).await?;
@@ -1221,13 +1249,13 @@ impl CheckpointSink {
             return Err(Refusal::Failed(descriptor("limit", Some("output-bytes"), Some("igp"))));
         }
         primary.push_str(&suffix);
-        let checkpoint = Checkpoint { sequence: 2, text: primary };
+        let checkpoint = Checkpoint { sequence, text: primary };
         let output_hash = risunest_sync_wire::hash(checkpoint.text.as_bytes());
         let (owner, hash, cancel) = (self.owner.clone(), output_hash.clone(), self.cancel.clone());
         let handle = segment(&self.access, move |store| {
             if cancel.is_cancelled() { return Ok(Offered::Uncommitted { closed: true }); }
             // Update the same message, retaining its metadata, without repeating output effects or tool records.
-            let written = store.generation_checkpoint_with(&owner, &checkpoint, None);
+            let written = store.generation_append_igp(&owner, &checkpoint);
             let closed = matches!(&written, Err(error) if is_code(error, "execution-closed"));
             Ok(match store.generation_resolve_output(&owner, checkpoint.sequence, &hash)? {
                 OutputResolution::Committed(receipt) => Offered::Committed(receipt),
@@ -1235,7 +1263,7 @@ impl CheckpointSink {
                 OutputResolution::Unresolved => Offered::Unresolved,
             })
         });
-        let original = std::mem::replace(&mut self.state, OfferState::Pending(PendingOffer { sequence: 2, output_hash, failure: None, handle }));
+        let original = std::mem::replace(&mut self.state, OfferState::Pending(PendingOffer { sequence, output_hash, failure: None, handle }));
         self.join().await;
         if matches!(self.state, OfferState::Uncommitted) {
             self.state = original;
@@ -1248,7 +1276,7 @@ impl CheckpointSink {
 
     // Joins a segment left by a dropped offer, then retries an unknown outcome once by exact resolution.
     async fn join(&mut self) {
-        if let Some(done) = self.stream.as_mut().and_then(|stream| stream.worker_done.take()) {
+        if let Some(done) = self.worker_done.take() {
             let _ = done.await;
         }
         if matches!(self.state, OfferState::Pending(_)) { self.resolve_pending().await; }
@@ -1334,8 +1362,12 @@ impl OutputSink for CheckpointSink {
             stream.latest.newest()
         });
         let (access, owner, port) = (self.access.clone(), self.owner.clone(), self.host_port.clone());
+        let later_hooks = multiline_role.is_some() && response.has_edit_output()
+            && snapshot.value.array().is_some_and(|choices| choices.len() > 1);
+        self.first_choice = later_hooks.then(|| Arc::new(OnceLock::new()));
+        let choice = self.first_choice.as_ref().map(|first| (first.clone(), self.info.clone()));
         let storage = self.response_worker(move || {
-            let (current, time) = response_context(run_segment(&*access, move |store| store.generation_owned_response_snapshot(&owner)))?;
+            let (current, time) = response_context(run_segment(&*access, |store| store.generation_owned_response_snapshot(&owner)))?;
             if let Some(previous) = stream_previous {
                 let mut shown = None;
                 let storage = response.apply_stream(current, time, &snapshot.value, previous.as_deref().unwrap_or_default(), &budget, maximum,
@@ -1343,7 +1375,13 @@ impl OutputSink for CheckpointSink {
                 return Ok((storage, shown));
             }
             if let Some(role) = multiline_role {
-                return Ok((response.apply_multiline(current, time, role, &snapshot.value, &budget, &cancel, maximum, port.as_deref()), None));
+                let checkpoint = |text: &str| {
+                    let (first, info) = choice.as_ref().expect("only a later editoutput hook checkpoints");
+                    let receipt = offer_first_choice(&*access, &owner, info, role, text)?;
+                    first.set(receipt).expect("first choice offered once");
+                    Ok(())
+                };
+                return Ok((response.apply_multiline(current, time, role, &snapshot.value, &budget, &cancel, maximum, port.as_deref(), checkpoint), None));
             }
             Ok((match replacement {
                 AfterRequest::Unchanged => response.apply(current, time, escaped.as_ref().unwrap_or(&snapshot.value), &budget, &cancel, maximum, port.as_deref()),
@@ -1372,9 +1410,14 @@ impl OutputSink for CheckpointSink {
         }
         #[cfg(all(test, target_os = "windows"))]
         crate::ollama_ui_verification::adapters::observe(crate::ollama_ui_verification::controller::Kind::StoragePolicyApplied);
-        let rows = if storage.text.is_some() {
-            CheckpointRows::Reply { role: multiline_role.unwrap_or(ir::chat::MessageRole::Char), variants: storage.variants }
-        } else { CheckpointRows::EmptyChoices };
+        let role = multiline_role.unwrap_or(ir::chat::MessageRole::Char);
+        let (sequence, rows) = if let Some(first) = self.first_choice.as_ref().and_then(|choice| choice.get()) {
+            (2, CheckpointRows::FinalChoices { first: first.clone(), role, variants: storage.variants })
+        } else if storage.text.is_some() {
+            (sequence, CheckpointRows::Reply { role, variants: storage.variants })
+        } else {
+            (sequence, CheckpointRows::EmptyChoices)
+        };
         let checkpoint = Checkpoint { sequence, text: storage.text.unwrap_or_default() };
         let output_hash = rows.hash(&checkpoint.text);
         let effects = storage.effects;
@@ -1809,7 +1852,6 @@ async fn drive(ready: ReadyOllama, access: Arc<dyn OwnerStore>, limits: OwnerLim
     let begin_stream = |latest: Arc<LiveOutput>, checkpoint: bool| {
         let stream = StreamingOutput {
             lifecycle_id: lifecycle.id.clone(), latest, preview: None, ready_at: tokio::time::Instant::now(), idle_at: (!edit_output).then(tokio::time::Instant::now),
-            live: lifecycle.live.as_ref().expect("streaming runs on a live owner").clone(), worker_done: None,
         };
         // Closing the live output also ends the checkpoint task when the driver is dropped.
         if checkpoint {
@@ -1821,7 +1863,8 @@ async fn drive(ready: ReadyOllama, access: Arc<dyn OwnerStore>, limits: OwnerLim
     let stream = live_output.map(|output| begin_stream(output, true));
     let mut sink = CheckpointSink { access: Arc::clone(&access), owner: owner.clone(), budget,
         cancel: lifecycle.cancel.clone(), response: Some(Arc::new(response)), igp: None, stream, max_output_bytes: limits.transport.max_output_bytes,
-        state: OfferState::Idle, follow_up: None, resend_chat: false, refusal: None, after_request,
+        state: OfferState::Idle, first_choice: None, live: lifecycle.live.as_ref().expect("live owner").clone(), worker_done: None,
+        follow_up: None, resend_chat: false, refusal: None, after_request,
         host_port: host_port.clone(), transport: limits.transport, info, dispatched,
         emotions: Vec::new(), failure_message: None, tool_calls: tool_session.as_ref().map(|_| records.clone()) };
     let outcome = match config {
@@ -2022,11 +2065,14 @@ async fn drive(ready: ReadyOllama, access: Arc<dyn OwnerStore>, limits: OwnerLim
             execution.result = Err(invalid("output-unresolved"));
             return execution;
         }
-        OfferState::Idle | OfferState::Uncommitted | OfferState::Pending(_) => match sink.refusal.take() {
-            _ if interrupted => cancelled,
-            Some(diagnostic) => fail(diagnostic),
-            None => fail(transport_failed(&outcome.settlement)),
-        },
+        OfferState::Idle | OfferState::Uncommitted | OfferState::Pending(_) => {
+            execution.output = sink.first_choice.as_ref().and_then(|choice| choice.get()).cloned();
+            match sink.refusal.take() {
+                _ if interrupted => cancelled,
+                Some(diagnostic) => fail(diagnostic),
+                None => fail(transport_failed(&outcome.settlement)),
+            }
+        }
     };
     execution.diagnostic = diagnostic;
     drop(sink);

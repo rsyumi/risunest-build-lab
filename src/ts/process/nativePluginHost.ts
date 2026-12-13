@@ -10,7 +10,8 @@ import type { GeneratingConversation } from '../storage/persistentDataStore'
 import { openGenerationRequestPhase } from './generationRequestPhase'
 import { bodyIntercepterStore, loadedStore } from '../stores.svelte'
 import {
-    isUnknownNativeGenerationTicket, nativeGenerationCancel, nativeGenerationHostExchange, NATIVE_GENERATION_STATUS_WAIT_CAP_MS,
+    isUnknownNativeGenerationTicket, nativeGenerationCancel, nativeGenerationHostExchange, nativeGenerationProof,
+    NATIVE_GENERATION_STATUS_WAIT_CAP_MS,
     retryNativeGenerationRead, type NativeGenerationDecimal, type NativeGenerationTicket,
     type NativeHostAnswerPart, type NativeHostCall, type NativeHostExchange, type NativeGenerationPreview, type NativePluginParticipation,
 } from '../storage/nativeGeneration'
@@ -465,6 +466,8 @@ interface NativePluginHostOptions {
     /** Settles once the page has adopted the preparation commit. */
     requestPhase?: Promise<void>
     bufferedProviders?: true
+    /** Adopt the preceding buffered choice and return a live ownership check for the next handler. */
+    beforeNextChoice?(text: string, signal: AbortSignal): Promise<() => boolean>
     /** Stops the host during or before a call native does not mark `finishOnStop`. */
     callStop?: AbortSignal
     /** A pending input call may outlive the selection that started it. */
@@ -606,7 +609,15 @@ async function pumpHost(send: HostSend, controller: AbortController, preparation
                     holdingProvider = false
                     holding = undefined
                     continue
-                } else json = await waitWhileLive(runPluginCall(reply.call, signal, options), signal, hook?.assertTarget)
+                } else {
+                    const { call } = reply
+                    if (call.kind === 'script' && call.mode === 'editoutput' && call.processedChoice !== undefined && options.beforeNextChoice) {
+                        const ownsOutput = await waitWhileLive(options.beforeNextChoice(call.processedChoice, signal), signal)
+                        signal.throwIfAborted()
+                        if (!ownsOutput()) return
+                    }
+                    json = await waitWhileLive(runPluginCall(call, signal, options), signal, hook?.assertTarget)
+                }
             } finally {
                 stops?.removeEventListener('abort', stopHost)
                 if (closeRequestPhase) await closeRequestPhase()
@@ -641,7 +652,26 @@ export async function handoffNativePluginHost(ticket: NativeGenerationTicket, si
             await waitWhileLive(new Promise(resolve => setTimeout(resolve, 50)), signal)
         }
         if (signal.aborted) return
-        try { await startNativePluginHost(ticket, signal).finished }
+        // The new document may have loaded before the first reply was committed. Only the initiating Send owns speech.
+        let ownsOutput: (() => boolean) | undefined
+        try {
+            await startNativePluginHost(ticket, signal, {
+                async beforeNextChoice(_, live) {
+                    if (ownsOutput) return ownsOutput
+                    const { getPersistentDataRuntime } = await import('../storage/persistentDataRuntime.svelte')
+                    const runtime = getPersistentDataRuntime()
+                    ownsOutput = () => runtime.getNativeGenerationGuards().some(entry =>
+                        entry.ticket.epoch === ticket.epoch && entry.ticket.sequence === ticket.sequence
+                        && entry.state === 'holding' && !entry.cancelled)
+                    const checkpoint = await retryNativeGenerationRead(() => nativeGenerationProof(ticket), live)
+                    live.throwIfAborted()
+                    if (!ownsOutput()) return ownsOutput
+                    if (checkpoint.at !== 'issued' || checkpoint.outputMessageId === null) throw new Error('Missing native generation checkpoint')
+                    await runtime.adoptNativeGenerationCommit(checkpoint)
+                    return ownsOutput
+                },
+            }).finished
+        }
         catch (error) {
             if (!signal.aborted) await nativeGenerationCancel(ticket, 'authority')
             throw error

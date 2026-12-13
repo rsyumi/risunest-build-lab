@@ -578,13 +578,15 @@ pub(crate) struct OutputReceipt {
 
 pub(crate) enum CheckpointRows {
     Reply { role: MessageRole, variants: Vec<String> },
+    FirstChoice { role: MessageRole },
+    FinalChoices { first: OutputReceipt, role: MessageRole, variants: Vec<String> },
     EmptyChoices,
 }
 
 impl CheckpointRows {
     pub(crate) fn hash(&self, text: &str) -> String {
         match self {
-            Self::Reply { .. } => risunest_sync_wire::hash(text.as_bytes()),
+            Self::Reply { .. } | Self::FirstChoice { .. } | Self::FinalChoices { .. } => risunest_sync_wire::hash(text.as_bytes()),
             Self::EmptyChoices => empty_choices_hash(),
         }
     }
@@ -705,6 +707,9 @@ struct Record {
     fence: Fence,
     initial_count: i64,
     checkpoint: u64,
+    // A staged buffered reply becomes complete at FinalChoices, before any IGP append.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    staged_choices: bool,
     output_hash: Option<String>,
     committed_revision: Option<i64>,
     // A rowless decision can still be waiting for the owner to submit its retained records.
@@ -821,6 +826,14 @@ fn descriptor_token(value: &str) -> bool {
         && value.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
 }
 
+// Some admission codes qualify the failing operation, for example lua-host:similarity.
+fn descriptor_detail(value: &str) -> bool {
+    match value.split_once(':') {
+        Some((kind, name)) => value.len() <= MAX_DESCRIPTOR_BYTES && descriptor_token(kind) && descriptor_token(name),
+        None => descriptor_token(value),
+    }
+}
+
 fn rowless_tools(record: &Record) -> bool {
     record.checkpoint == 0 && record.execution.as_ref().is_some_and(|execution| execution.dispatch_id.is_some()
         && matches!(execution.terminal, Some(TerminalDecision::Cancelled { .. } | TerminalDecision::Failed { .. })))
@@ -832,7 +845,7 @@ fn valid_decision(decision: &TerminalDecision) -> bool {
             && follow_up.is_none_or(|FollowUp::Continue { used_continue_tokens, .. }| used_continue_tokens <= send_mode::MAX_CONTINUE_TOKENS),
         TerminalDecision::Cancelled { .. } => true,
         TerminalDecision::Failed { failure } => descriptor_token(&failure.category)
-            && failure.detail.as_deref().is_none_or(descriptor_token) && failure.stage.as_deref().is_none_or(descriptor_token)
+            && failure.detail.as_deref().is_none_or(descriptor_detail) && failure.stage.as_deref().is_none_or(descriptor_token)
             && failure.http_status.is_none_or(|code| (100..=599).contains(&code)),
     }
 }
@@ -1251,6 +1264,13 @@ fn continues(record: &Record) -> bool {
 
 // A continuation claims the last row of the history the send prepared, including any start edits.
 fn output_index(record: &Record) -> i64 { history_count_before_output(record) - i64::from(continues(record)) }
+
+fn primary_sequence(record: &Record) -> u64 { if record.staged_choices { 2 } else { 1 } }
+
+fn may_complete(record: &Record, sequence: u64) -> bool {
+    !record.staged_choices || sequence == 2
+        || (sequence == 3 && record.execution.as_ref().is_some_and(|run| run.igp_claimed))
+}
 
 fn same_generation_target(left: &Target, right: &Target) -> bool {
     left.character_id == right.character_id && left.conversation_id == right.conversation_id
@@ -1986,7 +2006,7 @@ impl PersistentStore {
         let ticket = Ticket { epoch: journal.epoch.clone(), sequence: journal.high_water.into() };
         journal.records.insert(journal.high_water, Record {
             target, phase: Phase::Reserved, session: None, owner: None, message_id: uuid::Uuid::new_v4().to_string(),
-            message_time: now, initial_count: fence.count, fence, checkpoint: 0, output_hash: None,
+            message_time: now, initial_count: fence.count, fence, checkpoint: 0, staged_choices: false, output_hash: None,
             committed_revision: None, tool_write: None, attempt: None, preparation, execution: None, preparing: None,
         });
         journal.prune();
@@ -2374,8 +2394,11 @@ impl PersistentStore {
                     return Err(invalid("stale-target"));
                 }
             }
-            let history = if record.checkpoint == 1 && record.execution.as_ref().and_then(|run| run.output_receipt.as_ref())
-                .is_some_and(|receipt| !receipt.empty_choices()) { HistoryRead::AfterReply(record) } else { HistoryRead::recorded(record) };
+            let history = if record.checkpoint == primary_sequence(record)
+                && record.execution.as_ref().and_then(|run| run.output_receipt.as_ref())
+                    .is_some_and(|receipt| receipt.source_sequence == record.checkpoint && !receipt.empty_choices()) {
+                HistoryRead::AfterReply(record)
+            } else { HistoryRead::recorded(record) };
             let (mut snapshot, fence) = self.generation_preparation_with_fence(&intent, &lease, history,
                 MAX_HISTORY_MESSAGES, MAX_HISTORY_BYTES)?;
             // The route was reserved with the checks for this delivery mode. Later setting edits apply to the next send.
@@ -2749,8 +2772,8 @@ impl PersistentStore {
         Ok(self.generation_owned_response_snapshot(owner)?.map(|(snapshot, _)| snapshot))
     }
 
-    // An auxiliary request is never replayed. Its claim requires the exact first output and a still-owned target.
-    pub(crate) fn generation_claim_igp(&mut self, owner: &Owner, primary: &str) -> StoreResult<bool> {
+    // Claim only the final primary receipt. An auxiliary request is never replayed.
+    pub(crate) fn generation_claim_igp(&mut self, owner: &Owner, primary: &OutputReceipt) -> StoreResult<bool> {
         let gate = segment_gate(&owner.ticket)?;
         let _segment = gate.lock().map_err(|_| invalid("segment-poisoned"))?;
         let previous = self.generation_record(&owner.ticket)?;
@@ -2758,12 +2781,17 @@ impl PersistentStore {
         let execution = previous.execution.as_ref().ok_or_else(|| invalid("execution-evidence-lost"))?;
         if previous.phase != Phase::Running || execution.cancel.is_some() || execution.terminal.is_some()
             || execution.igp_claimed { return Ok(false); }
-        let hash = risunest_sync_wire::hash(primary.as_bytes());
-        if !matches!(self.generation_output_receipt(&previous, 1, &hash)?, ReceiptCheck::Verified(_)) {
+        let sequence = primary_sequence(&previous);
+        if primary.empty_choices() || primary.source_sequence != sequence
+            || !matches!(self.generation_output_receipt(&previous, sequence, &primary.output_hash)?,
+                ReceiptCheck::Verified(receipt) if receipt == *primary) {
             return Err(invalid("output-evidence-unavailable"));
         }
-        let (_, fence) = self.generation_snapshot(&previous.target, false)?;
-        if fence != previous.fence {
+        let reroll = previous.preparation.as_ref().is_some_and(|value| value.reroll_attempt.is_some());
+        let (snapshot, fence, row) = self.generation_output_view(&previous, reroll)?;
+        if fence != previous.fence || !reroll_matches(&previous, &snapshot.conversation)
+            || (reroll && !row.as_ref().is_some_and(|row| send_mode::tracked_reroll_predecessor(
+                &snapshot.conversation["rerollRecovery"], row, output_index(&previous)))) {
             self.generation_stale(&owner.ticket, &previous)?;
             return Ok(false);
         }
@@ -2771,6 +2799,18 @@ impl PersistentStore {
         next.execution.as_mut().unwrap().igp_claimed = true;
         self.generation_replace_record(&owner.ticket, &previous, &next)?;
         Ok(true)
+    }
+
+    pub(crate) fn generation_append_igp(&mut self, owner: &Owner, checkpoint: &Checkpoint) -> StoreResult<Status> {
+        let gate = segment_gate(&owner.ticket)?;
+        let _segment = gate.lock().map_err(|_| invalid("segment-poisoned"))?;
+        let previous = self.generation_record(&owner.ticket)?;
+        require_owner(&previous, owner)?;
+        if checkpoint.sequence != primary_sequence(&previous) + 1
+            || !previous.execution.as_ref().is_some_and(|run| run.igp_claimed) {
+            return Err(invalid("checkpoint-sequence"));
+        }
+        self.generation_write_checkpoint_held(owner, previous, checkpoint, None, None, false)
     }
 
     pub(crate) fn generation_owned_response_snapshot(&mut self, owner: &Owner) -> StoreResult<Option<(PreparationSnapshot, u64)>> {
@@ -2891,10 +2931,14 @@ impl PersistentStore {
             // Stop during IGP completes the already committed Send. Resolve a racing append before choosing its receipt.
             let previous = self.generation_resolve_attempt(ticket, &previous)?;
             if previous.phase.terminal() { return Ok(status(ticket, &previous)); }
+            let hash = previous.output_hash.as_deref().ok_or_else(|| invalid("output-evidence-unavailable"))?;
+            if !may_complete(&previous, previous.checkpoint)
+                || !matches!(self.generation_output_receipt(&previous, previous.checkpoint, hash)?, ReceiptCheck::Verified(_)) {
+                return Err(invalid("output-evidence-unavailable"));
+            }
             let mut next = previous.clone();
             next.execution.as_mut().unwrap().terminal = Some(TerminalDecision::Normal {
-                sequence: previous.checkpoint, output_hash: previous.output_hash.clone().ok_or_else(|| invalid("output-evidence-unavailable"))?,
-                follow_up: None, resend_chat: false,
+                sequence: previous.checkpoint, output_hash: hash.to_owned(), follow_up: None, resend_chat: false,
             });
             self.generation_replace_record(ticket, &previous, &next)?;
             return Ok(status(ticket, &next));
@@ -3099,14 +3143,15 @@ impl PersistentStore {
                 }
             };
             next.attempt = None;
-            // A reply with no choices can update the parsed suffix or only variables, or retain the entire fence.
-            let empty_choices = matches!(&attempt.kind, AttemptKind::Output { output_hash, .. } if output_hash == &empty_choices_hash());
+            // A reply with no choices or a failing hook that falls back to the same text can retain the message fence.
+            let may_keep_messages = matches!(&attempt.kind, AttemptKind::Output { sequence, output_hash, .. }
+                if output_hash == &empty_choices_hash() || (previous.staged_choices && *sequence == 2 && previous.output_hash.as_ref() == Some(output_hash)));
             let unchanged = matches!(attempt.kind, AttemptKind::Effect { .. } | AttemptKind::ToolCalls) && attempt.edited_count.is_none();
             if retargeted {
                 if !next.phase.terminal() { next.phase = Phase::Stale; }
             } else {
                 match self.generation_snapshot(&previous.target, false) {
-                    Ok((_, fence)) if (unchanged || empty_choices) && fence == previous.fence => {}
+                    Ok((_, fence)) if (unchanged || may_keep_messages) && fence == previous.fence => {}
                     Ok((_, fence)) if !unchanged && fence.count == count
                         && fence.messages.as_ref().is_some_and(|unit| unit.version == attempt.request_id)
                         && [&fence.character, &fence.conversation].into_iter().zip([&previous.fence.character, &previous.fence.conversation])
@@ -3208,9 +3253,13 @@ impl PersistentStore {
     /// The buffered output, with the texts of its response variants when a `multiline` result gave two or more.
     pub(crate) fn generation_output_commit_with_variants(&mut self, owner: &Owner, checkpoint: &Checkpoint, effects: &PreparedVariablePlan,
         info: &OutputInfo, rows: CheckpointRows) -> StoreResult<Status> {
-        if checkpoint.sequence != 1 { return Err(invalid("checkpoint-sequence")); }
-        if let CheckpointRows::Reply { variants, .. } = &rows {
+        let sequence = if matches!(rows, CheckpointRows::FinalChoices { .. }) { 2 } else { 1 };
+        if checkpoint.sequence != sequence { return Err(invalid("checkpoint-sequence")); }
+        if let CheckpointRows::Reply { variants, .. } | CheckpointRows::FinalChoices { variants, .. } = &rows {
             if variants.len() == 1 || variants.iter().any(|text| text.len() > MAX_OUTPUT_BYTES) { return Err(invalid("checkpoint-limit")); }
+        }
+        if matches!(rows, CheckpointRows::FirstChoice { .. }) && (!effects.is_empty() || !info.tool_calls.is_empty()) {
+            return Err(invalid("output-edits"));
         }
         let gate = segment_gate(&owner.ticket)?;
         let _segment = gate.lock().map_err(|_| invalid("segment-poisoned"))?;
@@ -3238,11 +3287,23 @@ impl PersistentStore {
         let mut previous = self.generation_resolve_attempt(&owner.ticket, &previous)?;
         if !preparation_ready(&previous) { return Err(invalid("preparation-pending")); }
         let output_hash = output.hash(&checkpoint.text);
+        let final_choices = matches!(output, CheckpointRows::FinalChoices { .. });
+        let igp_append = previous.execution.as_ref().is_some_and(|run| run.igp_claimed);
+        if igp_append && (checkpoint.sequence != primary_sequence(&previous) + 1 || effects.is_some() || info.is_some() || closing) {
+            return Err(invalid("checkpoint-sequence"));
+        }
+        let staged_choices = final_choices || matches!(output, CheckpointRows::FirstChoice { .. })
+            || (igp_append && previous.staged_choices);
         let (empty_choices, role, variants) = match &output {
             CheckpointRows::EmptyChoices => (true, MessageRole::Char, &[][..]),
-            CheckpointRows::Reply { role, variants } => (false, *role, variants.as_slice()),
+            CheckpointRows::FirstChoice { role } => (false, *role, &[][..]),
+            CheckpointRows::Reply { role, variants } | CheckpointRows::FinalChoices { role, variants, .. } =>
+                (false, *role, variants.as_slice()),
         };
-        if empty_choices && (!checkpoint.text.is_empty() || continues(&previous) || previous.execution.is_none()
+        if (empty_choices && !checkpoint.text.is_empty()) || (previous.checkpoint > 0 && previous.staged_choices != staged_choices) {
+            return Err(invalid("checkpoint-sequence"));
+        }
+        if (empty_choices || staged_choices) && (continues(&previous) || previous.execution.is_none()
             || !previous.preparation.as_ref().is_some_and(|preparation| !preparation.streaming)) {
             return Err(invalid("checkpoint-sequence"));
         }
@@ -3258,6 +3319,11 @@ impl PersistentStore {
         }
         if previous.output_hash.as_deref() == Some(&empty_choices_hash()) { return Err(invalid("checkpoint-sequence")); }
         if previous.checkpoint.checked_add(1) != Some(checkpoint.sequence) { return Err(invalid("checkpoint-sequence")); }
+        if let CheckpointRows::FinalChoices { first, .. } = &output {
+            if !matches!(self.generation_output_receipt(&previous, 1, &first.output_hash)?, ReceiptCheck::Verified(receipt) if receipt == *first) {
+                return Err(invalid("output-evidence-unavailable"));
+            }
+        }
         let mut retries = 0;
         let keys = send_effect_unit_keys(&previous.target)?;
         loop {
@@ -3272,13 +3338,18 @@ impl PersistentStore {
             if fence != previous.fence || !reroll_matches(&previous, &snapshot.conversation) {
                 return self.checkpoint_stale(owner, &previous, closing);
             }
-            if previous.output_hash.as_deref() == Some(output_hash.as_str()) {
+            if igp_append && !existing.as_ref().and_then(|row| row["data"].as_str())
+                .is_some_and(|text| checkpoint.text.starts_with(text)) {
+                return self.checkpoint_stale(owner, &previous, closing);
+            }
+            // The final choices also write candidates, timings and effects when the selected text stayed the same.
+            if !final_choices && previous.output_hash.as_deref() == Some(output_hash.as_str()) {
                 let mut next = previous.clone();
                 next.checkpoint = checkpoint.sequence;
                 self.generation_replace_record(&owner.ticket, &previous, &next)?;
                 return Ok(status(&owner.ticket, &next));
             }
-            let replacing_reroll = continuing && previous.checkpoint == 0
+            let replacing_reroll = (continuing && previous.checkpoint == 0 || final_choices || igp_append)
                 && previous.preparation.as_ref().is_some_and(|preparation| preparation.reroll_attempt.is_some());
             let predecessor = if replacing_reroll {
                 let Some(row) = existing.as_ref().filter(|row| send_mode::tracked_reroll_predecessor(&snapshot.conversation["rerollRecovery"], row, index))
@@ -3291,7 +3362,7 @@ impl PersistentStore {
                 if expected.is_some_and(|id| row["chatId"].as_str() != Some(id)) { return Err(invalid("stale-output")); }
                 row
             } else { json!({}) };
-            if !empty_choices && previous.checkpoint == 0 {
+            if !empty_choices && (previous.checkpoint == 0 || final_choices) {
                 let role = if continuing { MessageRole::Char } else { role };
                 let Value::Object(fields) = json!({ "role": role, "data": checkpoint.text, "chatId": previous.message_id,
                     "saying": previous.target.character_id, "time": previous.message_time }) else { unreachable!() };
@@ -3331,13 +3402,14 @@ impl PersistentStore {
                     EffectPlan::Mutations(mutations) => units = Some(mutations),
                     EffectPlan::Edits { units: mutations, messages: ConversationMutation::ReplaceRange {
                         start: first, delete_count: replaced, messages, ..
-                    }, count } if previous.checkpoint == 0 && count == before_count && first + replaced == before_count => {
+                    }, count } if (previous.checkpoint == 0 || final_choices) && count == before_count && first + replaced == before_count => {
                         if previous.preparation.as_ref().and_then(|value| value.window)
                             .is_some_and(|window| usize::try_from(first).map_or(true, |first| first < window.start)) {
                             return Err(invalid("window-edits"));
                         }
                         start = first;
-                        delete_count = replaced;
+                        // The pass used the pre-output snapshot, so its suffix excludes the appended first choice.
+                        delete_count = replaced + i64::from(final_choices);
                         rows = messages;
                         if continuing {
                             // The final response replaces the old tail, already included in the planned suffix.
@@ -3393,6 +3465,7 @@ impl PersistentStore {
                 expected_revision: snapshot.revision,
                 edited_count: None, settles_memory: false, supa_memory_written: false, hypa_v2_written: false, hypa_v3_written: false, records_written: Vec::new() };
             let mut issued = previous.clone();
+            issued.staged_choices = staged_choices;
             issued.attempt = Some(attempt.clone());
             self.generation_replace_record(&owner.ticket, &previous, &issued)?;
             #[cfg(test)]
@@ -3928,6 +4001,7 @@ impl PersistentStore {
             };
             if let TerminalDecision::Normal { sequence, output_hash, .. } = &decision {
                 if execution.dispatch_id.is_none() { return Err(invalid("dispatch-required")); }
+                if !may_complete(&previous, *sequence) { return Err(invalid("output-evidence-unavailable")); }
                 // With no offer left to resolve, an unproven normal decision could never settle, so it is refused unwritten.
                 if previous.attempt.is_none() && (previous.checkpoint != *sequence || previous.output_hash.as_deref() != Some(output_hash.as_str())
                     || execution.output_receipt.is_none()) {
@@ -3982,7 +4056,7 @@ impl PersistentStore {
                 // A receipt is never reconciled against another library or binding.
                 if self.lww_binding_authority()? != previous.target.binding_authority || self.library_identity()? != previous.target.library_identity {
                     Phase::Stale
-                } else if execution.dispatch_id.is_some()
+                } else if execution.dispatch_id.is_some() && may_complete(previous, *sequence)
                     && matches!(self.generation_output_receipt(previous, *sequence, output_hash)?, ReceiptCheck::Verified(_)) {
                     Phase::Completed
                 } else {

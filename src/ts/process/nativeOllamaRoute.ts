@@ -144,8 +144,8 @@ export interface NativeOllamaRouteOptions {
     ollamaSdk?: boolean
     /** The send's memory is hanurai. */
     hanuraiMemory?: boolean
-    /** Speaks a buffered reply that a later failure keeps, before the failure is handled, as TS speaks it first. */
-    speakFailedOutput?(speech: NonNullable<NativeGenerationStatus['speech']>): Promise<void>
+    /** Speaks a buffered reply before another choice's handlers or a later failure. */
+    speakBufferedOutput?(speech: NonNullable<NativeGenerationStatus['speech']>): Promise<void>
 }
 
 /**
@@ -263,7 +263,12 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
             }))
         } finally { await releasePersistentRevisionLease(current) }
     }
+    let consumedChoices = 0
     let primary: { message: string; messageId: string } | undefined
+    // An edit can cancel this ticket before either the page or the host sees the cancellation.
+    const ownsOutput = () => runtime.getNativeGenerationGuards().some(entry =>
+        entry.ticket.epoch === ticket!.epoch && entry.ticket.sequence === ticket!.sequence
+        && entry.state === 'holding' && !entry.cancelled)
     const igpPrimary = async (messageId: string, outputHash: string, hostSignal: AbortSignal) => {
         assertAuthority()
         const current = receiveStatus(await retryNativeGenerationRead(() => nativeGenerationStatus(ticket!), hostSignal))
@@ -285,12 +290,33 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
         signal?.throwIfAborted()
         // The last spoken result precedes any output trigger. Listeners see the committed row.
         primary = { messageId, message: current.speech?.at(-1)?.text ?? row.data }
-        // A listener can edit the target and cancel this ticket before the host sees the cancellation.
-        const ownsOutput = () => runtime.getNativeGenerationGuards().some(entry =>
-            entry.ticket.epoch === ticket!.epoch && entry.ticket.sequence === ticket!.sequence
-            && entry.state === 'holding' && !entry.cancelled)
         if (!ownsOutput()) throw new PersistentMutationFencedError()
-        await options.onIgpPrimary?.(messageId, current.speech, chatOutputSampled, hostSignal, ownsOutput)
+        await options.onIgpPrimary?.(messageId, current.speech?.slice(consumedChoices), chatOutputSampled, hostSignal, ownsOutput)
+    }
+    let choiceFailure: { error: unknown } | undefined
+    const beforeNextChoice = async (text: string, live: AbortSignal) => {
+        try {
+            if (consumedChoices === 0) {
+                const checkpoint = await proof()
+                signal?.throwIfAborted()
+                live.throwIfAborted()
+                if (checkpoint.at !== 'issued' || checkpoint.outputMessageId === null) throw new Error('Missing native generation checkpoint')
+                await runtime.adoptNativeGenerationCommit(checkpoint)
+            }
+            signal?.throwIfAborted()
+            live.throwIfAborted()
+            assertAuthority()
+            if (!ownsOutput()) return ownsOutput
+            // A disabled or offscreen utterance is also final. A later setting change affects only later choices.
+            consumedChoices++
+            await options.speakBufferedOutput?.([{ text, streamed: false }])
+            signal?.throwIfAborted()
+            return ownsOutput
+        } catch (error) {
+            if (!ownsOutput()) return ownsOutput
+            if (!live.aborted && !signal?.aborted) choiceFailure = { error }
+            throw error
+        }
     }
     const settle = (final: NativeGenerationStatus) => runtime.settleNativeGeneration(final)
     try {
@@ -400,7 +426,7 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
                 // Summary callbacks run during preparation. The main request waits for commit adoption.
                 const requestPhase = new Promise<void>(resolve => { openRequestPhase = resolve })
                 // Stop leaves a trigger's dialog open, as TS keeps awaiting it; native cancels the other calls on Stop.
-                pluginHost = startNativePluginHost(ticket, servePageCalls ? undefined : signal, { requestPhase, igpPrimary })
+                pluginHost = startNativePluginHost(ticket, servePageCalls ? undefined : signal, { requestPhase, beforeNextChoice, igpPrimary })
                 void pluginHost.finished.catch(() => cancel('authority')).catch(() => {})
             }
             // TS holds the conversation's compatibility pin while `editprocess` handlers build the prompt.
@@ -429,7 +455,7 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
         runtime.followNativeGenerationStream(status)
         if (!pluginHost && (serveProvider || serveBeforeRequest || serveBodyIntercepters || (serveAfterRequest && !status.streaming) || serveEditOutput) && !terminal(status) && !signal?.aborted) {
             const { startNativePluginHost } = await import('./nativePluginHost')
-            pluginHost = startNativePluginHost(ticket, signal, { igpPrimary })
+            pluginHost = startNativePluginHost(ticket, signal, { beforeNextChoice, igpPrimary })
             // A transport error must end the owner's wait as well.
             void pluginHost.finished.catch(() => cancel('authority')).catch(() => {})
         }
@@ -452,11 +478,13 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
         assertAuthority()
         const settlement = await settle(status)
         if (settlement !== 'released') throw new Error('Native generation requires recovery before editing can continue')
+        if (choiceFailure) throw choiceFailure.error
         // The names belong to the adopted reply, even when the send then fails or stops.
         if (status.output === 'committed' && status.emotions?.length) await recordEmotions(runtime, target.characterId, status.emotions)
         options.onProgress?.(2)
-        if (!primary && status.phase === 'failed' && status.output === 'committed' && status.speech?.some(item => !item.streamed)) {
-            await options.speakFailedOutput?.(status.speech)
+        const speech = status.speech?.slice(consumedChoices)
+        if (!primary && status.phase === 'failed' && status.output === 'committed' && speech?.some(item => !item.streamed)) {
+            await options.speakBufferedOutput?.(speech)
         }
         // TS alerts a reply the conversation lost, and reports these failures, without rejecting the send.
         if (!signal?.aborted && (status.phase === 'stale'
@@ -488,7 +516,7 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
         return { completed: true, message: row?.data ?? '', messageId: row?.chatId, chatOutputSampled: !primary && chatOutputSampled,
             ...(status.resendChat && { resendChat: true }),
             ...(status.followUp && { followUp: { ...status.followUp, parentTicket: ticket } }),
-            ...(!primary && status.speech && { speech: status.speech }) }
+            ...(!primary && speech && { speech }) }
     } catch (error) {
         prepared?.releaseMessageEdit()
         if (ticket && (!status || !terminal(status))) {

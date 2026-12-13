@@ -1139,6 +1139,12 @@ async fn reserve_multiple_choices(server: &loopback::Server, streamed: bool, tri
     if trigger {
         card["character"]["lowLevelAccess"] = json!(true);
         card["character"]["triggerscript"] = failing_output_trigger();
+    } else if plugin {
+        let mut triggers = prefix_trigger()["triggerscript"].take();
+        triggers.as_array_mut().unwrap().push(json!({"type":"output","conditions":[],"effect":[{
+            "type":"v2ModifyChat","index":"0","indexType":"value","value":"Updated question.","valueType":"value","indent":0
+        }]}));
+        card["character"]["triggerscript"] = triggers;
     }
     reserve_choices_for_card(server, streamed, plugin, card).await
 }
@@ -1208,25 +1214,93 @@ async fn auto_speech_keeps_all_processed_choices_even_if_the_trigger_fails() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn auto_speech_excludes_the_choice_whose_output_hook_failed() {
+    assert_second_choice(Phase::Failed).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn multigen_checkpoint_keeps_the_first_choice_on_stop_and_finalizes_the_same_row_on_success() {
+    assert_second_choice(Phase::Cancelled).await;
+    assert_second_choice(Phase::Completed).await;
+}
+
+async fn assert_second_choice(outcome: Phase) {
     use super::host_port::HostExchange;
     let server = buffered_choices().await;
     let (harness, ticket) = reserve_multiple_choices(&server, false, false, true).await;
+    let before = harness.messages();
     let consumer = uuid::Uuid::new_v4().to_string();
     let exchange = |holding, answer, wait| commands::host_exchange(harness.handle(), ticket.clone(), consumer.clone(), true, holding, answer, wait);
+    let answer = |id, reply: Value| serde_json::from_value(json!({"id":id,"index":0,"last":true,"text":reply.to_string()})).unwrap();
     let execute = spawn_execute(&harness, &ticket);
-    for (input, reply) in [("First choice.", json!({"ok":true})), ("Other choice.", json!({"ok":false,"message":"Synthetic failure."}))] {
-        let call = exchange(None, None, Some(25_000)).await.unwrap();
-        let HostExchange::Call { id, .. } = call else { panic!("{input}: expected editoutput, got {call:?}") };
-        assert_eq!(serde_json::to_value(&call).unwrap()["call"]["text"], input);
-        let answer = serde_json::from_value(json!({"id":id,"index":0,"last":true,"text":reply.to_string()})).unwrap();
-        exchange(Some(id), Some(answer), None).await.unwrap();
+    let first = exchange(None, None, Some(25_000)).await.unwrap();
+    let HostExchange::Call { id, .. } = first else { panic!("expected first hook, got {first:?}") };
+    assert_eq!(serde_json::to_value(&first).unwrap()["call"]["text"], "First choice.");
+    assert_eq!(harness.messages(), before);
+    let second = exchange(Some(id), Some(answer(id, json!({"ok":true}))), Some(25_000)).await.unwrap();
+    let HostExchange::Call { id, .. } = second else { panic!("expected second hook, got {second:?}") };
+    let call = &serde_json::to_value(&second).unwrap()["call"];
+    let issued = commands::proof(harness.handle(), ticket.clone(), None).await.unwrap();
+    let checkpoint = harness.messages();
+    let prefix = harness.conversation()["scriptstate"]["$ownedPrefix"].clone();
+    if outcome == Phase::Cancelled {
+        commands::cancel(harness.handle(), ticket.clone(), CancelReason::User).await.unwrap();
+        let seen = exchange(Some(id), None, Some(25_000)).await.unwrap();
+        assert!(matches!(seen, HostExchange::Cancelled { .. }), "Stop must release the held hook: {seen:?}");
+    } else {
+        let reply = if outcome == Phase::Failed { json!({"ok":false,"message":"Synthetic failure."}) } else { json!({"ok":true}) };
+        exchange(Some(id), Some(answer(id, reply)), None).await.unwrap();
     }
-    let _ = bounded(execute).await.unwrap();
+    bounded(execute).await.unwrap().unwrap();
     let status = harness.settled(&ticket).await;
-    assert_eq!(status.phase, Phase::Failed, "{status:?}");
-    assert_eq!(status.failure.as_ref().unwrap().field.as_deref(), Some("thrown"));
-    assert_eq!(harness.messages().last().unwrap()["data"], "Other choice.");
-    assert_eq!(serde_json::to_value(&status).unwrap()["speech"], json!([{"text":"First pick.","streamed":false}]));
+    assert_eq!(call["text"], "Other choice.");
+    assert_eq!(call["processedChoice"], "First pick.");
+
+    assert_eq!(checkpoint.len(), before.len() + 1);
+    assert_eq!(&checkpoint[..before.len()], before.as_slice());
+    let row = checkpoint.last().unwrap();
+    assert_eq!(row["data"], "First pick.");
+    assert!(row.get("responseVariants").is_none());
+    assert_eq!(issued.at, "issued");
+    assert_eq!(issued.output_message_id.as_deref(), row["chatId"].as_str());
+    assert_eq!(serde_json::to_value(&issued).unwrap()["receipts"]["output"]["sourceSequence"], "1");
+    assert_eq!(prefix, "kept");
+    assert_eq!(status.phase, outcome, "{status:?}");
+    assert_eq!(status.output, RouteOutput::Committed);
+    assert_eq!(server.requests(), 1);
+    let proof = commands::proof(harness.handle(), ticket, None).await.unwrap();
+    assert_eq!(proof.output_message_id, issued.output_message_id);
+    let saved = harness.conversation();
+    assert_eq!(saved["scriptstate"]["$ownedPrefix"], "kept");
+    let rows = saved["message"].as_array().unwrap();
+    assert_eq!(rows.len(), checkpoint.len());
+    let stored = rows.last().unwrap();
+    assert_eq!(stored["chatId"], row["chatId"]);
+    let mut speech = vec![json!({"text":"First pick.","streamed":false})];
+    if outcome == Phase::Cancelled {
+        assert_eq!(status.cancel_decision, Some(CancelReason::User));
+        assert_eq!(proof.receipts.output, issued.receipts.output);
+        assert_eq!(rows, &checkpoint);
+    } else {
+        assert_eq!(serde_json::to_value(&proof).unwrap()["receipts"]["output"]["sourceSequence"], "2");
+        if outcome == Phase::Failed {
+            assert_eq!(status.failure.as_ref().unwrap().field.as_deref(), Some("thrown"));
+            assert_eq!(stored["data"], "Other choice.");
+            assert!(stored.get("responseVariants").is_none());
+            assert_eq!(&rows[..before.len()], before.as_slice());
+        } else {
+            assert_eq!(rows[0]["data"], "Updated question.");
+            assert_eq!(stored["data"], "First pick.");
+            let candidates = &stored["responseVariants"]["candidates"];
+            assert_eq!(candidates[0]["messages"][0]["data"], "First pick.");
+            assert_eq!(candidates[1]["messages"][0]["data"], "Other pick.");
+            speech.push(json!({"text":"Other pick.","streamed":false}));
+        }
+    }
+    assert_eq!(serde_json::to_value(&status).unwrap()["speech"], json!(speech));
+    let Harness { app, _directory } = harness;
+    drop(app);
+    let store = PersistentStore::open(_directory.path()).unwrap();
+    assert_eq!(store.read_conversation("character", "conversation", None).unwrap().unwrap().value, saved);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

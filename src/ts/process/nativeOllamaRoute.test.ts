@@ -421,7 +421,7 @@ async function fixture(seed: Parameters<typeof bootChatInteractionApp>[0] = {}) 
             status = { ...status, phase: 'completed', output: 'emptyChoices', checkpoint: '1', resendChat }
             publish()
         },
-        async finish(failed: boolean | 'stale' | 'interrupted' | 'igp' = false, withOutput = true, content = 'Synthetic native reply', followUp?: NativeGenerationStatus['followUp'],
+        async finish(failed: boolean | 'stale' | 'interrupted' | 'checkpoint' | 'igp' = false, withOutput = true, content = 'Synthetic native reply', followUp?: NativeGenerationStatus['followUp'],
             speech?: NativeGenerationStatus['speech'], resendChat?: boolean) {
             if (withOutput) {
                 const metadata = await current.raw.readConversationMetadata(characterId, conversationId)
@@ -443,6 +443,10 @@ async function fixture(seed: Parameters<typeof bootChatInteractionApp>[0] = {}) 
                 outputCommitted = true
                 rerollOutputCommitted = recovery?.phase === 'generating'
                 status = { ...status, output: 'committed', committedRevision: revision }
+                if (failed === 'checkpoint') {
+                    status = { ...status, checkpoint: '1' }
+                    return
+                }
             }
             if (failed === 'igp') {
                 status = { ...status, speech, ...(options.toolAlerts && { toolAlerts: options.toolAlerts }) }
@@ -525,15 +529,15 @@ function countedTokenTexts(): string[] {
         command === 'tokenize_batch' && args.request.mode === 'count' ? args.request.texts : [])
 }
 
-async function openMessageEditor(h: Awaited<ReturnType<typeof fixture>>, popup = false, beforeOpen?: () => void) {
+async function openMessageEditor(h: Awaited<ReturnType<typeof fixture>>, popup = false, beforeOpen?: () => void, index = 4999) {
     const { current, runtime } = h
     current.database.getDatabase().risunestChatEditPopup = popup
     const { createSelectedConversationOperations } = await import('../selectedConversationOperations')
     const { default: Chat } = await import('../../lib/ChatScreens/Chat.svelte')
     const source = runtime.getActiveConversationViewportSource()!
-    await source.ensureRange({ startIndex: 4999, limit: 1, reason: 'viewport' })
+    await source.ensureRange({ startIndex: index, limit: 1, reason: 'viewport' })
     const snapshot = source.snapshot()
-    const row = snapshot.rowAt(4999)!
+    const row = snapshot.rowAt(index)!
     expect(row).toBeDefined()
     const operations = createSelectedConversationOperations({
         captureSelectedConversationTarget: () => runtime.captureSelectedConversationTarget(),
@@ -1228,6 +1232,45 @@ describe('ordinary native Send', () => {
             unsubscribe()
             alerts.set({ type: 'none', msg: '' })
         }
+    })
+
+    it('adopts the first choice before a restored plugin reads the conversation', async () => {
+        const h = await fixture({ messageCount: 2 })
+        const { handoffNativePluginHost } = await import('./nativePluginHost')
+        const api = (await import('../plugins/plugins.svelte')).getV2PluginAPIs()
+        const { loadedStore } = h.current.stores
+        const loaded = get(loadedStore)
+        const handler = async (text: string) => text + await h.visibleReply()
+        const answers: NativeHostAnswerPart[] = []
+        const controller = new AbortController()
+        let handedOff = false
+        h.options.onHostExchange = ({ serve, answer }) => {
+            if (!handedOff) {
+                handedOff = true
+                return { state: 'idle' }
+            }
+            if (!serve) return new Promise(() => {})
+            if (answer) { answers.push(answer); return { state: 'closed' } }
+            return { state: 'call', id: '2', call: { kind: 'script', mode: 'editoutput', text: 'B', processedChoice: 'A!' } }
+        }
+        api.addRisuScriptHandler('editoutput', handler)
+        try {
+            await h.restoreRunningTicketWithLuaNotices()
+            await h.pending()
+            expect(await h.current.characters.changeChar(0)).toBe(true)
+            await h.runtime.flushPendingDataLocally('restored-character-activation')
+            expect(h.cancelReasons).toEqual([])
+            await h.finish('checkpoint', true, 'A!')
+            loadedStore.set(true)
+            await handoffNativePluginHost(h.ticket, controller.signal)
+            expect(answers.map(answer => JSON.parse(answer.text))).toEqual([{ ok: true, value: 'BA!' }])
+        } finally {
+            controller.abort()
+            loadedStore.set(loaded)
+            api.removeRisuScriptHandler('editoutput', handler)
+            if (h.status().phase === 'running') await h.finish(false, false)
+        }
+        await vi.waitFor(() => expect(h.runtime.getNativeGenerationGuards()).toEqual([]))
     })
 
     it('resumes the visible preview from the last applied cursor and keeps it until the reply projects', async () => {
@@ -2405,6 +2448,168 @@ describe('ordinary native Send', () => {
             await sending.catch(() => {})
             api.removeRisuScriptHandler('editoutput', handler)
             completeLease.release()
+        }
+    })
+
+    it.each(['complete', 'stop', 'throw', 'enable', 'igp-resend', 'save-checkpoint', 'save-speech'] as const)('shows the first buffered choice during the next V3 editoutput call (%s)', async outcome => {
+        const saving = outcome === 'save-checkpoint' || outcome === 'save-speech'
+        const h = await fixture({ messageCount: 1, realChat: saving })
+        Object.assign(h.database, { aiModel: 'gpt-5.5', useStreaming: false, genTime: 2, notification: true, ttsAutoSpeech: outcome !== 'enable' })
+        const joined = outcome === 'igp-resend'
+        const primary = 'Trigger edited A!'
+        const appended = primary + '[night]'
+        if (joined) {
+            h.database.subModel = 'ollama-hosted'
+            h.database.igpPrompt = '<|im_start|>user<|im_sep|>Synthetic auxiliary prompt<|im_end|>'
+            h.options.pageCalls = true
+        }
+        const log: string[] = []
+        await stubSpeech(h, log)
+        await observeChatOutput('current', event => { log.push(`listener ${event.chat.message[event.messageIndex].data}`) })
+        const { installEditOutputReader } = await import('../../../tests/support/editOutputPlugin')
+        const controller = new AbortController()
+        const resume = deferred<void>()
+        const failure = 'Second choice failed'
+        const { registerTTSPreprocessor, unregisterTTSPreprocessor } = await import('./ttsHooks')
+        const holdSpeech = async ({ text }: { text: string }) => {
+            log.push('preprocess ' + text)
+            await resume.promise
+            return { skip: true }
+        }
+        const api = (await import('../plugins/plugins.svelte')).getV2PluginAPIs()
+        // Observe entry before the V3 reader waits for the pending Save to flush.
+        const entered = deferred<void>()
+        const observeNext = (text: string) => {
+            if (text === 'B') {
+                log.push('plugin B')
+                entered.resolve()
+            }
+            return text
+        }
+        const lease = saving ? await h.runtime.acquireCompleteConversation('choice-editor') : null
+        if (saving) {
+            h.options.holdCancellation = true
+            api.addRisuScriptHandler('editoutput', observeNext)
+            if (outcome === 'save-speech') registerTTSPreprocessor(holdSpeech)
+        }
+        const edit = async (text: string, latest: string) => {
+            log.push(`edit ${text} after ${latest}`)
+            if (text === 'A') return text + '!'
+            await resume.promise
+            if (outcome === 'throw') throw new Error(failure)
+            return text + latest
+        }
+        boundary.native = false
+        const unload = await installEditOutputReader({ characterId, conversationId }, edit)
+            .finally(() => { boundary.native = true })
+        const provider = h.stubProvider()
+        const answers: { ok: boolean; value?: string; message?: string }[] = []
+        h.options.onHostExchange = async ({ serve, answer }) => {
+            if (h.options.triggerStop) return { state: 'closed' }
+            if (!serve) return new Promise<never>(() => {})
+            if (!answer) return { state: 'call', id: '1', call: { kind: 'script', mode: 'editoutput', text: 'A' } }
+            const result = JSON.parse(answer.text)
+            answers.push(result)
+            if (joined && answers.length === 2 && result.ok) {
+                await h.finish('igp', true, primary, undefined, [
+                    { text: answers[0].value!, streamed: false }, { text: result.value, streamed: false },
+                ])
+                return { state: 'call', id: '3', call: { kind: 'igpPrimary', messageId: h.status().messageId,
+                    outputHash: createHash('sha256').update(primary).digest('hex') } }
+            }
+            if (answers.length !== 1 || !result.ok) return { state: 'closed' }
+            await h.finish('checkpoint', true, result.value)
+            if (outcome === 'save-checkpoint') h.options.afterProof = async () => {
+                h.options.afterProof = undefined
+                log.push('checkpoint')
+                await resume.promise
+            }
+            return { state: 'call', id: '2', call: { kind: 'script', mode: 'editoutput', text: 'B', processedChoice: result.value } }
+        }
+        const notices = () => boundary.invoke.mock.calls.filter(([command]) => command === 'desktop_notify').map(([, args]) => args.body)
+        const sending = h.sendChat({ nativeIntent: 'ordinary', signal: controller.signal })
+        try {
+            if (saving) {
+                const held = ['edit A after Synthetic interaction row 0', outcome === 'save-checkpoint' ? 'checkpoint' : 'preprocess A!']
+                await vi.waitFor(() => expect(log).toEqual(held))
+                const { startNativePluginHost } = await import('./nativePluginHost')
+                // Join the existing host so the cancel acknowledgement cannot end its wait early.
+                const host = startNativePluginHost(h.ticket)
+                const editor = await openMessageEditor(h, false, undefined, 0)
+                editor.input('Edited during choice processing')
+                editor.save()
+                await vi.waitFor(() => expect(h.cancelReasons).toEqual(['edit']))
+                resume.resolve()
+                await Promise.race([host.finished, entered.promise])
+                expect(log).toEqual(held)
+                expect(answers).toEqual([{ ok: true, value: 'A!' }])
+                h.releaseCancellation()
+                await expect(sending).resolves.toBe(false)
+                await h.runtime.flushPendingDataLocally('choice-editor-save')
+                expect(h.cancelReasons).toEqual(['edit'])
+                expect((await h.current.raw.readConversation(characterId, conversationId))!.value.message.map(row => row.data))
+                    .toEqual(['Edited during choice processing', 'A!'])
+                expect(notices()).toEqual([])
+                expect(provider).not.toHaveBeenCalled()
+                return
+            }
+            const first = ['edit A after Synthetic interaction row 0', ...(outcome === 'enable' ? [] : ['speak A!']), 'edit B after A!']
+            await vi.waitFor(() => expect(log).toEqual(first))
+            expect(answers).toEqual([{ ok: true, value: 'A!' }])
+            expect(await h.visibleReply()).toBe('A!')
+            expect(h.current.database.getDatabase().statics.messages).toBe(73)
+            expect(notices()).toEqual([])
+            if (outcome === 'stop') {
+                controller.abort()
+                await expect(sending).resolves.toBe(false)
+                expect(h.cancelReasons).toContain('user')
+            } else {
+                if (outcome === 'enable') h.database.ttsAutoSpeech = true
+                resume.resolve()
+                await vi.waitFor(() => expect(answers).toHaveLength(joined ? 3 : 2))
+                const speech = [{ text: 'A!', streamed: false }]
+                if (outcome === 'throw') {
+                    expect(answers[1]).toEqual({ ok: false, message: failure })
+                    h.options.failure = { category: 'plugin', field: 'thrown', stage: 'output', httpStatus: null, sdkMessage: failure }
+                    await h.finish(true, true, 'B', undefined, speech)
+                    await expect(sending).rejects.toThrow(failure)
+                } else {
+                    expect(answers[1]).toEqual({ ok: true, value: 'BA!' })
+                    if (joined) {
+                        expect(answers[2]).toEqual({ ok: true })
+                        expect(log).toEqual([...first, 'speak BA!', 'listener ' + primary])
+                        expect(await h.visibleReply()).toBe(primary)
+                        h.options.pageCalls = false
+                        h.options.triggerStop = true
+                    }
+                    await h.finish(false, true, joined ? appended : 'A!', undefined,
+                        [...speech, { text: answers[1].value!, streamed: false }], joined || undefined)
+                    await expect(sending).resolves.toBe(!joined)
+                    if (joined) {
+                        expect(h.reserveRequests.map(request => request.intent)).toEqual([{ kind: 'ordinary' }, { kind: 'ordinary' }])
+                        expect(h.status()).toMatchObject({ stopped: true, dispatch: 'none' })
+                    }
+                }
+            }
+            const completed = outcome === 'complete' || outcome === 'enable'
+            expect(log).toEqual(completed || joined ? [...first, 'speak BA!', 'listener ' + (joined ? primary : 'A!')] : first)
+            expect(notices()).toEqual(completed ? ['A!'] : [])
+            expect(await h.storedReply()).toBe(joined ? appended : outcome === 'throw' ? 'B' : 'A!')
+            expect((await h.current.raw.readConversationMetadata(characterId, conversationId))!.value.totalMessages).toBe(2)
+            expect(h.commands.filter(command => command === 'native_generation_execute')).toHaveLength(joined ? 2 : 1)
+            expect(provider).not.toHaveBeenCalled()
+            expect(tauriFetch).not.toHaveBeenCalled()
+        } finally {
+            resume.resolve()
+            h.options.holdCancellation = false
+            h.releaseCancellation()
+            if (h.status().phase === 'running') controller.abort()
+            await sending.catch(() => {})
+            if (saving) api.removeRisuScriptHandler('editoutput', observeNext)
+            if (outcome === 'save-speech') unregisterTTSPreprocessor(holdSpeech)
+            lease?.release()
+            boundary.native = false
+            await unload()
         }
     })
 

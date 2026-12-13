@@ -8,6 +8,13 @@
       "character": { "customscript": [{ "comment": "", "in": "choice", "out": "pick", "type": "editoutput", "flag": "g", "ableFlag": true }] },
       "choices": ["First choice.", "Second choice.", "Third choice."]
     },
+    {
+      "id": "buffered-plugin-read",
+      "root": { "ttsAutoSpeech": true },
+      "character": { "ttsMode": "webspeech" },
+      "messages": [{ "role": "user", "data": "U", "chatId": "message-a" }],
+      "choices": ["A", "B"]
+    },
     { "id": "buffered-no-choices", "choices": [] },
     { "id": "buffered-no-choices-no-rows", "choices": [], "messages": [] },
     {

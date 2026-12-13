@@ -118,6 +118,10 @@ impl Response {
         Ok(HostCall::IgpPrimary { message_id: output_text(&self.message_id, budget)?, output_hash: output_text(hash, budget)? })
     }
 
+    pub(super) fn has_edit_output(&self) -> bool {
+        self.snapshot.host.as_ref().is_some_and(|host| host.has_edit_output())
+    }
+
     pub(super) fn set_output_notices(&mut self, listener: Option<RequestListenerNoticeSink>, trigger: Option<RequestListenerNoticeSink>) {
         self.output_listener_notice = listener;
         self.output_trigger_notice = trigger;
@@ -181,7 +185,7 @@ impl Response {
             Err(error) => return Err(stage_error(error)),
         };
         let reply = Reply::Success(reply.copy(budget).map_err(|error| compat(error, "output"))?);
-        match self.run(&snapshot, evaluation, message_time, reply, None, budget, max_bytes, Some((port, cancel)), &mut None) {
+        match self.run(&snapshot, evaluation, message_time, reply, None, budget, max_bytes, Some((port, cancel)), &mut None, None) {
             Err(Refusal::Failed(failure)) if failure.category == "limit" => fallback(failure),
             result => result,
         }
@@ -190,7 +194,8 @@ impl Response {
     /// A `multiline` result, whose texts each run as an output: the first is stored, and with two or more each becomes a
     /// response variant. TS neither escapes it nor runs the after-request replacers on it.
     pub(super) fn apply_multiline(&self, mut snapshot: PreparationSnapshot, message_time: u64, role: MessageRole, value: &Value,
-        budget: &Budget, cancel: &Cancellation, max_bytes: usize, port: Option<&HostPort>) -> Result<StorageText, Refusal> {
+        budget: &Budget, cancel: &Cancellation, max_bytes: usize, port: Option<&HostPort>,
+        mut save_first: impl FnMut(&str) -> Result<(), Refusal>) -> Result<StorageText, Refusal> {
         self.refresh_host(&mut snapshot)?;
         let mut outputs = Vec::new();
         for line in value.array().ok_or_else(|| Refusal::Failed(descriptor("invalid", Some("multiline"), Some("output"))))? {
@@ -209,8 +214,20 @@ impl Response {
             Err(StageError::Unsupported(name)) => return fallback(descriptor("unsupported-output", Some(&name), Some("output"))),
             Err(error) => return Err(stage_error(error)),
         };
-        match self.run(&snapshot, evaluation, message_time, Reply::Multiline(outputs), None, budget, max_bytes, Some((port, cancel)), &mut None) {
-            Err(Refusal::Failed(failure)) if failure.category == "limit" => fallback(failure),
+        // A card can gain an editOutput listener during HTTP. Only a single reply can resume its edits.
+        if first.is_some() && super::lua_admission::has_output_listener(&snapshot.history.character) {
+            return fallback(descriptor("unsupported-output", Some("lua-output"), Some("output")));
+        }
+        let mut first_saved = false;
+        let mut checkpoint = |text: &str| {
+            save_first(text)?;
+            first_saved = true;
+            Ok(())
+        };
+        match self.run(&snapshot, evaluation, message_time, Reply::Multiline(outputs), None, budget, max_bytes,
+            Some((port, cancel)), &mut None, Some(&mut checkpoint)) {
+            // A later limit must not replace a processed, durable choice with its raw input.
+            Err(Refusal::Failed(failure)) if failure.category == "limit" && !first_saved => fallback(failure),
             result => result,
         }
     }
@@ -245,7 +262,7 @@ impl Response {
         let (mut text, mut scripts) = prepare::output_scripts(&snapshot, &evaluation, &budget, &self.draws())
             .map_err(stage_error)?.for_stream_preview();
         scripts.set_output_limits(self.output_limits.clone());
-        let plugins = snapshot.host.as_ref().is_some_and(|host| host.has_edit_output()).then(|| (port, cancel.clone()));
+        let plugins = self.has_edit_output().then(|| (port, cancel.clone()));
         if plugins.is_some() { scripts.enable_plugin_output(); }
         // The appended char slot changes with each snapshot. Its preceding rows and greeting do not.
         let index = snapshot.history.total();
@@ -272,15 +289,15 @@ impl Response {
             _ => return Err(missing_output()),
         };
         let evaluation = prepare::admit_response(&snapshot, &self.snapshot).map_err(stage_error)?;
-        self.run(&snapshot, evaluation, message_time, reply, Some(previous), budget, max_bytes, Some((port, cancel)), shown)
+        self.run(&snapshot, evaluation, message_time, reply, Some(previous), budget, max_bytes, Some((port, cancel)), shown, None)
     }
 
     /// `plugins` is how the run reaches the WebView for the sampled `editoutput` handlers. A streamed run that fails at
     /// a plugin call leaves what the route shows for it in `shown`; a buffered run returns it with its fallback row.
     /// `previous` is set for a stream, including a stream that ended before its first snapshot.
     fn run(&self, snapshot: &PreparationSnapshot, evaluation: Evaluation, message_time: u64, reply: Reply, previous: Option<&str>,
-        budget: &Budget, max_bytes: usize, plugins: Option<(Option<&HostPort>, &Cancellation)>, shown: &mut Option<Vec<u16>>)
-        -> Result<StorageText, Refusal> {
+        budget: &Budget, max_bytes: usize, plugins: Option<(Option<&HostPort>, &Cancellation)>, shown: &mut Option<Vec<u16>>,
+        mut checkpoint: Option<&mut dyn FnMut(&str) -> Result<(), Refusal>>) -> Result<StorageText, Refusal> {
         let draws = self.draws();
         // Only a multiline reply adds variants; a continued row keeps the ones it already has.
         let multiline = matches!(reply, Reply::Multiline(_));
@@ -317,7 +334,7 @@ impl Response {
             if matches!(answer, Err(StageError::Cancelled)) && !cancel.is_cancelled() { active.lost(); }
             answer
         };
-        let plugins = plugins.filter(|_| snapshot.host.as_ref().is_some_and(|host| host.has_edit_output()));
+        let plugins = plugins.filter(|_| self.has_edit_output());
         if plugins.is_some() { scripts.enable_plugin_output(); }
         let mut character = evaluation.input.character;
         // A screened Lua start handler runs nothing in output mode.
@@ -355,11 +372,27 @@ impl Response {
         let mut records = super::lua_admission::LuaRecords::default();
         let mut output_records = super::lua_admission::LuaRecords::default();
         let mut plugin_failure = None;
+        let mut reported = 0;
         while let Ok(Step::NeedsHost(request)) = step {
             step = match request {
                 HostRequest::PluginHook { kind: PluginHookKind::Script(ScriptMode::EditOutput), payload } if plugins.is_some() => {
                     let Some((port, cancel)) = plugins else { unreachable!() };
-                    let (reply, failure) = plugin_output(payload, port, cancel, budget)?;
+                    // TS checkpoints the first answer before a later hook can read the conversation.
+                    let completed = stage.buffered_results();
+                    let processed = if checkpoint.is_some() && completed.len() > reported {
+                        let last = &completed[reported];
+                        let text = if let Some(save) = checkpoint.as_mut().filter(|_| reported == 0) {
+                            let text = bounded_text(last, budget, max_bytes, "output")?;
+                            save(&text)?;
+                            Some(text)
+                        } else if last.utf8_accounting_len(budget).is_ok_and(|length| length <= max_bytes) {
+                            Some(preparation_effects::saved_text(last))
+                        } else { None };
+                        if let (Some(speech), Some(text)) = (&self.speech, &text) { speech(text.clone(), false); }
+                        reported = completed.len();
+                        text
+                    } else { None };
+                    let (reply, failure) = plugin_output(payload, port, cancel, budget, processed.as_deref())?;
                     let next = stage.resume(reply, budget);
                     // The run ends at the reply it could not use, so a failed step names the plugin's cause.
                     if next.is_err() { plugin_failure = failure; }
@@ -415,7 +448,7 @@ impl Response {
                     return Err(Refusal::Failed(descriptor("unsupported-output", Some("continue.base"), Some("output"))));
                 }
                 if previous.is_some() { speak(std::slice::from_ref(&applied.result)); }
-                else { speak(stage.buffered_results()); }
+                else { speak(&stage.buffered_results()[reported..]); }
                 let (follow_up, failure) = match if previous.is_none() {
                     // TS counts its semantic result, even if a later parser or output trigger edited the stored row.
                     follow_up(snapshot, &applied.result, budget)
@@ -448,7 +481,7 @@ impl Response {
             Err(error) => match stage_error(error) {
                 Refusal::Cancelled => return Err(Refusal::Cancelled),
                 Refusal::Failed(failure) => {
-                    speak(stage.buffered_results());
+                    speak(&stage.buffered_results()[reported..]);
                     let failure = match plugin_failure {
                         Some(PluginFailure { cause, message: shown }) => {
                             message = shown;
@@ -508,7 +541,7 @@ struct PluginFailure {
 
 /// One `editoutput` chain over `payload` in the WebView. The response worker owns its thread, so it waits here; Stop
 /// ends the wait at once and the WebView drops what the handler returns later.
-fn plugin_output(payload: Value, port: Option<&HostPort>, cancel: &Cancellation, budget: &Budget)
+fn plugin_output(payload: Value, port: Option<&HostPort>, cancel: &Cancellation, budget: &Budget, processed_choice: Option<&str>)
     -> Result<(HostReply, Option<PluginFailure>), Refusal> {
     let failed = |message: &str, cause, shown: bool| -> Result<(HostReply, Option<PluginFailure>), Refusal> {
         Ok((HostReply::Failed { message: output_text(message, budget)? },
@@ -517,7 +550,7 @@ fn plugin_output(payload: Value, port: Option<&HostPort>, cancel: &Cancellation,
     let Value::Text(text) = payload else { return Err(Refusal::Failed(descriptor("invalid", Some("plugin-hook-payload"), Some("output")))) };
     let Some(port) = port else { return failed(PLUGIN_LOST, "lost", true) };
     let call = HostCall::Script { mode: output_text("editoutput", budget)?, text };
-    let answer = futures::executor::block_on(port.call(call, cancel, budget));
+    let answer = futures::executor::block_on(port.call_script(call, cancel, budget, processed_choice));
     budget.check().map_err(|error| compat(error, "output"))?;
     match answer {
         HostAnswer::Unchanged => Ok((HostReply::Value(Value::Undefined), None)),
@@ -563,7 +596,7 @@ impl StreamPreview {
             step = match (step, &self.plugins) {
                 (Step::NeedsHost(HostRequest::PluginHook { kind: PluginHookKind::Script(ScriptMode::EditOutput), payload }),
                     Some((port, cancel))) => {
-                    let (reply, failure) = plugin_output(payload, port.as_deref(), cancel, budget)?;
+                    let (reply, failure) = plugin_output(payload, port.as_deref(), cancel, budget, None)?;
                     match self.scripts.resume(reply, budget) {
                         Ok(step) => step,
                         Err(error) => return Err(match failure {

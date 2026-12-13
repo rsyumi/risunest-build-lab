@@ -2653,6 +2653,142 @@ fn output_commit_stores_response_variants_that_survive_a_reopen() {
 }
 
 #[test]
+fn multigen_checkpoint_replaces_the_reroll_with_its_variants_and_history_edits() {
+    use crate::native_generation::preparation_effects::PreparedMessages;
+    let (directory, mut store, owner, mut info) = multigen_checkpoint_fixture();
+    let mut rows = stored_rows(&store);
+    let before = receipt_count(&store);
+    let first = commit_first_choice(&mut store, &owner, &info);
+    assert_error(store.generation_claim_igp(&owner, &first), "output-evidence-unavailable");
+    let id = store.generation_status(&owner.ticket).unwrap().message_id;
+    let partial = effects_conversation(&store);
+    let selected = &partial["message"][1];
+    assert_eq!(selected["data"], "A!");
+    assert!(selected.get("responseVariants").is_none());
+    assert_eq!(&partial["rerollRecovery"]["outputs"][&id], selected);
+
+    rows[0]["data"] = json!("Edited by the output trigger.");
+    let plan = PreparedVariablePlan {
+        messages: Some(PreparedMessages { base_count: 1, start: 0, delete_count: 1, rows: rows.clone() }),
+        original: [("$mood".into(), Some(json!("old")))].into(),
+        assignments: vec![("mood".into(), json!("bright"))], ..Default::default()
+    };
+    info.stage3 = 17;
+    let commit = |store: &mut PersistentStore, receipt| store.generation_output_commit_with_variants(&owner,
+        &checkpoint(2, "A!"), &plan, &info, CheckpointRows::FinalChoices { first: receipt, role: MessageRole::Char, variants: vec!["A!".into(), "BA!".into()] });
+    let mut wrong = first.clone();
+    wrong.receipt_revision += 1;
+    assert_error(commit(&mut store, wrong), "output-evidence-unavailable");
+    let committed = commit(&mut store, first.clone()).unwrap();
+    assert_eq!(committed.phase, Phase::Running);
+    assert_eq!(committed.committed_revision, Some(first.receipt_revision + 1));
+    let mut stale = execution(&store, &owner.ticket).output_receipt.unwrap();
+    stale.receipt_revision += 1;
+    assert_error(store.generation_claim_igp(&owner, &stale), "output-evidence-unavailable");
+    assert_error(store.generation_append_igp(&owner, &checkpoint(3, "A![extra]")), "checkpoint-sequence");
+    assert_eq!(commit(&mut store, first).unwrap(), committed);
+    assert_eq!(store.generation_settle_owned(&owner, normal(2, "A!")).unwrap().phase, Phase::Completed);
+    drop(store);
+    let reopened = PersistentStore::open(directory.path()).unwrap();
+    assert_eq!(receipt_count(&reopened), before + 2);
+    let receipt = execution(&reopened, &owner.ticket).output_receipt.unwrap();
+    assert_eq!((receipt.source_sequence, Some(receipt.receipt_revision)), (2, committed.committed_revision));
+    let saved = effects_conversation(&reopened);
+    assert_eq!(saved["scriptstate"]["$mood"], "bright");
+    assert_eq!(saved["message"].as_array().unwrap().len(), 2);
+    assert_eq!(saved["message"][0], rows[0]);
+    let output = &saved["message"][1];
+    assert_eq!(output["chatId"], id);
+    assert_eq!(output["generationInfo"]["stageTiming"]["stage3"], 17);
+    let mut alternative = selected.clone();
+    alternative["data"] = json!("BA!");
+    assert_eq!(output["responseVariants"], json!({"groupId":id, "selectedId":format!("{id}:0"),
+        "candidates":[{"id":format!("{id}:0"),"messages":[selected]}, {"id":format!("{id}:1"),"messages":[alternative]}]}));
+    assert_eq!(saved["rerollRecovery"]["firstOutput"], partial["rerollRecovery"]["firstOutput"]);
+    assert_eq!(&saved["rerollRecovery"]["outputs"][&id], output);
+}
+
+fn multigen_checkpoint_fixture() -> (tempfile::TempDir, PersistentStore, Owner, OutputInfo) {
+    let database = super::preparation_tests::database(&json!({
+        "root":{"useStreaming":false,"genTime":2}, "preset":{"aiModel":"gpt-5-mini"},
+        "messages":[{"role":"user","chatId":"anchor","data":"U"}],
+        "conversation":{"scriptstate":{"$mood":"old"},"rerollRecovery":{
+            "phase":"generating","attemptId":"synthetic-reroll","startIndex":1,"anchorId":"anchor",
+            "original":[{"role":"char","data":"Original.","chatId":"original"}],"responseCount":1,"outputs":{}
+        }}
+    }));
+    let (directory, mut store, intent) = super::preparation_tests::stored(&database);
+    let (owner, _) = issued(&mut store, &intent);
+    let info = OutputInfo { model: "Synthetic model".into(), input_tokens: 3.into(), output_tokens: 2.into(),
+        max_context: 200.into(), stage3: 0, stage4_started: None, prompt_info: Some(json!({"synthetic":true})), tool_calls: Vec::new() };
+    (directory, store, owner, info)
+}
+
+fn commit_first_choice(store: &mut PersistentStore, owner: &Owner, info: &OutputInfo) -> OutputReceipt {
+    let commit = |store: &mut PersistentStore| store.generation_output_commit_with_variants(owner, &checkpoint(1, "A!"),
+        &PreparedVariablePlan::default(), info, CheckpointRows::FirstChoice { role: MessageRole::Char }).unwrap();
+    let committed = with_lagging_journal(store, owner, commit);
+    let OutputResolution::Committed(receipt) = store.generation_resolve_output(owner, 1, &text_hash("A!")).unwrap()
+        else { panic!("first choice was not committed") };
+    assert_eq!(commit(store), committed);
+    assert_eq!(store.generation_resolve_output(owner, 2, &text_hash("A!")).unwrap(), OutputResolution::Uncommitted);
+    receipt
+}
+
+#[test]
+fn multigen_checkpoint_survives_interruption_and_protects_later_edits() {
+    const TEST: &str = "multigen_checkpoint_survives_interruption_and_protects_later_edits";
+    if let Some(root) = restart_root(TEST) {
+        let mut store = PersistentStore::open(&root).unwrap();
+        let before = receipt_count(&store);
+        let recovered = store.generation_reconcile_orphans().unwrap();
+        assert_eq!(recovered.len(), 1);
+        let status = &recovered[0];
+        assert_eq!((&status.phase, status.checkpoint.0), (&Phase::Interrupted, 1));
+        let rows = stored_rows(&store);
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[1]["data"], "A!");
+        assert!(rows[1].get("responseVariants").is_none());
+        assert_eq!(receipt_count(&store), before);
+        return;
+    }
+    for change in ["restart", "row", "reroll", "same-fallback"] {
+        let (directory, mut store, owner, info) = multigen_checkpoint_fixture();
+        let first = commit_first_choice(&mut store, &owner, &info);
+        assert_error(store.generation_settle_owned(&owner, normal(1, "A!")), "output-evidence-unavailable");
+        assert_eq!(execution(&store, &owner.ticket).terminal, None);
+        if change == "restart" {
+            drop(store);
+            run_in_restarted_process(TEST, directory.path());
+            continue;
+        }
+        let mut saved = effects_conversation(&store);
+        let id = store.generation_status(&owner.ticket).unwrap().message_id;
+        if change == "row" {
+            saved["message"][1]["data"] = json!("My edit");
+            edit_effect_history(&mut store, 1, 1, vec![saved["message"][1].clone()]);
+        } else if change == "reroll" {
+            saved["rerollRecovery"]["outputs"][&id]["data"] = json!("Other candidate");
+            store.commit(&WorkingSetCommit { expected_revision: store.revision().unwrap(), unit_mutations: Some(vec![lww::UnitMutation::Set {
+                key: UnitKey::new(&["conversation", "character", "conversation", "rerollRecovery"]).unwrap(), value: saved["rerollRecovery"].clone(),
+            }]), ..Default::default() }).unwrap();
+        }
+        let before = receipt_count(&store);
+        let result = store.generation_output_commit_with_variants(&owner, &checkpoint(2, "A!"), &PreparedVariablePlan::default(),
+            &info, CheckpointRows::FinalChoices { first, role: MessageRole::Char, variants: Vec::new() }).unwrap();
+        if change == "same-fallback" {
+            assert_eq!(result.checkpoint.0, 2);
+            assert_eq!(store.generation_settle_owned(&owner, failure()).unwrap().phase, Phase::Failed);
+            assert_eq!(receipt_count(&store), before + 1);
+        } else {
+            assert_eq!(result.phase, Phase::Stale, "{change}");
+            assert_eq!(receipt_count(&store), before);
+        }
+        assert_eq!(effects_conversation(&store), saved, "{change}");
+    }
+}
+
+#[test]
 fn empty_choices_recover_a_noop_receipt_without_claiming_an_empty_message() {
     let database = super::preparation_tests::database(&json!({"root":{"useStreaming":false}}));
     let (directory, mut store, intent) = super::preparation_tests::stored(&database);
@@ -4029,7 +4165,7 @@ fn protected_target_validates_execution_members_within_existing_bounds() {
     assert!(protected(&store, query).unwrap());
     let original: Value = serde_json::from_str(&journal_body(&store).unwrap()).unwrap();
     let key = owner.ticket.sequence.0.to_string();
-    for corruption in ["lifecycle", "dispatch", "undispatched", "request", "digest", "revision", "sequence", "ahead", "hash", "decision", "failure", "unprepared", "reserved"] {
+    for corruption in ["lifecycle", "dispatch", "undispatched", "request", "digest", "revision", "sequence", "ahead", "hash", "decision", "failure", "detail-size", "detail-text", "unprepared", "reserved"] {
         let mut value = original.clone();
         let record = &mut value["journal"]["records"][&key];
         let expected_revision = record["target"]["expectedRevision"].clone();
@@ -4047,6 +4183,12 @@ fn protected_target_validates_execution_members_within_existing_bounds() {
             "decision" => execution["terminal"] = json!({"Normal": {"sequence": 0, "output_hash": "0".repeat(64)}}),
             "failure" => execution["terminal"] = json!({"Failed": {"failure": {"category": "x".repeat(MAX_DESCRIPTOR_BYTES + 1),
                 "detail": null, "stage": null, "http_status": null}}}),
+            "detail-size" | "detail-text" => {
+                let detail = if corruption == "detail-size" { format!("lua-host:{}", "x".repeat(MAX_DESCRIPTOR_BYTES)) }
+                    else { "lua-host:not a code".into() };
+                execution["terminal"] = json!({"Failed": {"failure": {"category": "unsupported-output",
+                    "detail": detail, "stage": "output", "http_status": null}}});
+            }
             "unprepared" => record["preparation"]["ready"] = json!(false),
             _ => record["phase"] = json!("reserved"),
         }

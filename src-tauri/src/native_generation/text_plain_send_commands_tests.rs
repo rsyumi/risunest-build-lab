@@ -135,12 +135,30 @@ async fn novellist_stores_speaker_lines_as_variants_of_one_buffered_reply() {
 async fn novellist_same_name_stores_the_first_speaker_as_user() {
     let mut personas = text_fixture()["root"]["personas"].clone();
     personas[0]["name"] = json!("Synthetic character");
-    let mut harness = plain_harness(json!({"aiModel":"novellist"}), json!({"personas":personas,"novellistAPI":NOVELLIST_KEY}));
+    let root = json!({"personas":personas,"novellistAPI":NOVELLIST_KEY});
+    let mut harness = plain_harness(json!({"aiModel":"novellist"}), root.clone());
     let server = loopback::serve(vec![reply(200, r#"{"data":["Shared name.」"]}"#)]).await;
     let execution = send(&mut harness, Origin::NovelList(&server.origin)).await;
     assert_eq!(phase(&execution), Phase::Completed, "{execution:?}");
     let row = harness.messages().pop().unwrap();
     assert_eq!((&row["role"], &row["data"]), (&json!("user"), &json!("「Shared name.」")));
+
+    let mut harness = super::plugin_editoutput::sampled(plain_harness(json!({"aiModel":"novellist"}), root), 1, 0);
+    let server = loopback::serve(vec![reply(200, r#"{"data":["A.」Synthetic character 「B.」"]}"#)]).await;
+    let ready = ready(&mut harness, Origin::NovelList(&server.origin)).await;
+    let hooks = [json!({"text":"「A.」","value":"A!","latest":harness.messages().last().unwrap()["data"]}),
+        json!({"text":"「B.」","value":"B!","latest":"A!","latestRole":"user"})];
+    let execution = super::plugin_editoutput::replay_multigen(&harness, ready, &hooks).await;
+    assert_eq!(phase(&execution), Phase::Completed, "{execution:?}");
+    let row = harness.messages().pop().unwrap();
+    assert_eq!((&row["role"], &row["data"]), (&json!("user"), &json!("A!")));
+    let candidates = row["responseVariants"]["candidates"].as_array().unwrap();
+    assert_eq!(candidates.len(), hooks.len());
+    for (index, hook) in hooks.iter().enumerate() {
+        let copy = &candidates[index]["messages"][0];
+        assert_eq!(copy["role"], "user");
+        assert_eq!(copy["data"], hook["value"]);
+    }
 }
 
 #[tokio::test]

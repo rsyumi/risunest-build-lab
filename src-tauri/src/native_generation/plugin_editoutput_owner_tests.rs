@@ -7,7 +7,7 @@ const CASES: &[u8] = include_bytes!("../../../tests/fixtures/rust-core/provider/
 const EXPECTED: &[u8] = include_bytes!("../../../tests/fixtures/rust-core/provider/ollama-editoutput.expected.json");
 
 // A send whose reservation sampled `handlers` `editoutput` handlers and `after_request` afterRequest replacers.
-fn sampled(mut harness: Harness, handlers: u32, after_request: u32) -> Harness {
+pub(super) fn sampled(mut harness: Harness, handlers: u32, after_request: u32) -> Harness {
     let mut capture = output_host(false);
     capture.plugins = Some(PluginCapture { settled: true, edit_output: handlers, replacer_after_request: after_request, ..Default::default() });
     harness.intent.host = Some(capture);
@@ -30,6 +30,116 @@ async fn answer(port: &HostPort, consumer: uuid::Uuid, id: DecimalU64, text: &st
     let part = serde_json::from_value(json!({"id": id, "index": 0, "last": true, "text": text})).unwrap();
     let next = port.exchange(consumer, true, Some(id), Some(part), Duration::ZERO).await.unwrap();
     matches!(next, HostExchange::Call { .. }).then_some(next)
+}
+
+pub(super) async fn replay_multigen(harness: &Harness, mut ready: ReadyOllama, hooks: &[Value]) -> OwnerExecution {
+    let ticket = ready.ticket().clone();
+    let port = Arc::<HostPort>::default();
+    ready.attach_host_port(|| Some(port.clone()));
+    let task = harness.execute(ready);
+    let consumer = uuid::Uuid::new_v4();
+    let mut delivered = None;
+    let mut first_revision = None;
+    for (index, hook) in hooks.iter().enumerate() {
+        let (id, call) = next_call(&port, consumer, &mut delivered).await;
+        let rows = harness.messages();
+        let output = harness.evidence(&ticket).output;
+        // Lose each write's acknowledgement after SQLite commits. The final row has the same text but now owns variants.
+        harness.faults(vec![Some(Fault::LoseReply)]);
+        delivered = answer(&port, consumer, id, &json!({"ok":true,"value":hook["value"]}).to_string()).await;
+        assert_eq!(call["text"], hook["text"]);
+        let latest = rows.last().unwrap();
+        assert_eq!(latest["data"], hook["latest"], "chat visible to editoutput {index}");
+        if index == 0 {
+            assert!(call.get("processedChoice").is_none());
+        } else {
+            assert_eq!(call["processedChoice"], hooks[index - 1]["value"]);
+            if let Some(role) = hook.get("latestRole") { assert_eq!(&latest["role"], role); }
+            assert!(latest.get("responseVariants").is_none());
+            let OutputState::Committed(receipt) = output else { panic!("missing first choice receipt") };
+            assert_eq!(receipt.source_sequence, 1);
+            first_revision = Some(receipt.receipt_revision);
+        }
+    }
+    let execution = finish(task).await;
+    let receipt = execution.output.as_ref().expect("missing completed choice receipt");
+    assert_eq!(receipt.source_sequence, 2);
+    assert_eq!(receipt.receipt_revision, first_revision.unwrap() + 1);
+    assert_eq!(harness.evidence(&ticket).output, OutputState::Committed(receipt.clone()));
+    execution
+}
+
+#[tokio::test]
+async fn igp_uses_final_choices_and_preserves_reroll_on_stop_or_lost_ack() {
+    for stop in [false, true] {
+        let release = Arc::new(Notify::new());
+        let primary = json!({"choices":[{"index":0,"message":{"role":"assistant","content":"A"}},
+            {"index":1,"message":{"role":"assistant","content":"B"}}]});
+        let server = serve(vec![Reply::Respond { status: "200 OK", body: primary.to_string().into_bytes() },
+            if stop { Reply::HoldHeaders } else { gated(&release, reply(r#""[extra]""#, None)) }]).await;
+        let mut harness = sampled(output_harness(&server.origin, &json!({
+            "root":{"genTime":2,"openAIKey":"synthetic-key","subModel":"ollama-hosted",
+                "igpPrompt":"<|im_start|>user\nReply: {{lastmessage}}<|im_end|>"},
+            "preset":{"aiModel":"gpt-5.5"},
+            "character":{"triggerscript":[{"type":"output","conditions":[],"effect":[{
+                "type":"v2ModifyChat","index":"3","indexType":"value","value":"Final.","valueType":"value","indent":0
+            }]}]},
+            "conversation":{"rerollRecovery":{"phase":"generating","attemptId":"synthetic-reroll","startIndex":3,
+                "anchorId":"message-c","original":[{"role":"char","data":"Original.","chatId":"original"}],
+                "responseCount":1,"outputs":{}}}
+        })), 1, 0);
+        harness.intent.host.as_mut().unwrap().page_calls = true;
+        let mut ready = harness.ready().await;
+        ready.set_openai_direct_test_url(format!("{}/v1/chat/completions", server.origin));
+        let ticket = ready.ticket().clone();
+        let port = Arc::<HostPort>::default();
+        ready.attach_host_port(|| Some(port.clone()));
+        let task = harness.execute(ready);
+        let consumer = uuid::Uuid::new_v4();
+        let mut delivered = None;
+        for text in ["A", "B"] {
+            let (id, call) = next_call(&port, consumer, &mut delivered).await;
+            assert_eq!(call["text"], text);
+            if text == "B" { assert_eq!(harness.messages()[3]["data"], "A!"); }
+            delivered = answer(&port, consumer, id, &json!({"ok":true,"value":format!("{text}!")}).to_string()).await;
+        }
+        let (id, call) = next_call(&port, consumer, &mut delivered).await;
+        let mut expected = harness.conversation();
+        assert_eq!(expected["message"].as_array().unwrap().len(), 4);
+        let row = &expected["message"][3];
+        let key = row["chatId"].as_str().unwrap().to_owned();
+        assert_eq!(call, json!({"kind":"igpPrimary","messageId":key,"outputHash":risunest_sync_wire::hash(b"Final.")}));
+        assert_eq!(row["data"], "Final.");
+        assert_eq!(row["responseVariants"]["groupId"], key);
+        let candidates = row["responseVariants"]["candidates"].as_array().unwrap();
+        assert_eq!(candidates.len(), 2);
+        assert_eq!(candidates[0]["messages"][0]["data"], "A!");
+        assert_eq!(candidates[1]["messages"][0]["data"], "B!");
+        assert_eq!(&expected["rerollRecovery"]["outputs"][&key], row);
+        assert!(matches!(harness.evidence(&ticket).output, OutputState::Committed(receipt) if receipt.source_sequence == 2));
+        assert_eq!(server.requests().len(), 1);
+        assert!(answer(&port, consumer, id, r#"{"ok":true}"#).await.is_none());
+        while server.requests().len() < 2 { server.seen().await; }
+        let body: Value = serde_json::from_slice(&server.requests()[1].body).unwrap();
+        assert_eq!(body["messages"], json!([{"role":"user","content":"Reply: Final."}]));
+        if stop {
+            service::cancel_generation(&mut harness.store, &ticket).unwrap();
+        } else {
+            harness.faults(vec![Some(Fault::LoseReply)]);
+            release.notify_one();
+            expected["message"][3]["data"] = json!("Final.[extra]");
+            expected["rerollRecovery"]["outputs"][&key] = expected["message"][3].clone();
+        }
+        let execution = finish(task).await;
+        assert_eq!(phase(&execution), Phase::Completed, "{execution:?}");
+        let receipt = execution.output.unwrap();
+        assert_eq!(receipt.source_sequence, if stop { 2 } else { 3 });
+        assert_eq!(receipt.output_hash, risunest_sync_wire::hash(expected["message"][3]["data"].as_str().unwrap().as_bytes()));
+        assert_eq!(service::resolve_owner(&mut harness.store, &ticket).unwrap().phase, Phase::Completed);
+        assert_eq!(harness.evidence(&ticket).output, OutputState::Committed(receipt));
+        assert_eq!(harness.conversation(), expected);
+        assert_eq!(server.requests().len(), 2);
+    }
 }
 
 // What the WebView answers for a recorded chain: no value for unchanged text, the new text, `false` for a result that

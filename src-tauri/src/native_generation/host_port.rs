@@ -428,14 +428,20 @@ impl HostPort {
     fn state(&self) -> MutexGuard<'_, State> { self.state.lock().unwrap_or_else(PoisonError::into_inner) }
 
     pub(crate) async fn call(&self, call: HostCall, cancel: &Cancellation, budget: &Budget) -> HostAnswer {
-        self.call_limited(call, cancel, budget, MAX_REQUEST_BYTES).await
+        self.call_limited(call, cancel, budget, MAX_REQUEST_BYTES, None).await
     }
 
-    async fn call_limited(&self, call: HostCall, cancel: &Cancellation, budget: &Budget, limit: usize) -> HostAnswer {
+    pub(super) async fn call_script(&self, call: HostCall, cancel: &Cancellation, budget: &Budget,
+        processed_choice: Option<&str>) -> HostAnswer {
+        self.call_limited(call, cancel, budget, MAX_REQUEST_BYTES, processed_choice).await
+    }
+
+    async fn call_limited(&self, call: HostCall, cancel: &Cancellation, budget: &Budget, limit: usize,
+        processed_choice: Option<&str>) -> HostAnswer {
         if cancel.is_cancelled() { return HostAnswer::Cancelled; }
         let media = matches!(call, HostCall::InlayImage(_) | HostCall::InlayCaption(_) | HostCall::AssetImage(_));
         let embedding = matches!(call, HostCall::Embed { .. });
-        let (id, mut answer) = match self.offer(call, cancel, budget, limit, None) {
+        let (id, mut answer) = match self.offer(call, cancel, budget, limit, None, processed_choice) {
             Ok(offer) => offer,
             Err(error) => return error,
         };
@@ -476,7 +482,7 @@ impl HostPort {
         -> Result<DialogReply<'a>, HostAnswer> {
         if cancel.is_cancelled() { return Err(HostAnswer::Cancelled); }
         let (opened, ready) = oneshot::channel();
-        let (id, answer) = self.offer(HostCall::Dialog(call), cancel, budget, MAX_REQUEST_BYTES, Some(opened))?;
+        let (id, answer) = self.offer(HostCall::Dialog(call), cancel, budget, MAX_REQUEST_BYTES, Some(opened), None)?;
         tokio::select! { biased;
             _ = cancel.cancelled() => {
                 let mut state = self.state();
@@ -491,7 +497,7 @@ impl HostPort {
     pub(super) fn provider<'a>(&'a self, name: Text, argument: Value, cancel: &'a Cancellation, budget: &'a Budget)
         -> Result<ProviderReply<'a>, HostAnswer> {
         if cancel.is_cancelled() { return Err(HostAnswer::Cancelled); }
-        let (id, first) = self.offer(HostCall::Provider { name, argument }, cancel, budget, MAX_REQUEST_BYTES, None)?;
+        let (id, first) = self.offer(HostCall::Provider { name, argument }, cancel, budget, MAX_REQUEST_BYTES, None, None)?;
         Ok(ProviderReply { port: self, id, first: Some(first), cancel, budget })
     }
 
@@ -509,7 +515,8 @@ impl HostPort {
         }
     }
 
-    fn offer(&self, call: HostCall, cancel: &Cancellation, budget: &Budget, limit: usize, opened: Option<oneshot::Sender<()>>)
+    fn offer(&self, call: HostCall, cancel: &Cancellation, budget: &Budget, limit: usize, opened: Option<oneshot::Sender<()>>,
+        processed_choice: Option<&str>)
         -> Result<(DecimalU64, oneshot::Receiver<Result<AnswerParts, HostAnswer>>), HostAnswer> {
         let answer_limit = if matches!(call, HostCall::ReplacerBefore { .. } | HostCall::BodyIntercepter { .. } |
             HostCall::ToolRoundIntercepter { .. } | HostCall::InlayImage(_) | HostCall::AssetImage(_)) { limit } else { MAX_ANSWER_BYTES };
@@ -530,7 +537,12 @@ impl HostPort {
                 finish_on_stop = finish;
                 ("embed", "model", model, "texts", Value::Array(inputs))
             }
-            HostCall::Script { mode, text } => ("script", "mode", mode, "text", Value::Text(text)),
+            HostCall::Script { mode, text } => {
+                if let Some(choice) = processed_choice {
+                    payload.define(Text::from_str("processedChoice", budget)?, Value::Text(Text::from_str(choice, budget)?), budget)?;
+                }
+                ("script", "mode", mode, "text", Value::Text(text))
+            }
             HostCall::Provider { name, argument } => ("provider", "name", name, "argument", argument),
             HostCall::BodyIntercepter { label, body } => ("bodyIntercepter", "label", label, "body", body),
             HostCall::ToolRoundIntercepter { label, body } => ("toolRoundIntercepter", "label", label, "body", body),
@@ -1063,7 +1075,7 @@ mod tests {
             (HostCall::ReplacerAfter { mode: key(), text: key() }, false), (HostCall::InlayCaption(key()), false),
         ] {
             let port = HostPort::default();
-            let owner = port.call_limited(call, &cancel, &budget, 128);
+            let owner = port.call_limited(call, &cancel, &budget, 128, None);
             tokio::pin!(owner);
             started(owner.as_mut());
             let (id, _) = take(&port, DOCUMENT).await;
@@ -1085,7 +1097,7 @@ mod tests {
         let mode = || Text::from_str("model", &budget).unwrap();
         let oversized = format!(r#"[{{"role":"user","content":"{}"}}]"#, "x".repeat(1024));
         let messages = json::parse_json(&oversized, &budget).unwrap();
-        assert!(matches!(port.call_limited(HostCall::ReplacerBefore { mode: mode(), messages }, &cancel, &budget, 1024).await, HostAnswer::Limit));
+        assert!(matches!(port.call_limited(HostCall::ReplacerBefore { mode: mode(), messages }, &cancel, &budget, 1024, None).await, HostAnswer::Limit));
         assert!(matches!(step(&port, DOCUMENT, true, None, None).await, HostExchange::Idle));
 
         let messages = json::parse_json(r#"[{"role":"user","content":"\ud800"}]"#, &budget).unwrap();

@@ -29,6 +29,7 @@ import {
     writeFreshCapture, type Overrides, type RecordValue, type Reply,
 } from './openaiOracleSupport'
 import { recordBodyIntercepters } from './bodyIntercepterOracleSupport'
+import { installEditOutputReader } from '../../tests/support/editOutputPlugin'
 
 type SendCase = Overrides & { id: string; note?: string; replies?: Reply[]; differs?: ('url' | 'path' | 'body' | 'headers' | 'generationModel')[]; expectPath?: string }
 const set = readOracleCases<SendCase>('native-generation/openai-compatible', 'send')
@@ -318,7 +319,9 @@ function multigenRow(row: RecordValue) {
 
 it('captures direct Chat Completions with several choices and the response variants it stores', async () => {
     for (const method of ['log', 'debug', 'warn', 'error'] as const) vi.spyOn(console, method).mockImplementation(() => {})
-    const results: { database: { root?: RecordValue; rootChanges?: unknown }; request: unknown; row?: unknown; history?: unknown }[] = []
+    type Hook = { text: string; latest: string; value: string }
+    const results: { database: { root?: RecordValue; rootChanges?: unknown }; request: unknown; row?: unknown; history?: unknown;
+        hooks?: Hook[]; speech?: string[] }[] = []
     for (const entry of multigenSet.cases) {
         const runtime = await installCase(databaseFor(base, {
             root: { openAIKey: directKey, usePlainFetch: true, useStreaming: false, genTime: 2, requestRetrys: 0,
@@ -344,14 +347,28 @@ it('captures direct Chat Completions with several choices and the response varia
         })
         const alerts = observeAlerts()
         resetScriptCache()
+        const hooks: Hook[] = []
+        const speech: string[] = []
+        let unload: (() => Promise<void>) | undefined
         let returned: boolean
         try {
+            if (entry.id === 'buffered-plugin-read') {
+                vi.stubGlobal('SpeechSynthesisUtterance', class { voice: unknown; constructor(readonly text: string) {} })
+                vi.stubGlobal('speechSynthesis', { getVoices: () => [], speak: ({ text }: { text: string }) => speech.push(text) })
+                unload = await installEditOutputReader({ characterId: 'character', conversationId: 'conversation' }, (text, latest) => {
+                    const value = text === 'A' ? text + '!' : text + latest
+                    hooks.push({ text, latest, value })
+                    return value
+                })
+            }
             returned = await sendChat({ historyLimit: false })
             await runtime.flushPendingDataLocally(`openai-multigen-${entry.id}-result`)
             await alerts.drain()
         } finally {
             fetch.mockRestore()
             alerts.unsubscribe()
+            vi.unstubAllGlobals()
+            await unload?.()
         }
         expect({ returned, unexpected, alerts: alerts.shown, requests: bodies.length }, entry.id)
             .toEqual({ returned: true, unexpected: [], alerts: [], requests: 1 })
@@ -376,9 +393,18 @@ it('captures direct Chat Completions with several choices and the response varia
         const row = saved.at(-1) as unknown as RecordValue
         const variants = (row.responseVariants as { candidates: { messages: { data: string }[] }[] }).candidates
         expect(variants.map(candidate => candidate.messages.map(message => message.data)), entry.id).toHaveLength(entry.choices.length)
-        results.push({ database, request, row: multigenRow(row) })
+        if (unload) {
+            expect(hooks, entry.id).toEqual([{ text: 'A', latest: 'U', value: 'A!' }, { text: 'B', latest: 'A!', value: 'BA!' }])
+            expect(speech, entry.id).toEqual(['A!', 'BA!'])
+            expect(variants.map(candidate => candidate.messages.map(message => message.data)), entry.id).toEqual([['A!'], ['BA!']])
+        }
+        results.push({ database, request, row: multigenRow(row), ...(unload && { hooks, speech }) })
     }
-    expect(settleOracle(multigenSet, compactRoots(results), { generator: import.meta.url, tsSources })).toMatch(/written|matched/)
+    expect(settleOracle(multigenSet, compactRoots(results), {
+        generator: import.meta.url,
+        tsSources: [...tsSources, 'src/ts/plugins/apiV3/v3.svelte.ts', 'src/ts/plugins/pluginDatabaseAccess.ts',
+            'src/ts/process/scripts.ts', 'src/ts/process/tts.ts'],
+    })).toMatch(/written|matched/)
 }, 120000)
 
 it('captures manual buffered Custom API Continue through real sendChat and reopened storage', async () => {
