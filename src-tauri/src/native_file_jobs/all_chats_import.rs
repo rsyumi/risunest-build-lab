@@ -1,4 +1,5 @@
 use super::error::{cancelled, io_error, job_error};
+use super::restore::{pocket_features, RESTORE_RECORD_BYTES};
 use super::{
     native_store_error, JobControl, JobKind, JobPhase, JobProgress, JobResultSummary, JobStage, JobState,
     NativeFileJobState, NativeJobError, OpenedJobSource, SourceFingerprintKind,
@@ -365,14 +366,15 @@ fn classify(reader: &mut dyn Read) -> Result<Option<ChatLayout>, NativeJobError>
 
 struct ImportStage<'a> {
     stage: &'a mut StagedChats,
-    error: Option<StoreError>,
-    compatible: bool,
+    error: Option<NativeJobError>,
+    fallback_on_error: bool,
+    record_limit: u64,
 }
 
 impl ImportStage<'_> {
-    fn persist<E: de::Error>(&mut self, write: impl FnOnce(&mut StagedChats) -> StoreResult<()>) -> Result<(), E> {
+    fn persist<T, E: de::Error>(&mut self, write: impl FnOnce(&mut StagedChats) -> StoreResult<T>) -> Result<T, E> {
         write(self.stage).map_err(|error| {
-            self.error = Some(error);
+            self.error = Some(native_store_error(error));
             E::custom("Could not stage chat import")
         })
     }
@@ -388,31 +390,37 @@ pub(crate) fn stage_canonical_single_chat(reader: impl Read, stage: &mut StagedC
     stage_canonical_chats(reader, stage, ChatLayout::Single)
 }
 
-fn stage_canonical_chats(mut reader: impl Read, stage: &mut StagedChats, layout: ChatLayout) -> Result<bool, NativeJobError> {
-    let mut state = ImportStage { stage, error: None, compatible: false };
+fn stage_canonical_chats(reader: impl Read, stage: &mut StagedChats, layout: ChatLayout) -> Result<bool, NativeJobError> {
+    stage_canonical_chats_with_limit(reader, stage, layout, RESTORE_RECORD_BYTES)
+}
+
+fn stage_canonical_chats_with_limit(
+    mut reader: impl Read, stage: &mut StagedChats, layout: ChatLayout, record_limit: u64,
+) -> Result<bool, NativeJobError> {
+    let mut state = ImportStage { stage, error: None, fallback_on_error: layout == ChatLayout::Single, record_limit };
     let body = {
         let mut deserializer = serde_json::Deserializer::from_reader(&mut reader);
-        let body = Envelope(&mut state, layout).deserialize(&mut deserializer);
+        let body = Envelope(&mut state).deserialize(&mut deserializer);
         if body.is_ok() {
             deserializer.end().map_err(invalid_json)?;
         }
         body
     };
-    if let Some(error) = state.error { return Err(native_store_error(error)); }
-    if layout == ChatLayout::Single && body.as_ref().is_err_and(|error| !error.is_io()) {
+    if let Some(error) = state.error { return Err(error); }
+    if state.fallback_on_error && body.as_ref().is_err_and(|error| !error.is_io()) {
         // Classification checked the JSON syntax. Let the existing importer handle values outside
         // the native writer's output after the worker verifies the complete source fingerprint.
         io::copy(&mut reader, &mut io::sink()).map_err(io_error)?;
         return Ok(false);
     }
     body.map_err(invalid_json)?;
-    Ok(!state.compatible)
+    Ok(true)
 }
 
-struct Envelope<'a, 'b>(&'a mut ImportStage<'b>, ChatLayout);
-struct Chats<'a, 'b>(&'a mut ImportStage<'b>, ChatLayout);
+struct Envelope<'a, 'b>(&'a mut ImportStage<'b>);
+struct Chats<'a, 'b>(&'a mut ImportStage<'b>);
 struct Chat<'a, 'b>(&'a mut ImportStage<'b>);
-struct Messages<'a, 'b>(&'a mut ImportStage<'b>);
+struct Messages<'a, 'b>(&'a mut ImportStage<'b>, &'a str);
 struct Folders<'a, 'b>(&'a mut ImportStage<'b>);
 
 macro_rules! seed {
@@ -442,7 +450,7 @@ impl<'de> Visitor<'de> for Envelope<'_, '_> {
             match field.as_str() {
                 "data" if !data => {
                     data = true;
-                    map.next_value_seed(Chats(self.0, self.1))?;
+                    map.next_value_seed(Chats(self.0))?;
                 }
                 "folders" if !folders => {
                     folders = true;
@@ -461,23 +469,14 @@ impl<'de> Visitor<'de> for Chats<'_, '_> {
     type Value = ();
     fn expecting(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result { out.write_str("a chat object or array") }
     fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<(), A::Error> {
-        match self.1 {
-            ChatLayout::Collection => while seq.next_element_seed(Chat(self.0))?.is_some() {},
-            ChatLayout::Single => {
-                while seq.next_element::<IgnoredAny>()?.is_some() {}
-                self.0.compatible = true;
-            }
-        }
+        while seq.next_element_seed(Chat(self.0))?.is_some() {}
         Ok(())
     }
-    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<(), A::Error> {
-        if self.1 == ChatLayout::Single {
-            return Chat(self.0).visit_map(map);
-        }
-        // Older producers can wrap a single chat in an all-chats v2 envelope.
-        while map.next_entry::<IgnoredAny, IgnoredAny>()?.is_some() {}
-        self.0.compatible = true;
-        Ok(())
+    fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<(), A::Error> {
+        // An unsupported single object in an all-chats envelope still uses the compatibility reader.
+        let result = Chat(self.0).visit_map(map);
+        self.0.fallback_on_error |= result.is_err();
+        result
     }
 }
 
@@ -485,14 +484,16 @@ impl<'de> Visitor<'de> for Chat<'_, '_> {
     type Value = ();
     fn expecting(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result { out.write_str("a chat object") }
     fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<(), A::Error> {
-        self.0.persist(|stage| stage.begin_chat())?;
+        let id = self.0.persist(|stage| stage.begin_chat())?;
         let mut detail = Map::new();
         let mut messages = false;
         while let Some(field) = map.next_key::<String>()? {
             if field == "message" {
                 if messages { return Err(de::Error::duplicate_field("message")); }
                 messages = true;
-                map.next_value_seed(Messages(self.0))?;
+                map.next_value_seed(Messages(self.0, &id))?;
+            } else if field == "id" {
+                map.next_value::<IgnoredAny>()?;
             } else {
                 detail.insert(field, map.next_value()?);
             }
@@ -501,12 +502,9 @@ impl<'de> Visitor<'de> for Chat<'_, '_> {
         if !detail.get("name").is_some_and(Value::is_string) {
             return Err(de::Error::custom("Chat requires a name"));
         }
-        self.0.compatible |= detail.contains_key("bindedBotPreset")
-            || ["bindedPersona", "promptPresetId"].iter()
-                .any(|key| detail.get(*key).is_some_and(|value| !value.is_string()))
-            || detail.get("savedToggleValues").is_some_and(|value| value.as_object().is_none_or(|values|
-                values.iter().any(|(key, value)| !key.starts_with("toggle_") || !value.is_string())));
-        self.0.persist(|stage| stage.finish_chat(Value::Object(detail)))
+        let mut detail = Value::Object(detail);
+        pocket_features::chat(&mut detail, &id, pocket_features::Origin::External);
+        self.0.persist(|stage| stage.finish_chat(detail))
     }
 }
 
@@ -515,19 +513,23 @@ impl<'de> Visitor<'de> for Messages<'_, '_> {
     fn expecting(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result { out.write_str("a chat message array") }
     fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<(), A::Error> {
         let mut page = Vec::with_capacity(PAGE_ROWS);
-        let mut page_bytes = 0usize;
-        while let Some(message) = seq.next_element::<Box<serde_json::value::RawValue>>()? {
-            let bytes = message.get().len();
-            if !page.is_empty() && (page.len() == PAGE_ROWS || page_bytes.saturating_add(bytes) > PAGE_BYTES) {
+        let mut page_bytes = 2u64; // Array brackets.
+        let mut index = 0usize;
+        while let Some(fields) = seq.next_element::<Map<String, Value>>()? {
+            let mut message = Value::Object(fields);
+            let bytes = pocket_features::message_with_limit(&mut message, &format!("{}:response:{index}", self.1), self.0.record_limit)
+                .map_err(|_| {
+                    self.0.error = Some(NativeJobError::too_large("record", "Chat message exceeds the record limit"));
+                    <A::Error as de::Error>::custom("Chat message exceeds the record limit")
+                })?;
+            if !page.is_empty() && (page.len() == PAGE_ROWS || page_bytes + 1 + bytes > PAGE_BYTES as u64) {
                 self.0.persist(|stage| stage.push_messages(&page))?;
                 page.clear();
-                page_bytes = 0;
+                page_bytes = 2;
             }
-            let message: Map<String, Value> = serde_json::from_str(message.get()).map_err(de::Error::custom)?;
-            self.0.compatible |= message.get("swipes").is_some_and(Value::is_array)
-                && !message.contains_key("responseVariants");
-            page.push(Value::Object(message));
-            page_bytes = page_bytes.saturating_add(bytes);
+            page_bytes += bytes + u64::from(!page.is_empty());
+            page.push(message);
+            index += 1;
         }
         if !page.is_empty() {
             self.0.persist(|stage| stage.push_messages(&page))?;
@@ -597,8 +599,8 @@ mod tests {
         let path = directory.path().join("selected.json");
         for bytes in [
             &br#"{"type":"risuChat","ver":1,"data":{"name":"Legacy synthetic chat","message":[],"note":"","localLore":[]}}"#[..],
-            &br#"{"type":"risuChat","ver":2,"data":[{"name":"External array","message":[]}]}"#[..],
-            &br#"{"type":"risuChat","ver":2,"data":{"name":"External swipes","message":[{"swipes":["synthetic"]}]}}"#[..],
+            &br#"{"type":"risuChat","ver":2,"data":[{"name":"External array","message":[]},{"message":[]}]}"#[..],
+            &br#"{"type":"risuAllChats","ver":2,"data":{"name":"External object","message":false}}"#[..],
             &br#"{"type":"risuChat","ver":2,"data":{"name":"External falsy folders","message":[]},"folders":false}"#[..],
             &br#"{"type":"risuChat","ver":2,"data":{"name":"External UTF-16 note","note":"\ud800","message":[]}}"#[..],
             &br#"{"type":"risuChat","ver":2,"data":{"name":"External numeric extension","extension":1e400,"message":[]}}"#[..],
@@ -631,7 +633,7 @@ mod tests {
 
         let external = br#"{"type":"risuAllChats","ver":2,"data":[{"name":"Synthetic","message":[{"swipes":["a","b"]}]}]}"#;
         let mut stage = StagedChats::new(directory.path()).unwrap();
-        assert!(!stage_canonical_all_chats(&external[..], &mut stage).unwrap());
+        assert!(stage_canonical_all_chats(&external[..], &mut stage).unwrap());
     }
 
     #[test]
@@ -862,5 +864,143 @@ mod tests {
         assert_eq!(registry.cancel_all_chats_start(&id).unwrap(), CancelOutcome::Missing);
         assert!(registry.create_with_id(id.clone(), JobKind::ImportAllChats, Some(0), vec![], false).is_err());
         assert!(registry.lookup(&id).unwrap().is_none());
+    }
+
+    fn import_v2_and_reopen(envelope: Value) -> Value {
+        use super::super::FinalizeOutcome;
+        use serde_json::json;
+        use std::{thread, time::Instant};
+
+        let directory = tempfile::tempdir().unwrap();
+        let state = NativeFileJobState::initialize(directory.path().join("native-jobs"));
+        let mut store = PersistentStore::open(directory.path()).unwrap();
+        let stage = store.replace_begin().unwrap().staging_id;
+        store.replace_put_root(&stage, &json!({"username":"Synthetic"})).unwrap();
+        store.replace_add_characters(&stage, &[json!({
+            "type":"character","chaId":"target","name":"Target","chatPage":0,
+            "chatFolders":[{"id":"shared","name":"Original"}],
+            "chats":[{"id":"active","name":"Keep selected","message":[]}]
+        })]).unwrap();
+        let revision = store.replace_commit(&stage, Some(0)).unwrap().revision;
+        let generation = store.library_identity().unwrap();
+        let app = mock_app();
+        app.manage(PersistentStoreState::with_test_store(store));
+        let epoch = app.state::<PersistentStoreState>().renderer_dispatch_epoch().unwrap();
+        let app_handle = app.handle();
+        let path = directory.path().join("external.json");
+        fs::write(&path, serde_json::to_vec(&envelope).unwrap()).unwrap();
+        let source = super::super::open_regular_file_no_follow(&path).unwrap();
+        let job = state.registry.create(JobKind::ImportAllChats).unwrap();
+        let owned = super::super::create_owned_directory(&state.root.join("jobs"), &job.id()).unwrap();
+        let result = thread::scope(|scope| {
+            let worker = scope.spawn(|| run(source, None, revision, &generation, "target", epoch, app_handle, &owned, &job));
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while job.status().state != JobState::WaitingForInput && !worker.is_finished() && Instant::now() < deadline {
+                thread::yield_now();
+            }
+            let granted = job.status().state == JobState::WaitingForInput
+                && job.request_finalize(Some(revision)).unwrap() == FinalizeOutcome::Requested;
+            if !granted { let _ = job.request_cancel(); }
+            let result = worker.join().unwrap().unwrap();
+            assert!(granted, "a supported v2 import must wait for activation");
+            result
+        });
+        assert_eq!(result.revision, revision + 1);
+        assert!(result.warning_codes.is_empty());
+        job.finish_success(result).unwrap();
+        assert_eq!(read_compatibility_source(&state, &job.id(), 0, 1).unwrap_err().code, "invalid-state");
+        drop(app);
+
+        let reopened = PersistentStore::open(directory.path()).unwrap();
+        assert_eq!(reopened.revision().unwrap(), revision + 1);
+        let mut saved = reopened.materialize(None).unwrap();
+        saved["characters"][0].take()
+    }
+
+    #[test]
+    fn v2_chat_array_keys_swipes_to_the_imported_chat_across_pages() {
+        use serde_json::json;
+
+        let fixtures: Value = serde_json::from_str(include_str!(
+            "../../../src/ts/drive/fixtures/pocket-features.json"
+        )).unwrap();
+        let swipe = &fixtures[0];
+        let mut messages = vec![json!({"role":"user","data":"Question"}); PAGE_ROWS];
+        messages.push(json!({"role":"char","swipes":["first","second"],"swipeId":1,"category":"scene"}));
+        let saved = import_v2_and_reopen(json!({
+            "type":"risuChat","ver":2,"folders":[{"id":"shared","name":"Incoming"}],
+            "data":[
+                {"id":"first","name":"Bound","message":[swipe["input"]],
+                    "bindedBotPreset":"external","promptPresetId":"native-preset"},
+                {"message":messages,"name":"Paged","folderId":"shared","id":"active"}
+            ]
+        }));
+        assert_eq!(saved["chatPage"], 2);
+        assert_eq!(saved["chats"][2]["id"], "active");
+        assert_eq!(saved["chats"][0]["message"][0], swipe["expected"]);
+        let chat = &saved["chats"][1];
+        let id = chat["id"].as_str().unwrap();
+        assert!(uuid::Uuid::parse_str(id).is_ok());
+        assert_ne!(chat["id"], saved["chats"][0]["id"]);
+        assert!(uuid::Uuid::parse_str(chat["folderId"].as_str().unwrap()).is_ok());
+        assert_eq!(chat["folderId"], saved["chatFolders"][1]["id"]);
+        let row = &chat["message"][PAGE_ROWS];
+        let group = format!("{id}:response:{PAGE_ROWS}");
+        assert_eq!(row["chatId"], group);
+        assert_eq!(row["data"], "second");
+        assert_eq!(row["responseVariants"], json!({
+            "groupId":group, "selectedId":format!("{group}:1"),
+            "candidates":[
+                {"id":format!("{group}:0"),"messages":[{"role":"char","data":"first","category":"scene"}]},
+                {"id":format!("{group}:1"),"messages":[{"role":"char","data":"second","category":"scene"}]}
+            ]
+        }));
+        assert_eq!(saved["chats"][0]["promptPresetId"], "native-preset");
+        assert!(saved["chats"][0].get("bindedBotPreset").is_none());
+    }
+
+    #[test]
+    fn v2_all_chats_object_keeps_native_variants_and_normalizes_bindings() {
+        use serde_json::json;
+
+        let native = json!({
+            "role":"char","chatId":"native","data":"edited","swipes":["old"],"swipeId":0,
+            "responseVariants":{"groupId":"native","selectedId":"chosen","candidates":[
+                {"id":"chosen","messages":[{"role":"char","data":"edited"}]}
+            ]}
+        });
+        let saved = import_v2_and_reopen(json!({
+            "type":"risuAllChats","ver":2,"data":{
+                "name":"External","bindedBotPreset":"external-preset","bindedPersona":"persona",
+                "savedToggleValues":{"toggle_scene":"on","unknown":"skip","toggle_invalid":false},
+                "message":[native]
+            }
+        }));
+        let chat = &saved["chats"][0];
+        assert_eq!(chat["promptPresetId"], "external-preset");
+        assert!(chat.get("bindedBotPreset").is_none());
+        assert_eq!(chat["bindedPersona"], "persona");
+        assert_eq!(chat["savedToggleValues"], json!({"toggle_scene":"on"}));
+        assert_eq!(chat["message"][0], native);
+    }
+
+    #[test]
+    fn v2_import_rejects_swipe_expansion_over_the_message_limit() {
+        use serde_json::json;
+
+        let directory = tempfile::tempdir().unwrap();
+        let limit = 4096;
+        for (kind, layout) in [("risuChat", ChatLayout::Single), ("risuAllChats", ChatLayout::Collection)] {
+            let chat = json!({"name":"External","message":[{
+                "role":"char","data":"answer","swipes":vec!["answer"; 20],"swipeId":0,
+                "extension":"x".repeat(600)
+            }]});
+            let data = if layout == ChatLayout::Single { chat } else { json!([chat]) };
+            let bytes = serde_json::to_vec(&json!({"type":kind,"ver":2,"data":data})).unwrap();
+            assert!(bytes.len() < limit as usize);
+            let mut stage = StagedChats::new(directory.path()).unwrap();
+            let result = stage_canonical_chats_with_limit(&bytes[..], &mut stage, layout, limit);
+            assert_eq!(result.err().map(|error| error.code).as_deref(), Some("payload-too-large"), "{kind}");
+        }
     }
 }

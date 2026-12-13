@@ -202,6 +202,7 @@ import {
     runNativeDatasetExport,
     runNativeAllChatsExport,
     runNativeGalleryExport,
+    runNativeEditorJsonExport,
     runNativeOfficialPublicationAttempt,
     resumeNativeOfficialPublication,
     type NativeBackupExportDependencies,
@@ -5408,24 +5409,28 @@ describe('native snapshot restore', () => {
 
 it.each([
     ['androidSaf', false], ['androidSaf', true], ['iosFiles', false], ['iosFiles', true],
-] as const)('publishes gallery downloads through %s (archive=%s) and cleans their handoff', async (platform, archive) => {
-    const kind = archive ? 'export-gallery-zip' : 'export-gallery-file'
+    ['androidSaf', 'editor-json'], ['iosFiles', 'editor-json'],
+] as const)('publishes downloads through %s (%s) and cleans their handoff', async (platform, archive) => {
+    const editor = archive === 'editor-json'
+    const kind = editor ? 'export-editor-json' : archive ? 'export-gallery-zip' : 'export-gallery-file'
+    const suggestedName = editor ? 'regexscript_export.json' : archive ? 'images.zip' : 'photo.png'
+    const destination = {type: platform, suggestedName}
+    const sourcePath = '/synthetic/native-file-jobs/handoffs/risu-download-123e4567-e89b-42d3-a456-426614174003.bin'
     const handoffPath = '/synthetic/native-file-jobs/handoffs/risu-download-123e4567-e89b-42d3-a456-426614174004.bin'
     let published = false
     let cleaned = false
     const selection = {kind: 'inlay' as const, keys: ['selected-inlay']}
     const publish = async (request: {sourcePath: string; suggestedName: string}) => {
         expect(request.sourcePath).toBe(handoffPath)
-        expect(request.suggestedName).toBe(archive ? 'images.zip' : 'photo.png')
+        expect(request.suggestedName).toBe(suggestedName)
         published = true
         return {bytes: 10, warningCodes: []}
     }
-    const result = await runNativeGalleryExport({destination: {type: platform, suggestedName: archive ? 'images.zip' : 'photo.png'},
-        expectedRevision: 42, archive, selection}, {}, {
+    const dependencies: NativeBackupExportDependencies = {
         isTauri: () => true,
         invoke: async (command, args) => {
             if (command === 'native_file_job_start') {
-                expect(args?.request).toEqual({kind, expectedRevision: 42, selection})
+                expect(args?.request).toEqual(editor ? {kind, format: 'regex', sourcePath} : {kind, expectedRevision: 42, selection})
                 return {jobId: 'gallery'}
             }
             if (command === 'native_file_job_status') return {jobId: 'gallery', kind, state: 'succeeded', phase: 'complete',
@@ -5440,7 +5445,10 @@ it.each([
         reserveAndroidDestination: androidSafReservationFixture().reserve,
         copyToAndroidSaf: publish,
         copyToIOSFiles: publish,
-    })
+    }
+    const result = editor
+        ? await runNativeEditorJsonExport({destination, format: 'regex', sourcePath}, {}, dependencies)
+        : await runNativeGalleryExport({destination, expectedRevision: 42, archive, selection}, {}, dependencies)
     expect(published).toBe(true)
     expect(cleaned).toBe(true)
     expect(result.handoffPath).toBeUndefined()

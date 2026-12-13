@@ -9,6 +9,7 @@ mod content;
 mod available_payload;
 pub(crate) mod all_chats_import;
 mod dataset_export;
+mod editor_export;
 mod gallery_export;
 pub(crate) mod download_handoff;
 mod error;
@@ -399,6 +400,11 @@ pub(crate) enum NativeFileJobStartRequest {
         card: Option<Value>,
         #[serde(default, deserialize_with = "character_json_export::supplied_metadata")]
         module: Option<Value>,
+    },
+    ExportEditorJson {
+        destination: Option<String>,
+        format: editor_export::EditorFormat,
+        source_path: String,
     },
     ExportDataset {
         destination: Option<String>,
@@ -2057,6 +2063,11 @@ impl NativeFileJobState {
                     prepared,
                 }
             }
+            NativeFileJobStartRequest::ExportEditorJson { destination, format, source_path } => {
+                let destination = destination.map(PathBuf::from);
+                if let Some(path) = destination.as_deref() { validate_desktop_destination(path)?; }
+                NativeFileJobTask::ExportEditorJson { destination, format, source_path: PathBuf::from(source_path) }
+            }
             NativeFileJobStartRequest::ExportDataset {
                 destination,
                 expected_revision,
@@ -2933,6 +2944,8 @@ impl NativeFileJobState {
                     NativeFileJobTask::ExportGallery { destination, prepared, selection, archive } =>
                         gallery_export::export_gallery(prepared, selection, archive, &owned_directory,
                             &root.join("handoffs"), destination.as_deref(), &job),
+                    NativeFileJobTask::ExportEditorJson { destination, format, source_path } =>
+                        editor_export::export(format, &source_path, &owned_directory, &root, destination.as_deref(), &job),
                     NativeFileJobTask::ExportDataset {
                         destination,
                         prepared,
@@ -3392,6 +3405,11 @@ enum NativeFileJobTask {
         metadata: Option<(Value, Value)>,
         prepared: crate::persistent_store::PreparedRisuSaveExport,
     },
+    ExportEditorJson {
+        destination: Option<PathBuf>,
+        format: editor_export::EditorFormat,
+        source_path: PathBuf,
+    },
     ExportDataset {
         destination: Option<PathBuf>,
         prepared: crate::persistent_store::PreparedRisuSaveExport,
@@ -3472,6 +3490,7 @@ impl NativeFileJobTask {
             Self::ExportPreset { .. } => JobKind::ExportPreset,
             Self::ExportRisuModule { .. } => JobKind::ExportRisuModule,
             Self::ExportModuleCharx { .. } => JobKind::ExportModuleCharx,
+            Self::ExportEditorJson { .. } => JobKind::ExportEditorJson,
             Self::ExportDataset { .. } => JobKind::ExportDataset,
             Self::ExportChats { .. } => JobKind::ExportAllChats,
             Self::ImportAllChats { .. } => JobKind::ImportAllChats,
@@ -3491,7 +3510,7 @@ impl NativeFileJobTask {
             Self::ExportPortable {
                 expected_revision, ..
             } => *expected_revision,
-            Self::ExportRawRecovery { .. } | Self::PreparePresetImport { .. } => None,
+            Self::ExportRawRecovery { .. } | Self::PreparePresetImport { .. } | Self::ExportEditorJson { .. } => None,
             Self::RestorePortable {
                 expected_revision, ..
             } => Some(*expected_revision),
@@ -4323,6 +4342,7 @@ pub(crate) enum JobKind {
     ExportModuleCharx,
     ExportPreset,
     PreparePresetImport,
+    ExportEditorJson,
     ExportDataset,
     ExportAllChats,
     ImportAllChats,
@@ -4409,7 +4429,7 @@ fn export_progress_stage(kind: JobKind, phase: JobPhase) -> Option<JobStage> {
     if !matches!(kind, JobKind::ExportPortableBackup | JobKind::ExportBlockRisuSave
         | JobKind::ExportCompatibleLocalBackup | JobKind::ExportCharacterCharx
         | JobKind::ExportCharacterCard | JobKind::ExportRisuModule | JobKind::ExportModuleCharx | JobKind::ExportPreset
-        | JobKind::OfficialPublicationUpload) { return None; }
+        | JobKind::ExportEditorJson | JobKind::OfficialPublicationUpload) { return None; }
     match phase {
         JobPhase::WritingExport => Some(if kind == JobKind::ExportPortableBackup { JobStage::PreparingExport } else { JobStage::WritingExport }),
         JobPhase::PublishingDestination | JobPhase::UploadingDatabase => Some(JobStage::PublishingDestination),
@@ -5556,7 +5576,7 @@ impl JobControl {
             || (matches!(status.kind, JobKind::ExportPreset | JobKind::PreparePresetImport) && status.state.is_terminal())
             || (status.kind == JobKind::ImportAllChats && status.state.is_terminal())
             || (matches!(status.kind, JobKind::ExportRisuModule | JobKind::ExportModuleCharx) && status.state.is_terminal())
-            || (matches!(status.kind, JobKind::ExportDataset | JobKind::ExportAllChats | JobKind::ExportGalleryFile | JobKind::ExportGalleryZip) && status.state.is_terminal())
+            || (matches!(status.kind, JobKind::ExportEditorJson | JobKind::ExportDataset | JobKind::ExportAllChats | JobKind::ExportGalleryFile | JobKind::ExportGalleryZip) && status.state.is_terminal())
             || (status.kind == JobKind::ExportPortableBackup && status.state.is_terminal())
             || (status.kind == JobKind::SnapshotBodies && status.state.is_terminal())
             || (status.kind == JobKind::ExportCompatibleLocalBackup && status.state.is_terminal())
@@ -5889,7 +5909,7 @@ impl JobControl {
             JobKind::ExportCharacterCharx => JobPhase::WritingExport,
             JobKind::ExportCharacterCard => JobPhase::WritingExport,
             JobKind::ExportRisuModule | JobKind::ExportModuleCharx | JobKind::ExportPreset => JobPhase::WritingExport,
-            JobKind::ExportDataset | JobKind::ExportAllChats | JobKind::ExportGalleryFile | JobKind::ExportGalleryZip => JobPhase::WritingExport,
+            JobKind::ExportEditorJson | JobKind::ExportDataset | JobKind::ExportAllChats | JobKind::ExportGalleryFile | JobKind::ExportGalleryZip => JobPhase::WritingExport,
             JobKind::PrepareContentImport | JobKind::PreparePresetImport => JobPhase::ReadingSource,
             JobKind::ImportJpegAsset | JobKind::ImportAllChats => JobPhase::ReadingSource,
             JobKind::KeiBackupUpload => JobPhase::WritingExport,
@@ -7355,6 +7375,109 @@ mod tests {
         let status = wait_for_content_job(state, &started.job_id);
         assert_eq!(fs::read(source).unwrap(), input);
         status
+    }
+
+    fn run_editor_export(
+        state: &NativeFileJobState, format: &str, source: &Path, output: Option<&Path>,
+    ) -> JobStatus {
+        let request: NativeFileJobStartRequest = serde_json::from_value(json!({
+            "kind": "export-editor-json", "format": format, "sourcePath": source, "destination": output,
+        })).unwrap();
+        let NativeFileJobStartRequest::ExportEditorJson { destination, format, source_path } = request else { panic!() };
+        let started = state.spawn(NativeFileJobTask::ExportEditorJson {
+            destination: destination.map(PathBuf::from), format, source_path: PathBuf::from(source_path),
+        }, true).unwrap();
+        let status = wait_for_content_job(state, &started.job_id);
+        assert!(state.forget(&started.job_id).unwrap());
+        status
+    }
+
+    #[test]
+    fn editor_json_exports_preserve_the_selected_draft_and_handoff() {
+        use sha2::{Digest, Sha256};
+
+        let directory = TempDir::new().unwrap();
+        let state = NativeFileJobState::initialize(directory.path().join("native-file-jobs"));
+        let handoffs = state.root.join("handoffs");
+        fs::create_dir_all(&handoffs).unwrap();
+        let output = directory.path().join("lorebook_export.json");
+        let lore = r#"[{"key":"둘","content":"new\ntext","future":{"on":false}},{"key":"one","content":"edited"}]"#;
+        let scripts = r#"[{"in":"\\w+","out":"$1","type":"editoutput","flag":"gi"},{"in":"x","out":"\ud800"}]"#;
+        for (format, input, destination, expected) in [
+            ("lorebook", lore, Some(output.as_path()), format!(r#"{{"type":"risu","ver":1,"data":{lore}}}"#)),
+            ("regex", scripts, None, format!(r#"{{"type":"regex","data":{scripts}}}"#)),
+        ] {
+            let source = handoffs.join(format!("risu-download-{}.bin", Uuid::new_v4()));
+            fs::write(&source, input).unwrap();
+            let status = run_editor_export(&state, format, &source, destination);
+            assert_eq!(status.state, JobState::Succeeded, "{status:?}");
+            let result = status.result.unwrap();
+            assert_eq!(result.source_bytes, expected.len() as u64);
+            assert_eq!(result.source_sha256, hex::encode(Sha256::digest(expected.as_bytes())));
+            if let Some(path) = destination {
+                assert!(result.handoff_path.is_none());
+                assert_eq!(fs::read_to_string(path).unwrap(), expected);
+            } else {
+                let path = PathBuf::from(result.handoff_path.unwrap());
+                assert_ne!(source, path);
+                assert_eq!(fs::read_to_string(&path).unwrap(), expected);
+                assert!(cleanup_handoff_path(&state.root, &path, download_handoff::PREFIX, download_handoff::SUFFIX, "download").unwrap());
+                assert!(!path.exists());
+            }
+        }
+    }
+
+    #[test]
+    fn editor_json_exports_reject_foreign_or_invalid_drafts_before_publishing() {
+        let directory = TempDir::new().unwrap();
+        let state = NativeFileJobState::initialize(directory.path().join("native-file-jobs"));
+        let handoffs = state.root.join("handoffs");
+        fs::create_dir_all(&handoffs).unwrap();
+        let name = format!("risu-download-{}.bin", Uuid::new_v4());
+        let outside = directory.path().join(&name);
+        let source = handoffs.join(&name);
+        let output = directory.path().join("regexscript_export.json");
+        fs::write(&output, b"original").unwrap();
+        let reject = |input: &Path, code: &str| {
+            let status = run_editor_export(&state, "regex", input, Some(&output));
+            assert_eq!(status.state, JobState::Failed, "{status:?}");
+            assert_eq!(status.error.unwrap().code, code);
+            assert_eq!(fs::read(&output).unwrap(), b"original");
+        };
+        fs::write(&outside, b"[]").unwrap();
+        reject(&outside, "invalid-input");
+        for input in [b"[{}".as_slice(), b"{}", b"[]{}"] {
+            fs::write(&source, input).unwrap();
+            reject(&source, "invalid-input");
+        }
+    }
+
+    #[test]
+    fn editor_json_streams_split_text_and_rejects_a_changed_source_length() {
+        const CHUNK: usize = 3;
+        struct Draft<'a>(&'a [u8]);
+        impl Read for Draft<'_> {
+            fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+                assert!(buffer.len() <= CHUNK);
+                self.0.read(buffer)
+            }
+        }
+
+        let draft = r#"[{"content":"한글 🧭\n\ud800","tags":["a","b"]},{"content":"last"}]"#;
+        let export = |length| {
+            let job = JobRegistry::default().create(JobKind::ExportEditorJson).unwrap();
+            job.start(JobPhase::WritingExport).unwrap();
+            let mut output = Vec::new();
+            editor_export::write_editor_json(
+                editor_export::EditorFormat::Lorebook, &mut Draft(draft.as_bytes()), length, &mut output, &job, CHUNK,
+            ).map(|()| output)
+        };
+        let size = draft.len() as u64;
+        let expected = format!(r#"{{"type":"risu","ver":1,"data":{draft}}}"#);
+        assert_eq!(export(size).unwrap(), expected.as_bytes());
+        for reported in [size - 1, size + 1] {
+            assert_eq!(export(reported).unwrap_err().code, "invalid-source");
+        }
     }
 
     #[test]
@@ -10244,6 +10367,7 @@ mod tests {
             JobKind::ExportModuleCharx,
             JobKind::ExportPreset,
             JobKind::ExportDataset,
+            JobKind::ExportEditorJson,
             JobKind::ExportAllChats,
         ] {
             let job = registry.create(kind).unwrap();

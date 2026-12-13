@@ -2265,7 +2265,7 @@ impl<'de> DeserializeSeed<'de> for BoundedValueSeed<'_> {
     }
 }
 
-fn retained_json_bytes<E: de::Error>(value: &impl serde::Serialize, limit: u64) -> Result<u64, E> {
+pub(super) fn retained_json_bytes<E: de::Error>(value: &impl serde::Serialize, limit: u64) -> Result<u64, E> {
     struct SizeWriter(u64, u64);
     impl Write for SizeWriter {
         fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {

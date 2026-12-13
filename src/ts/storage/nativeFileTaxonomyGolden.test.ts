@@ -27,7 +27,7 @@ const HANDOFF_KIND_TO_JOB_KINDS: Record<
     'dataset-export': ['export-dataset'],
     'all-chats-export': ['export-all-chats'],
     // The renderer also writes download handoffs; gallery jobs recover theirs.
-    download: ['export-gallery-file', 'export-gallery-zip'],
+    download: ['export-gallery-file', 'export-gallery-zip', 'export-editor-json'],
 }
 const jobPatterns = (kind: string) =>
     HANDOFF_KIND_TO_JOB_KINDS[kind]!.map((job) => ANDROID_SAF_HANDOFF_ID_PATTERNS[job]!)

@@ -1424,6 +1424,38 @@ describe('selected chat list edits', () => {
         }
     })
 
+    it('imports character lore and writes RisuAccess fields without loading the selected history', async () => {
+        await withWindowedWriters(async ({ app, history, reopen, saveFailures }) => {
+            const { appendCharacterLorebook } = await import('../process/lorebook.svelte')
+            const { CharacterHandler } = await import('../process/mcp/risuaccess/characters')
+            const confirm = vi.spyOn(await import('../alert'), 'alertConfirm').mockResolvedValue(true)
+            const read = vi.spyOn(app.runtime.store, 'readConversation')
+            try {
+                const entry = {
+                    key: 'Synthetic', secondkey: '', insertorder: 100, comment: '', content: 'Imported lore',
+                    mode: 'normal' as const, alwaysActive: false, selective: false,
+                }
+                expect(await appendCharacterLorebook(ownerId, [entry])).toBe(true)
+                const desc = 'Updated through RisuAccess'
+                await new CharacterHandler().setCharacterInfo(ownerId, { description: desc })
+                expect(read.mock.calls, 'unexpected full conversation load').toEqual([])
+                expect(app.runtime.getSelectedConversationMode()).toBe('windowed')
+                expect(app.runtime.captureSelectedConversationTarget()).toMatchObject({
+                    characterId: ownerId, conversationId: selectedId,
+                })
+                const expected = { globalLore: [entry], desc }
+                expect(app.getDatabase().characters[0]).toMatchObject(expected)
+                const reader = await reopen()
+                expect((await reader.readCharacter(ownerId))?.value).toMatchObject(expected)
+                expect((await reader.readConversation(ownerId, selectedId))?.value.message).toEqual(history)
+                expect(saveFailures).toEqual([])
+            } finally {
+                read.mockRestore()
+                confirm.mockRestore()
+            }
+        })
+    })
+
     it.each(['routine', 'plugin', 'binding', 'preset', 'settings only'] as const)(
         'continues saving a moved reply across a %s setting commit and character switch', async (route) => {
             await withWindowedWriters(async ({ app, history, reopen, window, splice, saveFailures }) => {

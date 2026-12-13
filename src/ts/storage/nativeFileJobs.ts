@@ -518,6 +518,7 @@ export interface NativeFileJobStatus {
         | 'export-character-card'
         | 'export-risu-module'
         | 'export-preset'
+        | 'export-editor-json'
         | 'export-dataset'
         | 'export-all-chats'
         | 'import-all-chats'
@@ -3030,6 +3031,26 @@ export function runNativePresetExport(
             presetIndex: input.presetIndex,
             presetId: input.presetId,
             format: input.format,
+        }),
+    }, options, dependencies)
+}
+
+export function runNativeEditorJsonExport(
+    input: { format: 'lorebook' | 'regex'; sourcePath: string; destination: NativeCharacterCharxExportDestination },
+    options: NativeFileJobOptions = {},
+    dependencies: NativeBackupExportDependencies = productionBackupExportDependencies,
+): Promise<NativeFileJobResult> {
+    return runNativeManagedExport({
+        operation: 'Native editor JSON export',
+        safLengthMismatchLabel: 'Editor JSON',
+        handoffCleanupCommand: 'native_download_handoff_cleanup',
+        androidSourceKind: 'download',
+        destination: input.destination,
+        prepareRequest: () => ({
+            kind: 'export-editor-json',
+            format: input.format,
+            sourcePath: input.sourcePath,
+            ...(input.destination.type === 'desktopPath' ? { destination: input.destination.path } : {}),
         }),
     }, options, dependencies)
 }

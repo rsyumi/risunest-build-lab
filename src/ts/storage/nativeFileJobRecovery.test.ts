@@ -457,6 +457,7 @@ describe('native file job bootstrap reconciliation', () => {
         ['export-all-chats', 'risu-all-chats-123e4567-e89b-42d3-a456-426614174004.txt', 'native_all_chats_export_handoff_cleanup'],
         ['export-gallery-file', 'risu-download-123e4567-e89b-42d3-a456-426614174004.bin', 'native_download_handoff_cleanup'],
         ['export-gallery-zip', 'risu-download-123e4567-e89b-42d3-a456-426614174004.bin', 'native_download_handoff_cleanup'],
+        ['export-editor-json', 'risu-download-123e4567-e89b-42d3-a456-426614174004.bin', 'native_download_handoff_cleanup'],
     ] as const)('cleans an abandoned Android %s handoff before forgetting its terminal job', async (kind, fileName, cleanupCommand) => {
         const calls: Array<[string, Record<string, unknown> | undefined]> = []
         const handoffPath = `C:\\app\\native-file-jobs\\handoffs\\${fileName}`
@@ -499,6 +500,7 @@ describe('native file job bootstrap reconciliation', () => {
         ['export-all-chats', 'risu-all-chats-123e4567-e89b-42d3-a456-426614174004.txt'],
         ['export-gallery-file', 'risu-download-123e4567-e89b-42d3-a456-426614174004.bin'],
         ['export-gallery-zip', 'risu-download-123e4567-e89b-42d3-a456-426614174004.bin'],
+        ['export-editor-json', 'risu-download-123e4567-e89b-42d3-a456-426614174004.bin'],
     ] as const)('preserves a %s handoff still owned by persisted Android SAF state', async (kind, fileName) => {
         const calls: string[] = []
         const exportId = '123e4567-e89b-42d3-a456-426614174004'

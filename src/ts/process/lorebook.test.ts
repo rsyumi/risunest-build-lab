@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 import { get, writable } from 'svelte/store'
+import { language } from 'src/lang'
+import { androidSafReservationFixture } from '../../../tests/support/androidSafReservation'
 
 const live = vi.hoisted(() => ({
     session: null as import('../storage/activeConversationSession').ActiveConversationSession | null,
@@ -9,6 +11,7 @@ const native = vi.hoisted(() => ({
     platform: 'web' as 'web' | 'desktop' | 'android' | 'ios',
     invoke: vi.fn(),
     open: vi.fn(),
+    save: vi.fn(),
     pick: vi.fn(),
     discard: vi.fn(async () => {}),
     openBytes: vi.fn(),
@@ -22,7 +25,7 @@ vi.mock('@tauri-apps/api/core', async original => ({
     ...await original<typeof import('@tauri-apps/api/core')>(), invoke: native.invoke,
 }))
 vi.mock('@tauri-apps/plugin-dialog', async original => ({
-    ...await original<typeof import('@tauri-apps/plugin-dialog')>(), open: native.open,
+    ...await original<typeof import('@tauri-apps/plugin-dialog')>(), open: native.open, save: native.save,
 }))
 vi.mock('@tauri-apps/plugin-fs', async () => (await import('../storage/tauriFs.testSupport')).pluginFsModule({
     open: native.openBytes, readFile: native.readFile,
@@ -55,6 +58,7 @@ vi.mock('../util', async original => ({
     findCharacterbyId: vi.fn(),
     pickHashRand: vi.fn(() => 0),
     selectSingleFile: vi.fn(),
+    selectMultipleFile: vi.fn(),
 }))
 
 vi.mock('../alert', () => ({ alertError: vi.fn(), alertNormal: vi.fn() }))
@@ -63,7 +67,7 @@ vi.mock('./modules', () => ({ getModuleLorebooks: vi.fn(() => []) }))
 vi.mock('../storage/persistentDataRuntime.svelte', async (importOriginal) => ({
     ...await importOriginal<typeof import('../storage/persistentDataRuntime.svelte')>(),
     peekActiveConversationSession: () => live.session,
-    mutatePersistentCharacterDetail: vi.fn(async (id, _reason, mutate) => {
+    mutateCharacterDetailFields: vi.fn(async (id, _reason, mutate) => {
         const character = DBState.db.characters.find(character => character.chaId === id)
         if (!character) return false
         mutate({ character })
@@ -85,9 +89,12 @@ import {
     beginPinnedConversationHistoryOperation,
     createCompatibilityConversationHistorySnapshot,
 } from '../storage/conversationHistoryOperation'
-import { importLoreBook, loadLoreBookV3Prompt } from './lorebook.svelte'
-import { selectSingleFile } from '../util'
-import { alertError } from '../alert'
+import { downloadFile } from '../globalApi.svelte'
+// Load lorebook before editorJsonExport reaches it through the util mock's importOriginal cycle.
+import { exportLoreBook, exportLorebookEntries, importLoreBook, importModuleLorebook, loadLoreBookV3Prompt } from './lorebook.svelte'
+import { exportRegex } from './editorJsonExport'
+import { selectMultipleFile, selectSingleFile } from '../util'
+import { alertError, alertNormal } from '../alert'
 import { editSelectedChatList } from '../characters'
 import { readableFile } from '../storage/tauriFs.testSupport'
 
@@ -95,7 +102,7 @@ describe('lorebook editor import', () => {
     const entries = [{ key: 'Synthetic one', id: 'retained' }, { key: 'Synthetic two', mode: 'child' }]
     const file = { path: '/owned/selection/source', name: 'synthetic.lorebook', bytes: 36, mimeType: 'application/json' }
     const jobId = 'lorebook-1'
-    const prepareJob = (entries: unknown[], state = 'succeeded') => {
+    const prepareJob = (entries: unknown[] | (() => unknown[]), state = 'succeeded') => {
         native.invoke.mockImplementation(async (cmd: string) => {
             if (cmd === 'app_paths_roots') return { data: '/owned' }
             if (cmd === 'plugin:ios-native|pick_files') return native.pick(false)
@@ -109,7 +116,7 @@ describe('lorebook editor import', () => {
             }
             if (cmd === 'native_file_job_prepared_content') return {
                 casSessionId: jobId, format: 'lorebook-json', assets: [], metadata: {},
-                nativeMapping: { outcome: 'mapped', entries },
+                nativeMapping: { outcome: 'mapped', entries: typeof entries === 'function' ? entries() : entries },
             }
             if (cmd === 'asset_cas_job_release' || cmd === 'native_file_job_forget') return true
             throw new Error(cmd)
@@ -127,6 +134,10 @@ describe('lorebook editor import', () => {
         native.pick.mockReset()
         native.discard.mockClear()
         native.invoke.mockReset()
+        native.save.mockReset()
+        vi.mocked(alertNormal).mockClear()
+        vi.mocked(downloadFile).mockReset()
+        vi.mocked(selectMultipleFile).mockReset()
         native.openBytes.mockReset()
         native.readFile.mockReset()
     })
@@ -134,6 +145,179 @@ describe('lorebook editor import', () => {
         native.platform = 'web'
         selectedCharID.set(0)
         delete window.RisuNativeFileSelection
+    })
+
+    const book = (key: string) => ({
+        key, secondkey: '', insertorder: 100, comment: '', content: 'Edited', mode: 'normal' as const,
+        alwaysActive: false, selective: false,
+    })
+
+    test.each(['desktop', 'web'] as const)('appends %s module files in selection order to the republished module', async platform => {
+        native.platform = platform
+        const target = { id: 'module', name: 'Selected', description: '', lorebook: [book('old')] }
+        const other = { ...target, id: 'other', lorebook: [] }
+        DBState.db.modules = [target, other]
+        const files = [book('z'), book('a')]
+        const picker = platform === 'desktop' ? native.open : vi.mocked(selectMultipleFile)
+        let choose!: () => void
+        const selection = new Promise<void>(resolve => { choose = resolve })
+        if (platform === 'desktop') {
+            native.open.mockReturnValueOnce(selection.then(() => ['/chosen/z.lorebook', '/chosen/a.json']))
+            let index = 0
+            prepareJob(() => [files[index++]])
+        } else {
+            vi.mocked(selectMultipleFile).mockReturnValueOnce(selection.then(() => files.map(entry => ({
+                name: entry.key + '.json',
+                data: new TextEncoder().encode(JSON.stringify({ type: 'risu', data: [entry] })),
+            }))))
+        }
+        const task = importModuleLorebook(target.id)
+        await vi.waitFor(() => expect(picker).toHaveBeenCalled())
+        DBState.db.modules = [other, { ...target, lorebook: [book('concurrent')] }]
+        choose()
+        await task
+        expect(alertError).not.toHaveBeenCalled()
+        expect(DBState.db.modules.map(module => module.lorebook)).toEqual([[], [book('concurrent'), ...files]])
+        expect(target.lorebook).toEqual([book('old')])
+        if (platform === 'desktop') {
+            expect(native.open).toHaveBeenCalledWith(expect.objectContaining({ multiple: true }))
+            expect(native.invoke.mock.calls.filter(([cmd]) => cmd === 'native_file_job_start')
+                .map(([, args]) => args.request.source.path)).toEqual(['/chosen/z.lorebook', '/chosen/a.json'])
+            expect(native.readFile).not.toHaveBeenCalled()
+        }
+    })
+
+    test('keeps valid Android module entries and releases the full selection after a malformed file', async () => {
+        native.platform = 'android'
+        window.RisuNativeFileSelection = { pick: native.pick, discard: native.discard }
+        const files = ['first', 'invalid', 'last'].map(name => ({ ...file, path: file.path + name, name: name + '.json' }))
+        native.pick.mockResolvedValueOnce({ cancelled: false, files })
+        DBState.db.modules = [{ id: 'module', name: 'Selected', description: '', lorebook: [book('original')] }]
+        prepareJob(() => {
+            prepareJob([], 'failed')
+            return [book('first')]
+        })
+        await importModuleLorebook('module')
+        expect(DBState.db.modules[0].lorebook).toEqual([book('original'), book('first')])
+        expect(alertError).toHaveBeenCalledWith(expect.objectContaining({ code: 'invalid-input' }))
+        expect(native.pick).toHaveBeenCalledWith(true)
+        for (const selected of files) expect(native.discard).toHaveBeenCalledWith(selected.path)
+    })
+
+    const sourcePath = '/owned/native-file-jobs/handoffs/risu-download-123e4567-e89b-42d3-a456-426614174004.bin'
+    function prepareExport(handoffPath?: string) {
+        const chunks: Buffer[] = []
+        native.invoke.mockImplementation(async (command, args) => {
+            if (command === 'native_download_handoff_create') return sourcePath
+            if (command === 'native_download_handoff_append' && args.path === sourcePath) {
+                const chunk = Buffer.from(args.chunk, 'base64')
+                chunks.push(chunk)
+                return args.offset + chunk.length
+            }
+            if (command === 'native_file_job_start') return { jobId }
+            if (command === 'native_file_job_status') return {
+                jobId, kind: 'export-editor-json', state: 'succeeded', phase: 'complete',
+                progress: { completedBytes: 12, completedItems: 1 },
+                result: { revision: 0, sourceBytes: 12, sourceFingerprintKind: 'whole-file-sha256',
+                    sourceSha256: 'a'.repeat(64), characterCount: 0, presetCount: 0, warningCodes: [], handoffPath },
+            }
+            if (command === 'native_file_job_forget' || command === 'native_download_handoff_cleanup') return true
+            throw new Error(command)
+        })
+        return chunks
+    }
+
+    test('warns about a partial Android editor export and cleans both files when publication fails', async () => {
+        native.platform = 'android'
+        const handoffPath = '/owned/native-file-jobs/handoffs/risu-download-123e4567-e89b-42d3-a456-426614174005.bin'
+        prepareExport(handoffPath)
+        const { bridge } = androidSafReservationFixture()
+        bridge.reserveExport.mockImplementation(requestId => {
+            window.dispatchEvent(new CustomEvent('risunest-android-saf-reserved', { detail: { requestId } }))
+        })
+        bridge.copyReservedExport.mockImplementation((requestId, path) => {
+            if (path !== handoffPath) throw new Error('Unexpected publication source')
+            window.dispatchEvent(new CustomEvent('risu-android-saf-destination', { detail: {
+                requestId, state: 'failed', code: 'destination-write-failed', message: 'Storage full',
+                warningCodes: ['partial-destination-may-remain'],
+            } }))
+        })
+        window.RisuSafBridge = bridge
+        try {
+            await exportLorebookEntries([book('Edited')])
+            expect(alertError).toHaveBeenCalledWith(`Storage full ${language.screenshotPartialDestinationMayRemain}`)
+            expect(alertNormal).not.toHaveBeenCalled()
+            for (const path of [sourcePath, handoffPath]) {
+                expect(native.invoke).toHaveBeenCalledWith('native_download_handoff_cleanup', { path })
+            }
+            expect(native.invoke).toHaveBeenCalledWith('native_file_job_forget', { jobId })
+            expect(bridge.releaseExport).toHaveBeenCalled()
+        } finally {
+            delete window.RisuSafBridge
+        }
+    })
+
+    test.each(['global', 'local', 'module', 'preset', 'globalscript'] as const)(
+        'stages the selected %s editor snapshot before later edits and releases it after export', async scope => {
+            native.platform = 'desktop'
+            const lore = [book('한글🌱'), book('Second')]
+            if (scope === 'module') lore[0].content = '한🌱'.repeat(150_000)
+            const scripts = [{ type: 'editinput', comment: 'Draft', in: 'a', out: 'b', flag: 'gi' }]
+            const regex = scope === 'preset' || scope === 'globalscript'
+            const format = regex ? 'regex' : 'lorebook'
+            const snapshot = structuredClone(regex ? scripts : lore)
+            const character = DBState.db.characters[0]
+            if (scope === 'global') character.globalLore = lore
+            if (scope === 'local') character.chats[0].localLore = lore
+            DBState.db.globalscript = scope === 'globalscript' ? scripts : []
+            const destination = '/chosen/edited.json'
+            native.save.mockImplementationOnce(async () => {
+                lore[0].key = 'Later edit'
+                scripts[0].comment = 'Later edit'
+                selectedCharID.set(1)
+                return destination
+            })
+            const chunks = prepareExport()
+            if (scope === 'module') await exportLorebookEntries(lore)
+            else if (scope === 'preset') await exportRegex(scripts)
+            else if (scope === 'globalscript') await exportRegex()
+            else await exportLoreBook(scope)
+            expect(alertError).not.toHaveBeenCalled()
+            expect(native.save).toHaveBeenCalledWith(expect.objectContaining({
+                defaultPath: regex ? 'regexscript_export.json' : 'lorebook_export.json',
+            }))
+            expect(native.invoke).toHaveBeenCalledWith('native_file_job_start', { request: {
+                kind: 'export-editor-json', format, sourcePath, destination,
+            } })
+            const staged = Buffer.concat(chunks)
+            expect(staged.length).toBe(Buffer.byteLength(JSON.stringify(snapshot)))
+            expect(JSON.parse(staged.toString())).toEqual(snapshot)
+            expect(native.invoke).toHaveBeenCalledWith('native_download_handoff_cleanup', { path: sourcePath })
+            expect(alertNormal).toHaveBeenCalled()
+        },
+    )
+
+    test('cancels desktop editor export without publishing or announcing success', async () => {
+        native.platform = 'desktop'
+        native.save.mockResolvedValueOnce(null)
+        await exportLoreBook('global')
+        expect(native.save).toHaveBeenCalled()
+        expect(native.invoke).not.toHaveBeenCalledWith('native_file_job_start', expect.anything())
+        expect(alertNormal).not.toHaveBeenCalled()
+        expect(alertError).not.toHaveBeenCalled()
+    })
+
+    test('downloads the web editor envelopes with their original filenames', async () => {
+        const lore = [book('Selected')]
+        const scripts = [{ type: 'editinput', comment: 'Draft', in: 'a', out: 'b' }]
+        vi.mocked(downloadFile).mockResolvedValue(true)
+        await exportLorebookEntries(lore)
+        await exportRegex(scripts)
+        expect(vi.mocked(downloadFile).mock.calls.map(([name, data]) => [name, JSON.parse(Buffer.from(data as Uint8Array).toString())])).toEqual([
+            ['lorebook_export.json', { type: 'risu', ver: 1, data: lore }],
+            ['regexscript_export.json', { type: 'regex', data: scripts }],
+        ])
+        expect(native.invoke).not.toHaveBeenCalled()
     })
 
     test.each([

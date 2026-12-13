@@ -16,8 +16,8 @@ pub(crate) struct StagedChats {
     scratch: Connection,
     _file: tempfile::NamedTempFile,
     count: i64,
-    open_chat: bool,
-    single_chat_id: Option<String>,
+    open_chat: Option<String>,
+    single_chat: bool,
     message_count: i64,
     last_time: Option<i64>,
 }
@@ -28,32 +28,39 @@ impl StagedChats {
         let file = tempfile::NamedTempFile::new_in(directory)?;
         let scratch = crate::sqlite_open::open(file.path())?;
         scratch.execute_batch("PRAGMA journal_mode=OFF;
-            CREATE TABLE chats (position INTEGER PRIMARY KEY, detail TEXT, messages INTEGER, last_time INTEGER);
+            CREATE TABLE chats (position INTEGER PRIMARY KEY, detail TEXT, messages INTEGER, last_time INTEGER, id TEXT NOT NULL);
             CREATE TABLE pages (chat INTEGER, start INTEGER, body TEXT, PRIMARY KEY(chat,start)) WITHOUT ROWID;
             CREATE TABLE folders (detail TEXT);
             BEGIN")?;
-        Ok(Self { scratch, _file: file, count: 0, open_chat: false, single_chat_id: None, message_count: 0, last_time: None })
+        Ok(Self { scratch, _file: file, count: 0, open_chat: None, single_chat: false, message_count: 0, last_time: None })
     }
 
     /// Only a newly generated job ID may be reserved for navigation, never an ID from the file.
     pub(crate) fn begin_single_chat(&mut self, job_id: String) -> StoreResult<()> {
         if self.count != 0 { return Err(invalid("Expected a single imported chat")); }
-        self.begin_chat()?;
-        self.single_chat_id = Some(job_id);
+        self.begin_with_id(job_id)?;
+        self.single_chat = true;
         Ok(())
     }
 
-    pub(crate) fn begin_chat(&mut self) -> StoreResult<()> {
-        if self.single_chat_id.is_some() { return Err(invalid("Expected a single imported chat")); }
-        if self.open_chat { return Err(invalid("Previous imported chat is incomplete")); }
-        self.open_chat = true;
+    pub(crate) fn begin_chat(&mut self) -> StoreResult<String> {
+        // Swipe groups need the final conversation ID before the first page is staged.
+        let id = Uuid::new_v4().to_string();
+        self.begin_with_id(id.clone())?;
+        Ok(id)
+    }
+
+    fn begin_with_id(&mut self, id: String) -> StoreResult<()> {
+        if self.single_chat { return Err(invalid("Expected a single imported chat")); }
+        if self.open_chat.is_some() { return Err(invalid("Previous imported chat is incomplete")); }
+        self.open_chat = Some(id);
         self.message_count = 0;
         self.last_time = None;
         Ok(())
     }
 
     pub(crate) fn push_messages(&mut self, rows: &[Value]) -> StoreResult<()> {
-        if !self.open_chat { return Err(invalid("Imported messages require a chat")); }
+        if self.open_chat.is_none() { return Err(invalid("Imported messages require a chat")); }
         if let Some(last) = rows.last() {
             self.scratch.prepare_cached("INSERT INTO pages VALUES(?1,?2,?3)")?
                 .execute(params![self.count, self.message_count, serde_json::to_string(rows)?])?;
@@ -64,13 +71,14 @@ impl StagedChats {
     }
 
     pub(crate) fn finish_chat(&mut self, detail: Value) -> StoreResult<()> {
-        if !self.open_chat || detail.get("name").and_then(Value::as_str).is_none() || detail.get("message").is_some() {
+        let id = self.open_chat.as_deref().ok_or_else(|| invalid("Invalid imported chat detail"))?;
+        if detail.get("name").and_then(Value::as_str).is_none() || detail.get("message").is_some() {
             return Err(invalid("Invalid imported chat detail"));
         }
-        self.scratch.prepare_cached("INSERT INTO chats VALUES(?1,?2,?3,?4)")?
-            .execute(params![self.count, serde_json::to_string(&detail)?, self.message_count, self.last_time])?;
+        self.scratch.prepare_cached("INSERT INTO chats VALUES(?1,?2,?3,?4,?5)")?
+            .execute(params![self.count, serde_json::to_string(&detail)?, self.message_count, self.last_time, id])?;
         self.count += 1;
-        self.open_chat = false;
+        self.open_chat = None;
         Ok(())
     }
 
@@ -105,14 +113,14 @@ impl StagedChats {
     fn insert_chats(&self, tx: &Transaction<'_>, generation: &str, character: &str,
         remapped: &HashMap<String, String>, header: &lww::Header, stamp: &Stamp,
         check: &impl Fn() -> StoreResult<()>) -> StoreResult<()> {
-        let mut query = self.scratch.prepare("SELECT position,detail,messages,last_time FROM chats ORDER BY position")?;
+        let mut query = self.scratch.prepare("SELECT position,detail,messages,last_time,id FROM chats ORDER BY position")?;
         let mut page_query = self.scratch.prepare("SELECT start,body FROM pages WHERE chat=?1 ORDER BY start")?;
         let mut chats = query.query([])?;
         while let Some(row) = chats.next()? {
             check()?;
             let position: i64 = row.get(0)?;
             let mut detail: Value = serde_json::from_str(&row.get::<_, String>(1)?)?;
-            let id = self.single_chat_id.clone().unwrap_or_else(|| Uuid::new_v4().to_string());
+            let id: String = row.get(4)?;
             let exists: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM conversations
                 WHERE generation=?1 AND character_id=?2 AND conversation_id=?3)",
                 params![generation, character, id], |row| row.get(0))?;
@@ -143,7 +151,7 @@ impl PersistentStore {
     pub(crate) fn import_all_chats<G>(&mut self, stage: &StagedChats, character_id: &str,
         expected_revision: i64, expected_generation: &str, source_sha256: &[u8; 32], check_cancelled: impl Fn() -> StoreResult<()>,
         hold: impl FnOnce() -> StoreResult<G>) -> StoreResult<RevisionResult> {
-        if stage.open_chat { return Err(invalid("Imported chat is incomplete")); }
+        if stage.open_chat.is_some() { return Err(invalid("Imported chat is incomplete")); }
         check_cancelled()?;
         let admission = self.acquire_intent_admission()?;
         self.recover_intents_holding(false, &admission)?;

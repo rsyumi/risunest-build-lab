@@ -28,16 +28,21 @@ interface EditorJsonImport<T> {
     extensions: string[]
     limitCode: string
     operationKey: string
+    multiple?: boolean
     parseCompatibility(data: Uint8Array): T[]
     map(content: PreparedNativeContent): T[]
 }
 
 export function importNativeEditorJsonFromPicker<T>(
-    { destination, label, extensions, limitCode, operationKey, parseCompatibility, map }: EditorJsonImport<T>,
+    { destination, label, extensions, limitCode, operationKey, parseCompatibility, map, multiple = false }: EditorJsonImport<T>,
     append: (items: T[], signal: AbortSignal) => Promise<void>,
 ): Promise<void> {
     return runSharedNativeFileOperation('import', operationKey, async context => {
         const accept = fileAccept(extensions)
+        const failures: string[] = []
+        const report = (name: string, error: unknown) => {
+            failures.push(`${name}: ${error instanceof Error ? error.message : String(error)}`)
+        }
         const readEntries = async (path: string, name: string, readCompatibility: () => Promise<Uint8Array>, bytes?: number) => {
             context.signal.throwIfAborted()
             context.protect()
@@ -46,13 +51,23 @@ export function importNativeEditorJsonFromPicker<T>(
                 { type: 'desktopPath', path }, name,
                 { signal: context.signal, onStatus: context.onStatus }, undefined, destination,
             ).catch(error => {
+                if (multiple && error instanceof NativeFileJobError && error.code === 'invalid-source') {
+                    report(name, error)
+                    return undefined
+                }
                 if (!(error instanceof NativeFileJobError) || error.code !== limitCode) throw error
                 return null
             })
+            if (receipt === undefined) return []
             if (!receipt) {
                 context.signal.throwIfAborted()
-                const data = await readCompatibility()
+                const data = await readCompatibility().catch(error => {
+                    if (!multiple) throw error
+                    report(name, error)
+                    return null
+                })
                 context.signal.throwIfAborted()
+                if (!data) return []
                 return parseCompatibility(data)
             }
             try {
@@ -62,19 +77,38 @@ export function importNativeEditorJsonFromPicker<T>(
                 await receipt.cancel().catch(() => console.warn('Could not release the prepared editor import'))
             }
         }
-        let entries: T[] | null
-        if (isTauriMobile) {
-            const { withNativeSelectedPath } = await import('./nativeFileSelection')
-            entries = await withNativeSelectedPath({ accept, signal: context.signal },
-                (file, read) => readEntries(file.path, file.name, read, file.bytes))
-        } else {
-            const path = await open({ multiple: false, filters: accept === '*' ? undefined : [{ name: label, extensions }] })
-            if (typeof path !== 'string' || !path) return
-            const name = path.split(/[\\/]/).at(-1) || path
-            if (accept !== '*' && !extensions.some(extension => name.toLowerCase().endsWith(`.${extension}`))) return
-            entries = await readEntries(path, name, () => readFile(path))
+        let selected: T[] | null = null
+        const consume = async (path: string, name: string, read: () => Promise<Uint8Array>, bytes?: number) => {
+            const entries = await readEntries(path, name, read, bytes)
+            context.signal.throwIfAborted()
+            if (!entries.length) return
+            if (multiple) await append(entries, context.signal)
+            else selected = entries
         }
-        context.signal.throwIfAborted()
-        if (entries?.length) await append(entries, context.signal)
+        try {
+            if (isTauriMobile) {
+                const { forEachNativeSelectedPath } = await import('./nativeFileSelection')
+                await forEachNativeSelectedPath({
+                    accept, multiple, signal: context.signal,
+                    onRejected: multiple ? (file, error) => report(file.name, error) : undefined,
+                }, (file, read) => consume(file.path, file.name, read, file.bytes))
+            } else {
+                const paths = await open({ multiple, filters: accept === '*' ? undefined : [{ name: label, extensions }] })
+                for (const path of Array.isArray(paths) ? paths : [paths]) {
+                    if (!path) continue
+                    const name = path.split(/[\\/]/).at(-1) || path
+                    if (accept !== '*' && !extensions.some(extension => name.toLowerCase().endsWith(`.${extension}`))) continue
+                    await consume(path, name, () => readFile(path))
+                }
+            }
+            context.signal.throwIfAborted()
+            // A single editor mutation may navigate, so release the selected file before applying it.
+            if (selected) await append(selected, context.signal)
+        } finally {
+            if (failures.length && !context.signal.aborted) {
+                const { alertError } = await import('../alert')
+                alertError(failures.join('\n'))
+            }
+        }
     }, { format: 'content', protectAfterPicker: true })
 }

@@ -34,6 +34,7 @@ const productionDependencies: NativeFileJobRecoveryDependencies = {
 // SafFileBridge regexes and the Rust handoff cleanup naming; the alignment is
 // pinned by the shared taxonomy golden fixture
 // (tests/fixtures/nativeFileTaxonomyV1Golden.json).
+const downloadHandoffPattern = /(?:^|[\\/])risu-download-([0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12})\.bin$/
 export const ANDROID_SAF_HANDOFF_ID_PATTERNS: Partial<
     Record<NativeFileJobStatus['kind'], RegExp>
 > = {
@@ -51,8 +52,9 @@ export const ANDROID_SAF_HANDOFF_ID_PATTERNS: Partial<
         /(?:^|[\\/])risu-character-card-([0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12})\.(?:json|png)$/,
     'export-risu-module':
         /(?:^|[\\/])risu-module-([0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12})\.risum$/,
-    'export-gallery-file': /(?:^|[\\/])risu-download-([0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12})\.bin$/,
-    'export-gallery-zip': /(?:^|[\\/])risu-download-([0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12})\.bin$/,
+    'export-gallery-file': downloadHandoffPattern,
+    'export-gallery-zip': downloadHandoffPattern,
+    'export-editor-json': downloadHandoffPattern,
     'export-preset':
         /(?:^|[\\/])preset-([0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12})\.(?:json|risup)$/,
     'export-dataset':
@@ -151,7 +153,7 @@ async function reconcileExportInBackground(
             })
             retainNativeJob = false
         } else if (
-            (status.kind === 'export-gallery-file' || status.kind === 'export-gallery-zip') && status.result?.handoffPath
+            (status.kind === 'export-gallery-file' || status.kind === 'export-gallery-zip' || status.kind === 'export-editor-json') && status.result?.handoffPath
         ) {
             retainNativeJob = true
             await dependencies.invoke('native_download_handoff_cleanup', {path: status.result.handoffPath})
@@ -254,6 +256,7 @@ export async function reconcileNativeFileJobsBeforeBootstrap(
             case 'export-character-card':
             case 'export-risu-module':
             case 'export-preset':
+            case 'export-editor-json':
             case 'export-gallery-file':
             case 'export-gallery-zip':
             case 'export-dataset':

@@ -5,10 +5,10 @@ import { type Message, type loreBook } from "../storage/database.svelte";
 import { DBState } from '../stores.svelte';
 import { tokenCountBatch } from "../tokenizer";
 import { risuChatParser } from "../parser/parser.svelte";
-import { findCharacterbyId, pickHashRand, selectSingleFile } from "../util";
-import { alertError, alertNormal } from "../alert";
-import { language } from "../../lang";
-import { downloadFile } from "../globalApi.svelte";
+import { findCharacterbyId, pickHashRand, selectMultipleFile, selectSingleFile } from "../util";
+import { alertError } from "../alert";
+import { exportLorebookEntries } from './editorJsonExport'
+export { exportLorebookEntries }
 import { getModuleLorebooks } from "./modules";
 import { CCardLib } from "@risuai/ccardlib";
 import { v4 } from "uuid";
@@ -820,6 +820,30 @@ export async function importLoreBook(mode:'global'|'local'|'sglobal'){
     }
 }
 
+export async function importModuleLorebook(moduleId: string) {
+    const database = DBState.db
+    const append = async (entries: loreBook[], signal?: AbortSignal) => {
+        signal?.throwIfAborted()
+        if (!entries.length || database !== DBState.db) return
+        const module = database.modules.find(module => module.id === moduleId)
+        if (!module) return
+        module.lorebook ??= []
+        for (const entry of entries) module.lorebook.push(entry)
+    }
+    try {
+        if (isTauri) {
+            const { importNativeLorebookFromPicker } = await import('../storage/nativeLorebookImportRoute')
+            await importNativeLorebookFromPicker(append, parseLorebookFile, true)
+            return
+        }
+        const files = await selectMultipleFile(['json', 'lorebook'])
+        for (const file of files ?? []) await append(parseLorebookFile(file.data))
+    } catch (error) {
+        if (error instanceof DOMException && error.name === 'AbortError') return
+        alertError(error)
+    }
+}
+
 function parseLorebookFile(data: Uint8Array): loreBook[] {
     return lorebookFileEntries(JSON.parse(Buffer.from(data.buffer, data.byteOffset, data.byteLength).toString('utf-8')))
 }
@@ -833,8 +857,8 @@ export function lorebookFileEntries(imported: any): loreBook[] {
 
 /** Appends entries to a character's own lorebook; false when the character no longer exists. */
 export async function appendCharacterLorebook(characterId: string, entries: loreBook[], signal?: AbortSignal): Promise<boolean> {
-    const { mutatePersistentCharacterDetail } = await import('../storage/persistentDataRuntime.svelte')
-    return await mutatePersistentCharacterDetail(characterId, 'import-character-lore', ({ character }) => {
+    const { mutateCharacterDetailFields } = await import('../storage/persistentDataRuntime.svelte')
+    return await mutateCharacterDetailFields(characterId, 'import-character-lore', ({ character }) => {
         signal?.throwIfAborted()
         character.globalLore = [...character.globalLore, ...entries]
     })
@@ -884,22 +908,9 @@ export function convertExternalLorebook(entries:{[key:string]:CCLorebook}){
 }
 
 export async function exportLoreBook(mode:'global'|'local'|'sglobal'){
-    try {
-        const selectedID = get(selectedCharID)
-        const page = mode === 'sglobal' ? -1 : DBState.db.characters[selectedID].chatPage
-        const lore = 
-            mode === 'global' ? DBState.db.characters[selectedID].globalLore : 
-            DBState.db.characters[selectedID].chats[page].localLore        
-        const stringl = Buffer.from(JSON.stringify({
-            type: 'risu',
-            ver: 1,
-            data: lore
-        }), 'utf-8')
-
-        await downloadFile(`lorebook_export.json`, stringl)
-
-        alertNormal(language.successExport)
-    } catch (error) {
-        alertError(error)
-    }
+    const db = DBState.db
+    const character = db.characters[get(selectedCharID)]
+    const entries = mode === 'sglobal' ? db.loreBook[db.loreBookPage]?.data
+        : mode === 'global' ? character?.globalLore : character?.chats[character.chatPage]?.localLore
+    if (entries) await exportLorebookEntries(entries)
 }

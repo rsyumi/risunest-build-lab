@@ -1,4 +1,4 @@
-import { invoke } from '@tauri-apps/api/core'
+import { stageNativeDownload } from './nativeDownloadHandoff'
 import { isTauriDesktop, isTauriAndroid, isTauriIOS } from '../platform'
 import { downloadDir, join } from '@tauri-apps/api/path'
 import { normalizeDownloadFileName } from '../downloadFileName'
@@ -23,26 +23,7 @@ const productionDependencies: NativePresetExportDependencies = {
     chooseDestination: async name => join(await downloadDir(), name),
     readPreset: (index, revision) => readPersistentPresetBody(getPersistentDataRuntime().store, revision, index),
     runExport: runNativePresetExport,
-    async stage(bytes, signal) {
-        signal?.throwIfAborted()
-        const path = await invoke<string>('native_download_handoff_create')
-        const release = () => invoke<void>('native_download_handoff_cleanup', { path })
-        try {
-            for (let offset = 0; offset < bytes.length; offset += 1024 * 1024) {
-                signal?.throwIfAborted()
-                const chunk = bytes.subarray(offset, offset + 1024 * 1024)
-                const written = await invoke<number>('native_download_handoff_append', {
-                    path, offset, chunk: Buffer.from(chunk).toString('base64'),
-                })
-                if (written !== offset + chunk.length) throw new Error('Preset handoff length differs from the written bytes')
-            }
-            signal?.throwIfAborted()
-            return { path, release }
-        } catch (error) {
-            await release().catch(() => {})
-            throw error
-        }
-    },
+    stage: stageNativeDownload,
 }
 
 export function redactPresetForExport(preset: botPreset): botPreset {

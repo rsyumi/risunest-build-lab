@@ -4,11 +4,9 @@ import { CbsHistoryAccessError, type CbsHistoryAccess } from '../cbsHistoryAcces
 import { Mutex } from '../mutex';
 import { CharEmotion, selectedCharID } from "../stores.svelte";
 import { type Chat, type character, type customscript, type Database, type loreBook, getDatabase, getCurrentCharacter, getCurrentChat } from "../storage/database.svelte";
-import { downloadFile } from "../globalApi.svelte";
 import { getStartupExclusions } from "../storage/deviceSettings";
 import { isStartupExcluded } from "../storage/recoveryMode.svelte";
-import { alertNormal, type alertData } from "../alert";
-import { language } from "src/lang";
+import type { alertData } from "../alert";
 import { assetRegex, type CbsConditions, risuChatParser as risuChatParserOrg, type simpleCharacterArgument } from "../parser/parser.svelte";
 import { getModuleAssets, getModuleRegexScripts, type RisuModule } from "./modules";
 import { HypaProcesser } from "./memory/hypamemory";
@@ -119,17 +117,7 @@ export async function processScript(
     return (await processScriptFull(char, data, mode, -1, cbsConditions, options)).data
 }
 
-export function exportRegex(s?:customscript[]){
-    let db = getDatabase()
-    const script = s ?? db.globalscript
-    const data = Buffer.from(JSON.stringify({
-        type: 'regex',
-        data: script
-    }), 'utf-8')
-    downloadFile(`regexscript_export.json`,data)
-    alertNormal(language.successExport)
-}
-
+export { exportRegex } from './editorJsonExport'
 export { importRegex } from './regexImport'
 
 let bestMatchCache = new Map<string, string>()
