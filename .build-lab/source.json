@@ -1,8 +1,8 @@
 {
   "schema_version": 1,
   "lane": "ios",
-  "source_commit": "5fc51cf00ae207117aa611bb90ddd91246522806",
-  "source_tree": "b7bbe868ab6de2f219fc1a910b2ee8eb4e45eaaf",
-  "file_list_sha256": "444cc95d2e2e8b84dc611c4d4496b9621c9daf0eaed0b9eb611869cea63faacb",
+  "source_commit": "bf8556147795f18dfe3ade5417d339789581a190",
+  "source_tree": "188a95cb9cd46382497c0de7cd7b711ef8e1484a",
+  "file_list_sha256": "116b94afe4769e3c8205915bf3b24f292622f20866a2263abb3b2f0703303bba",
   "exclusion_rules_version": "risunest-build-inputs-v3"
 }
