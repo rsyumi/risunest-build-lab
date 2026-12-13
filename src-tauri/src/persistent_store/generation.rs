@@ -31,6 +31,7 @@ enum HistoryRead<'a> {
     Metadata,
     Complete,
     Suffix(StoredWindow, &'a Fence),
+    AfterReply(&'a Record),
 }
 
 impl<'a> HistoryRead<'a> {
@@ -42,6 +43,7 @@ impl<'a> HistoryRead<'a> {
     fn window(self) -> Option<StoredWindow> {
         match self {
             Self::Suffix(window, _) => Some(window),
+            Self::AfterReply(record) => record.preparation.as_ref().and_then(|value| value.window),
             Self::Metadata | Self::Complete => None,
         }
     }
@@ -491,6 +493,8 @@ struct Preparation {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     streaming: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    anthropic_batch: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     defer_streaming_display: bool,
     normalization: Normalization,
     ready: bool,
@@ -593,6 +597,8 @@ pub(crate) struct Execution {
     pub(crate) terminal: Option<TerminalDecision>,
     #[serde(default)]
     pub(crate) output_receipt: Option<OutputReceipt>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    igp_claimed: bool,
 }
 
 #[derive(Debug)]
@@ -1014,6 +1020,7 @@ fn validate_protection_journal(journal: &Journal) -> StoreResult<()> {
             if record.phase == Phase::Reserved || !ready || !canonical_uuid(&execution.lifecycle_id)
                 || execution.dispatch_id.as_deref().is_some_and(|id| !canonical_uuid(id))
                 || (execution.dispatch_id.is_none() && execution.dispatch_attempts != 0)
+                || (execution.igp_claimed && execution.output_receipt.as_ref().is_none_or(OutputReceipt::empty_choices))
                 || execution.terminal.as_ref().is_some_and(|decision| !valid_decision(decision)
                     || (matches!(decision, TerminalDecision::Normal { .. }) && execution.dispatch_id.is_none())
                     || (matches!(decision, TerminalDecision::Normal { follow_up: Some(_), .. })
@@ -1683,10 +1690,20 @@ impl PersistentStore {
         // A concurrent edit can move the absolute window past EOF or over its cap.
         // Return the changed fence to the caller before interpreting that obsolete range.
         if !matches!(history, HistoryRead::Metadata)
-            && !matches!(history, HistoryRead::Suffix(_, expected) if *expected != fence) {
+            && !matches!(history, HistoryRead::Suffix(_, expected) if *expected != fence)
+            && !matches!(history, HistoryRead::AfterReply(record) if record.fence != fence) {
             let total = usize::try_from(metadata.total_messages).map_err(|_| invalid("history-gap"))?;
             let start = history.window().map_or(0, |window| window.start);
-            let count = total.checked_sub(start).ok_or_else(|| invalid("history-gap"))?;
+            // The owned output has its own byte limit. Keep the original caps on every preceding row.
+            let end = match history {
+                HistoryRead::AfterReply(record) => {
+                    let index = usize::try_from(output_index(record)).map_err(|_| invalid("history-gap"))?;
+                    if index.checked_add(1) != Some(total) { return Err(invalid("stale-output")); }
+                    index
+                }
+                _ => total,
+            };
+            let count = end.checked_sub(start).ok_or_else(|| invalid("history-gap"))?;
             let (max_messages, max_bytes) = if history.window().is_some() {
                 (MAX_WINDOW_MESSAGES, MAX_WINDOW_BYTES)
             } else {
@@ -1706,6 +1723,15 @@ impl PersistentStore {
                     if bytes > max_bytes { return Err(invalid("history-limit")); }
                 }
                 messages.extend(page.messages);
+            }
+            if let HistoryRead::AfterReply(record) = history {
+                let row = self.generation_output_row(target, output_index(record), lease)?;
+                if row["chatId"].as_str() != Some(&record.message_id)
+                    || row["data"].as_str().is_none_or(|text| text.len() > MAX_OUTPUT_BYTES
+                        || record.output_hash.as_deref() != Some(&risunest_sync_wire::hash(text.as_bytes()))) {
+                    return Err(invalid("stale-output"));
+                }
+                messages.push(row);
             }
         }
         Ok((StoredHistory { revision: read.revision, character, conversation: metadata.conversation, messages, window: history.window() }, fence))
@@ -1970,7 +1996,7 @@ impl PersistentStore {
             .collect::<StoreResult<Vec<_>>>()?;
         let ticket = self.generation_reserve_record(intent.target.clone(), fence, Some(Preparation {
             preset_id: intent.effective_preset_id.clone(), mode: intent.mode, continued_message_id, reroll_attempt, window: snapshot.history.window,
-            hypa_v3_window, streaming: admission.streaming,
+            hypa_v3_window, streaming: admission.streaming, anthropic_batch: snapshot.anthropic_batch(),
             defer_streaming_display: admission.streaming && snapshot.streaming_display_deferred(),
             normalization: Normalization::Pending { assignments: None },
             ready: false, error: None, effects: SendEffects::pending(), normalized_at: None, ready_at: None,
@@ -2177,7 +2203,7 @@ impl PersistentStore {
         preparation.ready_at = Some(now_millis()?);
         preparation.host = None;
         next.preparing = None;
-        next.execution = Some(Execution { lifecycle_id: lifecycle_id.into(), dispatch_id: None, dispatch_attempts: 0, cancel: None, terminal: None, output_receipt: None });
+        next.execution = Some(Execution { lifecycle_id: lifecycle_id.into(), dispatch_id: None, dispatch_attempts: 0, cancel: None, terminal: None, output_receipt: None, igp_claimed: false });
         self.generation_replace_record_checked(&owner.ticket, &previous, &next, external_hard)?;
         Ok(status(&owner.ticket, &next))
     }
@@ -2297,8 +2323,14 @@ impl PersistentStore {
                     return Err(invalid("stale-target"));
                 }
             }
-            let (mut snapshot, fence) = self.generation_preparation_with_fence(&intent, &lease, HistoryRead::recorded(record),
+            let history = if record.checkpoint == 1 && record.execution.as_ref().and_then(|run| run.output_receipt.as_ref())
+                .is_some_and(|receipt| !receipt.empty_choices()) { HistoryRead::AfterReply(record) } else { HistoryRead::recorded(record) };
+            let (mut snapshot, fence) = self.generation_preparation_with_fence(&intent, &lease, history,
                 MAX_HISTORY_MESSAGES, MAX_HISTORY_BYTES)?;
+            // The route was reserved with the checks for this delivery mode. Later setting edits apply to the next send.
+            if snapshot.anthropic_batch() != preparation.anthropic_batch {
+                snapshot.root["claudeBatching"] = Value::Bool(preparation.anthropic_batch);
+            }
             if !reroll_matches(record, &snapshot.history.conversation) { return Err(invalid("stale-target")); }
             if let Some(window) = hypa_v3_window.filter(|_| fence == record.fence) {
                 let settings = crate::native_generation::service::hypa_v3_window_settings(&snapshot)
@@ -2666,6 +2698,30 @@ impl PersistentStore {
         Ok(self.generation_owned_response_snapshot(owner)?.map(|(snapshot, _)| snapshot))
     }
 
+    // An auxiliary request is never replayed. Its claim requires the exact first output and a still-owned target.
+    pub(crate) fn generation_claim_igp(&mut self, owner: &Owner, primary: &str) -> StoreResult<bool> {
+        let gate = segment_gate(&owner.ticket)?;
+        let _segment = gate.lock().map_err(|_| invalid("segment-poisoned"))?;
+        let previous = self.generation_record(&owner.ticket)?;
+        require_owner(&previous, owner)?;
+        let execution = previous.execution.as_ref().ok_or_else(|| invalid("execution-evidence-lost"))?;
+        if previous.phase != Phase::Running || execution.cancel.is_some() || execution.terminal.is_some()
+            || execution.igp_claimed { return Ok(false); }
+        let hash = risunest_sync_wire::hash(primary.as_bytes());
+        if !matches!(self.generation_output_receipt(&previous, 1, &hash)?, ReceiptCheck::Verified(_)) {
+            return Err(invalid("output-evidence-unavailable"));
+        }
+        let (_, fence) = self.generation_snapshot(&previous.target, false)?;
+        if fence != previous.fence {
+            self.generation_stale(&owner.ticket, &previous)?;
+            return Ok(false);
+        }
+        let mut next = previous.clone();
+        next.execution.as_mut().unwrap().igp_claimed = true;
+        self.generation_replace_record(&owner.ticket, &previous, &next)?;
+        Ok(true)
+    }
+
     pub(crate) fn generation_owned_response_snapshot(&mut self, owner: &Owner) -> StoreResult<Option<(PreparationSnapshot, u64)>> {
         let gate = segment_gate(&owner.ticket)?;
         let _segment = gate.lock().map_err(|_| invalid("segment-poisoned"))?;
@@ -2731,7 +2787,7 @@ impl PersistentStore {
         preparation.stopped = matches!(end, Some(PreparationEnd::Stopped));
         if let Some(end) = end { next.phase = end.phase(); }
         next.execution = lifecycle.map(|lifecycle_id| Execution { lifecycle_id: lifecycle_id.into(), dispatch_id: None, dispatch_attempts: 0,
-            cancel: None, terminal: None, output_receipt: None });
+            cancel: None, terminal: None, output_receipt: None, igp_claimed: false });
         self.generation_replace_record(&owner.ticket, &previous, &next)?;
         Ok(status(&owner.ticket, &next))
     }
@@ -2778,6 +2834,19 @@ impl PersistentStore {
         // A pinned failure or stop already decided how the send ends.
         if previous.preparation.as_ref().is_some_and(|preparation| preparation.pinned_phase().is_some()) {
             return Ok(status(ticket, &self.generation_resolve_preparation(ticket, &previous)?));
+        }
+        if reason == CancelReason::User && previous.execution.as_ref().is_some_and(|execution| execution.igp_claimed
+            && execution.cancel.is_none() && execution.terminal.is_none()) && previous.phase == Phase::Running {
+            // Stop during IGP completes the already committed Send. Resolve a racing append before choosing its receipt.
+            let previous = self.generation_resolve_attempt(ticket, &previous)?;
+            if previous.phase.terminal() { return Ok(status(ticket, &previous)); }
+            let mut next = previous.clone();
+            next.execution.as_mut().unwrap().terminal = Some(TerminalDecision::Normal {
+                sequence: previous.checkpoint, output_hash: previous.output_hash.clone().ok_or_else(|| invalid("output-evidence-unavailable"))?,
+                follow_up: None,
+            });
+            self.generation_replace_record(ticket, &previous, &next)?;
+            return Ok(status(ticket, &next));
         }
         if let Some(execution) = &previous.execution {
             if !previous.phase.terminal() && execution.cancel.is_none() && execution.terminal.is_none() {
@@ -3022,17 +3091,27 @@ impl PersistentStore {
         self.generation_write_checkpoint(owner, checkpoint, None, info)
     }
 
+    pub(crate) fn generation_begin_batch_stream(&mut self, owner: &Owner, lifecycle_id: &str, info: &OutputInfo) -> StoreResult<bool> {
+        let partial = StreamPartial { sequence: 1, text: Cow::Borrowed(""), info: Cow::Borrowed(info) };
+        self.generation_store_partial(owner, lifecycle_id, partial, Some(now_millis()?))
+    }
+
     pub(crate) fn generation_save_stream_partial(&mut self, owner: &Owner, lifecycle_id: &str, sequence: u64,
         output: &ClosingOutput) -> StoreResult<bool> {
-        if owner.session != runtime_session_id() { return Ok(false); }
         let partial = StreamPartial { sequence, text: Cow::Borrowed(&output.text), info: Cow::Borrowed(&output.info) };
+        self.generation_store_partial(owner, lifecycle_id, partial, None)
+    }
+
+    fn generation_store_partial(&mut self, owner: &Owner, lifecycle_id: &str, partial: StreamPartial<'_>,
+        created_at: Option<u64>) -> StoreResult<bool> {
+        if owner.session != runtime_session_id() { return Ok(false); }
         partial.validate()?;
         let ticket = &owner.ticket;
         let gate = segment_gate(ticket)?;
         let _segment = gate.lock().map_err(|_| invalid("segment-poisoned"))?;
         let library = &self.connection;
         let tx = self.device_store.as_mut().map_err(|error| super::unavailable_device_store(error))?.transaction()?;
-        let Some(journal) = read_journal(&tx)? else { return Ok(false) };
+        let Some(mut journal) = read_journal(&tx)? else { return Ok(false) };
         if ticket.epoch != journal.epoch { return Ok(false); }
         let Some(record) = journal.records.get(&ticket.sequence.0) else { return Ok(false) };
         if require_owner(record, owner).is_err()
@@ -3043,8 +3122,14 @@ impl PersistentStore {
             return Ok(false);
         }
         let key = stream_partial_key(ticket);
-        if read_stream_partial(&tx, &key)?.is_some_and(|stored| stored.sequence >= sequence || stored.text == partial.text) {
+        if read_stream_partial(&tx, &key)?.is_some_and(|stored| stored.sequence >= partial.sequence || stored.text == partial.text) {
             return Ok(false);
+        }
+        // Checkpoint the timestamp and empty output atomically so recovery observes the same row as the display.
+        if let Some(time) = created_at {
+            let mut next = record.clone();
+            next.message_time = time;
+            store_record(&tx, &mut journal, ticket.sequence.0, &next)?;
         }
         let body = serde_json::to_string(&partial)?;
         tx.execute("INSERT INTO device_settings(key,value) VALUES(?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value",

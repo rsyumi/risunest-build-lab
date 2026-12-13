@@ -763,10 +763,33 @@ describe('Gemma and Llama tokenizers', () => {
         expect([...await encode(turnText)]).toEqual(turnIds)
     })
 
+    it('uses native Gemma counts and IDs only after a Google non-200 response', async () => {
+        harness.googleClaudeTokenizing = true
+        harness.invoke.mockReset().mockImplementation(nativeAnswer)
+        const tauri = await tauriTokenizer()
+        expect(await tauri.tokenize(turnText)).toBe(turnText.length)
+        expect(Array.from(await tauri.encode(turnText))).toEqual(nativeIds(turnText))
+        expect(invoked().map(request => [request.tokenizer_id, request.mode])).toEqual([
+            ['gemma', 'count'], ['gemma', 'ids'],
+        ])
+
+        harness.useTokenizerCaching = true
+        expect(await tauri.tokenize('cached')).toBe(6)
+        vi.mocked(fetch).mockRejectedValueOnce(new Error('offline'))
+        expect(Array.from(await tauri.encode('cached'))).toEqual(nativeIds('cached'))
+        await expect(tauri.tokenize('uncached')).rejects.toThrow('offline')
+        harness.invoke.mockRejectedValueOnce({ code: 'tokenizer_artifact', message: 'missing artifact' })
+        expect(Array.from(await tauri.encode(turnText))).toEqual(turnIds)
+    })
+
     it('keeps a successful Google token count when the API is enabled', async () => {
         harness.googleClaudeTokenizing = true
         vi.stubGlobal('fetch', vi.fn(async () => Response.json({ totalTokens: 7 })))
         expect((await encode('API count')).length).toBe(7)
+        const tauri = await tauriTokenizer()
+        expect(await tauri.tokenize('API count')).toBe(7)
+        vi.mocked(fetch).mockRejectedValueOnce(new Error('offline'))
+        expect(Array.from(await tauri.encode('API count'))).toEqual(Array(7).fill(0))
     })
 
     it.each(['openrouter', 'reverse_proxy', 'custom'])(
@@ -820,8 +843,7 @@ describe('native tokenizer for the model tokenizer', () => {
         const name = expected === 'cl100k_base' ? 'tik' : expected
         const text = 'Synthetic text, 합성 문장 🙂'
         expect(await loaded(() => encode(text))).toEqual(await loaded(() => encodeWithTokenizer(text, name)))
-        // novellist stays in JavaScript, where web-tokenizers is still faster.
-        expect(await nativeTokenizers()).toEqual(expected === 'novellist' ? [] : [expected, expected])
+        expect(await nativeTokenizers()).toEqual([expected, expected])
     })
 
     it.each([[12, false], [10, true]] as const)(
@@ -852,9 +874,13 @@ describe('native tokenizer on Tauri', () => {
         ['claude', 'claude', { modelTokenizer: 6 }],
         ['mistral', 'mistral', { aiModel: 'openrouter', customTokenizer: 'mistral' }],
         ['gemma', 'gemma', { aiModel: 'custom', pluginTokenizer: 'gemma' }],
+        ['novellist', 'novellist', { modelTokenizer: 7 }],
+        ['novellist', 'novellist', { aiModel: 'openrouter', customTokenizer: 'novellist' }],
+        ['novellist', 'novellist', { aiModel: 'reverse_proxy', customTokenizer: 'novellist' }],
+        ['novellist', 'novellist', { aiModel: 'custom', pluginTokenizer: 'novellist' }],
     ] as const)('encodes and counts with the native %s tokenizer without loading a JavaScript model', async (tokenizerId, name, settings) => {
         useSettings(settings)
-        stubTokenizerAssets(fetched, false)
+        stubTokenizerAssets(fetched, true)
         const tauri = await tauriTokenizer()
 
         expect(Array.from(await tauri.encode(text))).toEqual(nativeIds(text))
@@ -952,22 +978,15 @@ describe('native tokenizer on Tauri', () => {
         expect(invoked().map(request => request.texts)).toEqual([['first', refused], ['first'], [refused], ['later']])
     })
 
-    it.each([
-        ['OpenRouter', { aiModel: 'openrouter', customTokenizer: 'novellist' }],
-        ['a plugin provider', { aiModel: 'custom', pluginTokenizer: 'novellist' }],
-    ] as const)('never invokes the native tokenizer for novellist through %s', async (_name, settings) => {
-        useSettings(settings)
-        stubTokenizerAssets(fetched, false)
+    it('uses the web NovelList IDs and count when the native artifact is unavailable', async () => {
+        useSettings({ modelTokenizer: 7 })
+        stubTokenizerAssets(fetched, true)
+        const expected = Array.from(await encode(text))
+        expect(invoked()).toEqual([])
         const tauri = await tauriTokenizer()
-
-        await tauri.encode(text).catch(() => null)
-        await tauri.tokenize(text).catch(() => null)
-        await new tauri.ChatTokenizer(0, 'noName').tokenizeChats([{ role: 'user', content: text }]).catch(() => null)
-        await tauri.strongBan('target', {}).catch(() => null)
-        await tauri.encodeWithTokenizer(text, 'novellist').catch(() => null)
-
-        expect(fetched.length).toBeGreaterThan(0)
-        expect(new Set(fetched)).toEqual(new Set(['/token/trin/spiece.model']))
-        expect(harness.invoke).not.toHaveBeenCalled()
+        harness.invoke.mockRejectedValueOnce({ code: 'tokenizer_artifact', message: 'missing artifact' })
+        expect(await tauri.tokenize(text)).toBe(expected.length)
+        expect(Array.from(await tauri.encode(text))).toEqual(expected)
+        expect(invoked().map(request => request.tokenizer_id)).toEqual(['novellist'])
     })
 })

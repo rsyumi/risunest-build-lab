@@ -120,12 +120,19 @@ impl BatchSession {
     /// The delay has passed. `aborted` is `abortSignal?.aborted` now.
     pub fn waited(&mut self, aborted: bool, now_ms: i64, budget: &Budget) -> Result<Step, BuildError> {
         if self.phase != Phase::Sleeping { return Err(BuildError::Unsupported("batch-step-order")); }
-        if aborted && !self.cancel_requested {
-            self.cancel_requested = true;
-            self.phase = Phase::Cancelling;
-            return Ok(request(HttpMethod::Post, self.url("/cancel", budget)?, &self.headers, b"{}".to_vec(), false));
-        }
+        if aborted && !self.cancel_requested { return self.cancel(budget); }
         self.poll_or_time_out(now_ms, budget)
+    }
+
+    /// The owner can stop during the delay or abandon an in-flight status or results request.
+    pub fn cancel(&mut self, budget: &Budget) -> Result<Step, BuildError> {
+        if self.cancel_requested || !matches!(self.phase, Phase::Sleeping | Phase::Status | Phase::Results) {
+            return Err(BuildError::Unsupported("batch-step-order"));
+        }
+        let url = self.url("/cancel", budget)?;
+        self.cancel_requested = true;
+        self.phase = Phase::Cancelling;
+        Ok(request(HttpMethod::Post, url, &self.headers, b"{}".to_vec(), false))
     }
 
     fn poll_or_time_out(&mut self, now_ms: i64, budget: &Budget) -> Result<Step, BuildError> {

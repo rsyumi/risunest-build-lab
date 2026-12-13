@@ -3,7 +3,7 @@ use super::{
     cbs::HostCapture,
     host_port::{HostAnswerPart, HostExchange, HostPort},
     inputs::{HistoryWindowRequest, LocalEmbedding, OllamaIntent, PreparationError},
-    live_output::{LiveOutput, StreamUpdate},
+    live_output::StreamUpdate,
     operation::{
         DispatchState, FollowUp, GenerationLease, NormalizationEvidence, NormalizationMapping, NormalizationReceipt, NormalizationWitness,
         NormalizedResidentRow, OriginalIdState, OriginalRowWitness, OutputState, OwnerStatus, Phase, ProjectionIdentity, Status, Target, Ticket,
@@ -595,6 +595,8 @@ fn route_failure(status: &Status, descriptor: Option<&FailureDescriptor>, live: 
         let sdk_message = match descriptor.category.as_str() {
             "network" if live.is_some_and(|live| live.prefix.is_some() || live.sdk_message.is_some()) =>
                 live.and_then(|live| live.sdk_message.clone()),
+            "invalid" if descriptor.detail.as_deref() == Some("igp.chatML") =>
+                Some("The IGP prompt must use ChatML after parsing.".to_owned()),
             "network" => Some(NETWORK_MESSAGE.to_owned()),
             "http" | "sdk" | "decode" | "plugin" => live.and_then(|live| live.sdk_message.clone()),
             "type" => live.and_then(|live| live.sdk_message.clone()).or_else(|| {
@@ -655,19 +657,15 @@ fn route_status(evidence: OwnerStatus, execution: Option<&Execution>, target: Ta
     }
 }
 
-fn stream_in_library(store: &PersistentStore, scope: &str, ticket: &Ticket, library: &str) -> StoreResult<Option<Arc<LiveOutput>>> {
-    let Some(live) = owner::stream_output(scope, ticket) else { return Ok(None) };
-    Ok((store.library_identity()? == library).then_some(live))
-}
-
 fn report(store: &PersistentStore, ticket: &Ticket, remember: bool) -> StoreResult<(RouteStatus, bool)> {
     let scope = owner::scope(store)?;
+    // A batch publishes its stream after recording its message time. Read that time after observing publication.
+    let published = owner::stream_output(&scope, ticket).is_some();
     let evidence = service::owner_status(store, ticket)?;
     let execution = store.generation_execution(ticket)?;
     let (target, live, lua_notices, publishing, emotions, tool_alerts, speech) = known(store, &scope, ticket, remember)?;
     let pending = publishing && evidence.status.phase.terminal();
-    let streaming = !evidence.status.phase.terminal()
-        && stream_in_library(store, &scope, ticket, &target.library_identity)?.is_some();
+    let streaming = published && !evidence.status.phase.terminal() && store.library_identity()? == target.library_identity;
     Ok((route_status(evidence, execution.as_ref(), target, live.as_ref(), streaming, lua_notices, emotions, tool_alerts, speech), pending))
 }
 

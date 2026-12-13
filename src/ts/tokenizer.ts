@@ -187,7 +187,15 @@ async function countEncodings(texts:string[], countRestInJavaScript:boolean, db:
         }
         const counts:number[] = []
         for(const text of texts){
-            counts.push((await encode(text, db)).length)
+            // Cached counts keep the fallback IDs so an ID lookup won't repeat the Google request.
+            if(isTauri && !db.useTokenizerCaching && db.googleClaudeTokenizing
+                && db.aiModel !== 'openrouter' && db.aiModel !== 'reverse_proxy' && db.aiModel !== 'custom'
+                && getModelInfo(db.aiModel).tokenizer === LLMTokenizer.GoogleCloud){
+                const tokens = await tokenizeGoogleCloud(text, db)
+                counts.push(tokens?.length ?? (await encodeWithTokenizerCounts([text], 'gemma'))[0])
+            } else {
+                counts.push((await encode(text, db)).length)
+            }
         }
         return counts
     }
@@ -541,7 +549,10 @@ async function encodeInJavaScript(data:string, db:Database, modelInfo:LLMModel, 
         } else if(modelInfo.tokenizer === LLMTokenizer.tiktokenO200Base){
             result = await tikJS(data, 'o200k_base');
         } else if(modelInfo.tokenizer === LLMTokenizer.GoogleCloud && db.googleClaudeTokenizing){
-            result = await tokenizeGoogleCloud(data, db);
+            result = await tokenizeGoogleCloud(data, db)
+            if(result === null){
+                return await encodeWithTokenizer(data, 'gemma')
+            }
         } else if(modelInfo.tokenizer === LLMTokenizer.Gemma || modelInfo.tokenizer === LLMTokenizer.GoogleCloud){
             result = await gemmaTokenize(data);
         } else if(modelInfo.tokenizer === LLMTokenizer.DeepSeek){
@@ -595,7 +606,7 @@ async function tokenizeGoogleCloud(text:string, db:Database) {
     })
 
     if(res.status !== 200){
-        return await gemmaTokenize(text)
+        return null
     }
 
     const json = await res.json()

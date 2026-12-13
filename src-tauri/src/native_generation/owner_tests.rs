@@ -50,6 +50,8 @@ mod sync_bound_send_oracle;
 mod plugin_editprocess;
 #[path = "anthropic_keepalive_send_tests.rs"]
 mod anthropic_keepalive_send;
+#[path = "anthropic_batch_send_tests.rs"]
+mod anthropic_batch;
 #[path = "plugin_editoutput_owner_tests.rs"]
 mod plugin_editoutput;
 #[path = "tool_replay_send_tests.rs"]
@@ -4641,10 +4643,103 @@ async fn editoutput_reads_response_time_variables_and_rechecks_new_unsafe_values
 }
 
 #[tokio::test]
+async fn igp_matches_the_typescript_send_and_commits_only_after_the_final_round() {
+    let cases: Vec<Value> = serde_json::from_slice(&std::fs::read(std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../tests/fixtures/native-generation/igp-prompt.json")).unwrap()).unwrap();
+    let history: Value = serde_json::from_str(include_str!("../../../tests/fixtures/native-generation/ollama-auto-continue.json")).unwrap();
+    let mut messages = history["messages"].as_array().unwrap().clone();
+    messages.push(json!({"role":"user","data":history["input"],"chatId":"message-c"}));
+    assert_eq!(cases.len(), 6);
+    for case in cases {
+        let id = case["id"].as_str().unwrap();
+        let replies = case["replies"].as_array().unwrap();
+        let release = Arc::new(Notify::new());
+        let mut tape: Vec<_> = replies.iter().map(|text| reply(&text.to_string(), None)).collect();
+        match id {
+            "failure" => tape.push(Reply::Respond { status: "400 Bad Request", body: br#"{"error":"Synthetic failure"}"#.to_vec() }),
+            "stop" => tape.push(Reply::HoldHeaders),
+            "success" => tape.push(gated(&release, reply(&case["aux"].to_string(), None))),
+            "continue" => tape.push(reply(&case["aux"].to_string(), None)),
+            "invalid" | "empty" => {}
+            _ => panic!("unknown IGP case: {id}"),
+        }
+        let server = serve(tape).await;
+        let mut harness = setup(&server.origin, json!({"igpPrompt":case["prompt"],"subModel":"ollama-hosted",
+            "autoContinueChat":id == "continue","autoContinueMinTokens":0,"notification":true}), Some(json!(messages)));
+        let mut ready = harness.ready().await;
+        if id == "continue" {
+            let parent = ready.ticket().clone();
+            let first = finish(harness.execute(ready)).await;
+            let Some(super::operation::FollowUp::Continue { used_continue_tokens, .. }) = first.result.unwrap().follow_up
+                else { panic!("expected a continuing round"); };
+            assert_eq!(server.requests().len(), 1, "IGP must wait for the final round");
+            assert_eq!(harness.messages().last().unwrap()["data"], replies[0]);
+            harness.intent.mode = super::inputs::SendMode::Continue { used_continue_tokens };
+            harness.intent.target.expected_revision = harness.store.revision().unwrap();
+            let (ticket, ..) = service::reserve_ollama_with_route(&mut harness.store, &harness.intent, Some(&parent)).unwrap();
+            ready = harness.ready_for(&ticket, RegistryLimits::PRODUCTION).await;
+        }
+        let ticket = ready.ticket().clone();
+        let task = harness.execute(ready);
+        if matches!(id, "stop" | "success") {
+            while server.requests().len() < 2 { server.seen().await; }
+            assert_eq!(harness.messages().last().unwrap()["data"], replies[0]);
+            if id == "stop" {
+                service::cancel_generation(&mut harness.store, &ticket).unwrap();
+            } else {
+                // The append lands, but its acknowledgement and the journal update are lost.
+                harness.faults(vec![Some(Fault::LoseReply)]);
+                release.notify_one();
+            }
+        }
+        let execution = finish(task).await;
+        let requests = server.requests().iter().map(|request| serde_json::from_slice::<Value>(&request.body).unwrap()).collect::<Vec<_>>();
+        assert_eq!(json!(requests), case["requests"], "{id}");
+        assert_eq!(phase(&execution), if id == "invalid" { Phase::Failed } else { Phase::Completed }, "{id}: {execution:?}");
+        if id == "invalid" {
+            assert_eq!(harness.evidence(&ticket).failure, failure("invalid", Some("igp.chatML"), Some("output")));
+        }
+        let rows = harness.messages();
+        assert_eq!(rows.len(), messages.len() + 1);
+        let row = rows.last().unwrap();
+        assert_eq!(row["data"], case["stored"], "{id}");
+        assert_eq!(row["chatId"], execution.result.as_ref().unwrap().message_id);
+        assert_eq!(row["generationInfo"]["generationId"], row["chatId"]);
+        let receipt = execution.output.unwrap();
+        assert_eq!(receipt.source_sequence, if matches!(id, "success" | "continue") { 2 } else { 1 }, "{id}");
+        assert_eq!(receipt.output_hash, risunest_sync_wire::hash(case["stored"].as_str().unwrap().as_bytes()));
+        assert_eq!(harness.evidence(&ticket).output, OutputState::Committed(receipt));
+    }
+}
+
+#[tokio::test]
+async fn igp_renderer_loss_keeps_the_primary_receipt_and_never_replays_the_request() {
+    let server = serve(vec![reply(r#""Primary.""#, None), Reply::HoldHeaders]).await;
+    let mut harness = setup(&server.origin, json!({"igpPrompt":"<|im_start|>user {{lastmessage}}","subModel":"ollama-hosted"}), None);
+    let ready = harness.ready().await;
+    let ticket = ready.ticket().clone();
+    let task = harness.execute(ready);
+    while server.requests().len() < 2 { server.seen().await; }
+    let first = harness.evidence(&ticket);
+    assert_eq!(first.status.phase, Phase::Running);
+    assert!(matches!(&first.output, OutputState::Committed(receipt) if receipt.source_sequence == 1));
+    let scope = owner::scope(&harness.store).unwrap();
+    assert_eq!(owner::signal_live(&scope, &ticket, CancelReason::Lifecycle), owner::Presence::Live);
+    task.abort();
+    assert!(task.await.unwrap_err().is_cancelled());
+    for _ in 0..2 {
+        assert_eq!(service::resolve_owner(&mut harness.store, &ticket).unwrap().phase, Phase::Cancelled);
+        assert_eq!(harness.evidence(&ticket).output, first.output);
+    }
+    assert_eq!(harness.messages().last().unwrap()["data"], "Primary.");
+    assert_eq!(server.requests().len(), 2);
+}
+
+#[tokio::test]
 async fn response_rechecks_follow_up_settings_changed_after_dispatch() {
     for (path, value, refusal) in [
         (&["root", "autoContinueMinTokens"][..], json!(100), None),
-        (&["root", "igpPrompt"][..], json!("Synthetic auxiliary prompt"), Some("igpPrompt")),
+        (&["root", "igpPrompt"][..], json!("Synthetic auxiliary prompt"), Some("igp.chatML")),
         (&["character", "character", "viewScreen"][..], json!("emotion"), Some("viewScreen")),
         (&["character", "character", "viewScreen"][..], json!("imggen"), Some("viewScreen")),
         (&["character", "character", "escapeOutput"][..], json!(true), None),
@@ -4672,7 +4767,8 @@ async fn response_rechecks_follow_up_settings_changed_after_dispatch() {
         assert_eq!(evidence.dispatch, DispatchState::Issued);
         if let Some(name) = refusal {
             assert_eq!(phase(&execution), Phase::Failed, "{path:?}");
-            assert_eq!(evidence.failure, failure("unsupported-output", Some(name), Some("output")));
+            let category = if name == "igp.chatML" { "invalid" } else { "unsupported-output" };
+            assert_eq!(evidence.failure, failure(category, Some(name), Some("output")));
             assert_output_row(&harness, &ticket, &execution, "{reply} (escaped)");
             assert_eq!(&harness.messages()[..before.len()], &before);
             assert_eq!(service::resolve_owner(&mut harness.store, &ticket).unwrap().phase, Phase::Failed);

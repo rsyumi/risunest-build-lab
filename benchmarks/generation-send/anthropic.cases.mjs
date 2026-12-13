@@ -1,5 +1,6 @@
 // Writes the synthetic Anthropic Send fixture inputs.
 import { mkdirSync, writeFileSync } from 'node:fs'
+import { batchReply } from '../../tests/native/anthropicFixture.mjs'
 
 const output = new URL('../../tests/fixtures/rust-core/native-generation/anthropic/', import.meta.url)
 mkdirSync(output, { recursive: true })
@@ -186,6 +187,36 @@ const keepalive = [
         keepAliveTicks: 15 },
 ]
 
-for (const [name, cases] of [['send', send], ['owner-response', owner], ['keepalive', keepalive], ['cloud-send', cloud], ['bedrock-send', bedrock]]) {
+const created = batchReply('create', { id: 'msgbatch_fixture' })
+const pending = batchReply('poll', { processing_status: 'in_progress' })
+const ended = batchReply('poll', { processing_status: 'ended' })
+const result = (type, fields = {}) => batchReply('results', JSON.stringify({ result: { type, ...fields } }) + '\n')
+const succeeded = result('succeeded', { message: { content: [
+    { type: 'thinking', thinking: 'Synthetic thought.' }, { type: 'text', text: 'Synthetic reply.' },
+] } })
+const rejected = batchReply('create', 'Synthetic create failure.', 400)
+const noId = batchReply('create', { type: 'message_batch' })
+const batch = [
+    { id: 'batch-succeeded', replies: [created, pending, pending, ended, { ...succeeded, body: 'malformed\n\n' + succeeded.body }] },
+    { id: 'batch-proxy', preset: { ...proxy, forceReplaceUrl: '{origin}/fixture/v1' }, root: { useStreaming: true },
+        replies: [created, ended, succeeded].map(reply => ({ ...reply, path: '/fixture' + reply.path })) },
+    { id: 'batch-errored', replies: [created, ended, result('errored', {
+        error: { error: { type: 'invalid_request_error', message: 'Synthetic batch error.' } },
+    })] },
+    { id: 'batch-canceled', replies: [created, ended, result('canceled')] },
+    { id: 'batch-expired', replies: [created, ended, result('expired')] },
+    { id: 'batch-malformed', replies: [created, ended, batchReply('results', 'malformed\n'), ended, succeeded] },
+    { id: 'batch-create-http', replies: [rejected, rejected] },
+    { id: 'batch-create-no-id', replies: [noId, noId] },
+    { id: 'batch-poll-http', replies: [created, batchReply('poll', 'Synthetic poll failure.', 500)] },
+    { id: 'batch-results-http', replies: [created, ended, batchReply('results', 'Synthetic results failure.', 500)] },
+    { id: 'batch-stop', replies: [created, pending, batchReply('cancel', { processing_status: 'canceling' }), pending] },
+    { id: 'batch-timeout', replies: [created] },
+].map(entry => ({
+    ...entry, nowMs: 1767225600000, root: { claudeBatching: true, requestRetrys: 1, ...entry.root },
+}))
+
+for (const [name, cases] of [['send', send], ['owner-response', owner], ['keepalive', keepalive], ['cloud-send', cloud], ['bedrock-send', bedrock], ['batch-send', batch]]) {
+    if (process.argv[2] && process.argv[2] !== name) continue
     writeFileSync(new URL(name + '.cases.json', output), JSON.stringify({ schema: 1, base, cases }, null, 2) + '\n')
 }

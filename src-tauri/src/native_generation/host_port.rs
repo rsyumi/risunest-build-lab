@@ -18,6 +18,7 @@ pub(crate) enum HostCall {
     AssetImage(Text),
     ReplacerBefore { mode: Text, messages: Value },
     ReplacerAfter { mode: Text, text: Text },
+    IgpPrimary { message_id: Text, output_hash: Text },
     /// `finish_on_stop` asks the page to finish this call after a user Stop that stops its other embedding calls.
     Embed { model: Text, texts: Vec<Text>, finish_on_stop: bool },
     /// One call site's chain of script handlers, `pluginV2[mode]`, on one text.
@@ -71,6 +72,7 @@ impl fmt::Debug for HostCall {
             Self::InlayImage(_) => f.write_str("InlayImage"),
             Self::InlayCaption(_) => f.write_str("InlayCaption"),
             Self::AssetImage(_) => f.write_str("AssetImage"),
+            Self::IgpPrimary { .. } => f.write_str("IgpPrimary"),
             Self::Image { .. } => f.write_str("Image"),
             Self::Dialog(call) => f.debug_struct("Dialog").field("type", &dialog_type(call)).finish(),
         }
@@ -384,11 +386,12 @@ impl HostPort {
         let mut finish_on_stop = false;
         let mut display = None;
         let bound = matches!(call, HostCall::Dialog(_) | HostCall::Image { .. } |
-            HostCall::InlayImage(_) | HostCall::InlayCaption(_) | HostCall::AssetImage(_));
+            HostCall::InlayImage(_) | HostCall::InlayCaption(_) | HostCall::AssetImage(_) | HostCall::IgpPrimary { .. });
         let mut payload = Value::Object(OwnedVec::new(budget)?);
         let provider = matches!(call, HostCall::Provider { .. });
         let script = matches!(call, HostCall::Script { .. });
         let (kind, label, selection, name, value) = match call {
+            HostCall::IgpPrimary { message_id, output_hash } => ("igpPrimary", "messageId", message_id, "outputHash", Value::Text(output_hash)),
             HostCall::ReplacerBefore { mode, messages } => ("replacerBeforeRequest", "mode", mode, "messages", messages),
             HostCall::ReplacerAfter { mode, text } => ("replacerAfterRequest", "mode", mode, "text", Value::Text(text)),
             HostCall::Embed { model, texts, finish_on_stop: finish } => {

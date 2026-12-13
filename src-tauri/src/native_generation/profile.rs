@@ -174,12 +174,6 @@ impl Profile {
         if self == Self::OllamaCloud {
             return match cloud_format(&snapshot.root) {
                 CloudFormat::Ollama => Ok(()),
-                // `requestClaude` never batches an Ollama Cloud request.
-                CloudFormat::Anthropic if truth(&db["claudeBatching"]) => {
-                    let mut db = db.clone();
-                    db["claudeBatching"] = Value::Bool(false);
-                    Self::Anthropic.admit(snapshot, &db)
-                }
                 CloudFormat::Anthropic => Self::Anthropic.admit(snapshot, db),
                 CloudFormat::OpenAi | CloudFormat::Responses => {
                     Self::OpenAiCompatible.admit(snapshot, db)
@@ -187,7 +181,6 @@ impl Profile {
             };
         }
         if self == Self::Anthropic {
-            if truth(&db["claudeBatching"]) && !snapshot.is_bedrock_claude() { return Err(unsupported("claudeBatching")); }
             if !array(&db["bias"]).is_empty() || !array(&snapshot.history.character["bias"]).is_empty() {
                 return Err(unsupported("logitBias"));
             }
@@ -315,6 +308,8 @@ impl Profile {
             },
             Self::Anthropic => {
                 let config = anthropic_config(&source, &budget)?;
+                // A body preview returns before batch creation removes the wire stream flag.
+                let streaming = if config.is_batch() { snapshot.request_stream_flag() } else { streaming };
                 let config = config.with_retrieval_caching(truth(&snapshot.root["claudeRetrivalCaching"]));
                 let records = ToolRecords::capture(&snapshot.history.conversation);
                 CompatibleProvider::Anthropic(Box::new(config.with_streaming(streaming).with_tool_records(records)))

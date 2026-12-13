@@ -1051,8 +1051,9 @@ export async function sendChat(arg: SendChatArgs = {}, inheritedReservation?: Ge
                 // after the listeners, and a reroll shows a speech failure without failing the send. Like TS, it reads Auto
                 // Speech when it speaks, speaks only while the send's chat is selected, and a stream only while its row
                 // outlasts the listeners.
-                const skipSpeech = () => !DBState.db.ttsAutoSpeech || generationSignal?.signal?.aborted || !isAuthorityCurrent() || !isChatCurrent()
-                const speak = async (speech: NativeGenerationStatus['speech'], streamed: boolean, messageId?: string) => {
+                const speak = async (speech: NativeGenerationStatus['speech'], streamed: boolean, messageId?: string,
+                    signal = generationSignal?.signal, current = isAuthorityCurrent) => {
+                    const skipSpeech = () => !DBState.db.ttsAutoSpeech || signal?.aborted || !current() || !isChatCurrent()
                     for (const item of speech ?? []) {
                         if (item.streamed !== streamed) continue
                         if (skipSpeech()) return
@@ -1070,6 +1071,30 @@ export async function sendChat(arg: SendChatArgs = {}, inheritedReservation?: Ge
                             alertError(error)
                         }
                     }
+                }
+                const presentOutput = async (messageId: string | undefined, speech: NativeGenerationStatus['speech'], chatOutputSampled: boolean,
+                    signal = generationSignal?.signal, current = isAuthorityCurrent) => {
+                    await speak(speech, false, undefined, signal, current)
+                    if (chatOutputSampled && messageId && pluginV2.chatOutput.size > 0 && !signal?.aborted && current()) {
+                        const { characterId, conversationId } = speechTarget
+                        // The target can be offscreen and hold only a metadata shell after adoption.
+                        const adopted = await runtime.store.readConversation(characterId, conversationId).catch(error => {
+                            console.error(error)
+                            return null
+                        })
+                        if (adopted && !signal?.aborted && current()) {
+                            const chat = adopted.value
+                            const messageIndex = chat.message.findIndex(row => row.chatId === messageId)
+                            const character = DBState.db.characters.find(value => value.chaId === characterId) ?? initialCharacter
+                            if (messageIndex >= 0) {
+                                await runChatOutputListeners(
+                                    character, chat, messageIndex, signal, diagnostics, current,
+                                )
+                            }
+                        }
+                        runtime.assertPersistentMutationAllowed(authorityEpoch)
+                    }
+                    await speak(speech, true, messageId, signal, current)
                 }
                 const result = await runNativeOllamaRoute({
                     runtime, target: lifecycle.generationTarget, effectivePresetId: presetId, authorityEpoch,
@@ -1112,6 +1137,14 @@ export async function sendChat(arg: SendChatArgs = {}, inheritedReservation?: Ge
                     },
                     ollamaSdk: DBState.db.aiModel === 'ollama-hosted' || DBState.db.aiModel === 'ollama-cloud',
                     hanuraiMemory: DBState.db.hanuraiEnable,
+                    onIgpPrimary: async (messageId, speech, sampled, hostSignal, ownsOutput) => {
+                        const joined = joinGenerationSignal(generationSignal?.signal, hostSignal)
+                        const current = () => isAuthorityCurrent() && ownsOutput()
+                        try {
+                            await presentOutput(messageId, speech, sampled, joined.signal, current)
+                            if (!joined.signal?.aborted && current()) lifecycle.responseCompleted = true
+                        } finally { joined.release() }
+                    },
                     speakFailedOutput: speech => speak(speech, false),
                 })
                 if ('refused' in result) {
@@ -1143,27 +1176,7 @@ export async function sendChat(arg: SendChatArgs = {}, inheritedReservation?: Ge
                     if (result.completed) {
                         runtime.assertPersistentMutationAllowed(authorityEpoch)
                         noteGenerationMessage(lifecycle.generationTarget, result.messageId)
-                        await speak(result.speech, false)
-                        if (result.chatOutputSampled && result.messageId && pluginV2.chatOutput.size > 0 && !generationSignal.signal?.aborted) {
-                            const { characterId, conversationId } = lifecycle.generationTarget
-                            // The target can be offscreen and hold only a metadata shell after adoption.
-                            const adopted = await runtime.store.readConversation(characterId, conversationId).catch(error => {
-                                console.error(error)
-                                return null
-                            })
-                            if (adopted && isAuthorityCurrent()) {
-                                const chat = adopted.value
-                                const messageIndex = chat.message.findIndex(row => row.chatId === result.messageId)
-                                const character = DBState.db.characters.find(value => value.chaId === characterId) ?? initialCharacter
-                                if (messageIndex >= 0) {
-                                    await runChatOutputListeners(
-                                        character, chat, messageIndex, generationSignal.signal, diagnostics, isAuthorityCurrent,
-                                    )
-                                }
-                            }
-                            runtime.assertPersistentMutationAllowed(authorityEpoch)
-                        }
-                        await speak(result.speech, true, result.messageId)
+                        await presentOutput(result.messageId, result.speech, result.chatOutputSampled)
                         lifecycle.onProgress?.(3)
                         const followUp = result.followUp
                         if (followUp && (generationSignal.signal?.aborted || !canAutoContinue())) {

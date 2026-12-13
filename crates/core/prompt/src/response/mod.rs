@@ -414,7 +414,7 @@ impl ResponseStage {
         let length = messages(&self.conversation, budget)?.len();
         if self.settings.group_chat { return Err(unsupported("groupChat")); }
         // A multiline reply with no results commits nothing, so neither the listeners nor the inlay run.
-        let outputs = !self.outputs.is_empty();
+        let outputs = self.streamed || !self.outputs.is_empty();
         if outputs && self.settings.output_listeners > 0 { return Err(unsupported("chatOutput")); }
         if outputs && self.inlay(budget)? == Some(false) { return Err(unsupported("inlayImageGeneration")); }
         if self.output_trigger(budget)? {

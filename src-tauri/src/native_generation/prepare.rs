@@ -167,9 +167,6 @@ fn admit_response_prompts(snapshot: &PreparationSnapshot, db: &Value, issued_pre
             return Err(unsupported("autoContinue.reroll"));
         }
     }
-    if db["igpPrompt"].as_str().is_some_and(|prompt| !prompt.is_empty()) {
-        return Err(unsupported("igpPrompt"));
-    }
     Ok(())
 }
 
@@ -1054,6 +1051,7 @@ pub(crate) fn admit_ollama(snapshot: &PreparationSnapshot) -> Result<Admission, 
     let (scripts, streaming) = admit(snapshot, &db, true)?;
     let (budget, evaluation) = evaluation(snapshot)?;
     super::tool_entries::admit(snapshot, &evaluation.modules, &budget)?;
+    super::igp::admit(snapshot, &db, &budget)?;
     admit_module_start(snapshot, &evaluation, streaming)?;
     super::lua_admission::require_thread(&snapshot.history.character, !evaluation.module_lua.as_slice().is_empty())?;
     Profile::select_for(&snapshot.preset, &snapshot.root, snapshot.host.as_ref())?.capture_provider(snapshot)?;
@@ -1062,10 +1060,11 @@ pub(crate) fn admit_ollama(snapshot: &PreparationSnapshot) -> Result<Admission, 
     let image = super::lua_admission::needs_image(&snapshot.history.character, evaluation.module_lua.as_slice(),
         evaluation.module_manual_targets.as_slice());
     if image && !page_calls(snapshot) { return Err(unsupported("lua-host:generateImage")); }
+    let igp_page = page_calls(snapshot) && super::igp::enabled(&db);
     let (local_search, page_calls, records) = admit_stored(snapshot, &db, &scripts, &evaluation, &budget)?;
     // A memory policy keeps its own Stop rule for the page's embedding calls; a trigger search alone finishes on Stop.
     let local_embedding = super::memory::local_embedding(snapshot, &db).or(local_search.then_some(LocalEmbedding::FinishOnStop));
-    Ok(Admission { streaming, local_embedding, page_calls: page_calls || image, record_units: record_units(snapshot, &records)? })
+    Ok(Admission { streaming, local_embedding, page_calls: page_calls || image || igp_page, record_units: record_units(snapshot, &records)? })
 }
 
 // The units of the start trigger's record fields and of each writer the card's Lua names. A persona write needs the

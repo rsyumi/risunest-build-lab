@@ -2,6 +2,7 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { get } from 'svelte/store'
 import { readFileSync } from 'node:fs'
+import { createHash } from 'node:crypto'
 import { fetch as tauriFetch } from '@tauri-apps/plugin-http'
 import { bootChatInteractionApp, interactionCharacterId as characterId, interactionConversationId as conversationId } from '../../lib/ChatScreens/chatInteractionApp.testSupport'
 import type { Message } from '../storage/database.svelte'
@@ -379,7 +380,7 @@ async function fixture(seed: Parameters<typeof bootChatInteractionApp>[0] = {}) 
             status = { ...status, phase: 'completed', output: 'emptyChoices', checkpoint: '1' }
             publish()
         },
-        async finish(failed: boolean | 'stale' | 'interrupted' = false, withOutput = true, content = 'Synthetic native reply', followUp?: NativeGenerationStatus['followUp'],
+        async finish(failed: boolean | 'stale' | 'interrupted' | 'igp' = false, withOutput = true, content = 'Synthetic native reply', followUp?: NativeGenerationStatus['followUp'],
             speech?: NativeGenerationStatus['speech']) {
             if (withOutput) {
                 const metadata = await current.raw.readConversationMetadata(characterId, conversationId)
@@ -388,7 +389,7 @@ async function fixture(seed: Parameters<typeof bootChatInteractionApp>[0] = {}) 
                 // Native reroll stores the same canonical row in both the message and recovery units.
                 const row: Message = { ...base, chatId: status.messageId, data: content, role: 'char' }
                 const recovery = metadata!.value.conversation.rerollRecovery
-                const deleteCount = continuing() ? 1 : 0
+                const deleteCount = continuing() || outputCommitted ? 1 : 0
                 const start = count - deleteCount
                 const { revision } = await current.raw.commit({ expectedRevision: (await current.raw.readRoot()).revision,
                     conversations: [{ type: 'replace-range', characterId, conversationId,
@@ -401,6 +402,10 @@ async function fixture(seed: Parameters<typeof bootChatInteractionApp>[0] = {}) 
                 outputCommitted = true
                 rerollOutputCommitted = recovery?.phase === 'generating'
                 status = { ...status, output: 'committed', committedRevision: revision }
+            }
+            if (failed === 'igp') {
+                status = { ...status, speech }
+                return
             }
             // The command reports a stale or interrupted run with the bare category.
             status = failed === 'stale' || failed === 'interrupted'
@@ -435,6 +440,29 @@ async function fixture(seed: Parameters<typeof bootChatInteractionApp>[0] = {}) 
             return (await current.raw.readConversationWindow({ characterId, conversationId,
                 startIndex: total - 1, limit: 1 }))!.value.messages[0]
         },
+    }
+}
+
+const invalidIgp = { category: 'invalid', stage: 'output', field: 'igp.chatML', httpStatus: null,
+    sdkMessage: 'The IGP prompt must use ChatML after parsing.' } satisfies NativeGenerationFailure
+
+function holdIgp(h: Awaited<ReturnType<typeof fixture>>, waitForAnswer = true) {
+    const call = deferred<NativeHostExchange>()
+    const watcher = deferred<NativeHostExchange>()
+    let acknowledged = false
+    h.options.pageCalls = true
+    h.options.onHostExchange = ({ serve, answer }) => {
+        if (!serve) return watcher.promise
+        if (!answer) return call.promise
+        acknowledged = JSON.parse(answer.text).ok === true
+        watcher.resolve({ state: 'closed' })
+        return { state: 'closed' }
+    }
+    return async (content: string, speech?: NativeGenerationStatus['speech']) => {
+        await h.finish('igp', true, content, undefined, speech)
+        call.resolve({ state: 'call', id: '1', call: { kind: 'igpPrimary', messageId: h.status().messageId,
+            outputHash: createHash('sha256').update(content).digest('hex') } })
+        if (waitForAnswer) await vi.waitFor(() => expect(acknowledged).toBe(true))
     }
 }
 
@@ -3070,7 +3098,7 @@ describe('ordinary native Send', () => {
     // the reply row, and neither speaks once the stored reply row was replaced during the listeners.
     it.each([
         { route: 'TypeScript', edit: 'none' }, { route: 'native', edit: 'none' },
-        { route: 'TypeScript', edit: 'other' }, { route: 'native', edit: 'other' },
+        { route: 'TypeScript', edit: 'other' }, { route: 'native', edit: 'other' }, { route: 'IGP', edit: 'other' },
         { route: 'TypeScript', edit: 'replaced' }, { route: 'native', edit: 'replaced' },
     ] as const)('speaks a streamed $route reply after a listener that edits the chat (edit=$edit)', async ({ route, edit }) => {
         const h = await fixture({ messageCount: 2 })
@@ -3100,6 +3128,8 @@ describe('ordinary native Send', () => {
             readPluginStorageSnapshot: async () => ({}),
             snapshot: <T>(value: T) => JSON.parse(JSON.stringify(value)) as T,
         })
+        const resume = deferred<void>()
+        let setter: Promise<unknown> | undefined
         await observeChatOutput('current', async event => {
             log.push(`listener ${event.chat.message[event.messageIndex].data}`)
             if (edit === 'replaced') {
@@ -3115,9 +3145,12 @@ describe('ordinary native Send', () => {
                 const page = h.current.selected().chatPage
                 const chat = (await access.getChatFromIndex(index, page, call))!
                 chat.message[0].data = 'Edited by the listener.'
-                await access.setChatToIndex(index, page, chat, call)
+                setter = access.setChatToIndex(index, page, chat, call)
+                await setter
+                if (route === 'IGP') await resume.promise
             }
         })
+        if (route === 'IGP') await observeChatOutput('current', () => { log.push('late listener') })
         try {
             let sent: boolean
             if (route === 'TypeScript') {
@@ -3126,18 +3159,28 @@ describe('ordinary native Send', () => {
                 sent = await h.sendChat({ nativeIntent: 'ordinary' })
             } else {
                 h.options.onStream = async () => ({ sequence: '0', keep: 0, append: '', closed: true })
+                const deliver = route === 'IGP' ? holdIgp(h, false) : undefined
                 const sending = h.sendChat({ nativeIntent: 'ordinary' })
                 await h.pending()
-                await h.finish(false, true, 'Raw reply.', undefined, [{ text: 'Raw reply.', streamed: true }])
+                const speech = [{ text: 'Raw reply.', streamed: true }]
+                if (deliver) {
+                    await deliver('Raw reply.', speech)
+                    await vi.waitFor(() => expect(setter).toBeDefined())
+                    await setter
+                } else await h.finish(false, true, 'Raw reply.', undefined, speech)
                 sent = await sending
+                resume.resolve()
             }
             await runtime.flushPendingDataLocally('speech-listener')
             const stored = (await h.current.raw.readConversation(characterId, conversationId))!.value.message
-            expect(log).toEqual(edit === 'replaced' ? ['listener Raw reply.'] : ['listener Raw reply.', 'speak Raw reply.'])
+            expect(log).toEqual(edit === 'replaced' || route === 'IGP' ? ['listener Raw reply.'] : ['listener Raw reply.', 'speak Raw reply.'])
             expect(stored.at(-1)).toMatchObject(edit === 'replaced' ? { chatId: 'replacement' } : { role: 'char', data: 'Raw reply.' })
-            if (edit !== 'replaced') expect(sent).toBe(true)
+            if (edit !== 'replaced') expect(sent).toBe(route !== 'IGP')
             expect(stored[0].data).toBe(edit === 'other' ? 'Edited by the listener.' : 'Synthetic interaction row 0')
-        } finally { access.closeReadBaselines() }
+        } finally {
+            resume.resolve()
+            access.closeReadBaselines()
+        }
     })
 
     it.each(['navigation', 'pagehide', 'Stop', 'settings'] as const)('keeps a committed reply when %s ends automatic Continue', async reason => {
@@ -3442,6 +3485,7 @@ describe('ordinary native Send', () => {
         { model: null, historyLimit: true, outcome: 'completed', streaming: false },
         { model: null, historyLimit: false, outcome: 'aborted', streaming: false },
         { model: null, historyLimit: true, outcome: 'failed', streaming: false },
+        { model: null, historyLimit: false, outcome: 'invalid IGP', streaming: false },
         { model: 'gpt-5-mini', historyLimit: true, outcome: 'completed', streaming: false },
         { model: 'gemini-2.5-flash', historyLimit: false, outcome: 'aborted', streaming: false },
         { model: null, historyLimit: false, outcome: 'completed', streaming: true },
@@ -3467,6 +3511,7 @@ describe('ordinary native Send', () => {
         device.updateDeviceSettings({ generationHistoryLimitEnabled: historyLimit, generationHistoryLimitMultiplier: 1.5 })
         const provider = h.stubProvider()
         const generated = 'Synthetic committed reroll reply'
+        const deliverIgp = outcome === 'invalid IGP' ? holdIgp(h) : undefined
         const { doingChat, isNativeGenerationNavigationAllowed } = await import('./generationState')
         const { subscribeGenerationEnd } = await import('./generationEnd')
         const { default: DefaultChatScreen } = await import('../../lib/ChatScreens/DefaultChatScreen.svelte')
@@ -3521,10 +3566,14 @@ describe('ordinary native Send', () => {
                 expect(stopButton).toBeTruthy()
                 stopButton!.click()
             } else {
-                await h.finish(outcome === 'failed', true, generated)
+                if (deliverIgp) {
+                    await deliverIgp(generated)
+                    h.options.failure = invalidIgp
+                    await h.finish(true, false)
+                } else await h.finish(outcome === 'failed', true, generated)
             }
             await vi.waitFor(() => expect(records).toHaveLength(1))
-            expect(records[0]).toMatchObject({ status: outcome, reroll: true })
+            expect(records[0]).toMatchObject({ status: deliverIgp ? 'completed' : outcome, reroll: true })
             expect(get(doingChat)).toBe(false)
             expect(provider).not.toHaveBeenCalled()
             expect(h.commands.filter(command => command === 'native_generation_execute')).toHaveLength(1)
@@ -3534,7 +3583,12 @@ describe('ordinary native Send', () => {
             expect(saved.rerollRecovery).toBeUndefined()
             expect(saved.message).toHaveLength(2)
             expect(saved.message[0]).toEqual(previous.message[0])
-            if (outcome === 'completed') {
+            if (outcome === 'completed' || deliverIgp) {
+                if (deliverIgp) {
+                    expect(h.status().phase).toBe('failed')
+                    expect(get(alerts)).toMatchObject({ type: 'error', msg: invalidIgp.sdkMessage })
+                    alerts.set({ type: 'none', msg: '' })
+                }
                 expect(notifications.map(([, args]) => args.body)).toEqual([generated])
                 const selected = saved.message[1]
                 const variants = selected.responseVariants!
@@ -3683,9 +3737,59 @@ describe('ordinary native Send', () => {
         expect(events[0].chat.message[events[0].messageIndex]).toMatchObject({ chatId: stored.chatId, role: stored.role, data: stored.data })
     })
 
+    it.each(['success', 'stop', 'invalid'] as const)('presents the committed reply before IGP exactly once (%s)', async outcome => {
+        const h = await fixture({ messageCount: 2 })
+        h.database.notification = true
+        h.database.ttsAutoSpeech = true
+        const primary = 'Stored by the trigger.'
+        const speech = [{ text: 'Scripted reply.', streamed: false }]
+        const appended = primary + '[night]'
+        const spoken: string[] = []
+        await stubSpeech(h, spoken)
+        const full = await observeChatOutput()
+        const current = await observeChatOutput('current')
+        const deliver = holdIgp(h)
+        const controller = new AbortController()
+        const sending = h.sendChat({ nativeIntent: 'ordinary', signal: controller.signal })
+        try {
+            await h.pending()
+            await deliver(primary, speech)
+            expect(await h.visibleReply()).toBe(primary)
+            expect(spoken).toEqual(['speak Scripted reply.'])
+            for (const events of [current, full]) {
+                expect(events).toHaveLength(1)
+                expect(events[0].chat.message[events[0].messageIndex].data).toBe(primary)
+            }
+            expect(full[0].char.chats[full[0].chatIndex].message[full[0].messageIndex].data).toBe(primary)
+            if (outcome === 'stop') {
+                controller.abort()
+                await expect(sending).resolves.toBe(false)
+            } else if (outcome === 'invalid') {
+                h.options.failure = invalidIgp
+                const rejected = expect(sending).rejects.toThrow(invalidIgp.sdkMessage)
+                await h.finish(true, false, '', undefined, speech)
+                await rejected
+            } else {
+                await h.finish(false, true, appended, undefined, speech)
+                await expect(sending).resolves.toBe(true)
+            }
+            const stored = outcome === 'success' ? appended : primary
+            expect(await h.storedReply()).toBe(stored)
+            expect(await h.visibleReply()).toBe(stored)
+            expect(spoken).toEqual(['speak Scripted reply.'])
+            expect(current).toHaveLength(1)
+            expect(full).toHaveLength(1)
+            expect(boundary.invoke.mock.calls.filter(([command]) => command === 'desktop_notify').map(([, args]) => args.body))
+                .toEqual(outcome === 'success' ? ['Scripted reply.'] : [])
+        } finally {
+            if (h.status().phase === 'running') controller.abort()
+            await sending.catch(() => {})
+        }
+    })
+
     it('stores the auxiliary IGP reply after native refusal', async () => {
         const h = await fixture({ messageCount: 2 })
-        h.options.unsupported = 'igpPrompt'
+        h.options.unsupported = 'historyReadLimit'
         h.database.igpPrompt = '<|im_start|>user<|im_sep|>Synthetic auxiliary prompt<|im_end|>'
         h.database.subModel = 'ollama-hosted'
         const primary = 'Synthetic primary reply'

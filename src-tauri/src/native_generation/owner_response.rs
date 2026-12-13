@@ -21,6 +21,7 @@ pub(super) struct StorageText {
     pub effects: PreparedVariablePlan,
     pub failure: Option<FailureDescriptor>,
     pub follow_up: Option<FollowUp>,
+    pub igp: bool,
     /// What the route shows for a failed plugin call: the handler's message, or the text of a lost sandbox.
     pub message: Option<Vec<u16>>,
     pub emotions: Vec<String>,
@@ -93,16 +94,21 @@ pub(super) struct Response {
     #[cfg(test)]
     count_origin: Option<url::Url>,
     speech: Option<SpeechSink>,
+    pub(super) user_agent: Arc<str>,
 }
 
 impl Response {
     pub(super) fn new(snapshot: PreparationSnapshot, message_id: String) -> Self {
         Self { snapshot, message_id, output_listener_notice: None, output_trigger_notice: None,
-            #[cfg(test)] entropy: None, #[cfg(test)] count_origin: None, speech: None }
+            #[cfg(test)] entropy: None, #[cfg(test)] count_origin: None, speech: None, user_agent: Arc::from("") }
     }
 
     pub(super) fn answers_page_calls(&self) -> bool {
         self.snapshot.host.as_ref().is_some_and(|host| host.page_calls)
+    }
+
+    pub(super) fn igp_primary_call(&self, hash: &str, budget: &Budget) -> Result<HostCall, Refusal> {
+        Ok(HostCall::IgpPrimary { message_id: output_text(&self.message_id, budget)?, output_hash: output_text(hash, budget)? })
     }
 
     pub(super) fn set_output_notices(&mut self, listener: Option<RequestListenerNoticeSink>, trigger: Option<RequestListenerNoticeSink>) {
@@ -112,7 +118,7 @@ impl Response {
 
     pub(super) fn set_speech(&mut self, speech: Option<SpeechSink>) { self.speech = speech; }
 
-    fn refresh_host(&self, current: &mut PreparationSnapshot) -> Result<(), Refusal> {
+    pub(super) fn refresh_host(&self, current: &mut PreparationSnapshot) -> Result<(), Refusal> {
         let previous = &self.snapshot;
         // The journal clears host values once preparation is ready; the executing owner retains that capture.
         current.host = previous.host.clone();
@@ -207,7 +213,7 @@ impl Response {
         response::risu_escape(text, budget).map(|text| Some(Value::Text(text))).map_err(stage_error)
     }
 
-    fn draws(&self) -> Draws {
+    pub(super) fn draws(&self) -> Draws {
         #[cfg(test)]
         if let Some(entropy) = &self.entropy { return Draws::Pinned(entropy.clone()); }
         Draws::Fresh
@@ -381,7 +387,7 @@ impl Response {
                                 start: snapshot.history.offset() + applied.output, delete_count: 1, rows: vec![tail.clone()] });
                         }
                     }
-                    return Ok(StorageText { text: None, effects, failure: None, follow_up: None, message: None,
+                    return Ok(StorageText { text: None, effects, failure: None, igp: false, follow_up: None, message: None,
                         emotions: Vec::new(), count: None, variants: Vec::new() });
                 }
                 if snapshot.mode.is_continue() && applied.deferred.as_slice().iter().any(|row| row.index == output_at) {
@@ -449,7 +455,7 @@ impl Response {
         let emotions = emotion_names(&effects);
         let effects = preparation_effects::buffered_response_variables(snapshot, effects)
             .map_err(|_| Refusal::Failed(descriptor("invalid", Some("output-effects"), Some("output"))))?;
-        Ok(StorageText { text: Some(text), effects, failure, follow_up, message, emotions, count, variants })
+        Ok(StorageText { text: Some(text), effects, failure, follow_up, igp: super::igp::enabled(&snapshot.root), message, emotions, count, variants })
     }
 }
 
@@ -584,7 +590,7 @@ fn raw_fallback(snapshot: &PreparationSnapshot, value: &Value, failure: FailureD
     } else { input };
     let text = input.trim(&budget).map_err(|error| compat(error, "fallback"))?;
     let text = bounded_text(&text, &budget, max_bytes, "fallback")?;
-    Ok(StorageText { text: Some(text), effects: PreparedVariablePlan::default(), failure: Some(failure), follow_up: None, message: None,
+    Ok(StorageText { text: Some(text), effects: PreparedVariablePlan::default(), failure: Some(failure), igp: false, follow_up: None, message: None,
         emotions: Vec::new(), count: None, variants: Vec::new() })
 }
 

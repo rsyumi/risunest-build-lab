@@ -652,7 +652,7 @@ async fn an_escaped_send_with_streaming_on_is_reserved_buffered_and_stores_the_e
 }
 
 #[tokio::test]
-async fn reserve_command_uses_the_bound_claude_preset_and_declines_batching_before_writes() {
+async fn reserve_command_uses_the_bound_claude_preset_with_or_without_batching() {
     let captures: Value = serde_json::from_str(include_str!("../../../tests/fixtures/rust-core/native-generation/anthropic/send.expected.json")).unwrap();
     let database = &captures["cases"][0]["result"]["database"];
     assert_eq!(database["preset"]["aiModel"], "claude-sonnet-4-6");
@@ -667,16 +667,11 @@ async fn reserve_command_uses_the_bound_claude_preset_and_declines_batching_befo
         let revision = harness.revision();
         let before = harness.messages();
         let reservation = harness.reservation().await;
-        if batching {
-            assert_eq!(reservation, Reservation::Unsupported { unsupported: "claudeBatching".into() });
-            assert!(harness.active().await.is_empty());
-        } else {
-            let Reservation::Ticket { ticket, .. } = reservation else { panic!("default Sonnet did not reserve: {reservation:?}") };
-            let status = harness.status(&ticket).await;
-            assert_eq!((status.phase, status.dispatch), (Phase::Reserved, RouteDispatch::None));
-            let status = commands::cancel(harness.handle(), ticket, CancelReason::User).await.unwrap();
-            assert_eq!((status.phase, status.dispatch), (Phase::Cancelled, RouteDispatch::None));
-        }
+        let Reservation::Ticket { ticket, .. } = reservation else { panic!("Sonnet did not reserve: {reservation:?}") };
+        let status = harness.status(&ticket).await;
+        assert_eq!((status.phase, status.dispatch), (Phase::Reserved, RouteDispatch::None));
+        let status = commands::cancel(harness.handle(), ticket, CancelReason::User).await.unwrap();
+        assert_eq!((status.phase, status.dispatch), (Phase::Cancelled, RouteDispatch::None));
         assert_eq!(harness.revision(), revision);
         assert_eq!(harness.messages(), before);
     }
@@ -1091,6 +1086,42 @@ async fn auto_speech_reports_only_the_final_first_choice_of_a_stream() {
 // TS speaks the stage's result, not the stored row: a buffered reply after its scripts and before its output trigger,
 // a stream's raw final snapshot. The status carries it whatever Auto Speech is, which the page reads when it would speak,
 // and with a reply that a later failure keeps.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn igp_publishes_the_committed_primary_before_dispatch_and_does_not_replay_on_renderer_loss() {
+    use super::host_port::HostExchange;
+    let primary = "Moon 🌙.";
+    for (streamed, lost) in [(false, false), (true, false), (false, true)] {
+        let server = serve("200 OK", &(reply(json!(primary)) + "\n"), false).await;
+        let harness = setup(&server.origin, json!({"useStreaming":streamed,"ttsAutoSpeech":true,
+            "igpPrompt":"<|im_start|>user {{lastmessage}}","subModel":"ollama-hosted"}), None);
+        let Reservation::Ticket { ticket, page_calls: true, .. } = harness.reservation_with_host(page_host(true)).await
+            else { panic!("the initiating page must receive the primary output"); };
+        let consumer = uuid::Uuid::new_v4().to_string();
+        let exchange = |holding, answer, wait| commands::host_exchange(harness.handle(), ticket.clone(), consumer.clone(), true, holding, answer, wait);
+        let execute = spawn_execute(&harness, &ticket);
+        let call = exchange(None, None, Some(25_000)).await.unwrap();
+        let HostExchange::Call { id, .. } = call else { panic!("no primary call: {call:?}"); };
+        let first = harness.status(&ticket).await;
+        assert_eq!((first.phase, first.output, server.requests()), (Phase::Running, RouteOutput::Committed, 1));
+        assert_eq!(serde_json::to_value(&call).unwrap()["call"], json!({"kind":"igpPrimary","messageId":first.message_id,
+            "outputHash":risunest_sync_wire::hash(primary.as_bytes())}));
+        assert_eq!(serde_json::to_value(&first.speech).unwrap(), json!([{"text":primary,"streamed":streamed}]));
+        assert_eq!(harness.messages().last().unwrap()["data"], primary);
+        if lost {
+            commands::host_exchange(harness.handle(), ticket.clone(), uuid::Uuid::new_v4().to_string(), false, None, None, None).await.unwrap();
+        } else {
+            let answer = serde_json::from_value(json!({"id":id,"index":0,"last":true,"text":r#"{"ok":true}"#})).unwrap();
+            exchange(Some(id), Some(answer), None).await.unwrap();
+        }
+        let _ = bounded(execute).await.unwrap();
+        let status = harness.settled(&ticket).await;
+        assert_eq!(status.phase, if lost { Phase::Failed } else { Phase::Completed }, "{status:?}");
+        assert_eq!(harness.messages().last().unwrap()["data"], primary.repeat(if lost { 1 } else { 2 }));
+        assert_eq!(harness.execute(&ticket).await.phase, status.phase);
+        assert_eq!(server.requests(), if lost { 1 } else { 2 });
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn auto_speech_reports_the_text_typescript_speaks_with_the_committed_reply() {
     let script = json!([{"type":"editoutput","in":"Raw","out":"Scripted","flag":"g","ableFlag":true}]);

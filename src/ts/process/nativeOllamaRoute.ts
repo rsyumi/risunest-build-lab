@@ -1,4 +1,5 @@
 import { get } from 'svelte/store'
+import { Sha256 } from '@aws-crypto/sha256-js'
 import { language } from 'src/lang'
 import { alertError, alertStore } from '../alert'
 import { CharEmotion } from '../stores.svelte'
@@ -132,6 +133,8 @@ export interface NativeOllamaRouteOptions {
     /** Reads resident rows only and never materializes history. */
     residentNullishIndices(): readonly number[]
     onProgress?(completed: number): void
+    onIgpPrimary?(messageId: string, speech: NativeGenerationStatus['speech'], chatOutputSampled: boolean,
+        hostSignal: AbortSignal, ownsOutput: () => boolean): Promise<void>
     onPrepared?(ticket: NativeGenerationTicket, status: NativeGenerationStatus): {
         releaseNavigation(): void
         releaseMessageEdit(): void
@@ -235,6 +238,35 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
                 witness: witness!, original: leaseDto(original!), current: leaseDto(current),
             }))
         } finally { await releasePersistentRevisionLease(current) }
+    }
+    let primary: { message: string; messageId: string } | undefined
+    const igpPrimary = async (messageId: string, outputHash: string, hostSignal: AbortSignal) => {
+        assertAuthority()
+        const current = await retryNativeGenerationRead(() => nativeGenerationStatus(ticket!), hostSignal)
+        if (primary || current.messageId !== messageId || current.output !== 'committed' || current.phase !== 'running') {
+            throw new PersistentMutationFencedError()
+        }
+        const committed = await proof()
+        if (committed.at !== 'issued' || committed.outputMessageId !== messageId) throw new PersistentMutationFencedError()
+        await runtime.adoptNativeGenerationCommit(committed)
+        const output = await store.readConversationWindow({ ...target, anchorMessageId: messageId, before: 0, after: 0, limit: 1 })
+        const row = output?.value.messages.find(row => row.chatId === messageId)
+        if (!row) throw new PersistentMutationFencedError()
+        const hash = new Sha256()
+        hash.update(row.data)
+        const digest = Array.from(hash.digestSync(), byte => byte.toString(16).padStart(2, '0')).join('')
+        if (digest !== outputHash) throw new PersistentMutationFencedError()
+        assertAuthority()
+        hostSignal.throwIfAborted()
+        signal?.throwIfAborted()
+        // The last spoken result precedes any output trigger. Listeners see the committed row.
+        primary = { messageId, message: current.speech?.at(-1)?.text ?? row.data }
+        // A listener can edit the target and cancel this ticket before the host sees the cancellation.
+        const ownsOutput = () => runtime.getNativeGenerationGuards().some(entry =>
+            entry.ticket.epoch === ticket!.epoch && entry.ticket.sequence === ticket!.sequence
+            && entry.state === 'holding' && !entry.cancelled)
+        if (!ownsOutput()) throw new PersistentMutationFencedError()
+        await options.onIgpPrimary?.(messageId, current.speech, chatOutputSampled, hostSignal, ownsOutput)
     }
     const settle = (final: NativeGenerationStatus) => runtime.settleNativeGeneration(final)
     try {
@@ -341,7 +373,7 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
                 // Request-phase calls wait until the preparation's commit is adopted, as they run after it in TS.
                 const requestPhase = new Promise<void>(resolve => { openRequestPhase = resolve })
                 // Stop leaves a trigger's dialog open, as TS keeps awaiting it; native cancels the other calls on Stop.
-                pluginHost = startNativePluginHost(ticket, servePageCalls ? undefined : signal, { requestPhase })
+                pluginHost = startNativePluginHost(ticket, servePageCalls ? undefined : signal, { requestPhase, igpPrimary })
                 void pluginHost.finished.catch(() => cancel('authority')).catch(() => {})
             }
             // TS holds the conversation's compatibility pin while `editprocess` handlers build the prompt.
@@ -364,7 +396,7 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
         runtime.followNativeGenerationStream(status)
         if (!pluginHost && (serveProvider || serveBeforeRequest || serveBodyIntercepters || (serveAfterRequest && !status.streaming) || serveEditOutput) && !terminal(status) && !signal?.aborted) {
             const { startNativePluginHost } = await import('./nativePluginHost')
-            pluginHost = startNativePluginHost(ticket, signal)
+            pluginHost = startNativePluginHost(ticket, signal, { igpPrimary })
             // A transport error must end the owner's wait as well.
             void pluginHost.finished.catch(() => cancel('authority')).catch(() => {})
         }
@@ -391,7 +423,7 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
         // TS shows each one while the tool rounds run.
         for (const message of status.toolAlerts ?? []) alertError(message)
         options.onProgress?.(2)
-        if (status.phase === 'failed' && status.output === 'committed' && status.speech?.some(item => !item.streamed)) {
+        if (!primary && status.phase === 'failed' && status.output === 'committed' && status.speech?.some(item => !item.streamed)) {
             await options.speakFailedOutput?.(status.speech)
         }
         // TS alerts a reply the conversation lost, and reports these failures, without rejecting the send.
@@ -403,6 +435,7 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
         if (status.phase !== 'completed' || signal?.aborted) return { completed: false, stopped: status.stopped === true }
         if (status.output === 'emptyChoices') return { completed: true, message: '', chatOutputSampled }
         if (status.output !== 'committed') throw new Error('Native generation completed without an attached output')
+        if (primary) return { completed: true, ...primary, chatOutputSampled: false }
         const output = await store.readConversationWindow({ ...target, anchorMessageId: status.messageId, before: 0, after: 0, limit: 1 })
         const row = output?.value.messages.find(row => row.chatId === status!.messageId)
         return { completed: true, message: row?.data ?? '', messageId: row?.chatId, chatOutputSampled,

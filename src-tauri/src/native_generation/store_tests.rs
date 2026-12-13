@@ -1967,6 +1967,15 @@ fn history_count_and_serialized_utf8_bytes_include_exact_limits_and_reject_one_o
     let result = store.generation_reserve_ollama_limited(&missing, None, count, bytes);
     assert!(matches!(result, Err(GenerationError::Store(StoreError::Validation { message })) if message == "native-generation:missing-preset"));
     assert!(read_journal(store.device_store().unwrap().connection()).unwrap().is_none());
+
+    let (owner, _) = issued(&mut store, &intent);
+    store.generation_checkpoint(&owner, &Checkpoint { sequence: 1, text: "A new reply.".into() }).unwrap();
+    let record = store.generation_record(&owner.ticket).unwrap();
+    let (snapshot, _) = store.generation_read_history(&intent.target, HistoryRead::AfterReply(&record), count, bytes).unwrap();
+    assert_eq!(&snapshot.messages[..messages.len()], messages);
+    assert_eq!(snapshot.messages.last().unwrap()["data"], "A new reply.");
+    assert_error(store.generation_read_history(&intent.target, HistoryRead::AfterReply(&record), count, bytes - 1), "history-limit");
+    assert_error(store.generation_snapshot_limited(&intent.target, true, count, bytes), "history-limit");
 }
 
 #[test]
@@ -3068,7 +3077,7 @@ fn ready_owned_ticket(store: &mut PersistentStore, ticket: &Ticket) -> (Owner, S
     let lifecycle = uuid::Uuid::new_v4().to_string();
     let status = store.generation_mark_ready_owned(&owner, &lifecycle).unwrap();
     assert!(status.preparation_ready && status.phase == Phase::Running);
-    assert_eq!(execution(store, &owner.ticket), Execution { lifecycle_id: lifecycle.clone(), dispatch_id: None, dispatch_attempts: 0, cancel: None, terminal: None, output_receipt: None });
+    assert_eq!(execution(store, &owner.ticket), Execution { lifecycle_id: lifecycle.clone(), dispatch_id: None, dispatch_attempts: 0, cancel: None, terminal: None, output_receipt: None, igp_claimed: false });
     store.generation_send_variables(&owner, &lifecycle, &PreparedVariablePlan::default()).unwrap();
     store.generation_send_memory(&owner, &lifecycle, None).unwrap();
     (owner, lifecycle)

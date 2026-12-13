@@ -290,7 +290,8 @@ fn screen(profile: Profile, id: &str, snapshot: &PreparationSnapshot, db: &Value
         return Err(unsupported("plugins"));
     }
     match profile {
-        Profile::Anthropic => if !catalog::is_bedrock_claude(id) && truth(&db["claudeBatching"]) { return Err(unsupported("claudeBatching")); },
+        // A Messages batch returns a stream even for a caller that requested a buffered sub-request.
+        Profile::Anthropic => if !catalog::is_bedrock_claude(id) && truth(&db["claudeBatching"]) { return Err(unsupported("useStreaming")); },
         Profile::OpenAiCompatible => {
             if profile::uses_responses(id, &snapshot.preset, &snapshot.root) {
                 super::tool_entries::admit_model_tools(db)?;
@@ -712,7 +713,7 @@ fn screen_triggers(triggers: &[Value]) -> Result<(), PreparationError> {
     Ok(())
 }
 
-fn screen_web(snapshot: &PreparationSnapshot, db: &Value, budget: &Budget) -> Result<(), PreparationError> {
+pub(super) fn screen_request(snapshot: &PreparationSnapshot, db: &Value, budget: &Budget) -> Result<(), PreparationError> {
     prepare::plugin_participation(db, snapshot.host.as_ref(), true, false)?;
     if snapshot.host.as_ref().and_then(|host| host.plugins.as_ref()).is_some_and(|p| !p.mcp_ids.is_empty()) {
         return Err(unsupported("tools"));
@@ -817,7 +818,7 @@ impl Request {
         let plan = if self.options.direct {
             direct_plan(mode, &self.options, &snapshot, &db, user_agent)?
         } else {
-            screen_web(&snapshot, &db, &budget)?;
+            screen_request(&snapshot, &db, &budget)?;
             // The WebView cancels on changes to its live ban list. Never start with a different stored list.
             if array(&db["banCharacterset"]).iter().map(Value::as_str).ne(self.options.ban_characterset.iter().map(|s| Some(s.as_str()))) {
                 return Err(unsupported("banCharacterset").into());

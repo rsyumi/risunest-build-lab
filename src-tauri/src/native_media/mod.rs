@@ -28,6 +28,7 @@ use tauri::{AppHandle, Manager};
 
 pub(crate) mod ipc;
 mod canvas;
+mod persona;
 mod animation_policy;
 mod thumbnail;
 pub(crate) mod provider_image;
@@ -72,10 +73,10 @@ pub(crate) struct InlayImageMetadata {
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct EncodedInlayImage<'a> {
+pub(crate) struct EncodedInlayImage<'a, M = InlayImageMetadata> {
     /// Borrows the input when the source is kept as it was.
     data: Cow<'a, [u8]>,
-    metadata: InlayImageMetadata,
+    metadata: M,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]

@@ -428,7 +428,8 @@ fn response_features_decline_before_the_reservation() {
             "phase":"prepared","attemptId":"synthetic-reroll","startIndex":1,"responseCount":1,
             "original":[{"role":"char","data":"Synthetic original reply.","chatId":"original"}],"outputs":{}
         }}}), "autoContinue.reroll"),
-        (json!({"root":{"igpPrompt":"Synthetic auxiliary prompt"}}), "igpPrompt"),
+        (json!({"root":{"igpPrompt":"<|im_start|>user {{screenwidth}}"}}), "cbs"),
+        (json!({"root":{"igpPrompt":"<|im_start|>user Mood","genTime":2},"preset":{"subModel":"gpt-5.5"}}), "multiGen"),
         (json!({"character":{"viewScreen":"emotion","inlayViewScreen":false}}), "viewScreen"),
         (json!({"character":{"viewScreen":"imggen","inlayViewScreen":false}}), "viewScreen"),
         (json!({"character":{"viewScreen":"imggen","inlayViewScreen":true}}), "inlayViewScreen"),
@@ -1201,7 +1202,6 @@ fn anthropic_refuses_unserved_features_before_reservation() {
         ("model", json!({"preset":{"aiModel":"reverse_proxy","customAPIFormat":17}})),
         ("model", json!({"preset":{"aiModel":"dynamic_anthropic_synthetic"}})),
         ("model", json!({"preset":{"aiModel":"reverse_proxy","customAPIFormat":"2"}})),
-        ("claudeBatching", json!({"root":{"claudeBatching":true}})),
         ("seperateParameters", json!({"root":{"seperateParametersByModel":true},"preset":{"seperateParametersEnabled":true}})),
         ("jsonSchema", json!({"preset":{"jsonSchemaEnabled":true,"extractJson":"enabled","jsonSchema":"{{getvar::key}}"}})),
         ("jsonSchema", json!({"preset":{"jsonSchemaEnabled":true,"extractJson":"enabled","jsonSchema":"nested.value"}})),

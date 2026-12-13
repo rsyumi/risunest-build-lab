@@ -182,6 +182,24 @@ async fn vertex_body_preview_redacts_the_stored_bearer() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn anthropic_batch_preview_keeps_the_original_messages_body_and_custom_key() {
+    let (mut root, preset, character) = case_records("custom-anthropic");
+    root["claudeBatching"] = json!(true);
+    root["claudeAPIKey"] = json!("unused-global-key");
+    root["customModels"][0].as_object_mut().unwrap().remove("key");
+    for streamed in [false, true] {
+        root["useStreaming"] = json!(streamed);
+        let harness = setup(&root, &preset, &character);
+        let Ok(Preview::Body { body }) = commands::preview(harness.handle(), harness.request("body", None)).await
+            else { panic!("missing Anthropic batch preview") };
+        let request: Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(request["body"]["stream"], streamed, "batch preview stream flag");
+        assert!(request["body"]["messages"].is_array());
+        assert_eq!(request["headers"]["x-api-key"], "");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn custom_model_previews_exclude_global_credentials_when_the_key_is_missing_or_empty() {
     for (id, url) in [
         ("custom-openai", "https://api.openai.com/v1/chat/completions"),

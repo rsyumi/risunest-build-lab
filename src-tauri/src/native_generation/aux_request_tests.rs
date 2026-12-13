@@ -358,7 +358,7 @@ fn memory_summary_plans_refuse_what_the_native_requests_do_not_reproduce() {
         ("JSON schema", &openai, json!({"jsonSchemaEnabled":true}), None, "jsonSchema"),
         ("Ollama parameters", &openai, json!({"subModel":"ollama-hosted","applyAdditionalParamsToAll":true,
             "additionalParams":[["temperature","1"]]}), None, "additionalParams"),
-        ("Claude batching", &anthropic, json!({"claudeBatching":true}), None, "claudeBatching"),
+        ("Claude batch stream", &anthropic, json!({"claudeBatching":true}), None, "useStreaming"),
     ];
     for (label, fixture, patch, host, expected) in cases {
         assert_eq!(plan(&settings(fixture, &patch), host.as_ref()).err(), Some(PreparationError::Unsupported(expected.into())), "{label}");

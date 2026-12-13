@@ -69,10 +69,19 @@ impl PreparationSnapshot {
         self.preset["aiModel"].as_str().is_some_and(risunest_providers::catalog::is_bedrock_claude)
     }
 
-    /// The reserved delivery mode, or the request setting unless the character or Bedrock forces a buffered response.
+    pub(super) fn request_stream_flag(&self) -> bool {
+        truth(&self.root["useStreaming"]) && !truth(&self.history.character["escapeOutput"]) && !self.is_bedrock_claude()
+    }
+
+    pub(crate) fn anthropic_batch(&self) -> bool {
+        use super::profile::Profile;
+        truth(&self.root["claudeBatching"]) && !self.is_bedrock_claude()
+            && Profile::select(&self.preset, &self.root) == Ok(Profile::Anthropic)
+    }
+
+    /// A successful batch creation returns a stream even when the original Messages request was buffered.
     pub(crate) fn requested_streaming(&self) -> bool {
-        self.streaming.unwrap_or_else(|| truth(&self.root["useStreaming"]) && !truth(&self.history.character["escapeOutput"])
-            && !self.is_bedrock_claude())
+        self.streaming.unwrap_or_else(|| self.request_stream_flag() || self.anthropic_batch())
     }
 
     pub(crate) fn streaming_display_deferred(&self) -> bool {

@@ -24,6 +24,15 @@ const UNPROVEN: [&str; 17] = ["lorebook", "userhistory", "charhistory", "message
     "messageidleduration", "idleduration", "axmodel", "previouschatlog", "emotionlist", "assetlist", "chardisplayasset",
     "history", "moduleenabled", "moduleassetlist", "declare"];
 
+// Only literal registrations are known before evaluating a stored prompt.
+pub(super) fn uses_unavailable_registration(prompt: &str) -> bool {
+    prompt.split("{{").skip(1).any(|body| {
+        let Some((name, _)) = body.split_once([':', '}']) else { return false; };
+        risunest_cbs_experimental::cbs::parser::registered_function_id(&name.encode_utf16().collect::<Vec<_>>())
+            .is_some_and(|id| DECLINED.contains(&id) || UNPROVEN.contains(&id))
+    })
+}
+
 #[path = "output_admission.rs"]
 mod output_admission;
 

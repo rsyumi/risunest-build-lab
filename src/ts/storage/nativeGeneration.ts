@@ -73,6 +73,7 @@ export interface NativePluginParticipation {
 
 export type NativeHostCall =
     | { kind: 'provider'; name: string; argument: (PluginV2ProviderArgument & { bias: number[] }) | null }
+    | { kind: 'igpPrimary'; messageId: string; outputHash: string }
     | { kind: 'replacerBeforeRequest'; mode: string; messages: OpenAIChat[] }
     | { kind: 'replacerAfterRequest'; mode: string; text: string }
     | { kind: 'embed'; model: 'MiniLM'; texts: string[]; finishOnStop?: true }
@@ -362,6 +363,7 @@ export function nativeGenerationFailureMessage(failure: NativeGenerationFailure)
     if (failure.category === 'decode' && failure.field === 'unexpected-tool-use') {
         return language.errors.unexpectedToolUse
     }
+    if (failure.category === 'invalid' && failure.field === 'igp.chatML') return failure.sdkMessage
     if (failure.category === 'memory' || failure.category === 'inlay') return failure.sdkMessage
     if (!providerErrorCategories.has(failure.category) || failure.sdkMessage === null) return null
     const prefix = failure.prefix === 'httpError' ? language.errors.httpError : ''

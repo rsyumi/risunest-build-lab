@@ -27,6 +27,10 @@ pub(super) struct AnthropicConfig {
     direct_url: Option<String>,
     #[cfg(test)]
     bedrock_target: Option<(String, i64)>,
+    #[cfg(test)]
+    pub(super) batch_timing: Option<(u64, i64)>,
+    #[cfg(test)]
+    pub(super) batch_cancel_timeout_ms: Option<u64>,
 }
 
 impl std::fmt::Debug for AnthropicConfig {
@@ -39,7 +43,8 @@ impl AnthropicConfig {
     pub(super) fn new(mut projected: Projected, extract_json: Option<Text>) -> Self {
         projected.settings.use_plain_fetch = false;
         Self { projected, extract_json, streaming: false, mode: "model", retrieval_caching: false, tool_records: ToolRecords::default(),
-            #[cfg(test)] direct_url: None, #[cfg(test)] bedrock_target: None }
+            #[cfg(test)] direct_url: None, #[cfg(test)] bedrock_target: None,
+            #[cfg(test)] batch_timing: None, #[cfg(test)] batch_cancel_timeout_ms: None }
     }
 
     fn bedrock(&self) -> bool { self.projected.descriptor.format == LlmFormat::AWSBedrockClaude }
@@ -56,7 +61,9 @@ impl AnthropicConfig {
 
     pub(super) fn with_tool_records(mut self, records: ToolRecords) -> Self { self.tool_records = records; self }
 
-    pub(super) fn is_streaming(&self) -> bool { self.streaming }
+    pub(super) fn is_batch(&self) -> bool { self.projected.settings.claude_batching && !self.bedrock() }
+
+    pub(super) fn is_streaming(&self) -> bool { self.streaming || self.is_batch() }
 
     pub(super) fn with_retrieval_caching(mut self, enabled: bool) -> Self { self.retrieval_caching = enabled; self }
 
@@ -80,6 +87,16 @@ impl AnthropicConfig {
 
     #[cfg(test)]
     pub(super) fn set_direct_test_url(&mut self, url: String) { self.direct_url = Some(url); }
+
+    #[cfg(test)]
+    pub(super) fn set_batch_test_timing(&mut self, wait_ms: u64, elapsed_ms: i64) {
+        self.batch_timing = Some((wait_ms, elapsed_ms));
+    }
+
+    #[cfg(test)]
+    pub(super) fn set_batch_cancel_timeout(&mut self, timeout_ms: u64) {
+        self.batch_cancel_timeout_ms = Some(timeout_ms);
+    }
 
     #[cfg(test)]
     pub(super) fn set_cloud_test_origin(&mut self, origin: &str) {
@@ -107,11 +124,11 @@ impl AnthropicConfig {
         })
     }
 
-    fn secrets(&self, budget: &Budget) -> Result<DiagnosticSecrets, Failure> {
+    pub(super) fn secrets(&self, budget: &Budget) -> Result<DiagnosticSecrets, Failure> {
         DiagnosticSecrets::new(self.key().chain(self.custom_headers().flat_map(|(name, value)| header_secrets(name, value))), budget)
     }
 
-    fn reply_keys(&self, headers: &[(String, String)], budget: &Budget) -> Result<DiagnosticSecrets, Failure> {
+    pub(super) fn reply_keys(&self, headers: &[(String, String)], budget: &Budget) -> Result<DiagnosticSecrets, Failure> {
         let missing = if self.projected.key.is_none() {
             self.projected.http_inputs().key.and_then(Text::as_unicode)
         } else { None };
@@ -151,14 +168,14 @@ pub(super) fn build(messages: Vec<PromptMessage>, config: &AnthropicConfig, budg
     let messages = reformat(messages, &projected.descriptor.flags, &projected.system_replacement(), budget)?;
     let call = ProviderCall {
         model: projected.model_copy(budget)?, messages, sampling: projected.sampling_copy(budget)?,
-        bias: Vec::new(), tools: Vec::new(), schema: None, stream: config.is_streaming(), mode: Text::from_str(config.mode, budget)?,
+        bias: Vec::new(), tools: Vec::new(), schema: None, stream: config.streaming, mode: Text::from_str(config.mode, budget)?,
     };
     let records = &config.tool_records;
     let mut inputs = projected.http_inputs();
     if config.bedrock() { inputs.now_ms = config.signing_time(); }
     let request = build_request(&call, &inputs, &mut |marker| records.anthropic(marker, budget), budget)?;
     if !config.bedrock() {
-        if requests_streaming(&request) != config.is_streaming() { return Err(BuildError::Unsupported("useStreaming")); }
+        if !config.is_batch() && requests_streaming(&request) != config.streaming { return Err(BuildError::Unsupported("useStreaming")); }
         if requests_tools(&request) { return Err(BuildError::Unsupported("tools")); }
     }
     #[cfg(test)]
@@ -166,6 +183,7 @@ pub(super) fn build(messages: Vec<PromptMessage>, config: &AnthropicConfig, budg
         let mut request = request;
         assert_eq!(request.spec.url, "https://api.anthropic.com/v1/messages");
         request.spec.url = url.clone();
+        if config.is_batch() { request.raw_url = url.clone(); }
         request
     } else if let Some((origin, _)) = &config.bedrock_target {
         let mut request = request;
@@ -184,7 +202,7 @@ fn assert_test_origin(built: &BuiltRequest) {
     assert!(!built.spec.url.starts_with("https://ollama.com/"), "a test sends Ollama Cloud requests to its loopback origin");
 }
 
-fn build_failure(error: BuildError, config: &AnthropicConfig, budget: &Budget) -> Failure {
+pub(super) fn build_failure(error: BuildError, config: &AnthropicConfig, budget: &Budget) -> Failure {
     let (category, detail, text) = match error {
         BuildError::Fail(text) => ("decode", "request-rejected", text),
         BuildError::Thrown(text) => ("type", "anthropic-request", text),
@@ -272,6 +290,9 @@ async fn execute_streamed(messages: Vec<PromptMessage>, config: &AnthropicConfig
     let mut built = build(messages, config, budget).map_err(|error| build_failure(error, config, budget))?;
     #[cfg(test)]
     assert_test_origin(&built);
+    if config.is_batch() {
+        return Box::pin(super::anthropic_batch::execute(built, config, limits, context, delivery, allow_retry)).await;
+    }
     config.keep_alive(&built, limits);
     let reply_keys = config.reply_keys(&built.spec.headers, budget)?;
     http::intercept(&mut built.spec, "anthropic_streaming", http::BodyForm::Text, context).await?;

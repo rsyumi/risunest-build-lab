@@ -348,7 +348,11 @@ async function runMediaRead(call: MediaRead, signal: AbortSignal): Promise<strin
     }
 }
 
-function runPluginCall(call: Exclude<NativeHostCall, ProviderCall>, signal: AbortSignal): Promise<string> {
+function runPluginCall(call: Exclude<NativeHostCall, ProviderCall>, signal: AbortSignal, options: NativePluginHostOptions): Promise<string> {
+    if (call.kind === 'igpPrimary') {
+        if (!options.igpPrimary) throw new Error('IGP reply belongs to the initiating Send')
+        return options.igpPrimary(call.messageId, call.outputHash, signal).then(() => '{"ok":true}')
+    }
     if (isMediaRead(call)) return runMediaRead(call, signal)
     if (call.kind === 'embed') throw new Error('Unexpected embedding on the native plugin host')
     if (call.kind === 'script') return runScripts(call, signal)
@@ -403,6 +407,7 @@ async function runEmbeddingCall(call: NativeHostCall, signal: AbortSignal, prepa
 }
 
 interface NativePluginHostOptions {
+    igpPrimary?(messageId: string, outputHash: string, signal: AbortSignal): Promise<void>
     /** Preview may read media but never run a script or generate an image. */
     preview?: boolean
     /** Request and response callbacks wait for the preparation commit. */
@@ -505,7 +510,7 @@ async function pumpHost(send: HostSend, controller: AbortController, preparation
                     holdingProvider = false
                     holding = undefined
                     continue
-                } else json = await waitWhileLive(runPluginCall(reply.call, signal), signal)
+                } else json = await waitWhileLive(runPluginCall(reply.call, signal, options), signal)
             } finally { stops?.removeEventListener('abort', stopHost) }
             signal.throwIfAborted()
             const parts = encodeAnswer(holding, reply.call.kind, json)

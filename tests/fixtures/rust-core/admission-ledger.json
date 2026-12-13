@@ -16,7 +16,6 @@
     "cbs.screenheight": { "lane": "L03/L07", "reason": "{{screenheight}}, which reads the window height." },
     "cbs.screenwidth": { "lane": "L03/L07", "reason": "{{screenwidth}}, which reads the window width." },
     "cbs.trigger_id": { "lane": "L10", "reason": "{{trigger_id}}, which reads the trigger ID store." },
-    "claudeBatching": { "lane": "L17", "reason": "Anthropic batch submission and polling." },
     "customFlags": { "lane": "L17", "reason": "Custom model flags change a non-plugin provider request." },
     "effect": { "lane": "L10", "reason": "A trigger or Lua write the run cannot hand to later stages of the send, such as a character field or a chat field other than the author note and stored memory for CBS to read, or an effect kind the stored conversation does not apply. The owned send ends failed when its run raises it. Chat variable writes are stored as TypeScript's next save stores them." },
     "fallbackModels": { "lane": "L29", "reason": "Fallback models (route U1)." },
@@ -27,7 +26,6 @@
     "header-name-non-ascii": { "lane": "L17", "reason": "An additional Anthropic request header name contains characters outside ASCII." },
     "historySpeakerLookup": { "lane": "L29", "reason": "A character message spoken by another character." },
     "hostRequest": { "lane": "L13", "reason": "A sub-request host callback the owner does not answer yet." },
-    "igpPrompt": { "lane": "L29", "reason": "An auxiliary prompt can make a second request and change the saved reply." },
     "inlayViewScreen": { "lane": "L16/L20", "reason": "Emotion and image views also change response processing." },
     "JinjaTemplate": { "lane": "BR39", "reason": "A Jinja chat template for Kobold, Ooba or Mancer that calls strftime_now, which reads the WebView's clock and month names." },
     "jsonSchema": { "lane": "L16", "reason": "An auxiliary request asks for a schema, the effective preset enables OpenAI or Gemini structured output, or Anthropic extraction with a dotted path, inherited property name or CBS format." },
@@ -106,7 +104,7 @@
     "tools.stdio": { "lane": "BR34 T6", "reason": "A selected module MCP entry stdio: with a command, which Android and iOS keep declining, or with JSON that fails the TypeScript send." },
     "triggers": { "lane": "L10/L11", "reason": "Request triggers, streamed output triggers, a trigger led by triggercode, Lua with other effects, a lorebook, character description, persona prompt or global note write the native route cannot save yet, a declarative output trigger dialog, image request or wait, a start trigger dialog or image request the reserving page does not answer, or another start or buffered output trigger action the native route cannot run or save, including a buffered output trigger similarity search." },
     "unicode_sets": { "lane": "L04/L05", "reason": "A consumed lore regular expression uses the v flag, whose Unicode sets the native engine does not support." },
-    "useStreaming": { "lane": "L15/L17/L29", "reason": "Streaming outside ordinary Send, a custom request override that disagrees with the reserved streaming mode, or a streamed Mancer reply, which arrives over a WebSocket." },
+    "useStreaming": { "lane": "L15/L17/L29", "reason": "Streaming outside ordinary Send (including auxiliary Anthropic batches), a custom request override that disagrees with the reserved streaming mode, or a streamed Mancer reply, which arrives over a WebSocket." },
     "viewScreen": { "lane": "L20/L28", "reason": "Non-inlay emotion and image views may request an emotion or generate an image after the reply." },
     "nai-settings-text": { "lane": "route", "reason": "A stored NovelAI separator or starter that is not text, which the TypeScript NovelAI request throws for." }
   }

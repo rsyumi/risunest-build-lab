@@ -13,6 +13,10 @@ it('records the body interceptor rounds of Anthropic Messages from real Send', a
     expect(await recordAnthropicBodyIntercepters()).toMatch(/^(written|matched)$/)
 }, 120_000)
 
+it('records Anthropic batch requests, Stop and stored replies from real Send', async () => {
+    expect(await recordAnthropicSend('batch-send')).toMatch(/^(written|matched)$/)
+}, 240_000)
+
 it('records signed Bedrock requests, failures and stored replies from real Send', async () => {
     expect(await recordAnthropicSend('bedrock-send')).toMatch(/^(written|matched)$/)
 }, 240_000)

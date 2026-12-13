@@ -214,6 +214,7 @@ pub(crate) enum OfferResult { Observed, Accepted, Rejected(ConsumerStop), Unknow
 pub(crate) type StreamReady = std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>;
 #[async_trait]
 pub(crate) trait OutputSink: Send {
+    async fn batch_created(&mut self) -> Result<(), ConsumerStop> { Ok(()) }
     // A paced sink takes whole-read batches. The default keeps frame-by-frame transport clients.
     fn stream_ready_at(&self) -> Option<tokio::time::Instant> { None }
     // Resolves when a paced sink takes the pending batch, also while the body is silent.
@@ -292,6 +293,13 @@ impl<'a> Delivery<'a> {
 
     pub(super) async fn publish_buffered(&mut self, value: Value, limits: TransportLimits) -> Result<(), Failure> {
         self.publish_snapshot(value, limits, true, true).await
+    }
+
+    pub(super) async fn batch_created(&mut self) -> Result<(), Failure> {
+        self.sink.batch_created().await.map_err(|error| match error {
+            ConsumerStop::Cancelled => Failure::ConsumerCancelled,
+            ConsumerStop::Failed => Failure::Consumer { stage: Stage::Offer },
+        })
     }
 
     pub(super) fn stream_ready_at(&self) -> Option<tokio::time::Instant> { self.sink.stream_ready_at() }

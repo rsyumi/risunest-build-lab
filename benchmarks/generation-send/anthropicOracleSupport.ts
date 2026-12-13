@@ -1,5 +1,6 @@
 import { afterAll, afterEach, expect, vi } from 'vitest'
 import 'fake-indexeddb/auto'
+import { get } from 'svelte/store'
 import { createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
@@ -26,9 +27,9 @@ import { appendCurrentConversationMessage } from '../../src/ts/conversationMutat
 import { encodeCounts, encodeWithTokenizer } from '../../src/ts/tokenizer'
 import { getDatabase } from '../../src/ts/storage/database.svelte'
 import { sendChat } from '../../src/ts/process/index.svelte'
-import { reserveGeneration, isGenerationReserved } from '../../src/ts/process/generationState'
+import { generationCancellation, reserveGeneration, isGenerationReserved } from '../../src/ts/process/generationState'
 import { resetScriptCache } from '../../src/ts/process/scripts'
-import { startAnthropicFixture, MESSAGES_PATH } from '../../tests/native/anthropicFixture.mjs'
+import { startAnthropicFixture, MESSAGES_PATH, BATCH_PATH } from '../../tests/native/anthropicFixture.mjs'
 import { readOracleCases, settleOracle } from '../rust-core-oracles/oracleFile'
 import {
     compactRoots, databaseFor, expectEffective, installCase, observeAlerts, observeFetch, outputObservation, readBase, secretPaths,
@@ -111,14 +112,15 @@ function safeHeaders(headers: [string, unknown][]) {
     })
 }
 
-function captureNetwork(fixture: Fixture, elapsed: () => number, bedrockPath?: string) {
+function captureNetwork(fixture: Fixture, elapsed: () => number, bedrockPath?: string, batchReplies?: Reply[]) {
     let blocked = 0
     const exchange = observeFetch(url => {
         if (url === TOKENIZER_PATH) return null
         const parsed = new URL(url)
         if (bedrockPath && url === 'https://' + BEDROCK_HOST + bedrockPath) return fixture.origin + bedrockPath
-        if (parsed.origin === API_ORIGIN && parsed.pathname === MESSAGES_PATH && !parsed.search) {
-            return fixture.origin + MESSAGES_PATH
+        if (parsed.origin === API_ORIGIN && !parsed.search && (parsed.pathname === MESSAGES_PATH
+            || batchReplies?.some(reply => reply.path === parsed.pathname))) {
+            return fixture.origin + parsed.pathname
         }
         if (parsed.origin === CLOUD_ORIGIN && (parsed.pathname === MESSAGES_PATH || parsed.pathname === CHAT_PATH) && !parsed.search) {
             return fixture.origin + parsed.pathname
@@ -130,11 +132,17 @@ function captureNetwork(fixture: Fixture, elapsed: () => number, bedrockPath?: s
     const forward = globalThis.fetch
     const adapters: ('web-proxy-envelope' | 'plain-fetch')[] = []
     const requestDelays: number[] = []
+    const batchBodies: (string | null)[] = []
     const signals: (AbortSignal | null | undefined)[] = []
     globalThis.fetch = (input, init) => {
         if (input === TOKENIZER_PATH) return forward(input, init)
         const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
         signals.push(init?.signal)
+        // fetchNative passes encoded bytes through both the plain and proxy adapters.
+        if (batchReplies) {
+            const body = init?.body
+            batchBodies.push(ArrayBuffer.isView(body) ? new TextDecoder().decode(body) : typeof body === 'string' ? body : null)
+        }
         const envelope = init?.headers as Record<string, string> | undefined
         if (envelope?.['risu-url'] && envelope['risu-header'] && new URL(url).pathname === '/proxy2') {
             const destination = decodeURIComponent(envelope['risu-url'])
@@ -149,7 +157,7 @@ function captureNetwork(fixture: Fixture, elapsed: () => number, bedrockPath?: s
         requestDelays.push(elapsed())
         return forward(input, init)
     }
-    return { ...exchange, adapters, requestDelays, signals, blocked: () => blocked }
+    return { ...exchange, adapters, requestDelays, signals, batchBodies, blocked: () => blocked }
 }
 
 function digest(text: string) {
@@ -281,21 +289,74 @@ function caseMessages(entry: Case) {
     ]
 }
 
-export async function recordAnthropicSend(name: 'send' | 'owner-response' | 'keepalive' | 'cloud-send' | 'bedrock-send') {
+// Only the batch polling delay is driven. Store writes, fetch and the stream reader run on the real event loop.
+function batchClock(entry: Case, initialCount: number) {
+    const original = globalThis.setTimeout
+    let wake: (() => void) | undefined
+    globalThis.setTimeout = ((callback: (...args: unknown[]) => void, ms?: number, ...args: unknown[]) => {
+        if (ms !== 3000) return original(callback, ms, ...args)
+        wake = () => callback(...args)
+        return 0
+    }) as typeof globalThis.setTimeout
+    const stop = entry.id === 'batch-stop'
+    const polls = entry.replies!.filter(reply => reply.method === 'GET' && !String(reply.path).endsWith('/results')).length
+    const waits = polls + Number(stop || entry.id === 'batch-timeout')
+    return {
+        async drive() {
+            for (let tick = 0; tick < waits; tick++) {
+                // The stream starts before Send has attached its reader and appended the placeholder.
+                const deadline = performance.now() + 5000
+                const chat = () => getDatabase().characters[0].chats[0]
+                while (!wake || (tick === 0 && !chat().isStreaming)) {
+                    if (performance.now() > deadline) throw new Error(entry.id + ' did not reach batch wait ' + tick)
+                    await immediate()
+                }
+                if (tick === 0) {
+                    expect(chat().message, entry.id).toHaveLength(initialCount + 1)
+                    expect(chat().message.at(-1), entry.id).toMatchObject({ role: 'char', data: '', time: entry.nowMs })
+                }
+                if (stop && tick === 1) {
+                    const cancel = get(generationCancellation)
+                    if (!cancel) throw new Error('Stop unavailable during batch polling')
+                    cancel()
+                }
+                // TS keeps polling after Stop. End that background loop after witnessing one more poll.
+                vi.setSystemTime(Date.now() + (tick === polls ? (24 * 60 + 11) * 60_000 : 3000))
+                const resume = wake
+                wake = undefined
+                resume()
+            }
+        },
+        restore() { globalThis.setTimeout = original },
+    }
+}
+
+function batchBody(body: string | null, path: string, id: string) {
+    if (!path.endsWith(BATCH_PATH)) return body
+    const { requests } = JSON.parse(body!)
+    expect(requests, id).toHaveLength(1)
+    expect(requests[0].params, id).not.toHaveProperty('stream')
+    const uuid = requests[0].custom_id
+    expect(uuid, id).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/)
+    return body!.replace(uuid, '{uuid}')
+}
+
+export async function recordAnthropicSend(name: 'send' | 'owner-response' | 'keepalive' | 'cloud-send' | 'bedrock-send' | 'batch-send') {
     for (const level of ['log', 'debug', 'warn', 'error'] as const) vi.spyOn(console, level).mockImplementation(() => {})
     const storeSet = readOracleCases<Case>('native-generation/anthropic', name)
     const base = readBase(storeSet)
     const { fixture, dispose } = await startFixture(startAnthropicFixture)
     const bedrock = name === 'bedrock-send'
+    const batch = name === 'batch-send'
     const observer = name === 'keepalive' ? captureObserverInterval() : undefined
     let restoreAsset: (() => void) | undefined
     const results: { database: { root?: RecordValue } }[] = []
     try {
         restoreAsset = await installTokenizerAsset(storeSet.root)
-        if (bedrock) vi.useFakeTimers({ toFake: ['Date'] })
+        if (bedrock || batch) vi.useFakeTimers({ toFake: ['Date'] })
         for (const entry of storeSet.cases) {
             fixture.reset()
-            if (bedrock) vi.setSystemTime(entry.nowMs!)
+            if (bedrock || batch) vi.setSystemTime(entry.nowMs!)
             scripted(fixture, entry)
             // The shipped preset goes through the same binding and reload as the synthetic presets.
             const profile = entry.shippedPreset
@@ -322,7 +383,8 @@ export async function recordAnthropicSend(name: 'send' | 'owner-response' | 'kee
             const alerts = observeAlerts()
             const controller = new AbortController()
             const sleeps = observeRetrySleeps(entry.overload === true)
-            const exchange = captureNetwork(fixture, sleeps.elapsed, bedrock ? entry.expectPath : undefined)
+            const clock = batch ? batchClock(entry, before.length) : undefined
+            const exchange = captureNetwork(fixture, sleeps.elapsed, bedrock ? entry.expectPath : undefined, batch ? entry.replies : undefined)
             const requestDelays = exchange.requestDelays
             const started = Date.now()
             let returned: boolean | undefined
@@ -334,7 +396,7 @@ export async function recordAnthropicSend(name: 'send' | 'owner-response' | 'kee
             try {
                 const send = async () => {
                     resetScriptCache()
-                    const reservation = reserveGeneration()
+                    const reservation = reserveGeneration(batch ? () => controller.abort() : undefined)
                     if (!reservation) throw new Error('Synthetic send could not reserve generation')
                     try {
                         return await sendChat({ historyLimit: false, signal: controller.signal }, reservation)
@@ -358,11 +420,15 @@ export async function recordAnthropicSend(name: 'send' | 'owner-response' | 'kee
                     heldAfterStop = fixture.heldCount === 1 && fixture.abortedCount === 0
                     fixture.release()
                 }
+                if (clock) await clock.drive()
                 returned = await pending
                 await runtime.flushPendingDataLocally('anthropic-' + entry.id + '-result')
                 ended = Date.now()
                 await alerts.drain()
-                if (returned === true) outputs.push(outputObservation((await storedConversation()).message.at(-1), started, ended))
+                if (batch) {
+                    const saved = await storedConversation()
+                    for (const row of saved.message.slice(before.length)) outputs.push(outputObservation(row, started, ended))
+                } else if (returned === true) outputs.push(outputObservation((await storedConversation()).message.at(-1), started, ended))
                 if (entry.followUp) {
                     const lease = await runtime.acquireCompleteConversation('anthropic-oracle-follow-up')
                     try {
@@ -380,12 +446,13 @@ export async function recordAnthropicSend(name: 'send' | 'owner-response' | 'kee
                     }
                 }
             } finally {
+                clock?.restore()
                 sleeps.restore()
                 exchange.restore()
                 alerts.unsubscribe()
             }
             expect(isGenerationReserved(), entry.id).toBe(false)
-            const count = entry.followUp ? 2 : entry.attempts ?? 1
+            const count = batch ? entry.replies!.length : entry.followUp ? 2 : entry.attempts ?? 1
             const outcome = scrub(JSON.stringify({ returned, thrown, alerts: alerts.shown, blocked: exchange.blocked(),
                 observed: exchange.calls.length, preflights: fixture.preflights.length }))
             expect(fixture.requestCount, entry.id + ' ' + outcome).toBe(count)
@@ -397,24 +464,42 @@ export async function recordAnthropicSend(name: 'send' | 'owner-response' | 'kee
             } else if (bedrock && entry.failure) {
                 expect(returned, entry.id).toBeFalsy()
                 expect(alerts.shown, entry.id).toHaveLength(1)
+            } else if (batch) {
+                if (entry.id.startsWith('batch-create-')) {
+                    expect(returned, entry.id).toBe(false)
+                    expect(alerts.shown, entry.id).toHaveLength(1)
+                } else {
+                    expect(alerts.shown, entry.id).toEqual([])
+                    if (entry.id === 'batch-stop') expect(returned, entry.id).toBe(false)
+                    else if (['batch-succeeded', 'batch-proxy', 'batch-malformed', 'batch-canceled'].includes(entry.id)) {
+                        expect(returned, entry.id).toBe(true)
+                    } else expect(thrown, entry.id).toMatch(/^Error: .+/)
+                }
             } else if (name !== 'owner-response') {
                 expect(returned, entry.id).toBe(true)
                 expect(alerts.shown, entry.id).toEqual([])
             }
             const savedChat = await storedConversation()
             const saved = savedChat.message
-            if (returned === true) {
+            const created = batch && !entry.id.startsWith('batch-create-')
+            if (created) {
+                expect(saved.at(-1)?.time, entry.id).toBe(started)
+                expect(savedChat.isStreaming, entry.id).not.toBe(true)
+            }
+            if (returned === true || created) {
                 expect(saved, entry.id).toHaveLength(before.length + (entry.followUp ? 3 : 1))
                 expect(saved.slice(0, before.length), entry.id).toEqual(before)
             } else expect(saved, entry.id).toEqual(before)
             const requests = exchange.calls.map((call, index) => {
                 const received = fixture.requests[index]
-                const path = entry.expectPath ?? MESSAGES_PATH
+                const step = batch ? entry.replies![index] : undefined
+                const path = step ? String(step.path) : entry.expectPath ?? MESSAGES_PATH
+                const body = batch ? exchange.batchBodies[index] : call.body
                 expect(received.path, entry.id).toBe(path)
                 expect(received.origin, entry.id).toBe('primary')
-                expect(received.method, entry.id).toBe('POST')
-                expect(received.text, entry.id).toBe(call.body)
-                expect(received.body.equals(Buffer.from(call.body ?? '')), entry.id).toBe(true)
+                expect(received.method, entry.id).toBe(step?.method ?? 'POST')
+                expect(received.text, entry.id).toBe(step?.method === 'GET' ? '' : body)
+                expect(received.body.equals(Buffer.from(body ?? '')), entry.id).toBe(true)
                 const actualKey = received.headers['x-api-key']
                 const configured = entry.preset?.aiModel === 'reverse_proxy' ? PROXY_KEY : CLAUDE_KEY
                 if (bedrock) {
@@ -433,7 +518,7 @@ export async function recordAnthropicSend(name: 'send' | 'owner-response' | 'kee
                 const named = call.headers.map(([header]) => header.toLowerCase())
                 return {
                     url: call.url, adapter: exchange.adapters[index], method: call.method, headers: bedrock ? call.headers : safeHeaders(call.headers),
-                    body: entry.shippedPreset ? defaultBody(call.body!) : call.body,
+                    body: batch ? batchBody(body, path, entry.id) : entry.shippedPreset ? defaultBody(call.body!) : call.body,
                     wire: { origin: received.origin, path: received.path, headers: safeHeaders(named.filter(header => received.headers[header] !== undefined)
                         // Fetch derives Host from the loopback URL. The signed host remains in call.headers.
                         .map(header => [header, header === 'host' && received.headers.host === new URL(fixture.origin).host
@@ -458,7 +543,7 @@ export async function recordAnthropicSend(name: 'send' | 'owner-response' | 'kee
                 historyTokenizer = { claude, cl100k }
             }
             const first = requests[0]
-            const requestTape = requests.length > 1 && requests.every(request => JSON.stringify(request) === JSON.stringify(first)) ? [first] : requests
+            const requestTape = !batch && requests.length > 1 && requests.every(request => JSON.stringify(request) === JSON.stringify(first)) ? [first] : requests
             let keepAlive: Awaited<ReturnType<typeof driveKeepAlive>> | undefined
             if (entry.keepAliveTicks) {
                 // The registration falls between these two reads, so the first tick that is 4.5 minutes after it is known.
@@ -477,12 +562,14 @@ export async function recordAnthropicSend(name: 'send' | 'owner-response' | 'kee
                 }),
                 returned: returned ?? null, thrown: thrown === null ? null : scrub(thrown),
                 ...(historyTokenizer ? { historyTokenizer } : {}),
-                stored: { messageCount: saved.length, outputs, ...(entry.history ? { lastMemory: savedChat.lastMemory ?? null } : {}) },
+                stored: { messageCount: saved.length, outputs,
+                    ...(created ? { timeAtCreate: saved.at(-1)?.time === started } : {}),
+                    ...(entry.history ? { lastMemory: savedChat.lastMemory ?? null } : {}) },
                 ...(keepAlive ? { keepAlive } : {}),
             }, fixture))
         }
     } finally {
-        if (bedrock) vi.useRealTimers()
+        if (bedrock || batch) vi.useRealTimers()
         observer?.restore()
         restoreAsset?.()
         await dispose()
@@ -491,14 +578,15 @@ export async function recordAnthropicSend(name: 'send' | 'owner-response' | 'kee
     const compact = compactRoots(results)
     const variable = { send: 'RISUNEST_ANTHROPIC_SEND_ORACLE', 'owner-response': 'RISUNEST_ANTHROPIC_OWNER_RESPONSE_ORACLE',
         keepalive: 'RISUNEST_ANTHROPIC_KEEPALIVE_ORACLE', 'cloud-send': 'RISUNEST_ANTHROPIC_CLOUD_SEND_ORACLE',
-        'bedrock-send': 'RISUNEST_ANTHROPIC_BEDROCK_SEND_ORACLE' }[name]
+        'bedrock-send': 'RISUNEST_ANTHROPIC_BEDROCK_SEND_ORACLE', 'batch-send': 'RISUNEST_ANTHROPIC_BATCH_SEND_ORACLE' }[name]
     writeFreshCapture(variable, { schema: storeSet.schema, cases: storeSet.cases.map((entry, index) => ({ id: entry.id, result: compact[index] })) })
     return settleOracle(storeSet, compact, {
         generator: 'benchmarks/generation-send/anthropic-' + (name === 'owner-response' ? 'owner-response-' : '') + 'oracle.test.ts',
         tsSources: [...tsSources.filter(source => name === 'cloud-send' || !source.includes('/openAI/')), 'src/ts/process/request/anthropic.ts',
             'src/ts/model/providers/anthropic.ts', 'src/ts/tokenizer.ts', 'src/ts/cbs.ts', 'src/ts/conversationMutations.ts',
             'src/ts/storage/persistentDataRuntime.svelte.ts', 'src/ts/process/templates/templates.ts',
-            ...(name === 'keepalive' ? ['src/ts/observer.svelte.ts'] : [])],
+            ...(name === 'keepalive' ? ['src/ts/observer.svelte.ts'] : []),
+            ...(batch ? ['src/ts/process/streamingDisplayStream.ts', 'src/ts/process/generationState.ts', 'src/ts/util.ts'] : [])],
     })
 }
 

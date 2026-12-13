@@ -31,16 +31,14 @@ function isNativeTokenizerId(tokenizerId?: string): tokenizerId is NativeTokeniz
 }
 
 // The native tokenizer for the one `encode` runs, or null to keep JavaScript: the web build, a plugin's own tokenizer,
-// a family without a native artifact, and novellist, whose native encoder is still several times slower than
-// web-tokenizers.
+// or a family without a native artifact.
 export function resolveProductionNativeTokenizerId(
     context: ProductionNativeTokenizerContext,
 ): ProductionNativeTokenizerId | null {
     if (!context.isTauri) {
         return null
     }
-    const tokenizerId = encodeTokenizerId(context)
-    return tokenizerId === 'novellist' ? null : tokenizerId
+    return encodeTokenizerId(context)
 }
 
 // The tokenizer `encode` selects, branch for branch; an unrecognized name selects o200k_base there too.

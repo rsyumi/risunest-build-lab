@@ -25,7 +25,7 @@ use std::io::{self, BufWriter, Cursor, Read, Write};
 use std::path::Path;
 use uuid::Uuid;
 
-const PNG_SIGNATURE: &[u8; 8] = b"\x89PNG\r\n\x1a\n";
+pub(crate) const PNG_SIGNATURE: &[u8; 8] = b"\x89PNG\r\n\x1a\n";
 const MAX_PNG_CHUNK_BYTES: usize = i32::MAX as usize;
 
 #[derive(Clone, Copy)]
@@ -54,11 +54,19 @@ struct ParsedPngChunk<'a> {
 }
 
 fn parse_chunks(bytes: &[u8]) -> Result<Vec<ParsedPngChunk<'_>>, NativeJobError> {
+    let mut chunks = Vec::new();
+    visit_png_chunks(bytes, |kind, data, _| chunks.push(ParsedPngChunk { kind, data }))?;
+    Ok(chunks)
+}
+
+pub(crate) fn visit_png_chunks<'a>(
+    bytes: &'a [u8],
+    mut visit: impl FnMut([u8; 4], &'a [u8], &'a [u8]),
+) -> Result<(), NativeJobError> {
     if bytes.len() < PNG_SIGNATURE.len() || &bytes[..PNG_SIGNATURE.len()] != PNG_SIGNATURE {
         return Err(invalid_input("character portrait is not a PNG"));
     }
     let mut offset = PNG_SIGNATURE.len();
-    let mut chunks = Vec::new();
     let mut seen_ihdr = false;
     let mut seen_idat = false;
     while offset < bytes.len() {
@@ -85,7 +93,7 @@ fn parse_chunks(bytes: &[u8]) -> Result<Vec<ParsedPngChunk<'_>>, NativeJobError>
         if chunk_end > bytes.len() {
             return Err(invalid_input("truncated PNG chunk data"));
         }
-        if chunks.is_empty() && kind != *b"IHDR" {
+        if !seen_ihdr && kind != *b"IHDR" {
             return Err(invalid_input("PNG IHDR must be first"));
         }
         if kind == *b"IHDR" {
@@ -110,22 +118,19 @@ fn parse_chunks(bytes: &[u8]) -> Result<Vec<ParsedPngChunk<'_>>, NativeJobError>
                 String::from_utf8_lossy(&kind)
             )));
         }
-        chunks.push(ParsedPngChunk {
-            kind,
-            data: &bytes[header_end..data_end],
-        });
+        visit(kind, &bytes[header_end..data_end], &bytes[offset..chunk_end]);
         offset = chunk_end;
         if kind == *b"IEND" {
             if offset != bytes.len() {
                 return Err(invalid_input("PNG contains data after IEND"));
             }
+            if seen_idat {
+                return Ok(());
+            }
             break;
         }
     }
-    if !seen_ihdr || !seen_idat || chunks.last().map(|chunk| chunk.kind) != Some(*b"IEND") {
-        return Err(invalid_input("PNG is missing required image chunks"));
-    }
-    Ok(chunks)
+    Err(invalid_input("PNG is missing required image chunks"))
 }
 
 pub(crate) fn prepare_png_portrait(
@@ -866,7 +871,7 @@ impl Write for CountingWriter {
     }
 }
 
-fn serialized_json_length(value: &Value) -> Result<usize, NativeJobError> {
+pub(crate) fn serialized_json_length(value: &impl serde::Serialize) -> Result<usize, NativeJobError> {
     let mut counter = CountingWriter::default();
     serde_json::to_writer(&mut counter, value)
         .map_err(|error| invalid_input(format!("PNG card metadata cannot be encoded: {error}")))?;
@@ -877,7 +882,7 @@ fn asset_keyword(index: usize) -> String {
     format!("chara-ext-asset_:{}", index + 1)
 }
 
-fn base64_text_length(keyword: &str, decoded_bytes: u64) -> Result<u32, NativeJobError> {
+pub(crate) fn base64_text_length(keyword: &str, decoded_bytes: u64) -> Result<u32, NativeJobError> {
     decoded_bytes
         .checked_add(2)
         .map(|bytes| bytes / 3)
@@ -924,10 +929,10 @@ fn validate_card_text_lengths(
     Ok(())
 }
 
-fn write_base64_json_text_chunk(
+pub(crate) fn write_base64_json_text_chunk(
     output: &mut impl Write,
     keyword: &str,
-    value: &Value,
+    value: &impl serde::Serialize,
     value_length: usize,
     is_cancelled: &impl Fn() -> bool,
 ) -> Result<(), NativeJobError> {

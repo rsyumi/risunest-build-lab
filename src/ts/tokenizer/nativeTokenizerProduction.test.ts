@@ -128,6 +128,9 @@ describe('production native tokenizer eligibility', () => {
         [{ ...cl100kContext, aiModel: 'reverse_proxy', customTokenizer: 'deepseek-v4' }, 'deepseek-v4'],
         [{ ...cl100kContext, aiModel: 'custom', modelTokenizerId: null, pluginTokenizer: 'glm5' }, 'glm5'],
         [{ ...cl100kContext, modelTokenizerId: 'gemma' }, 'gemma'],
+        [{ ...cl100kContext, modelTokenizerId: 'novellist' }, 'novellist'],
+        [{ ...cl100kContext, aiModel: 'openrouter', customTokenizer: 'novellist' }, 'novellist'],
+        [{ ...cl100kContext, aiModel: 'custom', pluginTokenizer: 'novellist' }, 'novellist'],
     ] as const)('resolves the tokenizer encode runs from %o', (context, expected) => {
         expect(resolveProductionNativeTokenizerId(context)).toBe(expected)
     })
@@ -140,9 +143,6 @@ describe('production native tokenizer eligibility', () => {
             pluginTokenizer: 'custom',
         },
         { ...cl100kContext, modelTokenizerId: null },
-        { ...cl100kContext, modelTokenizerId: 'novellist' },
-        { ...cl100kContext, aiModel: 'openrouter', customTokenizer: 'novellist' },
-        { ...cl100kContext, aiModel: 'custom', pluginTokenizer: 'novellist' },
     ] as const)('keeps route %o in JavaScript', (context) => {
         expect(resolveProductionNativeTokenizerId(context)).toBeNull()
     })
