@@ -1,10 +1,12 @@
 import { invoke } from '@tauri-apps/api/core'
 import { get } from 'svelte/store'
 import { language } from '../../lang'
+import { alertStore } from '../alert'
 import { isTauri } from '../platform'
 import { capturePluginParticipation, pluginV2 } from '../plugins/plugins.svelte'
 import { localTimeZone } from '../process/nativeHostCapture'
 import { endNativeInputHost, startNativeInputHost } from '../process/nativePluginHost'
+import { noticeScriptTimeout } from '../process/scriptTimeoutNotice'
 import { CharEmotion, DBState } from '../stores.svelte'
 import { getDeviceSettings, getNativeOllamaGeneration, getStartupExclusions } from './deviceSettings'
 import { getEffectivePresetId } from './effectiveIdentityState'
@@ -21,10 +23,13 @@ export interface NativeInputHost {
 }
 
 /** `native_script_input`'s reply. */
-export type NativeInputReply =
-    | { readonly kind: 'committed'; readonly revision: number; readonly affectedUnitKeys: readonly string[];
+export type NativeInputReply = {
+    readonly luaInputTriggerNotice?: { readonly kind: 'error' | 'timeout' }
+    readonly luaInputNotice?: { readonly kind: 'error' | 'timeout' }
+} & (
+    | { readonly kind: 'committed'; readonly revision: number; readonly affectedUnitKeys: readonly string[]; readonly text?: string;
         readonly emotions: readonly (readonly [string, string])[] }
-    | { readonly kind: 'unchanged'; readonly revision: number }
+    | { readonly kind: 'unchanged'; readonly revision: number; readonly text?: string }
     | { readonly kind: 'declined'; readonly name: string }
     | { readonly kind: 'stale'; readonly reason: string }
     /** `message` is the text TypeScript shows, in place of the name. */
@@ -33,6 +38,7 @@ export type NativeInputReply =
     | { readonly kind: 'chained'; readonly text: string }
     /** The send stopped without a user row. A previous trigger commit remains. */
     | { readonly kind: 'cancelled'; readonly emotions: readonly (readonly [string, string])[] }
+)
 
 export interface NativeInputSubmit {
     readonly target: NativeScriptTarget
@@ -73,6 +79,19 @@ function errorName(error: unknown): string {
     }
     if (error && typeof error === 'object' && 'message' in error && typeof error.message === 'string') return error.message
     return 'unknown'
+}
+
+function reportInputNotices(reply: NativeInputReply) {
+    for (const [notice, message] of [
+        [reply.luaInputTriggerNotice, language.risuNest.luaInputTriggerError],
+        [reply.luaInputNotice, language.risuNest.luaInputError],
+    ] as const) {
+        if (!notice) continue
+        try {
+            if (notice.kind === 'timeout') noticeScriptTimeout(false)
+            else alertStore.set({ type: 'error', msg: message })
+        } catch (error) { console.error(error) }
+    }
 }
 
 /** What `processScript` records for each matched `@@emo` rule, with this call's time. */
@@ -116,12 +135,14 @@ async function runStage(runtime: PersistentDataRuntime, submit: NativeInputSubmi
     for (let attempt = 1; ; attempt++) {
         const requestId = crypto.randomUUID()
         let expectedRevision: number | null = null
+        let authorityEpoch: number | undefined
         let result
         try {
             result = await runNativeScriptCommand<NativeInputReply>(runtime, submit.target, async (call) => {
                 if (phase === 'trigger' && stopped(submit)) return { kind: 'cancelled', emotions: [] }
                 if (phase === 'chained' && stopped(submit)) phase = 'stopped'
                 expectedRevision = call.expectedRevision
+                authorityEpoch = call.authorityEpoch
                 const request = {
                     requestId, characterId, conversationId, expectedRevision: call.expectedRevision,
                     libraryIdentity: call.libraryIdentity, bindingAuthority: call.bindingAuthority,
@@ -141,16 +162,17 @@ async function runStage(runtime: PersistentDataRuntime, submit: NativeInputSubmi
             return ended(failureMessage(errorName(error)))
         }
         const { reply, adoption } = result
+        if (!submit.signal?.aborted && runtime.getStorageAuthorityEpoch() === authorityEpoch) reportInputNotices(reply)
         switch (reply.kind) {
             case 'committed':
                 // The commit went into a library this WebView no longer shows.
                 if (!adoption || adoption.kind === 'stale') return ended(null)
-                if (phase === 'trigger') return adoption.kind === 'adopted' ? runWithHandlers(runtime, submit) : ended(null)
+                if (phase === 'trigger') return adoption.kind === 'adopted' ? runWithHandlers(runtime, submit, reply.text ?? text) : ended(null)
                 recordEmotions(submit.character, reply.emotions)
                 // A refresh loads the commit; the send waits for the user.
                 return adoption.kind === 'adopted' ? { kind: 'stored' } : { kind: 'ended', stored: true, message: null }
             case 'unchanged':
-                return phase === 'trigger' ? runWithHandlers(runtime, submit) : { kind: 'stored' }
+                return phase === 'trigger' ? runWithHandlers(runtime, submit, reply.text ?? text) : { kind: 'stored' }
             case 'declined':
                 // Only the first call can hand this submit back to TypeScript.
                 if (phase && phase !== 'trigger') return ended(failureMessage(reply.name))
@@ -196,7 +218,7 @@ async function serveHandlers(operation: string, reply: Promise<NativeInputReply>
  * Start the host call on a fresh revision. Serve it after the pause ends so a handler can save.
  * A lost host reply ends the submit because the handlers may already have run.
  */
-async function runWithHandlers(runtime: PersistentDataRuntime, submit: NativeInputSubmit): Promise<NativeInputOutcome> {
+async function runWithHandlers(runtime: PersistentDataRuntime, submit: NativeInputSubmit, text: string): Promise<NativeInputOutcome> {
     const { characterId, conversationId } = submit.target
     for (let attempt = 1; ; attempt++) {
         if (stopped(submit)) return ended(null)
@@ -207,7 +229,7 @@ async function runWithHandlers(runtime: PersistentDataRuntime, submit: NativeInp
             handlers = invoke<NativeInputReply>(COMMAND, { request: {
                 requestId: operation, characterId, conversationId, expectedRevision: call.expectedRevision,
                 libraryIdentity: call.libraryIdentity, bindingAuthority: call.bindingAuthority,
-                effectivePresetId: submit.effectivePresetId, text: submit.text, historyWindow: submit.historyWindow,
+                effectivePresetId: submit.effectivePresetId, text, historyWindow: submit.historyWindow,
                 host: submit.host, phase: 'handlers',
             } })
             // Awaited once the pause ends.

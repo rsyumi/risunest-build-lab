@@ -427,7 +427,10 @@ mod tests {
         config.deadlines.listener = Duration::from_millis(250);
         let thread = LuaThread::spawn(config).unwrap();
         let budget = budget();
-        for (registration, mode) in [("editRequest", LuaMode::EditRequest), ("editOutput", LuaMode::Script(ScriptMode::EditOutput))] {
+        for (registration, mode) in [
+            ("editRequest", LuaMode::EditRequest), ("editOutput", LuaMode::Script(ScriptMode::EditOutput)),
+            ("editInput", LuaMode::Script(ScriptMode::EditInput)),
+        ] {
             let continuation = format!("listenEdit('{registration}', function(id, value) return value .. '+' end)");
             for (ending, notice, expected) in [
                 (Some("error('Synthetic handler error')"), Some(RequestListenerNotice::Error), "original+"),
@@ -462,7 +465,7 @@ mod tests {
     }
 
     #[test]
-    fn output_handler_notices_keep_reached_writes_and_distinguish_initialization_errors() {
+    fn trigger_handler_notices_keep_reached_writes_and_distinguish_initialization_errors() {
         let mut config = config();
         config.deadlines.listener = Duration::from_millis(250);
         let thread = LuaThread::spawn(config).unwrap();
@@ -472,9 +475,13 @@ mod tests {
             ("output", TriggerMode::Output, Some("while true do end"), Some(RequestListenerNotice::Timeout)),
             ("output", TriggerMode::Output, Some("return nil"), None),
             ("output", TriggerMode::Output, None, None),
+            ("input", TriggerMode::Input, Some("error('Synthetic input error')"), Some(RequestListenerNotice::Error)),
+            ("input", TriggerMode::Input, Some("while true do end"), Some(RequestListenerNotice::Timeout)),
+            ("input", TriggerMode::Input, None, None),
+            ("nested", TriggerMode::Manual, Some("error('Synthetic nested error')"), Some(RequestListenerNotice::Error)),
             ("start", TriggerMode::Start, Some("error('Synthetic start error')"), None),
         ] {
-            let function = if entry == "output" { "onOutput" } else { "onStart" };
+            let function = match entry { "output" => "onOutput", "input" => "onInput", "start" => "onStart", _ => entry };
             let code = match ending {
                 Some(ending) => format!("function {function}(id) setChatVar(id, 'first', 'one') setChatVar(id, 'second', 'two') {ending} end"),
                 None => "error('Synthetic initialization error')".to_owned(),

@@ -3,15 +3,14 @@
 
 use super::*;
 use crate::common::js::{self, J};
-use crate::common::tool_loop_kit::{assert_declines_before_tools, assert_loops, compare_loop, drive, expected, history_entry, record_of, Pin};
+use crate::common::tool_loop_kit::{assert_declines_before_tools, assert_fresh_call, assert_loops, compare_loop, drive, expected, history_entry, record_of, with_follow_up, Pin};
 use crate::google::tool_loop::{GoogleLoopOptions, GoogleToolLoop};
 
 const TOOL_CASES: &[u8] = include_bytes!("../../../../../../tests/fixtures/rust-core/providers/tools/google.cases.json");
 const TOOL_EXPECTED: &[u8] = include_bytes!("../../../../../../tests/fixtures/rust-core/providers/tools/google.expected.json");
 
-/// Errors nothing catches: `res.json()` of a follow-up throws a `SyntaxError`, and `Tool ${name} not found.` throws a
-/// `TypeError` for a name that cannot be converted. The machine ends with the message.
 const PINS: &[Pin] = &[
+    Pin::EmptyFollowUp,
     Pin::Thrown {
         id: "follow-up-not-json",
         ts: r#"SyntaxError: Unexpected token '<', "<html>" is not valid JSON"#,
@@ -71,4 +70,33 @@ fn a_round_the_machine_does_not_run_declines_before_any_tool() {
     let (entry, result) = record_of(&fixture, &recorded, "two-calls-one-round");
     let mut machine = machine(&fixture, entry, result, &|body| js::set_str(body, "contents", J::Str(t("not a list", &b)), &b).unwrap(), &b);
     assert_declines_before_tools(&mut machine, entry, "body-contents", &b);
+}
+
+#[test]
+fn fresh_identical_call_runs_again() {
+    let b = budget();
+    let fixture = parse(TOOL_CASES, &b);
+    let recorded = parse(TOOL_EXPECTED, &b);
+    let (entry, result) = record_of(&fixture, &recorded, "stream-empty-follow-up");
+    let mut machine = machine(&fixture, entry, result, &|_| {}, &b);
+    assert_fresh_call(&mut machine, entry, result, &b);
+}
+
+#[test]
+fn control_chunks_keep_the_published_prefix() {
+    let b = budget();
+    let fixture = parse(TOOL_CASES, &b);
+    let recorded = parse(TOOL_EXPECTED, &b);
+    let id = "stream-empty-follow-up";
+    let (entry, result) = record_of(&fixture, &recorded, id);
+    for reply in [
+        r#"{"chunks":[{"utf8":""},{"utf8":"\r\n"},{"utf8":": keepalive\n\n"}]}"#,
+        r#"{"chunks":[{"utf8":"data: [DONE]\n\n"}]}"#,
+        r#"{"chunks":[{"utf8":"da"},{"utf8":"ta: [DO"},{"utf8":"NE]\n\n"}]}"#,
+    ] {
+        let input = with_follow_up(entry, parse(reply.as_bytes(), &b));
+        let mut machine = machine(&fixture, &input, result, &|_| {}, &b);
+        compare_loop(id, drive(&mut machine, &input, &b), expected(result, &b), PINS, &b)
+            .unwrap_or_else(|failure| panic!("{reply}: {failure}"));
+    }
 }

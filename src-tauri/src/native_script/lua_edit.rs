@@ -23,7 +23,7 @@ pub(crate) const MODULES: [(&str, &str); 1] = [("json", JSON_MODULE)];
 
 /// A host panic during a request: the engine is dropped and the request fails.
 pub(super) const PANICKED: &str = "lua-host-panic";
-/// A Lua listener or output handler can fail and still leave the send and its earlier writes valid.
+/// A Lua listener or trigger handler can fail and still leave the send and its earlier writes valid.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "lowercase", tag = "kind")]
 pub(crate) enum RequestListenerNotice { Error, Timeout }
@@ -1346,7 +1346,7 @@ impl LuaHost {
         let edits = &mut listeners.edits;
         let journal = Journal::new(batch.budget);
         journal.borrow_mut().saved = std::mem::take(&mut listeners.saved);
-        let notice = notice.filter(|_| matches!(batch.mode, EditMode::Request | EditMode::Output));
+        let notice = notice.filter(|_| matches!(batch.mode, EditMode::Request | EditMode::Output | EditMode::Input));
         let report = |kind| { if let Some(notice) = notice { notice(kind); } };
         let result = (|| {
             let ir = |error: IrError| format!("ir: {error:?}");
@@ -1610,7 +1610,7 @@ fn answer_boundary(host: &mut LuaHost, request: HostRequest, context: Context<'_
     let index = match trigger {
         LuaTrigger::Edit { index } => index,
         LuaTrigger::Effect { call, .. } => {
-            let notice = notice.filter(|_| matches!(mode, LuaMode::Trigger(TriggerMode::Output)));
+            let notice = notice.filter(|_| matches!(mode, LuaMode::Trigger(TriggerMode::Output | TriggerMode::Input | TriggerMode::Manual)));
             return trigger_reply(host, call, &view, &context, finish, notice);
         }
     };
@@ -1681,7 +1681,7 @@ fn trigger_reply(host: &mut LuaHost, call: LuaCall, view: &LuaView, context: &Co
     };
     let raw = matches!(context.records, Records::Snapshot(_) | Records::ProcessedSnapshot(_, _) | Records::Preparation(_, _));
     let result = host.call_with_notice(Call { owner: context.owner, code, entry, low_level: call.low_level, deadline: call.deadline, source: &source,
-        cancellation: context.cancellation, budget: context.budget }, notice.filter(|_| entry == "output"));
+        cancellation: context.cancellation, budget: context.budget }, notice);
     let mut outcome = match result {
         Ok(outcome) => outcome,
         Err(mut failure) => {

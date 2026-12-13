@@ -4,7 +4,7 @@ use crate::native_generation::operation::{GenerationLease, ProjectionIdentity, O
     NormalizationWitness, NormalizationReceipt, NormalizationEvidence, NormalizationResolution,
     ProjectionUnavailable, NormalizedResidentRow, NormalizationProjection, NormalizationMapping, NormalizationProjectionResult};
 use crate::native_generation::inputs::{LocalEmbedding, OllamaIntent, PreparationError, PreparationSnapshot, PreparedHypaV3Window, SendMode};
-use crate::native_generation::preparation_effects::{PreparedVariablePlan, RecordUnit};
+use crate::native_generation::preparation_effects::{PreparedRecord, PreparedVariablePlan, RecordUnit};
 use crate::native_generation::{cbs::HostCapture, prepare::{admit_ollama, next_statics}, send_mode, service::GenerationError};
 use risunest_ir::chat::MessageRole;
 use risunest_sync_wire::unit::UnitKey;
@@ -227,14 +227,19 @@ pub(crate) fn send_effect_unit_keys(target: &Target) -> StoreResult<SendEffectKe
 // The character's six record fields, the persona's prompt and the conversation's `localLore`.
 const MAX_RECORD_UNITS: usize = 8;
 
-// A trigger or Lua record write's unit under the send's target.
-fn record_unit_key(unit: &RecordUnit, target: &Target) -> StoreResult<UnitKey> {
+fn record_unit_key(unit: &RecordUnit, character_id: &str, conversation_id: &str) -> StoreResult<UnitKey> {
     let parts = match unit {
-        RecordUnit::Character(field) => vec!["character", target.character_id.as_str(), *field],
+        RecordUnit::Character(field) => vec!["character", character_id, *field],
         RecordUnit::Persona(id) => vec!["persona", id.as_str(), "personaPrompt"],
-        RecordUnit::LocalLore => vec!["conversation", target.character_id.as_str(), target.conversation_id.as_str(), "localLore"],
+        RecordUnit::LocalLore => vec!["conversation", character_id, conversation_id, "localLore"],
     };
     UnitKey::new(&parts).map_err(|_| invalid("invalid-target"))
+}
+
+// Generation compares the live field to the original first. Input fences the entire revision that supplied it.
+pub(super) fn record_mutation(record: &PreparedRecord, character_id: &str, conversation_id: &str) -> StoreResult<Option<UnitMutation>> {
+    let key = record_unit_key(&record.unit, character_id, conversation_id)?;
+    Ok(memory_mutation(&key, record.original.as_ref(), record.value.as_ref()))
 }
 
 // The record unit a guarded key names under the send's target.
@@ -325,7 +330,7 @@ fn variable_mutation(history: &StoredHistory, root: Option<&Value>, plan: &Prepa
             }
         };
         if current != record.original.as_ref() { continue; }
-        if let Some(mutation) = memory_mutation(&record_unit_key(&record.unit, target)?, current, record.value.as_ref()) { mutations.push(mutation); }
+        if let Some(mutation) = record_mutation(record, &target.character_id, &target.conversation_id)? { mutations.push(mutation); }
     }
     if let Some(edits) = &plan.messages {
         let integer = |value: usize| i64::try_from(value).map_err(|_| invalid("variable-plan"));
@@ -547,7 +552,14 @@ pub(crate) struct FailureDescriptor {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub(crate) enum TerminalDecision {
-    Normal { sequence: u64, output_hash: String, #[serde(default, skip_serializing_if = "Option::is_none")] follow_up: Option<FollowUp> },
+    Normal {
+        sequence: u64,
+        output_hash: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        follow_up: Option<FollowUp>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        resend_chat: bool,
+    },
     Cancelled { reason: CancelReason },
     Failed { failure: FailureDescriptor },
 }
@@ -796,7 +808,7 @@ fn descriptor_token(value: &str) -> bool {
 
 fn valid_decision(decision: &TerminalDecision) -> bool {
     match decision {
-        TerminalDecision::Normal { sequence, output_hash, follow_up } => *sequence > 0 && digest(output_hash)
+        TerminalDecision::Normal { sequence, output_hash, follow_up, .. } => *sequence > 0 && digest(output_hash)
             && follow_up.is_none_or(|FollowUp::Continue { used_continue_tokens, .. }| used_continue_tokens <= send_mode::MAX_CONTINUE_TOKENS),
         TerminalDecision::Cancelled { .. } => true,
         TerminalDecision::Failed { failure } => descriptor_token(&failure.category)
@@ -1023,7 +1035,7 @@ fn validate_protection_journal(journal: &Journal) -> StoreResult<()> {
                 || (execution.igp_claimed && execution.output_receipt.as_ref().is_none_or(OutputReceipt::empty_choices))
                 || execution.terminal.as_ref().is_some_and(|decision| !valid_decision(decision)
                     || (matches!(decision, TerminalDecision::Normal { .. }) && execution.dispatch_id.is_none())
-                    || (matches!(decision, TerminalDecision::Normal { follow_up: Some(_), .. })
+                    || (matches!(decision, TerminalDecision::Normal { follow_up: Some(_), .. } | TerminalDecision::Normal { resend_chat: true, .. })
                         && !record.preparation.as_ref().is_some_and(|preparation| !preparation.streaming))) {
                 return Err(invalid("protection-execution"));
             }
@@ -1960,7 +1972,7 @@ impl PersistentStore {
         let refused = || invalid("auto-continue-parent");
         let parent = self.generation_record(ticket)?;
         let SendMode::Continue { used_continue_tokens } = intent.mode else { return Err(refused()); };
-        let Some(TerminalDecision::Normal { sequence, output_hash, follow_up: Some(FollowUp::Continue { used_continue_tokens: used, .. }) }) =
+        let Some(TerminalDecision::Normal { sequence, output_hash, follow_up: Some(FollowUp::Continue { used_continue_tokens: used, .. }), .. }) =
             parent.execution.as_ref().and_then(|execution| execution.terminal.as_ref()) else { return Err(refused()); };
         let Some(row) = snapshot.history.messages.last() else { return Err(refused()); };
         let slot = fence.count - 1;
@@ -1992,8 +2004,9 @@ impl PersistentStore {
             normalized_history_fits(&snapshot.history.messages, max_bytes).map_err(history_read_decline)?;
         }
         let admission = admit_ollama(&snapshot)?;
-        let record_units = admission.record_units.iter().map(|unit| record_unit_key(unit, &intent.target).map(|key| key.as_str().to_owned()))
-            .collect::<StoreResult<Vec<_>>>()?;
+        let record_units = admission.record_units.iter().map(|unit| {
+            record_unit_key(unit, &intent.target.character_id, &intent.target.conversation_id).map(|key| key.as_str().to_owned())
+        }).collect::<StoreResult<Vec<_>>>()?;
         let ticket = self.generation_reserve_record(intent.target.clone(), fence, Some(Preparation {
             preset_id: intent.effective_preset_id.clone(), mode: intent.mode, continued_message_id, reroll_attempt, window: snapshot.history.window,
             hypa_v3_window, streaming: admission.streaming, anthropic_batch: snapshot.anthropic_batch(),
@@ -2843,7 +2856,7 @@ impl PersistentStore {
             let mut next = previous.clone();
             next.execution.as_mut().unwrap().terminal = Some(TerminalDecision::Normal {
                 sequence: previous.checkpoint, output_hash: previous.output_hash.clone().ok_or_else(|| invalid("output-evidence-unavailable"))?,
-                follow_up: None,
+                follow_up: None, resend_chat: false,
             });
             self.generation_replace_record(ticket, &previous, &next)?;
             return Ok(status(ticket, &next));

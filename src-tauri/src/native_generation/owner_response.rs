@@ -22,6 +22,7 @@ pub(super) struct StorageText {
     pub failure: Option<FailureDescriptor>,
     pub follow_up: Option<FollowUp>,
     pub igp: bool,
+    pub resend_chat: bool,
     /// What the route shows for a failed plugin call: the handler's message, or the text of a lost sandbox.
     pub message: Option<Vec<u16>>,
     pub emotions: Vec<String>,
@@ -373,7 +374,7 @@ impl Response {
             }
         };
         let mut message = None;
-        let (output, effects, failure, follow_up, count) = match step {
+        let (output, effects, failure, follow_up, resend_chat, count) = match step {
             Ok(Step::Done(ResponseOutcome::Applied(applied))) => {
                 if applied.target != response::OutputTarget::Committed {
                     let mut effects = preparation_effects::buffered_response_variables(snapshot, applied.effects)
@@ -387,7 +388,7 @@ impl Response {
                                 start: snapshot.history.offset() + applied.output, delete_count: 1, rows: vec![tail.clone()] });
                         }
                     }
-                    return Ok(StorageText { text: None, effects, failure: None, igp: false, follow_up: None, message: None,
+                    return Ok(StorageText { text: None, effects, failure: None, igp: false, follow_up: None, resend_chat: applied.resend_chat, message: None,
                         emotions: Vec::new(), count: None, variants: Vec::new() });
                 }
                 if snapshot.mode.is_continue() && applied.deferred.as_slice().iter().any(|row| row.index == output_at) {
@@ -414,7 +415,7 @@ impl Response {
                     Err(Refusal::Failed(failure)) => (None, Some(failure)),
                     Err(Refusal::Cancelled) => return Err(Refusal::Cancelled),
                 };
-                (applied.output, applied.effects, failure, follow_up, count)
+                (applied.output, applied.effects, failure, follow_up, applied.resend_chat, count)
             }
             Ok(Step::Done(ResponseOutcome::Stale { .. })) => return Err(missing_output()),
             Err(error) if previous.is_some() => return Err(match plugin_failure {
@@ -435,7 +436,7 @@ impl Response {
                         }
                         None => failure,
                     };
-                    (output_at, stage.take_effects(), Some(failure), None, None)
+                    (output_at, stage.take_effects(), Some(failure), None, false, None)
                 }
             },
             Ok(Step::NeedsHost(_)) => unreachable!("response host step was answered"),
@@ -455,7 +456,7 @@ impl Response {
         let emotions = emotion_names(&effects);
         let effects = preparation_effects::buffered_response_variables(snapshot, effects)
             .map_err(|_| Refusal::Failed(descriptor("invalid", Some("output-effects"), Some("output"))))?;
-        Ok(StorageText { text: Some(text), effects, failure, follow_up, igp: super::igp::enabled(&snapshot.root), message, emotions, count, variants })
+        Ok(StorageText { text: Some(text), effects, failure, follow_up, resend_chat, igp: super::igp::enabled(&snapshot.root), message, emotions, count, variants })
     }
 }
 
@@ -590,7 +591,7 @@ fn raw_fallback(snapshot: &PreparationSnapshot, value: &Value, failure: FailureD
     } else { input };
     let text = input.trim(&budget).map_err(|error| compat(error, "fallback"))?;
     let text = bounded_text(&text, &budget, max_bytes, "fallback")?;
-    Ok(StorageText { text: Some(text), effects: PreparedVariablePlan::default(), failure: Some(failure), igp: false, follow_up: None, message: None,
+    Ok(StorageText { text: Some(text), effects: PreparedVariablePlan::default(), failure: Some(failure), igp: false, follow_up: None, resend_chat: false, message: None,
         emotions: Vec::new(), count: None, variants: Vec::new() })
 }
 

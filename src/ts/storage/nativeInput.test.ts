@@ -5,7 +5,7 @@ const native = vi.hoisted(() => ({ invoke: vi.fn() }))
 vi.mock('@tauri-apps/api/core', async original => ({ ...await original<typeof import('@tauri-apps/api/core')>(), invoke: native.invoke } satisfies typeof import('@tauri-apps/api/core')))
 vi.mock('../parser/parser.svelte', async () => (await import('../parser/parser.testSupport')).parserStubModule())
 import { language } from '../../lang'
-import { CharEmotion, selectedCharID } from '../stores.svelte'
+import { alertStore, CharEmotion, selectedCharID } from '../stores.svelte'
 import { pluginV2 } from '../plugins/plugins.svelte'
 import type { Database, Message } from './database.svelte'
 import { getDatabase, normalizeDatabaseDefaults, setDatabaseLite } from './database.svelte'
@@ -31,6 +31,7 @@ afterEach(() => {
     native.invoke.mockReset()
     workingSetResidency.clear()
     CharEmotion.set({})
+    alertStore.set({ type: 'none', msg: '' })
 })
 beforeEach(() => { workingSetResidency.setEvictionAllowed(false) })
 
@@ -148,6 +149,15 @@ describe('runNativeInput', () => {
         expect(liveRows()).toEqual(['m1', 'm2'])
     })
 
+    it('shows the timeout and ends without replay when the revision changes after Lua', async () => {
+        const { runtime } = await inputRuntime()
+        native.invoke.mockResolvedValue({ kind: 'stale', reason: 'revision-after-lua', luaInputNotice: { kind: 'timeout' } })
+        await expect(runNativeInput(runtime, SUBMIT)).resolves.toEqual({ kind: 'ended', stored: false,
+            message: language.chatConversationActionFailed })
+        expect(requests()).toHaveLength(1)
+        expect(get(alertStore)).toMatchObject({ type: 'toast', msg: language.risuNest.scriptTimeout })
+    })
+
     it('runs once more under a new request ID after another revision landed first', async () => {
         const { store, runtime } = await inputRuntime()
         native.invoke.mockResolvedValueOnce({ kind: 'stale', reason: 'revision' })
@@ -182,7 +192,7 @@ describe('runNativeInput with editinput plugin handlers', () => {
 
     const chat = () => getDatabase().characters[1].chats[0]
 
-    async function commitTrigger(store: PersistentDataStore, request: InputRequest): Promise<NativeInputReply> {
+    async function commitTrigger(store: PersistentDataStore, request: InputRequest): Promise<Extract<NativeInputReply, { kind: 'committed' }>> {
         const key = JSON.stringify(['conversation', TARGET.characterId, TARGET.conversationId, 'scriptstate'])
         const { revision } = await store.commit({
             expectedRevision: request.expectedRevision,
@@ -241,19 +251,23 @@ describe('runNativeInput with editinput plugin handlers', () => {
             const request = args.request as InputRequest | undefined
             if (!request || (request.phase !== 'trigger' && request.phase !== 'chained')) return invoke(command, args)
             if (replies.has(request.requestId)) return replies.get(request.requestId)
-            replies.set(request.requestId, await (request.phase === 'trigger' ? commitTrigger(store, request) : commitInput(store, request)))
+            replies.set(request.requestId, request.phase === 'trigger'
+                ? { ...await commitTrigger(store, request), text: 'Lua {{user}}', luaInputTriggerNotice: { kind: 'error' } }
+                : await commitInput(store, request))
             throw new Error('Lost commit reply')
         })
         const seen: unknown[] = []
         pluginV2.editinput.add(text => {
-            seen.push([chat().message.at(-1)?.data, chat().scriptstate?.$a])
+            seen.push([chat().message.at(-1)?.data, chat().scriptstate?.$a, text, get(alertStore).msg])
             chat().scriptstate = { $a: 'h' }
             runtime.markPersistentDataDirty(1)
-            return text
+            return text.replace('Lua', 'hello')
         })
 
         await expect(runNativeInput(runtime, withHandlers(1))).resolves.toEqual({ kind: 'stored' })
-        expect(seen).toEqual([['Edited.', '1']])
+        expect(seen).toEqual([['Edited.', '1', 'Lua {{user}}', language.risuNest.luaInputTriggerError]])
+        alertStore.set({ type: 'none', msg: '' })
+        expect(alertStore.hasDialogs()).toBe(false)
         const [trigger, retry, handlers, chained, last] = inputRequests()
         expect(retry).toEqual(trigger)
         expect(last).toEqual(chained)
@@ -262,6 +276,20 @@ describe('runNativeInput with editinput plugin handlers', () => {
         const saved = (await store.readConversation(TARGET.characterId, TARGET.conversationId))!.value
         expect(saved.scriptstate).toEqual({ $a: 'h' })
         expect(saved.message.map(message => message.data)).toEqual(['m1 row', 'Edited.', 'hello User'])
+    })
+
+    it('keeps empty Lua text and reports the listener error before plugins without a trigger commit', async () => {
+        const { store, runtime } = await inputRuntime()
+        handlersNative(store)
+        native.invoke.mockResolvedValueOnce({ kind: 'unchanged', revision: runtime.revision, text: '', luaInputNotice: { kind: 'error' } })
+        const seen: unknown[] = []
+        pluginV2.editinput.add(text => {
+            seen.push([text, get(alertStore).msg])
+            return text + 'hello {{user}}'
+        })
+        await expect(runNativeInput(runtime, withHandlers(1))).resolves.toEqual({ kind: 'stored' })
+        expect(seen).toEqual([['', language.risuNest.luaInputError]])
+        expect(inputRequests().at(-1)).toMatchObject({ phase: 'chained', text: 'hello {{user}}' })
     })
 
     it('runs the handlers outside the paused writes, then the stage over their text', async () => {

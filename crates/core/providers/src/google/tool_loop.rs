@@ -73,10 +73,6 @@ pub struct GoogleToolLoop {
     options: GoogleLoopOptions,
     stream: bool,
     session: StreamSession,
-    /// Whether `session` has given a snapshot. The wrapper keeps its last value until a new reader gives one, so a
-    /// body that ends without one reads `previous`.
-    shown: bool,
-    previous: Option<StreamSession>,
     /// `prefix` of the stream wrapper.
     prefix: Text,
     /// Each buffered round whose follow-up is in flight, with its result so far and attempt count, innermost last.
@@ -116,7 +112,7 @@ impl GoogleToolLoop {
     /// [`Reply::Response`].
     pub fn new(request: BuiltRequest, options: GoogleLoopOptions, stream: bool, budget: &Budget) -> Result<Self, Error> {
         let session = StreamSession::with_tool_calls(options.stream_thoughts, options.context.save_signatures);
-        Ok(Self { request, options, stream, session, shown: false, previous: None, prefix: s("", budget)?, waiting: Vec::new(), aborted: false, state: State::Idle })
+        Ok(Self { request, options, stream, session, prefix: s("", budget)?, waiting: Vec::new(), aborted: false, state: State::Idle })
     }
 
     /// The request a [`Step::Send`] sends.
@@ -192,13 +188,12 @@ impl ToolLoop for GoogleToolLoop {
                 Buffered::Success { .. } => Err(out_of_order()),
             },
             (State::Reading, Reply::Chunk(chunk)) => match self.session.feed(chunk, budget)? {
-                Some(snapshot) => {
-                    self.shown = true;
+                Some(snapshot) if self.prefix.len_units() == 0 || self.session.has_value() => {
                     let shown = if self.prefix.len_units() == 0 { snapshot } else { js::join(&[&self.prefix, &snapshot], "\n\n", budget)? };
                     self.state = State::Showing;
                     Ok(Step::Show(shown))
                 }
-                None => { self.state = State::Reading; Ok(Step::Read) }
+                _ => { self.state = State::Reading; Ok(Step::Read) }
             },
             (State::Reading, Reply::Ended) => self.ended(budget),
             (State::Showing, Reply::Ack) => { self.state = State::Reading; Ok(Step::Read) }
@@ -356,17 +351,15 @@ impl GoogleToolLoop {
             return Ok(Step::Alert(s(FOLLOW_UP_FAILED, budget)?));
         }
         self.waiting.pop();
-        let old = std::mem::replace(&mut self.session, StreamSession::with_tool_calls(self.options.stream_thoughts, self.options.context.save_signatures));
-        if self.shown { self.previous = Some(old); }
-        self.shown = false;
+        // Only calls delivered by the new reader can start another round.
+        self.session = StreamSession::with_tool_calls(self.options.stream_thoughts, self.options.context.save_signatures);
         self.state = State::Showing;
         Ok(Step::Show(self.prefix.copy(budget)?))
     }
 
     /// The body ended: the stream closes, or the calls of its last value run.
     fn ended(&mut self, budget: &Budget) -> Result<Step, BuildError> {
-        let source = if self.shown { &self.session } else { self.previous.as_ref().unwrap_or(&self.session) };
-        let last = source.round(budget)?;
+        let last = self.session.round(budget)?;
         if last.calls.is_empty() { return Ok(Step::Done(Outcome::Closed)); }
         let model = if self.options.simplified_tool_use { self.call_parts(&last.calls, None, budget)? } else {
             let mut text = object(vec![("text", J::Str(last.content.copy(budget)?))], budget)?;

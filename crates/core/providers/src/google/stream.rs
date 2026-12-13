@@ -86,6 +86,12 @@ impl StreamSession {
         Self { rounds: true, ..Self::new(stream_thoughts, save_signatures) }
     }
 
+    /// Blank chunks and SSE comments alone must not add a separator to a published tool prefix.
+    pub(crate) fn has_value(&self) -> bool {
+        self.visible_content != 0 || self.visible_thoughts != 0 || self.visible_calls != 0
+            || self.preview.saw_text || !self.preview.calls.is_empty() || self.last_meta.is_some()
+    }
+
     /// The last value the TypeScript transform enqueued, as the tool loop reads it.
     pub(crate) fn round(&self, budget: &Budget) -> Result<StreamRound, Error> {
         let join = |base: &[u16], tail: &[u16]| { let mut all = base.to_vec(); all.extend_from_slice(tail); Text::from_units(&all, budget) };

@@ -72,7 +72,9 @@ const pluginModel = 'pluginmodel:::' + provider
 const cases: Case[] = [
     ...(['model', 'submodel', 'memory', 'emotion', 'translate', 'otherAx'] as const).flatMap(mode => [
         row(mode + '-shared', mode, {}),
-        row(mode + '-separate', mode, separate),
+        mode === 'translate'
+            ? row('translate-separate', mode, { ...separate, genTime: 2 }, { useStreaming: false, noMultiGen: true, maxTokens: 512 })
+            : row(mode + '-separate', mode, separate),
     ]),
     { ...row('suggestion', 'submodel', {}), messages: [
         { role: 'system', content: 'Suggest a reply.' },

@@ -121,6 +121,8 @@ pub(crate) struct RouteStatus {
     pub(crate) continued_message_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) follow_up: Option<FollowUp>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) resend_chat: bool,
     pub(crate) checkpoint: DecimalU64,
     pub(crate) committed_revision: Option<i64>,
     pub(crate) pending_commit: bool,
@@ -628,7 +630,8 @@ fn route_status(evidence: OwnerStatus, execution: Option<&Execution>, target: Ta
     let OwnerStatus { status, dispatch, output, cancel_decision, failure, .. } = evidence;
     let speech = if matches!(&output, OutputState::Committed(_)) { Arc::unwrap_or_clone(speech) } else { Vec::new() };
     // An owner or recovery that settled on a cancellation names its reason even when no caller decision was persisted.
-    let cancel_decision = cancel_decision.or_else(|| match execution.and_then(|execution| execution.terminal.as_ref()) {
+    let terminal = execution.and_then(|execution| execution.terminal.as_ref());
+    let cancel_decision = cancel_decision.or_else(|| match terminal {
         Some(TerminalDecision::Cancelled { reason }) => Some(*reason),
         _ => None,
     });
@@ -636,11 +639,15 @@ fn route_status(evidence: OwnerStatus, execution: Option<&Execution>, target: Ta
         || (status.phase == Phase::Failed && status.preparation_error == Some(PreparationError::MemoryFailed)));
     let failure = route_failure(&status, failure.as_ref(), live);
     let emotions = if status.phase.terminal() && matches!(&output, OutputState::Committed(_)) { emotions } else { Vec::new() };
+    // Zero choices still commit the output trigger's effects against the existing conversation.
+    let resend_chat = status.phase == Phase::Completed && matches!(&output, OutputState::Committed(_) | OutputState::EmptyChoices)
+        && matches!(terminal, Some(TerminalDecision::Normal { resend_chat: true, .. }));
     let tool_alerts = if status.phase.terminal() { tool_alerts } else { Vec::new() };
     RouteStatus {
         ticket: status.ticket, character_id: target.character_id, conversation_id: target.conversation_id, phase: status.phase,
         message_id: status.message_id, continued_message_id: status.continued_message_id, checkpoint: status.checkpoint,
         follow_up: status.follow_up.filter(|_| matches!(&output, OutputState::Committed(_))),
+        resend_chat,
         committed_revision: status.committed_revision,
         pending_commit: status.pending_commit, preparation_ready: status.preparation_ready, preparation_error: status.preparation_error,
         stopped: status.stopped,

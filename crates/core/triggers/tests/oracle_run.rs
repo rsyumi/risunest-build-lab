@@ -467,6 +467,7 @@ fn replays_the_typescript_trigger_oracle() {
         let tape = SharedTape::new(random);
         let lua = field(case, "lua", &budget).and_then(Value::array);
         let mut run = runner(&root, input, &tape, &budget);
+        if matches!(field(case, "bufferedOutput", &budget), Some(Value::Bool(true))) { run = run.for_buffered_output(history_start == 0); }
         if lua.is_some() { run = run.with_lua(); }
         // The prompt machine asks the runner it holds, whose counter and similarity search decide what it declines.
         let admission = run.admit(&request, &budget);

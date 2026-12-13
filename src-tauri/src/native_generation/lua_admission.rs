@@ -1,4 +1,4 @@
-//! Card and selected-module Lua triggers and edit listeners on the Send route:
+//! Card and selected-module Lua triggers and edit listeners for input and Send:
 //! the static screen that runs before reservation and the owned run's answers through the process's Lua workers.
 
 use super::inputs::{array, truth, unsupported, PreparationError, PreparationSnapshot};
@@ -6,9 +6,10 @@ use crate::native_script::lua_thread::{history_projection, ConversationSnapshot,
     LuaResponse, LuaThread, LuaThreadConfig, NestedCall, RequestListenerNoticeSink, HOST_API, MODULES, OWNER_API, PROCESSOR_API, RECORD_WRITE_API,
     WRAPPER};
 use crate::persistent_store::script_access::owned_value_bytes;
-use risunest_ir::stage::{Effect, HostReply, HostRequest, LuaMode, LuaTrigger, LuaView, PageCall, ScriptMode, StageError};
+use risunest_ir::stage::{Effect, HostReply, HostRequest, LuaMode, LuaTrigger, LuaView, PageCall, ScriptMode, StageError, TriggerMode, TriggerRequest};
 use risunest_ir::{Budget, Charge, Error as IrError, Text, Value as Ir};
 use risunest_native_lua_experimental::Limits;
+use risunest_triggers::{input::TriggerInput, runner::{self, LuaSource}};
 use serde_json::Value;
 use std::{borrow::Cow, collections::HashMap, mem::size_of, sync::{mpsc::{self, RecvTimeoutError}, Arc, Mutex, OnceLock, PoisonError},
     ops::Range, time::{Duration, Instant}};
@@ -203,12 +204,21 @@ fn listener(call: &str) -> Option<(&str, usize)> {
 }
 
 fn screen_code(code: &str, low_level: bool, output_trigger: bool) -> Result<(), PreparationError> {
+    screen_source(code, low_level, Route::Send { output_trigger })
+}
+
+enum Route { Input, Send { output_trigger: bool } }
+
+fn screen_source(code: &str, low_level: bool, route: Route) -> Result<(), PreparationError> {
     // The host compiles the prelude and the code under its source limit, which TS does not have.
     if code.len() > Limits::default().source_bytes { return Err(lua_host("source-bytes")); }
     let profile = profile(low_level);
-    // Only the preparation commits a character or local lorebook write, so code an output run calls may not name one.
-    let output = output_trigger || identifiers(code).any(|(at, word)| word == "listenEdit"
-        && matches!(listener(&code[at + word.len()..]), Some(("editOutput", _))));
+    // Input commits record writes even when the same script registers an output listener.
+    let output = match route {
+        Route::Input => false,
+        Route::Send { output_trigger } => output_trigger || identifiers(code).any(|(at, word)| word == "listenEdit"
+            && matches!(listener(&code[at + word.len()..]), Some(("editOutput", _)))),
+    };
     let mut listener_literal = None;
     let mut non_code = non_code_ranges(code.as_bytes()).peekable();
     for (at, word) in identifiers(code) {
@@ -225,11 +235,12 @@ fn screen_code(code: &str, low_level: bool, output_trigger: bool) -> Result<(), 
             "editRequest" | "editRequestFuncs" | "callListenMain" => return Err(unsupported("lua-edit-request")),
             // Only the admitted output trigger and direct listener registrations may name output entry points.
             "editOutput" | "editOutputFuncs" => return Err(unsupported("lua-output")),
-            "onOutput" if !output_trigger => return Err(unsupported("lua-output")),
+            "onOutput" if matches!(route, Route::Send { output_trigger: false }) => return Err(unsupported("lua-output")),
             word if DYNAMIC.contains(&word) => return Err(lua_host(word)),
             word => {
                 let record = (output && RECORD_WRITE_API.iter().any(|(name, _)| *name == word)).then_some(word);
-                if let Some(host) = profile.declined.get(word).copied().or(record) {
+                let page = (matches!(route, Route::Input) && low_level && word == "generateImage").then_some(word);
+                if let Some(host) = profile.declined.get(word).copied().or(record).or(page) {
                     while non_code.peek().is_some_and(|range| range.end <= at) { non_code.next(); }
                     if !non_code.peek().is_some_and(|range| range.contains(&at)) { return Err(lua_host(host)); }
                 }
@@ -292,9 +303,6 @@ pub(super) fn screen_history(character: &Value, messages: &[Value]) -> Result<()
 }
 
 fn history_fits(character: &Value, modules: &[&str], messages: &[Value], limits: Limits) -> Result<(), PreparationError> {
-    static NAMES: OnceLock<(Vec<&'static str>, Vec<&'static str>)> = OnceLock::new();
-    let (readers, writers) = NAMES.get_or_init(|| (reaching(&["getFullChatMain", "getRecentChatsMain"]), reaching(&["setFullChatMain"])));
-    let (mut reads, mut writes) = (false, false);
     // Beside a Lua source, the name a `runtrigger` or `v2RunTrigger` passes is a global its nested run calls.
     let lua = !modules.is_empty() || has_lua(character);
     let names = array(&character["triggerscript"]).iter().flat_map(|trigger| array(&trigger["effect"]))
@@ -303,7 +311,14 @@ fn history_fits(character: &Value, modules: &[&str], messages: &[Value], limits:
             Some("v2RunTrigger") if lua => effect["target"].as_str(),
             _ => None,
         }).map(Cow::Borrowed);
-    for code in lua_sources(character).chain(modules.iter().copied().map(Cow::Borrowed)).chain(names) {
+    sources_fit(lua_sources(character).chain(modules.iter().copied().map(Cow::Borrowed)).chain(names), messages, limits)
+}
+
+fn sources_fit<'a>(sources: impl Iterator<Item = Cow<'a, str>>, messages: &[Value], limits: Limits) -> Result<(), PreparationError> {
+    static NAMES: OnceLock<(Vec<&'static str>, Vec<&'static str>)> = OnceLock::new();
+    let (readers, writers) = NAMES.get_or_init(|| (reaching(&["getFullChatMain", "getRecentChatsMain"]), reaching(&["setFullChatMain"])));
+    let (mut reads, mut writes) = (false, false);
+    for code in sources {
         for (_, word) in identifiers(&code) {
             reads |= readers.iter().any(|name| *name == word);
             writes |= writers.iter().any(|name| *name == word);
@@ -401,6 +416,33 @@ fn structural(code: &str) -> bool {
 
 fn source_text(code: &Text) -> Cow<'_, str> {
     code.as_unicode().map_or_else(|| Cow::Owned(String::from_utf16_lossy(&code.units().collect::<Vec<_>>())), Cow::Borrowed)
+}
+
+/// Screen the selected input program before running any effects. Only first-effect scripts join the edit batch.
+pub(crate) fn screen_input(snapshot: &PreparationSnapshot, triggers: &TriggerInput, request: &TriggerRequest, budget: &Budget)
+    -> Result<Option<Vec<(Text, bool)>>, StageError> {
+    let sources = runner::lua_sources(triggers, request, budget)?;
+    if !sources.iter().any(|source| matches!(source, LuaSource::Script { .. })) { return Ok(None); }
+    let privileged = sources.iter().any(|source| matches!(source, LuaSource::Script { low_level: true, .. }));
+    let failure = |error| match error {
+        PreparationError::Unsupported(name) => StageError::Unsupported(name.into()),
+        _ => StageError::Invalid("lua-admission".into()),
+    };
+    let mut codes = Vec::with_capacity(sources.len());
+    for source in &sources {
+        let (text, low_level) = match source {
+            LuaSource::Script { code, low_level, .. } => (source_text(code), *low_level),
+            LuaSource::Manual(entry) => (source_text(entry), privileged),
+        };
+        screen_source(&text, low_level, Route::Input).map_err(failure)?;
+        codes.push(text);
+    }
+    sources_fit(codes.into_iter(), &snapshot.history.messages, Limits::default()).map_err(failure)?;
+    require_thread(&snapshot.history.character, true).map_err(failure)?;
+    Ok(Some(sources.into_iter().filter_map(|source| match source {
+        LuaSource::Script { code, low_level, first: true } => Some((code, low_level)),
+        _ => None,
+    }).collect()))
 }
 
 pub(super) fn screen_selected_modules(character: &Value, modules: &[(Text, bool)], messages: &[Value], buffered: bool)
@@ -544,12 +586,12 @@ fn edit_triggers(character: &Value) -> Vec<String> {
 }
 
 /// The records the owned run's Lua requests read: the send's stored records, copied once for the Lua thread. The second
-/// field is whether the calls write the character and the local lorebook, which only a send's preparation commits.
+/// field enables character and local lorebook writes for input and Send preparation.
 #[derive(Default)]
-pub(super) struct LuaRecords(Option<(Arc<ConversationSnapshot>, Charge)>, bool);
+pub(crate) struct LuaRecords(Option<(Arc<ConversationSnapshot>, Charge)>, bool);
 
 impl LuaRecords {
-    pub(super) fn preparation() -> Self { Self(None, true) }
+    pub(crate) fn preparation() -> Self { Self(None, true) }
 
     /// The response stage has applied the append and current-chat parser. This base stays fixed while the runner
     /// holds its draft, which the Lua host overlays with the current locals for each call.
@@ -680,7 +722,13 @@ pub(super) fn serve_timers(call: HostCall) -> Served {
 pub(super) fn answer(request: HostRequest, snapshot: &PreparationSnapshot, records: &mut LuaRecords, modules: &[(Text, bool)], budget: &Budget,
     request_listener_notice: Option<RequestListenerNoticeSink>, serve: &mut dyn FnMut(HostCall) -> Served)
     -> Result<(HostReply, bool), StageError> {
-    answer_on(registry(), request, snapshot, records, modules, budget, request_listener_notice, serve)
+    let notice = request_listener_notice.filter(|_| !matches!(request, HostRequest::Lua { mode: LuaMode::Trigger(TriggerMode::Manual), .. }));
+    answer_on(registry(), request, snapshot, records, modules, budget, notice, serve)
+}
+
+pub(crate) fn answer_input(request: HostRequest, snapshot: &PreparationSnapshot, records: &mut LuaRecords,
+    listeners: &[(Text, bool)], budget: &Budget, notice: RequestListenerNoticeSink) -> Result<HostReply, StageError> {
+    answer_on(registry(), request, snapshot, records, listeners, budget, Some(notice), &mut serve_timers).map(|(reply, _)| reply)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -697,6 +745,9 @@ fn answer_on(thread: &Mutex<Option<LuaThread>>, request: HostRequest, snapshot: 
             codes.extend(modules.iter().map(|(code, _)| source_text(code).into_owned()));
             codes
         }
+        // Input admission already gathered both the card and module listeners in order.
+        HostRequest::Lua { mode: LuaMode::Script(ScriptMode::EditInput), .. } =>
+            modules.iter().map(|(code, _)| source_text(code).into_owned()).collect(),
         HostRequest::Lua { trigger: LuaTrigger::Effect { .. }, mode: LuaMode::Trigger(_), .. } => Vec::new(),
         request => return Ok((HostReply::Unsupported(Cow::Borrowed(super::prepare::host_refusal(request))), false)),
     };
@@ -1015,6 +1066,41 @@ mod tests {
     }
 
     // Before reservation, a send whose triggers hold Lua declines when the process has no Lua thread.
+    #[test]
+    fn input_screens_reachable_lua_with_the_owning_permissions() {
+        use risunest_ir::{json::parse_json, stage::TriggerCbsVariables};
+        use risunest_triggers::input::TriggerList;
+
+        super::super::commands::host_init("Mozilla/5.0 (Synthetic) RisuNest-command-test").unwrap();
+        let (_directory, mut store, intent) = stored(&database(&json!({})));
+        let snapshot = store.generation_preparation_snapshot(&intent).unwrap();
+        let budget = Budget::new(super::super::prepare::PREPARATION_LIMITS, Arc::new(AtomicBool::new(false))).unwrap();
+        let request = TriggerRequest { mode: TriggerMode::Input, display: None, manual_name: None, display_mode: false,
+            temp_vars: None, trigger_id: None, cbs_variables: TriggerCbsVariables::TriggerScope };
+        let empty = parse_json("{}", &budget).unwrap();
+        let card = parse_json(&json!({"triggerscript": [
+            {"type": "output", "effect": [{"type": "v2Header"}, {"type": "triggerlua", "code": "reloadDisplay()"}]},
+            {"type": "input", "effect": [{"type": "v2RunTrigger", "target": "nested"}]},
+            {"type": "manual", "effect": [{"type": "triggerlua", "code":
+                "function onInput(id) setName(id, 'seen') end listenEdit('editOutput', function(id, s) return s end)"}]},
+        ]}).to_string(), &budget).unwrap();
+        let check = |low_level, name: &str, code: &str| {
+            let mut triggers = TriggerInput::from_card_records(&empty, &card, &empty, &budget).unwrap();
+            triggers.lists.push(TriggerList { low_level, triggers: parse_json(&json!([
+                {"type": "manual", "comment": name, "effect": [{"type": "v2Header"}, {"type": "triggerlua", "code": code}]},
+                {"type": "manual", "effect": [{"type": "triggerlua", "code": "listenEdit('editInput', function(id,s) return s end)"}]},
+            ]).to_string(), &budget).unwrap() });
+            screen_input(&snapshot, &triggers, &request, &budget)
+        };
+        let image = "function nested(id) generateImage(id, 'sample', '') end";
+        assert!(matches!(check(true, "nested", image), Err(StageError::Unsupported(name)) if name == "lua-host:generateImage"));
+        assert!(matches!(check(false, "nested", "function nested(id) getPersonaDescription(id) end"),
+            Err(StageError::Unsupported(name)) if name == "lua-host:getPersonaDescription"));
+        assert!(check(true, "unused", image).is_ok());
+        // A denied low-level call stays inside Lua. A non-leading effect never joins the edit batch.
+        assert_eq!(check(false, "nested", image).unwrap().unwrap().len(), 2);
+    }
+
     #[test]
     fn a_send_with_lua_declines_without_the_thread() {
         let lua = json!({"triggerscript": [{"comment": "", "type": "start", "conditions": [],

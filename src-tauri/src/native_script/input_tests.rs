@@ -84,7 +84,7 @@ fn appends_the_processed_row_with_its_id_and_native_time_in_one_revision() {
     let request = request(&store, "hello {{user}}");
     let reply = run(&mut store, &request).unwrap();
     assert_eq!(reply, InputReply::Committed { revision: request.expected_revision + 1, affected_unit_keys: vec![messages_key()],
-        emotions: Vec::new() });
+        emotions: Vec::new(), lua: InputLua::default() });
     assert_eq!(store.revision().unwrap(), request.expected_revision + 1);
     let rows = rows(&store);
     assert_eq!(rows.len(), 4);
@@ -111,7 +111,7 @@ fn blank_input_appends_says_nothing_only_after_a_row_that_is_not_the_users() {
     // The fixture conversation ends with a user row.
     let (_directory, mut store) = fixture();
     let request_after_user = request(&store, "");
-    assert_eq!(run(&mut store, &request_after_user).unwrap(), InputReply::Unchanged { revision: request_after_user.expected_revision });
+    assert_eq!(run(&mut store, &request_after_user).unwrap(), InputReply::Unchanged { revision: request_after_user.expected_revision, lua: InputLua::default() });
     assert_eq!(rows(&store).len(), 3);
 
     let after_char = |use_say_nothing: Option<bool>| fixture_with(move |database| {
@@ -122,14 +122,14 @@ fn blank_input_appends_says_nothing_only_after_a_row_that_is_not_the_users() {
         let (_directory, mut store) = after_char(setting);
         let request = request(&store, "");
         assert_eq!(run(&mut store, &request).unwrap(), InputReply::Committed { revision: request.expected_revision + 1,
-            affected_unit_keys: vec![messages_key()], emotions: Vec::new() });
+            affected_unit_keys: vec![messages_key()], emotions: Vec::new(), lua: InputLua::default() });
         let rows = rows(&store);
         assert_eq!(rows.len(), 3);
         assert_eq!(serde_json::to_string(&rows[2]).unwrap(), r#"{"role":"user","data":"*says nothing*","name":null,"chatId":"id-1"}"#);
     }
     let (_directory, mut store) = after_char(Some(false));
     let request = request(&store, "");
-    assert_eq!(run(&mut store, &request).unwrap(), InputReply::Unchanged { revision: request.expected_revision });
+    assert_eq!(run(&mut store, &request).unwrap(), InputReply::Unchanged { revision: request.expected_revision, lua: InputLua::default() });
     assert_eq!(rows(&store).len(), 2);
 }
 
@@ -144,7 +144,7 @@ fn a_window_gives_its_rows_without_an_id_one_in_the_same_commit() {
     request.history_window = Some(HistoryWindowRequest { multiplier: 1.0 });
     let reply = run(&mut store, &request).unwrap();
     assert_eq!(reply, InputReply::Committed { revision: request.expected_revision + 1, affected_unit_keys: vec![messages_key()],
-        emotions: Vec::new() });
+        emotions: Vec::new(), lua: InputLua::default() });
     let rows = rows(&store);
     assert_eq!(serde_json::to_string(&rows[1]).unwrap(),
         r#"{"role":"char","data":"message-001","time":1700000000001,"chatId":"id-1"}"#);
@@ -171,6 +171,81 @@ fn a_replayed_request_returns_its_first_reply_and_commits_once() {
     assert_eq!(rows(&store).len(), 4);
 }
 
+fn lua_card(code: &str) -> (tempfile::TempDir, PersistentStore) {
+    crate::native_generation::commands::host_init("test").unwrap();
+    fixture_with(|database| {
+        database["characters"][0]["triggerscript"] = json!([stored_trigger(json!([{"type": "triggerlua", "code": code}]))]);
+    })
+}
+
+#[test]
+fn input_lua_recovers_the_original_text_notice_and_record_keys_after_losing_the_commit_reply() {
+    let (_directory, mut store) = lua_card(r#"
+        function onInput(id)
+            setDescription(id, 'updated')
+            error('input error')
+        end
+        listenEdit('editInput', function(id, text) return text .. ':' .. getDescription(id) end)
+    "#);
+    let first = with_handlers(&store, "draft", InputPhase::Trigger);
+    lww::BEFORE_HELD_COMMIT.with(|hook| *hook.borrow_mut() = Some(Box::new(|| panic!("lost reply"))));
+    let lost = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(&mut store, &first)));
+    assert!(lost.is_err());
+    let reply = run(&mut store, &first).unwrap();
+    let key = risunest_sync_wire::unit::UnitKey::new(&["character", "char-b", "desc"]).unwrap();
+    assert_eq!(json!(reply), json!({ "kind": "committed", "revision": first.expected_revision + 1,
+        "affectedUnitKeys": [key.as_str()], "emotions": [], "text": "draft:updated", "luaInputTriggerNotice": { "kind": "error" } }));
+    assert_eq!(run(&mut store, &first).unwrap(), reply);
+    assert_eq!(store.read_character("char-b", None).unwrap().unwrap().value["desc"], "updated");
+    assert_eq!(store.revision().unwrap(), first.expected_revision + 1);
+    assert_eq!(rows(&store).len(), 3);
+}
+
+#[test]
+fn input_lua_text_only_empty_result_survives_replay_and_plugin_admission() {
+    let (_directory, mut store) = lua_card("listenEdit('editInput', function(id, text) return '' end)");
+    let first = with_handlers(&store, "draft", InputPhase::Trigger);
+    let reply = run(&mut store, &first).unwrap();
+    assert_eq!(json!(reply), json!({ "kind": "unchanged", "revision": first.expected_revision, "text": "" }));
+    assert_eq!(run(&mut store, &first).unwrap(), reply);
+    let handlers = with_handlers(&store, "", InputPhase::Handlers);
+    assert_eq!(run(&mut store, &handlers).unwrap(), InputReply::Chained { text: String::new() });
+    let whole = request(&store, "draft");
+    assert!(matches!(run(&mut store, &whole).unwrap(), InputReply::Committed { .. }));
+    assert_eq!(rows(&store)[3]["data"], "");
+}
+
+#[test]
+fn input_lua_invalid_final_result_and_initialization_failure_end_without_an_append() {
+    for code in ["listenEdit('editInput', function(id, text) return false end)", "error('initialization failed')"] {
+        let (_directory, mut store) = lua_card(code);
+        let first = request(&store, "draft");
+        let reply = run(&mut store, &first).unwrap();
+        assert!(matches!(reply, InputReply::Failed { .. }), "{code}: {reply:?}");
+        assert_eq!(run(&mut store, &first).unwrap(), reply);
+        assert_eq!(store.revision().unwrap(), first.expected_revision);
+        assert_eq!(rows(&store).len(), 3);
+    }
+}
+
+#[test]
+fn input_lua_revision_change_after_the_listener_is_terminal() {
+    let (directory, mut store) = lua_card("listenEdit('editInput', function(id, text) return text .. '!' end)");
+    let first = request(&store, "draft");
+    let mut other = PersistentStore::open(directory.path()).unwrap();
+    // The user row draws its ID after Lua and before the store validates the staged revision.
+    let reply = input_in(&mut store, &first, OsEntropy, Arc::new(Fixed(NOW)), &mut || {
+        other.commit(&WorkingSetCommit { expected_revision: first.expected_revision,
+            unit_mutations: Some(vec![lww::UnitMutation::Set {
+                key: risunest_sync_wire::unit::UnitKey::new(&["root", "language"]).unwrap(), value: json!("ko"),
+            }]), ..Default::default() }).unwrap();
+        "new-id".into()
+    }, Arc::new(AtomicBool::new(false))).unwrap();
+    assert_eq!(json!(reply), json!({"kind":"stale", "reason":"revision-after-lua", "text":"draft!"}));
+    assert_eq!(run(&mut store, &first).unwrap(), reply);
+    assert_eq!(rows(&store).len(), 3);
+}
+
 #[test]
 fn a_moved_or_owned_target_ends_stale_without_writing() {
     let (_directory, mut store) = fixture();
@@ -180,11 +255,11 @@ fn a_moved_or_owned_target_ends_stale_without_writing() {
             key: risunest_sync_wire::unit::UnitKey::new(&["root", "language"]).unwrap(), value: json!("ko"),
         }]), ..Default::default() }).unwrap();
     let revision = store.revision().unwrap();
-    assert_eq!(run(&mut store, &moved).unwrap(), InputReply::Stale { reason: "revision".into() });
+    assert_eq!(run(&mut store, &moved).unwrap(), InputReply::Stale { reason: "revision".into(), lua: Default::default() });
 
     let mut replaced = request(&store, "late");
     replaced.library_identity = "another-library".into();
-    assert_eq!(run(&mut store, &replaced).unwrap(), InputReply::Stale { reason: "stale-authority".into() });
+    assert_eq!(run(&mut store, &replaced).unwrap(), InputReply::Stale { reason: "stale-authority".into(), lua: Default::default() });
     assert_eq!((store.revision().unwrap(), rows(&store).len()), (revision, 3));
 
     let ticket = store.generation_reserve(GenerationTarget { character_id: "char-b".into(), conversation_id: "conv-beta".into(),
@@ -192,7 +267,7 @@ fn a_moved_or_owned_target_ends_stale_without_writing() {
         binding_authority: store.lww_binding_authority().unwrap() }).unwrap();
     assert!(matches!(store.generation_start(&ticket).unwrap(), Start::Started { .. }));
     let owned = request(&store, "during generation");
-    assert_eq!(run(&mut store, &owned).unwrap(), InputReply::Stale { reason: "protected-target".into() });
+    assert_eq!(run(&mut store, &owned).unwrap(), InputReply::Stale { reason: "protected-target".into(), lua: Default::default() });
     assert_eq!((store.revision().unwrap(), rows(&store).len()), (revision, 3));
 }
 
@@ -225,7 +300,7 @@ fn a_failed_run_names_its_cause_and_writes_nothing() {
     let (_directory, mut store) = fixture();
     let revision = store.revision().unwrap();
     let plain = request(&store, "{{lorebook}}");
-    assert_eq!(run(&mut store, &plain).unwrap(), InputReply::Failed { name: "cbs.lorebook".into(), message: None });
+    assert_eq!(run(&mut store, &plain).unwrap(), InputReply::Failed { name: "cbs.lorebook".into(), message: None, lua: Default::default() });
     assert_eq!((store.revision().unwrap(), rows(&store).len()), (revision, 3));
 
     // The input trigger's writes go with the user row or not at all.
@@ -237,7 +312,7 @@ fn a_failed_run_names_its_cause_and_writes_nothing() {
     });
     let revision = store.revision().unwrap();
     let triggered = request(&store, "{{lorebook}}");
-    assert_eq!(run(&mut store, &triggered).unwrap(), InputReply::Failed { name: "cbs.lorebook".into(), message: None });
+    assert_eq!(run(&mut store, &triggered).unwrap(), InputReply::Failed { name: "cbs.lorebook".into(), message: None, lua: Default::default() });
     let conversation = store.read_conversation("char-b", "conv-beta", None).unwrap().unwrap().value;
     assert_eq!((store.revision().unwrap(), conversation["message"].as_array().unwrap().len()), (revision, 3));
     assert_eq!((conversation.get("scriptstate"), &conversation["note"]), (None, &json!("")));
@@ -269,7 +344,7 @@ fn the_input_trigger_commits_its_writes_with_the_user_row_in_one_revision() {
     });
     let said = request(&store, "said [{{getvar::a}}]");
     assert_eq!(run(&mut store, &said).unwrap(), InputReply::Committed { revision: said.expected_revision + 1,
-        affected_unit_keys: vec![messages_key(), conversation_key("scriptstate"), conversation_key("note")], emotions: Vec::new() });
+        affected_unit_keys: vec![messages_key(), conversation_key("scriptstate"), conversation_key("note")], emotions: Vec::new(), lua: InputLua::default() });
     assert_eq!(store.revision().unwrap(), said.expected_revision + 1);
     let conversation = store.read_conversation("char-b", "conv-beta", None).unwrap().unwrap().value;
     let rows: Vec<_> = conversation["message"].as_array().unwrap().iter()
@@ -289,7 +364,7 @@ fn the_input_trigger_commits_its_writes_with_the_user_row_in_one_revision() {
     });
     let blank = request(&store, "");
     assert_eq!(run(&mut store, &blank).unwrap(), InputReply::Committed { revision: blank.expected_revision + 1,
-        affected_unit_keys: vec![messages_key()], emotions: Vec::new() });
+        affected_unit_keys: vec![messages_key()], emotions: Vec::new(), lua: InputLua::default() });
     let conversation = store.read_conversation("char-b", "conv-beta", None).unwrap().unwrap().value;
     assert_eq!(conversation["message"][2]["data"], json!("*says nothing*"));
     assert!(conversation.get("scriptstate").is_none());
@@ -297,6 +372,7 @@ fn the_input_trigger_commits_its_writes_with_the_user_row_in_one_revision() {
 
 #[test]
 fn every_trigger_admission_decline_is_named_before_any_effect() {
+    crate::native_generation::commands::host_init("test").unwrap();
     let value = |kind: &str| json!({"type": kind, "value": "x", "valueType": "value", "outputVar": "out", "indent": 0});
     let cases: Vec<(&str, bool, Value)> = vec![
         ("trigger-effect-v2ShowAlert", false, stored_trigger(json!([value("v2ShowAlert")]))),
@@ -308,7 +384,7 @@ fn every_trigger_admission_decline_is_named_before_any_effect() {
         ("trigger-effect-checkSimilarity", true, stored_trigger(json!([{"type": "checkSimilarity", "source": "a", "value": "b", "inputVar": "out"}]))),
         ("trigger-effect-v2CheckSimilarity", true, stored_trigger(json!([value("v2CheckSimilarity")]))),
         ("trigger-effect-v2SetCharacterDesc", false, stored_trigger(json!([value("v2SetCharacterDesc")]))),
-        ("trigger-effect-triggerlua", false, stored_trigger(json!([value("v2SetVar"), {"type": "triggerlua", "code": ""}]))),
+        ("lua-std:collectgarbage", false, stored_trigger(json!([value("v2SetVar"), {"type": "triggerlua", "code": "collectgarbage('count')"}]))),
         ("trigger-effect-v2Tokenize", false, stored_trigger(json!([value("v2Tokenize")]))),
         // A `triggercode`-first trigger runs for input whatever its type.
         ("trigger-effect-v2ShowAlert", false, json!({"comment": "", "type": "start", "conditions": [],
@@ -343,7 +419,7 @@ fn only_the_initial_call_can_decline_and_handlers_check_their_own_authority() {
     let (_directory, mut store) = fixture();
     let revision = store.revision().unwrap();
     let trigger = with_handlers(&store, "hello {{user}}", InputPhase::Trigger);
-    assert_eq!(run(&mut store, &trigger).unwrap(), InputReply::Unchanged { revision });
+    assert_eq!(run(&mut store, &trigger).unwrap(), InputReply::Unchanged { revision, lua: InputLua::default() });
     let handlers = with_handlers(&store, "hello {{user}}", InputPhase::Handlers);
     assert_eq!(run(&mut store, &handlers).unwrap(), InputReply::Chained { text: "hello {{user}}".into() });
     assert_eq!(run(&mut store, &handlers).unwrap_err(), crate::persistent_store::script_access::error("request-id-integrity"));
@@ -353,8 +429,8 @@ fn only_the_initial_call_can_decline_and_handlers_check_their_own_authority() {
     let mut starting = with_handlers(&store, "hello", InputPhase::Trigger);
     starting.host.plugins.settled = false;
     assert_eq!(run(&mut store, &starting).unwrap(), declined("plugins-starting"));
-    for (text, phase, reply) in [("hello", InputPhase::Whole, failed("invalid.phase")), ("", InputPhase::Handlers, failed("invalid.phase")),
-        ("", InputPhase::Trigger, failed("invalid.phase")), ("", InputPhase::Whole, InputReply::Unchanged { revision })] {
+    for (text, phase, reply) in [("hello", InputPhase::Whole, failed("invalid.phase")), ("", InputPhase::Handlers, InputReply::Chained { text: String::new() }),
+        ("", InputPhase::Trigger, failed("invalid.phase")), ("", InputPhase::Whole, InputReply::Unchanged { revision, lua: InputLua::default() })] {
         let request = with_handlers(&store, text, phase);
         assert_eq!(run(&mut store, &request).unwrap(), reply, "{text:?} {phase:?}");
     }
@@ -382,11 +458,13 @@ fn device_maintenance_interrupts_the_wait() {
 
 #[test]
 fn device_maintenance_cancels_before_the_commit() {
+    crate::native_generation::commands::host_init("test").unwrap();
     let state = PersistentStoreState::default();
     let (_directory, mut store) = fixture_with(|database| {
         database["characters"][0]["triggerscript"] = json!([stored_trigger(json!([
             {"type": "setvar", "operator": "=", "var": "a", "value": "1"},
             {"type": "v2Wait", "value": "0", "valueType": "value", "indent": 0},
+            {"type": "triggerlua", "code": "function onInput(id) setDescription(id, 'discard') end"},
         ]))]);
     });
     let request = request(&store, "hello");
@@ -398,6 +476,8 @@ fn device_maintenance_cancels_before_the_commit() {
     })));
     let reply = input_in(&mut store, &request, OsEntropy, Arc::new(Fixed(NOW)), &mut || "last".into(), cancel).unwrap();
     assert_eq!(reply, InputReply::Cancelled { emotions: Vec::new() });
+    assert_eq!(run(&mut store, &request).unwrap(), reply);
+    assert_eq!(store.read_character("char-b", None).unwrap().unwrap().value["desc"], "Beta description");
     assert_eq!(store.revision().unwrap(), request.expected_revision);
     let conversation = store.read_conversation("char-b", "conv-beta", None).unwrap().unwrap().value;
     assert_eq!(conversation["message"].as_array().unwrap().len(), 3);
@@ -406,6 +486,7 @@ fn device_maintenance_cancels_before_the_commit() {
 
 #[test]
 fn the_call_after_the_handlers_runs_the_stage_over_their_text() {
+    crate::native_generation::commands::host_init("test").unwrap();
     let (_directory, mut store) = fixture_with(|database| {
         database["characters"][0]["customscript"] = json!([editinput("plugin", "regex")]);
     });
@@ -433,13 +514,15 @@ fn the_call_after_the_handlers_runs_the_stage_over_their_text() {
     assert!(matches!(run(&mut store, &next).unwrap(), InputReply::Committed { .. }));
     assert_eq!(rows(&store)[4]["data"], "Impersonated.");
 
-    // A newly enabled Lua listener, unlike the input trigger, affects the remaining editinput pass.
+    // Lua precedes the handlers too. Even an unsupported listener installed by a handler belongs to the next submit.
     let (_directory, mut store) = fixture_with(|database| {
-        database["characters"][0]["triggerscript"] = json!([stored_trigger(json!([{"type": "triggerlua", "code": ""}]))]);
+        database["characters"][0]["triggerscript"] = json!([stored_trigger(json!([{"type": "triggerlua", "code": "collectgarbage('count')"}]))]);
     });
     let request = with_handlers(&store, "hello", InputPhase::Chained);
-    assert_eq!(run(&mut store, &request).unwrap(), failed("lua"));
-    assert_eq!(rows(&store).len(), 3);
+    assert!(matches!(run(&mut store, &request).unwrap(), InputReply::Committed { .. }));
+    assert_eq!(rows(&store)[3]["data"], "hello");
+    let next = with_handlers(&store, "again", InputPhase::Trigger);
+    assert_eq!(run(&mut store, &next).unwrap(), declined("lua-std:collectgarbage"));
 }
 
 #[test]
@@ -461,7 +544,7 @@ fn a_stopped_send_keeps_the_module_trigger_and_only_reports_emotions_after_the_h
     let trigger = with_handlers(&store, text, InputPhase::Trigger);
     let revision = trigger.expected_revision + 1;
     let committed = InputReply::Committed { revision, affected_unit_keys: vec![messages_key(), conversation_key("scriptstate"),
-        conversation_key("note")], emotions: Vec::new() };
+        conversation_key("note")], emotions: Vec::new(), lua: InputLua::default() };
     assert_eq!(run(&mut store, &trigger).unwrap(), committed);
     assert_eq!(run(&mut store, &trigger).unwrap(), committed);
     let handlers = with_handlers(&store, text, InputPhase::Handlers);
@@ -498,17 +581,20 @@ fn page_answer(store: &mut PersistentStore, handlers: &[Value], text: &str, hand
 }
 
 // The trigger commit, the page serving its handlers over that state, and the rest of the stage over their edits.
-fn submit_with_handlers(store: &mut PersistentStore, request: &InputRequest, handlers: &[Value], handler_read: &Value) -> InputReply {
+fn submit_with_handlers(store: &mut PersistentStore, request: &InputRequest, handlers: &[Value], result: &Value) -> InputReply {
     use super::super::input_host::{exchange, Operations};
     use crate::native_generation::host_port::HostExchange;
     const DOCUMENT: &str = "00000000-0000-0000-0000-000000000001";
     let mut first = request.clone();
     (first.phase, first.host.plugins.edit_input) = (InputPhase::Trigger, handlers.len() as u32);
-    match run(store, &first).unwrap() {
-        InputReply::Committed { emotions, .. } => assert!(emotions.is_empty()),
-        InputReply::Unchanged { .. } => {}
-        other => return other,
-    }
+    let initial = run(store, &first).unwrap();
+    let lua = match &initial {
+        InputReply::Committed { emotions, lua, .. } => { assert!(emotions.is_empty()); lua }
+        InputReply::Unchanged { lua, .. } => lua,
+        _ => return initial,
+    };
+    check_lua(store, &initial, result);
+    if let Some(text) = &lua.text { first.text = text.clone(); }
     first.phase = InputPhase::Handlers;
     first.request_id = uuid::Uuid::new_v4().to_string();
     first.expected_revision = store.revision().unwrap();
@@ -520,8 +606,10 @@ fn submit_with_handlers(store: &mut PersistentStore, request: &InputRequest, han
         let page = async {
             loop {
                 match exchange(&operations, &id, DOCUMENT, true, None, None, Some(1000), None).await.unwrap() {
-                    HostExchange::Call { id: call, .. } => {
-                        let answer = page_answer(store, handlers, &first.text, handler_read);
+                    HostExchange::Call { id: call, call: payload } => {
+                        let sent = json!(payload.as_ref());
+                        assert_eq!(sent, json!({ "kind": "script", "mode": "editinput", "text": first.text }));
+                        let answer = page_answer(store, handlers, sent["text"].as_str().unwrap(), &result["handlerRead"]);
                         let part = serde_json::from_value(json!({ "id": call, "index": 0, "last": true, "text": answer })).unwrap();
                         exchange(&operations, &id, DOCUMENT, true, Some(call), Some(part), Some(0), None).await.unwrap();
                     }
@@ -540,12 +628,27 @@ fn submit_with_handlers(store: &mut PersistentStore, request: &InputRequest, han
     run(store, &rest).unwrap()
 }
 
+fn check_lua(store: &PersistentStore, reply: &InputReply, result: &Value) {
+    let Some(expected) = result.get("lua") else { return };
+    let sent = json!(reply);
+    for field in ["text", "luaInputTriggerNotice", "luaInputNotice"] {
+        assert_eq!(sent.get(field), expected.get(field), "{field}: {reply:?}");
+    }
+    let character = store.read_character("character", None).unwrap().unwrap().value;
+    let conversation = store.read_conversation("character", "conversation", None).unwrap().unwrap().value;
+    let root = store.read_root(None).unwrap().value;
+    assert_eq!(character["desc"], expected["desc"]);
+    assert_eq!(conversation["localLore"], expected["localLore"]);
+    assert_eq!(root["personas"][0]["personaPrompt"], expected["personaPrompt"]);
+}
+
 // The committed input stage oracle (`benchmarks/rust-core-oracles/input-stage.oracle.test.ts`): over the records TS stored for
 // each case, the command stores the rows and chat variables the TypeScript stage stored and reports the emotions it recorded,
 // or declines as the case names.
 #[test]
 fn every_oracle_case_stores_what_the_typescript_stage_stored() {
     use sha2::{Digest, Sha256};
+    crate::native_generation::commands::host_init("test").unwrap();
     let cases = include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../tests/fixtures/rust-core/input/stage.cases.json"));
     let expected: Value = serde_json::from_slice(include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"),
         "/../tests/fixtures/rust-core/input/stage.expected.json"))).unwrap();
@@ -592,8 +695,12 @@ fn every_oracle_case_stores_what_the_typescript_stage_stored() {
             let row = expected_rows.as_array_mut().unwrap().last_mut().unwrap();
             row["data"] = json!(row["data"].as_str().unwrap().strip_suffix(suffix.as_str()).expect("TypeScript called the late handler"));
         }
-        let reply = if handlers.is_empty() { run(&mut store, &request).unwrap() } else {
-            submit_with_handlers(&mut store, &request, handlers, &result["handlerRead"])
+        let reply = if handlers.is_empty() {
+            let reply = run(&mut store, &request).unwrap();
+            check_lua(&store, &reply, result);
+            reply
+        } else {
+            submit_with_handlers(&mut store, &request, handlers, result)
         };
         if let Some(name) = case["decline"].as_str() {
             assert_eq!(reply, InputReply::Declined { name: Cow::Owned(name.to_owned()) }, "{id}");
@@ -603,7 +710,7 @@ fn every_oracle_case_stores_what_the_typescript_stage_stored() {
         let emotions = match (reply, result["rejected"].as_str()) {
             (InputReply::Committed { emotions, .. }, None) => emotions,
             // A throwing handler ends the submit with its text. The trigger commit stands.
-            (InputReply::Failed { name, message: Some(message) }, Some(rejected)) if name == "plugin" && message == rejected => Vec::new(),
+            (InputReply::Failed { name, message: Some(message), .. }, Some(rejected)) if name == "plugin" && message == rejected => Vec::new(),
             (reply, rejected) => panic!("{id}: {reply:?}, TypeScript rejected {rejected:?}"),
         };
         let conversation = store.read_conversation("character", "conversation", None).unwrap().unwrap().value;
@@ -626,7 +733,8 @@ fn every_oracle_case_stores_what_the_typescript_stage_stored() {
         assert_eq!(conversation.get("scriptstate").cloned().unwrap_or(Value::Null), result["scriptstate"], "{id}");
         assert_eq!(conversation.get("note").cloned().unwrap_or(Value::Null), result["note"], "{id}");
         assert_eq!(json!(emotions), result["emotions"], "{id}");
-        assert_eq!(result["errors"], json!([]), "{id}");
+        let errors = if id == "lua-handler-errors" { json!(["input boom", "edit boom"]) } else { json!([]) };
+        assert_eq!(result["errors"], errors, "{id}");
     }
     assert_eq!(declined, 2);
 }
@@ -637,13 +745,9 @@ fn every_decline_is_decided_before_any_effect() {
     type Case = (&'static str, Box<dyn Fn(&mut Value)>, Box<dyn Fn(&mut InputRequest)>);
     let none = || -> Box<dyn Fn(&mut Value)> { Box::new(|_| {}) };
     let keep = || -> Box<dyn Fn(&mut InputRequest)> { Box::new(|_| {}) };
-    let trigger = |value: Value| -> Box<dyn Fn(&mut Value)> {
-        Box::new(move |database| database["characters"][0]["triggerscript"] = json!([value.clone()]))
-    };
     let cases: Vec<Case> = vec![
         ("command", none(), Box::new(|request| request.text = "/echo hi".into())),
         ("plugins-starting", none(), Box::new(|request| request.host.plugins.settled = false)),
-        ("lua", trigger(json!({"comment": "", "type": "manual", "conditions": [], "effect": [{"type": "triggerlua", "code": ""}]})), keep()),
         ("character-type", Box::new(|database| database["characters"][0]["type"] = json!("group")), keep()),
         ("preset", none(), Box::new(|request| request.effective_preset_id = "preset-missing".into())),
         ("history-limit", Box::new(|database| {
@@ -672,7 +776,7 @@ fn every_decline_is_decided_before_any_effect() {
     // The store already refuses a record deeper than the stage reads, so the read that declines as `records` is shown
     // on the reader itself.
     let deep = json!({ "deepSetting": nested(PREPARATION_LIMITS.max_depth + 8) });
-    assert!(records(&deep, &json!({}), &json!({}), &json!({}), Vec::new(), 0, None, &budget(Arc::new(AtomicBool::new(false)))).is_err());
+    assert!(ir(&deep, &budget(Arc::new(AtomicBool::new(false)))).is_err());
     covered.push("records");
     covered.sort_unstable();
     covered.dedup();

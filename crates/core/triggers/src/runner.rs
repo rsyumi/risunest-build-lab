@@ -261,7 +261,6 @@ where P: ScopedTextProcessor, C: TokenCounter, E: PatternEngine, R: Rng, I: Mess
         self.buffered_output = true;
         self.keep_failed_variables = keep_failed_variables;
         self.stop_sending = false;
-        self.send_ai_prompt = false;
         self
     }
 
@@ -510,7 +509,7 @@ fn admission(input: &TriggerInput, request: &TriggerRequest, dependencies: Depen
                 Condition::Compare { left: Left::Var(_), .. } | Condition::Exists { .. })));
         if mode != "output" || dynamic_condition || reaches(|op| !matches!(op,
             Op::Noop | Op::SetVar { .. } | Op::Lua { .. } | Op::If { .. } | Op::Else { .. } |
-            Op::EndIndent { .. } | Op::StopTrigger | Op::ModifyChat { .. } | Op::LastMessage { .. } |
+            Op::EndIndent { .. } | Op::StopTrigger | Op::SendAiPrompt | Op::ModifyChat { .. } | Op::LastMessage { .. } |
             Op::MessageAt { .. } | Op::MessageCount { .. } | Op::LastByRole { .. } | Op::FirstMessage { .. } |
             Op::GetNote { .. } | Op::Concat { .. } | Op::LegacyExtract { .. })) {
             return Err(unsupported("trigger-buffered-output"));
@@ -559,7 +558,7 @@ pub fn admit(input: &TriggerInput, request: &TriggerRequest, dependencies: Depen
 /// Screens the output program before the buffered Send owner issues any request.
 pub fn admit_buffered_output(input: &TriggerInput, request: &TriggerRequest, patterns: &mut impl PatternEngine, lua: bool, budget: &Budget)
     -> Result<(), StageError> {
-    let dependencies = Dependencies { lua, stop_sending: false, send_ai_prompt: false, ..Dependencies::default() };
+    let dependencies = Dependencies { lua, stop_sending: false, ..Dependencies::default() };
     let Some(admitted) = admission(input, request, dependencies, true, budget)? else { return Ok(()) };
     for body in admitted.program.triggers.iter().filter_map(|trigger| trigger.body.as_ref()) {
         for effect in &body.effects {
@@ -581,6 +580,29 @@ pub fn admit_buffered_output(input: &TriggerInput, request: &TriggerRequest, pat
 /// admission gives from the request and the stored triggers alone.
 pub fn reaches_counts(input: &TriggerInput, request: &TriggerRequest, budget: &Budget) -> Result<bool, StageError> {
     Ok(compile(input, request, budget)?.is_some_and(|compiled| reachable(&compiled.program, counts)))
+}
+
+/// Lua names the host screens before running a trigger. Only a leading effect supplies an edit listener.
+pub enum LuaSource {
+    Script { code: Text, low_level: bool, first: bool },
+    Manual(Text),
+}
+
+/// Visit reachable scripts in card and module order, including named calls into their global environment.
+pub fn lua_sources(input: &TriggerInput, request: &TriggerRequest, budget: &Budget) -> Result<Vec<LuaSource>, StageError> {
+    let Some(compiled) = compile(input, request, budget)? else { return Ok(Vec::new()) };
+    let mut sources = Vec::new();
+    for trigger in compiled.program.triggers {
+        let Some(body) = trigger.body else { continue };
+        for (index, effect) in body.effects.into_iter().enumerate() {
+            match effect.op {
+                Op::Lua { code } => sources.push(LuaSource::Script { code, low_level: trigger.low_level, first: index == 0 }),
+                Op::RunTrigger { entry, .. } => sources.push(LuaSource::Manual(entry)),
+                _ => {}
+            }
+        }
+    }
+    Ok(sources)
 }
 
 /// The record fields a run of `request` can write, as its [`Effect::CharacterValue`] names them and `personaPrompt` for

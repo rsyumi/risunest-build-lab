@@ -30,7 +30,7 @@ const base = {
 const cases = []
 function add(id, spec) {
     const entry = { id, mode: spec.mode ?? 'start' }
-    for (const key of ['manualName', 'triggerId', 'previousTriggerId', 'root', 'chat', 'random', 'native', 'admitted', 'earlier', 'earlierEdits', 'llm', 'historyStart', 'dialog', 'images']) {
+    for (const key of ['manualName', 'triggerId', 'previousTriggerId', 'root', 'chat', 'random', 'native', 'admitted', 'earlier', 'earlierEdits', 'llm', 'historyStart', 'dialog', 'images', 'bufferedOutput']) {
         if (spec[key] !== undefined) entry[key] = spec[key]
     }
     // Case variables add to the base ones, so the shallow chat override keeps them; any other value replaces them.
@@ -1257,13 +1257,22 @@ addLua('lua-module-stop', {
         lua("function onStart(id)\n  setChatVar(id, 'fromLua', getChatVar(id, 'fromModule'))\n  stopChat(id)\nend")])], low)], enabledModules: ['m1'] },
 }, [{ ops: [['get', 'fromModule'], ['set', 'fromLua', '1'], ['stopChat']] }])
 
+for (const [version, effect] of [['v1', v1('sendAIprompt', {})], ['v2', e('v2SendAIprompt')]]) {
+    for (const lowLevelAccess of [true, false]) {
+        add(`output-resend-${version}-${lowLevelAccess ? 'allowed' : 'denied'}`, {
+            mode: 'output', bufferedOutput: true, character: { lowLevelAccess },
+            triggers: [T('o', 'output', [effect, set('after', '1')])],
+        })
+    }
+}
+
 const file = { schema: 1, base, cases }
 const casesPath = fileURLToPath(new URL('../../tests/fixtures/rust-core/triggers/run.cases.json', import.meta.url))
 writeFileSync(casesPath, `${JSON.stringify(file, null, 1)}\n`)
 console.log(`${cases.length} cases`)
 
 // The route contract (route-declines.cases.json): triggers TS runs that an owner declines when it answers no model
-// request or does not act on `stopSending` or `sendAIprompt`. The native Send route now acts on `stopSending`, so those
+// request or does not act on `stopSending` or `sendAIprompt`. The native Send route now acts on both flags, so those
 // cases pin the decline the crate offers such an owner.
 // No TS runs for these. `route` turns the owner's switches off (`llm`, `stopSending`, `sendAiPrompt`); with them on,
 // every case runs to the end. A case without `native` stays admitted with its switch off. `admitted` marks a decline the

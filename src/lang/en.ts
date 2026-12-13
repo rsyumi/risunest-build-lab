@@ -2300,6 +2300,8 @@ export const languageEnglish = {
         backgroundDataFailed: 'Some changes to the data could not be completed.',
         scriptTimeout: 'A Lua script took too long and was stopped.',
         luaRequestError: 'An error occurred while running the Lua editRequest listener.',
+        luaInputTriggerError: 'An error occurred while running the Lua onInput trigger.',
+        luaInputError: 'An error occurred while running the Lua editInput listener.',
         luaOutputError: 'An error occurred while running the Lua editOutput listener.',
         luaOutputTriggerError: 'An error occurred while running the Lua onOutput trigger.',
         nativeGeneration: {

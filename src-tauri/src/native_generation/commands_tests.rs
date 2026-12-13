@@ -969,23 +969,29 @@ async fn automatic_continue_uses_the_semantic_result_and_advertises_only_a_commi
         risunest_tokenizer::tiktoken::Encoding::Cl100kBase, semantic).unwrap();
     let server = serve("200 OK", &reply(json!(semantic)), true).await;
     let harness = setup_character(&server.origin, json!({"autoContinueMinTokens":count + 1}), None, json!({
-        "triggerscript":[{"type":"output","conditions":[],"effect":[{
-            "type":"v2ModifyChat","index":"3","indexType":"value","value":displayed,"valueType":"value","indent":0
-        }]}]
+        "lowLevelAccess":true,
+        "triggerscript":[{"type":"output","conditions":[],"effect":[
+            {"type":"v2ModifyChat","index":"3","indexType":"value","value":displayed,"valueType":"value","indent":0},
+            {"type":"v2SendAIprompt","indent":0}
+        ]}]
     }));
     let before = harness.messages();
     assert_eq!(before.len(), 3);
     let ticket = harness.reserve().await;
     harness.execute(&ticket).await;
     server.requested(1).await;
-    assert!(harness.issued(&ticket).await.follow_up.is_none());
+    let issued = harness.issued(&ticket).await;
+    assert!(issued.follow_up.is_none() && !issued.resend_chat);
     assert_eq!(harness.messages(), before);
     server.release();
     let settled = harness.settled(&ticket).await;
     assert_eq!(settled.phase, Phase::Completed);
     assert_eq!(settled.output, RouteOutput::Committed);
     assert_eq!(harness.messages().last().unwrap()["data"], displayed);
-    assert_eq!(serde_json::to_value(&settled).unwrap()["followUp"],
+    // The page rechecks Auto Continue first and may still need the trigger's resend if the setting changed.
+    let status = serde_json::to_value(&settled).unwrap();
+    assert_eq!(status["resendChat"], true);
+    assert_eq!(status["followUp"],
         json!({"kind":"continue","usedContinueTokens":count,"unfinished":false}));
     assert_eq!(harness.execute(&ticket).await.follow_up, settled.follow_up);
     assert_eq!(server.requests(), 1);
@@ -993,6 +999,7 @@ async fn automatic_continue_uses_the_semantic_result_and_advertises_only_a_commi
 
 fn failing_output_trigger() -> Value {
     json!([{"type":"output","conditions":[],"effect":[
+        {"type":"v2SendAIprompt","indent":0},
         {"type":"v2GetLastMessage","outputVar":"triggerSaw","indent":0},
         {"type":"v2ModifyChat","index":"{{lastmessageid}}","indexType":"value","value":"Tentative trigger edit.","valueType":"value","indent":0},
         {"type":"extractRegex","value":"{{getvar::triggerSaw}}","regex":"^matches only$","flags":"","result":"$0","inputVar":"neverWritten"}
@@ -1001,27 +1008,55 @@ fn failing_output_trigger() -> Value {
 
 async fn reserve_multiple_choices(server: &loopback::Server, streamed: bool, trigger: bool, plugin: bool) -> (Harness, Ticket) {
     let mut card = fixture();
-    card["root"]["openAIKey"] = json!("synthetic-multiple-choices-key");
-    card["root"]["useStreaming"] = json!(streamed);
-    card["root"]["removeIncompleteResponse"] = json!(streamed);
-    card["root"]["genTime"] = json!(2);
     card["root"]["ttsAutoSpeech"] = json!(!trigger);
-    card["preset"]["aiModel"] = json!("gpt-5.5");
-    card["conversation"]["message"] = card["messages"].clone();
-    card["character"]["chats"] = json!([card["conversation"]]);
     card["character"]["customscript"] = json!([{"type":"editoutput","in":"choice","out":"pick","flag":"g","ableFlag":true}]);
     if trigger {
         card["character"]["lowLevelAccess"] = json!(true);
         card["character"]["triggerscript"] = failing_output_trigger();
     }
+    reserve_choices_for_card(server, streamed, plugin, card).await
+}
+
+async fn reserve_choices_for_card(server: &loopback::Server, streamed: bool, plugin: bool, mut card: Value) -> (Harness, Ticket) {
+    card["root"]["openAIKey"] = json!("synthetic-multiple-choices-key");
+    card["root"]["useStreaming"] = json!(streamed);
+    card["root"]["removeIncompleteResponse"] = json!(streamed);
+    card["root"]["genTime"] = json!(2);
+    card["preset"]["aiModel"] = json!("gpt-5.5");
+    card["conversation"]["message"] = card["messages"].clone();
+    card["character"]["chats"] = json!([card["conversation"]]);
     let harness = setup_database(card["root"].take(), card["preset"].take(), card["character"].take());
     harness.app.manage(commands::OpenAiTestUrl(format!("{}/v1/chat/completions", server.origin)));
     let host = json!({"timeZone":{"transitions":[[0,0]],"end":8_640_000_000_000_000_i64},"regexExcluded":false,
         "plugins":{"settled":true,"editProcess":0,"editOutput":u32::from(plugin),"replacerBeforeRequest":0,
             "replacerAfterRequest":0,"chatOutput":0,"bodyIntercepters":0}});
     let reservation = harness.reservation_with_host(host).await;
-    let Reservation::Ticket { ticket, .. } = reservation else { panic!("{streamed} {trigger} {plugin}: {reservation:?}") };
+    let Reservation::Ticket { ticket, .. } = reservation else { panic!("{streamed} {plugin}: {reservation:?}") };
     (harness, ticket)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn empty_choices_commit_output_trigger_resend_without_a_reply() {
+    for messages in [json!([{"role":"user","chatId":"prior","data":"Question."}]), json!([])] {
+        let server = serve("200 OK", r#"{"choices":[]}"#, false).await;
+        let mut card = fixture();
+        card["messages"] = messages.clone();
+        card["root"]["ttsAutoSpeech"] = json!(true);
+        card["character"]["lowLevelAccess"] = json!(true);
+        card["character"]["triggerscript"] = json!([{"type":"output","conditions":[],"effect":[
+            {"type":"setvar","operator":"=","var":"seen","value":"yes"},
+            {"type":"sendAIprompt"}
+        ]}]);
+        let (harness, ticket) = reserve_choices_for_card(&server, false, false, card).await;
+        harness.execute(&ticket).await;
+        let status = harness.settled(&ticket).await;
+        assert_eq!((status.phase.clone(), status.output), (Phase::Completed, RouteOutput::EmptyChoices), "{status:?}");
+        assert!(status.speech.is_empty());
+        let stored = harness.conversation();
+        assert_eq!(stored["message"], messages);
+        assert_eq!(stored["scriptstate"]["$seen"], "yes");
+        assert!(status.resend_chat);
+    }
 }
 
 async fn buffered_choices() -> loopback::Server {
@@ -1159,6 +1194,7 @@ async fn auto_speech_reports_the_text_typescript_speaks_with_the_committed_reply
     let settled = harness.settled(&ticket).await;
     let failure = settled.failure.as_ref().map(|failure| (failure.category.as_str(), failure.field.as_deref()));
     assert_eq!((settled.phase.clone(), settled.output, failure), (Phase::Failed, RouteOutput::Committed, Some(("invalid", Some("trigger-extract-null")))));
+    assert!(!settled.resend_chat);
     assert_eq!(harness.messages().last().unwrap()["data"], "Scripted reply.");
     assert_eq!(serde_json::to_value(&settled).unwrap()["speech"], json!([{"text":"Scripted reply.","streamed":false}]));
 }
@@ -2163,13 +2199,17 @@ async fn preparation_failure_is_terminal_without_dispatch_or_output() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn retained_terminal_ticket_is_readable_without_the_host_registry() {
     let server = serve("200 OK", &reply(json!("Persisted terminal reply.")), false).await;
-    let harness = setup(&server.origin, json!({}), None);
+    let harness = setup_character(&server.origin, json!({}), None, json!({
+        "lowLevelAccess":true,
+        "triggerscript":[{"type":"output","conditions":[],"effect":[{"type":"sendAIprompt"}]}]
+    }));
     let ticket = harness.reserve().await;
     harness.execute(&ticket).await;
     let completed = harness.settled(&ticket).await;
     bounded(async { while !commands::finished(&ticket) { tokio::task::yield_now().await; } }).await;
     commands::forget_host(&ticket);
     let status = harness.status(&ticket).await;
+    assert!(status.resend_chat && status.follow_up.is_none());
     assert_eq!((status.character_id.as_str(), status.conversation_id.as_str(), status.phase),
         ("character", "conversation", Phase::Completed));
     let proof = commands::proof(harness.handle(), ticket.clone(), None).await.unwrap();
@@ -2449,7 +2489,7 @@ async fn terminal_proof_names_the_reply_units_without_a_pre_dispatch_variable_re
             max_context: 200.into(), stage3: 0, stage4_started: None, prompt_info: None, tool_calls: Vec::new() };
         store.generation_output_commit(&owner, &reply, &plan, &info)?;
         store.generation_settle_owned(&owner, TerminalDecision::Normal { sequence: 1,
-            output_hash: risunest_sync_wire::hash(reply.text.as_bytes()), follow_up: None })?;
+            output_hash: risunest_sync_wire::hash(reply.text.as_bytes()), follow_up: None, resend_chat: false })?;
         store.revision()
     }).unwrap();
     let terminal = commands::proof(harness.handle(), ticket, None).await.unwrap();

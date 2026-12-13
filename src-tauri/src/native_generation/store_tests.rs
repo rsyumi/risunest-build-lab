@@ -2552,7 +2552,7 @@ fn automatic_continue_replaces_the_tracked_reroll_candidate_through_stop_and_los
     for (used_continue_tokens, replaced) in [(4, "Initial. More."), (7, "Initial. More. Last.")] {
         let follow_up = FollowUp::Continue { used_continue_tokens, unfinished: false };
         let settled = store.generation_settle_owned(&owner, TerminalDecision::Normal {
-            sequence: 1, output_hash: text_hash(text), follow_up: Some(follow_up),
+            sequence: 1, output_hash: text_hash(text), follow_up: Some(follow_up), resend_chat: false,
         }).unwrap();
         assert_eq!((settled.phase, settled.follow_up), (Phase::Completed, Some(follow_up)));
         let parent = owner.ticket.clone();
@@ -2669,7 +2669,7 @@ fn empty_choices_recover_a_noop_receipt_without_claiming_an_empty_message() {
     assert_eq!(recovered, committed);
     assert_eq!(commit(&mut store), committed);
     assert_error(store.generation_checkpoint(&owner, &checkpoint(1, "")), "checkpoint-integrity");
-    let normal = TerminalDecision::Normal { sequence: 1, output_hash: empty_choices_hash(), follow_up: None };
+    let normal = TerminalDecision::Normal { sequence: 1, output_hash: empty_choices_hash(), follow_up: None, resend_chat: false };
     assert_eq!(store.generation_settle_owned(&owner, normal).unwrap().phase, Phase::Completed);
     drop(store);
     let reopened = PersistentStore::open(directory.path()).unwrap();
@@ -3101,7 +3101,7 @@ fn text_hash(text: &str) -> String {
 }
 
 fn normal(sequence: u64, text: &str) -> TerminalDecision {
-    TerminalDecision::Normal { sequence, output_hash: text_hash(text), follow_up: None }
+    TerminalDecision::Normal { sequence, output_hash: text_hash(text), follow_up: None, resend_chat: false }
 }
 
 fn failure() -> TerminalDecision {

@@ -8,6 +8,7 @@ vi.mock('../../platform', async () => (await import('../../platform.testSupport'
 vi.mock('@tauri-apps/api/core', async original => ({
     ...await original<typeof import('@tauri-apps/api/core')>(), ...(await import('../../globalApi.testSupport')).tauriCoreModule(),
 }))
+vi.mock('localforage', async () => (await import('../../plugins/localforage.testSupport')).localforageModule(new Map()))
 // There is no mounted app to run the startup effects.
 vi.mock('svelte/internal/client', async original => ({
     ...await original<typeof import('svelte/internal/client')>(), effect_root: () => () => {},
@@ -21,6 +22,7 @@ import { loadDeviceSettings, updateNativeOllamaGeneration } from '../../storage/
 import { selectedCharID } from '../../stores.svelte'
 import { executePluginV3, loadV3Plugins } from '../../plugins/apiV3/v3.svelte'
 import { configurePluginStartup, pluginStartupState } from '../../plugins/pluginStartupGate'
+import { clearLLMCache, getLLMCache, importLLMCacheFromJSON, runTranslator, setLLMCache, translate, translateHTML, type TranslateHTMLContext } from '../../translator/translator'
 import { stableDiff } from '../stableDiff'
 import { requestChatData } from './request'
 
@@ -200,6 +202,158 @@ it('uses the selected revision and host for an image prompt before native image 
         options: { temperature: 0.2, maxTokens: 300, bias: {}, useStreaming: false, noMultiGen: true, hasTools: false, hasSchema: false, hasCurrentChar: true, banCharacterset: [] },
         host: expect.objectContaining({ httpErrorPrefix: language.errors.httpError, plugins: expect.objectContaining({ replacerBeforeRequest: 0 }) }),
     })
+})
+
+it('translates a captured HTML row once and replaces the original cache entry on regeneration', async () => {
+    const row = '<p>rain</p><risu-style>6162</risu-style>'
+    const masked = '<p>rain</p><style-data style-index="0"></style-data>'
+    const character = { translatorNote: 'keep names' }
+    const database = {
+        characters: [character], translatorType: 'llm', translator: 'ko', translatorInputLanguage: 'en',
+        translatorPresetId: 0, translatorPresets: [{
+            name: 'captured', maxResponse: 741,
+            prompt: '<|im_start|>system\n{{slot::from}} to {{slot}}: {{slot::tnote}}<|im_end|><|im_start|>user\n{{slot::content}}<|im_end|>',
+        }],
+    }
+    const context = {
+        scriptContext: { parserContext: { database, selectedCharID: 0, character } },
+    } as unknown as TranslateHTMLContext
+    const requests: Record<string, any>[] = []
+    bridge(request => {
+        requests.push(request)
+        return { type: 'success', result: masked.replace('rain', requests.length === 1 ? '비' : '빗줄기') }
+    })
+    const render = (regenerate = false) => translateHTML(row, false, '', 0, regenerate, context)
+    const first = '<p>비</p><risu-style>6162</risu-style>'
+    await expect(Promise.all([render(), render()])).resolves.toEqual([first, first])
+    await expect(getLLMCache(row)).resolves.toBe(first)
+    await expect(render()).resolves.toBe(first)
+    expect(requests).toMatchObject([{
+        mode: 'translate', expectedRevision: 42, effectivePresetId: 'preset',
+        messages: [{ role: 'system', content: 'en to ko: keep names' }, { role: 'user', content: masked }],
+        options: { maxTokens: 741, useStreaming: false, noMultiGen: true, hasCurrentChar: false },
+    }])
+    const regenerated = '<p>빗줄기</p><risu-style>6162</risu-style>'
+    await expect(render(true)).resolves.toBe(regenerated)
+    await expect(getLLMCache(row)).resolves.toBe(regenerated)
+    await expect(getLLMCache(masked)).resolves.toBeNull()
+})
+
+function delayedTranslation(row: string) {
+    const db = getDatabase()
+    db.translatorType = 'llm'
+    db.translatorPresets = [{ name: 'plain', prompt: 'Translate to {{slot}}', maxResponse: 251 }]
+    db.translatorPresetId = 0
+    const requests: { id: string, reply: (result: string) => void }[] = []
+    const cancelled: string[] = []
+    bridge(request => new Promise(resolve => {
+        requests.push({ id: request.requestId, reply: result => resolve({ ...success, result }) })
+    }), id => cancelled.push(id))
+    const render = (regenerate = false, signal?: AbortSignal) => translateHTML(row, false, '', 0, regenerate, undefined, signal)
+    return { render, requests, cancelled }
+}
+
+it.each(['first', 'last'])('uses the latest regeneration for every render when the original replies %s', async order => {
+    const row = '<p>evening ' + order + '</p>'
+    const { render, requests } = delayedTranslation(row)
+    const original = render()
+    await vi.waitFor(() => expect(requests).toHaveLength(1))
+    const regenerated = render(true)
+    if (order === 'first') requests[0].reply('obsolete')
+    await vi.waitFor(() => expect(requests).toHaveLength(2))
+    const rerender = render()
+    requests[1].reply('new translation')
+    await expect(regenerated).resolves.toBe('new translation')
+    if (order === 'last') requests[0].reply('obsolete')
+    expect(requests).toHaveLength(2)
+    await expect(Promise.all([original, rerender])).resolves.toEqual(['new translation', 'new translation'])
+    await expect(getLLMCache(row)).resolves.toBe('new translation')
+})
+
+it('keeps an explicit regeneration for the next render after its row unmounts', async () => {
+    const row = '<p>morning</p>'
+    await setLLMCache(row, 'previous')
+    const { render, requests, cancelled } = delayedTranslation(row)
+    const controller = new AbortController()
+    const original = render(true, controller.signal)
+    await vi.waitFor(() => expect(requests).toHaveLength(1))
+    controller.abort(new Error('row removed'))
+    await expect(original).rejects.toBe(controller.signal.reason)
+    const rerender = render()
+    requests[0].reply('updated')
+    await expect(rerender).resolves.toBe('updated')
+    expect(cancelled).toEqual([])
+    expect(requests).toHaveLength(1)
+    await expect(getLLMCache(row)).resolves.toBe('updated')
+})
+
+it.each(['edit', 'import', 'clear'])('respects a cache %s during regeneration despite a late reply', async action => {
+    const key = '<p>' + action + '</p><img data-risu-inlay-id="a">'
+    const row = key.replace('<img ', '<img data-risu-inlay-slot="2" ')
+    await setLLMCache(key, 'previous')
+    const { render, requests } = delayedTranslation(row)
+    const pending = render(true)
+    await vi.waitFor(() => expect(requests).toHaveLength(1))
+    if (action === 'edit') await setLLMCache(key, 'manual')
+    if (action === 'import') await importLLMCacheFromJSON({ [key]: 'manual' })
+    if (action === 'clear') await clearLLMCache()
+    requests[0].reply('obsolete')
+    await expect(pending).resolves.toBe(action === 'clear' ? row : 'manual')
+    await expect(getLLMCache(row)).resolves.toBe(action === 'clear' ? null : 'manual')
+})
+
+it('retries a cleared composer translation and uses an imported correction in the same session', async () => {
+    const draft = '맑은 하늘'
+    const { requests } = delayedTranslation(draft)
+    getDatabase().translator = 'ko'
+    const compose = () => translate(draft, true, undefined, 'throw')
+    const interrupted = compose()
+    await vi.waitFor(() => expect(requests).toHaveLength(1))
+    await clearLLMCache()
+    requests[0].reply('obsolete')
+    await expect(interrupted).resolves.toBe(draft)
+
+    bridge(() => ({ ...success, result: 'clear skies' }))
+    await expect(compose()).resolves.toBe('clear skies')
+    await expect(translate('clear skies', false)).resolves.toBe(draft)
+    await importLLMCacheFromJSON({ [draft]: 'clear sky' })
+    await expect(compose()).resolves.toBe('clear sky')
+})
+
+it.each([true, false])('cancels abandoned translations only without another reader (shared: %s)', async shared => {
+    const row = '<p>sunset ' + shared + '</p>'
+    const { render, requests, cancelled } = delayedTranslation(row)
+    const controller = new AbortController()
+    const original = render(false, controller.signal)
+    await vi.waitFor(() => expect(requests).toHaveLength(1))
+    const other = shared ? render() : undefined
+    controller.abort(new Error('row removed'))
+    requests[0].reply('sunset translation')
+    await expect(original).rejects.toBe(controller.signal.reason)
+    expect(cancelled).toEqual(shared ? [] : [requests[0].id])
+    if (other) await expect(other).resolves.toBe('sunset translation')
+    expect(requests).toHaveLength(1)
+    await expect(getLLMCache(row)).resolves.toBe(shared ? 'sunset translation' : null)
+})
+
+it('reports a native translation failure without replay and retries with the explicit note on the next request', async () => {
+    const db = getDatabase()
+    db.translatorType = 'llm'
+    db.translatorPresets = [{ name: 'plain', prompt: '{{slot::from}} to {{slot}}: {{slot::tnote}}', maxResponse: 251 }]
+    db.translatorPresetId = 0
+    db.characters[0].translatorNote = 'card note'
+    const draft = 'clouds over the hills'
+    const translate = () => runTranslator(draft, true, 'en', 'ja', { translatorNote: 'previous context' }, undefined, 'throw')
+    bridge(() => ({ type: 'fail', result: 'unavailable' }))
+    await expect(translate()).rejects.toThrow('ERR::unavailable')
+    await expect(getLLMCache(draft)).resolves.toBeNull()
+    let sent
+    bridge(request => {
+        sent = request.messages
+        return { type: 'success', result: '丘の上の雲' }
+    })
+    await expect(translate()).resolves.toBe('丘の上の雲')
+    expect(sent).toEqual([{ role: 'system', content: 'en to ja: previous context' }, { role: 'user', content: draft }])
 })
 
 it.each([

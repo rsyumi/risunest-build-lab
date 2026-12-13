@@ -966,6 +966,7 @@ struct CheckpointSink {
     max_output_bytes: usize,
     state: OfferState,
     follow_up: Option<FollowUp>,
+    resend_chat: bool,
     refusal: Option<Diagnostic>,
     after_request: bool,
     host_port: Option<Arc<HostPort>>,
@@ -1301,6 +1302,7 @@ impl OutputSink for CheckpointSink {
         };
         if storage.igp { self.igp = Some(igp); }
         self.follow_up = storage.follow_up;
+        self.resend_chat = storage.resend_chat;
         self.emotions = storage.emotions;
         self.failure_message = storage.message;
         if self.stream.is_some() && self.cancel.is_cancelled() {
@@ -1722,7 +1724,7 @@ async fn drive(ready: ReadyOllama, access: Arc<dyn OwnerStore>, limits: OwnerLim
     let stream = live_output.map(|output| begin_stream(output, true));
     let mut sink = CheckpointSink { access: Arc::clone(&access), owner: owner.clone(), budget,
         cancel: lifecycle.cancel.clone(), response: Some(Arc::new(response)), igp: None, stream, max_output_bytes: limits.transport.max_output_bytes,
-        state: OfferState::Idle, follow_up: None, refusal: None, after_request,
+        state: OfferState::Idle, follow_up: None, resend_chat: false, refusal: None, after_request,
         host_port: host_port.clone(), transport: limits.transport, info, dispatched,
         emotions: Vec::new(), failure_message: None, tool_calls: tool_session.as_ref().map(|_| records.clone()) };
     let outcome = match config {
@@ -1890,7 +1892,9 @@ async fn drive(ready: ReadyOllama, access: Arc<dyn OwnerStore>, limits: OwnerLim
                 Some(failure) => fail(Diagnostic { failure, message: sink.failure_message.take(), prefix: None }),
                 None if interrupted => cancelled,
                 None => match &outcome.settlement {
-                    Settlement::Normal | Settlement::Failed(Failure::DeliveryUnknown) => TerminalDecision::Normal { sequence, output_hash, follow_up: sink.follow_up },
+                    Settlement::Normal | Settlement::Failed(Failure::DeliveryUnknown) => TerminalDecision::Normal {
+                        sequence, output_hash, follow_up: sink.follow_up, resend_chat: sink.resend_chat,
+                    },
                     settlement => fail(transport_failed(settlement)),
                 },
             }
@@ -1900,7 +1904,7 @@ async fn drive(ready: ReadyOllama, access: Arc<dyn OwnerStore>, limits: OwnerLim
             let committed = match failure {
                 Some(failure) => TerminalDecision::Failed { failure },
                 None if interrupted => cancelled.clone(),
-                None => TerminalDecision::Normal { sequence, output_hash: output_hash.clone(), follow_up: sink.follow_up },
+                None => TerminalDecision::Normal { sequence, output_hash: output_hash.clone(), follow_up: sink.follow_up, resend_chat: sink.resend_chat },
             };
             let uncommitted = if interrupted { cancelled } else { fail(transport_failure(&Failure::DeliveryUnknown)) };
             lifecycle.defer(Pending::Offer { sequence, output_hash, committed, uncommitted, stream });

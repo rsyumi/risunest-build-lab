@@ -1,6 +1,7 @@
 <script lang="ts">
     import { getFileImageSource } from 'src/ts/globalApi.svelte'
     import isEqual from "lodash/isEqual"
+    import escapeHtml from "lodash/escape"
     import { DBState, selIdState } from 'src/ts/stores.svelte'
     import { sleep } from "src/ts/util"
     import { alertError } from "../../ts/alert"
@@ -107,6 +108,7 @@
         disposed: boolean
         generation: number
         requestedRevision: number
+        regenerate: boolean
         preservePendingContent: boolean
         settledNotified: boolean
         errorNotified: boolean
@@ -286,10 +288,21 @@
         }
     }
 
+    // Acknowledge the button once. Clearing its binding must not start a second parse.
+    let retranslationRevision = $state(0)
+    let consumedRetranslation = 0
+    $effect(() => {
+        if (retranslate) {
+            retranslate = false
+            if (activeParseJob?.regenerate && !activeParseJob.settledNotified && !activeParseJob.errorNotified) return
+            retranslationRevision += 1
+        }
+    })
+
     let shouldRenderRawStreaming = $derived(
         !captureContext &&
             renderRawStreaming &&
-            (deferStreamingDisplay || (!translated && !retranslate)),
+            (deferStreamingDisplay || !translated),
     )
     let displayedPreview = $derived<PendingPreview | null>(
         currentThoughtPreview || shouldRenderRawStreaming
@@ -310,7 +323,6 @@
         // Svelte tracks this derived parse job only until its first await. Keep these
         // reads aligned with the synchronous live ParseMarkdown prefix when it changes.
         void translated
-        void retranslate
         void firstMessage
         void role
         void name
@@ -403,12 +415,11 @@
                 displayRequestOrder: job.displayRequestOrder,
             })
         }
-        // track 'translated' and 'retranslate' state
+        // Track the translation view even when reading its cache yields.
         translated;
-        retranslate;
         let lastParsedQueue = ''
         let mode = 'notrim' as const
-        let translationAttempted = false
+        let translationPhase: 'none' | 'preparing' | 'started' = 'none'
         try {
             if((!isEqual(lastCharArg, charArg)) || (chatID !== lastChatId)){
                 lastParsedQueue = ''
@@ -449,8 +460,8 @@
                     console.error(error)
                 }
             }
-            if(retranslate || translated){
-                translationAttempted = true
+            if(translated){
+                translationPhase = 'preparing'
                 // Translation runs its own script pass, which this record does not follow.
                 job.reads?.markUntracked()
                 const settings = captureContext?.settings ?? DBState.db
@@ -468,25 +479,27 @@
                 
                 if(settings.translatorType === 'llm' && settings.translateBeforeHTMLFormatting){
                     await sleep(100)
+                    translationPhase = 'started'
                     translating = true
                     noteGenerationTranslation(job)
-                    data = await translateHTML(
+                    const translated = await translateHTML(
                         data,
                         false,
                         translationCharacter,
                         chatID,
-                        retranslate,
+                        job.regenerate,
                         parserTranslationContext(),
                         job.controller.signal,
                     )
                     translating = false
-                    const marked = await parseForRender(data, mode)
+                    const marked = await parseForRender(translated, mode)
                     lastParsedQueue = marked
                     lastCharArg = charArg
                     transResult = marked
                 }
                 else if(!settings.legacyTranslation){
                     const marked = await parseForRender(data, 'pretranslate')
+                    translationPhase = 'started'
                     translating = true
                     noteGenerationTranslation(job)
                     const translated = await postTranslationParse(await translateHTML(
@@ -494,7 +507,7 @@
                         false,
                         translationCharacter,
                         chatID,
-                        retranslate,
+                        job.regenerate,
                         parserTranslationContext(),
                         job.controller.signal,
                     ), captureMarkdownSettings())
@@ -505,6 +518,7 @@
                 }
                 else{
                     const marked = await parseForRender(data, mode)
+                    translationPhase = 'started'
                     translating = true
                     noteGenerationTranslation(job)
                     const translated = await translateHTML(
@@ -512,7 +526,7 @@
                         false,
                         translationCharacter,
                         chatID,
-                        retranslate,
+                        job.regenerate,
                         parserTranslationContext(),
                         job.controller.signal,
                     )
@@ -521,10 +535,6 @@
                     lastCharArg = charArg
                     transResult = translated
                 }
-
-                setTimeout(() => {
-                    retranslate = false
-                }, 10);
 
                 return transResult
             }
@@ -536,17 +546,21 @@
             }   
         } catch (error) {
             if (job.controller.signal.aborted) throw error
-            if (translationAttempted && !captureContext) {
+            // Retrying after translation started could send the same paid request again.
+            if (captureContext && translationPhase === 'started') throw error
+            if (translationPhase !== 'none' && !captureContext) {
                 translating = false
                 // A failed translation leaves the message as it renders untranslated.
                 job.deferredInlays.clear()
                 job.deferredInlays = new DeferredInlayMarkerRegistry()
                 const marked = await parseForRender(data, mode).catch(() => null)
-                if (marked !== null) {
+                job.controller.signal.throwIfAborted()
+                if (marked !== null || translationPhase === 'started') {
+                    if (marked === null) job.deferredInlays.clear()
                     alertParseError(error)
-                    lastParsedQueue = marked
+                    lastParsedQueue = marked ?? escapeHtml(data)
                     lastCharArg = charArg
-                    return marked
+                    return lastParsedQueue
                 }
             }
             //retry
@@ -686,6 +700,7 @@
             disposed: false,
             generation: ++parseGeneration,
             requestedRevision,
+            regenerate: retranslationRevision !== consumedRetranslation,
             preservePendingContent: lastRenderedRevision !== null,
             settledNotified: false,
             errorNotified: false,
@@ -707,6 +722,7 @@
                 end()
             }
         }
+        consumedRetranslation = retranslationRevision
         job.promise = markParsing(msgDisplay, character, idx, job)
         return job
     }

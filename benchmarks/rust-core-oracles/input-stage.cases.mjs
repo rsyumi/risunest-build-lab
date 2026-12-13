@@ -64,6 +64,8 @@ const afterTrigger = {
 // `plugins` are registered before the submit, `latePlugins` once the stage has started.
 const handler = (name, effect) => ({ name, ...effect })
 
+const lua = code => trigger('start', [{ type: 'triggerlua', code }])
+const listener = body => `listenEdit('editInput', function(id, text, meta) ${body} end)`
 const cases = [
     { id: 'plain', text: 'Hello there.' },
     { id: 'names', text: '{{char}} meets {{user}} and <user>.' },
@@ -138,6 +140,52 @@ const cases = [
     { id: 'plugin-after-trigger', ...afterTrigger },
     { id: 'plugin-after-trigger-window', ...afterTrigger, preset: { maxContext: 100 }, window: { multiplier: 1 } },
     { id: 'plugin-after-trigger-throws', ...afterTrigger, plugins: [handler('thrower', { throws: 'Synthetic handler failure.' })] },
+    // The declarative trigger, onInput and the listener share one sequence of writes.
+    { id: 'lua-writes', text: 'Hello', character: { triggerscript: [
+        trigger('input', [setvar('a', 'start'), { type: 'modifychat', index: '1', value: 'edited' }]),
+        lua(`function onInput(id)
+    setChatVar(id, 'a', getChatVar(id, 'a') .. ':input')
+    setDescription(id, getChatData(id, 1) .. ':input')
+    return false
+end
+${listener(`setChatVar(id, 'b', getChatVar(id, 'a') .. ':edit')
+    setChat(id, 0, getDescription(id))
+    upsertLocalLoreBook(id, 'topic', 'listener', { key = 'topic' })
+    return text .. ':' .. getChatVar(id, 'b') .. ':' .. getDescription(id)`)}`),
+    ] } },
+    { id: 'lua-text-only', text: 'Hello', character: { triggerscript: [
+        lua(listener("return text .. ':' .. meta.index")),
+    ] } },
+    { id: 'lua-empty', text: 'Hello', character: { triggerscript: [lua(listener("return ''"))] } },
+    { id: 'lua-nil', text: 'Keep', character: { triggerscript: [lua(listener('return nil'))] } },
+    { id: 'lua-chain', text: 'Hello', character: { triggerscript: [
+        lua(`${listener("return text .. ':first'")}\n${listener("return text .. ':second'")}`),
+        lua(listener('return nil')),
+        lua(listener("return text .. ':last'")),
+    ] } },
+    { id: 'lua-false', text: 'Hello', character: { triggerscript: [
+        lua(`${listener('return false')}\n${listener("return type(text) .. ':' .. tostring(text)")}`),
+    ] } },
+    { id: 'lua-handler-errors', text: 'Keep', character: { triggerscript: [
+        lua(`function onInput(id)
+    setChatVar(id, 'a', 'before')
+    error('input boom')
+end
+${listener("setChatVar(id, 'b', getChatVar(id, 'a') .. ':edit') error('edit boom')")}`),
+        lua(listener("return text .. ':after'")),
+    ] } },
+    { id: 'lua-module', text: 'Hello', character: { triggerscript: [
+        lua(`function onInput(id) setChatVar(id, 'order', 'card') end\n${listener("return text .. ':card'")}`),
+    ] }, root: { enabledModules: ['module-lua'], modules: [{ ...module('module-lua', []), trigger: [
+        lua(`function onInput(id) setChatVar(id, 'order', getChatVar(id, 'order') .. ':module') end
+${listener("return text .. ':module:' .. getChatVar(id, 'order')")}`),
+    ] }] } },
+    { id: 'lua-plugin-window', text: 'Hello', messages: history, window: { multiplier: 1 }, preset: { maxContext: 100 },
+        plugins: [handler('first', { append: ':plugin' })],
+        character: { triggerscript: [
+            ...pluginTrigger.triggerscript,
+            lua(listener("return text .. ':' .. getChatData(id, 5) .. ':lua'")),
+        ], customscript: [script('lua:plugin', 'regex')] } },
 ]
 
 writeFileSync(`${out}/stage.cases.json`, JSON.stringify({ schema: 1, base, cases }, null, 2) + '\n')

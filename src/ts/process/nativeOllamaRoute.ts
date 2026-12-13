@@ -154,7 +154,8 @@ export interface NativeOllamaRouteOptions {
  * adopted; `errorResponse` marks one it reports through its error response.
  */
 export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): Promise<
-    | { completed: true; message: string; messageId?: string; chatOutputSampled: boolean;
+    | { completed: true; message: string; messageId?: string; chatOutputSampled: boolean; resendChat?: boolean;
+        ownsEmptyChoices?: () => Promise<boolean>;
         followUp?: NonNullable<NativeGenerationStatus['followUp']> & { parentTicket: NativeGenerationTicket };
         speech?: NonNullable<NativeGenerationStatus['speech']> }
     | { completed: false; stopped?: boolean }
@@ -433,14 +434,30 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
         }
         if (status.phase === 'failed' || status.phase === 'interrupted' || status.phase === 'stale') throw new Error(failureMessage(status))
         if (status.phase !== 'completed' || signal?.aborted) return { completed: false, stopped: status.stopped === true }
-        if (status.output === 'emptyChoices') return { completed: true, message: '', chatOutputSampled }
+        if (status.output === 'emptyChoices') {
+            if (!status.resendChat) return { completed: true, message: '', chatOutputSampled }
+            // With no generated row, the output trigger owns the existing tail or the still-empty conversation.
+            const readTail = async () => (await store.readConversationWindow({ ...target, limit: 1 }).catch(() => null))?.value
+            const originalTail = await readTail()
+            if (!originalTail || (originalTail.totalMessages && !originalTail.messages[0])) return { completed: false }
+            const ownsEmptyChoices = async () => {
+                const current = await readTail()
+                if (!current || current.totalMessages !== originalTail.totalMessages) return false
+                if (!current.totalMessages) return true
+                const previous = originalTail.messages[0]
+                const tail = current.messages[0]
+                return !!tail && tail.chatId === previous.chatId && tail.role === previous.role && tail.data === previous.data
+            }
+            return { completed: true, message: '', chatOutputSampled, resendChat: true, ownsEmptyChoices }
+        }
         if (status.output !== 'committed') throw new Error('Native generation completed without an attached output')
-        if (primary) return { completed: true, ...primary, chatOutputSampled: false }
+        if (primary && !status.resendChat && !status.followUp) return { completed: true, ...primary, chatOutputSampled: false }
         const output = await store.readConversationWindow({ ...target, anchorMessageId: status.messageId, before: 0, after: 0, limit: 1 })
         const row = output?.value.messages.find(row => row.chatId === status!.messageId)
-        return { completed: true, message: row?.data ?? '', messageId: row?.chatId, chatOutputSampled,
+        return { completed: true, message: row?.data ?? '', messageId: row?.chatId, chatOutputSampled: !primary && chatOutputSampled,
+            ...(status.resendChat && { resendChat: true }),
             ...(status.followUp && { followUp: { ...status.followUp, parentTicket: ticket } }),
-            ...(status.speech && { speech: status.speech }) }
+            ...(!primary && status.speech && { speech: status.speech }) }
     } catch (error) {
         prepared?.releaseMessageEdit()
         if (ticket && (!status || !terminal(status))) {

@@ -93,10 +93,10 @@ pub(crate) async fn chain(port: &HostPort, cancel: &Cancellation, text: String) 
         HostAnswer::Unchanged | HostAnswer::Value(Value::Null | Value::Undefined) => InputReply::Chained { text },
         HostAnswer::Value(Value::Text(result)) => InputReply::Chained { text: lossy(&result) },
         HostAnswer::Value(_) => failed("invalid.plugin-hook-result"),
-        HostAnswer::Failed { message } => InputReply::Failed { name: "plugin".into(), message: Some(lossy(&message)) },
+        HostAnswer::Failed { message } => InputReply::Failed { name: "plugin".into(), message: Some(lossy(&message)), lua: Default::default() },
         HostAnswer::Fallback { .. } | HostAnswer::Invalid => failed("plugin-result"),
         HostAnswer::Limit => failed("plugin-limit"),
-        HostAnswer::Lost => InputReply::Failed { name: "plugin-lost".into(), message: Some(PLUGIN_LOST.into()) },
+        HostAnswer::Lost => InputReply::Failed { name: "plugin-lost".into(), message: Some(PLUGIN_LOST.into()), lua: Default::default() },
         HostAnswer::Cancelled => InputReply::Cancelled { emotions: Vec::new() },
     }
 }

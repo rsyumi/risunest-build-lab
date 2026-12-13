@@ -665,10 +665,14 @@
             "frequency_penalty": 10
           },
           "overrides": {}
-        }
+        },
+        "genTime": 2
       },
       "options": {
-        "bias": {}
+        "bias": {},
+        "useStreaming": false,
+        "noMultiGen": true,
+        "maxTokens": 512
       },
       "messages": [
         {
@@ -703,7 +707,7 @@
                 "content": "The tide rose."
               }
             ],
-            "max_tokens": 321,
+            "max_tokens": 512,
             "stream": false,
             "temperature": 0.35,
             "top_p": 0.75,

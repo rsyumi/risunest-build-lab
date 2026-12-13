@@ -17,7 +17,7 @@ fn admitted(text: &str) -> impl FnOnce() -> Ready<StoreResult<InputReply>> {
 
 fn chained(text: &str) -> InputReply { InputReply::Chained { text: text.into() } }
 
-fn lost() -> InputReply { InputReply::Failed { name: "plugin-lost".into(), message: Some("Plugin sandbox terminated".into()) } }
+fn lost() -> InputReply { InputReply::Failed { name: "plugin-lost".into(), message: Some("Plugin sandbox terminated".into()), lua: Default::default() } }
 
 fn started<T>(future: Pin<&mut impl Future<Output = T>>) {
     assert!(future.poll(&mut Context::from_waker(Waker::noop())).is_pending());
@@ -46,14 +46,14 @@ async fn one_script_call_carries_the_input_and_a_second_run_of_the_operation_is_
     assert_eq!(step(&operations, "submit", DOCUMENT, true, None, None, SERVE).await, json!({ "state": "closed" }));
 
     // A stale target runs no handler.
-    let stale = || ready(Ok(InputReply::Stale { reason: "revision".into() }));
-    assert_eq!(handlers(&operations, "stale", stale).await.unwrap(), InputReply::Stale { reason: "revision".into() });
+    let stale = || ready(Ok(InputReply::Stale { reason: "revision".into(), lua: Default::default() }));
+    assert_eq!(handlers(&operations, "stale", stale).await.unwrap(), InputReply::Stale { reason: "revision".into(), lua: Default::default() });
     assert_eq!(step(&operations, "stale", DOCUMENT, true, None, None, SERVE).await, json!({ "state": "closed" }));
 }
 
 #[tokio::test]
 async fn the_handlers_answer_gives_the_text_or_ends_the_submit() {
-    let failed = |name: &str, message: Option<&str>| InputReply::Failed { name: name.into(), message: message.map(Into::into) };
+    let failed = |name: &str, message: Option<&str>| InputReply::Failed { name: name.into(), message: message.map(Into::into), lua: Default::default() };
     let cases = [
         (r#"{"ok":true}"#, chained("hello")),
         (r#"{"ok":true,"value":null}"#, chained("hello")),

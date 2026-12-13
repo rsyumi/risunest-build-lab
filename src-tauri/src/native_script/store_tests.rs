@@ -341,6 +341,59 @@ fn interrupt_after_reservation(access: &ScriptStoreAccess, store: &mut Persisten
 }
 
 #[test]
+fn input_records_recover_atomically_with_the_chat_after_interruption() {
+    use crate::native_generation::preparation_effects::RecordUnit;
+    let (_directory, mut store) = fixture();
+    set_field(&mut store, &["exists", "persona", "writer"], json!(true));
+    let target = target(&store);
+    let view = store.script_read_view(&target).unwrap();
+    let revision = view.revision;
+    let records = [
+        PreparedRecord { unit: RecordUnit::Character("desc"), original: Some(json!("Beta description")), value: Some(json!("After input")) },
+        PreparedRecord { unit: RecordUnit::Persona("writer".into()), original: None, value: Some(json!("New prompt")) },
+        PreparedRecord { unit: RecordUnit::LocalLore, original: Some(json!([])), value: Some(json!([{"key":"topic","content":"new"}])) },
+    ];
+    let before = conversation(&store);
+    let mut last = before["message"][2].clone();
+    last["data"] = json!("edited tail");
+    let splice = Splice { start: 2, delete_count: 1, messages: vec![last] };
+    let prepared = store.script_prepare_with_note(&target, &view.existence, Some(&view.messages), &BTreeMap::new(), &[splice],
+        &[("input".into(), ScriptVariable::Value(json!("done")))], Some(&json!("Note")), &records, revision).unwrap();
+    view.close().unwrap();
+    let attempt = prepared.attempt.unwrap().with_request_id(uuid::Uuid::new_v4().to_string()).unwrap();
+    lww::BEFORE_HELD_COMMIT.with(|hook| *hook.borrow_mut() = Some(Box::new(|| panic!("interrupted input"))));
+    let interrupted = catch_unwind(AssertUnwindSafe(|| store.script_issue_unprotected(&attempt, &target, || Ok(()))));
+    assert!(interrupted.is_err());
+    assert_eq!(store.revision().unwrap(), revision);
+    assert_eq!(conversation(&store), before);
+    assert_eq!(store.read_character("char-b", None).unwrap().unwrap().value["desc"], "Beta description");
+    for _ in 0..2 {
+        assert_eq!(store.script_resolve(&attempt).unwrap(), Resolution::Committed(revision + 1));
+    }
+    assert_eq!(store.revision().unwrap(), revision + 1);
+    assert_eq!(store.read_character("char-b", None).unwrap().unwrap().value["desc"], "After input");
+    assert_eq!(store.read_root(None).unwrap().value["personas"][0]["personaPrompt"], "New prompt");
+    let after = conversation(&store);
+    assert_eq!(after["localLore"], json!([{"key":"topic","content":"new"}]));
+    assert_eq!(after["scriptstate"]["$input"], "done");
+    assert_eq!(after["note"], "Note");
+    assert_eq!(after["message"][0], before["message"][0]);
+    assert_eq!(after["message"][2]["data"], "edited tail");
+}
+
+#[test]
+fn input_records_reject_stale_text_only_results() {
+    let (_directory, mut store) = fixture();
+    let target = target(&store);
+    let view = store.script_read_view(&target).unwrap();
+    let (revision, existence, messages) = (view.revision, view.existence.clone(), view.messages.clone());
+    view.close().unwrap();
+    set_field(&mut store, &["character", "char-b", "desc"], json!("Page edit"));
+    let stale = store.script_prepare_with_note(&target, &existence, Some(&messages), &BTreeMap::new(), &[], &[], None, &[], revision);
+    assert!(matches!(stale, Err(StoreError::RevisionConflict { expected, actual }) if expected == revision && actual == revision + 1));
+}
+
+#[test]
 fn lost_response_recovers_exact_attempt_after_revocation_and_release() {
     for settle in [false, true] {
         let (_directory, mut store) = fixture();

@@ -1,6 +1,7 @@
 use super::{query, snapshot, ConversationMutation, ConversationWindowQuery, PersistentStore, RevisionReadLease,
     StoreError, StoreResult, WorkingSetCommit};
 use rusqlite::{Connection, OptionalExtension};
+use crate::native_generation::preparation_effects::PreparedRecord;
 use crate::native_script::lua_variables::{RawVariables, VariableFinish};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -176,6 +177,12 @@ pub(crate) enum Resolution { Committed(i64), NotCommitted, Unresolved(RecoveryIs
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub(crate) struct Splice { pub start: i64, pub delete_count: i64, pub messages: Vec<Value> }
 
+struct InputEffects<'a> {
+    expected_revision: i64,
+    note: Option<&'a Value>,
+    records: &'a [PreparedRecord],
+}
+
 pub(crate) struct Prepared {
     pub attempt: Option<FrozenAttempt>,
     pub changed_keys: Vec<String>,
@@ -218,19 +225,26 @@ impl PersistentStore {
         self.script_prepare_variables(target, existence, messages, edits, splices, &[], Some((raw, finish)), None)
     }
 
-    /// [`PersistentStore::script_prepare`] that also stores `note` as the conversation's author note when it differs.
+    /// Stage all input effects against the revision seen by the trigger and Lua listeners.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn script_prepare_with_note(&self, target: &Target, existence: &ExistenceFence,
         messages: Option<&MessageFence>, edits: &BTreeMap<i64, Value>, splices: &[Splice], variables: &[(String, ScriptVariable)],
-        note: Option<&Value>) -> StoreResult<Prepared> {
-        self.script_prepare_variables(target, existence, messages, edits, splices, variables, None, note)
+        note: Option<&Value>, records: &[PreparedRecord], expected_revision: i64) -> StoreResult<Prepared> {
+        let effects = InputEffects { expected_revision, note, records };
+        self.script_prepare_variables(target, existence, messages, edits, splices, variables, None, Some(effects))
     }
 
     #[allow(clippy::too_many_arguments)]
     fn script_prepare_variables(&self, target: &Target, existence: &ExistenceFence,
         messages: Option<&MessageFence>, edits: &BTreeMap<i64, Value>, splices: &[Splice], variables: &[(String, ScriptVariable)],
-        raw: Option<(&RawVariables, VariableFinish)>, note: Option<&Value>) -> StoreResult<Prepared> {
+        raw: Option<(&RawVariables, VariableFinish)>, input: Option<InputEffects<'_>>) -> StoreResult<Prepared> {
         let view = self.script_read_view(target)?;
+        if let Some(effects) = &input {
+            // Text-only listeners return without a commit to check the revision.
+            if effects.expected_revision != view.revision {
+                return Err(StoreError::RevisionConflict { expected: effects.expected_revision, actual: view.revision });
+            }
+        }
         if &view.existence != existence { return Err(error("stale-owner")); }
         if messages.is_some_and(|expected| expected != &view.messages) { return Err(error("stale-messages")); }
         let mut scriptstate = view.metadata.get("scriptstate").and_then(Value::as_object).cloned().unwrap_or_default();
@@ -280,11 +294,18 @@ impl PersistentStore {
                     .map_err(|_| error("invalid-target"))?, value: Value::Object(scriptstate),
             }])
         };
-        if let Some(note) = note.filter(|note| view.metadata.get("note") != Some(*note)) {
-            mutations.get_or_insert_with(Vec::new).push(super::lww::UnitMutation::Set {
-                key: risunest_sync_wire::unit::UnitKey::new(&["conversation", &target.character_id, &target.conversation_id, "note"])
-                    .map_err(|_| error("invalid-target"))?, value: note.clone(),
-            });
+        if let Some(effects) = input {
+            if let Some(note) = effects.note.filter(|note| view.metadata.get("note") != Some(*note)) {
+                mutations.get_or_insert_with(Vec::new).push(super::lww::UnitMutation::Set {
+                    key: risunest_sync_wire::unit::UnitKey::new(&["conversation", &target.character_id, &target.conversation_id, "note"])
+                        .map_err(|_| error("invalid-target"))?, value: note.clone(),
+                });
+            }
+            for record in effects.records {
+                if let Some(mutation) = super::generation::record_mutation(record, &target.character_id, &target.conversation_id)? {
+                    mutations.get_or_insert_with(Vec::new).push(mutation);
+                }
+            }
         }
         let attempt = if !messages_changed && mutations.is_none() { None } else {
             let commit = WorkingSetCommit {
@@ -399,9 +420,10 @@ fn commit_bytes(commit: &WorkingSetCommit) -> usize {
     if let Some(mutations) = &commit.unit_mutations {
         bytes += mutations.capacity() * size_of::<super::lww::UnitMutation>();
         for mutation in mutations {
-            if let super::lww::UnitMutation::Set { key, value } = mutation {
-                bytes += key.as_str().len() * 2 + owned_value_bytes(value);
-            }
+            bytes += match mutation {
+                super::lww::UnitMutation::Set { key, value } => key.as_str().len() * 2 + owned_value_bytes(value),
+                super::lww::UnitMutation::Delete { key } => key.as_str().len() * 2,
+            };
         }
     }
     bytes

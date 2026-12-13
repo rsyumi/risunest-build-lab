@@ -434,9 +434,11 @@ impl StreamSession {
         Ok(Self { decoder: SseDecoder::new(context, budget)?, options, prefix: js::text("", budget)?, last: None })
     }
 
-    /// One transport chunk. The result is the `{"0": text}` TS enqueues for the caller, if any.
+    /// One transport chunk. The result is the `{"0": text}` to enqueue for the caller, if any.
     pub fn push(&mut self, chunk: &[u8], budget: &Budget) -> Result<Option<Text>, BuildError> {
         let Some(value) = self.decoder.push(chunk, budget)? else { return Ok(None) };
+        // Empty SSE records must not add a separator to the published tool prefix.
+        if self.last.is_none() && self.prefix.len_units() != 0 && value.texts.is_empty() && !value.has_tool_calls { return Ok(None); }
         let content = display(&value, budget)?;
         let shown = if self.prefix.len_units() != 0 { js::concat(&js::concat(&self.prefix, &js::text("\n\n", budget)?, budget)?, &content, budget)? } else { content };
         self.last = Some(value);
@@ -490,6 +492,7 @@ impl StreamSession {
     pub fn continue_after_tools(&mut self, round: &StreamToolRound, call_codes: &[Text], budget: &Budget) -> Result<Text, Error> {
         let context = self.decoder.context.copy(budget)?;
         self.decoder = SseDecoder::new(context, budget)?;
+        self.last = None;
         let mut addition = js::text("", budget)?;
         if round.content.len_units() != 0 && !self.options.simplified_tool_use {
             addition.append(&round.content)?;

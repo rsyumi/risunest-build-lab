@@ -145,6 +145,7 @@ export interface NativeGenerationStatus {
     output: 'none' | 'committed' | 'emptyChoices' | 'unavailable'
     /** A committed reply may ask the initiating Send to continue from that reply. */
     followUp?: { kind: 'continue'; usedContinueTokens: number; unfinished: boolean }
+    resendChat?: boolean
     cancelDecision: NativeGenerationCancelReason | null
     failure: NativeGenerationFailure | null
     diagnosticsAvailable: boolean

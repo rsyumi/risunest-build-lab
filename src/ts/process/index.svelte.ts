@@ -765,7 +765,8 @@ type SendChatArgs = {
     previewPrompt?:boolean
     nativeIntent?: 'ordinary'
     /** Only a live Send can carry its target and the reply it just committed into another round. */
-    autoContinueTarget?: { messageId: string; data: string; parentTicket?: NativeGenerationTicket; isCurrent(): boolean }
+    autoContinueTarget?: { messageId: string; data: string; parentTicket?: NativeGenerationTicket }
+    followUpIsCurrent?: () => boolean
     /** A chat-screen send, which may load only recent messages when the device option is on. */
     historyLimit?:boolean
 }
@@ -931,7 +932,7 @@ export async function sendChat(arg: SendChatArgs = {}, inheritedReservation?: Ge
         }
     }
     const isTargetCurrent = () =>
-        isAuthorityCurrent() && (!arg.autoContinueTarget || arg.autoContinueTarget.isCurrent()) && isChatCurrent()
+        isAuthorityCurrent() && (!arg.followUpIsCurrent || arg.followUpIsCurrent()) && isChatCurrent()
     // The send's chat is still the selected one: what TS checks before it speaks, as its own automatic Continue rounds carry
     // no chain to check.
     const isChatCurrent = () => {
@@ -1001,8 +1002,8 @@ export async function sendChat(arg: SendChatArgs = {}, inheritedReservation?: Ge
     const nativeRoute = getNativeSendRoute(arg)
     let documentCurrent = true
     const documentHidden = () => { documentCurrent = false }
-    const trackDocument = nativeRoute === 'native' && !arg.autoContinueTarget && typeof window !== 'undefined'
-    const canAutoContinue = arg.autoContinueTarget?.isCurrent
+    const trackDocument = nativeRoute === 'native' && !arg.followUpIsCurrent && typeof window !== 'undefined'
+    const canFollowUp = arg.followUpIsCurrent
         ?? (() => documentCurrent && reservation.isCurrent() && isTargetCurrent())
     let nativeRouteSelected = false
     diagnostics.phase('send-admitted', 'enter')
@@ -1018,11 +1019,11 @@ export async function sendChat(arg: SendChatArgs = {}, inheritedReservation?: Ge
     const isCompletionCurrent = () => nativeRouteSelected ? isAuthorityCurrent() : lifecycle.isTargetCurrent()
     try {
         if (trackDocument) window.addEventListener('pagehide', documentHidden, { once: true })
-        if (arg.autoContinueTarget && (!isTargetCurrent() || arg.signal?.aborted)) return false
+        if (arg.followUpIsCurrent && (!isTargetCurrent() || arg.signal?.aborted)) return false
         if (nativeRoute === 'native' && lifecycle.generationTarget && initialConversation) {
             // The target binding can change the model currently shown by the preset mirrors.
             const presetId = await activateNativeRoutePreset(lifecycle.generationTarget)
-            if (arg.autoContinueTarget && (!isTargetCurrent() || arg.signal?.aborted)) return false
+            if (arg.followUpIsCurrent && (!isTargetCurrent() || arg.signal?.aborted)) return false
             if (typeof presetId !== 'string') {
                 diagnostics.admission({ ...lifecycle.admission, fallback: 'native-preset-unavailable' })
             } else if ((arg.preview || arg.previewPrompt) && hasNativeSendProfile(DBState.db, DBState.db, arg.continue)) {
@@ -1046,7 +1047,14 @@ export async function sendChat(arg: SendChatArgs = {}, inheritedReservation?: Ge
                 lifecycle.releaseGeneration = releaseGeneration = registerGeneratingConversation(lifecycle.generationTarget)
                 generationSignal = joinGenerationSignal(arg.signal, background?.signal)
                 if (background) lifecycle.onProgress = completed => background.progress(completed)
-                const speechTarget = lifecycle.generationTarget
+                const outputTarget = lifecycle.generationTarget
+                const stillOwnsOutput = async (messageId: string, expectedText?: string) => {
+                    const output = await runtime.store.readConversationWindow({
+                        ...outputTarget, anchorMessageId: messageId, before: 0, after: 0, limit: 1,
+                    }).catch(() => null)
+                    return output?.value.messages.some(row => row.chatId === messageId
+                        && (expectedText === undefined || row.data === expectedText))
+                }
                 // As the TS route speaks: a buffered reply before the chat output listeners or a later failure, a stream
                 // after the listeners, and a reroll shows a speech failure without failing the send. Like TS, it reads Auto
                 // Speech when it speaks, speaks only while the send's chat is selected, and a stream only while its row
@@ -1059,13 +1067,10 @@ export async function sendChat(arg: SendChatArgs = {}, inheritedReservation?: Ge
                         if (skipSpeech()) return
                         if (streamed) {
                             if (!messageId) return
-                            const output = await runtime.store.readConversationWindow({
-                                ...speechTarget, anchorMessageId: messageId, before: 0, after: 0, limit: 1,
-                            }).catch(() => null)
-                            if (!output?.value.messages.some(row => row.chatId === messageId) || skipSpeech()) return
+                            if (!await stillOwnsOutput(messageId) || skipSpeech()) return
                         }
                         try {
-                            await sayTTS(DBState.db.characters.find(value => value.chaId === speechTarget.characterId) ?? initialCharacter, item.text)
+                            await sayTTS(DBState.db.characters.find(value => value.chaId === outputTarget.characterId) ?? initialCharacter, item.text)
                         } catch (error) {
                             if (!lifecycle.reroll) throw error
                             alertError(error)
@@ -1076,7 +1081,7 @@ export async function sendChat(arg: SendChatArgs = {}, inheritedReservation?: Ge
                     signal = generationSignal?.signal, current = isAuthorityCurrent) => {
                     await speak(speech, false, undefined, signal, current)
                     if (chatOutputSampled && messageId && pluginV2.chatOutput.size > 0 && !signal?.aborted && current()) {
-                        const { characterId, conversationId } = speechTarget
+                        const { characterId, conversationId } = outputTarget
                         // The target can be offscreen and hold only a metadata shell after adoption.
                         const adopted = await runtime.store.readConversation(characterId, conversationId).catch(error => {
                             console.error(error)
@@ -1179,7 +1184,7 @@ export async function sendChat(arg: SendChatArgs = {}, inheritedReservation?: Ge
                         await presentOutput(result.messageId, result.speech, result.chatOutputSampled)
                         lifecycle.onProgress?.(3)
                         const followUp = result.followUp
-                        if (followUp && (generationSignal.signal?.aborted || !canAutoContinue())) {
+                        if ((followUp || result.resendChat) && (generationSignal.signal?.aborted || !canFollowUp())) {
                             lifecycle.responseCompleted = false
                             return false
                         }
@@ -1194,11 +1199,26 @@ export async function sendChat(arg: SendChatArgs = {}, inheritedReservation?: Ge
                                 usedContinueTokens: followUp.usedContinueTokens,
                                 signal: generationSignal.signal,
                                 nativeIntent: 'ordinary',
+                                followUpIsCurrent: canFollowUp,
                                 historyLimit: arg.historyLimit,
                                 autoContinueTarget: {
                                     messageId: result.messageId, data: result.message,
-                                    parentTicket: followUp.parentTicket, isCurrent: canAutoContinue,
+                                    parentTicket: followUp.parentTicket,
                                 },
+                            }, reservation)
+                            return lifecycle.responseCompleted
+                        }
+                        if (result.resendChat) {
+                            lifecycle.responseCompleted = false
+                            const lostOutput = result.ownsEmptyChoices
+                                ? !await result.ownsEmptyChoices()
+                                : !result.messageId || !await stillOwnsOutput(result.messageId, result.message)
+                            if (lostOutput || generationSignal.signal?.aborted || !canFollowUp()) return false
+                            lifecycle.responseCompleted = await sendChat({
+                                signal: generationSignal.signal,
+                                nativeIntent: 'ordinary',
+                                followUpIsCurrent: canFollowUp,
+                                historyLimit: arg.historyLimit,
                             }, reservation)
                             return lifecycle.responseCompleted
                         }
@@ -1247,7 +1267,7 @@ export async function sendChat(arg: SendChatArgs = {}, inheritedReservation?: Ge
             generationReturned = true
             return false
         }
-        if (arg.autoContinueTarget && error instanceof PersistentMutationFencedError && !isTargetCurrent()) {
+        if (arg.followUpIsCurrent && error instanceof PersistentMutationFencedError && !isTargetCurrent()) {
             generationReturned = true
             return false
         }
@@ -3082,8 +3102,8 @@ conversationResources: GenerationConversationResources):Promise<boolean> {
         ?? requestSourceCharacter.chats[requestSourceChatPage]
     let requestSourceShell = requestSourceCharacter.chats[requestSourceChatPage]
     let requestSourceMessages = requestSourceConversation.message
-    if (arg.autoContinueTarget && (abortSignal.aborted || !lifecycle.isTargetCurrent()
-        || requestSourceMessages.at(-1)?.chatId !== arg.autoContinueTarget.messageId)) return false
+    if (arg.followUpIsCurrent && (abortSignal.aborted || !lifecycle.isTargetCurrent())) return false
+    if (arg.autoContinueTarget && requestSourceMessages.at(-1)?.chatId !== arg.autoContinueTarget.messageId) return false
     if (!arg.previewPrompt) {
         noteGenerationMessage(lifecycle.generationTarget, generationId)
         if (arg.continue) noteGenerationMessage(lifecycle.generationTarget, requestSourceMessages.at(-1)?.chatId)
@@ -3404,7 +3424,7 @@ conversationResources: GenerationConversationResources):Promise<boolean> {
     if(needsAutoContinue){
         const output = arg.autoContinueTarget && responseApplication.readOutput()
         const nextTarget = arg.autoContinueTarget && output?.chatId
-            ? { messageId: output.chatId, data: output.data, isCurrent: arg.autoContinueTarget.isCurrent }
+            ? { messageId: output.chatId, data: output.data }
             : undefined
         await acknowledgeCompletedGeneration()
         await responseApplication.release()
@@ -3418,6 +3438,7 @@ conversationResources: GenerationConversationResources):Promise<boolean> {
             usedContinueTokens: resultTokens,
             historyLimit: arg.historyLimit,
             autoContinueTarget: nextTarget,
+            followUpIsCurrent: arg.followUpIsCurrent,
         }, reservation)
         return lifecycle.responseCompleted
     }
@@ -3479,6 +3500,7 @@ conversationResources: GenerationConversationResources):Promise<boolean> {
         await responseApplication.release()
         return await sendChat({
             signal: abortSignal,
+            followUpIsCurrent: arg.followUpIsCurrent,
             historyLimit: arg.historyLimit,
         }, reservation)
     }

@@ -163,6 +163,29 @@ describe('live row translation around a generation', () => {
         expect(f.fetch).toHaveBeenCalledOnce()
     })
 
+    test('retries capture parsing before translation but reports a failed translation without sending again', async () => {
+        const database = liveDatabase()
+        DBState.db = database as unknown as typeof DBState.db
+        const character = database.characters[0]
+        const captureContext = { ...liveProjection(database).context, settings: database, character }
+        const failure = new Error('translation reply lost')
+        f.parse.mockRejectedValueOnce(new Error('temporary parse failure'))
+        f.fetch.mockRejectedValue(failure)
+        const onCaptureError = vi.fn()
+        const onCaptureSettled = vi.fn()
+        mounted = mount(ChatBody, {
+            target,
+            props: {
+                msgDisplay: 'captured reply', translated: true, translating: false, retranslate: false,
+                character: character as never, idx: 0, role: 'char', modelShortName: '',
+                captureContext: captureContext as never, onCaptureError, onCaptureSettled,
+            },
+        })
+        await vi.waitFor(() => expect(onCaptureError).toHaveBeenCalledWith(expect.any(Number), failure))
+        expect(onCaptureSettled).not.toHaveBeenCalled()
+        expect(f.fetch).toHaveBeenCalledTimes(1)
+    })
+
     test('shows a row untranslated when its translation request fails', async () => {
         const translationRequests = vi.fn(async (_url: string | URL) => { throw new TypeError('Load failed') })
         vi.stubGlobal('fetch', translationRequests)

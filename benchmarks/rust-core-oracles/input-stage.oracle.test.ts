@@ -1,8 +1,13 @@
 import { afterEach, expect, it, vi } from 'vitest'
 import 'fake-indexeddb/auto'
 import { readFileSync } from 'node:fs'
+import { createRequire } from 'node:module'
 import { setImmediate as immediate } from 'node:timers/promises'
+import { luaAssetResponse } from '../generation-send/happyDomLuaRuntime'
 import { readOracleCases, settleOracle } from './oracleFile'
+
+vi.mock('../../src/ts/process/luaRuntime', async (original) =>
+    (await import('../generation-send/happyDomLuaRuntime')).luaRuntimeWithNodeLoader(original))
 
 // Module-level effects read the database, so their roots start once the first synthetic database is set.
 const startup = vi.hoisted(() => ({ roots: [] as (() => void)[], ready: false, dispose: [] as (() => void)[] }))
@@ -26,6 +31,7 @@ import { get } from 'svelte/store'
 import { v4 } from 'uuid'
 import { deriveEffectivePresetMirrors, getDatabase, normalizeDatabaseDefaults, setDatabase, type Database, type Message } from '../../src/ts/storage/database.svelte'
 import { deriveEffectivePersonaMirrors } from '../../src/ts/storage/effectiveIdentityState'
+import { alertStore } from '../../src/ts/alertQueue'
 import { CharEmotion, selectedCharID } from '../../src/ts/stores.svelte'
 import { characterFormatUpdate } from '../../src/ts/characters'
 import { getPersistentDataStore } from '../../src/ts/storage/persistentDataStoreFactory'
@@ -141,8 +147,11 @@ async function replaceVariable(owner: string, value: string) {
     }
 }
 
-function handler(spec: Handler, calls: string[], trace: { handlerRead?: RecordValue }) {
+type PluginTrace = { handlerRead?: RecordValue; input?: string }
+
+function handler(spec: Handler, calls: string[], trace: PluginTrace) {
     return async (text: string) => {
+        if (!calls.length) trace.input = text
         calls.push(spec.name)
         if (spec.replaceA !== undefined) trace.handlerRead = await replaceVariable(spec.name, spec.replaceA)
         if (spec.throws !== undefined) throw new Error(spec.throws)
@@ -240,11 +249,32 @@ afterEach(() => {
     vi.restoreAllMocks()
 })
 
+function serveLuaAssets() {
+    const fetch = globalThis.fetch
+    // Wasmoon tries streaming compilation of the installed module before its filesystem fallback.
+    const wasm = createRequire(import.meta.url).resolve('wasmoon/dist/glue.wasm')
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+        if (input === wasm && init?.credentials === 'same-origin' && !init.method) {
+            return new Response(new Uint8Array(readFileSync(wasm)), { headers: { 'Content-Type': 'application/wasm' } })
+        }
+        return luaAssetResponse(input) ?? fetch(input, init)
+    })
+}
+
 it('records what the TypeScript input stage stores for each synthetic submit', async () => {
     vi.spyOn(console, 'log').mockImplementation(() => {})
     vi.spyOn(console, 'debug').mockImplementation(() => {})
+    serveLuaAssets()
     const errors: string[] = []
-    vi.spyOn(console, 'error').mockImplementation((error: unknown) => { errors.push(error instanceof Error ? error.message : String(error)) })
+    vi.spyOn(console, 'error').mockImplementation((error: unknown) => {
+        const message = error instanceof Error ? error.message : String(error)
+        // The Lua runtime adds engine-specific source locations around the script's own error.
+        errors.push(message.match(/(?:input|edit) boom/)?.[0] ?? message)
+    })
+    const notices: string[] = []
+    vi.spyOn(alertStore, 'set').mockImplementation(alert => {
+        if (alert.type === 'error') notices.push(alert.msg.split('\n')[0])
+    })
     const results: { database: { root?: RecordValue }; [field: string]: unknown }[] = []
     for (const entry of set.cases) {
         await activate(prepared(databaseFor(entry)), `input-stage-${entry.id}`)
@@ -253,6 +283,7 @@ it('records what the TypeScript input stage stores for each synthetic submit', a
         const given = new Set<unknown>(view.conversation.message.map((row: Message) => row.chatId).filter((id: unknown) => id !== undefined))
         CharEmotion.set({})
         errors.length = 0
+        notices.length = 0
         const previous = getDeviceSettings()
         updateStartupExclusions(entry.startupExclusions ?? [])
         if (entry.window) updateDeviceSettings({ generationHistoryLimitEnabled: true, generationHistoryLimitMultiplier: entry.window.multiplier })
@@ -260,7 +291,7 @@ it('records what the TypeScript input stage stores for each synthetic submit', a
         let start: number | null = null
         const calls: string[] = []
         let rejected: string | undefined
-        const trace: { handlerRead?: RecordValue } = {}
+        const trace: PluginTrace = {}
         for (const spec of entry.plugins ?? []) pluginV2.editinput.add(handler(spec, calls, trace))
         const late = () => { for (const spec of entry.latePlugins ?? []) pluginV2.editinput.add(handler(spec, calls, trace)) }
         try {
@@ -283,6 +314,8 @@ it('records what the TypeScript input stage stores for each synthetic submit', a
         }
         await runtime.flushPendingDataLocally(`input-stage-${entry.id}-after`)
         const saved = (await store.readConversation('character', 'conversation'))!.value
+        const lua = entry.id.startsWith('lua-')
+        expect(notices, entry.id).toEqual(entry.id === 'lua-handler-errors' ? ['Lua (input)', 'Lua (editInput)'] : [])
         results.push(json({
             database: view, window: start === null ? null : { start },
             rows: saved.message.map(row => storedRow(row, given)),
@@ -290,7 +323,16 @@ it('records what the TypeScript input stage stores for each synthetic submit', a
             note: saved.note ?? null,
             emotions: (get(CharEmotion).character ?? []).map(([name, image]) => [name, image]),
             errors: [...errors],
-            ...(entry.plugins || entry.latePlugins ? { calls, ...trace } : {}),
+            ...(entry.plugins || entry.latePlugins ? { calls, handlerRead: trace.handlerRead } : {}),
+            ...(lua ? { lua: {
+                // With no plugin or regex, each listener's final text goes directly into the stored row.
+                text: trace.input ?? saved.message.at(-1)!.data,
+                ...(notices.includes('Lua (input)') ? { luaInputTriggerNotice: { kind: 'error' } } : {}),
+                ...(notices.includes('Lua (editInput)') ? { luaInputNotice: { kind: 'error' } } : {}),
+                desc: (await store.readCharacter('character'))!.value.desc,
+                personaPrompt: (await store.readRoot()).value.personas[0].personaPrompt,
+                localLore: saved.localLore,
+            } } : {}),
             ...(rejected === undefined ? {} : { rejected }),
         }))
     }
@@ -301,8 +343,30 @@ it('records what the TypeScript input stage stores for each synthetic submit', a
             'src/ts/process/regexExecutionPlan.ts', 'src/ts/process/triggers.ts', 'src/ts/parser/parser.svelte.ts', 'src/ts/cbs.ts',
             'src/ts/process/index.svelte.ts', 'src/ts/process/historyWindowSelection.ts', 'src/ts/storage/database.svelte.ts',
             'src/ts/plugins/plugins.svelte.ts', 'src/ts/plugins/pluginDatabaseAccess.ts',
+            'src/ts/process/scriptings.ts', 'src/ts/process/luaCodeWrapper.ts', 'src/ts/process/luaRuntime.ts',
+            'src/ts/process/scriptConversationAccess.ts', 'public/lua/json.lua',
         ],
     })).toMatch(/written|matched/)
+}, 600_000)
+
+it('rejects Lua initialization errors and non-text final input without appending a message', async () => {
+    vi.spyOn(console, 'log').mockImplementation(() => {})
+    vi.spyOn(console, 'debug').mockImplementation(() => {})
+    serveLuaAssets()
+    for (const [id, code, error] of [
+        ['lua-init', "error('input initialization failed')", 'input initialization failed'],
+        ['lua-final-false', "listenEdit('editInput', function() return false end)", TypeError],
+    ] as const) {
+        const entry = { id, text: 'Hello', character: { triggerscript: [
+            { comment: '', type: 'start', conditions: [], effect: [{ type: 'triggerlua', code }] },
+        ] } }
+        await activate(prepared(databaseFor(entry)), id)
+        const { store, runtime } = await activate(await getPersistentDataStore().materializeDatabase(), `${id}-reload`)
+        const before = (await store.readConversation('character', 'conversation'))!.value
+        await expect(completeStage(runtime, entry.text), id).rejects.toThrow(error)
+        await runtime.flushPendingDataLocally(`${id}-after`)
+        expect((await store.readConversation('character', 'conversation'))!.value, id).toEqual(before)
+    }
 }, 600_000)
 
 // A script step that throws after the `input` trigger wrote: what the next save of the TypeScript stage stores. The

@@ -1083,6 +1083,324 @@
           "throws": "Synthetic handler failure."
         }
       ]
+    },
+    {
+      "id": "lua-writes",
+      "text": "Hello",
+      "character": {
+        "triggerscript": [
+          {
+            "comment": "",
+            "type": "input",
+            "conditions": [],
+            "effect": [
+              {
+                "type": "setvar",
+                "operator": "=",
+                "var": "a",
+                "value": "start"
+              },
+              {
+                "type": "modifychat",
+                "index": "1",
+                "value": "edited"
+              }
+            ]
+          },
+          {
+            "comment": "",
+            "type": "start",
+            "conditions": [],
+            "effect": [
+              {
+                "type": "triggerlua",
+                "code": "function onInput(id)\n    setChatVar(id, 'a', getChatVar(id, 'a') .. ':input')\n    setDescription(id, getChatData(id, 1) .. ':input')\n    return false\nend\nlistenEdit('editInput', function(id, text, meta) setChatVar(id, 'b', getChatVar(id, 'a') .. ':edit')\n    setChat(id, 0, getDescription(id))\n    upsertLocalLoreBook(id, 'topic', 'listener', { key = 'topic' })\n    return text .. ':' .. getChatVar(id, 'b') .. ':' .. getDescription(id) end)"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "lua-text-only",
+      "text": "Hello",
+      "character": {
+        "triggerscript": [
+          {
+            "comment": "",
+            "type": "start",
+            "conditions": [],
+            "effect": [
+              {
+                "type": "triggerlua",
+                "code": "listenEdit('editInput', function(id, text, meta) return text .. ':' .. meta.index end)"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "lua-empty",
+      "text": "Hello",
+      "character": {
+        "triggerscript": [
+          {
+            "comment": "",
+            "type": "start",
+            "conditions": [],
+            "effect": [
+              {
+                "type": "triggerlua",
+                "code": "listenEdit('editInput', function(id, text, meta) return '' end)"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "lua-nil",
+      "text": "Keep",
+      "character": {
+        "triggerscript": [
+          {
+            "comment": "",
+            "type": "start",
+            "conditions": [],
+            "effect": [
+              {
+                "type": "triggerlua",
+                "code": "listenEdit('editInput', function(id, text, meta) return nil end)"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "lua-chain",
+      "text": "Hello",
+      "character": {
+        "triggerscript": [
+          {
+            "comment": "",
+            "type": "start",
+            "conditions": [],
+            "effect": [
+              {
+                "type": "triggerlua",
+                "code": "listenEdit('editInput', function(id, text, meta) return text .. ':first' end)\nlistenEdit('editInput', function(id, text, meta) return text .. ':second' end)"
+              }
+            ]
+          },
+          {
+            "comment": "",
+            "type": "start",
+            "conditions": [],
+            "effect": [
+              {
+                "type": "triggerlua",
+                "code": "listenEdit('editInput', function(id, text, meta) return nil end)"
+              }
+            ]
+          },
+          {
+            "comment": "",
+            "type": "start",
+            "conditions": [],
+            "effect": [
+              {
+                "type": "triggerlua",
+                "code": "listenEdit('editInput', function(id, text, meta) return text .. ':last' end)"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "lua-false",
+      "text": "Hello",
+      "character": {
+        "triggerscript": [
+          {
+            "comment": "",
+            "type": "start",
+            "conditions": [],
+            "effect": [
+              {
+                "type": "triggerlua",
+                "code": "listenEdit('editInput', function(id, text, meta) return false end)\nlistenEdit('editInput', function(id, text, meta) return type(text) .. ':' .. tostring(text) end)"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "lua-handler-errors",
+      "text": "Keep",
+      "character": {
+        "triggerscript": [
+          {
+            "comment": "",
+            "type": "start",
+            "conditions": [],
+            "effect": [
+              {
+                "type": "triggerlua",
+                "code": "function onInput(id)\n    setChatVar(id, 'a', 'before')\n    error('input boom')\nend\nlistenEdit('editInput', function(id, text, meta) setChatVar(id, 'b', getChatVar(id, 'a') .. ':edit') error('edit boom') end)"
+              }
+            ]
+          },
+          {
+            "comment": "",
+            "type": "start",
+            "conditions": [],
+            "effect": [
+              {
+                "type": "triggerlua",
+                "code": "listenEdit('editInput', function(id, text, meta) return text .. ':after' end)"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "lua-module",
+      "text": "Hello",
+      "character": {
+        "triggerscript": [
+          {
+            "comment": "",
+            "type": "start",
+            "conditions": [],
+            "effect": [
+              {
+                "type": "triggerlua",
+                "code": "function onInput(id) setChatVar(id, 'order', 'card') end\nlistenEdit('editInput', function(id, text, meta) return text .. ':card' end)"
+              }
+            ]
+          }
+        ]
+      },
+      "root": {
+        "enabledModules": [
+          "module-lua"
+        ],
+        "modules": [
+          {
+            "name": "Synthetic module-lua",
+            "description": "",
+            "id": "module-lua",
+            "regex": [],
+            "lorebook": [],
+            "trigger": [
+              {
+                "comment": "",
+                "type": "start",
+                "conditions": [],
+                "effect": [
+                  {
+                    "type": "triggerlua",
+                    "code": "function onInput(id) setChatVar(id, 'order', getChatVar(id, 'order') .. ':module') end\nlistenEdit('editInput', function(id, text, meta) return text .. ':module:' .. getChatVar(id, 'order') end)"
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "lua-plugin-window",
+      "text": "Hello",
+      "messages": [
+        {
+          "role": "user",
+          "data": "Old question. word word word word word word word word word word word word word word word word word word word word word word word word",
+          "chatId": "history-a"
+        },
+        {
+          "role": "char",
+          "data": "Old answer. word word word word word word word word word word word word word word word word word word word word word word word word"
+        },
+        {
+          "role": "user",
+          "data": "Middle question. word word word word word word word word word word word word word word word word word word word word word word word word",
+          "chatId": "history-c"
+        },
+        {
+          "role": "char",
+          "data": "Middle answer. word word word word word word word word word word word word word word word word word word word word word word word word"
+        },
+        {
+          "role": "user",
+          "data": "Recent question. word word word word word word word word word word word word word word word word word word word word word word word word",
+          "chatId": "history-e"
+        },
+        {
+          "role": "char",
+          "data": "Recent answer. word word word word word word word word word word word word word word word word word word word word word word word word"
+        }
+      ],
+      "window": {
+        "multiplier": 1
+      },
+      "preset": {
+        "maxContext": 100
+      },
+      "plugins": [
+        {
+          "name": "first",
+          "append": ":plugin"
+        }
+      ],
+      "character": {
+        "triggerscript": [
+          {
+            "comment": "",
+            "type": "input",
+            "conditions": [],
+            "effect": [
+              {
+                "type": "setvar",
+                "operator": "=",
+                "var": "a",
+                "value": "1"
+              },
+              {
+                "type": "modifychat",
+                "index": "5",
+                "value": "Edited."
+              }
+            ]
+          },
+          {
+            "comment": "",
+            "type": "start",
+            "conditions": [],
+            "effect": [
+              {
+                "type": "triggerlua",
+                "code": "listenEdit('editInput', function(id, text, meta) return text .. ':' .. getChatData(id, 5) .. ':lua' end)"
+              }
+            ]
+          }
+        ],
+        "customscript": [
+          {
+            "comment": "",
+            "in": "lua:plugin",
+            "out": "regex",
+            "type": "editinput",
+            "flag": "g",
+            "ableFlag": true
+          }
+        ]
+      }
     }
   ]
 }

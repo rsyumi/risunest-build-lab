@@ -427,7 +427,7 @@ it('records real runTrigger runs over synthetic characters and chats', async () 
 type RouteCase = TriggerCase & { route: Fields }
 
 // A contract, not a run of `runTrigger`: TS runs every one of these triggers, and an owner declines them when it answers
-// no model request or does not act on `stopSending` or `sendAIprompt` (the native Send route now acts on `stopSending`).
+// no model request or does not act on `stopSending` or `sendAIprompt` (the native Send route acts on both flags).
 // The decline comes before any host request or effect: in admission, or where a case marks it `admitted`, when the run
 // reaches it.
 it('records the route declines of the native trigger runner', () => {

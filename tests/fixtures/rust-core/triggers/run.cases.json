@@ -19061,6 +19061,120 @@
      ]
     }
    ]
+  },
+  {
+   "id": "output-resend-v1-allowed",
+   "mode": "output",
+   "bufferedOutput": true,
+   "character": {
+    "lowLevelAccess": true,
+    "triggerscript": [
+     {
+      "comment": "o",
+      "type": "output",
+      "conditions": [],
+      "effect": [
+       {
+        "type": "sendAIprompt"
+       },
+       {
+        "type": "v2SetVar",
+        "operator": "=",
+        "var": "after",
+        "valueType": "value",
+        "value": "1",
+        "indent": 0
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "id": "output-resend-v1-denied",
+   "mode": "output",
+   "bufferedOutput": true,
+   "character": {
+    "lowLevelAccess": false,
+    "triggerscript": [
+     {
+      "comment": "o",
+      "type": "output",
+      "conditions": [],
+      "effect": [
+       {
+        "type": "sendAIprompt"
+       },
+       {
+        "type": "v2SetVar",
+        "operator": "=",
+        "var": "after",
+        "valueType": "value",
+        "value": "1",
+        "indent": 0
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "id": "output-resend-v2-allowed",
+   "mode": "output",
+   "bufferedOutput": true,
+   "character": {
+    "lowLevelAccess": true,
+    "triggerscript": [
+     {
+      "comment": "o",
+      "type": "output",
+      "conditions": [],
+      "effect": [
+       {
+        "type": "v2SendAIprompt",
+        "indent": 0
+       },
+       {
+        "type": "v2SetVar",
+        "operator": "=",
+        "var": "after",
+        "valueType": "value",
+        "value": "1",
+        "indent": 0
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "id": "output-resend-v2-denied",
+   "mode": "output",
+   "bufferedOutput": true,
+   "character": {
+    "lowLevelAccess": false,
+    "triggerscript": [
+     {
+      "comment": "o",
+      "type": "output",
+      "conditions": [],
+      "effect": [
+       {
+        "type": "v2SendAIprompt",
+        "indent": 0
+       },
+       {
+        "type": "v2SetVar",
+        "operator": "=",
+        "var": "after",
+        "valueType": "value",
+        "value": "1",
+        "indent": 0
+       }
+      ]
+     }
+    ]
+   }
   }
  ]
 }

@@ -243,7 +243,7 @@ async function fixture(seed: Parameters<typeof bootChatInteractionApp>[0] = {}) 
                 reserveRequests.push(args.request)
                 await options.onReserve?.()
                 if (options.unsupported) return { unsupported: options.unsupported }
-                if (status.phase === 'completed' && status.followUp) {
+                if (status.phase === 'completed' && (status.followUp || status.resendChat)) {
                     ticket = { epoch: ticket.epoch, sequence: String(Number(ticket.sequence) + 1) }
                     status = { ...initialStatus, ticket, messageId: 'native-answer-' + ticket.sequence }
                     effectsCommitted = outputCommitted = rerollOutputCommitted = executionFinished = false
@@ -376,12 +376,12 @@ async function fixture(seed: Parameters<typeof bootChatInteractionApp>[0] = {}) 
             while (!wake.length) await nextPoll.promise
             expect(wake.length).toBeGreaterThan(0)
         },
-        finishEmptyChoices() {
-            status = { ...status, phase: 'completed', output: 'emptyChoices', checkpoint: '1' }
+        finishEmptyChoices(resendChat?: boolean) {
+            status = { ...status, phase: 'completed', output: 'emptyChoices', checkpoint: '1', resendChat }
             publish()
         },
         async finish(failed: boolean | 'stale' | 'interrupted' | 'igp' = false, withOutput = true, content = 'Synthetic native reply', followUp?: NativeGenerationStatus['followUp'],
-            speech?: NativeGenerationStatus['speech']) {
+            speech?: NativeGenerationStatus['speech'], resendChat?: boolean) {
             if (withOutput) {
                 const metadata = await current.raw.readConversationMetadata(characterId, conversationId)
                 const count = metadata!.value.totalMessages
@@ -410,7 +410,7 @@ async function fixture(seed: Parameters<typeof bootChatInteractionApp>[0] = {}) 
             // The command reports a stale or interrupted run with the bare category.
             status = failed === 'stale' || failed === 'interrupted'
                 ? { ...status, phase: failed, failure: { category: failed, stage: null, field: null, httpStatus: null, sdkMessage: null } }
-                : { ...status, phase: failed ? 'failed' : 'completed', followUp, speech,
+                : { ...status, phase: failed ? 'failed' : 'completed', followUp, speech, resendChat,
                     ...(withOutput && options.emotions && { emotions: options.emotions }),
                     ...(options.toolAlerts && { toolAlerts: options.toolAlerts }),
                     failure: failed ? options.failure ?? { category: 'http', stage: 'body', field: null, httpStatus: 503, sdkMessage: 'Synthetic provider failure' } : null }
@@ -2173,6 +2173,61 @@ describe('ordinary native Send', () => {
         }
     })
 
+    it.each([
+        { count: 2, change: 'none' },
+        { count: 0, change: 'none' },
+        { count: 2, change: 'replace' },
+        { count: 0, change: 'append' },
+        { count: 2, change: 'stop' },
+    ])('resends after empty choices only while the tail is owned (count=$count, change=$change)', async ({ count, change }) => {
+        const h = await fixture({ messageCount: count })
+        const controller = new AbortController()
+        const events = await observeChatOutput('current')
+        const spoken: string[] = []
+        h.database.ttsAutoSpeech = true
+        await stubSpeech(h, spoken)
+        const resend = change === 'none'
+        h.options.onReserve = () => {
+            if (h.reserveRequests.length > (resend ? 2 : 1)) throw new Error('Unexpected empty choices resend')
+        }
+        const sending = h.sendChat({ nativeIntent: 'ordinary', signal: controller.signal })
+        try {
+            await h.pending()
+            const read = h.runtime.store.readConversationWindow.bind(h.runtime.store)
+            let changed = false
+            vi.spyOn(h.runtime.store, 'readConversationWindow').mockImplementation(async query => {
+                const result = await read(query)
+                if (!resend && !changed && result && query.limit === 1 && query.startIndex === undefined && query.anchorMessageId === undefined) {
+                    changed = true
+                    if (change === 'stop') controller.abort()
+                    else await h.current.raw.commit({ expectedRevision: result.revision, conversations: [{
+                        type: 'replace-range', characterId, conversationId, start: Math.max(0, count - 1), deleteCount: count ? 1 : 0,
+                        messages: [{ role: 'user', data: 'Changed.', chatId: 'changed-tail' }],
+                    }] })
+                }
+                return result
+            })
+            h.finishEmptyChoices(true)
+            if (resend) {
+                await Promise.race([h.pending(), sending])
+                expect(h.reserveRequests).toHaveLength(2)
+                expect(h.reserveRequests[1].intent).toEqual({ kind: 'ordinary' })
+                await h.finish(false, true, 'Real reply.')
+            }
+            await expect(sending).resolves.toBe(resend)
+            expect(changed).toBe(!resend)
+            expect(h.reserveRequests).toHaveLength(resend ? 2 : 1)
+            expect(spoken).toEqual([])
+            expect(events.map(event => event.chat.message[event.messageIndex].data)).toEqual(resend ? ['Real reply.'] : [])
+            const saved = (await h.current.raw.readConversation(characterId, conversationId))!.value.message
+            expect(saved).toHaveLength(count + Number(resend || change === 'append'))
+            expect(saved.some(row => row.chatId === 'native-answer')).toBe(false)
+        } finally {
+            if (h.status().phase === 'running') await h.finish(true, false)
+            await sending.catch(() => {})
+        }
+    })
+
     it('adopts a completed native send with no choices without reading a generated row', async () => {
         const h = await fixture()
         const sending = h.sendChat({ nativeIntent: 'ordinary' })
@@ -2944,6 +2999,57 @@ describe('ordinary native Send', () => {
         expect(await h.lastStoredMessage()).toMatchObject({ data: 'Synthetic interaction row 1Synthetic TS reply', role: 'char' })
     })
 
+    it.each(['requested', 'absent', 'hidden'] as const)('resends a native output trigger once while its page owns the send (%s)', async mode => {
+        const h = await fixture({ messageCount: 2 })
+        h.database.notification = true
+        const device = await import('../storage/deviceSettings')
+        device.updateDeviceSettings({ generationHistoryLimitEnabled: true, generationHistoryLimitMultiplier: 1.5 })
+        const resend = mode === 'requested'
+        h.options.onReserve = () => {
+            if (h.reserveRequests.length > (resend ? 2 : 1)) throw new Error('Unexpected resend')
+        }
+        const sending = h.sendChat({ nativeIntent: 'ordinary', historyLimit: true })
+        try {
+            await h.pending()
+            if (mode === 'hidden') window.dispatchEvent(new Event('pagehide'))
+            await h.finish(false, true, 'First.', undefined, undefined, mode === 'absent' ? undefined : true)
+            if (resend) {
+                await Promise.race([h.pending(), sending])
+                expect(h.reserveRequests).toHaveLength(2)
+                expect(h.reserveRequests[1]).toMatchObject({
+                    intent: { kind: 'ordinary' }, characterId, conversationId, historyWindow: { multiplier: 1.5 },
+                })
+                await h.finish(false, true, 'Second.')
+            }
+            await expect(sending).resolves.toBe(mode !== 'hidden')
+            expect(h.reserveRequests).toHaveLength(resend ? 2 : 1)
+            const saved = (await h.current.raw.readConversation(characterId, conversationId))!.value.message
+            expect(saved.slice(2).map(row => row.data)).toEqual(resend ? ['First.', 'Second.'] : ['First.'])
+            expect(boundary.invoke.mock.calls.filter(([command]) => command === 'desktop_notify').map(([, args]) => args.body))
+                .toEqual(mode === 'hidden' ? [] : [resend ? 'Second.' : 'First.'])
+        } finally {
+            if (h.status().phase === 'running') await h.finish(true, false)
+            await sending.catch(() => {})
+        }
+    })
+
+    it('cancels a resend reservation if its initiating page closes before dispatch', async () => {
+        const h = await fixture({ messageCount: 2 })
+        h.options.onReserve = () => {
+            if (h.reserveRequests.length === 2) {
+                window.dispatchEvent(new Event('pagehide'))
+                h.options.triggerStop = true
+            }
+        }
+        const sending = h.sendChat({ nativeIntent: 'ordinary' })
+        await h.pending()
+        await h.finish(false, true, 'First.', undefined, undefined, true)
+        await expect(sending).resolves.toBe(false)
+        expect(h.cancelReasons).toEqual(['authority'])
+        expect(await h.storedReply()).toBe('First.')
+        expect(h.runtime.getNativeGenerationGuards()).toHaveLength(0)
+    })
+
     it('completes one chat-screen Send through two native Continue rounds', async () => {
         const h = await fixture({ messageCount: 2, realChat: true })
         h.database.autoContinueMinTokens = 20
@@ -2973,7 +3079,7 @@ describe('ordinary native Send', () => {
             target.querySelector<HTMLButtonElement>('.button-icon-send')!.click()
             await h.pending()
             await h.finish(false, true, 'The first.', { kind: 'continue', usedContinueTokens: 8, unfinished: false },
-                [{ text: 'Spoken first.', streamed: false }])
+                [{ text: 'Spoken first.', streamed: false }], true)
             await h.pending()
             expect(currentReply()).toMatchObject({ data: 'The first.', chatId: 'native-answer' })
             expect((await h.current.raw.readConversation(characterId, conversationId))!.value.message.at(-1))
@@ -3183,15 +3289,16 @@ describe('ordinary native Send', () => {
         }
     })
 
-    it.each(['navigation', 'pagehide', 'Stop', 'settings'] as const)('keeps a committed reply when %s ends automatic Continue', async reason => {
+    it.each(['navigation', 'pagehide', 'Stop', 'settings', 'settings-resend'] as const)('keeps a committed reply when %s ends automatic Continue', async reason => {
         const h = await fixture({ messageCount: 2 })
         h.database.autoContinueChat = true
         h.database.autoContinueMinTokens = 20
         h.database.notification = true
         const provider = h.stubProvider()
         const controller = new AbortController()
+        const resend = reason === 'settings-resend'
         h.options.onReserve = () => {
-            if (h.reserveRequests.length > 1) throw new Error('Unexpected automatic Continue')
+            if (h.reserveRequests.length > (resend ? 2 : 1)) throw new Error('Unexpected automatic Continue')
         }
         const { changeChatTo } = await import('../globalApi.svelte')
         let otherConversation: string | undefined
@@ -3200,7 +3307,7 @@ describe('ordinary native Send', () => {
             otherConversation = h.runtime.captureSelectedConversationTarget()!.conversationId
             await expect(changeChatTo(conversationId)).resolves.toBe(true)
         }
-        if (reason === 'Stop' || reason === 'settings') {
+        if (reason === 'Stop' || reason === 'settings' || resend) {
             await observeChatOutput('current', () => {
                 if (reason === 'Stop') controller.abort()
                 else h.current.database.getDatabase().autoContinueChat = false
@@ -3214,10 +3321,16 @@ describe('ordinary native Send', () => {
                 await expect(changeChatTo(conversationId)).resolves.toBe(true)
             }
             if (reason === 'pagehide') window.dispatchEvent(new Event('pagehide'))
-            await h.finish(false, true, 'Synthetic unfinished reply', { kind: 'continue', usedContinueTokens: 23, unfinished: true })
+            if (resend) h.options.triggerStop = true
+            await h.finish(false, true, 'Synthetic unfinished reply', { kind: 'continue', usedContinueTokens: 23, unfinished: true },
+                undefined, resend || undefined)
             await expect(sending).resolves.toBe(reason === 'settings')
             expect(await h.storedReply()).toBe('Synthetic unfinished reply')
-            expect(h.reserveRequests).toHaveLength(1)
+            expect(h.reserveRequests).toHaveLength(resend ? 2 : 1)
+            if (resend) {
+                expect(h.reserveRequests[1].intent).toEqual({ kind: 'ordinary' })
+                expect(h.status()).toMatchObject({ stopped: true, dispatch: 'none' })
+            }
             expect(h.cancelReasons).toEqual([])
             expect(provider).not.toHaveBeenCalled()
             expect(boundary.invoke.mock.calls.filter(([command]) => command === 'desktop_notify').map(([, args]) => args.body))
@@ -3273,11 +3386,13 @@ describe('ordinary native Send', () => {
     })
 
     it.each([
-        { changed: 'id', native: true },
-        { changed: 'id', native: false },
-        { changed: 'text', native: false },
-        { changed: null, native: false },
-    ] as const)('follows the committed tail after callbacks (changed=$changed, native=$native)', async ({ changed, native }) => {
+        { changed: 'id', native: true, resend: true },
+        { changed: 'text', native: true, resend: true },
+        { changed: 'id', native: true, resend: false },
+        { changed: 'id', native: false, resend: false },
+        { changed: 'text', native: false, resend: false },
+        { changed: null, native: false, resend: false },
+    ] as const)('follows the committed tail after callbacks (changed=$changed, native=$native, resend=$resend)', async ({ changed, native, resend }) => {
         const h = await fixture({ messageCount: 2 })
         h.database.autoContinueChat = true
         const { updateNativeOllamaGeneration } = await import('../storage/deviceSettings')
@@ -3303,7 +3418,7 @@ describe('ordinary native Send', () => {
         const sending = h.sendChat({ nativeIntent: 'ordinary' })
         try {
             await h.pending()
-            await h.finish(false, true, base, { kind: 'continue', usedContinueTokens: 8, unfinished: true })
+            await h.finish(false, true, base, resend ? undefined : { kind: 'continue', usedContinueTokens: 8, unfinished: true }, undefined, resend)
             await expect(sending).resolves.toBe(!changed)
             if (changed) expect(changedAt).toBe(before)
             expect(h.reserveRequests).toHaveLength(1)
@@ -3737,8 +3852,9 @@ describe('ordinary native Send', () => {
         expect(events[0].chat.message[events[0].messageIndex]).toMatchObject({ chatId: stored.chatId, role: stored.role, data: stored.data })
     })
 
-    it.each(['success', 'stop', 'invalid'] as const)('presents the committed reply before IGP exactly once (%s)', async outcome => {
+    it.each(['success', 'stop', 'invalid', 'igp-resend'] as const)('presents the committed reply before IGP exactly once (%s)', async outcome => {
         const h = await fixture({ messageCount: 2 })
+        const resend = outcome === 'igp-resend'
         h.database.notification = true
         h.database.ttsAutoSpeech = true
         const primary = 'Stored by the trigger.'
@@ -3770,10 +3886,18 @@ describe('ordinary native Send', () => {
                 await h.finish(true, false, '', undefined, speech)
                 await rejected
             } else {
-                await h.finish(false, true, appended, undefined, speech)
-                await expect(sending).resolves.toBe(true)
+                if (resend) {
+                    h.options.pageCalls = false
+                    h.options.triggerStop = true
+                }
+                await h.finish(false, true, appended, undefined, speech, resend || undefined)
+                await expect(sending).resolves.toBe(!resend)
+                if (resend) {
+                    expect(h.reserveRequests.map(request => request.intent)).toEqual([{ kind: 'ordinary' }, { kind: 'ordinary' }])
+                    expect(h.status()).toMatchObject({ stopped: true, dispatch: 'none' })
+                }
             }
-            const stored = outcome === 'success' ? appended : primary
+            const stored = outcome === 'success' || resend ? appended : primary
             expect(await h.storedReply()).toBe(stored)
             expect(await h.visibleReply()).toBe(stored)
             expect(spoken).toEqual(['speak Scripted reply.'])

@@ -4,18 +4,21 @@
 use super::*;
 use crate::common::js::{self, J};
 use crate::common::owner::MALFORMED_ARGUMENTS;
-use crate::common::tool_loop_kit::{assert_declines_before_tools, assert_loops, compare_loop, drive, expected, history_entry, record_of, Pin, HTTP_ERROR};
+use crate::common::tool_loop_kit::{assert_declines_before_tools, assert_fresh_call, assert_loops, compare_loop, drive, expected, history_entry, record_of, with_follow_up, Pin, HTTP_ERROR};
 use crate::openai_compatible::tool_loop::{ChatLoopOptions, ChatToolLoop};
 
 const TOOL_CASES: &[u8] = include_bytes!("../../../../../../tests/fixtures/rust-core/providers/tools/openai.cases.json");
 const TOOL_EXPECTED: &[u8] = include_bytes!("../../../../../../tests/fixtures/rust-core/providers/tools/openai.expected.json");
 
-/// V8 words this `JSON.parse` failure in its own way; the machine feeds back the fixed message.
-const PINS: &[Pin] = &[Pin::Message {
-    id: "arguments-second-call-single-quoted",
-    ts: "SyntaxError: Expected property name or '}' in JSON at position 1 (line 1 column 2)",
-    rust: MALFORMED_ARGUMENTS,
-}];
+const PINS: &[Pin] = &[
+    // V8 words this `JSON.parse` failure in its own way; the machine feeds back the fixed message.
+    Pin::Message {
+        id: "arguments-second-call-single-quoted",
+        ts: "SyntaxError: Expected property name or '}' in JSON at position 1 (line 1 column 2)",
+        rust: MALFORMED_ARGUMENTS,
+    },
+    Pin::EmptyFollowUp,
+];
 
 /// The case's machine, built the way the request path builds it after `alter` changes the request body.
 fn machine(fixture: &Jv, entry: &Jv, result: &Jv, alter: &dyn Fn(&mut J), b: &Budget) -> ChatToolLoop {
@@ -67,6 +70,29 @@ fn tool_loops_match_the_typescript_loops() {
         if let Err(failure) = compare_loop(&id, observed, expected(result, &b), PINS, &b) { failures.push(failure); }
     }
     assert_loops(&failures);
+}
+
+#[test]
+fn empty_follow_up_controls_keep_the_published_prefix() {
+    let b = budget();
+    let fixture = parse(TOOL_CASES, &b);
+    let recorded = parse(TOOL_EXPECTED, &b);
+    let id = "stream-empty-follow-up";
+    let (entry, result) = record_of(&fixture, &recorded, id);
+    let mut machine = machine(&fixture, entry, result, &|_| {}, &b);
+    let controls = parse(br#"{"chunks":[{"utf8":"\n\n"},{"utf8":": keepalive\n\ndata: [DO"},{"utf8":"NE]\n\n"}]}"#, &b);
+    let observed = drive(&mut machine, &with_follow_up(entry, controls), &b);
+    compare_loop(id, observed, expected(result, &b), PINS, &b).unwrap();
+}
+
+#[test]
+fn fresh_identical_call_runs_again() {
+    let b = budget();
+    let fixture = parse(TOOL_CASES, &b);
+    let recorded = parse(TOOL_EXPECTED, &b);
+    let (entry, result) = record_of(&fixture, &recorded, "stream-empty-follow-up");
+    let mut machine = machine(&fixture, entry, result, &|_| {}, &b);
+    assert_fresh_call(&mut machine, entry, result, &b);
 }
 
 /// A body whose `messages` is not a list declines the round before its first tool runs.
