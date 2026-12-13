@@ -1802,6 +1802,10 @@ export const languageKorean = {
     nanoGPTManualInput: "수동 입력",
     nanoGPTManualModelSelect: "수동 모델 선택",
     risuNest: {
+        appMenu: {
+            refresh: '새로고침',
+            exit: '종료',
+        },
         contentUpdate: {
             updateAction: '새 버전으로 업데이트',
             title: '설치된 캐릭터를 업데이트하시겠습니까?',
@@ -2964,7 +2968,7 @@ export const languageKorean = {
             title: '백업·복원',
             groupFiles: '백업 파일',
             filesHelp:
-                '가져오기는 백업 파일을 복원하며, 내보내기는 DB만 .risudat 파일로 저장합니다. 에셋과 채팅 첨부 파일을 포함하려면 앱에서 계정 & 파일 → RisuNest 전체 백업 (.risunest)을 선택하세요.',
+                'RisuAI와 호환되는 백업 파일입니다. 다른 기기로 옮기거나 보관할 때 씁니다.',
             importFile: '가져오기',
             exportFile: '내보내기',
             groupRestore: '복원',

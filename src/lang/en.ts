@@ -1980,6 +1980,10 @@ export const languageEnglish = {
     skipSavingAssetsOnWebSync: "Skip Saving Assets on Web Sync",
     applyAdditionalParamsToAll: "Apply Additional Parameters to All Models",
     risuNest: {
+        appMenu: {
+            refresh: 'Refresh',
+            exit: 'Exit',
+        },
         contentUpdate: {
             updateAction: 'Update from New Version',
             title: 'Update an Installed Character?',
@@ -3145,7 +3149,7 @@ export const languageEnglish = {
             title: 'Backup & restore',
             groupFiles: 'Backup files',
             filesHelp:
-                'Import restores a backup file. Export saves only the database (.risudat). To include assets and chat attachments, choose Account & Files → RisuNest full backup (.risunest) in the app.',
+                'A backup file compatible with RisuAI. Use it to move data to another device or keep a copy.',
             importFile: 'Import',
             exportFile: 'Export',
             groupRestore: 'Restore',

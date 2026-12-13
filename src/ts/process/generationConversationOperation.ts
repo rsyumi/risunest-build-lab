@@ -190,7 +190,7 @@ function captureWindowedOperation(
         },
         commitMessage(message) {
             if (!operation.isOwned()) return false
-            trackRerollOutput(chat, message, operation.absoluteIndex, currentMessageId)
+            trackRerollOutput(chat, message, operation.absoluteIndex)
             if (stable) {
                 if (!stable.replace(message)) return false
                 currentMessageId = message.chatId
@@ -341,7 +341,7 @@ function captureSessionOperation(
         },
         commitMessage(message) {
             if (!operation.isOwned()) return false
-            trackRerollOutput(options.chat, message, operation.absoluteIndex, currentMessageId)
+            trackRerollOutput(options.chat, message, operation.absoluteIndex)
             locator = session.edit(locator, message)
             currentMessageId = message.chatId
             return true
@@ -430,7 +430,7 @@ function captureFullArrayFallback(
         },
         commitMessage(message) {
             if (!operation.isOwned()) return false
-            trackRerollOutput(chat, message, operation.absoluteIndex, currentMessageId)
+            trackRerollOutput(chat, message, operation.absoluteIndex)
             chat.message[absoluteIndex] = safeStructuredClone(message)
             target = chat.message[absoluteIndex]
             currentMessageId = target.chatId

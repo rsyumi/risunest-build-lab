@@ -57,7 +57,7 @@ export async function exportNativeModuleRisumFromPicker(
     return runNativeContentExport({
         suggestedName,
         flushReason: 'native-risum-export',
-        chooseDestination: name => dependencies.chooseDestination(name),
+        chooseDestination: () => dependencies.chooseDestination(suggestedName),
     }, options, dependencies, 'dialog', async (flow, options) => {
         const moduleIndex = dependencies.modules().findIndex((candidate) => candidate === module)
         if (moduleIndex < 0) throw new Error('Native RISUM export requires the exact root module object')
