@@ -117,6 +117,7 @@ import { notifyDesktop } from "../desktopNotifications";
 import { planChatParserHistory } from '../chatParserHistory'
 import { getDeviceSettings, getNativeOllamaGeneration } from '../storage/deviceSettings'
 import type { NativeGenerationStatus, NativeGenerationTicket } from '../storage/nativeGeneration'
+import { nativeRequestModel, type NativeSendPreset } from './nativeHostCapture'
 import { runNativeOllamaPreview, runNativeOllamaRoute } from './nativeOllamaRoute'
 import { cloneConversationMetadata, isMetadataOnlySelectedConversation, isStoredMessageRow } from '../storage/selectedConversationLifecycle'
 import {
@@ -828,12 +829,10 @@ async function showNativeGenerationError(lifecycle: GenerationCompletionLifecycl
     }
 }
 
-function hasNativeSendProfile(
-    { aiModel, customAPIFormat, openrouterRequestModel, useInstructPrompt }: Partial<Pick<Database,
-        'aiModel' | 'customAPIFormat' | 'openrouterRequestModel' | 'useInstructPrompt'>>,
-    { customModels }: Pick<Database, 'customModels'>,
-    continuing: boolean | undefined,
-): boolean {
+function hasNativeSendProfile(preset: NativeSendPreset, db: Database, continuing: boolean | undefined): boolean {
+    const aiModel = nativeRequestModel(preset, db)
+    const { customAPIFormat, useInstructPrompt } = preset
+    const { customModels } = db
     if (aiModel === 'reverse_proxy') {
         return (customAPIFormat ?? LLMFormat.OpenAICompatible) === LLMFormat.OpenAICompatible
             || customAPIFormat === LLMFormat.Anthropic
@@ -843,7 +842,7 @@ function hasNativeSendProfile(
             || (!continuing && customAPIFormat === LLMFormat.Cohere)
     }
     if (aiModel === 'custom' || aiModel?.startsWith('pluginmodel:::')) return !continuing
-    if (aiModel === 'openrouter') return !continuing && !useInstructPrompt && openrouterRequestModel !== 'risu/free'
+    if (aiModel === 'openrouter') return !continuing && !useInstructPrompt
     if (aiModel === 'nanogpt') return !continuing
     if (aiModel === 'deepseek-v4-pro' || aiModel === 'deepseek-v4-flash' || aiModel === 'deepseek-chat' || aiModel === 'deepseek-reasoner') {
         return !continuing
@@ -1105,6 +1104,8 @@ export async function sendChat(arg: SendChatArgs = {}, inheritedReservation?: Ge
                     }
                     await speak(speech, true, messageId, signal, current)
                 }
+                const requestModel = nativeRequestModel(DBState.db, DBState.db)
+                const cloudFormat = DBState.db.ollamaRequestFormat
                 const result = await runNativeOllamaRoute({
                     runtime, target: lifecycle.generationTarget, effectivePresetId: presetId, authorityEpoch,
                     intent: arg.continue
@@ -1144,10 +1145,9 @@ export async function sendChat(arg: SendChatArgs = {}, inheritedReservation?: Ge
                         })
                         return { releaseMessageEdit, releaseNavigation }
                     },
-                    ollamaSdk: DBState.db.aiModel === 'ollama-hosted' || (DBState.db.aiModel === 'ollama-cloud'
-                        && DBState.db.ollamaRequestFormat !== LLMFormat.OpenAICompatible
-                        && DBState.db.ollamaRequestFormat !== LLMFormat.OpenAIResponseAPI
-                        && DBState.db.ollamaRequestFormat !== LLMFormat.Anthropic),
+                    ollamaSdk: requestModel === 'ollama-hosted' || (requestModel === 'ollama-cloud'
+                        && cloudFormat !== LLMFormat.OpenAICompatible && cloudFormat !== LLMFormat.OpenAIResponseAPI
+                        && cloudFormat !== LLMFormat.Anthropic),
                     hanuraiMemory: DBState.db.hanuraiEnable,
                     onIgpPrimary: async (messageId, speech, sampled, hostSignal, ownsOutput) => {
                         const joined = joinGenerationSignal(generationSignal?.signal, hostSignal)

@@ -484,17 +484,22 @@ function selectedProvider(id: string) {
     return { name, registered, model }
 }
 
-function captureProvider(): NativePluginParticipation['provider'] {
-    const selected = selectedProvider(getDatabase()?.aiModel)
+function captureProvider(id: string): NativePluginParticipation['requestProvider'] {
+    const selected = selectedProvider(id)
     if (!selected) return
     const { name, registered, model } = selected
-    const options = registered ? pluginV2.providerOptions.get(name) : undefined
+    return { name, registered, ...(model && { model: structuredClone(model) }) }
+}
+
+function captureBaseProvider(id: string): NativePluginParticipation['provider'] {
+    const provider = captureProvider(id)
+    if (!provider) return
+    const options = provider.registered ? pluginV2.providerOptions.get(provider.name) : undefined
     const tokenizer: unknown = options?.tokenizer
     return {
-        name, registered,
+        ...provider,
         ...(tokenizer != null && { tokenizer: typeof tokenizer === 'string' ? tokenizer : tokenizer ? 'none' : '' }),
         tokenizerFunction: typeof options?.tokenizerFunc === 'function',
-        ...(model && { model: structuredClone(model) }),
     }
 }
 
@@ -517,14 +522,16 @@ function captureAuxProviders(mode: ModelModeExtended): NonNullable<NativePluginP
     return providers
 }
 
-export function capturePluginParticipation(auxMode?: ModelModeExtended): NativePluginParticipation {
+export function capturePluginParticipation(auxMode?: ModelModeExtended, requestModel?: string): NativePluginParticipation {
     const count = (registry: {
         [Key in keyof typeof pluginParticipationRegistries]:
             typeof pluginParticipationRegistries[Key] extends 'reported' ? Key : never
     }[keyof typeof pluginParticipationRegistries]) => pluginsOffForThisStart ? 0 : pluginV2[registry].size
     // Compared with the stored `mcp.url`, so in the form the store keeps text.
     const mcpIds = prepareNativePersistenceValue([...registeredCustomPluginMCPs.keys()], 'plugin MCP ids')
-    const provider = captureProvider()
+    const baseModel = getDatabase()?.aiModel
+    const provider = captureBaseProvider(baseModel)
+    const requestProvider = requestModel && requestModel !== baseModel && captureProvider(requestModel)
     const auxProviders = auxMode && captureAuxProviders(auxMode)
 
     return {
@@ -539,6 +546,7 @@ export function capturePluginParticipation(auxMode?: ModelModeExtended): NativeP
         bodyIntercepters: pluginsOffForThisStart ? 0 : bodyIntercepterStore.length,
         ...(mcpIds.length ? { mcpIds } : {}),
         ...(provider && { provider }),
+        ...(requestProvider && { requestProvider }),
         ...(auxProviders?.length && { auxProviders }),
     }
 }

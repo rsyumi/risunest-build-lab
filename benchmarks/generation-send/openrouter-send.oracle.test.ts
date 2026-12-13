@@ -39,7 +39,14 @@ const catalog = origin + '/api/v1/models'
 const key = 'synthetic-openrouter-key-385b'
 const boundPreset = 'preset-openrouter-bound'
 const selectedModel = 'openai/gpt-4o-mini'
-const freeModel = 'synthetic/long-context:free'
+const freeModel = 'synthetic/long-context'
+const catalogReply = { data: [
+    { id: 'synthetic/short:free', name: 'Synthetic: Short', context_length: 8192, pricing: { prompt: '0', completion: '0' } },
+    { id: 'synthetic/paid:free', name: 'Synthetic: Paid', context_length: 65536, pricing: { prompt: '0.000001', completion: '0' } },
+    { id: freeModel, name: 'Synthetic: Long', context_length: 32768, pricing: { prompt: '0', completion: '0' } },
+    { id: 'synthetic/tie:free', name: 'Synthetic: Tie', context_length: 32768, pricing: { prompt: '0', completion: '0' } },
+    { id: 'synthetic/completion', name: 'Synthetic: Completion', context_length: 65536, pricing: { prompt: '0', completion: '0.000001' } },
+] }
 const partial = 'Synthetic partial 한글 🦊.'
 const tail = ' Synthetic final segment.'
 const thought = 'Synthetic OpenRouter reasoning.'
@@ -57,7 +64,7 @@ type Profile = {
     middleOut?: boolean
     routing?: { order: string[]; only: string[]; ignore: string[] }
     bound?: boolean
-    decline?: 'openrouter-instruct-prompt' | 'openrouter-free-model-unresolved'
+    decline?: 'openrouter-instruct-prompt'
 }
 
 const profiles: Profile[] = [
@@ -67,7 +74,7 @@ const profiles: Profile[] = [
     { id: 'bound-stop', model: 'anthropic/claude-sonnet-4', streaming: true, stopped: true, bound: true,
         routing: { order: [], only: ['anthropic'], ignore: [] } },
     { id: 'instruct-fallback', model: selectedModel, bound: true, decline: 'openrouter-instruct-prompt' },
-    { id: 'free-fallback', model: 'risu/free', decline: 'openrouter-free-model-unresolved' },
+    { id: 'free-buffered', model: 'risu/free' },
     { id: 'glm5-tokenizer-buffered', model: selectedModel, customTokenizer: 'glm5' },
 ]
 
@@ -165,7 +172,7 @@ it('captures OpenRouter Send requests, routing, reasoning and reopened results f
         }
         const before = (await storedConversation()).message
         const requests: { url: string; method: string; headers: Record<string, string>; body: string; reply: Reply }[] = []
-        const catalogRequests: string[] = []
+        const catalogRequests: { url: string; method: string; headers: Record<string, string>; reply: typeof catalogReply }[] = []
         const unexpected: string[] = []
         let transportSignal: AbortSignal | null | undefined
         const fetch = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
@@ -175,11 +182,10 @@ it('captures OpenRouter Send requests, routing, reasoning and reopened results f
                 return new Response(glm5)
             }
             if (url === catalog && profile.model === 'risu/free') {
-                catalogRequests.push(url)
-                return Response.json({ data: [
-                    { id: 'synthetic/short:free', name: 'Synthetic: Short', context_length: 8192, pricing: { prompt: '0', completion: '0' } },
-                    { id: freeModel, name: 'Synthetic: Long', context_length: 32768, pricing: { prompt: '0', completion: '0' } },
-                ] })
+                const request = new Request(input, init)
+                const headers = Object.fromEntries([...request.headers].map(([name, value]) => [name.toLowerCase(), value]))
+                catalogRequests.push({ url, method: request.method, headers, reply: catalogReply })
+                return Response.json(catalogReply)
             }
             if (url !== endpoint || !init) {
                 unexpected.push(url)
@@ -229,7 +235,10 @@ it('captures OpenRouter Send requests, routing, reasoning and reopened results f
         expect(alerts.shown, id).toEqual([])
         expect(returned, id).toBe(!profile.stopped)
         if (profile.stopped) expect(stoppedBeforeCleanup, id).toBe(true)
-        expect(catalogRequests, id).toEqual(profile.model === 'risu/free' ? [catalog] : [])
+        expect(catalogRequests, id).toEqual(profile.model === 'risu/free' ? [{
+            url: catalog, method: 'GET', headers: { authorization: 'Bearer ' + key, 'content-type': 'application/json' },
+            reply: catalogReply,
+        }] : [])
         expect(requests, id).toHaveLength(1)
         expect(requests[0], id).toMatchObject({ url: endpoint, method: 'POST', headers: {
             authorization: 'Bearer ' + key, 'content-type': 'application/json', 'x-title': 'RisuAI',
@@ -263,7 +272,7 @@ it('captures OpenRouter Send requests, routing, reasoning and reopened results f
             timeWithinSend: true, chatIdIsGenerationId: true,
         })
         cases.push({ id, database: { root: records.root, presets, character: records.character },
-            effectivePresetId, requests, output, stopped: profile.stopped ?? false, decline: profile.decline })
+            effectivePresetId, catalog: catalogRequests[0], requests, output, stopped: profile.stopped ?? false, decline: profile.decline })
     }
     // Only the profile that names the GLM5 tokenizer counts with its model.
     expect(tokenizerLoads).toEqual(['glm5-tokenizer-buffered'])

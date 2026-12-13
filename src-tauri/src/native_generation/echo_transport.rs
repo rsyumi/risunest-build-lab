@@ -7,8 +7,8 @@ use risunest_ir::{Budget, Text, Value as Ir};
 use risunest_providers::{catalog::Source, common::BuildError, echo};
 use std::time::Duration;
 
-/// The database fields `requestEcho` reads, and the model the generation records.
-pub(super) const FIELDS: &[&str] = &["aiModel", "echoMessage", "echoDelay"];
+/// The request formatter, model label and `requestEcho` settings.
+pub(super) const FIELDS: &[&str] = &["aiModel", "enableCustomFlags", "customFlags", "echoMessage", "echoDelay"];
 
 // `requestEcho` sends nothing: it waits `db.echoDelay` seconds, then answers `db.echoMessage`. The wait ends early when
 // the send is stopped.

@@ -32,6 +32,7 @@ impl PluginConfig {
     pub(super) fn retained_bytes(&self) -> usize { self.name.len() + self.projected.retained_bytes() }
 
     pub(super) fn retry_count(&self) -> u32 { self.projected.retry_count }
+    pub(super) fn first_system_only(&self) -> bool { self.projected.first_system_only() }
     pub(super) fn model_label(&self) -> String { super::preparation_effects::saved_text(&self.projected.ai_model) }
 }
 

@@ -150,6 +150,28 @@ impl std::fmt::Debug for Projected {
     }
 }
 
+/// Fields read by `getGenerationModelString()` when a reply does not name a model.
+pub const LABEL_FIELDS: &[&str] = &["aiModel", "reverseProxyOobaMode", "customProxyRequestModel", "openrouterRequestModel",
+    "nanogptRequestModel", "nanogptRequestModelName", "nanogptUseSubscriptionEndpoint", "ollamaModel", "ollamaModelName"];
+
+pub fn generation_label(model: &Text, source: &dyn Source, budget: &Budget) -> Result<Text, Error> {
+    let reader = Reader { source, budget };
+    if model.equals_ascii(b"reverse_proxy") {
+        let name = if reader.flag("reverseProxyOobaMode") { Text::from_str("ooba", budget)? } else { reader.text("customProxyRequestModel")? };
+        js::concat(&Text::from_str("custom-", budget)?, &name, budget)
+    } else if model.equals_ascii(b"openrouter") {
+        js::concat(&Text::from_str("openrouter-", budget)?, &reader.text("openrouterRequestModel")?, budget)
+    } else if model.equals_ascii(b"nanogpt") {
+        let name = reader.optional_text("nanogptRequestModelName")?.filter(|text| text.len_units() != 0);
+        let mut label = js::concat(&Text::from_str("NanoGPT ", budget)?, name.as_ref().unwrap_or(&reader.text("nanogptRequestModel")?), budget)?;
+        if reader.flag("nanogptUseSubscriptionEndpoint") { label.append(&Text::from_str(" [SUB]", budget)?)?; }
+        Ok(label)
+    } else if model.equals_ascii(b"ollama-hosted") || model.equals_ascii(b"ollama-cloud") {
+        let name = reader.optional_text("ollamaModelName")?.filter(|text| text.len_units() != 0);
+        js::concat(&Text::from_str("Ollama Local ", budget)?, name.as_ref().unwrap_or(&reader.text("ollamaModel")?), budget)
+    } else { model.copy(budget) }
+}
+
 /// Projects the stored settings onto a request for `descriptor`, the [`catalog::describe`] result of the target id,
 /// in the model mode `mode` (`model`, `submodel`, `memory`, ...). An id outside the catalog declines as `model`, and a
 /// `customAPIFormat` that is no `LLMFormat` number as `format`.
@@ -160,7 +182,6 @@ pub fn project(source: &dyn Source, mut descriptor: ModelDescriptor, mode: &Text
     let ai_model = descriptor.id.copy(budget)?;
     let reverse_proxy = ai_model.equals_ascii(b"reverse_proxy");
 
-    let custom_proxy_request_model = reader.text("customProxyRequestModel")?;
     let target = reader.target(&ai_model)?;
     target.apply(&mut descriptor, budget)?;
     if reverse_proxy {
@@ -185,7 +206,7 @@ pub fn project(source: &dyn Source, mut descriptor: ModelDescriptor, mode: &Text
         reverse_proxy_ooba_mode,
         reverse_proxy_ooba_args: match reader.get("reverseProxyOobaArgs") { Some(value) => stored::copy(value, 0, budget)?, None => Value::Undefined },
         proxy_request_model: reader.text("proxyRequestModel")?,
-        custom_proxy_request_model: custom_proxy_request_model.copy(budget)?,
+        custom_proxy_request_model: reader.text("customProxyRequestModel")?,
         openrouter_request_model: reader.text("openrouterRequestModel")?,
         generation_seed: reader.number("generationSeed", f64::NAN)?,
         json_schema_enabled: reader.flag("jsonSchemaEnabled"),
@@ -220,20 +241,14 @@ pub fn project(source: &dyn Source, mut descriptor: ModelDescriptor, mode: &Text
         (params::apply_parameters(&descriptor.parameters, &sampling_settings, mode, &descriptor.id, budget)?, None)
     };
     let main_model = reader.text("aiModel")?;
-    let main_flags = if main_model.equals(&ai_model) { None } else { Some(catalog::describe(&main_model, source, budget)?.flags) };
-    let main_model_has_image_input = main_flags.as_deref().unwrap_or(&descriptor.flags).contains(&LlmFlag::HasImageInput);
-    let label = if reverse_proxy {
-        let name = if reverse_proxy_ooba_mode { Text::from_str("ooba", budget)? } else { custom_proxy_request_model };
-        js::concat(&Text::from_str("custom-", budget)?, &name, budget)?
-    } else if ai_model.equals_ascii(b"openrouter") {
-        js::concat(&Text::from_str("openrouter-", budget)?, &settings.openrouter_request_model, budget)?
-    } else if ai_model.equals_ascii(b"nanogpt") {
-        let name = reader.optional_text("nanogptRequestModelName")?.filter(|text| text.len_units() != 0);
-        let model_label = name.as_ref().unwrap_or(&settings.nanogpt_request_model);
-        let mut label = js::concat(&Text::from_str("NanoGPT ", budget)?, model_label, budget)?;
-        if settings.nanogpt_use_subscription_endpoint { label.append(&Text::from_str(" [SUB]", budget)?)?; }
-        label
-    } else { ai_model.copy(budget)? };
+    let main_model_has_image_input = if main_model.equals(&ai_model) {
+        descriptor.flags.contains(&LlmFlag::HasImageInput)
+    } else if js::starts_with(&main_model, "pluginmodel:::") {
+        source.main_plugin_flags().ok_or(BuildError::Unsupported("model"))?.contains(&LlmFlag::HasImageInput)
+    } else {
+        catalog::describe(&main_model, source, budget)?.flags.contains(&LlmFlag::HasImageInput)
+    };
+    let label = generation_label(&ai_model, source, budget)?;
 
     Ok(Projected {
         model: descriptor,
@@ -263,10 +278,6 @@ pub fn project_ollama_cloud(source: &dyn Source, mut descriptor: ModelDescriptor
     descriptor.format = if responses { LlmFormat::OpenAIResponseAPI } else { LlmFormat::OpenAICompatible };
     let mut projected = project(source, descriptor, mode, budget)?;
     let model = reader.text("ollamaCloudModel")?;
-    // `sendChat` records `getGenerationModelString()`, which names the local Ollama model, since this reply names no model.
-    let local = reader.text("ollamaModel")?;
-    let name = reader.optional_text("ollamaModelName")?.filter(|name| name.len_units() != 0);
-    projected.label = js::concat(&Text::from_str("Ollama Local ", budget)?, name.as_ref().unwrap_or(&local), budget)?;
     projected.model.internal_id = Some(model);
     projected.key = Some(reader.text("ollamaApiKey")?);
     let endpoint = if responses { "https://ollama.com/v1/responses" } else { "https://ollama.com/v1/chat/completions" };

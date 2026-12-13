@@ -1,10 +1,12 @@
 use super::{
+    inputs::{truth, unsupported, PreparationError, PreparationSnapshot},
     memory_http::poll_response_finish,
     ollama_decode::{self as decode, Cancellation, Chunk, ChunkSource, DecodeError, DecodeLimits, Pipeline},
     prepare::PreparedOllamaTurn,
     provider_http::{header_value, DiagnosticSecrets},
 };
 use risunest_ir::{self as ir, chat::{MessageRole, PromptMessage}, Budget, Charge, Error as CompatError, Text, Utf8Decoder, Value};
+use risunest_providers::common::{reformat::MessageFormat, BuildError};
 use async_trait::async_trait;
 use reqwest::{header::{HeaderValue, ACCEPT, ACCEPT_ENCODING, AUTHORIZATION, CONTENT_TYPE, USER_AGENT}, Response, Url, Version};
 use serde::{Serialize, ser::{SerializeSeq, Serializer}};
@@ -379,6 +381,41 @@ impl<'a> Delivery<'a> {
             OfferResult::Unknown => Err(Failure::DeliveryUnknown),
         }
     }
+}
+
+// Stock Ollama flags leave the prompt unchanged. A custom flag set replaces them even when it is empty.
+pub(super) fn message_format(snapshot: &PreparationSnapshot, cloud: bool, budget: &Budget) -> Result<Option<MessageFormat>, PreparationError> {
+    use super::profile::{build_error, ProviderRecords, ProviderSource};
+    if !truth(&snapshot.preset["enableCustomFlags"]) { return Ok(None); }
+    let fields = ["enableCustomFlags", "customFlags", "systemContentReplacement", "systemRoleReplacement"];
+    let limit = |_| unsupported("requestBudget");
+    let records = ProviderRecords::capture(snapshot, &fields, budget)?;
+    let settings = records.settings(budget)?;
+    let source = ProviderSource::new(&settings, &fields, budget).map_err(|_| unsupported("requestBudget"))?;
+    let id = Text::from_str(if cloud { "ollama-cloud" } else { "ollama-hosted" }, budget).map_err(limit)?;
+    MessageFormat::project(&id, &source, budget).map(Some).map_err(build_error)
+}
+
+// The before-request hook already received unescaped content. Keep the same names for reply cleanup as the wire prompt.
+pub(super) fn format_messages(prepared: &mut PreparedOllamaTurn, replaced: Option<Vec<PromptMessage>>, budget: &Budget) -> Result<(), Failure> {
+    let messages = match replaced {
+        Some(messages) => messages,
+        None => {
+            let Some(mut messages) = prepared.buffered_messages.take() else { return Ok(()) };
+            super::prepare::unescape_messages(&mut messages, budget).map_err(|error| at(Stage::Request, error))?;
+            messages
+        }
+    };
+    let messages = match &prepared.ollama_format {
+        Some(format) => format.apply(messages, budget).map_err(|error| match error {
+            BuildError::Budget(error) => at(Stage::Request, error),
+            BuildError::Thrown(message) | BuildError::Fail(message) => Failure::Sdk { stage: Stage::Request, message },
+            BuildError::Unsupported(operation) => Failure::Type { stage: Stage::Request, operation },
+        })?,
+        None => messages,
+    };
+    prepared.messages = super::prepare::lower_messages(&messages, super::preparation_effects::saved_text);
+    Ok(())
 }
 
 #[derive(Serialize)]
@@ -1180,7 +1217,7 @@ mod tests {
         assert!(!exposes_cloud_credential(&[first, foreign], &url("http://synthetic.invalid:443/plain")));
     }
     fn prepared() -> PreparedOllamaTurn {
-        PreparedOllamaTurn { messages: Vec::new(), before_request: None, buffered_messages: None, input_tokens: 0.into(), output_tokens: 1.into(), max_context: 4096.into(), last_memory: None,
+        PreparedOllamaTurn { messages: Vec::new(), before_request: None, buffered_messages: None, ollama_format: None, input_tokens: 0.into(), output_tokens: 1.into(), max_context: 4096.into(), last_memory: None,
             character_name: "Synthetic".into(), user_name: "Earlier".into(), prompt_info: None, stop_strings: None, tools: Default::default() }
     }
     fn parse(input: &str, budget: &Budget) -> Value { ir::parse_json(input, budget).unwrap() }

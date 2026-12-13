@@ -142,7 +142,7 @@ fn route_refusals() -> Vec<(Value, &'static str)> {
         (json!({"character":{"additionalText":"embedding text"}}), "additionalText"),
         (json!({"character":{"postHistoryInstructions":"legacy note"}}), "postHistoryInstructions"),
         (json!({"character":{"inlayViewScreen":true,"viewScreen":"emotion"}}), "inlayViewScreen"),
-        (json!({"preset":{"enableCustomFlags":true}}), "customFlags"),
+        (json!({"preset":{"seperateModelsForAxModels":true,"seperateModels":{"model":"unwired-target"}}}), "model"),
         (json!({"root":{"applyAdditionalParamsToAll":true,"additionalParams":[["temperature","1"]]}}), "additionalParams"),
         (json!({"preset":{"fallbackModels":{"model":["fallback"]}}}), "fallbackModels"),
         (json!({"root":{"autoContinueChat":true,"useStreaming":true}}), "autoContinueChat"),
@@ -503,6 +503,25 @@ fn escape_output_reserves_a_buffered_send_on_every_family() {
                     "{patch}: {reserved:?}");
             }
         }
+    }
+}
+
+#[test]
+fn continue_instruction_follows_the_base_model_across_request_overrides() {
+    use crate::native_generation::inputs::SendMode;
+    for (base, target, expected) in [("reverse_proxy", "ollama-hosted", true), ("ollama-hosted", "reverse_proxy", false)] {
+        let card = database(&json!({
+            "preset":{"aiModel":base,"seperateModelsForAxModels":true,"seperateModels":{"model":target},
+                "forceReplaceUrl":"https://synthetic.invalid/v1/chat/completions","customProxyRequestModel":"synthetic"},
+            "messages":[{"role":"user","chatId":"q","data":"Question."},{"role":"char","chatId":"a","data":"Partial"}]
+        }));
+        let (_directory, mut store, mut intent) = stored(&card);
+        intent.mode = SendMode::Continue { used_continue_tokens: 0 };
+        let snapshot = store.generation_preparation_snapshot(&intent).unwrap();
+        let prompt = prepare_ollama(&snapshot).unwrap();
+        let instruction = prompt.buffered_messages().unwrap().iter().any(|message|
+            message.content.as_unicode().is_some_and(|text| text.contains("[Continue the last response]")));
+        assert_eq!(instruction, expected, "{base} to {target}");
     }
 }
 
@@ -918,7 +937,7 @@ fn buffered_openai_refuses_unserved_settings_before_reservation() {
     let cases = [
         ("model", json!({"preset":{"customAPIFormat":1}})), // OpenAI Legacy Instruct
         ("tools", json!({"preset":{"customAPIFormat":18,"modelTools":["search"]}})),
-        ("seperateParameters", json!({"root":{"seperateParametersByModel":true}, "preset":{"seperateParametersEnabled":true}})),
+        ("requestBuild", json!({"root":{"seperateParametersByModel":true}, "preset":{"seperateParametersEnabled":true}})),
         ("jsonSchema", json!({"preset":{"jsonSchemaEnabled":true}})),
         ("logitBias", json!({"character":{"bias":[["synthetic",2]]}})),
         ("logitBias", json!({"preset":{"bias":[["synthetic",2]]}})),
@@ -1012,11 +1031,19 @@ fn multiline_replies_decline_lua_output_listeners() {
     }
 }
 
+pub(crate) fn openrouter_catalog() -> Value {
+    json!({"data":[
+        {"id":"synthetic/paid","name":"Paid","pricing":{"prompt":"0","completion":"0.001"},"context_length":32768},
+        {"id":"synthetic/first","name":"First","pricing":{"prompt":"0","completion":"0"},"context_length":16384},
+        {"id":"synthetic/tied","name":"Tied","pricing":{"prompt":"0","completion":"0"},"context_length":16384},
+    ]})
+}
+
 #[test]
 fn openrouter_declines_out_of_scope_presets_before_dispatch() {
     use crate::native_generation::service::{self, GenerationError};
     for (fields, name) in [
-        (json!({"openrouterRequestModel":"risu/free"}), "openrouter-free-model-unresolved"),
+        (json!({"openrouterRequestModel":"risu/free","useInstructPrompt":true}), "openrouter-instruct-prompt"),
         (json!({"openrouterRequestModel":"openrouter/auto","useInstructPrompt":true}), "openrouter-instruct-prompt"),
     ] {
         let mut card = database(&json!({"root":{"openrouterRequestModel":"openai/gpt-4o-mini", "useInstructPrompt":false}, "preset":fields}));
@@ -1202,7 +1229,7 @@ fn anthropic_refuses_unserved_features_before_reservation() {
         ("model", json!({"preset":{"aiModel":"reverse_proxy","customAPIFormat":17}})),
         ("model", json!({"preset":{"aiModel":"dynamic_anthropic_synthetic"}})),
         ("model", json!({"preset":{"aiModel":"reverse_proxy","customAPIFormat":"2"}})),
-        ("seperateParameters", json!({"root":{"seperateParametersByModel":true},"preset":{"seperateParametersEnabled":true}})),
+        ("requestBuild", json!({"root":{"seperateParametersByModel":true},"preset":{"seperateParametersEnabled":true}})),
         ("jsonSchema", json!({"preset":{"jsonSchemaEnabled":true,"extractJson":"enabled","jsonSchema":"{{getvar::key}}"}})),
         ("jsonSchema", json!({"preset":{"jsonSchemaEnabled":true,"extractJson":"enabled","jsonSchema":"nested.value"}})),
         ("jsonSchema", json!({"preset":{"jsonSchemaEnabled":true,"extractJson":"enabled","jsonSchema":"__proto__"}})),

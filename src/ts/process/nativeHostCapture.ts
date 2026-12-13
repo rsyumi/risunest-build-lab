@@ -1,5 +1,6 @@
 import { capturePluginParticipation } from '../plugins/plugins.svelte'
 import { getRuntimePerformanceProfile } from '../runtimePerformanceProfile'
+import { getDatabase, type Database } from '../storage/database.svelte'
 import { getStartupExclusions } from '../storage/deviceSettings'
 import type { NativeGenerationHost } from '../storage/nativeGeneration'
 import { isStartupExcluded } from '../storage/recoveryMode.svelte'
@@ -42,12 +43,24 @@ export function localTimeZone(now = Date.now()): NativeGenerationHost['timeZone'
     return { transitions, end }
 }
 
+export type NativeSendPreset = Partial<Pick<Database,
+    'aiModel' | 'customAPIFormat' | 'useInstructPrompt' | 'seperateModelsForAxModels' | 'seperateModels'>>
+
+export function nativeRequestModel(preset: NativeSendPreset, db: Database): string | undefined {
+    const settings = db.doNotChangeSeperateModels ? db : preset
+    const models = settings.seperateModels
+    const model = models && typeof models === 'object' && 'model' in models ? models.model : undefined
+    return settings.seperateModelsForAxModels && typeof model === 'string' && model ? model : preset.aiModel
+}
+
 /** The WebView state the native route reads at reservation. */
-export function captureNativeHost(now = Date.now(), auxMode?: ModelModeExtended): NativeGenerationHost {
+export function captureNativeHost(now = Date.now(), mode?: ModelModeExtended | 'send'): NativeGenerationHost {
+    // Send and preview have applied the target's preset and can also request a memory summary.
+    const db = mode === 'send' ? getDatabase() : undefined
     return {
         timeZone: localTimeZone(now),
         regexExcluded: isStartupExcluded('regex', getStartupExclusions()),
-        plugins: capturePluginParticipation(auxMode),
+        plugins: capturePluginParticipation(mode === 'send' ? 'memory' : mode, db && nativeRequestModel(db, db)),
         ...(getRuntimePerformanceProfile() === 'low-spec' && { lowSpec: true }),
     }
 }

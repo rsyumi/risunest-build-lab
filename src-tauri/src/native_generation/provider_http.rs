@@ -115,6 +115,7 @@ pub(super) fn prepare_request(request: HttpRequestSpec, limits: TransportLimits,
     Ok((wire, body_charge))
 }
 
+pub(super) const OPENROUTER_CATALOG: &str = "native-generation-openrouter-catalog";
 pub(super) const BEDROCK_SOURCE: &str = "native-generation-anthropic-bedrock";
 pub(super) const VERTEX_SOURCE: &str = "native-generation-vertex";
 pub(super) const VERTEX_TOKEN_SOURCE: &str = "native-generation-vertex-token";
@@ -151,8 +152,8 @@ pub(super) async fn exchange_prepared(wire: reqwest::Request, limits: TransportL
     let cancel = &context.cancel;
     let idle = stream_idle.map(|local| if local_stream_url(wire.url()) { local } else { DEFAULT_STREAM_IDLE });
     let redirects = match source {
-        // A 307 or 308 would replay the signed assertion in the POST body.
-        VERTEX_TOKEN_SOURCE => reqwest::redirect::Policy::none(),
+        // Keep catalog credentials and the signed token request on their fixed endpoints.
+        VERTEX_TOKEN_SOURCE | OPENROUTER_CATALOG => reqwest::redirect::Policy::none(),
         VERTEX_SOURCE => reqwest::redirect::Policy::custom(|attempt| {
             if transport::exposes_cloud_credential(attempt.previous(), attempt.url()) {
                 return attempt.error("Refusing to forward authorization over plaintext");
@@ -171,6 +172,9 @@ pub(super) async fn exchange_prepared(wire: reqwest::Request, limits: TransportL
                 // A minted bearer stays in memory even when the recorder allows raw headers and response bodies.
                 let origin = wire.url().origin().ascii_serialization();
                 risunest_network_log::reqwest::execute_metadata(&client, wire, source, &origin).await
+            } else if source == OPENROUTER_CATALOG {
+                let url = wire.url().to_string();
+                risunest_network_log::reqwest::execute_metadata(&client, wire, source, &url).await
             } else if source == BEDROCK_SOURCE {
                 // Region is part of the packed key, and a provider error can echo the signed headers.
                 let url = format!("https://bedrock-runtime.redacted.amazonaws.com{}", wire.url().path());

@@ -59,6 +59,8 @@ pub(crate) struct PreparedOllamaTurn {
     pub(super) before_request: Option<Vec<PromptMessage>>,
     #[serde(skip)]
     pub(super) buffered_messages: Option<Vec<PromptMessage>>,
+    #[serde(skip)]
+    pub(super) ollama_format: Option<risunest_providers::common::reformat::MessageFormat>,
     pub input_tokens: Number,
     pub output_tokens: Number,
     pub max_context: Number,
@@ -151,12 +153,11 @@ pub(super) fn auto_continue_settings(db: &Value) -> (f64, bool) {
     (db["autoContinueMinTokens"].as_f64().unwrap_or(0.0), truth(&db["autoContinueChat"]))
 }
 
-fn admit_response_prompts(snapshot: &PreparationSnapshot, db: &Value, issued_preset: &Value, streaming: bool)
+fn admit_response_prompts(snapshot: &PreparationSnapshot, db: &Value, issued: &PreparationSnapshot, streaming: bool)
     -> Result<(), PreparationError> {
     let (minimum, unfinished) = auto_continue_settings(db);
     if minimum > 0.0 || unfinished {
-        if streaming || Profile::select(issued_preset, &snapshot.root).ok() != Some(Profile::Ollama)
-            || Profile::select(&snapshot.preset, &snapshot.root).ok() != Some(Profile::Ollama) {
+        if streaming || issued.request_model() != "ollama-hosted" || snapshot.request_model() != "ollama-hosted" {
             return Err(if minimum > 0.0 { unsupported("autoContinueMinTokens") } else { unsupported("autoContinueChat") });
         }
         let conversation = &snapshot.history.conversation;
@@ -184,7 +185,6 @@ fn admit<'a>(snapshot: &'a PreparationSnapshot, db: &'a Value, allow_nullish_ids
     let live_display = streaming && !snapshot.streaming_display_deferred()
         && !snapshot.host.as_ref().is_some_and(|host| host.display_recovery);
     profile.admit(snapshot, db)?;
-    if truth(&db["seperateModelsForAxModels"]) && truth(&db["seperateModels"]["model"]) { return Err(unsupported("modelOverride")); }
     let scripts = edit_process_scripts(snapshot, db)?;
     if active_triggers(&chara["triggerscript"], streaming) { return Err(unsupported("triggers")); }
     super::lua_admission::screen(chara)?;
@@ -194,9 +194,8 @@ fn admit<'a>(snapshot: &'a PreparationSnapshot, db: &'a Value, allow_nullish_ids
     if live_display { super::lua_admission::screen_live_display(chara)?; }
     super::memory::eligibility(snapshot, db)?;
     admit_view_screen(chara)?;
-    admit_response_prompts(snapshot, db, &snapshot.preset, streaming)?;
-    if profile != Profile::Plugin && truth(&db["enableCustomFlags"]) { return Err(unsupported("customFlags")); }
-    let responses = snapshot.preset["aiModel"].as_str().is_some_and(|id| profile::uses_responses(id, &snapshot.preset, &snapshot.root));
+    admit_response_prompts(snapshot, db, snapshot, streaming)?;
+    let responses = snapshot.request_model().as_str().is_some_and(|id| profile::uses_responses(id, &snapshot.preset, &snapshot.root));
     if responses { super::tool_entries::admit_model_tools(db)?; }
     if profile.is_ollama() && !responses && truth(&db["applyAdditionalParamsToAll"])
         && array(&db["additionalParams"]).iter().any(|pair| truth(&pair[0]) && truth(&pair[1])) {
@@ -334,7 +333,8 @@ pub(super) fn prompt_input(snapshot: &PreparationSnapshot, budget: &Budget) -> R
     Ok(PromptInput { root, preset: Some(ir_value(&snapshot.preset, 0, budget)?), character,
         conversation, history_start: snapshot.history.window.map(|window| window.start),
         history_ended_at_all_before: snapshot.history.window.is_some_and(|window| window.ended_at_all_before),
-        continue_instruction: super::send_mode::compatible_continue(snapshot) })
+        continue_instruction: snapshot.mode.is_continue() && snapshot.preset["aiModel"].as_str().is_some_and(|model|
+            ["claude", "gpt", "openrouter", "reverse_proxy"].iter().any(|prefix| model.starts_with(*prefix))) })
 }
 
 fn invalid(name: &'static str) -> StageError { StageError::Invalid(Cow::Borrowed(name)) }
@@ -477,15 +477,13 @@ fn evaluation_with_budget(snapshot: &PreparationSnapshot, budget: &Budget) -> Re
     Evaluation::capture(prompt_input(snapshot, budget)?, budget)
 }
 
-fn admit_module_lua(snapshot: &PreparationSnapshot, evaluation: &Evaluation, streaming: bool)
+fn admit_module_lua(snapshot: &PreparationSnapshot, issued: &PreparationSnapshot, evaluation: &Evaluation, streaming: bool)
     -> Result<(), PreparationError> {
     let buffered = !streaming && snapshot.mode.is_ordinary();
     // A selected Lua module runs the `editOutput` batch, whose edits the stage commits only for a single reply.
-    if buffered && !evaluation.module_lua.as_slice().is_empty() {
-        let db = effective_settings(snapshot)?;
-        if db["aiModel"].as_str().is_some_and(risunest_providers::catalog::is_direct_novellist) || profile::multi_gen(&db, snapshot.mode) {
-            return Err(unsupported("lua-output"));
-        }
+    if buffered && !evaluation.module_lua.as_slice().is_empty()
+        && (issued.request_model().as_str().is_some_and(risunest_providers::catalog::is_direct_novellist) || profile::multi_gen(issued)) {
+        return Err(unsupported("lua-output"));
     }
     super::lua_admission::screen_selected_modules(&snapshot.history.character, evaluation.module_lua.as_slice(),
         &snapshot.history.messages, buffered)
@@ -494,12 +492,12 @@ fn admit_module_lua(snapshot: &PreparationSnapshot, evaluation: &Evaluation, str
 fn admit_module_start(snapshot: &PreparationSnapshot, evaluation: &Evaluation, streaming: bool)
     -> Result<(), PreparationError> {
     if evaluation.module_start && (streaming || !snapshot.mode.is_ordinary()) { return Err(unsupported("modules")); }
-    admit_module_lua(snapshot, evaluation, streaming)?;
+    admit_module_lua(snapshot, snapshot, evaluation, streaming)?;
     super::lua_admission::screen_module_manual_targets(&snapshot.history.character, evaluation.module_lua.as_slice(),
         evaluation.module_manual_targets.as_slice(), &snapshot.history.messages)
 }
 
-pub(super) fn admit_response(snapshot: &PreparationSnapshot, issued_preset: &Value) -> Result<Evaluation, StageError> {
+pub(super) fn admit_response(snapshot: &PreparationSnapshot, issued: &PreparationSnapshot) -> Result<Evaluation, StageError> {
     let check = || -> Result<Evaluation, PreparationError> {
         let db = effective_settings(snapshot)?;
         let chara = &snapshot.history.character;
@@ -514,9 +512,9 @@ pub(super) fn admit_response(snapshot: &PreparationSnapshot, issued_preset: &Val
         }
         plugin_participation(&db, snapshot.host.as_ref(), false, false)?;
         admit_view_screen(chara)?;
-        admit_response_prompts(snapshot, &db, issued_preset, streaming)?;
+        admit_response_prompts(snapshot, &db, issued, streaming)?;
         let (budget, evaluation) = evaluation(snapshot)?;
-        admit_module_lua(snapshot, &evaluation, streaming)?;
+        admit_module_lua(snapshot, issued, &evaluation, streaming)?;
         if !evaluation.module_lua.as_slice().is_empty() { super::lua_admission::require_thread(chara, true)?; }
         admit_output_scripts(snapshot, &db, &evaluation, &budget, streaming)?;
         Ok(evaluation)
@@ -1042,16 +1040,18 @@ pub(super) fn lower_messages(messages: &[PromptMessage], content: impl Fn(&Text)
     }).collect()
 }
 
-fn prepared_turn(output: PromptOutput, variables: &PreparedVariablePlan, names: Names, profile: Profile, before_request: bool)
+fn prepared_turn(output: PromptOutput, variables: &PreparedVariablePlan, names: Names, profile: Profile, before_request: bool,
+    ollama_format: Option<risunest_providers::common::reformat::MessageFormat>)
     -> Result<PreparedOllamaTurn, PreparationError>
 {
     let (messages, before_request, buffered_messages) = match profile {
         Profile::OpenAiCompatible | Profile::Anthropic | Profile::Gemini | Profile::Mistral | Profile::TextTemplate(_)
             | Profile::NovelAi | Profile::NovelList | Profile::LegacyInstruct | Profile::Echo | Profile::Cohere | Profile::Plugin => (Vec::new(), None, Some(output.messages)),
         Profile::Ollama | Profile::OllamaCloud if before_request => (Vec::new(), Some(output.messages), None),
+        Profile::Ollama | Profile::OllamaCloud if ollama_format.is_some() => (Vec::new(), None, Some(output.messages)),
         Profile::Ollama | Profile::OllamaCloud => (lower_messages(&output.messages, unescape), None, Some(output.messages)),
     };
-    Ok(PreparedOllamaTurn { messages, before_request, buffered_messages, input_tokens: finite_metadata(output.input_tokens, "inputTokens")?,
+    Ok(PreparedOllamaTurn { messages, before_request, buffered_messages, ollama_format, input_tokens: finite_metadata(output.input_tokens, "inputTokens")?,
         output_tokens: finite_metadata(output.output_tokens, "outputTokens")?, max_context: finite_metadata(output.max_context, "maxContext")?,
         last_memory: variables.last_memory.as_ref().map(|memory| memory.value.clone()),
         character_name: names.character_name, user_name: names.user_name, prompt_info: names.prompt_info, stop_strings: None, tools: names.tools })
@@ -1180,7 +1180,10 @@ fn finish_preparation(snapshot: &PreparationSnapshot, machine: Machine, names: N
             let before_request = snapshot.host.as_ref().is_some_and(HostCapture::has_before_request);
             let profile = Profile::select_for(&snapshot.preset, &snapshot.root, snapshot.host.as_ref())?.transport(&snapshot.root);
             let stop_strings = local_stop_strings(snapshot, profile, machine.text, budget)?;
-            let mut turn = prepared_turn(output, variables, names, profile, before_request)?;
+            let format = if profile.is_ollama() {
+                super::ollama_transport::message_format(snapshot, profile == Profile::OllamaCloud, budget)?
+            } else { None };
+            let mut turn = prepared_turn(output, variables, names, profile, before_request, format)?;
             turn.stop_strings = stop_strings;
             Ok(PreparedSend::Turn(turn))
         }

@@ -836,7 +836,8 @@ export class WindowedConversationOverlay {
             for (let i = 0; i < range.deleteCount; i++) {
                 const index = range.start + i
                 const original = originals.get(index)
-                if (!original || original.unknownId || original.id !== range.messages[i].chatId) return false
+                const id = range.messages[i].chatId
+                if (!original || original.unknownId || original.id !== (usableId(id) ? id : undefined)) return false
                 updates.set(index, range.messages[i])
             }
         }
@@ -847,6 +848,25 @@ export class WindowedConversationOverlay {
         }
         this.version++
         return true
+    }
+
+    /** Merge a committed rewrite into edits made to the same rows while the write was in flight. */
+    mergePendingRows(revision: number, merges: ReadonlyMap<Target, (current: Message) => Message>): void {
+        if (!this.accepting || this.revision !== revision || !this.dirty) return
+        const updates = new Map<Output, Message>()
+        for (const [target, merge] of merges) {
+            const index = this.locate(target)
+            const slot = index === null ? null : this.view.at(index)
+            if (slot && 'output' in slot) updates.set(slot.output, merge(slot.output.message))
+        }
+        if (!updates.size) return
+        this.entries = this.entries.map(edit => ({
+            ...edit, after: edit.after.map(output => {
+                const message = updates.get(output)
+                return message ? { ...output, message } : output
+            }),
+        }))
+        this.refresh()
     }
 
     acknowledge(plan: WindowedOverlayPlan, durableRevision: number): void {

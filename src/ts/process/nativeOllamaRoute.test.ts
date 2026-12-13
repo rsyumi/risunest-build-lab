@@ -1873,12 +1873,17 @@ describe('ordinary native Send', () => {
         }
     })
 
-    it('serves the bound custom provider without any registered hooks', async () => {
+    it.each(['base', 'override'])('serves the bound custom provider without any registered hooks (%s)', async selection => {
         const h = await fixture({ messageCount: 2 })
         const { language } = await import('src/lang')
         const selectedPreset = h.database.botPresets[h.database.botPresetsId]
         const bound = await h.current.database.addPresetFrom(selectedPreset.id, preset => {
-            preset.aiModel = 'custom'
+            preset.aiModel = selection === 'base' ? 'custom' : 'ollama-hosted'
+            if (selection === 'override') {
+                preset.seperateModelsForAxModels = true
+                const models = { memory: '', emotion: '', translate: '', otherAx: '', model: 'custom' }
+                preset.seperateModels = models
+            }
             preset.currentPluginProvider = 'missing'
         })
         h.current.selected().chats[0].promptPresetId = bound
@@ -1897,7 +1902,13 @@ describe('ordinary native Send', () => {
         await h.pending()
         try {
             await vi.waitFor(() => expect(answers).toHaveLength(1))
-            expect(h.reserveRequests[0].host.plugins.provider).toEqual({ name: 'missing', registered: false, tokenizerFunction: false })
+            const plugins = h.reserveRequests[0].host.plugins
+            if (selection === 'base') {
+                expect(plugins.provider).toEqual({ name: 'missing', registered: false, tokenizerFunction: false })
+            } else {
+                expect(plugins.provider).toBeUndefined()
+                expect(plugins.requestProvider).toEqual({ name: 'missing', registered: false })
+            }
             expect(JSON.parse(answers[0].text)).toEqual({ ok: true, value: { kind: 'fail', value: language.pluginProviderNotFound } })
         } finally {
             await h.finish(true, false)
@@ -2593,6 +2604,34 @@ describe('ordinary native Send', () => {
         expect(JSON.parse(String(disabled.result)).headers['x-api-key']).toBe('unused-claude')
     }, 30_000)
 
+    it('routes by the main model override of the selected, bound or protected settings', async () => {
+        const h = await fixture({ messageCount: 2 })
+        const { getNativeOllamaSendRoute } = await import('./index.svelte')
+        const active = h.database.botPresets[h.database.botPresetsId]
+        const bound = await h.current.database.addPresetFrom(active.id, preset => {
+            preset.aiModel = 'ollama-hosted'
+            preset.seperateModelsForAxModels = true
+            const models = { memory: '', emotion: '', translate: '', otherAx: '', model: 'unwired-model' }
+            preset.seperateModels = models
+        })
+        const chat = h.current.selected().chats[0]
+        const route = (continuing = false) => getNativeOllamaSendRoute({ nativeIntent: 'ordinary', continue: continuing }, chat)
+        h.database.aiModel = 'unwired-model'
+        const models = { ...h.database.seperateModels, model: 'mistral-small-latest' }
+        h.database.seperateModels = models
+        h.database.seperateModelsForAxModels = false
+        await expect(route()).resolves.toBe('unavailable')
+        h.database.seperateModelsForAxModels = true
+        await expect(route()).resolves.toBe('native')
+        await expect(route(true)).resolves.toBe('unavailable')
+        chat.promptPresetId = bound
+        await expect(route()).resolves.toBe('unavailable')
+        h.database.doNotChangeSeperateModels = true
+        await expect(route()).resolves.toBe('native')
+        Object.assign(h.database.seperateModels, { model: '' })
+        await expect(route(true)).resolves.toBe('native')
+    })
+
     it('uses the bound custom model record to choose a native request format', async () => {
         const h = await fixture({ messageCount: 2 })
         const { getNativeOllamaSendRoute } = await import('./index.svelte')
@@ -2722,9 +2761,9 @@ describe('ordinary native Send', () => {
     })
 
     it.each([
-        { selectedModel: 'openrouter/auto', boundModel: 'risu/free', boundInstruct: false, continuing: false, selected: 'native', bound: 'unavailable' },
-        { selectedModel: 'risu/free', boundModel: 'openai/gpt-4o-mini', boundInstruct: true, continuing: false, selected: 'unavailable', bound: 'unavailable' },
-        { selectedModel: 'risu/free', boundModel: 'openai/gpt-4o-mini', boundInstruct: false, continuing: false, selected: 'unavailable', bound: 'native' },
+        { selectedModel: 'openrouter/auto', boundModel: 'risu/free', boundInstruct: false, continuing: false, selected: 'native', bound: 'native' },
+        { selectedModel: 'risu/free', boundModel: 'openai/gpt-4o-mini', boundInstruct: true, continuing: false, selected: 'native', bound: 'unavailable' },
+        { selectedModel: 'risu/free', boundModel: 'openai/gpt-4o-mini', boundInstruct: false, continuing: false, selected: 'native', bound: 'native' },
         { selectedModel: 'openrouter/auto', boundModel: 'openai/gpt-4o-mini', boundInstruct: false, continuing: true, selected: 'unavailable', bound: 'unavailable' },
     ])('routes OpenRouter using the selected or bound model for Continue=$continuing', async ({
         selectedModel, boundModel, boundInstruct, continuing, selected, bound,
@@ -2877,16 +2916,21 @@ describe('ordinary native Send', () => {
         expect(h.reserveRequests).toEqual([])
     })
 
-    it.each([
-        { name: 'OpenAI-compatible Custom API', model: 'reverse_proxy', prefix: 'httpError' as const, format: undefined },
-        { name: 'direct Claude', model: 'claude-sonnet-4-6', prefix: null, format: undefined },
-        { name: 'Cloud Chat', model: 'ollama-cloud', prefix: 'httpError' as const, format: LLMFormat.OpenAICompatible },
-        { name: 'Cloud Responses', model: 'ollama-cloud', prefix: 'httpError' as const, format: LLMFormat.OpenAIResponseAPI },
+    it.each<{ name: string; model: string; override?: string; prefix: 'httpError' | null; format?: LLMFormat }>([
+        { name: 'OpenAI-compatible Custom API', model: 'reverse_proxy', prefix: 'httpError' },
+        { name: 'direct Claude', model: 'claude-sonnet-4-6', prefix: null },
+        { name: 'Ollama overridden by Custom API', model: 'ollama-hosted', override: 'reverse_proxy', prefix: 'httpError' },
+        { name: 'Cloud Chat', model: 'ollama-cloud', prefix: 'httpError', format: LLMFormat.OpenAICompatible },
+        { name: 'Cloud Responses', model: 'ollama-cloud', prefix: 'httpError', format: LLMFormat.OpenAIResponseAPI },
         { name: 'Cloud Messages', model: 'ollama-cloud', prefix: null, format: LLMFormat.Anthropic },
-    ] as const)('presents the native HTTP failure for $name without sending again', async ({ model, prefix, format }) => {
+    ])('presents the native HTTP failure for $name without sending again', async ({ model, prefix, format, override }) => {
         const h = await fixture({ messageCount: 2 })
         const { language } = await import('../../lang')
         h.database.aiModel = model
+        if (override) {
+            h.database.seperateModelsForAxModels = true
+            Object.assign(h.database.seperateModels, { model: override })
+        }
         const claude = model === 'claude-sonnet-4-6' || format === LLMFormat.Anthropic
         if (format !== undefined) h.database.ollamaRequestFormat = format
         else if (!claude) h.database.customAPIFormat = LLMFormat.OpenAICompatible

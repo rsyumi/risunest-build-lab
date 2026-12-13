@@ -47,6 +47,11 @@ impl NovelListConfig {
     fn built(&self, messages: Vec<PromptMessage>, budget: &Budget) -> Result<Built, BuildError> {
         let projected = &self.projected;
         let messages = reformat(messages, &projected.descriptor.flags, &projected.system_replacement(), budget)?;
+        self.request(messages, budget)
+    }
+
+    fn request(&self, messages: Vec<PromptMessage>, budget: &Budget) -> Result<Built, BuildError> {
+        let projected = &self.projected;
         let call = ProviderCall {
             model: projected.model_copy(budget)?, messages, sampling: Vec::new(), bias: Vec::new(), tools: Vec::new(),
             schema: None, stream: false, mode: Text::from_str("model", budget)?,
@@ -57,7 +62,7 @@ impl NovelListConfig {
     }
 
     // Validate stored additional parameters against the request fields before reservation.
-    pub(super) fn check(&self, budget: &Budget) -> Result<(), BuildError> { self.built(Vec::new(), budget).map(drop) }
+    pub(super) fn check(&self, budget: &Budget) -> Result<(), BuildError> { self.request(Vec::new(), budget).map(drop) }
 
     pub(super) fn preview(&self, messages: Vec<PromptMessage>, budget: &Budget) -> Result<Text, Failure> {
         self.built(messages, budget).and_then(|built| built.request.preview(budget)).map_err(build_failure)

@@ -30,6 +30,8 @@ pub trait Source {
     /// The value an empty database normalizes `name` to, which a projector reads in place of a stored value of the
     /// wrong type. `None` when TS sets no default.
     fn default(&self, name: &str) -> Option<&Value>;
+    /// Flags from the registered V3 provider for the stored `aiModel`, when it is a plugin model.
+    fn main_plugin_flags(&self) -> Option<&[LlmFlag]> { None }
 }
 
 /// `LLMProvider` (`src/ts/model/types.ts`).
@@ -303,7 +305,7 @@ pub fn describe(model_id: &Text, source: &dyn Source, budget: &Budget) -> Result
 }
 
 /// The fields read by the CBS model functions. Custom flags retain the stored array, including values that do
-/// not match a request flag. The reverse proxy uses its configured API format.
+/// not match a request flag. The reverse proxy's format changes only when the request is built.
 pub fn model_record(model_id: &Text, source: &dyn Source, budget: &Budget) -> Result<Value, BuildError> {
     if let Some(custom) = custom_model(model_id, source) {
         let mut record = Value::Object(OwnedVec::new(budget)?);
@@ -331,15 +333,9 @@ pub fn model_record(model_id: &Text, source: &dyn Source, budget: &Budget) -> Re
         return Ok(record);
     }
     let entry = entry(model_id).ok_or(BuildError::Unsupported("model"))?;
-    let api = model_format(model_id, entry);
-    let responses = api == LlmFormat::OpenAIResponseAPI;
-    let vertex = api == LlmFormat::VertexAIGemini;
-    let format = if model_id.equals_ascii(b"reverse_proxy") {
-        let reader = stored::Reader { source, budget };
-        Value::Number(reader.number("customAPIFormat", entry.format as u8 as f64)?)
-    } else {
-        Value::Number(api as u8 as f64)
-    };
+    let format = model_format(model_id, entry);
+    let responses = format == LlmFormat::OpenAIResponseAPI;
+    let vertex = format == LlmFormat::VertexAIGemini;
     let flags = if stored::truthy(source.get("enableCustomFlags")) {
         match source.get("customFlags") {
             Some(value @ Value::Array(_)) => stored::copy(value, 0, budget)?,
@@ -367,7 +363,7 @@ pub fn model_record(model_id: &Text, source: &dyn Source, budget: &Budget) -> Re
         ("shortName", text(entry.short_name.unwrap_or(entry.name))?),
         ("internalID", text(entry.internal_id.unwrap_or(entry.id))?),
         ("provider", Value::Number(provider as u8 as f64)),
-        ("format", format),
+        ("format", Value::Number(format as u8 as f64)),
         ("flags", flags),
         ("tokenizer", Value::Number(f64::from(entry.tokenizer))),
     ] {
@@ -488,6 +484,29 @@ mod tests {
         for id in ["deepinfra_", "deepinfra_unlisted/model", "deepseek-ai/DeepSeek-V3"] {
             assert!(!is_direct_deepinfra(id), "{id}");
             assert!(matches!(describe(&Text::from_str(id, &b).unwrap(), &source, &b), Err(BuildError::Unsupported("model"))), "{id}");
+        }
+    }
+
+    #[test]
+    fn ollama_custom_flags_apply_the_configured_system_replacement_before_merging_roles() {
+        use crate::common::reformat::MessageFormat;
+        use risunest_ir::chat::{PromptMessage, Role};
+
+        let b = budget();
+        let text = |s| Text::from_str(s, &b).unwrap();
+        let source = Fields(vec![
+            ("enableCustomFlags", Value::Bool(true)),
+            ("customFlags", risunest_ir::parse_json("[7,9,10]", &b).unwrap()),
+            ("systemContentReplacement", Value::Text(text("[{{slot}}]"))),
+            ("systemRoleReplacement", Value::Text(text("assistant"))),
+        ]);
+        for id in ["ollama-hosted", "ollama-cloud"] {
+            let format = MessageFormat::project(&text(id), &source, &b).unwrap();
+            let messages = [(Role::System, "first"), (Role::Assistant, "answer"), (Role::System, "note")]
+                .into_iter().map(|(role, content)| PromptMessage::new(role, text(content))).collect();
+            let result = format.apply(messages, &b).unwrap();
+            let wire = result.iter().map(|message| (message.role, message.content.as_unicode().unwrap())).collect::<Vec<_>>();
+            assert_eq!(wire, [(Role::System, "first"), (Role::User, " "), (Role::Assistant, "answer\n[note]")], "{id}");
         }
     }
 

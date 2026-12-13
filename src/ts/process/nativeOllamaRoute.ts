@@ -296,7 +296,7 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
             if (signal?.aborted) return
             if (!options.isPreparationTargetCurrent()) throw new PersistentMutationFencedError()
             const host = {
-                ...captureNativeHost(undefined, 'memory'),
+                ...captureNativeHost(undefined, 'send'),
                 displayRecovery: isDisplayRecoveryMarked(target) || undefined,
                 hanuraiContextLimitError: language.errors.toomuchtoken,
                 httpErrorPrefix: language.errors.httpError,
@@ -321,7 +321,7 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
             }
             ticket = reservation.ticket
             servePageCalls = reservation.pageCalls === true
-            serveProvider = !!host.plugins?.provider
+            serveProvider = !!(host.plugins?.requestProvider || host.plugins?.provider)
             serveRemoteMcp = reservation.remoteMcp === true
             runtime.assertNativeGenerationPreparationCurrent(token)
             if (!options.isPreparationTargetCurrent()) throw new PersistentMutationFencedError()
@@ -543,7 +543,7 @@ export async function runNativeOllamaPreview(options: NativeOllamaPreviewOptions
             const { captureNativePreviewHooks, serveNativePreview } = await import('./nativePluginHost')
             runtime.assertNativeGenerationPreparationCurrent(token)
             assertTarget()
-            const host = captureNativeHost(undefined, 'memory')
+            const host = captureNativeHost(undefined, 'send')
             const hooks = captureNativePreviewHooks(host.plugins, options.kind)
             let { revision, mutationGeneration } = token
             const assertCurrent = () => {

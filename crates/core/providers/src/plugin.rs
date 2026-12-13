@@ -51,6 +51,8 @@ impl Projected {
     /// Heap storage outside the IR budget.
     pub fn retained_bytes(&self) -> usize { self.flags.capacity() * std::mem::size_of::<LlmFlag>() }
 
+    pub fn first_system_only(&self) -> bool { crate::common::reformat::first_system_only(&self.flags) }
+
     pub fn argument(&self, messages: Vec<PromptMessage>, budget: &Budget) -> Result<Value, BuildError> {
         let replacement = SystemReplacement { content: self.system_content.as_ref(), role: self.system_role };
         let messages = reformat(messages, &self.flags, &replacement, budget)?;

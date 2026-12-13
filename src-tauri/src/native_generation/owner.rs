@@ -17,8 +17,8 @@ use super::{
     novellist_transport::{self, NovelListConfig},
     operation::{Checkpoint, FollowUp, Owner, Phase, Status, Ticket},
     owner_response::{self, descriptor, Refusal, StreamPreview},
-    preparation_effects::{saved_text, PreparedVariablePlan},
-    prepare::{lower_messages, unescape_text, PreparedOllamaTurn},
+    preparation_effects::PreparedVariablePlan,
+    prepare::{unescape_text, PreparedOllamaTurn},
     tool_driver::{FollowUps, ToolCallRecords, ToolSession},
     tools::{self, Tools},
 };
@@ -486,7 +486,7 @@ fn flush_preparing(store: &mut PersistentStore, scope: &str, ticket: &Ticket, id
 
 pub(super) enum ReadyConfig {
     Ollama(ReadyOllamaConfig),
-    Compatible { provider: CompatibleProvider, messages: Vec<PromptMessage>, before_request: bool },
+    Compatible { provider: CompatibleProvider, messages: Vec<PromptMessage>, before_request: bool, base_label: Option<String>, first_system: bool },
 }
 
 pub(super) enum CompatibleProvider {
@@ -530,12 +530,18 @@ impl CompatibleProvider {
     async fn generate_with_tools(&mut self, prompt: Vec<PromptMessage>, tools: Option<&mut ToolSession>, limits: TransportLimits,
         context: &TransportContext, sink: &mut dyn OutputSink) -> (transport::Outcome, bool, bool) {
         match self {
-            Self::OpenAiCompatible(config) if config.is_streaming() => {
-                let (outcome, allow_retry) = Box::pin(openai_transport::generate_streamed(prompt, config, limits, context, sink)).await;
-                (outcome, false, allow_retry)
+            Self::OpenAiCompatible(config) => {
+                // The catalog runs on each attempt. A failed lookup throws before a provider reply or fallback.
+                if let Err(failure) = Box::pin(config.resolve_openrouter(limits, context)).await {
+                    return (transport::Delivery::new(context, sink).settle(Err(failure)), false, false);
+                }
+                if config.is_streaming() {
+                    let (outcome, allow_retry) = Box::pin(openai_transport::generate_streamed(prompt, config, limits, context, sink)).await;
+                    (outcome, false, allow_retry)
+                } else {
+                    (Box::pin(openai_transport::generate_with_tools(prompt, config, tools, limits, context, sink)).await, false, true)
+                }
             }
-            Self::OpenAiCompatible(config) =>
-                (Box::pin(openai_transport::generate_with_tools(prompt, config, tools, limits, context, sink)).await, false, true),
             Self::Gemini(config) => Box::pin(gemini_transport::generate(prompt, config, limits, context, sink)).await,
             Self::Anthropic(config) if config.is_streaming() =>
                 Box::pin(anthropic_transport::generate_streamed(prompt, config, limits, context, sink)).await,
@@ -578,6 +584,7 @@ impl ReadyConfig {
                 let prefix = if config.cloud.is_some() { "Ollama Cloud " } else { OLLAMA_MODEL_LABEL_PREFIX };
                 format!("{prefix}{}", config.model_label())
             }
+            Self::Compatible { base_label: Some(label), .. } => label.clone(),
             Self::Compatible { provider, .. } => match provider {
                 CompatibleProvider::OpenAiCompatible(config) => config.model_label(),
                 CompatibleProvider::Anthropic(config) => config.model_label(),
@@ -832,7 +839,7 @@ impl ReadyOllama {
     #[cfg(test)]
     pub(super) fn set_buffered_config(&mut self, provider: CompatibleProvider, messages: Vec<PromptMessage>) {
         let before_request = self.prepared.before_request.take().is_some();
-        self.config = ReadyConfig::Compatible { provider, messages, before_request };
+        self.config = ReadyConfig::Compatible { provider, messages, before_request, base_label: None, first_system: false };
     }
 }
 
@@ -1583,6 +1590,15 @@ fn read_replacer_messages(value: ir::Value, budget: &Budget) -> Result<Vec<Promp
         std::mem::replace(value, ir::Value::Undefined), budget)).collect()
 }
 
+pub(super) fn check_first_system(first_system: bool, messages: &[PromptMessage]) -> Result<(), Failure> {
+    if first_system {
+        risunest_providers::common::reformat::first_system_prefix(messages).map_err(|message| {
+            super::provider_http::diagnostic("type", Stage::Request, Some("reformat"), None, Some(message.encode_utf16().collect()))
+        })?;
+    }
+    Ok(())
+}
+
 pub(super) async fn replace_before_request(mut messages: Vec<PromptMessage>, port: Option<&HostPort>, context: &TransportContext)
     -> Result<Vec<PromptMessage>, ReplacerFailure> {
     let budget = &context.budget;
@@ -1764,25 +1780,28 @@ async fn drive(ready: ReadyOllama, access: Arc<dyn OwnerStore>, limits: OwnerLim
         emotions: Vec::new(), failure_message: None, tool_calls: tool_session.as_ref().map(|_| records.clone()) };
     let outcome = match config {
         ReadyConfig::Ollama(config) => {
-            if let Some(messages) = prepared.before_request.take() {
+            let replaced = if let Some(messages) = prepared.before_request.take() {
                 match replace_before_request(messages, host_port.as_deref(), &context).await {
-                    Ok(messages) => prepared.messages = lower_messages(&messages, saved_text),
+                    Ok(messages) => Some(messages),
                     Err(refusal) => {
                         let decision = refusal.decision(&lifecycle, &mut execution.diagnostic);
                         execution.result = settle_now(&access, &owner, lifecycle, decision).await;
                         return execution;
                     }
                 }
-            }
+            } else { None };
             #[cfg(all(test, target_os = "windows"))]
             let mut observed = crate::ollama_ui_verification::adapters::ObservedSink::new(&mut sink);
             #[cfg(all(test, target_os = "windows"))]
             let sink = &mut observed;
             #[cfg(not(all(test, target_os = "windows")))]
             let sink = &mut sink;
-            Box::pin(transport::generate(&prepared, &config.captured(), config.cloud.as_ref(), limits.transport, &context, sink)).await
+            match transport::format_messages(&mut prepared, replaced, &context.budget) {
+                Ok(()) => Box::pin(transport::generate(&prepared, &config.captured(), config.cloud.as_ref(), limits.transport, &context, sink)).await,
+                Err(failure) => transport::Delivery::new(&context, sink).settle(Err(failure)),
+            }
         }
-        ReadyConfig::Compatible { mut provider, mut messages, before_request } => {
+        ReadyConfig::Compatible { mut provider, mut messages, before_request, first_system, .. } => {
             if !before_request {
                 if let Err(error) = super::prepare::unescape_messages(&mut messages, &context.budget) {
                     let failure = transport::at(Stage::Request, error);
@@ -1803,7 +1822,8 @@ async fn drive(ready: ReadyOllama, access: Arc<dyn OwnerStore>, limits: OwnerLim
             let mut previous_hook_result = None;
             loop {
                 let may_retry = attempts.may_retry();
-                let attempt = if matches!(&provider, CompatibleProvider::Gemini(config) if config.has_retry_request()) {
+                let wire_retry = matches!(&provider, CompatibleProvider::Gemini(config) if config.has_retry_request());
+                let attempt = if wire_retry {
                     // The Google handler repeats the wire request before returning to the outer hook/retry loop.
                     Ok(Vec::new())
                 } else if before_request {
@@ -1818,6 +1838,10 @@ async fn drive(ready: ReadyOllama, access: Arc<dyn OwnerStore>, limits: OwnerLim
                 } else if !may_retry { Ok(std::mem::take(&mut messages)) }
                 else { copy_attempt_messages(&messages, &context.budget).map_err(|error| transport::at(Stage::Request, error)) };
                 first = false;
+                let attempt = attempt.and_then(|prompt| {
+                    if !wire_retry { check_first_system(first_system, &prompt)?; }
+                    Ok(prompt)
+                });
                 let (outcome, overloaded, allow_retry) = match attempt {
                     Ok(prompt) => if let CompatibleProvider::Plugin(config) = &provider {
                         match Box::pin(plugin_transport::start(prompt, config, host_port.as_deref(), &context)).await {

@@ -194,18 +194,19 @@ describe('selected conversation eviction correctness corpus', () => {
         const materializeDatabaseSnapshot = vi.fn()
         const replacePersistentDatabase = vi.fn()
         const pluginAccess = createPluginDatabaseAccess({
-        owner: PLUGIN_ACCESS_OWNER,
+            owner: PLUGIN_ACCESS_OWNER,
             store,
+            getLiveRuntime: () => runtime,
+            invalidateActiveConversationSession: () => runtime.invalidateActiveConversationSession(),
             flushPendingData: (reason) => runtime.flushPendingData(reason),
             getCompatibilityDatabase: () => fixture.workingCopy,
             getSelectedCharacterId: () => fixture.workingCopy.characters[0]?.chaId ?? null,
             captureSelectedConversationTarget: () => runtime.captureSelectedConversationTarget(),
-            acquireCompleteConversation: (reason, target) =>
-                runtime.acquireCompleteConversation(reason, target),
+            acquireCompleteConversation: (...args) => runtime.acquireCompleteConversation(...args),
             refreshSelectedConversationAfterReplacement: (target, expectedSession) =>
                 runtime.refreshSelectedConversationAfterReplacement(target, expectedSession),
             getPersistentRevision: () => runtime.revision,
-            commitPersistentUnitIntent: (reason, units, conversations, wholeMessages) => runtime.commitPersistentUnitIntent(reason, units, conversations, wholeMessages),
+            commitPersistentUnitIntent: (...args) => runtime.commitPersistentUnitIntent(...args),
             reportIdentityReplacementRejected: vi.fn(),
             getNavigationGeneration: () => runtime.getNavigationGeneration(),
             getStorageAuthorityEpoch: () => runtime.getStorageAuthorityEpoch(),
@@ -222,6 +223,7 @@ describe('selected conversation eviction correctness corpus', () => {
             ...detached!,
             note: 'scoped plugin replacement',
         }
+        const selectedViewport = runtime.getActiveConversationViewportSource()
         const releaseScopedCommit = deferred<void>()
         const originalCommit = store.commit.bind(store)
         const scopedCommit = vi.spyOn(store, 'commit').mockImplementationOnce(async (input) => {
@@ -232,15 +234,19 @@ describe('selected conversation eviction correctness corpus', () => {
             pluginName: 'corpus-plugin',
             signal: new AbortController().signal,
         })
-        await vi.waitFor(() => expect(scopedCommit).toHaveBeenCalledOnce())
-        expect(runtime.getSelectedConversationMode()).toBe('complete')
-        expect(runtime.getActiveConversationSession()?.pinCount('compatibility')).toBe(1)
-        releaseScopedCommit.resolve()
-        await scopedWrite
-        scopedCommit.mockRestore()
-        const persistedPluginReplacement = await store.readConversation('char-a', 'chat-a')
-        Object.assign(oracle, persistedPluginReplacement!.value)
-        expectedRevision += 1
+        try {
+            await vi.waitFor(() => expect(scopedCommit).toHaveBeenCalledOnce())
+            expect(runtime.getSelectedConversationMode(), 'field-only plugin write keeps selected window').toBe('windowed')
+            selectedConversation().name = oracle.name = 'Edited while the plugin write was pending'
+        } finally {
+            releaseScopedCommit.resolve()
+            await scopedWrite
+            scopedCommit.mockRestore()
+        }
+        oracle.note = pluginReplacement.note
+        await runtime.flushPendingData('scoped-plugin-concurrent-edit')
+        expect(runtime.getActiveConversationViewportSource()).toBe(selectedViewport)
+        expectedRevision += 2
         await assertWindowed('scalable plugin getter and setter')
         expect(materializeDatabaseSnapshot).not.toHaveBeenCalled()
         expect(replacePersistentDatabase).not.toHaveBeenCalled()

@@ -1,7 +1,7 @@
 use super::{inputs::{text, LocalEmbedding, OllamaIntent, PreparationError, PreparationSnapshot, SendMode}, operation::{Owner, Phase, Start, Status, Ticket}, prepare::PreparedSend, preparation_effects::PreparedVariablePlan};
 use super::operation::{GenerationLease, NormalizationWitness, NormalizationResolution, NormalizationProjectionResult, OwnerStatus, DispatchState, OutputState, ActiveGeneration};
 use super::{ollama_transport::{CloudRequest, Think, ThinkLevel}, owner::{self, CompatibleProvider, Lifecycle, OwnerHost, ReadyConfig, ReadyOllama, ReadyOllamaConfig}};
-use super::profile::Profile;
+use super::profile::{CapturedProvider, Profile};
 use crate::persistent_store::{generation::{CancelReason, TerminalDecision}, PersistentStore, StoreError, StoreResult};
 use risunest_memory::hypa_v3::{HistoryWindowMemos, HistoryWindowPlan};
 use serde_json::Value;
@@ -96,24 +96,28 @@ async fn preparing_segment<T: Send + 'static>(access: &Arc<dyn owner::OwnerStore
 
 enum CapturedSettings {
     Ollama(CapturedOllama),
-    Compatible(CompatibleProvider),
+    Compatible(CapturedProvider),
 }
 
 impl CapturedSettings {
     fn capture(snapshot: &PreparationSnapshot) -> Result<Self, PreparationError> {
-        match Profile::select_for(&snapshot.preset, &snapshot.root, snapshot.host.as_ref())?.capture_provider(snapshot)? {
-            Some(provider) => Ok(Self::Compatible(provider)),
-            None => capture_snapshot_ollama(snapshot).map(Self::Ollama),
+        let profile = Profile::select_for(&snapshot.preset, &snapshot.root, snapshot.host.as_ref())?;
+        match profile.capture_provider(snapshot)? {
+            Some(captured) => Ok(Self::Compatible(captured)),
+            None => {
+                let streaming = profile.check_streaming(snapshot.mode, &snapshot.root, snapshot.requested_streaming())?;
+                capture_ollama(&snapshot.root, streaming, profile).map(Self::Ollama)
+            }
         }
     }
 
     fn ready(self, prepared: &mut super::prepare::PreparedOllamaTurn, snapshot: &PreparationSnapshot, host: &OwnerHost) -> ReadyConfig {
         match self {
             Self::Ollama(config) => {
-                prepared.buffered_messages = None;
+                if prepared.ollama_format.is_none() { prepared.buffered_messages = None; }
                 ReadyConfig::Ollama(config.ready(host))
             }
-            Self::Compatible(mut provider) => {
+            Self::Compatible(CapturedProvider { mut provider, base_label, first_system }) => {
                 if let CompatibleProvider::TextTemplate(config) = &mut provider {
                     let char_name = (!snapshot.history.character["name"].is_null()).then(|| prepared.character_name.clone());
                     config.set_names(char_name, prepared.user_name.clone());
@@ -121,7 +125,7 @@ impl CapturedSettings {
                 }
                 let messages = prepared.buffered_messages.take().expect("profile prepared a provider prompt");
                 let before_request = snapshot.host.as_ref().is_some_and(super::cbs::HostCapture::has_before_request);
-                ReadyConfig::Compatible { provider, messages, before_request }
+                ReadyConfig::Compatible { provider, messages, before_request, base_label, first_system }
             }
         }
     }
@@ -146,12 +150,6 @@ impl CapturedOllama {
     fn ready(self, host: &OwnerHost) -> ReadyOllamaConfig {
         ReadyOllamaConfig::new(self.host, self.cloud, self.model, self.streaming, self.think, self.model_label, host)
     }
-}
-
-fn capture_snapshot_ollama(snapshot: &PreparationSnapshot) -> Result<CapturedOllama, PreparationError> {
-    let profile = Profile::select(&snapshot.preset, &snapshot.root)?;
-    let streaming = profile.check_streaming(snapshot.mode, &snapshot.root, snapshot.requested_streaming())?;
-    capture_ollama(&snapshot.root, streaming, profile)
 }
 
 pub(super) fn capture_ollama(settings: &Value, streaming: bool, profile: Profile) -> Result<CapturedOllama, PreparationError> {
@@ -382,7 +380,7 @@ fn preparation_gate(ticket: &Ticket) -> StoreResult<Arc<Mutex<()>>> {
 // The request body the owner sends for `prepared`, configured from `snapshot` as `prepare_ready_ollama` configures it.
 #[cfg(test)]
 pub(crate) fn wire_body(snapshot: &PreparationSnapshot, prepared: &PreparedOllamaTurn) -> Vec<u8> {
-    let Ok(captured) = capture_snapshot_ollama(snapshot) else { panic!("settings") };
+    let Ok(CapturedSettings::Ollama(captured)) = CapturedSettings::capture(snapshot) else { panic!("settings") };
     let config = captured.ready(&OwnerHost::new("synthetic").unwrap());
     let limits = owner::OwnerLimits::production();
     super::ollama_transport::request_bytes(prepared, &config.captured(), limits.transport, limits.compat)

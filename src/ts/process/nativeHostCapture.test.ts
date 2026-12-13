@@ -218,9 +218,25 @@ describe('native plugin participation capture', () => {
             expect(capture()).toBeUndefined()
             db.subModel = 'custom'
             db.seperateModelsForAxModels = true
-            db.seperateModels = { ...seperateModels, memory: model.id }
+            const models = { ...seperateModels, memory: model.id, model: model.id }
+            db.seperateModels = models
+            const send = () => captureNativeHost(undefined, 'send').plugins
+            expect(send()?.requestProvider).toEqual({ name: 'alpha', registered: true, model })
+            expect(captureNativeHost(undefined, 'memory').plugins?.requestProvider).toBeUndefined()
+            db.aiModel = model.id
+            expect(send()?.requestProvider).toBeUndefined()
+            Object.assign(db.seperateModels, { model: 'custom' })
+            const split = send()
+            expect(split?.provider).toEqual({ name: 'alpha', registered: true, tokenizer: 'cl100k_base', tokenizerFunction: false, model })
+            expect(split?.requestProvider).toEqual({ name: 'beta', registered: true })
+            db.seperateModelsForAxModels = false
+            expect(send()?.requestProvider).toBeUndefined()
+            db.aiModel = 'ollama-hosted'
+            db.seperateModelsForAxModels = true
             const summary = () => captureNativeHost(undefined, 'memory').plugins?.auxProviders
-            expect(summary()).toEqual([{ name: 'alpha', registered: true, model: { id: model.id, flags: model.flags } }])
+            const summaryProviders = [{ name: 'alpha', registered: true, model: { id: model.id, flags: model.flags } }]
+            expect(summary()).toEqual(summaryProviders)
+            expect(split?.auxProviders).toEqual(summaryProviders)
             expect(captureNativeHost(undefined, 'submodel').plugins?.auxProviders).toEqual([{ name: 'beta', registered: true }])
             await loadV3Plugins([])
             expect(summary()).toEqual([{ name: 'alpha', registered: false }])

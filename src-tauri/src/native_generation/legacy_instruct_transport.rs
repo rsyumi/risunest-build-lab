@@ -39,7 +39,6 @@ impl LegacyInstructConfig {
 
     fn built(&self, messages: Vec<PromptMessage>, budget: &Budget) -> Result<BuiltRequest, BuildError> {
         let projected = &self.projected;
-        let messages = reformat(messages, &projected.descriptor.flags, &projected.system_replacement(), budget)?;
         let call = ProviderCall {
             model: projected.model_copy(budget)?, messages, sampling: Vec::new(), bias: Vec::new(), tools: Vec::new(),
             schema: None, stream: false, mode: Text::from_str(self.options.mode, budget)?,
@@ -60,6 +59,8 @@ impl LegacyInstructConfig {
     }
 
     fn build(&self, messages: Vec<PromptMessage>, budget: &Budget) -> Result<HttpRequestSpec, BuildError> {
+        let projected = &self.projected;
+        let messages = reformat(messages, &projected.descriptor.flags, &projected.system_replacement(), budget)?;
         let spec = self.built(messages, budget)?.spec;
         #[cfg(test)]
         let spec = if let Some(origin) = &self.test_origin {

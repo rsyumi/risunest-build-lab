@@ -61,7 +61,8 @@ fn added_reply(harness: &Harness, before: &[Value]) -> (Value, Value) {
 
 #[tokio::test]
 async fn novelai_sends_one_buffered_request_and_cuts_the_reply_at_a_speaker_name() {
-    let mut harness = plain_harness(json!({"aiModel":"novelai_kayra"}), json!({"novelai":{"token":NOVELAI_TOKEN},"useStreaming":true}));
+    let mut harness = plain_harness(json!({"aiModel":"novelai_kayra","enableCustomFlags":true,"customFlags":[7]}),
+        json!({"novelai":{"token":NOVELAI_TOKEN},"useStreaming":true}));
     let before = harness.messages();
     let output = json!({"output":"Synthetic NovelAI reply.\nSynthetic character: the next turn"}).to_string();
     let server = loopback::serve(vec![reply(200, &output)]).await;
@@ -73,6 +74,7 @@ async fn novelai_sends_one_buffered_request_and_cuts_the_reply_at_a_speaker_name
     assert_eq!(requests[0].header("authorization"), Some(format!("Bearer {NOVELAI_TOKEN}").as_str()));
     let body: Value = serde_json::from_slice(&requests[0].body).unwrap();
     assert_eq!((&body["model"], &body["parameters"]["max_length"], &body["parameters"]["use_string"]), (&json!("kayra-v1"), &json!(64), &json!(true)));
+    assert!(body["input"].as_str().unwrap().starts_with("Synthetic main.\n\nSynthetic description."), "{body}");
     assert!(body["input"].as_str().unwrap().contains("Second question."), "{body}");
     assert!(body.get("stream").is_none() && body["parameters"].get("stream").is_none(), "{body}");
     assert_eq!(added_reply(&harness, &before), (json!("Synthetic NovelAI reply."), json!("novelai_kayra")));
@@ -287,7 +289,8 @@ async fn a_stored_parameter_the_request_cannot_hold_refuses_the_route_before_the
 
 #[tokio::test]
 async fn legacy_instruct_sends_one_buffered_completion_and_strips_the_markers() {
-    let mut harness = plain_harness(json!({"aiModel":"instructgpt35"}), json!({"openAIKey":OPENAI_KEY,"useStreaming":true}));
+    let mut harness = plain_harness(json!({"aiModel":"instructgpt35","enableCustomFlags":true,"customFlags":[7]}),
+        json!({"openAIKey":OPENAI_KEY,"useStreaming":true}));
     let before = harness.messages();
     let server = loopback::serve(vec![reply(200, &json!({"choices":[{"text":"##\nSynthetic legacy reply."}]}).to_string())]).await;
     let execution = send(&mut harness, Origin::LegacyInstruct(&server.origin)).await;
@@ -299,6 +302,7 @@ async fn legacy_instruct_sends_one_buffered_completion_and_strips_the_markers() 
     let body: Value = serde_json::from_slice(&requests[0].body).unwrap();
     assert_eq!((&body["model"], &body["max_tokens"]), (&json!("gpt-3.5-turbo-instruct"), &json!(64)));
     let prompt = body["prompt"].as_str().unwrap();
+    assert!(prompt.starts_with("\n## Instruction\nSynthetic main.\n\nSynthetic description."), "{prompt}");
     assert!(prompt.contains("\n## User\nSecond question.") && prompt.ends_with("\n## Response\n"), "{prompt}");
     assert!(body.get("stream").is_none(), "{body}");
     assert_eq!(added_reply(&harness, &before), (json!("Synthetic legacy reply."), json!("instructgpt35")));

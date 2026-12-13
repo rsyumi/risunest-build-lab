@@ -65,8 +65,10 @@ pub(crate) struct PreparationSnapshot {
 }
 
 impl PreparationSnapshot {
+    pub(super) fn request_model(&self) -> &Value { request_model(&self.preset, &self.root) }
+
     pub(super) fn is_bedrock_claude(&self) -> bool {
-        self.preset["aiModel"].as_str().is_some_and(risunest_providers::catalog::is_bedrock_claude)
+        self.request_model().as_str().is_some_and(risunest_providers::catalog::is_bedrock_claude)
     }
 
     pub(super) fn request_stream_flag(&self) -> bool {
@@ -169,6 +171,21 @@ pub(super) fn selected_persona<'a>(root: &'a Value, conversation: &Value) -> (Op
     (selected, bound)
 }
 
+fn protected_value<'a>(root: &'a Value, field: &str) -> Option<&'a Value> {
+    let flag = risunest_records::preset::protection_flag(field)?;
+    truth(&root[flag]).then(|| root["protectedPresetValues"].get(field).unwrap_or(&root[field]))
+}
+
+/// Resolve only the request target before reservation. Prompt, CBS and token counting read the original preset.
+pub(super) fn request_model<'a>(preset: &'a Value, root: &'a Value) -> &'a Value {
+    let field = |name: &str| protected_value(root, name).unwrap_or(&preset[name]);
+    separate_model("model", field("seperateModelsForAxModels"), field("seperateModels")).unwrap_or(&preset["aiModel"])
+}
+
+pub(super) fn separate_model<'a>(mode: &str, enabled: &Value, models: &'a Value) -> Option<&'a Value> {
+    (truth(enabled) && truth(&models[mode])).then(|| &models[mode])
+}
+
 // Only mirrors consumed by this preparation profile are resolved here. Missing
 // preset fields reset to their database defaults rather than stale root mirrors.
 pub(super) fn effective_settings(snapshot: &PreparationSnapshot) -> Result<Value, PreparationError> {
@@ -187,15 +204,8 @@ pub(super) fn effective_settings(snapshot: &PreparationSnapshot) -> Result<Value
         "fallbackWhenBlankResponse": false
     });
     for (field, default) in defaults.as_object().unwrap() {
-        let protected = match field.as_str() {
-            "seperateModelsForAxModels" | "seperateModels" => truth(&snapshot.root["doNotChangeSeperateModels"]),
-            "fallbackModels" | "fallbackWhenBlankResponse" => truth(&snapshot.root["doNotChangeFallbackModels"]),
-            _ => false,
-        };
-        if protected {
-            if let Some(value) = snapshot.root["protectedPresetValues"].get(field) {
-                root.insert(field.clone(), value.clone());
-            }
+        if let Some(value) = protected_value(&snapshot.root, field) {
+            if snapshot.root["protectedPresetValues"].get(field).is_some() { root.insert(field.clone(), value.clone()); }
             continue;
         }
         let preset_field = if field == "presetRegex" { "regex" } else { field.as_str() };

@@ -6,7 +6,7 @@ use super::{
     owner::{self, CompatibleProvider, Diagnostic, OwnerHost, OwnerLimits, ReadyConfig},
     preparation_effects::saved_text,
     preparation_owner::{self, CompletionValue, OwnerError, Resources},
-    prepare::{lower_messages, unescape_messages, PreparedOllamaTurn, PreparedSend},
+    prepare::{unescape_messages, PreparedOllamaTurn, PreparedSend},
     service,
 };
 use risunest_ir::{chat::PromptMessage, json, Budget, OwnedVec, Value as Ir};
@@ -110,21 +110,22 @@ async fn render_body(snapshot: &PreparationSnapshot, prepared: &mut PreparedOlla
     let replace = |messages| owner::replace_before_request(messages, port, context);
     let raw = match config {
         ReadyConfig::Ollama(config) => {
-            if let Some(messages) = prepared.before_request.take() {
-                let messages = replace(messages).await.map_err(|error| error.diagnostic("replacer-before"))?;
-                prepared.messages = lower_messages(&messages, saved_text);
-            }
+            let replaced = if let Some(messages) = prepared.before_request.take() {
+                Some(replace(messages).await.map_err(|error| error.diagnostic("replacer-before"))?)
+            } else { None };
+            transport::format_messages(prepared, replaced, budget).map_err(|failure| owner::transport_failure(&failure))?;
             transport::preview(prepared, &config.captured(), config.cloud(), &ollama_source(&snapshot.root),
                 ollama_stream(snapshot).as_ref(), OwnerLimits::production().transport, budget)
         }
-        ReadyConfig::Compatible { provider, messages, before_request } => {
+        ReadyConfig::Compatible { provider, messages, before_request, first_system, .. } => {
             let messages = if before_request {
                 replace(messages).await.map_err(|error| error.diagnostic("replacer-before"))?
             } else { messages };
+            owner::check_first_system(first_system, &messages).map_err(|failure| owner::transport_failure(&failure))?;
             match provider {
                 // `requestEcho` ignores `previewBody`: it waits, then the preview shows its answer.
                 CompatibleProvider::Echo(config) => config.preview(budget).await.map(|text| saved_text(&text)),
-                provider => body(provider, messages, before_request, budget),
+                provider => Box::pin(body(provider, messages, before_request, context)).await,
             }
         }
     }.map_err(|failure| owner::transport_failure(&failure))?;
@@ -142,8 +143,12 @@ fn prompt(messages: &[PromptMessage], budget: &Budget) -> Result<String, Failure
 }
 
 // The owned dispatch's unescape, then the family's own request build.
-fn body(provider: CompatibleProvider, mut messages: Vec<PromptMessage>, before_request: bool, budget: &Budget) -> Result<String, Failure> {
+async fn body(mut provider: CompatibleProvider, mut messages: Vec<PromptMessage>, before_request: bool, context: &TransportContext) -> Result<String, Failure> {
+    let budget = &context.budget;
     if !before_request { unescape_messages(&mut messages, budget).map_err(|error| transport::at(Stage::Request, error))?; }
+    if let CompatibleProvider::OpenAiCompatible(config) = &mut provider {
+        config.resolve_openrouter(OwnerLimits::production().transport, context).await?;
+    }
     let text = match &provider {
         CompatibleProvider::OpenAiCompatible(config) => super::openai_transport::preview(messages, config, budget)?,
         CompatibleProvider::Anthropic(config) => super::anthropic_transport::preview(messages, config, budget)?,

@@ -21,8 +21,16 @@ use risunest_providers::openai_compatible::{
 };
 use std::time::Duration;
 
+mod openrouter;
+
+#[cfg(test)]
+tokio::task_local! {
+    pub(super) static OPENROUTER_LOOPBACK: String;
+}
+
 pub(super) struct OpenAiConfig {
     projected: Projected,
+    free_openrouter: bool,
     retry_count: u32,
     streaming: bool,
     local_idle: Option<Duration>,
@@ -57,7 +65,8 @@ impl std::fmt::Debug for OpenAiConfig {
 
 impl OpenAiConfig {
     pub(super) fn new(projected: Projected, retry_count: u32) -> Self {
-        Self { projected, retry_count, streaming: false, local_idle: None, tool_records: ToolRecords::default(),
+        let free_openrouter = projected.ai_model.equals_ascii(b"openrouter") && projected.settings.openrouter_request_model.equals_ascii(b"risu/free");
+        Self { projected, free_openrouter, retry_count, streaming: false, local_idle: None, tool_records: ToolRecords::default(),
             tool_loop: ToolLoopSettings::default(), offered: Vec::new(), mode: "model", no_multi_gen: false, #[cfg(test)] direct_test_url: None,
             continuing: false, caller_bias: Vec::new() }
     }
@@ -117,6 +126,18 @@ impl OpenAiConfig {
     fn is_responses(&self) -> bool { self.projected.model.format == LlmFormat::OpenAIResponseAPI }
 
     fn is_openrouter(&self) -> bool { self.projected.ai_model.equals_ascii(b"openrouter") }
+
+    pub(super) fn is_free_openrouter(&self) -> bool { self.free_openrouter }
+
+    pub(super) async fn resolve_openrouter(&mut self, limits: TransportLimits, context: &TransportContext) -> Result<(), Failure> {
+        if !self.is_free_openrouter() { return Ok(()); }
+        #[cfg(test)]
+        if let Ok(origin) = OPENROUTER_LOOPBACK.try_with(Clone::clone) {
+            self.set_direct_test_url(format!("{origin}/api/v1/chat/completions"));
+        }
+        self.projected.settings.openrouter_request_model = openrouter::lookup(self, limits, context).await?;
+        Ok(())
+    }
 
     fn is_nanogpt(&self) -> bool { self.projected.model.format == LlmFormat::NanoGPT }
 
@@ -209,6 +230,15 @@ impl OpenAiConfig {
     }
 }
 
+/// Probe all normal build guards without requesting the catalog or returning a dispatchable request.
+pub(super) fn validate(messages: Vec<PromptMessage>, config: &mut OpenAiConfig, budget: &Budget) -> Result<(), BuildError> {
+    if !config.is_free_openrouter() { return build(messages, config, budget).map(drop); }
+    let original = std::mem::replace(&mut config.projected.settings.openrouter_request_model, Text::from_str("probe", budget)?);
+    let result = build(messages, config, budget).map(drop);
+    config.projected.settings.openrouter_request_model = original;
+    result
+}
+
 pub(super) fn build(messages: Vec<PromptMessage>, config: &OpenAiConfig, budget: &Budget) -> Result<BuiltRequest, BuildError> {
     let projected = &config.projected;
     let messages = reformat(messages, &projected.model.flags, &projected.settings, budget)?;
@@ -251,17 +281,21 @@ fn wire_request(spec: HttpRequestSpec, _config: &OpenAiConfig) -> HttpRequestSpe
     spec
 }
 
-fn build_failure(failure: BuildError) -> Failure {
+fn build_failure(failure: BuildError, config: &OpenAiConfig, budget: &Budget) -> Failure {
     match failure {
         BuildError::Unsupported(name) => http::diagnostic("unsupported", Stage::Request, Some(name), None, None),
-        BuildError::Fail(_) | BuildError::Thrown(_) => Failure::Type { stage: Stage::Request, operation: "openai-request" },
+        BuildError::Thrown(text) => match config.secrets(&[], budget).and_then(|secrets| secrets.shown(&text, budget)) {
+            Ok(message) => http::diagnostic("type", Stage::Request, Some("openai-request"), None, Some(message)),
+            Err(error) => error,
+        },
+        BuildError::Fail(_) => Failure::Type { stage: Stage::Request, operation: "openai-request" },
         BuildError::Budget(error) => transport::at(Stage::Request, error),
     }
 }
 
 // The `previewBody` result: the request `build` makes for these messages, as TS shows it instead of sending.
 pub(super) fn preview(messages: Vec<PromptMessage>, config: &OpenAiConfig, budget: &Budget) -> Result<Text, Failure> {
-    build(messages, config, budget).and_then(|built| built.preview(budget)).map_err(build_failure)
+    build(messages, config, budget).and_then(|built| built.preview(budget)).map_err(|error| build_failure(error, config, budget))
 }
 
 /// A buffered reply: one text, or the texts of a `multiline` result in choice order.
@@ -274,7 +308,7 @@ async fn execute(messages: Vec<PromptMessage>, config: &OpenAiConfig, tools: Opt
         // requestOpenAI returns this failure before globalFetch, without the localized HTTP error prefix.
         BuildError::Fail(message) if config.multi_gen() && !config.offered.is_empty() =>
             http::diagnostic("decode", Stage::Request, Some("multi-gen-tools"), None, Some(message.units().collect())),
-        error => build_failure(error),
+        error => build_failure(error, config, budget),
     })?;
     http::global_fetch_url_refusal(&built)?;
     let fetch_error = built.fetch_error;
@@ -359,7 +393,7 @@ async fn execute(messages: Vec<PromptMessage>, config: &OpenAiConfig, tools: Opt
 async fn tool_wire(machine: &mut ChatToolLoop, config: &OpenAiConfig, context: &TransportContext) -> Result<HttpRequestSpec, Failure> {
     let mut wire = wire_request(machine.request().spec.clone(), config);
     if let Some(body) = http::intercept_tool_round(&mut wire, "openai_basic", context).await? {
-        machine.retain_body(&body, &context.budget).map_err(build_failure)?;
+        machine.retain_body(&body, &context.budget).map_err(|error| build_failure(error, config, &context.budget))?;
     }
     Ok(wire)
 }
@@ -466,7 +500,7 @@ async fn publish_streamed(text: &Text, secrets: &DiagnosticSecrets, delivery: &m
 async fn execute_streamed(messages: Vec<PromptMessage>, config: &OpenAiConfig, limits: TransportLimits,
     context: &TransportContext, delivery: &mut Delivery<'_>, allow_retry: &mut bool) -> Result<(), Failure> {
     let budget = &context.budget;
-    let built = build(messages, config, budget).map_err(build_failure)?;
+    let built = build(messages, config, budget).map_err(|error| build_failure(error, config, budget))?;
     let fetch_error = built.fetch_error;
     let secrets = config.secrets(&built.spec.headers, budget)?;
     let output_secrets = DiagnosticSecrets::new(config.authorization(&built.spec.headers), budget)?;

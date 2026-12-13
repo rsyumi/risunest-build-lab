@@ -618,6 +618,151 @@ async fn cloud_owner_uses_the_effective_preset_and_adopts_replies_without_journa
     }
 }
 
+#[tokio::test]
+async fn main_send_uses_the_protected_model_and_its_own_parameters_and_credential() {
+    use crate::persistent_store::generation::preparation_tests::database;
+    let server = serve(vec![Reply::Respond { status: "200 OK",
+        body: br#"{"choices":[{"message":{"role":"assistant","content":"Custom reply."}}]}"#.to_vec() }]).await;
+    let mut harness = setup_database(database(&json!({
+        "root": {
+            "ollamaURL": server.origin, "openAIKey": "synthetic-default-key",
+            "customModels": [{"id":"xcustom:::chosen", "name":"Chosen", "internalId":"synthetic-target", "format":0,
+                "url":format!("{}/v1/chat/completions",server.origin), "flags":[6,8,14], "key":"", "params":""}],
+            "doNotChangeSeperateModels":true, "seperateParametersByModel":true,
+            "disableSeperateParameterChangeOnPresetChange":true,
+            "protectedPresetValues": {
+                "seperateModelsForAxModels":true, "seperateModels":{"model":"xcustom:::chosen"},
+                "seperateParameters":{"overrides":{"xcustom:::chosen":{"temperature":61},"ollama-hosted":{"temperature":83}}}
+            }
+        },
+        "preset": {
+            "aiModel":"ollama-hosted", "seperateModelsForAxModels":true, "seperateModels":{"model":"unwired-model"},
+            "seperateParametersEnabled":true, "seperateParameters":{"overrides":{"xcustom:::chosen":{"temperature":39}}}
+        }
+    })));
+    let ready = harness.ready().await;
+    let ticket = ready.ticket().clone();
+    let execution = finish(harness.execute(ready)).await;
+    let requests = server.requests();
+    assert_eq!(requests.len(), 1, "{execution:?}");
+    assert_eq!(requests[0].path, "/v1/chat/completions");
+    assert_eq!(requests[0].header("authorization"), Some("Bearer"));
+    let body: Value = serde_json::from_slice(&requests[0].body).unwrap();
+    assert_eq!(body["model"], "synthetic-target");
+    assert_eq!(body["temperature"], 0.61);
+    assert_output_row(&harness, &ticket, &execution, "Custom reply.");
+}
+
+#[tokio::test]
+async fn v3_base_image_reaches_the_overridden_openai_request() {
+    use super::{cbs::PluginCapture, openai_transport::tests::completion};
+    let server = serve(vec![Reply::Respond { status: "200 OK", body: completion() }]).await;
+    let base = "pluginmodel:::fixture";
+    let mut harness = output_harness(&server.origin, &json!({
+        "preset":{"aiModel":base,"seperateModelsForAxModels":true,"seperateModels":{"model":"reverse_proxy"},
+            "customAPIFormat":0,"customProxyRequestModel":"synthetic-target","enableCustomFlags":true,"customFlags":[6],
+            "forceReplaceUrl":format!("{}/v1/chat/completions",server.origin)},
+        "messages":[{"role":"user","chatId":"ask","data":"Look {{inlay::photo}}"}]
+    }));
+    harness.intent.host.as_mut().unwrap().plugins = Some(PluginCapture {
+        settled: true, provider: Some(serde_json::from_value(json!({
+            "name":"fixture","registered":true,"model":{"id":base,"name":"Fixture","shortName":"F","fullName":"Fixture",
+                "internalID":base,"provider":4,"format":12,"flags":[0,6],"parameters":[],"tokenizer":0}
+        })).unwrap()), ..Default::default()
+    });
+    harness.host.inlays = Some(Arc::new(|_, _, settings, _, _| {
+        assert!(settings.image_input);
+        Ok(crate::native_media::SendMedia::Stored { kind: "image".into(), mime: "image/png".into(),
+            bytes: vec![1, 2, 3], width: Some(1), height: Some(1) })
+    }));
+    let ready = harness.ready().await;
+    let ticket = ready.ticket().clone();
+    let execution = finish(harness.execute(ready)).await;
+    let requests = server.requests();
+    assert_eq!(requests.len(), 1, "{execution:?}");
+    let body: Value = serde_json::from_slice(&requests[0].body).unwrap();
+    assert_eq!(body["model"], "synthetic-target");
+    assert!(body["messages"].as_array().unwrap().iter().any(|message|
+        message["content"][0]["image_url"]["url"] == "data:image/png;base64,AQID"));
+    assert_labeled_output_row(&harness, &ticket, &execution, "Synthetic reply.", base);
+}
+
+#[tokio::test]
+#[ignore = "requires the fresh model settings TypeScript Send capture"]
+async fn live_model_settings_send_matches_fresh_typescript_oracle() {
+    use openai_send_oracle_support::{assert_reopened_send, assert_request, replay_reply};
+    let path = std::env::var_os("RISUNEST_MODEL_SETTINGS_SEND_ORACLE").expect("fresh model settings capture");
+    let oracle: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+    assert_eq!(oracle["schema"], 1);
+    let cases = oracle["cases"].as_array().unwrap();
+    assert_eq!(cases.iter().map(|case| case["id"].as_str().unwrap()).collect::<Vec<_>>(), [
+        "flags-ollama", "flags-cloud", "override-openai", "override-responses", "override-anthropic", "override-google",
+        "override-mistral", "override-cohere", "override-custom", "missing-openai", "missing-responses", "flags-anthropic",
+        "flags-cloud-chat", "flags-cloud-responses", "flags-cloud-anthropic", "override-kobold", "override-novelai", "override-legacy",
+    ]);
+    for case in cases {
+        let id = case["id"].as_str().unwrap();
+        let db = &case["database"];
+        let key = db["root"]["openAIKey"].as_str().unwrap();
+        assert!(key.starts_with("synthetic-"));
+        let expected = case["requests"].as_array().unwrap();
+        let server = serve(expected.iter().map(|request| replay_reply(&request["reply"])).collect()).await;
+        let mut database = db["root"].clone();
+        database["botPresets"] = json!([db["preset"]]);
+        database["characters"] = json!([db["character"]]);
+        database["ollamaURL"] = json!(server.origin);
+        let local = |url: &Value| {
+            let path = url.as_str().unwrap().strip_prefix("https://synthetic-settings.invalid/").unwrap();
+            json!(format!("{}/{path}", server.origin))
+        };
+        database["botPresets"][0]["forceReplaceUrl"] = local(&db["preset"]["forceReplaceUrl"]);
+        if id == "override-custom" { database["customModels"][0]["url"] = local(&db["root"]["customModels"][0]["url"]); }
+        if id == "override-kobold" { database["botPresets"][0]["koboldURL"] = local(&db["preset"]["koboldURL"]); }
+        let mut harness = setup_database(database);
+        let before = harness.messages();
+        assert_eq!(json!(before), db["character"]["chats"][0]["message"], "{id}");
+        let reserved = service::reserve_ollama(&mut harness.store, &harness.intent);
+        if id == "missing-openai" {
+            assert!(matches!(reserved, Err(GenerationError::Preparation(PreparationError::Unsupported(name))) if name == "requestBuild"));
+            assert_eq!(harness.messages(), before);
+            assert!(server.requests().is_empty());
+            continue;
+        }
+        let ticket = reserved.unwrap_or_else(|error| panic!("{id}: {error:?}"));
+        if matches!(id, "flags-ollama" | "flags-cloud") {
+            if let Some(agent) = expected[0]["headers"]["user-agent"].as_str() { harness.host = OwnerHost::new(agent).unwrap(); }
+        }
+        let mut ready = harness.ready_for(&ticket, RegistryLimits::PRODUCTION).await;
+        match id {
+            "flags-cloud" | "flags-cloud-chat" | "flags-cloud-responses" | "flags-cloud-anthropic" => ready.set_cloud_test_origin(&server.origin),
+            "override-novelai" => ready.set_novelai_test_origin(&server.origin),
+            "override-legacy" => ready.set_legacy_instruct_test_origin(&server.origin),
+            _ => {}
+        }
+        let execution = finish(harness.execute(ready)).await;
+        let requests = server.requests();
+        assert_eq!(requests.len(), expected.len(), "{id}: {execution:?}");
+        if id == "missing-responses" {
+            assert_eq!(phase(&execution), Phase::Failed);
+            let message = execution.diagnostic.as_ref().unwrap().message.as_ref().unwrap();
+            assert_eq!(String::from_utf16_lossy(message), case["thrown"], "{id}");
+            assert_eq!(harness.messages(), before);
+            continue;
+        }
+        assert_eq!(requests.len(), 1, "{id}");
+        let origin = reqwest::Url::parse(expected[0]["url"].as_str().unwrap()).unwrap().origin().ascii_serialization();
+        let mut wire = expected[0].clone();
+        if matches!(id, "override-anthropic" | "flags-anthropic" | "flags-cloud-anthropic") {
+            // Only the browser fetch asks Anthropic for direct browser access.
+            let name = "anthropic-dangerous-direct-browser-access";
+            assert_eq!(wire["headers"].as_object_mut().unwrap().remove(name), Some(json!("true")), "{id}");
+            assert_eq!(requests[0].header(name), None, "{id}");
+        }
+        assert_request(&requests[0], &wire, &origin, id);
+        assert_reopened_send(&harness, &ticket, &execution, case, key);
+    }
+}
+
 fn buffered_oracle(definitions: &[u8], expected: &[u8]) -> (Value, Value) {
     use sha2::{Digest, Sha256};
     let oracle: Value = serde_json::from_slice(expected).unwrap();
@@ -2902,6 +3047,38 @@ async fn cancelling_between_openai_attempts_sends_no_next_request() {
 }
 
 #[tokio::test]
+async fn echo_rejects_system_only_primary() {
+    use super::{cbs::PluginCapture, host_port::{HostExchange, HostPort}};
+    use std::time::Duration;
+
+    let server = serve(vec![]).await;
+    let mut harness = output_harness(&server.origin, &json!({
+        "preset":{"aiModel":"echo_model","enableCustomFlags":true,"customFlags":[7]},
+        "root":{"echoMessage":"Unexpected Echo answer.","echoDelay":0}
+    }));
+    harness.intent.host.as_mut().unwrap().plugins = Some(PluginCapture {
+        settled: true, replacer_before_request: 1, ..Default::default()
+    });
+    let original = harness.messages();
+    let mut ready = harness.ready().await;
+    let port = Arc::<HostPort>::default();
+    ready.attach_host_port(|| Some(port.clone()));
+    let task = harness.execute(ready);
+    let consumer = uuid::Uuid::new_v4();
+    let call = port.exchange(consumer, true, None, None, Duration::from_secs(20)).await.unwrap();
+    let HostExchange::Call { id, .. } = call else { panic!("missing Echo beforeRequest") };
+    assert_eq!(serde_json::to_value(&call).unwrap()["call"]["kind"], "replacerBeforeRequest");
+    let reply = serde_json::from_value(json!({"id":id,"index":0,"last":true,
+        "text":r#"{"ok":true,"value":[{"role":"system","content":"Synthetic instruction."}]}"#})).unwrap();
+    port.exchange(consumer, true, Some(id), Some(reply), Duration::ZERO).await.unwrap();
+    let execution = finish(task).await;
+    assert_eq!(phase(&execution), Phase::Failed, "Echo primary accepted system-only messages");
+    assert!(String::from_utf16_lossy(&execution.diagnostic.unwrap().message.unwrap()).contains("role"));
+    assert_eq!(harness.messages(), original);
+    assert!(server.requests().is_empty());
+}
+
+#[tokio::test]
 async fn openai_retry_uses_the_previous_replacer_result_after_each_claim() {
     use super::{cbs::PluginCapture, host_port::{HostExchange, HostPort}, openai_transport::tests::completion};
     use std::time::Duration;
@@ -4321,7 +4498,7 @@ fn response_admission_refuses_triggercode_and_structural_output_lua() {
         let mut harness = output_harness("http://127.0.0.1:9", &json!({"character":{"triggerscript":[
             {"comment":"","type":"manual","conditions":[],"effect":[{"type":first,"code":code}]}]}}));
         let snapshot = harness.store.generation_preparation_snapshot(&harness.intent).unwrap();
-        let refused = super::prepare::admit_response(&snapshot, &snapshot.preset).map(|_| ());
+        let refused = super::prepare::admit_response(&snapshot, &snapshot).map(|_| ());
         match refusal {
             Some(refusal) => assert!(matches!(refused, Err(risunest_ir::stage::StageError::Unsupported(ref name)) if name == refusal), "{code}: {refused:?}"),
             None => assert!(refused.is_ok(), "{code}: {refused:?}"),
@@ -4332,16 +4509,20 @@ fn response_admission_refuses_triggercode_and_structural_output_lua() {
 #[test]
 fn response_admission_uses_the_issued_provider_for_automatic_continue() {
     let mut harness = setup("http://127.0.0.1:9", json!({"autoContinueChat":true}), None);
-    let mut snapshot = harness.store.generation_preparation_snapshot(&harness.intent).unwrap();
-    let ollama = snapshot.preset.clone();
-    let openai = json!({"aiModel":"reverse_proxy","customAPIFormat":0});
-    assert!(super::prepare::admit_response(&snapshot, &ollama).is_ok());
+    let mut snapshot = |model: &str| {
+        let mut snapshot = harness.store.generation_preparation_snapshot(&harness.intent).unwrap();
+        snapshot.root["doNotChangeSeperateModels"] = json!(true);
+        snapshot.root["protectedPresetValues"] = json!({"seperateModelsForAxModels":true,"seperateModels":{"model":model}});
+        snapshot
+    };
+    let ollama = snapshot("ollama-hosted");
+    let openai = snapshot("reverse_proxy");
+    assert!(super::prepare::admit_response(&ollama, &ollama).is_ok());
     let check = |result: Result<_, risunest_ir::stage::StageError>| {
         assert!(matches!(result, Err(risunest_ir::stage::StageError::Unsupported(name)) if name == "autoContinueChat"));
     };
-    check(super::prepare::admit_response(&snapshot, &openai));
-    snapshot.preset = openai;
-    check(super::prepare::admit_response(&snapshot, &ollama));
+    check(super::prepare::admit_response(&ollama, &openai));
+    check(super::prepare::admit_response(&openai, &ollama));
 }
 
 #[tokio::test]
@@ -4568,7 +4749,7 @@ fn buffered_response_updates_the_shared_cbs_history_once() {
     let snapshot = harness.store.generation_preparation_snapshot(&harness.intent).unwrap();
     let budget = super::ollama_decode::tests::budget(&super::ollama_decode::Cancellation::new());
     let input = |source| Text::from_str(source, &budget).unwrap();
-    let evaluation = super::prepare::admit_response(&snapshot, &snapshot.preset).unwrap();
+    let evaluation = super::prepare::admit_response(&snapshot, &snapshot).unwrap();
     let (mut text, scripts) = super::prepare::output_scripts(&snapshot, &evaluation, &budget, &super::cbs::Draws::Fresh)
         .unwrap().for_response();
     let mut stage = ResponseStage::new(ResponseInput {

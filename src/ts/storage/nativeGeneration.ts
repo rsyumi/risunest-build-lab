@@ -51,6 +51,12 @@ export interface NativeGenerationHost {
     lowSpec?: true
 }
 
+interface NativeProviderCapture {
+    name: string
+    registered: boolean
+    model?: LLMModel
+}
+
 export interface NativePluginParticipation {
     settled: boolean
     editProcess: number
@@ -62,13 +68,11 @@ export interface NativePluginParticipation {
     bodyIntercepters: number
     /** The `plugin:` MCP identifiers plugins registered, omitted when there are none. */
     mcpIds?: string[]
-    provider?: {
-        name: string
-        registered: boolean
+    provider?: NativeProviderCapture & {
         tokenizer?: string
         tokenizerFunction: boolean
-        model?: LLMModel
     }
+    requestProvider?: NativeProviderCapture
     auxProviders?: { name: string; registered: boolean; model?: Pick<LLMModel, 'id' | 'flags'> }[]
 }
 

@@ -12,8 +12,8 @@ pub(crate) struct MemoryRequestConfig<'a> {
     pub user_name: Text,
     pub direct: bool,
     pub character_name: Option<&'a Text>,
-    // The before-request callback already received unescaped content.
-    pub replaced: Option<&'a [PromptMessage]>,
+    // A hook or formatter has already prepared the content for the provider.
+    pub prepared: Option<&'a [PromptMessage]>,
     pub ollama: CapturedOllamaConfig<'a>,
     pub(super) cloud: Option<&'a CloudRequest>,
 }
@@ -24,12 +24,12 @@ fn property(object: &mut OwnedVec<(Text, Value)>, key: &str, value: Value, budge
 }
 pub(super) fn body(request: &SubRequest, config: &MemoryRequestConfig<'_>, streaming: bool, budget: &Budget) -> Result<Value, StageError> {
     let mut messages = OwnedVec::new(budget)?;
-    for message in config.replaced.unwrap_or(&request.messages) {
+    for message in config.prepared.unwrap_or(&request.messages) {
         budget.work(1)?;
         let role = match message.role { Role::System => "system", Role::User => "user", Role::Assistant => "assistant", Role::Function => continue };
         let mut wire = OwnedVec::new(budget)?;
         property(&mut wire, "role", Value::Text(Text::from_str(role, budget)?), budget)?;
-        let content = if config.direct || config.replaced.is_some() { message.content.copy(budget)? }
+        let content = if config.direct || config.prepared.is_some() { message.content.copy(budget)? }
             else { prepare::unescape_text(&message.content, budget)? };
         property(&mut wire, "content", Value::Text(content), budget)?;
         messages.push(Value::Object(wire))?;
@@ -106,7 +106,7 @@ pub(crate) async fn execute(request: &SubRequest, config: &MemoryRequestConfig<'
     if cancel.is_cancelled() { return Ok(returned_cancelled(returned_abort)); }
     let thrown_abort = Text::from_str("This operation was aborted", budget)?;
     let body = body(request, config, false, budget)?;
-    let wire = BufferedOllamaRequest { body: &body, messages: config.replaced.unwrap_or(&request.messages),
+    let wire = BufferedOllamaRequest { body: &body, messages: config.prepared.unwrap_or(&request.messages),
         user_name: &config.user_name, character_name: config.character_name };
     match transport::buffered(wire, &config.ollama, config.cloud, limits, context).await {
         Ok(value) => completed(value, cancel, returned_abort, hypa_v3, budget),

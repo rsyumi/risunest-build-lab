@@ -151,20 +151,59 @@ async fn each_wired_family_previews_the_typescript_prompt_and_body_and_stores_no
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn openrouter_free_preview_resolves_only_the_body() {
+    use super::openai_transport::OPENROUTER_LOOPBACK;
+    use crate::persistent_store::generation::preparation_tests::openrouter_catalog;
+    let (root, mut preset, character) = case_records("openrouter");
+    preset["openrouterRequestModel"] = json!("risu/free");
+    let harness = setup(&root, &preset, &character);
+    let before = harness.stored().await;
+    let server = serve(|_, _| vec![
+        respond("200 OK", &[("Content-Type", "application/json")], vec![serde_json::to_vec(&openrouter_catalog()).unwrap()], End::Finish),
+        respond("401 Unauthorized", &[("Content-Type", "application/json")],
+            vec![serde_json::to_vec(&json!({"error":{"message":root["openrouterKey"]}})).unwrap()], End::Finish),
+    ]).await;
+    let preview = |kind| OPENROUTER_LOOPBACK.scope(server.origin.clone(), commands::preview(harness.handle(), harness.request(kind, None)));
+    assert!(matches!(preview("prompt").await, Ok(Preview::Prompt { .. })));
+    assert!(server.requests().is_empty());
+    let body = preview("body").await;
+    let requests = server.requests();
+    assert_eq!(requests.len(), 1);
+    assert_eq!((requests[0].method.as_str(), requests[0].path.as_str()), ("GET", "/api/v1/models"));
+    let Ok(Preview::Body { body }) = body else { panic!("expected an OpenRouter body preview") };
+    let request: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(request["url"], "https://openrouter.ai/api/v1/chat/completions");
+    assert_eq!(request["body"]["model"], "synthetic/first");
+    assert_eq!(request["body"]["stream"], false);
+    let Ok(Preview::Failure { failure }) = preview("body").await else { panic!("expected a catalog failure") };
+    assert!(!serde_json::to_string(&failure).unwrap().contains(root["openrouterKey"].as_str().unwrap()));
+    assert_eq!(server.requests().len(), 2);
+    assert_eq!(harness.stored().await, before);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn novellist_previews_the_buffered_ain_request() {
     let (mut root, mut preset, character) = case_records("novelai");
     preset["aiModel"] = json!("novellist");
     root["novellistAPI"] = json!("synthetic-novellist-key");
-    let harness = setup(&root, &preset, &character);
-    let before = harness.stored().await;
-    let Ok(Preview::Body { body }) = commands::preview(harness.handle(), harness.request("body", None)).await
-        else { panic!("no NovelList preview") };
-    let request: Value = serde_json::from_str(&body).unwrap();
-    assert_eq!(request["url"], "https://api.tringpt.com//api");
-    assert_eq!(request["headers"]["Authorization"], "Bearer synthetic-novellist-key");
-    assert_eq!(request["body"]["model"], "supertrin");
-    assert!(request["body"]["text"].as_str().unwrap().ends_with("NaN"));
-    assert_eq!(harness.stored().await, before);
+    for first_system in [false, true] {
+        if first_system {
+            preset["enableCustomFlags"] = json!(true);
+            preset["customFlags"] = json!([7]);
+        }
+        let harness = setup(&root, &preset, &character);
+        let before = harness.stored().await;
+        let Ok(Preview::Body { body }) = commands::preview(harness.handle(), harness.request("body", None)).await
+            else { panic!("no NovelList preview") };
+        let request: Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(request["url"], "https://api.tringpt.com//api");
+        assert_eq!(request["headers"]["Authorization"], "Bearer synthetic-novellist-key");
+        assert_eq!(request["body"]["model"], "supertrin");
+        let text = request["body"]["text"].as_str().unwrap();
+        assert_eq!(text.starts_with("Synthetic main.\n\nSynthetic description.\n\nSynthetic persona."), first_system, "{text}");
+        assert!(text.ends_with("NaN"));
+        assert_eq!(harness.stored().await, before);
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -443,6 +482,23 @@ async fn preview_hooks_transform_prompt_and_body_in_order() {
         }
         assert_eq!(harness.stored().await, stored);
     }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn echo_rejects_system_only_body() {
+    let (mut root, mut preset, character) = case_records("echo");
+    root["plugins"] = json!([{ "name": "synthetic", "enabled": true, "version": "3.0" }]);
+    preset["enableCustomFlags"] = json!(true);
+    preset["customFlags"] = json!([7]);
+    let harness = setup(&root, &preset, &character);
+    let stored = harness.stored().await;
+    let preview = hooked(&harness, "body", hook_host(false, true, false), |call| {
+        assert_eq!(call["kind"], "replacerBeforeRequest");
+        Some(json!({"ok":true,"value":[{"role":"system","content":"Synthetic instruction."}]}))
+    }).await;
+    let Preview::Failure { failure } = preview else { panic!("Echo Body accepted system-only messages") };
+    assert!(failure.sdk_message.as_deref().unwrap().contains("role"));
+    assert_eq!(harness.stored().await, stored);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

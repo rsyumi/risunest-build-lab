@@ -43,7 +43,9 @@ async fn reserve(harness: &Harness, host: Value) -> Ticket {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn plugin_provider_retries_before_request_and_applies_after_request_to_a_buffered_result() {
-    let (harness, mut host) = setup_plugin(true, json!({}));
+    let target = "pluginmodel:::answer";
+    let (harness, mut host) = setup_plugin(true, json!({"seperateModelsForAxModels":true,"seperateModels":{"model":target}}));
+    host["plugins"]["requestProvider"] = json!({"name":"answer","registered":true,"model":{"id":target,"flags":[6]}});
     host["plugins"]["replacerBeforeRequest"] = json!(1);
     let ticket = reserve(&harness, host).await;
     let consumer = uuid::Uuid::new_v4().to_string();
@@ -55,7 +57,7 @@ async fn plugin_provider_retries_before_request_and_applies_after_request_to_a_b
         if attempt == 1 { assert_eq!(before["messages"][0]["content"], "attempt 0"); }
         let prompt = json!([{"role":"user","content":format!("attempt {attempt}")}]);
         let (id, request) = call(exchange(Some(id), Some(answer(id, 0, false, prompt.clone()))).await.unwrap(), "provider");
-        assert_eq!(request["name"], "fixture");
+        assert_eq!(request["name"], "answer");
         let argument = &request["argument"];
         assert_eq!(argument["prompt_chat"], prompt);
         assert_eq!(argument["mode"], "model");
@@ -72,13 +74,20 @@ async fn plugin_provider_retries_before_request_and_applies_after_request_to_a_b
     assert!(matches!(exchange(Some(id), Some(answer(id, 0, false, json!("edited")))).await.unwrap(), HostExchange::Closed));
     bounded(execute).await.unwrap().unwrap();
     assert_eq!(harness.settled(&ticket).await.phase, Phase::Completed);
-    assert_eq!(harness.messages().last().unwrap()["data"], "edited");
+    let messages = harness.messages();
+    let row = messages.last().unwrap();
+    assert_eq!(row["data"], "edited");
+    assert_eq!(row["generationInfo"]["model"], target, "buffered plugin response model");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn plugin_provider_takes_the_stream_path_only_on_reply_and_never_retries_an_open_stream() {
     for outcome in ["empty", "end", "error", "stop", "lost"] {
-        let (harness, mut host) = setup_plugin(false, json!({}));
+        let overrides = if outcome == "end" {
+            json!({"seperateModelsForAxModels":true,"seperateModels":{"model":"custom"}})
+        } else { json!({}) };
+        let (harness, mut host) = setup_plugin(false, overrides);
+        if outcome == "end" { host["plugins"]["requestProvider"] = json!({"name":"legacy","registered":true}); }
         if matches!(outcome, "empty" | "stop") { host["plugins"]["editOutput"] = json!(1); }
         let ticket = reserve(&harness, host).await;
         let consumer = uuid::Uuid::new_v4().to_string();
@@ -128,7 +137,12 @@ async fn plugin_provider_takes_the_stream_path_only_on_reply_and_never_retries_a
         assert_eq!(status.phase, expected, "{outcome}: {:?}", status.failure);
         if outcome != "lost" {
             let stored = match outcome { "empty" => "", "end" => "first second", "stop" => "visible", _ => "first" };
-            assert_eq!(harness.messages().last().unwrap()["data"], stored, "{outcome}");
+            let messages = harness.messages();
+            let row = messages.last().unwrap();
+            assert_eq!(row["data"], stored, "{outcome}");
+            if outcome == "end" {
+                assert_eq!(row["generationInfo"]["model"], "custom", "streamed plugin response model");
+            }
         }
     }
 }

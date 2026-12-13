@@ -158,7 +158,7 @@ impl Response {
             // processOutput trims first, so non-text fails there after TS saves its coerced, trimmed text.
             return fallback(descriptor("type", Some("trim"), Some("output")));
         };
-        let evaluation = match prepare::admit_response(&snapshot, &self.snapshot.preset) {
+        let evaluation = match prepare::admit_response(&snapshot, &self.snapshot) {
             Ok(evaluation) => evaluation,
             Err(StageError::Unsupported(name)) => return fallback(descriptor("unsupported-output", Some(&name), Some("output"))),
             Err(error) => return Err(stage_error(error)),
@@ -187,7 +187,7 @@ impl Response {
             Some(first) => raw_fallback(&snapshot, first, failure, budget, cancel, max_bytes),
             None => Err(Refusal::Failed(failure)),
         };
-        let evaluation = match prepare::admit_response(&snapshot, &self.snapshot.preset) {
+        let evaluation = match prepare::admit_response(&snapshot, &self.snapshot) {
             Ok(evaluation) => evaluation,
             Err(StageError::Unsupported(name)) => return fallback(descriptor("unsupported-output", Some(&name), Some("output"))),
             Err(error) => return Err(stage_error(error)),
@@ -224,7 +224,7 @@ impl Response {
         port: Option<Arc<HostPort>>) -> Result<StreamPreview, Refusal> {
         self.refresh_host(&mut snapshot)?;
         let budget = Budget::new(limits, cancel.flag()).map_err(|error| compat(error, "output"))?;
-        let evaluation = prepare::admit_response(&snapshot, &self.snapshot.preset).map_err(stage_error)?;
+        let evaluation = prepare::admit_response(&snapshot, &self.snapshot).map_err(stage_error)?;
         let (mut text, mut scripts) = prepare::output_scripts(&snapshot, &evaluation, &budget, &self.draws())
             .map_err(stage_error)?.for_stream_preview();
         let plugins = snapshot.host.as_ref().is_some_and(|host| host.has_edit_output()).then(|| (port, cancel.clone()));
@@ -247,7 +247,7 @@ impl Response {
             Value::Undefined => Reply::EmptyStream,
             _ => return Err(missing_output()),
         };
-        let evaluation = prepare::admit_response(&snapshot, &self.snapshot.preset).map_err(stage_error)?;
+        let evaluation = prepare::admit_response(&snapshot, &self.snapshot).map_err(stage_error)?;
         self.run(&snapshot, evaluation, message_time, reply, Some(previous), budget, max_bytes, Some((port, cancel)), shown)
     }
 

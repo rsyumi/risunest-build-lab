@@ -47,7 +47,7 @@ fn response(spec: &Json) -> Reply {
 }
 
 fn config<'a>(host: &'a str, fixture: &'a Json, row: &Json, budget: &Budget) -> MemoryRequestConfig<'a> {
-    MemoryRequestConfig { direct: false, cloud: None, character_name: None, replaced: None,
+    MemoryRequestConfig { direct: false, cloud: None, character_name: None, prepared: None,
         user_name: Text::from_str(fixture["request"]["userName"].as_str().unwrap(), budget).unwrap(),
         ollama: CapturedOllamaConfig { host, model: fixture["request"]["model"].as_str().unwrap(),
             // The memory entry must force buffering even if a main-turn capture enables streaming.

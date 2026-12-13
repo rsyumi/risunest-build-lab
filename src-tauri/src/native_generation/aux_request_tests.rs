@@ -360,6 +360,54 @@ async fn web_requests_reject_a_non_text_replacement_instead_of_using_it_as_an_im
 }
 
 #[tokio::test]
+async fn system_only_format_throw_stops_aux_before_dispatch_or_fallback() {
+    for model in ["mistral-small-latest", "xcustom:::first", "echo_model", "custom", "pluginmodel:::synthetic"] {
+        let server = serve(|_, _| vec![Reply::Close]).await;
+        let url = format!("{}/v1/chat/completions", server.origin);
+        // The fallback accepts a full system prompt, even when the preset overrides stock model flags.
+        let settings = settings(&fixture("mistral"), &json!({
+            "subModel":model, "fallbackModels":{"submodel":["","xcustom:::fallback"]}, "requestRetrys":0,
+            "enableCustomFlags":matches!(model, "echo_model" | "custom"), "customFlags":[7],
+            "echoMessage":"Synthetic reply", "echoDelay":0, "currentPluginProvider":"missing",
+            "customModels":[
+                {"id":"xcustom:::first","internalId":"first","format":0,"url":url,"flags":[7],"key":"","params":""},
+                {"id":"xcustom:::fallback","internalId":"fallback","format":0,"url":url,"flags":[6],"key":"","params":""}
+            ]
+        }));
+        let (_directory, mut store, intent) = stored(&database(&records(&settings)));
+        let mut request = page_request("system-only", intent.target.expected_revision, "submodel",
+            &json!([{"role":"system","content":"Summarize the tide."}]), &json!({"useStreaming":false}));
+        request.host.plugins = match model {
+            "custom" => Some(plugin_capture("missing")),
+            "pluginmodel:::synthetic" => {
+                let mut capture = plugin_capture("provider");
+                capture.replacer_before_request = 0;
+                capture.replacer_after_request = 0;
+                capture.aux_providers[0].model.as_mut().unwrap()["flags"] = json!([7]);
+                Some(capture)
+            }
+            _ => None,
+        };
+        let registration = super::Registration::start("system-only", request.needs_host()).unwrap();
+        let mut prepared = request.capture(&mut store, AGENT).unwrap()
+            .unwrap_or_else(|refusal| panic!("{model}: {}", json!(refusal)));
+        if model == "mistral-small-latest" { point(prepared.plan.provider_mut().unwrap(), &server.origin); }
+        let pending = prepared.execute(&registration.cancel, registration.plugin_port.clone());
+        let response = if let Some(port) = &registration.plugin_port {
+            tokio::select! {
+                result = pending => result,
+                call = port.exchange(uuid::Uuid::new_v4(), true, None, None, Duration::from_secs(20)) =>
+                    panic!("system-only AUX {model} reached the plugin host: {call:?}"),
+            }
+        } else { pending.await };
+        assert!(server.requests().is_empty(), "system-only AUX {model} sent a request");
+        let result = json!(response);
+        assert!(result["type"] == "fail" && result["thrown"] == true && result["result"].as_str().is_some_and(|s| s.contains("role")),
+            "system-only AUX {model} did not throw a role error: {result}");
+    }
+}
+
+#[tokio::test]
 async fn web_requests_block_plugin_models_without_offering_the_call() {
     let settings = json!({"subModel":"pluginmodel:::synthetic","requestRetrys":0});
     let (_directory, mut store, intent) = stored(&database(&records(&settings)));
@@ -390,7 +438,7 @@ fn web_requests_refuse_unserved_options_and_only_selected_request_hooks() {
         ("forced stream", json!({}), json!({"forceStreaming":true}), json!({}), json!({}), "useStreaming"),
         ("schema", json!({}), json!({"hasSchema":true}), json!({}), json!({}), "jsonSchema"),
         ("stored schema", json!({"jsonSchemaEnabled":true}), json!({}), json!({}), json!({}), "jsonSchema"),
-        ("custom flags", json!({"enableCustomFlags":true}), json!({}), json!({}), json!({}), "customFlags"),
+        ("custom flags", json!({"enableCustomFlags":true}), json!({}), json!({}), json!({}), ""),
         ("V3 flags", json!({"subModel":"pluginmodel:::synthetic","enableCustomFlags":true,"customFlags":[]}),
             json!({}), json!(plugin_capture("provider")), json!({}), ""),
         ("multiple choices", json!({"genTime":2}), json!({}), json!({}), json!({}), "multiGen"),
@@ -407,7 +455,7 @@ fn web_requests_refuse_unserved_options_and_only_selected_request_hooks() {
             json!({}), json!({}), "model"),
         ("direct custom", json!({}), json!({"direct":true,"staticModel":"custom","blockPlugins":true}), json!({}), json!({}), "model"),
         ("direct Ollama formatting", json!({"enableCustomFlags":true,"customFlags":[]}),
-            json!({"direct":true,"staticModel":"ollama-hosted"}), json!({}), json!({}), "customFlags"),
+            json!({"direct":true,"staticModel":"ollama-hosted"}), json!({}), json!({}), ""),
         ("direct interceptor", json!({}), json!({"direct":true,"expectedModel":"gpt4o"}), json!({"bodyIntercepters":1}), json!({}), ""),
         ("direct skips outer hooks", json!({}), json!({"direct":true,"expectedModel":"gpt4o"}),
             json!({"mcpIds":["plugin:aux"],"replacerBeforeRequest":1,"replacerAfterRequest":1}), json!({"triggerscript":[request,lua]}), ""),
@@ -539,6 +587,30 @@ fn auxiliary_custom_model_previews_exclude_the_main_key_and_use_the_submodel_for
     assert!(request["body"]["input"].is_array());
 }
 
+#[test]
+fn plugin_primary_summaries_use_the_selected_cloud_format() {
+    for (format, path) in [(0, "chat/completions"), (18, "responses")] {
+        let settings = json!({"aiModel":"pluginmodel:::synthetic", "subModel":"ollama-cloud", "ollamaRequestFormat":format,
+            "ollamaCloudModel":"synthetic-cloud", "ollamaApiKey":"synthetic", "enableCustomFlags":true, "customFlags":[],
+            "systemRoleReplacement":"user", "systemContentReplacement":"Note: {{slot}}"});
+        let (_directory, mut store, intent) = stored(&database(&records(&settings)));
+        let mut request = page_request("cloud-format", intent.target.expected_revision, "memory",
+            &json!([{"role":"system","content":"Brief"}, {"role":"user","content":"Summarize."}]), &json!({}));
+        request.host.plugins = Some(PluginCapture { settled: true, provider: plugin_capture("provider").aux_providers.pop(), ..Default::default() });
+        let mut prepared = request.capture(&mut store, AGENT).unwrap()
+            .unwrap_or_else(|refusal| panic!("{}", serde_json::to_value(refusal).unwrap()));
+        let Some(CompatibleProvider::OpenAiCompatible(config)) = prepared.plan.provider_mut() else { panic!("expected Cloud format {format}") };
+        let preview = crate::native_generation::openai_transport::preview(prepared.request.messages, config, &prepared.budget).unwrap();
+        let wire: Json = serde_json::from_str(&text(&preview)).unwrap();
+        assert_eq!(wire["url"], format!("https://ollama.com/v1/{path}"));
+        assert_eq!(wire["body"]["model"], "synthetic-cloud");
+        let first = &wire["body"][if format == 18 { "input" } else { "messages" }][0];
+        assert_eq!(first["role"], "user");
+        let content = if format == 18 { &first["content"][0]["text"] } else { &first["content"] };
+        assert_eq!(content, "Note: Brief");
+    }
+}
+
 // A summary request the native transports cannot send as TS would is refused when the send is reserved, by name.
 #[test]
 fn memory_summary_plans_refuse_what_the_native_requests_do_not_reproduce() {
@@ -556,8 +628,6 @@ fn memory_summary_plans_refuse_what_the_native_requests_do_not_reproduce() {
             "seperateModels":{"memory":"unsupported-summary","emotion":"","translate":"","otherAx":""}}), None, "memory-model"),
         ("invalid Cloud credential", &openai, json!({"subModel":"ollama-cloud","ollamaRequestFormat":15,
             "ollamaApiKey":"synthetic\ninvalid"}), None, "ollamaApiKey"),
-        ("plugin primary and Cloud system roles", &openai, json!({"aiModel":"pluginmodel:::fixture",
-            "subModel":"ollama-cloud","ollamaRequestFormat":15,"enableCustomFlags":true,"customFlags":[]}), None, "customFlags"),
         ("chat template CBS stop", &openai, json!({"subModel":"ooba","localStopStrings":["{{char}}"],
             "ooba":{"formating":{"userPrefix":"user:"}},"instructChatTemplate":"chatml",
             "textgenWebUIBlockingURL":"https://synthetic-ooba.invalid/api"}), None, "cbs"),
@@ -594,21 +664,25 @@ fn memory_summary_plans_refuse_what_the_native_requests_do_not_reproduce() {
 
 #[tokio::test]
 async fn direct_ollama_preserves_literal_text_and_reports_the_selected_model() {
-    let server = serve(|_, _| vec![respond("200 OK", &[("Content-Type", "application/json")],
-        vec![br#"{"message":{"content":"Accepted"}}"#.to_vec()], End::Finish)]).await;
-    let settings = json!({"ollamaURL":server.origin, "ollamaModel":"synthetic", "useStreaming":true, "jsonSchemaEnabled":true});
-    let (_directory, mut store, intent) = stored(&database(&records(&settings)));
-    let messages = json!([{"role":"user","content":"\u{e9b8}literal\u{e9b9}"}]);
-    let request = page_request("direct-ollama", intent.target.expected_revision, "model", &messages,
-        &json!({"direct":true,"staticModel":"ollama-hosted","blockPlugins":true}));
-    let prepared = request.capture(&mut store, AGENT).unwrap().unwrap_or_else(|r| panic!("{}", serde_json::to_value(r).unwrap()));
-    let response = prepared.execute(&Cancellation::new(), None).await;
-    assert_eq!(serde_json::to_value(response).unwrap(), json!({"type":"success","result":"Accepted","model":"ollama-hosted"}));
-    let requests = server.requests();
-    assert_eq!(requests.len(), 1);
-    let body: Json = serde_json::from_slice(&requests[0].body).unwrap();
-    assert_eq!(body["messages"], messages);
-    assert_eq!(body["stream"], false);
+    for custom in [false, true] {
+        let server = serve(|_, _| vec![respond("200 OK", &[("Content-Type", "application/json")],
+            vec![br#"{"message":{"content":"Accepted"}}"#.to_vec()], End::Finish)]).await;
+        let settings = json!({"ollamaURL":server.origin, "ollamaModel":"synthetic", "useStreaming":true, "jsonSchemaEnabled":true,
+            "enableCustomFlags":custom, "customFlags":[], "systemRoleReplacement":"assistant", "systemContentReplacement":"Note: {{slot}}"});
+        let (_directory, mut store, intent) = stored(&database(&records(&settings)));
+        let messages = json!([{"role":"system","content":"literal role"},{"role":"user","content":"\u{e9b8}literal\u{e9b9}"}]);
+        let request = page_request("direct-ollama", intent.target.expected_revision, "model", &messages,
+            &json!({"direct":true,"staticModel":"ollama-hosted","blockPlugins":true}));
+        let prepared = request.capture(&mut store, AGENT).unwrap().unwrap_or_else(|r| panic!("{}", serde_json::to_value(r).unwrap()));
+        let response = prepared.execute(&Cancellation::new(), None).await;
+        assert_eq!(serde_json::to_value(response).unwrap(), json!({"type":"success","result":"Accepted","model":"ollama-hosted"}));
+        let requests = server.requests();
+        assert_eq!(requests.len(), 1);
+        let body: Json = serde_json::from_slice(&requests[0].body).unwrap();
+        let expected = if custom { json!([{"role":"assistant","content":"Note: literal role"}, messages[1]]) } else { messages };
+        assert_eq!(body["messages"], expected);
+        assert_eq!(body["stream"], false);
+    }
 }
 
 #[tokio::test]
@@ -682,6 +756,47 @@ async fn mancer_retries_an_unreadable_reply_then_uses_the_echo_fallback() {
 }
 
 #[tokio::test]
+async fn openrouter_free_summary_selects_the_catalog_model() {
+    use crate::persistent_store::generation::preparation_tests::openrouter_catalog;
+    let fixture = fixture("openai");
+    for available in [true, false] {
+        let catalog = if available { openrouter_catalog() } else { json!({"data":[]}) };
+        let server = serve(|_, _| vec![
+            respond("200 OK", &[("Content-Type", "application/json")], vec![serde_json::to_vec(&catalog).unwrap()], End::Finish),
+            respond("200 OK", &[("Content-Type", "application/json")],
+                vec![br#"{"choices":[{"index":0,"message":{"role":"assistant","content":"Synthetic summary."}}]}"#.to_vec()], End::Finish),
+        ]).await;
+        let mut plan = plan(&settings(&fixture, &json!({
+            "subModel":"openrouter", "openrouterRequestModel":"risu/free", "openrouterKey":"synthetic-summary",
+            "fallbackModels":{"memory":["","gpt4o"]}, "requestRetrys":0
+        })), None).unwrap();
+        for (index, target) in plan.targets.iter_mut().enumerate() {
+            let super::Attempt::Compatible(CompatibleProvider::OpenAiCompatible(config)) = &mut target.attempt
+                else { panic!("expected an OpenAI-compatible summary target") };
+            let path = if index == 0 { "/api/v1/chat/completions" } else { "/v1/chat/completions" };
+            config.set_direct_test_url(format!("{}{path}", server.origin));
+        }
+        let budget = budget();
+        let user = Text::from_str("Synthetic user", &budget).unwrap();
+        let context = AuxContext { limits: OwnerLimits::production().transport, budget: &budget, user_name: &user, character_name: None, plugin_port: None, hypa_v3: false };
+        let result = run(&mut plan, &request(&fixture, &budget), context, &Cancellation::new()).await;
+        let requests = server.requests();
+        assert_eq!(requests.len(), if available { 2 } else { 1 });
+        assert_eq!((requests[0].method.as_str(), requests[0].path.as_str()), ("GET", "/api/v1/models"));
+        assert!(requests[0].header("authorization") == Some("Bearer synthetic-summary"));
+        if available {
+            assert_eq!((requests[1].method.as_str(), requests[1].path.as_str()), ("POST", "/api/v1/chat/completions"));
+            let body: Json = serde_json::from_slice(&requests[1].body).unwrap();
+            assert_eq!(body["model"], "synthetic/first");
+            assert_eq!(body["stream"], false);
+            assert!(matches!(result, Ok(HostReply::Llm(Ok(output))) if text(&output.texts[0]) == "Synthetic summary."));
+        } else {
+            assert!(matches!(result, Ok(HostReply::Failed { .. })));
+        }
+    }
+}
+
+#[tokio::test]
 async fn cloud_summary_masks_reflections_and_finishes_transport_failures_without_replay() {
     let key = "synthetic-cloud-summary-key";
     let server = serve(|_, _| vec![
@@ -691,13 +806,15 @@ async fn cloud_summary_masks_reflections_and_finishes_transport_failures_without
             vec![json!({"error":format!("Rejected {key}")}).to_string().into_bytes()], End::Finish),
         Reply::Close,
     ]).await;
-    let settings = json!({"subModel":"ollama-cloud","ollamaRequestFormat":15,"ollamaCloudModel":"synthetic-cloud",
+    let settings = json!({"aiModel":"pluginmodel:::fixture", "enableCustomFlags":true, "customFlags":[],
+        "systemRoleReplacement":"assistant", "systemContentReplacement":"Note: {{slot}}",
+        "subModel":"ollama-cloud","ollamaRequestFormat":15,"ollamaCloudModel":"synthetic-cloud",
         "ollamaApiKey":key,"ollamaURL":server.origin,"requestRetrys":0});
     let (_directory, mut store, intent) = stored(&database(&records(&settings)));
     let mut outcomes = Vec::new();
     for _ in 0..3 {
         let mut request = page_request("cloud-summary", intent.target.expected_revision, "memory",
-            &json!([{"role":"user","content":"Summarize the tide."}]), &json!({}));
+            &json!([{"role":"system","content":"Brief"},{"role":"user","content":"Summarize the tide."}]), &json!({}));
         request.host.plugins = Some(PluginCapture { settled: true, body_intercepters: 1, ..Default::default() });
         let registration = super::Registration::start("cloud-summary", request.needs_host()).unwrap();
         let mut prepared = request.capture(&mut store, AGENT).unwrap()
@@ -734,6 +851,7 @@ async fn cloud_summary_masks_reflections_and_finishes_transport_failures_without
     for request in requests {
         assert_eq!(request.header("authorization"), Some("Bearer synthetic-cloud-summary-key"));
         let body: Json = serde_json::from_slice(&request.body).unwrap();
+        assert_eq!(body["messages"], json!([{"role":"assistant","content":"Note: Brief"}, {"role":"user","content":"Summarize the tide."}]));
         assert_eq!(body["options"]["temperature"], 0.7);
     }
     assert_eq!(outcomes, [
@@ -741,6 +859,30 @@ async fn cloud_summary_masks_reflections_and_finishes_transport_failures_without
         json!({"type":"fail","result":"Rejected [redacted]","thrown":true}),
         json!({"type":"fail","result":"Failed to fetch","thrown":true}),
     ]);
+}
+
+#[tokio::test]
+async fn ollama_memory_formats_the_request_with_the_active_preset_flags() {
+    let server = serve(|_, _| vec![respond("200 OK", &[("Content-Type", "application/json")],
+        vec![br#"{"message":{"content":"summary"}}"#.to_vec()], End::Finish)]).await;
+    let mut plan = plan(&json!({
+        "aiModel":"pluginmodel:::fixture", "subModel":"ollama-hosted", "ollamaURL":server.origin, "ollamaModel":"synthetic",
+        "enableCustomFlags":true, "customFlags":[7,9,10], "systemContentReplacement":"Note: {{slot}}",
+        "systemRoleReplacement":"assistant"
+    }), None).unwrap();
+    let budget = budget();
+    let user = Text::from_str("Synthetic user", &budget).unwrap();
+    let context = AuxContext { limits: OwnerLimits::production().transport, budget: &budget, user_name: &user, character_name: None, plugin_port: None, hypa_v3: false };
+    let messages = [(Role::System, "A"), (Role::Assistant, "B"), (Role::System, "C"), (Role::User, "D"), (Role::User, "E")]
+        .into_iter().map(|(role, content)| PromptMessage::new(role, Text::from_str(content, &budget).unwrap())).collect();
+    let request = SubRequest { mode: Text::from_str("memory", &budget).unwrap(), messages, options: Value::Undefined };
+    let result = run(&mut plan, &request, context, &Cancellation::new()).await.unwrap();
+    assert!(matches!(result, HostReply::Llm(Ok(_))), "{result:?}");
+    let body: Json = serde_json::from_slice(&server.requests()[0].body).unwrap();
+    assert_eq!(body["messages"], json!([
+        {"role":"system","content":"A"}, {"role":"user","content":" "},
+        {"role":"assistant","content":"B\nNote: C"}, {"role":"user","content":"D\nE"}
+    ]));
 }
 
 #[tokio::test]

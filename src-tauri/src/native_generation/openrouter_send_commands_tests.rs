@@ -1,10 +1,77 @@
 use super::{
-    finish, loopback,
+    finish, journal, loopback, phase, Harness, Phase, RegistryLimits, Reply,
     openai_send_oracle_support::{assert_reopened_send, assert_request, replay_reply},
     owner, service, setup_database, wait_for_live_text, GenerationError, PreparationError, ReadyPreparation,
 };
 use crate::native_generation::prepare::admit_ollama;
+use crate::persistent_store::generation::preparation_tests::{database, openrouter_catalog};
 use serde_json::{json, Value};
+
+fn free_harness() -> Harness {
+    setup_database(database(&json!({
+        "root":{"openrouterKey":"synthetic-router","openAIKey":"synthetic-unrelated","useStreaming":true,"requestRetrys":0},
+        "preset":{"aiModel":"openrouter","openrouterRequestModel":"risu/free"}
+    })))
+}
+
+fn catalog_reply(catalog: &Value) -> Reply {
+    Reply::Respond { status: "200 OK", body: serde_json::to_vec(catalog).unwrap() }
+}
+
+#[tokio::test]
+async fn openrouter_free_stream_resolves_before_dispatch() {
+    let mut harness = free_harness();
+    let mut ready = harness.ready().await;
+    let stream = replay_reply(&json!({
+        "contentType":"text/event-stream",
+        "body":"data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"Synthetic reply.\"},\"finish_reason\":\"stop\"}]}\r\n\r\ndata: [DONE]\r\n\r\n"
+    }));
+    let server = loopback::serve(vec![catalog_reply(&openrouter_catalog()), stream]).await;
+    ready.set_openrouter_test_origin(&server.origin);
+    let execution = finish(harness.execute(ready)).await;
+    let requests = server.requests();
+    assert_eq!(requests.len(), 2);
+    assert_eq!((requests[0].method.as_str(), requests[0].path.as_str()), ("GET", "/api/v1/models"));
+    assert!(requests[0].header("authorization") == Some("Bearer synthetic-router"));
+    assert!(requests[0].body.is_empty());
+    assert_eq!((requests[1].method.as_str(), requests[1].path.as_str()), ("POST", "/api/v1/chat/completions"));
+    let body: Value = serde_json::from_slice(&requests[1].body).unwrap();
+    assert_eq!(body["model"], "synthetic/first");
+    assert_eq!(body["stream"], true);
+    assert_eq!(phase(&execution), Phase::Completed);
+    let messages = harness.messages();
+    let row = messages.last().unwrap();
+    assert_eq!(row["data"], "Synthetic reply.");
+    assert_eq!(row["generationInfo"]["model"], "openrouter-risu/free");
+}
+
+#[tokio::test]
+async fn openrouter_free_lookup_stops_without_dispatch() {
+    for cancel in [false, true] {
+        let mut harness = free_harness();
+        let before = harness.messages();
+        let ticket = harness.reserve();
+        let mut ready = harness.ready_for(&ticket, RegistryLimits::PRODUCTION).await;
+        let reply = if cancel { Reply::HoldHeaders } else { catalog_reply(&json!({"data":[]})) };
+        let server = loopback::serve(vec![reply]).await;
+        ready.set_openrouter_test_origin(&server.origin);
+        let running = harness.execute(ready);
+        if cancel {
+            server.seen().await;
+            service::cancel_generation(&mut harness.store, &ticket).unwrap();
+        }
+        let execution = finish(running).await;
+        let requests = server.requests();
+        assert_eq!(requests.len(), 1);
+        assert_eq!((requests[0].method.as_str(), requests[0].path.as_str()), ("GET", "/api/v1/models"));
+        assert_eq!(phase(&execution), if cancel { Phase::Cancelled } else { Phase::Failed });
+        if !cancel {
+            assert_eq!(execution.diagnostic.as_ref().and_then(|error| error.failure.detail.as_deref()), Some("openrouter-catalog"));
+        }
+        assert_eq!(harness.messages(), before);
+        assert!(!journal(&harness.store).contains("synthetic-router"));
+    }
+}
 
 #[tokio::test]
 #[ignore = "requires the fresh stock OpenRouter TypeScript Send capture"]
@@ -16,7 +83,7 @@ async fn live_openrouter_send_matches_fresh_typescript_oracle() {
     let cases = oracle["cases"].as_array().unwrap();
     assert_eq!(
         cases.iter().map(|case| case["id"].as_str().unwrap()).collect::<Vec<_>>(),
-        ["selected-buffered", "auto-stream", "bound-stop", "instruct-fallback", "free-fallback", "glm5-tokenizer-buffered"],
+        ["selected-buffered", "auto-stream", "bound-stop", "instruct-fallback", "free-buffered", "glm5-tokenizer-buffered"],
     );
     for case in cases {
         let id = case["id"].as_str().unwrap();
@@ -50,7 +117,11 @@ async fn live_openrouter_send_matches_fresh_typescript_oracle() {
             Ok(ReadyPreparation::Ready(ready)) => ready,
             other => panic!("{id}: preparation did not become ready: {other:?}"),
         };
-        let server = loopback::serve(expected_requests.iter().map(|request| replay_reply(&request["reply"])).collect()).await;
+        let catalog = case.get("catalog");
+        assert_eq!(catalog.is_some(), id == "free-buffered");
+        let replies = catalog.into_iter().map(|lookup| catalog_reply(&lookup["reply"]))
+            .chain(expected_requests.iter().map(|request| replay_reply(&request["reply"])));
+        let server = loopback::serve(replies.collect()).await;
         ready.set_openrouter_test_origin(&server.origin);
         let running = harness.execute(ready);
         let stopped = case["stopped"] == true;
@@ -66,8 +137,18 @@ async fn live_openrouter_send_matches_fresh_typescript_oracle() {
         }
         let execution = finish(running).await;
         let requests = server.requests();
-        assert_eq!(requests.len(), expected_requests.len(), "{id}: {execution:?}");
-        for (request, expected) in requests.iter().zip(expected_requests) {
+        assert_eq!(requests.len(), expected_requests.len() + usize::from(catalog.is_some()), "{id}");
+        let mut requests = requests.iter();
+        if let Some(lookup) = catalog {
+            let request = requests.next().unwrap();
+            assert_eq!(format!("https://openrouter.ai{}", request.path), lookup["url"].as_str().unwrap());
+            assert_eq!(request.method, lookup["method"].as_str().unwrap());
+            assert!(request.body.is_empty());
+            for (name, value) in lookup["headers"].as_object().unwrap() {
+                assert!(request.header(name) == value.as_str(), "{id}: catalog header {name}");
+            }
+        }
+        for (request, expected) in requests.zip(expected_requests) {
             assert_request(request, expected, "https://openrouter.ai", id);
         }
         assert_reopened_send(&harness, &ticket, &execution, case, key);

@@ -41,7 +41,7 @@ pub(crate) fn generating_reroll(conversation: &Value) -> Option<&str> {
 }
 
 pub(super) fn compatible_continue(snapshot: &PreparationSnapshot) -> bool {
-    snapshot.mode.is_continue() && snapshot.preset["aiModel"] == "reverse_proxy"
+    snapshot.mode.is_continue() && snapshot.request_model() == "reverse_proxy"
         && !super::profile::uses_responses("reverse_proxy", &snapshot.preset, &snapshot.root)
         && super::profile::Profile::select(&snapshot.preset, &snapshot.root).ok() == Some(super::profile::Profile::OpenAiCompatible)
 }

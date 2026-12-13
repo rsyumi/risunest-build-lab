@@ -119,12 +119,17 @@ impl HostCapture {
         self.plugins.as_ref()?.provider.as_ref()
     }
 
+    pub(super) fn request_provider(&self) -> Option<&PluginProvider> {
+        let plugins = self.plugins.as_ref()?;
+        plugins.request_provider.as_ref().or(plugins.provider.as_ref())
+    }
+
     pub(super) fn has_before_request(&self) -> bool {
         self.plugins.as_ref().is_some_and(|report| report.settled && report.replacer_before_request != 0)
     }
 
     pub(super) fn has_after_request(&self, streaming: bool) -> bool {
-        (!streaming || self.provider().is_some())
+        (!streaming || self.request_provider().is_some())
             && self.plugins.as_ref().is_some_and(|report| report.settled && report.replacer_after_request != 0)
     }
 
@@ -139,7 +144,7 @@ impl HostCapture {
 
     pub(super) fn needs_exchange(&self, streaming: bool) -> bool {
         self.has_before_request() || self.has_after_request(streaming) || self.has_edit_process() || self.has_edit_output()
-            || self.has_body_intercepters() || self.provider().is_some()
+            || self.has_body_intercepters() || self.request_provider().is_some()
     }
 
     /// `editoutput` handlers the reply runs: once on a buffered reply, and on a stream for each processed snapshot.
@@ -171,6 +176,9 @@ pub(crate) struct PluginCapture {
     pub(crate) mcp_ids: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) provider: Option<PluginProvider>,
+    /// The separate main request target. Prompt metadata and tokenization still use `provider`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) request_provider: Option<PluginProvider>,
     /// Only providers the reserved sub-request can select, including fallback targets.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) aux_providers: Vec<PluginProvider>,
@@ -257,6 +265,7 @@ fn send_model_info(settings: &Settings<'_>, model_value: Option<&Value>, host: O
             host.and_then(HostCapture::provider).and_then(|provider| provider.model_for(id.as_unicode()?))
                 .map(|model| super::prepare::ir_value(model, 0, budget)).transpose()?,
         Some(Value::Text(id)) if id.equals_ascii(b"custom") || id.equals_ascii(b"reverse_proxy") || id.equals_ascii(b"openrouter") || id.equals_ascii(b"nanogpt")
+            || ((id.equals_ascii(b"ollama-hosted") || id.equals_ascii(b"ollama-cloud")) && settings.truthy("enableCustomFlags", budget)?)
             || id.as_unicode().is_some_and(|id| id.starts_with("xcustom:::") || risunest_providers::catalog::is_direct_anthropic(id)
                 || risunest_providers::catalog::is_bedrock_claude(id)
                 || risunest_providers::catalog::is_direct_openai_chat(id)
@@ -272,7 +281,7 @@ fn send_model_info(settings: &Settings<'_>, model_value: Option<&Value>, host: O
                 || risunest_providers::catalog::is_direct_legacy_instruct(id)
                 || risunest_providers::catalog::is_echo(id)
                 || risunest_providers::catalog::is_direct_cohere(id)) => {
-            let source = super::profile::ProviderSource::new(settings, &["customAPIFormat", "enableCustomFlags", "customFlags", "customModels"], budget)?;
+            let source = super::profile::ProviderSource::new(settings, &["enableCustomFlags", "customFlags", "customModels"], budget)?;
             use risunest_providers::openai_compatible::BuildError;
             Some(risunest_providers::catalog::model_record(id, &source, budget).map_err(|error| match error {
                 BuildError::Budget(error) => StageError::from(error),
@@ -561,6 +570,8 @@ fn buffered_cbs_reads_the_catalog_model_from_the_bound_preset() {
 
     for (id, expected_name, short_name, format, provider, tokenizer) in [
         ("custom", "Plugin Legacy", "Plugin Legacy", 12, 4, 0),
+        ("ollama-hosted", "Local", "Local", 15, 16, 0),
+        ("ollama-cloud", "Cloud", "Cloud", 15, 16, 0),
         ("reverse_proxy", "Custom API", "Custom API", 0, 4, 0),
         ("claude-sonnet-4-6", "Claude 4.6 Sonnet", "4.6 Sonnet", 2, 1, 6),
         ("gemini-flash-lite-latest", "Gemini Flash Lite Latest", "Gemini Flash Lite Latest", 5, 2, 10),
@@ -572,7 +583,8 @@ fn buffered_cbs_reads_the_catalog_model_from_the_bound_preset() {
         ("echo_model", "Echo", "Echo", 19, 14, 0),
         ("horde:::worker/Model", "worker/Model", "worker/Model", 16, 10, 0),
     ] {
-        let card = database(&json!({"root":{"aiModel":"ollama-hosted"},"preset":{"aiModel":id}}));
+        let card = database(&json!({"root":{"aiModel":"ollama-hosted"},"preset":{"aiModel":id,
+            "customAPIFormat":2, "enableCustomFlags":id == "reverse_proxy" || id.starts_with("ollama-"), "customFlags":[4]}}));
         let (_directory, mut store, intent) = stored(&card);
         let captured = store.generation_preparation_snapshot(&intent).unwrap();
         let budget = Budget::new(PREPARATION_LIMITS, std::sync::Arc::default()).unwrap();
@@ -580,7 +592,7 @@ fn buffered_cbs_reads_the_catalog_model_from_the_bound_preset() {
         let Source::Database(database) = snapshot(&input, &budget, captured.host.as_ref()).unwrap().source else {
             panic!("CBS database missing");
         };
-        let model = database.model_info.unwrap();
+        let model = database.model_info.unwrap_or_else(|| panic!("{id}: CBS model info missing"));
         let Some(Value::Text(name)) = model.get(b"name", &budget).unwrap() else { panic!("model name missing") };
         assert_eq!(name.as_unicode(), Some(expected_name));
         let mut cbs = processor(&input, &budget, &Draws::Fresh, None).unwrap();

@@ -47,7 +47,7 @@ chat id="chat-2" first_message_index=-1 note="raw note" binding=true resolves="r
 variables={} unreadable_variables={} local_variables={}
 messages=[] local_lore=[] window_start=None
 ## model "reverse_proxy","customAPIFormat":2,"enableCustomFlags":true,"customFlags":[1,99]
-model_info={"id":"reverse_proxy","name":"Custom API","shortName":"Custom API","internalID":"reverse_proxy","provider":4,"format":2,"flags":[1,99],"tokenizer":0}
+model_info={"id":"reverse_proxy","name":"Custom API","shortName":"Custom API","internalID":"reverse_proxy","provider":4,"format":0,"flags":[1,99],"tokenizer":0}
 declined=["trigger_id", "screenwidth", "screenheight", "lorebook", "userhistory", "charhistory", "messagetime", "messagedate", "messageunixtimearray", "messageidleduration", "idleduration", "axmodel", "previouschatlog", "emotionlist", "assetlist", "chardisplayasset", "history", "moduleenabled", "moduleassetlist", "declare"]
 ## model "openrouter"
 model_info={"id":"openrouter","name":"OpenRouter","shortName":"OpenRouter","internalID":"openrouter","provider":4,"format":0,"flags":[6,0,8],"tokenizer":0}
@@ -74,8 +74,8 @@ declined=["trigger_id", "screenwidth", "screenheight", "lorebook", "userhistory"
 model_info={"id":"ollama-hosted","name":"Local","fullName":"Ollama Local","provider":16,"format":15,"flags":[6,8],"parameters":["temperature","top_p","frequency_penalty","presence_penalty"],"tokenizer":0,"recommended":true,"shortName":"Local","internalID":"ollama-hosted"}
 declined=["trigger_id", "screenwidth", "screenheight", "lorebook", "userhistory", "charhistory", "messagetime", "messagedate", "messageunixtimearray", "messageidleduration", "idleduration", "axmodel", "previouschatlog", "emotionlist", "assetlist", "chardisplayasset", "history", "moduleenabled", "moduleassetlist", "declare"]
 ## model "ollama-hosted","enableCustomFlags":true
-model_info=<none>
-declined=["trigger_id", "screenwidth", "screenheight", "lorebook", "userhistory", "charhistory", "messagetime", "messagedate", "messageunixtimearray", "messageidleduration", "idleduration", "axmodel", "previouschatlog", "emotionlist", "assetlist", "chardisplayasset", "history", "moduleenabled", "moduleassetlist", "declare", "metadata"]
+model_info={"id":"ollama-hosted","name":"Local","shortName":"Local","internalID":"ollama-hosted","provider":16,"format":15,"flags":[],"tokenizer":0}
+declined=["trigger_id", "screenwidth", "screenheight", "lorebook", "userhistory", "charhistory", "messagetime", "messagedate", "messageunixtimearray", "messageidleduration", "idleduration", "axmodel", "previouschatlog", "emotionlist", "assetlist", "chardisplayasset", "history", "moduleenabled", "moduleassetlist", "declare"]
 ## model "ollama-cloud"
 model_info={"id":"ollama-cloud","name":"Cloud","fullName":"Ollama Cloud","provider":16,"format":15,"flags":[6,8],"parameters":["temperature","top_p","frequency_penalty","presence_penalty"],"tokenizer":0,"recommended":true,"shortName":"Cloud","internalID":"ollama-cloud"}
 declined=["trigger_id", "screenwidth", "screenheight", "lorebook", "userhistory", "charhistory", "messagetime", "messagedate", "messageunixtimearray", "messageidleduration", "idleduration", "axmodel", "previouschatlog", "emotionlist", "assetlist", "chardisplayasset", "history", "moduleenabled", "moduleassetlist", "declare"]
