@@ -309,7 +309,7 @@ export async function exportChat(page:number){
                 ? {
                     format: 'txt' as const,
                     conversationId: clickedChatId,
-                    userName: userName !== null && typeof userName === 'object' ? '' : String(userName),
+                    userName: chatDisplayName(userName),
                 }
                 : { conversationId: clickedChatId }
             const { exportNativeAllChatsFromPicker } = await import('./storage/nativeAllChatsExportRoute')
@@ -495,6 +495,10 @@ export async function exportChat(page:number){
     }
 }
 
+function chatDisplayName(value: unknown): string {
+    return value !== null && typeof value === 'object' ? '' : String(value)
+}
+
 export async function importChat(){
     try {
         const extensions = ['json', 'jsonl', 'txt', 'html']
@@ -505,10 +509,12 @@ export async function importChat(){
             const characterId = selected.chaId
             const authorityEpoch = getPersistentStorageAuthorityEpoch()
             const navigationGeneration = getPersistentNavigationGeneration()
-            const targetIsCurrent = () =>
-                DBState.db.characters[get(selectedCharID)]?.chaId === characterId &&
-                getPersistentStorageAuthorityEpoch() === authorityEpoch &&
-                getPersistentNavigationGeneration() === navigationGeneration
+            const conversationId = selected.chats[selected.chatPage ?? 0]?.id
+            const targetIsCurrent = (epoch = authorityEpoch, generation = navigationGeneration) => {
+                const current = DBState.db.characters[get(selectedCharID)]
+                return current?.chaId === characterId && current.chats[current.chatPage ?? 0]?.id === conversationId &&
+                    getPersistentStorageAuthorityEpoch() === epoch && getPersistentNavigationGeneration() === generation
+            }
             const canImport = () => {
                 if (!targetIsCurrent()) return false
                 if (!get(doingChat)) return true
@@ -516,8 +522,21 @@ export async function importChat(){
                 return false
             }
             const { importNativeAllChatsFromPicker } = await import('./storage/nativeAllChatsImportRoute')
-            const picked = await importNativeAllChatsFromPicker(characterId, extensions, canImport)
+            const picked = await importNativeAllChatsFromPicker(characterId, extensions, canImport, () => ({
+                userName: chatDisplayName(getUserName()),
+                characterName: chatDisplayName(DBState.db.characters[get(selectedCharID)].name),
+            }))
             if (!picked) return
+            if (picked.kind === 'empty') {
+                alertError(language.errors.noData)
+                return
+            }
+            if (picked.kind === 'jsonl') {
+                // Installing the projection invalidates navigation once. Open only after releasing its write fence.
+                if (!targetIsCurrent(picked.authorityEpoch, navigationGeneration + 1) || get(doingChat)) return
+                if (await changeChatTo(picked.conversationId)) alertNormal(language.successImport)
+                return
+            }
             if (picked.kind === 'imported') {
                 alertNormal(language.successImport)
                 return

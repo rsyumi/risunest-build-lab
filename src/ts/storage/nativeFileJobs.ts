@@ -1587,12 +1587,19 @@ type AllChatsImportRuntime = Pick<NativeBlockRestoreRuntime,
     'store' | 'capturePersistentMutationToken' | 'acquireDestructiveReplacementFence' |
     'getStorageAuthorityEpoch' | 'markCommittedWorkingSetRefreshRequired'>
 
+export type NativeChatImportReceipt =
+    | { kind: 'imported' }
+    | { kind: 'jsonl'; conversationId: string; authorityEpoch: number }
+
 export async function runNativeAllChatsImport(
     runtime: AllChatsImportRuntime,
     input: { source: NativeFileJobSource; characterId: string; expectedGeneration: string },
-    options: NativeFileJobOptions & { isCurrent(): boolean },
+    options: NativeFileJobOptions & {
+        isCurrent(): boolean
+        jsonl?(): { userName: string; characterName: string }
+    },
     dependencies: NativeFileJobDependencies = productionDependencies,
-): Promise<{ kind: 'imported' } | { kind: 'compatibility'; data: Uint8Array } | null> {
+): Promise<NativeChatImportReceipt | { kind: 'compatibility'; data: Uint8Array } | null> {
     const checkCurrent = () => {
         options.signal?.throwIfAborted()
         return options.isCurrent()
@@ -1600,6 +1607,7 @@ export async function runNativeAllChatsImport(
     if (!checkCurrent()) return null
     const token = await runtime.capturePersistentMutationToken('import-all-chats')
     if (!checkCurrent()) return null
+    const jsonl = options.jsonl?.()
     const activation: { fence?: PersistentDestructiveReplacementFence; grantSubmitted: boolean } = { grantSubmitted: false }
     let jobId: string | undefined
     let terminal: NativeFileJobStatus | undefined
@@ -1623,7 +1631,8 @@ export async function runNativeAllChatsImport(
         try {
             try {
                 await invokeNative(dependencies, 'native_file_job_start', {
-                    request: { kind: 'import-all-chats', jobId, ...input, expectedRevision: token.revision },
+                    request: { kind: 'import-all-chats', jobId, ...input, expectedRevision: token.revision,
+                        ...(jsonl ? { jsonl } : {}) },
                 })
             } catch (error) {
                 // The command may have started the caller-owned job before its reply was lost.
@@ -1671,7 +1680,7 @@ export async function runNativeAllChatsImport(
         }
         const { revision, sourceBytes, warningCodes } = terminal.result
         if (warningCodes.includes('all-chats-compatibility')) {
-            if (activation.grantSubmitted || revision !== token.revision || !Number.isSafeInteger(sourceBytes) || sourceBytes < 0) {
+            if (jsonl || activation.grantSubmitted || revision !== token.revision || !Number.isSafeInteger(sourceBytes) || sourceBytes < 0) {
                 throw new NativeFileJobError('invalid-result', 'Native chat import returned an invalid source receipt')
             }
             if (!checkCurrent()) return null
@@ -1693,17 +1702,20 @@ export async function runNativeAllChatsImport(
             return { kind: 'compatibility', data }
         }
         const { fence, grantSubmitted } = activation
-        if (!fence || !grantSubmitted || !Number.isSafeInteger(revision) || revision < fence.revision) {
+        if (!fence || !grantSubmitted || !Number.isSafeInteger(revision) || revision < fence.revision ||
+            (jsonl && revision === fence.revision)) {
             throw new NativeFileJobError('invalid-result', 'Native chat import returned an invalid revision')
         }
         if (revision > fence.revision) {
             const outcome = await fence.refreshCommittedWorkingSet(revision, {
                 changeSet: { root: false, presets: false, pluginStorage: false,
-                    characterIds: [input.characterId], conversations: [], wholeLibrary: false },
+                    characterIds: [input.characterId], wholeLibrary: false,
+                    conversations: jsonl ? [{ characterId: input.characterId, conversationId: jobId }] : [] },
             })
             if (outcome.projection === 'refresh-required') {
                 throw new NativeFileJobError('all-chats-refresh-required', 'Chats were imported. Refresh the chat list before continuing.')
             }
+            if (jsonl) return { kind: 'jsonl', conversationId: jobId, authorityEpoch: runtime.getStorageAuthorityEpoch() }
         }
         return { kind: 'imported' }
     } catch (error) {

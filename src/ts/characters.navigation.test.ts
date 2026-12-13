@@ -2056,10 +2056,32 @@ describe('chat list operations', () => {
         return { character, generation, revision, jobId, refresh, release, start }
     }
 
-    it.each(['ordinary result', 'lost start reply', 'lost finalize reply', 'lost committed status reply'] as const)(
+    it.each(['ordinary result', 'lost start reply', 'lost finalize reply', 'lost committed status reply',
+        'JSONL', 'JSONL after navigation', 'JSONL after library replacement'] as const)(
         'adopts a committed native all-chats import once with %s', async outcome => {
             const { character, generation, revision, jobId, refresh, release, start } = provisionNativeChatImport()
-            const path = 'C:\\synthetic\\all-chats.json'
+            const jsonl = outcome.startsWith('JSONL')
+            const path = jsonl ? 'C:\\synthetic\\chat.jsonl' : 'C:\\synthetic\\all-chats.json'
+            if (jsonl) {
+                Object.assign(mocks.database, { personas: [{ id: 'bound', name: 'Persona Ω' }] })
+                onTestFinished(() => { Reflect.deleteProperty(mocks.database, 'personas') })
+                mocks.capturePersistentMutationToken.mockImplementationOnce(async () => {
+                    character.name = 'Updated character'
+                    character.chats[character.chatPage].bindedPersona = 'bound'
+                    return { revision }
+                })
+                refresh.mockImplementationOnce(async () => {
+                    mocks.navigationGeneration++
+                    mocks.authorityEpoch++
+                    character.chats.unshift({ id: jobId, name: 'Imported Chat', note: '', localLore: [], message: [] })
+                    character.chatPage++
+                    return { kind: 'committed', revision: revision + 1, projection: 'applied' }
+                })
+                release.mockImplementationOnce(() => {
+                    if (outcome === 'JSONL after navigation') mocks.navigationGeneration++
+                    if (outcome === 'JSONL after library replacement') mocks.authorityEpoch++
+                })
+            }
             let finalized = false
             let cancelled = false
             let lostStatus = false
@@ -2104,8 +2126,10 @@ describe('chat list operations', () => {
             await start(path)
 
             expect(mocks.alertError.mock.calls.map(([error]) => String(error))).toEqual([])
+            expect(character.chats[character.chatPage].id).toBe(outcome === 'JSONL' ? jobId : 'chat-b')
             expect(mocks.nativeInvoke).toHaveBeenCalledWith('native_file_job_start', {
                 request: { kind: 'import-all-chats', jobId, characterId: character.chaId,
+                    ...(jsonl ? { jsonl: { userName: 'Persona Ω', characterName: 'Updated character' } } : {}),
                     expectedRevision: revision, expectedGeneration: generation, source: { type: 'desktopPath', path } },
             })
             expect(mocks.nativeInvoke.mock.calls.filter(([command]) => command === 'native_file_job_start')).toHaveLength(1)
@@ -2118,17 +2142,41 @@ describe('chat list operations', () => {
             expect(mocks.nativeInvoke).not.toHaveBeenCalledWith('native_file_job_all_chats_source', expect.anything())
             expect(refresh).toHaveBeenCalledWith(revision + 1, { changeSet: {
                 root: false, presets: false, pluginStorage: false, characterIds: [character.chaId],
-                conversations: [], wholeLibrary: false,
+                conversations: jsonl ? [{ characterId: character.chaId, conversationId: jobId }] : [], wholeLibrary: false,
             } })
             expect(release).toHaveBeenCalled()
             expect(mocks.nativeInvoke).toHaveBeenCalledWith('native_file_job_forget', { jobId })
             expect(mocks.selectSingleFile).not.toHaveBeenCalled()
             expect(mocks.readNativeFile).not.toHaveBeenCalled()
-            expect(mocks.alertNormal).toHaveBeenCalledWith(language.successImport)
+            if (jsonl && outcome !== 'JSONL') {
+                expect(mocks.alertNormal).not.toHaveBeenCalled()
+            } else {
+                expect(mocks.alertNormal).toHaveBeenCalledWith(language.successImport)
+            }
         },
     )
 
-    it.each(['local edit', 'selection change'] as const)('keeps a %s made during staging without saving the native import', async change => {
+    it('reports an empty native JSONL import without reading the file into the page', async () => {
+        const { character, jobId, start } = provisionNativeChatImport()
+        mocks.nativeInvoke.mockImplementation(async command => {
+            if (command === 'native_file_job_start') return { jobId }
+            if (command === 'native_file_job_forget') return true
+            if (command === 'native_file_job_status') {
+                return { jobId, kind: 'import-all-chats', state: 'failed', phase: 'complete',
+                    progress: { completedBytes: 12, completedItems: 0 },
+                    error: { code: 'no-data', message: 'No chat messages' } }
+            }
+            throw new Error(command)
+        })
+        await start('C:\\synthetic\\empty.jsonl')
+
+        expect(mocks.alertError).toHaveBeenCalledWith(language.errors.noData)
+        expect(mocks.readNativeFile).not.toHaveBeenCalled()
+        expect(character.chats[character.chatPage].id).toBe('chat-b')
+        expect(mocks.alertNormal).not.toHaveBeenCalled()
+    })
+
+    it.each(['local edit', 'selection change', 'JSONL chat switch'] as const)('keeps a %s made during staging without saving the native import', async change => {
         const { character, jobId, refresh, start } = provisionNativeChatImport()
         mocks.database.characters.push(buildCharacter())
         let cancelled = false
@@ -2143,6 +2191,8 @@ describe('chat list operations', () => {
                 expect(mocks.acquireDestructiveReplacementFence).not.toHaveBeenCalled()
                 if (change === 'selection change') {
                     selectedCharID.set(1)
+                } else if (change === 'JSONL chat switch') {
+                    character.chatPage = 2
                 } else {
                     character.chats[1].note = 'Written while staging'
                     mocks.acquireDestructiveReplacementFence.mockRejectedValueOnce(conflict)
@@ -2158,7 +2208,7 @@ describe('chat list operations', () => {
             throw new Error(command)
         })
 
-        await start('C:\\synthetic\\all-chats.json')
+        await start(change === 'JSONL chat switch' ? 'C:\\synthetic\\chat.jsonl' : 'C:\\synthetic\\all-chats.json')
 
         expect(cancelled).toBe(true)
         expect(mocks.nativeInvoke).not.toHaveBeenCalledWith('native_file_job_finalize', expect.anything())
@@ -2170,7 +2220,8 @@ describe('chat list operations', () => {
             expect(character.chats[1].note).toBe('Written while staging')
             expect(mocks.alertError).toHaveBeenCalledWith(conflict)
         } else {
-            expect(get(selectedCharID)).toBe(1)
+            if (change === 'JSONL chat switch') expect(character.chats[character.chatPage].id).toBe('chat-c')
+            else expect(get(selectedCharID)).toBe(1)
             expect(mocks.alertError).not.toHaveBeenCalled()
         }
     })

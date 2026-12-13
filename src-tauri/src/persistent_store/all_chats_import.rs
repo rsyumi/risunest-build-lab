@@ -17,6 +17,7 @@ pub(crate) struct StagedChats {
     _file: tempfile::NamedTempFile,
     count: i64,
     open_chat: bool,
+    single_chat_id: Option<String>,
     message_count: i64,
     last_time: Option<i64>,
 }
@@ -31,10 +32,19 @@ impl StagedChats {
             CREATE TABLE pages (chat INTEGER, start INTEGER, body TEXT, PRIMARY KEY(chat,start)) WITHOUT ROWID;
             CREATE TABLE folders (detail TEXT);
             BEGIN")?;
-        Ok(Self { scratch, _file: file, count: 0, open_chat: false, message_count: 0, last_time: None })
+        Ok(Self { scratch, _file: file, count: 0, open_chat: false, single_chat_id: None, message_count: 0, last_time: None })
+    }
+
+    /// Only a newly generated job ID may be reserved for navigation, never an ID from the file.
+    pub(crate) fn begin_single_chat(&mut self, job_id: String) -> StoreResult<()> {
+        if self.count != 0 { return Err(invalid("Expected a single imported chat")); }
+        self.begin_chat()?;
+        self.single_chat_id = Some(job_id);
+        Ok(())
     }
 
     pub(crate) fn begin_chat(&mut self) -> StoreResult<()> {
+        if self.single_chat_id.is_some() { return Err(invalid("Expected a single imported chat")); }
         if self.open_chat { return Err(invalid("Previous imported chat is incomplete")); }
         self.open_chat = true;
         self.message_count = 0;
@@ -102,7 +112,7 @@ impl StagedChats {
             check()?;
             let position: i64 = row.get(0)?;
             let mut detail: Value = serde_json::from_str(&row.get::<_, String>(1)?)?;
-            let id = Uuid::new_v4().to_string();
+            let id = self.single_chat_id.clone().unwrap_or_else(|| Uuid::new_v4().to_string());
             let exists: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM conversations
                 WHERE generation=?1 AND character_id=?2 AND conversation_id=?3)",
                 params![generation, character, id], |row| row.get(0))?;

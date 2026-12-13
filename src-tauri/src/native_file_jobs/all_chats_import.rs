@@ -8,12 +8,14 @@ use crate::persistent_store::{
 };
 use serde::de::{self, DeserializeSeed, IgnoredAny, MapAccess, SeqAccess, Visitor};
 use serde::Deserialize;
-use serde_json::{Map, Value};
+use serde_json::{json, value::RawValue, Map, Value};
+use crate::import_export_jobs::MAX_CONTENT_METADATA_BYTES;
+use risunest_regex::replacement::{substitute_str, tokenize, Token};
 use sha2::{Digest, Sha256};
 use std::{
     fmt,
     fs::File,
-    io::{self, BufReader, Read, Seek, SeekFrom, Write},
+    io::{self, BufRead, BufReader, Read, Seek, SeekFrom, Write},
     path::Path,
     time::Duration,
 };
@@ -25,8 +27,16 @@ const MAX_CHUNK: usize = 1024 * 1024;
 const PAGE_ROWS: usize = 128;
 const PAGE_BYTES: usize = 1024 * 1024;
 
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct TavernNames {
+    user_name: String,
+    character_name: String,
+}
+
 pub(super) fn run<R: tauri::Runtime>(
     mut source: OpenedJobSource,
+    jsonl: Option<&TavernNames>,
     expected_revision: i64,
     expected_generation: &str,
     character_id: &str,
@@ -50,20 +60,30 @@ pub(super) fn run<R: tauri::Runtime>(
     let source_bytes = source.total_bytes;
     job.set_progress(JobProgress { total_bytes: Some(source_bytes), ..Default::default() })
         .map_err(|error| phase_error(&check, error))?;
-    let (canonical, digest) = inspect_source(&mut source, &check, |completed_bytes| {
+    let progress = |completed_bytes| {
         job.set_progress(JobProgress { completed_bytes, total_bytes: Some(source_bytes), ..Default::default() })
             .map_err(|error| phase_error(&check, error))
-    }, classify)?;
-    job.set_phase(JobPhase::StagingDatabase).map_err(|error| phase_error(&check, error))?;
-
-    let stage = if let Some(layout) = canonical {
+    };
+    let staging = || job.set_phase(JobPhase::StagingDatabase).map_err(|error| phase_error(&check, error));
+    let (stage, digest) = if let Some(names) = jsonl {
         let mut staged = StagedChats::new(directory).map_err(native_store_error)?;
-        let (native, staged_digest) = inspect_source(&mut source, &check, |_| Ok(()),
-            |reader| stage_canonical_chats(reader, &mut staged, layout))?;
-        require_same_source(digest, staged_digest)?;
-        native.then_some(staged)
+        let ((), digest) = inspect_source(&mut source, &check, progress,
+            |reader| stage_tavern(reader, &mut staged, job, names, MAX_CONTENT_METADATA_BYTES, &check))?;
+        staging()?;
+        (Some(staged), digest)
     } else {
-        None
+        let (canonical, digest) = inspect_source(&mut source, &check, progress, |reader| classify(reader))?;
+        staging()?;
+        let stage = if let Some(layout) = canonical {
+            let mut staged = StagedChats::new(directory).map_err(native_store_error)?;
+            let (native, staged_digest) = inspect_source(&mut source, &check, |_| Ok(()),
+                |reader| stage_canonical_chats(reader, &mut staged, layout))?;
+            require_same_source(digest, staged_digest)?;
+            native.then_some(staged)
+        } else {
+            None
+        };
+        (stage, digest)
     };
     let compatible = stage.is_none();
     let revision = if let Some(staged) = stage {
@@ -108,6 +128,132 @@ pub(super) fn run<R: tauri::Runtime>(
     })
 }
 
+fn tavern_too_large() -> NativeJobError {
+    NativeJobError::too_large("chat", "Chat import line or message exceeds the metadata limit")
+}
+
+struct TavernPlaceholder {
+    pattern: regex::Regex,
+    replacement: Vec<Token>,
+}
+
+impl TavernPlaceholder {
+    fn new(pattern: &str, name: &str) -> Self {
+        let pattern = regex::Regex::new(pattern).expect("fixed chat placeholder pattern");
+        let replacement = tokenize(&name.encode_utf16().collect::<Vec<_>>(), pattern.captures_len() - 1, false);
+        Self { pattern, replacement }
+    }
+
+    fn apply(&self, text: String, limit: usize,
+        check: &impl Fn() -> Result<(), NativeJobError>) -> Result<String, NativeJobError> {
+        let mut out = String::new();
+        let mut end = 0;
+        for captures in self.pattern.captures_iter(&text) {
+            check()?;
+            let matched = captures.get(0).unwrap();
+            let groups: Vec<_> = captures.iter().map(|group| group.map(|m| m.range())).collect();
+            // A replacement containing a prefix or suffix token can amplify a small input quadratically.
+            let mut bytes = out.len() + matched.start() - end;
+            for token in &self.replacement {
+                bytes += match token {
+                    Token::Literal(units) => char::decode_utf16(units.iter().copied())
+                        .map(|c| c.unwrap_or(char::REPLACEMENT_CHARACTER).len_utf8()).sum(),
+                    Token::Match => matched.len(),
+                    Token::Prefix => matched.start(),
+                    Token::Suffix => text.len() - matched.end(),
+                    Token::Capture(index) => captures.get(*index).map_or(0, |m| m.len()),
+                    Token::Named(_) => 0,
+                };
+                if bytes > limit { return Err(tavern_too_large()); }
+            }
+            out.push_str(&text[end..matched.start()]);
+            substitute_str(&self.replacement, &text, &groups, &mut out);
+            end = matched.end();
+        }
+        if end == 0 { return Ok(text); }
+        if out.len() + text.len() - end > limit { return Err(tavern_too_large()); }
+        out.push_str(&text[end..]);
+        Ok(out)
+    }
+}
+
+#[derive(Deserialize)]
+struct TavernRow<'a> {
+    #[serde(default, borrow)]
+    mes: Option<&'a RawValue>,
+    #[serde(default, borrow)]
+    is_user: Option<&'a RawValue>,
+}
+
+fn tavern_truthy(value: &RawValue) -> bool {
+    match value.get() {
+        "null" | "false" | "\"\"" => false,
+        raw => raw.parse::<f64>() != Ok(0.0),
+    }
+}
+
+fn stage_tavern(
+    reader: &mut dyn BufRead, staged: &mut StagedChats, job: &JobControl, names: &TavernNames, limit: usize,
+    check: &impl Fn() -> Result<(), NativeJobError>,
+) -> Result<(), NativeJobError> {
+    let user = TavernPlaceholder::new(r"<([Uu]ser)>|\{\{([Uu]ser)\}\}", &names.user_name);
+    let character = TavernPlaceholder::new(
+        r"((\{\{)|<)([Cc]har)(=[^\r\n\u{2028}\u{2029}]+)?((\}\})|>)", &names.character_name);
+    staged.begin_single_chat(job.id()).map_err(native_store_error)?;
+    let mut page = Vec::with_capacity(PAGE_ROWS);
+    let mut page_bytes = 0;
+    let mut line = Vec::new();
+    for number in 1u64.. {
+        check()?;
+        line.clear();
+        let mut limited = (&mut *reader).take(limit as u64 + 1);
+        let read = limited.read_until(b'\n', &mut line).map_err(io_error)?;
+        if read == 0 && number != 1 { break; }
+        if line.last() == Some(&b'\n') { line.pop(); }
+        if line.len() > limit { return Err(tavern_too_large()); }
+        let invalid = || NativeJobError::new("invalid-input", format!("Invalid chat import JSONL at line {number}"));
+        let text = String::from_utf8_lossy(&line);
+        if text.len() > limit { return Err(tavern_too_large()); }
+        // The first record is always metadata. Other records need only a truthy mes, not a name.
+        if number == 1 || !text.trim_start().starts_with('{') {
+            let raw: &RawValue = serde_json::from_str(&text).map_err(|_| invalid())?;
+            if raw.get() == "null" { return Err(invalid()); }
+            continue;
+        }
+        let row: TavernRow = serde_json::from_str(&text).map_err(|_| invalid())?;
+        let Some(message) = row.mes.filter(|value| tavern_truthy(value)) else { continue };
+        let message = match serde_json::from_str::<String>(message.get()) {
+            Ok(text) => text,
+            // JSON permits escaped isolated UTF-16 units. Replace them at the native save boundary.
+            Err(_) if message.get().starts_with('"') => {
+                let budget = risunest_ir::Budget::new(super::card_mapping::MAPPING_LIMITS, job.cancellation_flag())
+                    .map_err(|_| invalid())?;
+                let decoded = risunest_ir::json::parse_json(message.get(), &budget)
+                    .map_err(|_| check().err().unwrap_or_else(invalid))?;
+                let risunest_ir::Value::Text(text) = decoded else { return Err(invalid()) };
+                char::decode_utf16(text.units()).map(|c| c.unwrap_or(char::REPLACEMENT_CHARACTER)).collect()
+            }
+            Err(_) => return Err(invalid()),
+        };
+        let data = character.apply(user.apply(message, limit, check)?, limit, check)?;
+        if !page.is_empty() && (page.len() == PAGE_ROWS || page_bytes + data.len() > PAGE_BYTES) {
+            staged.push_messages(&page).map_err(native_store_error)?;
+            page.clear();
+            page_bytes = 0;
+        }
+        page_bytes += data.len();
+        let role = if row.is_user.is_some_and(tavern_truthy) { "user" } else { "char" };
+        let mut message = json!({ "role": role, "chatId": uuid::Uuid::new_v4().to_string() });
+        message["data"] = Value::String(data);
+        page.push(message);
+    }
+    if page.is_empty() { return Err(NativeJobError::new("no-data", "No chat messages to import")); }
+    staged.push_messages(&page).map_err(native_store_error)?;
+    staged.finish_chat(json!({
+        "name": "Imported Chat", "note": "", "localLore": [], "fmIndex": -1, "folderId": null
+    })).map_err(native_store_error)
+}
+
 fn wait_for_finalization(
     job: &JobControl, check: &impl Fn() -> Result<(), NativeJobError>,
 ) -> Result<i64, NativeJobError> {
@@ -149,7 +295,7 @@ fn inspect_source<T>(
     source: &mut OpenedJobSource,
     check: &impl Fn() -> Result<(), NativeJobError>,
     progress: impl Fn(u64) -> Result<(), NativeJobError>,
-    inspect: impl FnOnce(&mut dyn Read) -> Result<T, NativeJobError>,
+    inspect: impl FnOnce(&mut dyn BufRead) -> Result<T, NativeJobError>,
 ) -> Result<(T, [u8; 32]), NativeJobError> {
     check()?;
     source.file.seek(SeekFrom::Start(0)).map_err(io_error)?;
@@ -461,7 +607,7 @@ mod tests {
             fs::write(&path, bytes).unwrap();
             let source = super::super::open_regular_file_no_follow(&path).unwrap();
             let owned = super::super::create_owned_directory(&state.root.join("jobs"), &job.id()).unwrap();
-            let result = run(source, 0, "target-generation", "target", epoch, app.handle(), &owned, &job).unwrap();
+            let result = run(source, None, 0, "target-generation", "target", epoch, app.handle(), &owned, &job).unwrap();
             assert_eq!(result.warning_codes, [COMPATIBILITY]);
             assert_eq!(result.revision, 0);
             job.finish_success(result).unwrap();
@@ -521,22 +667,32 @@ mod tests {
         let mut malformed_tail = valid.clone();
         malformed_tail.extend_from_slice(b" trailing");
 
-        for (bytes, expected_error) in [
-            (&valid, "cancelled"), (&valid, "revision-conflict"), (&malformed_tail, "invalid-input"),
+        let names = Some(TavernNames { user_name: "User".into(), character_name: "Bot".into() });
+        let jsonl = format!("{{}}\n{}", "{\"mes\":\"valid\"}\n".repeat(PAGE_ROWS + 1));
+        let malformed_jsonl = format!("{jsonl}{{");
+        for (bytes, names, expected_error) in [
+            (valid.as_slice(), None, "cancelled"), (&valid, None, "revision-conflict"),
+            (&malformed_tail, None, "invalid-input"),
+            (jsonl.as_bytes(), names.as_ref(), "cancelled"),
+            (jsonl.as_bytes(), names.as_ref(), "revision-conflict"),
+            (malformed_jsonl.as_bytes(), names.as_ref(), "invalid-input"),
+            (b"{}\n\n{}", names.as_ref(), "invalid-input"),
+            (b"{}\n{\"mes\":true}", names.as_ref(), "invalid-input"),
+            (b"{\"mes\":\"header only\"}\n{\"mes\":false}", names.as_ref(), "no-data"),
         ] {
             fs::write(&path, bytes).unwrap();
             let source = super::super::open_regular_file_no_follow(&path).unwrap();
             let job = state.registry.create(JobKind::ImportAllChats).unwrap();
             let owned = super::super::create_owned_directory(&state.root.join("jobs"), &job.id()).unwrap();
             let result = thread::scope(|scope| {
-                let worker = scope.spawn(|| run(source, revision, &generation, "target", epoch, app_handle, &owned, &job));
+                let worker = scope.spawn(|| run(source, names, revision, &generation, "target", epoch, app_handle, &owned, &job));
                 let deadline = Instant::now() + Duration::from_secs(5);
                 while job.status().state != JobState::WaitingForInput
                     && !worker.is_finished() && Instant::now() < deadline {
                     thread::yield_now();
                 }
                 let ready = job.status().state == JobState::WaitingForInput;
-                if expected_error == "invalid-input" {
+                if matches!(expected_error, "invalid-input" | "no-data") {
                     if !worker.is_finished() { let _ = job.request_cancel(); }
                     let result = worker.join().unwrap();
                     assert!(!ready, "the malformed tail must fail before publication can be granted");
@@ -565,6 +721,101 @@ mod tests {
             let store = PersistentStore::open(directory.path()).unwrap();
             assert_eq!(store.revision().unwrap(), revision);
             assert_eq!(store.materialize(None).unwrap(), before);
+        }
+    }
+
+    #[test]
+    fn jsonl_limits_one_record_and_its_expansion_before_reading_the_rest() {
+        let directory = tempfile::tempdir().unwrap();
+        let names = TavernNames { user_name: "P".repeat(20), character_name: "C".into() };
+        let job = super::super::JobRegistry::default().create(JobKind::ImportAllChats).unwrap();
+        let limit = 32;
+        for row in [r#"{"mes":"abcdefghijklmnopqrstuvwxyz"}"#, r#"{"mes":"<user><user>"}"#] {
+            let source = format!("{{}}\n{row}\n{{\"mes\":\"unread\"}}");
+            let mut reader = source.as_bytes();
+            let mut staged = StagedChats::new(directory.path()).unwrap();
+            let error = stage_tavern(&mut reader, &mut staged, &job, &names,
+                limit, &|| Ok(())).unwrap_err();
+            assert_eq!(error.code, "payload-too-large");
+            assert_eq!(reader, &source.as_bytes()[3 + (row.len() + 1).min(limit + 1)..]);
+        }
+    }
+
+    #[test]
+    fn jsonl_import_preserves_tavern_rows_and_previous_selection() {
+        use super::super::FinalizeOutcome;
+        use std::{collections::HashSet, thread, time::Instant};
+
+        let directory = tempfile::tempdir().unwrap();
+        let state = NativeFileJobState::initialize(directory.path().join("native-jobs"));
+        let mut store = PersistentStore::open(directory.path()).unwrap();
+        let stage = store.replace_begin().unwrap().staging_id;
+        store.replace_put_root(&stage, &json!({"username":"Synthetic"})).unwrap();
+        store.replace_add_characters(&stage, &[json!({
+            "type":"character","chaId":"target","name":"Bot","chatPage":0,
+            "chats":[{"id":"active","name":"Keep selected","message":[]}]
+        })]).unwrap();
+        let revision = store.replace_commit(&stage, Some(0)).unwrap().revision;
+        let generation = store.library_identity().unwrap();
+        let app = mock_app();
+        app.manage(PersistentStoreState::with_test_store(store));
+        let epoch = app.state::<PersistentStoreState>().renderer_dispatch_epoch().unwrap();
+        let app_handle = app.handle();
+
+        let names: TavernNames = serde_json::from_value(json!({
+            "userName":"Persona {{char}}", "characterName":"Bot $$"
+        })).unwrap();
+        let mut lines = vec![
+            json!({"mes":"header only"}), json!({"name":"skip"}), json!({"mes":""}),
+            json!({"is_user":"false","mes":"{{User}} <user> <USER> {{Char}} <char=abc> 뒤 <char>"}),
+            json!({"is_user":0,"mes":"<Char>\n{{char=one}}\n🦊","swipes":["ignored"]}),
+        ];
+        lines.extend((0..PAGE_ROWS).map(|index| json!({"mes":format!("row {index}")})));
+        let mut bytes = lines.iter().map(Value::to_string).collect::<Vec<_>>().join("\r\n");
+        bytes.push_str("\r\n");
+        bytes.push_str(r#"{"mes":"\ud800 <char> \ud83e\udd8a \udc00"}"#);
+        bytes.push_str("\r\n");
+        let path = directory.path().join("opaque-picker-path");
+        fs::write(&path, &bytes).unwrap();
+        let source = super::super::open_regular_file_no_follow(&path).unwrap();
+        let job = state.registry.create(JobKind::ImportAllChats).unwrap();
+        let owned = super::super::create_owned_directory(&state.root.join("jobs"), &job.id()).unwrap();
+        let result = thread::scope(|scope| {
+            let worker = scope.spawn(|| run(source, Some(&names), revision, &generation, "target", epoch, app_handle, &owned, &job));
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while job.status().state != JobState::WaitingForInput && !worker.is_finished() && Instant::now() < deadline {
+                thread::yield_now();
+            }
+            if job.status().state != JobState::WaitingForInput { let _ = job.request_cancel(); }
+            else { assert_eq!(job.request_finalize(Some(revision)).unwrap(), FinalizeOutcome::Requested); }
+            worker.join().unwrap().unwrap()
+        });
+        assert_eq!(result.revision, revision + 1);
+        assert!(result.warning_codes.is_empty());
+        assert_eq!(result.source_sha256, hex::encode(Sha256::digest(bytes.as_bytes())));
+        job.finish_success(result).unwrap();
+        let store = PersistentStore::open(directory.path()).unwrap();
+        let saved = store.materialize(None).unwrap();
+        let character = &saved["characters"][0];
+        assert_eq!(character["chatPage"], 1);
+        assert_eq!(character["chats"][1]["id"], "active");
+        let mut chat = character["chats"][0].clone();
+        let messages = chat.as_object_mut().unwrap().remove("message").unwrap();
+        assert_eq!(chat, json!({
+            "id":job.id(),"name":"Imported Chat","note":"","localLore":[],"fmIndex":-1,"folderId":null
+        }));
+        let rows = messages.as_array().unwrap();
+        assert_eq!(rows.len(), PAGE_ROWS + 3);
+        assert_eq!(rows[0]["role"], "user");
+        assert_eq!(rows[0]["data"], "Persona Bot $ Persona Bot $ <USER> Bot $ Bot $");
+        assert_eq!(rows[1]["role"], "char");
+        assert_eq!(rows[1]["data"], "Bot $\nBot $\n🦊");
+        assert_eq!(rows[PAGE_ROWS + 1]["data"], format!("row {}", PAGE_ROWS - 1));
+        assert_eq!(rows.last().unwrap()["data"], "\u{fffd} Bot $ 🦊 \u{fffd}");
+        let mut ids = HashSet::new();
+        for row in rows {
+            assert_eq!(row.as_object().unwrap().len(), 3);
+            assert!(ids.insert(uuid::Uuid::parse_str(row["chatId"].as_str().unwrap()).unwrap()));
         }
     }
 

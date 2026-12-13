@@ -2051,6 +2051,138 @@ async function withProductionApp(
     }
 }
 
+describe('windowed bookmark list', () => {
+    function library() {
+        const db = syntheticLibrary('character')
+        const chat = db.characters[0].chats[0]
+        chat.message = storedHistory()
+        chat.message[2].chatId = 'row-128'
+        chat.bookmarks = ['row-128', 'row-3']
+        chat.bookmarkNames = { 'row-128': 'Original', 'row-3': 'Keep' }
+        return db
+    }
+
+    async function openList(app: ProductionApp, reader: IndexedDbPersistentDataStore) {
+        const { runtime, stores } = app
+        const ui = await import('../chatMessageUi')
+        expect(await app.characters.changeChar(0)).toBe(true)
+        await runtime.flushPendingData('settle-selection')
+        expect(runtime.getSelectedConversationMode()).toBe('windowed')
+        await reader.open()
+        const context = {
+            captureCurrent: () => {
+                const character = stores.DBState.db.characters[get(stores.selectedCharID)]
+                return character ? { character, conversation: character.chats[character.chatPage] } : null
+            },
+            getCurrentSession: () => runtime.getActiveConversationSession(),
+            captureSelectedConversationTarget: () => runtime.captureSelectedConversationTarget(),
+            acquirePersistentRevision: (revision: number) => runtime.store.acquireRevision(revision),
+            acquireCompleteConversation: runtime.acquireCompleteConversation.bind(runtime),
+            getWindowedRuntime: () => runtime,
+        }
+        const query = () => ui.queryChatMessageTargetsByIdsWithStatus(context, ['row-128', 'row-3'], 'last')
+        const { targets: [target, second] } = await query()
+        expect(target).toMatchObject({ kind: 'persistent', absoluteIndex: 128 })
+        return { context, target, second, query, ui }
+    }
+
+    it('renames and removes the same bookmark across saves without reading the whole conversation', async () => {
+        const db = library()
+        const history = structuredClone(db.characters[0].chats[0].message)
+        await withProductionApp(db, async (app, reader) => {
+            const { runtime } = app
+            const { context, target, second, ui } = await openList(app, reader)
+            const readConversation = vi.spyOn(runtime.store, 'readConversation')
+            const acquire = context.acquirePersistentRevision
+            const fullReads = vi.fn()
+            context.acquirePersistentRevision = async revision => {
+                const lease = await acquire(revision)
+                const read = lease.readConversation.bind(lease)
+                lease.readConversation = (...args) => {
+                    fullReads()
+                    return read(...args)
+                }
+                return lease
+            }
+            const renamed = await ui.renameCapturedBookmark(target, context, async name => name + ' renamed')
+            expect(readConversation, 'unexpected full conversation load').not.toHaveBeenCalled()
+            expect(renamed).toBe(true)
+            const read = async () => (await reader.readConversation(ownerId, selectedId))!.value
+            const next = await ui.renameCapturedBookmark(second, context, async name => {
+                await runtime.flushPendingDataLocally('save-bookmark-name')
+                expect((await read()).bookmarkNames).toEqual({ 'row-128': 'Original renamed', 'row-3': 'Keep' })
+                return name + ' renamed'
+            })
+            expect(next, 'local save during bookmark prompt').toBe(true)
+            await runtime.flushPendingDataLocally('save-second-bookmark-name')
+            expect((await read()).bookmarkNames).toEqual({ 'row-128': 'Original renamed', 'row-3': 'Keep renamed' })
+            expect(await ui.removeCapturedBookmark(target, context)).toBe(true)
+            await runtime.flushPendingDataLocally('save-bookmark-removal')
+            const stored = await read()
+            expect(stored.bookmarks).toEqual(['row-3'])
+            expect(stored.bookmarkNames).toEqual({ 'row-3': 'Keep renamed' })
+            expect(stored.message).toEqual(history)
+            expect(readConversation).not.toHaveBeenCalled()
+            expect(fullReads).not.toHaveBeenCalled()
+            expect(runtime.getSelectedConversationMode()).toBe('windowed')
+        })
+    })
+
+    it('rejects a bookmark removal when another writer changes the row after the pinned read', async () => {
+        await withProductionApp(library(), async (app, reader) => {
+            const { context, target, ui } = await openList(app, reader)
+            const acquire = context.acquirePersistentRevision
+            context.acquirePersistentRevision = async revision => {
+                const lease = await acquire(revision)
+                const release = lease.release.bind(lease)
+                lease.release = async () => {
+                    await release()
+                    await reader.commit({ expectedRevision: revision, conversations: [{
+                        type: 'replace-range', characterId: ownerId, conversationId: selectedId, start: 128,
+                        deleteCount: 1, messages: [{ role: 'user', data: 'Other edit', chatId: 'other' }],
+                    }] })
+                }
+                return lease
+            }
+            expect(await ui.removeCapturedBookmark(target, context), 'stale bookmark removal').toBe(false)
+            await app.runtime.flushPendingDataLocally('stale-bookmark')
+            const stored = (await reader.readConversation(ownerId, selectedId))!.value
+            expect(stored.message[128].chatId).toBe('other')
+            expect(stored.bookmarkNames?.['row-128']).toBe('Original')
+            expect(stored.bookmarks).toContain('row-128')
+            expect(app.runtime.getSelectedConversationMode()).toBe('windowed')
+        })
+    })
+
+    it('follows the last duplicate in unsaved history and rejects the previous bookmark target', async () => {
+        const db = library()
+        const history = structuredClone(db.characters[0].chats[0].message)
+        await withProductionApp(db, async (app, reader) => {
+            const { context, target, query, ui } = await openList(app, reader)
+            const shell = {
+                ...cloneConversationMetadata(target.conversation), message: history.slice(target.absoluteIndex),
+            } as Chat
+            const writer = app.runtime.captureWindowedConversationMutationController(
+                app.runtime.captureSelectedConversationTarget()!, shell, target.absoluteIndex,
+            )!
+            try {
+                expect(writer.applyRange(0, 1, [], 'replace-range')).toBe(true)
+                const { targets: [latest] } = await query()
+                expect(latest?.absoluteIndex, 'last unsaved duplicate').toBe(2)
+                expect(latest.message).toEqual(history[2])
+                expect(await ui.removeCapturedBookmark(target, context)).toBe(false)
+                await app.runtime.flushPendingDataLocally('save-duplicate-deletion')
+                const stored = (await reader.readConversation(ownerId, selectedId))!.value
+                expect(stored.message).toEqual([...history.slice(0, 128), ...history.slice(129)])
+                expect(stored.bookmarks).toEqual(['row-128', 'row-3'])
+                expect(stored.bookmarkNames).toEqual({ 'row-128': 'Original', 'row-3': 'Keep' })
+            } finally {
+                writer.release()
+            }
+        })
+    })
+})
+
 describe('playground chat activation', () => {
     const playgroundId = '§playground'
 

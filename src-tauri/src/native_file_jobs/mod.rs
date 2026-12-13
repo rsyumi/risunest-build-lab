@@ -425,6 +425,8 @@ pub(crate) enum NativeFileJobStartRequest {
     ImportAllChats {
         job_id: String,
         source: JobSource,
+        #[serde(default)]
+        jsonl: Option<all_chats_import::TavernNames>,
         expected_revision: i64,
         expected_generation: String,
         character_id: String,
@@ -2116,7 +2118,7 @@ impl NativeFileJobState {
                 return self.start_content(request, |path| open_intake_path(webview, path));
             }
             NativeFileJobStartRequest::ImportAllChats {
-                job_id, source, expected_revision, expected_generation, character_id,
+                job_id, source, jsonl, expected_revision, expected_generation, character_id,
             } => {
                 if !Uuid::parse_str(&job_id).is_ok_and(|id| id.to_string() == job_id) {
                     return Err(NativeJobError::new("invalid-input", "all chats import job ID is invalid"));
@@ -2129,7 +2131,7 @@ impl NativeFileJobState {
                 NativeFileJobTask::ImportAllChats {
                     job_id,
                     source: open_intake_path(webview, &path)?,
-                    expected_revision, expected_generation, character_id, renderer_epoch, app,
+                    jsonl, expected_revision, expected_generation, character_id, renderer_epoch, app,
                 }
             }
             NativeFileJobStartRequest::ImportJpegAsset {
@@ -2945,8 +2947,8 @@ impl NativeFileJobState {
                         dataset_export::export_chats(prepared, &character_id, &kind,
                             &owned_directory, &root.join("handoffs"), destination.as_deref(), &job),
                     NativeFileJobTask::ImportAllChats {
-                        source, expected_revision, expected_generation, character_id, renderer_epoch, app, ..
-                    } => all_chats_import::run(source, expected_revision, &expected_generation,
+                        source, jsonl, expected_revision, expected_generation, character_id, renderer_epoch, app, ..
+                    } => all_chats_import::run(source, jsonl.as_ref(), expected_revision, &expected_generation,
                         &character_id, renderer_epoch, &app, &owned_directory, &job),
                     NativeFileJobTask::ImportJpegAsset {
                         opened_source,
@@ -3403,6 +3405,7 @@ enum NativeFileJobTask {
     ImportAllChats {
         job_id: String,
         source: OpenedJobSource,
+        jsonl: Option<all_chats_import::TavernNames>,
         expected_revision: i64,
         expected_generation: String,
         character_id: String,

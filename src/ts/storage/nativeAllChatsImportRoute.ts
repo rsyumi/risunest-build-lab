@@ -3,15 +3,16 @@ import { isTauriMobile } from '../platform'
 import { fileAccept } from '../util'
 import { open } from './fileSelection'
 import { runSharedNativeFileOperation } from './nativeFileJobManager'
-import { runNativeAllChatsImport } from './nativeFileJobs'
+import { NativeFileJobError, runNativeAllChatsImport, type NativeChatImportReceipt } from './nativeFileJobs'
 import { getPersistentDataRuntime } from './persistentDataRuntime.svelte'
 
-type PickedChat = { kind: 'imported' } | { kind: 'compatibility'; name: string; data: Uint8Array } | null
+type PickedChat = NativeChatImportReceipt | { kind: 'empty' } | { kind: 'compatibility'; name: string; data: Uint8Array } | null
 
 export async function importNativeAllChatsFromPicker(
     characterId: string,
     extensions: string[],
     isCurrent: () => boolean,
+    jsonlNames: () => { userName: string; characterName: string },
 ): Promise<PickedChat> {
     const runtime = getPersistentDataRuntime()
     try {
@@ -25,16 +26,17 @@ export async function importNativeAllChatsFromPicker(
                 if (expectedGeneration !== generation || !isCurrent()) return null
                 context.protect()
                 context.setSource({ name, bytes })
-                if (expectedGeneration && name.endsWith('json')) {
+                const jsonl = name.endsWith('jsonl')
+                if (jsonl && !expectedGeneration) throw new Error('Chat import requires an active library')
+                if (expectedGeneration && (jsonl || name.endsWith('json'))) {
                     const result = await runNativeAllChatsImport(runtime, {
                         source: { type: 'desktopPath', path }, characterId, expectedGeneration,
-                    }, { signal: context.signal, onStatus: context.onStatus, isCurrent })
+                    }, { signal: context.signal, onStatus: context.onStatus, isCurrent, jsonl: jsonl ? jsonlNames : undefined })
                     if (result?.kind !== 'compatibility') return result
                     if (expectedGeneration !== await runtime.store.readLibraryIdentity?.() || !isCurrent()) return null
                     return { ...result, name }
                 }
-                // JSONL and HTML still use the existing converter on the chosen file.
-                if (!name.endsWith('json') && !name.endsWith('jsonl') && !name.endsWith('html')) return null
+                if (!name.endsWith('json') && !name.endsWith('html')) return null
                 const data = await readCompatibility()
                 context.signal.throwIfAborted()
                 return expectedGeneration === await runtime.store.readLibraryIdentity?.() && isCurrent()
@@ -56,6 +58,7 @@ export async function importNativeAllChatsFromPicker(
         }, { presentation: 'inline', format: 'content', protectAfterPicker: true })
     } catch (error) {
         if (error instanceof DOMException && error.name === 'AbortError') return null
+        if (error instanceof NativeFileJobError && error.code === 'no-data') return { kind: 'empty' }
         throw error
     }
 }

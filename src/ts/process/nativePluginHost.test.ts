@@ -291,7 +291,7 @@ describe('native plugin host exchange', () => {
         const edited = JSON.parse(answers[0])
         expect(edited.ok).toBe(true)
         expect(edited.value).toEqual([{ role: 'user', content }])
-        expect(JSON.parse(answers[1])).toEqual({ ok: false, message: language.risuNest.plugins.generationFailure })
+        expect(JSON.parse(answers[1])).toEqual({ ok: false, message: language.risuNest.plugins.generationTooLarge })
     })
 
     it('cuts bounded reply parts before a surrogate pair and waits for an acknowledgement', async () => {
