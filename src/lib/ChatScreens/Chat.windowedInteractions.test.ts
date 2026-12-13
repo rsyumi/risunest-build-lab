@@ -142,6 +142,28 @@ function changeInput(input: HTMLInputElement, value: string) {
     input.dispatchEvent(new Event('change', { bubbles: true }))
 }
 
+it('dismisses the creator quote without loading the windowed history', async () => {
+    const current = await mountSurface('bookmark')
+    await waitForLatest()
+    const { mutateCharacterDetailFields } = await import('src/ts/storage/persistentDataRuntime.svelte')
+    await mutateCharacterDetailFields(interactionCharacterId, 'seed-creator-quote', ({ character }) => {
+        character.creatorNotes = 'Synthetic creator notes'
+        character.removedQuotes = false
+    })
+    target.querySelector<HTMLButtonElement>('[data-chat-scroll-nav] button')!.click()
+    const dismiss = () => target.querySelector<HTMLButtonElement>('[data-chat-conversation-start-content] h1 button')
+    await vi.waitFor(() => expect(dismiss()).not.toBeNull(), { timeout: 5000 })
+    dismiss()!.click()
+    await vi.waitFor(() => expect(current.selected().removedQuotes, 'creator quote dismissal').toBe(true), { timeout: 5000 })
+    await vi.waitFor(() => expect(dismiss()).toBeNull())
+    expect((await current.raw.readCharacter(interactionCharacterId))?.value).toMatchObject({
+        creatorNotes: 'Synthetic creator notes', removedQuotes: true,
+    })
+    expect(current.runtime.getSelectedConversationMode()).toBe('windowed')
+    expect(current.completeLeases).not.toHaveBeenCalled()
+    expect(current.fullReads).toEqual([])
+}, 60_000)
+
 it('navigates from a production persistent bookmark to its mounted distant viewport row', async () => {
     const current = await mountSurface('bookmark')
     await waitForLatest()

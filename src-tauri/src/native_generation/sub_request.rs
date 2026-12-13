@@ -10,6 +10,7 @@ use std::borrow::Cow;
 // Resolved from the admitted Ollama sub-model and the send's captured effective user identity.
 pub(crate) struct MemoryRequestConfig<'a> {
     pub user_name: Text,
+    pub direct: bool,
     pub character_name: Option<&'a Text>,
     pub ollama: CapturedOllamaConfig<'a>,
 }
@@ -25,7 +26,8 @@ fn body(request: &SubRequest, config: &MemoryRequestConfig<'_>, budget: &Budget)
         let role = match message.role { Role::System => "system", Role::User => "user", Role::Assistant => "assistant", Role::Function => continue };
         let mut wire = OwnedVec::new(budget)?;
         property(&mut wire, "role", Value::Text(Text::from_str(role, budget)?), budget)?;
-        property(&mut wire, "content", Value::Text(prepare::unescape_text(&message.content, budget)?), budget)?;
+        let content = if config.direct { message.content.copy(budget)? } else { prepare::unescape_text(&message.content, budget)? };
+        property(&mut wire, "content", Value::Text(content), budget)?;
         messages.push(Value::Object(wire))?;
     }
     let mut body = OwnedVec::new(budget)?;

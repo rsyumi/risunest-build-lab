@@ -4,7 +4,10 @@ import { afterAll, expect, it, vi } from 'vitest'
 import { getCurrentCharacter, normalizeDatabaseDefaults, setDatabaseLite, type Database } from '../../src/ts/storage/database.svelte'
 import { deriveEffectivePersonaMirrors } from '../../src/ts/storage/effectiveIdentityState'
 import { selectedCharID } from '../../src/ts/stores.svelte'
-import { requestChatData } from '../../src/ts/process/request/request'
+import { requestChatData, requestChatDataMain } from '../../src/ts/process/request/request'
+import { getModelInfo } from '../../src/ts/model/modellist'
+import { customV3ProviderMetaStore } from '../../src/ts/plugins/apiV3/v3.svelte'
+import { pluginV2 } from '../../src/ts/plugins/plugins.svelte'
 import { testNetwork } from '../../tests/support/testNetwork'
 
 // Vitest evaluates Svelte roots before circular imports of the database have settled.
@@ -25,7 +28,9 @@ type Case = {
     id: string
     mode: Args[1]
     settings: Partial<Database>
-    options: Pick<Args[0], 'bias' | 'maxTokens' | 'temperature' | 'noMultiGen' | 'useStreaming'>
+    options: Pick<Args[0], 'bias' | 'maxTokens' | 'temperature' | 'noMultiGen' | 'useStreaming' | 'staticModel' | 'blockPlugins'>
+        & { expectedModel?: string }
+    direct?: boolean
     messages: Args[0]['formated']
     replies: Reply[]
     cancel?: 'before' | 'during'
@@ -62,6 +67,8 @@ function row(id: string, mode: Case['mode'], settings: Case['settings'], options
     return { id, mode, settings, options: { bias: {}, ...options }, messages: [{ role: 'user', content: 'The tide rose.' }], replies }
 }
 
+const provider = 'synthetic-provider'
+const pluginModel = 'pluginmodel:::' + provider
 const cases: Case[] = [
     ...(['model', 'submodel', 'memory', 'emotion', 'translate', 'otherAx'] as const).flatMap(mode => [
         row(mode + '-shared', mode, {}),
@@ -96,6 +103,15 @@ const cases: Case[] = [
         unsupported: 'model' },
     { ...row('cancel-before', 'submodel', {}, {}, []), cancel: 'before' },
     { ...row('cancel-during', 'memory', { fallbackModels: fallback('gpt4o', 'gpt41-nano') }), cancel: 'during' },
+    { ...row('direct-static', 'memory', { ...separate, fallbackModels: fallback('gpt4o'), banCharacterset: ['Hangul'] },
+        { blockPlugins: true, staticModel: 'gpt41-nano' }, [answer('안녕')]), direct: true,
+        messages: [{ role: 'user', content: 'Literal \uE9B8hello\uE9B9.' }] },
+    { ...row('direct-separate', 'memory', { ...separate, fallbackModels: fallback('gpt4o') },
+        { blockPlugins: false, staticModel: '', expectedModel: defaults.seperateModels.memory }), direct: true },
+    { ...row('direct-failure', 'model', { requestRetrys: 2 }, { blockPlugins: true, expectedModel: defaults.aiModel }, [failure]), direct: true },
+    { ...row('direct-blocked-configured', 'submodel', { subModel: pluginModel }, { blockPlugins: true, expectedModel: pluginModel }, []), direct: true },
+    { ...row('direct-blocked-static', 'model', {}, { blockPlugins: true, staticModel: pluginModel }, []), direct: true },
+    { ...row('direct-allowed', 'model', {}, { blockPlugins: false, staticModel: pluginModel }, []), direct: true, unsupported: 'model' },
 ]
 
 for (const entry of cases) it('auxiliary request ' + entry.id, async () => {
@@ -131,14 +147,24 @@ for (const entry of cases) it('auxiliary request ' + entry.id, async () => {
         return Response.json(reply.body, { status: reply.status })
     })
     try {
+        if (entry.direct) {
+            customV3ProviderMetaStore.push({ ...getModelInfo('custom'), id: pluginModel, internalID: pluginModel })
+            pluginV2.providers.set(provider, async () => ({ success: true, content: 'Plugin reply' }))
+        }
         const currentChar = entry.id === 'suggestion' || entry.id === 'image-prompt' ? getCurrentCharacter() : undefined
-        const outcome = await requestChatData({ currentChar, formated: structuredClone(entry.messages), ...structuredClone(entry.options) },
+        const request = entry.direct ? requestChatDataMain : requestChatData
+        const { expectedModel: _expectedModel, ...options } = structuredClone(entry.options)
+        const outcome = await request({ currentChar, formated: structuredClone(entry.messages), ...options },
             entry.mode, caller.signal).then(result => ({ result }), (error: Error) => ({ thrown: error.message }))
         expect(requests).toHaveLength(entry.replies.length)
         const captured = { ...entry, requests, ...outcome }
         if (write) captures.push(captured)
         else expect(captured).toEqual(expected.cases.find((item: Case) => item.id === entry.id))
     } finally {
+        if (entry.direct) {
+            customV3ProviderMetaStore.pop()
+            pluginV2.providers.delete(provider)
+        }
         vi.restoreAllMocks()
     }
 })

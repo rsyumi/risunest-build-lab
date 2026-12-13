@@ -177,7 +177,7 @@ pub(super) fn at(stage: Stage, error: CompatError) -> Failure {
 fn text(value: &str, budget: &Budget, stage: Stage) -> Result<Text, Failure> { Text::from_str(value, budget).map_err(|error| at(stage, error)) }
 fn empty(budget: &Budget, stage: Stage) -> Result<Value, Failure> { Ok(Value::Text(text("", budget, stage)?)) }
 
-fn redact_output(value: Value, secrets: &DiagnosticSecrets, budget: &Budget) -> Result<Value, Failure> {
+pub(super) fn redact_output(value: Value, secrets: &DiagnosticSecrets, budget: &Budget) -> Result<Value, Failure> {
     budget.work(1).map_err(|error| at(Stage::Transform, error))?;
     match value {
         Value::Text(value) => secrets.output(value, budget).map(Value::Text),
@@ -960,7 +960,7 @@ struct OpenResponse {
     body: Pipeline, _client: reqwest::Client, _metadata: ResponseMetadata,
     _url_charge: Charge, _agent_charge: Charge, _body_charge: Charge, _extra_body_charge: Option<Charge>,
 }
-fn exposes_cloud_credential(history: &[Url], next: &Url) -> bool {
+pub(super) fn exposes_cloud_credential(history: &[Url], next: &Url) -> bool {
     let Some(previous) = history.last() else { return false; };
     let same_authority = |url: &Url| {
         url.host_str() == next.host_str() && url.port_or_known_default() == next.port_or_known_default()

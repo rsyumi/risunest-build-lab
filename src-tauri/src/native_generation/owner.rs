@@ -508,6 +508,7 @@ impl CompatibleProvider {
             // `requestEcho` always succeeds, and a stopped wait is not retried.
             Self::Echo(_) => BufferedAttempts::OpenAi { remaining: 0 },
             Self::Anthropic(config) => BufferedAttempts::Anthropic { rule: config.attempt_rule(), tries: 0.0 },
+            Self::Gemini(config) if config.is_vertex() => BufferedAttempts::Vertex { rule: config.attempt_rule(), tries: 0.0 },
             Self::Gemini(config) => BufferedAttempts::Gemini { rule: config.attempt_rule(), tries: 0.0 },
             Self::Plugin(config) => BufferedAttempts::OpenAi { remaining: config.retry_count() },
             Self::Cohere(config) => BufferedAttempts::OpenAi { remaining: config.retry_count() },
@@ -719,6 +720,16 @@ impl ReadyOllama {
             panic!("expected the stored preset to select Gemini");
         };
         config.set_test_origin(origin);
+    }
+
+    #[cfg(test)]
+    pub(super) fn set_vertex_test_origin(&mut self, origin: &str, now_ms: i64) {
+        let ReadyConfig::Compatible { provider: CompatibleProvider::Gemini(config), .. } = &mut self.config else {
+            panic!("expected the stored preset to select Vertex");
+        };
+        assert!(config.is_vertex());
+        config.set_test_origin(origin);
+        config.set_test_time_ms(now_ms);
     }
 
     #[cfg(test)]

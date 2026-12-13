@@ -5,7 +5,7 @@ use serde_json::{json, Value};
 use std::{collections::BTreeSet, sync::Arc};
 use tokio::sync::Notify;
 
-fn replay_reply(reply: &Value) -> Reply {
+pub(super) fn replay_reply(reply: &Value) -> Reply {
     let body = reply["body"].as_str().unwrap().as_bytes();
     if let Some(offsets) = reply["utf8ChunkEndOffsets"].as_array() {
         assert_eq!(reply["status"], 200);
@@ -163,7 +163,7 @@ const KEY: &str = "synthetic-gemini-widen-key";
 const PROXY_KEY: &str = "synthetic-gemini-widen-proxy-key";
 
 // The synthetic text conversation, sent with the bound preset's and the root's fields replaced.
-fn widened_harness(preset: Value, root: Value) -> Harness {
+pub(super) fn widened_harness(preset: Value, root: Value) -> Harness {
     let fixture = text_fixture();
     let mut database = fixture["root"].clone();
     database["google"] = json!({"accessToken": KEY});

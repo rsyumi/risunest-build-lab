@@ -1072,7 +1072,8 @@ fn direct_gemini_declines_out_of_scope_options_before_dispatch() {
         ("gemini-2.5-flash-lite", json!({"preset":{"jsonSchemaEnabled":true}}), "jsonSchema"),
         ("gemini-2.5-flash", json!({"root":{"applyAdditionalParamsToAll":true,"additionalParams":[["temperature","1"]]}}), "additionalParams"),
         ("gemini-unregistered-flash", json!({}), "model"),
-        ("gemini-flash-latest-vertex", json!({}), "model"),
+        ("gemini-2.5-flash-image-vertex", json!({}), "model"),
+        ("gemini-flash-latest-vertex", json!({"preset":{"outputImageModal":true}}), "outputImageModal"),
         ("gemini-2.5-flash-image", json!({}), "model"),
     ] {
         let mut card = database(&patch);

@@ -538,6 +538,7 @@ fn buffered_cbs_reads_the_catalog_model_from_the_bound_preset() {
         ("reverse_proxy", "Custom API", "Custom API", 0, 4, 0),
         ("claude-sonnet-4-6", "Claude 4.6 Sonnet", "4.6 Sonnet", 2, 1, 6),
         ("gemini-flash-lite-latest", "Gemini Flash Lite Latest", "Gemini Flash Lite Latest", 5, 2, 10),
+        ("gemini-flash-lite-latest-vertex", "Gemini Flash Lite Latest Vertex", "Gemini Flash Lite Latest", 6, 3, 10),
         ("novelai_kayra", "Kayra", "Kayra", 9, 8, 5),
         ("novellist", "SuperTrin", "SuperTrin", 7, 6, 7),
         ("novellist_damsel", "Damsel", "Damsel", 7, 6, 7),
@@ -561,7 +562,11 @@ fn buffered_cbs_reads_the_catalog_model_from_the_bound_preset() {
             "{{metadata::modelName}} / {{metadata::modelshortname}} / {{metadata::modelinternalid}} / ",
             "{{metadata::modelformat}} / {{metadata::modelprovider}} / {{metadata::modeltokenizer}}"), &budget).unwrap();
         let result = cbs.process(&source, &TextContext::default(), &budget).unwrap();
-        let internal = if id == "instructgpt35" { "gpt-3.5-turbo-instruct" } else { id.strip_prefix("horde:::").unwrap_or(id) };
+        let internal = match id {
+            "instructgpt35" => "gpt-3.5-turbo-instruct",
+            "gemini-flash-lite-latest-vertex" => "gemini-flash-lite-latest",
+            _ => id.strip_prefix("horde:::").unwrap_or(id),
+        };
         let expected = format!("Prefill=0. {expected_name} / {short_name} / {internal} / {format} / {provider} / {tokenizer}");
         assert_eq!(result.text.as_unicode(), Some(expected.as_str()));
         let browser = Text::from_str("{{metadata::browserlanguage}}", &budget).unwrap();

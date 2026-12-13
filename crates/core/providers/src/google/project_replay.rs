@@ -3,11 +3,13 @@
 
 use super::project::{project, FIELDS};
 use super::request::build_request;
+use super::token::{self, TokenPlan};
 use super::BuildError;
 use crate::catalog::{describe, is_direct_gemini, model_record, Source};
 use crate::common::js::tests::budget;
 use crate::common::reformat::reformat;
-use crate::common::replay_kit::{lossy, message, model_descriptor, parse, same_hash, t, to_value, Jv};
+use crate::common::replay_kit::{clock_ms, lossy, message, model_descriptor, parse, same_hash, t, to_value, Db, Jv};
+use risunest_ir::chat::{PromptMessage, Role};
 use risunest_ir::provider::{ProviderCall, ResponseKind};
 use risunest_ir::{json, Budget, Text, Value};
 
@@ -20,10 +22,11 @@ const REQUESTS_EXPECTED: &[u8] = include_bytes!("../../../../../tests/fixtures/r
 const RUN_ARGUMENTS: [&str; 8] = ["customModels", "mode", "maxTokens", "tools", "schema", "imageResponse", "decodings", "mint"];
 
 /// The selected cases the projection refuses by name before any request is built.
-const REFUSED: [(&str, &str); 9] = [
+const REFUSED: [(&str, &str); 10] = [
     ("json-schema-enabled-declines", "jsonSchema"),
     ("additional-body-key", "additionalParams"),
     ("additional-header", "additionalParams"),
+    ("additional-header-authorization-vertex", "additionalParams"),
     ("additional-none-deletes", "additionalParams"),
     ("additional-json", "additionalParams"),
     ("additional-model-override", "additionalParams"),
@@ -90,8 +93,7 @@ fn projected_google_requests_match_oracle() {
     let fixture = parse(REQUESTS, &b);
     let expected = parse(REQUESTS_EXPECTED, &b);
     same_hash(REQUESTS, &expected);
-    let base = fixture.need("baseDb");
-    let (mut refused, mut built, mut thrown, mut declined) = (Vec::new(), 0, 0, 0);
+    let (mut refused, mut built, mut thrown, mut declined, mut missing, mut invalid_url) = (Vec::new(), 0, 0, 0, 0, 0);
     for (case, record) in fixture.need("cases").list().iter().zip(observations(&expected)) {
         let id = case.need("id").string();
         assert_eq!(record.need("id").string(), id);
@@ -99,10 +101,10 @@ fn projected_google_requests_match_oracle() {
         if (model != "reverse_proxy" && !is_direct_gemini(&model)) || RUN_ARGUMENTS.iter().any(|field| case.has(field)) { continue; }
         let result = record.need("result");
         let want = result.need("preview");
-        let over = case.get("db");
+        let db = Db::new(&fixture, case);
         let stored = Stored {
             fields: FIELDS.iter().filter_map(|&name| {
-                let value = if name == "aiModel" { case.need("model") } else { over.and_then(|db| db.get(name)).or_else(|| base.get(name))? };
+                let value = if name == "aiModel" { case.need("model") } else { db.get(name)? };
                 Some((name.to_owned(), to_value(value, &b)))
             }).collect(),
         };
@@ -139,7 +141,34 @@ fn projected_google_requests_match_oracle() {
         };
         let stream = case.get("stream").is_some_and(Jv::flag);
         let call = ProviderCall { model: descriptor, messages, sampling: Vec::new(), bias: Vec::new(), tools: Vec::new(), schema: None, stream, mode: t("model", &b) };
-        let request = match build_request(&call, &projected.inputs(), &mut |_| Ok(None), &b) {
+        let mut inputs = projected.inputs();
+        let cached;
+        if let Some(vertex) = &projected.vertex {
+            assert_eq!(projected.wire_key().len_units(), 0, "{id}: no AI Studio key");
+            let now = clock_ms(&case.need("clock").string());
+            // Replay the TS fixture's cache as a separate owner input, outside the settings projection.
+            match token::plan(db.num("vertexAccessTokenExpires"), now, &vertex.client_email, &vertex.private_key) {
+                TokenPlan::Cached => {
+                    cached = db.text("vertexAccessToken", &b);
+                    inputs.bearer = Some(&cached);
+                }
+                TokenPlan::Missing => {
+                    assert_eq!(want.need("type").string(), "fail", "{id}");
+                    assert_eq!(want.need("result").string(), token::MISSING_CREDENTIALS, "{id}");
+                    missing += 1;
+                    continue;
+                }
+                TokenPlan::Mint => {
+                    // Cases with a token exchange have a mint tape and run in the token replay.
+                    let Err(BuildError::Thrown(text)) = token::token_request(&vertex.client_email, &vertex.private_key, now, &b)
+                        else { panic!("{id}: expected invalid Vertex credentials") };
+                    thrown_matches(&text);
+                    thrown += 1;
+                    continue;
+                }
+            }
+        }
+        let request = match build_request(&call, &inputs, &mut |_| Ok(None), &b) {
             Ok(request) => request,
             Err(BuildError::Thrown(text)) => { thrown_matches(&text); thrown += 1; continue; }
             Err(BuildError::Unsupported(name)) => {
@@ -151,6 +180,14 @@ fn projected_google_requests_match_oracle() {
         };
         assert!(!case.has("declines"), "{id}: expected a decline");
         assert_eq!(want.need("type").string(), "success", "{id}");
+        if request.fetch_error.is_some() {
+            assert_eq!(id, "region-with-space-throws");
+            assert!(result.need("requests").list().is_empty());
+            assert_eq!(result.need("outcome").need("type").string(), "thrown");
+            assert_eq!(s(&request.preview(&b).unwrap()), want.need("result").string(), "{id}: preview");
+            invalid_url += 1;
+            continue;
+        }
         let sent = result.need("requests").list().last().expect("the request");
         assert_eq!(request.spec.url, sent.need("url").string(), "{id}: url");
         let headers: Vec<(String, String)> = sent.need("headers").list().iter().map(|pair| (pair.list()[0].string(), pair.list()[1].string())).collect();
@@ -169,7 +206,26 @@ fn projected_google_requests_match_oracle() {
     let mut table: Vec<_> = REFUSED.iter().map(|(id, _)| id.to_string()).collect();
     table.sort();
     assert_eq!(refused, table, "every refusal in the table is reached");
-    assert_eq!((built, thrown, declined), (82, 4, 0), "the replayed cases changed");
+    assert_eq!((built, thrown, declined, missing, invalid_url), (95, 7, 0, 2, 1), "the replayed cases changed");
+}
+
+#[test]
+fn vertex_region_cannot_redirect_a_bearer() {
+    let b = budget();
+    let stored = Stored { fields: vec![
+        ("aiModel".into(), Value::Text(t("gemini-2.5-pro-vertex", &b))),
+        ("vertexRegion".into(), Value::Text(t("other.invalid/path", &b))),
+    ] };
+    let projected = project(&stored, &b).unwrap();
+    let call = ProviderCall {
+        model: projected.model_copy(&b).unwrap(), messages: vec![PromptMessage::new(Role::User, t("hello", &b))],
+        sampling: Vec::new(), bias: Vec::new(), tools: Vec::new(), schema: None, stream: false, mode: t("submodel", &b),
+    };
+    let mut inputs = projected.inputs();
+    let bearer = t("synthetic", &b);
+    inputs.bearer = Some(&bearer);
+    let request = build_request(&call, &inputs, &mut |_| Ok(None), &b).unwrap();
+    assert!(request.fetch_error.is_some(), "the stored region changed the Vertex host");
 }
 
 /// The `key` query value of a sent AI Studio URL, decoded.

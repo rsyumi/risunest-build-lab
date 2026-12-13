@@ -30,6 +30,8 @@ const ORACLE_REQUEST: &str = concat!(r#"{"model":"synthetic-model","messages":["
 mod memory_send;
 #[path = "gemini_send_commands_tests.rs"]
 mod gemini_send;
+#[path = "vertex_send_commands_tests.rs"]
+mod vertex_send;
 #[path = "openrouter_send_commands_tests.rs"]
 mod openrouter_send;
 #[path = "openai_send_oracle_support.rs"]
@@ -76,6 +78,7 @@ mod loopback {
     }
     pub enum Reply {
         Respond { status: &'static str, body: Vec<u8> },
+        RejectBody,
         HoldHeaders,
         HoldBody(Vec<u8>),
         Gated(Arc<Notify>, Box<Reply>),
@@ -115,6 +118,13 @@ mod loopback {
     }
     async fn handle(mut stream: TcpStream, reply: Option<Reply>, shared: Arc<Shared>) {
         let Some(request) = read_request(&mut stream).await else { return };
+        let reply = match reply {
+            Some(Reply::RejectBody) => Some(Reply::Respond {
+                status: "403 Forbidden",
+                body: serde_json::to_vec(&String::from_utf8_lossy(&request.body)).unwrap(),
+            }),
+            other => other,
+        };
         shared.requests.lock().unwrap().push(request);
         shared.seen.notify_one();
         let Some(mut reply) = reply else { return };
@@ -155,7 +165,7 @@ mod loopback {
                 }
                 if !interrupted && stream.write_all(b"0\r\n\r\n").await.is_ok() { let _ = stream.shutdown().await; }
             }
-            Reply::Gated(..) => unreachable!(),
+            Reply::Gated(..) | Reply::RejectBody => unreachable!(),
         }
     }
     // The client sends nothing after its request, so this read returns only once it closes.

@@ -484,20 +484,19 @@ export function reformater(formated:OpenAIChat[],modelInfo:LLMModel|LLMFlags[]){
 }
 
 
+export function selectRequestModel(mode: ModelModeExtended, staticModel?: string): string {
+    const db = getDatabase()
+    return staticModel || (db.seperateModelsForAxModels && db.seperateModels[mode])
+        || (mode === 'model' ? db.aiModel : db.subModel)
+}
+
 export async function requestChatDataMain(arg:requestDataArgument, model:ModelModeExtended, abortSignal:AbortSignal=null):Promise<requestDataResponse> {
     if (pluginStartupGate.refuse()) return { type: 'fail', result: language.risuNest.pluginStartup.requestRefused }
     const db = getDatabase()
     const targ:RequestDataArgumentExtended = arg
 
-    
-    targ.aiModel = arg.staticModel ? arg.staticModel : (model === 'model' ? db.aiModel : db.subModel)
+    targ.aiModel = selectRequestModel(model, arg.staticModel)
     targ.modelInfo = getModelInfo(targ.aiModel)
-    if(db.seperateModelsForAxModels && !arg.staticModel){
-        if(db.seperateModels[model]){
-            targ.aiModel = db.seperateModels[model]
-            targ.modelInfo = getModelInfo(targ.aiModel)
-        }
-    }
 
     if(arg.blockPlugins && targ.modelInfo.id.startsWith('pluginmodel:::')){
         return {

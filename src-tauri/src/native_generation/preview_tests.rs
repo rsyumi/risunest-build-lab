@@ -93,6 +93,7 @@ async fn each_wired_family_previews_the_typescript_prompt_and_body_and_stores_no
         "custom-gemini", "custom-cohere", "custom-mistral", "proxy-ooba-openai", "proxy-ooba-mistral",
         "anthropic-direct-image", "gemini-flash-image", "mistral-direct-image", "openai-compatible-reverse-proxy-image",
         "ollama-hosted-image", "ollama-cloud-image", "echo-image",
+        "tool-replay-chat", "tool-replay-responses", "tool-replay-gemini", "tool-replay-anthropic", "tool-replay-mistral",
     ]);
     let first = &cases[0]["result"];
     for case in cases {
@@ -160,6 +161,24 @@ async fn novellist_previews_the_buffered_ain_request() {
     assert_eq!(request["body"]["model"], "supertrin");
     assert!(request["body"]["text"].as_str().unwrap().ends_with("NaN"));
     assert_eq!(harness.stored().await, before);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn vertex_body_preview_redacts_the_stored_bearer() {
+    let (mut root, mut preset, character) = case_records("gemini-flash");
+    preset["aiModel"] = json!("gemini-2.5-flash-vertex");
+    root["google"]["projectId"] = json!("synthetic-preview");
+    root["vertexRegion"] = json!("global");
+    root["vertexAccessToken"] = json!("synthetic-preview-bearer");
+    root["vertexAccessTokenExpires"] = json!(4_102_444_800_000_i64);
+    let harness = setup(&root, &preset, &character);
+    let before = harness.stored().await;
+    let Ok(Preview::Body { body }) = commands::preview(harness.handle(), harness.request("body", None)).await
+        else { panic!("no Vertex body preview") };
+    assert!(!body.contains("synthetic-preview-bearer"));
+    let request: Value = serde_json::from_str(&body).unwrap();
+    assert!(request["headers"]["Authorization"] == "Bearer [redacted]");
+    assert!(harness.stored().await == before);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

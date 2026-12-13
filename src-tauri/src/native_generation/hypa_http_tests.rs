@@ -22,7 +22,7 @@ use ownership::{Buffer, Flight, Observed, Operation, SharedFailure};
 use super::memory_http::{self as product_http, Limits, Phase, ReplyEnvelope, ParsedUrl, ParseTask, PullResult};
 use super::memory_retrieval::{self as product_retrieval, CandidateCount, PolicyRetrieval};
 
-fn isolate_loopback_test(qualified: &str) -> bool {
+pub(super) fn isolate_loopback_test(qualified: &str) -> bool {
     const CHILD: &str = "RISUNEST_MEMORY_LOOPBACK_CHILD";
     let exact = qualified.split_once("::").expect("qualified test name").1;
     if std::env::var(CHILD).as_deref() == Ok(exact) { return false; }

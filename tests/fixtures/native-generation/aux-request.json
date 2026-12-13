@@ -2258,6 +2258,329 @@
         "type": "fail",
         "result": "Aborted"
       }
+    },
+    {
+      "id": "direct-static",
+      "mode": "memory",
+      "settings": {
+        "seperateModelsForAxModels": true,
+        "seperateParametersEnabled": true,
+        "seperateParameters": {
+          "memory": {
+            "temperature": 15,
+            "top_p": 0.75,
+            "presence_penalty": 5,
+            "frequency_penalty": 10
+          },
+          "emotion": {
+            "temperature": 25,
+            "top_p": 0.75,
+            "presence_penalty": 5,
+            "frequency_penalty": 10
+          },
+          "translate": {
+            "temperature": 35,
+            "top_p": 0.75,
+            "presence_penalty": 5,
+            "frequency_penalty": 10
+          },
+          "otherAx": {
+            "temperature": 45,
+            "top_p": 0.75,
+            "presence_penalty": 5,
+            "frequency_penalty": 10
+          },
+          "overrides": {}
+        },
+        "fallbackModels": {
+          "model": [],
+          "memory": [
+            "gpt4o"
+          ],
+          "emotion": [],
+          "translate": [],
+          "otherAx": []
+        },
+        "banCharacterset": [
+          "Hangul"
+        ]
+      },
+      "options": {
+        "bias": {},
+        "blockPlugins": true,
+        "staticModel": "gpt41-nano"
+      },
+      "messages": [
+        {
+          "role": "user",
+          "content": "Literal hello."
+        }
+      ],
+      "replies": [
+        {
+          "status": 200,
+          "body": {
+            "choices": [
+              {
+                "message": {
+                  "role": "assistant",
+                  "content": "안녕"
+                }
+              }
+            ]
+          }
+        }
+      ],
+      "direct": true,
+      "requests": [
+        {
+          "method": "POST",
+          "path": "/v1/chat/completions",
+          "body": {
+            "model": "gpt-4.1-nano",
+            "messages": [
+              {
+                "role": "user",
+                "content": "Literal hello."
+              }
+            ],
+            "max_tokens": 321,
+            "stream": false,
+            "temperature": 0.15,
+            "top_p": 0.75,
+            "frequency_penalty": 0.1,
+            "presence_penalty": 0.05
+          }
+        }
+      ],
+      "result": {
+        "type": "success",
+        "result": "안녕"
+      }
+    },
+    {
+      "id": "direct-separate",
+      "mode": "memory",
+      "settings": {
+        "seperateModelsForAxModels": true,
+        "seperateParametersEnabled": true,
+        "seperateParameters": {
+          "memory": {
+            "temperature": 15,
+            "top_p": 0.75,
+            "presence_penalty": 5,
+            "frequency_penalty": 10
+          },
+          "emotion": {
+            "temperature": 25,
+            "top_p": 0.75,
+            "presence_penalty": 5,
+            "frequency_penalty": 10
+          },
+          "translate": {
+            "temperature": 35,
+            "top_p": 0.75,
+            "presence_penalty": 5,
+            "frequency_penalty": 10
+          },
+          "otherAx": {
+            "temperature": 45,
+            "top_p": 0.75,
+            "presence_penalty": 5,
+            "frequency_penalty": 10
+          },
+          "overrides": {}
+        },
+        "fallbackModels": {
+          "model": [],
+          "memory": [
+            "gpt4o"
+          ],
+          "emotion": [],
+          "translate": [],
+          "otherAx": []
+        }
+      },
+      "options": {
+        "bias": {},
+        "blockPlugins": false,
+        "staticModel": "",
+        "expectedModel": "gpt4om"
+      },
+      "messages": [
+        {
+          "role": "user",
+          "content": "The tide rose."
+        }
+      ],
+      "replies": [
+        {
+          "status": 200,
+          "body": {
+            "choices": [
+              {
+                "message": {
+                  "role": "assistant",
+                  "content": "Accepted"
+                }
+              }
+            ]
+          }
+        }
+      ],
+      "direct": true,
+      "requests": [
+        {
+          "method": "POST",
+          "path": "/v1/chat/completions",
+          "body": {
+            "model": "gpt-4o-mini",
+            "messages": [
+              {
+                "role": "user",
+                "content": "The tide rose."
+              }
+            ],
+            "max_tokens": 321,
+            "stream": false,
+            "temperature": 0.15,
+            "top_p": 0.75,
+            "frequency_penalty": 0.1,
+            "presence_penalty": 0.05
+          }
+        }
+      ],
+      "result": {
+        "type": "success",
+        "result": "Accepted"
+      }
+    },
+    {
+      "id": "direct-failure",
+      "mode": "model",
+      "settings": {
+        "requestRetrys": 2
+      },
+      "options": {
+        "bias": {},
+        "blockPlugins": true,
+        "expectedModel": "gpt4o"
+      },
+      "messages": [
+        {
+          "role": "user",
+          "content": "The tide rose."
+        }
+      ],
+      "replies": [
+        {
+          "status": 400,
+          "body": {
+            "error": {
+              "message": "First model failed"
+            }
+          }
+        }
+      ],
+      "direct": true,
+      "requests": [
+        {
+          "method": "POST",
+          "path": "/v1/chat/completions",
+          "body": {
+            "model": "gpt-4o",
+            "messages": [
+              {
+                "role": "user",
+                "content": "The tide rose."
+              }
+            ],
+            "max_tokens": 321,
+            "stream": false,
+            "temperature": 0.8,
+            "top_p": 0.9,
+            "frequency_penalty": 0.2,
+            "presence_penalty": 0.3
+          }
+        }
+      ],
+      "result": {
+        "type": "fail",
+        "result": "Error: error in request:First model failed"
+      }
+    },
+    {
+      "id": "direct-blocked-configured",
+      "mode": "submodel",
+      "settings": {
+        "subModel": "pluginmodel:::synthetic-provider"
+      },
+      "options": {
+        "bias": {},
+        "blockPlugins": true,
+        "expectedModel": "pluginmodel:::synthetic-provider"
+      },
+      "messages": [
+        {
+          "role": "user",
+          "content": "The tide rose."
+        }
+      ],
+      "replies": [],
+      "direct": true,
+      "requests": [],
+      "result": {
+        "type": "fail",
+        "result": "Plugin calls are blocked by the caller."
+      }
+    },
+    {
+      "id": "direct-blocked-static",
+      "mode": "model",
+      "settings": {},
+      "options": {
+        "bias": {},
+        "blockPlugins": true,
+        "staticModel": "pluginmodel:::synthetic-provider"
+      },
+      "messages": [
+        {
+          "role": "user",
+          "content": "The tide rose."
+        }
+      ],
+      "replies": [],
+      "direct": true,
+      "requests": [],
+      "result": {
+        "type": "fail",
+        "result": "Plugin calls are blocked by the caller."
+      }
+    },
+    {
+      "id": "direct-allowed",
+      "mode": "model",
+      "settings": {},
+      "options": {
+        "bias": {},
+        "blockPlugins": false,
+        "staticModel": "pluginmodel:::synthetic-provider"
+      },
+      "messages": [
+        {
+          "role": "user",
+          "content": "The tide rose."
+        }
+      ],
+      "replies": [],
+      "direct": true,
+      "unsupported": "model",
+      "requests": [],
+      "result": {
+        "type": "success",
+        "result": "Plugin reply",
+        "model": "pluginmodel:::synthetic-provider"
+      }
     }
   ]
 }

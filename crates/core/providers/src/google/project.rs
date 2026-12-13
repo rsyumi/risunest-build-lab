@@ -1,5 +1,4 @@
-//! Stored database values for a Google AI Studio text request: a stock Gemini model, or the Custom API in the Gemini
-//! format.
+//! Stored settings for text requests to AI Studio, Vertex AI or the Gemini-compatible Custom API.
 
 use super::{request::RequestInputs, settings::Settings, BuildError};
 use crate::catalog::{self, Source};
@@ -18,13 +17,21 @@ pub const FIELDS: &[&str] = &[
     "seperateParametersByModel", "seperateParameters", "gptVisionQuality", "saveSignatures", "jsonSchemaEnabled",
     "antiServerOverloads", "simplifiedToolUse", "streamGeminiThoughts", "additionalParams", "applyAdditionalParamsToAll",
     "requestRetrys", "systemContentReplacement", "systemRoleReplacement", "outputImageModal",
+    "vertexRegion", "vertexClientEmail", "vertexPrivateKey",
     "customAPIFormat", "customProxyRequestModel", "reverseProxyOobaMode", "proxyKey", "forceReplaceUrl",
 ];
+
+/// Only a stock Vertex model can request a service-account token.
+pub struct VertexCredentials {
+    pub client_email: Text,
+    pub private_key: Text,
+}
 
 pub struct Projected {
     pub descriptor: ModelDescriptor,
     pub attempts: AttemptRule,
     pub settings: Settings,
+    pub vertex: Option<VertexCredentials>,
     /// `getGenerationModelString()`: the model ID, or `custom-` and the requested model for the Custom API.
     pub label: Text,
     /// `arg.key` and `arg.customURL` of the Custom API.
@@ -56,7 +63,7 @@ impl Projected {
         }
     }
 
-    /// The key the request URL carries: `arg.key || db.google.accessToken`.
+    /// The key the request URL carries. Vertex uses a bearer instead.
     pub fn wire_key(&self) -> &Text {
         self.key.as_ref().filter(|key| key.len_units() != 0).unwrap_or(&self.settings.access_token)
     }
@@ -77,10 +84,6 @@ pub fn project(source: &dyn Source, budget: &Budget) -> Result<Projected, BuildE
     let anti_server_overloads = reader.flag("antiServerOverloads");
     let empty = || Text::from_str("", budget);
     let google = reader.get("google");
-    let mut access_token = match stored::text(stored::named(google, "accessToken"), budget)? {
-        Some(token) => token,
-        None => empty()?,
-    };
     let mut descriptor = catalog::describe(&model, source, budget)?;
     // `requestChatDataMain` takes the Custom API's format, model, URL and key from the stored settings.
     let (key, custom_url, label) = if reverse {
@@ -98,7 +101,6 @@ pub fn project(source: &dyn Source, budget: &Budget) -> Result<Projected, BuildE
     } else if custom {
         if descriptor.format != LlmFormat::GoogleCloud { return Err(BuildError::Unsupported("model")); }
         let target = reader.target(&model)?;
-        access_token = empty()?;
         (target.key, target.custom_url, model.copy(budget)?)
     } else { (None, None, model.copy(budget)?) };
     // Custom flags can ask for image or audio output, which the native reply does not read.
@@ -109,14 +111,27 @@ pub fn project(source: &dyn Source, budget: &Budget) -> Result<Projected, BuildE
     let additional_params = if reverse || custom {
         reader.additional_parameters(&model)?
     } else {
-        // Direct AI Studio always uses the fixed Gemini URL. Additional parameters can replace the body or set headers.
+        // Additional parameters can replace the body or set headers on a direct request.
         if reader.flag("applyAdditionalParamsToAll")
             && reader.pair_list("additionalParams")?.iter().any(|(key, value)| key.len_units() != 0 && value.len_units() != 0) {
             return Err(BuildError::Unsupported("additionalParams"));
         }
         Vec::new()
     };
+    let (access_token, project_id, vertex_region, vertex) = if descriptor.format == LlmFormat::VertexAIGemini {
+        let project_id = stored::text(stored::named(google, "projectId"), budget)?.unwrap_or(empty()?);
+        let region = reader.optional_text("vertexRegion")?.unwrap_or(js::text("global", budget)?);
+        let credentials = VertexCredentials {
+            client_email: reader.text("vertexClientEmail")?,
+            private_key: reader.text("vertexPrivateKey")?,
+        };
+        (empty()?, project_id, region, Some(credentials))
+    } else {
+        let key = if custom { empty()? } else { stored::text(stored::named(google, "accessToken"), budget)?.unwrap_or(empty()?) };
+        (key, empty()?, empty()?, None)
+    };
     Ok(Projected {
+        vertex,
         descriptor,
         attempts: AttemptRule {
             request_retrys: reader.number("requestRetrys", DEFAULT_REQUEST_RETRYS)?,
@@ -124,8 +139,8 @@ pub fn project(source: &dyn Source, budget: &Budget) -> Result<Projected, BuildE
         },
         settings: Settings {
             access_token,
-            project_id: empty()?,
-            vertex_region: empty()?,
+            project_id,
+            vertex_region,
             vision_high: reader.text("gptVisionQuality")?.equals_ascii(b"high"),
             save_signatures: reader.flag("saveSignatures"),
             json_schema_enabled: false,

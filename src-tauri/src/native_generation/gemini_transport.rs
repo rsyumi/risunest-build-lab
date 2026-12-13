@@ -18,6 +18,9 @@ use risunest_providers::{
     },
 };
 
+#[path = "gemini_vertex.rs"]
+mod vertex;
+
 pub(super) struct GeminiConfig {
     projected: Projected,
     streaming: bool,
@@ -29,6 +32,8 @@ pub(super) struct GeminiConfig {
     mode: &'static str,
     #[cfg(test)]
     origin: Option<String>,
+    #[cfg(test)]
+    test_time_ms: Option<i64>,
 }
 
 // TS stringifies the same body again for the retry, so a send with interceptors keeps the body from before them.
@@ -37,7 +42,7 @@ enum Retry { Prepared(reqwest::Request), Built(HttpRequestSpec, Charge) }
 impl GeminiConfig {
     pub(super) fn new(projected: Projected, streaming: bool) -> Self {
         Self { projected, streaming, tool_records: ToolRecords::default(), offered: Vec::new(), retry_request: None, mode: "model",
-            #[cfg(test)] origin: None }
+            #[cfg(test)] origin: None, #[cfg(test)] test_time_ms: None }
     }
 
     pub(super) fn with_mode(mut self, mode: &'static str) -> Self { self.mode = mode; self }
@@ -58,6 +63,7 @@ impl GeminiConfig {
 
     pub(super) fn attempt_rule(&self) -> AttemptRule { self.projected.attempts }
     pub(super) fn is_streaming(&self) -> bool { self.streaming }
+    pub(super) fn is_vertex(&self) -> bool { self.projected.vertex.is_some() }
     pub(super) fn has_retry_request(&self) -> bool { self.retry_request.is_some() }
     pub(super) fn model_label(&self) -> String {
         let label = &self.projected.label;
@@ -72,7 +78,28 @@ impl GeminiConfig {
         self.origin = Some(url.origin().ascii_serialization());
     }
 
+    #[cfg(test)]
+    fn test_target(&self, mut spec: HttpRequestSpec) -> HttpRequestSpec {
+        let Some(origin) = &self.origin else {
+            assert!(!self.is_vertex(), "Vertex tests must own the HTTP fixture");
+            return spec;
+        };
+        let sent = reqwest::Url::parse(&spec.url).expect("request URL");
+        if self.is_vertex() || sent.host_str() == Some("generativelanguage.googleapis.com") {
+            spec.headers.push(("Host".to_owned(), sent.host_str().expect("Google host").to_owned()));
+        }
+        let path = spec.url.strip_prefix(&sent.origin().ascii_serialization()).expect("request origin");
+        spec.url = format!("{origin}{path}");
+        spec
+    }
+
+    // Previews and auxiliary validation do not mint or expose a bearer token.
     pub(super) fn build(&self, messages: Vec<PromptMessage>, budget: &Budget) -> Result<BuiltRequest, BuildError> {
+        let placeholder = self.is_vertex().then(|| Text::from_str("[redacted]", budget)).transpose()?;
+        self.build_with_bearer(messages, placeholder.as_ref(), budget)
+    }
+
+    fn build_with_bearer(&self, messages: Vec<PromptMessage>, bearer: Option<&Text>, budget: &Budget) -> Result<BuiltRequest, BuildError> {
         let projected = &self.projected;
         let messages = reformat(messages, &projected.descriptor.flags, &projected.system_replacement(), budget)?;
         let mut tools = Vec::new();
@@ -85,17 +112,10 @@ impl GeminiConfig {
             schema: None, stream: self.streaming, mode: Text::from_str(self.mode, budget)?,
         };
         let records = &self.tool_records;
-        let built = build_request(&call, &projected.inputs(), &mut |marker| records.decode(marker, budget), budget)?;
+        let mut inputs = projected.inputs();
+        inputs.bearer = bearer;
+        let built = build_request(&call, &inputs, &mut |marker| records.decode(marker, budget), budget)?;
         if (built.spec.response == ResponseKind::Sse) != self.streaming { return Err(BuildError::Unsupported("useStreaming")); }
-        #[cfg(test)]
-        let built = if let Some(origin) = self.origin.as_ref().filter(|_| built.fetch_error.is_none()) {
-            // The request keeps its path and query on the loopback, a Custom API URL's included.
-            let mut built = built;
-            let sent = reqwest::Url::parse(&built.spec.url).expect("request URL").origin().ascii_serialization();
-            let path = built.spec.url.strip_prefix(&sent).expect("request origin").to_owned();
-            built.spec.url = format!("{origin}{path}");
-            built
-        } else { built };
         Ok(built)
     }
 
@@ -120,7 +140,7 @@ fn provider_error(error: BuildError, stage: Stage, status: Option<u16>, secrets:
 }
 
 /// TS calls the interceptors with `meta_gemini` for each reply item whose `usageMetadata` is truthy.
-async fn observe_meta(meta: Vec<Meta>, context: &TransportContext) -> Result<(), Failure> {
+async fn observe_meta(meta: Vec<Meta>, context: &TransportContext, secrets: &DiagnosticSecrets) -> Result<(), Failure> {
     if context.interceptors.is_none() { return Ok(()); }
     let budget = &context.budget;
     let at = |error| transport::at(Stage::BufferedJson, error);
@@ -130,7 +150,7 @@ async fn observe_meta(meta: Vec<Meta>, context: &TransportContext) -> Result<(),
             // An undefined property does not cross the plugin JSON boundary.
             if !matches!(field, Value::Undefined) { value.define(Text::from_str(name, budget).map_err(at)?, field, budget).map_err(at)?; }
         }
-        http::observe("meta_gemini", value, Stage::BufferedJson, context).await?;
+        http::observe("meta_gemini", transport::redact_output(value, secrets, budget)?, Stage::BufferedJson, context).await?;
     }
     Ok(())
 }
@@ -166,7 +186,7 @@ async fn stream(opened: OpenResponse, stream_thoughts: bool, secrets: &Diagnosti
             Ok(None) => {
                 if context.interceptors.is_some() {
                     let value = session.last_value(budget).map_err(|error| transport::at(Stage::StreamJson, error))?;
-                    http::observe("meta_gemini_stream", value, Stage::StreamJson, context).await?;
+                    http::observe("meta_gemini_stream", transport::redact_output(value, secrets, budget)?, Stage::StreamJson, context).await?;
                 }
                 return publish(&session, true, secrets, delivery, limits, budget).await;
             }
@@ -190,9 +210,13 @@ async fn stream(opened: OpenResponse, stream_thoughts: bool, secrets: &Diagnosti
 async fn execute(messages: Vec<PromptMessage>, config: &mut GeminiConfig, limits: TransportLimits, context: &TransportContext,
     delivery: &mut Delivery<'_>, overloaded: &mut bool, allow_retry: &mut bool) -> Result<(), Failure> {
     let budget = &context.budget;
-    let key = config.projected.wire_key().as_unicode();
+    let bearer = match &config.projected.vertex {
+        Some(credentials) => Some(config.bearer(credentials, limits, context, allow_retry).await?),
+        None => None,
+    };
+    let key = bearer.as_ref().unwrap_or_else(|| config.projected.wire_key()).as_unicode();
     let secrets = DiagnosticSecrets::for_credential(key, budget)?;
-    let anti_server_overloads = config.projected.settings.anti_server_overloads;
+    let anti_server_overloads = !config.is_vertex() && config.projected.settings.anti_server_overloads;
     let (wire, charge, retry_wire) = match config.retry_request.take() {
         Some((Retry::Prepared(wire), charge)) => {
             let retry_wire = anti_server_overloads.then(|| Retry::Prepared(wire.try_clone().expect("reusable Gemini JSON body")));
@@ -203,7 +227,8 @@ async fn execute(messages: Vec<PromptMessage>, config: &mut GeminiConfig, limits
             let (mut spec, fetch_error) = match kept {
                 Some((Retry::Built(spec, _), _)) => (spec, None),
                 _ => {
-                    let built = config.build(messages, budget).map_err(|error| provider_error(error, Stage::Request, None, &secrets, budget))?;
+                    let built = config.build_with_bearer(messages, bearer.as_ref(), budget)
+                        .map_err(|error| provider_error(error, Stage::Request, None, &secrets, budget))?;
                     (built.spec, built.fetch_error)
                 }
             };
@@ -214,30 +239,34 @@ async fn execute(messages: Vec<PromptMessage>, config: &mut GeminiConfig, limits
             let label = if config.streaming { "gemini_base_stream" } else { "gemini_base" };
             http::intercept(&mut spec, label, http::BodyForm::Text, context).await?;
             http::fetch_refusal(fetch_error)?;
+            #[cfg(test)]
+            let spec = config.test_target(spec);
             let (wire, charge) = http::prepare_request(spec, limits, budget)?;
             let retry_wire = built.or_else(|| anti_server_overloads.then(|| Retry::Prepared(wire.try_clone().expect("reusable Gemini JSON body"))));
             (wire, charge, retry_wire)
         }
     };
-    let opened = http::exchange_prepared(wire, limits, context, "native-generation-gemini", Some(http::DEFAULT_STREAM_IDLE)).await?;
+    let source = if config.is_vertex() { http::VERTEX_SOURCE } else { "native-generation-gemini" };
+    let opened = http::exchange_prepared(wire, limits, context, source, Some(http::DEFAULT_STREAM_IDLE)).await?;
     let status = opened.status;
-    let output_secrets = DiagnosticSecrets::for_output_credential(key.unwrap_or(""), budget)?;
+    let studio_secrets = (!config.is_vertex()).then(|| DiagnosticSecrets::for_output_credential(key.unwrap_or(""), budget)).transpose()?;
+    let output_secrets = studio_secrets.as_ref().unwrap_or(&secrets);
     if config.streaming && status == 200 {
         drop(retry_wire);
         drop(charge);
-        return stream(opened, config.projected.settings.stream_gemini_thoughts, &output_secrets, limits, context, delivery).await;
+        return stream(opened, config.projected.settings.stream_gemini_thoughts, output_secrets, limits, context, delivery).await;
     }
-    let reply = ReplyContext { vertex: false, aborted: context.cancel.is_cancelled(),
+    let reply = ReplyContext { vertex: config.is_vertex(), aborted: context.cancel.is_cancelled(),
         anti_server_overloads: config.projected.settings.anti_server_overloads, save_signatures: false };
     let body = http::read_body_text(opened, limits, context).await?;
     // A reply that fails after its items are read still reports their usage to the interceptors first.
     let mut read_meta = Vec::new();
     let (stage, result) = if config.streaming { (Stage::Body, read_stream_start_text(status, body, &reply, budget)) }
         else { (Stage::BufferedJson, read_buffered_reporting(status, body, &reply, budget, &mut read_meta)) };
-    observe_meta(read_meta, context).await?;
+    observe_meta(read_meta, context, output_secrets).await?;
     match result.map_err(|error| provider_error(error, stage, Some(status), &secrets, budget))? {
         Buffered::Success { text, meta } => {
-            observe_meta(meta, context).await?;
+            observe_meta(meta, context, output_secrets).await?;
             delivery.publish_buffered(Value::Text(output_secrets.output(text, budget)?), limits).await
         }
         Buffered::Fail { text, server_error, failure } => {

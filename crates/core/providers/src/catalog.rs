@@ -35,7 +35,7 @@ pub trait Source {
 /// `LLMProvider` (`src/ts/model/types.ts`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
-pub(crate) enum Provider { OpenAI = 0, Anthropic = 1, GoogleCloud = 2, AsIs = 4, Mistral = 5, Cohere = 7, Aws = 11, DeepSeek = 12, DeepInfra = 13, NanoGPT = 15, Ollama = 16,
+pub(crate) enum Provider { OpenAI = 0, Anthropic = 1, GoogleCloud = 2, VertexAI = 3, AsIs = 4, Mistral = 5, Cohere = 7, Aws = 11, DeepSeek = 12, DeepInfra = 13, NanoGPT = 15, Ollama = 16,
     NovelList = 6, NovelAI = 8, Horde = 10, Echo = 14 }
 
 /// One `LLMModels` entry with the fields [`ModelDescriptor`] does not carry.
@@ -158,11 +158,17 @@ fn direct_responses_entry(id: &str) -> Option<&'static Entry> {
     openai::CHAT.iter().find(|entry| entry.id == base)
 }
 
+fn direct_vertex_entry(id: &str) -> Option<&'static Entry> {
+    let base = id.strip_suffix("-vertex")?;
+    google::ENTRIES.iter().find(|entry| entry.id == base)
+}
+
 pub(crate) fn entry(id: &Text) -> Option<&'static Entry> {
     ENTRIES.iter().chain(anthropic::ENTRIES).chain(deepseek::ENTRIES).chain(deepinfra::ENTRIES).chain(google::ENTRIES)
         .chain(openai::CHAT).chain(mistral::ENTRIES).chain(text_template::ENTRIES).chain(novelai::ENTRIES).chain(novellist::ENTRIES)
         .chain(openai::LEGACY_INSTRUCT).chain(echo::ENTRIES).chain(cohere::ENTRIES).find(|entry| id.equals_ascii(entry.id.as_bytes()))
         .or_else(|| id.as_unicode().and_then(direct_responses_entry))
+        .or_else(|| id.as_unicode().and_then(direct_vertex_entry))
 }
 
 /// Whether the static catalog entry uses the direct OpenAI Chat Completions API.
@@ -189,8 +195,10 @@ pub fn is_bedrock_claude(id: &str) -> bool {
         && entry.format == LlmFormat::AWSBedrockClaude)
 }
 
-/// Stock Google AI Studio Gemini models that answer with text only.
-pub fn is_direct_gemini(id: &str) -> bool { google::ENTRIES.iter().any(|entry| entry.id == id) }
+/// Stock Google AI Studio text models and their Vertex AI twins.
+pub fn is_direct_gemini(id: &str) -> bool {
+    google::ENTRIES.iter().any(|entry| entry.id == id) || direct_vertex_entry(id).is_some()
+}
 
 /// Stock models of the Mistral API.
 pub fn is_direct_mistral(id: &str) -> bool { mistral::ENTRIES.iter().any(|entry| entry.id == id) }
@@ -238,6 +246,13 @@ fn flags(items: Option<&Value>) -> Vec<LlmFlag> {
     }).collect()
 }
 
+// The generated model IDs keep the base entry's internal ID, short name and sampling parameters.
+fn model_format(model_id: &Text, entry: &Entry) -> LlmFormat {
+    if model_id.as_unicode().is_some_and(is_direct_openai_responses) { LlmFormat::OpenAIResponseAPI }
+    else if model_id.as_unicode().and_then(direct_vertex_entry).is_some() { LlmFormat::VertexAIGemini }
+    else { entry.format }
+}
+
 /// `getModelInfo(id)`: the catalog entry, with `db.customFlags` as its flags when `db.enableCustomFlags` is set. A
 /// stored flag that is not one of the `LLMFlags` numbers matches no flag, as `flags.includes` finds none for it.
 pub fn describe(model_id: &Text, source: &dyn Source, budget: &Budget) -> Result<ModelDescriptor, BuildError> {
@@ -265,18 +280,18 @@ pub fn describe(model_id: &Text, source: &dyn Source, budget: &Budget) -> Result
         });
     }
     let entry = entry(model_id).ok_or(BuildError::Unsupported("model"))?;
-    let responses = model_id.as_unicode().is_some_and(is_direct_openai_responses);
+    let format = model_format(model_id, entry);
     let flags = if stored::truthy(source.get("enableCustomFlags")) {
         flags(source.get("customFlags"))
     } else {
         let mut flags = entry.flags.to_vec();
-        if responses { flags.push(LlmFlag::HasPrefill); }
+        if format == LlmFormat::OpenAIResponseAPI { flags.push(LlmFlag::HasPrefill); }
         flags
     };
     Ok(ModelDescriptor {
         id: model_id.copy(budget)?,
         internal_id: Some(Text::from_str(entry.internal_id.unwrap_or(entry.id), budget)?),
-        format: if responses { LlmFormat::OpenAIResponseAPI } else { entry.format },
+        format,
         flags,
         parameters: entry.parameters.iter().map(|name| Text::from_str(name, budget)).collect::<Result<_, _>>()?,
         endpoint: match entry.provider {
@@ -316,14 +331,14 @@ pub fn model_record(model_id: &Text, source: &dyn Source, budget: &Budget) -> Re
         return Ok(record);
     }
     let entry = entry(model_id).ok_or(BuildError::Unsupported("model"))?;
-    let responses = model_id.as_unicode().is_some_and(is_direct_openai_responses);
-    let format = if responses {
-        Value::Number(LlmFormat::OpenAIResponseAPI as u8 as f64)
-    } else if model_id.equals_ascii(b"reverse_proxy") {
+    let api = model_format(model_id, entry);
+    let responses = api == LlmFormat::OpenAIResponseAPI;
+    let vertex = api == LlmFormat::VertexAIGemini;
+    let format = if model_id.equals_ascii(b"reverse_proxy") {
         let reader = stored::Reader { source, budget };
         Value::Number(reader.number("customAPIFormat", entry.format as u8 as f64)?)
     } else {
-        Value::Number(entry.format as u8 as f64)
+        Value::Number(api as u8 as f64)
     };
     let flags = if stored::truthy(source.get("enableCustomFlags")) {
         match source.get("customFlags") {
@@ -336,18 +351,22 @@ pub fn model_record(model_id: &Text, source: &dyn Source, budget: &Budget) -> Re
         if responses { flags.push(Value::Number(LlmFlag::HasPrefill as u8 as f64))?; }
         Value::Array(flags)
     };
-    let responses_name;
+    let twin_name;
     let name = if responses {
-        responses_name = format!("{} (Response API)", entry.name);
-        responses_name.as_str()
+        twin_name = format!("{} (Response API)", entry.name);
+        twin_name.as_str()
+    } else if vertex {
+        twin_name = format!("{} Vertex", entry.name);
+        twin_name.as_str()
     } else { entry.name };
+    let provider = if vertex { Provider::VertexAI } else { entry.provider };
     let mut record = Value::Object(OwnedVec::new(budget)?);
     for (key, value) in [
         ("id", Value::Text(model_id.copy(budget)?)),
         ("name", text(name)?),
         ("shortName", text(entry.short_name.unwrap_or(entry.name))?),
         ("internalID", text(entry.internal_id.unwrap_or(entry.id))?),
-        ("provider", Value::Number(entry.provider as u8 as f64)),
+        ("provider", Value::Number(provider as u8 as f64)),
         ("format", format),
         ("flags", flags),
         ("tokenizer", Value::Number(f64::from(entry.tokenizer))),

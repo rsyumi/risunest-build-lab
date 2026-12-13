@@ -3,7 +3,7 @@
 //! the plugin hooks arrive as resolved inputs.
 
 use super::settings::Settings;
-use crate::common::built::{url_text, wire_headers, wire_spec, BuiltRequest};
+use crate::common::built::{url_text, wire_headers, wire_spec, BuiltRequest, FetchError};
 use crate::common::js::{self, J};
 use crate::common::params;
 use crate::common::schema::simplify_schema;
@@ -25,8 +25,8 @@ pub struct RequestInputs<'a> {
     pub max_tokens: f64,
     /// `arg.imageResponse`.
     pub image_response: bool,
-    /// The access token of a `VertexAIGemini` request: the cached `db.vertexAccessToken`, or the token
-    /// [`super::token::read_token`] returned. The owner resolves it with [`super::token::plan`] before building, so a
+    /// The access token of a `VertexAIGemini` request, from the in-memory cache or a token exchange
+    /// through [`super::token::read_token`]. The owner resolves it with [`super::token::plan`] before building, so a
     /// failure to mint comes before any of the errors this builder can raise.
     pub bearer: Option<&'a Text>,
     pub sampling: &'a SamplingSettings,
@@ -381,6 +381,7 @@ pub fn build_request(
     let api_key = match inputs.key.filter(|key| key.len_units() != 0) { Some(key) => key, None => &settings.access_token };
     let endpoint_name = if stream { "streamGenerateContent" } else { "generateContent" };
     let (id, key) = (url_text(internal_id), url_text(api_key));
+    let mut invalid_region = false;
     let url: String = if let Some(custom) = inputs.custom_url.filter(|url| url.len_units() != 0) {
         // `new URL(`models/${id}:${endpoint}`, baseURL)` throws when the base or the joined URL is invalid.
         let invalid = || -> Result<BuildError, Error> { Ok(BuildError::Thrown(js::text("Invalid URL", budget)?)) };
@@ -396,6 +397,8 @@ pub fn build_request(
     } else if vertex {
         let endpoint = if stream { "streamGenerateContent?alt=sse" } else { "generateContent" };
         let region = if vertex_global_only(internal_id) { "global".to_owned() } else { url_text(&settings.vertex_region) };
+        // The region is part of the host. A stored URL delimiter must never redirect the bearer.
+        invalid_region = !region.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'-');
         let project = url_text(&settings.project_id);
         if region == "global" {
             format!("https://aiplatform.googleapis.com/v1/projects/{project}/locations/{region}/publishers/google/models/{id}:{endpoint}")
@@ -415,5 +418,6 @@ pub fn build_request(
     let bytes = wire::stringify(&body, budget)?.ok_or(BuildError::Unsupported("undefined-body"))?;
     let kind = if stream { ResponseKind::Sse } else { ResponseKind::Buffered };
     let (spec, fetch_error) = wire_spec(&url, wire_headers(&headers, ResponseKind::Sse)?, bytes, kind, budget)?;
+    let fetch_error = if invalid_region { Some(FetchError::InvalidUrl) } else { fetch_error };
     Ok(BuiltRequest { spec, raw_url: url, fetch_error, body, headers })
 }

@@ -2306,6 +2306,59 @@ describe('ordinary native Send', () => {
             else expect(headers.get('authorization')).toBe('Bearer ')
         }, 30_000)
 
+    it('keeps native Vertex fallback tokens in memory for the current service account only', async () => {
+        const h = await fixture({ messageCount: 2 })
+        const { requestChatDataMain } = await import('./request/request')
+        const { getRequestLog } = await import('../globalApi.svelte')
+        const expires = Date.now() + 7_200_000
+        Object.assign(h.database, {
+            google: { projectId: 'synthetic-project', accessToken: 'unused-google' }, vertexRegion: 'us-central1',
+            vertexClientEmail: 'one@synthetic.iam.gserviceaccount.com',
+            vertexPrivateKey: readFileSync('tests/fixtures/rust-core/providers/google/synthetic-vertex-key.pem', 'utf8'),
+            vertexAccessToken: 'unused-stored', vertexAccessTokenExpires: expires,
+        })
+        const request = (previewBody = false) => requestChatDataMain({
+            staticModel: 'gemini-2.5-flash-vertex', formated: [{ role: 'user', content: 'Synthetic' }], bias: {}, previewBody,
+        }, 'model')
+        let issued = 0
+        vi.spyOn(globalThis, 'fetch').mockImplementation(async (url, init) => {
+            expect(String(url)).toBe('https://oauth2.googleapis.com/token')
+            expect(init?.redirect).toBe('error')
+            return Response.json({ access_token: 'synthetic-mint-' + ++issued })
+        })
+        const wire: string[] = []
+        vi.mocked(tauriFetch).mockImplementation(async (url, init) => {
+            expect(new URL(String(url)).origin).toBe('https://us-central1-aiplatform.googleapis.com')
+            wire.push(new Headers(init?.headers).get('authorization'))
+            return Response.json({ candidates: [{ content: { role: 'model', parts: [{ text: 'Synthetic reply' }] }, finishReason: 'STOP' }] })
+        })
+
+        expect(JSON.parse(String((await request(true)).result)).headers.Authorization).toBe('Bearer [redacted]')
+        expect(issued).toBe(0)
+        await Promise.all([request(), request()])
+        expect(wire, 'fresh service account').toEqual(['Bearer synthetic-mint-1', 'Bearer synthetic-mint-1'])
+        h.database.vertexClientEmail = 'two@synthetic.iam.gserviceaccount.com'
+        await request()
+        h.database.google.projectId = 'different-project'
+        await request()
+        const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 3_600_000)
+        await request()
+        clock.mockRestore()
+        h.database.vertexPrivateKey = 'invalid replacement'
+        await expect(request()).rejects.toThrow('Invalid Vertex private key')
+        h.database.vertexRegion = 'synthetic.invalid/'
+        await expect(request()).resolves.toMatchObject({ type: 'fail', result: 'Invalid Vertex AI region.' })
+        expect(wire).toEqual([1, 1, 2, 3, 4].map(n => 'Bearer synthetic-mint-' + n))
+        expect(h.database.vertexAccessToken).toBe('unused-stored')
+        expect(h.database.vertexAccessTokenExpires).toBe(expires)
+        expect(getRequestLog().includes('synthetic-mint-')).toBe(false)
+
+        const { updateNativeOllamaGeneration } = await import('../storage/deviceSettings')
+        updateNativeOllamaGeneration(false)
+        h.database.vertexRegion = 'global'
+        expect(JSON.parse(String((await request(true)).result)).headers.Authorization).toBe('Bearer unused-stored')
+    }, 30_000)
+
     it('uses only the custom endpoint and its key for native opt-in fallback formats', async () => {
         const h = await fixture({ messageCount: 2 })
         const { requestChatDataMain } = await import('./request/request')
@@ -2325,7 +2378,12 @@ describe('ordinary native Send', () => {
             const encoded = String(preview.result)
             expect(encoded).not.toContain('unused-')
             const data = JSON.parse(encoded)
-            if (format === LLMFormat.VertexAIGemini) expect(data.url).toBe(url + '/models/synthetic:generateContent?key=own-key')
+            if (format === LLMFormat.VertexAIGemini) {
+                expect(data.url).toBe(url + '/models/synthetic:generateContent?key=own-key')
+                const blank = JSON.parse(String((await request(format, '')).result))
+                expect(blank.url).toBe(url + '/models/synthetic:generateContent?key=')
+                expect(blank.headers.Authorization, 'empty Vertex model key').toBe('Bearer ')
+            }
             else expect(data.url).toBe(url)
             if (format === LLMFormat.OobaLegacy) expect(data.headers['X-API-KEY']).toBe('own-key')
             else expect(data.headers.Authorization).toBe('Bearer own-key')
@@ -2406,7 +2464,9 @@ describe('ordinary native Send', () => {
         { model: 'gemini-2.5-pro', continuing: true, expected: 'unavailable' },
         { model: 'gemini-flash-latest', continuing: true, expected: 'unavailable' },
         { model: 'gemini-flash-lite-latest', continuing: false, remoteCount: true, expected: 'native' },
-        { model: 'gemini-flash-latest-vertex', continuing: false, expected: 'unavailable' },
+        { model: 'gemini-flash-latest-vertex', continuing: false, remoteCount: true, expected: 'native' },
+        { model: 'gemini-flash-latest-vertex', continuing: true, expected: 'unavailable' },
+        { model: 'gemini-unregistered-flash-vertex', continuing: false, expected: 'unavailable' },
         { model: 'gemini-unregistered-flash', continuing: false, expected: 'unavailable' },
         { model: 'gemini-2.5-flash-image', continuing: false, expected: 'unavailable' },
         { model: 'instructgpt35', continuing: true, expected: 'unavailable' },
@@ -2436,7 +2496,7 @@ describe('ordinary native Send', () => {
         expect(h.reserveRequests).toEqual([])
     })
 
-    it('routes exactly the Google models of the native Gemini catalog', async () => {
+    it.each(['', '-vertex'])('routes exactly the Google models of the native Gemini catalog with suffix "%s"', async (suffix) => {
         const catalog = JSON.parse(readFileSync('tests/fixtures/rust-core/providers/google/catalog.expected.json', 'utf8'))
         const native = new Set(catalog.cases[0].result.entries.map((entry: { record: { id: string } }) => entry.record.id))
         const h = await fixture({ messageCount: 2 })
@@ -2446,11 +2506,12 @@ describe('ordinary native Send', () => {
         const chat = h.current.selected().chats[0]
         const routes: [string, string][] = []
         for (const model of GoogleModels) {
-            chat.promptPresetId = await h.current.database.addPresetFrom(selectedPreset.id, preset => { preset.aiModel = model.id })
-            routes.push([model.id, await getNativeOllamaSendRoute({ nativeIntent: 'ordinary' }, chat)])
+            const id = model.id + suffix
+            chat.promptPresetId = await h.current.database.addPresetFrom(selectedPreset.id, preset => { preset.aiModel = id })
+            routes.push([id, await getNativeOllamaSendRoute({ nativeIntent: 'ordinary' }, chat)])
         }
         expect(native.size).toBeGreaterThan(0)
-        expect(routes).toEqual(GoogleModels.map(model => [model.id, native.has(model.id) ? 'native' : 'unavailable']))
+        expect(routes).toEqual(GoogleModels.map(model => [model.id + suffix, native.has(model.id) ? 'native' : 'unavailable']))
         expect(h.reserveRequests).toEqual([])
     }, 30_000)
 

@@ -10,7 +10,8 @@ import { getPersistentDataStore } from '../../storage/persistentDataStoreFactory
 import { MCPs } from '../mcp/mcp'
 import { getModuleMcps } from '../modules'
 import { captureNativeHost } from '../nativeHostCapture'
-import type { requestChatData, requestDataResponse } from './request'
+import { selectRequestModel, type requestChatData, type requestDataResponse } from './request'
+import type { OpenAIChat } from '../index.svelte'
 import type { ModelModeExtended } from './shared'
 
 type Buffered = Extract<requestDataResponse, { type: 'success' | 'fail' }>
@@ -19,14 +20,36 @@ type Reply = { unsupported: string } | (Buffered & { thrown?: true })
 // A raw command string cannot carry isolated UTF-16 surrogates.
 const isolatedSurrogate = /[\uD800-\uDFFF]/u
 
-/** Only a pre-dispatch refusal lets the caller try the TypeScript request loop. */
+// API v3 accepts arbitrary guest values. Keep messages outside the native text contract on the original path.
+function directMessage(message: OpenAIChat): boolean {
+    if (!message || !['system', 'user', 'assistant', 'function'].includes(message.role)
+        || typeof message.content !== 'string') return false
+    return Object.entries(message).every(([key, value]) => {
+        switch (key) {
+            case 'role': case 'content': return true
+            case 'memo': case 'name': return value == null || typeof value === 'string'
+            case 'cachePoint': case 'removable': return value == null || typeof value === 'boolean'
+            case 'multimodals': return value == null || (Array.isArray(value) && !value.length)
+            case 'attr': case 'thoughts': return value == null || (Array.isArray(value) && value.every(item => typeof item === 'string'))
+            default: return false
+        }
+    })
+}
+
+/** Only a pre-dispatch refusal lets the caller try the TypeScript request. */
 export async function requestNativeAux(
     arg: Parameters<typeof requestChatData>[0], mode: ModelModeExtended, signal: AbortSignal | null,
+    caller?: 'plugin',
 ): Promise<Buffered | undefined> {
     if (!isTauri || !getNativeOllamaGeneration()) return
+    const direct = caller === 'plugin'
     if (arg.escape || arg.biasString?.length || arg.pluginDispatch || arg.previewBody || arg.continue
         || arg.imageResponse || arg.useEmotion || arg.rememberToolUsage || arg.extractJson != null
-        || arg.PresensePenalty != null || arg.frequencyPenalty != null || arg.staticModel) return
+        || arg.PresensePenalty != null || arg.frequencyPenalty != null || (!direct && arg.staticModel)) return
+    if (direct && (!['model', 'submodel', 'memory', 'emotion', 'translate', 'otherAx'].includes(mode)
+        || !Array.isArray(arg.formated) || !arg.formated.every(directMessage))) return
+    const selected = direct ? selectRequestModel(mode, arg.staticModel) : undefined
+    if (direct && (typeof selected !== 'string' || !selected || isolatedSurrogate.test(selected))) return
     if (arg.formated.some(message => message.multimodals?.length || isolatedSurrogate.test(message.content)
         || isolatedSurrogate.test(message.name ?? '') || isolatedSurrogate.test(message.memo ?? '')
         || message.attr?.some(value => isolatedSurrogate.test(value))
@@ -54,20 +77,23 @@ export async function requestNativeAux(
         const characterId = getCurrentCharacter()?.chaId
         if (arg.currentChar && (!characterId || arg.currentChar.chaId !== characterId)) return
         const { maxTokens, temperature, bias, noMultiGen, blockPlugins, useStreaming, forceStreaming } = arg
-        const liveBans = getDatabase().banCharacterset
+        const liveBans = direct ? undefined : getDatabase().banCharacterset
         const banCharacterset = Array.isArray(liveBans) ? [...liveBans] : []
-        // A script match can retry indefinitely. Stop if the user changes the rules during the request.
-        unwatch = toStore(() => {
-            const current = getDatabase().banCharacterset ?? []
-            return current.length !== banCharacterset.length || banCharacterset.some((set, i) => set !== current[i])
-        }).subscribe(changed => { if (changed) cancel() })
+        if (!direct) {
+            // A script match can retry indefinitely. Stop if the user changes the rules during the request.
+            unwatch = toStore(() => {
+                const current = getDatabase().banCharacterset ?? []
+                return current.length !== banCharacterset.length || banCharacterset.some((set, i) => set !== current[i])
+            }).subscribe(changed => { if (changed) cancel() })
+        }
         if (cancelled) return aborted
         const request = {
             requestId: crypto.randomUUID(), mode, messages: arg.formated, expectedRevision,
             characterId, conversationId: getCurrentChat()?.id, effectivePresetId: peekEffectivePresetId(getDatabase()),
             options: {
                 maxTokens, temperature, bias, noMultiGen, blockPlugins, useStreaming, forceStreaming,
-                hasTools: !!(arg.tools?.length || Object.keys(MCPs).length || getModuleMcps().length),
+                ...(direct && { direct, staticModel: arg.staticModel || undefined, expectedModel: arg.staticModel ? undefined : selected }),
+                hasTools: !direct && !!(arg.tools?.length || Object.keys(MCPs).length || getModuleMcps().length),
                 hasSchema: !!arg.schema, hasCurrentChar: !!arg.currentChar, banCharacterset,
             },
             host: { ...captureNativeHost(), httpErrorPrefix: language.errors.httpError },
@@ -75,7 +101,10 @@ export async function requestNativeAux(
         requestId = request.requestId
         const reply = await invoke<Reply>('native_generation_aux_request', { request })
         if (cancelled) return aborted
-        if ('unsupported' in reply) return
+        if ('unsupported' in reply) {
+            if (typeof reply.unsupported === 'string' && reply.unsupported && Object.keys(reply).length === 1) return
+            throw new Error('Invalid auxiliary model response')
+        }
         if (reply.thrown) throw new Error(reply.result)
         return reply
     } catch (error) {

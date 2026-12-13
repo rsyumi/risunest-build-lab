@@ -1,5 +1,6 @@
 import { afterAll, expect, it, vi } from 'vitest'
 import 'fake-indexeddb/auto'
+import { randomUUID } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { get } from 'svelte/store'
 
@@ -29,8 +30,9 @@ import { createPersistentDataStore } from '../../src/ts/storage/persistentDataSt
 import { readOracleCases } from '../rust-core-oracles/oracleFile'
 import {
     databaseFor, installCase, observeAlerts, outputObservation, readBase, storedConversation, storedRecords,
-    writeFreshCapture,
+    startFixture, writeFreshCapture,
 } from './openaiOracleSupport'
+import { vertexExchange } from '../../tests/native/googleFixture'
 import { recordBodyIntercepters } from './bodyIntercepterOracleSupport'
 
 const base = readBase(readOracleCases('native-generation/openai-compatible', 'send'))
@@ -144,11 +146,7 @@ function bodyText(body: RequestInit['body']) {
     throw new Error('Expected a serialized Gemini request')
 }
 
-it('captures stock direct Gemini from real Send, including persistence, Stop and provider failures', async () => {
-    vi.spyOn(console, 'log').mockImplementation(() => {})
-    vi.spyOn(console, 'debug').mockImplementation(() => {})
-    vi.spyOn(console, 'warn').mockImplementation(() => {})
-    vi.spyOn(console, 'error').mockImplementation(() => {})
+async function warmGemma() {
     const gemma = new Uint8Array(readFileSync('public/token/gemma/gemma4.json'))
     const { Tokenizer } = await import('@mlc-ai/web-tokenizers')
     // Happy DOM's document URL cannot load the library's Node-path WASM.
@@ -160,6 +158,15 @@ it('captures stock direct Gemini from real Send, including persistence, Stop and
     } finally {
         Object.defineProperty(process.versions, 'node', node)
     }
+    return gemma
+}
+
+it('captures stock direct Gemini from real Send, including persistence, Stop and provider failures', async () => {
+    vi.spyOn(console, 'log').mockImplementation(() => {})
+    vi.spyOn(console, 'debug').mockImplementation(() => {})
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    const gemma = await warmGemma()
     const cases = []
     let gemmaAssetLoads = 0
     for (const entry of profiles) {
@@ -314,15 +321,7 @@ it('captures stock direct Gemini from real Send, including persistence, Stop and
 }, 120000)
 
 it('records the body interceptor and response metadata rounds of stock Gemini from real Send', async () => {
-    const { Tokenizer } = await import('@mlc-ai/web-tokenizers')
-    const node = Object.getOwnPropertyDescriptor(process.versions, 'node')!
-    Object.defineProperty(process.versions, 'node', { ...node, value: undefined })
-    try {
-        const warm = await Tokenizer.fromJSON(new Uint8Array(readFileSync('public/token/gemma/gemma4.json')).buffer)
-        warm.dispose()
-    } finally {
-        Object.defineProperty(process.versions, 'node', node)
-    }
+    await warmGemma()
     const model = 'gemini-flash-latest'
     const usageMetadata = { promptTokenCount: 11, candidatesTokenCount: 5, totalTokenCount: 16 }
     const modelStatus = { state: 'SYNTHETIC_ACTIVE' }
@@ -361,4 +360,136 @@ it('records the body interceptor and response metadata rounds of stock Gemini fr
         generator: 'benchmarks/generation-send/gemini-send.oracle.test.ts',
         tsSources: ['src/ts/process/request/google.ts', 'src/ts/globalApi.svelte.ts', 'src/ts/process/nativePluginHost.ts'],
     })).toMatch(/^(written|matched)$/)
+}, 120000)
+
+it('captures real Vertex Send with OAuth, reuse, expiry and failures on loopback', async () => {
+    for (const method of ['log', 'debug', 'warn', 'error'] as const) vi.spyOn(console, method).mockImplementation(() => {})
+    const gemma = await warmGemma()
+    const key = readFileSync('tests/fixtures/rust-core/providers/google/synthetic-vertex-key.pem', 'utf8')
+    const projectId = 'synthetic-vertex-project'
+    const region = 'us-central1'
+    const replyText = 'Synthetic Vertex reply.'
+    const contentType = 'application/json'
+    const success = JSON.stringify(response([{ text: replyText }], 'STOP'))
+    const quota = JSON.stringify({ error: { code: 429, message: 'Synthetic quota.', status: 'RESOURCE_EXHAUSTED' } })
+    const denied = JSON.stringify({ error: 'synthetic_invalid_grant' })
+    const missing = 'Vertex AI authentication information is missing or incomplete. Please check your settings.'
+    const cases = []
+    let previous: { token: string; expires: number } | undefined
+    const { fixture, dispose } = await startFixture()
+    try {
+        for (const id of ['regional-mint', 'reuse', 'expired', 'stored', 'missing', 'mint-error', 'exhausted', 'exhausted-retries']) {
+            const label = `vertex-${id}`
+            const streaming = id === 'reuse'
+            const exhausted = id.startsWith('exhausted')
+            const internalID = streaming ? 'gemini-3-flash-preview' : 'gemini-2.5-flash'
+            const aiModel = `${internalID}-vertex`
+            const global = streaming || id === 'stored'
+            const host = global ? 'aiplatform.googleapis.com' : 'us-central1-aiplatform.googleapis.com'
+            const endpoint = streaming ? 'streamGenerateContent?alt=sse' : 'generateContent'
+            const generationUrl = `https://${host}/v1/projects/${projectId}/locations/${global ? 'global' : region}/publishers/google/models/${internalID}:${endpoint}`
+            const email = `${id === 'reuse' ? 'regional-mint' : id}@${projectId}.iam.gserviceaccount.com`
+            const seed = id === 'stored' || id === 'expired' ? randomUUID() : id === 'reuse' ? previous!.token : ''
+            const expires = id === 'stored' ? 4102444800000 : id === 'expired' ? 1 : id === 'reuse' ? previous!.expires : 0
+            const token = id === 'stored' || id === 'reuse' ? seed : randomUUID()
+            const runtime = await installCase(databaseFor(base, {
+                root: {
+                    google: { projectId, accessToken: '' }, googleClaudeTokenizing: false,
+                    vertexClientEmail: email, vertexPrivateKey: id === 'missing' ? '' : key,
+                    vertexRegion: id === 'stored' ? 'global' : region, vertexAccessToken: seed, vertexAccessTokenExpires: expires,
+                    usePlainFetch: true, useStreaming: streaming, streamingDisplayOptimizationMode: 'off',
+                    requestRetrys: id === 'exhausted' ? 0 : 1, antiServerOverloads: exhausted,
+                },
+                preset: {
+                    aiModel, proxyKey: '', forceReplaceUrl: '',
+                    mainPrompt: 'Synthetic Vertex {{metadata::modelname}} / {{metadata::modelinternalid}}.',
+                },
+            }), label, () => {
+                startup.ready = true
+                for (const activate of startup.roots.splice(0)) activate()
+            })
+            const effective = getDatabase()
+            expect(getModelInfo(effective.aiModel, effective), id).toMatchObject({
+                id: aiModel, internalID, format: LLMFormat.VertexAIGemini, provider: LLMProvider.VertexAI,
+            })
+            const database = await storedRecords()
+            expect(database.root.vertexAccessToken === seed && database.root.vertexAccessTokenExpires === expires, id).toBe(true)
+            // Native replays the same synthetic key and stored-token cases locally. Reuse comes from its process cache.
+            database.root.vertexPrivateKey = ''
+            database.root.vertexAccessToken = ''
+            if (id === 'reuse') database.root.vertexAccessTokenExpires = 0
+            const before = (await storedConversation()).message
+            const steps: Parameters<typeof vertexExchange>[1]['steps'] = []
+            if (id !== 'missing' && id !== 'reuse' && id !== 'stored') {
+                steps.push({ kind: 'mint', reply: id === 'mint-error'
+                    ? { status: 403, contentType, body: denied } : { status: 200, contentType, body: '' } })
+            }
+            if (id !== 'missing' && id !== 'mint-error') {
+                const reply = exhausted ? { status: 429, contentType, body: quota } : streaming
+                    ? { status: 200, contentType: 'text/event-stream', body: `data: ${success}\r\n\r\n`, utf8ChunkEndOffsets: [] }
+                    : { status: 200, contentType, body: success }
+                // Vertex skips Gemini's inner resend. The outer overload loop charges half a retry per failure.
+                const sends = id === 'exhausted-retries' ? 3 : 1
+                for (let i = 0; i < sends; i++) steps.push({ kind: 'generate', auth: id === 'stored' ? 'stored' : 'minted', reply })
+            }
+            const exchange = vertexExchange(fixture, { email, key, token, generationUrl, steps })
+            const forward = globalThis.fetch
+            globalThis.fetch = async (input, init) => input === '/token/gemma/gemma4.json'
+                ? new Response(gemma) : exchange.fetch(input, init)
+            const alerts = observeAlerts()
+            const started = Date.now()
+            let returned: boolean | null = null
+            let thrown: string | null = null
+            try {
+                resetScriptCache()
+                // The chat screen owns the reservation and releases it even when minting throws.
+                const controller = new AbortController()
+                const reservation = reserveGeneration(() => controller.abort())
+                if (!reservation) throw new Error(`Could not reserve Vertex generation for ${id}`)
+                try {
+                    returned = await sendChat({ historyLimit: false, signal: controller.signal }, reservation)
+                } catch (error) {
+                    thrown = error instanceof Error ? error.message : String(error)
+                } finally {
+                    reservation.release()
+                }
+                await runtime.flushPendingDataLocally(`${label}-result`)
+                await alerts.drain()
+            } finally {
+                globalThis.fetch = forward
+                alerts.unsubscribe()
+            }
+            const requests = exchange.capture(id)
+            const saved = (await storedConversation()).message
+            const failed = id === 'missing' || id === 'mint-error' || exhausted
+            const output = failed ? null : outputObservation(saved.at(-1), started, Date.now())
+            const result = { database, requests, output, alerts: alerts.shown, returned, thrown }
+            const serialized = JSON.stringify(result)
+            expect([token, seed, 'BEGIN PRIVATE KEY', 'eyJhbGci', 'assertion='].some(secret => secret && serialized.includes(secret)), id).toBe(false)
+            expect(saved.slice(0, before.length), id).toEqual(before)
+            expect(saved, id).toHaveLength(before.length + (failed ? 0 : 1))
+            expect(thrown, id).toBe(id === 'mint-error' ? `Failed to refresh google access token: ${denied}` : null)
+            expect(returned, id).toBe(id === 'mint-error' ? null : !failed)
+            if (id === 'missing' || exhausted) {
+                expect(alerts.shown.at(-1), id).toMatchObject({ type: 'error', msg: exhausted ? JSON.stringify(quota) : missing })
+            } else {
+                expect(alerts.shown, id).toEqual([])
+            }
+            if (!failed) {
+                expect(output, id).toMatchObject({ role: 'char', text: replyText, generationInfo: { model: aiModel },
+                    timeWithinSend: true, chatIdIsGenerationId: true })
+                const db = getDatabase()
+                expect(db.vertexAccessToken === token, id).toBe(true)
+                if (id === 'regional-mint' || id === 'expired') {
+                    expect(db.vertexAccessTokenExpires, id).toBeGreaterThanOrEqual(started + 3_500_000)
+                    expect(db.vertexAccessTokenExpires, id).toBeLessThanOrEqual(Date.now() + 3_500_000)
+                    previous = { token: db.vertexAccessToken, expires: db.vertexAccessTokenExpires }
+                } else expect(db.vertexAccessTokenExpires, id).toBe(expires)
+            }
+            cases.push({ id, result })
+        }
+        writeFreshCapture('RISUNEST_VERTEX_SEND_ORACLE', { schema: 1, cases })
+    } finally {
+        await dispose()
+    }
 }, 120000)

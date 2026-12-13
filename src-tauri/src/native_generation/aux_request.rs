@@ -49,6 +49,7 @@ pub(super) enum BufferedAttempts {
     OpenAi { remaining: u32 },
     Anthropic { rule: AttemptRule, tries: f64 },
     Gemini { rule: AttemptRule, tries: f64 },
+    Vertex { rule: AttemptRule, tries: f64 },
 }
 
 impl BufferedAttempts {
@@ -56,7 +57,7 @@ impl BufferedAttempts {
         match *self {
             Self::OpenAi { remaining } => remaining != 0,
             // Overloads spend the smallest possible share of the remaining budget.
-            Self::Anthropic { rule, mut tries } | Self::Gemini { rule, mut tries } =>
+            Self::Anthropic { rule, mut tries } | Self::Gemini { rule, mut tries } | Self::Vertex { rule, mut tries } =>
                 matches!(rule.after_failure(&mut tries, true), Next::Retry { .. }),
         }
     }
@@ -65,6 +66,7 @@ impl BufferedAttempts {
     pub(super) fn overload_wait_ms(&self, overloaded: bool) -> u32 {
         match self {
             Self::Gemini { rule, .. } if overloaded && !rule.half_on_overload => 1000,
+            Self::Vertex { .. } if overloaded => 1000,
             _ => 0,
         }
     }
@@ -78,7 +80,7 @@ impl BufferedAttempts {
     fn after_banned(&mut self) {
         match self {
             Self::OpenAi { remaining } => *remaining = remaining.saturating_sub(1),
-            Self::Anthropic { tries, .. } | Self::Gemini { tries, .. } => *tries += 1.0,
+            Self::Anthropic { tries, .. } | Self::Gemini { tries, .. } | Self::Vertex { tries, .. } => *tries += 1.0,
         }
     }
 
@@ -92,6 +94,11 @@ impl BufferedAttempts {
             Self::Anthropic { rule, tries } if anthropic_transport::retryable(failure) => rule.after_failure(tries, overloaded),
             Self::Gemini { rule, .. } if overloaded && rule.half_on_overload => Next::Retry { wait_ms: 0 },
             Self::Gemini { rule, tries } => rule.after_failure(tries, false),
+            // Vertex bypasses the inner repeat. The shared loop already waited, even on its final failure.
+            Self::Vertex { rule, tries } => match rule.after_failure(tries, overloaded) {
+                Next::Retry { .. } => Next::Retry { wait_ms: 0 },
+                Next::Stop => Next::Stop,
+            },
             _ => Next::Stop,
         }
     }
@@ -107,6 +114,8 @@ pub(super) struct Overrides {
     #[serde(rename = "temperature")]
     pub(super) _temperature: Option<f64>,
     pub(super) bias: BTreeMap<String, Option<f64>>,
+    pub(super) direct: bool,
+    pub(super) expected_model: Option<String>,
     pub(super) static_model: Option<String>,
     pub(super) block_plugins: bool,
     pub(super) use_streaming: bool,
@@ -120,6 +129,7 @@ pub(super) struct Overrides {
 /// One sub-request's model and provider settings, read from the reserved records.
 pub(super) struct AuxPlan {
     mode: &'static str,
+    direct: bool,
     http_error_prefix: String,
     targets: Vec<Target>,
     blank_fallback: bool,
@@ -167,7 +177,7 @@ impl AuxPlan {
     #[cfg(test)]
     pub(super) fn ollama(host: &str, model: &str, user_agent: &str) -> Self {
         let attempt = Attempt::Ollama(OllamaTarget { host: host.into(), model: model.into(), think: None, user_agent: user_agent.into() });
-        Self { mode: "memory", http_error_prefix: DEFAULT_HTTP_ERROR_PREFIX.into(), targets: vec![Target { explicit: None, attempt }],
+        Self { mode: "memory", direct: false, http_error_prefix: DEFAULT_HTTP_ERROR_PREFIX.into(), targets: vec![Target { explicit: None, attempt }],
             blank_fallback: false, banned: Vec::new() }
     }
 
@@ -234,7 +244,7 @@ pub(super) fn resolve(mode: &'static str, overrides: Overrides, snapshot: &Prepa
     }
     let http_error_prefix = host.and_then(HostCapture::http_error_prefix).unwrap_or(DEFAULT_HTTP_ERROR_PREFIX).into();
     let blank_fallback = single.is_none() && !fallback.is_empty() && truth(&db["fallbackWhenBlankResponse"]);
-    Ok(AuxPlan { mode, http_error_prefix, targets, blank_fallback, banned })
+    Ok(AuxPlan { mode, direct: false, http_error_prefix, targets, blank_fallback, banned })
 }
 
 fn resolve_attempt(mode: &'static str, id: &str, overrides: &Overrides, snapshot: &PreparationSnapshot, db: &Value,
@@ -418,7 +428,7 @@ async fn run_targets(plan: &mut AuxPlan, request: &SubRequest, context: AuxConte
             let reply = match &mut target.attempt {
                 Attempt::Ollama(target) => {
                     let config = MemoryRequestConfig {
-                        user_name: context.user_name.copy(budget)?, character_name: context.character_name,
+                        user_name: context.user_name.copy(budget)?, character_name: context.character_name, direct: plan.direct,
                         ollama: CapturedOllamaConfig { host: &target.host, model: &target.model, streaming: false,
                             think: target.think, browser_user_agent: &target.user_agent },
                     };
@@ -427,7 +437,7 @@ async fn run_targets(plan: &mut AuxPlan, request: &SubRequest, context: AuxConte
                 Attempt::Thrown(_) if cancel.is_cancelled() => aborted(budget)?,
                 Attempt::Thrown(message) => HostReply::Failed { message: Text::from_units(message, budget)? },
                 Attempt::Compatible(provider) => send(provider, request, &context, &plan.http_error_prefix, cancel,
-                    &mut attempts, &mut server_error).await?,
+                    &mut attempts, &mut server_error, plan.direct).await?,
             };
             let mut model = None;
             let advance = match &reply {
@@ -496,17 +506,17 @@ fn copy_messages(messages: &[PromptMessage], budget: &Budget) -> Result<Vec<Prom
 }
 
 async fn send(provider: &mut CompatibleProvider, request: &SubRequest, context: &AuxContext<'_>, http_error_prefix: &str,
-    cancel: &Cancellation, attempts: &mut BufferedAttempts, server_error: &mut Option<bool>) -> Result<HostReply, StageError> {
+    cancel: &Cancellation, attempts: &mut BufferedAttempts, server_error: &mut Option<bool>, direct: bool) -> Result<HostReply, StageError> {
     let budget = context.budget;
     if cancel.is_cancelled() { return aborted(budget); }
     let mut messages = copy_messages(&request.messages, budget)?;
-    prepare::unescape_messages(&mut messages, budget)?;
+    if !direct { prepare::unescape_messages(&mut messages, budget)?; }
     if let CompatibleProvider::Gemini(config) = provider { config.clear_retry_request(); }
     // A sub-request does not call the plugin body interceptors: the plan refuses a send that registered any.
     let transport = TransportContext { budget: budget.clone(), cancel: cancel.clone(), interceptors: None };
     let mut sink = Accept;
     let (outcome, returned) = loop {
-        let may_retry = attempts.may_retry();
+        let may_retry = !direct && attempts.may_retry();
         let prompt = if matches!(provider, CompatibleProvider::Gemini(config) if config.has_retry_request()) { Vec::new() }
             else if !may_retry { std::mem::take(&mut messages) }
             else { copy_messages(&messages, budget)? };
@@ -517,6 +527,10 @@ async fn send(provider: &mut CompatibleProvider, request: &SubRequest, context: 
                 && matches!(outcome.settlement, Settlement::Failed(Failure::Provider { category: "http", .. })) { Some(false) }
             else { None };
         let Settlement::Failed(failure) = &outcome.settlement else { break (outcome, true); };
+        // A direct call skips requestChatData's retry policy. Gemini can repeat its own wire request inside requestGoogle.
+        if direct && !matches!(provider, CompatibleProvider::Gemini(config) if config.has_retry_request()) {
+            break (outcome, true);
+        }
         let offered = outcome.last_accepted.is_some() || outcome.in_flight.is_some();
         // requestChatData waits after a server error even if the failure exhausts the retry count.
         let overload_wait = attempts.overload_wait_ms(overloaded);
@@ -621,6 +635,10 @@ pub(crate) enum Response {
     },
 }
 
+impl From<PreparationError> for Response {
+    fn from(error: PreparationError) -> Self { Self::refused(error) }
+}
+
 impl Response {
     pub(super) fn aborted() -> Self { Self::fail("Aborted".into(), false, None) }
 
@@ -719,6 +737,33 @@ fn screen_web(snapshot: &PreparationSnapshot, db: &Value, budget: &Budget) -> Re
     Ok(())
 }
 
+// runLLMModel calls requestChatDataMain directly. It selects exactly one provider and returns its own result shape.
+fn direct_plan(mode: &'static str, options: &Overrides, snapshot: &PreparationSnapshot, db: &Value, user_agent: &str)
+    -> Result<AuxPlan, Response> {
+    let host = snapshot.host.as_ref();
+    prepare::plugin_participation(db, host, false, false)?;
+    let id = match options.static_model.as_deref().filter(|id| !id.is_empty()) {
+        Some(id) => id,
+        None => {
+            let id = model_id(mode, snapshot, db).as_str().ok_or_else(|| model_refusal(mode))?;
+            // The current page may have selected a different provider since the last save.
+            if options.expected_model.as_deref() != Some(id) { return Err(model_refusal(mode).into()); }
+            id
+        }
+    };
+    if options.block_plugins && id.starts_with("pluginmodel:::") {
+        return Err(Response::fail("Plugin calls are blocked by the caller.".into(), false, None));
+    }
+    // The page owns the provider permission check and can transfer a live stream back to the caller.
+    if id == "custom" || id.starts_with("pluginmodel:::") { return Err(model_refusal(mode).into()); }
+    // The hosted Ollama sub-request builds messages without the flag-dependent reformatter.
+    if id == "ollama-hosted" && truth(&db["enableCustomFlags"]) { return Err(unsupported("customFlags").into()); }
+    let attempt = resolve_attempt(mode, id, options, snapshot, db, host, user_agent)?;
+    let http_error_prefix = host.and_then(HostCapture::http_error_prefix).unwrap_or(DEFAULT_HTTP_ERROR_PREFIX).into();
+    Ok(AuxPlan { mode, direct: true, http_error_prefix, targets: vec![Target { explicit: None, attempt }],
+        blank_fallback: false, banned: Vec::new() })
+}
+
 pub(super) struct Prepared {
     plan: AuxPlan,
     request: SubRequest,
@@ -760,24 +805,28 @@ impl Request {
         let snapshot = self.read(store, &lease);
         store.release_revision(&lease)?;
         let Some(snapshot) = snapshot? else { return Ok(Err(Response::refused(unsupported("requestBuild")))) };
-        Ok(self.prepare(snapshot, user_agent).map_err(Response::refused))
+        Ok(self.prepare(snapshot, user_agent))
     }
 
-    fn prepare(self, snapshot: PreparationSnapshot, user_agent: &str) -> Result<Prepared, PreparationError> {
+    fn prepare(self, snapshot: PreparationSnapshot, user_agent: &str) -> Result<Prepared, Response> {
         let mode = ["model", "submodel", "memory", "emotion", "translate", "otherAx"].into_iter()
             .find(|mode| *mode == self.mode).ok_or_else(|| unsupported("model"))?;
         let budget = Budget::new(OwnerLimits::production().compat, Arc::new(AtomicBool::new(false))).map_err(budget_refusal)?;
         let db = effective_settings(&snapshot)?;
-        screen_web(&snapshot, &db, &budget)?;
-        // The WebView cancels on changes to its live ban list. Never start with a different stored list.
-        if array(&db["banCharacterset"]).iter().map(Value::as_str).ne(self.options.ban_characterset.iter().map(|s| Some(s.as_str()))) {
-            return Err(unsupported("banCharacterset"));
-        }
         let has_current_char = self.options.has_current_char;
-        let plan = resolve(mode, self.options, &snapshot, &db, snapshot.host.as_ref(), user_agent)?;
+        let plan = if self.options.direct {
+            direct_plan(mode, &self.options, &snapshot, &db, user_agent)?
+        } else {
+            screen_web(&snapshot, &db, &budget)?;
+            // The WebView cancels on changes to its live ban list. Never start with a different stored list.
+            if array(&db["banCharacterset"]).iter().map(Value::as_str).ne(self.options.ban_characterset.iter().map(|s| Some(s.as_str()))) {
+                return Err(unsupported("banCharacterset").into());
+            }
+            resolve(mode, self.options, &snapshot, &db, snapshot.host.as_ref(), user_agent)?
+        };
         let mut messages = Vec::new();
         for raw in self.messages {
-            if !array(&raw["multimodals"]).is_empty() { return Err(unsupported("requestBuild")); }
+            if !array(&raw["multimodals"]).is_empty() { return Err(unsupported("requestBuild").into()); }
             let value = prepare::ir_value(&raw, 0, &budget).map_err(budget_refusal)?;
             messages.push(PromptMessage::from_value(value, &budget).map_err(|_| unsupported("requestBuild"))?);
         }

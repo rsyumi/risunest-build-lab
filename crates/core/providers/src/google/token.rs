@@ -1,6 +1,6 @@
 //! The Vertex service-account access token (`google.ts:418-507`): the RS256 JWT TS signs with `crypto.subtle`, the form
 //! request that trades it for an access token, and the reading of that reply. The signing uses `ring`; the clock is an
-//! input and the cache the owner keeps (`db.vertexAccessToken`, `db.vertexAccessTokenExpires`) is an explicit output.
+//! input and the token the owner caches in memory is an explicit output.
 
 use crate::common::js::{self, J};
 use crate::common::owner::{error_message, json_parse_error, response_text};
@@ -12,13 +12,13 @@ use risunest_ir::{json, Budget, Error, Text, Value};
 const TOKEN_URL: &str = "https://oauth2.googleapis.com/token";
 const BEGIN: &str = "-----BEGIN PRIVATE KEY-----";
 const END: &str = "-----END PRIVATE KEY-----";
-/// `db2.vertexAccessTokenExpires = Date.now() + 3500 * 1000`.
+/// Lifetime of a minted token in the owner’s in-memory cache.
 pub const TOKEN_LIFETIME_MS: i64 = 3_500_000;
 
 /// What the request builder does about the `Authorization` header of a Vertex request.
 #[derive(Debug, PartialEq, Eq)]
 pub enum TokenPlan {
-    /// `db.vertexAccessTokenExpires >= Date.now()`: `Bearer <db.vertexAccessToken>`.
+    /// A token minted for the current credentials is still valid.
     Cached,
     /// The token expired and the client email or private key is empty: TS alerts and returns `{ type: 'fail' }`.
     Missing,
@@ -26,10 +26,8 @@ pub enum TokenPlan {
     Mint,
 }
 
-/// `db.vertexAccessTokenExpires < Date.now()` and the credentials checks that follow it. A cached token that has not
-/// expired is used as it is, whether or not the credentials are filled in.
+/// The owner supplies the expiry of the current credentials’ in-memory token or negative infinity on a cache miss.
 pub fn plan(expires_ms: f64, now_ms: i64, client_email: &Text, private_key: &Text) -> TokenPlan {
-    // `undefined < n` is false, so a missing expiry keeps the cached token.
     if expires_ms.is_nan() || expires_ms >= now_ms as f64 { return TokenPlan::Cached; }
     if client_email.len_units() == 0 || private_key.len_units() == 0 { TokenPlan::Missing } else { TokenPlan::Mint }
 }
@@ -103,8 +101,7 @@ fn object_text(entries: Vec<(&str, J)>, budget: &Budget) -> Result<Vec<u8>, Buil
 }
 
 /// `generateToken` up to the `fetch`: validates the credentials, signs the claim set at `now_ms` and returns the request
-/// that trades the JWT for an access token. This request is sent with plain `fetch`, not `fetchNative`, and carries no
-/// abort signal.
+/// that trades the JWT for an access token. The owner sends this request separately from the model request.
 pub fn token_request(client_email: &Text, private_key: &Text, now_ms: i64, budget: &Budget) -> Result<HttpRequestSpec, BuildError> {
     if !contains(client_email, "gserviceaccount.com") { return Err(thrown("Invalid Vertex client email. Must include gserviceaccount.com", budget)); }
     if !contains(private_key, BEGIN) || !contains(private_key, END) { return Err(thrown("Invalid Vertex private key. Must include proper key markers.", budget)); }
@@ -135,11 +132,16 @@ pub fn token_request(client_email: &Text, private_key: &Text, now_ms: i64, budge
     })
 }
 
-/// A minted token, which the owner stores as `db.vertexAccessToken` and `db.vertexAccessTokenExpires`.
-#[derive(Debug)]
+/// A minted token for the in-memory cache.
 pub struct MintedToken {
     pub token: Text,
     pub expires_ms: i64,
+}
+
+impl std::fmt::Debug for MintedToken {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.debug_struct("MintedToken").field("expires_ms", &self.expires_ms).finish_non_exhaustive()
+    }
 }
 
 /// The reply to [`token_request`]. `now_ms` is `Date.now()` once the reply has been read. Every failure is a TS throw
@@ -179,5 +181,17 @@ pub fn read_token(reply: Result<(u16, &[u8]), &Text>, now_ms: i64, budget: &Budg
         Some(Value::Bool(false)) => Err(thrown("No google access token in the response", budget)),
         Some(Value::Number(number)) if *number == 0.0 || number.is_nan() => Err(thrown("No google access token in the response", budget)),
         Some(_) => Err(BuildError::Unsupported("vertex-token-not-text")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn minted_token_debug_hides_the_bearer() {
+        let budget = crate::common::js::tests::budget();
+        let minted = read_token(Ok((200, br#"{"access_token":"synthetic-bearer"}"#)), 0, &budget).unwrap();
+        assert!(!format!("{minted:?}").contains("synthetic-bearer"), "the minted token was visible");
     }
 }

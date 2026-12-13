@@ -1,6 +1,6 @@
 use super::{
     host_port::{HostAnswer, HostCall},
-    memory_http::{plugin_client_with_idle_timeout, PLUGIN_USER_AGENT},
+    memory_http::{plugin_client_with_redirects, PLUGIN_USER_AGENT},
     ollama_decode::{DecodeError, Pipeline},
     ollama_transport::{self as transport, Delivery, Failure, Outcome, OutputSink, Stage, TransportContext, TransportLimits},
 };
@@ -116,6 +116,8 @@ pub(super) fn prepare_request(request: HttpRequestSpec, limits: TransportLimits,
 }
 
 pub(super) const BEDROCK_SOURCE: &str = "native-generation-anthropic-bedrock";
+pub(super) const VERTEX_SOURCE: &str = "native-generation-vertex";
+pub(super) const VERTEX_TOKEN_SOURCE: &str = "native-generation-vertex-token";
 
 pub(super) async fn exchange(request: HttpRequestSpec, limits: TransportLimits, context: &TransportContext, source: &str) -> Result<OpenResponse, Failure> {
     exchange_with_idle(request, limits, context, source, None).await
@@ -148,10 +150,28 @@ pub(super) async fn exchange_prepared(wire: reqwest::Request, limits: TransportL
     if wire.url().scheme() == "data" { return data_response(wire.url()); }
     let cancel = &context.cancel;
     let idle = stream_idle.map(|local| if local_stream_url(wire.url()) { local } else { DEFAULT_STREAM_IDLE });
-    let client = plugin_client_with_idle_timeout(idle).map_err(|_| network_failure(Stage::Request))?;
+    let redirects = match source {
+        // A 307 or 308 would replay the signed assertion in the POST body.
+        VERTEX_TOKEN_SOURCE => reqwest::redirect::Policy::none(),
+        VERTEX_SOURCE => reqwest::redirect::Policy::custom(|attempt| {
+            if transport::exposes_cloud_credential(attempt.previous(), attempt.url()) {
+                return attempt.error("Refusing to forward authorization over plaintext");
+            }
+            reqwest::redirect::Policy::limited(10).redirect(attempt)
+        }),
+        _ => reqwest::redirect::Policy::limited(10),
+    };
+    let client = plugin_client_with_redirects(idle, redirects).map_err(|_| network_failure(Stage::Request))?;
     let execute = async {
         let response = async {
-            if source == BEDROCK_SOURCE {
+            if source == VERTEX_TOKEN_SOURCE {
+                // Both bodies carry credentials, regardless of the capture's header masking setting.
+                risunest_network_log::reqwest::execute_metadata(&client, wire, source, "https://oauth2.googleapis.com/token").await
+            } else if source == VERTEX_SOURCE {
+                // A minted bearer stays in memory even when the recorder allows raw headers and response bodies.
+                let origin = wire.url().origin().ascii_serialization();
+                risunest_network_log::reqwest::execute_metadata(&client, wire, source, &origin).await
+            } else if source == BEDROCK_SOURCE {
                 // Region is part of the packed key, and a provider error can echo the signed headers.
                 let url = format!("https://bedrock-runtime.redacted.amazonaws.com{}", wire.url().path());
                 risunest_network_log::reqwest::execute_metadata(&client, wire, source, &url).await

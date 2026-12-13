@@ -502,12 +502,17 @@ fn the_google_catalog_capture_selects_text_models_and_the_custom_gemini_format()
     let budget = Budget::new(PREPARATION_LIMITS, Arc::default()).unwrap();
     let result = &catalog["cases"][0]["result"];
     for entry in result["entries"].as_array().unwrap() {
-        let preset = serde_json::json!({"aiModel":entry["record"]["id"]});
-        assert!(matches!(Profile::select(&preset, &Value::Null), Ok(Profile::Gemini)), "{}", preset["aiModel"]);
-        assert_eq!(route_tokenizer(&preset["aiModel"], &Value::Null, &budget).unwrap(), TokenizerId::Gemma);
+        let base = entry["record"]["id"].as_str().unwrap();
+        for id in [base.to_owned(), format!("{base}-vertex")] {
+            let preset = serde_json::json!({"aiModel":id});
+            assert!(matches!(Profile::select(&preset, &Value::Null), Ok(Profile::Gemini)), "{id}");
+            assert_eq!(route_tokenizer(&preset["aiModel"], &Value::Null, &budget).unwrap(), TokenizerId::Gemma, "{id}");
+        }
     }
-    for id in result["refused"].as_array().unwrap() {
-        assert!(matches!(Profile::select(&serde_json::json!({"aiModel":id}), &Value::Null), Err(error) if error == unsupported("model")), "{id}");
+    for base in result["refused"].as_array().unwrap().iter().map(|id| id.as_str().unwrap()) {
+        for id in [base.to_owned(), format!("{base}-vertex")] {
+            assert!(matches!(Profile::select(&serde_json::json!({"aiModel":id}), &Value::Null), Err(error) if error == unsupported("model")), "{id}");
+        }
     }
     for (format, gemini) in [(serde_json::json!(5), true), (serde_json::json!(6), false), (serde_json::json!("5"), false)] {
         let selected = Profile::select(&serde_json::json!({"aiModel":"reverse_proxy","customAPIFormat":format}), &Value::Null);
@@ -674,6 +679,17 @@ fn custom_tokenizers_count_sends_as_the_typescript_web_tokenizers() {
             }
         }
     });
+}
+
+#[cfg(test)]
+#[test]
+fn vertex_counts_use_the_base_model_and_the_google_count_key() {
+    let budget = Budget::new(PREPARATION_LIMITS, Arc::default()).unwrap();
+    let id = serde_json::json!("gemini-2.5-flash-vertex");
+    let db = serde_json::json!({"googleClaudeTokenizing":true,"google":{"accessToken":"count-key"},"vertexAccessToken":"send-token"});
+    let count = google_count_for(&id, &db, None, &budget).unwrap().unwrap();
+    assert_eq!(count.internal_id.as_unicode(), Some("gemini-2.5-flash"));
+    assert_eq!(count.access_token.unwrap().as_unicode(), Some("count-key"));
 }
 
 #[cfg(test)]

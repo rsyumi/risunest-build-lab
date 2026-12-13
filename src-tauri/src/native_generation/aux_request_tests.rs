@@ -119,7 +119,8 @@ async fn web_requests_replay_the_typescript_attempts_and_results() {
         let (_directory, mut store, intent) = stored(&database(&records(&settings)));
         let mut options = case["options"].clone();
         if matches!(id, "suggestion" | "image-prompt") { options["hasCurrentChar"] = json!(true); }
-        if settings["banCharacterset"].is_array() { options["banCharacterset"] = settings["banCharacterset"].clone(); }
+        if case["direct"] == true { options["direct"] = json!(true); }
+        else if settings["banCharacterset"].is_array() { options["banCharacterset"] = settings["banCharacterset"].clone(); }
         let request = page_request(id, intent.target.expected_revision, case["mode"].as_str().unwrap(), &case["messages"], &options);
         let registration = super::Registration::start(id).unwrap();
         let prepared = request.capture(&mut store, AGENT).unwrap();
@@ -127,7 +128,12 @@ async fn web_requests_replay_the_typescript_attempts_and_results() {
             Ok(prepared) => prepared,
             Err(response) => {
                 let refusal = serde_json::to_value(response).unwrap();
-                assert_eq!(refusal["unsupported"], case["unsupported"], "{id}");
+                if let Some(reason) = case.get("unsupported") {
+                    assert_eq!(refusal, json!({"unsupported":reason}), "{id}");
+                } else {
+                    assert_eq!(refusal, case["result"], "{id}");
+                    assert_eq!(case["requests"], json!([]), "{id}");
+                }
                 continue;
             }
         };
@@ -191,6 +197,14 @@ fn web_requests_refuse_unserved_options_and_only_selected_request_hooks() {
         ("after", json!({}), json!({}), json!({"replacerAfterRequest":1}), json!({}), "plugins"),
         ("interceptor", json!({}), json!({}), json!({"bodyIntercepters":1}), json!({}), "plugins"),
         ("plugin MCP", json!({}), json!({}), json!({"mcpIds":["plugin:aux"]}), json!({}), "tools"),
+        ("stale direct model", json!({}), json!({"direct":true,"expectedModel":"pluginmodel:::live","blockPlugins":true}),
+            json!({}), json!({}), "model"),
+        ("direct custom", json!({}), json!({"direct":true,"staticModel":"custom","blockPlugins":true}), json!({}), json!({}), "model"),
+        ("direct Ollama formatting", json!({"enableCustomFlags":true,"customFlags":[]}),
+            json!({"direct":true,"staticModel":"ollama-hosted"}), json!({}), json!({}), "customFlags"),
+        ("direct interceptor", json!({}), json!({"direct":true,"expectedModel":"gpt4o"}), json!({"bodyIntercepters":1}), json!({}), "plugins"),
+        ("direct skips outer hooks", json!({}), json!({"direct":true,"expectedModel":"gpt4o"}),
+            json!({"mcpIds":["plugin:aux"],"replacerBeforeRequest":1,"replacerAfterRequest":1}), json!({"triggerscript":[request,lua]}), ""),
         ("card trigger", json!({}), json!({}), json!({}), json!({"triggerscript":[request]}), "triggers"),
         ("card Lua", json!({}), json!({}), json!({}), json!({"triggerscript":[lua]}), "lua-edit-request"),
         ("module MCP", json!({"modules":[{"id":"m","mcp":{"url":"internal:dice"}}],"enabledModules":["m"]}),
@@ -365,6 +379,25 @@ fn memory_summary_plans_refuse_what_the_native_requests_do_not_reproduce() {
     let mut default = plan(&absent, None).unwrap();
     let Some(CompatibleProvider::Gemini(config)) = default.provider_mut() else { panic!("expected the default Gemini model") };
     assert_eq!(config.model_label(), "gemini-3-flash-preview");
+}
+
+#[tokio::test]
+async fn direct_ollama_preserves_literal_text_and_reports_the_selected_model() {
+    let server = serve(|_, _| vec![respond("200 OK", &[("Content-Type", "application/json")],
+        vec![br#"{"message":{"content":"Accepted"}}"#.to_vec()], End::Finish)]).await;
+    let settings = json!({"ollamaURL":server.origin, "ollamaModel":"synthetic", "useStreaming":true, "jsonSchemaEnabled":true});
+    let (_directory, mut store, intent) = stored(&database(&records(&settings)));
+    let messages = json!([{"role":"user","content":"\u{e9b8}literal\u{e9b9}"}]);
+    let request = page_request("direct-ollama", intent.target.expected_revision, "model", &messages,
+        &json!({"direct":true,"staticModel":"ollama-hosted","blockPlugins":true}));
+    let prepared = request.capture(&mut store, AGENT).unwrap().unwrap_or_else(|r| panic!("{}", serde_json::to_value(r).unwrap()));
+    let response = prepared.execute(&Cancellation::new()).await;
+    assert_eq!(serde_json::to_value(response).unwrap(), json!({"type":"success","result":"Accepted","model":"ollama-hosted"}));
+    let requests = server.requests();
+    assert_eq!(requests.len(), 1);
+    let body: Json = serde_json::from_slice(&requests[0].body).unwrap();
+    assert_eq!(body["messages"], messages);
+    assert_eq!(body["stream"], false);
 }
 
 #[tokio::test]

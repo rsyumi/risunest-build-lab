@@ -46,7 +46,7 @@
     import Button from '../UI/GUI/Button.svelte';
     import PluginDefinedIcon from '../Others/PluginDefinedIcon.svelte';
     import { getActiveOnboarding, isOnboardingPending } from 'src/ts/onboarding';
-    import { getActiveConversationSession, getPersistentDataRuntime } from '../../ts/storage/persistentDataRuntime.svelte';
+    import { getActiveConversationSession, getPersistentDataRuntime, mutateCharacterDetailFields } from '../../ts/storage/persistentDataRuntime.svelte';
     import type { ActiveConversationSession } from '../../ts/storage/activeConversationSession';
     import {
         appendConversationMessage,
@@ -891,7 +891,7 @@
         const character = DBState.db.characters[$selectedCharID]
         if (!character) return
         try {
-            const changed = await persistentRuntime.mutatePersistentCharacterDetail(
+            const changed = await mutateCharacterDetailFields(
                 character.chaId,
                 'remove-creator-quote',
                 ({ character: storedCharacter }) => {

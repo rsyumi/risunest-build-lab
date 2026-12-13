@@ -364,6 +364,56 @@ describe('native generation guard in the save path', () => {
         expect(backgroundErrors).toEqual([])
     })
 
+    it('parks a windowed lore append until the reserved native lore is adopted', async () => {
+        const { store, runtime, native, saveFailures, backgroundErrors } = await nativeRuntime({ windowed: true })
+        const resident = () => getDatabase().characters[1]
+        const key = JSON.stringify(['character', TARGET.characterId, 'globalLore'])
+        const nativeEntry = { key: 'native', secondkey: '', insertorder: 100, comment: '', content: 'Native lore', mode: 'normal' as const, alwaysActive: false, selective: false }
+        const pageEntry = { ...nativeEntry, key: 'page', content: 'Imported lore' }
+        const fullReads: { mock: { calls: unknown[][] } }[] = [vi.spyOn(store, 'readConversation'), vi.spyOn(store, 'materializeDatabase')]
+        const acquire = store.acquireRevision.bind(store)
+        vi.spyOn(store, 'acquireRevision').mockImplementation(async (revision) => {
+            const lease = await acquire(revision)
+            fullReads.push(vi.spyOn(lease, 'readConversation'))
+            return lease
+        })
+        runtime.installNativeGenerationGuard(ticket(), TARGET, [key])
+        await runtime.mutateCharacterDetailFields(TARGET.characterId, 'unchanged-lore', ({ character }) => {
+            character.globalLore = [...character.globalLore]
+        }, resident)
+        await runtime.mutateCharacterDetailFields(TARGET.characterId, 'edit-description', ({ character }) => {
+            character.desc = 'Page description'
+        }, resident)
+        expect(native.cancels).toEqual([])
+        const before = (await store.readCharacter(TARGET.characterId))!
+        expect(before.value.desc).toBe('Page description')
+
+        const append = runtime.mutateCharacterDetailFields(TARGET.characterId, 'import-character-lore', ({ character }) => {
+            character.globalLore = [...character.globalLore, pageEntry]
+        }, resident)
+        await vi.waitFor(() => expect(native.cancels, 'cancel the reserved lore edit').toEqual(['1:edit']))
+        expect(resident().globalLore).toEqual([])
+        const { revision } = await store.commit({ expectedRevision: before.revision,
+            unitMutations: [{ type: 'set', key, value: [nativeEntry] }],
+        })
+        native.proofs.set('1', proofAt(revision, 'cancelled', [key]))
+        await expect(runtime.settleNativeGeneration(routeStatus('cancelled', 'none', revision))).resolves.toBe('released')
+        await expect(append).resolves.toBe(true)
+        expect(resident().globalLore, 'lore append after adoption').toEqual([nativeEntry, pageEntry])
+
+        getDatabase().username = 'After import'
+        runtime.markPersistentDataDirty(1)
+        await runtime.flushPendingDataLocally('after-lore-import')
+        expect((await store.readCharacter(TARGET.characterId))!.value).toMatchObject({
+            desc: 'Page description', globalLore: [nativeEntry, pageEntry],
+        })
+        expect(runtime.getSelectedConversationMode()).toBe('windowed')
+        expect(fullReads.flatMap(read => read.mock.calls)).toEqual([])
+        expect(native.cancels).toEqual(['1:edit'])
+        expect(saveFailures).toEqual([])
+        expect(backgroundErrors).toEqual([])
+    })
+
     it('EDIT: holds an edit of the target, cancels once, and saves it onto the adopted output', async () => {
         const { store, runtime, native, saveFailures, backgroundErrors } = await nativeRuntime()
         runtime.installNativeGenerationGuard(ticket(), TARGET)
@@ -627,6 +677,29 @@ describe('native generation guard in the save path', () => {
         const rootCommit = (input: WorkingSetCommit) => input.root !== undefined || !!input.rootMutations?.length
         /** Native's output commit lands between a root flush's capture and its commit. */
         const raceRootFlush = (store: PersistentDataStore) => raceCommits(store, rootCommit, [outputRacer])
+
+        it('retries an unrelated character detail edit only after adopting a competing native reply', async () => {
+            const { store, runtime, native, saveFailures, backgroundErrors } = await nativeRuntime()
+            runtime.installNativeGenerationGuard(ticket(), TARGET)
+            const key = JSON.stringify(['character', TARGET.characterId, 'desc'])
+            const race = raceCommits(store, input => input.unitMutations?.some(change => change.key === key) ?? false, [outputRacer])
+            const resident = () => getDatabase().characters[1]
+            const edit = runtime.mutateCharacterDetailFields(TARGET.characterId, 'edit-description', ({ character }) => {
+                character.desc = 'Page description'
+            }, resident)
+            await vi.waitFor(() => expect(race.revisions).toHaveLength(1))
+            expect((await store.readCharacter(TARGET.characterId))!.revision, 'description waits for native reply').toBe(race.revisions[0])
+            native.proofs.set('1', proofAt(race.revisions[0]))
+            await expect(runtime.settleNativeGeneration(routeStatus('completed', 'committed', race.revisions[0]))).resolves.toBe('released')
+            await expect(edit).resolves.toBe(true)
+            expect(race.attempts).toEqual([['m1', 'm2'], ['m1', 'm2', 'native-out']])
+            expect(resident().desc).toBe('Page description')
+            expect((await store.readCharacter(TARGET.characterId))!.value.desc).toBe('Page description')
+            expect(await storedRows(store)).toEqual(OUTPUT_ROWS)
+            expect(native.cancels).toEqual([])
+            expect(saveFailures).toEqual([])
+            expect(backgroundErrors).toEqual([])
+        })
 
         it('parks a flush that lost the race to the output commit and retries it once after adoption', async () => {
             const { store, runtime, native, saveFailures, backgroundErrors } = await nativeRuntime()

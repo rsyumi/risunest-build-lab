@@ -802,7 +802,7 @@ export type PersistentCharacterDetailMutation = (
     state: PersistentCharacterMutationState,
 ) => void | { delete: true } | Promise<void | { delete: true }>
 
-/** Edits the stored record of a character, which holds no chats. Its chat folders stay as they are. */
+/** Edits a chat-free draft, preserving its chat folders. May run again on a newer record, so keep effects outside. */
 export type CharacterDetailFieldsMutation = (state: { character: CharacterDetail }) => void | Promise<void>
 
 /** The in-memory record of a character that shows its committed fields, or undefined when none holds them. */
@@ -2299,30 +2299,35 @@ export class SaveCoordinator {
     ): Promise<boolean> {
         this.assertInitialized()
         this.assertPersistentMutationAllowed()
-        return this.enqueue(async () => {
+        return this.parkNativeGenerationHolds(() => this.enqueue(async () => {
             await this.flushIterations(reason, true)
             const residentAtStart = readResident()
             const fieldsAtStart = residentAtStart ? captureCharacterDetailFields(residentAtStart) : null
-            const revision = this.revision
-            const stored = await this.dependencies.store.readCharacter(characterId)
-            if (!stored) return false
-            this.assertReadRevision(revision, stored.revision)
-            if (stored.value.chaId !== characterId) {
-                throw new Error(`Character ${characterId} returned mismatched detail`)
-            }
-            const character = canonicalClone(stored.value)
-            await mutate({ character })
-            // Folders belong to the conversation order unit, which this write does not touch.
-            const fixedFields = new Set(['chats', 'chaId', 'chatFolders'])
-            for (const field of fixedFields) {
-                if (canonicalJson({ value: (character as unknown as Record<string, unknown>)[field] }) !==
-                    canonicalJson({ value: (stored.value as unknown as Record<string, unknown>)[field] })) {
-                    throw new TypeError('A character detail mutation cannot change its identity, chats or chat folders')
+            const result = await this.readAtCurrentHead(async (revision) => {
+                const stored = await this.dependencies.store.readCharacter(characterId)
+                if (!stored) return false
+                this.assertReadRevision(revision, stored.revision)
+                if (stored.value.chaId !== characterId) {
+                    throw new Error(`Character ${characterId} returned mismatched detail`)
                 }
-            }
-            const changes = diffFields(['character', characterId], stored.value, character, fixedFields)
-            if (!changes.length) return true
-            const committed = await this.commitRoutine({ expectedRevision: this.revision, unitMutations: changes })
+                const character = canonicalClone(stored.value)
+                await mutate({ character })
+                // Folders belong to the conversation order unit, which this write does not touch.
+                const fixedFields = new Set(['chats', 'chaId', 'chatFolders'])
+                for (const field of fixedFields) {
+                    if (canonicalJson({ value: (character as unknown as Record<string, unknown>)[field] }) !==
+                        canonicalJson({ value: (stored.value as unknown as Record<string, unknown>)[field] })) {
+                        throw new TypeError('A character detail mutation cannot change its identity, chats or chat folders')
+                    }
+                }
+                const changes = diffFields(['character', characterId], stored.value, character, fixedFields)
+                if (!changes.length) return true
+                this.holdNativeGenerationWrite({ unitMutations: changes }, 'edit')
+                const committed = await this.commitAtRevision({ expectedRevision: revision, unitMutations: changes })
+                return { changes, committed }
+            }, true)
+            if (typeof result === 'boolean') return result
+            const { changes, committed } = result
             this.currentRevision = committed.revision
             const clonePatch = (): CharacterDetailPatch => Object.fromEntries(changes.map((change) => [
                 (JSON.parse(change.key) as string[])[2],
@@ -2356,7 +2361,7 @@ export class SaveCoordinator {
             this.dependencies.onLocalRevision?.(committed.revision, storedTotal)
             await this.finishExplicitCommit(committed.revision)
             return true
-        })
+        }))
     }
 
     mutatePersistentCharacterDetail(
