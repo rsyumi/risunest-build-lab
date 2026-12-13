@@ -243,8 +243,8 @@
     {
       "path": "benchmarks/ios/NativeUITests.swift",
       "mode": "100644",
-      "bytes": 64741,
-      "sha256": "c815e99ea3bb46b06ec4f6cacf0914a288f18245bfebab929c05dc255c4c6105"
+      "bytes": 63117,
+      "sha256": "06971fe21657582cd32e85242b26692d5b29d99c1a51dae8a533cc2473614cc1"
     },
     {
       "path": "benchmarks/ios/buildTestLab.py",
@@ -291,8 +291,8 @@
     {
       "path": "benchmarks/ios/main.ts",
       "mode": "100644",
-      "bytes": 18240,
-      "sha256": "e374b3f87e95e40c28315d901bb754c8ad95b3e6e0c1e4497907c2526ea4a60e"
+      "bytes": 18470,
+      "sha256": "9bf1951fed7ada598ae2f5c25f21c9994fc0d31f79629c3c9853f3f91ee89b2c"
     },
     {
       "path": "benchmarks/ios/native/.gitignore",
@@ -303,14 +303,14 @@
     {
       "path": "benchmarks/ios/native/Cargo.lock",
       "mode": "100644",
-      "bytes": 185790,
-      "sha256": "ab903557296a449d9ebfc6be4977e6a3c5e473c940b3a1f2c5af2cb7381af03b"
+      "bytes": 185849,
+      "sha256": "693c4ff138a0869bcc34f6b8ec28dbf8408f5c29a3a21ffb8dce512ac0f4631c"
     },
     {
       "path": "benchmarks/ios/native/Cargo.toml",
       "mode": "100644",
-      "bytes": 1444,
-      "sha256": "dd59ebce7c5b44f47cc868af0f343ef7158d52e32f3ae3e47f9b46c621bcdda4"
+      "bytes": 1711,
+      "sha256": "6daebbe0209829763d9dffda6c50109039d791ca257990f75cab4c2ee742bbe7"
     },
     {
       "path": "benchmarks/ios/native/build.rs",
@@ -333,14 +333,20 @@
     {
       "path": "benchmarks/ios/native/src/lib.rs",
       "mode": "100644",
-      "bytes": 8078,
-      "sha256": "57c618689584f4b7fabb150460633167e2b0d0748fdd4b211ad7bb16fcc3a072"
+      "bytes": 8934,
+      "sha256": "134d8d7ae0b0878d327128d7aa565205f28edd15c91393d8ff2de7b75cebb9ef"
     },
     {
       "path": "benchmarks/ios/native/src/network_probe.rs",
       "mode": "100644",
       "bytes": 2406,
       "sha256": "dd760182c9457bb32b9f9d634fb91edd1a178570f9b78b051b0525b80d3291f7"
+    },
+    {
+      "path": "benchmarks/ios/native/src/sidebar_exit_departures.rs",
+      "mode": "100644",
+      "bytes": 1772,
+      "sha256": "a0461fec89f4a06d7b0fc0c6698a4ddfbdcf4af06b8c94ba81368f9177a2a3a3"
     },
     {
       "path": "benchmarks/ios/native/tauri.conf.json",
@@ -2469,8 +2475,8 @@
     {
       "path": "crates/tauri-plugin-ios-native/ios/Sources/IosNativePlugin.swift",
       "mode": "100644",
-      "bytes": 53834,
-      "sha256": "e0eb39d9c099572caff6d18758c70095ebdee6647275727cea4e1d2ca4b01452"
+      "bytes": 54745,
+      "sha256": "022114b13f217cfd0d366c264edbf576b55e78865ac0c3e5abe7f1e4aad7b2f5"
     },
     {
       "path": "crates/tauri-plugin-ios-native/ios/Sources/LiveActivityPresenter.swift",
