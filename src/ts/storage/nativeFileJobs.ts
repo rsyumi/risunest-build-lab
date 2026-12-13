@@ -522,6 +522,7 @@ export interface NativeFileJobStatus {
         | 'export-dataset'
         | 'export-all-chats'
         | 'import-all-chats'
+        | 'import-vits-model'
         | 'export-gallery-file'
         | 'export-gallery-zip'
         | 'restore-legacy-local-backup'
@@ -1584,7 +1585,7 @@ async function pollNativeFileJobUntilTerminal(
     }
 }
 
-type AllChatsImportRuntime = Pick<NativeBlockRestoreRuntime,
+type CharacterImportRuntime = Pick<NativeBlockRestoreRuntime,
     'store' | 'capturePersistentMutationToken' | 'acquireDestructiveReplacementFence' |
     'getStorageAuthorityEpoch' | 'markCommittedWorkingSetRefreshRequired'>
 
@@ -1592,23 +1593,45 @@ export type NativeChatImportReceipt =
     | { kind: 'imported' }
     | { kind: 'jsonl'; conversationId: string; authorityEpoch: number }
 
-export async function runNativeAllChatsImport(
-    runtime: AllChatsImportRuntime,
-    input: { source: NativeFileJobSource; characterId: string; expectedGeneration: string },
-    options: NativeFileJobOptions & {
-        isCurrent(): boolean
-        jsonl?(): { userName: string; characterName: string }
-    },
+type CharacterImportOptions = NativeFileJobOptions & {
+    isCurrent(): boolean
+    jsonl?(): { userName: string; characterName: string }
+}
+
+type CharacterImportInput = { source: NativeFileJobSource; characterId: string; expectedGeneration: string }
+
+export function runNativeAllChatsImport(
+    runtime: CharacterImportRuntime,
+    input: CharacterImportInput,
+    options: CharacterImportOptions,
     dependencies: NativeFileJobDependencies = productionDependencies,
+) {
+    return runNativeCharacterImport(runtime, { ...input, kind: 'import-all-chats' }, options, dependencies)
+}
+
+export async function runNativeVitsModelImport(
+    runtime: CharacterImportRuntime,
+    input: CharacterImportInput & { displayName: string },
+    options: NativeFileJobOptions & { isCurrent(): boolean },
+): Promise<void> {
+    await runNativeCharacterImport(runtime, { ...input, kind: 'import-vits-model' }, options, productionDependencies)
+}
+
+async function runNativeCharacterImport(
+    runtime: CharacterImportRuntime,
+    input: CharacterImportInput & ({ kind: 'import-all-chats' } | { kind: 'import-vits-model'; displayName: string }),
+    options: CharacterImportOptions,
+    dependencies: NativeFileJobDependencies,
 ): Promise<NativeChatImportReceipt | { kind: 'compatibility'; data: Uint8Array } | null> {
+    const vits = input.kind === 'import-vits-model'
     const checkCurrent = () => {
         options.signal?.throwIfAborted()
         return options.isCurrent()
     }
     if (!checkCurrent()) return null
-    const token = await runtime.capturePersistentMutationToken('import-all-chats')
+    const token = await runtime.capturePersistentMutationToken(input.kind)
     if (!checkCurrent()) return null
-    const jsonl = options.jsonl?.()
+    const jsonl = vits ? undefined : options.jsonl?.()
     const activation: { fence?: PersistentDestructiveReplacementFence; grantSubmitted: boolean } = { grantSubmitted: false }
     let jobId: string | undefined
     let terminal: NativeFileJobStatus | undefined
@@ -1632,7 +1655,7 @@ export async function runNativeAllChatsImport(
         try {
             try {
                 await invokeNative(dependencies, 'native_file_job_start', {
-                    request: { kind: 'import-all-chats', jobId, ...input, expectedRevision: token.revision,
+                    request: { ...input, jobId, expectedRevision: token.revision,
                         ...(jsonl ? { jsonl } : {}) },
                 })
             } catch (error) {
@@ -1660,6 +1683,7 @@ export async function runNativeAllChatsImport(
                         jobId, expectedRevision: fence.revision,
                     })
                     if (!['requested', 'alreadyRequested', 'terminal'].includes(finalized as string)) {
+                        if (vits) throw new NativeFileJobError('vits-model-finalize-failed', 'Native VITS model import could not start saving')
                         throw new NativeFileJobError('all-chats-finalize-failed', 'Native chat import could not start saving')
                     }
                 },
@@ -1676,11 +1700,11 @@ export async function runNativeAllChatsImport(
         }
         if (terminal.state === 'cancelled') throw abortError()
         if (terminal.state !== 'succeeded' || !terminal.result) {
-            throw new NativeFileJobError(terminal.error?.code ?? 'all-chats-import-failed',
-                terminal.error?.message ?? 'Native chat import failed')
+            throw new NativeFileJobError(terminal.error?.code ?? (vits ? 'vits-model-import-failed' : 'all-chats-import-failed'),
+                terminal.error?.message ?? (vits ? 'Native VITS model import failed' : 'Native chat import failed'))
         }
         const { revision, sourceBytes, warningCodes } = terminal.result
-        if (warningCodes.includes('all-chats-compatibility')) {
+        if (!vits && warningCodes.includes('all-chats-compatibility')) {
             if (jsonl || activation.grantSubmitted || revision !== token.revision || !Number.isSafeInteger(sourceBytes) || sourceBytes < 0) {
                 throw new NativeFileJobError('invalid-result', 'Native chat import returned an invalid source receipt')
             }
@@ -1704,8 +1728,8 @@ export async function runNativeAllChatsImport(
         }
         const { fence, grantSubmitted } = activation
         if (!fence || !grantSubmitted || !Number.isSafeInteger(revision) || revision < fence.revision ||
-            (jsonl && revision === fence.revision)) {
-            throw new NativeFileJobError('invalid-result', 'Native chat import returned an invalid revision')
+            ((jsonl || vits) && revision === fence.revision)) {
+            throw new NativeFileJobError('invalid-result', vits ? 'Native VITS model import returned an invalid revision' : 'Native chat import returned an invalid revision')
         }
         if (revision > fence.revision) {
             const outcome = await fence.refreshCommittedWorkingSet(revision, {
@@ -1714,6 +1738,7 @@ export async function runNativeAllChatsImport(
                     conversations: jsonl ? [{ characterId: input.characterId, conversationId: jobId }] : [] },
             })
             if (outcome.projection === 'refresh-required') {
+                if (vits) throw new NativeFileJobError('vits-model-refresh-required', 'The VITS model was imported. Refresh the character before continuing.')
                 throw new NativeFileJobError('all-chats-refresh-required', 'Chats were imported. Refresh the chat list before continuing.')
             }
             if (jsonl) return { kind: 'jsonl', conversationId: jobId, authorityEpoch: runtime.getStorageAuthorityEpoch() }

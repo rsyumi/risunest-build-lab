@@ -1,3 +1,4 @@
+import { zipSync } from 'fflate'
 import { imageFixture } from '../../../tests/support/imageFixtures'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { mount, tick, unmount } from 'svelte'
@@ -8,8 +9,8 @@ import { isLibraryFileOperationReserved } from 'src/ts/storage/libraryFileOperat
 import CharConfig from './CharConfig.svelte'
 
 const mocks = vi.hoisted(() => ({
-    alertError: vi.fn(), selectMultiple: vi.fn(), selectSingle: vi.fn(), registerModel: vi.fn(),
-    native: false, openRegexFile: vi.fn(), invoke: vi.fn(), readFile: vi.fn(),
+    alertError: vi.fn(), selectMultiple: vi.fn(), selectSingle: vi.fn(),
+    runtime: vi.fn(), native: false, openFile: vi.fn(), invoke: vi.fn(), readFile: vi.fn(),
     saveAsset: vi.fn(async () => 'assets/synthetic.bin'), mutate: vi.fn(), fileSrc: vi.fn(async () => ''),
     tokenizeAccurateList: vi.fn(async (texts: string[]) => texts.map(() => 1)),
 }))
@@ -26,8 +27,11 @@ vi.mock('src/ts/platform', async () => (await import('src/ts/platform.testSuppor
 vi.mock('@tauri-apps/api/core', async original => ({
     ...await original<typeof import('@tauri-apps/api/core')>(), invoke: mocks.invoke,
 }))
+vi.mock('@tauri-apps/api/path', async original => ({
+    ...await original<typeof import('@tauri-apps/api/path')>(), basename: async (path: string) => path.split('/').at(-1),
+}))
 vi.mock('@tauri-apps/plugin-dialog', async original => ({
-    ...await original<typeof import('@tauri-apps/plugin-dialog')>(), open: mocks.openRegexFile,
+    ...await original<typeof import('@tauri-apps/plugin-dialog')>(), open: mocks.openFile,
 }))
 vi.mock('@tauri-apps/plugin-fs', async () => (await import('src/ts/storage/tauriFs.testSupport')).pluginFsModule({
     readFile: mocks.readFile,
@@ -41,13 +45,12 @@ vi.mock('src/ts/characterCards', () => ({}))
 vi.mock('src/ts/process/tts', () => ({}))
 vi.mock('src/ts/globalApi.svelte', () => ({ getFileSrc: mocks.fileSrc, saveAsset: mocks.saveAsset }))
 vi.mock('src/ts/process/inlayScreen', () => ({}))
-vi.mock('src/ts/process/transformers', () => ({ registerOnnxModel: mocks.registerModel }))
 vi.mock('src/ts/process/modules', () => ({}))
 vi.mock('src/ts/process/scripts', async () => ({
     importRegex: (await import('src/ts/process/regexImport')).importRegex,
 }))
 vi.mock('src/ts/interchangeability', () => ({}))
-vi.mock('src/ts/storage/persistentDataRuntime.svelte', () => ({ mutatePersistentCharacterDetail: mocks.mutate }))
+vi.mock('src/ts/storage/persistentDataRuntime.svelte', () => ({ mutatePersistentCharacterDetail: mocks.mutate, getPersistentDataRuntime: mocks.runtime }))
 vi.mock('./LoreBook/LoreBookSetting.svelte', () => ({ default: () => {} }))
 vi.mock('./Scripts/RegexList.svelte', () => ({ default: () => {} }))
 vi.mock('./Scripts/TriggerList.svelte', () => ({ default: () => {} }))
@@ -81,7 +84,8 @@ beforeEach(() => {
     vi.clearAllMocks()
     mocks.native = false
     mocks.invoke.mockReset()
-    mocks.openRegexFile.mockReset()
+    mocks.runtime.mockReset()
+    mocks.openFile.mockReset()
     mocks.readFile.mockReset()
     mocks.fileSrc.mockReset().mockResolvedValue('')
     selectedCharID.set(0)
@@ -127,11 +131,11 @@ function prepareRegexReceipt(scripts: unknown[], code?: string) {
 it('imports native regex into the current record of the original character after replacement and reorder', async () => {
     const selection = deferred<string>()
     mocks.native = true
-    mocks.openRegexFile.mockReturnValueOnce(selection.promise)
+    mocks.openFile.mockReturnValueOnce(selection.promise)
     prepareRegexReceipt(importedScripts)
     await setup(4)
     Array.from(document.querySelectorAll<HTMLButtonElement>('button.font-medium')).at(-1)!.click()
-    await vi.waitFor(() => expect(mocks.openRegexFile).toHaveBeenCalledOnce())
+    await vi.waitFor(() => expect(mocks.openFile).toHaveBeenCalledOnce())
     const concurrent = { comment: 'Concurrent', in: '', out: '', type: 'editinput' as const }
     DBState.db.characters = [DBState.db.characters[1], { ...DBState.db.characters[0], customscript: [concurrent] }]
     await tick()
@@ -151,12 +155,12 @@ it('imports native regex into the current record of the original character after
 it.each(['cancelled', 'empty', 'invalid-regex-file', 'invalid-input', 'native-regex-import-limit'] as const)(
     'handles %s without changing which regex picker or character owns the import', async outcome => {
         mocks.native = true
-        mocks.openRegexFile.mockResolvedValueOnce(outcome === 'cancelled' ? null : regexPath)
+        mocks.openFile.mockResolvedValueOnce(outcome === 'cancelled' ? null : regexPath)
         prepareRegexReceipt([], outcome === 'cancelled' || outcome === 'empty' ? undefined : outcome)
         mocks.readFile.mockResolvedValueOnce(new TextEncoder().encode(JSON.stringify({ type: 'regex', data: importedScripts })))
         await setup(4)
         Array.from(document.querySelectorAll<HTMLButtonElement>('button.font-medium')).at(-1)!.click()
-        await vi.waitFor(() => expect(mocks.openRegexFile).toHaveBeenCalledOnce())
+        await vi.waitFor(() => expect(mocks.openFile).toHaveBeenCalledOnce())
         await vi.waitFor(() => expect(isLibraryFileOperationReserved()).toBe(false))
         expect(DBState.db.characters[1].customscript).toEqual([])
         expect(mocks.selectSingle).not.toHaveBeenCalled()
@@ -178,18 +182,83 @@ it.each(['cancelled', 'empty', 'invalid-regex-file', 'invalid-input', 'native-re
 
 it.each(['vits', 'gptsovits'])('applies a pending %s selection to the original character', async (mode) => {
     DBState.db.characters[0].ttsMode = mode
-    const selected = deferred<any>()
-    mocks.registerModel.mockReturnValue(selected.promise)
+    const selected = deferred<{ name: string; data: Uint8Array }>()
     mocks.selectSingle.mockReturnValue(selected.promise)
     await setup(5)
     if (mode === 'vits') button(languageEnglish.selectModel).click()
     else document.querySelector<HTMLButtonElement>('button.h-10')!.click()
     selectedCharID.set(1)
     await tick()
-    selected.resolve(mode === 'vits' ? { name: 'Synthetic model' } : { name: 'Synthetic.wav', data: new Uint8Array([1]) })
+    selected.resolve(mode === 'vits'
+        ? { name: 'voice.zip', data: zipSync({ '/model.onnx': new Uint8Array([1]) }) }
+        : { name: 'Synthetic.wav', data: new Uint8Array([1]) })
     await vi.waitFor(() => expect(mocks.mutate).toHaveBeenCalledOnce())
     expect(mocks.mutate.mock.calls[0][0]).toBe('First')
+    if (mode === 'vits') {
+        expect(DBState.db.characters[0].vits).toEqual({
+            name: 'voice.zip', files: { 'model.onnx': 'assets/synthetic.bin' }, id: expect.stringMatching(/^[a-f0-9]{32}$/),
+        })
+        expect(mocks.invoke).not.toHaveBeenCalled()
+    }
     expect((DBState.db.characters[1] as any)[mode === 'vits' ? 'vits' : 'gptSoVitsConfig']).toBeUndefined()
+})
+
+it('imports a native VITS ZIP for the original character and refreshes the committed revision', async () => {
+    const selection = deferred<string>()
+    const path = '/chosen/voice.zip'
+    const refresh = vi.fn(async () => ({ kind: 'committed', revision: 8, projection: 'applied' }))
+    mocks.native = true
+    mocks.openFile.mockReturnValueOnce(selection.promise)
+    mocks.runtime.mockReturnValue({
+        getStorageAuthorityEpoch: () => 0,
+        store: { readLibraryIdentity: async () => 'synthetic-library' },
+        capturePersistentMutationToken: async () => ({ revision: 7, mutationGeneration: 1 }),
+        acquireDestructiveReplacementFence: async () => ({ revision: 7, refreshCommittedWorkingSet: refresh, release: vi.fn() }),
+    })
+    let jobId = ''
+    let committed = false
+    mocks.invoke.mockImplementation(async (command: string, args) => {
+        if (command === 'native_file_job_start') {
+            jobId = args.request.jobId
+            return { jobId }
+        }
+        if (command === 'native_file_job_finalize') {
+            committed = true
+            throw new Error('Synthetic lost finalize reply')
+        }
+        if (command === 'native_file_job_cancel') return 'tooLate'
+        if (command === 'native_file_job_status') return {
+            kind: 'import-vits-model', jobId, progress: { completedBytes: 128, completedItems: 1 },
+            ...(committed
+                ? { state: 'succeeded', phase: 'complete', result: { revision: 8, sourceBytes: 128, warningCodes: [] } }
+                : { state: 'waitingForInput', phase: 'awaiting-activation' }),
+        }
+        if (command === 'native_file_job_forget') return true
+        throw new Error(command)
+    })
+    DBState.db.characters[0].ttsMode = 'vits'
+    await setup(5)
+    button(languageEnglish.selectModel).click()
+    await vi.waitFor(() => expect(mocks.openFile).toHaveBeenCalledOnce())
+    selectedCharID.set(1)
+    await tick()
+    selection.resolve(path)
+    await vi.waitFor(() => expect(isLibraryFileOperationReserved()).toBe(false))
+    expect(mocks.alertError).not.toHaveBeenCalled()
+    expect(jobId).toMatch(/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/)
+    expect(mocks.invoke.mock.calls.filter(([command]) => command === 'native_file_job_start')).toHaveLength(1)
+    expect(mocks.invoke).toHaveBeenCalledWith('native_file_job_start', { request: {
+        kind: 'import-vits-model', jobId, source: { type: 'desktopPath', path }, displayName: 'voice.zip',
+        expectedRevision: 7, expectedGeneration: 'synthetic-library', characterId: 'First',
+    } })
+    expect(mocks.invoke).toHaveBeenCalledWith('native_file_job_finalize', { jobId, expectedRevision: 7 })
+    expect(refresh).toHaveBeenCalledExactlyOnceWith(8, expect.objectContaining({
+        changeSet: expect.objectContaining({ characterIds: ['First'] }),
+    }))
+    expect(mocks.invoke).toHaveBeenCalledWith('native_file_job_forget', { jobId })
+    expect(mocks.readFile).not.toHaveBeenCalled()
+    expect(mocks.selectSingle).not.toHaveBeenCalled()
+    expect(mocks.mutate).not.toHaveBeenCalled()
 })
 
 it('adds files to the original character after selection changes during asset storage', async () => {

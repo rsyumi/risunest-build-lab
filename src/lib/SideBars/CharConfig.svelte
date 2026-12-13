@@ -16,7 +16,7 @@
     import { addCharEmotion, addingEmotion, getCharImage, rmCharEmotion, selectCharImg, removeChar, changeCharImage } from "../../ts/characters";
     import { archiveCharacterWithConfirmation, archiveIsAvailable } from "../../ts/storage/characterArchive";
     import LoreBook from "./LoreBook/LoreBookSetting.svelte";
-    import { alertNormal, alertRisuServiceTOS, showHypaV2Alert } from "../../ts/alert";
+    import { alertError, alertNormal, alertRisuServiceTOS, showHypaV2Alert } from "../../ts/alert";
     import BarIcon from "./BarIcon.svelte";
     import { selectMultipleFile, selectSingleFile } from "../../ts/util";
     import Help from "../Others/Help.svelte";
@@ -36,6 +36,8 @@
     import CheckInput from "../UI/GUI/CheckInput.svelte";
     import { updateInlayScreen } from "src/ts/process/inlayScreen";
     import { registerOnnxModel } from "src/ts/process/transformers";
+    import { isTauri } from "src/ts/platform";
+    import { importNativeVitsModelFromPicker } from "src/ts/storage/nativeVitsModelImport";
     import MultiLangInput from "../UI/GUI/MultiLangInput.svelte";
     import { applyModule } from "src/ts/process/modules";
     import { exportRegex, importRegex } from "src/ts/process/scripts";
@@ -840,6 +842,10 @@
             {/if}
             <Button onclick={async () => {
                 const characterId = DBState.db.characters[$selectedCharID].chaId
+                if (isTauri) {
+                    await importNativeVitsModelFromPicker(characterId).catch(alertError)
+                    return
+                }
                 const model = await registerOnnxModel()
                 if (model) await mutatePersistentCharacterDetail(characterId, 'select-character-voice-model', ({ character }) => {
                     character.vits = model

@@ -4,6 +4,7 @@ import { CbsHistoryAccessError, type CbsHistoryAccess } from '../cbsHistoryAcces
 import { Mutex } from '../mutex';
 import { CharEmotion, selectedCharID } from "../stores.svelte";
 import { type Chat, type character, type customscript, type Database, type loreBook, getDatabase, getCurrentCharacter, getCurrentChat } from "../storage/database.svelte";
+import { exportRegex } from "./editorJsonExport";
 import { getStartupExclusions } from "../storage/deviceSettings";
 import { isStartupExcluded } from "../storage/recoveryMode.svelte";
 import type { alertData } from "../alert";
@@ -117,7 +118,7 @@ export async function processScript(
     return (await processScriptFull(char, data, mode, -1, cbsConditions, options)).data
 }
 
-export { exportRegex } from './editorJsonExport'
+export { exportRegex }
 export { importRegex } from './regexImport'
 
 let bestMatchCache = new Map<string, string>()

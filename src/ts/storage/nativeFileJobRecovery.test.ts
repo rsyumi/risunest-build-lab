@@ -198,8 +198,8 @@ describe('native file job bootstrap reconciliation', () => {
         expect(calls).not.toContain('native_file_job_finalize')
     })
 
-    it('waits for an already-activating all-chats import to finish before bootstrap', async () => {
-        const job = { ...restoreStatus('all-chats', 'running', 'activating-database'), kind: 'import-all-chats' as const }
+    it.each(['import-all-chats', 'import-vits-model'] as const)('waits for an already-activating %s job to finish before bootstrap', async kind => {
+        const job = { ...restoreStatus(kind, 'running', 'activating-database'), kind }
         let finish!: (status: NativeFileJobStatus) => void
         const terminal = new Promise<NativeFileJobStatus>(resolve => { finish = resolve })
         const invoke = vi.fn(async (command: string) => {

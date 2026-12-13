@@ -14,6 +14,7 @@ mod gallery_export;
 pub(crate) mod download_handoff;
 mod error;
 mod jpeg_asset;
+mod vits_model;
 pub mod screenshot_output;
 
 mod backup_source;
@@ -452,6 +453,14 @@ pub(crate) enum NativeFileJobStartRequest {
         display_name: String,
         #[serde(default)]
         import_destination: card_mapping::ContentDestination,
+    },
+    ImportVitsModel {
+        job_id: String,
+        source: JobSource,
+        display_name: String,
+        expected_revision: i64,
+        expected_generation: String,
+        character_id: String,
     },
     ImportJpegAsset {
         source: JobSource,
@@ -2132,7 +2141,7 @@ impl NativeFileJobState {
                 job_id, source, jsonl, expected_revision, expected_generation, character_id,
             } => {
                 if !Uuid::parse_str(&job_id).is_ok_and(|id| id.to_string() == job_id) {
-                    return Err(NativeJobError::new("invalid-input", "all chats import job ID is invalid"));
+                    return Err(NativeJobError::new("invalid-input", "import job ID is invalid"));
                 }
                 let renderer_epoch = app.state::<crate::persistent_store::commands::PersistentStoreState>()
                     .renderer_dispatch_epoch().map_err(native_store_error)?;
@@ -2143,6 +2152,25 @@ impl NativeFileJobState {
                     job_id,
                     source: open_intake_path(webview, &path)?,
                     jsonl, expected_revision, expected_generation, character_id, renderer_epoch, app,
+                }
+            }
+            NativeFileJobStartRequest::ImportVitsModel {
+                job_id, source, display_name, expected_revision, expected_generation, character_id,
+            } => {
+                if webview.label() != "main" || display_name.is_empty()
+                    || display_name.len() > 1024 || display_name.contains('\0')
+                    || !Uuid::parse_str(&job_id).is_ok_and(|id| id.to_string() == job_id)
+                {
+                    return Err(NativeJobError::new("invalid-input", "Invalid VITS model import request"));
+                }
+                let JobSource::DesktopPath { path } = source else {
+                    return Err(invalid_source_error("VITS model import requires a selected file path"));
+                };
+                let renderer_epoch = app.state::<crate::persistent_store::commands::PersistentStoreState>()
+                    .renderer_dispatch_epoch().map_err(native_store_error)?;
+                NativeFileJobTask::ImportVitsModel {
+                    job_id, source: open_intake_path(webview, &path)?, display_name,
+                    expected_revision, expected_generation, character_id, renderer_epoch, app,
                 }
             }
             NativeFileJobStartRequest::ImportJpegAsset {
@@ -2578,7 +2606,8 @@ impl NativeFileJobState {
             .registry
             .create_with_id(
                 match &task {
-                    NativeFileJobTask::ImportAllChats { job_id, .. } => job_id.clone(),
+                    NativeFileJobTask::ImportAllChats { job_id, .. }
+                    | NativeFileJobTask::ImportVitsModel { job_id, .. } => job_id.clone(),
                     _ => Uuid::new_v4().to_string(),
                 },
                 kind,
@@ -2963,6 +2992,11 @@ impl NativeFileJobState {
                         source, jsonl, expected_revision, expected_generation, character_id, renderer_epoch, app, ..
                     } => all_chats_import::run(source, jsonl.as_ref(), expected_revision, &expected_generation,
                         &character_id, renderer_epoch, &app, &owned_directory, &job),
+                    NativeFileJobTask::ImportVitsModel {
+                        source, display_name, expected_revision, expected_generation,
+                        character_id, renderer_epoch, app, ..
+                    } => vits_model::run(source, &display_name, expected_revision, &expected_generation,
+                        &character_id, renderer_epoch, &app, &owned_directory, &job, 10_000_000),
                     NativeFileJobTask::ImportJpegAsset {
                         opened_source,
                         display_name,
@@ -3152,11 +3186,11 @@ impl NativeFileJobState {
             .map_err(|error| NativeJobError::new("store-error", error))
     }
 
-    fn cancel_all_chats_start(&self, job_id: &str) -> Result<CancelOutcome, NativeJobError> {
+    fn cancel_import_start(&self, job_id: &str) -> Result<CancelOutcome, NativeJobError> {
         if !Uuid::parse_str(job_id).is_ok_and(|id| id.to_string() == job_id) {
-            return Err(NativeJobError::new("invalid-input", "all chats import job ID is invalid"));
+            return Err(NativeJobError::new("invalid-input", "import job ID is invalid"));
         }
-        self.registry.cancel_all_chats_start(job_id).map_err(|error| NativeJobError::new("store-error", error))
+        self.registry.cancel_import_start(job_id).map_err(|error| NativeJobError::new("store-error", error))
     }
 
     pub(crate) fn retry_official_publication(
@@ -3234,7 +3268,7 @@ impl NativeFileJobState {
         }
         if let Some(job) = self.registry.lookup(job_id).map_err(|error| NativeJobError::new("store-error", error))? {
             let status = job.status_summary();
-            if matches!(status.kind, JobKind::PreparePresetImport | JobKind::ImportAllChats) {
+            if status.kind == JobKind::PreparePresetImport || status.kind.is_renderer_import() {
                 if !status.state.is_terminal() { return Err(NativeJobError::new("invalid-state", "native file import is still running")); }
                 if status.kind == JobKind::ImportAllChats {
                     job.wait_state.lock().map_err(|_| NativeJobError::new("store-error", "native job mutex poisoned"))?
@@ -3436,6 +3470,16 @@ enum NativeFileJobTask {
         selection: gallery_export::GallerySelection,
         archive: bool,
     },
+    ImportVitsModel {
+        job_id: String,
+        source: OpenedJobSource,
+        display_name: String,
+        expected_revision: i64,
+        expected_generation: String,
+        character_id: String,
+        renderer_epoch: u64,
+        app: AppHandle,
+    },
     ImportJpegAsset {
         opened_source: Option<OpenedJobSource>,
         source: JobSource,
@@ -3495,6 +3539,7 @@ impl NativeFileJobTask {
             Self::ExportChats { .. } => JobKind::ExportAllChats,
             Self::ImportAllChats { .. } => JobKind::ImportAllChats,
             Self::ExportGallery { archive, .. } => if *archive { JobKind::ExportGalleryZip } else { JobKind::ExportGalleryFile },
+            Self::ImportVitsModel { .. } => JobKind::ImportVitsModel,
             Self::ImportJpegAsset { .. } => JobKind::ImportJpegAsset,
             #[cfg(feature = "native-kei-upload-pilot")]
             Self::KeiBackup { .. } => JobKind::KeiBackupUpload,
@@ -3532,6 +3577,7 @@ impl NativeFileJobTask {
             | Self::ExportCompatibleLocalBackup {
                 expected_revision, ..
             }
+            | Self::ImportVitsModel { expected_revision, .. }
             | Self::ImportJpegAsset {
                 expected_revision, ..
             }
@@ -4177,7 +4223,7 @@ pub(crate) fn native_file_job_cancel(
     prevent_late_start: Option<bool>,
 ) -> Result<CancelOutcome, NativeJobError> {
     logged("native_file_job_cancel", if prevent_late_start == Some(true) {
-        state.cancel_all_chats_start(&job_id)
+        state.cancel_import_start(&job_id)
     } else {
         state.cancel(&job_id)
     })
@@ -4350,10 +4396,17 @@ pub(crate) enum JobKind {
     ExportGalleryZip,
     PrepareContentImport,
     ImportJpegAsset,
+    ImportVitsModel,
     KeiBackupUpload,
     OfficialPublicationUpload,
     RestoreOfficialAccountAssets,
     PublishOfficialAccountAssets,
+}
+
+impl JobKind {
+    fn is_renderer_import(self) -> bool {
+        matches!(self, Self::ImportAllChats | Self::ImportVitsModel)
+    }
 }
 
 #[allow(dead_code)]
@@ -4858,7 +4911,7 @@ pub(crate) struct JobRegistry {
     #[cfg(test)]
     content_preparation_gate: Mutex<Option<Arc<ContentPreparationGate>>>,
     jobs: Mutex<HashMap<String, Arc<JobControl>>>,
-    cancelled_all_chats_starts: Mutex<HashMap<String, Instant>>,
+    cancelled_import_starts: Mutex<HashMap<String, Instant>>,
     hidden_restore_receipts: Mutex<HashSet<String>>,
     max_terminal_jobs: usize,
     max_terminal_age: Duration,
@@ -4897,7 +4950,7 @@ impl JobRegistry {
             #[cfg(test)]
             content_preparation_gate: Mutex::new(None),
             jobs: Mutex::new(HashMap::new()),
-            cancelled_all_chats_starts: Mutex::new(HashMap::new()),
+            cancelled_import_starts: Mutex::new(HashMap::new()),
             hidden_restore_receipts: Mutex::default(),
             max_terminal_jobs,
             max_terminal_age,
@@ -4995,11 +5048,11 @@ impl JobRegistry {
                 official_asset_publication_shared: None,
             }),
         });
-        let cancelled_starts = if kind == JobKind::ImportAllChats {
-            let cancelled = self.cancelled_all_chats_starts.lock()
+        let cancelled_starts = if kind.is_renderer_import() {
+            let cancelled = self.cancelled_import_starts.lock()
                 .map_err(|_| "native job cancellation registry mutex poisoned".to_owned())?;
             if cancelled.contains_key(&id) {
-                return Err("all chats import was cancelled before it could start".to_owned());
+                return Err("import was cancelled before it could start".to_owned());
             }
             Some(cancelled)
         } else { None };
@@ -5043,12 +5096,12 @@ impl JobRegistry {
         job.request_cancel()
     }
 
-    fn cancel_all_chats_start(&self, id: &str) -> Result<CancelOutcome, String> {
-        let mut cancelled = self.cancelled_all_chats_starts.lock()
+    fn cancel_import_start(&self, id: &str) -> Result<CancelOutcome, String> {
+        let mut cancelled = self.cancelled_import_starts.lock()
             .map_err(|_| "native job cancellation registry mutex poisoned".to_owned())?;
         if let Some(job) = self.lookup(id)? {
-            if job.status_summary().kind != JobKind::ImportAllChats {
-                return Err("native job is not an all chats import".to_owned());
+            if !job.status_summary().kind.is_renderer_import() {
+                return Err("native job is not a renderer import".to_owned());
             }
             return job.request_cancel();
         }
@@ -5574,7 +5627,7 @@ impl JobControl {
             || (status.kind == JobKind::ExportCharacterCharx && status.state.is_terminal())
             || (status.kind == JobKind::ExportCharacterCard && status.state.is_terminal())
             || (matches!(status.kind, JobKind::ExportPreset | JobKind::PreparePresetImport) && status.state.is_terminal())
-            || (status.kind == JobKind::ImportAllChats && status.state.is_terminal())
+            || (status.kind.is_renderer_import() && status.state.is_terminal())
             || (matches!(status.kind, JobKind::ExportRisuModule | JobKind::ExportModuleCharx) && status.state.is_terminal())
             || (matches!(status.kind, JobKind::ExportEditorJson | JobKind::ExportDataset | JobKind::ExportAllChats | JobKind::ExportGalleryFile | JobKind::ExportGalleryZip) && status.state.is_terminal())
             || (status.kind == JobKind::ExportPortableBackup && status.state.is_terminal())
@@ -5651,6 +5704,7 @@ impl JobControl {
                 | JobKind::RestoreLegacyLocalBackup
                 | JobKind::RestoreNativeSnapshot
                 | JobKind::ImportAllChats
+                | JobKind::ImportVitsModel
         ) {
             return Ok(FinalizeOutcome::TooEarly);
         }
@@ -5671,7 +5725,7 @@ impl JobControl {
             || self.cancel_requested.load(Ordering::Acquire) {
             return Ok(FinalizeOutcome::TooEarly);
         }
-        if status.kind == JobKind::ImportAllChats && expected_revision.is_none() {
+        if status.kind.is_renderer_import() && expected_revision.is_none() {
             return Ok(FinalizeOutcome::TooEarly);
         }
         if let Some(slot) = &wait.activation_permit {
@@ -5685,7 +5739,7 @@ impl JobControl {
         }
         wait.restore_finalized = true;
         status.state = JobState::Running;
-        if status.kind != JobKind::ImportAllChats {
+        if !status.kind.is_renderer_import() {
             status.phase = JobPhase::ActivatingDatabase;
             status.detail = Some(activation_detail(
                 status.detail.as_ref(),
@@ -5911,7 +5965,7 @@ impl JobControl {
             JobKind::ExportRisuModule | JobKind::ExportModuleCharx | JobKind::ExportPreset => JobPhase::WritingExport,
             JobKind::ExportEditorJson | JobKind::ExportDataset | JobKind::ExportAllChats | JobKind::ExportGalleryFile | JobKind::ExportGalleryZip => JobPhase::WritingExport,
             JobKind::PrepareContentImport | JobKind::PreparePresetImport => JobPhase::ReadingSource,
-            JobKind::ImportJpegAsset | JobKind::ImportAllChats => JobPhase::ReadingSource,
+            JobKind::ImportJpegAsset | JobKind::ImportAllChats | JobKind::ImportVitsModel => JobPhase::ReadingSource,
             JobKind::KeiBackupUpload => JobPhase::WritingExport,
             JobKind::OfficialPublicationUpload => JobPhase::WritingExport,
             JobKind::RestoreOfficialAccountAssets => JobPhase::ReadingSource,

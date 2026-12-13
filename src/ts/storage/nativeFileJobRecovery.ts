@@ -275,6 +275,7 @@ export async function reconcileNativeFileJobsBeforeBootstrap(
             case 'prepare-preset-import':
             case 'import-jpeg-asset':
             case 'import-all-chats':
+            case 'import-vits-model':
             case 'restore-official-account-assets':
             case 'publish-official-account-assets':
                 await discardContentJob(job, dependencies)

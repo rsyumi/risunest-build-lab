@@ -255,15 +255,15 @@ fn stage_tavern(
     })).map_err(native_store_error)
 }
 
-fn wait_for_finalization(
+pub(super) fn wait_for_finalization(
     job: &JobControl, check: &impl Fn() -> Result<(), NativeJobError>,
 ) -> Result<i64, NativeJobError> {
     {
         let mut status = job.status.lock().map_err(|_| job_error("native job mutex poisoned"))?;
         check()?;
-        if status.kind != JobKind::ImportAllChats || status.state != JobState::Running ||
+        if !status.kind.is_renderer_import() || status.state != JobState::Running ||
             status.phase != JobPhase::StagingDatabase {
-            return Err(job_error("chat import cannot await activation"));
+            return Err(job_error("import cannot await activation"));
         }
         status.state = JobState::WaitingForInput;
         status.phase = JobPhase::AwaitingActivation;
@@ -273,7 +273,7 @@ fn wait_for_finalization(
     loop {
         check()?;
         if wait.restore_finalized {
-            return wait.activation_expected_revision.ok_or_else(|| job_error("chat revision is unavailable"));
+            return wait.activation_expected_revision.ok_or_else(|| job_error("import revision is unavailable"));
         }
         // A renderer reload can discard the requester without sending a cancel command.
         (wait, _) = job.wait_changed.wait_timeout(wait, Duration::from_millis(100))
@@ -861,7 +861,7 @@ mod tests {
         use super::super::{CancelOutcome, JobRegistry};
         let registry = JobRegistry::default();
         let id = uuid::Uuid::new_v4().to_string();
-        assert_eq!(registry.cancel_all_chats_start(&id).unwrap(), CancelOutcome::Missing);
+        assert_eq!(registry.cancel_import_start(&id).unwrap(), CancelOutcome::Missing);
         assert!(registry.create_with_id(id.clone(), JobKind::ImportAllChats, Some(0), vec![], false).is_err());
         assert!(registry.lookup(&id).unwrap().is_none());
     }

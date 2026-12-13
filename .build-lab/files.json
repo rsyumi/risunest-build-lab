@@ -13186,7 +13186,7 @@
       "path": "src-tauri/src/native_file_jobs/all_chats_import.rs",
       "mode": "100644",
       "bytes": 49450,
-      "sha256": "b34f165c1aabc271a68ed1fe72bc31fdd821d40469fdd1e8bc267c7f554c06e7"
+      "sha256": "81e9e2221fe9e2c84db68f5401190cb4e8d93c4786a9849d8ca5f9b534f7ea8e"
     },
     {
       "path": "src-tauri/src/native_file_jobs/available_payload.rs",
@@ -13407,8 +13407,8 @@
     {
       "path": "src-tauri/src/native_file_jobs/mod.rs",
       "mode": "100644",
-      "bytes": 481247,
-      "sha256": "967ed29a87e298f004c62eaeaceb14f84d55e101782971cd3ff9f62a9172426d"
+      "bytes": 483699,
+      "sha256": "36146d8911046083cca7e6f64384f13e34e378d436db2e9a6cbe9b5d6ef93fce"
     },
     {
       "path": "src-tauri/src/native_file_jobs/official_assets.rs",
@@ -13619,6 +13619,18 @@
       "mode": "100644",
       "bytes": 1767,
       "sha256": "91b5eb91cf1a280738776e286c07d24b38e6d580bb895d029d9190e231302821"
+    },
+    {
+      "path": "src-tauri/src/native_file_jobs/vits_model.rs",
+      "mode": "100644",
+      "bytes": 12709,
+      "sha256": "7eae68989c1f73bb4560e63d92cde9cb944f1f0cd128c02f2981adab29b01a6a"
+    },
+    {
+      "path": "src-tauri/src/native_file_jobs/vits_model/tests.rs",
+      "mode": "100644",
+      "bytes": 8091,
+      "sha256": "be1bd103374b3e8ac6fcc2861dee75368a1038cce2783db4217953c5028e0f58"
     },
     {
       "path": "src-tauri/src/native_file_jobs/windows_cloud_source.rs",
@@ -18417,14 +18429,14 @@
     {
       "path": "src/lib/SideBars/CharConfig.svelte",
       "mode": "100644",
-      "bytes": 67671,
-      "sha256": "2aff3884f7d1375bd03cbbbe0fdfa17225ea5084f93274d64c985cef961f6d0c"
+      "bytes": 67987,
+      "sha256": "f2116c3a4f42c589bf4df68074421afef153c5c78d62464bdd647a63da5d7614"
     },
     {
       "path": "src/lib/SideBars/CharConfig.svelte.test.ts",
       "mode": "100644",
-      "bytes": 16395,
-      "sha256": "6f95d69999db265303f3386a9401b72bcb4f92290184d74d3199afd55c93ffd0"
+      "bytes": 19976,
+      "sha256": "06795263b3e907b51a417b2470fa0870f9231545e39416491b961bfe980b04ab"
     },
     {
       "path": "src/lib/SideBars/ChatBindingLifecycle.svelte",
@@ -23499,8 +23511,8 @@
     {
       "path": "src/ts/process/scripts.ts",
       "mode": "100644",
-      "bytes": 52149,
-      "sha256": "3ded208ce89d6b9136e83d1c63a9cd7892d48e7b61bc8ec9d5500817b44a9f6e"
+      "bytes": 52173,
+      "sha256": "e0bc01c0285c5f3c64d7608aad3fa38d0886779c3e9076a07df394e609797c18"
     },
     {
       "path": "src/ts/process/selectedChatVariables.ts",
@@ -25287,14 +25299,14 @@
     {
       "path": "src/ts/storage/nativeFileJobRecovery.test.ts",
       "mode": "100644",
-      "bytes": 41590,
-      "sha256": "4edac494684d68c41230226969b7a7a9b56a56983c2993de790744b11b7de8ae"
+      "bytes": 41603,
+      "sha256": "5a6b20319507632c062a8a6ffe066a6eea53056f340eba4cbffdf624dca0f809"
     },
     {
       "path": "src/ts/storage/nativeFileJobRecovery.ts",
       "mode": "100644",
-      "bytes": 13532,
-      "sha256": "eebdcfbc708dceb4450b02609025fa7f03ad8bc0cd2564fd3837c7a9751b0b8e"
+      "bytes": 13570,
+      "sha256": "a13af5392900c8addda17cf03a30258220aefe69d7d5991a1ba0421a3bd7bb01"
     },
     {
       "path": "src/ts/storage/nativeFileJobs.deviceStateRestore.test.ts",
@@ -25317,8 +25329,8 @@
     {
       "path": "src/ts/storage/nativeFileJobs.ts",
       "mode": "100644",
-      "bytes": 187808,
-      "sha256": "48bf489928590df554ef96d9687e2d80b8a8afe01022235d9431445f5dccac83"
+      "bytes": 189173,
+      "sha256": "d83d762bb29cce20924980d2aaf207ea37a6781d6455c48091fa8daa9ae56e15"
     },
     {
       "path": "src/ts/storage/nativeFileSelection.test.ts",
@@ -25565,6 +25577,12 @@
       "mode": "100644",
       "bytes": 7903,
       "sha256": "8db39f40c93a4b8d5233dc0b1d629fd2903e8c713315edd4ab08edf5913b8659"
+    },
+    {
+      "path": "src/ts/storage/nativeVitsModelImport.ts",
+      "mode": "100644",
+      "bytes": 2379,
+      "sha256": "ccf59d85fe35d15607f36c0561ec54d971aa581f02c0b1e02fa6d56317773b6e"
     },
     {
       "path": "src/ts/storage/officialAccountMessage.test.ts",
