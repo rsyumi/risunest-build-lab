@@ -1,0 +1,107 @@
+{
+  "schema": 1,
+  "generator": "benchmarks/rust-core-oracles/lua-trigger.oracle.test.ts",
+  "fixtureSha256": "3182761c78bd6a55ae7e97b807f9573d77a3d2717111de3e2f62f2c2a17efedd",
+  "tsSourceSha256": {
+    "src/ts/process/triggers.ts": "83429733997250ec05722b0cecc8e6b1fe54924608e237071185a95bf1b862db",
+    "src/ts/process/scriptings.ts": "043319001a1552e0fc3a497fa6fac4d87cab76eabb42f96285dc680c0661e966",
+    "src/ts/process/luaCodeWrapper.ts": "22c8f2a12159181924c5c6cf0417ea30a94e75fa01648bb29595e6aeaf1db567",
+    "src/ts/process/luaRuntime.ts": "173941a00c6e7ca1987457a0f820d805054277ec17843994dae3e408a159809e",
+    "src/ts/process/scriptConversationAccess.ts": "97e3056490e53cf7a2e8245ec775054c8bf12c5e322ec82ce26e37c4921cdbfa",
+    "src/ts/storage/activeConversationSession.ts": "30e2171f7472a5255470cca464b134979677a9f32a3024d7c6ebdd0aa750ffc6",
+    "src/ts/alert.ts": "acd9d9c8472a249ecef9a2b0b1d3fac23696abb6ecadf197ec095336242d625a",
+    "src/ts/alertQueue.ts": "c96eaf37d968e9c2aef010742057ab515f8ce5c8d54dd3497fb3481e963f6db0",
+    "src/ts/process/memory/hypamemory.ts": "faeba0e8b215247f2fe5e80c105d0e6a222e16af92a7e5bb20ff2c2428abf16f",
+    "src/ts/process/memory/hypaCacheKey.ts": "a6c42ed599c02102fd790299e9b60e06a2d4aa61c031e42f993e243dd1ba5738",
+    "src/ts/storage/hypaEmbeddingCache.ts": "b6d7f069d90a8e29e34d4c1f356b235a0c74dc90866f5ca5f413146b2d9a0e74"
+  },
+  "node": "v24.12.0",
+  "unicode": "16.0",
+  "vitest": "4.1.11",
+  "cases": [
+    {
+      "id": "dialogs",
+      "result": {
+        "hosts": [
+          [
+            "alertNormal",
+            "notice"
+          ],
+          [
+            "alertError",
+            "warning"
+          ],
+          [
+            "alertInput",
+            "name"
+          ],
+          [
+            "alertSelect",
+            [
+              "first",
+              "second"
+            ]
+          ],
+          [
+            "alertConfirm",
+            "skip?"
+          ],
+          [
+            "alertConfirm",
+            "save?"
+          ]
+        ],
+        "result": "string/안녕/string/1/boolean/false/boolean/true",
+        "errors": 0
+      }
+    },
+    {
+      "id": "dropped",
+      "result": {
+        "hosts": [
+          [
+            "alertInput",
+            "discarded"
+          ],
+          [
+            "alertNormal",
+            "after"
+          ]
+        ],
+        "result": "done",
+        "errors": 0
+      }
+    },
+    {
+      "id": "denied",
+      "result": {
+        "hosts": [],
+        "result": "nil/nil/nil/nil",
+        "errors": 0
+      }
+    },
+    {
+      "id": "similarity",
+      "result": {
+        "hosts": [
+          [
+            "embed",
+            [
+              "far",
+              "near§one",
+              "middle,two"
+            ]
+          ],
+          [
+            "embed",
+            [
+              "needle"
+            ]
+          ]
+        ],
+        "result": "table:near§one/middle,two/far",
+        "errors": 0
+      }
+    }
+  ]
+}

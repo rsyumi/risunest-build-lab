@@ -108,6 +108,7 @@ pub(crate) struct OwnerHost {
     output_listener_notice: Option<RequestListenerNoticeSink>,
     output_trigger_notice: Option<RequestListenerNoticeSink>,
     speech: Option<owner_response::SpeechSink>,
+    regex_notice: Option<Arc<dyn Fn() + Send + Sync>>,
 }
 
 impl OwnerHost {
@@ -126,6 +127,11 @@ impl OwnerHost {
         self
     }
 
+    pub(super) fn with_regex_notice(mut self, notice: Arc<dyn Fn() + Send + Sync>) -> Self {
+        self.regex_notice = Some(notice);
+        self
+    }
+
     pub(super) fn with_speech(mut self, speech: owner_response::SpeechSink) -> Self {
         self.speech = Some(speech);
         self
@@ -136,7 +142,7 @@ impl OwnerHost {
             return Err(invalid("user-agent"));
         }
         Ok(Self { user_agent: user_agent.into(), request_listener_notice: None, output_listener_notice: None, output_trigger_notice: None,
-            speech: None, inlays: None })
+            speech: None, regex_notice: None, inlays: None })
     }
 }
 
@@ -216,6 +222,7 @@ struct Entry {
     cancel: Cancellation,
     reason: Option<CancelReason>,
     phase: LifecyclePhase,
+    output_lua: bool,
     stream: Option<Arc<LiveOutput>>,
     batch: bool,
     // Kept until the output is proved or a rowless settlement succeeds, including a deferred settlement.
@@ -313,7 +320,7 @@ impl Lifecycle {
         let cancel = Cancellation::new();
         let id = uuid::Uuid::new_v4().to_string();
         registry.entries.push(Entry { scope: scope.clone(), owner: owner.clone(), lifecycle_id: id.clone(), live: Arc::downgrade(&live),
-            cancel: cancel.clone(), reason: None, phase, stream: None, batch: false, tool_calls: None, requested_hard: None, pending: None });
+            cancel: cancel.clone(), reason: None, phase, output_lua: false, stream: None, batch: false, tool_calls: None, requested_hard: None, pending: None });
         Ok(Self { scope, ticket: owner.ticket.clone(), id, live: Some(live), cancel })
     }
     pub(super) fn observe_execution(&self, store: &PersistentStore) -> StoreResult<bool> {
@@ -434,9 +441,39 @@ fn signal_from(scope: &str, ticket: &Ticket, reason: CancelReason, live_only: bo
             entry.cancel.cancel_as(origin);
         }
         LifecyclePhase::Preparing { .. } => {}
+        LifecyclePhase::Ready if reason == CancelReason::User && entry.output_lua => {}
         LifecyclePhase::Ready => entry.cancel.cancel_as(origin),
     }
     (if live { Presence::Live } else { Presence::Abandoned }, closing)
+}
+
+// Delivery races every output offer against cancellation. Let a running buffered Lua handler
+// finish on a user Stop, including its open questions. A hard stop still wins immediately.
+pub(super) struct OutputLua<'a>(&'a Cancellation);
+
+impl<'a> OutputLua<'a> {
+    pub(super) fn begin(cancel: &'a Cancellation) -> Self {
+        if let Some(entry) = registry().entries.iter_mut().find(|entry| Arc::ptr_eq(&entry.cancel.flag(), &cancel.flag())) {
+            entry.output_lua = true;
+        }
+        Self(cancel)
+    }
+
+    pub(super) fn lost(&self) {
+        if let Some(entry) = registry().entries.iter_mut().find(|entry| Arc::ptr_eq(&entry.cancel.flag(), &self.0.flag())) {
+            entry.reason.get_or_insert(CancelReason::Authority);
+            entry.cancel.cancel();
+        }
+    }
+}
+
+impl Drop for OutputLua<'_> {
+    fn drop(&mut self) {
+        if let Some(entry) = registry().entries.iter_mut().find(|entry| Arc::ptr_eq(&entry.cancel.flag(), &self.0.flag())) {
+            entry.output_lua = false;
+            if entry.reason == Some(CancelReason::User) { entry.cancel.cancel(); }
+        }
+    }
 }
 
 // A soft signal follows the durable User decision, so the driver can commit partial preparation.
@@ -634,6 +671,7 @@ impl std::fmt::Debug for ReadyOllama {
 impl ReadyOllama {
     pub(super) fn set_output_notice(&mut self, host: &OwnerHost) {
         self.response.set_output_notices(host.output_listener_notice.clone(), host.output_trigger_notice.clone());
+        if let Some(notice) = &host.regex_notice { self.response.set_regex_notice(notice.clone()); }
         self.response.set_speech(host.speech.clone());
         self.response.user_agent = host.user_agent.clone();
     }
@@ -670,6 +708,11 @@ impl ReadyOllama {
             self.host_port = port();
         }
     }
+    pub(super) fn attach_lua_search(&mut self, cache: Option<NativeCache>, embedding: Option<Arc<HostPort>>) {
+        self.response.lua_cache = cache;
+        self.response.lua_embedding = embedding;
+    }
+    pub(super) fn keeps_embedding_port(&self) -> bool { self.response.lua_embedding.is_some() }
     pub(super) fn retain_preparation(&mut self, retention: super::preparation_owner::PreparationRetention) {
         self.preparation_retention = Some(retention);
     }
@@ -1063,8 +1106,10 @@ impl CheckpointSink {
             // A dropped driver keeps its slot until the streamed worker releases this witness.
             (stream.live.clone(), done)
         });
+        let runtime = tokio::runtime::Handle::current();
         std::thread::Builder::new().name("risunest-response".into()).stack_size(8 * 1024 * 1024)
             .spawn(move || {
+                let _entered = runtime.enter();
                 let _ = sender.send(work());
                 drop(stream_guard);
             }).map_err(|_| fault())?;
@@ -1723,7 +1768,8 @@ async fn drive(ready: ReadyOllama, access: Arc<dyn OwnerStore>, limits: OwnerLim
     let mut data = data.expect("issued dispatch task returned its actual data");
     // Created before the prompt and response bindings, so it survives every later consumer destruction.
     let _preparation_retention = data.retention.take();
-    let PreparedData { variables, mut prepared, mut config, response, .. } = data;
+    let PreparedData { variables, mut prepared, mut config, mut response, .. } = data;
+    response.lua_transport = limits.transport;
     drop(variables);
     // `getTools()`: listed once the request is claimed, before it is built.
     let dispatch = Arc::new(Mutex::new(execution.dispatch_id.clone()));

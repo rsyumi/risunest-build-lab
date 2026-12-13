@@ -7,7 +7,7 @@ use super::lua_view::{Assigned, Conversation, ConversationSnapshot, Overlay, Per
 use risunest_ir::chat::MessageRole;
 use risunest_ir::stage::{Effect, HostReply, HostRequest, LuaCall, LuaDeadline, LuaMode, LuaReply, LuaTrigger, LuaView, MessageEdit, PageCall, ScriptMode, TriggerMode};
 use risunest_ir::{json, Budget, Charge, Error as IrError, Limits as IrLimits, OwnedVec, Text, TextBuilder, Value};
-use risunest_native_lua_experimental::{diagnostic, js_string_units, AsyncText, Cancellation, GateArgument, Gated, Limits, LuaError, LuaResult, Runtime,
+use risunest_native_lua_experimental::{diagnostic, js_string_units, AsyncText, Cancellation, GateArgument, Gated, Interaction, InteractionReply, Limits, LuaError, LuaResult, Runtime,
     Scalar, ScalarReturn, Step, Terminal, TimerCall, VariableValue, VariableReturn, ValueLimits, ValueVisitor, ValueEvent, PropertyKeyVisitor, Waited};
 use std::{borrow::Cow, cell::{Cell, RefCell}, collections::HashMap, panic::{catch_unwind, AssertUnwindSafe}, rc::Rc,
     sync::{atomic::AtomicBool, mpsc, Arc}, time::{Duration, Instant}};
@@ -306,9 +306,9 @@ pub(crate) const RECORD_WRITE_API: [(&str, &str); 5] = [("setName", "name"), ("s
 /// The record reads that need `LuaJob::processor`; without one they fail as `lua-host-error:<name>`.
 pub(crate) const PROCESSOR_API: [&str; 1] = ["getPersonaDescription"];
 
-/// The host names the owner of a request serves while the Lua thread waits for its answer; without the owner's channel
-/// a call holding the key declines as `lua-host:<name>`.
-pub(crate) const OWNER_API: [&str; 2] = ["sleep", "generateImage"];
+/// Calls served by the owner. Without a channel or the required capability a valid key declines as `lua-host:<name>`.
+pub(crate) const OWNER_API: [&str; 8] = ["sleep", "generateImage", "alertNormal", "alertError", "alertInput", "alertSelect",
+    "alertConfirm", "similarity"];
 
 /// A call the running Lua makes of the request's owner.
 #[derive(Debug)]
@@ -316,6 +316,7 @@ pub(crate) enum HostCall {
     /// A `sleep` timer due at this instant.
     Sleep { due: Instant },
     Page(PageCall),
+    Similarity { source: Text, values: Vec<Text> },
 }
 
 /// The owner's answer to a [`HostCall`].
@@ -324,6 +325,8 @@ pub(crate) enum HostAnswer {
     /// The timer is due.
     Elapsed,
     Page(HostReply),
+    Similarity(HostReply),
+    SimilarityError(Text),
 }
 
 /// A host call with where its one answer goes.
@@ -332,26 +335,47 @@ pub(crate) struct NestedCall {
     pub answer: mpsc::Sender<HostAnswer>,
 }
 
-/// The channel to the owner of a request.
-pub(crate) type HostCalls = mpsc::Sender<NestedCall>;
+/// Bound both the job's queue of detached calls across listeners and the handler's outstanding promises.
+pub(crate) const MAX_PENDING: usize = 32;
+pub(crate) type HostCalls = mpsc::SyncSender<NestedCall>;
 
 /// How often a wait for the owner looks for a hard stop of the send or a shutdown.
 const WAIT_POLL: Duration = Duration::from_millis(20);
 
 /// What a run's waits for the owner need: the channel, the shutdown and the send's budget, whose hard stop ends them.
-#[derive(Clone)]
-struct Bridge { calls: HostCalls, shutdown: Cancellation, budget: Budget }
+struct Bridge {
+    calls: HostCalls,
+    interactions: bool,
+    shutdown: Cancellation,
+    budget: Budget,
+    pending: Vec<(u32, mpsc::Receiver<HostAnswer>)>,
+}
 
-fn bridge(calls: &Option<HostCalls>, shutdown: &Cancellation, budget: &Budget) -> Option<Bridge> {
-    calls.clone().map(|calls| Bridge { calls, shutdown: shutdown.clone(), budget: budget.clone() })
+fn bridge(calls: &Option<(HostCalls, bool)>, shutdown: &Cancellation, budget: &Budget) -> Option<Bridge> {
+    calls.clone().map(|(calls, interactions)| Bridge {
+        calls, interactions, shutdown: shutdown.clone(), budget: budget.clone(), pending: Vec::new(),
+    })
 }
 
 /// The owner's answer to `call`, which the Lua thread waits for; a hard stop of the send, a shutdown or an owner that
 /// stopped waiting ends the wait as cancelled.
 fn ask_owner(bridge: &Rc<RefCell<Option<Bridge>>>, call: HostCall) -> Option<HostAnswer> {
-    let Bridge { calls, shutdown, budget } = bridge.try_borrow().ok()?.clone()?;
+    let current = bridge.try_borrow().ok()?;
+    let Bridge { calls, shutdown, budget, .. } = current.as_ref()?;
     let (answer, answered) = mpsc::channel();
-    calls.send(NestedCall { call, answer }).ok()?;
+    // Detached notices can fill the queue even when no promise is pending. Preserve shutdown while waiting for room.
+    let mut request = NestedCall { call, answer };
+    loop {
+        if shutdown.is_cancelled() || budget.check().is_err() { return None; }
+        match calls.try_send(request) {
+            Ok(()) => break,
+            Err(mpsc::TrySendError::Disconnected(_)) => return None,
+            Err(mpsc::TrySendError::Full(unsent)) => {
+                request = unsent;
+                std::thread::park_timeout(WAIT_POLL);
+            }
+        }
+    }
     loop {
         match answered.recv_timeout(WAIT_POLL) {
             Ok(answer) => return Some(answer),
@@ -362,14 +386,103 @@ fn ask_owner(bridge: &Rc<RefCell<Option<Bridge>>>, call: HostCall) -> Option<Hos
     }
 }
 
+fn host_text(arg: &GateArgument, budget: &Budget) -> Result<Text, IrError> {
+    match arg {
+        GateArgument::String(bytes) => Text::from_units(&js_string_units(bytes).unwrap_or_default(), budget),
+        GateArgument::Boolean(value) => Text::from_str(if *value { "true" } else { "false" }, budget),
+        GateArgument::Number(value) => risunest_ir::num::number_to_text(*value, budget),
+        GateArgument::Nil | GateArgument::Other => Text::from_str("", budget),
+    }
+}
+
+impl Bridge {
+    fn interaction(&mut self, name: &str, args: &[GateArgument], list: Option<&[GateArgument]>, sequence: &Cell<u32>)
+        -> Result<Interaction, IrError> {
+        if !self.interactions { return Ok(Interaction::Declined); }
+        if self.shutdown.is_cancelled() { return Ok(Interaction::Cancelled); }
+        self.budget.check()?;
+        let notice = matches!(name, "alertNormal" | "alertError");
+        if !notice && self.pending.len() >= MAX_PENDING { return Ok(Interaction::Limit); }
+        let text = |arg: &GateArgument| host_text(arg, &self.budget);
+        let message = || text(&args[1]).map(Value::Text);
+        let call = match name {
+            "alertNormal" => HostCall::Page(PageCall::Normal(message()?)),
+            "alertError" => HostCall::Page(PageCall::Error(message()?)),
+            "alertInput" => HostCall::Page(PageCall::Input(message()?)),
+            "alertConfirm" => HostCall::Page(PageCall::Confirm(message()?)),
+            "alertSelect" => {
+                let Some(list) = list else { return Ok(Interaction::Rejected(utf16("Expected a list of choices"))); };
+                let options = list.iter().map(|arg| text(arg).map(Value::Text)).collect::<Result<_, _>>()?;
+                HostCall::Page(PageCall::Select { options, display: Value::Undefined })
+            }
+            "similarity" => {
+                let Some(list) = list else { return Ok(Interaction::Rejected(utf16("Expected a list of texts"))); };
+                HostCall::Similarity { source: text(&args[1])?, values: list.iter().map(text).collect::<Result<_, _>>()? }
+            }
+            _ => return Ok(Interaction::Declined),
+        };
+        let (answer, answered) = mpsc::channel();
+        match self.calls.try_send(NestedCall { call, answer }) {
+            Err(mpsc::TrySendError::Full(_)) => return Ok(Interaction::Limit),
+            Err(mpsc::TrySendError::Disconnected(_)) => return Ok(Interaction::Cancelled),
+            Ok(()) if notice => return Ok(Interaction::Done),
+            Ok(()) => {}
+        }
+        let id = sequence.get().wrapping_add(1);
+        sequence.set(id);
+        self.pending.push((id, answered));
+        Ok(Interaction::Pending(id))
+    }
+
+    // The owner may still be answering an earlier dialog when a timer is due. Wake for either.
+    fn wait(&mut self, due: Option<Instant>) -> InteractionReply {
+        loop {
+            if self.shutdown.is_cancelled() || matches!(self.budget.check(), Err(IrError::Cancelled)) {
+                return InteractionReply::Cancelled;
+            }
+            let wait = due.map_or(WAIT_POLL, |at| at.saturating_duration_since(Instant::now()).min(WAIT_POLL));
+            let Some((_, first)) = self.pending.first() else { return InteractionReply::Cancelled; };
+            let ready = self.pending.iter().enumerate().find_map(|(index, (_, receiver))| match receiver.try_recv() {
+                Ok(reply) => Some((index, Some(reply))),
+                Err(mpsc::TryRecvError::Disconnected) => Some((index, None)),
+                Err(mpsc::TryRecvError::Empty) => None,
+            });
+            let (index, reply) = match ready {
+                Some((index, Some(reply))) => (index, reply),
+                Some((_, None)) => return InteractionReply::Cancelled,
+                // A loop awaiting sleep(0) must still observe replies queued while another dialog is open.
+                None if wait.is_zero() => return InteractionReply::Timer,
+                None => match first.recv_timeout(wait) {
+                    Ok(reply) => (0, reply),
+                    Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                    Err(mpsc::RecvTimeoutError::Disconnected) => return InteractionReply::Cancelled,
+                }
+            };
+            let (id, _) = self.pending.remove(index);
+            return match reply {
+                HostAnswer::Page(HostReply::Value(Value::Text(value))) => InteractionReply::Text(id, units(&value)),
+                HostAnswer::Page(HostReply::Value(Value::Bool(value))) => InteractionReply::Boolean(id, value),
+                HostAnswer::Similarity(HostReply::Value(Value::Array(values))) => {
+                    let mut texts = Vec::with_capacity(values.as_slice().len());
+                    for value in values.as_slice() {
+                        let Value::Text(value) = value else { return InteractionReply::Cancelled; };
+                        texts.push(units(value));
+                    }
+                    InteractionReply::List(id, texts)
+                }
+                HostAnswer::SimilarityError(message) => InteractionReply::Error(id, units(&message)),
+                HostAnswer::Page(HostReply::Failed { message }) | HostAnswer::Similarity(HostReply::Failed { message }) =>
+                    InteractionReply::Rejected(id, units(&message)),
+                _ => InteractionReply::Cancelled,
+            };
+        }
+    }
+}
+
 fn image_call(args: &[GateArgument], bridge: &Rc<RefCell<Option<Bridge>>>) -> Result<AsyncText, IrError> {
-    let Some(budget) = bridge.borrow().as_ref().map(|current| current.budget.clone()) else { return Ok(AsyncText::Declined); };
-    let text = |arg: &GateArgument| match arg {
-        GateArgument::String(bytes) => Text::from_units(&js_string_units(bytes).unwrap_or_default(), &budget),
-        GateArgument::Boolean(value) => Text::from_str(if *value { "true" } else { "false" }, &budget),
-        GateArgument::Number(value) => risunest_ir::num::number_to_text(*value, &budget),
-        GateArgument::Nil | GateArgument::Other => Text::from_str("", &budget),
-    };
+    let Some(budget) = bridge.borrow().as_ref().filter(|current| current.interactions).map(|current| current.budget.clone())
+        else { return Ok(AsyncText::Declined); };
+    let text = |arg: &GateArgument| host_text(arg, &budget);
     let orientation = match &args[3] {
         GateArgument::Nil => None,
         value => {
@@ -444,9 +557,9 @@ fn json_parses(argument: Option<&GateArgument>) -> bool {
 }
 
 /// Whether the first argument is the invocation's key and that key is in `ScriptingSafeIds`, or with `low_level` in
-/// `ScriptingLowLevelIds`. A busy binding counts as held, so the gate declines.
+/// `ScriptingLowLevelIds`. A busy binding cannot grant access.
 fn holds_key(binding: &Rc<RefCell<Option<Binding>>>, arguments: &[GateArgument], low_level: bool) -> bool {
-    let Ok(current) = binding.try_borrow() else { return true };
+    let Ok(current) = binding.try_borrow() else { return false };
     current.as_ref().is_some_and(|current| {
         let held = if low_level { current.permissions == Permissions::LowLevel } else { current.permissions.safe() };
         held && matches!(arguments.first(), Some(GateArgument::String(id)) if id == current.key.as_bytes())
@@ -1021,6 +1134,27 @@ impl Engine {
             Some(HostAnswer::Elapsed) => Waited::Elapsed,
             _ => Waited::Cancelled,
         }).map_err(failure)?;
+        let sequence = Rc::new(Cell::new(0u32));
+        for (name, asynchronous, gate) in HOST_API {
+            if !OWNER_API.contains(&name) || matches!(name, "sleep" | "generateImage") { continue; }
+            let (key, call_bridge, sequence) = (binding.clone(), bridge.clone(), sequence.clone());
+            let list = matches!(name, "alertSelect" | "similarity");
+            let positional = if name == "alertSelect" { 1 } else { 2 };
+            runtime.register_interaction(name, asynchronous, positional, list,
+                move |args| holds_key(&key, args, gate == Gate::LowLevel),
+                move |args, values| {
+                    let mut bridge = call_bridge.borrow_mut();
+                    let Some(current) = bridge.as_mut() else { return Interaction::Declined; };
+                    current.interaction(name, args, values, &sequence).unwrap_or_else(|error| match error {
+                        IrError::Cancelled => Interaction::Cancelled,
+                        _ => Interaction::Limit,
+                    })
+                }).map_err(failure)?;
+        }
+        let pending = bridge.clone();
+        runtime.register_interaction_wait(move |due| {
+            pending.borrow_mut().as_mut().map_or(InteractionReply::Cancelled, |current| current.wait(due))
+        }).map_err(failure)?;
         let (image_binding, image_bridge) = (binding.clone(), bridge.clone());
         runtime.register_async_text("generateImage", 3, "orientation", move |arguments| {
             if !holds_key(&image_binding, arguments, true) { return AsyncText::Refused; }
@@ -1275,7 +1409,7 @@ pub(super) struct LuaHost {
     deadlines: Deadlines,
     wrapper: (String, String),
     /// The current request's channel to its owner, which serves the [`OWNER_API`] calls.
-    pub(super) calls: Option<HostCalls>,
+    pub(super) calls: Option<(HostCalls, bool)>,
 }
 
 impl LuaHost {

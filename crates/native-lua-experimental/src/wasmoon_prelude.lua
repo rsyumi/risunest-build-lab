@@ -379,19 +379,37 @@ local function timer(due)
     return wrap(record)
 end
 
--- Runs the earliest timer, equal ones in start order, as the JS event loop does once no job is left; false when none
--- is pending.
-local function run_timer()
+-- The owner has started these calls. Lua observes the replies only once the current jobs have run.
+local interactions = {}
+local function interaction(id)
+    if interactions[id] then decline('lua-host-duplicate') end
+    local record = new_record()
+    interactions[id] = record
+    return wrap(record)
+end
+
+-- Wait for a reply or the earliest timer, equal timers in start order.
+local function run_pending()
     local earliest
     for index, entry in next, timers do
         local current = earliest and timers[earliest]
         if not current or entry.due < current.due or (entry.due == current.due and index < earliest) then earliest = index end
     end
-    if not earliest then return false end
+    local pending = next(interactions) ~= nil
+    if not earliest and not pending then return false end
     local entry = timers[earliest]
-    timers[earliest] = nil
-    wait_until(entry.due)
-    settle(entry.record, 'fulfilled', true)
+    local id, value, rejected = wait_until(entry and entry.due, pending)
+    if id then
+        local record = interactions[id]
+        if not record then decline('lua-host-reply') end
+        interactions[id] = nil
+        if rejected == 'error' then value = make_error(value) end
+        if type(value) == 'table' then js_arrays[value] = #value end
+        settle(record, rejected and 'rejected' or 'fulfilled', value)
+    else
+        timers[earliest] = nil
+        settle(entry.record, 'fulfilled', true)
+    end
     return true
 end
 
@@ -408,10 +426,11 @@ local function drain_trailing()
     trailing = false
     queue, head, tail = {}, 1, 0
     timers, timer_count = {}, 0
+    interactions = {}
 end
 
 -- TS `await` of what `call_from_js` returned: the await reaction joins the job queue at the call's return, and the
--- invocation ends when it runs. `pending` declines a promise neither the queue nor a timer settles.
+-- invocation ends when it runs. `pending` declines a promise no job, timer or host reply can settle.
 local function awaited(pending, ok, result)
     local done, state, outcome = false
     if ok then
@@ -422,7 +441,7 @@ local function awaited(pending, ok, result)
             enqueue(function() done, state, outcome = true, 'fulfilled', result end)
         end
         while not done do
-            if head > tail and not run_timer() then decline(pending) end
+            if head > tail and not run_pending() then decline(pending) end
             if head <= tail then run_job() end
         end
     end
@@ -459,4 +478,4 @@ local function handle(name, ...)
     return nil
 end
 
-return listen, handle, host_promise, timer
+return listen, handle, host_promise, timer, interaction

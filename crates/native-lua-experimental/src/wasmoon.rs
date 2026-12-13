@@ -1,5 +1,6 @@
 //! The main-thread Wasmoon engine profile: its injected globals, the JS string crossing and the listener and handler
 //! entries.
+use super::{InteractionReply, ValueLimits};
 use mlua::{ffi, Function, Lua, MultiValue, TerminalReason, Value};
 use std::{cell::RefCell, ffi::c_int, rc::Rc};
 
@@ -70,6 +71,7 @@ pub(super) struct Profile {
     pub listen: Function,
     pub handle: Function,
     pub host_promise: Function,
+    pub interaction: Function,
     /// `timer(due)`: a pending promise the prelude settles with `true` once its wait for `due` returned.
     pub timer: Function,
     pub null:mlua::AnyUserData,
@@ -128,10 +130,53 @@ pub(super) fn install(lua: &Lua, slot: &Rc<RefCell<Option<String>>>, entry: &Rc<
     })))?;
     let loaders = lua.create_table()?;
     for (name, source) in modules { loaders.raw_set(*name, lua.load(*source).set_name(format!("@{name}.lua")).into_function()?)?; }
-    let (listen, handle, host_promise, timer) = lua.load(PRELUDE).set_name("wasmoon")
-        .call::<(Function, Function, Function, Function)>((make, create, array, js_text, decline, is_entry, memory, loaders, wait_until))?;
+    let (listen, handle, host_promise, timer, interaction) = lua.load(PRELUDE).set_name("wasmoon")
+        .call::<(Function, Function, Function, Function, Function)>((make, create, array, js_text, decline, is_entry, memory, loaders, wait_until))?;
     let null=lua.globals().raw_get::<mlua::AnyUserData>("null")?;
-    Ok(Profile { listen, handle, host_promise, timer, null })
+    Ok(Profile { listen, handle, host_promise, timer, interaction, null })
+}
+
+// Wasmoon reads an array of choices or search texts. Ignore table metamethods and reject sparse or keyed lists.
+pub(super) fn interaction_list(table: &mlua::Table, mut convert: impl FnMut(&Value) -> mlua::Result<GateArgument>)
+    -> mlua::Result<Option<Vec<GateArgument>>> {
+    let length = table.raw_len();
+    let mut items = Vec::with_capacity(length);
+    items.resize_with(length, || GateArgument::Nil);
+    let mut count = 0;
+    for pair in table.pairs::<Value, Value>() {
+        let (Value::Integer(index), value) = pair? else { return Ok(None); };
+        if index < 1 || index > length as i64 { return Ok(None); }
+        items[index as usize - 1] = convert(&value)?;
+        count += 1;
+    }
+    Ok((count == length).then_some(items))
+}
+
+pub(super) fn interaction_reply(lua: &Lua, slot: &Rc<RefCell<Option<String>>>, limits: ValueLimits, reply: InteractionReply)
+    -> mlua::Result<(Option<u32>, Value, Option<&'static str>)> {
+    let limit = || decline_error(lua, slot, b"lua-host-limit");
+    let mut room = limits.utf8_bytes;
+    let mut text = |units: Vec<u16>| {
+        let bytes = js_string_bytes(&units);
+        room = room.checked_sub(bytes.len()).ok_or_else(limit)?;
+        lua.create_string(bytes).map(Value::String)
+    };
+    Ok(match reply {
+        InteractionReply::Text(id, value) => (Some(id), text(value)?, None),
+        InteractionReply::Boolean(id, value) => (Some(id), Value::Boolean(value), None),
+        InteractionReply::List(id, items) => {
+            if items.len() >= limits.nodes { return Err(limit()); }
+            let table = lua.create_table_with_capacity(items.len(), 0)?;
+            for (index, item) in items.into_iter().enumerate() {
+                table.raw_set(index + 1, text(item)?)?;
+            }
+            (Some(id), Value::Table(table), None)
+        }
+        InteractionReply::Rejected(id, message) => (Some(id), text(message)?, Some("value")),
+        InteractionReply::Error(id, message) => (Some(id), text(message)?, Some("error")),
+        InteractionReply::Timer => (None, Value::Nil, None),
+        InteractionReply::Cancelled => unreachable!("a cancelled wait retires the VM"),
+    })
 }
 
 pub(super) fn gate_arguments(arguments: &MultiValue) -> Vec<GateArgument> {

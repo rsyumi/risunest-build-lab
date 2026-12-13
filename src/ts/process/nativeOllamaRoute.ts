@@ -1,7 +1,7 @@
 import { get } from 'svelte/store'
 import { Sha256 } from '@aws-crypto/sha256-js'
 import { language } from 'src/lang'
-import { alertError, alertStore } from '../alert'
+import { alertError, alertStore, alertToast } from '../alert'
 import { CharEmotion } from '../stores.svelte'
 import { isDisplayRecoveryMarked } from '../displayRecovery.svelte'
 import type { PersistentDataRuntime } from '../storage/persistentDataRuntime'
@@ -21,7 +21,7 @@ import {
 import { serveNativeMcpPage } from './mcp/nativeMcp'
 import { captureNativeHost } from './nativeHostCapture'
 import type { startNativeEmbeddingHost, startNativePluginHost } from './nativePluginHost'
-import { noticeScriptTimeout } from './scriptTimeoutNotice'
+import { noticeRegexTimeout, noticeScriptTimeout } from './scriptTimeoutNotice'
 
 let hostInitialization: Promise<void> | undefined
 function initializeHost(): Promise<void> {
@@ -173,6 +173,7 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
     let original: PersistentRevisionLease | undefined
     let witness: NativeGenerationWitness | undefined
     let cancellation: Promise<NativeGenerationStatus> | undefined
+    let userCancellation = false
     let serveBeforeRequest = false
     let serveAfterRequest = false
     let serveEditProcess = false
@@ -186,12 +187,18 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
     let serveBodyIntercepters = false
     let chatOutputSampled = false
     const reportedLuaNotices = new Set<'editRequest' | 'editOutput' | 'onOutput'>()
+    let reportedRegexTimeout = false
     let pluginHost: ReturnType<typeof startNativePluginHost> | undefined
     let embeddingHost: ReturnType<typeof startNativeEmbeddingHost> | undefined
     const cancel = (reason: 'user' | 'authority') => {
         prepared?.releaseMessageEdit()
         if (!ticket) return undefined
-        return cancellation ??= nativeGenerationCancel(ticket, reason)
+        // A user Stop may still await a script. A later hard cancellation must reach the owner.
+        if (!cancellation || (userCancellation && reason === 'authority')) {
+            userCancellation = reason === 'user'
+            cancellation = nativeGenerationCancel(ticket, reason)
+        }
+        return cancellation
     }
     const abort = () => { void cancel('user')?.catch(() => {}) }
     const stopEmbedding = () => {
@@ -212,6 +219,8 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
         const alerts = current.toolAlerts ?? []
         while (shownToolAlerts < alerts.length) alertError(alerts[shownToolAlerts++])
         if (signal?.aborted) return current
+        const regexTimeout = current.regexTimeoutNotice && !reportedRegexTimeout
+        let combineTimeouts = false
         const notices = [
             ['editRequest', current.luaRequestNotice, language.risuNest.luaRequestError],
             ['editOutput', current.luaOutputNotice, language.risuNest.luaOutputError],
@@ -221,8 +230,16 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
             if (!notice || reportedLuaNotices.has(phase)) continue
             reportedLuaNotices.add(phase)
             try {
-                if (notice.kind === 'timeout') noticeScriptTimeout(false)
-                else alertStore.set({ type: 'error', msg: message })
+                if (notice.kind === 'error') alertStore.set({ type: 'error', msg: message })
+                else if (regexTimeout) combineTimeouts = true
+                else noticeScriptTimeout(false)
+            } catch (error) { console.error(error) }
+        }
+        if (regexTimeout) {
+            reportedRegexTimeout = true
+            try {
+                if (combineTimeouts) alertToast(`${language.risuNest.scriptTimeout} ${language.regexScriptTimeout}`)
+                else noticeRegexTimeout()
             } catch (error) { console.error(error) }
         }
         return current
@@ -357,7 +374,8 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
                     const preparationHost = startEmbedding(ownedTicket, {
                         assertCurrent() {
                             assertAuthority()
-                            if (!options.isPreparationTargetCurrent() || !runtime.getNativeGenerationGuards().some(entry =>
+                            const preparing = status?.dispatch !== 'issued'
+                            if ((preparing && !options.isPreparationTargetCurrent()) || !runtime.getNativeGenerationGuards().some(entry =>
                                 entry.state === 'holding' && !entry.cancelled
                                 && entry.ticket.epoch === ownedTicket.epoch && entry.ticket.sequence === ownedTicket.sequence
                                 && entry.characterId === target.characterId && entry.conversationId === target.conversationId)) {
@@ -398,7 +416,7 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
         }
         if (!status) status = await readStatus()
         while (status.dispatch !== 'issued' && !terminal(status)) status = await readStatus()
-        stopEmbedding()
+        // Native closes the embedding port after preparation unless output scripts can still use it.
         const initialProof = await proof()
         // A fast tool round may have already committed a reply since the dispatch status.
         const refreshStatus = async () => {
@@ -429,6 +447,7 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
                 }
             }
         } finally { outputPin?.release() }
+        stopEmbedding()
         prepared?.releaseMessageEdit()
         assertAuthority()
         const settlement = await settle(status)
@@ -473,7 +492,9 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
     } catch (error) {
         prepared?.releaseMessageEdit()
         if (ticket && (!status || !terminal(status))) {
-            try { status = await cancel(signal?.aborted ? 'user' : 'authority')! } catch {}
+            // This failure tears down the pumps that a live script can still need after Stop.
+            const abandoningHost = (servePageCalls && !!executing) || !!embeddingHost
+            try { status = await cancel(signal?.aborted && !abandoningHost ? 'user' : 'authority')! } catch {}
         }
         if (guarded && runtime.getNativeGenerationGuards().some(entry => entry.ticket.epoch === ticket!.epoch && entry.ticket.sequence === ticket!.sequence)) {
             try {

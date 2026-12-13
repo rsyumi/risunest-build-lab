@@ -12,7 +12,7 @@
 use crate::{accounting, examples, history, items, notes, placement::Placement};
 use risunest_ir::chat::{Multimodal, MultimodalData, PromptMessage, Role};
 use risunest_ir::stage::{
-    Effect, HostReply, HostRequest, LoreOutput, LoreSelector, LuaMode, LuaReply, LuaTrigger, LuaView, MemoryInput, MemoryOutput,
+    ConversationRead, Effect, HostReply, HostRequest, LoreOutput, LoreSelector, LuaMode, LuaReply, LuaTrigger, LuaView, MemoryInput, MemoryOutput,
     MemoryStage, ScriptRequest, ScriptRunner, StageError, Step, TextContext, TextProcessor, TokenCounter, TokenInput, TriggerMode,
     TriggerOutput, TriggerRequest, TriggerRunner,
 };
@@ -324,10 +324,23 @@ impl Ctx {
     }
 
     /// `processScriptFull(...).data`.
-    pub(crate) async fn script(&mut self, request: ScriptRequest) -> Result<js::S, StageError> {
+    pub(crate) async fn script(&mut self, request: ScriptRequest, history: Option<history::ScriptHistory<'_>>) -> Result<js::S, StageError> {
         let budget = self.budget();
-        let first = self.stages.scripts.run(request, &budget)?;
-        let output = drive!(self, scripts, first);
+        let mut step = self.stages.scripts.run(request, &budget)?;
+        let output = loop {
+            let reply = match step {
+                Step::Done(output) => break output,
+                Step::NeedsHost(HostRequest::Conversation(ConversationRead::RepeatBackSource { chat_index })) => {
+                    let history = history.ok_or_else(|| invalid("repeat-back-greeting"))?;
+                    let index = chat_index - history.history_start.unwrap_or_default() as i64;
+                    crate::response::repeat_back_source(history.conversation.value(), history.character.value(), history.adopted,
+                        index, &self.budget())?
+                }
+                Step::NeedsHost(request) => self.host(request)?.await,
+            };
+            let budget = self.budget();
+            step = self.stages.scripts.resume(reply, &budget)?;
+        };
         let text = js::units(&output.text, &self.budget())?;
         self.absorb(output.effects, false)?;
         Ok(text)
@@ -676,8 +689,10 @@ async fn run(ctx: &mut Ctx, input: &PromptInput, modules: Option<&SelectedModule
         None => (rows, selection),
     };
     let mut raw_memos = OwnedVec::new(&budget)?;
-    tokens += history::messages(ctx, &mut prompt, &mut chats, &mut raw_memos, &rows, &selection, character, &db, &template,
-        prompt_settings, max_thought_depth, input.history_start).await?;
+    let history = history::ScriptHistory { conversation, character, adopted: adopted.as_ref(),
+        history_start: input.history_start };
+    tokens += history::messages(ctx, &mut prompt, &mut chats, &mut raw_memos, &rows, &selection, history, &db, &template,
+        prompt_settings, max_thought_depth).await?;
     tokens += lore.count_depth(ctx).await?;
 
     let budget = ctx.budget();

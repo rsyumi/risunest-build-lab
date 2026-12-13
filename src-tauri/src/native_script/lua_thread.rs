@@ -1,7 +1,7 @@
 //! Each Lua engine stays on its own pinned worker. Other engines can run while it waits for its owner.
 use super::lua_edit::{answer_with_notice, edit_reply, Batch, Context, EditFailure, EditMode, EngineKey, Listeners, LuaHost, Records, PANICKED};
 use super::lua_view::{Conversation, Overlay, OwnedOverlay};
-pub(crate) use super::lua_edit::{Deadlines, HostAnswer, HostCall, HostCalls, NestedCall, RequestListenerNotice, RequestListenerNoticeSink};
+pub(crate) use super::lua_edit::{Deadlines, HostAnswer, HostCall, HostCalls, MAX_PENDING, NestedCall, RequestListenerNotice, RequestListenerNoticeSink};
 #[cfg(test)]
 use super::lua_edit::answer;
 // The served names, for a route that screens Lua sources before it sends them here.
@@ -45,8 +45,9 @@ pub(crate) struct LuaJob {
     pub request_listener_notice: Option<RequestListenerNoticeSink>,
     /// A send's preparation, which stores the Lua character and local lorebook writes; elsewhere they decline.
     pub record_writes: bool,
-    /// Where the request's [`OWNER_API`] calls go while the thread waits for each answer. The thread drops it when the
-    /// request ends, before its response is sent.
+    /// The owner can serve page calls and similarity requests in addition to timers.
+    pub interactions: bool,
+    /// Drops when the request ends, before the thread sends its response.
     pub calls: Option<HostCalls>,
 }
 
@@ -270,7 +271,7 @@ fn handle(config: &LuaThreadConfig, host: &mut Option<LuaHost>, turn: Box<Turn>,
             }
         }
     }
-    let LuaJob { request, owner, triggers, snapshot, processor, budget, request_listener_notice, record_writes, calls } = turn.job;
+    let LuaJob { request, owner, triggers, snapshot, processor, budget, request_listener_notice, record_writes, interactions, calls } = turn.job;
     let processor = processor.map(|processor| Rc::new(RefCell::new(processor)));
     let records = match &processor {
         _ if record_writes => Records::Preparation(&snapshot, processor.as_ref()),
@@ -278,7 +279,7 @@ fn handle(config: &LuaThreadConfig, host: &mut Option<LuaHost>, turn: Box<Turn>,
         None => Records::Snapshot(&snapshot),
     };
     let context = Context { owner: &owner, triggers: &triggers, records, cancellation: shutdown, budget: &budget };
-    host.calls = calls;
+    host.calls = calls.map(|calls| (calls, interactions));
     let response = answer_with_notice(host, request, context, request_listener_notice.as_ref()).map_err(LuaFailure::from_edit);
     host.calls = None;
     ControlFlow::Break(response)
@@ -306,9 +307,9 @@ fn listener(host: &mut LuaHost, mode: EditMode, index: Option<i64>, mut turn: Bo
     let source: Rc<dyn Conversation> = overlay.clone();
     let batch = Batch { owner: &job.owner, mode, content: std::mem::replace(payload, Value::Undefined), index,
         triggers: &job.triggers[turn.index..=turn.index], source: &source, cancellation: shutdown, budget: &job.budget };
-    host.calls = job.calls.take();
+    host.calls = job.calls.take().map(|calls| (calls, job.interactions));
     let status = host.run_listeners(&batch, job.request_listener_notice.as_ref(), &mut turn.listeners);
-    job.calls = host.calls.take();
+    job.calls = host.calls.take().map(|(calls, _)| calls);
     turn.index += 1;
     if !matches!(status, Ok(None)) || turn.index == job.triggers.len() {
         let result = turn.listeners.finish(batch.content, status);
@@ -384,7 +385,7 @@ mod tests {
     fn job(code: &str, deadline: LuaDeadline, budget: &Budget) -> LuaJob {
         LuaJob { request: request(code, deadline, budget), owner: "char-b".into(), triggers: Vec::new(),
             snapshot: Arc::new(ConversationSnapshot::default()), processor: None, budget: budget.clone(), request_listener_notice: None,
-            record_writes: false, calls: None }
+            record_writes: false, interactions: false, calls: None }
     }
 
     fn config() -> LuaThreadConfig { LuaThreadConfig { limits: Limits::default(), deadlines: Deadlines::default(), capacity: 4 } }
@@ -450,7 +451,7 @@ mod tests {
                     owner: "listener-notice".into(), triggers: vec![code, continuation.clone()],
                     snapshot: Arc::new(ConversationSnapshot::default()), processor: None, budget: budget.clone(),
                     request_listener_notice: Some(Arc::new(move |notice| observed.lock().unwrap().push(notice))),
-                    record_writes: false, calls: None,
+                    record_writes: false, interactions: false, calls: None,
                 };
                 let reply = response_once(thread.submit(job).ok().unwrap());
                 assert_eq!(text(&reply), Some(expected), "{registration}: {reply:?}");
@@ -528,7 +529,7 @@ mod tests {
     }
 
     fn waiting(thread: &LuaThread, mut job: LuaJob) -> (NestedCall, mpsc::Receiver<LuaResponse>) {
-        let (calls, nested) = mpsc::channel();
+        let (calls, nested) = mpsc::sync_channel(MAX_PENDING);
         job.calls = Some(calls);
         let response = thread.submit(job).ok().unwrap();
         let call = nested.recv_timeout(Duration::from_secs(10)).expect("the engine did not reach its owner");
@@ -536,6 +537,38 @@ mod tests {
     }
 
     const WAIT: &str = "onStart = async(function(id) sleep(id, 600000):await() end)";
+
+    #[test]
+    fn ready_similarity_resumes_before_zero_timer_while_dialog_waits() {
+        let thread = LuaThread::spawn(config()).unwrap();
+        let budget = budget();
+        let code = format!("onStart = async(function(id)
+            alertInput(id, 'question')
+            local answer = 'still waiting'
+            similarity(id, 'query', {{'result'}}):next(function(values) answer = values[1] end)
+            {TEST_HOLD}('before-zero-timer')
+            sleep(id, 0):await()
+            return answer
+        end)");
+        let mut job = job(&code, LuaDeadline::Listener, &budget);
+        let HostRequest::Lua { trigger: LuaTrigger::Effect { call, .. }, .. } = &mut job.request else { unreachable!() };
+        call.low_level = true;
+        job.interactions = true;
+        let (calls, nested) = mpsc::sync_channel(MAX_PENDING);
+        job.calls = Some(calls);
+        let (entered, _running) = tokio::sync::oneshot::channel();
+        let (release, held) = mpsc::channel();
+        test_hold("before-zero-timer", entered, held);
+        let response = thread.submit(job).ok().unwrap();
+        let _dialog = nested.recv_timeout(Duration::from_secs(10)).unwrap();
+        let search = nested.recv_timeout(Duration::from_secs(10)).unwrap();
+        let mut values = risunest_ir::OwnedVec::new(&budget).unwrap();
+        values.push(Value::Text(Text::from_str("result", &budget).unwrap())).unwrap();
+        search.answer.send(HostAnswer::Similarity(HostReply::Value(Value::Array(values)))).unwrap();
+        release.send(()).unwrap();
+        let reply = response_once(response);
+        assert_eq!(text(&reply), Some("result"), "{reply:?}");
+    }
 
     #[test]
     fn waiting_serializes_only_its_engine_and_keeps_globals_through_another_engines_panic() {

@@ -1,6 +1,6 @@
 use super::{cbs::Draws, inputs::PreparationSnapshot, modules::Evaluation, ollama_decode::Cancellation, preparation_effects::{self, PreparedVariablePlan}, prepare};
 use risunest_ir::{chat::MessageRole, clock::Fixed, Budget, Error as CompatError, Limits, Text, Value};
-use risunest_ir::stage::{Effect, HostReply, HostRequest, LuaMode, MessageEdit, ScriptMode, StageError, Step, TextProcessor, TriggerMode};
+use risunest_ir::stage::{ConversationRead, Effect, HostReply, HostRequest, LuaMode, MessageEdit, ScriptMode, StageError, Step, TextProcessor, TriggerMode};
 use risunest_prompt::response::{self, OutputTriggers, PassPolicy, Reply, ResponseEffect, ResponseInput, ResponseOutcome, ResponseSettings, ResponseStage, ResponseStages};
 use crate::persistent_store::generation::FailureDescriptor;
 use crate::native_script::lua_thread::RequestListenerNoticeSink;
@@ -9,6 +9,7 @@ use super::{inputs::SendMode, operation::FollowUp, send_mode::MAX_CONTINUE_TOKEN
 use super::host_port::{HostAnswer, HostCall, HostPort};
 use risunest_ir::stage::PluginHookKind;
 use risunest_ir::stage::ScriptRunner;
+use risunest_regex::runner::OutputLimits;
 use std::sync::Arc;
 
 // Receives the text TS speaks for a reply with Auto Speech on, and whether the reply was streamed.
@@ -90,18 +91,23 @@ pub(super) struct Response {
     message_id: String,
     output_listener_notice: Option<RequestListenerNoticeSink>,
     output_trigger_notice: Option<RequestListenerNoticeSink>,
+    pub(super) lua_embedding: Option<Arc<HostPort>>,
+    pub(super) lua_cache: Option<crate::persistent_store::commands::hypa::native_cache::NativeCache>,
+    pub(super) lua_transport: super::ollama_transport::TransportLimits,
     #[cfg(test)]
     entropy: Option<super::cbs::Entropy>,
     #[cfg(test)]
     count_origin: Option<url::Url>,
     speech: Option<SpeechSink>,
     pub(super) user_agent: Arc<str>,
+    output_limits: Arc<OutputLimits>,
 }
 
 impl Response {
     pub(super) fn new(snapshot: PreparationSnapshot, message_id: String) -> Self {
         Self { snapshot, message_id, output_listener_notice: None, output_trigger_notice: None,
-            #[cfg(test)] entropy: None, #[cfg(test)] count_origin: None, speech: None, user_agent: Arc::from("") }
+            lua_embedding: None, lua_cache: None, lua_transport: super::owner::OwnerLimits::production().transport,
+            #[cfg(test)] entropy: None, #[cfg(test)] count_origin: None, speech: None, user_agent: Arc::from(""), output_limits: Arc::default() }
     }
 
     pub(super) fn answers_page_calls(&self) -> bool {
@@ -115,6 +121,10 @@ impl Response {
     pub(super) fn set_output_notices(&mut self, listener: Option<RequestListenerNoticeSink>, trigger: Option<RequestListenerNoticeSink>) {
         self.output_listener_notice = listener;
         self.output_trigger_notice = trigger;
+    }
+
+    pub(super) fn set_regex_notice(&mut self, notice: Arc<dyn Fn() + Send + Sync>) {
+        self.output_limits = Arc::new(OutputLimits::new(Some(notice)));
     }
 
     pub(super) fn set_speech(&mut self, speech: Option<SpeechSink>) { self.speech = speech; }
@@ -150,6 +160,13 @@ impl Response {
     #[cfg(test)]
     pub(super) fn set_count_origin(&mut self, origin: url::Url) { self.count_origin = Some(origin); }
 
+    fn admit_buffered(&self, snapshot: &PreparationSnapshot, port: Option<&HostPort>) -> Result<Evaluation, StageError> {
+        let evaluation = prepare::admit_response(snapshot, &self.snapshot)?;
+        prepare::admit_output_hosts(snapshot, &evaluation, port.is_some_and(HostPort::page_available),
+            self.lua_embedding.as_deref().is_some_and(HostPort::page_available), self.lua_cache.is_some())?;
+        Ok(evaluation)
+    }
+
     pub(super) fn apply(&self, mut snapshot: PreparationSnapshot, message_time: u64, value: &Value,
         budget: &Budget, cancel: &Cancellation, max_bytes: usize, port: Option<&HostPort>) -> Result<StorageText, Refusal> {
         self.refresh_host(&mut snapshot)?;
@@ -158,7 +175,7 @@ impl Response {
             // processOutput trims first, so non-text fails there after TS saves its coerced, trimmed text.
             return fallback(descriptor("type", Some("trim"), Some("output")));
         };
-        let evaluation = match prepare::admit_response(&snapshot, &self.snapshot) {
+        let evaluation = match self.admit_buffered(&snapshot, port) {
             Ok(evaluation) => evaluation,
             Err(StageError::Unsupported(name)) => return fallback(descriptor("unsupported-output", Some(&name), Some("output"))),
             Err(error) => return Err(stage_error(error)),
@@ -187,7 +204,7 @@ impl Response {
             Some(first) => raw_fallback(&snapshot, first, failure, budget, cancel, max_bytes),
             None => Err(Refusal::Failed(failure)),
         };
-        let evaluation = match prepare::admit_response(&snapshot, &self.snapshot) {
+        let evaluation = match self.admit_buffered(&snapshot, port) {
             Ok(evaluation) => evaluation,
             Err(StageError::Unsupported(name)) => return fallback(descriptor("unsupported-output", Some(&name), Some("output"))),
             Err(error) => return Err(stage_error(error)),
@@ -227,13 +244,20 @@ impl Response {
         let evaluation = prepare::admit_response(&snapshot, &self.snapshot).map_err(stage_error)?;
         let (mut text, mut scripts) = prepare::output_scripts(&snapshot, &evaluation, &budget, &self.draws())
             .map_err(stage_error)?.for_stream_preview();
+        scripts.set_output_limits(self.output_limits.clone());
         let plugins = snapshot.host.as_ref().is_some_and(|host| host.has_edit_output()).then(|| (port, cancel.clone()));
         if plugins.is_some() { scripts.enable_plugin_output(); }
+        // The appended char slot changes with each snapshot. Its preceding rows and greeting do not.
+        let index = snapshot.history.total();
+        let repeat_back = if scripts.needs_repeat_back(index as i64, &budget).map_err(stage_error)? {
+            Some(response::preview_repeat_back_source(&evaluation.input.conversation, &evaluation.input.character, &budget)
+                .map_err(stage_error)?)
+        } else { None };
         let slot = Effect::Message(MessageEdit::Append { role: MessageRole::Char, data: Value::Text(output_text("", &budget)?),
             chat_id: output_text(&self.message_id, &budget)? });
         text.apply(&slot, &budget).map_err(stage_error)?;
         let remove_incomplete_response = super::inputs::truth(&snapshot.root["removeIncompleteResponse"]);
-        Ok(StreamPreview { text, scripts, budget, index: snapshot.history.total(), plugins, message: None, remove_incomplete_response })
+        Ok(StreamPreview { text, scripts, budget, index, repeat_back, plugins, message: None, remove_incomplete_response })
     }
 
     /// `shown` receives what the route shows for a failed plugin call of the run.
@@ -280,20 +304,19 @@ impl Response {
         };
         let module_lua = evaluation.module_lua;
         let (text, mut scripts) = route_scripts.for_response();
+        scripts.set_output_limits(self.output_limits.clone());
         if previous.is_none() && (has_module_lua || super::lua_admission::has_output_listener(&snapshot.history.character)) {
             scripts.enable_lua_output();
         }
-        let mut serve = |call| super::lua_admission::serve_page(call, |page| {
-            let Some((Some(port), cancel)) = plugins else { return Err(StageError::Cancelled); };
-            let call = HostCall::page(page, Some(&snapshot.history.character), budget)?;
-            match futures::executor::block_on(port.call(call, cancel, budget)) {
-                HostAnswer::Value(value) => Ok(HostReply::Value(value)),
-                HostAnswer::Failed { message } => Ok(HostReply::Failed { message }),
-                HostAnswer::Cancelled | HostAnswer::Lost => Err(StageError::Cancelled),
-                HostAnswer::Limit => Err(StageError::Limit("page-call".into())),
-                _ => Err(StageError::Invalid("page-call-result".into())),
-            }
-        });
+        let lua = |request, records: &mut super::lua_admission::LuaRecords, modules: &[(Text, bool)], notice| {
+            let (page, cancel) = plugins.ok_or(StageError::Cancelled)?;
+            let active = super::owner::OutputLua::begin(cancel);
+            let services = super::lua_admission::Services { snapshot, budget, cancel, page,
+                embedding: self.lua_embedding.as_deref(), cache: self.lua_cache.as_ref(), transport: self.lua_transport };
+            let answer = super::lua_admission::answer(request, snapshot, records, modules, budget, notice, &mut |call| services.serve(call));
+            if matches!(answer, Err(StageError::Cancelled)) && !cancel.is_cancelled() { active.lost(); }
+            answer
+        };
         let plugins = plugins.filter(|_| snapshot.host.as_ref().is_some_and(|host| host.has_edit_output()));
         if plugins.is_some() { scripts.enable_plugin_output(); }
         let mut character = evaluation.input.character;
@@ -343,17 +366,14 @@ impl Response {
                     next
                 }
                 request @ HostRequest::Lua { mode: LuaMode::Script(ScriptMode::EditOutput), .. } if previous.is_none() => {
-                    let (reply, _) = super::lua_admission::answer(request, snapshot, &mut records, module_lua.as_slice(), budget,
-                        self.output_listener_notice.clone(), &mut serve)
-                        .map_err(stage_error)?;
+                    let (reply, _) = lua(request, &mut records, module_lua.as_slice(), self.output_listener_notice.clone()).map_err(stage_error)?;
                     stage.resume_buffered_edit(reply, budget)
                 }
                 mut request @ HostRequest::Lua { mode: LuaMode::Trigger(TriggerMode::Output), .. } if previous.is_none() => {
                     drop(std::mem::take(&mut records));
                     let HostRequest::Lua { view, .. } = &mut request else { unreachable!() };
                     let response = output_records.prepare_output(snapshot, stage.conversation(), view, budget).and_then(|_| {
-                        super::lua_admission::answer(request, snapshot, &mut output_records, &[], budget, self.output_trigger_notice.clone(),
-                            &mut serve)
+                        lua(request, &mut output_records, &[], self.output_trigger_notice.clone())
                     });
                     match response {
                         Ok((reply, _)) => stage.resume(reply, budget),
@@ -522,6 +542,7 @@ pub(super) struct StreamPreview {
     scripts: super::scripts::ResponseScripts,
     budget: Budget,
     index: usize,
+    repeat_back: Option<HostReply>,
     // The port and Stop of the sampled `editoutput` handlers each processed snapshot calls.
     plugins: Option<(Option<Arc<HostPort>>, Cancellation)>,
     // What the route shows for the plugin call a failed snapshot ended at.
@@ -553,6 +574,17 @@ impl StreamPreview {
                             None => stage_error(error),
                         }),
                     }
+                }
+                (Step::NeedsHost(HostRequest::Conversation(ConversationRead::RepeatBackSource { chat_index })), _)
+                    if chat_index == self.index as i64 => {
+                    let reply = match &self.repeat_back {
+                        Some(HostReply::Value(Value::Text(source))) =>
+                            HostReply::Value(Value::Text(source.copy(budget).map_err(|error| compat(error, "output"))?)),
+                        Some(HostReply::Failed { message }) =>
+                            HostReply::Failed { message: message.copy(budget).map_err(|error| compat(error, "output"))? },
+                        _ => return Err(stage_error(StageError::Invalid("stream-snapshot-source".into()))),
+                    };
+                    self.scripts.resume(reply, budget).map_err(stage_error)?
                 }
                 (step, _) => break response::stream_snapshot_text(step).map_err(stage_error)?,
             };

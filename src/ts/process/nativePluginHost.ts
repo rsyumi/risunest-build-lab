@@ -194,7 +194,7 @@ export async function runBodyIntercepters(label: string, body: unknown, signal?:
     return typeof original === 'string' && body === original ? '{"ok":true}' : replacerAnswer(body)
 }
 
-// The `alert*` call of a native trigger, answered with what that function returns. A notice answers once it is queued,
+// The `alert*` call of a native script, answered with what that function returns. A notice answers once it is queued,
 // as TS goes on without waiting for it.
 async function runDialog(call: Extract<NativeHostCall, { kind: 'dialog' }>): Promise<string> {
     try {
@@ -497,6 +497,26 @@ async function pumpHost(send: HostSend, controller: AbortController, preparation
         if (!signal.aborted && !isUnknownNativeGenerationTicket(error)) watchFailure = { error }
         controller.abort()
     }
+    const pendingDialogs = new Set<NativeGenerationDecimal>()
+    const loseDialogs = () => {
+        // A detached Lua question may already have been dropped. Only its owner can tell.
+        for (const id of pendingDialogs) {
+            void exchange(false, { id, abandoned: true, index: 0, last: true, text: '' }, 0, id).then(receipt => {
+                if (receipt.state === 'closed' || receipt.state === 'cancelled') stopHost()
+            }).catch(watchFailed)
+        }
+        pendingDialogs.clear()
+    }
+    const answerDialog = async (id: NativeGenerationDecimal, answer: Promise<string>) => {
+        const json = await waitWhileLive(answer, signal)
+        for (const part of encodeAnswer(id, 'dialog', json)) {
+            if (!pendingDialogs.has(id)) return
+            const receipt = await exchange(false, part, 0, id)
+            if (receipt.state === 'closed' || receipt.state === 'cancelled') return stopHost()
+            if (receipt.state === 'idle') return // Accepted or no longer awaited.
+            if (part.last || receipt.state !== 'more') throw new Error('Invalid native Lua dialog acknowledgement')
+        }
+    }
     // Keep watching for Stop while a preview runs editoutput, even if the provider has no new delta.
     const answerPreview = async (providerId: NativeGenerationDecimal, id: NativeGenerationDecimal,
         call: Extract<NativeHostCall, { kind: 'script' }>) => {
@@ -538,6 +558,22 @@ async function pumpHost(send: HostSend, controller: AbortController, preparation
         while (!signal.aborted) {
             if (reply.state === 'closed' || reply.state === 'cancelled') return
             if (reply.state !== 'call') {
+                reply = await exchange(true)
+                continue
+            }
+            if (!preparation && !options.preview && reply.call.kind === 'dialog' && 'deferred' in reply.call && reply.call.deferred) {
+                // Lua may issue another call before awaiting this one. Retry only the acknowledgement.
+                const { id } = reply
+                if (!pendingDialogs.size) window.addEventListener('pagehide', loseDialogs, { once: true })
+                pendingDialogs.add(id)
+                const answer = runDialog(reply.call)
+                const opened = await exchange(false, { id, opened: true, index: 0, last: true, text: '' }, 0, id)
+                if (opened.state === 'closed' || opened.state === 'cancelled') return
+                if (opened.state !== 'idle') throw new Error('Invalid native Lua dialog acknowledgement')
+                void answerDialog(id, answer).catch(watchFailed).finally(() => {
+                    pendingDialogs.delete(id)
+                    if (!pendingDialogs.size) window.removeEventListener('pagehide', loseDialogs)
+                })
                 reply = await exchange(true)
                 continue
             }
@@ -588,6 +624,7 @@ async function pumpHost(send: HostSend, controller: AbortController, preparation
     } catch (error) {
         if (!signal.aborted && !isUnknownNativeGenerationTicket(error)) throw error
     } finally {
+        if (pendingDialogs.size) window.removeEventListener('pagehide', loseDialogs)
         if (watchFailure) throw watchFailure.error
     }
 }
@@ -620,7 +657,7 @@ export function startNativePluginHost(ticket: NativeGenerationTicket, signal?: A
 }
 
 /**
- * Serves only built-in local embedding requests while the initiating Send owns preparation. `signal` stops the host
+ * Serves only built-in local embedding requests for the initiating Send. `signal` stops the host
  * during or before a call native does not mark `finishOnStop`.
  */
 export function startNativeEmbeddingHost(

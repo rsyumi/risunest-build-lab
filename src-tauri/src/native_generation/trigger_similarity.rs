@@ -1,14 +1,18 @@
-//! The `checkSimilarity` and `v2CheckSimilarity` searches of a native trigger. Each search builds the HypaV1 retrieval
+//! Declarative and Lua trigger similarity searches. Each search builds the HypaV1 retrieval
 //! that `new HypaProcesser()` builds from the stored settings: local models through the page's embedding call, the four remote
-//! models over native HTTP. A Lua `similarity` call can hold the same search.
+//! models over native HTTP.
 
 use super::{
+    host_port::HostPort,
     inputs::{array, PreparationSnapshot},
-    memory_http::Operation,
+    memory_http::{Executor, Operation},
+    memory_retrieval::terminal_failure,
+    ollama_transport::TransportLimits,
+    preparation_owner::{embedding_call, http_limits, EmbeddingCaller, OwnerError},
     rng::{Dependency, DependencyCut},
 };
-use crate::persistent_store::commands::hypa::native_cache::NativeCache;
-use risunest_ir::{stage::{HostReply, StageError, Step}, Budget, Charge, Text};
+use crate::{native_script::lua_thread::HostAnswer, persistent_store::commands::hypa::native_cache::NativeCache};
+use risunest_ir::{stage::{HostReply, HostRequest, StageError, Step}, Budget, Charge, OwnedVec, Text, Value as Ir};
 use risunest_memory::hanurai::{Retrieval, RetrievalOutput};
 use risunest_triggers::{input::TriggerInput, runner::SimilaritySearch};
 use serde_json::{json, Value};
@@ -25,21 +29,28 @@ fn invalid(name: &'static str) -> StageError { StageError::Invalid(Cow::Borrowed
 pub(super) fn admit(snapshot: &PreparationSnapshot, db: &Value, trigger: &TriggerInput, budget: &Budget)
     -> Result<Option<Model>, StageError> {
     if !super::triggers::reaches_similarity(trigger, budget)? { return Ok(None); }
+    model(snapshot, db).map(Some)
+}
+
+pub(super) fn model(snapshot: &PreparationSnapshot, db: &Value) -> Result<Model, StageError> {
     if super::memory::local_model(db).is_some() {
-        return match snapshot.host.as_ref().is_some_and(|host| host.local_mini_lm) {
-            true => Ok(Some(Model::Local)),
-            false => Err(decline()),
-        };
+        return snapshot.host.as_ref().filter(|host| host.local_mini_lm).map(|_| Model::Local).ok_or_else(decline);
     }
-    super::memory::remote_embedding(db).map(|_| Some(Model::Remote)).ok_or_else(decline)
+    super::memory::remote_embedding(db).map(|_| Model::Remote).ok_or_else(decline)
 }
 
 /// Whether the stored triggers hold a search at all, read without evaluating them: the owned run then opens the cache.
-pub(super) fn may_search(snapshot: &PreparationSnapshot) -> bool {
+pub(super) fn may_search(snapshot: &PreparationSnapshot, embedded: Option<&Value>) -> bool {
     let searches = |triggers: &Value| array(triggers).iter().flat_map(|trigger| array(&trigger["effect"]))
-        .any(|effect| effect["type"] == "checkSimilarity" || effect["type"] == "v2CheckSimilarity");
+        .any(|effect| match effect["type"].as_str() {
+            Some("checkSimilarity" | "v2CheckSimilarity") => true,
+            Some("triggerlua") => effect["code"].as_str().is_some_and(|code| code.contains("similarity")),
+            Some("runtrigger") => effect["value"].as_str().is_some_and(|name| name.contains("similarity")),
+            Some("v2RunTrigger") => effect["target"].as_str().is_some_and(|name| name.contains("similarity")),
+            _ => false,
+        });
     searches(&snapshot.history.character["triggerscript"])
-        || array(&snapshot.root["modules"]).iter().any(|module| searches(&module["trigger"]))
+        || array(&snapshot.root["modules"]).iter().chain(embedded).any(|module| searches(&module["trigger"]))
 }
 
 /// The search the start trigger stage holds, or `None` when the stored triggers reach none.
@@ -47,6 +58,53 @@ pub(super) fn stage(snapshot: &PreparationSnapshot, db: &Value, trigger: &Trigge
     cache: Option<(&Operation, NativeCache)>, budget: &Budget) -> Result<Option<Box<dyn SimilaritySearch + Send>>, StageError> {
     let Some(model) = admit(snapshot, db, trigger, budget)? else { return Ok(None); };
     Ok(Some(Box::new(Search::capture(db, model, cut, cache, budget)?)))
+}
+
+/// Drive the same retrieval while its caller is suspended on the Lua thread. Only hard cancellation ends a search.
+pub(super) async fn lua(snapshot: &PreparationSnapshot, source: Text, values: Vec<Text>, operation: &Operation,
+    cache: Option<NativeCache>, transport: TransportLimits, port: Option<&HostPort>) -> Result<HostAnswer, StageError> {
+    let budget = operation.budget();
+    // Embedding settings belong to the database, outside the selected preset's mirrors.
+    let db = &snapshot.root;
+    let model = model(snapshot, db)?;
+    let mut search = Search::capture(db, model, DependencyCut::default(), cache.map(|cache| (operation, cache)), budget)?;
+    let mut executor = None;
+    let mut step = search.search(values, source, budget);
+    loop {
+        budget.check()?;
+        step = match step {
+            Ok(Step::Done(ranked)) => {
+                let mut result = OwnedVec::new(budget)?;
+                for text in ranked { result.push(Ir::Text(text))?; }
+                return Ok(HostAnswer::Similarity(HostReply::Value(Ir::Array(result))));
+            }
+            Ok(Step::NeedsHost(HostRequest::Embed(request))) => {
+                let reply = embedding_call(request, port, operation, None, EmbeddingCaller::Lua).await.map_err(|error| match error {
+                    OwnerError::Stage(error) => error,
+                    OwnerError::Http(error) => terminal_failure(error),
+                    OwnerError::Join => invalid("lua-similarity-join"),
+                })?;
+                search.resume(reply, budget)
+            }
+            Ok(Step::NeedsHost(HostRequest::Http(request))) => {
+                if executor.is_none() {
+                    executor = Some(Executor::new(operation.clone(), http_limits(transport)).map_err(terminal_failure)?);
+                }
+                let http = executor.as_mut().ok_or_else(|| invalid("lua-similarity-http"))?;
+                let envelope = http.execute(request, None).await.map_err(terminal_failure)?;
+                http.resume(envelope, |reply| search.resume(reply, budget)).map_err(terminal_failure)?
+            }
+            Ok(Step::NeedsHost(_)) => return Err(invalid("lua-similarity-host")),
+            Err(StageError::Host(message)) => {
+                let message = Text::from_units(&message, budget)?;
+                // HypaProcesser throws a string for a failed HTTP reply. A missing URL or local inference error
+                // rejects with an Error, whose message a Lua catch handler can read.
+                return Ok(if executor.is_some() { HostAnswer::Similarity(HostReply::Failed { message }) }
+                    else { HostAnswer::SimilarityError(message) });
+            }
+            Err(error) => return Err(error),
+        };
+    }
 }
 
 struct Running { retrieval: Box<dyn Retrieval + Send>, query: Option<Text> }

@@ -2110,6 +2110,41 @@ async fn streamed_send_failure_closes_the_newest_successfully_processed_text() {
 }
 
 #[tokio::test]
+async fn streamed_send_skips_a_limited_output_rule_through_final_storage() {
+    use std::sync::atomic::Ordering;
+
+    let terminal = Arc::new(Notify::new());
+    let server = serve(vec![Reply::Stream(vec![
+        (stream_line(&json!({"message":{"content":"Seed"},"done":false})), None),
+        (stream_line(&json!({"message":{"content":"."},"done":true})), Some(terminal.clone())),
+    ])]).await;
+    let mut harness = output_harness(&server.origin, &json!({
+        "root":{"useStreaming":true},
+        "conversation":{"scriptstate":{"$alts":"a|".repeat(514) + "b"}},
+        "character":{"customscript":[
+            {"type":"editoutput","in":"{{getvar::alts}}","out":"replaced","ableFlag":true,"flag":"gi<cbs>"},
+            output_rule("Seed", "Grown")
+        ]}
+    }));
+    let notices = Arc::new(AtomicUsize::new(0));
+    let seen = notices.clone();
+    harness.host = harness.host.clone().with_regex_notice(Arc::new(move || { seen.fetch_add(1, Ordering::SeqCst); }));
+    let ready = harness.ready().await;
+    let ticket = ready.ticket().clone();
+    let task = harness.execute(ready);
+    server.seen().await;
+    let live = owner::stream_output(&owner::scope(&harness.store).unwrap(), &ticket).unwrap();
+    assert_eq!(&*live_text(&live).await, "Grown");
+    // The final pass reads fresh variables. The same timed-out rule now matches, but remains skipped for this send.
+    commit_output_context_edit(&mut harness, json!({"$alts":"seed"}), None);
+    terminal.notify_one();
+    let execution = finish(task).await;
+    assert_eq!(phase(&execution), Phase::Completed, "{:?}", execution.diagnostic);
+    assert_output_row(&harness, &ticket, &execution, "Grown.");
+    assert_eq!(notices.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
 async fn streamed_send_final_uses_the_latest_fenced_variables_and_the_absolute_preview_index() {
     let terminal = Arc::new(Notify::new());
     let server = serve(vec![Reply::Stream(vec![
@@ -4413,7 +4448,7 @@ async fn editoutput_scripts_store_the_real_typescript_fixture_text_and_receipt()
         (definition.oracle_scope == "owner-output").then(|| serde_json::from_str(raw.get()).unwrap())
     }).filter(|case: &Value| case["route"] == "success" && case.get("nativeUnsupported").is_none()
         && case.get("midflightVariables").is_none() && case.get("output").is_some()).collect();
-    assert_eq!(cases.len(), 20);
+    assert_eq!(cases.len(), 21);
     let mut module_only = cases.iter().find(|case| case["id"] == "output-lua-module-trigger-selected").unwrap().clone();
     module_only["id"] = json!("output-lua-module-trigger-only");
     module_only["character"]["triggerscript"] = json!([]);
@@ -4684,7 +4719,7 @@ async fn editoutput_owner_matches_fresh_typescript_response_oracle() {
             harness.intent.history_window = Some(super::inputs::HistoryWindowRequest { multiplier: 1.0 });
         }
         let before = harness.conversation();
-        if matches!(case.native_unsupported.as_deref(), Some("regex.dynamicPattern" | "regex.replacementCbs" | "triggers")) {
+        if matches!(case.native_unsupported.as_deref(), Some("regex.replacementCbs" | "triggers")) {
             let revision = harness.store.revision().unwrap();
             assert!(matches!(service::reserve_ollama(&mut harness.store, &harness.intent),
                 Err(GenerationError::Preparation(PreparationError::Unsupported(ref name))) if Some(name) == case.native_unsupported.as_ref()), "{}", case.id);
@@ -4943,20 +4978,50 @@ async fn igp_renderer_loss_keeps_the_primary_receipt_and_never_replays_the_reque
 
 #[tokio::test]
 async fn response_rechecks_follow_up_settings_changed_after_dispatch() {
-    for (path, value, refusal) in [
+    use super::host_port::HostPort;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    super::commands::host_init("Mozilla/5.0 (Synthetic) RisuNest-command-test").unwrap();
+    let settings = [
         (&["root", "autoContinueMinTokens"][..], json!(100), None),
         (&["root", "igpPrompt"][..], json!("Synthetic auxiliary prompt"), Some("igp.chatML")),
         (&["character", "character", "viewScreen"][..], json!("emotion"), Some("viewScreen")),
         (&["character", "character", "viewScreen"][..], json!("imggen"), Some("viewScreen")),
         (&["character", "character", "escapeOutput"][..], json!(true), None),
-    ] {
+    ];
+    let search = "onOutput = async(function(id) similarity(id, 'q', {'only'}):await() end)";
+    let scripts = [
+        ("listenEdit('editOutput', function(id, s) alertNormal(id, 'late') return s end)", "MiniLM", "lua-host:alertNormal"),
+        (search, "MiniLM", "memory-local-embedding"),
+        (search, "custom", "lua-host:similarity"),
+    ].into_iter().map(|(code, model, refusal)| {
+        let triggers = json!([{"comment":"","type":"manual","conditions":[],"effect":[{"type":"triggerlua","code":code}]}]);
+        (&["character", "character", "triggerscript"][..], triggers, Some(refusal), Some(model))
+    });
+    for (path, value, refusal, model) in settings.into_iter().map(|(path, value, refusal)| (path, value, refusal, None)).chain(scripts) {
         let release = Arc::new(Notify::new());
         let server = serve(vec![gated(&release, reply(r#""{reply} (escaped)""#, None))]).await;
-        let mut harness = setup(&server.origin, json!({}), None);
-        let ready = harness.ready().await;
+        let mut harness = match model {
+            Some(model) => output_harness(&server.origin, &json!({"root":{"hypaModel":model,
+                "hypaCustomSettings":{"url":"","model":"synthetic-embedding","key":""}},"character":{"lowLevelAccess":true}})),
+            None => setup(&server.origin, json!({}), None),
+        };
+        let reset = Arc::new(AtomicBool::new(false));
+        if model.is_some() {
+            let captured = harness.intent.host.as_mut().unwrap();
+            captured.page_calls = true;
+            captured.local_mini_lm = true;
+        }
+        let mut ready = harness.ready().await;
         let ticket = ready.ticket().clone();
+        if model.is_some() {
+            ready.attach_host_port(|| Some(Arc::new(HostPort::for_page(reset.clone()))));
+            let embedding = Arc::new(HostPort::default());
+            embedding.close();
+            ready.attach_lua_search(None, Some(embedding));
+        }
         let task = harness.execute(ready);
         server.seen().await;
+        reset.store(true, Ordering::Release);
         let before = harness.messages();
         harness.commit(WorkingSetCommit { unit_mutations: Some(vec![lww::UnitMutation::Set {
             key: UnitKey::new(path).unwrap(), value: value.clone(),

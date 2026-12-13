@@ -3,12 +3,13 @@
 
 use super::inputs::{unsupported, PreparationError, PreparationSnapshot};
 use risunest_ir::stage::{
-    Effect, HostReply, HostRequest, ScriptMode, ScriptOutput, ScriptRequest, ScriptRunner, StageError, Step, TextContext, TextOutput, TextProcessor,
+    ConversationRead, Effect, HostReply, HostRequest, ScriptMode, ScriptOutput, ScriptRequest, ScriptRunner, StageError, Step,
+    TextContext, TextOutput, TextProcessor,
 };
 use risunest_ir::{Budget, Text, Value as Ir};
 use risunest_records::{modules::SelectedModules, root::copy};
 use risunest_regex::cache::ResultLimits;
-use risunest_regex::runner::{Runner, ScriptRunnerConfig};
+use risunest_regex::runner::{OutputLimits, Runner, ScriptRunnerConfig};
 use risunest_regex::script::CustomScript;
 use risunest_regex::directives::{self, Directive};
 use risunest_prompt::response::{Emotion, OutputScripts};
@@ -105,30 +106,33 @@ impl RouteScripts {
     }
 
     pub(super) fn admit_output(&mut self, chat_index: i64, streaming: bool, budget: &Budget,
-        mut replacement: impl FnMut(&[u16]) -> Result<(), StageError>) -> Result<(), StageError> {
+        mut configured_source: impl FnMut(&[u16]) -> Result<(), StageError>) -> Result<(), StageError> {
         self.0.admit_static(ScriptMode::EditOutput, chat_index, budget, |entry| {
-            if entry.dynamic_pattern { return Err(StageError::Unsupported(Cow::Borrowed("regex.dynamicPattern"))); }
-            if directives::repeats_back(entry, chat_index) { return Err(StageError::Unsupported(Cow::Borrowed("regex.repeatBack"))); }
+            // The runner cannot compile a dynamic pattern yet, but the engine flags are already known.
+            if entry.dynamic_pattern && entry.flags.contains('v') && !entry.flags.contains('u') {
+                return Err(StageError::Unsupported(Cow::Borrowed("regex.engine")));
+            }
+            if entry.dynamic_pattern { configured_source(&entry.pattern)?; }
             match directives::on_match(entry, chat_index) {
                 // TS records the names again for every streamed snapshot it processes.
                 Directive::Emotion if streaming => return Err(StageError::Unsupported(Cow::Borrowed("regex.emo"))),
                 // The owner returns the matched names with the terminal status.
                 Directive::Emotion => {}
                 Directive::Inject => return Err(StageError::Unsupported(Cow::Borrowed("regex.inject"))),
-                _ => replacement(&entry.replacement)?,
+                _ => configured_source(&entry.replacement)?,
             }
             Ok(())
-        }).map_err(static_error)
+        }).map_err(static_error)?;
+        self.0.static_output_cache_patterns().try_for_each(configured_source).map_err(static_error)
     }
 
     /// The `editprocess` declines a history message's run meets from the stored rules alone, whether or not a rule
-    /// matches: a pattern the native engine does not compile, `@@inject`, `@@repeat_back`, and `@@emo` naming a stored
+    /// matches: a pattern the native engine does not compile, `@@inject`, and `@@emo` naming a stored
     /// emotion image. `scripts` and `character` are what [`RouteScripts::new`] takes.
     pub(super) fn admit_process(scripts: &[Ir], character: &Ir, budget: &Budget) -> Result<(), StageError> {
         let mut screen = Self::new(scripts, character, SharedText::new(Box::new(NoText)), budget)?;
         let emotions = emotion_images(character, budget)?;
         screen.0.admit_static(ScriptMode::EditProcess, 0, budget, |entry| {
-            if directives::repeats_back(entry, 0) { return Err(StageError::Unsupported(Cow::Borrowed("regex.repeatBack"))); }
             match directives::on_match(entry, 0) {
                 Directive::Emotion => {
                     let name = directives::emotion_name(entry, budget)?;
@@ -184,8 +188,7 @@ impl RouteScripts {
     fn finish(&mut self, step: Result<Step<ScriptOutput>, StageError>) -> Result<Step<ScriptOutput>, StageError> {
         let output = match step {
             Ok(Step::Done(output)) => output,
-            // The route does not read the conversation for a `@@repeat_back` source.
-            Ok(Step::NeedsHost(HostRequest::Conversation(_))) => return Err(StageError::Unsupported(Cow::Borrowed("regex.repeatBack"))),
+            Ok(Step::NeedsHost(request @ HostRequest::Conversation(ConversationRead::RepeatBackSource { .. }))) => return Ok(Step::NeedsHost(request)),
             Ok(Step::NeedsHost(request @ HostRequest::PluginHook { .. })) => return Ok(Step::NeedsHost(request)),
             // Prompt regex does not have any live script callbacks.
             Ok(Step::NeedsHost(_)) => return Err(StageError::Unsupported(Cow::Borrowed("regex.host"))),
@@ -226,6 +229,14 @@ impl ScriptRunner for ResponseScripts {
 }
 
 impl ResponseScripts {
+    pub(super) fn set_output_limits(&mut self, limits: Arc<OutputLimits>) {
+        self.0.set_output_limits(limits);
+    }
+
+    pub(super) fn needs_repeat_back(&mut self, chat_index: i64, budget: &Budget) -> Result<bool, StageError> {
+        self.0.needs_repeat_back(chat_index, budget)
+    }
+
     pub(super) fn enable_lua_output(&mut self) {
         self.0.config_mut().expect("response script runner has not started").lua_listeners = true;
     }

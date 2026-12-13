@@ -522,6 +522,25 @@ pub(super) fn admit_response(snapshot: &PreparationSnapshot, issued: &Preparatio
     check().map_err(output_script_error)
 }
 
+fn admit_lua_hosts(snapshot: &PreparationSnapshot, db: &Value, lua: &super::lua_admission::Interactions, page: bool)
+    -> Result<bool, StageError> {
+    if let Some(name) = lua.page.filter(|_| !page) {
+        return Err(StageError::Unsupported(format!("lua-host:{name}").into()));
+    }
+    Ok(lua.similarity && super::trigger_similarity::model(snapshot, db)? == super::trigger_similarity::Model::Local)
+}
+
+// A script adopted after the request may require a port the original send did not retain.
+pub(super) fn admit_output_hosts(snapshot: &PreparationSnapshot, evaluation: &Evaluation, page: bool, embedding: bool, cache: bool)
+    -> Result<(), StageError> {
+    let lua = super::lua_admission::output_interactions(&snapshot.history.character, evaluation.module_lua.as_slice());
+    if admit_lua_hosts(snapshot, &snapshot.root, &lua, page && page_calls(snapshot))? && !embedding {
+        return Err(StageError::Unsupported("memory-local-embedding".into()));
+    }
+    if lua.similarity && !cache { return Err(StageError::Unsupported("lua-host:similarity".into())); }
+    Ok(())
+}
+
 fn output_script_error(error: PreparationError) -> StageError {
     match error {
         PreparationError::Unsupported(name) => StageError::Unsupported(Cow::Owned(name)),
@@ -586,9 +605,9 @@ fn admit_output_scripts(snapshot: &PreparationSnapshot, db: &Value, evaluation: 
 // start trigger can reach a local similarity search, whether it can show a dialog, which the host capture must say the
 // page answers, and the record fields it can write.
 fn admit_stored(snapshot: &PreparationSnapshot, db: &Value, scripts: &[&Value], evaluation: &Evaluation, budget: &Budget)
-    -> Result<(bool, bool, Vec<&'static str>), PreparationError> {
+    -> Result<(Option<super::trigger_similarity::Model>, bool, Vec<&'static str>), PreparationError> {
     profile::snapshot_counter(snapshot, budget)?;
-    let check = || -> Result<(bool, bool, Vec<&'static str>), StageError> {
+    let check = || -> Result<(Option<super::trigger_similarity::Model>, bool, Vec<&'static str>), StageError> {
         let (input, modules) = (&evaluation.input, &evaluation.modules);
         super::lore::admit(input, modules, &snapshot.history.messages, &snapshot.history.character, budget)?;
         let trigger = super::triggers::input(input, modules, budget)?;
@@ -600,7 +619,7 @@ fn admit_stored(snapshot: &PreparationSnapshot, db: &Value, scripts: &[&Value], 
         let search = super::trigger_similarity::admit(snapshot, db, &trigger, budget)?;
         let scripts = super::scripts::with_modules(snapshot, scripts, modules, "editprocess", budget)?;
         RouteScripts::admit_process(&scripts, &input.character, budget)?;
-        super::memory::admit_summary(snapshot, db, budget).map(|()| (search == Some(super::trigger_similarity::Model::Local), page_calls, records))
+        super::memory::admit_summary(snapshot, db, budget).map(|()| (search, page_calls, records))
     };
     check().map_err(|error| preparation_error(error, &TokenizerFailure::default()))
 }
@@ -1082,15 +1101,18 @@ fn admit_route(snapshot: &PreparationSnapshot, preview: bool) -> Result<Admissio
     Profile::select_for(&snapshot.preset, &snapshot.root, snapshot.host.as_ref())?.capture_provider(snapshot)?;
     names(snapshot, &db, &budget)?;
     admit_output_scripts(snapshot, &db, &evaluation, &budget, streaming)?;
-    let image = super::lua_admission::needs_image(&snapshot.history.character, evaluation.module_lua.as_slice(),
+    let lua = super::lua_admission::interactions(&snapshot.history.character, evaluation.module_lua.as_slice(),
         evaluation.module_manual_targets.as_slice());
-    if image && !page_calls(snapshot) { return Err(unsupported("lua-host:generateImage")); }
+    let local_lua = admit_lua_hosts(snapshot, &db, &lua, page_calls(snapshot))
+        .map_err(|error| preparation_error(error, &TokenizerFailure::default()))?;
     let igp_page = page_calls(snapshot) && super::igp::enabled(&db);
-    let (local_search, page_calls, records) = admit_stored(snapshot, &db, &scripts, &evaluation, &budget)?;
+    let (search, page_calls, records) = admit_stored(snapshot, &db, &scripts, &evaluation, &budget)?;
+    if preview && (search.is_some() || lua.similarity) { return Err(unsupported("memory-cache")); }
+    let local_search = search == Some(super::trigger_similarity::Model::Local);
     // A memory policy keeps its own Stop rule for the page's embedding calls; a trigger search alone finishes on Stop.
-    let local_embedding = super::memory::local_embedding(snapshot, &db).or(local_search.then_some(LocalEmbedding::FinishOnStop));
+    let local_embedding = super::memory::local_embedding(snapshot, &db).or((local_search || local_lua).then_some(LocalEmbedding::FinishOnStop));
     let summary_calls = super::memory::summary_page_calls(snapshot);
-    Ok(Admission { streaming, local_embedding, page_calls: page_calls || image || igp_page || summary_calls, remote_mcp: tools.has_remote(),
+    Ok(Admission { streaming, local_embedding, page_calls: page_calls || lua.page.is_some() || igp_page || summary_calls, remote_mcp: tools.has_remote(),
         record_units: record_units(snapshot, &records)? })
 }
 

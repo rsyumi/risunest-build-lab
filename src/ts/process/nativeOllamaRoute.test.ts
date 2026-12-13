@@ -183,6 +183,7 @@ async function fixture(seed: Parameters<typeof bootChatInteractionApp>[0] = {}) 
         finishLocalEmbeddingOnStop: false,
         pageCalls: false,
         mcpPrompt: undefined as string | undefined,
+        outputLua: false,
         onIssued: undefined as undefined | (() => Promise<void>),
         luaRequestNotice: undefined as NativeGenerationStatus['luaRequestNotice'],
         /** The `@@emo` names a terminal status with a committed reply carries. */
@@ -315,7 +316,7 @@ async function fixture(seed: Parameters<typeof bootChatInteractionApp>[0] = {}) 
                     effectsCommitted = true
                     status = { ...status, committedRevision: revision }
                     const continuedMessageId = continuing() ? (await currentContinueBase())?.chatId : undefined
-                    if (options.finishLocalEmbeddingOnStop && status.phase === 'running' && status.cancelDecision === 'user') {
+                    if ((options.finishLocalEmbeddingOnStop || options.pageCalls) && status.phase === 'running' && status.cancelDecision === 'user') {
                         return status = { ...status, phase: 'cancelled' }
                     }
                     // Preparation finishing cannot reopen a cancellation accepted while storage was pending.
@@ -349,13 +350,14 @@ async function fixture(seed: Parameters<typeof bootChatInteractionApp>[0] = {}) 
             case 'native_generation_cancel':
                 cancelReasons.push(args.reason)
                 if (options.holdCancellation) await new Promise<void>(resolve => { cancellationWaiters.push(resolve) })
-                if (options.finishLocalEmbeddingOnStop && args.reason === 'user' && status.phase === 'running' && status.dispatch === 'none') {
+                if (args.reason === 'user' && status.phase === 'running'
+                    && (status.dispatch === 'none' ? options.finishLocalEmbeddingOnStop || options.pageCalls : options.outputLua)) {
                     status = { ...status, cancelDecision: 'user' }
                     publish()
                     return status
                 }
                 // Before execution the record holds no cancel reason, as a start trigger's stop holds none; only `stopped` differs.
-                status = { ...status, phase: 'cancelled', cancelDecision: options.cancelBeforeExecution ? null : args.reason }
+                status = { ...status, phase: 'cancelled', cancelDecision: options.cancelBeforeExecution ? null : status.cancelDecision ?? args.reason }
                 publish()
                 return status
             case 'native_generation_proof': {
@@ -395,8 +397,13 @@ async function fixture(seed: Parameters<typeof bootChatInteractionApp>[0] = {}) 
             status = { ...status, [key]: { kind } }
             publish()
         },
+        publishRegexTimeout() {
+            status = { ...status, regexTimeoutNotice: true }
+            publish()
+        },
         async restoreRunningTicketWithLuaNotices() {
             status = { ...status, phase: 'running', dispatch: 'issued', preparationReady: true,
+                regexTimeoutNotice: true,
                 luaRequestNotice: { kind: 'error' }, luaOutputNotice: { kind: 'error' }, luaOutputTriggerNotice: { kind: 'error' } }
             current.stores.selectedCharID.set(-1)
             const { alertError } = await import('../alert')
@@ -897,6 +904,42 @@ describe('ordinary native Send', () => {
         }
     })
 
+    it('serves a Lua output MiniLM query after dispatch and navigation without changing the reply owner', async () => {
+        const other = 'other-synthetic-character'
+        const h = await fixture({ messageCount: 2, extraCharacters: [{ characterId: other, conversationId: 'other-synthetic-chat' }] })
+        const output = deferred<NativeHostExchange>()
+        const answers: NativeHostAnswerPart[] = []
+        transformer.pipeline.mockResolvedValue(async () => ({ data: new Float32Array([1, 0]) }))
+        stubEmbeddingCache()
+        h.options.onEmbeddingPreparation = async () => {}
+        h.options.onHostExchange = ({ preparation, serve, answer, releasePreparation }) => {
+            expect(preparation).toBe(true)
+            if (releasePreparation) return { state: 'closed' }
+            if (!serve) return new Promise(() => {})
+            if (!answer) return output.promise
+            answers.push(answer)
+            return { state: 'closed' }
+        }
+        const sending = h.sendChat({ nativeIntent: 'ordinary' })
+        try {
+            await h.pending()
+            const otherIndex = h.current.database.getDatabase().characters.findIndex(value => value.chaId === other)
+            await expect(h.current.characters.changeChar(otherIndex)).resolves.toBe(true)
+            output.resolve({ state: 'call', id: '3', call: { kind: 'embed', model: 'MiniLM', texts: ['synthetic output'], finishOnStop: true } })
+            await vi.waitFor(() => expect(answers.map(answer => [answer.id, JSON.parse(answer.text)])).toEqual([
+                ['3', { ok: true, value: { dimensions: 2, data: 'AACAPwAAAAA=' } }],
+            ]))
+            await h.finish()
+            await expect(sending).resolves.toBe(true)
+            expect(h.runtime.captureSelectedConversationTarget()?.characterId).toBe(other)
+            expect(await h.storedReply()).toBe('Synthetic native reply')
+        } finally {
+            output.resolve({ state: 'closed' })
+            if (h.status().phase === 'running') await h.finish(true, false)
+            await sending.catch(() => {})
+        }
+    })
+
     it('preserves an Issued reply when the MiniLM preparation port closed before renderer loss', async () => {
         const h = await fixture({ messageCount: 2 })
         const returnIssued = deferred<void>()
@@ -972,6 +1015,7 @@ describe('ordinary native Send', () => {
     it.each([
         { kind: 'error', delivery: 'issued' },
         { kind: 'error', delivery: 'status poll' },
+        { kind: 'timeout', delivery: 'status poll' },
         { kind: 'timeout', delivery: 'terminal execute response' },
     ] as const)('shows one nonfatal Lua request notice for $kind from the $delivery', async ({ kind, delivery }) => {
         const h = await fixture({ messageCount: 2 })
@@ -982,10 +1026,17 @@ describe('ordinary native Send', () => {
         const alerts = h.current.stores.alertStore
         alerts.set({ type: 'none', msg: '' })
         const seen: unknown[] = []
-        const unsubscribe = alerts.subscribe(alert => { if (alert.msg === expected.msg) seen.push(alert) })
+        const regexTimeout = { type: 'toast', msg: language.regexScriptTimeout }
+        const combined = { type: 'toast', msg: `${language.risuNest.scriptTimeout} ${language.regexScriptTimeout}` }
+        const unsubscribe = alerts.subscribe(alert => {
+            if (alert.msg === expected.msg || alert.msg === regexTimeout.msg || alert.msg === combined.msg) seen.push(alert)
+        })
         const rapid = delivery === 'terminal execute response'
         if (delivery !== 'status poll') h.options.luaRequestNotice = { kind }
-        if (rapid) h.options.onIssued = () => h.finish()
+        if (rapid) h.options.onIssued = () => {
+            h.publishRegexTimeout()
+            return h.finish()
+        }
         const sending = h.sendChat({ nativeIntent: 'ordinary' })
         try {
             if (!rapid) {
@@ -997,10 +1048,20 @@ describe('ordinary native Send', () => {
                 expect(polls.at(-1)?.[1]?.after?.luaRequestNotice).toEqual({ kind })
                 expect(await h.storedReply()).toBeUndefined()
                 alerts.set({ type: 'none', msg: '' })
+                if (delivery === 'status poll') {
+                    h.publishRegexTimeout()
+                    await vi.waitFor(() => expect(seen).toEqual([expected, regexTimeout]))
+                    await h.pending()
+                    const latest = boundary.invoke.mock.calls.filter(([command]) => command === 'native_generation_status').at(-1)
+                    expect(latest?.[1]?.after?.regexTimeoutNotice).toBe(true)
+                }
                 await h.finish()
             }
             await expect(sending).resolves.toBe(true)
-            expect(seen).toEqual([expected])
+            if (rapid) {
+                expect(get(alerts)).toEqual(combined)
+                expect(seen).toEqual([combined])
+            } else expect(seen).toEqual(delivery === 'issued' ? [expected] : [expected, regexTimeout])
             expect(await h.storedReply()).toBe('Synthetic native reply')
         } finally {
             unsubscribe()
@@ -1106,7 +1167,7 @@ describe('ordinary native Send', () => {
         }
     })
 
-    it('adopts a restored native ticket without replaying its Lua notices or following its reply', async () => {
+    it('adopts a restored native ticket without replaying its notices or following its reply', async () => {
         const h = await fixture({ messageCount: 2 })
         h.database.autoContinueChat = true
         const alerts = h.current.stores.alertStore
@@ -1119,6 +1180,7 @@ describe('ordinary native Send', () => {
             const polls = boundary.invoke.mock.calls.filter(([command]) => command === 'native_generation_status')
             expect(polls.at(-1)?.[1]?.after).toMatchObject({
                 luaRequestNotice: { kind: 'error' }, luaOutputNotice: { kind: 'error' }, luaOutputTriggerNotice: { kind: 'error' },
+                regexTimeoutNotice: true,
             })
             await h.finish(false, true, 'Synthetic native reply', { kind: 'continue', usedContinueTokens: 8, unfinished: true })
             await vi.waitFor(() => expect(h.runtime.getNativeGenerationGuards()).toEqual([]))
@@ -2101,6 +2163,96 @@ describe('ordinary native Send', () => {
             answered.resolve()
             if (alertStore.dialogVisible()) alertStore.set({ type: 'none', msg: '' })
             await sending.catch(() => {})
+        }
+    })
+
+    it('ends a pending Lua question on pagehide after Stop and drops its late answer', async () => {
+        const h = await fixture({ messageCount: 2 })
+        const { alertStore } = h.current.stores
+        const prepared = deferred<void>()
+        const answers: NativeHostAnswerPart[] = []
+        const controller = new AbortController()
+        h.options.pageCalls = true
+        h.options.onPreparation = () => prepared.promise
+        h.options.onHostExchange = ({ answer }) => {
+            if (answer) {
+                answers.push(answer)
+                return { state: 'idle' }
+            }
+            if (answers.length) return new Promise(() => {})
+            return { state: 'call', id: '1', call: { kind: 'dialog', type: 'select', msg: ['a', 'b'], deferred: true } }
+        }
+        const sending = h.sendChat({ nativeIntent: 'ordinary', signal: controller.signal })
+        try {
+            await vi.waitFor(() => expect(answers).toMatchObject([{ opened: true, id: '1' }]))
+            controller.abort()
+            await vi.waitFor(() => expect(h.status().cancelDecision).toBe('user'))
+            expect(get(alertStore)).toMatchObject({ type: 'select', msg: 'a||b' })
+            window.dispatchEvent(new Event('pagehide'))
+            const lost = [{ opened: true, id: '1' }, { abandoned: true, id: '1' }]
+            await vi.waitFor(() => expect(answers).toMatchObject(lost))
+            alertStore.set({ type: 'none', msg: '1' })
+            prepared.resolve()
+            await expect(sending).resolves.toBe(false)
+            expect(answers).toMatchObject(lost)
+            expect(h.cancelReasons).toEqual(['user'])
+            expect(await h.storedReply()).toBeUndefined()
+        } finally {
+            controller.abort()
+            prepared.resolve()
+            if (alertStore.dialogVisible()) alertStore.set({ type: 'none', msg: '' })
+            await sending.catch(() => {})
+        }
+    })
+
+    it.each(['dialog', 'embedding'] as const)('ends the output Lua %s when a proof failure abandons its host after Stop', async kind => {
+        const h = await fixture({ messageCount: 2 })
+        const { alertStore } = h.current.stores
+        const controller = new AbortController()
+        const request = deferred<NativeHostExchange>()
+        const proof = deferred<void>()
+        const inference = deferred<{ data: Float32Array }>()
+        let waiting = false
+        h.options.outputLua = true
+        h.options.pageCalls = kind === 'dialog'
+        if (kind === 'embedding') {
+            h.options.onEmbeddingPreparation = async () => {}
+            transformer.pipeline.mockResolvedValue(() => { waiting = true; return inference.promise })
+            stubEmbeddingCache()
+        }
+        h.options.onHostExchange = ({ serve, answer }) => {
+            if (answer?.opened) {
+                waiting = true
+                return { state: 'idle' }
+            }
+            if (!serve || waiting) return new Promise(() => {})
+            return request.promise
+        }
+        h.options.onProof = async () => {
+            request.resolve({ state: 'call', id: '1', call: kind === 'dialog'
+                ? { kind: 'dialog', type: 'confirm', msg: 'Continue?', deferred: true }
+                : { kind: 'embed', model: 'MiniLM', texts: ['synthetic output'], finishOnStop: true } })
+            await proof.promise
+        }
+        h.options.proofFailure = true
+        const sending = h.sendChat({ nativeIntent: 'ordinary', signal: controller.signal })
+        try {
+            await vi.waitFor(() => expect(waiting).toBe(true))
+            controller.abort()
+            await vi.waitFor(() => expect(h.status()).toMatchObject({ dispatch: 'issued', phase: 'running', cancelDecision: 'user' }))
+            proof.resolve()
+            await expect(sending).resolves.toBe(false)
+            expect(h.status().phase).toBe('cancelled')
+            expect(h.status().cancelDecision).toBe('user')
+            expect(h.cancelReasons).toEqual(['user', 'authority'])
+        } finally {
+            controller.abort()
+            proof.resolve()
+            inference.resolve({ data: new Float32Array([1, 0]) })
+            if (alertStore.dialogVisible()) alertStore.set({ type: 'none', msg: '' })
+            await sending.catch(() => {})
+            h.options.proofFailure = false
+            await h.runtime.retryCommittedWorkingSetRefresh()
         }
     })
 

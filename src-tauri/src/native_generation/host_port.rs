@@ -3,7 +3,7 @@ use risunest_ir::{json, stage::PageCall, Budget, Charge, Error, OwnedVec, Text, 
 use risunest_sync_wire::stamp::DecimalU64;
 use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
-use std::{fmt, sync::{Arc, Mutex, MutexGuard, PoisonError}, time::Duration};
+use std::{fmt, sync::{atomic::{AtomicBool, Ordering}, Arc, Mutex, MutexGuard, PoisonError}, time::Duration};
 use tokio::{sync::{oneshot, Notify}, time::{timeout_at, Instant}};
 use uuid::Uuid;
 
@@ -145,6 +145,10 @@ pub(crate) struct HostAnswerPart {
     last: bool,
     #[serde(default)]
     chunk: bool,
+    #[serde(default)]
+    opened: bool,
+    #[serde(default)]
+    abandoned: bool,
     // Preserve malformed UTF-16 escapes until after matching the call so a bad part can finish it.
     text: Box<RawValue>,
 }
@@ -207,6 +211,7 @@ struct Call {
     budget: Budget,
     cancel: Cancellation,
     reply: oneshot::Sender<Result<AnswerParts, HostAnswer>>,
+    opened: Option<oneshot::Sender<()>>,
     // Only a delivered call can have an answer in progress.
     parts: Option<AnswerParts>,
     // The page polls while a callback is held, including during slow caption model initialization.
@@ -232,8 +237,11 @@ struct State {
     consumer: Option<Uuid>,
     retired: Vec<Uuid>,
     call: Option<Call>,
+    // Lua can launch a question and keep running. Only the original document can finish its answer.
+    dialogs: Vec<Call>,
     last_id: u64,
     answered: Option<(DecimalU64, u64)>,
+    detached_embedding: Option<DecimalU64>,
     cancelled: Option<DecimalU64>,
     closed: bool,
 }
@@ -250,7 +258,9 @@ impl State {
             }
             self.stream = None;
             self.script = None;
+            self.dialogs.clear();
             self.answered = None;
+            self.detached_embedding = None;
             self.cancelled = None;
             changed.notify_waiters();
         }
@@ -279,6 +289,38 @@ impl State {
     }
 
     fn apply(&mut self, part: HostAnswerPart, holding: &mut Option<DecimalU64>) -> Option<HostExchange> {
+        if part.abandoned {
+            if self.call.as_ref().is_some_and(|call| call.id == part.id && call.opened.is_some()) {
+                self.call = None;
+            }
+            self.dialogs.retain(|call| call.id != part.id);
+            return Some(HostExchange::Idle);
+        }
+        if part.opened {
+            if part.last && part.index == 0 && !part.chunk && self.call.as_ref().is_some_and(|call|
+                call.id == part.id && call.opened.is_some() && call.parts.is_some()) {
+                let mut call = self.call.take().unwrap();
+                if call.opened.take().unwrap().send(()).is_ok() { self.dialogs.push(call); }
+            }
+            return Some(HostExchange::Idle);
+        }
+        if let Some(index) = self.dialogs.iter().position(|call| call.id == part.id) {
+            let call = &mut self.dialogs[index];
+            let parts = call.parts.as_mut().unwrap();
+            if part.index < parts.next { return Some(HostExchange::More); }
+            let result = if part.chunk { Err(HostAnswer::Invalid) } else { parts.push(&part, &call.budget, call.answer_limit) };
+            if result.is_ok() && !part.last { return Some(HostExchange::More); }
+            let mut call = self.dialogs.swap_remove(index);
+            let _ = call.reply.send(result.map(|()| call.parts.take().unwrap()));
+            return Some(HostExchange::Idle);
+        }
+        // The page still posts every part of an inference it had taken before the Lua
+        // handler returned. Acknowledge the discarded answer and release its held ID.
+        if self.detached_embedding == Some(part.id) && *holding == Some(part.id) {
+            if !part.last { return Some(HostExchange::More); }
+            self.detached_embedding = None;
+            self.answered = Some((part.id, part.index));
+        }
         let nested = self.script.as_ref().is_some_and(|call| call.id == part.id);
         let slot = if nested { &mut self.script } else { &mut self.call };
         if let Some(call) = slot.as_mut().filter(|call| call.id == part.id) {
@@ -329,12 +371,58 @@ pub(crate) struct HostPort {
     state: Arc<Mutex<State>>,
     changed: Arc<Notify>,
     preparing: bool,
+    renderer_reset: Option<Arc<AtomicBool>>,
+}
+
+pub(super) struct DialogReply<'a> {
+    port: &'a HostPort,
+    budget: &'a Budget,
+    id: DecimalU64,
+    answer: oneshot::Receiver<Result<AnswerParts, HostAnswer>>,
+}
+
+impl DialogReply<'_> {
+    pub(super) fn try_answer(&mut self) -> Option<HostAnswer> {
+        Some(match self.answer.try_recv() {
+            Ok(Ok(parts)) => match parts.decode(self.budget) { Ok(answer) | Err(answer) => answer },
+            Ok(Err(error)) => error,
+            Err(oneshot::error::TryRecvError::Empty) => return None,
+            Err(oneshot::error::TryRecvError::Closed) => HostAnswer::Lost,
+        })
+    }
+}
+
+impl Drop for DialogReply<'_> {
+    fn drop(&mut self) {
+        self.port.state().dialogs.retain(|call| call.id != self.id);
+    }
 }
 
 impl HostPort {
     /// Share the ticket's queue and cancellation, but let summary callbacks run before adoption.
     pub(super) fn preparing(&self) -> Arc<Self> {
-        Arc::new(Self { state: self.state.clone(), changed: self.changed.clone(), preparing: true })
+        Arc::new(Self { state: self.state.clone(), changed: self.changed.clone(), preparing: true, renderer_reset: self.renderer_reset.clone() })
+    }
+
+    pub(super) fn for_page(renderer_reset: Arc<AtomicBool>) -> Self {
+        Self { renderer_reset: Some(renderer_reset), ..Self::default() }
+    }
+
+    fn document_lost(&self) -> bool {
+        self.renderer_reset.as_ref().is_some_and(|reset| reset.load(Ordering::Acquire))
+    }
+
+    pub(super) fn page_available(&self) -> bool {
+        !self.document_lost() && !self.state().closed
+    }
+
+    /// The old page cannot finish its dialogs or images. Native and plugin provider
+    /// work continues through the usual document handoff, even without an immediate reader.
+    pub(super) fn observe_document(&self) {
+        if !self.document_lost() { return; }
+        let mut state = self.state();
+        if state.call.as_ref().is_some_and(|call| call.bound) { state.call = None; }
+        state.dialogs.clear();
     }
 
     fn state(&self) -> MutexGuard<'_, State> { self.state.lock().unwrap_or_else(PoisonError::into_inner) }
@@ -346,10 +434,26 @@ impl HostPort {
     async fn call_limited(&self, call: HostCall, cancel: &Cancellation, budget: &Budget, limit: usize) -> HostAnswer {
         if cancel.is_cancelled() { return HostAnswer::Cancelled; }
         let media = matches!(call, HostCall::InlayImage(_) | HostCall::InlayCaption(_) | HostCall::AssetImage(_));
-        let (id, mut answer) = match self.offer(call, cancel, budget, limit) {
+        let embedding = matches!(call, HostCall::Embed { .. });
+        let (id, mut answer) = match self.offer(call, cancel, budget, limit, None) {
             Ok(offer) => offer,
             Err(error) => return error,
         };
+        // A Lua promise can be dropped during inference. The page may finish later, but
+        // its reply cannot claim a following search's slot or stop the embedding host.
+        struct PendingEmbedding<'a>(&'a HostPort, DecimalU64);
+        impl Drop for PendingEmbedding<'_> {
+            fn drop(&mut self) {
+                let mut state = self.0.state();
+                if state.call.as_ref().is_some_and(|call| call.id == self.1) {
+                    if state.call.take().is_some_and(|call| call.parts.is_some()) {
+                        state.detached_embedding = Some(self.1);
+                    }
+                    self.0.changed.notify_waiters();
+                }
+            }
+        }
+        let _pending = embedding.then(|| PendingEmbedding(self, id));
         tokio::select! {
             biased;
             _ = cancel.cancelled() => {
@@ -367,10 +471,27 @@ impl HostPort {
         }
     }
 
+    /// Wait only for enqueue. The Lua handler can await this answer later or leave it with the page.
+    pub(super) async fn open_dialog<'a>(&'a self, call: PageCall, cancel: &Cancellation, budget: &'a Budget)
+        -> Result<DialogReply<'a>, HostAnswer> {
+        if cancel.is_cancelled() { return Err(HostAnswer::Cancelled); }
+        let (opened, ready) = oneshot::channel();
+        let (id, answer) = self.offer(HostCall::Dialog(call), cancel, budget, MAX_REQUEST_BYTES, Some(opened))?;
+        tokio::select! { biased;
+            _ = cancel.cancelled() => {
+                let mut state = self.state();
+                state.cancel(id, &self.changed);
+                state.dialogs.retain(|call| call.id != id);
+                Err(HostAnswer::Cancelled)
+            }
+            result = ready => result.map(|()| DialogReply { port: self, budget, id, answer }).map_err(|_| HostAnswer::Lost),
+        }
+    }
+
     pub(super) fn provider<'a>(&'a self, name: Text, argument: Value, cancel: &'a Cancellation, budget: &'a Budget)
         -> Result<ProviderReply<'a>, HostAnswer> {
         if cancel.is_cancelled() { return Err(HostAnswer::Cancelled); }
-        let (id, first) = self.offer(HostCall::Provider { name, argument }, cancel, budget, MAX_REQUEST_BYTES)?;
+        let (id, first) = self.offer(HostCall::Provider { name, argument }, cancel, budget, MAX_REQUEST_BYTES, None)?;
         Ok(ProviderReply { port: self, id, first: Some(first), cancel, budget })
     }
 
@@ -388,7 +509,8 @@ impl HostPort {
         }
     }
 
-    fn offer(&self, call: HostCall, cancel: &Cancellation, budget: &Budget, limit: usize) -> Result<(DecimalU64, oneshot::Receiver<Result<AnswerParts, HostAnswer>>), HostAnswer> {
+    fn offer(&self, call: HostCall, cancel: &Cancellation, budget: &Budget, limit: usize, opened: Option<oneshot::Sender<()>>)
+        -> Result<(DecimalU64, oneshot::Receiver<Result<AnswerParts, HostAnswer>>), HostAnswer> {
         let answer_limit = if matches!(call, HostCall::ReplacerBefore { .. } | HostCall::BodyIntercepter { .. } |
             HostCall::ToolRoundIntercepter { .. } | HostCall::InlayImage(_) | HostCall::AssetImage(_)) { limit } else { MAX_ANSWER_BYTES };
         let mut finish_on_stop = false;
@@ -441,20 +563,24 @@ impl HostPort {
         if !name.is_empty() { payload.define(Text::from_str(name, budget)?, value, budget)?; }
         if let Some(display) = display { payload.define(Text::from_str("display", budget)?, display, budget)?; }
         if self.preparing { payload.define(Text::from_str("preparing", budget)?, Value::Bool(true), budget)?; }
+        if opened.is_some() { payload.define(Text::from_str("deferred", budget)?, Value::Bool(true), budget)?; }
         if finish_on_stop { payload.define(Text::from_str("finishOnStop", budget)?, Value::Bool(true), budget)?; }
         let payload = json::stringify(&payload, budget)?.ok_or(HostAnswer::Invalid)?;
         if payload.as_unicode().is_none_or(|json| json.len() > limit) { return Err(HostAnswer::Limit); }
         let mut state = self.state();
-        if state.closed { return Err(HostAnswer::Lost); }
+        if state.closed || (bound && self.document_lost()) { return Err(HostAnswer::Lost); }
         let nested = state.stream.is_some() && script;
         let busy = if nested { state.script.is_some() } else { state.call.is_some() || state.stream.is_some() };
         if busy { return Err(HostAnswer::Invalid); }
+        if opened.is_some() && state.dialogs.len() >= crate::native_script::lua_thread::MAX_PENDING {
+            return Err(HostAnswer::Limit);
+        }
         state.last_id = state.last_id.checked_add(1).ok_or(HostAnswer::Limit)?;
         let id = DecimalU64(state.last_id);
         let (reply, receive) = oneshot::channel();
         let slot = if nested { &mut state.script } else { &mut state.call };
         *slot = Some(Call { id, payload: Arc::new(WireCall(payload)), budget: budget.clone(), cancel: cancel.clone(),
-            reply, parts: None, last_poll: Instant::now(), answer_limit, bound, provider });
+            reply, opened, parts: None, last_poll: Instant::now(), answer_limit, bound, provider });
         self.changed.notify_waiters();
         Ok((id, receive))
     }
@@ -469,6 +595,7 @@ impl HostPort {
             tokio::pin!(ready);
             ready.as_mut().enable();
             {
+                self.observe_document();
                 let mut state = self.state();
                 if !state.accepts(consumer, &self.changed)? { return Ok(HostExchange::Closed); }
                 if let Some(call) = &mut state.call { call.last_poll = Instant::now(); }
@@ -514,6 +641,7 @@ impl HostPort {
         let mut state = self.state();
         state.observe_cancellation(&self.changed);
         state.closed = true;
+        state.dialogs.clear();
         state.script = None;
         state.stream = None;
         state.paused = None;
@@ -791,6 +919,43 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn the_last_part_of_a_dropped_embedding_can_deliver_the_next_search_immediately() {
+        let port = HostPort::default();
+        let cancel = Cancellation::new();
+        let budget = budget(&cancel);
+        let embed = |text| port.call(HostCall::Embed { model: Text::from_str("MiniLM", &budget).unwrap(),
+            texts: vec![Text::from_str(text, &budget).unwrap()], finish_on_stop: true }, &cancel, &budget);
+        for last in [0, 1] {
+            let detached = {
+                let first = embed("detached");
+                tokio::pin!(first);
+                started(first.as_mut());
+                take(&port, DOCUMENT).await.0
+            };
+            let later = embed("awaited");
+            tokio::pin!(later);
+            started(later.as_mut());
+            let exchange = |part| {
+                let mut reply = Box::pin(port.exchange(DOCUMENT, true, Some(detached), Some(part), PARK));
+                let std::task::Poll::Ready(Ok(receipt)) = reply.as_mut().poll(&mut Context::from_waker(Waker::noop()))
+                    else { panic!("the previous embedding held up a ready search"); };
+                receipt
+            };
+            if last == 1 {
+                assert!(matches!(exchange(part(detached, 0, false, "ignored")), HostExchange::More));
+            }
+            let stale = || part(detached, last, true, r#"{"ok":true,"value":"stale"}"#);
+            let offered = exchange(stale());
+            let HostExchange::Call { id: current, .. } = offered else { panic!("{offered:?}"); };
+            assert_eq!(wire(offered)["call"]["texts"], json!(["awaited"]));
+            assert!(matches!(exchange(stale()), HostExchange::Call { id, .. } if id == current));
+            let reply = part(current, 0, true, r#"{"ok":true,"value":"current"}"#);
+            assert!(matches!(step(&port, DOCUMENT, true, Some(current), Some(reply)).await, HostExchange::Idle));
+            assert!(matches!(later.await, HostAnswer::Value(Value::Text(value)) if value.as_unicode() == Some("current")));
+        }
+    }
+
+    #[tokio::test]
     async fn cancellation_wakes_an_observer_and_late_answers_cannot_revive_the_call() {
         let port = HostPort::default();
         let cancel = Cancellation::new();
@@ -973,6 +1138,43 @@ mod tests {
             assert!(matches!(step(&port, DOCUMENT, true, Some(id), Some(answer)).await, HostExchange::Idle));
             assert!(matches!(owner.await, HostAnswer::Value(Value::Text(value)) if value.as_unicode() == Some("1")));
         }
+    }
+
+    #[tokio::test]
+    async fn open_dialog_releases_the_port_and_keeps_its_own_reply_until_document_loss() {
+        let port = HostPort::default();
+        let cancel = Cancellation::new();
+        let budget = budget(&cancel);
+        let open = || async {
+            let question = port.open_dialog(PageCall::Input(Value::Null), &cancel, &budget);
+            tokio::pin!(question);
+            started(question.as_mut());
+            let (id, payload) = take(&port, DOCUMENT).await;
+            assert_eq!(payload["call"]["deferred"], true);
+            for _ in 0..2 {
+                let opened = HostAnswerPart { opened: true, ..part(id, 0, true, "") };
+                assert!(matches!(step(&port, DOCUMENT, false, Some(id), Some(opened)).await, HostExchange::Idle));
+            }
+            (id, question.await.unwrap())
+        };
+        let (first, mut earlier) = open().await;
+        let (second, mut later) = open().await;
+        let answer = |id| Some(part(id, 0, true, r#"{"ok":true,"value":"later"}"#));
+        assert!(matches!(step(&port, DOCUMENT, false, Some(second), answer(second)).await, HostExchange::Idle));
+        assert!(matches!(later.try_answer(), Some(HostAnswer::Value(Value::Text(text))) if text.as_unicode() == Some("later")));
+        assert!(earlier.try_answer().is_none());
+        let (third, mut abandoned) = open().await;
+        let loss = HostAnswerPart { abandoned: true, ..part(third, 0, true, "") };
+        assert!(matches!(step(&port, DOCUMENT, false, Some(third), Some(loss)).await, HostExchange::Idle));
+        assert!(matches!(abandoned.try_answer(), Some(HostAnswer::Lost)));
+        assert!(matches!(step(&port, RELOAD, false, Some(first), answer(first)).await, HostExchange::Idle));
+        assert!(matches!(earlier.try_answer(), Some(HostAnswer::Lost)));
+
+        let opening = port.open_dialog(PageCall::Confirm(Value::Null), &cancel, &budget);
+        tokio::pin!(opening);
+        started(opening.as_mut());
+        port.close();
+        assert!(matches!(opening.await, Err(HostAnswer::Lost)));
     }
 
     #[tokio::test]

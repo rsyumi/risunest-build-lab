@@ -36,7 +36,8 @@
 mod conversation;
 mod text;
 
-pub use conversation::{apply_conversation_effect, apply_effect, tracked_reroll_placement, RerollPlacement};
+pub use conversation::{apply_conversation_effect, apply_effect, preview_repeat_back_source, tracked_reroll_placement, RerollPlacement};
+pub(crate) use conversation::repeat_back_source;
 use conversation::tracked_reroll;
 pub use text::{auto_continue_tokens, inlay_emotion, risu_escape, trim_until_punctuation};
 
@@ -468,7 +469,11 @@ impl ResponseStage {
                 }
                 Event::Script(step) => match step {
                     Ok(Step::NeedsHost(HostRequest::Conversation(ConversationRead::RepeatBackSource { chat_index }))) => {
-                        let reply = conversation::repeat_back_source(&self.conversation, &self.character, chat_index - self.history_start as i64, budget)?;
+                        let reply = if self.streamed {
+                            preview_repeat_back_source(&self.conversation, &self.character, budget)?
+                        } else {
+                            repeat_back_source(&self.conversation, &self.character, None, chat_index - self.history_start as i64, budget)?
+                        };
                         Event::Script(self.stages.scripts.resume(reply, budget))
                     }
                     Ok(Step::NeedsHost(request)) => return Ok(Step::NeedsHost(request)),

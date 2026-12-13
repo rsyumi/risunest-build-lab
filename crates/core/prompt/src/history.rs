@@ -76,7 +76,7 @@ pub(crate) async fn greeting(ctx: &mut Ctx, greeting: &Text, character: Characte
     let parsed = ctx.parse_plain(&js::units(greeting, &budget)?)?;
     let request = ScriptRequest { mode: ScriptMode::EditProcess, input: js::text(&parsed, &budget)?, chat_index: -1,
         conditions: CbsConditions::default() };
-    let mut content = ctx.script(request).await?;
+    let mut content = ctx.script(request, None).await?;
     let budget = ctx.budget();
     let mut entry = message(Role::Assistant, &[], &budget)?;
     if template.using && prompt_settings.truthy("sendName", &budget)? {
@@ -243,13 +243,22 @@ fn remove(text: &[u16], ranges: impl Iterator<Item = (usize, usize)>) -> js::S {
     output
 }
 
+#[derive(Clone, Copy)]
+pub(crate) struct ScriptHistory<'a> {
+    pub(crate) conversation: Conversation<'a>,
+    pub(crate) character: Character<'a>,
+    pub(crate) adopted: Option<&'a Value>,
+    pub(crate) history_start: Option<usize>,
+}
+
 /// The prompt history loop: each selected message through CBS, `editprocess`, the name template, thoughts and asset
 /// prompts, counted as it is added to `chats`. Returns the tokens it adds.
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn messages<'a>(ctx: &mut Ctx, prompt: &mut Prompt, chats: &mut Vec<usize>, raw_memos: &mut OwnedVec<(usize, &'a Value)>,
-    rows: &[Message<'a>], selection: &Selection, character: Character<'_>, db: &Settings<'_>, template: &Template, prompt_settings: Fields<'_>,
-    max_thought_depth: f64, history_start: Option<usize>)
+    rows: &[Message<'a>], selection: &Selection, history: ScriptHistory<'_>, db: &Settings<'_>, template: &Template, prompt_settings: Fields<'_>,
+    max_thought_depth: f64)
     -> Result<f64, StageError> {
+    let ScriptHistory { character, history_start, .. } = history;
     let budget = ctx.budget();
     let send_name = template.using && prompt_settings.truthy("sendName", &budget)?;
     let assets = character.array("additionalAssets", &budget)?.unwrap_or_default();
@@ -272,7 +281,7 @@ pub(crate) async fn messages<'a>(ctx: &mut Ctx, prompt: &mut Prompt, chats: &mut
         };
         let request = ScriptRequest { mode: ScriptMode::EditProcess, input: js::text(&parsed, &budget)?, chat_index: script_index,
             conditions: CbsConditions { first_message: None, chat_role: Some(role) } };
-        let processed = ctx.script(request).await?;
+        let processed = ctx.script(request, Some(history)).await?;
         let mut media = Vec::new();
         let mut content = resolve_inlays(ctx, processed, is_character, &mut media).await?;
         let budget = ctx.budget();

@@ -118,6 +118,51 @@ async fn editprocess_owner_matches_the_typescript_ollama_oracle() {
     }
 }
 
+#[tokio::test]
+async fn editprocess_repeat_back_uses_the_greeting_and_trigger_edits_after_the_plugin() {
+    let server = serve(vec![reply(r#""Reply.""#, None)]).await;
+    let mut window: Value = serde_json::from_str(include_str!("../../../tests/fixtures/native-generation/ollama-owner-window-response.json")).unwrap();
+    let rows = window["messages"].as_array_mut().unwrap();
+    rows[0]["role"] = json!("char");
+    rows[0]["data"] = json!("[hidden]");
+    rows[2]["data"] = json!("Seed [draft]");
+    rows.push(json!({"role":"char","data":"Answer.","chatId":"answer"}));
+    let mut harness = sampled(output_harness(&server.origin, &json!({
+        "messages":rows, "conversation":{"fmIndex":null},
+        "character":{"firstMsgIndex":0, "alternateGreetings":["Welcome [alternate]"],
+            "triggerscript":[{"comment":"","type":"start","conditions":[],
+                "effect":[{"type":"modifychat","index":"2","value":"Seed [edited]"}]}],
+            "customscript":[{"type":"editprocess","in":"\\[[a-z]+\\]","out":"@@repeat_back end_nl"}]}
+    })), 1);
+    harness.intent.history_window = Some(crate::native_generation::inputs::HistoryWindowRequest { multiplier: 1.0 });
+    let ticket = harness.reserve();
+    let port = Arc::<HostPort>::default();
+    let preparing = preparing_with(&harness, &ticket, Some(port.clone()));
+    let consumer = uuid::Uuid::new_v4();
+    for (input, output) in [("Seed [edited]", "Seed"), ("Ordinary question.", "Question."), ("Answer.", "Hooked.")] {
+        let (id, text) = script_call(&port, consumer).await;
+        assert_eq!(text, input);
+        answer(&port, consumer, id, &json!({"ok":true,"value":output}).to_string()).await;
+    }
+    let result = prepared(preparing).await.unwrap();
+    let ReadyPreparation::Ready(ready) = result else { panic!("not ready: {result:?}") };
+    let execution = finish(harness.execute(ready)).await;
+    assert_eq!(phase(&execution), Phase::Completed, "{:?}", execution.diagnostic);
+    let requests = server.requests();
+    assert_eq!(requests.len(), 1);
+    let body: Value = serde_json::from_slice(&requests[0].body).unwrap();
+    let sent: Vec<_> = body["messages"].as_array().unwrap().iter().filter(|row| row["role"] != "system").collect();
+    // The previous character row contributes its stored edit, not the text transformed for the prompt.
+    assert_eq!(json!(sent), json!([
+        {"role":"assistant","content":"Seed\n[alternate]"},
+        {"role":"user","content":"Question."},
+        {"role":"assistant","content":"Hooked.\n[edited]"}
+    ]));
+    rows[2]["data"] = json!("Seed [edited]");
+    assert_eq!(&harness.messages()[..rows.len()], rows.as_slice());
+    assert_output_row(&harness, &ticket, &execution, "Reply.");
+}
+
 // Without a port, a send that reaches a plugin call fails as when the WebView that would run it is gone.
 #[tokio::test]
 async fn an_editprocess_call_without_a_port_fails_as_a_lost_document() {

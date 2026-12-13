@@ -98,13 +98,18 @@ export type NativeHostCall = { preparing?: true } & (
     | { kind: 'assetImage'; path: string }
     | { kind: 'image'; prompt: string; negative: string; orientation?: 'portrait' | 'landscape'; v2: boolean
         character: { chaId: string; image?: string } }
-    | { kind: 'dialog'; type: 'normal' | 'error' | 'input' | 'confirm'; msg: unknown }
-    | { kind: 'dialog'; type: 'select'; msg: unknown[]; display?: unknown }
+    | { kind: 'dialog'; type: 'normal' | 'error'; msg: unknown }
+    | { kind: 'dialog'; type: 'input' | 'confirm'; msg: unknown; deferred?: true }
+    | { kind: 'dialog'; type: 'select'; msg: unknown[]; display?: unknown; deferred?: true }
 )
 
 export interface NativeHostAnswerPart {
     /** A stream unit ends on last, but the provider call remains held for the next unit. */
     chunk?: true
+    /** A Lua question is queued. Its answer follows separately under the same id. */
+    opened?: true
+    /** This document can no longer answer its Lua question. */
+    abandoned?: true
     id: NativeGenerationDecimal
     index: number
     last: boolean
@@ -171,6 +176,8 @@ export interface NativeGenerationStatus {
     luaOutputNotice?: { kind: 'error' | 'timeout' }
     /** A transient onOutput notice for the Send that processed the reply. */
     luaOutputTriggerNotice?: { kind: 'error' | 'timeout' }
+    /** A transient timeout for output rules skipped during this Send. */
+    regexTimeoutNotice?: boolean
     /** The `@@emo` names the committed reply's output scripts matched, in order (at most the last five). */
     emotions?: string[]
     /** The `alertError` texts of the Send's tool rounds, in order. */
@@ -182,7 +189,7 @@ export interface NativeGenerationStatus {
 export type NativeGenerationStatusObservation = Pick<NativeGenerationStatus,
     'phase' | 'dispatch' | 'checkpoint' | 'committedRevision' | 'pendingCommit'
     | 'preparationReady' | 'output' | 'cancelDecision' | 'diagnosticsAvailable' | 'continuedMessageId'
-    | 'luaRequestNotice' | 'luaOutputNotice' | 'luaOutputTriggerNotice'>
+    | 'luaRequestNotice' | 'luaOutputNotice' | 'luaOutputTriggerNotice' | 'regexTimeoutNotice'>
     & Partial<Pick<NativeGenerationStatus, 'streaming'>> & { toolAlerts?: number }
 
 export function observeNativeGenerationStatus(status: NativeGenerationStatus): NativeGenerationStatusObservation {
@@ -195,6 +202,7 @@ export function observeNativeGenerationStatus(status: NativeGenerationStatus): N
         ...(status.luaRequestNotice && { luaRequestNotice: status.luaRequestNotice }),
         ...(status.luaOutputNotice && { luaOutputNotice: status.luaOutputNotice }),
         ...(status.luaOutputTriggerNotice && { luaOutputTriggerNotice: status.luaOutputTriggerNotice }),
+        ...(status.regexTimeoutNotice && { regexTimeoutNotice: true }),
         ...(status.continuedMessageId !== undefined && { continuedMessageId: status.continuedMessageId }),
     }
 }

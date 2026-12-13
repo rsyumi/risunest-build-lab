@@ -102,6 +102,98 @@ fn the_catching_functions_name_their_argument_errors_as_the_standard_ones_do() {
 
 fn units(text: &str) -> Vec<u16> { text.encode_utf16().collect() }
 
+#[test]
+fn interaction_replies_share_the_timer_queue_and_settle_by_id() {
+    let mut runtime = Runtime::new(Limits::default()).unwrap();
+    runtime.install_wasmoon_profile(&[]).unwrap();
+    runtime.register_timer("sleep", |_| TimerCall::Start(Duration::ZERO), |_| Waited::Cancelled).unwrap();
+    for (name, id) in [("input", 1), ("confirm", 2), ("search", 3), ("failed", 4), ("invalid", 5)] {
+        runtime.register_interaction(name, false, 1, false, |_| true, move |_, _| Interaction::Pending(id)).unwrap();
+    }
+    let replies = RefCell::new([
+        InteractionReply::Boolean(2, false),
+        InteractionReply::List(3, vec![units("two"), units("one")]),
+        InteractionReply::Rejected(4, units("offline")),
+        InteractionReply::Error(5, units("missing URL")),
+        InteractionReply::Text(1, units("답")),
+    ].into_iter());
+    runtime.register_interaction_wait(move |due| {
+        if due.is_some() { return InteractionReply::Timer; }
+        replies.borrow_mut().next().unwrap_or(InteractionReply::Cancelled)
+    }).unwrap();
+    runtime.start_ignoring_result(r#"
+        function discard()
+            stale = input('key'):next(function() error('late callback') end)
+            return 'done'
+        end
+        function run()
+            local trace = ''
+            local function mark(label)
+                return function(value) trace = trace .. label return value end
+            end
+            local a = input('key'):next(mark('I'))
+            local b = confirm('key'):next(mark('C'))
+            local c = search('key')
+            local d = failed('key'):catch(mark('F'))
+            local e = invalid('key'):catch(function(reason) return reason.message end)
+            local t = sleep('key'):next(mark('T'))
+            return Promise.all({a, b, c, d, e, t}):next(function(values)
+                return trace .. ':' .. values[1] .. ':' .. type(values[2]) .. ':' .. tostring(values[2])
+                    .. ':' .. table.concat(values[3], ',') .. ':' .. values[4] .. ':' .. values[5]
+            end)
+        end
+    "#, Duration::from_secs(5), Cancellation::default()).unwrap();
+    assert_eq!(finish(&mut runtime), Step::IgnoredComplete);
+    for (name, result) in [("discard", "done"), ("run", "TCFI:답:boolean:false:two,one:offline:missing URL")] {
+        runtime.start_handler(&units(name), &[], Duration::from_secs(5), Cancellation::default()).unwrap();
+        assert_eq!(finish(&mut runtime), Step::ScalarComplete(Scalar::String(result.into())));
+    }
+}
+
+#[test]
+fn interaction_cancellation_retires_the_vm() {
+    let mut runtime = Runtime::new(Limits::default()).unwrap();
+    runtime.install_wasmoon_profile(&[]).unwrap();
+    runtime.register_interaction("input", false, 1, false, |_| true, |_, _| Interaction::Pending(1)).unwrap();
+    runtime.register_interaction_wait(|_| InteractionReply::Cancelled).unwrap();
+    runtime.start_ignoring_result("function run() return input('key'):catch(function() return 'continued' end) end",
+        Duration::from_secs(5), Cancellation::default()).unwrap();
+    assert_eq!(finish(&mut runtime), Step::IgnoredComplete);
+    runtime.start_handler(&units("run"), &[], Duration::from_secs(5), Cancellation::default()).unwrap();
+    assert_eq!(finish(&mut runtime), Step::Terminal(Terminal::Cancelled));
+    assert!(runtime.declined().is_none());
+    assert!(runtime.start_handler(&units("run"), &[], Duration::from_secs(5), Cancellation::default()).is_err());
+}
+
+#[test]
+fn interaction_lists_obey_one_byte_budget_after_the_key_check() {
+    // The key and two 63-byte choices fit exactly, with enough room for a separate boolean result.
+    let values = ValueLimits { utf8_bytes: 128, ..ValueLimits::default() };
+    let mut runtime = Runtime::new(Limits { values, ..Limits::default() }).unwrap();
+    runtime.install_wasmoon_profile(&[]).unwrap();
+    let offered = Rc::new(Cell::new(None));
+    let choices = offered.clone();
+    runtime.register_interaction("pick", false, 1, true,
+        |args| matches!(args.first(), Some(GateArgument::String(key)) if key.as_slice() == b"ok"),
+        move |_, items| {
+            choices.set(Some(items.map_or(0, |items| items.len())));
+            Interaction::Done
+        }).unwrap();
+    runtime.start_ignoring_result("function run(key, suffix) local t = string.rep('한', 21) pick(key, {t, t .. suffix}) return true end",
+        Duration::from_secs(5), Cancellation::default()).unwrap();
+    assert_eq!(finish(&mut runtime), Step::IgnoredComplete);
+    runtime.start_handler(&units("run"), &[&units("no"), &units("x")], Duration::from_secs(5), Cancellation::default()).unwrap();
+    assert_eq!(finish(&mut runtime), Step::ScalarComplete(Scalar::Boolean(true)));
+    assert_eq!(offered.get(), None);
+    runtime.start_handler(&units("run"), &[&units("ok"), &units("")], Duration::from_secs(5), Cancellation::default()).unwrap();
+    assert_eq!(finish(&mut runtime), Step::ScalarComplete(Scalar::Boolean(true)));
+    assert_eq!(offered.take(), Some(2));
+    runtime.start_handler(&units("run"), &[&units("ok"), &units("x")], Duration::from_secs(5), Cancellation::default()).unwrap();
+    assert_eq!(finish(&mut runtime), Step::Terminal(Terminal::Cancelled));
+    assert_eq!(offered.get(), None);
+    assert_eq!(runtime.declined().as_deref(), Some("lua-host-limit"));
+}
+
 // `res = await getFunction(name)(...)`: the first result, nil for a missing global or a table, and an error for a value
 // that is not a function.
 #[test]

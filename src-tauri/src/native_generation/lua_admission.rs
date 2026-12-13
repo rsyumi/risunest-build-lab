@@ -1,9 +1,12 @@
 //! Card and selected-module Lua triggers and edit listeners for input and Send:
 //! the static screen that runs before reservation and the owned run's answers through the process's Lua workers.
 
-use super::inputs::{array, truth, unsupported, PreparationError, PreparationSnapshot};
+use super::{host_port::{self, DialogReply, HostPort}, inputs::{array, truth, unsupported, PreparationError, PreparationSnapshot},
+    ollama_decode::Cancellation, ollama_transport::TransportLimits};
+use crate::persistent_store::commands::hypa::native_cache::NativeCache;
+use futures::{executor::block_on, future::LocalBoxFuture, FutureExt};
 use crate::native_script::lua_thread::{history_projection, ConversationSnapshot, Deadlines, Gate, HostAnswer, HostCall, LuaFailure, LuaJob,
-    LuaResponse, LuaThread, LuaThreadConfig, NestedCall, RequestListenerNoticeSink, HOST_API, MODULES, OWNER_API, PROCESSOR_API, RECORD_WRITE_API,
+    LuaResponse, LuaThread, LuaThreadConfig, NestedCall, RequestListenerNoticeSink, HOST_API, MAX_PENDING, MODULES, OWNER_API, PROCESSOR_API, RECORD_WRITE_API,
     WRAPPER};
 use crate::persistent_store::script_access::owned_value_bytes;
 use risunest_ir::stage::{Effect, HostReply, HostRequest, LuaMode, LuaTrigger, LuaView, PageCall, ScriptMode, StageError, TriggerMode, TriggerRequest};
@@ -176,11 +179,16 @@ fn helpers(prelude: &'static str) -> Vec<(&'static str, Vec<&'static str>)> {
 /// serve, and every prelude helper that reaches one.
 struct Profile { declined: HashMap<&'static str, &'static str> }
 
-fn profile(low_level: bool) -> &'static Profile {
-    static PROFILES: OnceLock<[Profile; 2]> = OnceLock::new();
+fn profile(low_level: bool, interactions: bool) -> &'static Profile {
+    static SEND: OnceLock<[Profile; 2]> = OnceLock::new();
+    static INPUT: OnceLock<[Profile; 2]> = OnceLock::new();
+    let profiles = if interactions { &SEND } else { &INPUT };
     let build = |low_level: bool| {
         let mut declined: HashMap<&'static str, &'static str> = HOST_API.iter()
-            .filter(|(name, _, gate)| !(route_serves(*gate, low_level) || OWNER_API.contains(name)) || PROCESSOR_API.contains(name))
+            .filter(|(name, _, gate)| {
+                let owner = *name == "sleep" || (interactions && OWNER_API.contains(name));
+                !(route_serves(*gate, low_level) || owner) || PROCESSOR_API.contains(name)
+            })
             .map(|(name, ..)| (*name, *name)).collect();
         let helpers = helpers(WRAPPER);
         loop {
@@ -191,7 +199,7 @@ fn profile(low_level: bool) -> &'static Profile {
         }
         Profile { declined }
     };
-    &PROFILES.get_or_init(|| [build(false), build(true)])[usize::from(low_level)]
+    &profiles.get_or_init(|| [build(false), build(true)])[usize::from(low_level)]
 }
 
 // The plain string argument of a direct `listenEdit` call and its byte offset within `call`.
@@ -212,7 +220,7 @@ enum Route { Input, Send { output_trigger: bool } }
 fn screen_source(code: &str, low_level: bool, route: Route) -> Result<(), PreparationError> {
     // The host compiles the prelude and the code under its source limit, which TS does not have.
     if code.len() > Limits::default().source_bytes { return Err(lua_host("source-bytes")); }
-    let profile = profile(low_level);
+    let profile = profile(low_level, matches!(route, Route::Send { .. }));
     // Input commits record writes even when the same script registers an output listener.
     let output = match route {
         Route::Input => false,
@@ -239,8 +247,7 @@ fn screen_source(code: &str, low_level: bool, route: Route) -> Result<(), Prepar
             word if DYNAMIC.contains(&word) => return Err(lua_host(word)),
             word => {
                 let record = (output && RECORD_WRITE_API.iter().any(|(name, _)| *name == word)).then_some(word);
-                let page = (matches!(route, Route::Input) && low_level && word == "generateImage").then_some(word);
-                if let Some(host) = profile.declined.get(word).copied().or(record).or(page) {
+                if let Some(host) = profile.declined.get(word).copied().or(record) {
                     while non_code.peek().is_some_and(|range| range.end <= at) { non_code.next(); }
                     if !non_code.peek().is_some_and(|range| range.contains(&at)) { return Err(lua_host(host)); }
                 }
@@ -333,27 +340,62 @@ fn sources_fit<'a>(sources: impl Iterator<Item = Cow<'a, str>>, messages: &[Valu
     if fits { Ok(()) } else { Err(lua_host("history-limit")) }
 }
 
-/// A card or selected module with low-level access can name a page host directly or through a manual entry.
-pub(super) fn needs_image(character: &Value, modules: &[(Text, bool)], targets: &[Text]) -> bool {
-    let card = has_lua(character) && truth(&character["lowLevelAccess"]);
-    if !card && !modules.iter().any(|(_, low)| *low) { return false; }
-    let names = |code: &str| {
-        let mut ranges = non_code_ranges(code.as_bytes()).peekable();
-        identifiers(code).any(|(at, word)| {
-            if word != "generateImage" { return false; }
+/// A manual entry can invoke a host global in any selected script. Only triggers with the low-level
+/// key can start an image or search, while dialogs are also available to edit listeners.
+#[derive(Default)]
+pub(super) struct Interactions {
+    pub page: Option<&'static str>,
+    pub similarity: bool,
+}
+
+impl Interactions {
+    fn scan(&mut self, source: &str, low_level: bool) {
+        let mut ranges = non_code_ranges(source.as_bytes()).peekable();
+        for (at, word) in identifiers(source) {
             while ranges.peek().is_some_and(|range| range.end <= at) { ranges.next(); }
-            !ranges.peek().is_some_and(|range| range.contains(&at))
-        })
-    };
-    (card && lua_sources(character).any(|code| names(&code)))
-        || modules.iter().any(|(code, low)| *low && names(&source_text(code)))
-        || targets.iter().any(|name| names(&source_text(name)))
-        || array(&character["triggerscript"]).iter().flat_map(|trigger| array(&trigger["effect"]))
-            .any(|effect| match effect["type"].as_str() {
-                Some("runtrigger") => effect["value"].as_str().is_some_and(names),
-                Some("v2RunTrigger") => effect["target"].as_str().is_some_and(names),
-                _ => false,
-            })
+            if ranges.peek().is_some_and(|range| range.contains(&at)) { continue; }
+            match word {
+                "similarity" if low_level => self.similarity = true,
+                "generateImage" if low_level => { self.page.get_or_insert("generateImage"); }
+                "alertNormal" | "alertError" | "alertInput" | "alertSelect" | "alertConfirm" =>
+                    if self.page.is_none() { self.page = OWNER_API.iter().copied().find(|name| *name == word); },
+                _ => {}
+            }
+        }
+    }
+}
+
+pub(super) fn interactions(character: &Value, modules: &[(Text, bool)], targets: &[Text]) -> Interactions {
+    let mut needs = Interactions::default();
+    let card = has_lua(character);
+    if !card && modules.is_empty() { return needs; }
+    let low_level = card && truth(&character["lowLevelAccess"]);
+    for code in lua_sources(character) { needs.scan(&code, low_level); }
+    for (code, low) in modules { needs.scan(&source_text(code), *low); }
+    let manual_low = low_level || modules.iter().any(|(_, low)| *low);
+    for name in targets { needs.scan(&source_text(name), manual_low); }
+    for effect in array(&character["triggerscript"]).iter().flat_map(|trigger| array(&trigger["effect"])) {
+        let name = match effect["type"].as_str() {
+            Some("runtrigger") => effect["value"].as_str(),
+            Some("v2RunTrigger") => effect["target"].as_str(),
+            _ => None,
+        };
+        if let Some(name) = name { needs.scan(name, manual_low); }
+    }
+    needs
+}
+
+/// Recheck only the batches that run after a reply. Edit listeners hold the safe key.
+pub(super) fn output_interactions(character: &Value, modules: &[(Text, bool)]) -> Interactions {
+    let mut needs = Interactions::default();
+    if !modules.is_empty() || has_output_trigger(character) {
+        let low_level = truth(&character["lowLevelAccess"]);
+        for code in output_effects(character).map(code_text) { needs.scan(&code, low_level); }
+        for (code, low) in modules { needs.scan(&source_text(code), *low); }
+    } else if has_output_listener(character) {
+        for code in edit_effects(character).map(code_text) { needs.scan(&code, false); }
+    }
+    needs
 }
 
 /// The record fields the card's Lua can write: each of the five writers a source or a `runtrigger` name beside one names,
@@ -673,6 +715,8 @@ pub(super) fn start() {
 /// Stops the process's Lua workers on exit, cancelling active and queued calls.
 pub(crate) fn shutdown() {
     let thread = registry().lock().unwrap_or_else(PoisonError::into_inner).take();
+    // The owner may still be waiting for a page to acknowledge its first delivery.
+    super::commands::shutdown_host_ports();
     if let Some(mut thread) = thread { thread.shutdown(); }
 }
 
@@ -692,22 +736,79 @@ fn reply(response: LuaResponse) -> HostReply {
     }
 }
 
-/// How the owner answers a call the running Lua makes of it: now, or once the instant is reached.
-pub(super) enum Served { Now(HostAnswer), At(Instant, HostAnswer), Failed(StageError) }
+type Search<'a> = LocalBoxFuture<'a, Result<HostAnswer, StageError>>;
 
-pub(super) fn serve_page(call: HostCall, serve: impl FnOnce(PageCall) -> Result<HostReply, StageError>) -> Served {
-    let HostCall::Page(page) = call else { return serve_timers(call); };
-    match serve(page) {
-        Ok(reply) => Served::Now(HostAnswer::Page(reply)),
-        Err(error) => Served::Failed(error),
+pub(super) enum Served<'a> {
+    Now(HostAnswer),
+    At(Instant, HostAnswer),
+    Dialog(DialogReply<'a>),
+    Search(Search<'a>),
+    Failed(StageError),
+}
+
+pub(super) struct Services<'a> {
+    pub snapshot: &'a PreparationSnapshot,
+    pub budget: &'a Budget,
+    pub cancel: &'a Cancellation,
+    pub page: Option<&'a HostPort>,
+    pub embedding: Option<&'a HostPort>,
+    pub cache: Option<&'a NativeCache>,
+    pub transport: TransportLimits,
+}
+
+fn page_reply(answer: host_port::HostAnswer) -> Result<HostAnswer, StageError> {
+    use host_port::HostAnswer as Reply;
+    Ok(HostAnswer::Page(match answer {
+        Reply::Unchanged => HostReply::Value(Ir::Undefined),
+        Reply::Value(value) => HostReply::Value(value),
+        Reply::Failed { message } => HostReply::Failed { message },
+        Reply::Cancelled | Reply::Lost => return Err(StageError::Cancelled),
+        Reply::Limit => return Err(StageError::Limit("page-call".into())),
+        _ => return Err(StageError::Invalid("page-call-result".into())),
+    }))
+}
+
+impl<'a> Services<'a> {
+    pub(super) fn serve(&self, call: HostCall) -> Served<'a> {
+        let page = match call {
+            HostCall::Page(page) => page,
+            HostCall::Sleep { .. } => return serve_timers(call),
+            HostCall::Similarity { source, values } => {
+                let (snapshot, cache, transport, port) = (self.snapshot, self.cache.cloned(), self.transport, self.embedding);
+                return Served::Search(Box::pin(async move {
+                    // Dropping an unfinished HTTP exchange cancels its operation. Keep that cancellation
+                    // local to the search when its Lua handler exits without awaiting the promise.
+                    let operation = super::preparation_owner::admit(Arc::new(()))
+                        .map_err(|_| StageError::Limit("lua-similarity".into()))?;
+                    super::trigger_similarity::lua(snapshot, source, values, &operation, cache, transport, port).await
+                }));
+            }
+        };
+        let Some(port) = self.page else { return Served::Failed(StageError::Cancelled); };
+        let reply = if matches!(page, PageCall::Input(_) | PageCall::Select { .. } | PageCall::Confirm(_)) {
+            match block_on(port.open_dialog(page, self.cancel, self.budget)) {
+                Ok(dialog) => return Served::Dialog(dialog),
+                Err(error) => error,
+            }
+        } else {
+            let call = host_port::HostCall::page(page, Some(&self.snapshot.history.character), self.budget);
+            match call {
+                Ok(call) => block_on(port.call(call, self.cancel, self.budget)),
+                Err(error) => return Served::Failed(error.into()),
+            }
+        };
+        match page_reply(reply) {
+            Ok(reply) => Served::Now(reply),
+            Err(error) => Served::Failed(error),
+        }
     }
 }
 
 /// The owner's answer to a call the running Lua makes when nothing else serves it: a `sleep` timer, due when its
 /// `setTimeout` would run.
-pub(super) fn serve_timers(call: HostCall) -> Served {
+pub(super) fn serve_timers(call: HostCall) -> Served<'static> {
     match call {
-        HostCall::Page(_) => Served::Failed(StageError::Cancelled),
+        HostCall::Page(_) | HostCall::Similarity { .. } => Served::Failed(StageError::Cancelled),
         HostCall::Sleep { due } if due <= Instant::now() => Served::Now(HostAnswer::Elapsed),
         HostCall::Sleep { due } => Served::At(due, HostAnswer::Elapsed),
     }
@@ -718,23 +819,23 @@ pub(super) fn serve_timers(call: HostCall) -> Served {
 /// running call finish, while a hard stop of the send ends the wait. The call runs under the send's `budget`, so after a
 /// hard stop it ends at its next charge or check of that budget, a call still queued then ends without running, and
 /// process shutdown cancels it through the host. While the call runs, the calling thread answers the calls it makes
-/// of the owner through `serve`; its Lua worker waits for each answer.
-pub(super) fn answer(request: HostRequest, snapshot: &PreparationSnapshot, records: &mut LuaRecords, modules: &[(Text, bool)], budget: &Budget,
-    request_listener_notice: Option<RequestListenerNoticeSink>, serve: &mut dyn FnMut(HostCall) -> Served)
+/// of the owner through `serve`. Only a promise the script awaits can hold the handler open.
+pub(super) fn answer<'a>(request: HostRequest, snapshot: &PreparationSnapshot, records: &mut LuaRecords, modules: &[(Text, bool)], budget: &Budget,
+    request_listener_notice: Option<RequestListenerNoticeSink>, serve: &mut dyn FnMut(HostCall) -> Served<'a>)
     -> Result<(HostReply, bool), StageError> {
     let notice = request_listener_notice.filter(|_| !matches!(request, HostRequest::Lua { mode: LuaMode::Trigger(TriggerMode::Manual), .. }));
-    answer_on(registry(), request, snapshot, records, modules, budget, notice, serve)
+    answer_on(registry(), request, snapshot, records, modules, budget, notice, true, serve)
 }
 
 pub(crate) fn answer_input(request: HostRequest, snapshot: &PreparationSnapshot, records: &mut LuaRecords,
     listeners: &[(Text, bool)], budget: &Budget, notice: RequestListenerNoticeSink) -> Result<HostReply, StageError> {
-    answer_on(registry(), request, snapshot, records, listeners, budget, Some(notice), &mut serve_timers).map(|(reply, _)| reply)
+    answer_on(registry(), request, snapshot, records, listeners, budget, Some(notice), false, &mut serve_timers).map(|(reply, _)| reply)
 }
 
 #[allow(clippy::too_many_arguments)]
-fn answer_on(thread: &Mutex<Option<LuaThread>>, request: HostRequest, snapshot: &PreparationSnapshot, records: &mut LuaRecords,
+fn answer_on<'a>(thread: &Mutex<Option<LuaThread>>, request: HostRequest, snapshot: &PreparationSnapshot, records: &mut LuaRecords,
     modules: &[(Text, bool)], budget: &Budget, request_listener_notice: Option<RequestListenerNoticeSink>,
-    serve: &mut dyn FnMut(HostCall) -> Served) -> Result<(HostReply, bool), StageError> {
+    interactions: bool, serve: &mut dyn FnMut(HostCall) -> Served<'a>) -> Result<(HostReply, bool), StageError> {
     let character = &snapshot.history.character;
     let triggers = match &request {
         // `runLuaEditTrigger(char, 'editRequest', formated)` passes the prompt through `json.lua` in the engine of each
@@ -752,15 +853,37 @@ fn answer_on(thread: &Mutex<Option<LuaThread>>, request: HostRequest, snapshot: 
         request => return Ok((HostReply::Unsupported(Cow::Borrowed(super::prepare::host_refusal(request))), false)),
     };
     let owner = character["chaId"].as_str().unwrap_or_default().to_owned();
-    let (calls, nested) = mpsc::channel();
+    let (calls, nested) = mpsc::sync_channel(MAX_PENDING);
     let job = LuaJob { request, owner, triggers, snapshot: records.get(snapshot, budget)?, processor: None, budget: budget.clone(), request_listener_notice,
-        record_writes: records.1, calls: Some(calls) };
+        record_writes: records.1, interactions, calls: Some(calls) };
     let submitted = thread.lock().unwrap_or_else(PoisonError::into_inner).as_ref().map(|thread| thread.submit(job));
     let Some(Ok(response)) = submitted else { return Ok((host_failure(String::new()), false)) };
-    // The Lua thread drops the job's channel when the request ends, before it answers; until then it waits for each
-    // call it made, and the timer the owner holds for one is dropped with this wait on a hard stop.
+    // Drain deliveries before taking the result. The closed job channel drops any unawaited
+    // replies, even when the page still has the question open.
     let mut due: Option<(Instant, HostAnswer, mpsc::Sender<HostAnswer>)> = None;
+    let mut dialogs: Vec<(DialogReply<'_>, mpsc::Sender<HostAnswer>)> = Vec::new();
+    let local_search = super::memory::local_model(&snapshot.root).is_some();
+    let mut searches: std::collections::VecDeque<(Search<'_>, mpsc::Sender<HostAnswer>)> = Default::default();
     loop {
+        if matches!(budget.check(), Err(IrError::Cancelled)) { return Ok((HostReply::Cancelled, false)); }
+        for index in (0..dialogs.len()).rev() {
+            if let Some(reply) = dialogs[index].0.try_answer() {
+                let (_, answer) = dialogs.swap_remove(index);
+                let _ = answer.send(page_reply(reply)?);
+            }
+        }
+        // Only local searches share a single embedding port. An unawaited HTTP request
+        // must not block a later search that the handler awaits.
+        let mut index = 0;
+        while index < searches.len() {
+            if let Some(reply) = searches[index].0.as_mut().now_or_never() {
+                let (_, answer) = searches.remove(index).unwrap();
+                let _ = answer.send(reply?);
+            } else {
+                index += 1;
+            }
+            if local_search { break; }
+        }
         if due.as_ref().is_some_and(|(at, ..)| Instant::now() >= *at) {
             let (_, value, answer) = due.take().unwrap();
             let _ = answer.send(value);
@@ -771,9 +894,11 @@ fn answer_on(thread: &Mutex<Option<LuaThread>>, request: HostRequest, snapshot: 
                 Served::Now(value) => { let _ = answer.send(value); }
                 Served::Failed(error) => return Err(error),
                 Served::At(at, value) => due = Some((at, value, answer)),
+                Served::Dialog(dialog) => dialogs.push((dialog, answer)),
+                Served::Search(search) if searches.len() < MAX_PENDING => searches.push_back((search, answer)),
+                Served::Search(_) => return Err(StageError::Limit("lua-similarity".into())),
             },
-            Err(RecvTimeoutError::Timeout) if matches!(budget.check(), Err(IrError::Cancelled)) => return Ok((HostReply::Cancelled, false)),
-            Err(RecvTimeoutError::Timeout) => if let Ok(response) = response.try_recv() { return Ok((reply(response), true)) },
+            Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => break,
         }
     }
@@ -793,7 +918,7 @@ fn answer_on(thread: &Mutex<Option<LuaThread>>, request: HostRequest, snapshot: 
 pub(super) fn answer_in_test(request: HostRequest, snapshot: &PreparationSnapshot, records: &mut LuaRecords, modules: &[(Text, bool)], budget: &Budget)
     -> Result<(HostReply, bool), StageError> {
     static THREAD: OnceLock<Mutex<Option<LuaThread>>> = OnceLock::new();
-    answer_on(THREAD.get_or_init(|| Mutex::new(spawn().ok())), request, snapshot, records, modules, budget, None, &mut serve_timers)
+    answer_on(THREAD.get_or_init(|| Mutex::new(spawn().ok())), request, snapshot, records, modules, budget, None, false, &mut serve_timers)
 }
 
 #[cfg(test)]
@@ -888,7 +1013,7 @@ mod tests {
             (json!({"type": "runtrigger", "value": "luaManual"}), Ok(())),
             (json!({"type": "runtrigger", "value": null}), Ok(())),
             (json!({"type": "runtrigger", "value": "getTokens"}), declined("lua-host:getTokens")),
-            (json!({"type": "runtrigger", "value": "alertNormal"}), declined("lua-host:alertNormal")),
+            (json!({"type": "runtrigger", "value": "alertNormal"}), Ok(())),
             (json!({"type": "v2RunTrigger", "target": "reloadDisplay"}), declined("lua-host:reloadDisplay")),
             (json!({"type": "v2RunTrigger", "target": "getLoreBooks"}), declined("lua-host:getLoreBooksMain")),
             (json!({"type": "runtrigger", "value": "collectgarbage"}), Err(lua_std("collectgarbage"))),
@@ -947,18 +1072,26 @@ mod tests {
         let mut records = LuaRecords::preparation();
         let mut served = [0; 2];
         for low_level in [false, true] {
+            let thread = Mutex::new(spawn().ok());
             for (name, _, gate) in HOST_API {
                 // `logMain` raises on what `JSON.parse` throws on, and the prompt helpers decline that prompt.
                 let arguments = match gate {
                     Gate::LowLevel if name == "generateImage" => "id, 'sky', '', {orientation='square'}",
+                    Gate::LowLevel if name == "similarity" => "id, 'query', {'text'}",
+                    Gate::Safe if name == "alertSelect" => "id, {'choice'}",
                     Gate::Log => "'1'", Gate::ParsedPrompt => "id, '{'", _ => "id" };
                 let code = format!("function onStart(id) {name}({arguments}) end");
-                let (reply, ran) = answer_in_test(call(&code, low_level, &budget), &snapshot, &mut records, &[], &budget).unwrap();
+                let (reply, ran) = answer_on(&thread, call(&code, low_level, &budget), &snapshot, &mut records, &[], &budget, None,
+                    true, &mut |call| match call {
+                        HostCall::Page(_) => Served::Now(HostAnswer::Page(HostReply::Value(Ir::Undefined))),
+                        HostCall::Similarity { .. } => Served::Now(HostAnswer::Similarity(HostReply::Value(Ir::Undefined))),
+                        _ => serve_timers(call),
+                    }).unwrap();
                 assert!(ran, "{name}");
                 // The route passes the host no persona processor, so a read that needs one fails as the host's error.
                 let host = if PROCESSOR_API.contains(&name) { format!("lua-host-error:{name}") } else { format!("lua-host:{name}") };
                 let refused = matches!(&reply, HostReply::Unsupported(refused) if *refused == host);
-                match profile(low_level).declined.get(name) {
+                match profile(low_level, true).declined.get(name) {
                     None => {
                         served[usize::from(low_level)] += 1;
                         assert!(!refused, "{name} low_level={low_level}: {reply:?}");
@@ -970,7 +1103,7 @@ mod tests {
                 }
             }
         }
-        assert_eq!(served, [37, 33]);
+        assert_eq!(served, [42, 39]);
         // These restricted operations decline at run time and fail the send by name.
         for (code, name) in [("os.time()", "lua-std:os.time"), ("dofile('x.lua')", "lua-std:dofile"),
             ("collectgarbage('count')", "lua-std:collectgarbage"), ("require('socket')", "lua-std:require")] {
@@ -1065,7 +1198,6 @@ mod tests {
         }
     }
 
-    // Before reservation, a send whose triggers hold Lua declines when the process has no Lua thread.
     #[test]
     fn input_screens_reachable_lua_with_the_owning_permissions() {
         use risunest_ir::{json::parse_json, stage::TriggerCbsVariables};
@@ -1093,6 +1225,14 @@ mod tests {
             screen_input(&snapshot, &triggers, &request, &budget)
         };
         let image = "function nested(id) generateImage(id, 'sample', '') end";
+        for host in ["alertNormal", "alertError", "alertInput", "alertSelect", "alertConfirm"] {
+            let code = format!("function nested(id) {host}(id, 'sample') end");
+            assert!(matches!(check(false, "nested", &code), Err(StageError::Unsupported(name)) if name.as_ref() == format!("lua-host:{host}")));
+        }
+        let search = "function nested(id) similarity(id, 'sample', {'text'}) end";
+        assert!(matches!(check(true, "nested", search), Err(StageError::Unsupported(name)) if name == "lua-host:similarity"));
+        assert!(check(false, "nested", search).is_ok());
+        assert!(check(true, "nested", "function nested(id) sleep(id, 1):await() end").is_ok());
         assert!(matches!(check(true, "nested", image), Err(StageError::Unsupported(name)) if name == "lua-host:generateImage"));
         assert!(matches!(check(false, "nested", "function nested(id) getPersonaDescription(id) end"),
             Err(StageError::Unsupported(name)) if name == "lua-host:getPersonaDescription"));
@@ -1101,6 +1241,7 @@ mod tests {
         assert_eq!(check(false, "nested", image).unwrap().unwrap().len(), 2);
     }
 
+    // Before reservation, a send whose triggers hold Lua declines when the process has no Lua thread.
     #[test]
     fn a_send_with_lua_declines_without_the_thread() {
         let lua = json!({"triggerscript": [{"comment": "", "type": "start", "conditions": [],
@@ -1128,7 +1269,7 @@ mod tests {
         let mut records = LuaRecords::default();
         records.get(snapshot, &budget).unwrap();
         let (thread, snapshot) = (thread.clone(), snapshot.clone());
-        std::thread::spawn(move || answer_on(&thread, request, &snapshot, &mut records, &[], &budget, None, &mut serve_timers).unwrap())
+        std::thread::spawn(move || answer_on(&thread, request, &snapshot, &mut records, &[], &budget, None, false, &mut serve_timers).unwrap())
     }
 
     // A hard stop of a send ends its wait for a call queued behind another send's, and the thread ends that call without
@@ -1174,13 +1315,13 @@ mod tests {
 
     // A call whose owner answers the calls its Lua makes through `serve`.
     fn served(thread: &Arc<Mutex<Option<LuaThread>>>, snapshot: &Arc<PreparationSnapshot>, code: &str, stop: &Arc<AtomicBool>,
-        mut serve: impl FnMut(HostCall) -> Served + Send + 'static) -> std::thread::JoinHandle<(HostReply, bool)> {
+        mut serve: impl FnMut(HostCall) -> Served<'static> + Send + 'static) -> std::thread::JoinHandle<(HostReply, bool)> {
         let budget = Budget::new(super::super::prepare::PREPARATION_LIMITS, stop.clone()).unwrap();
         let request = call(code, false, &budget);
         let mut records = LuaRecords::default();
         records.get(snapshot, &budget).unwrap();
         let (thread, snapshot) = (thread.clone(), snapshot.clone());
-        std::thread::spawn(move || answer_on(&thread, request, &snapshot, &mut records, &[], &budget, None, &mut serve).unwrap())
+        std::thread::spawn(move || answer_on(&thread, request, &snapshot, &mut records, &[], &budget, None, false, &mut serve).unwrap())
     }
 
     // The chat variables a reply wrote, in order.
@@ -1237,10 +1378,10 @@ mod tests {
         assert!(stopped.elapsed() < Duration::from_secs(10), "{:?}", stopped.elapsed());
         let stop = Arc::new(AtomicBool::new(false));
         let budget = Budget::new(super::super::prepare::PREPARATION_LIMITS, stop.clone()).unwrap();
-        let (calls, nested) = mpsc::channel();
+        let (calls, nested) = mpsc::sync_channel(MAX_PENDING);
         let job = LuaJob { request: call(code, false, &budget), owner: "character".into(), triggers: Vec::new(),
             snapshot: LuaRecords::default().get(&snapshot, &budget).unwrap(), processor: None, budget: budget.clone(),
-            request_listener_notice: None, record_writes: false, calls: Some(calls) };
+            request_listener_notice: None, record_writes: false, interactions: false, calls: Some(calls) };
         let response = thread.lock().unwrap().as_ref().unwrap().submit(job).ok().unwrap();
         let held = nested.recv_timeout(Duration::from_secs(30)).unwrap();
         stop.store(true, std::sync::atomic::Ordering::Release);

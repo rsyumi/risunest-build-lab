@@ -1,10 +1,13 @@
 // @vitest-environment node
 import { beforeAll, expect, it, vi } from 'vitest'
+import { readFileSync } from 'node:fs'
+import { createRequire } from 'node:module'
+import { runEmbedding } from '../../src/ts/process/transformers'
 import { generateAIImage } from '../../src/ts/process/stableDiff'
 import { writeInlayImage } from '../../src/ts/process/files/inlays'
 import { ActiveConversationSession } from '../../src/ts/storage/activeConversationSession'
 import { getDatabase } from '../../src/ts/storage/database.svelte'
-import { DBState } from '../../src/ts/stores.svelte'
+import { alertStore, DBState } from '../../src/ts/stores.svelte'
 import { getModuleTriggers } from '../../src/ts/process/modules'
 import { loadLoreBookV3PromptFromCompatibilitySnapshot } from '../../src/ts/process/lorebook.svelte'
 import { getPersonaPrompt, parseKeyValue } from '../../src/ts/util'
@@ -20,7 +23,6 @@ const runtime = vi.hoisted(() => ({ session: null as unknown, chat: null as unkn
 
 vi.mock('../../src/ts/storage/persistentDataRuntime.svelte', async () => (await import('../../src/ts/process/tests/scriptingsTestHarness')).persistentRuntimeModule(() => runtime.session as never))
 vi.mock('../../src/ts/parser/parser.svelte', async () => (await import('../../src/ts/process/tests/scriptingsTestHarness')).parserModule())
-vi.mock('../../src/ts/alert', async () => (await import('../../src/ts/process/tests/scriptingsTestHarness')).alertModule())
 vi.mock('../../src/ts/globalApi.svelte', () => ({ fetchNative: vi.fn(), readImage: vi.fn() }))
 vi.mock('../../src/ts/platform', async () => (await import('../../src/ts/platform.testSupport')).platformModule({ runtime: 'tauri', os: 'windows' }))
 vi.mock('../../src/ts/tokenizer', async () => (await import('../../src/ts/process/tests/scriptingsTestHarness')).tokenizerModule())
@@ -28,11 +30,25 @@ vi.mock('../../src/ts/util', async () => (await import('../../src/ts/process/tes
 vi.mock('../../src/ts/storage/database.svelte', async () => (await import('../../src/ts/process/tests/scriptingsTestHarness')).databaseModule({
     getCurrentChat: vi.fn(() => runtime.chat as never),
 }))
-vi.mock('../../src/ts/stores.svelte', async () => (await import('../../src/ts/process/tests/scriptingsTestHarness')).storesModule())
+vi.mock('../../src/ts/stores.svelte', async () => ({
+    ...(await import('../../src/ts/process/tests/scriptingsTestHarness')).storesModule(),
+    alertStore: (await import('../../src/ts/alertQueue')).createAlertQueue({ type: 'none', msg: '' }),
+}))
 vi.mock('../../src/ts/process/modules', async () => (await import('../../src/ts/process/tests/scriptingsTestHarness')).modulesModule())
 vi.mock('../../src/ts/process/files/inlays', async () => (await import('../../src/ts/process/tests/scriptingsTestHarness')).inlaysModule())
 vi.mock('../../src/ts/process/lorebook.svelte', async () => (await import('../../src/ts/process/tests/scriptingsTestHarness')).lorebookModule())
-vi.mock('../../src/ts/process/memory/hypamemory', async () => (await import('../../src/ts/process/tests/scriptingsTestHarness')).hypamemoryModule())
+vi.mock('../../src/ts/process/transformers', async original => ({
+    ...await original<typeof import('../../src/ts/process/transformers')>(),
+    runEmbedding: vi.fn(),
+}))
+vi.mock('@tauri-apps/api/core', async original => ({
+    ...await original<typeof import('@tauri-apps/api/core')>(),
+    invoke: async (command: string) => {
+        // A cold native cache. The frame starts with the little-endian byte length of its JSON header.
+        if (command === 'pds_read_hypa_embeddings') return Uint8Array.of(2, 0, 0, 0, 123, 125)
+        if (command !== 'pds_write_hypa_embeddings') throw new Error(`Unexpected command: ${command}`)
+    },
+}))
 vi.mock('../../src/ts/process/request/request', async () => (await import('../../src/ts/process/tests/scriptingsTestHarness')).requestModule())
 vi.mock('../../src/ts/process/stableDiff', async () => (await import('../../src/ts/process/tests/scriptingsTestHarness')).stableDiffModule())
 vi.mock('../../src/ts/process/command', async () => (await import('../../src/ts/process/tests/scriptingsTestHarness')).commandModule())
@@ -47,7 +63,7 @@ const settle = {
 
 type Tagged = ['undefined'] | ['null'] | ['bool', boolean] | ['number', string] | ['string', string] | ['array', Tagged[]] | ['object', [string, Tagged][]]
 type Row = { role: string; data: string; chatId: string; [field: string]: unknown }
-type Trigger = { effect?: { type: string }[]; lowLevelAccess?: boolean; [field: string]: unknown }
+type Trigger = { effect?: { type: string; code?: string }[]; lowLevelAccess?: boolean; [field: string]: unknown }
 // `modules` are the selected modules' triggers as `getModuleTriggers` returns them; `request` is the array an `editRequest`
 // listener edits after the start trigger ran.
 type TriggerCase = OracleCase & {
@@ -105,7 +121,13 @@ let triggers: typeof import('../../src/ts/process/triggers')
 beforeAll(async () => {
     vi.stubGlobal('Image', class { src = '' })
     const fetch = globalThis.fetch
-    vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => luaAssetResponse(input) ?? fetch(input, init))
+    const wasm = createRequire(import.meta.url).resolve('wasmoon/dist/glue.wasm')
+    vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+        if (input === wasm && init?.credentials === 'same-origin' && !init.method) {
+            return new Response(new Uint8Array(readFileSync(wasm)), { headers: { 'Content-Type': 'application/wasm' } })
+        }
+        return luaAssetResponse(input) ?? fetch(input, init)
+    })
     // Trigger effects and the Lua host parse CBS with the product parser and read key-value defaults with the product helper.
     vi.doMock('@tauri-apps/api/webviewWindow', () => ({ getCurrentWebviewWindow: () => null }))
     vi.doMock('dompurify', async () => {
@@ -124,6 +146,21 @@ beforeAll(async () => {
     triggers = await import('../../src/ts/process/triggers')
 })
 
+function startConversation(entry: TriggerCase) {
+    const chat = { id: `lua-trigger-chat-${entry.id}`, message: structuredClone(entry.rows), scriptstate: structuredClone(entry.scriptstate),
+        note: entry.note, localLore: [] }
+    const char = { type: 'character', chaId: `lua-trigger-${entry.id}`, name: 'Synthetic character', chatPage: 0, chats: [chat],
+        triggerscript: structuredClone(entry.triggers), lowLevelAccess: entry.lowLevelAccess, defaultVariables: '', globalLore: [],
+        alternateGreetings: [] }
+    const database = { characters: [char], templateDefaultVariables: '' }
+    DBState.db = database as never
+    vi.mocked(getDatabase).mockReturnValue(database as never)
+    vi.mocked(getModuleTriggers).mockReturnValue(structuredClone(entry.modules) as never)
+    runtime.chat = chat
+    runtime.session = new ActiveConversationSession({ characterId: char.chaId, conversationId: chat.id, conversation: chat as never, storeRevision: 1 })
+    return { char, chat }
+}
+
 it('runs the start triggers of the Lua Send rows through the TS Lua host', async () => {
     const set = readOracleCases<TriggerCase>('lua', 'trigger')
     expect(set.cases, 'mirrored Lua Send cases').toEqual(JSON.parse(JSON.stringify(readMirroredLuaTriggerCases())))
@@ -134,17 +171,7 @@ it('runs the start triggers of the Lua Send rows through the TS Lua host', async
         for (const entry of set.cases) {
             expect([...entry.triggers, ...entry.modules].some(trigger => trigger.effect?.some(effect => effect.type === 'triggerlua')), entry.id).toBe(true)
 
-            const chat = { id: `lua-trigger-chat-${entry.id}`, message: structuredClone(entry.rows), scriptstate: structuredClone(entry.scriptstate),
-                note: entry.note, localLore: [] }
-            const char = { type: 'character', chaId: `lua-trigger-${entry.id}`, name: 'Synthetic character', chatPage: 0, chats: [chat],
-                triggerscript: structuredClone(entry.triggers), lowLevelAccess: entry.lowLevelAccess, defaultVariables: '', globalLore: [],
-                alternateGreetings: [] }
-            const database = { characters: [char], templateDefaultVariables: '' }
-            DBState.db = database as never
-            vi.mocked(getDatabase).mockReturnValue(database as never)
-            vi.mocked(getModuleTriggers).mockReturnValue(structuredClone(entry.modules) as never)
-            runtime.chat = chat
-            runtime.session = new ActiveConversationSession({ characterId: char.chaId, conversationId: chat.id, conversation: chat as never, storeRevision: 1 })
+            const { char, chat } = startConversation(entry)
             const ids = new Set<unknown>(entry.rows.map(message => message.chatId))
             const result: Record<string, unknown> = {}
             const calls: unknown[] = []
@@ -190,3 +217,71 @@ it('runs the start triggers of the Lua Send rows through the TS Lua host', async
     }
     expect(settleOracle(set, results, settle)).toMatch(/written|matched/)
 }, 60000)
+
+type InteractionCase = OracleCase & {
+    code: string; lowLevelAccess: boolean; answers: (string | boolean)[]; embeddings?: number[][][]
+}
+
+it('records Lua interaction requests and typed replies through the alert queue and HypaProcesser', async () => {
+    const set = readOracleCases<InteractionCase>('lua', 'interactions')
+    const results: unknown[] = []
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    const logs = vi.spyOn(console, 'log').mockImplementation(() => undefined)
+    try {
+        for (const entry of set.cases) {
+            const { char, chat } = startConversation({
+                id: entry.id, lowLevelAccess: entry.lowLevelAccess, modules: [], scriptstate: {}, note: '',
+                rows: [{ role: 'user', data: 'hello', chatId: 'message' }],
+                triggers: [{ type: 'start', comment: '', conditions: [], effect: [{ type: 'triggerlua', code: entry.code }] }],
+            })
+            const answers = [...entry.answers]
+            const embeddings = [...entry.embeddings ?? []]
+            const hosts: [string, string | string[]][] = []
+            vi.mocked(runEmbedding).mockImplementation(async texts => {
+                hosts.push(['embed', [...texts]])
+                const vectors = embeddings.shift()
+                if (!vectors || vectors.length !== texts.length) throw new Error('Unexpected embedding request')
+                return vectors.map(vector => Float32Array.from(vector))
+            })
+            const unsubscribe = alertStore.subscribe(({ type, msg }) => {
+                if (type === 'none') return
+                const name = { normal: 'alertNormal', error: 'alertError', input: 'alertInput', select: 'alertSelect', ask: 'alertConfirm' }
+                if (!(type in name)) {
+                    alertStore.set({ type: 'none', msg: '' })
+                    throw new Error(`Unexpected alert: ${type}`)
+                }
+                hosts.push([name[type as keyof typeof name], type === 'select' ? msg.split('||') : msg])
+                const answer = type === 'normal' || type === 'error' ? '' : answers.shift()
+                alertStore.set({ type: 'none', msg: typeof answer === 'boolean' ? (answer ? 'yes' : 'no') : answer ?? '' })
+                if (answer === undefined) throw new Error('Unexpected dialog')
+            })
+            try {
+                errors.mockClear()
+                await triggers.runTrigger(char as never, 'start', { chat: chat as never })
+                await alertStore.idle()
+                expect(answers, entry.id).toEqual([])
+                expect(embeddings, entry.id).toEqual([])
+                // alertError logs the message itself. Other errors are reported by the script host.
+                const notices = hosts.filter(([name]) => name === 'alertError').map(([, text]) => text)
+                const failures = errors.mock.calls.filter(([error]) => !notices.includes(error))
+                expect(failures, entry.id).toEqual([])
+                expect(chat.scriptstate.$result, entry.id).toBeTypeOf('string')
+                results.push({ hosts, result: chat.scriptstate.$result, errors: failures.length })
+            } finally {
+                unsubscribe()
+                runtime.session = null
+                runtime.chat = null
+            }
+        }
+    } finally {
+        errors.mockRestore()
+        logs.mockRestore()
+    }
+    expect(settleOracle(set, results, {
+        generator: import.meta.url,
+        tsSources: ['src/ts/process/triggers.ts', 'src/ts/process/scriptings.ts', 'src/ts/process/luaCodeWrapper.ts',
+            'src/ts/process/luaRuntime.ts', 'src/ts/process/scriptConversationAccess.ts', 'src/ts/storage/activeConversationSession.ts',
+            'src/ts/alert.ts', 'src/ts/alertQueue.ts', 'src/ts/process/memory/hypamemory.ts',
+            'src/ts/process/memory/hypaCacheKey.ts', 'src/ts/storage/hypaEmbeddingCache.ts'],
+    })).toMatch(/written|matched/)
+})

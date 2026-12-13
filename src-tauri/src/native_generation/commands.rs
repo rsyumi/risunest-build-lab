@@ -142,6 +142,8 @@ pub(crate) struct RouteStatus {
     pub(crate) lua_output_notice: Option<RequestListenerNotice>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) lua_output_trigger_notice: Option<RequestListenerNotice>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) regex_timeout_notice: bool,
     pub(crate) streaming: bool,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub(crate) defer_streaming_display: bool,
@@ -183,6 +185,8 @@ pub(crate) struct StatusObservation {
     lua_output_trigger_notice: Option<RequestListenerNotice>,
     #[serde(default)]
     tool_alerts: usize,
+    #[serde(default)]
+    regex_timeout_notice: bool,
     streaming: Option<bool>,
 }
 
@@ -194,7 +198,8 @@ impl From<&RouteStatus> for StatusObservation {
             preparation_ready: status.preparation_ready, output: status.output, cancel_decision: status.cancel_decision,
             diagnostics_available: status.diagnostics_available, lua_request_notice: status.lua_request_notice,
             lua_output_notice: status.lua_output_notice, lua_output_trigger_notice: status.lua_output_trigger_notice,
-            tool_alerts: status.tool_alerts.len(), streaming: Some(status.streaming) }
+            tool_alerts: status.tool_alerts.len(),
+            regex_timeout_notice: status.regex_timeout_notice, streaming: Some(status.streaming) }
     }
 }
 
@@ -325,6 +330,7 @@ struct ListenerNotices {
     request: Option<RequestListenerNotice>,
     output: Option<RequestListenerNotice>,
     output_trigger: Option<RequestListenerNotice>,
+    regex_timeout: bool,
 }
 
 struct Operation { scope: String, ticket: Ticket, target: Option<TargetIds>, run: Run, diagnostic: Option<LiveDiagnostic>, diagnostic_ready: bool, claim_id: u64, order: u64,
@@ -360,6 +366,10 @@ impl Drop for Operation {
 
 #[derive(Default)]
 struct Registry { operations: Vec<Operation>, order: u64 }
+
+pub(super) fn shutdown_host_ports() {
+    for operation in &registry().operations { operation.close_host_ports(); }
+}
 
 fn registry() -> MutexGuard<'static, Registry> {
     static REGISTRY: OnceLock<Mutex<Registry>> = OnceLock::new();
@@ -662,6 +672,7 @@ fn route_status(evidence: OwnerStatus, execution: Option<&Execution>, target: Ta
             OutputState::Committed(_) => RouteOutput::Committed, OutputState::Unavailable => RouteOutput::Unavailable },
         cancel_decision, failure, diagnostics_available: live.is_some(), lua_request_notice: lua_notices.request,
         lua_output_notice: lua_notices.output, lua_output_trigger_notice: lua_notices.output_trigger, streaming,
+        regex_timeout_notice: lua_notices.regex_timeout,
         defer_streaming_display: streaming && status.defer_streaming_display,
         message_time: streaming.then_some(status.message_time),
         emotions,
@@ -751,8 +762,8 @@ pub(crate) async fn reserve<R: Runtime>(app: AppHandle<R>, request: ReserveReque
     };
     let parent_ticket = request.intent.as_ref().and_then(|intent| intent.parent_ticket.clone());
     let renderer_reset = Arc::new(AtomicBool::new(false));
-    if request.host.as_ref().is_some_and(|host| host.local_mini_lm) {
-        // The model callback belongs to the reserving document, unlike already-owned provider work.
+    if request.host.as_ref().is_some_and(|host| host.local_mini_lm || host.page_calls) {
+        // The page and model callbacks belong to the reserving document, unlike already-owned provider work.
         app.state::<PersistentStoreState>().cancel_on_renderer_maintenance(&renderer_reset)?;
     }
     blocking(&app, move |store| {
@@ -768,11 +779,13 @@ pub(crate) async fn reserve<R: Runtime>(app: AppHandle<R>, request: ReserveReque
         let operation = registry.insert(&scope, &ticket, Some(target), Run::Reserved)?;
         // A script can add an inlay to a message after reservation.
         let page_calls = page_calls || intent.host.as_ref().is_some_and(|host| host.page_calls);
-        if page_calls || intent.host.as_ref().is_some_and(|host| host.needs_exchange(streaming)) {
+        if page_calls {
+            operation.host_port = Some(Arc::new(HostPort::for_page(renderer_reset.clone())));
+        } else if intent.host.as_ref().is_some_and(|host| host.needs_exchange(streaming)) {
             operation.host_port = Some(Arc::default());
         }
         if local_embedding.is_some() {
-            operation.preparation_host_port = Some(PreparationPort { port: Arc::default(), renderer_reset });
+            operation.preparation_host_port = Some(PreparationPort { port: Arc::new(HostPort::for_page(renderer_reset.clone())), renderer_reset });
         }
         let record_keys = store.generation_record_units(&ticket)?;
         Ok(Reservation::Ticket { ticket, local_embedding: local_embedding.is_some(),
@@ -1239,6 +1252,14 @@ async fn supervise<R: Runtime>(app: AppHandle<R>, ticket: Ticket, host: OwnerHos
         listener_notice(|notices| &mut notices.output),
         listener_notice(|notices| &mut notices.output_trigger),
     );
+    let host = host.with_regex_notice({
+        let (scope, ticket) = (scope.clone(), ticket.clone());
+        Arc::new(move || update_operation(&scope, &ticket, claim_id, |operation| {
+            if operation.run != Run::Running || operation.lua_notices.regex_timeout { return false; }
+            operation.lua_notices.regex_timeout = true;
+            true
+        }))
+    });
     let speech = {
         let (scope, ticket) = (scope.clone(), ticket.clone());
         Arc::new(move |text: String, streamed: bool| update_operation(&scope, &ticket, claim_id, |operation| {
@@ -1251,11 +1272,12 @@ async fn supervise<R: Runtime>(app: AppHandle<R>, ticket: Ticket, host: OwnerHos
     let (embedding, plugins) = registry().find(&scope, &ticket).filter(|operation| operation.claim_id == claim.id)
         .map(|operation| (operation.preparation_host_port.clone(), operation.host_port.clone())).unwrap_or_default();
     let live_port = embedding.as_ref().filter(|slot| slot.renderer_live()).map(|slot| slot.port.clone());
-    let mut preparing = tokio::spawn(service::prepare_ready_ollama_async(ticket.clone(), host, access.clone(), detached, live_port, plugins));
+    let mut preparing = tokio::spawn(service::prepare_ready_ollama_async(ticket.clone(), host, access.clone(), detached, live_port, plugins.clone()));
     let mut updates = handoff.subscribe();
     let mut stop = Stop::default();
     let joined = loop {
         if let Some(slot) = &embedding { slot.renderer_live(); }
+        if let Some(port) = &plugins { port.observe_document(); }
         stop.observe(&maintenance, &handoff, &scope, &ticket);
         tokio::select! {
             joined = &mut preparing => break joined,
@@ -1266,7 +1288,9 @@ async fn supervise<R: Runtime>(app: AppHandle<R>, ticket: Ticket, host: OwnerHos
             }
         }
     };
-    if let Some(slot) = embedding { slot.port.close(); }
+    if !matches!(&joined, Ok(Ok(ReadyPreparation::Ready(ready))) if ready.keeps_embedding_port()) {
+        if let Some(slot) = embedding { slot.port.close(); }
+    }
     #[cfg(test)]
     join_pause(&ticket).await;
     stop.observe(&maintenance, &handoff, &scope, &ticket);
@@ -1333,8 +1357,9 @@ pub(super) struct OpenAiTestUrl(pub String);
 async fn supervise_ready<R: Runtime>(app: AppHandle<R>, ticket: Ticket, mut ready: ReadyOllama, access: Arc<dyn OwnerStore>,
     maintenance: Arc<AtomicBool>, lifecycle: bool, claim: RunClaim) {
     let scope = claim.scope.clone();
-    ready.attach_host_port(|| registry().find(&scope, &ticket).filter(|operation| operation.claim_id == claim.id)
-        .and_then(|operation| operation.host_port.clone()));
+    let plugins = registry().find(&scope, &ticket).filter(|operation| operation.claim_id == claim.id)
+        .and_then(|operation| operation.host_port.clone());
+    ready.attach_host_port(|| plugins.clone());
     #[cfg(test)]
     if let Some(url) = app.try_state::<OpenAiTestUrl>() { ready.set_openai_direct_test_url(url.inner().0.clone()); }
     if let Some(registry) = app.try_state::<crate::native_mcp::McpOwner>() {
@@ -1347,6 +1372,10 @@ async fn supervise_ready<R: Runtime>(app: AppHandle<R>, ticket: Ticket, mut read
             });
         }));
     }
+    let output_embedding = if ready.keeps_embedding_port() {
+        registry().find(&scope, &ticket).filter(|operation| operation.claim_id == claim.id)
+            .and_then(|operation| operation.preparation_host_port.clone())
+    } else { None };
     let mut lifecycle = lifecycle || maintenance.load(Ordering::Acquire);
     if lifecycle { cancel_for_maintenance(&app, &scope, &ticket).await; }
     #[cfg(all(test, target_os = "windows"))]
@@ -1362,6 +1391,8 @@ async fn supervise_ready<R: Runtime>(app: AppHandle<R>, ticket: Ticket, mut read
         tokio::select! {
             joined = &mut running => break joined.ok(),
             _ = tokio::time::sleep(MAINTENANCE_POLL), if !lifecycle => {
+                if let Some(slot) = &output_embedding { slot.renderer_live(); }
+                if let Some(port) = &plugins { port.observe_document(); }
                 if maintenance.load(Ordering::Acquire) {
                     lifecycle = true;
                     cancel_for_maintenance(&app, &scope, &ticket).await;

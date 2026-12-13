@@ -1,0 +1,58 @@
+{
+  "schema": 1,
+  "cases": [
+    {
+      "id": "dialogs",
+      "lowLevelAccess": false,
+      "answers": [
+        "안녕",
+        "1",
+        false,
+        true
+      ],
+      "code": "onStart = async(function(id)\n  alertNormal(id, \"notice\")\n  alertError(id, \"warning\")\n  local input = alertInput(id, \"name\"):await()\n  local choice = alertSelect(id, {\"first\", \"second\"}):await()\n  local no = alertConfirm(id, \"skip?\"):await()\n  local yes = alertConfirm(id, \"save?\"):await()\n  setChatVar(id, \"result\", table.concat({type(input), input, type(choice), choice, type(no), tostring(no), type(yes), tostring(yes)}, \"/\"))\nend)"
+    },
+    {
+      "id": "dropped",
+      "lowLevelAccess": false,
+      "answers": [
+        "ignored"
+      ],
+      "code": "onStart = async(function(id)\n  alertInput(id, \"discarded\")\n  alertNormal(id, \"after\")\n  setChatVar(id, \"result\", \"done\")\nend)"
+    },
+    {
+      "id": "denied",
+      "lowLevelAccess": false,
+      "answers": [],
+      "code": "onStart = async(function(id)\n  alertError(\"bad\", \"error\")\n  alertNormal(\"bad\", \"notice\")\n  local a = alertInput(\"bad\", \"name\")\n  local b = alertSelect(\"bad\", {\"first\", \"second\"})\n  local c = alertConfirm(\"bad\", \"save?\")\n  local d = similarity(id, \"needle\", {\"other\"}):await()\n  setChatVar(id, \"result\", table.concat({type(a), type(b), type(c), type(d)}, \"/\"))\nend)"
+    },
+    {
+      "id": "similarity",
+      "lowLevelAccess": true,
+      "answers": [],
+      "embeddings": [
+        [
+          [
+            0,
+            1
+          ],
+          [
+            1,
+            0
+          ],
+          [
+            0.5,
+            0.5
+          ]
+        ],
+        [
+          [
+            1,
+            0
+          ]
+        ]
+      ],
+      "code": "onStart = async(function(id)\n  local ranked = similarity(id, \"needle\", {\"far\", \"near§one\", \"middle,two\"}):await()\n  setChatVar(id, \"result\", type(ranked) .. \":\" .. table.concat(ranked, \"/\"))\nend)"
+    }
+  ]
+}

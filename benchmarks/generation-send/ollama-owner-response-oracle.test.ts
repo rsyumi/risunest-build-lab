@@ -183,7 +183,7 @@ const caseIds = ['text-trim', 'text-empty', 'text-pair', 'text-high-unit', 'text
     'array-coercion', 'array-marker', 'array-shadowed-tostring', 'thinking-coerces-number',
     'number-without-thinking', 'text-cbs', 'continue-array', 'continue-high-unit',
     'output-order-modes', 'output-excluded', 'output-index-cbs', 'output-random',
-    'output-tokens', 'output-move-newline', 'output-invalid-skip', 'output-static-unsupported',
+    'output-tokens', 'output-move-newline', 'output-invalid-skip', 'output-dynamic-pattern',
     'output-current-chat-write', 'output-late-unsupported', 'output-late-fragment-assembly', 'output-braces-code', 'output-history-index', 'output-midflight-variable', 'output-selected-module-fresh-defaults',
     'script-emo', 'output-escaped-reply', 'output-incomplete-trim',
     'output-trigger-parsed-reply', 'output-trigger-unavailable-effect', 'output-trigger-failure-prefix', 'output-trigger-windowed-failure-prefix',

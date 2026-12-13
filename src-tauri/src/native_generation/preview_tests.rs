@@ -327,6 +327,27 @@ async fn legacy_minilm_previews_defer_only_with_stored_hypa_memory() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn trigger_search_previews_require_an_embedding_cache_before_effects() {
+    let (mut root, preset, mut character) = case_records("ollama-hosted");
+    root["hypaModel"] = json!("custom");
+    root["hypaCustomSettings"] = json!({"url":"","model":"synthetic-embedding","key":""});
+    character["lowLevelAccess"] = json!(true);
+    for effect in [
+        json!({"type":"v2CheckSimilarity","source":"q","sourceType":"value","value":"a§b","valueType":"value","outputVar":"sim","indent":0}),
+        json!({"type":"triggerlua","code":"onStart = async(function(id) similarity(id, 'q', {'only'}):await() end)"}),
+    ] {
+        character["triggerscript"] = json!([{"comment":"","type":"start","conditions":[],"effect":[effect]}]);
+        let harness = setup(&root, &preset, &character);
+        let before = harness.stored().await;
+        for kind in ["prompt", "body"] {
+            let result = commands::preview(harness.handle(), harness.request(kind, None)).await.unwrap();
+            assert!(matches!(result, Preview::Unsupported { unsupported } if unsupported == "memory-cache"), "{kind}");
+        }
+        assert_eq!(harness.stored().await, before);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_preview_above_the_history_bound_is_an_error_and_stores_nothing() {
     let (root, preset, character) = case_records("openai-compatible-reverse-proxy");
     let harness = setup(&root, &preset, &character);

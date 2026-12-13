@@ -217,33 +217,44 @@ pub(super) fn tracked_reroll(recovery: &Value, message: &Value, index: usize, bu
 
 const MISSING_ROLE: &str = "Cannot read properties of undefined (reading 'role')";
 
-/// `@@repeat_back`'s `lastChat` for the message at `chat_index` (`src/ts/process/scripts.ts:1034-1052`) over the
-/// complete conversation: the `data` of the nearest earlier message with that message's role, else the selected
-/// greeting. The walk reads the message at `chat_index`, which throws when it does not exist.
-pub(super) fn repeat_back_source(conversation: &Value, character: &Value, chat_index: i64, budget: &Budget)
+/// The stream's character slot is visible to scripts before the response is committed.
+pub fn preview_repeat_back_source(conversation: &Value, character: &Value, budget: &Budget) -> Result<HostReply, StageError> {
+    let rows = messages(conversation, budget)?;
+    let role = Value::Text(Text::from_str("char", budget)?);
+    previous_source(conversation, character, rows, &role, budget)
+}
+
+/// The selected greeting belongs to the original conversation even when a start trigger has replaced its rows.
+pub(crate) fn repeat_back_source(conversation: &Value, character: &Value, adopted: Option<&Value>, chat_index: i64, budget: &Budget)
     -> Result<HostReply, StageError> {
-    let messages = messages(conversation, budget)?;
-    // `message.role`, which throws for `null` or `undefined`.
-    let role = |message: &Value| -> Result<Option<Value>, StageError> {
-        if nullish(Some(message)) { return Ok(None); }
-        Ok(Some(match property(message, "role", budget)? { Some(role) => copy(role, budget)?, None => Value::Undefined }))
+    let rows = messages(adopted.unwrap_or(conversation), budget)?;
+    // TS reads the target's role only inside the walk. A buffered first pass has no target yet.
+    if chat_index <= 0 { return greeting_source(conversation, character, budget); }
+    let index = chat_index as usize;
+    let Some(target) = rows.get(index).filter(|row| !nullish(Some(*row))) else {
+        return Ok(HostReply::Failed { message: Text::from_str(MISSING_ROLE, budget)? });
     };
-    let mut pointer = chat_index - 1;
-    while pointer >= 0 {
+    let role = property(target, "role", budget)?.unwrap_or(&Value::Undefined);
+    previous_source(conversation, character, &rows[..index], role, budget)
+}
+
+fn previous_source(conversation: &Value, character: &Value, earlier: &[Value], target_role: &Value, budget: &Budget)
+    -> Result<HostReply, StageError> {
+    for current in earlier.iter().rev() {
         budget.work(1)?;
-        let (Some(current), Some(target)) = (messages.get(pointer as usize), usize::try_from(chat_index).ok().and_then(|at| messages.get(at)))
-        else { return Ok(HostReply::Failed { message: Text::from_str(MISSING_ROLE, budget)? }) };
-        let (Some(current_role), Some(target_role)) = (role(current)?, role(target)?)
-        else { return Ok(HostReply::Failed { message: Text::from_str(MISSING_ROLE, budget)? }) };
-        if strict_equals(&current_role, &target_role) {
+        if nullish(Some(current)) { return Ok(HostReply::Failed { message: Text::from_str(MISSING_ROLE, budget)? }); }
+        let current_role = property(current, "role", budget)?.unwrap_or(&Value::Undefined);
+        if strict_equals(current_role, target_role) {
             return repeat_back_text(property(current, "data", budget)?, budget);
         }
-        pointer -= 1;
     }
+    greeting_source(conversation, character, budget)
+}
+
+fn greeting_source(conversation: &Value, character: &Value, budget: &Budget) -> Result<HostReply, StageError> {
     let conversation = risunest_records::conversation::Conversation::new(conversation)?;
     let character = risunest_records::character::Character::new(character)?;
-    let index = conversation.greeting_index(budget)?;
-    repeat_back_text(character.greeting(index, budget)?, budget)
+    Ok(HostReply::Value(Value::Text(crate::history::greeting_source(character, conversation, budget)?)))
 }
 
 fn repeat_back_text(value: Option<&Value>, budget: &Budget) -> Result<HostReply, StageError> {
@@ -270,11 +281,11 @@ mod tests {
         let budget = crate::machine::tests::budget();
         let chat = risunest_ir::parse_json(r#"{"fmIndex":"1","message":[{"role":"char","data":"current"}]}"#, &budget).unwrap();
         let character = risunest_ir::parse_json(r#"{"alternateGreetings":["first",27]}"#, &budget).unwrap();
-        let reply = repeat_back_source(&chat, &character, 0, &budget).unwrap();
+        let reply = repeat_back_source(&chat, &character, None, 0, &budget).unwrap();
         assert!(matches!(reply, HostReply::Value(Value::Text(text)) if text.equals_ascii(b"27")));
 
         let character = risunest_ir::parse_json(r#"{"alternateGreetings":{"1":"not an alternate"}}"#, &budget).unwrap();
-        let reply = repeat_back_source(&chat, &character, 0, &budget).unwrap();
+        let reply = repeat_back_source(&chat, &character, None, 0, &budget).unwrap();
         assert!(matches!(reply, HostReply::Value(Value::Text(text)) if text.len_units() == 0));
     }
 

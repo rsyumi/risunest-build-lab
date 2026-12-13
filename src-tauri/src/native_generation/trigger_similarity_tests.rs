@@ -125,6 +125,156 @@ async fn start_trigger_similarity_replays_the_typescript_oracle_through_the_page
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn lua_similarity_replays_minilm_through_the_send_owner() {
+    let source = include_bytes!("../../../tests/fixtures/rust-core/lua/interactions.cases.json");
+    let corpus: Value = serde_json::from_slice(source).unwrap();
+    let expected: Value = serde_json::from_str(include_str!("../../../tests/fixtures/rust-core/lua/interactions.expected.json")).unwrap();
+    assert_eq!(expected["fixtureSha256"], json!(hex::encode(Sha256::digest(source))));
+    let case = corpus["cases"].as_array().unwrap().iter().find(|row| row["id"] == "similarity").unwrap();
+    let result = &expected["cases"].as_array().unwrap().iter().find(|row| row["id"] == case["id"]).unwrap()["result"];
+    // Replay the recorded call, including a Stop with a search in flight, then use the same script during output.
+    for (entry, stop) in [("onStart", false), ("onStart", true), ("onOutput", false)] {
+        let code = case["code"].as_str().unwrap().replace("onStart", entry);
+        let mut character = start_trigger(json!([{"type":"triggerlua","code":code}]));
+        character["lowLevelAccess"] = case["lowLevelAccess"].clone();
+        let server = serve("200 OK", &reply(json!("Synthetic response.")), false).await;
+        let harness = search_harness(&server.origin, json!({}), character, json!({}));
+        assert!(matches!(bounded(harness.reservation()).await, Reservation::Unsupported { unsupported } if unsupported == "memory-local-embedding"));
+        let reserved = bounded(harness.reservation_with_host(mini_lm_host())).await;
+        let Reservation::Ticket { ticket, local_embedding: true, finish_local_embedding_on_stop: true, .. } = reserved
+            else { panic!("Lua search did not reserve MiniLM: {reserved:?}"); };
+        let consumer = uuid::Uuid::new_v4().to_string();
+        let exchange = |holding, answer, wait| commands::preparation_host_exchange(harness.handle(), ticket.clone(),
+            consumer.clone(), true, holding, answer, wait);
+        let execution = spawn_execute(&harness, &ticket);
+        let calls = result["hosts"].as_array().unwrap();
+        let embeddings = case["embeddings"].as_array().unwrap();
+        assert_eq!((calls.len(), embeddings.len()), (2, 2));
+        for (index, (call, vectors)) in calls.iter().zip(embeddings).enumerate() {
+            let offered = exchange(None, None, Some(25_000)).await.unwrap();
+            let HostExchange::Call { id, .. } = offered else { panic!("expected a Lua MiniLM call: {offered:?}"); };
+            assert_eq!(serde_json::to_value(&offered).unwrap()["call"],
+                json!({"kind":call[0],"model":"MiniLM","texts":call[1],"finishOnStop":true}));
+            if stop && index == 0 {
+                let status = commands::cancel(harness.handle(), ticket.clone(), CancelReason::User).await.unwrap();
+                assert_eq!(status.cancel_decision, Some(CancelReason::User));
+            }
+            let part = serde_json::from_value(json!({"id":id,"index":0,"last":true,"text":answer(&rows(vectors)).to_string()})).unwrap();
+            exchange(Some(id), Some(part), None).await.unwrap();
+        }
+        bounded(execution).await.unwrap().unwrap();
+        assert_eq!(harness.settled(&ticket).await.phase, if stop { Phase::Cancelled } else { Phase::Completed }, "{entry}");
+        assert_eq!(server.requests(), usize::from(!stop));
+        assert_eq!(harness.conversation()["scriptstate"]["$result"], result["result"]);
+        assert_eq!(cache_rows(&harness).as_array().unwrap().len(), embeddings[0].as_array().unwrap().len());
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn lua_similarity_page_loss_stops_catch_before_write_or_primary() {
+    let server = serve("200 OK", &reply(json!("Synthetic response.")), false).await;
+    let mut character = start_trigger(json!([{"type":"triggerlua","code":r#"
+        onStart = async(function(id)
+            local message = similarity(id, 'q', {'only'}):catch(function(e) return e.message end):await()
+            setChatVar(id, 'caught', message)
+        end)
+    "#}]));
+    character["lowLevelAccess"] = json!(true);
+    let harness = search_harness(&server.origin, json!({}), character, json!({"$keep":"1"}));
+    let reserved = bounded(harness.reservation_with_host(mini_lm_host())).await;
+    let Reservation::Ticket { ticket, local_embedding: true, .. } = reserved
+        else { panic!("Lua search did not reserve MiniLM: {reserved:?}"); };
+    let consumer = uuid::Uuid::new_v4().to_string();
+    let exchange = |holding| commands::preparation_host_exchange(harness.handle(), ticket.clone(),
+        consumer.clone(), true, holding, None, Some(25_000));
+    let execution = spawn_execute(&harness, &ticket);
+    let offered = bounded(exchange(None)).await.unwrap();
+    let HostExchange::Call { id, .. } = offered else { panic!("expected a Lua MiniLM call: {offered:?}"); };
+    harness.state().reset_renderer_session().unwrap();
+    assert!(match bounded(exchange(Some(id))).await.unwrap() {
+        HostExchange::Cancelled { id: cancelled } => cancelled == id,
+        HostExchange::Closed => true,
+        _ => false,
+    }, "the held MiniLM call is released");
+    bounded(execution).await.unwrap().unwrap();
+    let status = harness.settled(&ticket).await;
+    assert_eq!((harness.conversation()["scriptstate"].clone(), server.requests()), (json!({"$keep":"1"}), 0),
+        "renderer loss must suppress the Lua catch write and primary request");
+    assert_eq!((status.phase, status.cancel_decision, status.dispatch), (Phase::Cancelled, Some(CancelReason::Authority), RouteDispatch::None));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn lua_similarity_exposes_a_missing_server_as_an_error() {
+    let server = serve("200 OK", &reply(json!("Synthetic response.")), false).await;
+    let mut character = start_trigger(json!([{"type":"triggerlua","code":r#"
+        onStart = async(function(id)
+            local message = similarity(id, 'q', {'only'}):catch(function(e) return e.message end):await()
+            setChatVar(id, 'error', message)
+        end)
+    "#}]));
+    character["lowLevelAccess"] = json!(true);
+    let harness = search_harness(&server.origin, json!({"hypaModel":"custom","hypaCustomSettings":{"url":""}}), character, json!({}));
+    let ticket = bounded(harness.reserve()).await;
+    bounded(harness.execute(&ticket)).await;
+    assert_eq!(harness.settled(&ticket).await.phase, Phase::Completed);
+    assert_eq!(harness.conversation()["scriptstate"]["$error"], "Custom model requires a Custom Server URL");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn lua_similarity_uses_remote_http_without_a_page() {
+    let server = serve("200 OK", &reply(json!("Synthetic response.")), false).await;
+    let embeddings = serve("200 OK", &json!({"data":[{"embedding":[0.5,0.25]}]}).to_string(), false).await;
+    let root = json!({"hypaModel":"custom","hypaCustomSettings":{"url":embeddings.origin,"model":"synthetic-embedding","key":""}});
+    let mut character = start_trigger(json!([{"type":"triggerlua","code":
+        "onOutput = async(function(id) local ranked = similarity(id, 'q', {'only'}):await() setChatVar(id, 'sim', ranked[1]) end)"}]));
+    character["lowLevelAccess"] = json!(true);
+    let harness = search_harness(&server.origin, root, character, json!({}));
+    let reserved = bounded(harness.reservation()).await;
+    let Reservation::Ticket { ticket, local_embedding: false, .. } = reserved
+        else { panic!("a remote Lua search needs no page: {reserved:?}"); };
+    bounded(harness.execute(&ticket)).await;
+    assert_eq!(harness.settled(&ticket).await.phase, Phase::Completed);
+    let bodies = embeddings.bodies().iter().map(|body| serde_json::from_slice::<Value>(body).unwrap()).collect::<Vec<_>>();
+    assert_eq!(bodies, [json!({"input":["only"],"model":"synthetic-embedding"}), json!({"input":"q","model":"synthetic-embedding"})]);
+    assert_eq!(harness.conversation()["scriptstate"]["$sim"], "only");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn lua_similarity_awaits_second_remote_search_while_first_is_pending() {
+    let server = serve("200 OK", &reply(json!("Synthetic response.")), true).await;
+    let embeddings = serve("200 OK", &json!({"data":[{"embedding":[0.5,0.25]}]}).to_string(), true).await;
+    let root = json!({"hypaModel":"custom","hypaCustomSettings":{"url":embeddings.origin,"model":"synthetic-embedding","key":""}});
+    let character = llm_trigger(json!([{"type":"triggerlua","code":r#"
+        onStart = async(function(id)
+            local pending = similarity(id, 'first query', {'held'})
+            local ranked = similarity(id, 'second query', {'awaited'}):await()
+            setChatVar(id, 'sim', ranked[1])
+        end)
+    "#}]));
+    let harness = search_harness(&server.origin, root, character, json!({}));
+    let ticket = bounded(harness.reserve()).await;
+    let execution = spawn_execute(&harness, &ticket);
+    // Both document requests must arrive before either gets a reply. TCP arrival order can differ from Lua call order.
+    embeddings.requested(2).await;
+    let inputs = || embeddings.bodies().iter()
+        .map(|body| serde_json::from_slice::<Value>(body).unwrap()["input"].clone()).collect::<Vec<_>>();
+    let documents = inputs();
+    assert_eq!(documents.len(), 2);
+    assert_eq!(embeddings.dropped(), 0);
+    let held = documents.iter().position(|input| *input == json!(["held"])).unwrap();
+    assert_eq!(documents[1 - held], json!(["awaited"]));
+    embeddings.release_except(held);
+    // The unawaited search must close with the handler, even while the primary request is still pending.
+    server.requested(1).await;
+    embeddings.closed_by_client(1).await;
+    assert_eq!(&inputs()[2..], &[json!("second query")]);
+    server.release();
+    bounded(execution).await.unwrap().unwrap();
+    assert_eq!(harness.settled(&ticket).await.phase, Phase::Completed);
+    assert_eq!(harness.conversation()["scriptstate"]["$sim"], "awaited");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn start_trigger_similarity_embeds_with_a_remote_model_over_native_http() {
     let server = serve("200 OK", &reply(json!("Synthetic response.")), false).await;
     let embeddings = serve("200 OK", &json!({"data":[{"embedding":[0.5,0.25]}]}).to_string(), false).await;

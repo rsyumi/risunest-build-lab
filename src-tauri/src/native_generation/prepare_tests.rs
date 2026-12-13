@@ -826,7 +826,6 @@ fn stored_record_declines_refuse_the_reservation_without_a_run() {
         (json!({"character":{"lowLevelAccess":true,"triggerscript":start(json!({"type":"v2CheckSimilarity","sourceType":"value","source":"a",
             "valueType":"value","value":"a§b","outputVar":"sim","indent":0}))}}), "memory-local-embedding"),
         // An editprocess rule declines whether or not it matches.
-        (json!({"character":{"customscript":[script("Synthetic", "@@repeat_back end", "")]}}), "regex.repeatBack"),
         (json!({"character":{"customscript":[script("absent", "@@inject", "")]}}), "regex.inject"),
         (json!({"character":{"emotionImages":[["happy","assets/happy.png"]],"customscript":[script("absent", "@@emo happy", "")]}}), "regex.emo"),
         (json!({"character":{"customscript":[script("[a]", "x", "gv")]}}), "regex.engine"),
@@ -1465,7 +1464,6 @@ fn editprocess_scripts_run_natively_or_decline() {
         (directory, store, intent)
     };
     let declines = [
-        (json!({}), script("absent", "@@repeat_back end", ""), "regex.repeatBack"),
         (json!({}), script("question", "@@inject", ""), "regex.inject"),
         (json!({"emotionImages":[["happy","assets/happy.png"]]}), script("greeting", "@@emo happy", ""), "regex.emo"),
         (json!({}), script("[a]", "x", "gv"), "regex.engine"),
@@ -2556,8 +2554,10 @@ fn editoutput_static_admission_covers_unmatched_rules_before_reservation() {
         .with_regex_excluded(excluded);
     let rule = |pattern: &str, replacement: &str, flag: &str| json!({"type":"editoutput","in":pattern,"out":replacement,"flag":flag,"ableFlag":!flag.is_empty()});
     let cases = [
-        (rule("{{char}}", "safe", "g<cbs>"), "regex.dynamicPattern"),
-        (rule("absent", "@@repeat_back end", ""), "regex.repeatBack"),
+        (rule("{{screenwidth}}", "safe", "g<cbs>"), "regex.replacementCbs"),
+        (rule("{{getvar::unsafe}}", "@@emo happy", "g<cbs>"), "regex.replacementCbs"),
+        (rule("{{setvar::x::value}}", "safe", "g<cbs>"), "regex.replacementCbs"),
+        (rule("{{char}}", "safe", "gv<cbs>"), "regex.engine"),
         (rule("absent", "@@inject", ""), "regex.inject"),
         (rule("absent", "safe", "gv"), "regex.engine"),
         (rule("absent", "{{screenwidth}}", ""), "regex.replacementCbs"),
@@ -2568,6 +2568,10 @@ fn editoutput_static_admission_covers_unmatched_rules_before_reservation() {
         (rule("absent", "{{setvar::x::value}}", ""), "regex.replacementCbs"),
     ];
     let mut cases: Vec<_> = cases.into_iter().map(|(script, name)| (vec![script], name)).collect();
+    // A stored <cbs> still parses the cache key with Custom Flag off, even for an invalid static pattern.
+    let mut cache_only = rule("({{setvar::x::value}}", "safe", "g<cbs>");
+    cache_only["ableFlag"] = json!(false);
+    cases.push((vec![cache_only], "regex.replacementCbs"));
     let large_nan_plan: Vec<_> = (0..64).map(|index| rule("absent", "safe", if index == 0 { "g<order NaN>" } else { "g" })).collect();
     cases.push((large_nan_plan, "regex.engine"));
     for (scripts, name) in cases {
@@ -2581,7 +2585,9 @@ fn editoutput_static_admission_covers_unmatched_rules_before_reservation() {
         assert!(service::active_generations(&store).unwrap().is_empty());
     }
     // Invalid/empty patterns cannot execute their replacement, while the supported rules retain their order.
-    let scripts = json!([rule("(", "{{screenwidth}}", ""), rule("", "{{description}}", ""), rule("seed", "{{getvar::{{getvar::key}}}} {{char}} {{user}}", "")]);
+    let scripts = json!([rule("(", "{{screenwidth}}", ""), rule("", "{{description}}", ""),
+        rule("{{char}}", "safe", "g<cbs>"), rule("absent", "@@repeat_back end", ""),
+        rule("seed", "{{getvar::{{getvar::key}}}} {{char}} {{user}}", "")]);
     let patch = json!({"character":{"customscript":scripts},"conversation":{"scriptstate":{"$key":"safe","$safe":"literal","$unused":"{{screenwidth}}"}}});
     let (_directory, mut store, mut intent) = stored(&database(&patch));
     intent.host = Some(host(false));

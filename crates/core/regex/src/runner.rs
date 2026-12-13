@@ -33,7 +33,7 @@ use risunest_ir::stage::{
 };
 use risunest_ir::{Text, Value};
 use std::borrow::Cow;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, OnceLock};
 
 fn unsupported(name: &'static str) -> StageError { StageError::Unsupported(Cow::Borrowed(name)) }
 fn invalid(name: &'static str) -> StageError { StageError::Invalid(Cow::Borrowed(name)) }
@@ -183,7 +183,7 @@ impl ModePlan {
         let entries = script::plan(scripts, mode, budget)?;
         let separator = ascii("|||");
         let key = scripts.iter().filter(|script| script.mode == Some(mode)).map(|script| {
-            let cbs = contains(&script.flag, "<cbs>");
+            let cbs = parses_cache_pattern(script);
             let mut before_chat: Vec<u16> = if cbs { Vec::new() } else { script.pattern.units().collect() };
             before_chat.extend_from_slice(&separator);
             before_chat.extend(script.replacement.units());
@@ -249,9 +249,45 @@ enum Source { Text(Text), Other, Failed(Vec<u16>) }
 
 type DisplayTrigger<P> = fn(&mut P, &Text, &Budget) -> Result<Option<Text>, StageError>;
 
+/// One send's editoutput timeouts, shared by its stream previews and final response.
+#[derive(Default)]
+pub struct OutputLimits {
+    skipped: OnceLock<Mutex<Vec<OutputRule>>>,
+    notice: Option<Arc<dyn Fn() + Send + Sync>>,
+}
+
+// The configured rule, as in regexRuleKey. A dynamic expansion and the rule's position can both change.
+struct OutputRule {
+    pattern: Vec<u16>,
+    flags: String,
+    replacement: Vec<u16>,
+    actions: Vec<Vec<u16>>,
+}
+
+impl OutputLimits {
+    pub fn new(notice: Option<Arc<dyn Fn() + Send + Sync>>) -> Self { Self { notice, ..Self::default() } }
+
+    fn skipped(&self, entry: &PlanEntry) -> bool {
+        self.skipped.get().is_some_and(|rules| rules.lock().unwrap().iter().any(|rule|
+            rule.pattern == entry.pattern && rule.flags == entry.flags && rule.replacement == entry.replacement && rule.actions == entry.actions))
+    }
+
+    fn record(&self, entry: &PlanEntry) {
+        let mut rules = self.skipped.get_or_init(Mutex::default).lock().unwrap();
+        let first = rules.is_empty();
+        rules.push(OutputRule { pattern: entry.pattern.clone(), flags: entry.flags.clone(),
+            replacement: entry.replacement.clone(), actions: entry.actions.clone() });
+        drop(rules);
+        if first {
+            if let Some(notice) = &self.notice { notice(); }
+        }
+    }
+}
+
 pub struct Runner<P> {
     config: ScriptRunnerConfig,
     display_trigger: Option<DisplayTrigger<P>>,
+    output_limits: Option<Arc<OutputLimits>>,
     processor: P,
     cache: ResultCache,
     patterns: PatternCache,
@@ -265,7 +301,7 @@ pub struct Runner<P> {
 impl<P: TextProcessor> Runner<P> {
     pub fn new(config: ScriptRunnerConfig, processor: P, cache_limits: ResultLimits) -> Self {
         let patterns = PatternCache::new(config.pattern_limits);
-        Self { config, processor, display_trigger: None, cache: ResultCache::new(cache_limits), patterns, plans: Default::default(), phase: Phase::Idle,
+        Self { config, processor, display_trigger: None, output_limits: None, cache: ResultCache::new(cache_limits), patterns, plans: Default::default(), phase: Phase::Idle,
             report: RunReport::default(), served: false }
     }
 
@@ -276,6 +312,16 @@ impl<P: TextProcessor> Runner<P> {
     }
 
     pub fn config(&self) -> &ScriptRunnerConfig { &self.config }
+    pub fn set_output_limits(&mut self, limits: Arc<OutputLimits>) { self.output_limits = Some(limits); }
+
+    /// A preview needs its source before the first editoutput run. Keep the plan for that run.
+    pub fn needs_repeat_back(&mut self, chat_index: i64, budget: &Budget) -> Result<bool, StageError> {
+        let slot = mode_slot(ScriptMode::EditOutput);
+        if self.plans[slot].is_none() { self.plans[slot] = Some(ModePlan::build(&self.config.scripts, ScriptMode::EditOutput, budget)?); }
+        Ok(self.plans[slot].as_ref().expect("plan").entries.iter()
+            .any(|entry| !entry.pattern.is_empty() && directives::repeats_back(entry, chat_index)))
+    }
+
     /// The scripts and settings of later runs; `None` while a run waits for the host. The kept plans are rebuilt.
     pub fn config_mut(&mut self) -> Option<&mut ScriptRunnerConfig> {
         if !matches!(self.phase, Phase::Idle) { return None; }
@@ -350,6 +396,14 @@ impl<P: TextProcessor> Runner<P> {
         Ok(())
     }
 
+    /// After static admission, include patterns parsed only for the cache key. The stored flag
+    /// applies even when Custom Flag is off or the static regex has a syntax error.
+    pub fn static_output_cache_patterns(&self) -> impl Iterator<Item = &[u16]> {
+        self.plans[mode_slot(ScriptMode::EditOutput)].iter().flat_map(|plan| &plan.entries)
+            .filter(move |entry| !entry.dynamic_pattern && parses_cache_pattern(&self.config.scripts[entry.source_index]))
+            .map(|entry| entry.pattern.as_slice())
+    }
+
     fn admit(&mut self, mode: ScriptMode, chat_index: i64, budget: &Budget) -> Result<(), StageError> {
         if (mode == ScriptMode::EditDisplay && self.config.display_recovery) || self.config.scripts.is_empty() { return Ok(()); }
         let assets = mode == ScriptMode::EditOutput || (mode == ScriptMode::EditDisplay && self.config.dynamic_assets_edit_display);
@@ -388,7 +442,7 @@ impl<P: TextProcessor> Runner<P> {
         let empty = ModePlan { entries: Vec::new(), key: Vec::new() };
         let plan = if recovery { &empty } else { plans[slot].as_ref().expect("plan") };
         let state = RunState { context, effects, emotion_changed: false, messages, stale };
-        let mut run = Run { config, processor, patterns, report, budget, mode, state };
+        let mut run = Run { config, processor, patterns, report, budget, mode, state, output_limits: self.output_limits.as_deref() };
         let mut data = run.parse_output_data(Data::from_text(data))?;
         let key = if config.result_cache { Some(run.cache_key(plan, mode, &mut data)?) } else {
             for pattern in plan.key.iter().filter_map(|part| part.cbs_pattern.as_ref()) {
@@ -418,7 +472,8 @@ impl<P: TextProcessor> Runner<P> {
         let config: &ScriptRunnerConfig = config;
         let plan = plans[mode_slot(rules.mode)].as_ref().expect("plan");
         let mode = rules.mode;
-        let mut run = Run { config, processor, patterns, report, budget, mode, state: std::mem::take(&mut rules.state) };
+        let mut run = Run { config, processor, patterns, report, budget, mode, state: std::mem::take(&mut rules.state),
+            output_limits: self.output_limits.as_deref() };
         let mut index = rules.next;
         if let Some(source) = source {
             let entry = &plan.entries[index];
@@ -426,7 +481,7 @@ impl<P: TextProcessor> Runner<P> {
             match run.repeat_back(entry, &compiled, &mut rules.data, source) {
                 Ok(Some(next)) => rules.data = next,
                 Ok(None) => {}
-                Err(error) => skip_rule(run.report, entry.source_index, mode, error)?,
+                Err(error) => run.skip_rule(entry, error)?,
             }
             index += 1;
         }
@@ -443,7 +498,7 @@ impl<P: TextProcessor> Runner<P> {
                     *phase = Phase::Rules(rules);
                     return Ok(Step::NeedsHost(HostRequest::Conversation(ConversationRead::RepeatBackSource { chat_index })));
                 }
-                Err(error) => skip_rule(run.report, entry.source_index, mode, error)?,
+                Err(error) => run.skip_rule(entry, error)?,
             }
             index += 1;
         }
@@ -538,16 +593,10 @@ fn after_host(error: StageError, served: bool) -> StageError {
     }
 }
 
-/// Records a failure that skips its rule; any other failure ends the run.
-fn skip_rule(report: &mut RunReport, rule: usize, mode: ScriptMode, error: StageError) -> Result<(), StageError> {
-    if !skips_rule(&error) { return Err(error); }
-    report.skipped.push(SkippedRule { rule, mode, error });
-    Ok(())
-}
-
-fn contains(text: &Text, needle: &str) -> bool {
-    let units: Vec<u16> = text.units().collect();
-    script::find(&units, &ascii(needle), 0).is_some()
+fn parses_cache_pattern(script: &CustomScript) -> bool {
+    if let Some(flag) = script.flag.as_unicode() { return flag.contains("<cbs>"); }
+    let units: Vec<u16> = script.flag.units().collect();
+    script::find(&units, &ascii("<cbs>"), 0).is_some()
 }
 
 /// The data between operations, as text, UTF-16 units or both; each form is built only when an operation needs it.
@@ -603,6 +652,7 @@ enum Outcome { Keep, Data(Data), Read(Arc<CompiledPattern>) }
 
 struct Run<'a, P> {
     config: &'a ScriptRunnerConfig,
+    output_limits: Option<&'a OutputLimits>,
     processor: &'a mut P,
     patterns: &'a mut PatternCache,
     report: &'a mut RunReport,
@@ -612,6 +662,16 @@ struct Run<'a, P> {
 }
 
 impl<P: TextProcessor> Run<'_, P> {
+    /// Records a failure that skips its rule; any other failure ends the run.
+    fn skip_rule(&mut self, entry: &PlanEntry, error: StageError) -> Result<(), StageError> {
+        if !skips_rule(&error) { return Err(error); }
+        if self.mode == ScriptMode::EditOutput && matches!(error, StageError::Limit(_)) {
+            if let Some(limits) = self.output_limits { limits.record(entry); }
+        }
+        self.report.skipped.push(SkippedRule { rule: entry.source_index, mode: self.mode, error });
+        Ok(())
+    }
+
     /// `parseCbs(value)`, which returns CBS-free text unchanged.
     fn parse(&mut self, data: Data) -> Result<Data, StageError> {
         self.parse_cbs(data, false)
@@ -735,6 +795,9 @@ impl<P: TextProcessor> Run<'_, P> {
     /// `executeScript` for one plan entry.
     fn execute(&mut self, entry: &PlanEntry, data: &mut Data, chat_index: i64) -> Result<Outcome, StageError> {
         if entry.pattern.is_empty() { return Ok(Outcome::Keep); }
+        if self.mode == ScriptMode::EditOutput && self.output_limits.is_some_and(|limits| limits.skipped(entry)) {
+            return Ok(Outcome::Keep);
+        }
         let budget = self.budget;
         let pattern = if entry.dynamic_pattern {
             let mut pattern = self.parse(Data::from_units(entry.pattern.clone(), budget)?)?;
@@ -745,6 +808,15 @@ impl<P: TextProcessor> Run<'_, P> {
         let compiled: Arc<CompiledPattern> = match compiled {
             Ok(compiled) => compiled,
             Err(CompileError::Syntax) => return Err(invalid("regex-syntax")),
+            // Only the expanded pattern can reach a compile limit after dispatch.
+            Err(CompileError::Unsupported(name)) if self.mode == ScriptMode::EditOutput && entry.dynamic_pattern => {
+                let limit = match name {
+                    "regex-pattern-units" | "regex-alternation-depth" | "regex-compiled-bytes" => name,
+                    "regex_nesting_depth" => "regex-nesting-depth",
+                    _ => return Err(unsupported(name)),
+                };
+                return Err(StageError::Limit(Cow::Borrowed(limit)));
+            }
             Err(CompileError::Unsupported(name)) => return Err(unsupported(name)),
         };
         let replacement = &entry.replacement;
@@ -1650,6 +1722,35 @@ mod tests {
             Ok(TextOutput { text: Text::from_str(self.0, budget)?, effects: Vec::new() })
         }
         fn apply(&mut self, _: &Effect, _: &Budget) -> Result<(), StageError> { Ok(()) }
+    }
+
+    #[test]
+    fn output_limits_follow_the_configured_rule_across_snapshots() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let budget = budget();
+        let mode = ScriptMode::EditOutput;
+        let notices = Arc::new(AtomicUsize::new(0));
+        let observed = notices.clone();
+        let limits = Arc::new(OutputLimits::new(Some(Arc::new(move || { observed.fetch_add(1, Ordering::Relaxed); }))));
+        let run = |pattern: &'static str, scripts| {
+            let mut config = ScriptRunnerConfig::new(scripts);
+            config.pattern_limits.compile.max_pattern_units = 4;
+            let mut runner = Runner::new(config, Prints(pattern), ResultLimits::NORMAL);
+            runner.set_output_limits(limits.clone());
+            lossy(&finish(runner.run(request(mode, "ab!", &budget), &budget)).text)
+        };
+        let dynamic = |out| plain("{{x}}", out, mode, "g<cbs>", &budget);
+        let later = || plain("!", "?", mode, "", &budget);
+        assert_eq!(run("(", vec![dynamic("X"), later()]), "ab?");
+        assert_eq!(notices.load(Ordering::Relaxed), 0);
+        assert_eq!(run("a|b|c", vec![dynamic("X"), dynamic("Y"), later()]), "ab?");
+        assert_eq!(notices.load(Ordering::Relaxed), 1);
+        // The cache key still evaluates CBS, but the skipped rule makes no second variable write.
+        let mut runner = Runner::new(ScriptRunnerConfig::new(vec![dynamic("X")]), MarkCbs { calls: 0 }, ResultLimits::NORMAL);
+        runner.set_output_limits(limits.clone());
+        assert_eq!(finish(runner.run(request(mode, "ab!", &budget), &budget)).effects.len(), 1);
+        // The final pass has a different expansion and order. Only a changed rule can replace the text.
+        assert_eq!(run("a", vec![later(), plain("b", "B", mode, "", &budget), dynamic("X"), dynamic("Z")]), "ZB?");
     }
 
     #[test]

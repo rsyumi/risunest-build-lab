@@ -29,13 +29,15 @@ mod loopback {
     use std::{sync::{Arc, Mutex}, time::Duration};
     use tokio::{io::{AsyncReadExt, AsyncWriteExt}, net::{TcpListener, TcpStream}, sync::watch, task::JoinHandle};
 
+    enum Release { Hold, All, Except(usize) }
+
     struct Shared {
         status: &'static str,
         body: String,
         summary: Option<(Vec<u8>, String)>,
         requests: watch::Sender<usize>,
         dropped: watch::Sender<usize>,
-        released: watch::Sender<bool>,
+        released: watch::Sender<Release>,
         user_agents: Mutex<Vec<String>>,
         bodies: Mutex<Vec<Vec<u8>>>,
     }
@@ -48,7 +50,7 @@ mod loopback {
     async fn reached(counter: &watch::Sender<usize>, count: usize) {
         let mut receiver = counter.subscribe();
         tokio::time::timeout(Duration::from_secs(30), receiver.wait_for(|value| *value >= count)).await
-            .expect("loopback condition was not reached").unwrap();
+            .unwrap_or_else(|_| panic!("loopback condition was not reached (wanted {count}, observed {})", *counter.borrow())).unwrap();
     }
 
     impl Server {
@@ -56,7 +58,8 @@ mod loopback {
         pub fn dropped(&self) -> usize { *self.shared.dropped.borrow() }
         pub fn user_agents(&self) -> Vec<String> { self.shared.user_agents.lock().unwrap().clone() }
         pub fn bodies(&self) -> Vec<Vec<u8>> { self.shared.bodies.lock().unwrap().clone() }
-        pub fn release(&self) { self.shared.released.send_replace(true); }
+        pub fn release(&self) { self.shared.released.send_replace(Release::All); }
+        pub fn release_except(&self, index: usize) { self.shared.released.send_replace(Release::Except(index)); }
         pub async fn requested(&self, count: usize) { reached(&self.shared.requests, count).await }
         pub async fn closed_by_client(&self, count: usize) { reached(&self.shared.dropped, count).await }
     }
@@ -70,7 +73,8 @@ mod loopback {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let origin = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
         let shared = Arc::new(Shared { status, body: body.to_owned(), summary, requests: watch::channel(0).0, dropped: watch::channel(0).0,
-            released: watch::channel(!hold).0, user_agents: Mutex::new(Vec::new()), bodies: Mutex::new(Vec::new()) });
+            released: watch::channel(if hold { Release::Hold } else { Release::All }).0,
+            user_agents: Mutex::new(Vec::new()), bodies: Mutex::new(Vec::new()) });
         let accepted = shared.clone();
         let task = tokio::spawn(async move {
             while let Ok((stream, _)) = listener.accept().await { tokio::spawn(handle(stream, accepted.clone())); }
@@ -82,11 +86,19 @@ mod loopback {
         let Some((agent, body)) = read_request(&mut stream).await else { return };
         let summary_reply = shared.summary.as_ref().filter(|(request, _)| request == &body).map(|(_, reply)| reply);
         shared.user_agents.lock().unwrap().push(agent);
-        shared.bodies.lock().unwrap().push(body);
+        let index = {
+            let mut bodies = shared.bodies.lock().unwrap();
+            bodies.push(body);
+            bodies.len() - 1
+        };
         shared.requests.send_modify(|value| *value += 1);
         if summary_reply.is_none() {
             let mut released = shared.released.subscribe();
-            let release = async move { while !*released.borrow_and_update() { if released.changed().await.is_err() { break; } } };
+            let release = released.wait_for(|state| match state {
+                Release::Hold => false,
+                Release::All => true,
+                Release::Except(held) => *held != index,
+            });
             let mut probe = [0; 1];
             tokio::select! {
                 _ = release => {}
@@ -1500,6 +1512,32 @@ async fn only_live_display_callbacks_decline_an_ordinary_stream() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_skipped_output_regex_reports_a_timeout_on_the_completed_ticket() {
+    let server = serve("200 OK", &reply(json!("seed")), true).await;
+    let mut card = fixture();
+    card["root"]["ollamaURL"] = json!(server.origin);
+    card["conversation"]["message"] = card["messages"].clone();
+    card["conversation"]["scriptstate"]["$alts"] = json!("a|".repeat(514) + "seed");
+    card["character"]["chats"] = json!([card["conversation"]]);
+    card["character"]["customscript"] = json!([
+        {"type":"editoutput","in":"{{getvar::alts}}","out":"bad","ableFlag":true,"flag":"gi<cbs>"},
+        {"type":"editoutput","in":"seed","out":"grown","ableFlag":true,"flag":"g"}
+    ]);
+    let harness = setup_database(card["root"].take(), card["preset"].take(), card["character"].take());
+    let host = json!({ "timeZone": { "transitions": [[0, 0]], "end": 8_640_000_000_000_000_i64 }, "regexExcluded": false });
+    let Reservation::Ticket { ticket, .. } = harness.reservation_with_host(host).await else { panic!("the send should reserve") };
+    harness.execute(&ticket).await;
+    server.requested(1).await;
+    assert_eq!(serde_json::to_value(harness.issued(&ticket).await).unwrap().get("regexTimeoutNotice"), None);
+    server.release();
+    let settled = harness.settled(&ticket).await;
+    assert_eq!((settled.phase.clone(), settled.output), (Phase::Completed, RouteOutput::Committed));
+    assert_eq!(harness.messages().last().unwrap()["data"], "grown");
+    assert_eq!(serde_json::to_value(&settled).unwrap()["regexTimeoutNotice"], true);
+    assert_eq!(server.requests(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_lua_request_listener_error_is_a_notice_and_the_next_card_reaches_the_provider() {
     let body = reply(json!("{{getvar::requestLength}}"));
     let server = serve("200 OK", &body, true).await;
@@ -2299,21 +2337,171 @@ async fn script_image_calls_cross_the_page_port_and_store_the_oracle_answers() {
     }
 }
 
+// Opening an async dialog releases the page to receive more calls before the user answers.
+async fn lua_dialog_part(harness: &Harness, ticket: &Ticket, consumer: &str, id: risunest_sync_wire::stamp::DecimalU64,
+    answer: Option<Value>) {
+    let part = match answer {
+        Some(answer) => json!({"id":id,"index":0,"last":true,"text":answer.to_string()}),
+        None => json!({"id":id,"index":0,"last":true,"opened":true,"text":""}),
+    };
+    let reply = commands::host_exchange(harness.handle(), ticket.clone(), consumer.to_owned(), false, Some(id),
+        Some(serde_json::from_value(part).unwrap()), None).await.unwrap();
+    assert!(matches!(reply, super::host_port::HostExchange::Idle | super::host_port::HostExchange::Closed), "{reply:?}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn lua_dialogs_replay_the_typescript_calls_and_stored_answers() {
+    use super::host_port::HostExchange;
+    use sha2::{Digest, Sha256};
+    let source = include_bytes!("../../../tests/fixtures/rust-core/lua/interactions.cases.json");
+    let corpus: Value = serde_json::from_slice(source).unwrap();
+    let oracle: Value = serde_json::from_str(include_str!("../../../tests/fixtures/rust-core/lua/interactions.expected.json")).unwrap();
+    assert_eq!(oracle["fixtureSha256"], json!(hex::encode(Sha256::digest(source))));
+    let cases = corpus["cases"].as_array().unwrap();
+    let recorded = oracle["cases"].as_array().unwrap();
+    assert_eq!(cases.len(), recorded.len());
+    for required in ["dialogs", "dropped", "denied"] {
+        assert!(cases.iter().any(|case| case["id"] == required));
+    }
+    for (case, row) in cases.iter().zip(recorded) {
+        assert_eq!(row["id"], case["id"]);
+        if case["id"] == "similarity" { continue; } // Replayed with MiniLM in trigger_similarity.
+        let label = &case["id"];
+        let result = &row["result"];
+        assert_eq!(result["errors"], 0, "{label}");
+        let mut character = start_trigger(json!([{"type":"triggerlua","code":case["code"]}]));
+        character["lowLevelAccess"] = case["lowLevelAccess"].clone();
+        let server = serve("200 OK", &reply(json!("Synthetic response.")), false).await;
+        let harness = setup_character(&server.origin, json!({}), None, character);
+        if label == "dialogs" {
+            assert!(matches!(harness.reservation_with_host(page_host(false)).await, Reservation::Unsupported { .. }));
+        }
+        let reservation = harness.reservation_with_host(page_host(true)).await;
+        let Reservation::Ticket { ticket, page_calls: true, local_embedding: false, .. } = reservation
+            else { panic!("{label}: {reservation:?}"); };
+        let consumer = uuid::Uuid::new_v4().to_string();
+        let receive = || commands::host_exchange(harness.handle(), ticket.clone(), consumer.clone(), true, None, None, Some(25_000));
+        let execute = spawn_execute(&harness, &ticket);
+        let mut next = receive().await.unwrap();
+        let mut answers = case["answers"].as_array().unwrap().iter();
+        for call in result["hosts"].as_array().unwrap() {
+            let HostExchange::Call { id, .. } = next else { panic!("{label}: expected {call}, got {next:?}"); };
+            let kind = call[0].as_str().unwrap().strip_prefix("alert").unwrap().to_ascii_lowercase();
+            let mut expected = json!({"kind":"dialog","type":kind,"msg":call[1]});
+            let deferred = !matches!(kind.as_str(), "normal" | "error");
+            if deferred { expected["deferred"] = json!(true); }
+            assert_eq!(serde_json::to_value(&next).unwrap()["call"], expected, "{label}");
+            let mut answer = json!({"ok":true});
+            if deferred {
+                lua_dialog_part(&harness, &ticket, &consumer, id, None).await;
+                answer["value"] = answers.next().unwrap().clone();
+            }
+            // A discarded promise must not block either the following notice or the send.
+            if !deferred || label != "dropped" { lua_dialog_part(&harness, &ticket, &consumer, id, Some(answer)).await; }
+            next = receive().await.unwrap();
+        }
+        assert!(answers.next().is_none(), "{label}");
+        assert!(matches!(next, HostExchange::Closed), "{label}: {next:?}");
+        let _ = bounded(execute).await.unwrap();
+        let status = harness.settled(&ticket).await;
+        assert_eq!((status.phase, server.requests()), (Phase::Completed, 1), "{label}");
+        assert!(result["result"].is_string(), "{label}");
+        assert_eq!(harness.conversation()["scriptstate"]["$result"], result["result"], "{label}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn lua_dialogs_resume_the_request_listener_output_listener_and_output_trigger() {
+    for stop in [true, false] { assert_output_dialog(stop).await; }
+}
+
+async fn assert_output_dialog(stop: bool) {
+    use super::host_port::HostExchange;
+    let code = r#"
+        listenEdit("editRequest", function(id, messages)
+            messages[#messages].content = alertInput(id, "request"):await()
+            return messages
+        end)
+        listenEdit("editOutput", function(id, text)
+            return text .. alertInput(id, "reply"):await()
+        end)
+        onOutput = async(function(id)
+            local confirmed = alertConfirm(id, "keep?"):await()
+            if confirmed then alertNormal(id, "answered") end
+            setChatVar(id, "confirmed", tostring(confirmed))
+        end)
+    "#;
+    let root = json!({"enabledModules":["dialogs"],"modules":[{"id":"dialogs","name":"Synthetic dialogs",
+        "trigger":[{"comment":"","type":"manual","conditions":[],"effect":[{"type":"triggerlua","code":code}]}]}]});
+    let server = serve("200 OK", &reply(json!("Synthetic response.")), false).await;
+    let harness = setup(&server.origin, root, None);
+    assert!(matches!(harness.reservation_with_host(page_host(false)).await, Reservation::Unsupported { .. }));
+    let reservation = harness.reservation_with_host(page_host(true)).await;
+    let Reservation::Ticket { ticket, page_calls: true, .. } = reservation else { panic!("{reservation:?}"); };
+    let consumer = uuid::Uuid::new_v4().to_string();
+    let receive = || commands::host_exchange(harness.handle(), ticket.clone(), consumer.clone(), true, None, None, Some(25_000));
+    let execute = spawn_execute(&harness, &ticket);
+    let mut next = receive().await.unwrap();
+    for (kind, message, value, sent) in [("input", "request", json!("Edited request."), 0),
+        ("input", "reply", json!(" Edited."), 1), ("confirm", "keep?", json!(stop), 1)] {
+        let HostExchange::Call { id, .. } = next else { panic!("expected {message}, got {next:?}"); };
+        assert_eq!(serde_json::to_value(&next).unwrap()["call"], json!({"kind":"dialog","type":kind,"msg":message,"deferred":true}));
+        assert_eq!(server.requests(), sent, "{message}");
+        lua_dialog_part(&harness, &ticket, &consumer, id, None).await;
+        if stop && kind == "confirm" {
+            let status = commands::cancel(harness.handle(), ticket.clone(), CancelReason::User).await.unwrap();
+            assert_eq!(status.cancel_decision, Some(CancelReason::User));
+        }
+        lua_dialog_part(&harness, &ticket, &consumer, id, Some(json!({"ok":true,"value":value}))).await;
+        next = receive().await.unwrap();
+    }
+    if stop {
+        // The notice after the answer proves that a user Stop did not interrupt the handler.
+        let HostExchange::Call { id, .. } = next else { panic!("Stop lost the pending answer: {next:?}"); };
+        assert_eq!(serde_json::to_value(&next).unwrap()["call"], json!({"kind":"dialog","type":"normal","msg":"answered"}));
+        lua_dialog_part(&harness, &ticket, &consumer, id, Some(json!({"ok":true}))).await;
+        let _ = bounded(execute).await.unwrap();
+        assert_eq!((harness.settled(&ticket).await.phase, server.requests()), (Phase::Cancelled, 1));
+        return;
+    }
+    assert!(matches!(next, HostExchange::Closed), "{next:?}");
+    let _ = bounded(execute).await.unwrap();
+    assert_eq!((harness.settled(&ticket).await.phase, server.requests()), (Phase::Completed, 1));
+    let request: Value = serde_json::from_slice(&server.bodies()[0]).unwrap();
+    assert_eq!(request["messages"].as_array().unwrap().last().unwrap()["content"], "Edited request.");
+    assert_eq!(harness.messages().last().unwrap()["data"], "Synthetic response. Edited.");
+    assert_eq!(harness.conversation()["scriptstate"]["$confirmed"], "false");
+}
+
 // A start trigger's dialog crosses the host port while the send prepares, after its wait, and the answer is stored as TS
 // stores it. A user Stop leaves the dialog waiting and the send ends Cancelled after the answer; a hard stop, or a new
 // document that loses the dialog, ends the send at once.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn trigger_dialogs_cross_the_host_port_while_the_send_prepares() {
     for outcome in ["answered", "stop", "edit", "lost"] {
-        assert_dialog_outcome(outcome).await;
+        assert_dialog_outcome(outcome, false).await;
     }
 }
 
-async fn assert_dialog_outcome(outcome: &str) {
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn lua_dialogs_wait_after_stop_and_cancel_on_edit_or_document_loss() {
+    for outcome in ["stop", "edit", "lost", "reset-before-open", "reset"] {
+        assert_dialog_outcome(outcome, true).await;
+    }
+}
+
+async fn assert_dialog_outcome(outcome: &str, lua: bool) {
     use super::host_port::HostExchange;
     let server = serve("200 OK", &reply(json!("Synthetic response.")), false).await;
     let pause = json!({"type":"v2Wait","value":"0","valueType":"value","indent":0});
-    let harness = setup_character(&server.origin, json!({}), None, start_trigger(json!([pause, ask_name()])));
+    let effects = if lua {
+        json!([{"type":"triggerlua","code":r#"onStart = async(function(id)
+            setChatVar(id, "name", "pending")
+            local name = alertInput(id, "name?"):await()
+            setChatVar(id, "name", name)
+        end)"#}])
+    } else { json!([pause, ask_name()]) };
+    let harness = setup_character(&server.origin, json!({}), None, start_trigger(effects));
     let before = harness.messages();
     let Reservation::Ticket { ticket, page_calls: true, .. } = harness.reservation_with_host(page_host(true)).await
         else { panic!("{outcome}: the dialog should reserve with the page"); };
@@ -2322,7 +2510,13 @@ async fn assert_dialog_outcome(outcome: &str) {
     let execute = spawn_execute(&harness, &ticket);
     let call = exchange(None, None, Some(25_000)).await.unwrap();
     let HostExchange::Call { id, .. } = call else { panic!("{outcome}: expected the dialog: {call:?}"); };
-    assert_eq!(serde_json::to_value(&call).unwrap()["call"], json!({ "kind": "dialog", "type": "input", "msg": "name?" }), "{outcome}");
+    let mut expected = json!({ "kind": "dialog", "type": "input", "msg": "name?" });
+    if lua { expected["deferred"] = json!(true); }
+    assert_eq!(serde_json::to_value(&call).unwrap()["call"], expected, "{outcome}");
+    if lua && outcome != "reset-before-open" {
+        lua_dialog_part(&harness, &ticket, &consumer, id, None).await;
+        assert!(harness.conversation()["scriptstate"].get("$name").is_none(), "Lua variables commit at stage end");
+    }
     assert_eq!(server.requests(), 0, "{outcome}");
     let answer = || serde_json::from_value(json!({ "id": id, "index": 0, "last": true, "text": r#"{"ok":true,"value":"Typed name"}"# })).unwrap();
     match outcome {
@@ -2331,13 +2525,15 @@ async fn assert_dialog_outcome(outcome: &str) {
             commands::cancel(harness.handle(), ticket.clone(), CancelReason::User).await.unwrap();
             let held = exchange(Some(id), None, Some(500)).await.unwrap();
             assert!(matches!(held, HostExchange::Idle), "Stop leaves the dialog open: {held:?}");
-            exchange(Some(id), Some(answer()), None).await.unwrap();
+            if lua { lua_dialog_part(&harness, &ticket, &consumer, id, Some(json!({"ok":true,"value":"Typed name"}))).await; }
+            else { exchange(Some(id), Some(answer()), None).await.unwrap(); }
         }
         "edit" => { commands::cancel(harness.handle(), ticket.clone(), CancelReason::Edit).await.unwrap(); }
         "lost" => {
             let replacement = uuid::Uuid::new_v4().to_string();
             commands::host_exchange(harness.handle(), ticket.clone(), replacement, false, None, None, None).await.unwrap();
         }
+        "reset-before-open" | "reset" => harness.state().reset_renderer_session().unwrap(),
         _ => unreachable!(),
     }
     let _ = bounded(execute).await.unwrap();

@@ -340,12 +340,20 @@ async fn aux_call(request: &risunest_ir::stage::SubRequest, config: &mut AuxConf
     }
 }
 
-async fn embedding_call(request: EmbedRequest, port: Option<&HostPort>, operation: &Operation, stop: Option<&Cancellation>,
-    finish_on_stop: bool) -> Result<HostReply, OwnerError> {
+pub(super) enum EmbeddingCaller { Memory, Trigger, Lua }
+
+pub(super) async fn embedding_call(request: EmbedRequest, port: Option<&HostPort>, operation: &Operation, stop: Option<&Cancellation>,
+    caller: EmbeddingCaller) -> Result<HostReply, OwnerError> {
     let budget = operation.budget();
     let failed = |message: &str| -> Result<HostReply, OwnerError> { Ok(HostReply::Failed { message: Text::from_str(message, budget)? }) };
     if stop.is_some_and(Cancellation::is_cancelled) { return Ok(HostReply::Cancelled); }
-    let Some(port) = port else { return failed("Local embedding host is unavailable."); };
+    // A Lua catch handler may recover from an inference error, but cannot continue after losing its page.
+    let unavailable = || match caller {
+        EmbeddingCaller::Lua => Err(StageError::Cancelled.into()),
+        _ => failed("Local embedding host is unavailable."),
+    };
+    let Some(port) = port else { return unavailable(); };
+    let finish_on_stop = !matches!(caller, EmbeddingCaller::Memory);
 
     let controls = http::arc_bytes::<AtomicBool>()?.checked_add(http::arc_bytes::<AtomicU8>()?)
         .and_then(|bytes| bytes.checked_add(http::arc_bytes::<tokio::sync::Notify>().ok()?)).ok_or_else(http::limit)?;
@@ -366,7 +374,7 @@ async fn embedding_call(request: EmbedRequest, port: Option<&HostPort>, operatio
     match reply {
         HostAnswer::Value(value) => Ok(HostReply::Value(value)),
         HostAnswer::Failed { message } => Ok(HostReply::Failed { message }),
-        HostAnswer::Lost | HostAnswer::Cancelled => failed("Local embedding host is unavailable."),
+        HostAnswer::Lost | HostAnswer::Cancelled => unavailable(),
         HostAnswer::Limit => failed("Local embedding exchange exceeded its size limit."),
         HostAnswer::Unchanged | HostAnswer::Fallback { .. } | HostAnswer::Invalid => failed("Invalid local embedding response."),
     }
@@ -455,8 +463,8 @@ async fn wait(milliseconds: u32, operation: &Operation) -> Result<HostReply, Own
     Ok(HostReply::Value(Value::Undefined))
 }
 
-pub(super) async fn prepare(snapshot: PreparationSnapshot, mut resources: Resources) -> Completion {
-    let cache = resources.cache.take();
+pub(super) async fn prepare(snapshot: PreparationSnapshot, resources: Resources) -> Completion {
+    let cache = resources.cache.clone();
     drive(Work::Build(snapshot, cache), resources).await
 }
 
@@ -546,8 +554,8 @@ async fn drive(mut work: Work, mut resources: Resources) -> Completion {
                         // HypaV3 can interrupt this dependency. A trigger search's call asks a page that stops on Stop to
                         // finish it. Renderer loss and hard cancellation still close the port.
                         let stop = resources.stop.as_ref().filter(|_| core.waiting_on_hypa_v3_embedding());
-                        let finish_on_stop = core.waiting_on_trigger_search();
-                        match embedding_call(request, resources.embedding_port.as_deref(), &resources.operation, stop, finish_on_stop).await {
+                        let caller = if core.waiting_on_trigger_search() { EmbeddingCaller::Trigger } else { EmbeddingCaller::Memory };
+                        match embedding_call(request, resources.embedding_port.as_deref(), &resources.operation, stop, caller).await {
                             Ok(reply) => work = Work::ResumeEmbedding { core, reply, stop: stop.cloned() },
                             Err(error) => return Completion::failed(error, FailureState::Core(core), resources),
                         }
@@ -610,15 +618,15 @@ async fn drive(mut work: Work, mut resources: Resources) -> Completion {
                         let notice = resources.host.as_ref().and_then(OwnerHost::request_listener_notice);
                         let module_lua = core.module_lua.clone();
                         let (port, lost) = (resources.plugin_port.clone(), resources.page_lost.clone());
+                        let (embedding, cache, transport) = (resources.embedding_port.clone(), resources.cache.clone(), resources.transport);
                         let handle = tokio::task::spawn_blocking(move || {
+                            let services = lua_admission::Services { snapshot: &snapshot, budget: operation.budget(), cancel: operation.cancel(),
+                                page: port.as_deref(), embedding: embedding.as_deref(), cache: cache.as_ref(), transport };
                             let answer = lua_admission::answer(request, &snapshot, &mut records, module_lua.as_slice(), operation.budget(), notice,
-                                &mut |call| lua_admission::serve_page(call, |page| {
-                                    futures::executor::block_on(page_call(page, Some(&snapshot.history.character), port.as_deref(), &operation,
-                                        lost.as_deref())).map_err(|error| match error {
-                                            OwnerError::Stage(error) => error,
-                                            _ => StageError::Cancelled,
-                                        })
-                                }));
+                                &mut |call| services.serve(call));
+                            if matches!(answer, Err(StageError::Cancelled)) && !operation.cancel().is_cancelled() {
+                                if let Some(lost) = lost { lost(); }
+                            }
                             (snapshot, names, records, answer)
                         });
                         let Ok((snapshot, names, records, answer)) = handle.await else {

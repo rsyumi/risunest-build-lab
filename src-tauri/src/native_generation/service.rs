@@ -751,13 +751,27 @@ async fn prepare_started_ollama(session: PreparingSession, host: OwnerHost, acce
         })
     }).await?;
     let (session, snapshot) = match captured { CapturedPreparation::Snapshot { session, snapshot } => (session, snapshot), CapturedPreparation::Finished(result) => return Ok(result) };
+    // The cache is also shared with Lua in an embedded persona module. Retain the page's
+    // embedding port through a buffered response only when a trigger could use it there.
+    let (_, bound) = super::inputs::selected_persona(&snapshot.root, &snapshot.history.conversation);
+    let embedded = bound.and_then(|persona| persona.get("embeddedModule"));
+    let card = &snapshot.history.character;
+    let card_search = super::lua_admission::interactions(card, &[], &[]).similarity;
+    // A module's output batch visits the card's first-effect Lua scripts too.
+    let output_search = (card_search && super::lua_admission::has_output_trigger(card))
+        || super::inputs::array(&snapshot.root["modules"]).iter().chain(embedded).any(|module| {
+            let low_level = super::inputs::truth(&module["lowLevelAccess"]);
+            (card_search || low_level) && super::inputs::array(&module["trigger"]).iter()
+                .flat_map(|trigger| super::inputs::array(&trigger["effect"])).any(|effect| effect["type"] == "triggerlua"
+                    && (card_search || effect["code"].as_str().is_some_and(|source| source.contains("similarity"))))
+        });
     let cache = if super::memory::hanurai_active(&snapshot) || super::memory::hypa_v2_active(&snapshot)
         || super::memory::hypa_v3_similarity_active(&snapshot) || super::memory::legacy_hypa_retrieval_active(&snapshot)
-        || super::trigger_similarity::may_search(&snapshot) {
+        || output_search || super::trigger_similarity::may_search(&snapshot, embedded) {
         Some(access.memory_cache()?)
     } else { None };
     let resources = match super::preparation_owner::Resources::for_snapshot(session.operation.clone(), owner::OwnerLimits::production().transport,
-        &host, session.lifecycle.preparing_user_stop(), cache) {
+        &host, session.lifecycle.preparing_user_stop(), cache.clone()) {
         Ok(resources) => resources,
         Err(error) => {
             let error = owner_error(&super::preparation_owner::OwnerError::Http(error));
@@ -766,15 +780,21 @@ async fn prepare_started_ollama(session: PreparingSession, host: OwnerHost, acce
     };
     // A document change loses the page's dialog; the send then ends as when the page gives up its authority.
     let page_lost = Arc::new(session.lifecycle.hard_stopper(CancelReason::Authority));
-    let resources = resources.with_embedding_port(embedding).with_plugin_port(plugins).with_page_loss(page_lost);
+    let resources = resources.with_embedding_port(embedding.clone()).with_plugin_port(plugins).with_page_loss(page_lost);
     let (value, retention) = super::preparation_owner::prepare(snapshot, resources).await.into_parts();
     let payload = PreparationPayload { value, retention };
     let diagnostic = completion_diagnostic(&payload.value);
     let completed = preparing_segment(&access, diagnostic, move |store, diagnostic| store.waiting_for_admission(|store| finish_completion(store, session, payload, diagnostic))).await?;
     match completed {
         CompletedPreparation::Finished(result) => Ok(result),
-        CompletedPreparation::Promote { session, payload, captured } =>
-            preparing_segment(&access, completion_diagnostic(&payload.value), move |store, _| store.waiting_for_admission(|store| promote_completion(store, session, payload, captured, &host))).await,
+        CompletedPreparation::Promote { session, payload, captured } => {
+            let mut result = preparing_segment(&access, completion_diagnostic(&payload.value), move |store, _|
+                store.waiting_for_admission(|store| promote_completion(store, session, payload, captured, &host))).await?;
+            if output_search {
+                if let ReadyPreparation::Ready(ready) = &mut result { ready.attach_lua_search(cache, embedding); }
+            }
+            Ok(result)
+        }
     }
 }
 

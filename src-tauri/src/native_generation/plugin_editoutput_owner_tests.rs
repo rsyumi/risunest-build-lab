@@ -223,6 +223,62 @@ async fn an_editoutput_call_without_a_port_stores_the_reply_and_fails_as_a_lost_
     assert_eq!(server.requests().len(), 1);
 }
 
+#[tokio::test]
+async fn buffered_repeat_back_targets_only_the_continued_row() {
+    // The response oracle's script-repeat-back-new and continue-repeat-back use the same rule.
+    for continuing in [false, true] {
+        let server = serve(vec![reply(r#"" Reply.""#, None)]).await;
+        let mut messages = text_fixture()["messages"].clone();
+        if continuing {
+            messages.as_array_mut().unwrap().push(json!({"role":"char","data":"Prefix:","chatId":"continue-base","saying":"character","time":100}));
+        }
+        let mut harness = output_harness(&server.origin, &json!({
+            "messages":messages, "character":{"customscript":[output_rule("First", "@@repeat_back end")]}
+        }));
+        if continuing { harness.intent.mode = SendMode::Continue { used_continue_tokens: 0 }; }
+        let ready = harness.ready().await;
+        let ticket = ready.ticket().clone();
+        let execution = finish(harness.execute(ready)).await;
+        assert_eq!(phase(&execution), Phase::Completed, "{:?}", execution.diagnostic);
+        assert_eq!(server.requests().len(), 1);
+        let rows = harness.messages();
+        let before = messages.as_array().unwrap();
+        assert_eq!(&rows[..rows.len() - 1], &before[..before.len() - usize::from(continuing)]);
+        if continuing {
+            assert_eq!(rows.last().unwrap()["data"], "Prefix: Reply.First");
+        } else {
+            assert_output_row(&harness, &ticket, &execution, "Reply.");
+        }
+    }
+}
+
+#[tokio::test]
+async fn stopped_repeat_back_keeps_the_loaded_windows_alternate_greeting() {
+    let server = serve(vec![Reply::Stream(vec![
+        (stream_line(&json!({"message":{"content":"Partial."},"done":false})), None),
+        (stream_line(&json!({"message":{"content":"Never sent."},"done":true})), Some(Arc::new(Notify::new()))),
+    ])]).await;
+    let mut harness = output_harness(&server.origin, &json!({
+        "root":{"useStreaming":true}, "conversation":{"fmIndex":0},
+        "character":{"customscript":[{"type":"editoutput","in":"Hidden|Alternate|Synthetic","out":"X end_nl","flag":"g<repeat_back>","ableFlag":true}]},
+        "messages":[{"role":"char","data":"Hidden.","chatId":"old"},
+            {"role":"user","data":"Reset.","chatId":"reset","disabled":"allBefore"},
+            {"role":"user","data":"Question.","chatId":"question"}]
+    }));
+    harness.intent.history_window = Some(crate::native_generation::inputs::HistoryWindowRequest { multiplier: 1.0 });
+    let ready = harness.ready().await;
+    let ticket = ready.ticket().clone();
+    let task = harness.execute(ready);
+    server.seen().await;
+    let live = owner::stream_output(&owner::scope(&harness.store).unwrap(), &ticket).unwrap();
+    assert_eq!(&*live_text(&live).await, "Partial.\nAlternate");
+    service::cancel_generation(&mut harness.store, &ticket).unwrap();
+    let execution = finish(task).await;
+    assert_eq!(phase(&execution), Phase::Cancelled);
+    assert_eq!(server.requests().len(), 1);
+    assert_output_row(&harness, &ticket, &execution, "Partial.\nAlternate");
+}
+
 // Partial text waits for a display read, and a read that arrives while the provider is silent takes it at once.
 #[tokio::test]
 async fn a_display_read_during_provider_silence_runs_the_handlers_on_the_pending_partial() {
@@ -231,7 +287,14 @@ async fn a_display_read_during_provider_silence_runs_the_handlers_on_the_pending
         (stream_line(&json!({"message": {"content": "Synthetic"}, "done": false})), None),
         (stream_line(&json!({"message": {"content": " reply."}, "done": true})), Some(terminal.clone())),
     ])]).await;
-    let mut harness = sampled(setup(&server.origin, json!({"useStreaming": true}), None), 1, 0);
+    let mut window: Value = serde_json::from_str(include_str!("../../../tests/fixtures/native-generation/ollama-owner-window-response.json")).unwrap();
+    window["messages"][2]["data"] = json!("Seed [visible]");
+    window["messages"][3]["data"] = json!("Question [user]");
+    let mut harness = sampled(output_harness(&server.origin, &json!({
+        "root":{"useStreaming":true}, "messages":window["messages"],
+        "character":{"customscript":[output_rule(r"\[visible\]|\[user\]", "@@repeat_back end_nl")]}
+    })), 1, 0);
+    harness.intent.history_window = Some(crate::native_generation::inputs::HistoryWindowRequest { multiplier: 1.0 });
     let mut ready = harness.ready().await;
     let ticket = ready.ticket().clone();
     let port = Arc::<HostPort>::default();
@@ -250,12 +313,13 @@ async fn a_display_read_during_provider_silence_runs_the_handlers_on_the_pending
     assert_eq!(call["text"], "Synthetic");
     delivered = answer(&port, consumer, call_id, r#"{"ok":true,"value":"Synthetic [edited]"}"#).await;
     tokio::time::timeout(Duration::from_secs(20), read).await.unwrap().unwrap();
-    assert_eq!(live.newest().as_deref(), Some("Synthetic [edited]"));
+    assert_eq!(live.newest().as_deref(), Some("Synthetic [edited]\n[visible]"));
     terminal.notify_one();
     let (call_id, call) = next_call(&port, consumer, &mut delivered).await;
     assert_eq!(call["text"], "Synthetic reply.");
     assert!(answer(&port, consumer, call_id, r#"{"ok":true,"value":"Synthetic reply. [edited]"}"#).await.is_none());
     let execution = finish(owner).await;
     assert_eq!(phase(&execution), Phase::Completed, "{:?}", execution.diagnostic);
-    assert_output_row(&harness, &ticket, &execution, "Synthetic reply. [edited]");
+    assert_eq!(server.requests().len(), 1);
+    assert_output_row(&harness, &ticket, &execution, "Synthetic reply. [edited]\n[visible]");
 }

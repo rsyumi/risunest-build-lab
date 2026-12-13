@@ -161,6 +161,7 @@ pub struct Runtime {
     /// The instant timer due times count from.
     origin: Instant,
     timer_wait: TimerWait,
+    interaction_wait: InteractionWait,
 }
 
 /// What a timer function does with one call's arguments.
@@ -191,6 +192,29 @@ pub enum AsyncText {
     Rejected(Vec<u16>),
 }
 
+/// Starting a host interaction never waits for the answer. Notices have no Lua return value.
+pub enum Interaction {
+    Done,
+    Pending(u32),
+    Rejected(Vec<u16>),
+    Limit,
+    Declined,
+    Cancelled,
+}
+
+/// The first reply to a pending interaction, or the earliest timer if it became due first.
+pub enum InteractionReply {
+    Text(u32, Vec<u16>),
+    Boolean(u32, bool),
+    List(u32, Vec<Vec<u16>>),
+    Rejected(u32, Vec<u16>),
+    /// A rejected JS Error exposes its message to Lua, unlike a string rejection.
+    Error(u32, Vec<u16>),
+    Timer,
+    Cancelled,
+}
+
+type InteractionWait = Rc<RefCell<Option<Rc<dyn Fn(Option<Instant>) -> InteractionReply>>>>;
 type TimerWait = Rc<RefCell<Option<Rc<dyn Fn(Instant) -> Waited>>>>;
 
 /// The invocation deadline after a host wait of `waited`: the wait does not count against it.
@@ -318,7 +342,8 @@ impl Runtime {
         "#).call(new_request)?;
         lua.globals().set("hostAwait", host_await)?;
         Ok(Self { lua, limits, budget, active: None, retired: false, entry, fresh: true,
-            declined: Rc::new(RefCell::new(None)), profile: None, panicked, origin: Instant::now(), timer_wait: Rc::new(RefCell::new(None)) })
+            declined: Rc::new(RefCell::new(None)), profile: None, panicked, origin: Instant::now(),
+            timer_wait: Rc::new(RefCell::new(None)), interaction_wait: Rc::new(RefCell::new(None)) })
     }
 
     /// The callback completes synchronously, including inside gsub/sort callbacks.
@@ -807,15 +832,24 @@ impl Runtime {
     pub fn install_wasmoon_profile(&mut self, modules: &[(&str, &str)]) -> mlua::Result<()> {
         if !self.fresh || self.retired || self.profile.is_some() { return Err(mlua::Error::runtime("runtime is not fresh")); }
         let (budget, origin, wait, panicked) = (self.budget.clone(), self.origin, self.timer_wait.clone(), self.panicked.clone());
-        // `wait_until(due)`: the prelude's wait for its earliest timer, `due` milliseconds after `origin`.
-        let wait_until = self.lua.create_function(move |lua, due: f64| guarded(lua, &panicked, || {
-            let due = origin.checked_add(Duration::try_from_secs_f64(due / 1000.0).unwrap_or(Duration::MAX)).unwrap_or(origin);
-            let wait = wait.borrow().clone();
-            wait_for_owner(lua, &budget, || {
-                let wait = wait?;
-                let waited = guarded(lua, &panicked, || wait(due));
-                (waited == Waited::Elapsed).then_some(())
-            })
+        let (interactions, limits, slot) = (self.interaction_wait.clone(), self.limits.values, self.declined.clone());
+        // The prelude supplies the earliest timer in milliseconds after `origin`, if any.
+        let wait_until = self.lua.create_function(move |lua, (due, pending): (Option<f64>, bool)| guarded(lua, &panicked, || {
+            let due = due.map(|ms| origin.checked_add(Duration::try_from_secs_f64(ms / 1000.0).unwrap_or(Duration::MAX)).unwrap_or(origin));
+            let reply = wait_for_owner(lua, &budget, || {
+                if pending {
+                    let wait = interactions.borrow().clone()?;
+                    match wait(due) {
+                        InteractionReply::Cancelled => None,
+                        InteractionReply::Timer if due.is_none() => None,
+                        reply => Some(reply),
+                    }
+                } else {
+                    let wait = wait.borrow().clone()?;
+                    (wait(due?) == Waited::Elapsed).then_some(InteractionReply::Timer)
+                }
+            })?;
+            wasmoon::interaction_reply(lua, &slot, limits, reply)
         }))?;
         self.profile = Some(wasmoon::install(&self.lua, &self.declined, &self.entry, &self.panicked, modules, wait_until)?);
         Ok(())
@@ -847,6 +881,69 @@ impl Runtime {
         })();
         if gc_running { self.lua.gc_restart(); }
         result
+    }
+
+    /// Wait only when no job can advance the awaited promise. If a timer is also pending, the callback must
+    /// return `Timer` when it is due even if a dialog is still open.
+    pub fn register_interaction_wait(&mut self, wait: impl Fn(Option<Instant>) -> InteractionReply + 'static) -> mlua::Result<()> {
+        if self.active.is_some() || self.retired { return Err(mlua::Error::runtime("runtime is not idle")); }
+        *self.interaction_wait.borrow_mut() = Some(Rc::new(wait));
+        Ok(())
+    }
+
+    /// Check the access key before reading the payload. The positional arguments include the key, and may be
+    /// followed by a list. A refused async function still returns a fulfilled promise, as in Wasmoon.
+    pub fn register_interaction(&mut self, name: &str, asynchronous: bool, positional: usize, list: bool,
+        gate: impl Fn(&[GateArgument]) -> bool + 'static,
+        callback: impl Fn(&[GateArgument], Option<&[GateArgument]>) -> Interaction + 'static) -> mlua::Result<()> {
+        if self.active.is_some() || self.retired { return Err(mlua::Error::runtime("runtime is not idle")); }
+        let limits = self.limits.values;
+        if name.len() > limits.utf8_bytes || name.contains('\0') || positional == 0 || positional > limits.nodes {
+            return Err(mlua::Error::runtime("invalid host registration"));
+        }
+        let profile = self.profile.as_ref().ok_or_else(|| mlua::Error::runtime("Wasmoon profile is not installed"))?;
+        let (promise, pending) = (profile.host_promise.clone(), profile.interaction.clone());
+        let (slot, panicked, label) = (self.declined.clone(), self.panicked.clone(), format!("lua-host:{name}"));
+        let function = self.lua.create_function_with_argument_limit(limits.nodes, move |lua, arguments: MultiValue| guarded(lua, &panicked, || {
+            let limit = || wasmoon::decline_error(lua, &slot, b"lua-host-limit");
+            let mut room = limits.utf8_bytes;
+            let mut convert = |value: &Value| -> mlua::Result<GateArgument> {
+                if let Value::String(text) = value {
+                    room = room.checked_sub(text.as_bytes().len()).ok_or_else(limit)?;
+                }
+                Ok(wasmoon::gate_argument(value))
+            };
+            let mut args = vec![convert(arguments.front().unwrap_or(&Value::Nil))?];
+            if !gate(&args) {
+                return if asynchronous { promise.call::<MultiValue>(()) } else { Ok(MultiValue::new()) };
+            }
+            for index in 1..positional {
+                args.push(convert(arguments.get(index).unwrap_or(&Value::Nil))?);
+            }
+            let items = match arguments.get(positional) {
+                Some(Value::Table(table)) if list => {
+                    if table.raw_len() >= limits.nodes - positional { return Err(limit()); }
+                    wasmoon::interaction_list(table, convert)?
+                }
+                _ => None,
+            };
+            match callback(&args, items.as_deref()) {
+                Interaction::Done => Ok(MultiValue::new()),
+                Interaction::Pending(id) => pending.call::<MultiValue>(id),
+                Interaction::Rejected(units) => {
+                    let bytes = js_string_bytes(&units);
+                    if bytes.len() > limits.utf8_bytes { return Err(limit()); }
+                    promise.call::<MultiValue>((lua.create_string(bytes)?, true))
+                }
+                Interaction::Limit => Err(limit()),
+                Interaction::Declined => Err(wasmoon::decline_error(lua, &slot, label.as_bytes())),
+                Interaction::Cancelled => {
+                    lua.retire_terminal(TerminalReason::Cancelled);
+                    Err(mlua::Error::runtime("invocation cancelled"))
+                }
+            }
+        }))?;
+        self.lua.globals().raw_set(name, function)
     }
 
     /// Pass the positional arguments followed by one named option, without invoking a table's metamethods.

@@ -695,6 +695,50 @@ describe('native trigger dialogs', () => {
         }
     })
 
+    it('queues overlapping Lua questions once and sends their answers under the original ids', async () => {
+        const input = dialog('9007199254740997', { kind: 'dialog', type: 'input', msg: 'Name?', deferred: true })
+        const confirm = dialog('9007199254740998', { kind: 'dialog', type: 'confirm', msg: 'Save?', deferred: true })
+        const calls = [input, confirm]
+        const opened: NativeHostAnswerPart[] = []
+        const answers: NativeHostAnswerPart[] = []
+        const active = serve(({ serve, answer, holding, waitMs }) => {
+            if (serve) return calls.shift() ?? observation.promise
+            if (!answer) return observation.promise
+            expect({ holding, waitMs }).toEqual({ holding: answer.id, waitMs: 0 })
+            if (answer.opened) {
+                opened.push(answer)
+                if (opened.length === 1) throw new Error('Synthetic lost opening acknowledgement')
+            } else {
+                answers.push(answer)
+                if (answers.length === 1) throw new Error('Synthetic lost answer acknowledgement')
+                if (answer.id === confirm.id) observation.resolve(closed)
+            }
+            return { state: 'idle' }
+        })
+        try {
+            await vi.waitFor(() => expect(opened).toEqual([input.id, input.id, confirm.id].map(id =>
+                ({ opened: true, id, index: 0, last: true, text: '' }))))
+            expect(get(alertStore)).toMatchObject({ type: 'input', msg: 'Name?' })
+            expect(answers).toEqual([])
+            alertStore.set({ type: 'none', msg: 'Typed name' })
+            await vi.waitFor(() => expect(get(alertStore)).toMatchObject({ type: 'ask', msg: 'Save?' }))
+            await vi.waitFor(() => expect(answers).toHaveLength(2))
+            alertStore.set({ type: 'none', msg: 'yes' })
+            await vi.waitFor(() => expect(answers.map(part => [part.id, JSON.parse(part.text)])).toEqual([
+                [input.id, { ok: true, value: 'Typed name' }], [input.id, { ok: true, value: 'Typed name' }],
+                [confirm.id, { ok: true, value: true }],
+            ]))
+            await active.finished
+            expect(alertStore.hasDialogs()).toBe(false)
+        } finally {
+            active.stop()
+            while (alertStore.hasDialogs()) {
+                await vi.waitFor(() => expect(alertStore.dialogVisible()).toBe(true))
+                alertStore.set({ type: 'none', msg: '' })
+            }
+        }
+    })
+
     it('queues the dialog that follows a notice behind it, as TS does', async () => {
         const answers: NativeHostAnswerPart[] = []
         const shown: string[] = []
