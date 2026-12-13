@@ -4,18 +4,19 @@ import { language } from '../../lang'
 import { alertStore } from '../alert'
 import { isTauri } from '../platform'
 import { capturePluginParticipation, pluginV2 } from '../plugins/plugins.svelte'
-import { localTimeZone } from '../process/nativeHostCapture'
+import { captureNativeEnvironment } from '../process/nativeHostCapture'
 import { endNativeInputHost, startNativeInputHost } from '../process/nativePluginHost'
 import { noticeScriptTimeout } from '../process/scriptTimeoutNotice'
 import { CharEmotion, DBState } from '../stores.svelte'
-import { getDeviceSettings, getNativeOllamaGeneration, getStartupExclusions } from './deviceSettings'
+import { getDeviceSettings, getNativeOllamaGeneration } from './deviceSettings'
 import { getEffectivePresetId } from './effectiveIdentityState'
+import type { NativeGenerationHost } from './nativeGeneration'
 import { runNativeScriptCommand, type NativeScriptTarget } from './nativeScriptCommit'
 import type { PersistentDataRuntime } from './persistentDataRuntime'
-import { isStartupExcluded } from './recoveryMode.svelte'
 
 /** The WebView state the native input stage reads. */
 export interface NativeInputHost {
+    readonly cbs?: NativeGenerationHost['cbs']
     readonly timeZone: { readonly transitions: readonly (readonly [number, number])[]; readonly end: number }
     /** A recovery start keeps regex off. */
     readonly regexExcluded: boolean
@@ -269,8 +270,7 @@ async function runWithHandlers(runtime: PersistentDataRuntime, submit: NativeInp
 
 export function captureNativeInputHost(now = Date.now()): NativeInputHost {
     return {
-        timeZone: localTimeZone(now),
-        regexExcluded: isStartupExcluded('regex', getStartupExclusions()),
+        ...captureNativeEnvironment(now),
         plugins: { settled: capturePluginParticipation().settled, editInput: pluginV2.editinput.size },
     }
 }

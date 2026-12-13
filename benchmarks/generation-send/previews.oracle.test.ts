@@ -5,6 +5,7 @@ import { resolve } from 'node:path'
 import { createRequire } from 'node:module'
 import { isDeepStrictEqual } from 'node:util'
 
+vi.mock('../../src/ts/appVersion', () => ({ appVer: '2026.1.7', appSubVer: '' }))
 const startup = vi.hoisted(() => ({ roots: [] as (() => void)[], ready: false, dispose: [] as (() => void)[] }))
 vi.mock('svelte/internal/client', async original => {
     const actual = await original<typeof import('svelte/internal/client')>()
@@ -23,6 +24,7 @@ vi.mock('@mlc-ai/web-tokenizers', async original => {
 
 import { luaAssetResponse } from './happyDomLuaRuntime'
 import * as send from '../../src/ts/process/index.svelte'
+import { captureNativeHost } from '../../src/ts/process/nativeHostCapture'
 import { resetScriptCache } from '../../src/ts/process/scripts'
 import { getPersistentDataStore } from '../../src/ts/storage/persistentDataStoreFactory'
 import { readOracleCases, settleOracle } from '../rust-core-oracles/oracleFile'
@@ -39,6 +41,8 @@ const activateRoots = () => {
 
 afterAll(() => {
     for (const dispose of startup.dispose.splice(0)) dispose()
+    vi.unstubAllGlobals()
+    vi.unstubAllEnvs()
     vi.restoreAllMocks()
 })
 
@@ -104,6 +108,10 @@ it('captures the prompt and request body each wired family previews in TypeScrip
         throw new Error('Unexpected preview request')
     }
     const store = getPersistentDataStore()
+    vi.stubGlobal('innerWidth', 390)
+    vi.stubGlobal('innerHeight', 844)
+    vi.spyOn(navigator, 'language', 'get').mockReturnValue('fr-FR')
+    vi.stubEnv('TZ', 'UTC')
     const results = []
     try {
         for (const entry of set.cases) {
@@ -123,6 +131,7 @@ end)` }],
             }
             const runtime = await installCase(input, `preview-${entry.id}`, activateRoots)
             const database = await storedRecords()
+            const host = entry.id === 'ollama-cbs-host' ? captureNativeHost(1767312245678) : undefined
             const revision = (await store.readRoot()).revision
             const alerts = observeAlerts()
             counts = []
@@ -155,7 +164,7 @@ end)` }],
             const stored = { unchanged: changed.length === 0 && (await store.readRoot()).revision === revision, changed }
             // Only a stock Gemini model under googleClaudeTokenizing asks the count API.
             expect(counts.length > 0, entry.id).toBe(entry.root?.googleClaudeTokenizing === true)
-            results.push({ database, prompt, body, stored, ...(counts.length > 0 ? { counts } : {}) })
+            results.push({ database, prompt, body, stored, ...(host ? { host } : {}), ...(counts.length > 0 ? { counts } : {}) })
         }
     } finally {
         globalThis.fetch = forward
@@ -164,7 +173,7 @@ end)` }],
     const compact = compactRoots(results)
     expect(settleOracle(set, compact, {
         generator: import.meta.url,
-        tsSources: [...tsSources, 'src/ts/process/request/openAI/responses.ts', 'src/ts/process/request/anthropic.ts',
+        tsSources: [...tsSources, 'src/ts/process/nativeHostCapture.ts', 'src/ts/process/request/openAI/responses.ts', 'src/ts/process/request/anthropic.ts',
             'src/ts/process/request/google.ts', 'src/ts/process/templates/chatTemplate.ts', 'src/ts/process/models/nai.ts'],
     })).toMatch(/written|matched/)
 }, 240000)

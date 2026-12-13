@@ -1,6 +1,8 @@
 //! The route's CBS stage: the native CBS processor over the stored records `risuChatParser` reads during a send.
 
-use risunest_cbs_experimental::cbs::processor::{LocalTime, Processor, Snapshot, Source, TimeZone};
+use risunest_cbs_experimental::cbs::processor::{LocalTime, Processor, Snapshot, TimeZone};
+#[cfg(test)]
+use risunest_cbs_experimental::cbs::processor::{MetadataScope, Source};
 use risunest_ir::clock::Clock;
 use risunest_ir::stage::{Effect, ScopedTextProcessor, StageError, TextContext, TextOutput, TextProcessor, TextScope};
 use risunest_ir::{json::parse_json, Budget, Text, Value};
@@ -10,26 +12,13 @@ use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
 use std::sync::Arc;
 
-/// The registrations whose host state the route does not capture: the trigger ID store and the window size.
-const DECLINED: [&str; 3] = ["trigger_id", "screenwidth", "screenheight"];
-
-/// The same inside a start trigger, where `{{trigger_id}}` reads the run's own ID, which a start trigger leaves null.
-const SCOPED_DECLINED: [&str; 2] = ["screenwidth", "screenheight"];
-
-/// The host-state registrations no Send oracle case covers yet: whole history rows, message times, assets, modules,
-/// lore, the auxiliary model and `declare`. Each declines as `cbs`. `history`, `userhistory` and `charhistory` print
-/// whole rows, IDs included, and between the reserving admission and the stored IDs a row without one carries an
-/// `admission-N` placeholder (`prepare::prompt_input`), so admitting them needs the stored IDs first.
-const UNPROVEN: [&str; 17] = ["lorebook", "userhistory", "charhistory", "messagetime", "messagedate", "messageunixtimearray",
-    "messageidleduration", "idleduration", "axmodel", "previouschatlog", "emotionlist", "assetlist", "chardisplayasset",
-    "history", "moduleenabled", "moduleassetlist", "declare"];
-
 // Only literal registrations are known before evaluating a stored prompt.
-pub(super) fn uses_unavailable_registration(prompt: &str) -> bool {
+pub(super) fn uses_unavailable_registration(prompt: &str, host: Option<&HostCapture>) -> bool {
+    let declined = crate::cbs_records::send_declines(host.and_then(|host| host.cbs.as_ref()));
     prompt.split("{{").skip(1).any(|body| {
         let Some((name, _)) = body.split_once([':', '}']) else { return false; };
         risunest_cbs_experimental::cbs::parser::registered_function_id(&name.encode_utf16().collect::<Vec<_>>())
-            .is_some_and(|id| DECLINED.contains(&id) || UNPROVEN.contains(&id))
+            .is_some_and(|id| declined.contains(&id))
     })
 }
 
@@ -84,6 +73,8 @@ pub(crate) const OLLAMA_CLOUD: &str = r#"{"id":"ollama-cloud","name":"Cloud","fu
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct HostCapture {
     time_zone: Zone,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) cbs: Option<crate::cbs_records::CbsHost>,
     /// A recovery start keeps regex off, so a script run takes only the character's scripts.
     regex_excluded: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -227,7 +218,7 @@ pub(crate) struct Zone { transitions: Vec<(i64, i64)>, end: i64 }
 impl HostCapture {
     #[cfg(test)]
     pub(crate) fn new(transitions: Vec<(i64, i64)>, end: i64) -> Self {
-        Self { time_zone: Zone { transitions, end }, regex_excluded: false, display_recovery: false, plugins: None,
+        Self { time_zone: Zone { transitions, end }, cbs: None, regex_excluded: false, display_recovery: false, plugins: None,
             local_mini_lm: false, finish_local_embedding_on_stop: false, hanurai_context_limit_error: None, http_error_prefix: None,
             page_calls: false, low_spec: false }
     }
@@ -244,17 +235,17 @@ impl HostCapture {
 
 /// The stored records and host state consumed by the send's CBS calls.
 fn snapshot(input: &PromptInput, budget: &Budget, host: Option<&HostCapture>) -> Result<Snapshot, StageError> {
-    snapshot_declining(input, budget, host, &DECLINED)
-}
-
-fn snapshot_declining(input: &PromptInput, budget: &Budget, host: Option<&HostCapture>, host_state: &[&'static str])
-    -> Result<Snapshot, StageError> {
     let crate::cbs_records::Records { user, mut database } =
         crate::cbs_records::read(input, budget, |settings, model| send_model_info(settings, model, host, budget))?;
-    database.model_metadata_only = true;
     database.local_time = host.and_then(HostCapture::time_zone).map(|zone| LocalTime { zone, ..LocalTime::default() });
-    let declined = host_state.iter().chain(&UNPROVEN).copied().chain(database.model_info.is_none().then_some("metadata")).collect();
-    Ok(Snapshot { user, source: Source::Database(Box::new(database)), declined, ..Snapshot::default() })
+    Ok(crate::cbs_records::send_snapshot(user, database, host.and_then(|host| host.cbs.as_ref())))
+}
+
+fn scoped_snapshot(input: &PromptInput, budget: &Budget, host: Option<&HostCapture>) -> Result<Snapshot, StageError> {
+    let mut snapshot = snapshot(input, budget, host)?;
+    // Inside a trigger, `{{trigger_id}}` reads the run's own ID.
+    snapshot.declined.retain(|name| *name != "trigger_id");
+    Ok(snapshot)
 }
 
 /// `getModelInfo(db.aiModel)` for the models whose record the route builds, from the stored `aiModel`.
@@ -383,7 +374,7 @@ impl ScopedTextProcessor for ScopedText {
 
 pub(super) fn scoped_processor(input: &PromptInput, budget: &Budget, rng: super::rng::SharedRng, clock: Arc<dyn Clock + Send + Sync>,
     host: Option<&HostCapture>) -> Result<ScopedText, StageError> {
-    let snapshot = snapshot_declining(input, budget, host, &SCOPED_DECLINED)?;
+    let snapshot = scoped_snapshot(input, budget, host)?;
     Ok(ScopedText { text: Processor::with_clock(snapshot, rng, clock) })
 }
 
@@ -440,7 +431,8 @@ mod tests {
         let Source::Database(database) = source else { panic!("a send snapshot without a database") };
         let Database { character, persona_prompt, main_prompt, jailbreak, global_note, author_notes, template_default_variables,
             global_variables, model, sub_model, jailbreak_toggle, max_context, trigger_id, viewport, modules, module_lorebooks,
-            model_info, model_metadata_only, language, platform, local_time } = *database;
+            model_info, metadata_scope, language, platform, local_time } = *database;
+        let model_metadata_only = metadata_scope == MetadataScope::ModelOnly;
         let mut out = String::new();
         writeln!(out, "user={:?} consistant_char={consistant_char} tokenize_accurate={tokenize_accurate} arg={arg:?}", text(&user)).unwrap();
         writeln!(out, "declined={declined:?}").unwrap();
@@ -526,7 +518,7 @@ mod tests {
         out.push_str("## rich\n");
         out.push_str(&describe(snapshot(&rich, &budget, Some(&host)).unwrap(), &rich, &budget));
         out.push_str("## rich scoped\n");
-        out.push_str(&describe(snapshot_declining(&rich, &budget, None, &SCOPED_DECLINED).unwrap(), &rich, &budget));
+        out.push_str(&describe(scoped_snapshot(&rich, &budget, None).unwrap(), &rich, &budget));
         out.push_str("## plain\n");
         out.push_str(&describe(snapshot(&plain, &budget, None).unwrap(), &plain, &budget));
         for (model, extra) in [

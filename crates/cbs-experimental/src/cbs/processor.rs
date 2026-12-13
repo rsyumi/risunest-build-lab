@@ -95,13 +95,24 @@ pub struct Database {
     pub module_lorebooks: Vec<Value>,
     /// `getModelInfo(db.aiModel)`, the model record as an object; None declines the registrations that read it.
     pub model_info: Option<Value>,
-    /// Only the model fields of `{{metadata}}` were captured. Other metadata keys decline.
-    pub model_metadata_only: bool,
+    pub metadata_scope: MetadataScope,
     /// `db.language`; None is undefined.
     pub language: Option<Units>,
     pub platform: Platform,
     /// Date's local time and the default locale's formats; None declines the registrations that read them.
     pub local_time: Option<LocalTime>,
+}
+
+/// The fields of `{{metadata}}` available to this caller.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum MetadataScope {
+    /// Display applies the parser's own handling of unknown keys.
+    #[default]
+    All,
+    /// Send without the page's environment.
+    ModelOnly,
+    /// Send with the page's environment. Missing model records and unknown keys still decline.
+    Send,
 }
 
 /// An entry of `getModules()`.

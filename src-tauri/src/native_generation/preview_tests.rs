@@ -98,11 +98,13 @@ async fn each_wired_family_previews_the_typescript_prompt_and_body_and_stores_no
         "anthropic-direct-image", "gemini-flash-image", "mistral-direct-image", "openai-compatible-reverse-proxy-image",
         "ollama-hosted-image", "ollama-cloud-image", "echo-image",
         "tool-replay-chat", "tool-replay-responses", "tool-replay-gemini", "tool-replay-anthropic", "tool-replay-mistral",
+        "ollama-cbs-host",
     ]);
     let first = &cases[0]["result"];
     for case in cases {
         let id = case["id"].as_str().unwrap();
         let result = &case["result"];
+        let host = result.get("host").cloned();
         let (root, preset, character) = records(first, result);
         let harness = setup(&root, &preset, &character);
         let before = harness.stored().await;
@@ -111,7 +113,7 @@ async fn each_wired_family_previews_the_typescript_prompt_and_body_and_stores_no
         let count_server = serve(|_, _| counts.iter().map(|count| respond("200 OK", &[("content-type", "application/json")],
             vec![json!({ "totalTokens": count["totalTokens"] }).to_string().into_bytes()], End::Finish)).collect()).await;
         let count_origin = url::Url::parse(&count_server.origin).unwrap();
-        let prompt = OPENAI_MEMORY_LOOPBACK.scope(count_origin.clone(), commands::preview(harness.handle(), harness.request("prompt", None))).await;
+        let prompt = OPENAI_MEMORY_LOOPBACK.scope(count_origin.clone(), commands::preview(harness.handle(), harness.request("prompt", host.clone()))).await;
         let prompt = match prompt {
             Ok(Preview::Prompt { prompt }) => prompt.get().to_owned(),
             Ok(Preview::Unsupported { unsupported }) => panic!("{id}: prompt preview refused as {unsupported}"),
@@ -120,7 +122,7 @@ async fn each_wired_family_previews_the_typescript_prompt_and_body_and_stores_no
         };
         assert_eq!(serde_json::from_str::<Value>(&prompt).unwrap(), result["prompt"], "{id}: prompt");
         assert_eq!(prompt, serde_json::to_string(&result["prompt"]).unwrap(), "{id}: prompt text");
-        let body = match OPENAI_MEMORY_LOOPBACK.scope(count_origin, commands::preview(harness.handle(), harness.request("body", None))).await {
+        let body = match OPENAI_MEMORY_LOOPBACK.scope(count_origin, commands::preview(harness.handle(), harness.request("body", host))).await {
             Ok(Preview::Body { body }) => body,
             Ok(Preview::Unsupported { unsupported }) => panic!("{id}: body preview refused as {unsupported}"),
             Ok(Preview::Failure { failure }) => panic!("{id}: body preview failed: {:?} {:?}", failure.category, failure.field),

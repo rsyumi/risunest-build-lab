@@ -1394,7 +1394,8 @@ async fn continue_declines_an_unserved_disabled_base_at_reservation_or_in_the_ru
 // the send fails before its request. Case mapping uses Rust tables.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_reservation_host_capture_reaches_the_preparation() {
-    let server = serve("200 OK", &reply(json!("Synthetic response.")), false).await;
+    let response = "{{screenwidth}}x{{screenheight}} {{metadata::version}} {{metadata::language}} {{metadata::browserlanguage}}";
+    let server = serve("200 OK", &reply(json!(response)), false).await;
     let personas = json!([{ "id": "persona-a", "name": "Synthetic user", "personaPrompt": "Today is {{date}}. {{upper::\u{a7d3}}}", "note": "",
         "icon": "" }]);
     let harness = setup(&server.origin, json!({ "personas": personas }), None);
@@ -1405,11 +1406,13 @@ async fn the_reservation_host_capture_reaches_the_preparation() {
         (Phase::Failed, RouteDispatch::None, Some(("unsupported".into(), Some("cbs.local-time".into())))));
     assert_eq!(server.requests(), 0);
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as i64;
-    let host = json!({ "timeZone": { "transitions": [[now - 86_400_000, 0]], "end": now + 86_400_000 }, "regexExcluded": false });
+    let host = json!({ "timeZone": { "transitions": [[now - 86_400_000, 0]], "end": now + 86_400_000 }, "regexExcluded": false,
+        "cbs": { "screenWidth": 390, "screenHeight": 844, "appVersion": "2.1.3", "language": "ko", "browserLanguage": "en-US" } });
     let ticket = match harness.reservation_with_host(host).await { Reservation::Ticket { ticket, .. } => ticket, other => panic!("not reserved: {other:?}") };
     harness.execute(&ticket).await;
     let status = harness.settled(&ticket).await;
     assert_eq!((status.phase.clone(), status.failure.clone()), (Phase::Completed, None));
+    assert_eq!(harness.messages().last().unwrap()["data"], "390x844 2.1.3 ko en-US");
     assert_eq!(server.requests(), 1);
 }
 

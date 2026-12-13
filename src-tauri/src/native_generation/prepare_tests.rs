@@ -176,7 +176,7 @@ fn machine_refusals() -> Vec<(Value, &'static str)> {
 // Declines only a run reaches, which end the owned send failed, with the decline name.
 fn run_failures() -> Vec<(Value, &'static str)> {
     vec![
-        // CBS that reads host state the route does not capture, named by that state.
+        // These runs have no page capture.
         (json!({"character":{"exampleMessage":"<START>\n{{char}}: {{screenwidth}}"}}), "cbs.screenwidth"),
         (json!({"preset":{"mainPrompt":"{{screenheight}}"}}), "cbs.screenheight"),
         (json!({"conversation":{"note":"{{metadata::version}}"}}), "cbs.metadata"),
@@ -440,6 +440,15 @@ fn response_features_decline_before_the_reservation() {
         assert_eq!(store.revision().unwrap(), intent.target.expected_revision);
         assert!(service::active_generations(&store).unwrap().is_empty(), "{patch}");
     }
+
+    let patch = json!({"root":{"igpPrompt":"<|im_start|>user {{screenwidth}}x{{screenheight}}"},"preset":{"subModel":"ollama-hosted"}});
+    let (_directory, mut store, mut intent) = stored(&database(&patch));
+    let mut host = lore_host();
+    host.cbs = Some(crate::cbs_records::CbsHost {
+        screen_width: 800, screen_height: 600, app_version: "1".into(), language: "en".into(), browser_language: "en".into(),
+    });
+    intent.host = Some(host);
+    service::reserve_ollama(&mut store, &intent).unwrap();
 
     for patch in [
         json!({"root":{"autoContinueMinTokens":0,"igpPrompt":""},"character":{"escapeOutput":false,"viewScreen":"none","inlayViewScreen":true}}),
@@ -1124,6 +1133,31 @@ fn direct_gemini_declines_out_of_scope_options_before_dispatch() {
         let (_directory, mut store, intent) = stored(&card);
         assert_eq!(admitted(&store.generation_preparation_snapshot(&intent).unwrap()), Ok(()), "{model}");
     }
+}
+
+#[test]
+fn send_triggers_read_the_captured_environment() {
+    use crate::native_generation::prepare::prepare_ollama_owned;
+    let card = database(&json!({
+        "preset": {"maxContext":8192, "mainPrompt":concat!(
+            "{{screen_width}}x{{screen_height}} {{metadata::version}} {{metadata::major}} ",
+            "{{metadata::lang}} {{metadata::browserLocale}} {{metadata::modelname}} {{metadata::maxcontext}}")},
+        "character": {"triggerscript":[{"type":"start","conditions":[],"effect":[
+            {"type":"v2SetVar","operator":"=","var":"observed","valueType":"value","indent":0,"value":concat!(
+                "{{screenwidth}}x{{screenheight}} {{metadata::local}} {{metadata::risutype}} ",
+                "{{metadata::mobile}} {{metadata::node}} {{metadata::imateapot}}")}
+        ]}]}
+    }));
+    let (_directory, mut store, mut intent) = stored(&card);
+    intent.host = Some(serde_json::from_value(json!({
+        "timeZone":{"transitions":[[0,0]],"end":4_000_000_000_000_i64}, "regexExcluded":false,
+        "cbs":{"screenWidth":1280,"screenHeight":720,"appVersion":"21.2.0","language":"ko","browserLanguage":"fr-CA"}
+    })).unwrap());
+    let snapshot = store.generation_preparation_snapshot(&intent).unwrap();
+    let attempt = prepare_ollama_owned(&snapshot);
+    let turn = attempt.result.unwrap().turn();
+    assert_eq!(turn.messages[0].content, "1280x720 21.2.0 21 ko fr-CA Local 8192");
+    assert_eq!(attempt.variables.assignments, [("observed".to_owned(), json!("1280x720 1 local 0 0 🫖"))]);
 }
 
 #[test]

@@ -8,8 +8,8 @@ import { language } from '../../lang'
 import { alertStore, CharEmotion, selectedCharID } from '../stores.svelte'
 import { pluginV2 } from '../plugins/plugins.svelte'
 import type { Database, Message } from './database.svelte'
-import { getDatabase, normalizeDatabaseDefaults, setDatabaseLite } from './database.svelte'
-import { runNativeInput, type NativeInputHost, type NativeInputReply, type NativeInputSubmit } from './nativeInput'
+import { appVer, getDatabase, normalizeDatabaseDefaults, setDatabaseLite } from './database.svelte'
+import { captureNativeInputHost, runNativeInput, type NativeInputHost, type NativeInputReply, type NativeInputSubmit } from './nativeInput'
 import type { PersistentDataStore } from './persistentDataStore'
 import { createPersistentDataRuntime, type PersistentDataRuntime } from './persistentDataRuntime'
 import { createProductionStateAdapter } from './persistentDataRuntime.svelte'
@@ -305,7 +305,16 @@ describe('runNativeInput with editinput plugin handlers', () => {
         pluginV2.editinput.add(async (text) => { seen.push([text, paused]); return `${text} [first]` })
         pluginV2.editinput.add((text) => { seen.push([text, paused]); return `${text} [second]` })
 
-        await expect(runNativeInput(runtime, withHandlers(2))).resolves.toEqual({ kind: 'stored' })
+        const width = vi.spyOn(window, 'innerWidth', 'get').mockReturnValue(390)
+        const height = vi.spyOn(window, 'innerHeight', 'get').mockReturnValue(844)
+        const host = captureNativeInputHost()
+        width.mockReturnValue(844)
+        height.mockReturnValue(390)
+        await expect(runNativeInput(runtime, { ...SUBMIT, host })).resolves.toEqual({ kind: 'stored' })
+        const cbs = { screenWidth: 390, screenHeight: 844, appVersion: appVer,
+            language: getDatabase().language, browserLanguage: navigator.language }
+        for (const request of inputRequests()) expect(request).toMatchObject({ host: { cbs } })
+        expect(captureNativeInputHost().cbs).toEqual({ ...cbs, screenWidth: 844, screenHeight: 390 })
         expect(seen).toEqual([['hello {{user}}', 0], ['hello {{user}} [first]', 0]])
         const [trigger, handlers, rest] = inputRequests()
         expect(trigger).toMatchObject({ phase: 'trigger', text: 'hello {{user}}' })

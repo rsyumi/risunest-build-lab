@@ -1,6 +1,6 @@
 import { capturePluginParticipation } from '../plugins/plugins.svelte'
 import { getRuntimePerformanceProfile } from '../runtimePerformanceProfile'
-import { getDatabase, type Database } from '../storage/database.svelte'
+import { appVer, getDatabase, type Database } from '../storage/database.svelte'
 import { getStartupExclusions } from '../storage/deviceSettings'
 import type { NativeGenerationHost } from '../storage/nativeGeneration'
 import { isStartupExcluded } from '../storage/recoveryMode.svelte'
@@ -53,13 +53,27 @@ export function nativeRequestModel(preset: NativeSendPreset, db: Database): stri
     return settings.seperateModelsForAxModels && typeof model === 'string' && model ? model : preset.aiModel
 }
 
+export function captureNativeEnvironment(now: number) {
+    const { language } = getDatabase()
+    return {
+        cbs: {
+            screenWidth: window.innerWidth,
+            screenHeight: window.innerHeight,
+            appVersion: appVer,
+            language: typeof language === 'object' ? '' : String(language ?? ''),
+            browserLanguage: navigator.language,
+        },
+        timeZone: localTimeZone(now),
+        regexExcluded: isStartupExcluded('regex', getStartupExclusions()),
+    }
+}
+
 /** The WebView state the native route reads at reservation. */
 export function captureNativeHost(now = Date.now(), mode?: ModelModeExtended | 'send'): NativeGenerationHost {
     // Send and preview have applied the target's preset and can also request a memory summary.
     const db = mode === 'send' ? getDatabase() : undefined
     return {
-        timeZone: localTimeZone(now),
-        regexExcluded: isStartupExcluded('regex', getStartupExclusions()),
+        ...captureNativeEnvironment(now),
         plugins: capturePluginParticipation(mode === 'send' ? 'memory' : mode, db && nativeRequestModel(db, db)),
         ...(getRuntimePerformanceProfile() === 'low-spec' && { lowSpec: true }),
     }

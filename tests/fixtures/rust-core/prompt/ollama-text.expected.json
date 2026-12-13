@@ -3,7 +3,7 @@
   "generator": "benchmarks/rust-core-oracles/prompt.oracle.test.ts",
   "fixtureSha256": "ee88ff4e5b45626bf09266cbd4482895dd229f0dd40247669618aaa9d9893987",
   "tsSourceSha256": {
-    "src/ts/process/index.svelte.ts": "f8c3c0de6837bc96e6c349ba127ad914582326177426ac30fc8e631f1fbdcae0",
+    "src/ts/process/index.svelte.ts": "ac5d9762b9326021cac9519e7b5f44a7b5bac84b242032216c08a5f9f80cbaf9",
     "src/ts/process/promptHistory.ts": "c750415b271386a17aeddf25542e92d45561b184c4bc55f38ba54d48071f8548",
     "src/ts/process/currentChatParserPass.ts": "8e463cdc7a708aeb8c342c869ec865c4b21b4940cc02a25c8b8661ca6cf5fca5",
     "src/ts/process/exampleMessages.ts": "90692b44906dff6b24f0b1cd23cc7f50fcc405754ed394802113f9f35e5cad9b",
@@ -20,7 +20,7 @@
     "src/ts/storage/database.svelte.ts": "87aa782b096bc613499728516c3d6e8226e6a1f14497fd627bf10bcaa1b94f1b",
     "src/ts/characters.ts": "4960fbff74e7ee572dc9abad492519aca2e87da55170ae8fbfd84d0c3ca843e3",
     "src/ts/storage/effectiveIdentityState.ts": "342cd2036608a533e4d00eed778ce0af390c9857af5f1a6e7dcb46efbc5606c0",
-    "src/ts/process/nativeHostCapture.ts": "f5d11ca94baf6d91b8a03a6168447dc54fe0a8bb1ea2f73e73ea49e232382480",
+    "src/ts/process/nativeHostCapture.ts": "62fdd24ce54586ff262e3a7c76a4ff1f591c07d514f7548cf5fbb595f08ebf65",
     "src/ts/process/regexExecutionPlan.ts": "29c845dc502c26056253312bcac7f527663e07d292e0b1db78c0dad539372075",
     "src/ts/process/lorebook.svelte.ts": "e998c74546f590f9d76429719e7337c27e005385ec15d5f0150b5a7da0f8905d",
     "src/ts/storage/deviceSettings.ts": "9498fd78719a69562089753d3b933dcd8c6a471384fd50dd4c59cacf5de99005",
@@ -9822,6 +9822,13 @@
           ]
         ],
         "host": {
+          "cbs": {
+            "screenWidth": 390,
+            "screenHeight": 844,
+            "appVersion": "2026.1.7",
+            "language": "en",
+            "browserLanguage": "fr-FR"
+          },
           "timeZone": {
             "transitions": [
               [
@@ -10125,6 +10132,13 @@
           ]
         ],
         "host": {
+          "cbs": {
+            "screenWidth": 390,
+            "screenHeight": 844,
+            "appVersion": "2026.1.7",
+            "language": "en",
+            "browserLanguage": "fr-FR"
+          },
           "timeZone": {
             "transitions": [
               [
@@ -10428,6 +10442,13 @@
           ]
         ],
         "host": {
+          "cbs": {
+            "screenWidth": 390,
+            "screenHeight": 844,
+            "appVersion": "2026.1.7",
+            "language": "en",
+            "browserLanguage": "fr-FR"
+          },
           "timeZone": {
             "transitions": [
               [
@@ -11043,6 +11064,13 @@
           ]
         ],
         "host": {
+          "cbs": {
+            "screenWidth": 390,
+            "screenHeight": 844,
+            "appVersion": "2026.1.7",
+            "language": "en",
+            "browserLanguage": "fr-FR"
+          },
           "timeZone": {
             "transitions": [
               [
@@ -11340,6 +11368,13 @@
           ]
         ],
         "host": {
+          "cbs": {
+            "screenWidth": 390,
+            "screenHeight": 844,
+            "appVersion": "2026.1.7",
+            "language": "en",
+            "browserLanguage": "fr-FR"
+          },
           "timeZone": {
             "transitions": [
               [
@@ -11676,6 +11711,13 @@
           ]
         ],
         "host": {
+          "cbs": {
+            "screenWidth": 390,
+            "screenHeight": 844,
+            "appVersion": "2026.1.7",
+            "language": "en",
+            "browserLanguage": "fr-FR"
+          },
           "timeZone": {
             "transitions": [
               [
@@ -11999,6 +12041,13 @@
           ]
         ],
         "host": {
+          "cbs": {
+            "screenWidth": 390,
+            "screenHeight": 844,
+            "appVersion": "2026.1.7",
+            "language": "en",
+            "browserLanguage": "fr-FR"
+          },
           "timeZone": {
             "transitions": [
               [
@@ -12305,6 +12354,13 @@
           ]
         ],
         "host": {
+          "cbs": {
+            "screenWidth": 390,
+            "screenHeight": 844,
+            "appVersion": "2026.1.7",
+            "language": "en",
+            "browserLanguage": "fr-FR"
+          },
           "timeZone": {
             "transitions": [
               [
@@ -12620,6 +12676,13 @@
           ]
         ],
         "host": {
+          "cbs": {
+            "screenWidth": 390,
+            "screenHeight": 844,
+            "appVersion": "2026.1.7",
+            "language": "en",
+            "browserLanguage": "fr-FR"
+          },
           "timeZone": {
             "transitions": [
               [
@@ -12964,6 +13027,13 @@
           ]
         ],
         "host": {
+          "cbs": {
+            "screenWidth": 390,
+            "screenHeight": 844,
+            "appVersion": "2026.1.7",
+            "language": "en",
+            "browserLanguage": "fr-FR"
+          },
           "timeZone": {
             "transitions": [
               [
@@ -13279,6 +13349,13 @@
           ]
         ],
         "host": {
+          "cbs": {
+            "screenWidth": 390,
+            "screenHeight": 844,
+            "appVersion": "2026.1.7",
+            "language": "en",
+            "browserLanguage": "fr-FR"
+          },
           "timeZone": {
             "transitions": [
               [
@@ -13571,6 +13648,13 @@
           ]
         ],
         "host": {
+          "cbs": {
+            "screenWidth": 390,
+            "screenHeight": 844,
+            "appVersion": "2026.1.7",
+            "language": "en",
+            "browserLanguage": "fr-FR"
+          },
           "timeZone": {
             "transitions": [
               [
@@ -13872,6 +13956,13 @@
           ]
         ],
         "host": {
+          "cbs": {
+            "screenWidth": 390,
+            "screenHeight": 844,
+            "appVersion": "2026.1.7",
+            "language": "en",
+            "browserLanguage": "fr-FR"
+          },
           "timeZone": {
             "transitions": [
               [
@@ -14173,6 +14264,13 @@
           ]
         ],
         "host": {
+          "cbs": {
+            "screenWidth": 390,
+            "screenHeight": 844,
+            "appVersion": "2026.1.7",
+            "language": "en",
+            "browserLanguage": "fr-FR"
+          },
           "timeZone": {
             "transitions": [
               [
@@ -14479,6 +14577,13 @@
           ]
         ],
         "host": {
+          "cbs": {
+            "screenWidth": 390,
+            "screenHeight": 844,
+            "appVersion": "2026.1.7",
+            "language": "en",
+            "browserLanguage": "fr-FR"
+          },
           "timeZone": {
             "transitions": [
               [
@@ -14785,6 +14890,13 @@
           ]
         ],
         "host": {
+          "cbs": {
+            "screenWidth": 390,
+            "screenHeight": 844,
+            "appVersion": "2026.1.7",
+            "language": "en",
+            "browserLanguage": "fr-FR"
+          },
           "timeZone": {
             "transitions": [
               [
@@ -15140,6 +15252,13 @@
           ]
         ],
         "host": {
+          "cbs": {
+            "screenWidth": 390,
+            "screenHeight": 844,
+            "appVersion": "2026.1.7",
+            "language": "en",
+            "browserLanguage": "fr-FR"
+          },
           "timeZone": {
             "transitions": [
               [
@@ -15567,6 +15686,13 @@
           ]
         ],
         "host": {
+          "cbs": {
+            "screenWidth": 390,
+            "screenHeight": 844,
+            "appVersion": "2026.1.7",
+            "language": "en",
+            "browserLanguage": "fr-FR"
+          },
           "timeZone": {
             "transitions": [
               [
@@ -15896,6 +16022,13 @@
           ]
         ],
         "host": {
+          "cbs": {
+            "screenWidth": 390,
+            "screenHeight": 844,
+            "appVersion": "2026.1.7",
+            "language": "en",
+            "browserLanguage": "fr-FR"
+          },
           "timeZone": {
             "transitions": [
               [
@@ -16225,6 +16358,13 @@
           ]
         ],
         "host": {
+          "cbs": {
+            "screenWidth": 390,
+            "screenHeight": 844,
+            "appVersion": "2026.1.7",
+            "language": "en",
+            "browserLanguage": "fr-FR"
+          },
           "timeZone": {
             "transitions": [
               [
@@ -16558,6 +16698,13 @@
           ]
         ],
         "host": {
+          "cbs": {
+            "screenWidth": 390,
+            "screenHeight": 844,
+            "appVersion": "2026.1.7",
+            "language": "en",
+            "browserLanguage": "fr-FR"
+          },
           "timeZone": {
             "transitions": [
               [
@@ -16864,6 +17011,13 @@
           ]
         ],
         "host": {
+          "cbs": {
+            "screenWidth": 390,
+            "screenHeight": 844,
+            "appVersion": "2026.1.7",
+            "language": "en",
+            "browserLanguage": "fr-FR"
+          },
           "timeZone": {
             "transitions": [
               [
@@ -17206,6 +17360,13 @@
           ]
         ],
         "host": {
+          "cbs": {
+            "screenWidth": 390,
+            "screenHeight": 844,
+            "appVersion": "2026.1.7",
+            "language": "en",
+            "browserLanguage": "fr-FR"
+          },
           "timeZone": {
             "transitions": [
               [
@@ -17490,6 +17651,13 @@
           ]
         ],
         "host": {
+          "cbs": {
+            "screenWidth": 390,
+            "screenHeight": 844,
+            "appVersion": "2026.1.7",
+            "language": "en",
+            "browserLanguage": "fr-FR"
+          },
           "timeZone": {
             "transitions": [
               [
@@ -18040,6 +18208,13 @@
           ]
         ],
         "host": {
+          "cbs": {
+            "screenWidth": 390,
+            "screenHeight": 844,
+            "appVersion": "2026.1.7",
+            "language": "en",
+            "browserLanguage": "fr-FR"
+          },
           "timeZone": {
             "transitions": [
               [
@@ -18597,6 +18772,13 @@
           ]
         ],
         "host": {
+          "cbs": {
+            "screenWidth": 390,
+            "screenHeight": 844,
+            "appVersion": "2026.1.7",
+            "language": "en",
+            "browserLanguage": "fr-FR"
+          },
           "timeZone": {
             "transitions": [
               [
@@ -18930,6 +19112,13 @@
           ]
         ],
         "host": {
+          "cbs": {
+            "screenWidth": 390,
+            "screenHeight": 844,
+            "appVersion": "2026.1.7",
+            "language": "en",
+            "browserLanguage": "fr-FR"
+          },
           "timeZone": {
             "transitions": [
               [
@@ -22754,6 +22943,13 @@
           ]
         ],
         "host": {
+          "cbs": {
+            "screenWidth": 390,
+            "screenHeight": 844,
+            "appVersion": "2026.1.7",
+            "language": "en",
+            "browserLanguage": "fr-FR"
+          },
           "timeZone": {
             "transitions": [
               [

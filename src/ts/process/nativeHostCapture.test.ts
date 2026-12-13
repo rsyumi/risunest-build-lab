@@ -54,6 +54,20 @@ describe('native host capture', () => {
         }
     })
 
+    it('captures a malformed UI language as text without changing the stored value', () => {
+        const db = getDatabase()
+        const previous = db.language
+        try {
+            Object.assign(db, { language: ['ko'] })
+            expect(captureNativeHost().cbs?.language).toBe('')
+            expect(db.language).toEqual(['ko'])
+            Object.assign(db, { language: 7 })
+            expect(captureNativeHost().cbs?.language).toBe('7')
+        } finally {
+            db.language = previous
+        }
+    })
+
     it('captures whether this start excludes regex', () => {
         try {
             updateStartupExclusions([])

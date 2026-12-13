@@ -4693,7 +4693,7 @@ export async function runScenario({ name, driver, fixture, manifest, restart, cr
 // the app's message for it on screen and only the composer row stored.
 export const unsupportedRunScenario = 'UNSUPPORTED-RUN'
 scenarios.push(unsupportedRunScenario)
-const unsupportedRunPrompt = 'Synthetic main {{screenheight}}.'
+const unsupportedRunPrompt = 'Synthetic main {{trigger_id}}.'
 
 async function startUnsupportedRun(driver, origin) {
     const seed = structuredClone(fixtureData)
@@ -4710,7 +4710,7 @@ async function runUnsupportedRun({ name, driver, fixture, manifest, restart }) {
     const ticket = await driver.ticket()
     const status = await driver.settled(ticket)
     assert.deepEqual([status.phase, status.dispatch, status.output], ['failed', 'none', 'none'], 'The run fails the send before dispatch')
-    assert.deepEqual([status.failure?.category, status.failure?.field, status.failure?.stage], ['unsupported', 'cbs.screenheight', 'preparation'])
+    assert.deepEqual([status.failure?.category, status.failure?.field, status.failure?.stage], ['unsupported', 'cbs.trigger_id', 'preparation'])
     const message = languageEnglish.risuNest.nativeGeneration.unsupported
     await driver.error(message, { exact: true })
     const dialogs = await driver.errorDialogs()

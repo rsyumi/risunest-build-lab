@@ -1088,6 +1088,28 @@ async fn direct_openai_multiple_choices_store_the_typescript_response_variants()
 }
 
 #[tokio::test]
+async fn ordinary_send_posts_the_previewed_cbs_host_values() {
+    let (_, oracle) = buffered_oracle(
+        include_bytes!("../../../tests/fixtures/rust-core/native-generation/previews/preview.cases.json"),
+        include_bytes!("../../../tests/fixtures/rust-core/native-generation/previews/preview.expected.json"),
+    );
+    let cases = oracle["cases"].as_array().unwrap();
+    let result = &cases.iter().find(|case| case["id"] == "ollama-cbs-host").unwrap()["result"];
+    let server = serve(vec![reply(r#""Synthetic reply.""#, None)]).await;
+    let mut database = buffered_oracle_database(&cases[0]["result"], result, &server.origin);
+    database["ollamaURL"] = json!(server.origin);
+    let mut harness = setup_database(database);
+    harness.intent.host = Some(serde_json::from_value(result["host"].clone()).unwrap());
+    let ready = harness.ready().await;
+    let execution = finish(harness.execute(ready)).await;
+    assert_eq!(phase(&execution), Phase::Completed, "{execution:?}");
+    let requests = server.requests();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(requests[0].path, "/api/chat");
+    assert_eq!(std::str::from_utf8(&requests[0].body).unwrap(), result["body"]["body"].to_string(), "ollama-cbs-host: wire");
+}
+
+#[tokio::test]
 async fn custom_and_cloud_responses_send_the_previewed_body_and_store_the_reply() {
     let (_, oracle) = buffered_oracle(
         include_bytes!("../../../tests/fixtures/rust-core/native-generation/previews/preview.cases.json"),
@@ -1718,7 +1740,10 @@ async fn streamed_send_checkpoints_its_latest_processed_preview_while_the_provid
         (stream_line(&json!({"message":{"content":" Done."},"done":true})), Some(terminal.clone())),
     ])]).await;
     let mut harness = output_harness(&server.origin, &json!({"root":{"useStreaming":true},
-        "character":{"customscript":[output_rule("^Raw", "Processed")]}}));
+        "character":{"customscript":[output_rule("^Raw", "{{screenwidth}}x{{screenheight}} {{metadata::language}}")]}}));
+    harness.intent.host.as_mut().unwrap().cbs = Some(crate::cbs_records::CbsHost {
+        screen_width: 390, screen_height: 844, app_version: "2.1.3".into(), language: "ko".into(), browser_language: "en-US".into(),
+    });
     let ready = harness.ready().await;
     let ticket = ready.ticket().clone();
     let mut limits = OwnerLimits::production();
@@ -1726,12 +1751,12 @@ async fn streamed_send_checkpoints_its_latest_processed_preview_while_the_provid
     let task = harness.execute_with(ready, limits);
     server.seen().await;
     let (revision, messages) = (harness.store.revision().unwrap(), harness.messages());
-    assert_eq!(wait_for_partial(&harness.store, &ticket, 1).await, "Processed opening.");
+    assert_eq!(wait_for_partial(&harness.store, &ticket, 1).await, "390x844 ko opening.");
     tail.notify_one();
     let live = owner::stream_output(&owner::scope(&harness.store).unwrap(), &ticket).unwrap();
-    assert_eq!(&*wait_for_live_text(&live, |text| text.ends_with("More.")).await, "Processed opening. More.");
-    assert_eq!(harness.store.generation_stream_partial(&ticket).unwrap(), Some((1, "Processed opening.".into())));
-    assert_eq!(wait_for_partial(&harness.store, &ticket, 2).await, "Processed opening. More.");
+    assert_eq!(&*wait_for_live_text(&live, |text| text.ends_with("More.")).await, "390x844 ko opening. More.");
+    assert_eq!(harness.store.generation_stream_partial(&ticket).unwrap(), Some((1, "390x844 ko opening.".into())));
+    assert_eq!(wait_for_partial(&harness.store, &ticket, 2).await, "390x844 ko opening. More.");
     let status = harness.store.generation_status(&ticket).unwrap();
     assert_eq!((status.phase, status.checkpoint.0), (Phase::Running, 0));
     assert_eq!((harness.store.revision().unwrap(), harness.messages()), (revision, messages));
@@ -1739,7 +1764,7 @@ async fn streamed_send_checkpoints_its_latest_processed_preview_while_the_provid
     terminal.notify_one();
     let execution = finish(task).await;
     assert_eq!(phase(&execution), Phase::Completed, "{:?}", execution.diagnostic);
-    assert_output_row(&harness, &ticket, &execution, "Processed opening. More. Done.");
+    assert_output_row(&harness, &ticket, &execution, "390x844 ko opening. More. Done.");
     assert_eq!(harness.store.revision().unwrap(), revision + 1);
     assert!(harness.store.generation_stream_partial(&ticket).unwrap().is_none());
     assert_eq!(server.requests().len(), 1);

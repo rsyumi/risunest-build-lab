@@ -35,7 +35,7 @@ fn resolve(snapshot: &PreparationSnapshot, db: &Value, budget: &Budget, user_age
 
 pub(super) fn admit(snapshot: &PreparationSnapshot, db: &Value, budget: &Budget) -> Result<(), PreparationError> {
     if !enabled(db) { return Ok(()); }
-    if db["igpPrompt"].as_str().is_some_and(cbs::uses_unavailable_registration) {
+    if db["igpPrompt"].as_str().is_some_and(|prompt| cbs::uses_unavailable_registration(prompt, snapshot.host.as_ref())) {
         return Err(unsupported("cbs"));
     }
     resolve(snapshot, db, budget, "")?;

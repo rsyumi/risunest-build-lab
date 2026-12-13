@@ -5,7 +5,7 @@
 use super::families::{self, Call, ChatVar, Out};
 use super::local_time::{self, time_clip};
 use super::parser;
-use super::processor::{CallArgs, Database, LocalTime, Platform};
+use super::processor::{CallArgs, Database, LocalTime, MetadataScope, Platform};
 use super::{array_ops, json_string, make_array, number_string, pick_hash_rand, scalar, split, to_string, units, Context, Json, Units};
 use risunest_ir::clock::Clock;
 use risunest_ir::chat::MessageRole;
@@ -80,7 +80,7 @@ struct Data {
     modules: Vec<Module>,
     module_lorebooks: Vec<Option<Json>>,
     model_info: Option<Json>,
-    model_metadata_only: bool,
+    metadata_scope: MetadataScope,
     language: Option<Units>,
     platform: Platform,
     local_time: Option<LocalTime>,
@@ -238,7 +238,7 @@ pub(super) fn context(database: Database, user: Units, consistant_char: bool, cl
     let Database {
         character, persona_prompt, main_prompt, jailbreak, global_note, author_notes, template_default_variables,
         mut global_variables, model, sub_model, jailbreak_toggle, max_context, trigger_id, viewport, modules,
-        module_lorebooks, model_info, model_metadata_only, language, platform, local_time,
+        module_lorebooks, model_info, metadata_scope, language, platform, local_time,
     } = database;
     let mut variables = HashMap::new();
     let mut unreadable = HashSet::new();
@@ -291,7 +291,7 @@ pub(super) fn context(database: Database, user: Units, consistant_char: bool, cl
     let data = Data {
         character, persona_prompt, main_prompt, jailbreak, global_note, author_notes, model, sub_model, jailbreak_toggle,
         max_context, trigger_id, viewport, modules, module_lorebooks: module_lorebooks.iter().map(defined).collect(),
-        model_info: model_info.as_ref().map(json), model_metadata_only, language, platform, local_time,
+        model_info: model_info.as_ref().map(json), metadata_scope, language, platform, local_time,
     };
     let host = Host {
         data: Arc::new(data),
@@ -1442,30 +1442,52 @@ pub(super) fn prefillsupported(c: &mut Call) -> Result<Out, String> {
         None => Ok(Out::Preserve),
     }
 }
+impl Platform {
+    fn metadata(&self, key: &str, language: &Option<Units>, max_context: f64) -> Option<Units> {
+        Some(match key {
+            "mobile" | "node" => units("0"),
+            "local" => units(if self.tauri { "1" } else { "0" }),
+            "version" => self.app_version.clone(),
+            "majorversion" | "majorver" | "major" => self.app_version.split(|&u| u == 46).next()?.to_vec(),
+            "language" | "locale" | "lang" => language.clone()?,
+            "browserlanguage" | "browserlocale" | "browserlang" => self.browser_language.clone(),
+            "imateapot" => units("\u{1fad6}"),
+            "risutype" => units(if self.tauri { "local" } else { "web" }),
+            "maxcontext" => number_string(max_context),
+            _ => return None,
+        })
+    }
+}
+
+impl Database {
+    /// Non-model metadata a Send output script can read from its snapshot.
+    pub fn captured_metadata(&self, key: &[u16]) -> Option<Units> {
+        if self.metadata_scope != MetadataScope::Send { return None; }
+        self.platform.metadata(&String::from_utf16_lossy(&super::text::lower(key)), &self.language, self.max_context)
+    }
+}
+
 pub(super) fn metadata(c: &mut Call) -> Result<Out, String> {
     let data = data(c)?;
     let Some(key) = c.args.first() else {
-        return if data.model_metadata_only { Err("declined:metadata".into()) } else { Ok(Out::Preserve) };
+        return if data.metadata_scope == MetadataScope::All { Ok(Out::Preserve) } else { Err("declined:metadata".into()) };
     };
-    let platform = &data.platform;
     let lowered = String::from_utf16_lossy(&super::text::lower(key));
+    if data.metadata_scope != MetadataScope::ModelOnly {
+        if let Some(value) = data.platform.metadata(&lowered, &data.language, data.max_context) {
+            return Ok(Out::Text(value));
+        }
+    }
     match lowered.as_str() {
+        _ if data.metadata_scope != MetadataScope::All && data.model_info.is_none() => Err("declined:metadata".into()),
         "modelshortname" => model_name(&data, &["shortName", "name", "id"]),
         "modelname" => model_name(&data, &["name", "id"]),
         "modelinternalid" => model_name(&data, &["internalID", "id"]),
         "modelformat" => model_field(&data, "format"),
         "modelprovider" => model_field(&data, "provider"),
         "modeltokenizer" => model_field(&data, "tokenizer"),
-        _ if data.model_metadata_only => Err("declined:metadata".into()),
-        "mobile" | "node" => text(&units("0")),
-        "local" => text(&units(if platform.tauri { "1" } else { "0" })),
-        "version" => text(&platform.app_version),
-        "majorversion" | "majorver" | "major" => text(&split(&platform.app_version, &[46])[0]),
-        "language" | "locale" | "lang" => Ok(data.language.clone().map_or(Out::Preserve, Out::Text)),
-        "browserlanguage" | "browserlocale" | "browserlang" => text(&platform.browser_language),
-        "imateapot" => text(&units("\u{1fad6}")),
-        "risutype" => text(&units(if platform.tauri { "local" } else { "web" })),
-        "maxcontext" => Ok(Out::Text(number_string(data.max_context))),
+        _ if data.metadata_scope != MetadataScope::All => Err("declined:metadata".into()),
+        "language" | "locale" | "lang" => Ok(Out::Preserve),
         _ => Ok(Out::Text([&units("Error: ")[..], key, &units(" is not a valid metadata key.")].concat())),
     }
 }

@@ -125,7 +125,8 @@ impl Proof<'_> {
         };
         let id = registered_function_id(&first[..end]).ok_or_else(declined)?;
         let last_message_index = self.trigger_source && id == "lastmessageid";
-        if !last_message_index && !matches!(id, "char" | "user" | "chatindex" | "getvar" | "getglobalvar" | "random" | "blank" | "br") {
+        if !last_message_index && !matches!(id, "char" | "user" | "chatindex" | "getvar" | "getglobalvar" | "random" | "blank" | "br"
+            | "screenwidth" | "screenheight" | "metadata") {
             return Err(declined());
         }
         if self.snapshot.declined.contains(&id) { return Err(declined()); }
@@ -142,6 +143,16 @@ impl Proof<'_> {
                     vec![value]
                 }
                 "char" | "user" | "blank" | "br" if arguments.is_empty() => vec![self.name(id)?],
+                "screenwidth" | "screenheight" if arguments.is_empty() => {
+                    let Source::Database(database) = &self.snapshot.source else { return Err(declined()) };
+                    let dimension = if id == "screenwidth" { database.viewport.0 } else { database.viewport.1 };
+                    vec![self.copy(&units(&dimension.to_string()))?]
+                }
+                "metadata" if arguments.len() == 1 => {
+                    let Source::Database(database) = &self.snapshot.source else { return Err(declined()) };
+                    let value = database.captured_metadata(arguments[0]).ok_or_else(declined)?;
+                    vec![self.inert(&value)?]
+                }
                 "random" => self.choices(&arguments)?,
                 _ => return Err(declined()),
             };
@@ -234,6 +245,7 @@ fn default_value<'a>(source: &'a [u16], key: &[u16]) -> Option<&'a [u16]> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::cbs_records::{send_snapshot, CbsHost};
     use risunest_cbs_experimental::cbs::processor::{Character, Database};
     use risunest_ir::Limits;
     use std::sync::{Arc, atomic::AtomicBool};
@@ -250,7 +262,16 @@ mod tests {
         character.chat.variables.insert(units("key"), units("mood"));
         character.chat.variables.insert(units("unused"), units("{{screenwidth}}"));
         let database = Database { character: Some(character), template_default_variables: units("mood=template\nother=second"), ..Database::default() };
-        Snapshot { user: units("Synthetic user"), source: Source::Database(Box::new(database)), ..Snapshot::default() }
+        send_snapshot(units("Synthetic user"), database, None)
+    }
+
+    fn captured_snapshot() -> Snapshot {
+        let mut character = Character::default();
+        character.chat.variables.insert(units("390"), units("{{user}}"));
+        let database = Database { character: Some(character), ..Database::default() };
+        send_snapshot(units("Synthetic user"), database, Some(&CbsHost {
+            screen_width: 390, screen_height: 844, app_version: "2.1.3".into(), language: "ko".into(), browser_language: "{{char}}".into(),
+        }))
     }
 
     #[test]
@@ -264,9 +285,25 @@ mod tests {
     }
 
     #[test]
+    fn captured_dimensions_resolve_nested_output_keys() {
+        let snapshot = captured_snapshot();
+        assert!(admit(&snapshot, &units("{{getvar::{{screenheight}}}}"), &budget()).is_ok());
+        assert!(admit(&snapshot, &units("{{getvar::{{screenwidth}}}}"), &budget()).is_err(), "unsafe viewport key admitted");
+    }
+
+    #[test]
+    fn captured_metadata_preserves_output_guards() {
+        let snapshot = captured_snapshot();
+        assert!(admit_trigger_source(&snapshot, &units("{{metadata::language}}"), &budget()).is_ok(), "captured metadata declined");
+        for source in ["{{metadata::browserlanguage}}", "{{metadata::unknown}}", "{{metadata::language::extra}}"] {
+            assert!(admit(&snapshot, &units(source), &budget()).is_err(), "{source}");
+        }
+    }
+
+    #[test]
     fn refuses_unmatched_configured_host_reads_and_every_generated_choice() {
         let snapshot = snapshot();
-        for source in ["{{screenwidth}}", "{{data}}", "{{getvar::unused}}", "{{{{getvar::key}}}}",
+        for source in ["{{screenwidth}}", "{{metadata::language}}", "{{data}}", "{{getvar::unused}}", "{{{{getvar::key}}}}",
             "{{getvar::$1}}", "{{getvar::{{data}}}}", "{{getvar::{{random::mood::unused}}}}",
             "{{random::[\"safe\",\"\\u007b\\u007bscreenwidth\\u007d\\u007d\"]}}", "{{description}}",
             "{{#func f}}{{screenwidth}}{{/func}}{{call::f}}", "{{u::007b007b}}", "{{#if 0}}{{screenwidth}}{{/if}}"] {

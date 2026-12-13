@@ -477,6 +477,12 @@
         { "role": "char", "data": "Before.<tool_call>call_textsynthetic_lookup</tool_call>\n\nMiddle.<tool_call>stored_imagesynthetic_picture</tool_call>\n\nAfter.", "chatId": "message-b" },
         { "role": "user", "data": "Second question.", "chatId": "message-c" }
       ]
+    },
+    {
+      "id": "ollama-cbs-host",
+      "family": "ollama",
+      "root": { "language": "ko", "useStreaming": false, "ollamaURL": "http://synthetic-ollama.invalid", "ollamaModel": "synthetic-model", "ollamaThinkingMode": "auto" },
+      "preset": { "aiModel": "ollama-hosted", "mainPrompt": "Host {{screenwidth}}x{{screen_height}} {{metadata::version}} {{metadata::major}} {{metadata::language}} {{metadata::browserlocale}} {{metadata::node}} {{metadata::imateapot}} {{metadata::maxcontext}}." }
     }
   ]
 }

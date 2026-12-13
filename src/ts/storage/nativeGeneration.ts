@@ -37,6 +37,13 @@ export interface NativeGenerationReserveRequest {
 }
 
 export interface NativeGenerationHost {
+    cbs?: {
+        screenWidth: number
+        screenHeight: number
+        appVersion: string
+        language: string
+        browserLanguage: string
+    }
     /** The offsets `Date`'s local getters add: each `[start, offset]` holds from its start until the next, in milliseconds, up to `end`. */
     timeZone: { transitions: [number, number][]; end: number }
     /** Whether this start excludes regex, so a script run takes only the character's scripts. */

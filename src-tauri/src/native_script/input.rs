@@ -16,7 +16,7 @@ use crate::native_generation::service::{history_window_row, history_window_selec
 use crate::persistent_store::lww::UnitMutation;
 use crate::persistent_store::script_access::{FrozenAttempt, Resolution, ScriptVariable, Splice, Target};
 use crate::persistent_store::{ConversationWindowQuery, PersistentStore, PersistentStoreState, StoreError, StoreResult};
-use risunest_cbs_experimental::cbs::processor::{text_units, Character as Card, Chat, Database, LocalTime, Processor, Snapshot, Source,
+use risunest_cbs_experimental::cbs::processor::{text_units, Character as Card, Chat, Database, LocalTime, Processor, Snapshot,
     TimeZone};
 use risunest_cbs_experimental::cbs::{units, Units};
 use risunest_ir::clock::{Clock, System};
@@ -60,11 +60,6 @@ pub(crate) const DECLINES: [&str; 7] = [
     "records",
 ];
 
-/// The registrations whose host state the stage does not capture, as the Send route declines them.
-const DECLINED_CBS: [&str; 20] = ["trigger_id", "screenwidth", "screenheight", "lorebook", "userhistory", "charhistory", "messagetime",
-    "messagedate", "messageunixtimearray", "messageidleduration", "idleduration", "axmodel", "previouschatlog", "emotionlist",
-    "assetlist", "chardisplayasset", "history", "moduleenabled", "moduleassetlist", "declare"];
-
 /// The complete-history caps of the Send route's read, above which a conversation stays with TypeScript.
 const MAX_HISTORY_ROWS: usize = 4096;
 const MAX_HISTORY_BYTES: usize = 8 * 1024 * 1024;
@@ -91,6 +86,8 @@ pub(crate) struct InputPlugins {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct InputHost {
     pub time_zone: Zone,
+    #[serde(default)]
+    pub cbs: Option<crate::cbs_records::CbsHost>,
     /// A recovery start keeps regex off, so only the character's scripts run.
     pub regex_excluded: bool,
     pub plugins: InputPlugins,
@@ -329,7 +326,6 @@ fn snapshot(input: &PromptInput, host: &InputHost, budget: &Budget) -> Result<Sn
             Some(parse_json(OLLAMA_CLOUD, budget)?),
         _ => None,
     };
-    let model_captured = model_info.is_some();
     let database = Database {
         character: Some(card),
         persona_prompt,
@@ -344,12 +340,10 @@ fn snapshot(input: &PromptInput, host: &InputHost, budget: &Budget) -> Result<Sn
         jailbreak_toggle: settings.truthy("jailbreakToggle", budget)?,
         max_context,
         model_info,
-        model_metadata_only: true,
         local_time: time_zone(&host.time_zone).map(|zone| LocalTime { zone, ..LocalTime::default() }),
         ..Database::default()
     };
-    let declined = DECLINED_CBS.iter().copied().chain((!model_captured).then_some("metadata")).collect();
-    Ok(Snapshot { user, source: Source::Database(Box::new(database)), declined, ..Snapshot::default() })
+    Ok(crate::cbs_records::send_snapshot(user, database, host.cbs.as_ref()))
 }
 
 /// The modules `getModules()` selects for the conversation.

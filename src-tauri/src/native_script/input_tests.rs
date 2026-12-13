@@ -29,7 +29,7 @@ fn fixture() -> (tempfile::TempDir, PersistentStore) { fixture_with(|_| {}) }
 
 fn host() -> InputHost {
     InputHost { time_zone: Zone { transitions: vec![(-8_640_000_000_000_000, 0)], end: 8_640_000_000_000_000 },
-        regex_excluded: false, plugins: InputPlugins { settled: true, edit_input: 0 } }
+        cbs: None, regex_excluded: false, plugins: InputPlugins { settled: true, edit_input: 0 } }
 }
 
 fn request(store: &PersistentStore, text: &str) -> InputRequest {
@@ -71,7 +71,7 @@ fn reads_the_request_the_webview_sends() {
         ("request", "char-b", "b-chat", 3, "synthetic-library", 1, "preset", "hello {{user}}"));
     assert_eq!(request.history_window.map(|window| window.multiplier), Some(2.0));
     assert_eq!(request.host, InputHost { time_zone: Zone { transitions: vec![(0, 0)], end: 1 }, regex_excluded: false,
-        plugins: InputPlugins { settled: true, edit_input: 0 } });
+        cbs: None, plugins: InputPlugins { settled: true, edit_input: 0 } });
     let request: InputRequest = serde_json::from_value(sent(Value::Null)).unwrap();
     assert!(request.history_window.is_none());
 }
@@ -322,6 +322,28 @@ fn stored_trigger(effects: Value) -> Value { json!({"comment": "", "type": "inpu
 
 fn conversation_key(field: &str) -> String {
     risunest_sync_wire::unit::UnitKey::new(&["conversation", "char-b", "conv-beta", field]).unwrap().as_str().to_owned()
+}
+
+#[test]
+fn input_trigger_and_user_row_read_the_captured_environment() {
+    let (_directory, mut store) = fixture_with(|database| {
+        database["botPresets"][0]["aiModel"] = json!("uncaptured");
+        database["characters"][0]["triggerscript"] = json!([stored_trigger(json!([
+            {"type":"v2SetVar","operator":"=","var":"viewport","valueType":"value","indent":0,
+                "value":"{{screen_width}}x{{screen_height}} {{metadata::majorver}}"}
+        ]))]);
+    });
+    let sample = json!({"screenWidth":360,"screenHeight":640,"appVersion":"21.2.0","language":"ko","browserLanguage":"en-US"});
+    for key in ["modelname", "unknown"] {
+        let mut invalid = request(&store, &format!("{{{{metadata::{key}}}}}"));
+        invalid.host.cbs = Some(serde_json::from_value(sample.clone()).unwrap());
+        assert_eq!(run(&mut store, &invalid).unwrap(), failed("cbs.metadata"));
+        assert_eq!(store.revision().unwrap(), invalid.expected_revision);
+    }
+    let mut said = request(&store, "{{getvar::viewport}} {{metadata::locale}} {{metadata::browserlang}} {{screenheight}}");
+    said.host.cbs = Some(serde_json::from_value(sample).unwrap());
+    assert!(matches!(run(&mut store, &said).unwrap(), InputReply::Committed { .. }));
+    assert_eq!(rows(&store)[3]["data"], "360x640 21 ko en-US 640");
 }
 
 #[test]

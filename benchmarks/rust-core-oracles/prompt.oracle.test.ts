@@ -6,6 +6,7 @@ import { resolve } from 'node:path'
 import { setImmediate as immediate } from 'node:timers/promises'
 import { readOracleCases, settleOracle, writeVariable, type OracleSet } from './oracleFile'
 
+vi.mock('../../src/ts/appVersion', () => ({ appVer: '2026.1.7', appSubVer: '' }))
 const startup = vi.hoisted(() => ({ roots: [] as (() => void)[], ready: false, dispose: [] as (() => void)[] }))
 vi.mock('svelte/internal/client', async (original) => {
     const actual = await original<typeof import('svelte/internal/client')>()
@@ -536,6 +537,9 @@ it('captures prompt preparation from real sendChat for the Rust prompt machine',
 
     // The Ollama IDs do not depend on how many send cases ran before them.
     ids.next = 0
+    vi.stubGlobal('innerWidth', 390)
+    vi.stubGlobal('innerHeight', 844)
+    vi.spyOn(navigator, 'language', 'get').mockReturnValue('fr-FR')
     const ollama: unknown[] = []
     for (const entry of ollamaFixtures.cases) {
         const database = prepared(databaseFor(ollamaFixtures, entry))

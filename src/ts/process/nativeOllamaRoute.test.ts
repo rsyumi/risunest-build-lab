@@ -2376,6 +2376,10 @@ describe('ordinary native Send', () => {
         const { localTimeZone } = await import('./nativeHostCapture')
         const { host } = h.reserveRequests[0]
         expect(host).toEqual({
+            cbs: {
+                screenWidth: window.innerWidth, screenHeight: window.innerHeight,
+                appVersion: h.current.database.appVer, language: h.database.language, browserLanguage: navigator.language,
+            },
             timeZone: localTimeZone(host.timeZone.end - 30 * 86_400_000),
             regexExcluded: false,
             hanuraiContextLimitError,
@@ -4025,6 +4029,7 @@ describe('ordinary native Send', () => {
         if (kind === 'prompt') expect(send.previewFormated).toEqual([{ role: 'user', content: 'Synthetic native prompt' }])
         else expect(JSON.parse(send.previewBody)).toEqual({ url: 'synthetic-native-url', body: { messages: [] } })
         expect(h.previewRequests).toEqual([expect.objectContaining({ characterId, conversationId, kind, intent: { kind: 'continue' } })])
+        expect(h.previewRequests[0].host.cbs).toMatchObject({ screenWidth: window.innerWidth, screenHeight: window.innerHeight })
         expect(await h.lastStoredMessage()).toEqual(previous)
         expect(provider).not.toHaveBeenCalled()
         expectPreviewCommands(h)

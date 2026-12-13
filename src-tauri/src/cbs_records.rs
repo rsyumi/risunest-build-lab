@@ -1,7 +1,7 @@
 //! The stored records `risuChatParser` reads outside its input, read into the CBS host database. The send's CBS stage
 //! and the display render read them alike and set what only they know on the result.
 
-use risunest_cbs_experimental::cbs::processor::{text_units, Character as Card, Chat, Database, TimeZone};
+use risunest_cbs_experimental::cbs::processor::{text_units, Character as Card, Chat, Database, MetadataScope, Platform, Snapshot, Source, TimeZone};
 use risunest_cbs_experimental::cbs::{units, Units};
 use risunest_ir::stage::StageError;
 use risunest_ir::{Budget, Value};
@@ -14,6 +14,45 @@ use std::collections::HashMap;
 pub(crate) struct Records {
     pub(crate) user: Units,
     pub(crate) database: Database,
+}
+
+/// The WebView environment at the beginning of an input, Send or preview.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct CbsHost {
+    pub(crate) screen_width: u32,
+    pub(crate) screen_height: u32,
+    pub(crate) app_version: String,
+    pub(crate) language: String,
+    pub(crate) browser_language: String,
+}
+
+/// Whole history rows include IDs, which can still be placeholders at admission. Other registrations here
+/// need records or host state the Send and input stages do not yet serve.
+const UNPROVEN: [&str; 17] = ["lorebook", "userhistory", "charhistory", "messagetime", "messagedate", "messageunixtimearray",
+    "messageidleduration", "idleduration", "axmodel", "previouschatlog", "emotionlist", "assetlist", "chardisplayasset",
+    "history", "moduleenabled", "moduleassetlist", "declare"];
+
+/// Metadata also depends on the stored model, checked when constructing the snapshot.
+pub(crate) fn send_declines(host: Option<&CbsHost>) -> Vec<&'static str> {
+    let mut declined = vec!["trigger_id"];
+    if host.is_none() { declined.extend(["screenwidth", "screenheight"]); }
+    declined.extend(UNPROVEN);
+    declined
+}
+
+pub(crate) fn send_snapshot(user: Units, mut database: Database, host: Option<&CbsHost>) -> Snapshot {
+    let mut declined = send_declines(host);
+    if let Some(host) = host {
+        database.viewport = (host.screen_width, host.screen_height);
+        database.language = Some(units(&host.language));
+        database.platform = Platform { tauri: true, app_version: units(&host.app_version), browser_language: units(&host.browser_language) };
+        database.metadata_scope = MetadataScope::Send;
+    } else {
+        database.metadata_scope = MetadataScope::ModelOnly;
+    }
+    if host.is_none() && database.model_info.is_none() { declined.push("metadata"); }
+    Snapshot { user, source: Source::Database(Box::new(database)), declined, ..Snapshot::default() }
 }
 
 /// The most local offset changes a capture holds; a zone with more declines what reads it.
