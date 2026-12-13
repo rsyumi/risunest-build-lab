@@ -89,7 +89,9 @@ pub(crate) struct HostCapture {
     hanurai_context_limit_error: Option<String>,
     #[serde(default, deserialize_with = "context_limit_error", skip_serializing_if = "Option::is_none")]
     http_error_prefix: Option<String>,
-    /// The page answers the dialogs a send's triggers reach.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) low_spec: bool,
+    /// The page serves callbacks reached during preparation.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(crate) page_calls: bool,
 }
@@ -193,7 +195,7 @@ impl HostCapture {
     pub(crate) fn new(transitions: Vec<(i64, i64)>, end: i64) -> Self {
         Self { time_zone: Zone { transitions, end }, regex_excluded: false, display_recovery: false, plugins: None,
             local_mini_lm: false, finish_local_embedding_on_stop: false, hanurai_context_limit_error: None, http_error_prefix: None,
-            page_calls: false }
+            page_calls: false, low_spec: false }
     }
 
     #[cfg(test)]
@@ -240,6 +242,7 @@ fn send_model_info(settings: &Settings<'_>, model_value: Option<&Value>, host: O
                 || risunest_providers::catalog::is_horde(id)
                 || risunest_providers::catalog::is_text_template(id)
                 || risunest_providers::catalog::is_direct_novelai(id)
+                || risunest_providers::catalog::is_direct_novellist(id)
                 || risunest_providers::catalog::is_direct_legacy_instruct(id)
                 || risunest_providers::catalog::is_echo(id)
                 || risunest_providers::catalog::is_direct_cohere(id)) => {
@@ -536,6 +539,8 @@ fn buffered_cbs_reads_the_catalog_model_from_the_bound_preset() {
         ("claude-sonnet-4-6", "Claude 4.6 Sonnet", "4.6 Sonnet", 2, 1, 6),
         ("gemini-flash-lite-latest", "Gemini Flash Lite Latest", "Gemini Flash Lite Latest", 5, 2, 10),
         ("novelai_kayra", "Kayra", "Kayra", 9, 8, 5),
+        ("novellist", "SuperTrin", "SuperTrin", 7, 6, 7),
+        ("novellist_damsel", "Damsel", "Damsel", 7, 6, 7),
         ("instructgpt35", "InstructGPT-3.5", "InstructGPT-3.5", 1, 0, 1),
         ("echo_model", "Echo", "Echo", 19, 14, 0),
         ("horde:::worker/Model", "worker/Model", "worker/Model", 16, 10, 0),

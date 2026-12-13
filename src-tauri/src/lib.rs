@@ -381,6 +381,7 @@ fn reset_renderer_sessions<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
         owner.reset();
     }
     native_script::input_host::reset();
+    native_generation::commands::reset_previews();
     let reset = match persistent_reset {
         // The earlier start's reset clears these sessions once its document's operations end.
         Some(RendererReset::Pending) => return,
@@ -938,6 +939,7 @@ pub fn invoke_handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Sen
         native_generation::commands::native_generation_preview,
         native_generation::commands::native_generation_aux_request,
         native_generation::commands::native_generation_aux_cancel,
+        native_generation::commands::native_generation_preview_host_exchange,
         native_log::native_log_file_path,
         native_log::file_page::native_log_file_read,
         native_log::file_export::native_log_file_export,

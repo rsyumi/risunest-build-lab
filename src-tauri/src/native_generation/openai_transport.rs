@@ -5,7 +5,7 @@ use super::{
     tool_records::ToolRecords,
     tools::Pending,
 };
-use risunest_ir::{chat::{copy_value, PromptMessage}, json, provider::{FailureCategory, HttpRequestSpec, LlmFormat, ProviderCall, ToolSpec}, Budget, Error, Text, Value};
+use risunest_ir::{chat::{copy_value, MessageRole, PromptMessage}, json, provider::{FailureCategory, HttpRequestSpec, LlmFormat, ProviderCall, ToolSpec}, Budget, Error, Text, Value};
 use risunest_providers::common::tool_loop::Outcome as LoopOutcome;
 use risunest_providers::openai_compatible::{
     owner::{read_buffered, BufferedReply},
@@ -384,7 +384,7 @@ pub(super) async fn generate_with_tools(messages: Vec<PromptMessage>, config: &O
         Ok(Received::Text(text)) => Ok(text),
         Ok(Received::Lines(texts)) => {
             let mut delivery = Delivery::new(context, sink);
-            let result = delivery.publish_multiline(texts, limits).await;
+            let result = delivery.publish_multiline(MessageRole::Char, texts, limits).await;
             return delivery.settle(result);
         }
         Err(failure) => Err(failure),

@@ -454,8 +454,8 @@ async fn direct_chat_multiple_choices_send_n_and_keep_every_buffered_choice() {
         let body: Json = serde_json::from_slice(&requests[0].body).unwrap();
         assert_eq!(body.get("n").cloned(), (!continuing).then(|| json!(2)), "{streaming} {continuing}");
         let terminal = sink.0.last().unwrap();
-        assert_eq!(terminal.multiline, !streaming && !continuing);
-        if terminal.multiline {
+        assert_eq!(terminal.multiline_role, (!streaming && !continuing).then_some(MessageRole::Char));
+        if terminal.multiline_role.is_some() {
             let lines: Vec<_> = terminal.value.array().unwrap().iter().map(text_value).collect();
             assert_eq!(lines, [Some("First [redacted] choice."), Some("Second choice.")]);
         } else {

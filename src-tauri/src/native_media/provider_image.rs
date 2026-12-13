@@ -94,6 +94,13 @@ pub(crate) async fn native_media_provider_image(
     }.await)
 }
 
+#[cfg(test)]
+pub(crate) fn provider_image_for_test<R: Runtime>(
+    app: &AppHandle<R>, key: &str,
+) -> Result<ProviderImage, String> {
+    provider_image(app, key, Settings { quality: 85, still_frame: true }, None, None)
+}
+
 fn provider_image<R: Runtime>(
     app: &AppHandle<R>,
     key: &str,
@@ -148,7 +155,10 @@ pub(super) fn prepare(
     // A panic anywhere while the processing slot is held answers like an image this
     // cannot convert, and leaves the slot whole for the next encoder.
     let held = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        answer_held(alias, hash, size, read, settings, reuse)
+        let ObjectPart::Bytes(bytes) = read(hash, size).map_err(|error| error.to_string())? else {
+            return Ok(Held::Answer(ProviderImage::Unsupported { reason: "missing" }));
+        };
+        Ok(answer_held(alias, hash, size, &bytes, settings, reuse))
     }));
     let converted = match held {
         Ok(Ok(Held::Converted(converted))) => converted,
@@ -166,42 +176,39 @@ pub(super) fn prepare(
 }
 
 /// What the work done under the processing slot leaves to deliver.
-enum Held {
+pub(super) enum Held {
     Answer(ProviderImage),
     Converted(Converted),
 }
 
-/// Reads the stored object, decides, and converts it, releasing the object before it returns.
-fn answer_held(
+/// Decide and convert while the caller holds the processing slot and source bytes.
+pub(super) fn answer_held(
     alias: &AssetAlias,
     hash: &str,
     size: u64,
-    read: impl FnOnce(&str, u64) -> std::io::Result<ObjectPart>,
+    bytes: &[u8],
     settings: Settings,
     reuse: Option<&str>,
-) -> Result<Held, String> {
-    let ObjectPart::Bytes(bytes) = read(hash, size).map_err(|error| error.to_string())? else {
-        return Ok(Held::Answer(ProviderImage::Unsupported { reason: "missing" }));
-    };
+) -> Held {
     let request = Request {
         mime: &alias.mime,
         width: alias.width,
         height: alias.height,
-        bytes: &bytes,
+        bytes,
         still_frame: settings.still_frame,
     };
     let conversion = match decide(&request) {
-        Decision::Stored => return Ok(Held::Answer(ProviderImage::Stored { size })),
-        Decision::Unsupported(reason) => return Ok(Held::Answer(ProviderImage::Unsupported { reason })),
+        Decision::Stored => return Held::Answer(ProviderImage::Stored { size }),
+        Decision::Unsupported(reason) => return Held::Answer(ProviderImage::Unsupported { reason }),
         Decision::Convert(conversion) => conversion,
     };
     if reuse == Some(hash) {
-        return Ok(Held::Answer(ProviderImage::Reused { size, content_hash: hash.to_owned() }));
+        return Held::Answer(ProviderImage::Reused { size, content_hash: hash.to_owned() });
     }
-    Ok(match convert(&bytes, &conversion, settings.quality) {
+    match convert(bytes, &conversion, settings.quality) {
         Ok(converted) => Held::Converted(converted),
         Err(reason) => Held::Answer(ProviderImage::Unsupported { reason }),
-    })
+    }
 }
 
 /// What the page knows about a stored image when it asks.
@@ -837,6 +844,7 @@ pub(crate) fn letterbox_png(ipc: &NativeMediaIpcState, bytes: &[u8], side: u32) 
 }
 
 /// The output of a conversion: a WebP the page reports at `width` x `height`.
+#[derive(Clone)]
 pub(super) struct Converted {
     pub(super) data: Vec<u8>,
     pub(super) width: u32,

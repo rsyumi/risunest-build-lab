@@ -606,7 +606,8 @@ fn finish_completion(store: &mut PersistentStore, session: PreparingSession, pay
     } else { None };
     let stoppable_memory_failure = matches!(&attempt.result, Err(PreparationError::Memory(_)))
         && (attempt.stoppable_embedding_failure || super::memory::hypa_v2_active(snapshot) || super::memory::hypa_v3_active(snapshot, &snapshot.root))
-        // A plugin call that Stop ended settles as that Stop.
+        // Page calls or media reads that Stop ended settle as that Stop.
+        || matches!(&attempt.result, Err(PreparationError::Invalid(name)) if name == "inlay-stopped")
         || matches!(&attempt.result, Err(PreparationError::Plugin { cause, .. }) if cause == super::preparation_owner::PLUGIN_STOPPED);
     let error = match (&attempt.result, outer_failed, &captured) {
         (Err(error), _, _) => Some(error.clone()),
@@ -634,6 +635,7 @@ fn finish_completion(store: &mut PersistentStore, session: PreparingSession, pay
         let error = match (&status.preparation_error, &error) {
             (Some(PreparationError::MemoryFailed), PreparationError::Memory(_))
                 | (Some(PreparationError::PluginFailed(_)), PreparationError::Plugin { .. }) => error,
+            (Some(PreparationError::Invalid(field)), PreparationError::Inlay(_)) if field == "inlay-read" => error,
             (Some(stored), _) => stored.clone(),
             _ => error,
         };

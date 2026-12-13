@@ -6,6 +6,7 @@ use crate::native_generation::operation::{GenerationLease, ProjectionIdentity, O
 use crate::native_generation::inputs::{LocalEmbedding, OllamaIntent, PreparationError, PreparationSnapshot, PreparedHypaV3Window, SendMode};
 use crate::native_generation::preparation_effects::{PreparedVariablePlan, RecordUnit};
 use crate::native_generation::{cbs::HostCapture, prepare::{admit_ollama, next_statics}, send_mode, service::GenerationError};
+use risunest_ir::chat::MessageRole;
 use risunest_sync_wire::unit::UnitKey;
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
 use serde::{Deserialize, Serialize};
@@ -557,14 +558,14 @@ pub(crate) struct OutputReceipt {
 }
 
 pub(crate) enum CheckpointRows {
-    Reply(Vec<String>),
+    Reply { role: MessageRole, variants: Vec<String> },
     EmptyChoices,
 }
 
 impl CheckpointRows {
     pub(crate) fn hash(&self, text: &str) -> String {
         match self {
-            Self::Reply(_) => risunest_sync_wire::hash(text.as_bytes()),
+            Self::Reply { .. } => risunest_sync_wire::hash(text.as_bytes()),
             Self::EmptyChoices => empty_choices_hash(),
         }
     }
@@ -3060,14 +3061,14 @@ impl PersistentStore {
 
     #[cfg(test)]
     pub(crate) fn generation_output_commit(&mut self, owner: &Owner, checkpoint: &Checkpoint, effects: &PreparedVariablePlan, info: &OutputInfo) -> StoreResult<Status> {
-        self.generation_output_commit_with_variants(owner, checkpoint, effects, info, CheckpointRows::Reply(Vec::new()))
+        self.generation_output_commit_with_variants(owner, checkpoint, effects, info, CheckpointRows::Reply { role: MessageRole::Char, variants: Vec::new() })
     }
 
     /// The buffered output, with the texts of its response variants when a `multiline` result gave two or more.
     pub(crate) fn generation_output_commit_with_variants(&mut self, owner: &Owner, checkpoint: &Checkpoint, effects: &PreparedVariablePlan,
         info: &OutputInfo, rows: CheckpointRows) -> StoreResult<Status> {
         if checkpoint.sequence != 1 { return Err(invalid("checkpoint-sequence")); }
-        if let CheckpointRows::Reply(variants) = &rows {
+        if let CheckpointRows::Reply { variants, .. } = &rows {
             if variants.len() == 1 || variants.iter().any(|text| text.len() > MAX_OUTPUT_BYTES) { return Err(invalid("checkpoint-limit")); }
         }
         let gate = segment_gate(&owner.ticket)?;
@@ -3085,7 +3086,7 @@ impl PersistentStore {
 
     fn generation_write_checkpoint_held(&mut self, owner: &Owner, previous: Record, checkpoint: &Checkpoint,
         effects: Option<&PreparedVariablePlan>, info: Option<&OutputInfo>, closing: bool) -> StoreResult<Status> {
-        self.generation_write_checkpoint_with_variants(owner, previous, checkpoint, effects, info, closing, CheckpointRows::Reply(Vec::new()))
+        self.generation_write_checkpoint_with_variants(owner, previous, checkpoint, effects, info, closing, CheckpointRows::Reply { role: MessageRole::Char, variants: Vec::new() })
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -3096,9 +3097,9 @@ impl PersistentStore {
         let mut previous = self.generation_resolve_attempt(&owner.ticket, &previous)?;
         if !preparation_ready(&previous) { return Err(invalid("preparation-pending")); }
         let output_hash = output.hash(&checkpoint.text);
-        let (empty_choices, variants) = match &output {
-            CheckpointRows::EmptyChoices => (true, &[][..]),
-            CheckpointRows::Reply(variants) => (false, variants.as_slice()),
+        let (empty_choices, role, variants) = match &output {
+            CheckpointRows::EmptyChoices => (true, MessageRole::Char, &[][..]),
+            CheckpointRows::Reply { role, variants } => (false, *role, variants.as_slice()),
         };
         if empty_choices && (!checkpoint.text.is_empty() || continues(&previous) || previous.execution.is_none()
             || !previous.preparation.as_ref().is_some_and(|preparation| !preparation.streaming)) {
@@ -3150,7 +3151,8 @@ impl PersistentStore {
                 row
             } else { json!({}) };
             if !empty_choices && previous.checkpoint == 0 {
-                let Value::Object(fields) = json!({ "role": "char", "data": checkpoint.text, "chatId": previous.message_id,
+                let role = if continuing { MessageRole::Char } else { role };
+                let Value::Object(fields) = json!({ "role": role, "data": checkpoint.text, "chatId": previous.message_id,
                     "saying": previous.target.character_id, "time": previous.message_time }) else { unreachable!() };
                 message.as_object_mut().expect("output row is an object").extend(fields);
                 if let Some(info) = info {

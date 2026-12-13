@@ -475,9 +475,12 @@ export async function runNativeOllamaPreview(options: NativeOllamaPreviewOptions
             const libraryIdentity = await store.readLibraryIdentity()
             const binding = await store.lwwBindingState()
             await initializeHost()
+            const { serveNativePreview } = await import('./nativePluginHost')
             runtime.assertNativeGenerationPreparationCurrent(token)
             if (!options.isPreparationTargetCurrent()) throw new PersistentMutationFencedError()
-            return nativeGenerationPreview({
+            const operation = crypto.randomUUID()
+            return serveNativePreview(operation, nativeGenerationPreview({
+                operation,
                 ...target, expectedRevision: token.revision, libraryIdentity,
                 bindingAuthority: binding.targetAuthority, effectivePresetId: options.effectivePresetId,
                 intent: options.intent, kind: options.kind,
@@ -485,8 +488,9 @@ export async function runNativeOllamaPreview(options: NativeOllamaPreviewOptions
                     ...captureNativeHost(),
                     displayRecovery: isDisplayRecoveryMarked(target) || undefined,
                     hanuraiContextLimitError: language.errors.toomuchtoken,
+                    pageCalls: true,
                 },
-            })
+            }))
         })
     } catch (error) {
         if (error && typeof error === 'object' && 'code' in error && error.code === 'validation' && 'message' in error

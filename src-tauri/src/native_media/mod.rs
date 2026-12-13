@@ -31,7 +31,11 @@ mod canvas;
 mod animation_policy;
 mod thumbnail;
 pub(crate) mod provider_image;
+#[cfg(test)]
+pub(crate) use provider_image::provider_image_for_test;
 pub(crate) mod copy_rendition;
+mod send_image;
+pub(crate) use send_image::{read_for_send, SendImageSettings, SendMedia};
 
 const MAX_BODY_BYTES: u64 = 1024 * 1024;
 const EXPOSED_HEADERS: &str = "Accept-Ranges, Content-Length, Content-Range, Content-Type, ETag";

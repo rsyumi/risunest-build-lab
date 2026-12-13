@@ -119,3 +119,48 @@ fn buffered_replies_match_the_typescript_outcomes() {
     assert_eq!(ids_of(parse(CASES[1], &b).need("cases").list(), "declines"), ["error-number-declines", "data-missing-throws", "json-null-throws"]);
     assert_eq!(replay(1, true), (24, 3, 21, 0));
 }
+
+#[test]
+fn stored_settings_build_the_typescript_requests() {
+    use super::project::{project, FIELDS};
+    use crate::catalog::Source;
+    use crate::common::reformat::reformat;
+    use crate::common::replay_kit::{message, Db};
+    use risunest_ir::Value;
+
+    struct Stored(Vec<(&'static str, Value)>);
+    impl Source for Stored {
+        fn get(&self, name: &str) -> Option<&Value> { self.0.iter().find(|(key, _)| *key == name).map(|(_, value)| value) }
+        fn default(&self, _: &str) -> Option<&Value> { None }
+    }
+
+    let b = budget();
+    let fixture = parse(CASES[0], &b);
+    let expected = parse(EXPECTED[0], &b);
+    let mut sent = 0;
+    for (entry, record) in fixture.need("cases").list().iter().zip(expected.need("cases").list()) {
+        let id = entry.need("id").string();
+        let model = entry.need("model").string();
+        if !matches!(model.as_str(), "novellist" | "novellist_damsel")
+            || ["maxTokens", "continue", "biasString"].iter().any(|key| entry.has(key)) { continue; }
+        let db = Db::new(&fixture, entry);
+        let mut fields: Vec<_> = FIELDS.iter().filter(|name| **name != "aiModel")
+            .filter_map(|&name| db.get(name).map(|value| (name, to_value(value, &b)))).collect();
+        fields.push(("aiModel", to_value(entry.need("model"), &b)));
+        let projected = project(&Stored(fields), &b).unwrap();
+        assert_eq!(s(&projected.label), model, "{id}");
+        let result = record.need("result");
+        let names = result.need("names");
+        let (char_name, user_name) = (names.need("char").text(&b), names.need("user").text(&b));
+        let messages = entry.need("messages").list().iter().map(|item| message(item, &b)).collect();
+        let messages = reformat(messages, &projected.descriptor.flags, &projected.system_replacement(), &b).unwrap();
+        let call = ProviderCall {
+            model: projected.model_copy(&b).unwrap(), messages, sampling: Vec::new(), bias: Vec::new(),
+            tools: Vec::new(), schema: None, stream: false, mode: t("model", &b),
+        };
+        let built = build_request(&call, &projected.inputs(&char_name, &user_name), &b).unwrap();
+        assert_request(&id, &built.spec, &result.need("requests").list()[0]);
+        sent += 1;
+    }
+    assert_eq!(sent, 19);
+}

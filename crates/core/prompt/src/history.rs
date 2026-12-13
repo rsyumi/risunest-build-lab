@@ -142,15 +142,6 @@ fn asset<'a>(name: &[u16], assets: &'a [Value]) -> Option<&'a [Value]> {
         Some(Value::Text(key)) if key.units().eq(name.iter().copied())))
 }
 
-/// The app checks stored rows before taking ownership of the send.
-pub fn admit_message(data: &[u16], is_character: bool, assets: &[Value]) -> Result<(), StageError> {
-    if inlays(data).iter().any(|(_, _, data)| !is_character || *data) { return Err(unsupported("inlay")); }
-    for (_, _, name) in asset_prompts(data) {
-        if asset(&name, assets).is_some() || js::equals(&name, "icon") { return Err(unsupported("assetPrompt")); }
-    }
-    Ok(())
-}
-
 async fn read(ctx: &mut Ctx, request: InlayRead) -> Result<InlayAnswer, StageError> {
     match ctx.host(HostRequest::Inlay(request))?.await {
         HostReply::Failed { message } | HostReply::Inlay(InlayAnswer::Failed { message }) =>

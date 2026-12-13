@@ -1710,6 +1710,167 @@ async fn a_reachable_dialog_reserves_only_with_a_page_that_answers_it() {
     }
 }
 
+fn store_send_image(harness: &Harness, mime: &str) {
+    let root = with_store(harness.state(), |store| Ok(store.repository_root().to_path_buf())).unwrap();
+    harness.app.manage(crate::app_paths::AppPaths::isolated(root).unwrap());
+    harness.app.manage(crate::native_media::ipc::NativeMediaIpcState::default());
+    with_store_mut(harness.state(), |store| {
+        let hash = crate::external_storage::lww_tests::small_asset(store, "assets/photo.png", &[1, 2, 3]);
+        store.commit_asset_alias(&crate::persistent_store::AssetAlias {
+            key: "photo".into(), object_hash: Some(hash), kind: "inlay".into(), size: 3,
+            mime: mime.into(), name: "photo".into(), ext: "png".into(),
+            inlay_type: Some("image".into()), width: Some(3), height: Some(2), metadata: json!({}),
+        }, store.revision()?)?;
+        Ok(())
+    }).unwrap();
+}
+
+fn inlay_route(origin: &str, message: &str, mime: &str) -> Harness {
+    let seed = fixture();
+    let mut root = seed["root"].clone();
+    root["openAIKey"] = json!("synthetic-inlay-key");
+    let mut preset = seed["preset"].clone();
+    preset["aiModel"] = json!("gpt4o");
+    let mut conversation = seed["conversation"].clone();
+    conversation["message"] = json!([{"chatId":"ask","role":"user","data":message}]);
+    let mut character = seed["character"].clone();
+    character["chats"] = json!([conversation]);
+    character["additionalAssets"] = json!([["local","assets/photo.png","png"],["legacy","legacy.png","png"]]);
+    let harness = setup_database(root, preset, character);
+    assert!(harness.app.manage(commands::OpenAiTestUrl(format!("{origin}/v1/chat/completions"))));
+    store_send_image(&harness, mime);
+    harness
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn send_inlay_image_reaches_both_previews_and_the_provider_body() {
+    let server = serve("200 OK", r#"{"choices":[{"message":{"role":"assistant","content":"Seen."}}]}"#, false).await;
+    let harness = inlay_route(&server.origin, "Look {{inlay::photo}} {{asset_prompt::local}} {{inlay::missing}}", "image/PNG");
+    let revision = harness.revision();
+    for kind in ["prompt", "body"] {
+        let mut request = harness.reserve_request();
+        request["kind"] = json!(kind);
+        request["host"] = page_host(true);
+        request["operation"] = json!(uuid::Uuid::new_v4().to_string());
+        let preview = commands::preview(harness.handle(), serde_json::from_value(request).unwrap()).await.unwrap();
+        let value = serde_json::to_value(preview).unwrap();
+        let rendered = value[kind].to_string();
+        assert_eq!(rendered.matches("data:image/png;base64,AQID").count(), 2, "{kind}: {value}");
+        assert!(!rendered.contains("{{inlay"));
+        assert_eq!(harness.revision(), revision);
+    }
+    assert_eq!(server.requests(), 0);
+    let reservation = harness.reservation_with_host(page_host(true)).await;
+    let Reservation::Ticket { ticket, page_calls: true, .. } = reservation else { panic!("{reservation:?}") };
+    bounded(harness.execute(&ticket)).await;
+    let status = harness.settled(&ticket).await;
+    assert_eq!(status.phase, Phase::Completed, "{:?}", status.failure);
+    assert_eq!(server.requests(), 1);
+    let body = serde_json::from_slice::<Value>(&server.bodies()[0]).unwrap();
+    let urls = body["messages"].as_array().unwrap().iter().flat_map(|message| message["content"].as_array().into_iter().flatten())
+        .filter_map(|part| part["image_url"]["url"].as_str()).collect::<Vec<_>>();
+    assert_eq!(urls, ["data:image/png;base64,AQID"; 2], "{body}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn send_inlay_preview_serves_canvas_and_legacy_asset_without_a_ticket() {
+    use super::host_port::HostExchange;
+    use crate::native_script::input_host;
+    let harness = inlay_route("http://127.0.0.1:9", "Look {{inlay::photo}} {{asset_prompt::legacy}}", "image/gif");
+    let revision = harness.revision();
+    for stored in [false, true] {
+        let operation = uuid::Uuid::new_v4().to_string();
+        let consumer = uuid::Uuid::new_v4().to_string();
+        let mut request = harness.reserve_request();
+        request["kind"] = json!("prompt");
+        request["host"] = page_host(true);
+        request["operation"] = json!(operation);
+        let task = tokio::spawn(commands::preview(harness.handle(), serde_json::from_value(request).unwrap()));
+        let exchange = |holding, answer| input_host::exchange(commands::previews(), &operation, &consumer, true,
+            holding, answer, Some(25_000), None);
+        let mut next = exchange(None, None).await.unwrap();
+        for (expected, value) in [
+            (json!({"kind":"inlayImage","key":"photo"}), if stored { json!("stored") } else {
+                json!({"data":"data:image/webp;base64,BAUG","width":4,"height":7}) }),
+            (json!({"kind":"assetImage","path":"legacy.png"}), json!("data:image/png;base64,BwgJ")),
+        ] {
+            let HostExchange::Call { id, .. } = next else { panic!("expected {expected}, got {next:?}"); };
+            assert_eq!(serde_json::to_value(&next).unwrap()["call"], expected);
+            let part = json!({"id":id,"index":0,"last":true,"text":json!({"ok":true,"value":value}).to_string()});
+            next = exchange(Some(id), Some(serde_json::from_value(part).unwrap())).await.unwrap();
+        }
+        assert!(matches!(next, HostExchange::Closed));
+        let result = serde_json::to_value(bounded(task).await.unwrap().unwrap()).unwrap();
+        let text = result["prompt"].to_string();
+        assert!(text.contains(if stored { "data:image/gif;base64,AQID" } else { "data:image/webp;base64,BAUG" }), "{result}");
+        assert!(text.contains("data:image/png;base64,BwgJ"));
+        assert_eq!(harness.revision(), revision);
+        assert!(harness.active().await.is_empty());
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn send_inlay_generated_during_start_is_captioned_once_and_cancellable() {
+    use super::host_port::HostExchange;
+    for mode in ["success", "failure", "cancel", "stop"] {
+        let server = serve("200 OK", &reply(json!("A lake.")), false).await;
+        let mut character = start_trigger(json!([
+            {"type":"v2ImgGen","value":"sky","valueType":"value","negValue":"clouds","negValueType":"value","outputVar":"pic","indent":0},
+            {"type":"v2ModifyChat","index":"0","indexType":"value","value":"pic","valueType":"var","indent":0}
+        ]));
+        character["lowLevelAccess"] = json!(true);
+        let harness = setup_character(&server.origin, json!({}), Some(json!([{"role":"user","chatId":"ask","data":"Before."}])), character);
+        let reservation = harness.reservation_with_host(page_host(true)).await;
+        let Reservation::Ticket { ticket, page_calls: true, .. } = reservation else { panic!("{reservation:?}") };
+        let consumer = uuid::Uuid::new_v4().to_string();
+        let exchange = |holding, answer| commands::host_exchange(harness.handle(), ticket.clone(), consumer.clone(), true, holding, answer, Some(25_000));
+        let task = spawn_execute(&harness, &ticket);
+        let mut next = exchange(None, None).await.unwrap();
+        for kind in ["image", "inlayCaption"] {
+            let HostExchange::Call { id, .. } = next else { panic!("expected {kind}, got {next:?}"); };
+            let call = &serde_json::to_value(&next).unwrap()["call"];
+            assert_eq!(call["kind"], kind);
+            let answer = if kind == "image" {
+                // The generation command publishes its alias after the owner has taken its preparation snapshot.
+                store_send_image(&harness, "image/png");
+                json!({"ok":true,"value":"{{inlay::photo}}"})
+            } else {
+                assert_eq!(call["key"], "photo");
+                // The page re-enters the native provider image command before captioning.
+                let app = harness.handle();
+                let converted = bounded(tokio::task::spawn_blocking(move || {
+                    crate::native_media::provider_image_for_test(&app, "photo")
+                })).await.unwrap().unwrap();
+                assert!(matches!(converted, crate::native_media::provider_image::ProviderImage::Stored { .. }));
+                if matches!(mode, "cancel" | "stop") {
+                    let reason = if mode == "stop" { CancelReason::User } else { CancelReason::Edit };
+                    commands::cancel(harness.handle(), ticket.clone(), reason).await.unwrap();
+                    break;
+                }
+                if mode == "failure" { json!({"ok":false,"message":"caption failed"}) } else { json!({"ok":true,"value":"blue sky"}) }
+            };
+            let part = json!({"id":id,"index":0,"last":true,"text":answer.to_string()});
+            next = exchange(Some(id), Some(serde_json::from_value(part).unwrap())).await.unwrap();
+        }
+        bounded(task).await.unwrap();
+        let status = harness.settled(&ticket).await;
+        match mode {
+            "success" => {
+                assert_eq!(status.phase, Phase::Completed, "{:?}", status.failure);
+                assert_eq!(server.requests(), 1);
+                assert!(String::from_utf8_lossy(&server.bodies()[0]).contains("[blue sky]"));
+                assert_eq!(harness.messages()[0]["data"], "{{inlay::photo}}");
+            }
+            "failure" => {
+                assert_eq!(status.phase, Phase::Failed);
+                assert_eq!(status.failure.and_then(|failure| failure.sdk_message).as_deref(), Some("caption failed"));
+                assert_eq!(server.requests(), 0);
+            }
+            _ => assert_eq!((status.phase, server.requests()), (Phase::Cancelled, 0)),
+        }
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn script_image_calls_cross_the_page_port_and_store_the_oracle_answers() {
     use super::host_port::HostExchange;

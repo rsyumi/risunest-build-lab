@@ -510,6 +510,23 @@ async fn drive(mut work: Work, mut resources: Resources) -> Completion {
                     return Completion::failed(error.into(), FailureState::Core(core), resources);
                 }
                 match request {
+                    HostRequest::Inlay(request) if context.is_some() => {
+                        let (snapshot, _) = context.as_ref().unwrap();
+                        let reader = resources.host.as_ref().and_then(|host| host.inlays.as_ref());
+                        match super::inlay_read::answer(request, snapshot, core.image_input, reader, resources.plugin_port.as_deref(),
+                            &resources.operation, resources.stop.as_ref(), resources.page_lost.as_deref()).await {
+                            Ok(reply) => {
+                                if matches!(reply, HostReply::Cancelled) { core.inlay_stopped(); }
+                                work = Work::Resume { core, reply };
+                            }
+                            // Resume the suspended machine so it returns the start trigger's already produced writes.
+                            Err(OwnerError::Stage(StageError::Limit(label))) => {
+                                core.inlay_limit(label);
+                                work = Work::Resume { core, reply: HostReply::Cancelled };
+                            }
+                            Err(error) => return Completion::failed(error, FailureState::Core(core), resources),
+                        }
+                    }
                     HostRequest::Embed(request) if core.waiting_on_local_embedding() && context.is_some() => {
                         // Hanurai, HypaV2 and a trigger search finish their reached inference after a user Stop, while
                         // HypaV3 can interrupt this dependency. A trigger search's call asks a page that stops on Stop to

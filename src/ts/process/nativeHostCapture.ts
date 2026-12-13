@@ -1,4 +1,5 @@
 import { capturePluginParticipation } from '../plugins/plugins.svelte'
+import { getRuntimePerformanceProfile } from '../runtimePerformanceProfile'
 import { getStartupExclusions } from '../storage/deviceSettings'
 import type { NativeGenerationHost } from '../storage/nativeGeneration'
 import { isStartupExcluded } from '../storage/recoveryMode.svelte'
@@ -46,5 +47,6 @@ export function captureNativeHost(now = Date.now()): NativeGenerationHost {
         timeZone: localTimeZone(now),
         regexExcluded: isStartupExcluded('regex', getStartupExclusions()),
         plugins: capturePluginParticipation(),
+        ...(getRuntimePerformanceProfile() === 'low-spec' && { lowSpec: true }),
     }
 }

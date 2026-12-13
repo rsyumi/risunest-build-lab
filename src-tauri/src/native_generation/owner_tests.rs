@@ -5228,6 +5228,57 @@ fn effects_for_stop(case: &mut Value) {
 }
 
 #[tokio::test]
+async fn send_inlay_preview_close_interrupts_the_pending_hydration() {
+    use super::{host_port::HostPort, preview::{self, Outcome, PreviewKind}};
+    use std::{sync::atomic::{AtomicBool, Ordering}, time::{Duration, Instant}};
+    let messages = json!([{"role":"user","chatId":"ask","data":"Look {{inlay::photo}}"}]);
+    let mut harness = setup("http://127.0.0.1:9", json!({}), Some(messages));
+    let snapshot = harness.store.generation_preview_snapshot(&harness.intent).unwrap();
+    let port = Arc::new(HostPort::default());
+    let started = Arc::new(Notify::new());
+    let cancelled = Arc::new(AtomicBool::new(false));
+    harness.host.inlays = Some({
+        let (started, cancelled) = (started.clone(), cancelled.clone());
+        Arc::new(move |_, _, _, _, cancel| {
+            started.notify_one();
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while !cancel.load(Ordering::Acquire) && Instant::now() < deadline { std::thread::yield_now(); }
+            cancelled.store(cancel.load(Ordering::Acquire), Ordering::Release);
+            Err("cancelled".into())
+        })
+    });
+    let preparing = preview::prepare(snapshot, PreviewKind::Prompt, &harness.host, Some(port.clone()));
+    let lose_page = async { started.notified().await; port.close(); };
+    let (outcome, ()) = tokio::time::timeout(Duration::from_secs(10), async { tokio::join!(preparing, lose_page) }).await.unwrap();
+    assert!(matches!(outcome, Outcome::Preparation(_)));
+    assert!(cancelled.load(Ordering::Acquire));
+}
+
+#[tokio::test]
+async fn send_inlay_limit_keeps_the_start_trigger_prefix_and_fails_before_dispatch() {
+    use tauri::Manager;
+    let server = serve(Vec::new()).await;
+    let mut database = owned_prefix_database(&server.origin, "set");
+    database["characters"][0]["chats"][0]["message"][2]["data"] = json!("Listen {{inlay::sound}}");
+    let mut harness = setup_database(database);
+    let hash = crate::external_storage::lww_tests::small_asset(&mut harness.store, "assets/voice.wav", b"voice");
+    harness.store.commit_asset_alias(&crate::persistent_store::AssetAlias {
+        key: "sound".into(), object_hash: Some(hash), kind: "inlay".into(), size: 5,
+        mime: "audio/wav".into(), name: "voice".into(), ext: "wav".into(),
+        inlay_type: Some("audio".into()), width: None, height: None, metadata: json!({}),
+    }, harness.store.revision().unwrap()).unwrap();
+    let app = crate::test_app::mock_app();
+    app.manage(crate::persistent_store::PersistentStoreState::with_test_store(harness.store.open_native_job_store().unwrap()));
+    harness.host.inlays = Some(super::inlay_read::reader(app.handle().clone(), 4));
+    let ticket = harness.reserve();
+    let ReadyPreparation::Failed { error, status } = harness.prepare(&ticket).await.unwrap() else { panic!("expected limit") };
+    assert_eq!(error, PreparationError::Invalid("limit:request-size-limit".into()));
+    assert_eq!((status.phase, status.preparation_error), (Phase::Failed, Some(error)));
+    assert_eq!(harness.conversation()["scriptstate"]["$ownedPrefix"], "kept");
+    assert!(server.requests().is_empty());
+}
+
+#[tokio::test]
 async fn async_preparing_real_prefix_is_durable_before_promotion_and_keeps_original_failures() {
     for mode in ["set", "delete", "context", "tokenizer", "stopped", "settings"] {
         let server = serve(Vec::new()).await;

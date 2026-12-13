@@ -28,7 +28,7 @@ const RETAINED: usize = 32;
 const PLUGIN_LOST: &str = "Plugin sandbox terminated";
 
 struct Operation {
-    port: HostPort,
+    port: Arc<HostPort>,
     cancel: Cancellation,
     /// The document that serves the call: the first to exchange.
     consumer: Mutex<Option<Uuid>>,
@@ -36,12 +36,12 @@ struct Operation {
 }
 
 #[derive(Default)]
-pub(super) struct Operations { entries: HashMap<String, Arc<Operation>>, order: VecDeque<String> }
+pub(crate) struct Operations { entries: HashMap<String, Arc<Operation>>, order: VecDeque<String> }
 
 impl Operations {
     fn find(&mut self, id: &str) -> Arc<Operation> {
         if let Some(operation) = self.entries.get(id) { return Arc::clone(operation); }
-        let operation = Arc::new(Operation { port: HostPort::default(), cancel: Cancellation::new(), consumer: Mutex::new(None),
+        let operation = Arc::new(Operation { port: Arc::default(), cancel: Cancellation::new(), consumer: Mutex::new(None),
             started: AtomicBool::new(false) });
         self.entries.insert(id.to_owned(), Arc::clone(&operation));
         self.order.push_back(id.to_owned());
@@ -53,7 +53,7 @@ impl Operations {
     }
 
     /// Closes every port: their calls end lost.
-    fn reset(&mut self) {
+    pub(crate) fn reset(&mut self) {
         for (_, operation) in self.entries.drain() { operation.port.close(); }
         self.order.clear();
     }
@@ -70,7 +70,11 @@ fn shared() -> &'static Mutex<Operations> {
 pub(crate) fn reset() { lock(shared()).reset(); }
 
 // Closes the port when the call ends, so a later exchange of its document finds it closed.
-struct Finish(Arc<Operation>);
+pub(crate) struct Finish(Arc<Operation>);
+
+impl Finish {
+    pub(crate) fn port(&self) -> Arc<HostPort> { self.0.port.clone() }
+}
 impl Drop for Finish { fn drop(&mut self) { self.0.port.close(); } }
 
 fn lossy(text: &Text) -> String { String::from_utf16_lossy(&text.units().collect::<Vec<_>>()) }
@@ -97,12 +101,17 @@ pub(crate) async fn chain(port: &HostPort, cancel: &Cancellation, text: String) 
     }
 }
 
+pub(crate) fn begin(operations: &Mutex<Operations>, id: &str) -> StoreResult<Finish> {
+    let operation = lock(operations).find(id);
+    if operation.started.swap(true, Ordering::AcqRel) { return Err(error("request-id-integrity")); }
+    Ok(Finish(operation))
+}
+
 /// The `handlers` call over `operations`: `admit` checks the current target, then the handlers run once.
 pub(super) async fn handlers<A: Future<Output = StoreResult<InputReply>>>(operations: &Mutex<Operations>, id: &str, admit: impl FnOnce() -> A)
     -> StoreResult<InputReply> {
-    let operation = lock(operations).find(id);
-    if operation.started.swap(true, Ordering::AcqRel) { return Err(error("request-id-integrity")); }
-    let _finish = Finish(Arc::clone(&operation));
+    let finish = begin(operations, id)?;
+    let operation = &finish.0;
     let text = match admit().await? {
         InputReply::Chained { text } => text,
         reply => return Ok(reply),
@@ -136,7 +145,7 @@ pub(crate) enum HostEnd {
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(super) async fn exchange(operations: &Mutex<Operations>, operation: &str, consumer: &str, serve: bool, holding: Option<DecimalU64>,
+pub(crate) async fn exchange(operations: &Mutex<Operations>, operation: &str, consumer: &str, serve: bool, holding: Option<DecimalU64>,
     answer: Option<HostAnswerPart>, wait_ms: Option<u64>, end: Option<HostEnd>) -> StoreResult<HostExchange> {
     let consumer = Uuid::parse_str(consumer).ok().filter(|_| consumer.len() == 36).ok_or_else(|| error("host-consumer"))?;
     let operation = lock(operations).find(operation);

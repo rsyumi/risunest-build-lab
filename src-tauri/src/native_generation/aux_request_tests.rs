@@ -82,7 +82,7 @@ fn point(provider: &mut CompatibleProvider, origin: &str) {
         CompatibleProvider::Anthropic(config) => config.set_direct_test_url(format!("{origin}/v1/messages")),
         CompatibleProvider::Gemini(config) => config.set_test_origin(origin),
         CompatibleProvider::Mistral(config) => config.set_test_origin(origin),
-        CompatibleProvider::TextTemplate(_) | CompatibleProvider::NovelAi(_) | CompatibleProvider::LegacyInstruct(_)
+        CompatibleProvider::TextTemplate(_) | CompatibleProvider::NovelAi(_) | CompatibleProvider::NovelList(_) | CompatibleProvider::LegacyInstruct(_)
             | CompatibleProvider::Echo(_) | CompatibleProvider::Cohere(_) | CompatibleProvider::Plugin(_) => unreachable!("`resolve` refuses these families"),
     }
 }
@@ -186,6 +186,7 @@ fn web_requests_refuse_unserved_options_and_only_selected_request_hooks() {
         ("stale ban", json!({"banCharacterset":["Latin"]}), json!({}), json!({}), json!({}), "banCharacterset"),
         ("unknown script", json!({"banCharacterset":["NotAScript"]}), json!({"banCharacterset":["NotAScript"]}), json!({}), json!({}), "banCharacterset"),
         ("unwired model", json!({"subModel":"novelai"}), json!({}), json!({}), json!({}), "model"),
+        ("unwired NovelList", json!({"subModel":"novellist"}), json!({}), json!({}), json!({}), "model"),
         ("before", json!({}), json!({}), json!({"replacerBeforeRequest":1}), json!({}), "plugins"),
         ("after", json!({}), json!({}), json!({"replacerAfterRequest":1}), json!({}), "plugins"),
         ("interceptor", json!({}), json!({}), json!({"bodyIntercepters":1}), json!({}), "plugins"),

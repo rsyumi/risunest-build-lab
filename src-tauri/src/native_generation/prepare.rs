@@ -15,7 +15,7 @@ use risunest_ir::{Budget, Limits, OwnedVec, Text, Value as Ir};
 use risunest_memory::supa::LEGACY_QUERY_MEMO;
 use risunest_prompt::accounting::{message_accounting, MessageAccounting};
 use risunest_prompt::machine::{PromptFailure, PromptInput, PromptMachine, PromptOutcome, PromptOutput, PromptPolicy, PromptStages};
-use risunest_records::{character::Character, preset::Preset, root::Root, settings::Settings};
+use risunest_records::{preset::Preset, root::Root, settings::Settings};
 use risunest_tokenizer::counter::google::{Answer, GoogleCloud};
 use serde::Serialize;
 use serde_json::{json, Number, Value};
@@ -484,8 +484,11 @@ fn admit_module_lua(snapshot: &PreparationSnapshot, evaluation: &Evaluation, str
     -> Result<(), PreparationError> {
     let buffered = !streaming && snapshot.mode.is_ordinary();
     // A selected Lua module runs the `editOutput` batch, whose edits the stage commits only for a single reply.
-    if buffered && !evaluation.module_lua.as_slice().is_empty() && profile::multi_gen(&effective_settings(snapshot)?, snapshot.mode) {
-        return Err(unsupported("lua-output"));
+    if buffered && !evaluation.module_lua.as_slice().is_empty() {
+        let db = effective_settings(snapshot)?;
+        if db["aiModel"].as_str().is_some_and(risunest_providers::catalog::is_direct_novellist) || profile::multi_gen(&db, snapshot.mode) {
+            return Err(unsupported("lua-output"));
+        }
     }
     super::lua_admission::screen_selected_modules(&snapshot.history.character, evaluation.module_lua.as_slice(),
         &snapshot.history.messages, buffered)
@@ -596,7 +599,6 @@ fn admit_stored(snapshot: &PreparationSnapshot, db: &Value, scripts: &[&Value], 
         let trigger = super::triggers::input(input, modules, budget)?;
         super::triggers::reaches_counts(&trigger, budget)?;
         risunest_prompt::machine::admit_records(input, modules, budget)?;
-        admit_stored_messages(snapshot, input, budget)?;
         let page_calls = super::triggers::admit_start(&trigger, page_calls(snapshot), budget)?;
         let records = super::triggers::record_writes(&trigger, budget)?;
         let search = super::trigger_similarity::admit(snapshot, db, &trigger, budget)?;
@@ -606,21 +608,6 @@ fn admit_stored(snapshot: &PreparationSnapshot, db: &Value, scripts: &[&Value], 
         super::memory::admit_summary(snapshot, db, budget).map(|()| (search == Some(super::trigger_similarity::Model::MiniLm), page_calls, records))
     };
     check().map_err(|error| preparation_error(error, &TokenizerFailure::default()))
-}
-
-// The inlay and asset prompt declines of the stored messages the machine selects, read from the raw rows.
-fn admit_stored_messages(snapshot: &PreparationSnapshot, input: &PromptInput, budget: &Budget) -> Result<(), StageError> {
-    let assets = Character::new(&input.character)?.array("additionalAssets", budget)?.unwrap_or_default();
-    let rows = &snapshot.history.messages;
-    let start = rows.iter().rposition(|entry| entry["disabled"] == "allBefore").map_or(0, |index| index + 1);
-    for entry in &rows[start..] {
-        // Both markers begin with `{{`.
-        let Some(data) = entry["data"].as_str().filter(|data| entry["disabled"] != true && data.contains("{{")) else { continue };
-        let _charge = budget.reserve_owned(data.len().saturating_mul(2))?;
-        let units = data.encode_utf16().collect::<Vec<_>>();
-        risunest_prompt::history::admit_message(&units, entry["role"] == "char", assets)?;
-    }
-    Ok(())
 }
 
 fn admit_continue_base(snapshot: &PreparationSnapshot, input: &PromptInput, row: &Value, budget: &Budget)
@@ -655,6 +642,8 @@ struct Machine { outcome: Result<PromptOutcome, PreparationError>, effects: Vec<
 struct MachineTrace {
     failure: TokenizerFailure,
     lua_init_failed: bool,
+    inlay_failed: bool,
+    inlay_stop: Option<PreparationError>,
     memory_cut: super::rng::DependencyCut,
     /// Why the plugin call this core yielded last failed, and whether its message is shown.
     plugin_failure: Option<(&'static str, bool)>,
@@ -679,6 +668,10 @@ impl MachineTrace {
     // An init error of trigger Lua: TS throws out of `runTrigger`, and the send fails with what it stored.
     fn error(&self, error: StageError) -> PreparationError {
         if let Some(error) = self.plugin_error(&error) { return error; }
+        if let (StageError::Cancelled, Some(reason)) = (&error, &self.inlay_stop) { return reason.clone(); }
+        if let StageError::Host(message) = &error {
+            if self.inlay_failed { return PreparationError::Inlay(String::from_utf16_lossy(message)); }
+        }
         match error {
             StageError::Host(_) if self.lua_init_failed => PreparationError::Invalid("trigger-error".into()),
             StageError::Host(message) if self.memory_cut.started() => PreparationError::Memory(String::from_utf16_lossy(&message)),
@@ -690,6 +683,7 @@ impl MachineTrace {
 }
 
 pub(super) struct MachineCore {
+    pub(super) image_input: bool,
     machine: PromptMachine,
     trace: MachineTrace,
     pub(super) module_lua: Arc<OwnedVec<(Text, bool)>>,
@@ -731,11 +725,18 @@ impl MachineCore {
     pub(super) fn plugin_failed(&mut self, cause: &'static str, shown: bool) {
         self.trace.plugin_failure = Some((cause, shown));
     }
+    pub(super) fn inlay_stopped(&mut self) {
+        self.trace.inlay_stop = Some(PreparationError::Invalid("inlay-stopped".into()));
+    }
+    pub(super) fn inlay_limit(&mut self, label: Cow<'static, str>) {
+        self.trace.inlay_stop = Some(PreparationError::Invalid(format!("limit:{label}")));
+    }
     pub(super) fn start(mut self, budget: &Budget) -> CoreYield {
         let step = self.machine.start(budget);
         self.accept(step)
     }
     pub(super) fn resume(mut self, reply: HostReply, budget: &Budget) -> CoreYield {
+        self.trace.inlay_failed = matches!(reply, HostReply::Inlay(risunest_ir::stage::InlayAnswer::Failed { .. }));
         let step = self.machine.resume(reply, budget);
         self.accept(step)
     }
@@ -763,6 +764,8 @@ impl RawMachineCompletion {
             }
         }
         match &self.outcome {
+            Err(StageError::Cancelled) if self.trace.inlay_stop.is_some() => self.trace.inlay_stop.clone(),
+            Err(StageError::Host(message)) if self.trace.inlay_failed => Some(PreparationError::Inlay(String::from_utf16_lossy(message))),
             Err(StageError::Host(_)) if self.trace.lua_init_failed => Some(PreparationError::Invalid("trigger-error".into())),
             Err(error) => Some(match error {
                 StageError::Unsupported(name) => PreparationError::Unsupported(name.to_string()),
@@ -879,7 +882,7 @@ fn build_machine(snapshot: &PreparationSnapshot, db: &Value, scripts: &[&Value],
     -> Result<MachineCore, RawMachineCompletion> {
     let mut trace = MachineTrace::default();
     let Evaluation { input, modules, module_lua, .. } = evaluation;
-    let build = || -> Result<PromptMachine, StageError> {
+    let build = || -> Result<(PromptMachine, bool), StageError> {
         let to_stage = |error| match error {
             PreparationError::Unsupported(name) => StageError::Unsupported(Cow::Owned(name)),
             _ => invalid("provider-profile"),
@@ -914,10 +917,10 @@ fn build_machine(snapshot: &PreparationSnapshot, db: &Value, scripts: &[&Value],
         };
         let stages = PromptStages { text: Box::new(text), scripts: Box::new(scripts), lore, triggers,
             memory, tokens: Box::new(prompt_tokens) };
-        Ok(PromptMachine::with_captured_modules(input, stages, PromptPolicy::Owned, modules))
+        Ok((PromptMachine::with_captured_modules(input, stages, PromptPolicy::Owned, modules), accounting.inlay_images))
     };
     match build() {
-        Ok(machine) => Ok(MachineCore { machine, trace, module_lua: Arc::new(module_lua) }),
+        Ok((machine, image_input)) => Ok(MachineCore { machine, image_input, trace, module_lua: Arc::new(module_lua) }),
         Err(error) => Err(RawMachineCompletion { outcome: Err(error), effects: Vec::new(), trace }),
     }
 }
@@ -1025,7 +1028,7 @@ fn prepared_turn(output: PromptOutput, variables: &PreparedVariablePlan, names: 
 {
     let (messages, before_request, buffered_messages) = match profile {
         Profile::OpenAiCompatible | Profile::Anthropic | Profile::Gemini | Profile::Mistral | Profile::TextTemplate(_)
-            | Profile::NovelAi | Profile::LegacyInstruct | Profile::Echo | Profile::Cohere | Profile::Plugin => (Vec::new(), None, Some(output.messages)),
+            | Profile::NovelAi | Profile::NovelList | Profile::LegacyInstruct | Profile::Echo | Profile::Cohere | Profile::Plugin => (Vec::new(), None, Some(output.messages)),
         Profile::Ollama | Profile::OllamaCloud if before_request => (Vec::new(), Some(output.messages), None),
         Profile::Ollama | Profile::OllamaCloud => (lower_messages(&output.messages, unescape), None, Some(output.messages)),
     };

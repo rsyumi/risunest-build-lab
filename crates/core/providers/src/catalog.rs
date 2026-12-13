@@ -19,6 +19,7 @@ mod mistral;
 mod openai;
 mod text_template;
 mod novelai;
+mod novellist;
 mod echo;
 
 /// The stored database fields a projector reads, by their TS names ([`crate::openai_compatible::project::FIELDS`]).
@@ -35,7 +36,7 @@ pub trait Source {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
 pub(crate) enum Provider { OpenAI = 0, Anthropic = 1, GoogleCloud = 2, AsIs = 4, Mistral = 5, Cohere = 7, Aws = 11, DeepSeek = 12, DeepInfra = 13, NanoGPT = 15, Ollama = 16,
-    NovelAI = 8, Horde = 10, Echo = 14 }
+    NovelList = 6, NovelAI = 8, Horde = 10, Echo = 14 }
 
 /// One `LLMModels` entry with the fields [`ModelDescriptor`] does not carry.
 pub(crate) struct Entry {
@@ -159,7 +160,7 @@ fn direct_responses_entry(id: &str) -> Option<&'static Entry> {
 
 pub(crate) fn entry(id: &Text) -> Option<&'static Entry> {
     ENTRIES.iter().chain(anthropic::ENTRIES).chain(deepseek::ENTRIES).chain(deepinfra::ENTRIES).chain(google::ENTRIES)
-        .chain(openai::CHAT).chain(mistral::ENTRIES).chain(text_template::ENTRIES).chain(novelai::ENTRIES)
+        .chain(openai::CHAT).chain(mistral::ENTRIES).chain(text_template::ENTRIES).chain(novelai::ENTRIES).chain(novellist::ENTRIES)
         .chain(openai::LEGACY_INSTRUCT).chain(echo::ENTRIES).chain(cohere::ENTRIES).find(|entry| id.equals_ascii(entry.id.as_bytes()))
         .or_else(|| id.as_unicode().and_then(direct_responses_entry))
 }
@@ -196,6 +197,9 @@ pub fn is_direct_mistral(id: &str) -> bool { mistral::ENTRIES.iter().any(|entry|
 
 /// The stock Kobold, Ooba and Mancer models, which send the rendered chat template.
 pub fn is_text_template(id: &str) -> bool { text_template::ENTRIES.iter().any(|entry| entry.id == id) }
+
+/// Stock models of the NovelList text API.
+pub fn is_direct_novellist(id: &str) -> bool { novellist::ENTRIES.iter().any(|entry| entry.id == id) }
 
 /// Stock models of the NovelAI text API.
 pub fn is_direct_novelai(id: &str) -> bool { novelai::ENTRIES.iter().any(|entry| entry.id == id) }
@@ -362,6 +366,18 @@ mod tests {
     impl Source for Fields {
         fn get(&self, name: &str) -> Option<&Value> { self.0.iter().find(|(key, _)| *key == name).map(|(_, value)| value) }
         fn default(&self, _: &str) -> Option<&Value> { None }
+    }
+
+    #[test]
+    fn novellist_models_keep_their_cbs_metadata_and_tokenizer() {
+        let b = budget();
+        for (id, name) in [("novellist", "SuperTrin"), ("novellist_damsel", "Damsel")] {
+            let model = Text::from_str(id, &b).unwrap();
+            assert_eq!(model_tokenizer(&model), Some(7));
+            let record = model_record(&model, &Fields(Vec::new()), &b).unwrap();
+            let expected = format!(r#"{{"id":"{id}","name":"{name}","shortName":"{name}","internalID":"{id}","provider":6,"format":7,"flags":[],"tokenizer":7}}"#);
+            assert!(risunest_ir::json::stringify(&record, &b).unwrap().unwrap().equals_ascii(expected.as_bytes()));
+        }
     }
 
     #[test]

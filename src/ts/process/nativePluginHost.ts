@@ -14,6 +14,7 @@ import {
 
 const PART_UNITS = 262_144
 const ANSWER_BYTES = 16 * 1024 * 1024
+const REQUEST_ANSWER_BYTES = 64 * 1024 * 1024
 const DIAGNOSTIC_UNITS = 4_096
 const EMBEDDING_MAX_ROWS = 64
 const EMBEDDING_MAX_DIMENSIONS = 16_384
@@ -48,8 +49,11 @@ function failureAnswer(message: string): string {
     return JSON.stringify({ ok: false, message: message.slice(0, safeEnd(message, 0, DIAGNOSTIC_UNITS)) })
 }
 
-function encodeAnswer(id: NativeGenerationDecimal, json: string): NativeHostAnswerPart[] {
-    if (json.length <= ANSWER_BYTES) {
+function encodeAnswer(id: NativeGenerationDecimal, kind: NativeHostCall['kind'], json: string): NativeHostAnswerPart[] {
+    // These calls can return a complete request or one of its inline images.
+    const limit = kind === 'inlayImage' || kind === 'assetImage' || kind === 'replacerBeforeRequest' || kind === 'bodyIntercepter'
+        ? REQUEST_ANSWER_BYTES : ANSWER_BYTES
+    if (json.length <= limit) {
         const encoder = new TextEncoder()
         const parts: NativeHostAnswerPart[] = []
         let bytes = 0
@@ -57,7 +61,7 @@ function encodeAnswer(id: NativeGenerationDecimal, json: string): NativeHostAnsw
             const end = safeEnd(json, start, PART_UNITS)
             const text = json.slice(start, end)
             bytes += encoder.encode(text).byteLength
-            if (bytes > ANSWER_BYTES) break
+            if (bytes > limit) break
             parts.push({ id, index: parts.length, last: end === json.length, text })
             start = end
         }
@@ -287,8 +291,9 @@ type Exchange = (serve: boolean, answer?: NativeHostAnswerPart, waitMs?: number,
 async function serveProvider(id: NativeGenerationDecimal, call: ProviderCall, signal: AbortSignal, exchange: Exchange): Promise<NativeHostExchange> {
     let index = 0
     for await (const unit of providerAnswers(call, signal)) {
+        signal.throwIfAborted()
         const chunk = unit.kind === 'open' || unit.kind === 'delta'
-        const parts = encodeAnswer(id, replacerAnswer(unit))
+        const parts = encodeAnswer(id, call.kind, replacerAnswer(unit))
         for (const part of parts) {
             const answer = { ...part, index: index++, ...(chunk && { chunk: true as const }) }
             for (;;) {
@@ -303,7 +308,48 @@ async function serveProvider(id: NativeGenerationDecimal, call: ProviderCall, si
     throw new Error('Native plugin provider finished without a reply')
 }
 
+type MediaRead = Extract<NativeHostCall, { kind: 'inlayImage' | 'inlayCaption' | 'assetImage' }>
+
+function isMediaRead(call: NativeHostCall): call is MediaRead {
+    return call.kind === 'inlayImage' || call.kind === 'inlayCaption' || call.kind === 'assetImage'
+}
+
+async function runMediaRead(call: MediaRead, signal: AbortSignal): Promise<string> {
+    try {
+        if (call.kind === 'assetImage') {
+            const { readImage } = await import('../globalApi.svelte')
+            signal.throwIfAborted()
+            const bytes = await readImage(call.path)
+            signal.throwIfAborted()
+            return replacerAnswer(`data:image/png;base64,${Buffer.from(bytes).toString('base64')}`)
+        }
+        const { getInlayAsset } = await import('./files/inlays')
+        const { inlayImageForProvider } = await import('./files/inlayProviderImage')
+        signal.throwIfAborted()
+        const asset = await getInlayAsset(call.key)
+        if (asset?.type !== 'image') return replacerAnswer(null)
+        signal.throwIfAborted()
+        const { data, width, height } = asset
+        const stored = { data, width, height }
+        if (call.kind === 'inlayImage') {
+            // Native has already tried this image. Return only a conversion the browser could make.
+            const image = await inlayImageForProvider(call.key, stored, { skipNative: true })
+            signal.throwIfAborted()
+            return replacerAnswer(image === stored ? 'stored' : image)
+        }
+        const image = await inlayImageForProvider(call.key, stored)
+        const { runImageEmbedding } = await import('./transformers')
+        signal.throwIfAborted()
+        const caption = await runImageEmbedding(image.data)
+        return replacerAnswer(String(caption[0].generated_text))
+    } catch (error) {
+        signal.throwIfAborted()
+        return failureAnswer(error instanceof Error ? error.message : String(error))
+    }
+}
+
 function runPluginCall(call: Exclude<NativeHostCall, ProviderCall>, signal: AbortSignal): Promise<string> {
+    if (isMediaRead(call)) return runMediaRead(call, signal)
     if (call.kind === 'embed') throw new Error('Unexpected embedding on the native plugin host')
     if (call.kind === 'script') return runScripts(call, signal)
     if (call.kind === 'bodyIntercepter') return runBodyIntercepters(call.label, call.body, signal)
@@ -357,7 +403,9 @@ async function runEmbeddingCall(call: NativeHostCall, signal: AbortSignal, prepa
 }
 
 interface NativePluginHostOptions {
-    /** Settles when calls other than `editprocess`, `dialog` and `image` may run; until then such a call waits after it is taken. */
+    /** Preview may read media but never run a script or generate an image. */
+    preview?: boolean
+    /** Request and response callbacks wait for the preparation commit. */
     requestPhase?: Promise<void>
     /** Stops the host during or before a call native does not mark `finishOnStop`. */
     callStop?: AbortSignal
@@ -393,7 +441,8 @@ async function pumpHost(send: HostSend, controller: AbortController, preparation
     const answerPreview = async (providerId: NativeGenerationDecimal, id: NativeGenerationDecimal,
         call: Extract<NativeHostCall, { kind: 'script' }>) => {
         const json = await runScripts(call, signal)
-        for (const script of encodeAnswer(id, json)) {
+        signal.throwIfAborted()
+        for (const script of encodeAnswer(id, call.kind, json)) {
             const receipt = await exchange(false, script, 0, providerId)
             if (receipt.state === 'closed' || receipt.state === 'cancelled') return stopHost()
             if (receipt.state !== (script.last ? 'idle' : 'more')) throw new Error('Invalid stream preview acknowledgement')
@@ -436,7 +485,10 @@ async function pumpHost(send: HostSend, controller: AbortController, preparation
             holdingProvider = reply.call.kind === 'provider'
             void watchCancellation()
             preparation?.assertCurrent()
-            const preparing = (reply.call.kind === 'script' && reply.call.mode === 'editprocess') || reply.call.kind === 'dialog' || reply.call.kind === 'image'
+            const media = isMediaRead(reply.call)
+            if (options.preview && !media) throw new Error('Unexpected native preview call')
+            const preparing = media || (reply.call.kind === 'script' && reply.call.mode === 'editprocess')
+                || reply.call.kind === 'dialog' || reply.call.kind === 'image'
             if (options.requestPhase && !preparing) await waitWhileLive(options.requestPhase, signal)
             // A call native marks `finishOnStop` (a trigger's similarity search) finishes after Stop; any other stops the host.
             const { callStop } = options
@@ -445,6 +497,7 @@ async function pumpHost(send: HostSend, controller: AbortController, preparation
             stops?.addEventListener('abort', stopHost, { once: true })
             let json: string
             try {
+                signal.throwIfAborted()
                 if (options.inputStopped?.()) json = '{"ok":true}'
                 else if (preparation) json = await waitWhileLive(runEmbeddingCall(reply.call, signal, preparation), signal)
                 else if (reply.call.kind === 'provider') {
@@ -454,7 +507,8 @@ async function pumpHost(send: HostSend, controller: AbortController, preparation
                     continue
                 } else json = await waitWhileLive(runPluginCall(reply.call, signal), signal)
             } finally { stops?.removeEventListener('abort', stopHost) }
-            const parts = encodeAnswer(holding, json)
+            signal.throwIfAborted()
+            const parts = encodeAnswer(holding, reply.call.kind, json)
             for (const part of parts) {
                 reply = await exchange(true, part)
                 if (reply.state === 'closed' || reply.state === 'cancelled') return
@@ -548,6 +602,28 @@ function startPump(
     const host = { stop, finished }
     pumps.set(key, host)
     return host
+}
+
+/** A preview has no generation ticket. Its read-only port lives only as long as its initiating page and command. */
+export async function serveNativePreview<T>(operation: string, reply: Promise<T>): Promise<T> {
+    const exchange = (request: Parameters<HostSend>[0], close = false) => invoke<NativeHostExchange>(
+        'native_generation_preview_host_exchange', {
+            operation, ...request, holding: request.holding ?? null, answer: request.answer ?? null, close,
+        })
+    const host = startPump(JSON.stringify(['preview', operation]), exchange, undefined, undefined, { preview: true })
+    let closing: Promise<NativeHostExchange> | undefined
+    const close = () => {
+        host.stop()
+        return closing ??= retryNativeGenerationRead(() => exchange({ consumer: documentConsumer(), serve: false, waitMs: 0 }, true))
+    }
+    const losePage = () => { void close().catch(() => {}) }
+    window.addEventListener('pagehide', losePage, { once: true })
+    void host.finished.catch(losePage)
+    try { return await reply }
+    finally {
+        window.removeEventListener('pagehide', losePage)
+        await close().catch(() => {})
+    }
 }
 
 function inputHostExchange(operation: string, request: Parameters<HostSend>[0], end?: 'withdraw' | 'close'): Promise<NativeHostExchange> {

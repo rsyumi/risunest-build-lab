@@ -165,13 +165,13 @@ impl Response {
 
     /// A `multiline` result, whose texts each run as an output: the first is stored, and with two or more each becomes a
     /// response variant. TS neither escapes it nor runs the after-request replacers on it.
-    pub(super) fn apply_multiline(&self, mut snapshot: PreparationSnapshot, message_time: u64, value: &Value,
+    pub(super) fn apply_multiline(&self, mut snapshot: PreparationSnapshot, message_time: u64, role: MessageRole, value: &Value,
         budget: &Budget, cancel: &Cancellation, max_bytes: usize, port: Option<&HostPort>) -> Result<StorageText, Refusal> {
         self.refresh_host(&mut snapshot)?;
         let mut outputs = Vec::new();
         for line in value.array().ok_or_else(|| Refusal::Failed(descriptor("invalid", Some("multiline"), Some("output"))))? {
             let Value::Text(text) = line else { return Err(Refusal::Failed(descriptor("invalid", Some("multiline"), Some("output")))) };
-            outputs.push((MessageRole::Char, text.copy(budget).map_err(|error| compat(error, "output"))?));
+            outputs.push((role, text.copy(budget).map_err(|error| compat(error, "output"))?));
         }
         // A failure before the first output's scripts commits that output's trimmed text, as TS does when it throws.
         let first = outputs.first().map(|(_, text)| text.copy(budget).map(Value::Text)).transpose()

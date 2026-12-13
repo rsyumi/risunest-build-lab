@@ -125,6 +125,7 @@ async function nativeProviderImage(
 export async function inlayImageForProvider(
     id: string,
     asset: InlayProviderImage,
+    options?: { skipNative?: boolean },
 ): Promise<InlayProviderImage> {
     const settings = providerImageSettings()
     const cache = stillFrames
@@ -143,7 +144,7 @@ export async function inlayImageForProvider(
     if (animated && settings.risunestInlayAnimationStillFrame === false) return asset
     const oversized = (asset.width ?? 0) * (asset.height ?? 0) > providerImagePixelBudget
     if (providerReadableMimes.has(parts.mime) && !animated && !oversized && asset.width && asset.height) return asset
-    if (isTauri) {
+    if (isTauri && !options?.skipNative) {
         const native = await nativeProviderImage(id, asset, parts, settings, cache, converted)
         if (native) return native
     }

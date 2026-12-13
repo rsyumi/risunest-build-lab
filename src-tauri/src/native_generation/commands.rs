@@ -13,6 +13,7 @@ use super::{
     service::{self, GenerationError, ReadyPreparation},
 };
 use crate::native_log::logged;
+use crate::native_script::input_host;
 use crate::native_script::lua_thread::{RequestListenerNotice, RequestListenerNoticeSink};
 use crate::persistent_store::{
     commands::{hypa::native_cache::NativeCache, with_store_if_ready},
@@ -559,19 +560,22 @@ fn simple(category: &str) -> RouteFailure {
 fn preparation_failure(error: &PreparationError, live: Option<&LiveDiagnostic>) -> RouteFailure {
     let (category, field) = match error {
         PreparationError::Unsupported(field) => ("unsupported", Some(field.clone())),
+        PreparationError::Inlay(_) => ("inlay", None),
+        PreparationError::Invalid(field) if field == "inlay-read" => ("inlay", None),
         PreparationError::Invalid(field) => ("invalid", Some(field.clone())),
         PreparationError::Tokenizer(field) => ("tokenizer", Some(field.clone())),
         PreparationError::ContextLimit => ("context-limit", None),
         PreparationError::Memory(_) | PreparationError::MemoryFailed => ("memory", None),
         PreparationError::Plugin { cause, .. } | PreparationError::PluginFailed(cause) => ("plugin", Some(cause.clone())),
     };
-    let sdk_message = live.filter(|live| matches!(category, "memory" | "plugin") && live.failure.category == category)
+    let sdk_message = live.filter(|live| matches!(category, "memory" | "plugin" | "inlay") && live.failure.category == category)
         .and_then(|live| live.sdk_message.clone());
     RouteFailure { field, stage: Some("preparation".into()), sdk_message, ..simple(category) }
 }
 
 fn preparation_live_diagnostic(error: Option<PreparationError>) -> Option<LiveDiagnostic> {
     let (category, detail, message) = match error? {
+        PreparationError::Inlay(message) => ("inlay", None, message),
         PreparationError::Memory(message) => ("memory", None, message),
         PreparationError::Plugin { cause, message: Some(message) } => ("plugin", Some(cause), message),
         _ => return None,
@@ -721,6 +725,7 @@ fn reservation_error(error: GenerationError) -> StoreResult<Reservation> {
         GenerationError::Preparation(PreparationError::Invalid(field)) => Err(invalid(&format!("invalid:{field}"))),
         GenerationError::Preparation(PreparationError::Tokenizer(field)) => Err(invalid(&format!("tokenizer:{field}"))),
         GenerationError::Preparation(PreparationError::ContextLimit) => Err(invalid("context-limit")),
+        GenerationError::Preparation(PreparationError::Inlay(_)) => Err(invalid("inlay-read")),
         GenerationError::Preparation(PreparationError::Memory(_) | PreparationError::MemoryFailed) => Err(invalid("memory")),
         GenerationError::Preparation(PreparationError::Plugin { .. } | PreparationError::PluginFailed(_)) => Err(invalid("plugin")),
         GenerationError::Store(error) => Err(error),
@@ -749,6 +754,8 @@ pub(crate) async fn reserve<R: Runtime>(app: AppHandle<R>, request: ReserveReque
         let scope = owner::scope(store)?;
         let mut registry = registry();
         let operation = registry.insert(&scope, &ticket, Some(target), Run::Reserved)?;
+        // A script can add an inlay to a message after reservation.
+        let page_calls = page_calls || intent.host.as_ref().is_some_and(|host| host.page_calls);
         if page_calls || intent.host.as_ref().is_some_and(|host| host.needs_exchange(streaming)) {
             operation.host_port = Some(Arc::default());
         }
@@ -1227,7 +1234,7 @@ async fn supervise<R: Runtime>(app: AppHandle<R>, ticket: Ticket, host: OwnerHos
             false
         }))
     };
-    let host = host.with_speech(speech);
+    let host = host.with_speech(speech).with_inlays(app.clone());
     let (embedding, plugins) = registry().find(&scope, &ticket).filter(|operation| operation.claim_id == claim.id)
         .map(|operation| (operation.preparation_host_port.clone(), operation.host_port.clone())).unwrap_or_default();
     let live_port = embedding.as_ref().filter(|slot| slot.renderer_live()).map(|slot| slot.port.clone());
@@ -1747,6 +1754,8 @@ pub(crate) struct PreviewRequest {
     intent: Option<SendIntentDto>,
     #[serde(default)]
     host: Option<HostCapture>,
+    #[serde(default)]
+    operation: Option<String>,
     kind: super::preview::PreviewKind,
 }
 
@@ -1774,7 +1783,7 @@ fn preview_failure(diagnostic: owner::Diagnostic) -> RouteFailure {
 /// Prepares the send a reservation of the same inputs would make and returns its prompt or request body. It takes no
 /// ticket and writes nothing; a static refusal answers `unsupported`, so the WebView previews instead.
 pub(crate) async fn preview<R: Runtime>(app: AppHandle<R>, request: PreviewRequest) -> StoreResult<Preview> {
-    preview_limited(app, request, crate::persistent_store::generation::MAX_HISTORY_BYTES).await
+    preview_limited(app, request, owner::MAX_REQUEST_BYTES).await
 }
 
 pub(super) async fn preview_limited<R: Runtime>(app: AppHandle<R>, request: PreviewRequest, max_bytes: usize) -> StoreResult<Preview> {
@@ -1791,8 +1800,12 @@ pub(super) async fn preview_limited<R: Runtime>(app: AppHandle<R>, request: Prev
     };
     let host = owner_host().get().cloned().ok_or_else(|| invalid("host-uninitialized"))?;
     let PreviewRequest { character_id, conversation_id, expected_revision, library_identity, binding_authority, effective_preset_id, host: capture, kind, .. } = request;
-    // A preview has no host exchange, so the local embedding lane stays with reservations.
+    let session = request.operation.as_deref().map(begin_preview).transpose()?;
+    let maintenance = Arc::new(AtomicBool::new(false));
+    app.state::<PersistentStoreState>().cancel_on_renderer_maintenance(&maintenance)?;
+    // A preview can only ask the page for media. It never runs side-effecting page scripts or cached embeddings.
     let capture = capture.map(|mut capture| {
+        capture.page_calls = false;
         capture.local_mini_lm = false;
         capture.finish_local_embedding_on_stop = false;
         capture
@@ -1805,7 +1818,25 @@ pub(super) async fn preview_limited<R: Runtime>(app: AppHandle<R>, request: Prev
     };
     if let Err(error) = super::preview::admit(&snapshot, kind) { return refused(error.into()); }
     let over = |bytes: usize| if bytes > max_bytes { Err(invalid("preview-limit")) } else { Ok(()) };
-    Ok(match super::preview::prepare(snapshot, kind, &host).await {
+    let port = session.as_ref().map(|guard| guard.port());
+    let host = host.with_inlays(app.clone());
+    let prepared = super::preview::prepare(snapshot, kind, &host, port);
+    tokio::pin!(prepared);
+    let outcome = loop {
+        tokio::select! {
+            result = &mut prepared => break result,
+            _ = tokio::time::sleep(MAINTENANCE_POLL) => {
+                if maintenance.load(Ordering::Acquire) {
+                    if let Some(session) = &session {
+                        session.port().close();
+                        prepared.await;
+                    }
+                    return Err(invalid("preview-cancelled"));
+                }
+            }
+        }
+    };
+    Ok(match outcome {
         Outcome::Prompt(prompt) => {
             over(prompt.len())?;
             Preview::Prompt { prompt: serde_json::value::RawValue::from_string(prompt).map_err(|_| invalid("preview-prompt"))? }
@@ -1836,6 +1867,33 @@ pub(crate) async fn native_generation_aux_request(app: AppHandle, request: aux_r
 #[tauri::command]
 pub(crate) async fn native_generation_aux_cancel(request_id: String) {
     aux_request::cancel(request_id);
+}
+
+pub(super) fn previews() -> &'static Mutex<input_host::Operations> {
+    static PREVIEWS: OnceLock<Mutex<input_host::Operations>> = OnceLock::new();
+    PREVIEWS.get_or_init(Default::default)
+}
+
+pub(crate) fn reset_previews() {
+    previews().lock().unwrap_or_else(PoisonError::into_inner).reset();
+}
+
+fn preview_id(operation: &str) -> StoreResult<&str> {
+    if operation.len() != 36 || uuid::Uuid::parse_str(operation).is_err() { return Err(invalid("preview-id")); }
+    Ok(operation)
+}
+
+fn begin_preview(operation: &str) -> StoreResult<input_host::Finish> {
+    input_host::begin(previews(), preview_id(operation)?)
+}
+
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn native_generation_preview_host_exchange(webview: tauri::Webview, operation: String, consumer: String, serve: bool,
+    holding: Option<DecimalU64>, answer: Option<HostAnswerPart>, wait_ms: Option<u64>, close: Option<bool>) -> StoreResult<HostExchange> {
+    if webview.label() != "main" { return Err(invalid("preview-host-access")); }
+    let end = close.unwrap_or(false).then_some(input_host::HostEnd::Close);
+    Box::pin(input_host::exchange(previews(), preview_id(&operation)?, &consumer, serve, holding, answer, wait_ms, end)).await
 }
 
 #[tauri::command]

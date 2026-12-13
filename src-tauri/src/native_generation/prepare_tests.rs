@@ -168,7 +168,6 @@ fn machine_refusals() -> Vec<(Value, &'static str)> {
         (json!({"character":{"additionalText":"embedding text"}}), "additionalText"),
         (json!({"character":{"postHistoryInstructions":"legacy note"}}), "postHistoryInstructions"),
         (json!({"root":{"enabledModules":["plain"],"modules":[{"id":"plain","name":"Plain module","assets":[["synthetic","asset","bin"]]}]}}), "modules"),
-        (json!({"messages":[{"role":"user","data":"{{inlay::synthetic}}","chatId":"media"}]}), "inlay"),
         // `message.chatId || createId()` stores a fresh ID for a falsy one.
         (json!({"messages":[{"role":"user","chatId":0,"data":"Question."}]}), "messageIdNormalization"),
     ]
@@ -789,10 +788,6 @@ fn stored_record_declines_refuse_the_reservation_without_a_run() {
         (json!({"root":{"promptInfoInsideChat":true,"promptTextInfoInsideChat":true}}), "promptInfoInsideChat"),
         (json!({"character":{"additionalText":"embedding text"}}), "additionalText"),
         (json!({"character":{"postHistoryInstructions":"legacy note"}}), "postHistoryInstructions"),
-        (json!({"messages":[row("user", "A {{inlay::synthetic}}")]}), "inlay"),
-        (json!({"messages":[row("char", "{{inlayeddata::synthetic}}")]}), "inlay"),
-        (json!({"messages":[row("user", "{{asset_prompt::icon}}")]}), "assetPrompt"),
-        (json!({"character":{"additionalAssets":[["pic","pic.png","png"]]},"messages":[row("char", "{{AssetPrompt::pic}}")]}), "assetPrompt"),
         (json!({"character":{"globalLore":lore,"chaId":"character"},
             "messages":[{"role":"user","data":"Q.","chatId":"q","saying":"other-character"}]}), "historySpeakerLookup"),
         (json!({"character":{"triggerscript":start(json!({"type":"command","value":"/setvar key=ran yes"}))}}), "triggers"),
@@ -832,6 +827,9 @@ fn stored_record_declines_refuse_the_reservation_without_a_run() {
     snapshot.history.character["type"] = json!("group");
     assert_eq!(admitted(&snapshot), Err(PreparationError::Unsupported("groupChat".into())));
     let unmet = [
+        json!({"messages":[row("user", "A {{inlay::synthetic}}"), row("char", "{{inlayeddata::synthetic}}")]}),
+        json!({"character":{"additionalAssets":[["pic","pic.png","png"]]},
+            "messages":[row("user", "{{asset_prompt::icon}}"), row("char", "{{AssetPrompt::pic}}")]}),
         // A disabled message, one before `allBefore`, and the character's own inlay, which the prompt removes.
         json!({"messages":[{"role":"user","data":"{{inlay::a}}","chatId":"a","disabled":true}, {"role":"user","data":"{{inlay::b}}","chatId":"b"},
             {"role":"user","data":"Reset.","chatId":"c","disabled":"allBefore"}, row("char", "{{inlay::c}}"), row("user", "{{asset_prompt::absent}}")]}),
@@ -969,10 +967,10 @@ fn direct_openai_declines_unsupported_settings_and_protocols_before_dispatch() {
     }
 }
 
-// Each direct OpenAI choice runs the output stages. A Lua `editOutput` listener, whose edits the stage commits only for
+// Each direct OpenAI choice or NovelList speaker runs the output stages. A Lua `editOutput` listener, whose edits the stage commits only for
 // a single reply, declines a send with more than one choice before dispatch.
 #[test]
-fn direct_openai_multiple_choices_decline_lua_output_listeners() {
+fn multiline_replies_decline_lua_output_listeners() {
     use crate::native_generation::service::{self, GenerationError};
     crate::native_generation::commands::host_init("Mozilla/5.0 (Synthetic) RisuNest-command-test").unwrap();
     let refused = PreparationError::Unsupported("lua-output".into());
@@ -984,6 +982,7 @@ fn direct_openai_multiple_choices_decline_lua_output_listeners() {
         ("gpt-5.5", json!({"genTime":2}), json!({"triggerscript":listener.clone()}), Err(refused.clone())),
         ("gpt41-mini", json!({"genTime":"2"}), json!({"triggerscript":listener.clone()}), Err(refused.clone())),
         ("gpt-5.5", json!({"genTime":1}), json!({"triggerscript":listener.clone()}), Ok(())),
+        ("novellist", json!({"genTime":1}), json!({"triggerscript":listener.clone()}), Err(refused.clone())),
     ] {
         let mut card = database(&json!({ "root": settings.clone(), "preset": { "aiModel": model }, "character": character }));
         card["openAIKey"] = json!("synthetic-multiple-choices-key");
@@ -997,16 +996,18 @@ fn direct_openai_multiple_choices_decline_lua_output_listeners() {
     }
     // A selected Lua module runs the `editOutput` batch as well.
     let module = json!({"id":"selected","trigger":[{"type":"start","effect":[{"type":"triggerlua","code":"local synthetic = 1"}]}]});
-    for (gen_time, expected) in [(1, Ok(())), (2, Err(refused.clone()))] {
+    for (model, gen_time, expected) in [
+        ("gpt-5.5", 1, Ok(())), ("gpt-5.5", 2, Err(refused.clone())), ("novellist_damsel", 1, Err(refused.clone())),
+    ] {
         let case = json!({"root":{"modules":[module.clone()],"enabledModules":["selected"],"genTime":gen_time},
             "preset":{"moduleIntergration":""}});
         let mut card = lore_database(&case);
-        card["botPresets"][0]["aiModel"] = json!("gpt-5.5");
+        card["botPresets"][0]["aiModel"] = json!(model);
         card["openAIKey"] = json!("synthetic-multiple-choices-key");
         let (_directory, mut store, mut intent) = stored(&card);
         intent.host = Some(lore_host());
         let snapshot = store.generation_preparation_snapshot(&intent).unwrap();
-        assert_eq!(admitted(&snapshot), expected, "module, genTime {gen_time}");
+        assert_eq!(admitted(&snapshot), expected, "{model} module, genTime {gen_time}");
     }
 }
 
@@ -1200,7 +1201,6 @@ fn anthropic_refuses_unserved_features_before_reservation() {
         ("model", json!({"preset":{"aiModel":"dynamic_anthropic_synthetic"}})),
         ("model", json!({"preset":{"aiModel":"reverse_proxy","customAPIFormat":"2"}})),
         ("claudeBatching", json!({"root":{"claudeBatching":true}})),
-        ("inlay", json!({"messages":[{"role":"user","chatId":"m","data":"Image {{inlay::sample}}"}]})),
         ("seperateParameters", json!({"root":{"seperateParametersByModel":true},"preset":{"seperateParametersEnabled":true}})),
         ("jsonSchema", json!({"preset":{"jsonSchemaEnabled":true,"extractJson":"enabled","jsonSchema":"{{getvar::key}}"}})),
         ("jsonSchema", json!({"preset":{"jsonSchemaEnabled":true,"extractJson":"enabled","jsonSchema":"nested.value"}})),
@@ -1479,6 +1479,7 @@ fn every_admission_refusal_is_in_the_ledger() {
         manifest.join("../crates/core/providers/src/common/params.rs"),
         manifest.join("../crates/core/providers/src/google/project.rs"),
         manifest.join("../crates/core/providers/src/novelai/project.rs"),
+        manifest.join("../crates/core/providers/src/novellist/project.rs"),
         manifest.join("../crates/core/providers/src/legacy_instruct/project.rs")];
     for directory in ["src/native_generation", "../crates/core/prompt/src", "../crates/core/records/src", "../crates/core/lorebook/src"] {
         for entry in std::fs::read_dir(manifest.join(directory)).unwrap() {

@@ -31,6 +31,9 @@ pub(super) enum Outcome {
 
 // What only a run with a store write or a host exchange can do; TS previews these. Static, before preparation.
 pub(super) fn admit(snapshot: &PreparationSnapshot, kind: PreviewKind) -> Result<(), PreparationError> {
+    if snapshot.host.as_ref().is_some_and(HostCapture::has_edit_process) {
+        return Err(unsupported("plugins.editProcess"));
+    }
     if kind == PreviewKind::Body && snapshot.host.as_ref().is_some_and(HostCapture::has_before_request) {
         return Err(unsupported("plugins.beforeRequest"));
     }
@@ -44,16 +47,26 @@ pub(super) fn admit(snapshot: &PreparationSnapshot, kind: PreviewKind) -> Result
 
 /// The owned preparation of the send `snapshot` describes, with fresh draws and no cache, embedding port or stop. Its
 /// variable and memory plans are dropped.
-pub(super) async fn prepare(snapshot: PreparationSnapshot, kind: PreviewKind, host: &OwnerHost) -> Outcome {
+pub(super) async fn prepare(snapshot: PreparationSnapshot, kind: PreviewKind, host: &OwnerHost, port: Option<Arc<super::host_port::HostPort>>) -> Outcome {
     let operation = match preparation_owner::admit(Arc::new(())) {
         Ok(operation) => operation,
         Err(error) => return Outcome::Preparation(service::owner_error(&OwnerError::Http(error))),
     };
+    let cancel = operation.cancel().clone();
+    let document = port.clone();
     let resources = match Resources::for_snapshot(operation, OwnerLimits::production().transport, host, None, None) {
-        Ok(resources) => resources.with_embedding_port(None),
+        Ok(resources) => resources.with_plugin_port(port),
         Err(error) => return Outcome::Preparation(service::owner_error(&OwnerError::Http(error))),
     };
-    let (value, _retention) = preparation_owner::prepare(snapshot, resources).await.into_parts();
+    let preparing = preparation_owner::prepare(snapshot, resources);
+    tokio::pin!(preparing);
+    let result = if let Some(port) = document {
+        tokio::select! { biased;
+            _ = port.closed() => { cancel.cancel(); preparing.await }
+            result = &mut preparing => result,
+        }
+    } else { preparing.await };
+    let (value, _retention) = result.into_parts();
     let diagnostic = service::completion_diagnostic(&value);
     let CompletionValue::Prepared { snapshot, attempt } = value else {
         return Outcome::Preparation(diagnostic.unwrap_or_else(|| PreparationError::Invalid("preparation-terminal".into())));
@@ -105,6 +118,7 @@ fn body(provider: CompatibleProvider, mut messages: Vec<PromptMessage>, before_r
         CompatibleProvider::Mistral(config) => config.preview(messages, budget)?,
         CompatibleProvider::TextTemplate(config) => config.preview(messages, budget)?,
         CompatibleProvider::NovelAi(config) => config.preview(budget)?,
+        CompatibleProvider::NovelList(config) => config.preview(messages, budget)?,
         CompatibleProvider::LegacyInstruct(config) => config.preview(budget)?,
         CompatibleProvider::Echo(_) => unreachable!("an Echo preview has no request body"),
         CompatibleProvider::Cohere(config) => config.preview(messages, budget)?,

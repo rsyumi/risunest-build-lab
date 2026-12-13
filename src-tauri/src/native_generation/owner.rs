@@ -14,6 +14,7 @@ use super::{
     echo_transport::{self, EchoConfig},
     legacy_instruct_transport::{self, LegacyInstructConfig},
     novelai_transport::{self, NovelAiConfig},
+    novellist_transport::{self, NovelListConfig},
     operation::{Checkpoint, FollowUp, Owner, Phase, Status, Ticket},
     owner_response::{self, descriptor, Refusal, StreamPreview},
     preparation_effects::{saved_text, PreparedVariablePlan},
@@ -36,7 +37,7 @@ use tokio::task::JoinHandle;
 
 // Production bounds for the local route. There is no timeout, as in the local TS route.
 pub(crate) const MAX_OUTPUT_BYTES: usize = 4 * 1024 * 1024;
-pub(crate) const MAX_REQUEST_BYTES: usize = 9 * 1024 * 1024;
+pub(crate) const MAX_REQUEST_BYTES: usize = 64 * 1024 * 1024;
 pub(crate) const MAX_BODY_BYTES: usize = 16 * 1024 * 1024;
 pub(crate) const OLLAMA_MODEL_LABEL_PREFIX: &str = "Ollama Local ";
 pub(crate) const MAX_DECODED_BYTES: u64 = 32 * 1024 * 1024;
@@ -47,7 +48,8 @@ pub(crate) const MAX_USER_AGENT_BYTES: usize = 1024;
 const MAX_HEADER_BYTES: usize = 64 * 1024;
 const MAX_WINDOW_SUM: u64 = 64 * 1024 * 1024;
 const ZSTD_WINDOW_LOG_MAX: u32 = 23;
-const MAX_OWNED_BYTES: usize = 96 * 1024 * 1024;
+// A request can coexist with the inline messages, an interceptor value and the serialized wire copies.
+const MAX_OWNED_BYTES: usize = 8 * MAX_REQUEST_BYTES;
 const MAX_TEXT_UNITS: usize = 16 * 1024 * 1024;
 const MAX_VALUES: usize = 4 * 1024 * 1024;
 const MAX_WORK: usize = 1 << 30;
@@ -88,7 +90,7 @@ impl OwnerLimits {
                 max_buffered_bytes: MAX_BODY_BYTES, max_line_bytes: MAX_LINE_BYTES, max_output_bytes: MAX_OUTPUT_BYTES,
                 max_output_value_units: MAX_OUTPUT_VALUE_UNITS,
             },
-            compat: ir::Limits { max_owned_bytes: MAX_OWNED_BYTES, max_json_bytes: MAX_BODY_BYTES, max_text_units: MAX_TEXT_UNITS,
+            compat: ir::Limits { max_owned_bytes: MAX_OWNED_BYTES, max_json_bytes: MAX_REQUEST_BYTES, max_text_units: MAX_REQUEST_BYTES,
                 max_values: MAX_VALUES, max_depth: 128, max_work: MAX_WORK },
             response: ir::Limits { max_owned_bytes: MAX_RESPONSE_OWNED_BYTES, max_json_bytes: MAX_BODY_BYTES, max_text_units: MAX_TEXT_UNITS,
                 max_values: MAX_VALUES, max_depth: 128, max_work: MAX_WORK },
@@ -100,6 +102,7 @@ impl OwnerLimits {
 // Raw navigator metadata captured once at native host initialization.
 #[derive(Clone)]
 pub(crate) struct OwnerHost {
+    pub(super) inlays: Option<super::inlay_read::Reader>,
     user_agent: Arc<str>,
     request_listener_notice: Option<RequestListenerNoticeSink>,
     output_listener_notice: Option<RequestListenerNoticeSink>,
@@ -118,6 +121,11 @@ impl OwnerHost {
         self
     }
 
+    pub(super) fn with_inlays<R: tauri::Runtime>(mut self, app: tauri::AppHandle<R>) -> Self {
+        self.inlays = Some(super::inlay_read::reader(app, MAX_REQUEST_BYTES));
+        self
+    }
+
     pub(super) fn with_speech(mut self, speech: owner_response::SpeechSink) -> Self {
         self.speech = Some(speech);
         self
@@ -128,7 +136,7 @@ impl OwnerHost {
             return Err(invalid("user-agent"));
         }
         Ok(Self { user_agent: user_agent.into(), request_listener_notice: None, output_listener_notice: None, output_trigger_notice: None,
-            speech: None })
+            speech: None, inlays: None })
     }
 }
 
@@ -481,6 +489,7 @@ pub(super) enum CompatibleProvider {
     Mistral(Box<MistralConfig>),
     TextTemplate(Box<TextTemplateConfig>),
     NovelAi(Box<NovelAiConfig>),
+    NovelList(Box<NovelListConfig>),
     LegacyInstruct(Box<LegacyInstructConfig>),
     Echo(Box<EchoConfig>),
     Cohere(Box<CohereConfig>),
@@ -494,6 +503,7 @@ impl CompatibleProvider {
             Self::Mistral(config) => BufferedAttempts::OpenAi { remaining: config.retry_count() },
             Self::TextTemplate(config) => BufferedAttempts::OpenAi { remaining: config.retry_count() },
             Self::NovelAi(config) => BufferedAttempts::OpenAi { remaining: config.retry_count() },
+            Self::NovelList(config) => BufferedAttempts::OpenAi { remaining: config.retry_count() },
             Self::LegacyInstruct(config) => BufferedAttempts::OpenAi { remaining: config.retry_count() },
             // `requestEcho` always succeeds, and a stopped wait is not retried.
             Self::Echo(_) => BufferedAttempts::OpenAi { remaining: 0 },
@@ -528,6 +538,7 @@ impl CompatibleProvider {
             Self::Mistral(config) => (Box::pin(mistral_transport::generate(prompt, config, limits, context, sink)).await, false, true),
             Self::TextTemplate(config) => Box::pin(text_template_transport::generate(prompt, config, limits, context, sink)).await,
             Self::NovelAi(config) => (Box::pin(novelai_transport::generate(prompt, config, limits, context, sink)).await, false, true),
+            Self::NovelList(config) => (Box::pin(novellist_transport::generate(prompt, config, limits, context, sink)).await, false, true),
             Self::LegacyInstruct(config) =>
                 (Box::pin(legacy_instruct_transport::generate(prompt, config, limits, context, sink)).await, false, true),
             Self::Echo(config) => (Box::pin(echo_transport::generate(config, limits, context, sink)).await, false, false),
@@ -546,7 +557,8 @@ impl ReadyConfig {
             Self::Compatible { provider: CompatibleProvider::Gemini(config), .. } => config.is_streaming(),
             Self::Compatible { provider: CompatibleProvider::Mistral(_), .. } => false,
             Self::Compatible { provider: CompatibleProvider::TextTemplate(_), .. } => false,
-            Self::Compatible { provider: CompatibleProvider::NovelAi(_) | CompatibleProvider::LegacyInstruct(_) | CompatibleProvider::Echo(_), .. } =>
+            Self::Compatible { provider: CompatibleProvider::NovelAi(_) | CompatibleProvider::NovelList(_)
+                | CompatibleProvider::LegacyInstruct(_) | CompatibleProvider::Echo(_), .. } =>
                 false,
             Self::Compatible { provider: CompatibleProvider::Cohere(_) | CompatibleProvider::Plugin(_), .. } => false,
         }
@@ -565,6 +577,7 @@ impl ReadyConfig {
                 CompatibleProvider::Mistral(config) => config.model_label(),
                 CompatibleProvider::TextTemplate(config) => config.model_label(),
                 CompatibleProvider::NovelAi(config) => config.model_label(),
+                CompatibleProvider::NovelList(config) => config.model_label(),
                 CompatibleProvider::LegacyInstruct(config) => config.model_label(),
                 CompatibleProvider::Echo(config) => config.model_label(),
                 CompatibleProvider::Cohere(config) => config.model_label(),
@@ -735,6 +748,14 @@ impl ReadyOllama {
     pub(super) fn set_novelai_test_origin(&mut self, origin: &str) {
         let ReadyConfig::Compatible { provider: CompatibleProvider::NovelAi(config), .. } = &mut self.config else {
             panic!("expected the stored preset to select NovelAI");
+        };
+        config.set_test_origin(origin);
+    }
+
+    #[cfg(test)]
+    pub(super) fn set_novellist_test_origin(&mut self, origin: &str) {
+        let ReadyConfig::Compatible { provider: CompatibleProvider::NovelList(config), .. } = &mut self.config else {
+            panic!("expected the stored preset to select NovelList");
         };
         config.set_test_origin(origin);
     }
@@ -1124,14 +1145,14 @@ impl OutputSink for CheckpointSink {
             };
         }
         let Some(response) = self.response.take() else { return OfferResult::Rejected(ConsumerStop::Failed) };
-        let multiline = snapshot.multiline;
-        let escaped = if snapshot.buffered && !multiline {
+        let multiline_role = snapshot.multiline_role;
+        let escaped = if snapshot.buffered && multiline_role.is_none() {
             match response.escape_reply(&snapshot.value, &self.budget) {
                 Ok(escaped) => escaped,
                 Err(error) => return self.refuse(error),
             }
         } else { None };
-        let replacement = if snapshot.buffered && !multiline && self.after_request {
+        let replacement = if snapshot.buffered && multiline_role.is_none() && self.after_request {
             match replace_after_request(escaped.as_ref().unwrap_or(&snapshot.value), self.host_port.as_deref(), &self.cancel, &self.budget).await {
                 Ok(replacement) => replacement,
                 Err(ReplacerFailure::Cancelled) => return OfferResult::Rejected(ConsumerStop::Cancelled),
@@ -1157,8 +1178,8 @@ impl OutputSink for CheckpointSink {
                     &cancel, port.as_deref(), &mut shown);
                 return Ok((storage, shown));
             }
-            if multiline {
-                return Ok((response.apply_multiline(current, time, &snapshot.value, &budget, &cancel, maximum, port.as_deref()), None));
+            if let Some(role) = multiline_role {
+                return Ok((response.apply_multiline(current, time, role, &snapshot.value, &budget, &cancel, maximum, port.as_deref()), None));
             }
             Ok((match replacement {
                 AfterRequest::Unchanged => response.apply(current, time, escaped.as_ref().unwrap_or(&snapshot.value), &budget, &cancel, maximum, port.as_deref()),
@@ -1185,7 +1206,9 @@ impl OutputSink for CheckpointSink {
         }
         #[cfg(all(test, target_os = "windows"))]
         crate::ollama_ui_verification::adapters::observe(crate::ollama_ui_verification::controller::Kind::StoragePolicyApplied);
-        let rows = if storage.text.is_some() { CheckpointRows::Reply(storage.variants) } else { CheckpointRows::EmptyChoices };
+        let rows = if storage.text.is_some() {
+            CheckpointRows::Reply { role: multiline_role.unwrap_or(ir::chat::MessageRole::Char), variants: storage.variants }
+        } else { CheckpointRows::EmptyChoices };
         let checkpoint = Checkpoint { sequence, text: storage.text.unwrap_or_default() };
         let output_hash = rows.hash(&checkpoint.text);
         let effects = storage.effects;

@@ -1,6 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+vi.mock('@tauri-apps/plugin-fs', async () => (await import('../storage/tauriFs.testSupport')).pluginFsModule({
+    readFile: vi.fn<typeof import('@tauri-apps/plugin-fs').readFile>(),
+}))
 const runtime = vi.hoisted(() => ({ tauri: false }))
+const pipeline = vi.hoisted(() => vi.fn())
+vi.mock('@huggingface/transformers', () => ({ env: {}, pipeline }))
 vi.mock('../platform', async () => (await import('../platform.testSupport')).platformModule(() => (
     runtime.tauri ? { runtime: 'tauri', os: 'windows' } : { runtime: 'web', os: 'windows' }
 )))
@@ -165,6 +170,79 @@ describe('native image generation', () => {
         })
         await expect(generateAIImage('sky', char, '', 'inlay')).resolves.toBe(false)
         expect(cancelled).toBe(9)
+    })
+})
+
+describe('inlay page calls', () => {
+    it('reads images before dispatch without writing or asking native to retry an unsupported conversion', async () => {
+        const store = getBlobStore()
+        const gate = createStorageMutationGate()
+        const database = JSON.stringify(getDatabase())
+        const write = vi.fn(async (): Promise<never> => { throw new Error('Unexpected blob write') })
+        configureActiveBlobStore(gate, {
+            ...store, put: write, putNewInlayImage: write, putVerified: write, remove: write,
+            async stat(key) {
+                if (key === 'missing') return null
+                return { key, kind: 'inlay', inlayType: 'image', size: 2, mime: 'image/avif', name: key, ext: 'avif' }
+            },
+            async read() { return Uint8Array.of(0, 255) },
+        })
+        vi.stubGlobal('caches', { open: async () => ({}) })
+        pipeline.mockResolvedValue(Object.assign(
+            async (data: string) => [{ generated_text: `caption of ${data}` }], { dispose: async () => {} },
+        ))
+        vi.stubGlobal('createImageBitmap', vi.fn().mockResolvedValueOnce({ width: 5, height: 3 })
+            .mockRejectedValue(new Error('Cannot decode')))
+        vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({ drawImage() {} } as unknown as CanvasRenderingContext2D)
+        vi.spyOn(HTMLCanvasElement.prototype, 'toBlob').mockImplementation(callback => {
+            callback(new Blob([Uint8Array.of(1, 2)], { type: 'image/webp' }))
+        })
+        const { readFile } = await import('@tauri-apps/plugin-fs')
+        vi.mocked(readFile).mockImplementation(async path => {
+            if (path === 'synthetic.png') return Uint8Array.of(2, 3)
+            throw new Error('Missing file')
+        })
+        const calls = [
+            { kind: 'inlayImage', key: 'converted' },
+            { kind: 'inlayImage', key: 'unreadable' },
+            { kind: 'inlayImage', key: 'missing' },
+            { kind: 'inlayCaption', key: 'caption' },
+            { kind: 'assetImage', path: 'synthetic.png' },
+            { kind: 'assetImage', path: 'absent.png' },
+        ]
+        const conversions: string[] = []
+        const answers: unknown[] = []
+        const observer = deferred<unknown>()
+        core((command, args) => {
+            if (command === 'native_media_provider_image') {
+                conversions.push(args.key)
+                return { kind: 'stored', size: 2 }
+            }
+            if (command !== 'native_generation_host_exchange') throw new Error(command)
+            if (!args.serve) return observer.promise
+            if (args.answer) answers.push(JSON.parse(args.answer.text))
+            const call = calls[answers.length]
+            return call ? { state: 'call', id: String(answers.length + 1), call } : { state: 'closed' }
+        })
+        const host = startNativePluginHost({ epoch: '2', sequence: '4' }, undefined, { requestPhase: new Promise<void>(() => {}) })
+        try {
+            await host.finished
+            expect(write).not.toHaveBeenCalled()
+            expect(JSON.stringify(getDatabase())).toBe(database)
+            expect(conversions).toEqual(['caption'])
+            expect(answers).toEqual([
+                { ok: true, value: { data: 'data:image/webp;base64,AQI=', width: 5, height: 3 } },
+                { ok: true, value: 'stored' },
+                { ok: true, value: null },
+                { ok: true, value: 'caption of data:image/avif;base64,AP8=' },
+                { ok: true, value: 'data:image/png;base64,AgM=' },
+                { ok: false, message: 'Missing file' },
+            ])
+        } finally {
+            host.stop()
+            observer.resolve({ state: 'closed' })
+            configureActiveBlobStore(gate, store, { alreadyGuarded: true })
+        }
     })
 })
 

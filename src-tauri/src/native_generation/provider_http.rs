@@ -338,7 +338,7 @@ impl DiagnosticSecrets {
         Self::new(Self::credential_versions(Some(value)), budget)
     }
 
-    fn credential_versions(value: Option<&str>) -> impl Iterator<Item = &str> {
+    pub(super) fn credential_versions(value: Option<&str>) -> impl Iterator<Item = &str> {
         value.into_iter().filter(|value| !header_value(value).is_empty()).flat_map(|value| {
             let trimmed = header_value(value);
             std::iter::once(value).chain((value != trimmed).then_some(trimmed))

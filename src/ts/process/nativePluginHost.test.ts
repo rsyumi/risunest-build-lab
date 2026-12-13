@@ -145,7 +145,7 @@ describe('native plugin host exchange', () => {
 
     it.each(['empty', 'identity', 'throw', 'undefined', 'null', 'unencodable', 'oversize'] as const)('sends the expected %s reply through the native boundary', async result => {
         const messages = request.call.messages
-        const oversized = () => [{ role: 'user', content: '한'.repeat(6 * 1024 * 1024) }]
+        const oversized = () => [{ role: 'user', content: '한'.repeat(22 * 1024 * 1024) }]
         if (result === 'identity') await api.addRisuReplacer('beforeRequest', (value: unknown) => value)
         if (result === 'throw') await api.addRisuReplacer('beforeRequest', () => { throw new Error('Synthetic plugin failure') })
         if (result === 'undefined') await api.addRisuReplacer('beforeRequest', () => undefined)
@@ -271,6 +271,27 @@ describe('native plugin host exchange', () => {
         }).finished
         expect(answers).toHaveLength(1)
         expect(JSON.parse(answers[0].text)).toEqual({ ok: false, fallbackText: String(result) })
+    })
+
+    it('allows a larger UTF-8 answer for request edits while keeping the response limit', async () => {
+        const content = '한'.repeat(6 * 1024 * 1024)
+        await api.addRisuReplacer('beforeRequest', () => [{ role: 'user', content }])
+        await api.addRisuReplacer('afterRequest', () => content)
+        const parts: string[] = []
+        const answers: string[] = []
+        await serve(({ serve, answer }) => {
+            if (!serve) return observation.promise
+            if (!answer) return request
+            parts.push(answer.text)
+            if (!answer.last) return { state: 'more' }
+            answers.push(parts.join(''))
+            parts.length = 0
+            return answers.length === 1 ? afterRequest : closed
+        }).finished
+        const edited = JSON.parse(answers[0])
+        expect(edited.ok).toBe(true)
+        expect(edited.value).toEqual([{ role: 'user', content }])
+        expect(JSON.parse(answers[1])).toEqual({ ok: false, message: language.risuNest.plugins.generationFailure })
     })
 
     it('cuts bounded reply parts before a surrogate pair and waits for an acknowledgement', async () => {

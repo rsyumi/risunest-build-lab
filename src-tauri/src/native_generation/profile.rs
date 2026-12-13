@@ -15,6 +15,7 @@ use super::{
     echo_transport::{self, EchoConfig},
     legacy_instruct_transport::LegacyInstructConfig,
     novelai_transport::NovelAiConfig,
+    novellist_transport::NovelListConfig,
 };
 use risunest_ir::{Budget, Error, OwnedVec, Text, Value as Ir};
 use risunest_providers::{
@@ -29,6 +30,7 @@ use risunest_providers::{
     openai_compatible::{project as openai, BuildError},
     legacy_instruct::project as legacy_instruct,
     novelai::project as novelai,
+    novellist::project as novellist,
 };
 use risunest_records::{preset::{Preset, MIRRORS}, root::Root, settings::Settings};
 use risunest_tokenizer::counter::google::{GoogleCloud, GoogleCloudMemo};
@@ -38,7 +40,7 @@ use std::{sync::{atomic::AtomicBool, Arc, OnceLock}, time::Duration};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Profile {
-    Ollama, OllamaCloud, OpenAiCompatible, Anthropic, Gemini, Mistral, TextTemplate(TextModel), NovelAi, LegacyInstruct, Echo, Cohere, Plugin,
+    Ollama, OllamaCloud, OpenAiCompatible, Anthropic, Gemini, Mistral, TextTemplate(TextModel), NovelAi, NovelList, LegacyInstruct, Echo, Cohere, Plugin,
 }
 
 /// The model of a [`Profile::TextTemplate`] send.
@@ -116,6 +118,7 @@ impl Profile {
             Some("ooba") => Ok(Self::TextTemplate(TextModel::Ooba)),
             Some("mancer") => Ok(Self::TextTemplate(TextModel::Mancer)),
             Some(id) if catalog::is_direct_novelai(id) => Ok(Self::NovelAi),
+            Some(id) if catalog::is_direct_novellist(id) => Ok(Self::NovelList),
             Some(id) if catalog::is_direct_legacy_instruct(id) => Ok(Self::LegacyInstruct),
             Some(id) if catalog::is_echo(id) => Ok(Self::Echo),
             Some(id) if catalog::is_direct_cohere(id) => Ok(Self::Cohere),
@@ -136,12 +139,12 @@ impl Profile {
     }
 
     // A family whose TS request passes through the plugin body interceptors without a native call to them. Hosted
-    // Ollama, the text-template requests, NovelAI, legacy instruct, Echo and Cohere name no label; every other family calls
+    // Ollama, the text-template requests, NovelAI, NovelList, legacy instruct, Echo and Cohere name no label; every other family calls
     // them from its transport.
     pub(super) fn uses_body_interceptors(self) -> bool {
         match self {
             Self::Ollama | Self::OllamaCloud | Self::OpenAiCompatible | Self::Anthropic | Self::Gemini | Self::Mistral
-            | Self::TextTemplate(_) | Self::NovelAi | Self::LegacyInstruct | Self::Echo | Self::Cohere | Self::Plugin => false,
+            | Self::TextTemplate(_) | Self::NovelAi | Self::NovelList | Self::LegacyInstruct | Self::Echo | Self::Cohere | Self::Plugin => false,
         }
     }
 
@@ -150,8 +153,8 @@ impl Profile {
         if matches!(self, Self::OllamaCloud | Self::Gemini) && !mode.is_ordinary() { return Err(unsupported("sendMode.continue")); }
         // The Mistral branch sends the buffered request whatever `useStreaming` says.
         if self == Self::Mistral { return if mode.is_ordinary() { Ok(false) } else { Err(unsupported("sendMode.continue")) }; }
-        // So do NovelAI, legacy instruct and Echo.
-        if matches!(self, Self::NovelAi | Self::LegacyInstruct | Self::Echo) {
+        // So do NovelAI, NovelList, legacy instruct and Echo.
+        if matches!(self, Self::NovelAi | Self::NovelList | Self::LegacyInstruct | Self::Echo) {
             return if mode.is_ordinary() { Ok(false) } else { Err(unsupported("sendMode.continue")) };
         }
         // Cohere is buffered. A plugin starts buffered and its reply decides whether to stream.
@@ -203,9 +206,13 @@ impl Profile {
                 && google_access_token(db).is_some_and(|token| !token.is_string()) { return Err(unsupported("tokenizer")); }
             return Ok(());
         }
-        // `requestNovelAI` sends the bias strings as tokenized `logit_bias_exp` sequences.
-        if self == Self::NovelAi && (!array(&db["bias"]).is_empty() || !array(&snapshot.history.character["bias"]).is_empty()) {
+        // NovelAI tokenizes bias strings, and NovelList joins them into `logit_bias` and `logit_bias_values`.
+        if matches!(self, Self::NovelAi | Self::NovelList)
+            && (!array(&db["bias"]).is_empty() || !array(&snapshot.history.character["bias"]).is_empty()) {
             return Err(unsupported("logitBias"));
+        }
+        if self == Self::NovelList && super::lua_admission::has_output_listener(&snapshot.history.character) {
+            return Err(unsupported("lua-output"));
         }
         if self != Self::OpenAiCompatible { return Ok(()); }
         let model = db["aiModel"].as_str().ok_or_else(|| unsupported("model"))?;
@@ -263,6 +270,7 @@ impl Profile {
                 &provider_fields
             }
             Self::NovelAi => novelai::FIELDS,
+            Self::NovelList => novellist::FIELDS,
             Self::LegacyInstruct => legacy_instruct::FIELDS,
             Self::Echo => echo_transport::FIELDS,
             Self::Cohere => cohere::FIELDS,
@@ -341,6 +349,14 @@ impl Profile {
                 let config = NovelAiConfig::new(projected, retry_count, names.character_name, names.user_name);
                 config.check(&budget).map_err(build_error)?;
                 CompatibleProvider::NovelAi(Box::new(config))
+            }
+            Self::NovelList => {
+                let projected = novellist::project(&source, &budget).map_err(build_error)?;
+                let retry_count = snapshot.root["requestRetrys"].as_f64().unwrap_or(2.0) as u32;
+                let names = super::prepare::names(snapshot, &super::inputs::effective_settings(snapshot)?, &budget)?;
+                let config = NovelListConfig::new(projected, retry_count, names.character_name, names.user_name);
+                config.check(&budget).map_err(build_error)?;
+                CompatibleProvider::NovelList(Box::new(config))
             }
             Self::LegacyInstruct => {
                 let projected = legacy_instruct::project(&source, &budget).map_err(build_error)?;
@@ -730,10 +746,11 @@ fn mistral_routes_send_buffered_whatever_the_streaming_setting() {
 
 #[cfg(test)]
 #[test]
-fn novelai_legacy_instruct_and_echo_send_buffered_without_continue() {
+fn novelai_novellist_legacy_instruct_and_echo_send_buffered_without_continue() {
     let budget = Budget::new(PREPARATION_LIMITS, Arc::default()).unwrap();
     let streamed = serde_json::json!({"useStreaming": true});
     for (id, profile, tokenizer) in [("novelai", Profile::NovelAi, TokenizerId::NovelAi), ("novelai_kayra", Profile::NovelAi, TokenizerId::NovelAi),
+        ("novellist", Profile::NovelList, TokenizerId::NovelList), ("novellist_damsel", Profile::NovelList, TokenizerId::NovelList),
         ("instructgpt35", Profile::LegacyInstruct, TokenizerId::Cl100kBase), ("echo_model", Profile::Echo, TokenizerId::Cl100kBase)] {
         assert!(matches!(Profile::select(&serde_json::json!({"aiModel":id}), &Value::Null), Ok(selected) if selected == profile), "{id}");
         assert_eq!(route_tokenizer(&serde_json::json!(id), &serde_json::json!({"customTokenizer":"tik"}), &budget), Ok(tokenizer), "{id}");
@@ -742,7 +759,7 @@ fn novelai_legacy_instruct_and_echo_send_buffered_without_continue() {
         assert_eq!(profile.check_streaming(SendMode::Continue { used_continue_tokens: 0 }, &streamed, true),
             Err(unsupported("sendMode.continue")), "{id}");
     }
-    for id in ["novelai_clio", "instructgpt35-response-api", "echo"] {
+    for id in ["novelai_clio", "novellist_unknown", "instructgpt35-response-api", "echo"] {
         assert!(matches!(Profile::select(&serde_json::json!({"aiModel":id}), &Value::Null), Err(_)), "{id}");
     }
 }

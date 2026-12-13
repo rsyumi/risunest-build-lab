@@ -4,7 +4,7 @@ use super::{
     prepare::PreparedOllamaTurn,
     provider_http::{header_value, DiagnosticSecrets},
 };
-use risunest_ir::{self as ir, chat::PromptMessage, Budget, Charge, Error as CompatError, Text, Utf8Decoder, Value};
+use risunest_ir::{self as ir, chat::{MessageRole, PromptMessage}, Budget, Charge, Error as CompatError, Text, Utf8Decoder, Value};
 use async_trait::async_trait;
 use reqwest::{header::{HeaderValue, ACCEPT, ACCEPT_ENCODING, AUTHORIZATION, CONTENT_TYPE, USER_AGENT}, Response, Url, Version};
 use serde::{Serialize, ser::{SerializeSeq, Serializer}};
@@ -202,8 +202,8 @@ fn redact_output(value: Value, secrets: &DiagnosticSecrets, budget: &Budget) -> 
 }
 
 pub(crate) struct Snapshot { pub sequence: u64, pub value: Value, pub terminal: bool, pub(super) buffered: bool, _charge: Charge,
-    /// `value` is the array of texts of a `multiline` result.
-    pub(super) multiline: bool }
+    /// For a `multiline` result, `value` is the array of texts and the first speaker owns the row.
+    pub(super) multiline_role: Option<MessageRole> }
 impl std::fmt::Debug for Snapshot {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { formatter.debug_struct("Snapshot").field("sequence", &self.sequence).finish_non_exhaustive() }
 }
@@ -299,11 +299,11 @@ impl<'a> Delivery<'a> {
     pub(super) fn stream_ready(&self) -> Option<StreamReady> { self.sink.stream_ready() }
 
     pub(super) async fn publish_snapshot(&mut self, value: Value, limits: TransportLimits, buffered: bool, terminal: bool) -> Result<(), Failure> {
-        self.publish_value(value, limits, buffered, terminal, false).await
+        self.publish_value(value, limits, buffered, terminal, None).await
     }
 
     /// The buffered `multiline` result: its texts in order, each bounded as a text reply is.
-    pub(super) async fn publish_multiline(&mut self, texts: Vec<Text>, limits: TransportLimits) -> Result<(), Failure> {
+    pub(super) async fn publish_multiline(&mut self, role: MessageRole, texts: Vec<Text>, limits: TransportLimits) -> Result<(), Failure> {
         let mut lines = ir::OwnedVec::new(self.budget).map_err(|error| at(Stage::Transform, error))?;
         for text in texts {
             if text.utf8_accounting_len(self.budget).map_err(|error| at(Stage::Transform, error))? > limits.max_output_bytes {
@@ -311,10 +311,10 @@ impl<'a> Delivery<'a> {
             }
             lines.push(Value::Text(text)).map_err(|error| at(Stage::Transform, error))?;
         }
-        self.publish_value(Value::Array(lines), limits, true, true, true).await
+        self.publish_value(Value::Array(lines), limits, true, true, Some(role)).await
     }
 
-    async fn publish_value(&mut self, mut value: Value, limits: TransportLimits, buffered: bool, terminal: bool, multiline: bool) -> Result<(), Failure> {
+    async fn publish_value(&mut self, mut value: Value, limits: TransportLimits, buffered: bool, terminal: bool, multiline_role: Option<MessageRole>) -> Result<(), Failure> {
         self.budget.check().map_err(|error| at(Stage::Credit, error))?;
         if let Some(secrets) = &self.output_secrets {
             value = redact_output(value, secrets, self.budget)?;
@@ -326,7 +326,7 @@ impl<'a> Delivery<'a> {
             }
         }
         let charge = self.budget.reserve_owned(size_of::<Snapshot>() + 2 * size_of::<usize>()).map_err(|error| at(Stage::Credit, error))?;
-        let candidate = Arc::new(Snapshot { sequence: self.next, value, buffered, terminal, _charge: charge, multiline });
+        let candidate = Arc::new(Snapshot { sequence: self.next, value, buffered, terminal, _charge: charge, multiline_role });
         tokio::select! { biased;
             _ = self.cancel.cancelled() => return Err(Failure::Cancelled),
             result = self.sink.credit() => match result {

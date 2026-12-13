@@ -146,6 +146,23 @@ async fn each_wired_family_previews_the_typescript_prompt_and_body_and_stores_no
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn novellist_previews_the_buffered_ain_request() {
+    let (mut root, mut preset, character) = case_records("novelai");
+    preset["aiModel"] = json!("novellist");
+    root["novellistAPI"] = json!("synthetic-novellist-key");
+    let harness = setup(&root, &preset, &character);
+    let before = harness.stored().await;
+    let Ok(Preview::Body { body }) = commands::preview(harness.handle(), harness.request("body", None)).await
+        else { panic!("no NovelList preview") };
+    let request: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(request["url"], "https://api.tringpt.com//api");
+    assert_eq!(request["headers"]["Authorization"], "Bearer synthetic-novellist-key");
+    assert_eq!(request["body"]["model"], "supertrin");
+    assert!(request["body"]["text"].as_str().unwrap().ends_with("NaN"));
+    assert_eq!(harness.stored().await, before);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn custom_model_previews_exclude_global_credentials_when_the_key_is_missing_or_empty() {
     for (id, url) in [
         ("custom-openai", "https://api.openai.com/v1/chat/completions"),
@@ -212,6 +229,13 @@ async fn a_body_preview_with_a_before_request_hook_is_refused_before_preparation
     let refused = commands::preview(harness.handle(), harness.request("body", Some(host.clone()))).await.unwrap();
     assert_eq!(serde_json::to_value(refused).unwrap(), json!({ "unsupported": "plugins.beforeRequest" }));
     // The prompt is the machine's list before any hook, as TS shows it.
-    assert!(matches!(commands::preview(harness.handle(), harness.request("prompt", Some(host))).await, Ok(Preview::Prompt { .. })));
+    assert!(matches!(commands::preview(harness.handle(), harness.request("prompt", Some(host.clone()))).await, Ok(Preview::Prompt { .. })));
+    let mut process = host;
+    process["plugins"]["editProcess"] = json!(1);
+    process["plugins"]["replacerBeforeRequest"] = json!(0);
+    for kind in ["prompt", "body"] {
+        let refused = commands::preview(harness.handle(), harness.request(kind, Some(process.clone()))).await.unwrap();
+        assert_eq!(serde_json::to_value(refused).unwrap(), json!({ "unsupported": "plugins.editProcess" }));
+    }
     assert_eq!(harness.stored().await, before);
 }

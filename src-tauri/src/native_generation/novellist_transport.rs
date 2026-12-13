@@ -1,0 +1,150 @@
+use super::{
+    ollama_transport::{self as transport, Delivery, Failure, Outcome, OutputSink, Stage, TransportContext, TransportLimits},
+    provider_http::{self as http, BufferedResponse, DiagnosticSecrets},
+};
+use risunest_ir::{chat::{MessageRole, PromptMessage}, json, provider::{FailureCategory, ProviderCall}, Budget, Text, Value};
+use risunest_providers::{
+    common::{built::BuiltRequest, owner::BufferedReply, reformat::reformat, BuildError},
+    novellist::{build_request, project::Projected, read_buffered, NovelListOutcome, ReplyContext, Speaker},
+};
+
+pub(super) struct NovelListConfig {
+    projected: Projected,
+    retry_count: u32,
+    char_name: String,
+    user_name: String,
+    #[cfg(test)]
+    test_origin: Option<String>,
+}
+
+// The reply parser needs the same speaker names and reformatted messages as the AIN prompt.
+struct Built {
+    request: BuiltRequest,
+    formated: Vec<PromptMessage>,
+    char_name: Text,
+    user_name: Text,
+}
+
+impl NovelListConfig {
+    pub(super) fn new(projected: Projected, retry_count: u32, char_name: String, user_name: String) -> Self {
+        Self { projected, retry_count, char_name, user_name, #[cfg(test)] test_origin: None }
+    }
+
+    pub(super) fn retry_count(&self) -> u32 { self.retry_count }
+
+    pub(super) fn model_label(&self) -> String {
+        let label = &self.projected.label;
+        label.as_unicode().map(str::to_owned).unwrap_or_else(|| String::from_utf16_lossy(&label.units().collect::<Vec<_>>()))
+    }
+
+    #[cfg(test)]
+    pub(super) fn set_test_origin(&mut self, origin: &str) {
+        let url = reqwest::Url::parse(origin).unwrap();
+        assert_eq!((url.scheme(), url.host_str()), ("http", Some("127.0.0.1")));
+        self.test_origin = Some(url.origin().ascii_serialization());
+    }
+
+    fn built(&self, messages: Vec<PromptMessage>, budget: &Budget) -> Result<Built, BuildError> {
+        let projected = &self.projected;
+        let messages = reformat(messages, &projected.descriptor.flags, &projected.system_replacement(), budget)?;
+        let call = ProviderCall {
+            model: projected.model_copy(budget)?, messages, sampling: Vec::new(), bias: Vec::new(), tools: Vec::new(),
+            schema: None, stream: false, mode: Text::from_str("model", budget)?,
+        };
+        let (char_name, user_name) = (Text::from_str(&self.char_name, budget)?, Text::from_str(&self.user_name, budget)?);
+        let request = build_request(&call, &projected.inputs(&char_name, &user_name), budget)?;
+        Ok(Built { request, formated: call.messages, char_name, user_name })
+    }
+
+    // Validate stored additional parameters against the request fields before reservation.
+    pub(super) fn check(&self, budget: &Budget) -> Result<(), BuildError> { self.built(Vec::new(), budget).map(drop) }
+
+    pub(super) fn preview(&self, messages: Vec<PromptMessage>, budget: &Budget) -> Result<Text, Failure> {
+        self.built(messages, budget).and_then(|built| built.request.preview(budget)).map_err(build_failure)
+    }
+}
+
+fn build_failure(error: BuildError) -> Failure {
+    match error {
+        BuildError::Unsupported(name) => http::diagnostic("unsupported", Stage::Request, Some(name), None, None),
+        BuildError::Fail(_) | BuildError::Thrown(_) => Failure::Type { stage: Stage::Request, operation: "novellist-request" },
+        BuildError::Budget(error) => transport::at(Stage::Request, error),
+    }
+}
+
+async fn execute(messages: Vec<PromptMessage>, config: &NovelListConfig, limits: TransportLimits, context: &TransportContext)
+    -> Result<(MessageRole, Vec<Text>), Failure> {
+    let budget = &context.budget;
+    let (spec, formated, char_name, user_name) = {
+        let Built { request, formated, char_name, user_name } = config.built(messages, budget).map_err(build_failure)?;
+        http::fetch_refusal(request.fetch_error)?;
+        (request.spec, formated, char_name, user_name)
+    };
+    #[cfg(test)]
+    let spec = if let Some(origin) = &config.test_origin {
+        let mut spec = spec;
+        let path = spec.url.strip_prefix("https://api.tringpt.com").expect("NovelList request origin");
+        spec.url = format!("{origin}{path}");
+        spec
+    } else { spec };
+    let stored = config.projected.credential().and_then(Text::as_unicode);
+    let credentials = || {
+        let sent = spec.headers.iter().filter(|(name, _)| name.eq_ignore_ascii_case("authorization")).filter_map(|(_, value)| {
+            let value = value.trim_start_matches([' ', '\t', '\r', '\n']);
+            let key = match value.split_once([' ', '\t']) {
+                Some((scheme, token)) if scheme.eq_ignore_ascii_case("bearer") => http::header_value(token),
+                _ => http::header_value(value),
+            };
+            // The default header interpolates a missing key as "undefined" or "null".
+            if stored.is_none() && Some(key) == config.projected.settings.api_key.as_unicode() { return None; }
+            Some(key)
+        });
+        DiagnosticSecrets::credential_versions(stored).chain(sent)
+    };
+    let secrets = DiagnosticSecrets::credentials(credentials(), budget)?;
+    let output = DiagnosticSecrets::new(credentials(), budget)?;
+    let opened = http::exchange(spec, limits, context, "native-generation-novellist").await?;
+    let (status, data) = match http::read_buffered(opened, limits, context).await? {
+        BufferedResponse::Json { status, data } => (status, data),
+        BufferedResponse::NotJson { status, body } => return Err(secrets.invalid_json(status, &body, budget)?),
+    };
+    let stage = Stage::BufferedJson;
+    let at = |error| transport::at(stage, error);
+    let reply = ReplyContext { formated: &formated, char_name: &char_name, user_name: &user_name };
+    let outcome = read_buffered(&BufferedReply::Json { status, data: &data }, &reply, budget);
+    drop(data);
+    let outcome = match outcome {
+        Ok(outcome) => outcome,
+        Err(BuildError::Budget(error)) => return Err(at(error)),
+        Err(_) => return Err(http::diagnostic("decode", stage, Some("unsupported-reply"), Some(status), None)),
+    };
+    match outcome.result {
+        NovelListOutcome::Multiline(lines) => {
+            // The first line owns the row. Every variant copies that row, even when the next speaker differs.
+            let role = match lines.first() {
+                Some((Speaker::User, _)) => MessageRole::User,
+                _ => MessageRole::Char,
+            };
+            let texts = lines.into_iter().map(|(_, text)| output.output(text, budget)).collect::<Result<_, _>>()?;
+            Ok((role, texts))
+        }
+        NovelListOutcome::Fail(value) => {
+            let category = if outcome.failure.is_some_and(|failure| failure.category == FailureCategory::Http) { "http" } else { "decode" };
+            let text = match value {
+                Value::Text(text) => text,
+                other => json::stringify(&other, budget).map_err(at)?.ok_or(Failure::Type { stage, operation: "novellist-error" })?,
+            };
+            Err(http::diagnostic(category, stage, None, Some(status), Some(secrets.shown(&text, budget)?)))
+        }
+    }
+}
+
+pub(super) async fn generate(messages: Vec<PromptMessage>, config: &NovelListConfig, limits: TransportLimits,
+    context: &TransportContext, sink: &mut dyn OutputSink) -> Outcome {
+    let mut delivery = Delivery::new(context, sink);
+    let result = match execute(messages, config, limits, context).await {
+        Ok((role, texts)) => delivery.publish_multiline(role, texts, limits).await,
+        Err(failure) => Err(failure),
+    };
+    delivery.settle(result)
+}

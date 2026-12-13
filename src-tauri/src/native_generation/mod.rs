@@ -1,6 +1,7 @@
 pub(crate) mod operation;
 pub(crate) mod inputs;
 pub(crate) mod host_port;
+mod inlay_read;
 pub(crate) mod send_mode;
 pub(crate) mod prepare;
 mod profile;
@@ -43,6 +44,7 @@ mod chat_template;
 mod text_template_transport;
 mod horde_transport;
 mod novelai_transport;
+mod novellist_transport;
 mod legacy_instruct_transport;
 mod echo_transport;
 mod cohere_transport;

@@ -856,6 +856,7 @@ function hasNativeSendProfile(
     }
     if (aiModel?.startsWith('horde:::')) return !continuing
     if (aiModel === 'kobold' || aiModel === 'ooba' || aiModel === 'mancer') return !continuing
+    if (aiModel === 'novellist' || aiModel === 'novellist_damsel') return !continuing
     if (aiModel === 'novelai' || aiModel === 'novelai_kayra' || aiModel === 'instructgpt35' || aiModel === 'echo_model') {
         return !continuing
     }

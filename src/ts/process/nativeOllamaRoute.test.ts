@@ -15,6 +15,9 @@ import type { ChatOutputListener, ChatOutputListenerArg } from '../plugins/plugi
 import { nativeTokenizeAnswer } from '../tokenizer.testSupport'
 import { LLMFormat } from '../model/types'
 
+vi.mock('@tauri-apps/plugin-fs', async () => (await import('../storage/tauriFs.testSupport')).pluginFsModule({
+    readFile: vi.fn<typeof import('@tauri-apps/plugin-fs').readFile>(),
+}))
 const boundary = vi.hoisted(() => ({ native: false, mobile: false, invoke: vi.fn() }))
 const transformer = vi.hoisted(() => ({ pipeline: vi.fn(), env: {} }))
 vi.mock('@huggingface/transformers', () => transformer)
@@ -158,6 +161,7 @@ async function fixture(seed: Parameters<typeof bootChatInteractionApp>[0] = {}) 
     const cancelReasons: string[] = []
     const reserveRequests: Record<string, any>[] = []
     const previewRequests: Record<string, any>[] = []
+    const previewPorts: Record<string, any>[] = []
     const wake: (() => void)[] = []
     let nextPoll = deferred<void>()
     const cancellationWaiters: (() => void)[] = []
@@ -167,6 +171,7 @@ async function fixture(seed: Parameters<typeof bootChatInteractionApp>[0] = {}) 
         // The record units the reservation names, which the send's triggers and Lua can write.
         recordKeys: [] as string[],
         onReserve: undefined as undefined | (() => void | Promise<void>), onExecute: undefined as undefined | (() => void),
+        onPreview: undefined as undefined | (() => Promise<void>),
         onEmbeddingPreparation: undefined as undefined | (() => Promise<void>),
         // Runs while the native preparation is in progress, before its commit.
         onPreparation: undefined as undefined | (() => Promise<void>),
@@ -246,8 +251,13 @@ async function fixture(seed: Parameters<typeof bootChatInteractionApp>[0] = {}) 
                     ...(options.recordKeys.length > 0 && { recordKeys: options.recordKeys }),
                     ...(options.finishLocalEmbeddingOnStop && { finishLocalEmbeddingOnStop: true }),
                     ...(options.pageCalls && { pageCalls: true }) }
+            case 'native_generation_preview_host_exchange':
+                previewPorts.push(args)
+                if (args.close || !options.onHostExchange) return { state: 'closed' }
+                return options.onHostExchange({ serve: args.serve, preparation: false, releasePreparation: false, answer: args.answer })
             case 'native_generation_preview':
                 previewRequests.push(args.request)
+                await options.onPreview?.()
                 if (options.unsupported) return { unsupported: options.unsupported }
                 return args.request.kind === 'prompt' ? { prompt: [{ role: 'user', content: 'Synthetic native prompt' }] }
                     : { body: JSON.stringify({ url: 'synthetic-native-url', body: { messages: [] } }) }
@@ -344,7 +354,7 @@ async function fixture(seed: Parameters<typeof bootChatInteractionApp>[0] = {}) 
     boundary.native = true
     const { sendChat } = await import('./index.svelte')
     return {
-        current, runtime, database, sendChat, commands, cancelReasons, reserveRequests, previewRequests, options, ticket,
+        current, runtime, database, sendChat, commands, cancelReasons, reserveRequests, previewRequests, previewPorts, options, ticket,
         executionFinished: () => executionFinished,
         status: () => status,
         publishLuaNotice(phase: 'request' | 'output' | 'outputTrigger', kind: 'error' | 'timeout') {
@@ -2403,6 +2413,10 @@ describe('ordinary native Send', () => {
         { model: 'novelai', continuing: false, expected: 'native' },
         { model: 'novelai_kayra', continuing: false, expected: 'native' },
         { model: 'novelai_kayra', continuing: true, expected: 'unavailable' },
+        { model: 'novellist', continuing: false, expected: 'native' },
+        { model: 'novellist_damsel', continuing: false, expected: 'native' },
+        { model: 'novellist', continuing: true, expected: 'unavailable' },
+        { model: 'novellist_damsel', continuing: true, expected: 'unavailable' },
         { model: 'echo_model', continuing: false, expected: 'native' },
         { model: 'echo_model', continuing: true, expected: 'unavailable' },
         { model: 'pluginmodel:::synthetic', continuing: false, expected: 'native' },
@@ -3493,6 +3507,58 @@ describe('ordinary native Send', () => {
         }
     })
 
+    it('serves media reads while the preview is pending and closes its own port', async () => {
+        const h = await fixture({ messageCount: 2 })
+        const profile = await import('../runtimePerformanceProfile')
+        const previous = profile.getRuntimePerformanceProfile()
+        const answered = deferred<void>()
+        const observation = deferred<NativeHostExchange>()
+        const answers: unknown[] = []
+        h.options.onPreview = () => answered.promise
+        h.options.onHostExchange = ({ serve, answer }) => {
+            if (!serve) return observation.promise
+            if (!answer) return { state: 'call', id: '5', call: { kind: 'assetImage', path: 'synthetic.png' } }
+            answers.push(JSON.parse(answer.text))
+            answered.resolve()
+            return { state: 'closed' }
+        }
+        const { readFile } = await import('@tauri-apps/plugin-fs')
+        vi.mocked(readFile).mockResolvedValueOnce(Uint8Array.of(1, 2, 3))
+        profile.setRuntimePerformanceProfile('low-spec')
+        try {
+            await expect(h.sendChat({ continue: true, preview: true })).resolves.toBe(true)
+            const { operation, host } = h.previewRequests[0]
+            expect(host).toMatchObject({ pageCalls: true, lowSpec: true })
+            expect(answers).toEqual([{ ok: true, value: 'data:image/png;base64,AQID' }])
+            expect(h.previewPorts.at(-1)).toMatchObject({ operation, close: true })
+        } finally {
+            profile.setRuntimePerformanceProfile(previous)
+            answered.resolve()
+            observation.resolve({ state: 'closed' })
+        }
+    })
+
+    it('reports the inlay preparation error and does not replay the send', async () => {
+        const h = await fixture({ messageCount: 2 })
+        const provider = h.stubProvider()
+        h.options.preparationFailure = true
+        h.options.failure = { category: 'inlay', stage: 'preparation', field: null, httpStatus: null, sdkMessage: 'Caption failed' }
+        await expect(h.sendChat({ nativeIntent: 'ordinary' })).rejects.toThrow('Caption failed')
+        expect(provider).not.toHaveBeenCalled()
+        expect(h.runtime.getNativeGenerationGuards()).toEqual([])
+    })
+
+    function expectPreviewCommands(h: Awaited<ReturnType<typeof fixture>>) {
+        const operation = h.previewRequests[0].operation
+        expect(operation).toEqual(expect.any(String))
+        expect(h.previewPorts).toEqual([
+            expect.objectContaining({ operation, serve: true }),
+            expect.objectContaining({ operation, serve: false, close: true }),
+        ])
+        expect(h.commands).toEqual(['native_generation_host_init', 'native_generation_preview',
+            'native_generation_preview_host_exchange', 'native_generation_preview_host_exchange'])
+    }
+
     // The hotkey and the DevTool preview without the composer's mark.
     it.each([
         { name: 'formatted prompt', args: { continue: true, preview: true }, kind: 'prompt' },
@@ -3508,7 +3574,7 @@ describe('ordinary native Send', () => {
         expect(h.previewRequests).toEqual([expect.objectContaining({ characterId, conversationId, kind, intent: { kind: 'continue' } })])
         expect(await h.lastStoredMessage()).toEqual(previous)
         expect(provider).not.toHaveBeenCalled()
-        expect(h.commands).toEqual(['native_generation_host_init', 'native_generation_preview'])
+        expectPreviewCommands(h)
     })
 
     it.each([
@@ -3525,7 +3591,7 @@ describe('ordinary native Send', () => {
         expect(messages).toContainEqual(expect.objectContaining({ role: 'assistant', content: 'Synthetic interaction row 1' }))
         expect(await h.lastStoredMessage()).toEqual(previous)
         expect(provider).not.toHaveBeenCalled()
-        expect(h.commands).toEqual(['native_generation_host_init', 'native_generation_preview'])
+        expectPreviewCommands(h)
     })
 
     it.each([

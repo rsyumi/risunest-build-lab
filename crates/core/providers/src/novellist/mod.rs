@@ -14,6 +14,8 @@ use risunest_ir::chat::{PromptMessage, Role};
 use risunest_ir::provider::{FailureCategory, LlmFormat, ProviderCall, ProviderFailure};
 use risunest_ir::{Budget, Error, Text, Value};
 
+pub mod project;
+
 #[cfg(test)]
 mod replay;
 

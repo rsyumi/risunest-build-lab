@@ -46,8 +46,9 @@ export interface NativeGenerationHost {
     httpErrorPrefix?: string
     plugins?: NativePluginParticipation
     localMiniLM?: true
-    /** The page answers the dialogs the send's triggers show. */
+    /** The page serves media reads, and trigger calls during a Send. */
     pageCalls?: true
+    lowSpec?: true
 }
 
 export interface NativePluginParticipation {
@@ -77,6 +78,8 @@ export type NativeHostCall =
     | { kind: 'embed'; model: 'MiniLM'; texts: string[]; finishOnStop?: true }
     | { kind: 'script'; mode: 'editprocess' | 'editoutput' | 'editinput'; text: string }
     | { kind: 'bodyIntercepter'; label: string; body: unknown }
+    | { kind: 'inlayImage' | 'inlayCaption'; key: string }
+    | { kind: 'assetImage'; path: string }
     | { kind: 'image'; prompt: string; negative: string; orientation?: 'portrait' | 'landscape'; v2: boolean
         character: { chaId: string; image?: string } }
     | { kind: 'dialog'; type: 'normal' | 'error' | 'input' | 'confirm'; msg: unknown }
@@ -103,7 +106,7 @@ export type NativeGenerationReservation =
 export type NativeGenerationFailureCategory =
     | 'unsupported' | 'invalid' | 'tokenizer' | 'context-limit'
     | 'limit' | 'compat' | 'decode' | 'network' | 'type' | 'sdk' | 'http' | 'consumer'
-    | 'unsupported-output' | 'stale' | 'interrupted' | 'plugin' | 'memory'
+    | 'unsupported-output' | 'stale' | 'interrupted' | 'plugin' | 'memory' | 'inlay'
 
 export interface NativeGenerationFailure {
     category: NativeGenerationFailureCategory
@@ -258,7 +261,10 @@ export async function nativeGenerationReserveOllama(
     return invoke<NativeGenerationReservation>('native_generation_reserve_ollama', { request })
 }
 
-export type NativeGenerationPreviewRequest = Omit<NativeGenerationReserveRequest, 'historyWindow'> & { kind: 'prompt' | 'body' }
+export type NativeGenerationPreviewRequest = Omit<NativeGenerationReserveRequest, 'historyWindow'> & {
+    kind: 'prompt' | 'body'
+    operation?: string
+}
 
 /** `prompt` is the formatted prompt, `body` the provider's preview string, which holds its key as the TS preview does. */
 export type NativeGenerationPreview =
@@ -356,7 +362,7 @@ export function nativeGenerationFailureMessage(failure: NativeGenerationFailure)
     if (failure.category === 'decode' && failure.field === 'unexpected-tool-use') {
         return language.errors.unexpectedToolUse
     }
-    if (failure.category === 'memory') return failure.sdkMessage
+    if (failure.category === 'memory' || failure.category === 'inlay') return failure.sdkMessage
     if (!providerErrorCategories.has(failure.category) || failure.sdkMessage === null) return null
     const prefix = failure.prefix === 'httpError' ? language.errors.httpError : ''
     return `${prefix}${failure.sdkMessage}`.trim()

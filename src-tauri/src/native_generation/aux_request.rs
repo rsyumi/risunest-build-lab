@@ -153,6 +153,7 @@ impl AuxPlan {
                 Attempt::Compatible(CompatibleProvider::Mistral(config)) => size_of_val(config.as_ref()),
                 Attempt::Compatible(CompatibleProvider::TextTemplate(config)) => size_of_val(config.as_ref()),
                 Attempt::Compatible(CompatibleProvider::NovelAi(config)) => size_of_val(config.as_ref()),
+                Attempt::Compatible(CompatibleProvider::NovelList(config)) => size_of_val(config.as_ref()),
                 Attempt::Compatible(CompatibleProvider::LegacyInstruct(config)) => size_of_val(config.as_ref()),
                 Attempt::Compatible(CompatibleProvider::Echo(config)) => size_of_val(config.as_ref()),
                 Attempt::Compatible(CompatibleProvider::Cohere(config)) => size_of_val(config.as_ref()),
@@ -263,7 +264,7 @@ fn resolve_attempt(mode: &'static str, id: &str, overrides: &Overrides, snapshot
         // capture.
         Profile::TextTemplate(_) => return Err(model_refusal(mode)),
         // The plain text and Cohere requests have no sub-request plan yet.
-        Profile::NovelAi | Profile::LegacyInstruct | Profile::Echo | Profile::Cohere | Profile::Plugin => return Err(model_refusal(mode)),
+        Profile::NovelAi | Profile::NovelList | Profile::LegacyInstruct | Profile::Echo | Profile::Cohere | Profile::Plugin => return Err(model_refusal(mode)),
         profile => {
             screen(profile, id, snapshot, db, host)?;
             compatible(profile, id, mode, overrides, snapshot)
@@ -289,7 +290,7 @@ fn screen(profile: Profile, id: &str, snapshot: &PreparationSnapshot, db: &Value
             if truth(&snapshot.preset["jsonSchemaEnabled"]) { return Err(unsupported("jsonSchema")); }
         }
         Profile::Gemini | Profile::Mistral | Profile::Ollama | Profile::OllamaCloud | Profile::TextTemplate(_) | Profile::NovelAi
-            | Profile::LegacyInstruct | Profile::Echo | Profile::Cohere | Profile::Plugin => {}
+            | Profile::NovelList | Profile::LegacyInstruct | Profile::Echo | Profile::Cohere | Profile::Plugin => {}
     }
     Ok(())
 }

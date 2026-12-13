@@ -91,6 +91,9 @@ pub(crate) enum PreparationError {
     #[serde(rename = "memory")]
     MemoryFailed,
     ContextLimit,
+    /// The page's diagnostic is live only. A generation record keeps just the category.
+    #[serde(skip)]
+    Inlay(String),
     /// A plugin call that ended the preparation: why, and the message shown while the app runs.
     #[serde(skip)]
     Plugin { cause: String, message: Option<String> },
@@ -104,6 +107,7 @@ impl PreparationError {
     pub(crate) fn recorded(&self) -> Self {
         match self {
             Self::Plugin { cause, .. } => Self::PluginFailed(cause.clone()),
+            Self::Inlay(_) => Self::Invalid("inlay-read".into()),
             error => error.clone(),
         }
     }

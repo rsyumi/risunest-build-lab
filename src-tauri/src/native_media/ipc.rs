@@ -464,13 +464,19 @@ pub(crate) struct NativeMediaIpcState {
     pool: Mutex<TransferPool>,
     spool_root: Mutex<Option<PathBuf>>,
     processing: Mutex<()>,
+    pub(super) send_images: Mutex<super::send_image::ImageCache>,
 }
 
 impl NativeMediaIpcState {
+    /// In-process encoders share the memory-intensive work slot with IPC
+    /// without needing an upload, download, or renderer session.
+    pub(super) fn lock_processing(&self) -> Result<MutexGuard<'_, ()>, String> {
+        self.processing.lock().map_err(|error| format!("native media processing mutex poisoned: {error}"))
+    }
+
     fn admit_processing(&self, id: &str) -> Result<MutexGuard<'_, ()>, String> {
         let result = (|| {
-            let guard = self.processing.lock()
-                .map_err(|error| format!("native media processing mutex poisoned: {error}"))?;
+            let guard = self.lock_processing()?;
             let pool = self.pool.lock()
                 .map_err(|error| format!("native media transfer mutex poisoned: {error}"))?;
             if !matches!(pool.transfers.get(id), Some(Transfer::Processing(processing))

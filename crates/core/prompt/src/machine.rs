@@ -2076,12 +2076,6 @@ pub(crate) mod tests {
         assert_eq!(declined(&character("type", "\"group\"")), "groupChat");
         assert_eq!(declined(&character("additionalText", "\"Extra.\"")), "additionalText");
         assert_eq!(declined(&message(r#"[{"role":"user","data":"No id."}]"#)), "messageIdNormalization");
-        let budget = budget();
-        let assets = parse_json(r#"[["pic","pic.png","png"]]"#, &budget).unwrap();
-        for (text, character, name) in [("A {{inlayeddata::a}}", true, "inlay"), ("A {{inlay::a}}", false, "inlay"),
-            ("{{asset_prompt::icon}}", false, "assetPrompt"), ("{{AssetPrompt::pic}}", true, "assetPrompt")] {
-            assert_eq!(history::admit_message(&js::s(text), character, assets.array().unwrap()), Err(unsupported(name)));
-        }
         // The utility bot template has a global note card.
         assert_eq!(declined(&|replay: &mut Replay, budget: &Budget| {
             set(&mut replay.input.character, "utilityBot", "true", budget);
