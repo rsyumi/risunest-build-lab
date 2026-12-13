@@ -640,7 +640,7 @@ export interface PersistentDataRuntime {
     /** Records a status; a settled one releases the ticket, after adopting its committed output. Never call it inside the save queue. */
     settleNativeGeneration(status: NativeGenerationRouteStatus): Promise<NativeGenerationSettlement>
     /** Projects a proof's units into the working set in the save queue, without flushing first. */
-    adoptNativeGenerationCommit(proof: NativeGenerationProof): Promise<void>
+    adoptNativeGenerationCommit(proof: NativeGenerationProof, beforeNewerReply?: () => Promise<void>): Promise<void>
     /** The same adoption from inside the paused-writes callback that owns the token. */
     adoptNativeGenerationCommitInQueue(token: PersistentMutationToken, proof: NativeGenerationProof): Promise<void>
     /**
@@ -1049,7 +1049,7 @@ export function createPersistentDataRuntime(
      * then returns true.
      */
     const projectNativeCommit = async (
-        commit: { readonly revision: DataRevision; readonly affectedUnitKeys: readonly string[]; readonly base?: DataRevision },
+        commit: { readonly revision: DataRevision; readonly affectedUnitKeys: readonly string[]; readonly base?: DataRevision; beforeNewerReply?: () => Promise<void> },
         target: NativeGenerationGuardTarget, pin: PersistentRevisionLease | null, assertCurrent: () => void, owner?: symbol,
         retainLease?: (lease: PersistentRevisionLease) => boolean,
     ) => {
@@ -1068,6 +1068,10 @@ export function createPersistentDataRuntime(
             }
             const { characterId, conversationId } = target
             const messagesChanged = keys.has(JSON.stringify(['messages', characterId, conversationId]))
+            if (messagesChanged && lease.revision > commit.revision && commit.beforeNewerReply) {
+                await commit.beforeNewerReply()
+                assertCurrent()
+            }
             const authority = workingSet.captureSelectedConversationAuthority()
             const windowed = authority?.characterId === characterId && authority.conversationId === conversationId ? authority : null
             const baselineLease = windowed && pin && pin.revision === coordinator.windowedSelectedConversationBaselineRevision(characterId, conversationId) ? pin : undefined
@@ -1108,7 +1112,7 @@ export function createPersistentDataRuntime(
             }
         }
     }
-    const adoptNativeCommit = async (proof: NativeGenerationProof, mode: { owner?: symbol; token?: PersistentMutationToken }): Promise<void> => {
+    const adoptNativeCommit = async (proof: NativeGenerationProof, mode: { owner?: symbol; token?: PersistentMutationToken; beforeNewerReply?: () => Promise<void> }): Promise<void> => {
         const record = nativeTickets.get(nativeTicketId(proof.ticket))
         if (!record) throw new NativeGenerationAdoptionError('unguarded')
         const assertCurrent = () => {
@@ -1123,7 +1127,7 @@ export function createPersistentDataRuntime(
         }
         const { characterId, conversationId } = record.target
         await projectAcrossJournalChanges(assertCurrent, async () => {
-            await projectNativeCommit({ revision: proof.revision, affectedUnitKeys: proof.affectedUnitKeys }, record.target, (await record.pin) ?? null, assertCurrent, mode.owner, (lease) => {
+            await projectNativeCommit({ revision: proof.revision, affectedUnitKeys: proof.affectedUnitKeys, beforeNewerReply: mode.beforeNewerReply }, record.target, (await record.pin) ?? null, assertCurrent, mode.owner, (lease) => {
                 // A ticket that keeps running is rebased from this revision next.
                 if (proof.at !== 'issued' || coordinator.windowedSelectedConversationBaselineRevision(characterId, conversationId) !== lease.revision) return false
                 const previous = record.pin
@@ -1352,7 +1356,16 @@ export function createPersistentDataRuntime(
         void (async () => {
             let status = initial
             let failures = 0
+            // A restored page only reports rounds completed after it took over the ticket.
+            let shownToolAlerts = initial.toolAlerts?.length ?? 0
             while (nativeTickets.has(id)) {
+                if (newlyFollowed && coordinator.storageAuthorityEpoch === authorityEpoch && status.toolAlerts) {
+                    while (shownToolAlerts < status.toolAlerts.length) {
+                        const message = status.toolAlerts[shownToolAlerts++]
+                        try { port?.reportRestoredToolAlert?.(message) }
+                        catch (error) { dependencies.onBackgroundError?.(error) }
+                    }
+                }
                 followNativeGenerationStream(status)
                 const settled = await settleNativeGeneration(status)
                 if (settled !== 'pending') {
@@ -2209,7 +2222,7 @@ export function createPersistentDataRuntime(
                         generationInvalidationVersion: session?.generationInvalidationVersion ?? null,
                     })
                 }
-            }, recovery !== undefined)
+            }, recovery !== undefined, adoptingNativeTarget)
         } finally {
             discardSelection?.dispose()
         }
@@ -3050,7 +3063,7 @@ export function createPersistentDataRuntime(
         setNativeGenerationEffectKeys: (ticket, effectKeys) => nativeGuard.setEffectKeys(ticket, effectKeys),
         followNativeGenerationStream,
         settleNativeGeneration,
-        adoptNativeGenerationCommit: (proof) => coordinator.enqueueWithoutFlush(() => adoptNativeCommit(proof, {})),
+        adoptNativeGenerationCommit: (proof, beforeNewerReply) => coordinator.enqueueWithoutFlush(() => adoptNativeCommit(proof, { beforeNewerReply })),
         async adoptNativeGenerationCommitInQueue(token, proof) {
             coordinator.assertPausedPersistentWrites(token)
             await adoptNativeCommit(proof, { token })

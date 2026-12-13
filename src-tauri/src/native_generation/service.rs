@@ -173,7 +173,7 @@ pub(crate) fn reserve_ollama(store: &mut PersistentStore, intent: &OllamaIntent)
 }
 
 pub(super) fn reserve_ollama_with_route(store: &mut PersistentStore, intent: &OllamaIntent,
-    parent_ticket: Option<&Ticket>) -> Result<(Ticket, bool, Option<LocalEmbedding>, bool), GenerationError> {
+    parent_ticket: Option<&Ticket>) -> Result<(Ticket, bool, Option<LocalEmbedding>, bool, bool), GenerationError> {
     owner::reconcile(store)?;
     store.generation_reserve_ollama(intent, parent_ticket)
 }

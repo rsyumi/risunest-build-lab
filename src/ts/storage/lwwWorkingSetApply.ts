@@ -203,6 +203,24 @@ function patchField(live: object, baseline: object, remote: object, field: strin
     writeField(before, remote, field)
 }
 
+/** A tool can finish after a page edit cancelled the send. Keep local changes by call ID. */
+function patchGenerationTools(live: Chat, before: Chat, stored: Pick<Chat, 'toolCalls'>): void {
+    const current = live.toolCalls ?? {}
+    if (!stored.toolCalls || typeof current !== 'object' || Array.isArray(current)) {
+        patchField(live, before, stored, 'toolCalls')
+        return
+    }
+    const previous = before.toolCalls ?? {}
+    const merged = canonicalClone(stored.toolCalls)
+    for (const id of new Set([...Object.keys(previous), ...Object.keys(current)])) {
+        const local = Object.hasOwn(current, id) ? current[id] : undefined
+        const saved = Object.hasOwn(previous, id) ? previous[id] : undefined
+        if (canonicalFieldJson(local) !== canonicalFieldJson(saved)) writeField(merged, current, id)
+    }
+    if (live.toolCalls || Object.keys(merged).length) live.toolCalls = merged
+    writeField(before, stored, 'toolCalls')
+}
+
 /** Patches a root field the baseline keeps only by digest, and records the received value's digest. */
 function patchRootField(live: object, baseline: LwwWorkingSetBaseline, remote: object, field: string): void {
     if (canonicalJsonHasDigest(canonicalFieldJson((live as Record<string, unknown>)[field]), baseline.rootDigests.get(field))) writeField(live, remote, field)
@@ -211,6 +229,7 @@ function patchRootField(live: object, baseline: LwwWorkingSetBaseline, remote: o
 
 export async function applyLwwWorkingSetUnits(
     database: Database, baseline: LwwWorkingSetBaseline, store: PersistentRevisionReader, affectedKeys: readonly string[], liveIndex?: ReadonlyMap<string, CompleteCharacter>, allowLocalFields = false, beforeProjection?: () => void, afterProjection?: () => void, nativeReceive = false,
+    generation?: { characterId: string; conversationId: string } | null,
 ): Promise<LwwWorkingSetBaseline> {
     const charactersById = liveIndex ?? new Map(database.characters.map((value) => [value.chaId,value]))
     // A stub holds only catalog fields, so no baseline describes it.
@@ -411,7 +430,10 @@ export async function applyLwwWorkingSetUnits(
                 if (remote) patchField(live, before, remote.value, 'message')
             } else {
                 const remote = metadata.get(pair(id, field))
-                if (remote) patchField(live, before, remote.value.conversation, metadataField)
+                if (!remote) continue
+                if (metadataField === 'toolCalls' && generation?.characterId === id && generation.conversationId === field) {
+                    patchGenerationTools(live, before, remote.value.conversation)
+                } else patchField(live, before, remote.value.conversation, metadataField)
             }
         } else if (kind === 'preset') {
             const live = database.botPresets.find((value) => value?.['id'] === id)

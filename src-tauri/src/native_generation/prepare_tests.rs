@@ -3250,12 +3250,50 @@ fn selected_unsupported_module_contributions_refuse_before_reservation_and_unsel
 }
 
 #[test]
+fn only_buffered_chat_sends_admit_selected_tools() {
+    use crate::native_generation::service::{self, GenerationError};
+    for (model, format, streaming, escape, supported) in [
+        ("gpt-5.5", 0, false, false, true),
+        ("gpt-5.5", 0, true, false, false),
+        ("gpt-5.5", 0, true, true, true),
+        ("gpt-5.5-response-api", 0, false, false, false),
+        ("mistral-small-latest", 0, false, false, false),
+        ("ollama-cloud", 0, false, false, true),
+        ("ollama-cloud", 0, true, false, false),
+        ("ollama-cloud", 18, false, false, false),
+        ("ollama-cloud", 2, false, false, false),
+        ("ollama-cloud", 15, false, false, false),
+    ] {
+        // A multiple-choice conflict depends on the tools actually listed after reservation.
+        let card = database(&json!({
+            "root":{"modules":[{"id":"tool","mcp":{"url":"internal:dice"}}],"enabledModules":["tool"],
+                "useStreaming":streaming,"genTime":2,"ollamaRequestFormat":format,"ollamaCloudModel":"synthetic-cloud",
+                "ollamaApiKey":"synthetic-cloud-key","openAIKey":"synthetic-openai-key","mistralKey":"synthetic-mistral-key"},
+            "preset":{"aiModel":model},"character":{"escapeOutput":escape}
+        }));
+        let (_directory, mut store, intent) = stored(&card);
+        let case = format!("{model} format={format} streaming={streaming} escape={escape}");
+        let refusal = PreparationError::Unsupported("tools.loop".into());
+        assert!(matches!(store.generation_preview_snapshot(&intent), Err(GenerationError::Preparation(error)) if error == refusal),
+            "preview must decline: {case}");
+        let reserved = service::reserve_ollama(&mut store, &intent);
+        if supported {
+            assert!(reserved.is_ok(), "buffered send: {case} {reserved:?}");
+        } else {
+            assert!(matches!(reserved, Err(GenerationError::Preparation(error)) if error == refusal), "{case}");
+            assert!(service::active_generations(&store).unwrap().is_empty(), "{case}");
+        }
+        assert_eq!(store.revision().unwrap(), intent.target.expected_revision, "{case}");
+    }
+}
+
+#[test]
 fn each_selected_tool_entry_kind_refuses_under_its_name_before_reservation() {
     use crate::native_generation::{cbs::PluginCapture, prepare::{admit_ollama, prepare_ollama_owned}, service::{self, GenerationError}};
     let report = |id: &str| Some(PluginCapture { settled: true, mcp_ids: vec![id.into()], ..Default::default() });
     for (url, plugins, refusal) in [
-        (json!("https://mcp.example.invalid/mcp"), None, Some("tools.remote")),
-        (json!("stdio:{\"url\":\"http://127.0.0.1:9/mcp\"}"), None, Some("tools.remote")),
+        (json!("https://mcp.example.invalid/mcp"), None, Some("tools.loop")),
+        (json!("stdio:{\"url\":\"http://127.0.0.1:9/mcp\"}"), None, Some("tools.loop")),
         (json!("stdio:{\"command\":\"node\",\"args\":[\"server.js\"]}"), None, Some("tools.stdio")),
         (json!("stdio:not json"), None, Some("tools.stdio")),
         (json!("plugin:synthetic"), report("plugin:synthetic"), Some("tools.plugin")),
@@ -3265,7 +3303,7 @@ fn each_selected_tool_entry_kind_refuses_under_its_name_before_reservation() {
         (json!("internal:aiaccess"), None, Some("tools.aiaccess")),
         (json!("internal:googlesearch"), None, Some("tools.googlesearch")),
         (json!("internal:graphmem"), None, Some("tools.graphmem")),
-        (json!("internal:dice"), None, Some("tools.dice")),
+        (json!("internal:dice"), None, Some("tools.loop")),
         (json!("internal:synthetic"), None, Some("tools.internal")),
         // Entries `initializeMCPs` skips without an effect.
         (json!("plugin:synthetic"), report("plugin:other"), None),

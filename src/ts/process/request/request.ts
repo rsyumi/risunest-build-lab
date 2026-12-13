@@ -10,7 +10,7 @@ import { getCurrentCharacter, getCurrentChat, getDatabase, type character } from
 import { prefetchTokenIds, tokenizeNum } from "../../tokenizer";
 import { sleep } from "../../util";
 import type { OpenAIChat } from "../index.svelte";
-import { getTools } from "../mcp/mcp";
+import { getTools, type ToolCallTarget } from "../mcp/mcp";
 import type { MCPTool } from "../mcp/mcplib";
 import { NovelAIBadWordIds, stringlizeNAIChat } from "../models/nai";
 import { OobaParams } from "../prompt";
@@ -64,6 +64,7 @@ interface requestDataArgument{
     escape?:boolean
     tools?: MCPTool[]
     rememberToolUsage?: boolean
+    toolCallTarget?: ToolCallTarget
     blockPlugins?:boolean
     pluginDispatch?: OutputPluginDispatch
 }

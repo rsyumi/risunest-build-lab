@@ -178,6 +178,7 @@ async function fixture(seed: Parameters<typeof bootChatInteractionApp>[0] = {}) 
         onPreparation: undefined as undefined | (() => Promise<void>),
         finishLocalEmbeddingOnStop: false,
         pageCalls: false,
+        mcpPrompt: undefined as string | undefined,
         onIssued: undefined as undefined | (() => Promise<void>),
         luaRequestNotice: undefined as NativeGenerationStatus['luaRequestNotice'],
         /** The `@@emo` names a terminal status with a committed reply carries. */
@@ -185,11 +186,16 @@ async function fixture(seed: Parameters<typeof bootChatInteractionApp>[0] = {}) 
         /** The `alertError` texts of the tool rounds a terminal status carries. */
         toolAlerts: undefined as string[] | undefined,
         onProof: undefined as undefined | (() => Promise<void>),
+        afterProof: undefined as undefined | (() => Promise<void>),
         onStream: undefined as undefined | ((have: string | undefined) => Promise<NativeGenerationStreamUpdate>),
         onHostExchange: undefined as undefined | ((request: { serve: boolean; preparation: boolean; releasePreparation: boolean;
             answer: NativeHostAnswerPart | null }) => NativeHostExchange | Promise<NativeHostExchange>),
     }
     let reportActive = false
+    const mcpAnswers: { id: number; answer: string }[] = []
+    const closeMcp = deferred<void>()
+    let mcpPromptSent = false
+    let observedToolAlerts: number | undefined
     const publish = () => { for (const resolve of wake.splice(0)) resolve() }
     const continuing = () => reserveRequests.at(-1)?.intent?.kind === 'continue'
     const currentContinueBase = async (totalMessages?: number) => {
@@ -200,11 +206,20 @@ async function fixture(seed: Parameters<typeof bootChatInteractionApp>[0] = {}) 
     boundary.invoke.mockImplementation(async (command: string, args: Record<string, any> = {}) => {
         // The tokenizer's own command, answered as the device answers it and kept out of the route's log.
         if (command === 'tokenize_batch') return nativeTokenizeAnswer(args.request)
-        // The MCP registry orders the entries a TypeScript request selects; no remote entry is selected here.
+        // The MCP registry orders the entries a TypeScript request selects.
         if (command === 'native_mcp_order') return args.selected
         commands.push(command)
         switch (command) {
             case 'desktop_notify': return undefined
+            case 'native_mcp_page_next':
+                if (mcpPromptSent) await closeMcp.promise
+                if (!options.mcpPrompt || mcpPromptSent) return { state: 'closed' }
+                mcpPromptSent = true
+                return { state: 'requests', requests: [{ kind: 'prompt', id: 1, message: options.mcpPrompt }], through: 1 }
+            case 'native_mcp_page_answer':
+                mcpAnswers.push({ id: args.id, answer: args.answer })
+                if (mcpAnswers.length <= 3) throw new Error('Synthetic lost MCP answer acknowledgement')
+                return
             case 'pds_rebase_conversation_history': {
                 const request = args.request
                 const baseline = leaseRegistry.get(request?.baselineLease)
@@ -251,6 +266,7 @@ async function fixture(seed: Parameters<typeof bootChatInteractionApp>[0] = {}) 
                 return { ticket, ...(options.onEmbeddingPreparation && { localEmbedding: true }),
                     ...(options.recordKeys.length > 0 && { recordKeys: options.recordKeys }),
                     ...(options.finishLocalEmbeddingOnStop && { finishLocalEmbeddingOnStop: true }),
+                    ...(options.mcpPrompt && { remoteMcp: true }),
                     ...(options.pageCalls && { pageCalls: true }) }
             case 'native_generation_preview_host_exchange':
                 previewPorts.push(args)
@@ -314,6 +330,7 @@ async function fixture(seed: Parameters<typeof bootChatInteractionApp>[0] = {}) 
                 }
             }
             case 'native_generation_status':
+                observedToolAlerts = args.after?.toolAlerts
                 if (args.after && status.phase === 'running') await new Promise<void>(resolve => {
                     wake.push(resolve)
                     nextPoll.resolve()
@@ -335,10 +352,10 @@ async function fixture(seed: Parameters<typeof bootChatInteractionApp>[0] = {}) 
                 status = { ...status, phase: 'cancelled', cancelDecision: options.cancelBeforeExecution ? null : args.reason }
                 publish()
                 return status
-            case 'native_generation_proof':
+            case 'native_generation_proof': {
                 await options.onProof?.()
                 if (options.proofFailure) throw new Error('Synthetic unreadable proof')
-                return { ticket, revision: (await current.raw.readRoot()).revision,
+                const proof = { ticket, revision: (await current.raw.readRoot()).revision,
                     at: status.phase === 'running' ? 'issued' : status.phase,
                     affectedUnitKeys: [...(effectsCommitted ? ['["root","statics"]'] : []),
                         ...(outputCommitted ? [JSON.stringify(['messages', characterId, conversationId])] : []),
@@ -346,6 +363,9 @@ async function fixture(seed: Parameters<typeof bootChatInteractionApp>[0] = {}) 
                     outputMessageId: outputCommitted ? status.messageId : null,
                     receipts: { normalization: null, effects: [], output: null },
                     idDeltas: [], mappingUnavailable: false, failedWithOutput: status.phase === 'failed' && outputCommitted }
+                await options.afterProof?.()
+                return proof
+            }
             // The TypeScript input stage stores the submitted text in these sends.
             case 'native_script_input':
                 return { kind: 'declined', name: 'synthetic' } satisfies import('../storage/nativeInput').NativeInputReply
@@ -358,6 +378,12 @@ async function fixture(seed: Parameters<typeof bootChatInteractionApp>[0] = {}) 
         current, runtime, database, sendChat, commands, cancelReasons, reserveRequests, previewRequests, previewPorts, options, ticket,
         executionFinished: () => executionFinished,
         status: () => status,
+        mcpAnswers, closeMcp,
+        observedToolAlerts: () => observedToolAlerts,
+        publishToolAlerts(toolAlerts: string[]) {
+            status = { ...status, toolAlerts }
+            publish()
+        },
         publishLuaNotice(phase: 'request' | 'output' | 'outputTrigger', kind: 'error' | 'timeout') {
             const key = ({ request: 'luaRequestNotice', output: 'luaOutputNotice', outputTrigger: 'luaOutputTriggerNotice' } as const)[phase]
             status = { ...status, [key]: { kind } }
@@ -367,6 +393,8 @@ async function fixture(seed: Parameters<typeof bootChatInteractionApp>[0] = {}) 
             status = { ...status, phase: 'running', dispatch: 'issued', preparationReady: true,
                 luaRequestNotice: { kind: 'error' }, luaOutputNotice: { kind: 'error' }, luaOutputTriggerNotice: { kind: 'error' } }
             current.stores.selectedCharID.set(-1)
+            const { alertError } = await import('../alert')
+            production.configurePersistentDataRuntime({ nativeGeneration: facade.createNativeGenerationPort(undefined, alertError) })
             reportActive = true
             try { await runtime.initializeActiveWorkingSet(database) }
             finally { reportActive = false }
@@ -404,7 +432,7 @@ async function fixture(seed: Parameters<typeof bootChatInteractionApp>[0] = {}) 
                 status = { ...status, output: 'committed', committedRevision: revision }
             }
             if (failed === 'igp') {
-                status = { ...status, speech }
+                status = { ...status, speech, ...(options.toolAlerts && { toolAlerts: options.toolAlerts }) }
                 return
             }
             // The command reports a stale or interrupted run with the bare category.
@@ -1071,6 +1099,43 @@ describe('ordinary native Send', () => {
         } finally {
             if (h.status().phase === 'running') await h.finish(true, false)
             unsubscribe()
+        }
+    })
+
+    it('queues only new tool alerts on a restored Send before adopting its partial reply', async () => {
+        const h = await fixture({ messageCount: 2 })
+        const alerts = h.current.stores.alertStore
+        alerts.set({ type: 'none', msg: '' })
+        const seen: string[] = []
+        const unsubscribe = alerts.subscribe(alert => { if (alert.type === 'error') seen.push(alert.msg) })
+        const earlier = 'Synthetic earlier round'
+        const first = 'Synthetic resumed round'
+        const last = 'Synthetic failed follow-up'
+        try {
+            h.publishToolAlerts([earlier])
+            await h.restoreRunningTicketWithLuaNotices()
+            await h.pending()
+            expect(seen).toEqual([])
+            h.publishToolAlerts([earlier, first])
+            await h.pending()
+            expect(seen).toEqual([first])
+            alerts.set({ type: 'none', msg: '' })
+            await alerts.idle()
+            let atProof: string[] = []
+            h.options.onProof = async () => { atProof = [...seen] }
+            h.options.toolAlerts = [earlier, first, last]
+            await h.finish(false, true, 'Synthetic partial reply')
+            await vi.waitFor(() => expect(h.runtime.getNativeGenerationGuards()).toEqual([]))
+            expect(atProof).toEqual([first, last])
+            expect(await h.storedReply()).toBe('Synthetic partial reply')
+            expect(h.reserveRequests).toEqual([])
+        } finally {
+            if (h.status().phase === 'running') {
+                await h.finish(true, false)
+                await vi.waitFor(() => expect(h.runtime.getNativeGenerationGuards()).toEqual([]))
+            }
+            unsubscribe()
+            alerts.set({ type: 'none', msg: '' })
         }
     })
 
@@ -2772,14 +2837,18 @@ describe('ordinary native Send', () => {
     })
 
     it.each([
-        { name: 'OpenAI-compatible Custom API', model: 'reverse_proxy', prefix: 'httpError' as const },
-        { name: 'direct Claude', model: 'claude-sonnet-4-6', prefix: null },
-    ])('presents the native HTTP failure for $name without sending again', async ({ model, prefix }) => {
+        { name: 'OpenAI-compatible Custom API', model: 'reverse_proxy', prefix: 'httpError' as const, format: undefined },
+        { name: 'direct Claude', model: 'claude-sonnet-4-6', prefix: null, format: undefined },
+        { name: 'Cloud Chat', model: 'ollama-cloud', prefix: 'httpError' as const, format: LLMFormat.OpenAICompatible },
+        { name: 'Cloud Responses', model: 'ollama-cloud', prefix: 'httpError' as const, format: LLMFormat.OpenAIResponseAPI },
+        { name: 'Cloud Messages', model: 'ollama-cloud', prefix: null, format: LLMFormat.Anthropic },
+    ] as const)('presents the native HTTP failure for $name without sending again', async ({ model, prefix, format }) => {
         const h = await fixture({ messageCount: 2 })
         const { language } = await import('../../lang')
         h.database.aiModel = model
-        const claude = model === 'claude-sonnet-4-6'
-        if (!claude) h.database.customAPIFormat = LLMFormat.OpenAICompatible
+        const claude = model === 'claude-sonnet-4-6' || format === LLMFormat.Anthropic
+        if (format !== undefined) h.database.ollamaRequestFormat = format
+        else if (!claude) h.database.customAPIFormat = LLMFormat.OpenAICompatible
         h.options.failure = { category: 'http', stage: 'status', field: null, httpStatus: 503,
             prefix, sdkMessage: ' Synthetic provider unavailable.\n' }
         const provider = claude ? stubClaudeProvider() : h.stubProvider()
@@ -2843,6 +2912,19 @@ describe('ordinary native Send', () => {
         if (!reservation) expect(h.current.database.getDatabase().statics.messages).toBe(73)
     })
 
+    it.each([false, true])('distinguishes the MultiGen tool conflict from a thrown listing error (conflict=%s)', async conflict => {
+        const h = await fixture({ messageCount: 2 })
+        Object.assign(h.database, { aiModel: 'gpt-5-mini', genTime: 2, inlayErrorResponse: true })
+        const message = conflict ? 'MultiGen mode cannot be used with tool calls. Please disable one of them.' : 'Synthetic listing error'
+        h.options.failure = { category: conflict ? 'decode' : 'sdk', stage: 'request', field: conflict ? 'multi-gen-tools' : null,
+            httpStatus: null, sdkMessage: message }
+        const sending = h.sendChat({ nativeIntent: 'ordinary' }).then(sent => ({ sent }), (error: Error) => ({ thrown: error.message }))
+        await h.pending()
+        await h.finish(true, false)
+        expect(await sending).toEqual(conflict ? { sent: false } : { thrown: message })
+        expect((await h.lastStoredMessage()).data).toBe('Synthetic interaction row 1' + (conflict ? '\n```risuerror\n' + message + '\n```' : ''))
+    })
+
     it.each([false, true])('reports native failure and retains a committed fallback row (with output=%s)', async withOutput => {
         const h = await fixture()
         const events = await observeChatOutput()
@@ -2896,7 +2978,58 @@ describe('ordinary native Send', () => {
         }
     })
 
-    it('shows the alerts of the native tool rounds once the send ends', async () => {
+    it('answers a cold remote MCP prompt on Send without a trigger or plugin host', async () => {
+        const h = await fixture({ messageCount: 2 })
+        const { alertStore } = h.current.stores
+        h.options.mcpPrompt = 'Synthetic MCP authorization code'
+        h.options.lostExecuteReply = true
+        const sending = h.sendChat({ nativeIntent: 'ordinary' })
+        try {
+            await h.pending()
+            await vi.waitFor(() => expect(get(alertStore)).toMatchObject({ type: 'input', msg: h.options.mcpPrompt }))
+            alertStore.set({ type: 'none', msg: 'Synthetic code' })
+            const answer = { id: 1, answer: JSON.stringify('Synthetic code') }
+            await vi.waitFor(() => expect(h.mcpAnswers).toEqual([answer, answer, answer, answer]))
+            await h.finish()
+            await expect(sending).resolves.toBe(true)
+            expect(h.commands.filter(command => command === 'native_generation_execute')).toHaveLength(1)
+            expect(await h.storedReply()).toBe('Synthetic native reply')
+        } finally {
+            h.closeMcp.resolve()
+            if (alertStore.dialogVisible()) alertStore.set({ type: 'none', msg: '' })
+            if (h.status().phase === 'running') await h.finish()
+            await sending.catch(() => {})
+        }
+    })
+
+    it.each(['onProof', 'afterProof'] as const)('queues a fast tool alert before adopting a reply that raced with the first proof read (%s)', async moment => {
+        const h = await fixture({ messageCount: 2 })
+        const alerts = h.current.stores.alertStore
+        alerts.set({ type: 'none', msg: '' })
+        const before = h.current.database.getDatabase().statics.messages
+        const seen: number[] = []
+        const unsubscribe = alerts.subscribe(alert => {
+            if (alert.type === 'error' && alert.msg === 'Synthetic fast tool alert') {
+                seen.push(h.current.database.getDatabase().statics.messages)
+            }
+        })
+        h.options.toolAlerts = ['Synthetic fast tool alert']
+        h.options[moment] = async () => {
+            h.options[moment] = undefined
+            await h.finish()
+        }
+        try {
+            await expect(h.sendChat({ nativeIntent: 'ordinary' })).resolves.toBe(true)
+            expect(seen).toEqual([before])
+            expect(h.current.database.getDatabase().statics.messages).toBe(73)
+            expect(await h.storedReply()).toBe('Synthetic native reply')
+        } finally {
+            unsubscribe()
+            alerts.set({ type: 'none', msg: '' })
+        }
+    })
+
+    it('shows the native tool alerts once per round before the final reply', async () => {
         const h = await fixture({ messageCount: 2 })
         const alerts = h.current.stores.alertStore
         alerts.set({ type: 'none', msg: '' })
@@ -2907,6 +3040,11 @@ describe('ordinary native Send', () => {
         try {
             await h.pending()
             expect(seen).toEqual([])
+            h.publishToolAlerts(['Synthetic first tool alert'])
+            await h.pending()
+            expect(seen).toEqual(['Synthetic first tool alert'])
+            expect(h.observedToolAlerts()).toBe(1)
+            expect(await h.storedReply()).toBeUndefined()
             await h.finish()
             await expect(sending).resolves.toBe(true)
             // Error dialogs queue: the second is shown once the first is closed.
@@ -3862,14 +4000,19 @@ describe('ordinary native Send', () => {
         const appended = primary + '[night]'
         const spoken: string[] = []
         await stubSpeech(h, spoken)
-        const full = await observeChatOutput()
+        const alerts = h.current.stores.alertStore
+        let alertAtOutput: string | undefined
+        const full = await observeChatOutput(undefined, () => { alertAtOutput = get(alerts).msg })
         const current = await observeChatOutput('current')
         const deliver = holdIgp(h)
         const controller = new AbortController()
         const sending = h.sendChat({ nativeIntent: 'ordinary', signal: controller.signal })
         try {
             await h.pending()
+            // The IGP host can receive a committed reply before the pending status poll returns.
+            if (outcome === 'success') h.options.toolAlerts = ['Synthetic tool alert before IGP']
             await deliver(primary, speech)
+            if (outcome === 'success') expect(alertAtOutput).toBe('Synthetic tool alert before IGP')
             expect(await h.visibleReply()).toBe(primary)
             expect(spoken).toEqual(['speak Scripted reply.'])
             for (const events of [current, full]) {
@@ -3906,6 +4049,7 @@ describe('ordinary native Send', () => {
             expect(boundary.invoke.mock.calls.filter(([command]) => command === 'desktop_notify').map(([, args]) => args.body))
                 .toEqual(outcome === 'success' ? ['Scripted reply.'] : [])
         } finally {
+            if (outcome === 'success') alerts.set({ type: 'none', msg: '' })
             if (h.status().phase === 'running') controller.abort()
             await sending.catch(() => {})
         }

@@ -1140,7 +1140,10 @@ export async function sendChat(arg: SendChatArgs = {}, inheritedReservation?: Ge
                         })
                         return { releaseMessageEdit, releaseNavigation }
                     },
-                    ollamaSdk: DBState.db.aiModel === 'ollama-hosted' || DBState.db.aiModel === 'ollama-cloud',
+                    ollamaSdk: DBState.db.aiModel === 'ollama-hosted' || (DBState.db.aiModel === 'ollama-cloud'
+                        && DBState.db.ollamaRequestFormat !== LLMFormat.OpenAICompatible
+                        && DBState.db.ollamaRequestFormat !== LLMFormat.OpenAIResponseAPI
+                        && DBState.db.ollamaRequestFormat !== LLMFormat.Anthropic),
                     hanuraiMemory: DBState.db.hanuraiEnable,
                     onIgpPrimary: async (messageId, speech, sampled, hostSignal, ownsOutput) => {
                         const joined = joinGenerationSignal(generationSignal?.signal, hostSignal)
@@ -3243,6 +3246,12 @@ conversationResources: GenerationConversationResources):Promise<boolean> {
             previewBody: arg.previewPrompt,
             escape: nowChatroom.escapeOutput,
             rememberToolUsage: DBState.db.rememberToolUsage,
+            toolCallTarget: DBState.db.rememberToolUsage && lifecycle.generationTarget ? {
+                ...lifecycle.generationTarget,
+                authorityEpoch: lifecycle.authorityEpoch,
+                ownsReservation: reservation.isCurrent,
+                isCurrent: lifecycle.isTargetCurrent,
+            } : undefined,
         }, 'model', abortSignal)
         lifecycle.finishDiagnosticPhase(abortSignal.aborted ? 'aborted' : req.type === 'fail' ? 'failed' : 'ok')
         const resultKind = req.type === 'success' ? 'buffered' : req.type === 'fail' ? 'failed' : req.type

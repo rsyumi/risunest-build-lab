@@ -101,13 +101,13 @@ pub(crate) struct PreparationAttempt {
     pub(super) stoppable_embedding_failure: bool,
 }
 
-/// The admission that reserves a send: whether it streams, the local embedding its memory needs, whether its start
-/// trigger can show a dialog the page answers, and the record units its start trigger and Lua can write.
+/// The delivery mode, embedding, page services and record units the send needs at reservation.
 #[derive(Debug)]
 pub(crate) struct Admission {
     pub streaming: bool,
     pub local_embedding: Option<LocalEmbedding>,
     pub page_calls: bool,
+    pub remote_mcp: bool,
     pub record_units: Vec<RecordUnit>,
 }
 
@@ -171,8 +171,8 @@ fn admit_response_prompts(snapshot: &PreparationSnapshot, db: &Value, issued_pre
 }
 
 // The route refusals: options the prompt machine prepares but this route cannot send, and stages without a native
-// runner yet. The machine refuses the inputs it does not prepare. Returns the `editprocess` scripts the send runs.
-fn admit<'a>(snapshot: &'a PreparationSnapshot, db: &'a Value, allow_nullish_ids: bool) -> Result<(Vec<&'a Value>, bool), PreparationError> {
+// runner yet. Returns the `editprocess` scripts, delivery mode and whether the send uses buffered Chat Completions.
+fn admit<'a>(snapshot: &'a PreparationSnapshot, db: &'a Value, allow_nullish_ids: bool) -> Result<(Vec<&'a Value>, bool, bool), PreparationError> {
     let chara = &snapshot.history.character;
     let profile = Profile::select_for(&snapshot.preset, &snapshot.root, snapshot.host.as_ref())?;
     if snapshot.mode.is_continue() && profile != Profile::Ollama && !super::send_mode::compatible_continue(snapshot) {
@@ -217,7 +217,8 @@ fn admit<'a>(snapshot: &'a PreparationSnapshot, db: &'a Value, allow_nullish_ids
             return Err(unsupported("historySpeakerLookup"));
         }
     }
-    Ok((scripts, streaming))
+    let buffered_chat = !streaming && !responses && profile.transport(&snapshot.root) == Profile::OpenAiCompatible;
+    Ok((scripts, streaming, buffered_chat))
 }
 
 pub(super) struct Names { pub(super) character_name: String, pub(super) user_name: String, pub(super) prompt_info: Option<Value>,
@@ -1047,10 +1048,14 @@ fn refused(outcome: PromptOutcome) -> Result<PromptOutcome, PreparationError> {
 // The admission that reserves a send reads the stored records and the host capture, and runs nothing: what only a run
 // reaches (CBS of host state, Lua, a memory or tokenizer outcome, a stop) belongs to the owned send.
 pub(crate) fn admit_ollama(snapshot: &PreparationSnapshot) -> Result<Admission, PreparationError> {
+    admit_route(snapshot, false)
+}
+
+fn admit_route(snapshot: &PreparationSnapshot, preview: bool) -> Result<Admission, PreparationError> {
     let db = effective_settings(snapshot)?;
-    let (scripts, streaming) = admit(snapshot, &db, true)?;
+    let (scripts, streaming, buffered_chat) = admit(snapshot, &db, !preview)?;
     let (budget, evaluation) = evaluation(snapshot)?;
-    super::tool_entries::admit(snapshot, &evaluation.modules, &budget)?;
+    let tools = super::tool_entries::admit(snapshot, &evaluation.modules, buffered_chat && !preview, &budget)?;
     super::igp::admit(snapshot, &db, &budget)?;
     admit_module_start(snapshot, &evaluation, streaming)?;
     super::lua_admission::require_thread(&snapshot.history.character, !evaluation.module_lua.as_slice().is_empty())?;
@@ -1064,7 +1069,8 @@ pub(crate) fn admit_ollama(snapshot: &PreparationSnapshot) -> Result<Admission, 
     let (local_search, page_calls, records) = admit_stored(snapshot, &db, &scripts, &evaluation, &budget)?;
     // A memory policy keeps its own Stop rule for the page's embedding calls; a trigger search alone finishes on Stop.
     let local_embedding = super::memory::local_embedding(snapshot, &db).or(local_search.then_some(LocalEmbedding::FinishOnStop));
-    Ok(Admission { streaming, local_embedding, page_calls: page_calls || image || igp_page, record_units: record_units(snapshot, &records)? })
+    Ok(Admission { streaming, local_embedding, page_calls: page_calls || image || igp_page, remote_mcp: tools.has_remote(),
+        record_units: record_units(snapshot, &records)? })
 }
 
 // The units of the start trigger's record fields and of each writer the card's Lua names. A persona write needs the
@@ -1081,9 +1087,7 @@ fn record_units(snapshot: &PreparationSnapshot, trigger: &[&'static str]) -> Res
 
 // A preview cannot fill nullish history IDs before its run, so it refuses them as the owned start does.
 pub(crate) fn admit_preview(snapshot: &PreparationSnapshot) -> Result<Admission, PreparationError> {
-    let admission = admit_ollama(snapshot)?;
-    admit(snapshot, &effective_settings(snapshot)?, false)?;
-    Ok(admission)
+    admit_route(snapshot, true)
 }
 
 /// Whether the page that captured the host state answers page calls.
@@ -1096,9 +1100,9 @@ pub(super) struct OwnedStart { pub(super) names: Names, #[cfg_attr(not(test), al
 fn start_owned_with(snapshot: &PreparationSnapshot, draws: &Draws, cache: Option<(&Operation, NativeCache)>,
     evaluation: impl FnOnce() -> Result<(Budget, Evaluation), PreparationError>) -> Result<OwnedStart, PreparationError> {
     let db = effective_settings(snapshot)?;
-    let (scripts, streaming) = admit(snapshot, &db, false)?;
+    let (scripts, streaming, buffered_chat) = admit(snapshot, &db, false)?;
     let (budget, evaluation) = evaluation()?;
-    let tools = super::tool_entries::admit(snapshot, &evaluation.modules, &budget)?;
+    let tools = super::tool_entries::admit(snapshot, &evaluation.modules, buffered_chat, &budget)?;
     admit_module_start(snapshot, &evaluation, streaming)?;
     let names = names(snapshot, &db, &budget)?;
     let names = Names { prompt_info: prompt_info(&evaluation, &budget)?, tools, ..names };

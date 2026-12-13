@@ -219,7 +219,7 @@ fn owner(limits: Limits, idle: Duration, helper: Option<String>) -> (Arc<McpOwne
     (Arc::new(McpOwner::with_connector(connect, limits)), built)
 }
 
-fn standard() -> Arc<McpOwner> { owner(LIMITS, http::IDLE, None).0 }
+pub(crate) fn standard() -> Arc<McpOwner> { owner(LIMITS, http::IDLE, None).0 }
 
 fn run<F: std::future::Future>(test: F) -> F::Output {
     tauri::async_runtime::block_on(async move { tokio::time::timeout(Duration::from_secs(60), test).await.expect("the test ends") })
@@ -237,9 +237,13 @@ struct TestPage {
 fn serve_page(owner: Arc<McpOwner>, page: Arc<TestPage>, code: &'static str) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         let consumer = Uuid::new_v4();
+        let mut after = 0;
         loop {
-            let requests = match owner.page.next(consumer, MAX_PAGE_WAIT).await {
-                PageBatch::Requests { requests } => requests,
+            let requests = match owner.page.next(consumer, after, MAX_PAGE_WAIT).await {
+                PageBatch::Requests { requests, through } => {
+                    after = through;
+                    requests
+                }
                 PageBatch::Idle => continue,
                 PageBatch::Closed => return,
             };
@@ -495,7 +499,7 @@ fn native_mcp_close_aborts_a_held_call() {
         returned(owner.connect(instance).await);
         let pending = tokio::spawn({
             let owner = owner.clone();
-            async move { owner.call_tool(instance, call("held")).await }
+            async move { owner.page_call(instance, call("held")).await }
         });
         server.log.until(|seen, _| calls(seen) == ["held"]).await;
         // `destroy()` aborts only the streams whose head arrived. The held head is sent before the server logs the call,
@@ -504,7 +508,8 @@ fn native_mcp_close_aborts_a_held_call() {
         owner.close(instance);
         // The client cancels the held response, then ends with the call it can no longer answer.
         server.log.until(|_, closed| closed == 1).await;
-        assert_eq!(pending.await.unwrap(), None);
+        assert!(matches!(pending.await.unwrap(), CallReply::Gone));
+        assert!(matches!(owner.page_call(instance, call("after")).await, CallReply::NotStarted), "the stale call was never submitted");
         assert_eq!(owner.list_tools(instance).await, None);
         drop(held);
     });
@@ -560,13 +565,20 @@ fn native_mcp_page_start_drops_clients_and_page_requests() {
         owner.page.until_queued(1).await;
         assert!(!waiting.is_finished());
         let earlier = Uuid::new_v4();
-        owner.page.answer(earlier, 0, None);
+        // A lost poll reply must leave the same request available. Receipt alone does not answer it.
+        let PageBatch::Requests { through, .. } = owner.page.next(earlier, 0, Duration::ZERO).await else { panic!("expected refresh request") };
+        let PageBatch::Requests { requests, .. } = owner.page.next(earlier, 0, Duration::ZERO).await else { panic!("retry lost the pending refresh request") };
+        assert!(matches!(requests.as_slice(), [WireRequest::LoadRefresh { id, entry }] if *id == through && entry == "entry-locked"));
+        owner.page.post(super::page::PageRequest::OpenUrl { url: "https://auth.test/".to_owned() });
+        let PageBatch::Requests { requests, .. } = owner.page.next(earlier, through, Duration::ZERO).await else { panic!("lost a newer page request") };
+        assert!(matches!(requests.as_slice(), [WireRequest::OpenUrl { .. }]));
+        assert!(!waiting.is_finished());
         owner.reset();
         assert_eq!(pending.await.unwrap(), None);
         assert_eq!(waiting.await.unwrap(), None);
         server.log.until(|_, closed| closed == 1).await;
-        assert!(matches!(owner.page.next(earlier, Duration::ZERO).await, PageBatch::Closed));
-        assert!(matches!(owner.page.next(Uuid::new_v4(), Duration::ZERO).await, PageBatch::Idle));
+        assert!(matches!(owner.page.next(earlier, 0, Duration::ZERO).await, PageBatch::Closed));
+        assert!(matches!(owner.page.next(Uuid::new_v4(), 0, Duration::ZERO).await, PageBatch::Idle));
         assert_eq!(owner.list_tools(open).await, None);
         assert_eq!(owner.order(&["x".to_owned()], &[]), ["x"]);
         drop(held);

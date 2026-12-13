@@ -906,7 +906,7 @@ async function requestGoogle(url:string, body:any, headers:{[key:string]:string}
                             arg: call.args
                         },
                         response: result
-                    }))
+                    }, arg.toolCallTarget))
                 }
                 
                 for(let i=0;i<result.length;i++){
@@ -1220,7 +1220,7 @@ function wrapToolStream(
                                             arg: call.args
                                         },
                                         response: result
-                                    }))
+                                    }, arg.toolCallTarget))
                                 }
                                 for(let i=0;i<result.length;i++){
                                     let response:any = result[i].text

@@ -16,6 +16,7 @@ const MAX_RETIRED: usize = 64;
 /// Requests that need no answer and that no page has taken yet. A request past this is dropped.
 const MAX_UNANSWERED: usize = 4096;
 
+#[derive(Clone)]
 pub(crate) enum PageRequest {
     OpenUrl { url: String },
     Prompt { message: &'static str },
@@ -44,7 +45,7 @@ pub(crate) enum WireRequest {
 #[derive(Serialize)]
 #[serde(tag = "state", rename_all = "camelCase")]
 pub(crate) enum PageBatch {
-    Requests { requests: Vec<WireRequest> },
+    Requests { requests: Vec<WireRequest>, through: u64 },
     Idle,
     Closed,
 }
@@ -114,8 +115,8 @@ impl PageQueue {
         receiver
     }
 
-    /// Every queued request, once there is one or `wait` passed.
-    pub(crate) async fn next(&self, consumer: Uuid, wait: Duration) -> PageBatch {
+    /// Keep the batch until the page's next poll acknowledges receipt, independently of any pending answers.
+    pub(crate) async fn next(&self, consumer: Uuid, after: u64, wait: Duration) -> PageBatch {
         let deadline = Instant::now() + wait;
         loop {
             let ready = self.changed.notified();
@@ -124,15 +125,16 @@ impl PageQueue {
             {
                 let mut state = self.state();
                 if !state.accepts(consumer, &self.changed) { return PageBatch::Closed; }
+                while state.queued.front().is_some_and(|(id, _)| *id <= after) { state.queued.pop_front(); }
                 if !state.queued.is_empty() {
-                    let requests = state.queued.drain(..).filter_map(|(id, request)| Some(match request {
+                    let requests = state.queued.iter().cloned().filter_map(|(id, request)| Some(match request {
                         PageRequest::OpenUrl { url } => WireRequest::OpenUrl { id, url },
                         PageRequest::Prompt { message } => WireRequest::Prompt { id, message },
                         PageRequest::LoadRefresh { entry } => WireRequest::LoadRefresh { id, entry },
                         PageRequest::StoreRefresh { entry, record } => WireRequest::StoreRefresh { id, entry, record: raw(record)? },
                         PageRequest::Unhandled { error } => WireRequest::Unhandled { id, error: raw(error)? },
                     })).collect();
-                    return PageBatch::Requests { requests };
+                    return PageBatch::Requests { requests, through: state.last_id };
                 }
             }
             if wait.is_zero() || timeout_at(deadline, ready).await.is_err() { return PageBatch::Idle; }

@@ -85,6 +85,8 @@ pub(crate) enum Reservation {
         /// The start trigger can show a dialog, so the page serves the send's page calls.
         #[serde(rename = "pageCalls", skip_serializing_if = "std::ops::Not::not")]
         page_calls: bool,
+        #[serde(rename = "remoteMcp", skip_serializing_if = "std::ops::Not::not")]
+        remote_mcp: bool,
     },
     Unsupported { unsupported: String },
 }
@@ -148,7 +150,7 @@ pub(crate) struct RouteStatus {
     /// The `@@emo` names of the committed reply, in order, for the WebView to record after adoption.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub(crate) emotions: Vec<String>,
-    /// The `alertError` texts of the send's tool rounds, in order, for the WebView to show once the send ends.
+    /// The cumulative `alertError` texts, in round order, so a missed status never loses an alert.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub(crate) tool_alerts: Vec<String>,
     /// What the initiating Send speaks if Auto Speech is on when it would speak, once the reply is committed.
@@ -179,6 +181,8 @@ pub(crate) struct StatusObservation {
     lua_request_notice: Option<RequestListenerNotice>,
     lua_output_notice: Option<RequestListenerNotice>,
     lua_output_trigger_notice: Option<RequestListenerNotice>,
+    #[serde(default)]
+    tool_alerts: usize,
     streaming: Option<bool>,
 }
 
@@ -190,7 +194,7 @@ impl From<&RouteStatus> for StatusObservation {
             preparation_ready: status.preparation_ready, output: status.output, cancel_decision: status.cancel_decision,
             diagnostics_available: status.diagnostics_available, lua_request_notice: status.lua_request_notice,
             lua_output_notice: status.lua_output_notice, lua_output_trigger_notice: status.lua_output_trigger_notice,
-            streaming: Some(status.streaming) }
+            tool_alerts: status.tool_alerts.len(), streaming: Some(status.streaming) }
     }
 }
 
@@ -642,7 +646,6 @@ fn route_status(evidence: OwnerStatus, execution: Option<&Execution>, target: Ta
     // Zero choices still commit the output trigger's effects against the existing conversation.
     let resend_chat = status.phase == Phase::Completed && matches!(&output, OutputState::Committed(_) | OutputState::EmptyChoices)
         && matches!(terminal, Some(TerminalDecision::Normal { resend_chat: true, .. }));
-    let tool_alerts = if status.phase.terminal() { tool_alerts } else { Vec::new() };
     RouteStatus {
         ticket: status.ticket, character_id: target.character_id, conversation_id: target.conversation_id, phase: status.phase,
         message_id: status.message_id, continued_message_id: status.continued_message_id, checkpoint: status.checkpoint,
@@ -752,7 +755,7 @@ pub(crate) async fn reserve<R: Runtime>(app: AppHandle<R>, request: ReserveReque
         let ReserveRequest { character_id, conversation_id, expected_revision, library_identity, binding_authority, effective_preset_id, host, history_window, .. } = request;
         let target = TargetIds { character_id: character_id.clone(), conversation_id: conversation_id.clone(), library_identity: library_identity.clone() };
         let intent = OllamaIntent { effective_preset_id, mode, host, history_window, target: Target { character_id, conversation_id, expected_revision, library_identity, binding_authority } };
-        let (ticket, streaming, local_embedding, page_calls) = match service::reserve_ollama_with_route(store, &intent, parent_ticket.as_ref()) {
+        let (ticket, streaming, local_embedding, page_calls, remote_mcp) = match service::reserve_ollama_with_route(store, &intent, parent_ticket.as_ref()) {
             Ok(reservation) => reservation,
             Err(error) => return reservation_error(error),
         };
@@ -769,7 +772,7 @@ pub(crate) async fn reserve<R: Runtime>(app: AppHandle<R>, request: ReserveReque
         }
         let record_keys = store.generation_record_units(&ticket)?;
         Ok(Reservation::Ticket { ticket, local_embedding: local_embedding.is_some(),
-            finish_local_embedding_on_stop: local_embedding == Some(LocalEmbedding::FinishOnStop), page_calls, record_keys })
+            finish_local_embedding_on_stop: local_embedding == Some(LocalEmbedding::FinishOnStop), page_calls, remote_mcp, record_keys })
     }).await
 }
 
@@ -951,8 +954,9 @@ pub(crate) async fn active<R: Runtime>(app: AppHandle<R>) -> StoreResult<Vec<Rou
             read_published(&app, &record.ticket).await
         };
         match result {
+            // A send that settled during the listing may have committed only effects, including a tool call.
             Ok(status) if status.phase == Phase::Running || status.pending_commit
-                || (running && matches!(status.output, RouteOutput::Committed | RouteOutput::EmptyChoices)) => statuses.push(status),
+                || (running && status.committed_revision.is_some()) => statuses.push(status),
             Ok(_) => {}
             Err(error) if ticket_gone(&error) => {}
             Err(error) => return Err(error),
@@ -1329,7 +1333,16 @@ async fn supervise_ready<R: Runtime>(app: AppHandle<R>, ticket: Ticket, mut read
         .and_then(|operation| operation.host_port.clone()));
     #[cfg(test)]
     if let Some(url) = app.try_state::<OpenAiTestUrl>() { ready.set_openai_direct_test_url(url.inner().0.clone()); }
-    if let Some(registry) = app.try_state::<crate::native_mcp::McpOwner>() { ready.attach_tools(registry.inner().clone()); }
+    if let Some(registry) = app.try_state::<crate::native_mcp::McpOwner>() {
+        ready.attach_tools(registry.inner().clone());
+        let (scope, ticket, id) = (scope.clone(), ticket.clone(), claim.id);
+        ready.set_tool_alert_sink(Arc::new(move |message| {
+            update_operation(&scope, &ticket, id, |operation| {
+                operation.tool_alerts.push(message);
+                true
+            });
+        }));
+    }
     let mut lifecycle = lifecycle || maintenance.load(Ordering::Acquire);
     if lifecycle { cancel_for_maintenance(&app, &scope, &ticket).await; }
     #[cfg(all(test, target_os = "windows"))]
@@ -1358,16 +1371,12 @@ async fn supervise_ready<R: Runtime>(app: AppHandle<R>, ticket: Ticket, mut read
     let pending = execution.as_ref().is_none_or(|execution| execution.result.is_err());
     let emotions = execution.as_mut().filter(|execution| execution.output.is_some())
         .map(|execution| std::mem::take(&mut execution.emotions)).unwrap_or_default();
-    let tool_alerts = execution.as_mut().map(|execution| std::mem::take(&mut execution.tool_alerts)).unwrap_or_default();
     // The phase decides the outcome; the diagnostic only explains a failure and carries the live SDK text.
     let diagnostic = execution.and_then(|execution| execution.diagnostic).map(|diagnostic| LiveDiagnostic {
         failure: diagnostic.failure, sdk_message: diagnostic.message.map(|units| String::from_utf16_lossy(&units)), prefix: diagnostic.prefix });
     // Readers wait for publication, so the names are in place before any terminal status shows.
     if !emotions.is_empty() {
         update_operation(&claim.scope, &claim.ticket, claim.id, |operation| { operation.emotions = emotions; false });
-    }
-    if !tool_alerts.is_empty() {
-        update_operation(&claim.scope, &claim.ticket, claim.id, |operation| { operation.tool_alerts = tool_alerts; false });
     }
     publish(&claim, diagnostic.clone()).await;
     if pending || lifecycle {

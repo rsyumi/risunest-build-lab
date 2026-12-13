@@ -913,17 +913,10 @@ fn openai_config(id: &str, source: &ProviderSource<'_>, raw_root: &Value, budget
     Ok(openai_config_in_mode(id, source, raw_root, "model", false, budget).map_err(build_error)?.with_tool_loop(tool_loop_settings(raw_root)))
 }
 
-/// What the Chat Completions tool loop of a send reads from the database: `rememberToolUsage` and `simplifiedToolUse`
-/// by truthiness, and `requestRetrys`.
+/// Chat Completions reads these settings after database loading applies the nullish defaults.
 fn tool_loop_settings(raw_root: &Value) -> ToolLoopSettings {
-    let truthy = |name: &str| match &raw_root[name] {
-        Value::Null => false,
-        Value::Bool(value) => *value,
-        Value::Number(value) => value.as_f64().is_some_and(|value| value != 0.0),
-        Value::String(value) => !value.is_empty(),
-        Value::Array(_) | Value::Object(_) => true,
-    };
-    ToolLoopSettings { remember_tool_usage: truthy("rememberToolUsage"), simplified_tool_use: truthy("simplifiedToolUse"),
+    let remember = &raw_root["rememberToolUsage"];
+    ToolLoopSettings { remember_tool_usage: remember.is_null() || truth(remember), simplified_tool_use: truth(&raw_root["simplifiedToolUse"]),
         request_retries: raw_root["requestRetrys"].as_f64().unwrap_or(2.0) }
 }
 

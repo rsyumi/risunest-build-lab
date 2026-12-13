@@ -24,6 +24,7 @@ pub(crate) enum HostCall {
     /// One call site's chain of script handlers, `pluginV2[mode]`, on one text.
     Script { mode: Text, text: Text },
     BodyIntercepter { label: Text, body: Value },
+    ToolRoundIntercepter { label: Text, body: Value },
     Provider { name: Text, argument: Value },
     /// One `alert*` call of the page, answered with what that function returned.
     Dialog(PageCall),
@@ -69,6 +70,7 @@ impl fmt::Debug for HostCall {
                 .field("mode_units", &mode.len_units()).field("text_units", &text.len_units()).finish(),
             Self::Provider { name, .. } => f.debug_struct("Provider").field("name_units", &name.len_units()).finish(),
             Self::BodyIntercepter { label, .. } => f.debug_struct("BodyIntercepter").field("label_units", &label.len_units()).finish(),
+            Self::ToolRoundIntercepter { label, .. } => f.debug_struct("ToolRoundIntercepter").field("label_units", &label.len_units()).finish(),
             Self::InlayImage(_) => f.write_str("InlayImage"),
             Self::InlayCaption(_) => f.write_str("InlayCaption"),
             Self::AssetImage(_) => f.write_str("AssetImage"),
@@ -382,7 +384,7 @@ impl HostPort {
 
     fn offer(&self, call: HostCall, cancel: &Cancellation, budget: &Budget, limit: usize) -> Result<(DecimalU64, oneshot::Receiver<Result<AnswerParts, HostAnswer>>), HostAnswer> {
         let answer_limit = if matches!(call, HostCall::ReplacerBefore { .. } | HostCall::BodyIntercepter { .. } |
-            HostCall::InlayImage(_) | HostCall::AssetImage(_)) { limit } else { MAX_ANSWER_BYTES };
+            HostCall::ToolRoundIntercepter { .. } | HostCall::InlayImage(_) | HostCall::AssetImage(_)) { limit } else { MAX_ANSWER_BYTES };
         let mut finish_on_stop = false;
         let mut display = None;
         let bound = matches!(call, HostCall::Dialog(_) | HostCall::Image { .. } |
@@ -403,6 +405,7 @@ impl HostPort {
             HostCall::Script { mode, text } => ("script", "mode", mode, "text", Value::Text(text)),
             HostCall::Provider { name, argument } => ("provider", "name", name, "argument", argument),
             HostCall::BodyIntercepter { label, body } => ("bodyIntercepter", "label", label, "body", body),
+            HostCall::ToolRoundIntercepter { label, body } => ("toolRoundIntercepter", "label", label, "body", body),
             HostCall::InlayImage(key) => ("inlayImage", "key", key, "", Value::Undefined),
             HostCall::InlayCaption(key) => ("inlayCaption", "key", key, "", Value::Undefined),
             HostCall::AssetImage(path) => ("assetImage", "path", path, "", Value::Undefined),
@@ -884,6 +887,7 @@ mod tests {
             (HostCall::InlayImage(key()), true), (HostCall::AssetImage(key()), true),
             (HostCall::ReplacerBefore { mode: key(), messages: Value::Null }, true),
             (HostCall::BodyIntercepter { label: key(), body: Value::Null }, true),
+            (HostCall::ToolRoundIntercepter { label: key(), body: Value::Null }, true),
             (HostCall::ReplacerAfter { mode: key(), text: key() }, false), (HostCall::InlayCaption(key()), false),
         ] {
             let port = HostPort::default();

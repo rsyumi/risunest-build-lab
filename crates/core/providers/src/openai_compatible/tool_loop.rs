@@ -20,8 +20,8 @@ const FOLLOW_UP_FAILED: &str = "Failed to fetch model response after tool execut
 /// What the machine reads from the request arguments and the database.
 #[derive(Debug)]
 pub struct ChatLoopOptions {
-    /// The names of `arg.tools`.
-    pub tool_names: Vec<Text>,
+    /// One slot per entry of `arg.tools`. A non-string name cannot match a text call, but still counts as listed.
+    pub tool_names: Vec<Option<Text>>,
     /// `arg.rememberToolUsage`.
     pub remember_tool_usage: bool,
     /// `db.simplifiedToolUse`.
@@ -109,6 +109,13 @@ impl ChatToolLoop {
     /// The request a [`Step::Send`] sends.
     pub fn request(&self) -> &BuiltRequest { &self.request }
 
+    /// In-place interceptor edits survive into the next attempt and round. A replacement only affects the wire.
+    pub fn retain_body(&mut self, body: &Value, budget: &Budget) -> Result<(), BuildError> {
+        self.request.body = js::from_value(body, budget)?;
+        self.request.spec.body = wire::stringify(&self.request.body, budget)?.ok_or(BuildError::Unsupported("undefined-body"))?;
+        Ok(())
+    }
+
     /// The next buffered send. `globalFetch` answers `aborted` without sending once the signal has fired.
     fn send(&mut self, budget: &Budget) -> Result<Step, BuildError> {
         if self.aborted && self.session.is_none() { return self.fetched(Fetched::Aborted, budget); }
@@ -130,7 +137,7 @@ impl ChatToolLoop {
     /// Starts a round: every call is prepared before the first tool runs.
     fn begin(&mut self, round: Round, budget: &Budget) -> Result<Step, BuildError> {
         if !matches!(js::get(&self.request.body, "messages"), Some(J::Arr(_))) { return Err(BuildError::Unsupported("body-messages")); }
-        let names: Vec<&Text> = self.options.tool_names.iter().collect();
+        let names: Vec<Option<&Text>> = self.options.tool_names.iter().map(Option::as_ref).collect();
         let starts = prepare_calls(round.calls(), &names, budget)?.into();
         self.answer(Active { round, starts, index: 0, output: RoundReplies::default(), name: None }, budget)
     }
@@ -159,7 +166,8 @@ impl ChatToolLoop {
     fn settle(&mut self, mut result: Buffered, mut failure: Option<ProviderFailure>, budget: &Budget) -> Result<Step, BuildError> {
         loop {
             let Some(parent) = self.waiting.last_mut() else { return Ok(Step::Done(outcome(result, failure)?)) };
-            if matches!(result, Buffered::Fail(_)) && f64::from(parent.attempt) <= self.options.request_retries {
+            // Once aborted every retry would immediately feed the same failure back into this round.
+            if !self.aborted && matches!(result, Buffered::Fail(_)) && f64::from(parent.attempt) <= self.options.request_retries {
                 parent.attempt += 1;
                 return self.send(budget);
             }

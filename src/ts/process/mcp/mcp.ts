@@ -1,6 +1,8 @@
 import type { OutputPluginDispatch } from "../request/request";
 import { approveLocalMCP } from './stdioApproval';
-import { getCurrentChat, getDatabase } from "src/ts/storage/database.svelte";
+import { getCurrentCharacter, getCurrentChat, getDatabase } from "src/ts/storage/database.svelte";
+import { assertPersistentMutationAllowed, commitPreparedUnitIntent, peekActiveConversationSession, waitForNativeGenerationTarget } from "src/ts/storage/persistentDataRuntime.svelte";
+import { generatingConversations } from "src/ts/storage/generatingConversationRegistry";
 import { MCPClient, type JsonRPC, type MCPTool, type RPCToolCallContent } from "./mcplib";
 import { DBState } from "src/ts/stores.svelte";
 import { getModuleMcps } from "../modules";
@@ -386,14 +388,64 @@ export type toolCallData = {
     response: RPCToolCallContent[],
 }
 
-// A tool call belongs to the conversation whose message references it, so it
-// travels with that conversation instead of living beside it on one device.
-export async function encodeToolCall(call:toolCallData){
+export interface ToolCallTarget {
+    characterId: string
+    conversationId: string
+    authorityEpoch: number
+    ownsReservation(): boolean
+    isCurrent(): boolean
+}
+
+// A stream can finish a tool after Stop released the send and navigation changed the active chat.
+async function recordLateToolCall(target: ToolCallTarget, call: toolCallData) {
+    const { characterId, conversationId, authorityEpoch } = target
+    assertPersistentMutationAllowed(authorityEpoch)
+    let deferred: boolean
+    do {
+        deferred = false
+        // A late receipt must not cancel a newer send. Wait outside the save queue.
+        if (!target.ownsReservation()) {
+            await new Promise<void>(resolve => generatingConversations.afterRelease(target, resolve))
+            assertPersistentMutationAllowed(authorityEpoch)
+        }
+        const outcome = await waitForNativeGenerationTarget(target)
+        assertPersistentMutationAllowed(authorityEpoch)
+        if (outcome === 'fenced') return
+        await commitPreparedUnitIntent('generation-tool-call', async reader => {
+            assertPersistentMutationAllowed(authorityEpoch)
+            const stored = await reader.readConversationMetadata(characterId, conversationId)
+            assertPersistentMutationAllowed(authorityEpoch)
+            if (!stored) return null
+            const records = stored.value.conversation.toolCalls ?? {}
+            if (Object.hasOwn(records, call.call.id)) return null
+            if (!target.ownsReservation() && generatingConversations.snapshot().some(entry =>
+                entry.characterId === characterId && entry.conversationId === conversationId)) {
+                deferred = true
+                return null
+            }
+            return {
+                unitMutations: [{ type: 'set', key: JSON.stringify(['conversation', characterId, conversationId, 'toolCalls']),
+                    value: { ...records, [call.call.id]: call } }],
+                conversations: [],
+            }
+        })
+        assertPersistentMutationAllowed(authorityEpoch)
+    } while (deferred)
+}
+
+export async function encodeToolCall(call:toolCallData, target?: ToolCallTarget){
     call.call.id = call.call.id || v4();
-    const chat = getCurrentChat()
-    if(chat){
-        chat.toolCalls ??= {}
-        chat.toolCalls[call.call.id] = call
+    const chat = !target || (target.ownsReservation() && target.isCurrent()) ? getCurrentChat() : undefined
+    if (target && (!chat || target.characterId !== getCurrentCharacter()?.chaId || target.conversationId !== chat.id)) {
+        await recordLateToolCall(target, call)
+    } else if(chat){
+        const session = peekActiveConversationSession()
+        if (session?.matchesConversation(getCurrentCharacter()?.chaId, chat)) {
+            session.recordToolCall(call)
+        } else {
+            chat.toolCalls ??= {}
+            chat.toolCalls[call.call.id] = call
+        }
     }
     return `<tool_call>${call.call.id}\uf100${call.call.name}</tool_call>\n\n`;
 }

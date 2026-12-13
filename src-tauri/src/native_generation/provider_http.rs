@@ -283,7 +283,17 @@ pub(super) async fn intercept(request: &mut HttpRequestSpec, label: &str, form: 
 }
 
 pub(super) async fn intercept_body(request_body: &mut Vec<u8>, label: &str, form: BodyForm, context: &TransportContext) -> Result<(), Failure> {
-    let Some(port) = &context.interceptors else { return Ok(()) };
+    intercept_request(request_body, label, form, false, context).await.map(|_| ())
+}
+
+/// A recursive request keeps the original object, including in-place edits, even when this exchange sends a replacement.
+pub(super) async fn intercept_tool_round(request: &mut HttpRequestSpec, label: &str, context: &TransportContext) -> Result<Option<Value>, Failure> {
+    intercept_request(&mut request.body, label, BodyForm::Object, true, context).await
+}
+
+async fn intercept_request(request_body: &mut Vec<u8>, label: &str, form: BodyForm, retain_body: bool,
+    context: &TransportContext) -> Result<Option<Value>, Failure> {
+    let Some(port) = &context.interceptors else { return Ok(None) };
     let budget = &context.budget;
     let at = |error| transport::at(Stage::Request, error);
     let source = std::str::from_utf8(request_body).map_err(|_| Failure::Type { stage: Stage::Request, operation: "request-body" })?;
@@ -291,16 +301,26 @@ pub(super) async fn intercept_body(request_body: &mut Vec<u8>, label: &str, form
         BodyForm::Object => json::parse_json(source, budget).map_err(at)?,
         BodyForm::Text => Value::Text(Text::from_str(source, budget).map_err(at)?),
     };
-    let call = HostCall::BodyIntercepter { label: Text::from_str(label, budget).map_err(at)?, body };
+    let label = Text::from_str(label, budget).map_err(at)?;
+    let call = if retain_body { HostCall::ToolRoundIntercepter { label, body } } else { HostCall::BodyIntercepter { label, body } };
     let answer = port.call(call, &context.cancel, budget).await;
     budget.check().map_err(at)?;
     let plugin = |detail, message| diagnostic("plugin", Stage::Request, Some(detail), None, message);
     let result = || plugin("result", None);
+    let mut retained = None;
     let replaced = match (answer, form) {
-        (HostAnswer::Unchanged, _) => return Ok(()),
+        (HostAnswer::Unchanged, _) => return Ok(None),
         // `globalFetch` sends `JSON.stringify(body)`; a body JSON cannot carry arrives as null.
-        (HostAnswer::Value(Value::Null), BodyForm::Object) => return Err(result()),
-        (HostAnswer::Value(value), BodyForm::Object) => json::stringify(&value, budget).map_err(at)?.ok_or_else(result)?,
+        (HostAnswer::Value(mut value), BodyForm::Object) => {
+            let wire = if retain_body {
+                // A replacement need not echo a second copy of an unchanged original.
+                retained = value.take(b"body", budget).map_err(at)?;
+                if !matches!(retained, None | Some(Value::Object(_))) { return Err(result()); }
+                value.get(b"replacement", budget).map_err(at)?.or(retained.as_ref()).ok_or_else(result)?
+            } else { &value };
+            if matches!(wire, Value::Null) { return Err(result()); }
+            json::stringify(wire, budget).map_err(at)?.ok_or_else(result)?
+        }
         // The Tauri route hands the text to `invoke`, which rejects anything else.
         (HostAnswer::Value(Value::Text(text)), BodyForm::Text) => text,
         (HostAnswer::Value(_), BodyForm::Text) => return Err(result()),
@@ -311,7 +331,7 @@ pub(super) async fn intercept_body(request_body: &mut Vec<u8>, label: &str, form
         (HostAnswer::Invalid | HostAnswer::Fallback { .. }, _) => return Err(result()),
     };
     *request_body = replaced.as_unicode().ok_or_else(result)?.as_bytes().to_vec();
-    Ok(())
+    Ok(retained)
 }
 
 /// Sends an observation to the interceptors under `label`, as TS does after a Gemini reply, and ignores the answer.

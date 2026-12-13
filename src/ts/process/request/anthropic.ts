@@ -1159,7 +1159,7 @@ async function requestClaudeHTTP(replacerURL:string, headers:{[key:string]:strin
                             arg: content.input
                         },
                         response: used
-                    })
+                    }, arg.toolCallTarget)
                 }
             }
 

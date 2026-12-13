@@ -207,6 +207,31 @@ describe('native plugin host exchange', () => {
         expect(seen).toStrictEqual(label === 'meta_gemini' ? [meta, meta] : edit ? [body, outcome.value] : [body])
     })
 
+    it.each([false, true])('returns in-place edits for the next tool round separately from the outgoing replacement (mutated=%s)', async mutated => {
+        const logged = vi.spyOn(console, 'error').mockImplementation(() => {})
+        onTestFinished(() => logged.mockRestore())
+        await api.registerBodyIntercepter((body: { count: number }) => {
+            if (mutated) body.count++
+            return { count: body.count, once: true }
+        })
+        await api.registerBodyIntercepter(() => { throw new Error('Synthetic interceptor failure') })
+        const call = { state: 'call', id: '71', call: {
+            kind: 'toolRoundIntercepter', label: 'openai_basic', body: { count: 0 },
+        } } satisfies NativeHostExchange
+        const answers: NativeHostAnswerPart[] = []
+        await serve(args => {
+            if (!args.serve) return observation.promise
+            if (!args.answer) return call
+            answers.push(args.answer)
+            if (answers.length === 1) throw new Error('Synthetic lost acknowledgement')
+            return closed
+        }).finished
+        expect(answers).toEqual([answers[0], answers[0]])
+        expect(JSON.parse(answers[0].text)).toEqual({ ok: true, value: {
+            ...(mutated && { body: { count: 1 } }), replacement: { count: mutated ? 1 : 0, once: true },
+        } })
+    })
+
     it.each([undefined, null])('lets a later v3 replacer recover an intermediate %s', async intermediate => {
         const recovered = [{ role: 'user', content: 'Recovered synthetic prompt.' }]
         await api.addRisuReplacer('beforeRequest', () => intermediate)
@@ -277,6 +302,10 @@ describe('native plugin host exchange', () => {
         const content = '한'.repeat(6 * 1024 * 1024)
         await api.addRisuReplacer('beforeRequest', () => [{ role: 'user', content }])
         await api.addRisuReplacer('afterRequest', () => content)
+        await api.registerBodyIntercepter(() => ({ content }))
+        const toolRound = { state: 'call', id: '9007199254740995', call: {
+            kind: 'toolRoundIntercepter', label: 'openai_basic', body: {},
+        } } satisfies NativeHostExchange
         const parts: string[] = []
         const answers: string[] = []
         await serve(({ serve, answer }) => {
@@ -286,12 +315,16 @@ describe('native plugin host exchange', () => {
             if (!answer.last) return { state: 'more' }
             answers.push(parts.join(''))
             parts.length = 0
-            return answers.length === 1 ? afterRequest : closed
+            if (answers.length === 1) return toolRound
+            return answers.length === 2 ? { ...afterRequest, id: '9007199254740996' } : closed
         }).finished
         const edited = JSON.parse(answers[0])
         expect(edited.ok).toBe(true)
         expect(edited.value).toEqual([{ role: 'user', content }])
-        expect(JSON.parse(answers[1])).toEqual({ ok: false, message: language.risuNest.plugins.generationTooLarge })
+        const round = JSON.parse(answers[1])
+        expect(round.ok).toBe(true)
+        expect(round.value).toEqual({ replacement: { content } })
+        expect(JSON.parse(answers[2])).toEqual({ ok: false, message: language.risuNest.plugins.generationTooLarge })
     })
 
     it('cuts bounded reply parts before a surrogate pair and waits for an acknowledgement', async () => {

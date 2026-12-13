@@ -51,7 +51,8 @@ function failureAnswer(message: string): string {
 
 function encodeAnswer(id: NativeGenerationDecimal, kind: NativeHostCall['kind'], json: string): NativeHostAnswerPart[] {
     // These calls can return a complete request or one of its inline images.
-    const limit = kind === 'inlayImage' || kind === 'assetImage' || kind === 'replacerBeforeRequest' || kind === 'bodyIntercepter'
+    const limit = kind === 'inlayImage' || kind === 'assetImage' || kind === 'replacerBeforeRequest'
+        || kind === 'bodyIntercepter' || kind === 'toolRoundIntercepter'
         ? REQUEST_ANSWER_BYTES : ANSWER_BYTES
     if (json.length <= limit) {
         const encoder = new TextEncoder()
@@ -140,7 +141,7 @@ async function runScripts(call: Extract<NativeHostCall, { kind: 'script' }>, sig
 }
 
 /** The interceptor loop of `globalFetch` and `fetchNative`: a falsy result keeps the body and a throw is logged. */
-export async function runBodyIntercepters(label: string, body: unknown, signal?: AbortSignal): Promise<string> {
+export async function runBodyIntercepters(label: string, body: unknown, signal?: AbortSignal, toolRound = false): Promise<string> {
     if (bodyIntercepterStore.length === 0) return '{"ok":true}'
     if (label === 'meta_gemini' || label === 'meta_gemini_stream') {
         // Gemini hands every interceptor the same response metadata, with all three fields, and ignores what they return.
@@ -159,6 +160,7 @@ export async function runBodyIntercepters(label: string, body: unknown, signal?:
         return '{"ok":true}'
     }
     const original = body
+    const initial = toolRound ? replacerAnswer(original) : undefined
     for (const interceptor of bodyIntercepterStore) {
         signal?.throwIfAborted()
         try {
@@ -169,6 +171,9 @@ export async function runBodyIntercepters(label: string, body: unknown, signal?:
         }
     }
     signal?.throwIfAborted()
+    // The next tool round reuses the caller's body, including in-place edits but not a replacement.
+    if (toolRound && body !== original && replacerAnswer(original) === initial) return replacerAnswer({ replacement: body })
+    if (toolRound) return replacerAnswer({ body: original, ...(body !== original && { replacement: body }) })
     // An object callback can edit the body in place, so only an unchanged text keeps the native bytes.
     return typeof original === 'string' && body === original ? '{"ok":true}' : replacerAnswer(body)
 }
@@ -356,7 +361,9 @@ function runPluginCall(call: Exclude<NativeHostCall, ProviderCall>, signal: Abor
     if (isMediaRead(call)) return runMediaRead(call, signal)
     if (call.kind === 'embed') throw new Error('Unexpected embedding on the native plugin host')
     if (call.kind === 'script') return runScripts(call, signal)
-    if (call.kind === 'bodyIntercepter') return runBodyIntercepters(call.label, call.body, signal)
+    if (call.kind === 'bodyIntercepter' || call.kind === 'toolRoundIntercepter') {
+        return runBodyIntercepters(call.label, call.body, signal, call.kind === 'toolRoundIntercepter')
+    }
     if (call.kind === 'dialog') return runDialog(call)
     if (call.kind === 'image') return runImage(call, signal)
     return call.kind === 'replacerBeforeRequest'

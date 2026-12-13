@@ -414,6 +414,33 @@ describe('native generation guard in the save path', () => {
         expect(backgroundErrors).toEqual([])
     })
 
+    it.each([false, true])('keeps a completed tool call and a concurrent page edit on rowless cancellation (windowed=%s)', async windowed => {
+        const { store, runtime, native, saveFailures, backgroundErrors } = await nativeRuntime({ windowed })
+        const key = JSON.stringify(['conversation', TARGET.characterId, TARGET.conversationId, 'toolCalls'])
+        const record = (id: string, notation: string) => ({ call: { id, name: 'rollDice', arg: { notation } }, response: [] })
+        runtime.installNativeGenerationGuard(ticket(), TARGET)
+        const local = { other: record('other', '1d6'), edited: record('edited', '1d8') }
+        liveConversation().toolCalls = local
+        runtime.markPersistentDataDirty(1)
+        const flush = runtime.flushPendingDataLocally('edit-tool-record')
+        await vi.waitFor(() => expect(native.cancels).toEqual(['1:edit']))
+        const completed = record('finished', '1d20')
+        const { revision } = await store.commit({
+            expectedRevision: (await store.readRoot()).revision,
+            unitMutations: [{ type: 'set', key, value: { finished: completed, edited: record('edited', '1d4') } }],
+        })
+        native.proofs.set('1', proofAt(revision, 'cancelled', [key]))
+        await expect(runtime.settleNativeGeneration(routeStatus('cancelled', 'none', revision))).resolves.toBe('released')
+        await flush
+        const expected = { other: record('other', '1d6'), edited: record('edited', '1d8'), finished: completed }
+        expect(liveConversation().toolCalls).toEqual(expected)
+        const stored = (await store.readConversationMetadata(TARGET.characterId, TARGET.conversationId))!.value
+        expect(stored.conversation.toolCalls).toEqual(expected)
+        expect(stored.totalMessages).toBe(2)
+        expect(saveFailures).toEqual([])
+        expect(backgroundErrors).toEqual([])
+    })
+
     it('EDIT: holds an edit of the target, cancels once, and saves it onto the adopted output', async () => {
         const { store, runtime, native, saveFailures, backgroundErrors } = await nativeRuntime()
         runtime.installNativeGenerationGuard(ticket(), TARGET)
@@ -1345,14 +1372,20 @@ describe('native generation guard in the save path', () => {
         expect(native.cancels).toEqual([])
         expect((await store.readCharacter('char-b'))!.value.chatPage).toBe(1)
 
-        const revision = await commitNativeRow(store)
-        native.proofs.set('1', proofAt(revision))
+        const key = JSON.stringify(['conversation', TARGET.characterId, TARGET.conversationId, 'toolCalls'])
+        const tools = { rolled: { call: { id: 'rolled', name: 'rollDice', arg: { notation: '1d6' } }, response: [] } }
+        const revision = await commitNativeRow(store, {
+            commit: input => store.commit({ ...input, unitMutations: [{ type: 'set', key, value: tools }] }),
+        })
+        native.proofs.set('1', proofAt(revision, 'completed', [MESSAGES_KEY, key]))
         await expect(runtime.settleNativeGeneration(routeStatus('completed', 'committed', revision))).resolves.toBe('released')
+        expect(liveConversation('b-chat-2').toolCalls).toBeUndefined()
         expect(runtime.captureSelectedConversationTarget()).toMatchObject({ characterId: 'char-b', conversationId: 'b-chat-2' })
         expect(await selectedRows(runtime)).toEqual([['n1', 'n1 row']])
         expect(await storedRows(store, 'b-chat-2')).toEqual([['n1', 'n1 row']])
         expect(await storedRows(store)).toEqual([['m1', 'm1 row'], ['m2', 'm2 row'], ['native-out', 'native reply']])
         await expect(runtime.activateConversation('b-chat-1')).resolves.toBe(true)
+        expect(liveConversation().toolCalls).toEqual(tools)
         expect(await selectedRows(runtime)).toEqual([['m1', 'm1 row'], ['m2', 'm2 row'], ['native-out', 'native reply']])
         expect(native.cancels).toEqual([])
         expect(saveFailures).toEqual([])

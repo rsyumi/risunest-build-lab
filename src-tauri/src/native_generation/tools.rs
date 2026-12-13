@@ -107,6 +107,8 @@ impl Tools {
     #[cfg(test)]
     pub(super) fn empty_for_tests() -> Self { Self::with_executors(McpOwner::default(), Vec::new(), Vec::new()) }
 
+    pub(super) fn has_entries(&self) -> bool { !self.slots.is_empty() }
+
     /// `initializeMCPs()`: each entry in selection order gets its client, then the clients take the owner's order.
     /// Returns the indexes of the slots with a client, in that order.
     async fn initialize(&mut self, budget: &Budget) -> Result<Vec<usize>, ToolsError> {
@@ -239,31 +241,8 @@ struct RemoteExecutor {
     url: String,
 }
 
-enum Ask {
-    ListTools,
-    CallTool(String),
-}
-
 impl RemoteExecutor {
-    async fn ask(&self, instance: u64, ask: &Ask) -> Option<Reply> {
-        match ask {
-            Ask::ListTools => Box::pin(self.owner.list_tools(instance)).await,
-            Ask::CallTool(call) => Box::pin(self.owner.call_tool(instance, call.clone())).await,
-        }
-    }
-
-    /// `run(call)`: a client that is gone is replaced once by a new client for the same entry.
-    async fn settle(&self, ask: Ask, budget: &Budget) -> Result<Settled, ToolsError> {
-        let mut reply = match self.owner.connected(&self.entry) {
-            Some(instance) => self.ask(instance, &ask).await,
-            None => None,
-        };
-        if reply.is_none() {
-            reply = match Box::pin(self.owner.open(&self.entry, &self.url)).await {
-                Some(instance) => self.ask(instance, &ask).await,
-                None => None,
-            };
-        }
+    fn settle(reply: Option<Reply>, budget: &Budget) -> Result<Settled, ToolsError> {
         Ok(match reply {
             Some(Reply::Returned { value: Some(value), .. }) => Ok(json::parse_json(&value, budget)?),
             Some(Reply::Returned { value: None, .. }) => Ok(Value::Undefined),
@@ -296,19 +275,24 @@ impl Executor for RemoteExecutor {
     }
 
     fn tools<'a>(&'a mut self, budget: &'a Budget) -> Pending<'a, Result<Settled, ToolsError>> {
-        Box::pin(async move { self.settle(Ask::ListTools, budget).await })
+        Box::pin(async move {
+            let mut reply = self.owner.entry_tools(&self.entry).await;
+            // Only listing may reconnect a client that disappeared while the request was in flight.
+            if reply.is_none() && self.initialize(budget).await? {
+                reply = self.owner.entry_tools(&self.entry).await;
+            }
+            Self::settle(reply, budget)
+        })
     }
 
     fn call<'a>(&'a mut self, name: &'a Text, arguments: &'a Value, budget: &'a Budget) -> Pending<'a, Result<Settled, ToolsError>> {
         Box::pin(async move {
-            // `JSON.stringify({ name: toolName, arguments: args })`.
-            let name = serde_json::to_string(&String::from_utf16_lossy(&name.units().collect::<Vec<_>>()))
-                .map_err(|_| ToolsError::Protocol("tools-call-name"))?;
-            let call = match json::stringify(arguments, budget)? {
-                Some(arguments) => format!("{{\"name\":{name},\"arguments\":{}}}", String::from_utf16_lossy(&arguments.units().collect::<Vec<_>>())),
-                None => format!("{{\"name\":{name}}}"),
-            };
-            self.settle(Ask::CallTool(call), budget).await
+            let name = String::from_utf16_lossy(&name.units().collect::<Vec<_>>());
+            let arguments = json::stringify(arguments, budget)?.map(|text|
+                serde_json::value::RawValue::from_string(String::from_utf16_lossy(&text.units().collect::<Vec<_>>())))
+                .transpose().map_err(|_| ToolsError::Protocol("tools-call-arguments"))?;
+            // A lost reply can follow an executed call. Never retry it on a fresh client.
+            Self::settle(self.owner.entry_call(&self.entry, &name, arguments.as_deref()).await, budget)
         })
     }
 }

@@ -218,6 +218,8 @@ struct Entry {
     phase: LifecyclePhase,
     stream: Option<Arc<LiveOutput>>,
     batch: bool,
+    // Kept until the output is proved or a rowless settlement succeeds, including a deferred settlement.
+    tool_calls: Option<Arc<ToolCallRecords>>,
     requested_hard: Option<CancelReason>,
     pending: Option<Pending>,
 }
@@ -311,7 +313,7 @@ impl Lifecycle {
         let cancel = Cancellation::new();
         let id = uuid::Uuid::new_v4().to_string();
         registry.entries.push(Entry { scope: scope.clone(), owner: owner.clone(), lifecycle_id: id.clone(), live: Arc::downgrade(&live),
-            cancel: cancel.clone(), reason: None, phase, stream: None, batch: false, requested_hard: None, pending: None });
+            cancel: cancel.clone(), reason: None, phase, stream: None, batch: false, tool_calls: None, requested_hard: None, pending: None });
         Ok(Self { scope, ticket: owner.ticket.clone(), id, live: Some(live), cancel })
     }
     pub(super) fn observe_execution(&self, store: &PersistentStore) -> StoreResult<bool> {
@@ -335,6 +337,9 @@ impl Lifecycle {
     }
     pub(super) fn id(&self) -> &str { &self.id }
     fn owns(&self, entry: &Entry) -> bool { entry.scope == self.scope && entry.owner.ticket == self.ticket && entry.lifecycle_id == self.id }
+    fn retain_tool_calls(&self, records: Option<Arc<ToolCallRecords>>) {
+        if let Some(entry) = registry().entries.iter_mut().find(|entry| self.owns(entry)) { entry.tool_calls = records; }
+    }
     fn start_stream(&self, info: OutputInfo, batch: bool) -> Arc<LiveOutput> {
         let mut registry = registry();
         let entry = registry.entries.iter_mut().find(|entry| self.owns(entry)).expect("live owner registered");
@@ -610,6 +615,7 @@ pub(crate) struct ReadyOllama {
 pub(super) struct SendTools {
     registry: McpOwner,
     rng: Box<dyn ir::rng::Rng + Send>,
+    alerts: Option<Arc<dyn Fn(String) + Send + Sync>>,
 }
 
 impl std::fmt::Debug for ReadyOllama {
@@ -637,14 +643,15 @@ impl ReadyOllama {
     }
     /// Lists the send's tools through `registry` once its request is claimed.
     pub(super) fn attach_tools(&mut self, registry: McpOwner) {
-        self.tools = Some(SendTools { registry, rng: Box::new(ir::rng::OsEntropy) });
+        self.tools = Some(SendTools { registry, rng: Box::new(ir::rng::OsEntropy), alerts: None });
+    }
+    pub(super) fn set_tool_alert_sink(&mut self, sink: Arc<dyn Fn(String) + Send + Sync>) {
+        if let Some(tools) = &mut self.tools { tools.alerts = Some(sink); }
     }
     #[cfg(test)]
     pub(super) fn attach_tools_with(&mut self, registry: McpOwner, rng: Box<dyn ir::rng::Rng + Send>) {
-        self.tools = Some(SendTools { registry, rng });
+        self.tools = Some(SendTools { registry, rng, alerts: None });
     }
-    #[cfg(test)]
-    pub(super) fn set_tool_selection(&mut self, selection: super::tool_entries::ToolSelection) { self.prepared.tools = selection; }
     #[cfg(test)]
     pub(super) fn pin_response_entropy(&mut self, entropy: super::cbs::Entropy) { self.response.pin_entropy(entropy); }
     #[cfg(test)]
@@ -1358,18 +1365,22 @@ fn resolve_offer(store: &mut PersistentStore, owner: &Owner, sequence: u64, outp
     else { store.generation_resolve_output(owner, sequence, output_hash).map(Some) }
 }
 
-fn settle(store: &mut PersistentStore, owner: &Owner, decision: TerminalDecision) -> StoreResult<Status> {
+fn settle(store: &mut PersistentStore, owner: &Owner, decision: TerminalDecision, records: Option<&ToolCallRecords>) -> StoreResult<Status> {
     let decision = match decision {
         TerminalDecision::Cancelled { reason } => TerminalDecision::Cancelled {
             reason: store.generation_execution(&owner.ticket)?.and_then(|execution| execution.cancel).unwrap_or(reason) },
         decision => decision,
     };
-    store.generation_settle_owned(owner, decision)
+    match records {
+        Some(records) => store.generation_settle_owned_with_tools(owner, decision, &records.snapshot()),
+        None => store.generation_settle_owned(owner, decision),
+    }
 }
 
 async fn settle_now(access: &Arc<dyn OwnerStore>, owner: &Owner, lifecycle: Lifecycle, decision: TerminalDecision) -> StoreResult<Status> {
     let (owner, retained) = (owner.clone(), decision.clone());
-    let result = joined(segment(access, move |store| settle(store, &owner, decision))).await;
+    let records = registry().entries.iter().find(|entry| lifecycle.owns(entry)).and_then(|entry| entry.tool_calls.clone());
+    let result = joined(segment(access, move |store| settle(store, &owner, decision, records.as_deref()))).await;
     match &result {
         Ok(_) => lifecycle.release(),
         Err(_) => lifecycle.defer(Pending::Decision(retained)),
@@ -1689,12 +1700,18 @@ async fn drive(ready: ReadyOllama, access: Arc<dyn OwnerStore>, limits: OwnerLim
     // `getTools()`: listed once the request is claimed, before it is built.
     let dispatch = Arc::new(Mutex::new(execution.dispatch_id.clone()));
     let records = Arc::new(ToolCallRecords::default());
+    let selected = !prepared.tools.entries.is_empty();
     let mut tool_session = match tools {
-        Some(send_tools) => {
+        Some(mut send_tools) => {
+            let alerts = send_tools.alerts.take();
             let follow_ups = JournalFollowUps { access: access.clone(), owner: owner.clone(), lifecycle_id: lifecycle.id.clone(),
                 cancel: lifecycle.cancel.clone(), dispatch: dispatch.clone() };
             match offer_tools(send_tools, std::mem::take(&mut prepared.tools), &mut config, &context).await {
-                Ok(tools) => Some(ToolSession::new(tools, Box::new(follow_ups), records.clone())),
+                Ok(tools) => {
+                    if selected { lifecycle.retain_tool_calls(Some(records.clone())); }
+                    let session = ToolSession::new(tools, Box::new(follow_ups), records.clone());
+                    Some(match alerts { Some(sink) => session.with_alerts(sink), None => session })
+                }
                 Err(failure) => {
                     let decision = if matches!(failure, Failure::Cancelled) { TerminalDecision::Cancelled { reason: lifecycle.reason() } } else {
                         let diagnostic = transport_failure(&failure);
@@ -1706,6 +1723,12 @@ async fn drive(ready: ReadyOllama, access: Arc<dyn OwnerStore>, limits: OwnerLim
                     return execution;
                 }
             }
+        }
+        None if selected => {
+            let failure = descriptor("interrupted", Some("tool-registry"), Some("request"));
+            execution.diagnostic = Some(Diagnostic { failure: failure.clone(), message: None, prefix: None });
+            execution.result = settle_now(&access, &owner, lifecycle, TerminalDecision::Failed { failure }).await;
+            return execution;
         }
         None => None,
     };
@@ -1813,7 +1836,11 @@ async fn drive(ready: ReadyOllama, access: Arc<dyn OwnerStore>, limits: OwnerLim
                 };
                 // Follow-up requests replaced the attempt's dispatch.
                 execution.dispatch_id = dispatch.lock().unwrap_or_else(PoisonError::into_inner).clone();
-                if let Some(session) = tool_session.as_mut() { execution.tool_alerts.extend(session.take_alerts()); }
+                if let Some(session) = tool_session.as_mut() {
+                    execution.tool_alerts.extend(session.take_alerts());
+                    // A follow-up may retry its HTTP exchange, but repeating the initial prompt could repeat a tool.
+                    if session.tools_ran() { break outcome; }
+                }
                 // Streams retry only after a complete rejected response, before any stream is accepted.
                 if !allow_retry { break outcome; }
                 let Settlement::Failed(failure) = &outcome.settlement else { break outcome; };
@@ -1885,6 +1912,7 @@ async fn drive(ready: ReadyOllama, access: Arc<dyn OwnerStore>, limits: OwnerLim
     };
     let decision = match std::mem::replace(&mut sink.state, OfferState::Idle) {
         OfferState::Committed { sequence, output_hash, receipt, failure } => {
+            if selected { lifecycle.retain_tool_calls(None); }
             if !receipt.empty_choices() { execution.output = Some(receipt); }
             execution.emotions = std::mem::take(&mut sink.emotions);
             match failure {
@@ -1933,7 +1961,7 @@ async fn drive(ready: ReadyOllama, access: Arc<dyn OwnerStore>, limits: OwnerLim
 /// with tool entries on a family whose tool rounds the owner does not run, so such a send lists none.
 async fn offer_tools(send_tools: SendTools, selection: super::tool_entries::ToolSelection, config: &mut ReadyConfig,
     context: &TransportContext) -> Result<Tools, Failure> {
-    let SendTools { registry, rng } = send_tools;
+    let SendTools { registry, rng, .. } = send_tools;
     // The main send gives `getTools` no signal, so the listing does not observe Stop.
     let budget = Budget::new(*context.budget.limits(), Arc::new(AtomicBool::new(false))).map_err(|error| transport::at(Stage::Request, error))?;
     let mut tools = Tools::new(registry, selection.selected, selection.call_only, selection.entries, rng).map_err(super::tool_driver::tools_failure)?;
@@ -1989,7 +2017,7 @@ impl FollowUps for JournalFollowUps {
 }
 
 fn settle_abandoned(store: &mut PersistentStore, owner: &Owner, reason: Option<CancelReason>, pending: Option<Pending>,
-    live_output: Option<Arc<LiveOutput>>) -> StoreResult<Status> {
+    live_output: Option<Arc<LiveOutput>>, mut records: Option<Arc<ToolCallRecords>>) -> StoreResult<Status> {
     // A closing receipt could have the same text as an unacknowledged terminal offer. Once Stop
     // was heard, settle that request with the durable record instead of guessing from its text hash.
     if let (Some(reason), Some(closing)) = (reason, pending.as_ref().and_then(Pending::stream_closing)) {
@@ -2002,7 +2030,7 @@ fn settle_abandoned(store: &mut PersistentStore, owner: &Owner, reason: Option<C
         Some(Pending::StreamDecision { decision, closing }) => return closing.settle(store, owner, decision),
         Some(Pending::Offer { sequence, output_hash, committed, uncommitted, stream }) => {
             let decision = match resolve_offer(store, owner, sequence, &output_hash, stream.is_some())? {
-                Some(OutputResolution::Committed(_)) => committed,
+                Some(OutputResolution::Committed(_)) => { records = None; committed }
                 Some(OutputResolution::Uncommitted) | None => uncommitted,
                 Some(OutputResolution::Unresolved) => {
                     let status = store.generation_status(&owner.ticket)?;
@@ -2026,7 +2054,7 @@ fn settle_abandoned(store: &mut PersistentStore, owner: &Owner, reason: Option<C
             (None, _) => TerminalDecision::Cancelled { reason: CancelReason::Lifecycle },
         },
     };
-    settle(store, owner, decision)
+    settle(store, owner, decision, records.as_deref())
 }
 
 // Live owners keep running; an abandoned or deferred lifecycle settles here without HTTP or preparation.
@@ -2034,8 +2062,8 @@ pub(crate) fn resolve_owner(store: &mut PersistentStore, ticket: &Ticket) -> Sto
     let scope = scope(store)?;
     let entry = registry().entries.iter().find(|entry| entry.scope == scope && &entry.owner.ticket == ticket)
         .map(|entry| (entry.owner.clone(), entry.lifecycle_id.clone(), entry.live.strong_count() > 0,
-            entry.reason, entry.pending.clone(), entry.stream.clone()));
-    let Some((owner, id, live, reason, pending, stream)) = entry else { return store.generation_recover(ticket) };
+            entry.reason, entry.pending.clone(), entry.stream.clone(), entry.tool_calls.clone()));
+    let Some((owner, id, live, reason, pending, stream, records)) = entry else { return store.generation_recover(ticket) };
     let remove = || registry().entries.retain(|entry| !(entry.scope == scope && &entry.owner.ticket == ticket && entry.lifecycle_id == id));
     let preparing_entry = registry().entries.iter().find(|entry| entry.scope == scope && &entry.owner.ticket == ticket && entry.lifecycle_id == id)
         .is_some_and(|entry| matches!(entry.phase, LifecyclePhase::Preparing { .. }));
@@ -2059,7 +2087,7 @@ pub(crate) fn resolve_owner(store: &mut PersistentStore, ticket: &Ticket) -> Sto
         }
     }
     if live { return store.generation_status(ticket); }
-    match settle_abandoned(store, &owner, reason, pending, stream) {
+    match settle_abandoned(store, &owner, reason, pending, stream, records) {
         Ok(status) => { remove(); Ok(status) }
         // Without execution evidence, or with a record this owner no longer holds, the lifecycle has nothing
         // left to settle; recovery answers for the record.

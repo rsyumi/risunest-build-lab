@@ -20,6 +20,7 @@ export interface NativeGenerationRouteStatus extends NativeGenerationGuardStatus
     readonly messageId?: string
     readonly messageTime?: number
     readonly dispatch?: 'none' | 'issued' | 'uncertain'
+    readonly toolAlerts?: readonly string[]
     /** The revision of the ticket's last commit, or null before its first. */
     readonly committedRevision?: DataRevision | null
 }
@@ -60,6 +61,7 @@ export interface NativeGenerationPort {
     handoffRestoredHost?(ticket: NativeGenerationGuardTicket, signal: AbortSignal): Promise<void>
     /** Surfaces the live plugin failure of a current, newly followed ticket after adoption. */
     reportRestoredHostFailure?(status: NativeGenerationRouteStatus): void
+    reportRestoredToolAlert?(message: string): void
     /**
      * `native_generation_status`, returning after a phase or dispatch change or the wait. It
      * rejects with `NativeGenerationUnknownTicketError` when native no longer knows the ticket.

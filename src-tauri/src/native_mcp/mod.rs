@@ -6,7 +6,7 @@ mod actor;
 mod http;
 mod page;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 pub(crate) use actor::Reply;
 use actor::{Actor, Msg, StartCall};
@@ -133,14 +133,23 @@ impl McpOwner {
         Some(instance)
     }
 
-    /// Runs `call` on `instance`; `None` where the instance is gone.
-    async fn start(&self, instance: u64, call: StartCall) -> Option<Reply> {
+    /// Only a call that never reached the client's inbox can safely be submitted again.
+    async fn submit(&self, instance: u64, call: StartCall) -> Option<oneshot::Receiver<Reply>> {
         let inbox = self.registry().instances.get(&instance)?.inbox.clone();
         let (reply, answer) = oneshot::channel();
         inbox.send(Msg::Start { call, reply }).await.ok()?;
         // A waiting call must not keep its client open: a closed client ends once nothing can answer its calls.
         drop(inbox);
-        answer.await.ok()
+        Some(answer)
+    }
+
+    async fn start(&self, instance: u64, call: StartCall) -> Option<Reply> {
+        self.submit(instance, call).await?.await.ok()
+    }
+
+    async fn page_call(&self, instance: u64, call: String) -> CallReply {
+        let Some(answer) = self.submit(instance, StartCall::CallTool(call)).await else { return CallReply::NotStarted };
+        answer.await.ok().into()
     }
 
     /// `checkHandshake()`. A client whose handshake fails is forgotten, as `initializeMCPs` drops that `MCPClient`.
@@ -244,7 +253,7 @@ impl McpOwner {
     pub(crate) async fn entry_call(&self, entry: &str, name: &str, arguments: Option<&RawValue>) -> Option<Reply> {
         let instance = self.connected(entry)?;
         let call = serde_json::to_string(&ToolCall { name, arguments }).ok()?;
-        self.start(instance, StartCall::CallTool(call)).await
+        self.call_tool(instance, call).await
     }
 }
 
@@ -270,6 +279,7 @@ pub(crate) enum CallReply {
         server_info: Option<Box<RawValue>>,
     },
     Failed { message: String },
+    NotStarted,
     Gone,
 }
 
@@ -311,7 +321,7 @@ pub(crate) async fn native_mcp_list_tools(owner: State<'_, McpOwner>, instance: 
 
 #[tauri::command]
 pub(crate) async fn native_mcp_call_tool(owner: State<'_, McpOwner>, instance: u64, call: String) -> Result<CallReply, String> {
-    Ok(Box::pin(owner.call_tool(instance, call)).await.into())
+    Ok(Box::pin(owner.page_call(instance, call)).await)
 }
 
 #[tauri::command]
@@ -323,9 +333,9 @@ pub(crate) fn native_mcp_order(owner: State<'_, McpOwner>, selected: Vec<String>
 }
 
 #[tauri::command]
-pub(crate) async fn native_mcp_page_next(owner: State<'_, McpOwner>, consumer: String, wait_ms: u64) -> Result<PageBatch, String> {
+pub(crate) async fn native_mcp_page_next(owner: State<'_, McpOwner>, consumer: String, after: u64, wait_ms: u64) -> Result<PageBatch, String> {
     let consumer = self::consumer(&consumer)?;
-    Ok(Box::pin(owner.page.next(consumer, Duration::from_millis(wait_ms).min(MAX_PAGE_WAIT))).await)
+    Ok(Box::pin(owner.page.next(consumer, after, Duration::from_millis(wait_ms).min(MAX_PAGE_WAIT))).await)
 }
 
 #[tauri::command]

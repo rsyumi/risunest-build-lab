@@ -11,6 +11,7 @@ type CallReply =
     | { state: 'returned', value?: unknown, serverInfo?: ServerInfo }
     | { state: 'threw', error: string, serverInfo?: ServerInfo }
     | { state: 'failed', message: string }
+    | { state: 'notStarted' }
     | { state: 'gone' }
 
 type PageRequest =
@@ -20,9 +21,10 @@ type PageRequest =
     | { kind: 'storeRefresh', id: number, entry: string, record: Record<string, string> }
     | { kind: 'unhandled', id: number, error: string }
 
-type PageBatch = { state: 'requests', requests: PageRequest[] } | { state: 'idle' } | { state: 'closed' }
+type PageBatch = { state: 'requests', requests: PageRequest[], through: number } | { state: 'idle' } | { state: 'closed' }
 
 const PAGE_WAIT_MS = 25_000
+const PAGE_RETRY_MS = 150
 const errors: Record<string, new (message?: string) => Error> = {
     Error, TypeError, RangeError, SyntaxError, ReferenceError, EvalError, URIError,
 }
@@ -42,32 +44,44 @@ export function thrown(text: string): unknown {
 }
 
 let consumer: string | undefined
+let after = 0
 let serving: Promise<void> | undefined
 
-async function answer(id: number, value: string | null) {
-    await invoke('native_mcp_page_answer', { consumer, id, answer: value })
+type PageSession = { closed: boolean }
+
+// Only these two commands are replayable. The queue acknowledges a cursor and accepts one answer per id.
+async function pageIpc<T>(page: PageSession, command: 'native_mcp_page_next' | 'native_mcp_page_answer', args: Record<string, unknown>) {
+    while (!page.closed) {
+        try { return await invoke<T>(command, { consumer, ...args }) } catch {
+            await new Promise(resolve => setTimeout(resolve, PAGE_RETRY_MS))
+        }
+    }
 }
 
-async function servePageRequest(request: PageRequest): Promise<void> {
+async function servePageRequest(page: PageSession, request: PageRequest): Promise<void> {
+    const answer = (value: string | null) => pageIpc<void>(page, 'native_mcp_page_answer', { id: request.id, answer: value })
     switch (request.kind) {
         case 'openUrl': {
             const { openURL } = await import('src/ts/globalApi.svelte')
-            openURL(request.url)
+            if (!page.closed) openURL(request.url)
             return
         }
         case 'prompt': {
             const { alertInput } = await import('src/ts/alert')
+            if (page.closed) return
             let text = ''
             try { text = await alertInput(request.message) } catch { /* The client reads a failed prompt as no input. */ }
-            return answer(request.id, JSON.stringify(text ?? ''))
+            return answer(JSON.stringify(text ?? ''))
         }
         case 'loadRefresh': {
             const { DBState } = await import('src/ts/stores.svelte')
+            if (page.closed) return
             const record = DBState.db.authRefreshes.find(refresh => refresh.url === request.entry)
-            return answer(request.id, record === undefined ? null : JSON.stringify(record))
+            return answer(record === undefined ? null : JSON.stringify(record))
         }
         case 'storeRefresh': {
             const { DBState } = await import('src/ts/stores.svelte')
+            if (page.closed) return
             DBState.db.authRefreshes.push({ url: request.entry, ...request.record } as (typeof DBState.db.authRefreshes)[number])
             return
         }
@@ -79,13 +93,19 @@ async function servePageRequest(request: PageRequest): Promise<void> {
 
 async function pumpPage(): Promise<void> {
     consumer ??= crypto.randomUUID()
-    while (true) {
-        const batch = await invoke<PageBatch>('native_mcp_page_next', { consumer, waitMs: PAGE_WAIT_MS })
-        if (batch.state === 'closed') return
-        if (batch.state !== 'requests') continue
-        for (const request of batch.requests) {
-            servePageRequest(request).catch(error => console.error('MCP: page request failed', error))
+    const page = { closed: false }
+    try {
+        while (true) {
+            const batch = await pageIpc<PageBatch>(page, 'native_mcp_page_next', { after, waitMs: PAGE_WAIT_MS })
+            if (!batch || batch.state === 'closed') return
+            if (batch.state !== 'requests') continue
+            for (const request of batch.requests) {
+                servePageRequest(page, request).catch(error => console.error('MCP: page request failed', error))
+            }
+            after = batch.through
         }
+    } finally {
+        page.closed = true
     }
 }
 
@@ -103,13 +123,14 @@ export class NativeMCPClient {
 
     constructor(private readonly entry: string, private readonly url: string, private instance: number) {}
 
-    private async run(call: (instance: number) => Promise<CallReply>): Promise<unknown> {
+    private async run(call: (instance: number) => Promise<CallReply>, tool = false): Promise<unknown> {
         const destroys = this.destroys
         let reply = await call(this.instance)
-        if (reply.state === 'gone') {
+        if (reply.state === 'gone' || reply.state === 'notStarted') {
             // A call that destroy() cut off never settles, as in TypeScript, where destroy() aborts the stream it waits on.
             if (this.destroys !== destroys) return await new Promise<never>(() => {})
-            // A stopped client is replaced by a new one for the same entry.
+            // A submitted tool may already have run even if its client stopped before answering.
+            if (tool && reply.state === 'gone') throw new Error('MCP client stopped')
             const opened = await invoke<Opened>('native_mcp_open', { entry: this.entry, url: this.url })
             if (opened.state !== 'opened') throw new Error('MCP client stopped')
             this.instance = opened.instance
@@ -134,7 +155,7 @@ export class NativeMCPClient {
 
     async callTool(toolName: string, args: any, _dispatch?: unknown): Promise<RPCToolCallContent[]> {
         const call = JSON.stringify({ name: toolName, arguments: args })
-        return await this.run(instance => invoke<CallReply>('native_mcp_call_tool', { instance, call })) as RPCToolCallContent[]
+        return await this.run(instance => invoke<CallReply>('native_mcp_call_tool', { instance, call }), true) as RPCToolCallContent[]
     }
 
     destroy(): void {

@@ -79,6 +79,7 @@ export type NativeHostCall =
     | { kind: 'embed'; model: 'MiniLM'; texts: string[]; finishOnStop?: true }
     | { kind: 'script'; mode: 'editprocess' | 'editoutput' | 'editinput'; text: string }
     | { kind: 'bodyIntercepter'; label: string; body: unknown }
+    | { kind: 'toolRoundIntercepter'; label: string; body: unknown }
     | { kind: 'inlayImage' | 'inlayCaption'; key: string }
     | { kind: 'assetImage'; path: string }
     | { kind: 'image'; prompt: string; negative: string; orientation?: 'portrait' | 'landscape'; v2: boolean
@@ -101,7 +102,7 @@ export type NativeHostExchange =
     | { state: 'more' | 'idle' | 'closed' }
 
 export type NativeGenerationReservation =
-    | { ticket: NativeGenerationTicket; localEmbedding?: true; finishLocalEmbeddingOnStop?: true; pageCalls?: true; recordKeys?: string[] }
+    | { ticket: NativeGenerationTicket; localEmbedding?: true; finishLocalEmbeddingOnStop?: true; pageCalls?: true; remoteMcp?: true; recordKeys?: string[] }
     | { unsupported: string }
 
 export type NativeGenerationFailureCategory =
@@ -167,7 +168,7 @@ export type NativeGenerationStatusObservation = Pick<NativeGenerationStatus,
     'phase' | 'dispatch' | 'checkpoint' | 'committedRevision' | 'pendingCommit'
     | 'preparationReady' | 'output' | 'cancelDecision' | 'diagnosticsAvailable' | 'continuedMessageId'
     | 'luaRequestNotice' | 'luaOutputNotice' | 'luaOutputTriggerNotice'>
-    & Partial<Pick<NativeGenerationStatus, 'streaming'>>
+    & Partial<Pick<NativeGenerationStatus, 'streaming'>> & { toolAlerts?: number }
 
 export function observeNativeGenerationStatus(status: NativeGenerationStatus): NativeGenerationStatusObservation {
     return {
@@ -175,6 +176,7 @@ export function observeNativeGenerationStatus(status: NativeGenerationStatus): N
         committedRevision: status.committedRevision, pendingCommit: status.pendingCommit,
         preparationReady: status.preparationReady, output: status.output,
         cancelDecision: status.cancelDecision, diagnosticsAvailable: status.diagnosticsAvailable, streaming: status.streaming,
+        ...(status.toolAlerts?.length && { toolAlerts: status.toolAlerts.length }),
         ...(status.luaRequestNotice && { luaRequestNotice: status.luaRequestNotice }),
         ...(status.luaOutputNotice && { luaOutputNotice: status.luaOutputNotice }),
         ...(status.luaOutputTriggerNotice && { luaOutputTriggerNotice: status.luaOutputTriggerNotice }),
@@ -403,6 +405,7 @@ export function createNativeGenerationPort(
     }
     return {
         handoffRestoredHost,
+        reportRestoredToolAlert: reportError,
         reportRestoredHostFailure: reportError && ((status: NativeGenerationRouteStatus & { failure?: NativeGenerationFailure | null }) => {
             const failure = status.failure
             if (status.phase !== 'failed' || failure?.category !== 'plugin' || failure.field !== 'lost') return

@@ -631,6 +631,46 @@ async fn reservation_refusal_names_the_unsupported_setting() {
     }
 }
 
+#[tokio::test]
+async fn remote_tool_reservation_starts_the_page_only_for_an_admitted_remote() {
+    let server = serve("200 OK", "", false).await;
+    let remote = format!("{}/mcp", server.origin);
+    let wrapped = format!("stdio:{}", json!({"url":remote}));
+    for (entries, format, refusal, remote_page) in [
+        (vec!["internal:dice"], 0, None, false),
+        (vec![remote.as_str()], 0, None, true),
+        (vec!["internal:dice", wrapped.as_str()], 0, None, true),
+        (vec![remote.as_str()], 18, Some("tools.loop"), false),
+        (vec!["internal:dice", remote.as_str(), "internal:fs"], 0, Some("tools.fs"), false),
+    ] {
+        let mut card = fixture();
+        let ids: Vec<_> = (0..entries.len()).map(|index| format!("m{index}")).collect();
+        card["root"]["modules"] = ids.iter().zip(&entries).map(|(id, url)| json!({"id":id,"mcp":{"url":url}})).collect();
+        card["root"]["enabledModules"] = json!(ids);
+        card["root"]["customTokenizer"] = json!("tik");
+        card["preset"]["aiModel"] = json!("reverse_proxy");
+        card["preset"]["customAPIFormat"] = json!(format);
+        card["preset"]["forceReplaceUrl"] = json!(format!("{}/v1/chat/completions", server.origin));
+        card["conversation"]["message"] = json!([{"role":"char","data":"Continue here.","chatId":"tail"}]);
+        card["character"]["chats"] = json!([card["conversation"]]);
+        let harness = setup_database(card["root"].take(), card["preset"].take(), card["character"].take());
+        let revision = harness.revision();
+        let mut request = harness.reserve_request();
+        if format == 0 { request["intent"] = json!({"kind":"continue"}); }
+        let reservation = harness.reserve_request_value(request).await.unwrap();
+        if let Some(name) = refusal {
+            assert_eq!(reservation, Reservation::Unsupported { unsupported: name.into() }, "{entries:?}");
+            assert!(harness.active().await.is_empty());
+        } else {
+            let value = serde_json::to_value(&reservation).unwrap();
+            assert!(value["ticket"].is_object(), "{entries:?} {reservation:?}");
+            assert_eq!(value.get("remoteMcp"), remote_page.then_some(&Value::Bool(true)), "remote page flag: {entries:?}");
+        }
+        assert_eq!(harness.revision(), revision);
+        assert_eq!(server.requests(), 0);
+    }
+}
+
 // The character escapes its output, so the send is buffered whatever `useStreaming` says, as the TS stream oracle's
 // `escape-output` row records.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

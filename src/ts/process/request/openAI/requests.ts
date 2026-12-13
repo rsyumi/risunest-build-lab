@@ -785,7 +785,7 @@ export async function requestHTTPOpenAI(
                                                 arg: toolCall.function.arguments
                                             },
                                             response: x
-                                        }))
+                                        }, arg.toolCallTarget))
                                     }
                                 }
                                 else{
@@ -1231,7 +1231,7 @@ function wrapToolStream(
                                                         arg: toolCall.function.arguments
                                                     },
                                                     response: x
-                                                }))
+                                                }, arg.toolCallTarget))
                                             }
                                         }
                                         else{

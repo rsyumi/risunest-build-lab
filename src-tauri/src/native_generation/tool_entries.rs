@@ -47,6 +47,12 @@ pub(super) struct ToolSelection {
     pub(super) entries: Vec<Entry>,
 }
 
+impl ToolSelection {
+    pub(super) fn has_remote(&self) -> bool {
+        self.entries.iter().any(|entry| matches!(entry.kind, Kind::Remote { .. }))
+    }
+}
+
 /// `getModuleMcps()` with the call-only entries `initializeMCPs` adds, and the entries it keeps.
 pub(super) fn selection(modules: &SelectedModules, registered: Option<&[String]>, budget: &Budget) -> Result<ToolSelection, StageError> {
     let mut selected: Vec<String> = Vec::new();
@@ -139,7 +145,8 @@ fn classify(url: &Text, key: &str, registered: Option<&[String]>, budget: &Budge
 
 /// Refuses a send whose selection holds an entry of a kind without a native executor, under the kind's name; returns
 /// the selection the send's tool owner starts from.
-pub(super) fn admit(snapshot: &PreparationSnapshot, modules: &SelectedModules, budget: &Budget) -> Result<ToolSelection, PreparationError> {
+pub(super) fn admit(snapshot: &PreparationSnapshot, modules: &SelectedModules, tool_loop: bool, budget: &Budget)
+    -> Result<ToolSelection, PreparationError> {
     let registered = snapshot.host.as_ref().and_then(|host| host.plugins.as_ref()).map(|report| report.mcp_ids.as_slice());
     let mut selection = selection(modules, registered, budget).map_err(|error| match error {
         StageError::Limit(name) => PreparationError::Invalid(format!("limit:{name}")),
@@ -151,6 +158,7 @@ pub(super) fn admit(snapshot: &PreparationSnapshot, modules: &SelectedModules, b
         selection.entries.clear();
     } else {
         admit_entries(&selection.entries, cfg!(mobile))?;
+        if !selection.entries.is_empty() && !tool_loop { return Err(unsupported("tools.loop")); }
     }
     Ok(selection)
 }
@@ -158,7 +166,7 @@ pub(super) fn admit(snapshot: &PreparationSnapshot, modules: &SelectedModules, b
 fn admit_entries(entries: &[Entry], mobile: bool) -> Result<(), PreparationError> {
     for entry in entries {
         let refusal = match entry.kind {
-            Kind::Remote { .. } => Some(unsupported("tools.remote")),
+            Kind::Remote { .. } | Kind::Internal(Internal::Dice) => None,
             // `mcpDesktopOnly` fails the TypeScript send on Android and iOS, which keeps this refusal there.
             Kind::StdioCommand if mobile => Some(unsupported("tools.stdio")),
             Kind::StdioCommand => Some(unsupported("tools.stdio")),
@@ -169,7 +177,6 @@ fn admit_entries(entries: &[Entry], mobile: bool) -> Result<(), PreparationError
             Kind::Internal(Internal::AiAccess) => Some(unsupported("tools.aiaccess")),
             Kind::Internal(Internal::GoogleSearch) => Some(unsupported("tools.googlesearch")),
             Kind::Internal(Internal::GraphMem) => Some(unsupported("tools.graphmem")),
-            Kind::Internal(Internal::Dice) => Some(unsupported("tools.dice")),
             Kind::UnknownInternal => Some(unsupported("tools.internal")),
         };
         if let Some(refusal) = refusal { return Err(refusal); }
@@ -227,24 +234,24 @@ mod tests {
     // Every form of `mcp.url`, with the name the send refuses under for what `initializeMCPs` does with it, on desktop
     // and on Android or iOS.
     #[test]
-    fn each_entry_form_refuses_under_the_kind_typescript_starts_for_it() {
+    fn each_entry_form_checks_the_kind_typescript_starts_for_it() {
         // The report as the page sends it, so the field name is pinned on both sides.
         let report: PluginCapture = serde_json::from_value(json!({"settled": true, "editProcess": 0, "editOutput": 0,
             "editDisplay": 0, "replacerBeforeRequest": 0, "replacerAfterRequest": 0, "chatOutput": 0, "bodyIntercepters": 0,
             "mcpIds": ["plugin:registered"]})).unwrap();
         let registered = Some(report.mcp_ids.as_slice());
         let cases: &[(&str, Option<&str>, Option<&str>)] = &[
-            ("https://mcp.example.invalid/mcp", Some("tools.remote"), Some("tools.remote")),
-            ("http://127.0.0.1:9/mcp", Some("tools.remote"), Some("tools.remote")),
+            ("https://mcp.example.invalid/mcp", None, None),
+            ("http://127.0.0.1:9/mcp", None, None),
             // An empty URL is filtered out; any other prefix fails `Invalid MCP URL`, which is logged and skipped.
             ("", None, None),
             ("ftp://mcp.example.invalid", None, None),
             ("HTTPS://mcp.example.invalid", None, None),
             (" https://mcp.example.invalid", None, None),
             ("https:/mcp.example.invalid", None, None),
-            ("stdio:{\"url\":\"https://mcp.example.invalid\"}", Some("tools.remote"), Some("tools.remote")),
+            ("stdio:{\"url\":\"https://mcp.example.invalid\"}", None, None),
             // A truthy `url` wins over a command; one that is no HTTP URL is skipped.
-            ("stdio:{\"url\":\"http://mcp.example.invalid\",\"command\":\"node\",\"args\":[]}", Some("tools.remote"), Some("tools.remote")),
+            ("stdio:{\"url\":\"http://mcp.example.invalid\",\"command\":\"node\",\"args\":[]}", None, None),
             ("stdio:{\"url\":\"ws://mcp.example.invalid\",\"command\":\"node\",\"args\":[]}", None, None),
             ("stdio:{\"url\":5,\"command\":\"node\",\"args\":[]}", None, None),
             ("stdio:{\"url\":{}}", None, None),
@@ -264,7 +271,7 @@ mod tests {
             ("internal:aiaccess", Some("tools.aiaccess"), Some("tools.aiaccess")),
             ("internal:googlesearch", Some("tools.googlesearch"), Some("tools.googlesearch")),
             ("internal:graphmem", Some("tools.graphmem"), Some("tools.graphmem")),
-            ("internal:dice", Some("tools.dice"), Some("tools.dice")),
+            ("internal:dice", None, None),
             ("internal:Dice", Some("tools.internal"), Some("tools.internal")),
             ("internal:", Some("tools.internal"), Some("tools.internal")),
             ("plugin:registered", Some("tools.plugin"), Some("tools.plugin")),
@@ -283,7 +290,7 @@ mod tests {
         }
     }
 
-    // The entries keep the selection order and each key once, without the skipped ones; the first refuses.
+    // The entries keep the selection order and each key once, without the skipped ones.
     #[test]
     fn entries_follow_the_selection_and_leave_out_what_typescript_skips() {
         let budget = budget();
@@ -296,7 +303,7 @@ mod tests {
             Entry { key: "https://mcp.example.invalid".into(), kind: Kind::Remote { url: "https://mcp.example.invalid".into() } },
             Entry { key: urls[5].into(), kind: Kind::Remote { url: "https://stdio.example.invalid".into() } },
         ]);
-        assert_eq!(admit_entries(&found, false), Err(unsupported("tools.dice")));
+        assert_eq!(admit_entries(&found, false), Ok(()));
         assert_eq!(refusal(&[json!("plugin:other"), json!("ftp://skipped"), json!("")], Some(&[]), false), None);
         // `v.mcp?.url` of an `mcp` that is no object is undefined.
         let text_mcp = selection(json!([{"id": "s", "mcp": "internal:dice"}]), &budget);

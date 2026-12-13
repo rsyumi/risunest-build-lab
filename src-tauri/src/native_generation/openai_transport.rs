@@ -97,11 +97,11 @@ impl OpenAiConfig {
         // `arg.tools.find(t => t.name === name)` matches only a text name.
         let mut tool_names = Vec::with_capacity(self.offered.len());
         for tool in &self.offered {
-            if let Value::Text(name) = &tool.name { tool_names.push(name.copy(budget)?); }
+            tool_names.push(match &tool.name { Value::Text(name) => Some(name.copy(budget)?), _ => None });
         }
         Ok(ChatLoopOptions {
             tool_names, remember_tool_usage: self.tool_loop.remember_tool_usage, simplified_tool_use: self.tool_loop.simplified_tool_use,
-            request_retries: self.tool_loop.request_retries, flags: self.projected.model.flags.clone(), multi_gen: false, extract_json: None,
+            request_retries: self.tool_loop.request_retries, flags: self.projected.model.flags.clone(), multi_gen: self.multi_gen(), extract_json: None,
             http_error_prefix: http_error_prefix.copy(budget)?, deepseek_thinking_enabled: self.projected.settings.deepseek_thinking_enabled,
         })
     }
@@ -270,17 +270,30 @@ enum Received { Text(Text), Lines(Vec<Text>) }
 async fn execute(messages: Vec<PromptMessage>, config: &OpenAiConfig, tools: Option<&mut ToolSession>, limits: TransportLimits,
     context: &TransportContext) -> Result<Received, Failure> {
     let budget = &context.budget;
-    let built = build(messages, config, budget).map_err(build_failure)?;
+    let built = build(messages, config, budget).map_err(|error| match error {
+        // requestOpenAI returns this failure before globalFetch, without the localized HTTP error prefix.
+        BuildError::Fail(message) if config.multi_gen() && !config.offered.is_empty() =>
+            http::diagnostic("decode", Stage::Request, Some("multi-gen-tools"), None, Some(message.units().collect())),
+        error => build_failure(error),
+    })?;
     http::global_fetch_url_refusal(&built)?;
     let fetch_error = built.fetch_error;
     let secrets = config.secrets(&built.spec.headers, budget)?;
     let output_secrets = DiagnosticSecrets::new(config.authorization(&built.spec.headers), budget)?;
-    // A tool round continues from the request as built, before the interceptors.
-    let tools = tools.filter(|_| !config.offered.is_empty() && config.serves_tool_loop());
-    let (spec, kept) = if tools.is_some() { (built.spec.clone(), Some(built)) } else { (built.spec, None) };
-    let mut wire = wire_request(spec, config);
-    let label = if config.is_responses() { "openai_response_api" } else { "openai_basic" };
-    http::intercept(&mut wire, label, http::BodyForm::Object, context).await?;
+    // A selected client may list nothing. TS then skips each call but still sends the assistant message again.
+    let tools = tools.filter(|session| session.has_entries() && config.serves_tool_loop());
+    let stage = Stage::BufferedJson;
+    let at = |error| transport::at(stage, error);
+    let empty = Text::from_str("", budget).map_err(at)?;
+    let (wire, kept) = if let Some(session) = tools {
+        let mut machine = ChatToolLoop::buffered(built, config.chat_loop_options(&empty, budget).map_err(at)?);
+        (tool_wire(&mut machine, config, context).await?, Some((session, machine)))
+    } else {
+        let mut wire = wire_request(built.spec, config);
+        let label = if config.is_responses() { "openai_response_api" } else { "openai_basic" };
+        http::intercept(&mut wire, label, http::BodyForm::Object, context).await?;
+        (wire, None)
+    };
     http::fetch_refusal(fetch_error)?;
     let opened = http::exchange(wire, limits, context, "native-generation-openai").await?;
     let status = opened.status;
@@ -291,9 +304,6 @@ async fn execute(messages: Vec<PromptMessage>, config: &OpenAiConfig, tools: Opt
         Err(error) => return Err(transport::at(Stage::BufferedJson, error)),
     };
     let body = kept.is_some().then_some(body);
-    let stage = Stage::BufferedJson;
-    let at = |error| transport::at(stage, error);
-    let empty = Text::from_str("", budget).map_err(at)?;
     let unsupported = || http::diagnostic("decode", stage, Some("unsupported-reply"), Some(status), None);
     if config.is_responses() {
         let parse = ResponsesContext { extract_json: None, http_error_prefix: &empty };
@@ -308,33 +318,32 @@ async fn execute(messages: Vec<PromptMessage>, config: &OpenAiConfig, tools: Opt
         };
     }
     let parse = ParseContext { flags: &config.projected.model.flags, multi_gen: config.multi_gen(), extract_json: None, http_error_prefix: &empty };
+    let multiline = |texts: Vec<Text>| texts.into_iter().map(|text| output_secrets.output(text, budget)).collect::<Result<_, _>>()
+        .map(Received::Lines);
     let outcome = read_buffered(&BufferedReply::Json { status, data: &data }, &parse, budget);
     match outcome {
         Ok(outcome) => match outcome.result {
             Buffered::Success(text) => output_secrets.output(text, budget).map(Received::Text),
-            Buffered::Multiline(texts) => texts.into_iter().map(|text| output_secrets.output(text, budget)).collect::<Result<_, _>>()
-                .map(Received::Lines),
+            Buffered::Multiline(texts) => multiline(texts),
             Buffered::Fail(shown) => {
                 let category = if outcome.failure.is_some_and(|failure| failure.category == FailureCategory::Http) { "http" } else { "decode" };
                 Err(http::diagnostic(category, stage, None, Some(status), Some(secrets.shown(&shown, budget)?)))
             }
-            Buffered::ToolCalls(_) if tools.is_some() => {
+            Buffered::ToolCalls(_) => {
                 drop(data);
-                let (Some(session), Some(built), Some(body)) = (tools, kept, body) else { return Err(unsupported()) };
-                let mut machine = ChatToolLoop::buffered(built, config.chat_loop_options(&empty, budget).map_err(at)?);
+                let (Some((session, mut machine)), Some(body)) = (kept, body) else { return Err(unsupported()) };
                 let mut sender = ChatFollowUp { config, limits };
                 match tool_driver::run_buffered(&mut machine, status, &body, session, &mut sender, context).await? {
                     LoopOutcome::Success(text) => output_secrets.output(text, budget).map(Received::Text),
+                    LoopOutcome::Multiline(texts) => multiline(texts),
                     LoopOutcome::Fail { text, failure, .. } => {
                         let category = if failure.is_some_and(|failure| failure.category == FailureCategory::Http) { "http" } else { "decode" };
                         Err(http::diagnostic(category, stage, None, Some(status), Some(secrets.shown(&text, budget)?)))
                     }
-                    // A buffered request with one choice ends in neither.
-                    LoopOutcome::Multiline(_) | LoopOutcome::Closed | LoopOutcome::Errored(_) | LoopOutcome::Raised(_) =>
+                    LoopOutcome::Closed | LoopOutcome::Errored(_) | LoopOutcome::Raised(_) =>
                         Err(Failure::Type { stage, operation: "tool-loop" }),
                 }
             }
-            Buffered::ToolCalls(_) => Err(unsupported()),
         },
         Err(BuildError::Unsupported(_)) => Err(unsupported()),
         Err(BuildError::Budget(error)) => Err(at(error)),
@@ -347,6 +356,14 @@ async fn execute(messages: Vec<PromptMessage>, config: &OpenAiConfig, tools: Opt
     }
 }
 
+async fn tool_wire(machine: &mut ChatToolLoop, config: &OpenAiConfig, context: &TransportContext) -> Result<HttpRequestSpec, Failure> {
+    let mut wire = wire_request(machine.request().spec.clone(), config);
+    if let Some(body) = http::intercept_tool_round(&mut wire, "openai_basic", context).await? {
+        machine.retain_body(&body, &context.budget).map_err(build_failure)?;
+    }
+    Ok(wire)
+}
+
 /// A follow-up request of the Chat Completions loop: `requestHTTPOpenAI` again, through `globalFetch` with the
 /// `openai_basic` interceptors.
 struct ChatFollowUp<'c> {
@@ -354,11 +371,10 @@ struct ChatFollowUp<'c> {
     limits: TransportLimits,
 }
 
-impl FollowUpSend for ChatFollowUp<'_> {
-    fn send<'a>(&'a mut self, spec: HttpRequestSpec, context: &'a TransportContext) -> Pending<'a, Result<(u16, Text), Failure>> {
+impl FollowUpSend<ChatToolLoop> for ChatFollowUp<'_> {
+    fn send<'a>(&'a mut self, machine: &'a mut ChatToolLoop, context: &'a TransportContext) -> Pending<'a, Result<(u16, Text), Failure>> {
         Box::pin(async move {
-            let mut wire = wire_request(spec, self.config);
-            http::intercept(&mut wire, "openai_basic", http::BodyForm::Object, context).await?;
+            let wire = tool_wire(machine, self.config, context).await?;
             let opened = http::exchange(wire, self.limits, context, "native-generation-openai").await?;
             let status = opened.status;
             Ok((status, http::read_body_text(opened, self.limits, context).await?))
@@ -376,7 +392,8 @@ pub(super) async fn generate_with_tools(messages: Vec<PromptMessage>, config: &O
     limits: TransportLimits, context: &TransportContext, sink: &mut dyn OutputSink) -> Outcome {
     let mut result = execute(messages, config, tools, limits, context).await;
     if let Err(Failure::Provider { category, stage, detail, message: Some(_), prefix, .. }) = &mut result {
-        if !config.is_responses() || *stage != Stage::BufferedJson || *category == "http" || *detail == Some("invalid-json") {
+        if *detail != Some("multi-gen-tools")
+            && (!config.is_responses() || *stage != Stage::BufferedJson || *category == "http" || *detail == Some("invalid-json")) {
             *prefix = Some(http::HTTP_ERROR_PREFIX);
         }
     }

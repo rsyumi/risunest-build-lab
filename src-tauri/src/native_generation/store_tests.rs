@@ -3294,12 +3294,107 @@ fn owned_cancel_persists_a_decision_and_leaves_settlement_to_owner_or_recovery()
     assert_eq!(journal_body(&store), body);
 }
 
+fn tool_output_info() -> OutputInfo {
+    let call = |text: &str| ("roll".to_owned(), json!({"call":{"id":"roll","name":"dice","arg":"{}"},
+        "response":[{"type":"text","text":text}]}));
+    OutputInfo { tool_calls: vec![call("first"), call("last")], ..partial_output("").info }
+}
+
+#[test]
+fn tool_calls_recover_cancelled_without_output_and_keep_normalization() {
+    let (_directory, mut store, ticket, original, witness) = projection_reserved(json!({
+        "root":{"useStreaming":false}, "conversation":{"toolCalls":{"prior":{"response":[]}}}
+    }));
+    let (owner, lifecycle) = ready_owned_ticket(&mut store, &ticket);
+    let records = tool_output_info().tool_calls;
+    assert_error(store.generation_settle_owned_with_tools(&owner, failure(), &records), "dispatch-required");
+    assert!(matches!(store.generation_claim_dispatch(&owner, &lifecycle).unwrap(), DispatchClaim::Issued { .. }));
+    store.generation_cancel(&ticket).unwrap();
+    let rows = stored_rows(&store);
+    let revision = store.revision().unwrap();
+    let cancel = TerminalDecision::Cancelled { reason: CancelReason::User };
+    let committed = with_lagging_journal(&mut store, &owner, |store| {
+        store.generation_settle_owned_with_tools(&owner, cancel.clone(), &records).unwrap()
+    });
+    assert_eq!(store.generation_effects_evidence(&ticket).unwrap(), None);
+    assert_eq!(store.generation_recover(&ticket).unwrap(), committed);
+    assert_eq!(store.generation_settle_owned_with_tools(&owner, cancel, &records).unwrap(), committed);
+    assert_eq!((committed.phase, committed.checkpoint.0, committed.committed_revision), (Phase::Cancelled, 0, Some(revision + 1)));
+    assert_eq!(execution(&store, &ticket).output_receipt, None);
+    assert_eq!(stored_rows(&store), rows);
+    assert_eq!(effects_conversation(&store)["toolCalls"], json!({"prior":{"response":[]}, "roll":records[1].1}), "cancelled tool records");
+    let current = projection_lease(&mut store);
+    assert_eq!(current.revision, revision + 1);
+    assert_eq!(mapped(projected(&store, &ticket, &witness, &original, &current)).projected_revision, current.revision);
+    let evidence = store.generation_effects_evidence(&ticket).unwrap().unwrap();
+    let keys = send_effect_unit_keys(&store.generation_target(&ticket).unwrap()).unwrap();
+    assert!(evidence.affected_unit_keys.contains(&keys.tool_calls.as_str().to_owned()), "cancelled tool proof");
+    let receipt = evidence.receipts.iter().find(|receipt| receipt.revision == current.revision).unwrap();
+    store.connection.execute("DELETE FROM lww_requests WHERE request_id=?1", [&receipt.request_id]).unwrap();
+    assert_eq!(store.generation_effects_evidence(&ticket).unwrap(), None);
+}
+
+#[test]
+fn tool_calls_retry_a_rejected_write_and_recover_the_reserved_failure() {
+    let (directory, mut store, intent) = effects_fixture(json!({"root":{"useStreaming":false}}));
+    let (owner, _) = issued(&mut store, &intent);
+    let records = tool_output_info().tool_calls;
+    let before = effects_conversation(&store);
+    let revision = store.revision().unwrap();
+    lww::FAIL_INTENT_COMMIT.with(|slot| *slot.borrow_mut() = Some(Box::new(|| invalid("synthetic-rejection"))));
+    assert_error(store.generation_settle_owned_with_tools(&owner, failure(), &records), "synthetic-rejection");
+    assert_eq!((pending_intents(&store), effects_conversation(&store)), (0, before.clone()));
+    assert!(!store.generation_status(&owner.ticket).unwrap().pending_commit);
+    assert_eq!(store.generation_resolve_normalization(&owner.ticket).unwrap().status.phase, Phase::Running);
+    assert_eq!(store.generation_effects_evidence(&owner.ticket).unwrap(), None);
+    assert_eq!(store.generation_cancel(&owner.ticket).unwrap().phase, Phase::Running);
+
+    lww::AFTER_INTENT_RESERVED.with(|slot| *slot.borrow_mut() = Some(Box::new(|| panic!("synthetic stop after reservation"))));
+    assert!(catch_unwind(AssertUnwindSafe(|| store.generation_settle_owned_with_tools(&owner, failure(), &records))).is_err());
+    assert!(store.generation_status(&owner.ticket).unwrap().pending_commit);
+    assert_eq!(pending_intents(&store), 1);
+    drop(store);
+    let mut store = PersistentStore::open(directory.path()).unwrap();
+    let settled = store.generation_recover(&owner.ticket).unwrap();
+    assert_eq!(store.generation_recover(&owner.ticket).unwrap(), settled);
+    assert_eq!((settled.phase, settled.checkpoint.0, store.revision().unwrap()), (Phase::Failed, 0, revision + 1));
+    let after = effects_conversation(&store);
+    assert_eq!(after["message"], before["message"]);
+    assert_eq!(after["toolCalls"]["roll"], records[1].1, "failed tool records");
+    let evidence = store.generation_effects_evidence(&owner.ticket).unwrap().unwrap();
+    let key = send_effect_unit_keys(&intent.target).unwrap().tool_calls;
+    assert!(evidence.affected_unit_keys.contains(&key.as_str().to_owned()), "failed tool proof");
+}
+
+#[test]
+fn tool_calls_preserve_intervening_edits_with_or_without_output() {
+    let info = tool_output_info();
+    for output in [false, true] {
+        let (_directory, mut store, intent) = effects_fixture(json!({"root":{"useStreaming":false}}));
+        let (owner, _) = issued(&mut store, &intent);
+        let key = send_effect_unit_keys(&intent.target).unwrap().tool_calls;
+        store.commit(&WorkingSetCommit { expected_revision: store.revision().unwrap(), unit_mutations: Some(vec![
+            UnitMutation::Set { key, value: json!({"roll":{"edited":true}}) },
+        ]), ..Default::default() }).unwrap();
+        let before = (store.revision().unwrap(), effects_conversation(&store));
+        let status = if output {
+            store.generation_checkpoint_with(&owner, &checkpoint(1, "reply"), Some(&info))
+        } else {
+            store.generation_settle_owned_with_tools(&owner, failure(), &info.tool_calls)
+        }.unwrap();
+        assert_eq!(status.phase, Phase::Stale, "edited tool unit");
+        assert_eq!((store.revision().unwrap(), effects_conversation(&store)), before);
+    }
+}
+
 #[test]
 fn journal_lagging_owned_output_resolves_once_from_its_receipt() {
     let (_directory, mut store, intents) = owned_fixture(1);
     let (owner, _) = issued(&mut store, &intents[0]);
     let rows = effects_conversation(&store)["message"].as_array().unwrap().len();
-    let committed = checkpoint_with_lagging_journal(&mut store, &owner);
+    let info = tool_output_info();
+    let revision = store.revision().unwrap();
+    let committed = checkpoint_with_lagging_journal_and_info(&mut store, &owner, &checkpoint(1, "committed"), Some(&info));
     let lagging = store.generation_record(&owner.ticket).unwrap();
     let attempt = lagging.attempt.clone().unwrap();
     assert_eq!(lagging.execution.unwrap().output_receipt, None);
@@ -3318,7 +3413,13 @@ fn journal_lagging_owned_output_resolves_once_from_its_receipt() {
     assert_error(store.generation_resolve_output(&owner, 1, &text_hash("committed")), "receipt-integrity");
     assert_eq!(journal_body(&store), body);
     store.connection.execute("UPDATE lww_requests SET digest=?2 WHERE request_id=?1", params![expected.request_id, expected.intent_digest]).unwrap();
-    assert_eq!(store.generation_settle_owned(&owner, normal(1, "committed")).unwrap().phase, Phase::Completed);
+    assert_eq!(store.generation_settle_owned_with_tools(&owner, normal(1, "committed"), &info.tool_calls).unwrap().phase, Phase::Completed);
+    assert_eq!(store.revision().unwrap(), revision + 1);
+    assert_eq!(effects_conversation(&store)["toolCalls"]["roll"], info.tool_calls[1].1);
+    let evidence = store.generation_effects_evidence(&owner.ticket).unwrap().unwrap();
+    let key = send_effect_unit_keys(&intents[0].target).unwrap().tool_calls;
+    assert!(evidence.affected_unit_keys.contains(&key.as_str().to_owned()), "output tool proof");
+    assert!(evidence.receipts.iter().all(|receipt| receipt.request_id != expected.request_id));
 
     // A normal decision admitted while its offer still lags is kept and completes once that offer resolves.
     let (_directory, mut store, intents) = owned_fixture(1);
@@ -3583,7 +3684,7 @@ fn streamed_closing_resolves_an_unsubmitted_terminal_attempt_before_saving() {
     let mut pending = previous.clone();
     let request_id = uuid::Uuid::new_v4().to_string();
     pending.attempt = Some(Attempt { request_id: request_id.clone(), intent_digest: text_hash("synthetic write"),
-        expected_revision: revision, kind: AttemptKind::Output { sequence: 1, output_hash: text_hash("Never submitted.") },
+        expected_revision: revision, kind: AttemptKind::Output { sequence: 1, output_hash: text_hash("Never submitted."), tool_calls: false },
         edited_count: None, settles_memory: false, supa_memory_written: false, hypa_v2_written: false, hypa_v3_written: false, records_written: Vec::new() });
     store.generation_replace_record(&owner.ticket, &previous, &pending).unwrap();
 

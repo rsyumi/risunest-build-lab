@@ -4,6 +4,9 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 
 vi.mock('@tauri-apps/api/core', async () => (await import('src/ts/globalApi.testSupport')).tauriCoreModule())
 
+const opened = vi.hoisted(() => [] as string[])
+vi.mock(import('src/ts/globalApi.svelte'), () => ({ openURL: (url: string) => { opened.push(url) } }))
+
 const initialize = { protocolVersion: '2025-03-26', capabilities: { tools: {} }, serverInfo: { name: 'Remote', version: '1.0.0' } }
 const tools = [{ name: 'lookup', description: 'Lookup', inputSchema: { type: 'object' } }]
 const content = [{ type: 'text', text: 'found' }, { type: 'image', data: 'iVBORw0KGgo=', mimeType: 'image/png' }]
@@ -53,10 +56,41 @@ function standard({ command, args }: Command): unknown {
 
 afterEach(() => {
     Reflect.deleteProperty(window, '__TAURI_INTERNALS__')
+    opened.length = 0
     localStorage.clear()
 })
 
 describe('native MCP forwarding', () => {
+    it('resumes an interrupted page poll from the last received batch', async () => {
+        const { invoke, native } = await load({ tauri: true, gate: true })
+        const url = 'https://auth.test/authorize'
+        let close!: () => void
+        const closed = new Promise<void>(resolve => { close = resolve })
+        let poll = 0
+        let resumed: unknown
+        invoke.mockImplementation(async (command: string, args?: unknown) => {
+            if (command !== 'native_mcp_page_next') throw new Error(command)
+            const { after } = args as { after: number }
+            poll++
+            if (poll === 1 && after === 0) return { state: 'requests', through: 1, requests: [{ kind: 'openUrl', id: 1, url }] }
+            if (poll <= 5) throw new Error('Lost poll reply')
+            resumed = after
+            await closed
+            return { state: 'closed' }
+        })
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+        try {
+            native.serveNativeMcpPage()
+            await vi.advanceTimersByTimeAsync(3000)
+            expect(resumed, 'page poll skipped or repeated a request').toBe(1)
+            vi.useRealTimers()
+            await vi.waitFor(() => expect(opened).toEqual([url]))
+        } finally {
+            vi.useRealTimers()
+            close()
+        }
+    })
+
     it('returns what the client returned and throws what it threw', async () => {
         const { invoke, native } = await load({ tauri: true, gate: true })
         const sent = owner(invoke, standard)
@@ -107,14 +141,19 @@ describe('native MCP forwarding', () => {
         const sent = owner(invoke, (call) => {
             if (call.command === 'native_mcp_open') return { state: 'opened', instance: ++instance }
             if (call.args.instance === 1) return { state: 'gone' }
-            if (call.command === 'native_mcp_call_tool' && JSON.parse(call.args.call as string).name === 'held') {
-                return new Promise((resolve) => { cutOff = resolve })
+            if (call.command === 'native_mcp_call_tool') {
+                const { name } = JSON.parse(call.args.call as string)
+                if (name === 'stale' && call.args.instance === 2) return { state: 'notStarted' }
+                if (name === 'lost' && call.args.instance === 3) return { state: 'gone' }
+                if (name === 'held') return new Promise((resolve) => { cutOff = resolve })
             }
             return standard(call)
         })
         const client = await native.openRemoteMCP('entry-c', 'https://remote.test/mcp', () => null)
         await expect(client!.getToolList()).resolves.toEqual(tools)
         await expect(client!.callTool('lookup', {})).resolves.toEqual(content)
+        await expect(client!.callTool('stale', {})).resolves.toEqual(content)
+        await expect(client!.callTool('lost', {}), 'lost reply replayed the tool').rejects.toThrow('MCP client stopped')
 
         // The native owner answers a call that its client's close cut off with `gone`; TypeScript's call never settles.
         let settled = false
@@ -126,7 +165,8 @@ describe('native MCP forwarding', () => {
         expect(settled).toBe(false)
         expect(sent.filter(({ command }) => command !== 'native_mcp_page_next').map(({ command, args }) => [command, args.instance])).toEqual([
             ['native_mcp_open', undefined], ['native_mcp_list_tools', 1], ['native_mcp_open', undefined],
-            ['native_mcp_list_tools', 2], ['native_mcp_call_tool', 2], ['native_mcp_call_tool', 2], ['native_mcp_close', 2],
+            ['native_mcp_list_tools', 2], ['native_mcp_call_tool', 2], ['native_mcp_call_tool', 2], ['native_mcp_open', undefined],
+            ['native_mcp_call_tool', 3], ['native_mcp_call_tool', 3], ['native_mcp_call_tool', 3], ['native_mcp_close', 3],
         ])
     })
 

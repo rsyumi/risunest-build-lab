@@ -18,6 +18,7 @@ import {
     type NativeGenerationWitness, type NativeSendIntent, type NativeGenerationReserveRequest,
     type NativeGenerationPreview,
 } from '../storage/nativeGeneration'
+import { serveNativeMcpPage } from './mcp/nativeMcp'
 import { captureNativeHost } from './nativeHostCapture'
 import type { startNativeEmbeddingHost, startNativePluginHost } from './nativePluginHost'
 import { noticeScriptTimeout } from './scriptTimeoutNotice'
@@ -178,6 +179,8 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
     let serveEditOutput = false
     let servePageCalls = false
     let serveProvider = false
+    let serveRemoteMcp = false
+    let shownToolAlerts = 0
     let executing: Promise<NativeGenerationStatus> | undefined
     let openRequestPhase: (() => void) | undefined
     let serveBodyIntercepters = false
@@ -205,7 +208,10 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
     signal?.addEventListener('abort', abort, { once: true })
     const assertAuthority = () => runtime.assertPersistentMutationAllowed(options.authorityEpoch)
     const receiveStatus = (current: NativeGenerationStatus) => {
-        if (signal?.aborted || runtime.getStorageAuthorityEpoch() !== options.authorityEpoch) return current
+        if (runtime.getStorageAuthorityEpoch() !== options.authorityEpoch) return current
+        const alerts = current.toolAlerts ?? []
+        while (shownToolAlerts < alerts.length) alertError(alerts[shownToolAlerts++])
+        if (signal?.aborted) return current
         const notices = [
             ['editRequest', current.luaRequestNotice, language.risuNest.luaRequestError],
             ['editOutput', current.luaOutputNotice, language.risuNest.luaOutputError],
@@ -243,7 +249,7 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
     let primary: { message: string; messageId: string } | undefined
     const igpPrimary = async (messageId: string, outputHash: string, hostSignal: AbortSignal) => {
         assertAuthority()
-        const current = await retryNativeGenerationRead(() => nativeGenerationStatus(ticket!), hostSignal)
+        const current = receiveStatus(await retryNativeGenerationRead(() => nativeGenerationStatus(ticket!), hostSignal))
         if (primary || current.messageId !== messageId || current.output !== 'committed' || current.phase !== 'running') {
             throw new PersistentMutationFencedError()
         }
@@ -316,6 +322,7 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
             ticket = reservation.ticket
             servePageCalls = reservation.pageCalls === true
             serveProvider = !!host.plugins?.provider
+            serveRemoteMcp = reservation.remoteMcp === true
             runtime.assertNativeGenerationPreparationCurrent(token)
             if (!options.isPreparationTargetCurrent()) throw new PersistentMutationFencedError()
             const effectKeys = [
@@ -369,6 +376,7 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
         if (refused !== undefined) return { refused }
         if (!ticket) return { completed: false }
         if (executing) {
+            if (serveRemoteMcp) serveNativeMcpPage()
             if ((serveEditProcess && !signal?.aborted) || servePageCalls) {
                 const { startNativePluginHost } = await import('./nativePluginHost')
                 // Request-phase calls wait until the preparation's commit is adopted, as they run after it in TS.
@@ -391,7 +399,13 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
         if (!status) status = await readStatus()
         while (status.dispatch !== 'issued' && !terminal(status)) status = await readStatus()
         stopEmbedding()
-        await runtime.adoptNativeGenerationCommit(await proof())
+        const initialProof = await proof()
+        // A fast tool round may have already committed a reply since the dispatch status.
+        const refreshStatus = async () => {
+            status = receiveStatus(await retryNativeGenerationRead(() => nativeGenerationStatus(ticket!)))
+        }
+        if (!terminal(status) && (initialProof.at !== 'issued' || initialProof.receipts.output)) await refreshStatus()
+        await runtime.adoptNativeGenerationCommit(initialProof, terminal(status) ? undefined : refreshStatus)
         openRequestPhase?.()
         options.onProgress?.(1)
         runtime.followNativeGenerationStream(status)
@@ -421,8 +435,6 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
         if (settlement !== 'released') throw new Error('Native generation requires recovery before editing can continue')
         // The names belong to the adopted reply, even when the send then fails or stops.
         if (status.output === 'committed' && status.emotions?.length) await recordEmotions(runtime, target.characterId, status.emotions)
-        // TS shows each one while the tool rounds run.
-        for (const message of status.toolAlerts ?? []) alertError(message)
         options.onProgress?.(2)
         if (!primary && status.phase === 'failed' && status.output === 'committed' && status.speech?.some(item => !item.streamed)) {
             await options.speakFailedOutput?.(status.speech)

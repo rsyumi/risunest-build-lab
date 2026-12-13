@@ -11,7 +11,6 @@ use super::ollama_transport::{self as transport, Failure, Stage, TransportContex
 use super::provider_http as http;
 use super::tools::{Pending, Settled, Tools, ToolsError};
 use risunest_ir::chat::copy_value;
-use risunest_ir::provider::HttpRequestSpec;
 use risunest_ir::{json, Budget, Error, Text, Value};
 use risunest_providers::common::tool_loop::{KeptParts, Outcome, Reply, Step, ToolCallRecord, ToolLoop};
 use risunest_providers::common::tools::ToolResponsePart;
@@ -27,9 +26,9 @@ pub(super) trait FollowUps: Send {
 }
 
 /// How a family sends the body its machine holds after a tool round.
-pub(super) trait FollowUpSend: Send {
-    /// Sends `spec` and reads the whole body: the status and the body text.
-    fn send<'a>(&'a mut self, spec: HttpRequestSpec, context: &'a TransportContext) -> Pending<'a, Result<(u16, Text), Failure>>;
+pub(super) trait FollowUpSend<M: ToolLoop>: Send {
+    /// Interceptors can mutate the machine's body before it is sent, including on a failed request.
+    fn send<'a>(&'a mut self, machine: &'a mut M, context: &'a TransportContext) -> Pending<'a, Result<(u16, Text), Failure>>;
 }
 
 /// The `toolCalls` records of one send, in the order `encodeToolCall` stored them: each key with its record.
@@ -49,6 +48,7 @@ pub(super) struct ToolSession {
     records: Arc<ToolCallRecords>,
     /// The texts of `alertError` calls, in order.
     alerts: Vec<Text>,
+    alert_sink: Option<Arc<dyn Fn(String) + Send + Sync>>,
     /// Whether a tool ran, after which a decline can no longer fall back to TypeScript.
     tools_ran: bool,
     /// What the last tool call resolved with, for the record that follows it.
@@ -57,8 +57,17 @@ pub(super) struct ToolSession {
 
 impl ToolSession {
     pub(super) fn new(tools: Tools, follow_ups: Box<dyn FollowUps>, records: Arc<ToolCallRecords>) -> Self {
-        Self { tools, follow_ups, records, alerts: Vec::new(), tools_ran: false, last_result: None }
+        Self { tools, follow_ups, records, alerts: Vec::new(), alert_sink: None, tools_ran: false, last_result: None }
     }
+
+    pub(super) fn with_alerts(mut self, sink: Arc<dyn Fn(String) + Send + Sync>) -> Self {
+        self.alert_sink = Some(sink);
+        self
+    }
+
+    pub(super) fn tools_ran(&self) -> bool { self.tools_ran }
+
+    pub(super) fn has_entries(&self) -> bool { self.tools.has_entries() }
 
     pub(super) fn tools_mut(&mut self) -> &mut Tools { &mut self.tools }
 
@@ -164,7 +173,7 @@ const ABORTED: &str = "AbortError: signal is aborted without reason";
 /// outcome. A stop after a tool call or during a follow-up aborts the machine, which sends nothing more; the calls of
 /// the round finish first, since `callTool` ignores the stop, and the send then ends as stopped.
 pub(super) async fn run_buffered<M: ToolLoop + Send>(machine: &mut M, status: u16, body: &Text, session: &mut ToolSession,
-    sender: &mut dyn FollowUpSend, context: &TransportContext) -> Result<Outcome, Failure> {
+    sender: &mut dyn FollowUpSend<M>, context: &TransportContext) -> Result<Outcome, Failure> {
     // The loop answers every step it is given once a stop is heard, so its own work does not observe the stop.
     let mut budget = Budget::new(*context.budget.limits(), Arc::new(AtomicBool::new(false))).map_err(|error| transport::at(Stage::Request, error))?;
     let failed = |tools_ran: bool| move |error: BuildError| machine_failure(error, tools_ran);
@@ -179,10 +188,9 @@ pub(super) async fn run_buffered<M: ToolLoop + Send>(machine: &mut M, status: u1
             Step::Done(_) if stopped => return Err(Failure::Cancelled),
             Step::Done(outcome) => return Ok(outcome),
             Step::Send => {
-                let spec = machine.spec().clone();
                 let sent = if context.cancel.is_cancelled() { Err(Failure::Cancelled) }
                     else if !session.follow_ups.claim().await? { Err(Failure::Cancelled) }
-                    else { sender.send(spec, context).await };
+                    else { sender.send(machine, context).await };
                 match sent {
                     Ok((status, body)) => {
                         let body = body.as_unicode().ok_or(Failure::Type { stage: Stage::BufferedJson, operation: "response-text" })?;
@@ -194,7 +202,7 @@ pub(super) async fn run_buffered<M: ToolLoop + Send>(machine: &mut M, status: u1
                         let aborted = Text::from_str(ABORTED, &budget).map_err(|error| transport::at(Stage::Request, error))?;
                         machine.resume(Reply::Rejected(&aborted), &budget)
                     }
-                    // Engine bounds and a failed body interceptor end the send.
+                    // The page catches interceptor throws. A lost or invalid host reply still ends the send.
                     Err(failure @ (Failure::Limit(_) | Failure::Allocation | Failure::Provider { category: "plugin", .. })) => return Err(failure),
                     // `globalFetch` answers a request that failed as a failed response, which the round retries.
                     Err(failure) => {
@@ -204,8 +212,8 @@ pub(super) async fn run_buffered<M: ToolLoop + Send>(machine: &mut M, status: u1
                 }
             }
             Step::CallTool(invocation) => {
-                let settled: Settled = session.tools.call(&invocation.name, &invocation.arguments, &budget).await.map_err(tools_failure)?;
                 session.tools_ran = true;
+                let settled: Settled = session.tools.call(&invocation.name, &invocation.arguments, &budget).await.map_err(tools_failure)?;
                 if context.cancel.is_cancelled() {
                     stopped = true;
                     machine.abort();
@@ -229,7 +237,8 @@ pub(super) async fn run_buffered<M: ToolLoop + Send>(machine: &mut M, status: u1
                 machine.resume(Reply::Remembered(Ok(key)), &budget)
             }
             Step::Alert(text) => {
-                session.alerts.push(text);
+                if let Some(sink) = &session.alert_sink { sink(lossy(&text)); }
+                else { session.alerts.push(text); }
                 machine.resume(Reply::Ack, &budget)
             }
             // A buffered machine never reads a stream.
@@ -248,6 +257,7 @@ fn rejected_text(failure: &Failure) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use risunest_ir::provider::HttpRequestSpec;
 
     fn budget() -> Budget { Budget::new(crate::native_generation::prepare::PREPARATION_LIMITS, Arc::new(AtomicBool::new(false))).unwrap() }
 
@@ -320,9 +330,9 @@ mod tests {
 
     /// Answers every follow-up with one response and keeps the bodies it was asked to send.
     struct Sender { bodies: Vec<Vec<u8>>, reply: &'static str }
-    impl FollowUpSend for Sender {
-        fn send<'a>(&'a mut self, spec: HttpRequestSpec, _: &'a TransportContext) -> Pending<'a, Result<(u16, Text), Failure>> {
-            self.bodies.push(spec.body);
+    impl FollowUpSend<Scripted> for Sender {
+        fn send<'a>(&'a mut self, machine: &'a mut Scripted, _: &'a TransportContext) -> Pending<'a, Result<(u16, Text), Failure>> {
+            self.bodies.push(machine.spec().body.clone());
             let reply = self.reply;
             Box::pin(async move { Text::from_str(reply, &budget()).map(|body| (200, body)).map_err(|error| transport::at(Stage::Request, error)) })
         }
@@ -451,6 +461,7 @@ mod tests {
         let first = Text::from_str("{}", &budget).unwrap();
         let result = block_on(run_buffered(&mut machine, 200, &first, &mut session, &mut sender, &context));
         assert!(matches!(result, Err(Failure::Limit("work"))), "{result:?}");
+        assert!(session.tools_ran(), "a failed invocation must bar replay of the send");
         assert!(sender.bodies.is_empty() && records.snapshot().is_empty());
     }
 }

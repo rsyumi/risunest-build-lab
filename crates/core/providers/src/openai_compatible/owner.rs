@@ -82,7 +82,7 @@ pub fn answer_tool_calls(
     budget: &Budget,
 ) -> Result<RoundReplies, BuildError> {
     let mut output = RoundReplies::default();
-    let names: Vec<&Text> = tools.iter().filter_map(|tool| match &tool.name { risunest_ir::Value::Text(name) => Some(name), _ => None }).collect();
+    let names: Vec<Option<&Text>> = tools.iter().map(|tool| match &tool.name { Value::Text(name) => Some(name), _ => None }).collect();
     let starts = prepare_calls(calls, &names, budget)?;
     for (call, start) in calls.iter().zip(starts) {
         let (name, arguments) = match start {
@@ -111,11 +111,11 @@ pub(crate) enum CallStart {
 
 /// The part of every call of a round before `callTool`: parsing the arguments and finding the tool. The whole round
 /// is prepared before its first tool runs, so a round the native path does not run declines before any of its tools.
-pub(crate) fn prepare_calls(calls: &[ToolCallEntry], tool_names: &[&Text], budget: &Budget) -> Result<Vec<CallStart>, BuildError> {
+pub(crate) fn prepare_calls(calls: &[ToolCallEntry], tool_names: &[Option<&Text>], budget: &Budget) -> Result<Vec<CallStart>, BuildError> {
     calls.iter().map(|call| prepare_call(call, tool_names, budget)).collect()
 }
 
-fn prepare_call(call: &ToolCallEntry, tool_names: &[&Text], budget: &Budget) -> Result<CallStart, BuildError> {
+fn prepare_call(call: &ToolCallEntry, tool_names: &[Option<&Text>], budget: &Budget) -> Result<CallStart, BuildError> {
     let parsed = if call.arguments.len_units() == 0 { Value::Object(risunest_ir::OwnedVec::new(budget)?) } else {
         match json::parse_text(&call.arguments, budget) {
             Ok(value) => value,
@@ -124,7 +124,7 @@ fn prepare_call(call: &ToolCallEntry, tool_names: &[&Text], budget: &Budget) -> 
         }
     };
     if tool_names.is_empty() { return Ok(CallStart::Skip); }
-    let Some(name) = call.tool_name().and_then(|name| tool_names.iter().find(|tool| tool.equals(name))) else {
+    let Some(name) = call.tool_name().and_then(|name| tool_names.iter().flatten().find(|tool| tool.equals(name))) else {
         return Ok(CallStart::Answered(ToolReply::no_tool(call, budget)?));
     };
     Ok(CallStart::Run { name: name.copy(budget)?, arguments: parsed })
