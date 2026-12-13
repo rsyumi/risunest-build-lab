@@ -717,14 +717,37 @@ describe('ordinary native Send', () => {
         }
     })
 
-    it('serves negotiated Wasm MiniLM before Issued and sends the tensor width and ordered values', async () => {
+    it('rejects an inherited model key before local inference', async () => {
+        const h = await fixture({ messageCount: 2 })
+        const { startNativeEmbeddingHost } = await import('./nativePluginHost')
+        const watcher = deferred<NativeHostExchange>()
+        h.options.onHostExchange = ({ serve, answer }) => {
+            if (!serve) return watcher.promise
+            if (answer) return { state: 'closed' }
+            return { state: 'call', id: '1', call: { kind: 'embed', model: 'constructor', texts: ['synthetic query'] } } as unknown as NativeHostExchange
+        }
+        const host = startNativeEmbeddingHost(h.ticket, { assertCurrent() {} })
+        try {
+            await expect(host.finished).rejects.toThrow('Invalid native preparation embedding call')
+            expect(transformer.pipeline).not.toHaveBeenCalled()
+        } finally {
+            host.stop()
+            watcher.resolve({ state: 'closed' })
+        }
+    })
+
+    it.each([
+        ['MiniLM', 'Xenova/all-MiniLM-L6-v2', 'wasm'],
+        ['nomic', 'nomic-ai/nomic-embed-text-v1.5', 'wasm'],
+        ['bgeM3KoGPU', 'HyperBlaze/BGE-m3-ko', 'webgpu'],
+    ] as const)('serves negotiated %s before Issued and sends the tensor width and ordered values', async (model, repo, device) => {
         const h = await fixture({ messageCount: 2 })
         const prepared = deferred<void>()
         const watcher = deferred<NativeHostExchange>()
         const documentTexts = ['first synthetic memory', 'middle synthetic memory', 'last synthetic memory']
         const queryTexts = ['synthetic query']
         const requests = [documentTexts, queryTexts].map((texts, index) => ({
-            state: 'call', id: String(index + 1), call: { kind: 'embed', model: 'MiniLM', texts },
+            state: 'call', id: String(index + 1), call: { kind: 'embed', model, texts },
         }) satisfies NativeHostExchange)
         const vectors = [[0, 1, 1, 0, -1, 0], [1, 0]]
         const extract = vi.fn()
@@ -753,8 +776,8 @@ describe('ordinary native Send', () => {
             expect(extract.mock.calls).toEqual(
                 [documentTexts, queryTexts].map(texts => [texts, { pooling: 'mean', normalize: true }]),
             )
-            expect(transformer.pipeline).toHaveBeenCalledExactlyOnceWith('feature-extraction', 'Xenova/all-MiniLM-L6-v2',
-                expect.objectContaining({ dtype: 'q8', device: 'wasm' }))
+            expect(transformer.pipeline).toHaveBeenCalledExactlyOnceWith('feature-extraction', repo,
+                expect.objectContaining({ dtype: 'q8', device }))
             expect(answers).toHaveLength(2)
             for (const [index, answer] of answers.entries()) {
                 expect(answer).toMatchObject({ id: requests[index].id, index: 0, last: true })

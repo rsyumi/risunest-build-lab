@@ -4,6 +4,7 @@ import { Buffer } from 'buffer'
 import { language } from 'src/lang'
 import { alertConfirm, alertError, alertInput, alertNormal, alertSelect } from '../alert'
 import { capturePluginParticipation, pluginV2 } from '../plugins/plugins.svelte'
+import { localModels, type LocalModel } from './memory/localModels'
 import { getDatabase } from '../storage/database.svelte'
 import type { GeneratingConversation } from '../storage/persistentDataStore'
 import { openGenerationRequestPhase } from './generationRequestPhase'
@@ -394,20 +395,20 @@ function runPluginCall(call: Exclude<NativeHostCall, ProviderCall>, signal: Abor
         : runReplacers(pluginV2.replacerafterRequest, call.text, call.mode, signal, textReplacerAnswer)
 }
 
-function embeddingAnswer(vectors: Float32Array[], expectedRows: number): string {
+function embeddingAnswer(model: LocalModel, vectors: Float32Array[], expectedRows: number): string {
     const dimensions = vectors[0]?.length
     if (vectors.length !== expectedRows || !dimensions || dimensions > EMBEDDING_MAX_DIMENSIONS) {
-        throw new Error('Invalid MiniLM embedding dimensions')
+        throw new Error(`Invalid ${model} embedding dimensions`)
     }
     const bytes = new ArrayBuffer(expectedRows * dimensions * Float32Array.BYTES_PER_ELEMENT)
     const view = new DataView(bytes)
     let offset = 0
     for (const vector of vectors) {
         if (!(vector instanceof Float32Array) || vector.length !== dimensions) {
-            throw new Error('Invalid MiniLM embedding dimensions')
+            throw new Error(`Invalid ${model} embedding dimensions`)
         }
         for (const value of vector) {
-            if (!Number.isFinite(value)) throw new Error('Invalid MiniLM embedding value')
+            if (!Number.isFinite(value)) throw new Error(`Invalid ${model} embedding value`)
             view.setFloat32(offset, value, true)
             offset += Float32Array.BYTES_PER_ELEMENT
         }
@@ -417,7 +418,7 @@ function embeddingAnswer(vectors: Float32Array[], expectedRows: number): string 
 
 async function runEmbeddingCall(call: NativeHostCall, signal: AbortSignal, preparation: NativeEmbeddingPreparation): Promise<string> {
     let units = 0
-    if (call.kind !== 'embed' || call.model !== 'MiniLM' || !Array.isArray(call.texts)
+    if (call.kind !== 'embed' || typeof call.model !== 'string' || !Object.hasOwn(localModels.models, call.model) || !Array.isArray(call.texts)
         || !call.texts.length || call.texts.length > EMBEDDING_MAX_ROWS
         || !call.texts.every(text => typeof text === 'string' && (units += text.length) <= MAX_EMBEDDING_INPUT_UNITS)) {
         throw new Error('Invalid native preparation embedding call')
@@ -426,9 +427,10 @@ async function runEmbeddingCall(call: NativeHostCall, signal: AbortSignal, prepa
         const { runEmbedding } = await import('./transformers')
         preparation.assertCurrent()
         signal.throwIfAborted()
-        const vectors = await runEmbedding(call.texts, 'Xenova/all-MiniLM-L6-v2', 'wasm', signal)
+        const device = localModels.gpuModels.includes(call.model) ? 'webgpu' : 'wasm'
+        const vectors = await runEmbedding(call.texts, localModels.models[call.model], device, signal)
         signal.throwIfAborted()
-        return embeddingAnswer(vectors, call.texts.length)
+        return embeddingAnswer(call.model, vectors, call.texts.length)
     } catch (error) {
         signal.throwIfAborted()
         preparation.assertCurrent()
@@ -618,7 +620,7 @@ export function startNativePluginHost(ticket: NativeGenerationTicket, signal?: A
 }
 
 /**
- * Serves only the built-in Wasm embedding request while the initiating Send owns preparation. `signal` stops the host
+ * Serves only built-in local embedding requests while the initiating Send owns preparation. `signal` stops the host
  * during or before a call native does not mark `finishOnStop`.
  */
 export function startNativeEmbeddingHost(

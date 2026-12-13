@@ -99,6 +99,7 @@ async fn each_wired_family_previews_the_typescript_prompt_and_body_and_stores_no
         "ollama-hosted-image", "ollama-cloud-image", "echo-image",
         "tool-replay-chat", "tool-replay-responses", "tool-replay-gemini", "tool-replay-anthropic", "tool-replay-mistral",
         "ollama-cbs-host",
+        "ollama-hosted-prebuilt-assets",
     ]);
     let first = &cases[0]["result"];
     for case in cases {
@@ -304,19 +305,19 @@ async fn legacy_minilm_previews_defer_only_with_stored_hypa_memory() {
         }
         let mut character = base["character"].clone();
         character["chats"] = json!([conversation]);
-        for explicit in [false, true] {
+        for selected in [None, Some("MiniLM"), Some("bgeM3KoGPU")] {
             let mut root = root.clone();
-            if explicit { root["hypaModel"] = json!("MiniLM"); }
+            if let Some(model) = selected { root["hypaModel"] = json!(model); }
             let harness = setup(&root, &preset, &character);
             let before = harness.stored().await;
             for kind in ["prompt", "body"] {
                 let reply = commands::preview(harness.handle(), harness.request(kind, None)).await.unwrap();
                 if stored {
                     assert!(matches!(reply, Preview::Unsupported { unsupported } if unsupported == "memory-cache"),
-                        "ranked MiniLM must defer before preparation: {kind}, explicit={explicit}");
+                        "ranked local model must defer before preparation: {kind}, selected={selected:?}");
                 } else {
                     assert!(matches!((kind, reply), ("prompt", Preview::Prompt { .. }) | ("body", Preview::Body { .. })),
-                        "no saved Hypa memory: {kind}, explicit={explicit}");
+                        "no saved Hypa memory: {kind}, selected={selected:?}");
                 }
             }
             assert_eq!(harness.stored().await, before);

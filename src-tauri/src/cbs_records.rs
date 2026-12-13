@@ -29,8 +29,8 @@ pub(crate) struct CbsHost {
 
 /// Whole history rows include IDs, which can still be placeholders at admission. Other registrations here
 /// need records or host state the Send and input stages do not yet serve.
-const UNPROVEN: [&str; 17] = ["lorebook", "userhistory", "charhistory", "messagetime", "messagedate", "messageunixtimearray",
-    "messageidleduration", "idleduration", "axmodel", "previouschatlog", "emotionlist", "assetlist", "chardisplayasset",
+const UNPROVEN: [&str; 16] = ["lorebook", "userhistory", "charhistory", "messagetime", "messagedate", "messageunixtimearray",
+    "messageidleduration", "idleduration", "axmodel", "previouschatlog", "emotionlist", "assetlist",
     "history", "moduleenabled", "moduleassetlist", "declare"];
 
 /// Metadata also depends on the stored model, checked when constructing the snapshot.

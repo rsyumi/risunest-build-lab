@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "generator": "benchmarks/generation-send/previews.oracle.test.ts",
-  "fixtureSha256": "8129b19499ad639e4ff6767887ffed21f84f279eb8c39d486c022e45f09f95db",
+  "fixtureSha256": "f705952b69a2a45af027f51eb1b914fd07445ba720838950b673ab20bc951c9c",
   "tsSourceSha256": {
     "src/ts/process/index.svelte.ts": "ac5d9762b9326021cac9519e7b5f44a7b5bac84b242032216c08a5f9f80cbaf9",
     "src/ts/process/request/request.ts": "de1d56249df3118379ddcfc9f12eb62eec64ad5d87f7f5c33cf0f7795703030f",
@@ -15044,6 +15044,287 @@
             "chatOutput": 0,
             "bodyIntercepters": 0
           }
+        }
+      }
+    },
+    {
+      "id": "ollama-hosted-prebuilt-assets",
+      "result": {
+        "database": {
+          "preset": {
+            "id": "preset-a",
+            "name": "Synthetic preset",
+            "aiModel": "ollama-hosted",
+            "forceReplaceUrl": "https://synthetic-preview.invalid/v1/chat/completions",
+            "proxyKey": "sk-synthetic-preview-proxy-key-41b2",
+            "mainPrompt": "Synthetic main.",
+            "jailbreak": "",
+            "globalNote": "",
+            "maxContext": 4000,
+            "maxResponse": 64,
+            "promptTemplate": [
+              {
+                "type": "plain",
+                "type2": "globalNote",
+                "text": "Original.",
+                "role": "system"
+              },
+              {
+                "type": "chat",
+                "rangeStart": 0,
+                "rangeEnd": "end"
+              }
+            ],
+            "promptPreprocess": false,
+            "formatingOrder": [
+              "main",
+              "description",
+              "personaPrompt",
+              "chats",
+              "lastChat",
+              "jailbreak",
+              "lorebook",
+              "globalNote",
+              "authorNote"
+            ],
+            "localNetworkMode": false,
+            "localNetworkTimeoutSec": 600
+          },
+          "character": {
+            "type": "character",
+            "chaId": "character",
+            "name": "Synthetic character",
+            "chatPage": 0,
+            "desc": "Synthetic description.",
+            "firstMessage": "Synthetic greeting.",
+            "bias": [],
+            "globalLore": [],
+            "customscript": [],
+            "triggerscript": [],
+            "replaceGlobalNote": "{{original}}{{//@customimageinstruction}}",
+            "prebuiltAssetCommand": true,
+            "additionalAssets": [
+              [
+                "Hidden",
+                "assets/hidden.png",
+                "png"
+              ],
+              [
+                "Dawn",
+                "assets/dawn.png",
+                "png"
+              ]
+            ],
+            "prebuiltAssetExclude": [
+              "assets/hidden.png"
+            ],
+            "sdData": [
+              [
+                "always",
+                "solo, 1girl"
+              ],
+              [
+                "negative",
+                ""
+              ],
+              [
+                "|character's appearance",
+                ""
+              ],
+              [
+                "current situation",
+                ""
+              ],
+              [
+                "$character's pose",
+                ""
+              ],
+              [
+                "$character's emotion",
+                ""
+              ],
+              [
+                "current location",
+                ""
+              ]
+            ],
+            "utilityBot": false,
+            "alternateGreetings": [],
+            "exampleMessage": "",
+            "creatorNotes": "",
+            "systemPrompt": "",
+            "tags": [],
+            "creator": "",
+            "characterVersion": "",
+            "personality": "",
+            "scenario": "",
+            "firstMsgIndex": -1,
+            "additionalData": {
+              "tag": [],
+              "creator": "",
+              "character_version": ""
+            },
+            "voicevoxConfig": {
+              "SPEED_SCALE": 1,
+              "PITCH_SCALE": 0,
+              "INTONATION_SCALE": 1,
+              "VOLUME_SCALE": 1
+            },
+            "additionalText": "",
+            "depth_prompt": {
+              "depth": 0,
+              "prompt": ""
+            },
+            "hfTTS": {
+              "model": "",
+              "language": "en"
+            },
+            "backgroundHTML": "",
+            "backgroundCSS": "",
+            "creation_date": 1767225600000,
+            "viewScreen": "none",
+            "emotionImages": [],
+            "newGenData": {
+              "prompt": "",
+              "negative": "",
+              "instructions": "",
+              "emotionInstructions": ""
+            },
+            "ttsMode": "",
+            "lastInteraction": 1767225600000,
+            "chats": [
+              {
+                "id": "conversation",
+                "name": "Synthetic conversation",
+                "note": "Synthetic author note.",
+                "fmIndex": -1,
+                "localLore": [],
+                "scriptstate": {},
+                "isStreaming": false,
+                "message": [
+                  {
+                    "role": "user",
+                    "data": "First question.",
+                    "chatId": "message-a"
+                  },
+                  {
+                    "role": "char",
+                    "data": "First answer with \"quotes\" and 한글.",
+                    "chatId": "message-b"
+                  },
+                  {
+                    "role": "user",
+                    "data": "Second question with escaped braces.",
+                    "chatId": "message-c"
+                  }
+                ]
+              }
+            ]
+          },
+          "rootChanges": {
+            "set": {
+              "aiModel": "ollama-hosted",
+              "ollamaURL": "http://synthetic-ollama.invalid",
+              "ollamaModel": "synthetic-model",
+              "promptTemplate": [
+                {
+                  "type": "plain",
+                  "type2": "globalNote",
+                  "text": "Original.",
+                  "role": "system"
+                },
+                {
+                  "type": "chat",
+                  "rangeStart": 0,
+                  "rangeEnd": "end"
+                }
+              ]
+            },
+            "removed": []
+          }
+        },
+        "prompt": [
+          {
+            "role": "system",
+            "content": "Original.{{//@customimageinstruction}}\n<Image Tag Instruction>Insert HTML image tags between paragraphs based on context.\nSet src as keywords from the list below that matches current character, outfit, situation sentiment and etc.\nprint as many different images as possible. Use only available keywords.\nif there are no matching keywords, try to put clostest matching image src.\ntry to put at least 1 image per output.\n<keywords>Dawn</keywords>\nExample: <img src=\"Dawn\">\n<Image Tag Instruction>"
+          },
+          {
+            "role": "system",
+            "content": "[Start a new chat]",
+            "memo": "NewChat",
+            "removable": true
+          },
+          {
+            "role": "assistant",
+            "content": "Synthetic greeting.",
+            "removable": true
+          },
+          {
+            "role": "user",
+            "content": "First question.",
+            "memo": "message-a",
+            "attr": [],
+            "thoughts": [],
+            "removable": true
+          },
+          {
+            "role": "assistant",
+            "content": "First answer with \"quotes\" and 한글.",
+            "memo": "message-b",
+            "attr": [],
+            "thoughts": [],
+            "removable": true
+          },
+          {
+            "role": "user",
+            "content": "Second question with escaped braces.",
+            "memo": "message-c",
+            "attr": [],
+            "thoughts": [],
+            "removable": true
+          }
+        ],
+        "body": {
+          "url": "http://synthetic-ollama.invalid/api/chat",
+          "model": "synthetic-model",
+          "source": "local",
+          "body": {
+            "model": "synthetic-model",
+            "messages": [
+              {
+                "role": "system",
+                "content": "Original.{{//@customimageinstruction}}\n<Image Tag Instruction>Insert HTML image tags between paragraphs based on context.\nSet src as keywords from the list below that matches current character, outfit, situation sentiment and etc.\nprint as many different images as possible. Use only available keywords.\nif there are no matching keywords, try to put clostest matching image src.\ntry to put at least 1 image per output.\n<keywords>Dawn</keywords>\nExample: <img src=\"Dawn\">\n<Image Tag Instruction>"
+              },
+              {
+                "role": "system",
+                "content": "[Start a new chat]"
+              },
+              {
+                "role": "assistant",
+                "content": "Synthetic greeting."
+              },
+              {
+                "role": "user",
+                "content": "First question."
+              },
+              {
+                "role": "assistant",
+                "content": "First answer with \"quotes\" and 한글."
+              },
+              {
+                "role": "user",
+                "content": "Second question with {escaped} braces."
+              }
+            ]
+          }
+        },
+        "stored": {
+          "unchanged": false,
+          "changed": [
+            "root.statics",
+            "character.lastInteraction",
+            "conversation.lastMemory"
+          ]
         }
       }
     }

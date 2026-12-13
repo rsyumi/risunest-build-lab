@@ -186,6 +186,11 @@ ${listener("return text .. ':module:' .. getChatVar(id, 'order')")}`),
             ...pluginTrigger.triggerscript,
             lua(listener("return text .. ':' .. getChatData(id, 5) .. ':lua'")),
         ], customscript: [script('lua:plugin', 'regex')] } },
+    { id: 'prebuilt-assets-input', text: 'Show list', character: {
+        customscript: [script('list', '{{chardisplayasset}}')], prebuiltAssetCommand: true,
+        additionalAssets: [['Hidden', 'assets/hidden.png', 'png'], ['Dawn', 'assets/dawn.png', 'png']],
+        prebuiltAssetExclude: ['assets/hidden.png'],
+    } },
 ]
 
 writeFileSync(`${out}/stage.cases.json`, JSON.stringify({ schema: 1, base, cases }, null, 2) + '\n')

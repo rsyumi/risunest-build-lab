@@ -1,7 +1,7 @@
 //! `formatingOrder` and `promptTemplate` item assembly.
 
 use crate::placement::Placement;
-use crate::machine::{clone_message, invalid, js, message, role_name, unsupported, Ctx, Model, Prompt};
+use crate::machine::{clone_message, invalid, js, message, role_name, Ctx, Model, Prompt};
 use risunest_ir::chat::{PromptMessage, Role};
 use risunest_ir::chat_ml::{parse_chat_ml, ChatMlPart};
 use risunest_ir::stage::{StageError, TextContext};
@@ -138,20 +138,6 @@ impl Template {
         }
         Ok(Self { using, cards })
     }
-
-    /// `prebuiltAssetCommand` is appended to the global note cards both template passes read.
-    pub(crate) fn admit(&self, db: &Settings<'_>, character: Character<'_>, budget: &Budget) -> Result<(), StageError> {
-        if !character.truthy("prebuiltAssetCommand", budget)? { return Ok(()); }
-        for card in self.cards.iter().flatten() {
-            if !matches!(card.kind, Kind::Plain | Kind::Jailbreak | Kind::Cot)
-                || !card.type2.as_deref().is_some_and(|type2| js::equals(type2, "globalNote")) { continue; }
-            if card.kind == Kind::Jailbreak && !db.truthy("jailbreakToggle", budget)? { continue; }
-            if card.kind == Kind::Cot && !db.truthy("chainOfThought", budget)? { continue; }
-            let marked = card.text.as_deref().is_some_and(|text| js::find(text, &js::s("{{//@customimageinstruction}}"), 0).is_some());
-            if !marked { return Err(unsupported("prebuiltAssetCommand")); }
-        }
-        Ok(())
-    }
 }
 
 /// Flags the first template pass sets for the second.
@@ -209,6 +195,17 @@ fn description(prompt: &Prompt, base: usize, card: &Card, budget: &Budget) -> Re
     Ok(messages)
 }
 
+const PREBUILT_ASSET_COMMAND: &str = r#"
+<Image Tag Instruction>Insert HTML image tags between paragraphs based on context.
+Set src as keywords from the list below that matches current character, outfit, situation sentiment and etc.
+print as many different images as possible. Use only available keywords.
+if there are no matching keywords, try to put clostest matching image src.
+try to put at least 1 image per output.
+<keywords>{{join::{{chardisplayasset}}::,}}</keywords>
+Example: <img src="{{ele::{{chardisplayasset}}::0}}">
+<Image Tag Instruction>
+"#;
+
 // The plain, jailbreak and cot cards; `None` for a card the settings skip.
 fn plain(ctx: &mut Ctx, lore: &Placement, card: &Card, db: &Settings<'_>, character: Character<'_>) -> Result<Option<PromptMessage>, StageError> {
     let budget = ctx.budget();
@@ -225,7 +222,8 @@ fn plain(ctx: &mut Ctx, lore: &Placement, card: &Card, db: &Settings<'_>, charac
             content = js::replace(&replace, &js::s("{{original}}"), &content, true, &budget)?;
         }
         if character.truthy("prebuiltAssetCommand", &budget)? && js::find(text, &js::s("{{//@customimageinstruction}}"), 0).is_none() {
-            return Err(unsupported("prebuiltAssetCommand"));
+            budget.work(PREBUILT_ASSET_COMMAND.len())?;
+            content.extend(PREBUILT_ASSET_COMMAND.encode_utf16());
         }
     }
     let role = card.role.as_deref().map(|role| js::text(role, &budget)).transpose()?;

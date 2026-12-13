@@ -1401,6 +1401,38 @@
           }
         ]
       }
+    },
+    {
+      "id": "prebuilt-assets-input",
+      "text": "Show list",
+      "character": {
+        "customscript": [
+          {
+            "comment": "",
+            "in": "list",
+            "out": "{{chardisplayasset}}",
+            "type": "editinput",
+            "flag": "g",
+            "ableFlag": true
+          }
+        ],
+        "prebuiltAssetCommand": true,
+        "additionalAssets": [
+          [
+            "Hidden",
+            "assets/hidden.png",
+            "png"
+          ],
+          [
+            "Dawn",
+            "assets/dawn.png",
+            "png"
+          ]
+        ],
+        "prebuiltAssetExclude": [
+          "assets/hidden.png"
+        ]
+      }
     }
   ]
 }

@@ -483,6 +483,24 @@
       "family": "ollama",
       "root": { "language": "ko", "useStreaming": false, "ollamaURL": "http://synthetic-ollama.invalid", "ollamaModel": "synthetic-model", "ollamaThinkingMode": "auto" },
       "preset": { "aiModel": "ollama-hosted", "mainPrompt": "Host {{screenwidth}}x{{screen_height}} {{metadata::version}} {{metadata::major}} {{metadata::language}} {{metadata::browserlocale}} {{metadata::node}} {{metadata::imateapot}} {{metadata::maxcontext}}." }
+    },
+    {
+      "id": "ollama-hosted-prebuilt-assets",
+      "family": "ollama",
+      "root": { "ollamaURL": "http://synthetic-ollama.invalid", "ollamaModel": "synthetic-model", "ollamaThinkingMode": "auto" },
+      "preset": {
+        "aiModel": "ollama-hosted",
+        "promptTemplate": [
+          { "type": "plain", "type2": "globalNote", "text": "Original.", "role": "system" },
+          { "type": "chat", "rangeStart": 0, "rangeEnd": "end" }
+        ]
+      },
+      "character": {
+        "replaceGlobalNote": "{{original}}{{//@customimageinstruction}}",
+        "prebuiltAssetCommand": true,
+        "additionalAssets": [["Hidden", "assets/hidden.png", "png"], ["Dawn", "assets/dawn.png", "png"]],
+        "prebuiltAssetExclude": ["assets/hidden.png"]
+      }
     }
   ]
 }

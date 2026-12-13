@@ -3009,6 +3009,26 @@
       },
       "responseContent": "{{getvar::moduleRan}}",
       "expectedOutput": "null"
+    },
+    {
+      "id":"prebuilt-assets-replace",
+      "preset":{"promptTemplate":[{"type":"plain","type2":"globalNote","text":"Original.","role":"system"},{"type":"chat","rangeStart":0,"rangeEnd":"end"}]},
+      "character":{
+        "replaceGlobalNote":"Before {{original}} After.",
+        "prebuiltAssetCommand":true,
+        "additionalAssets":[["Hidden","assets/hidden.png","png"],["Dawn","assets/dawn.png","png"],["Dusk","assets/dusk.png","png"]],
+        "prebuiltAssetExclude":["assets/hidden.png"]
+      }
+    },
+    {
+      "id":"prebuilt-assets-empty",
+      "preset":{"promptTemplate":[{"type":"plain","type2":"globalNote","text":"Original.","role":"system"},{"type":"chat","rangeStart":0,"rangeEnd":"end"}]},
+      "character":{"prebuiltAssetCommand":true,"additionalAssets":[["Hidden","assets/hidden.png","png"]],"prebuiltAssetExclude":["assets/hidden.png"]}
+    },
+    {
+      "id":"prebuilt-assets-custom",
+      "preset":{"promptTemplate":[{"type":"plain","type2":"globalNote","text":"Custom only.{{//@customimageinstruction}}","role":"system"},{"type":"chat","rangeStart":0,"rangeEnd":"end"}]},
+      "character":{"prebuiltAssetCommand":true,"additionalAssets":[["Dawn","assets/dawn.png","png"]]}
     }
   ],
   "effectMessages": [

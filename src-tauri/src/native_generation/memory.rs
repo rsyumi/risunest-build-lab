@@ -44,6 +44,18 @@ pub(super) fn remote_embedding(db: &Value) -> Option<&str> {
     db["hypaModel"].as_str().filter(|model| matches!(*model, "ada" | "openai3small" | "openai3large" | "custom"))
 }
 
+// Keep these keys in sync with the page's localModels. The device suffix is part of the cache identity.
+pub(super) fn is_local_model(model: &str) -> bool {
+    matches!(model, "MiniLM" | "MiniLMGPU" | "nomic" | "nomicGPU" | "bgeSmallEn" | "bgeSmallEnGPU"
+        | "bgem3" | "bgem3GPU" | "multiMiniLM" | "multiMiniLMGPU" | "bgeM3Ko" | "bgeM3KoGPU")
+}
+
+pub(super) fn local_model(db: &Value) -> Option<&str> {
+    let model = &db["hypaModel"];
+    if model.is_null() { return Some("MiniLM"); }
+    model.as_str().filter(|name| is_local_model(name))
+}
+
 pub(super) fn hanurai_active(snapshot: &PreparationSnapshot) -> bool {
     truth(&snapshot.history.character["supaMemory"]) && truth(&snapshot.root["hanuraiEnable"])
 }
@@ -67,14 +79,10 @@ pub(super) fn legacy_hypa_retrieval_active(snapshot: &PreparationSnapshot) -> bo
     legacy_hypa_active(snapshot, db) && (remote_embedding(db).is_some() || full_history_local_embedding(snapshot, db))
 }
 
-fn mini_lm_selected(db: &Value) -> bool {
-    db["hypaModel"].is_null() || db["hypaModel"] == "MiniLM"
-}
-
 pub(super) fn legacy_hypa_preview_needs_cache(snapshot: &PreparationSnapshot) -> bool {
     let db = &snapshot.root;
     // Previews have no embedding port. Only a stored Hypa record can supply chunks for local ranking.
-    legacy_hypa_active(snapshot, db) && (remote_embedding(db).is_some() || (mini_lm_selected(db)
+    legacy_hypa_active(snapshot, db) && (remote_embedding(db).is_some() || (local_model(db).is_some()
         && snapshot.history.conversation["supaMemoryData"].as_str().is_some_and(|data| data.starts_with("hypa:"))))
 }
 
@@ -119,20 +127,20 @@ pub(super) fn hypa_v3_similarity_active(snapshot: &PreparationSnapshot) -> bool 
     hypa_v3_active(snapshot, &snapshot.root) && V3Preset::selected(&snapshot.root).is_some_and(|preset| preset.similarity_ratio() > 0.0)
 }
 
-fn local_mini_lm(snapshot: &PreparationSnapshot, db: &Value, policy: LocalEmbedding) -> bool {
+fn local_embedding_ready(snapshot: &PreparationSnapshot, db: &Value, policy: LocalEmbedding) -> bool {
     // Reservation reduces the renderer capability to the selected lane; an already reserved send cannot
     // change which side observes its Stop if memory settings change while the ticket waits.
     let finish_on_stop = policy == LocalEmbedding::FinishOnStop;
     snapshot.host.as_ref().is_some_and(|host| host.local_mini_lm
         && (snapshot.streaming.is_none() || host.finish_local_embedding_on_stop == finish_on_stop))
-        && mini_lm_selected(db)
+        && local_model(db).is_some()
 }
 
 fn full_history_local_embedding(snapshot: &PreparationSnapshot, db: &Value) -> bool {
     snapshot.mode.is_ordinary() && snapshot.history.window.is_none()
         // A plugin may stream even with useStreaming off. Screen that possibility before reservation.
         && !snapshot.requested_streaming() && !snapshot.request_model().as_str().is_some_and(super::profile::is_plugin_model)
-        && local_mini_lm(snapshot, db, LocalEmbedding::FinishOnStop)
+        && local_embedding_ready(snapshot, db, LocalEmbedding::FinishOnStop)
 }
 
 pub(super) fn local_embedding(snapshot: &PreparationSnapshot, db: &Value) -> Option<LocalEmbedding> {
@@ -141,7 +149,7 @@ pub(super) fn local_embedding(snapshot: &PreparationSnapshot, db: &Value) -> Opt
         && full_history_local_embedding(snapshot, db) {
         return Some(LocalEmbedding::FinishOnStop);
     }
-    if hypa_v3_active(snapshot, db) && local_mini_lm(snapshot, db, LocalEmbedding::InterruptOnStop)
+    if hypa_v3_active(snapshot, db) && local_embedding_ready(snapshot, db, LocalEmbedding::InterruptOnStop)
         && V3Preset::selected(db).is_some_and(|preset| !preset.boolean("useExperimentalImpl") && preset.similarity_ratio() > 0.0) {
         return Some(LocalEmbedding::InterruptOnStop);
     }
@@ -152,7 +160,7 @@ fn qualified_v3_preset<'a>(snapshot: &PreparationSnapshot, db: &'a Value) -> Res
     let unsupported = super::inputs::unsupported;
     let preset = V3Preset::selected(db).ok_or_else(|| unsupported("memory"))?;
     if preset.boolean("useExperimentalImpl") { return Err(unsupported("memory")); }
-    if preset.similarity_ratio() > 0.0 && remote_embedding(db).is_none() && !local_mini_lm(snapshot, db, LocalEmbedding::InterruptOnStop) {
+    if preset.similarity_ratio() > 0.0 && remote_embedding(db).is_none() && !local_embedding_ready(snapshot, db, LocalEmbedding::InterruptOnStop) {
         return Err(unsupported("memory-local-embedding"));
     }
     Ok(preset)
@@ -463,7 +471,7 @@ fn route_retrieval(db: &Value, local: bool, cut: DependencyCut, dependency: Depe
 {
     if unsearched { return Ok(RouteRetrieval { inner: None, cut, dependency, credential: None }); }
     let (operation, cache) = cache.ok_or_else(|| invalid("memory-cache"))?;
-    let model = if local { "MiniLM" } else { remote_embedding(db).ok_or_else(|| decline("memory-local-embedding"))? };
+    let model = if local { local_model(db) } else { remote_embedding(db) }.ok_or_else(|| decline("memory-local-embedding"))?;
     let custom = model == "custom";
     let custom_settings = &db["hypaCustomSettings"];
     let scalar = |value: &Value| stored_scalar(value, budget)?.stored_text(budget);
@@ -577,7 +585,7 @@ pub(super) fn stage<T: TokenCounter + Send + 'static>(snapshot: &PreparationSnap
             }).transpose()?,
         };
         let stored = snapshot.history.conversation.get("hypaV3Data").map(|value| ir_value(value, 0, budget)).transpose()?;
-        let retrieval = route_retrieval(db, local_mini_lm(snapshot, db, LocalEmbedding::InterruptOnStop), cut.clone(), Dependency::HypaV3Embedding, cache, config.similar_memory_ratio <= 0.0, budget)?;
+        let retrieval = route_retrieval(db, local_embedding_ready(snapshot, db, LocalEmbedding::InterruptOnStop), cut.clone(), Dependency::HypaV3Embedding, cache, config.similar_memory_ratio <= 0.0, budget)?;
         let policy = HypaV3::new(config, stored, tokens, retrieval, QualifiedSummary(summary), rng);
         return Ok(Box::new(V3Stage { policy, cut }));
     }

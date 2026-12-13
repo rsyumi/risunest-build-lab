@@ -1,5 +1,5 @@
 //! The `checkSimilarity` and `v2CheckSimilarity` searches of a native trigger. Each search builds the HypaV1 retrieval
-//! that `new HypaProcesser()` builds from the stored settings: MiniLM through the page's embedding call, the four remote
+//! that `new HypaProcesser()` builds from the stored settings: local models through the page's embedding call, the four remote
 //! models over native HTTP. A Lua `similarity` call can hold the same search.
 
 use super::{
@@ -16,19 +16,18 @@ use std::borrow::Cow;
 
 /// The embedding model `hypaModel || 'MiniLM'` names, where the route runs it.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(super) enum Model { MiniLm, Remote }
+pub(super) enum Model { Local, Remote }
 
 fn decline() -> StageError { StageError::Unsupported(Cow::Borrowed("memory-local-embedding")) }
 fn invalid(name: &'static str) -> StageError { StageError::Invalid(Cow::Borrowed(name)) }
 
-/// The model of a search the start trigger can reach, or its refusal: a model the route does not run, or MiniLM where the
-/// page offers no local MiniLM (it does only for ordinary sends).
+/// A local search requires the embedding host offered by the page on ordinary sends.
 pub(super) fn admit(snapshot: &PreparationSnapshot, db: &Value, trigger: &TriggerInput, budget: &Budget)
     -> Result<Option<Model>, StageError> {
     if !super::triggers::reaches_similarity(trigger, budget)? { return Ok(None); }
-    if db["hypaModel"].is_null() || db["hypaModel"] == "MiniLM" {
+    if super::memory::local_model(db).is_some() {
         return match snapshot.host.as_ref().is_some_and(|host| host.local_mini_lm) {
-            true => Ok(Some(Model::MiniLm)),
+            true => Ok(Some(Model::Local)),
             false => Err(decline()),
         };
     }
@@ -105,7 +104,7 @@ impl SimilaritySearch for Search {
         if self.running.is_some() { return Err(invalid("trigger-similarity")); }
         let cache = self.cache.as_ref().map(|(operation, cache)| (operation, cache.clone()));
         // TS's HypaProcesser has no abort signal, so a user Stop lets the search finish.
-        let retrieval = super::memory::search_retrieval(&self.settings, self.model == Model::MiniLm, self.cut.clone(),
+        let retrieval = super::memory::search_retrieval(&self.settings, self.model == Model::Local, self.cut.clone(),
             Dependency::TriggerSearch, cache, budget)?;
         let mut running = Running { retrieval: Box::new(retrieval), query: Some(query) };
         let step = running.retrieval.prepare(documents, budget);

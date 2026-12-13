@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "generator": "benchmarks/rust-core-oracles/prompt.oracle.test.ts",
-  "fixtureSha256": "ee88ff4e5b45626bf09266cbd4482895dd229f0dd40247669618aaa9d9893987",
+  "fixtureSha256": "12551f236b59d3a453737f5997a279b70cb4541e1b2897bf2003b07b4c0a4a53",
   "tsSourceSha256": {
     "src/ts/process/index.svelte.ts": "ac5d9762b9326021cac9519e7b5f44a7b5bac84b242032216c08a5f9f80cbaf9",
     "src/ts/process/promptHistory.ts": "c750415b271386a17aeddf25542e92d45561b184c4bc55f38ba54d48071f8548",
@@ -32382,6 +32382,853 @@
           [
             "Synthetic persona.",
             4
+          ],
+          [
+            "Synthetic greeting.",
+            4
+          ],
+          [
+            " First question. ",
+            4
+          ],
+          [
+            " First answer. ",
+            4
+          ],
+          [
+            " Second question. ",
+            4
+          ],
+          [
+            "[Start a new chat]",
+            6
+          ],
+          [
+            "First question.",
+            3
+          ],
+          [
+            "First answer.",
+            3
+          ],
+          [
+            "Second question.",
+            3
+          ],
+          [
+            "Synthetic response.",
+            4
+          ]
+        ]
+      }
+    },
+    {
+      "id": "prebuilt-assets-replace",
+      "result": {
+        "database": {
+          "preset": {
+            "id": "preset-a",
+            "name": "Synthetic preset",
+            "aiModel": "ollama-hosted",
+            "mainPrompt": "  Synthetic main.  ",
+            "jailbreak": "Synthetic jailbreak.",
+            "globalNote": "Synthetic global note.",
+            "maxContext": 4000,
+            "maxResponse": 64,
+            "promptTemplate": [
+              {
+                "type": "plain",
+                "type2": "globalNote",
+                "text": "Original.",
+                "role": "system"
+              },
+              {
+                "type": "chat",
+                "rangeStart": 0,
+                "rangeEnd": "end"
+              }
+            ],
+            "promptPreprocess": false,
+            "formatingOrder": [
+              "main",
+              "description",
+              "personaPrompt",
+              "chats",
+              "lastChat",
+              "jailbreak",
+              "lorebook",
+              "globalNote",
+              "authorNote"
+            ],
+            "futurePreset": {
+              "preserve": true
+            },
+            "localNetworkMode": false,
+            "localNetworkTimeoutSec": 600
+          },
+          "character": {
+            "type": "character",
+            "chaId": "character",
+            "name": "Synthetic character",
+            "chatPage": 0,
+            "desc": "Synthetic description.",
+            "firstMessage": "Synthetic greeting.",
+            "alternateGreetings": [
+              "Alternate greeting."
+            ],
+            "bias": [],
+            "globalLore": [],
+            "customscript": [],
+            "triggerscript": [],
+            "newGenData": {},
+            "futureCharacter": {
+              "preserve": true
+            },
+            "replaceGlobalNote": "Before {{original}} After.",
+            "prebuiltAssetCommand": true,
+            "additionalAssets": [
+              [
+                "Hidden",
+                "assets/hidden.png",
+                "png"
+              ],
+              [
+                "Dawn",
+                "assets/dawn.png",
+                "png"
+              ],
+              [
+                "Dusk",
+                "assets/dusk.png",
+                "png"
+              ]
+            ],
+            "prebuiltAssetExclude": [
+              "assets/hidden.png"
+            ],
+            "sdData": [
+              [
+                "always",
+                "solo, 1girl"
+              ],
+              [
+                "negative",
+                ""
+              ],
+              [
+                "|character's appearance",
+                ""
+              ],
+              [
+                "current situation",
+                ""
+              ],
+              [
+                "$character's pose",
+                ""
+              ],
+              [
+                "$character's emotion",
+                ""
+              ],
+              [
+                "current location",
+                ""
+              ]
+            ],
+            "utilityBot": false,
+            "exampleMessage": "",
+            "creatorNotes": "",
+            "systemPrompt": "",
+            "tags": [],
+            "creator": "",
+            "characterVersion": "",
+            "personality": "",
+            "scenario": "",
+            "firstMsgIndex": -1,
+            "additionalData": {
+              "tag": [],
+              "creator": "",
+              "character_version": ""
+            },
+            "voicevoxConfig": {
+              "SPEED_SCALE": 1,
+              "PITCH_SCALE": 0,
+              "INTONATION_SCALE": 1,
+              "VOLUME_SCALE": 1
+            },
+            "additionalText": "",
+            "depth_prompt": {
+              "depth": 0,
+              "prompt": ""
+            },
+            "hfTTS": {
+              "model": "",
+              "language": "en"
+            },
+            "backgroundHTML": "",
+            "backgroundCSS": "",
+            "creation_date": 1767225600000,
+            "viewScreen": "none",
+            "emotionImages": [],
+            "ttsMode": "",
+            "lastInteraction": 1767225600000
+          },
+          "conversation": {
+            "id": "conversation",
+            "name": "Synthetic conversation",
+            "note": "Synthetic author note.",
+            "fmIndex": -1,
+            "localLore": [],
+            "scriptstate": {
+              "preserve": "value"
+            },
+            "futureConversation": {
+              "preserve": true
+            },
+            "isStreaming": false,
+            "message": [
+              {
+                "role": "user",
+                "data": " First question. ",
+                "chatId": "message-a",
+                "futureMessage": {
+                  "preserve": true
+                }
+              },
+              {
+                "role": "char",
+                "data": "<Thoughts>Previous hidden thought.</Thoughts> First answer. ",
+                "chatId": "message-b"
+              },
+              {
+                "role": "user",
+                "data": " Second question. ",
+                "chatId": "message-c"
+              }
+            ]
+          },
+          "rootChanges": {
+            "set": {
+              "mainPrompt": "  Synthetic main.  ",
+              "jailbreakToggle": false,
+              "promptPreprocess": false,
+              "promptTemplate": [
+                {
+                  "type": "plain",
+                  "type2": "globalNote",
+                  "text": "Original.",
+                  "role": "system"
+                },
+                {
+                  "type": "chat",
+                  "rangeStart": 0,
+                  "rangeEnd": "end"
+                }
+              ]
+            },
+            "removed": [
+              "chainOfThought"
+            ]
+          }
+        },
+        "sent": true,
+        "messages": [
+          {
+            "role": "system",
+            "content": "Before Original. After.\n<Image Tag Instruction>Insert HTML image tags between paragraphs based on context.\nSet src as keywords from the list below that matches current character, outfit, situation sentiment and etc.\nprint as many different images as possible. Use only available keywords.\nif there are no matching keywords, try to put clostest matching image src.\ntry to put at least 1 image per output.\n<keywords>Dawn,Dusk</keywords>\nExample: <img src=\"Dawn\">\n<Image Tag Instruction>"
+          },
+          {
+            "role": "system",
+            "content": "[Start a new chat]"
+          },
+          {
+            "role": "assistant",
+            "content": "Synthetic greeting."
+          },
+          {
+            "role": "user",
+            "content": "First question."
+          },
+          {
+            "role": "assistant",
+            "content": "First answer."
+          },
+          {
+            "role": "user",
+            "content": "Second question."
+          }
+        ],
+        "generation": {
+          "inputTokens": 139,
+          "outputTokens": 64,
+          "maxContext": 4000
+        },
+        "lastMemory": "NewChat",
+        "errors": [],
+        "tokens": [
+          [
+            "Before Original. After.\n<Image Tag Instruction>Insert HTML image tags between paragraphs based on context.\nSet src as keywords from the list below that matches current character, outfit, situation sentiment and etc.\nprint as many different images as possible. Use only available keywords.\nif there are no matching keywords, try to put clostest matching image src.\ntry to put at least 1 image per output.\n<keywords>Dawn,Dusk</keywords>\nExample: <img src=\"Dawn\">\n<Image Tag Instruction>\n",
+            102
+          ],
+          [
+            "Synthetic greeting.",
+            4
+          ],
+          [
+            " First question. ",
+            4
+          ],
+          [
+            " First answer. ",
+            4
+          ],
+          [
+            " Second question. ",
+            4
+          ],
+          [
+            "Before Original. After.\n<Image Tag Instruction>Insert HTML image tags between paragraphs based on context.\nSet src as keywords from the list below that matches current character, outfit, situation sentiment and etc.\nprint as many different images as possible. Use only available keywords.\nif there are no matching keywords, try to put clostest matching image src.\ntry to put at least 1 image per output.\n<keywords>Dawn,Dusk</keywords>\nExample: <img src=\"Dawn\">\n<Image Tag Instruction>",
+            102
+          ],
+          [
+            "[Start a new chat]",
+            6
+          ],
+          [
+            "First question.",
+            3
+          ],
+          [
+            "First answer.",
+            3
+          ],
+          [
+            "Second question.",
+            3
+          ],
+          [
+            "Synthetic response.",
+            4
+          ]
+        ]
+      }
+    },
+    {
+      "id": "prebuilt-assets-empty",
+      "result": {
+        "database": {
+          "preset": {
+            "id": "preset-a",
+            "name": "Synthetic preset",
+            "aiModel": "ollama-hosted",
+            "mainPrompt": "  Synthetic main.  ",
+            "jailbreak": "Synthetic jailbreak.",
+            "globalNote": "Synthetic global note.",
+            "maxContext": 4000,
+            "maxResponse": 64,
+            "promptTemplate": [
+              {
+                "type": "plain",
+                "type2": "globalNote",
+                "text": "Original.",
+                "role": "system"
+              },
+              {
+                "type": "chat",
+                "rangeStart": 0,
+                "rangeEnd": "end"
+              }
+            ],
+            "promptPreprocess": false,
+            "formatingOrder": [
+              "main",
+              "description",
+              "personaPrompt",
+              "chats",
+              "lastChat",
+              "jailbreak",
+              "lorebook",
+              "globalNote",
+              "authorNote"
+            ],
+            "futurePreset": {
+              "preserve": true
+            },
+            "localNetworkMode": false,
+            "localNetworkTimeoutSec": 600
+          },
+          "character": {
+            "type": "character",
+            "chaId": "character",
+            "name": "Synthetic character",
+            "chatPage": 0,
+            "desc": "Synthetic description.",
+            "firstMessage": "Synthetic greeting.",
+            "alternateGreetings": [
+              "Alternate greeting."
+            ],
+            "bias": [],
+            "globalLore": [],
+            "customscript": [],
+            "triggerscript": [],
+            "newGenData": {},
+            "futureCharacter": {
+              "preserve": true
+            },
+            "prebuiltAssetCommand": true,
+            "additionalAssets": [
+              [
+                "Hidden",
+                "assets/hidden.png",
+                "png"
+              ]
+            ],
+            "prebuiltAssetExclude": [
+              "assets/hidden.png"
+            ],
+            "sdData": [
+              [
+                "always",
+                "solo, 1girl"
+              ],
+              [
+                "negative",
+                ""
+              ],
+              [
+                "|character's appearance",
+                ""
+              ],
+              [
+                "current situation",
+                ""
+              ],
+              [
+                "$character's pose",
+                ""
+              ],
+              [
+                "$character's emotion",
+                ""
+              ],
+              [
+                "current location",
+                ""
+              ]
+            ],
+            "utilityBot": false,
+            "exampleMessage": "",
+            "creatorNotes": "",
+            "systemPrompt": "",
+            "tags": [],
+            "creator": "",
+            "characterVersion": "",
+            "personality": "",
+            "scenario": "",
+            "firstMsgIndex": -1,
+            "additionalData": {
+              "tag": [],
+              "creator": "",
+              "character_version": ""
+            },
+            "voicevoxConfig": {
+              "SPEED_SCALE": 1,
+              "PITCH_SCALE": 0,
+              "INTONATION_SCALE": 1,
+              "VOLUME_SCALE": 1
+            },
+            "additionalText": "",
+            "depth_prompt": {
+              "depth": 0,
+              "prompt": ""
+            },
+            "hfTTS": {
+              "model": "",
+              "language": "en"
+            },
+            "backgroundHTML": "",
+            "backgroundCSS": "",
+            "creation_date": 1767225600000,
+            "viewScreen": "none",
+            "emotionImages": [],
+            "ttsMode": "",
+            "lastInteraction": 1767225600000
+          },
+          "conversation": {
+            "id": "conversation",
+            "name": "Synthetic conversation",
+            "note": "Synthetic author note.",
+            "fmIndex": -1,
+            "localLore": [],
+            "scriptstate": {
+              "preserve": "value"
+            },
+            "futureConversation": {
+              "preserve": true
+            },
+            "isStreaming": false,
+            "message": [
+              {
+                "role": "user",
+                "data": " First question. ",
+                "chatId": "message-a",
+                "futureMessage": {
+                  "preserve": true
+                }
+              },
+              {
+                "role": "char",
+                "data": "<Thoughts>Previous hidden thought.</Thoughts> First answer. ",
+                "chatId": "message-b"
+              },
+              {
+                "role": "user",
+                "data": " Second question. ",
+                "chatId": "message-c"
+              }
+            ]
+          },
+          "rootChanges": {
+            "set": {
+              "mainPrompt": "  Synthetic main.  ",
+              "jailbreakToggle": false,
+              "promptPreprocess": false,
+              "promptTemplate": [
+                {
+                  "type": "plain",
+                  "type2": "globalNote",
+                  "text": "Original.",
+                  "role": "system"
+                },
+                {
+                  "type": "chat",
+                  "rangeStart": 0,
+                  "rangeEnd": "end"
+                }
+              ]
+            },
+            "removed": [
+              "chainOfThought"
+            ]
+          }
+        },
+        "sent": true,
+        "messages": [
+          {
+            "role": "system",
+            "content": "Original.\n<Image Tag Instruction>Insert HTML image tags between paragraphs based on context.\nSet src as keywords from the list below that matches current character, outfit, situation sentiment and etc.\nprint as many different images as possible. Use only available keywords.\nif there are no matching keywords, try to put clostest matching image src.\ntry to put at least 1 image per output.\n<keywords></keywords>\nExample: <img src=\"null\">\n<Image Tag Instruction>"
+          },
+          {
+            "role": "system",
+            "content": "[Start a new chat]"
+          },
+          {
+            "role": "assistant",
+            "content": "Synthetic greeting."
+          },
+          {
+            "role": "user",
+            "content": "First question."
+          },
+          {
+            "role": "assistant",
+            "content": "First answer."
+          },
+          {
+            "role": "user",
+            "content": "Second question."
+          }
+        ],
+        "generation": {
+          "inputTokens": 131,
+          "outputTokens": 64,
+          "maxContext": 4000
+        },
+        "lastMemory": "NewChat",
+        "errors": [],
+        "tokens": [
+          [
+            "Original.\n<Image Tag Instruction>Insert HTML image tags between paragraphs based on context.\nSet src as keywords from the list below that matches current character, outfit, situation sentiment and etc.\nprint as many different images as possible. Use only available keywords.\nif there are no matching keywords, try to put clostest matching image src.\ntry to put at least 1 image per output.\n<keywords></keywords>\nExample: <img src=\"null\">\n<Image Tag Instruction>\n",
+            94
+          ],
+          [
+            "Synthetic greeting.",
+            4
+          ],
+          [
+            " First question. ",
+            4
+          ],
+          [
+            " First answer. ",
+            4
+          ],
+          [
+            " Second question. ",
+            4
+          ],
+          [
+            "Original.\n<Image Tag Instruction>Insert HTML image tags between paragraphs based on context.\nSet src as keywords from the list below that matches current character, outfit, situation sentiment and etc.\nprint as many different images as possible. Use only available keywords.\nif there are no matching keywords, try to put clostest matching image src.\ntry to put at least 1 image per output.\n<keywords></keywords>\nExample: <img src=\"null\">\n<Image Tag Instruction>",
+            94
+          ],
+          [
+            "[Start a new chat]",
+            6
+          ],
+          [
+            "First question.",
+            3
+          ],
+          [
+            "First answer.",
+            3
+          ],
+          [
+            "Second question.",
+            3
+          ],
+          [
+            "Synthetic response.",
+            4
+          ]
+        ]
+      }
+    },
+    {
+      "id": "prebuilt-assets-custom",
+      "result": {
+        "database": {
+          "preset": {
+            "id": "preset-a",
+            "name": "Synthetic preset",
+            "aiModel": "ollama-hosted",
+            "mainPrompt": "  Synthetic main.  ",
+            "jailbreak": "Synthetic jailbreak.",
+            "globalNote": "Synthetic global note.",
+            "maxContext": 4000,
+            "maxResponse": 64,
+            "promptTemplate": [
+              {
+                "type": "plain",
+                "type2": "globalNote",
+                "text": "Custom only.{{//@customimageinstruction}}",
+                "role": "system"
+              },
+              {
+                "type": "chat",
+                "rangeStart": 0,
+                "rangeEnd": "end"
+              }
+            ],
+            "promptPreprocess": false,
+            "formatingOrder": [
+              "main",
+              "description",
+              "personaPrompt",
+              "chats",
+              "lastChat",
+              "jailbreak",
+              "lorebook",
+              "globalNote",
+              "authorNote"
+            ],
+            "futurePreset": {
+              "preserve": true
+            },
+            "localNetworkMode": false,
+            "localNetworkTimeoutSec": 600
+          },
+          "character": {
+            "type": "character",
+            "chaId": "character",
+            "name": "Synthetic character",
+            "chatPage": 0,
+            "desc": "Synthetic description.",
+            "firstMessage": "Synthetic greeting.",
+            "alternateGreetings": [
+              "Alternate greeting."
+            ],
+            "bias": [],
+            "globalLore": [],
+            "customscript": [],
+            "triggerscript": [],
+            "newGenData": {},
+            "futureCharacter": {
+              "preserve": true
+            },
+            "prebuiltAssetCommand": true,
+            "additionalAssets": [
+              [
+                "Dawn",
+                "assets/dawn.png",
+                "png"
+              ]
+            ],
+            "sdData": [
+              [
+                "always",
+                "solo, 1girl"
+              ],
+              [
+                "negative",
+                ""
+              ],
+              [
+                "|character's appearance",
+                ""
+              ],
+              [
+                "current situation",
+                ""
+              ],
+              [
+                "$character's pose",
+                ""
+              ],
+              [
+                "$character's emotion",
+                ""
+              ],
+              [
+                "current location",
+                ""
+              ]
+            ],
+            "utilityBot": false,
+            "exampleMessage": "",
+            "creatorNotes": "",
+            "systemPrompt": "",
+            "tags": [],
+            "creator": "",
+            "characterVersion": "",
+            "personality": "",
+            "scenario": "",
+            "firstMsgIndex": -1,
+            "additionalData": {
+              "tag": [],
+              "creator": "",
+              "character_version": ""
+            },
+            "voicevoxConfig": {
+              "SPEED_SCALE": 1,
+              "PITCH_SCALE": 0,
+              "INTONATION_SCALE": 1,
+              "VOLUME_SCALE": 1
+            },
+            "additionalText": "",
+            "depth_prompt": {
+              "depth": 0,
+              "prompt": ""
+            },
+            "hfTTS": {
+              "model": "",
+              "language": "en"
+            },
+            "backgroundHTML": "",
+            "backgroundCSS": "",
+            "creation_date": 1767225600000,
+            "viewScreen": "none",
+            "emotionImages": [],
+            "ttsMode": "",
+            "lastInteraction": 1767225600000
+          },
+          "conversation": {
+            "id": "conversation",
+            "name": "Synthetic conversation",
+            "note": "Synthetic author note.",
+            "fmIndex": -1,
+            "localLore": [],
+            "scriptstate": {
+              "preserve": "value"
+            },
+            "futureConversation": {
+              "preserve": true
+            },
+            "isStreaming": false,
+            "message": [
+              {
+                "role": "user",
+                "data": " First question. ",
+                "chatId": "message-a",
+                "futureMessage": {
+                  "preserve": true
+                }
+              },
+              {
+                "role": "char",
+                "data": "<Thoughts>Previous hidden thought.</Thoughts> First answer. ",
+                "chatId": "message-b"
+              },
+              {
+                "role": "user",
+                "data": " Second question. ",
+                "chatId": "message-c"
+              }
+            ]
+          },
+          "rootChanges": {
+            "set": {
+              "mainPrompt": "  Synthetic main.  ",
+              "jailbreakToggle": false,
+              "promptPreprocess": false,
+              "promptTemplate": [
+                {
+                  "type": "plain",
+                  "type2": "globalNote",
+                  "text": "Custom only.{{//@customimageinstruction}}",
+                  "role": "system"
+                },
+                {
+                  "type": "chat",
+                  "rangeStart": 0,
+                  "rangeEnd": "end"
+                }
+              ]
+            },
+            "removed": [
+              "chainOfThought"
+            ]
+          }
+        },
+        "sent": true,
+        "messages": [
+          {
+            "role": "system",
+            "content": "Custom only.{{//@customimageinstruction}}"
+          },
+          {
+            "role": "system",
+            "content": "[Start a new chat]"
+          },
+          {
+            "role": "assistant",
+            "content": "Synthetic greeting."
+          },
+          {
+            "role": "user",
+            "content": "First question."
+          },
+          {
+            "role": "assistant",
+            "content": "First answer."
+          },
+          {
+            "role": "user",
+            "content": "Second question."
+          }
+        ],
+        "generation": {
+          "inputTokens": 46,
+          "outputTokens": 64,
+          "maxContext": 4000
+        },
+        "lastMemory": "NewChat",
+        "errors": [],
+        "tokens": [
+          [
+            "Custom only.{{//@customimageinstruction}}",
+            9
           ],
           [
             "Synthetic greeting.",

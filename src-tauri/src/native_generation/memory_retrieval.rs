@@ -125,20 +125,20 @@ impl<C: Fn(&Budget) -> Result<CapturedConfig, Failure>> EmbeddingService for Ada
     }
 }
 
-const MAX_MINI_LM_ROWS: usize = 64;
-const MAX_MINI_LM_DIMENSIONS: usize = 16_384;
+const MAX_LOCAL_ROWS: usize = 64;
+const MAX_LOCAL_DIMENSIONS: usize = 16_384;
 
 #[derive(Default)]
-struct MiniLm {
+struct LocalService {
     pending: Option<(usize, Charge)>,
     host_charge: Option<Charge>,
 }
 
-impl MiniLm {
+impl LocalService {
     fn decode(payload: &Value, rows: usize, budget: &Budget) -> Result<EmbeddingBatch, StageError> {
-        let invalid = || StageError::Invalid("memory-minilm-response".into());
+        let invalid = || StageError::Invalid("memory-local-embedding-response".into());
         let width = match payload.get(b"dimensions", budget)? {
-            Some(Value::Number(width)) if width.fract() == 0.0 && *width >= 1.0 && *width <= MAX_MINI_LM_DIMENSIONS as f64 => *width as usize,
+            Some(Value::Number(width)) if width.fract() == 0.0 && *width >= 1.0 && *width <= MAX_LOCAL_DIMENSIONS as f64 => *width as usize,
             _ => return Err(invalid()),
         };
         let data = match payload.get(b"data", budget)? {
@@ -177,14 +177,14 @@ impl MiniLm {
     }
 }
 
-impl EmbeddingService for MiniLm {
+impl EmbeddingService for LocalService {
     fn embed(&mut self, request: EmbeddingRequest, budget: &Budget) -> Result<Step<EmbeddingBatch>, StageError> {
-        if self.pending.is_some() || !request.target.model().equals_ascii(b"MiniLM") {
-            return Err(StageError::Invalid("memory-minilm-request".into()));
+        if self.pending.is_some() || !request.target.model().as_unicode().is_some_and(super::memory::is_local_model) {
+            return Err(StageError::Invalid("memory-local-embedding-request".into()));
         }
         let mut texts = Vec::new();
         let rows = match &request.input { EmbeddingInput::Scalar(_) => 1, EmbeddingInput::Batch(batch) => batch.as_slice().len() };
-        if !(1..=MAX_MINI_LM_ROWS).contains(&rows) { return Err(StageError::Invalid("memory-minilm-request".into())); }
+        if !(1..=MAX_LOCAL_ROWS).contains(&rows) { return Err(StageError::Invalid("memory-local-embedding-request".into())); }
         let charge = budget.reserve_owned(rows * size_of::<Text>())?;
         texts.try_reserve_exact(rows).map_err(|_| StageError::Limit("allocation".into()))?;
         match request.input {
@@ -198,31 +198,31 @@ impl EmbeddingService for MiniLm {
     }
 
     fn resume(&mut self, reply: HostReply, budget: &Budget) -> Result<Step<EmbeddingBatch>, StageError> {
-        let (rows, _request_charge) = self.pending.take().ok_or_else(|| StageError::Invalid("memory-minilm-resume".into()))?;
+        let (rows, _request_charge) = self.pending.take().ok_or_else(|| StageError::Invalid("memory-local-embedding-resume".into()))?;
         match reply {
             HostReply::Value(payload) => match Self::decode(&payload, rows, budget) {
                 Ok(result) => Ok(Step::Done(result)),
                 Err(StageError::Invalid(_)) => {
-                    let message = Text::from_str("Invalid MiniLM embedding response.", budget)?;
+                    let message = Text::from_str("Invalid local embedding response.", budget)?;
                     Err(self.host_error(&message, budget))
                 }
                 Err(error) => Err(error),
             },
             HostReply::Failed { message } => Err(self.host_error(&message, budget)),
             HostReply::Cancelled => Err(StageError::Cancelled),
-            _ => Err(StageError::Invalid("memory-minilm-resume".into())),
+            _ => Err(StageError::Invalid("memory-local-embedding-resume".into())),
         }
     }
 }
 
-enum PolicyEmbedding<F> { Remote(Adapter<F>), MiniLm(MiniLm) }
+enum PolicyEmbedding<F> { Remote(Adapter<F>), Local(LocalService) }
 
 impl<F: Fn(&Budget) -> Result<CapturedConfig, Failure>> EmbeddingService for PolicyEmbedding<F> {
     fn embed(&mut self, request: EmbeddingRequest, budget: &Budget) -> Result<Step<EmbeddingBatch>, StageError> {
-        match self { Self::Remote(remote) => remote.embed(request, budget), Self::MiniLm(local) => local.embed(request, budget) }
+        match self { Self::Remote(remote) => remote.embed(request, budget), Self::Local(local) => local.embed(request, budget) }
     }
     fn resume(&mut self, reply: HostReply, budget: &Budget) -> Result<Step<EmbeddingBatch>, StageError> {
-        match self { Self::Remote(remote) => remote.resume(reply, budget), Self::MiniLm(local) => local.resume(reply, budget) }
+        match self { Self::Remote(remote) => remote.resume(reply, budget), Self::Local(local) => local.resume(reply, budget) }
     }
 }
 
@@ -238,7 +238,7 @@ pub(crate) struct PolicyRetrieval<C, F> {
 impl<C: ImmediateCache, F: Fn(&Budget) -> Result<CapturedConfig, Failure>> PolicyRetrieval<C, F> {
     pub(crate) fn new(target: EmbeddingTarget, cache: C, capture: F, cache_batch: usize, operation: &Operation, local: bool) -> Result<Self, StageError> {
         let candidates = CandidateCount::new(operation).map_err(terminal_failure)?;
-        let embedding = if local { PolicyEmbedding::MiniLm(MiniLm::default()) }
+        let embedding = if local { PolicyEmbedding::Local(LocalService::default()) }
             else { PolicyEmbedding::Remote(Adapter::new(capture, candidates.clone())) };
         let inner = HypaV1Retrieval::new(target, cache, embedding, cache_batch)?;
         Ok(Self { inner, prepared: false, allowance: None, excess: None, host_charge: None, candidates })
@@ -303,15 +303,15 @@ mod mini_lm_tests {
             risunest_ir::json::parse_json(&json.to_string(), &budget).unwrap()
         };
         let reply = payload(2, &[1.25_f32.to_bits(), (-0.0_f32).to_bits(), (-2.5_f32).to_bits(), 0.5_f32.to_bits()]);
-        let result = MiniLm::decode(&reply, 2, &budget).expect("two encoded rows");
+        let result = LocalService::decode(&reply, 2, &budget).expect("two encoded rows");
         let values: Vec<_> = result.as_slice().iter().map(|row| {
             let Some(EmbeddingVector::F32(bits)) = row else { panic!("expected f32 row"); };
             bits.as_slice().to_vec()
         }).collect();
         assert_eq!(values, vec![vec![1.25_f32.to_bits(), (-0.0_f32).to_bits()], vec![(-2.5_f32).to_bits(), 0.5_f32.to_bits()]]);
         for malformed in [payload(2, &[0; 3]), payload(2, &[0; 5]), payload(0, &[]),
-            payload(MAX_MINI_LM_DIMENSIONS + 1, &[]), payload(2, &[0, 0, 0, f32::INFINITY.to_bits()])] {
-            assert!(matches!(MiniLm::decode(&malformed, 2, &budget), Err(StageError::Invalid(_))));
+            payload(MAX_LOCAL_DIMENSIONS + 1, &[]), payload(2, &[0, 0, 0, f32::INFINITY.to_bits()])] {
+            assert!(matches!(LocalService::decode(&malformed, 2, &budget), Err(StageError::Invalid(_))));
         }
     }
 }

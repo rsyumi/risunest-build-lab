@@ -217,15 +217,6 @@ pub fn prompt_info(input: &PromptInput, modules: &SelectedModules, budget: &Budg
     notes::prompt_info(&db, input.preset.as_ref(), Conversation::new(&input.conversation)?, modules, budget)
 }
 
-/// The `prebuiltAssetCommand` decline of the template the run reads, without running it.
-pub fn admit_template(input: &PromptInput, budget: &Budget) -> Result<(), StageError> {
-    let db = settings(input, budget)?;
-    let character = Character::new(&input.character)?;
-    let empty = Value::Object(OwnedVec::new(budget)?);
-    let prompt_settings = db.object("promptSettings", budget)?.unwrap_or(Fields::new(&empty, "promptSettings")?);
-    items::Template::read(&db, character, prompt_settings, budget)?.admit(&db, character, budget)
-}
-
 pub(crate) fn unsupported(name: &'static str) -> StageError { StageError::Unsupported(Cow::Borrowed(name)) }
 pub(crate) fn invalid(name: &'static str) -> StageError { StageError::Invalid(Cow::Borrowed(name)) }
 
@@ -627,7 +618,6 @@ async fn run(ctx: &mut Ctx, input: &PromptInput, modules: Option<&SelectedModule
 
     let mut prompt = Prompt::default();
     let template = items::Template::read(&db, character, prompt_settings, &budget)?;
-    template.admit(&db, character, &budget)?;
     if template.cards.is_none() { notes::main_prompts(ctx, &mut prompt, &db, character)?; }
     notes::author_note(ctx, &mut prompt, &db, conversation)?;
     if db.truthy("chainOfThought", &budget)? && !(template.using && prompt_settings.truthy("customChainOfThought", &budget)?) {
@@ -1373,10 +1363,31 @@ pub(crate) mod tests {
         }
     }
 
+    // Only the CBS fields read by the synthetic placement and asset cases.
+    fn replay_snapshot(input: &PromptInput, budget: &Budget) -> risunest_cbs_experimental::cbs::processor::Snapshot {
+        use risunest_cbs_experimental::cbs::processor::{Character as CbsCharacter, Chat, Database, Snapshot, Source};
+        let text_field = |record: &Value, key| match get(record, key, budget) {
+            Some(Value::Text(text)) => text.units().collect(), _ => Vec::new(),
+        };
+        let entries = |key| get(&input.character, key, budget).and_then(Value::array)
+            .map(|rows| rows.iter().map(|row| copy(row, budget).unwrap()).collect());
+        let character = CbsCharacter {
+            prebuilt_asset_command: Character::new(&input.character).unwrap().truthy("prebuiltAssetCommand", budget).unwrap(),
+            additional_assets: entries("additionalAssets"), prebuilt_asset_exclude: entries("prebuiltAssetExclude"),
+            id: text_field(&input.character, "chaId"), name: text_field(&input.character, "name"),
+            nickname: text_field(&input.character, "nickname"),
+            chat: Chat { id: Some(text_field(&input.conversation, "id")), ..Chat::default() },
+            ..CbsCharacter::default()
+        };
+        Snapshot { user: text_field(&input.root, "username"),
+            source: Source::Database(Box::new(Database { character: Some(character), ..Database::default() })),
+            ..Snapshot::default() }
+    }
+
     // Synthetic placement cases use literal fields, char/user, and random. This captures those CBS reads while the
     // real processor, selector and tokenizer execute together; it is not an application snapshot adapter.
     fn placement_stages(replay: &mut Replay, params: &Value, budget: &Budget) {
-        use risunest_cbs_experimental::cbs::processor::{Character as CbsCharacter, Chat, Database, Processor, Snapshot, Source};
+        use risunest_cbs_experimental::cbs::processor::Processor;
         use risunest_tokenizer::counter::{ChatAccounting, Counter};
         use risunest_tokenizer::id::TokenizerId;
         assert!(is_text(get(params, "tokenizer", budget), "cl100k_base"));
@@ -1385,18 +1396,7 @@ pub(crate) mod tests {
             *value
         }).collect();
         let rng = PlacementRng(Arc::new(Mutex::new(risunest_ir::rng::Tape::new(values))));
-        let text_field = |record: &Value, key| match get(record, key, budget) {
-            Some(Value::Text(text)) => text.units().collect(), _ => Vec::new(),
-        };
-        let character = CbsCharacter {
-            id: text_field(&replay.input.character, "chaId"), name: text_field(&replay.input.character, "name"),
-            nickname: text_field(&replay.input.character, "nickname"),
-            chat: Chat { id: Some(text_field(&replay.input.conversation, "id")), ..Chat::default() },
-            ..CbsCharacter::default()
-        };
-        let snapshot = Snapshot { user: text_field(&replay.input.root, "username"),
-            source: Source::Database(Box::new(Database { character: Some(character), ..Database::default() })),
-            ..Snapshot::default() };
+        let snapshot = replay_snapshot(&replay.input, budget);
         let text = PlacementText(Arc::new(Mutex::new(Box::new(Processor::new(snapshot, rng.clone())))));
         let input = risunest_lorebook::selector::LoreInput::from_records(&replay.input.root, &replay.input.character,
             &replay.input.conversation, budget).unwrap();
@@ -1483,8 +1483,12 @@ pub(crate) mod tests {
             tokens: Box::new(tokens),
         };
         let mut replay = Replay { input, stages, stored_last_memory, stored_scriptstate, stored_messages };
-        if matches!(get(params, "lorePlacement", budget), Some(Value::Bool(true))) { placement_stages(&mut replay, params, budget); }
-        if matches!(get(params, "inlays", budget), Some(Value::Bool(true))) {
+        if matches!(get(params, "lorePlacement", budget), Some(Value::Bool(true))) {
+            placement_stages(&mut replay, params, budget);
+        } else if Character::new(&replay.input.character).unwrap().truthy("prebuiltAssetCommand", budget).unwrap() {
+            use risunest_cbs_experimental::cbs::processor::Processor;
+            replay.stages.text = Box::new(Processor::new(replay_snapshot(&replay.input, budget), risunest_ir::rng::Tape::new(Vec::new())));
+        } else if matches!(get(params, "inlays", budget), Some(Value::Bool(true))) {
             use risunest_cbs_experimental::cbs::processor::{Processor, Snapshot};
             replay.stages.text = Box::new(Processor::new(Snapshot::default(), risunest_ir::rng::Tape::new(Vec::new())));
         }
@@ -1675,7 +1679,7 @@ pub(crate) mod tests {
             // consumes all fixture rows. This literal-stage replay retains the original cases and decline controls.
             assert_eq!(composed, app_composition);
             assert_eq!(triggered, route_triggers);
-            assert_eq!(cases.len(), 50 + app_composition.len() + route_triggers.len());
+            assert_eq!(cases.len(), 53 + app_composition.len() + route_triggers.len());
         } else { assert!(composed.is_empty() && triggered.is_empty()); }
         let mut mismatches = Vec::new();
         let mut declined = 0;
@@ -1774,7 +1778,7 @@ pub(crate) mod tests {
     #[test]
     fn the_ollama_literal_cases_reproduce_through_the_machine() {
         let (cases, declined, mismatches) = replay(OLLAMA_EXPECTED, OLLAMA_CASES, true);
-        assert_eq!((cases, declined), (90, 51));
+        assert_eq!((cases, declined), (93, 51));
         assert!(mismatches.is_empty(), "{} mismatches:\n{}", mismatches.len(), mismatches.join("\n"));
     }
 
@@ -2076,11 +2080,6 @@ pub(crate) mod tests {
         assert_eq!(declined(&character("type", "\"group\"")), "groupChat");
         assert_eq!(declined(&character("additionalText", "\"Extra.\"")), "additionalText");
         assert_eq!(declined(&message(r#"[{"role":"user","data":"No id."}]"#)), "messageIdNormalization");
-        // The utility bot template has a global note card.
-        assert_eq!(declined(&|replay: &mut Replay, budget: &Budget| {
-            set(&mut replay.input.character, "utilityBot", "true", budget);
-            set(&mut replay.input.character, "prebuiltAssetCommand", "true", budget);
-        }), "prebuiltAssetCommand");
     }
 
     #[test]

@@ -1,3 +1,4 @@
+import type { LocalModel } from '../process/memory/localModels'
 import { invoke } from '@tauri-apps/api/core'
 import { language } from '../../lang'
 import { isTauri } from '../platform'
@@ -89,7 +90,7 @@ export type NativeHostCall = { preparing?: true } & (
     | { kind: 'igpPrimary'; messageId: string; outputHash: string }
     | { kind: 'replacerBeforeRequest'; mode: string; messages: OpenAIChat[] }
     | { kind: 'replacerAfterRequest'; mode: string; text: string }
-    | { kind: 'embed'; model: 'MiniLM'; texts: string[]; finishOnStop?: true }
+    | { kind: 'embed'; model: LocalModel; texts: string[]; finishOnStop?: true }
     | { kind: 'script'; mode: 'editprocess' | 'editoutput' | 'editinput'; text: string }
     | { kind: 'bodyIntercepter'; label: string; body: unknown }
     | { kind: 'toolRoundIntercepter'; label: string; body: unknown }

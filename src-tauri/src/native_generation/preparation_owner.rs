@@ -345,7 +345,7 @@ async fn embedding_call(request: EmbedRequest, port: Option<&HostPort>, operatio
     let budget = operation.budget();
     let failed = |message: &str| -> Result<HostReply, OwnerError> { Ok(HostReply::Failed { message: Text::from_str(message, budget)? }) };
     if stop.is_some_and(Cancellation::is_cancelled) { return Ok(HostReply::Cancelled); }
-    let Some(port) = port else { return failed("MiniLM embedding host is unavailable."); };
+    let Some(port) = port else { return failed("Local embedding host is unavailable."); };
 
     let controls = http::arc_bytes::<AtomicBool>()?.checked_add(http::arc_bytes::<AtomicU8>()?)
         .and_then(|bytes| bytes.checked_add(http::arc_bytes::<tokio::sync::Notify>().ok()?)).ok_or_else(http::limit)?;
@@ -366,9 +366,9 @@ async fn embedding_call(request: EmbedRequest, port: Option<&HostPort>, operatio
     match reply {
         HostAnswer::Value(value) => Ok(HostReply::Value(value)),
         HostAnswer::Failed { message } => Ok(HostReply::Failed { message }),
-        HostAnswer::Lost | HostAnswer::Cancelled => failed("MiniLM embedding host is unavailable."),
-        HostAnswer::Limit => failed("MiniLM embedding exchange exceeded its size limit."),
-        HostAnswer::Unchanged | HostAnswer::Fallback { .. } | HostAnswer::Invalid => failed("Invalid MiniLM embedding response."),
+        HostAnswer::Lost | HostAnswer::Cancelled => failed("Local embedding host is unavailable."),
+        HostAnswer::Limit => failed("Local embedding exchange exceeded its size limit."),
+        HostAnswer::Unchanged | HostAnswer::Fallback { .. } | HostAnswer::Invalid => failed("Invalid local embedding response."),
     }
 }
 

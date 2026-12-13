@@ -363,30 +363,34 @@ async fn windowed_hypa_v3_refuses_experimental_and_local_similarity_before_reser
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn local_minilm_hypa_v3_replays_cold_and_warm_and_settles_a_held_query() {
-    compare_local_minilm("hypav3-remote-similarity-picks-middle", false).await;
+    for model in ["MiniLM", "nomicGPU"] {
+        compare_local_embedding("hypav3-remote-similarity-picks-middle", false, Some(model)).await;
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn local_minilm_hanurai_replays_cold_and_warm_and_finishes_inference_after_stop() {
-    compare_local_minilm("hanurai-remote-embedding", false).await;
+    compare_local_embedding("hanurai-remote-embedding", false, None).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn local_minilm_hypa_v2_replays_cold_and_warm_and_finishes_inference_after_stop() {
-    compare_local_minilm("hypav2-remote-embedding", false).await;
+    compare_local_embedding("hypav2-remote-embedding", false, None).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn local_minilm_hypa_v2_without_documents_still_queries_recent_chats() {
-    compare_local_minilm("hypav2-remote-embedding", true).await;
+    compare_local_embedding("hypav2-remote-embedding", true, None).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn local_minilm_legacy_hypa_retrieves_before_summary() {
-    compare_local_minilm("legacy-hypa-ranked-stored-resume", false).await;
+    for selected in [None, Some("bgeM3KoGPU")] {
+        compare_local_embedding("legacy-hypa-ranked-stored-resume", false, selected).await;
+    }
 }
 
-async fn compare_local_minilm(case_id: &str, no_documents: bool) {
+async fn compare_local_embedding(case_id: &str, no_documents: bool, selected: Option<&str>) {
     use super::host_port::HostExchange;
     use base64::{Engine, engine::general_purpose::STANDARD};
 
@@ -417,8 +421,9 @@ async fn compare_local_minilm(case_id: &str, no_documents: bool) {
     let mut root = base["root"].as_object().unwrap().clone();
     root.extend(entry["root"].as_object().unwrap().clone());
     root.remove("hypaCustomSettings");
-    if drains_on_stop { root.remove("hypaModel"); }
-    else { root.insert("hypaModel".into(), json!("MiniLM")); }
+    if let Some(model) = selected { root.insert("hypaModel".into(), json!(model)); }
+    else { root.remove("hypaModel"); }
+    let model = selected.unwrap_or("MiniLM");
     if hypa_v2 { root.remove("supaMemoryKey"); }
     root.insert("ollamaURL".into(), json!(server.origin));
     let mut conversation = base["conversation"].as_object().unwrap().clone();
@@ -473,7 +478,7 @@ async fn compare_local_minilm(case_id: &str, no_documents: bool) {
         request["host"] = host.clone();
         let reserved = bounded(harness.reserve_request_value(request)).await.unwrap();
         let Reservation::Ticket { ticket, local_embedding: true, finish_local_embedding_on_stop, .. } = reserved
-            else { panic!("MiniLM must reserve: {reserved:?}") };
+            else { panic!("{model} must reserve: {reserved:?}") };
         assert_eq!(finish_local_embedding_on_stop, drains_on_stop);
         let consumer = uuid::Uuid::new_v4().to_string();
         let exchange = |holding, answer, wait| commands::preparation_host_exchange(harness.handle(), ticket.clone(),
@@ -493,8 +498,9 @@ async fn compare_local_minilm(case_id: &str, no_documents: bool) {
             let expected_input: Value = serde_json::from_str(trace[position]["body"].as_str().unwrap()).unwrap();
             let texts = if position == doc_position { expected_input["input"].clone() } else { json!([expected_input["input"]]) };
             let offered = exchange(None, None, Some(25_000)).await.unwrap();
-            let HostExchange::Call { id, .. } = offered else { panic!("expected a MiniLM call: {offered:?}") };
-            assert_eq!(serde_json::to_value(&offered).unwrap()["call"], json!({"kind":"embed","model":"MiniLM","texts":texts}));
+            let HostExchange::Call { id, .. } = offered else { panic!("expected a {model} call: {offered:?}") };
+            assert_eq!(serde_json::to_value(&offered).unwrap()["call"], json!({"kind":"embed","model":model,"texts":texts}),
+                "memory embedding model and inputs");
             assert_eq!(server.requests(), requests_before + usize::from(summary_position.is_some_and(|i| i < position)),
                 "only a summary preceding retrieval can have been sent");
             if position == first_query { assert_eq!(usage(), cache, "expected document cache before a query"); }
@@ -506,7 +512,7 @@ async fn compare_local_minilm(case_id: &str, no_documents: bool) {
                 if stop_on_documents { assert_eq!(usage(), (0, 0), "no document reply arrived before Stop"); }
             }
             let answer = if stop_then_error || (phase == Phase::Failed && !renderer_lost) {
-                json!({"ok":false,"message":"Synthetic MiniLM query failure."})
+                json!({"ok":false,"message":"Synthetic local query failure."})
             } else {
                 let vectors = steps[position]["vectors"].as_array().unwrap();
                 let bytes = vectors.iter().flat_map(|row| row.as_array().unwrap())
@@ -597,7 +603,7 @@ async fn compare_local_minilm(case_id: &str, no_documents: bool) {
             if phase == Phase::Cancelled { assert!(status.failure.is_none()); }
             else {
                 let failure = status.failure.unwrap();
-                let message = if renderer_lost { "MiniLM embedding host is unavailable." } else { "Synthetic MiniLM query failure." };
+                let message = if renderer_lost { "Local embedding host is unavailable." } else { "Synthetic local query failure." };
                 assert_eq!(failure.category, "memory");
                 let expected = if drains_on_stop { message.to_owned() } else { format!("[HypaV3] Similarity search failed: Error: {message}") };
                 assert_eq!(failure.sdk_message.as_deref(), Some(expected.as_str()));

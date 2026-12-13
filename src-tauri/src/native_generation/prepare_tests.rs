@@ -792,7 +792,7 @@ fn machine_refusals_come_before_the_reservation_and_run_declines_fail_the_owned_
 }
 
 // What the prompt machine declines from the stored records alone refuses the reservation without a run: the settings
-// and character it reads first, the stored messages it selects, the start trigger's records, the template and the
+// and character it reads first, the stored messages it selects, the start trigger's records and the
 // `editprocess` rules. The same records with the decline's condition unmet are admitted.
 #[test]
 fn stored_record_declines_refuse_the_reservation_without_a_run() {
@@ -825,7 +825,6 @@ fn stored_record_declines_refuse_the_reservation_without_a_run() {
             "triggers"),
         (json!({"character":{"lowLevelAccess":true,"triggerscript":start(json!({"type":"v2CheckSimilarity","sourceType":"value","source":"a",
             "valueType":"value","value":"a§b","outputVar":"sim","indent":0}))}}), "memory-local-embedding"),
-        (json!({"character":{"utilityBot":true,"prebuiltAssetCommand":true}}), "prebuiltAssetCommand"),
         // An editprocess rule declines whether or not it matches.
         (json!({"character":{"customscript":[script("Synthetic", "@@repeat_back end", "")]}}), "regex.repeatBack"),
         (json!({"character":{"customscript":[script("absent", "@@inject", "")]}}), "regex.inject"),
@@ -856,6 +855,7 @@ fn stored_record_declines_refuse_the_reservation_without_a_run() {
     snapshot.history.character["type"] = json!("group");
     assert_eq!(admitted(&snapshot), Err(PreparationError::Unsupported("groupChat".into())));
     let unmet = [
+        json!({"character":{"utilityBot":true,"prebuiltAssetCommand":true}}),
         json!({"messages":[row("user", "A {{inlay::synthetic}}"), row("char", "{{inlayeddata::synthetic}}")]}),
         json!({"character":{"additionalAssets":[["pic","pic.png","png"]]},
             "messages":[row("user", "{{asset_prompt::icon}}"), row("char", "{{AssetPrompt::pic}}")]}),
@@ -1840,7 +1840,12 @@ fn admission_screens_memory_cards_without_serving_memory_requests() {
             host.local_mini_lm = true;
             snapshot.host = Some(host);
             assert_eq!(admitted(&snapshot), Ok(()), "{mode}");
-            snapshot.root["hypaModel"] = json!("MiniLMGPU");
+            for model in ["MiniLMGPU", "nomic", "nomicGPU", "bgeSmallEn", "bgeSmallEnGPU", "bgem3", "bgem3GPU",
+                "multiMiniLM", "multiMiniLMGPU", "bgeM3Ko", "bgeM3KoGPU"] {
+                snapshot.root["hypaModel"] = json!(model);
+                assert_eq!(admitted(&snapshot), Ok(()), "{mode}: {model}");
+            }
+            snapshot.root["hypaModel"] = json!("unknownGPU");
             assert_eq!(admitted(&snapshot), refused, "{mode}");
             snapshot.root["hypaModel"] = json!("MiniLM");
             snapshot.root["useStreaming"] = json!(true);
@@ -1971,6 +1976,9 @@ fn every_ollama_case_prepares_what_the_recorded_send_sent() {
             assert_eq!(prepare_pinned(&snapshot, &draws).err(), Some(refusal), "{}", case["id"]);
             refused += 1;
             continue;
+        }
+        if view["character"]["prebuiltAssetCommand"] == true {
+            assert_eq!(admitted(&snapshot), Ok(()), "{}", case["id"]);
         }
         let prepared = prepare_pinned(&snapshot, &draws).unwrap_or_else(|error| panic!("{}: {error:?}", case["id"]));
         let messages: Vec<Value> = prepared.messages.iter().map(|message| json!({"role": message.role, "content": message.content})).collect();

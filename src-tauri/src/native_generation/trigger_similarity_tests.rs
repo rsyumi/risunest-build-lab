@@ -146,15 +146,15 @@ async fn start_trigger_similarity_embeds_with_a_remote_model_over_native_http() 
     assert_eq!(server.requests(), 1);
 }
 
-// TS embeds with any model it has; the route runs MiniLM through the page, which offers it only with an ordinary send,
-// and the four remote models. A search the trigger cannot reach refuses nothing.
+// Only ordinary sends offer local inference. A search the trigger cannot reach refuses nothing.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn start_trigger_similarity_refuses_a_model_the_route_does_not_run_before_reservation() {
     let server = serve("200 OK", &reply(json!("Never requested.")), false).await;
     let mut without_low_level = search_trigger("a§b");
     without_low_level["lowLevelAccess"] = json!(false);
     for (label, root, character, host, refused) in [
-        ("another local model", json!({"hypaModel":"nomic"}), search_trigger("a§b"), Some(mini_lm_host()), true),
+        ("unknown model", json!({"hypaModel":"nomicGPU2"}), search_trigger("a§b"), Some(mini_lm_host()), true),
+        ("local model without a host", json!({"hypaModel":"nomic"}), search_trigger("a§b"), None, true),
         ("MiniLM without the page's MiniLM", json!({}), search_trigger("a§b"), None, true),
         ("no low-level access", json!({}), without_low_level, None, false),
         ("a remote model", json!({"hypaModel":"ada"}), search_trigger("a§b"), None, false),
@@ -220,7 +220,7 @@ async fn start_trigger_similarity_finishes_after_a_user_stop_and_ends_at_a_hard_
     }
 }
 
-// HypaV3 with a MiniLM similarity share reserves a page that stops its MiniLM calls on Stop. A Stop pressed while the
+// HypaV3 with a local similarity share reserves a page that stops its embedding calls on Stop. A Stop pressed while the
 // page embeds the trigger's documents still lets the search and the trigger finish and keeps their writes, as TS's
 // HypaProcesser has no abort signal; HypaV3 then stops the send before any of its own calls.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -232,7 +232,7 @@ async fn start_trigger_similarity_finishes_after_a_stop_that_stops_hypa_v3_embed
     let mut root = base["root"].clone();
     for (key, value) in entry["root"].as_object().unwrap() { root[key] = value.clone(); }
     root.as_object_mut().unwrap().remove("hypaCustomSettings");
-    root["hypaModel"] = json!("MiniLM");
+    root["hypaModel"] = json!("nomicGPU");
     root["ollamaURL"] = json!(server.origin);
     let mut conversation = base["conversation"].clone();
     for (key, value) in entry["conversation"].as_object().unwrap() { conversation[key] = value.clone(); }
@@ -245,7 +245,7 @@ async fn start_trigger_similarity_finishes_after_a_stop_that_stops_hypa_v3_embed
     let before = harness.conversation();
     let reserved = bounded(harness.reservation_with_host(mini_lm_host())).await;
     let Reservation::Ticket { ticket, local_embedding: true, finish_local_embedding_on_stop: false, .. } = reserved
-        else { panic!("HypaV3 reserves the page's MiniLM that stops on Stop: {reserved:?}") };
+        else { panic!("HypaV3 reserves the local embedding host that stops on Stop: {reserved:?}") };
     let consumer = uuid::Uuid::new_v4().to_string();
     let exchange = |holding, answer, wait| commands::preparation_host_exchange(harness.handle(), ticket.clone(),
         consumer.clone(), true, holding, answer, wait);
@@ -256,8 +256,8 @@ async fn start_trigger_similarity_finishes_after_a_stop_that_stops_hypa_v3_embed
     assert_eq!((stopped.phase, stopped.cancel_decision), (Phase::Running, Some(CancelReason::User)));
     assert!(matches!(exchange(Some(id), None, None).await.unwrap(), HostExchange::Idle), "the held search stays active after Stop");
     // The page finishes a call after Stop only when native marks it.
-    let marked = |texts: Value| json!({"kind":"embed","model":"MiniLM","texts":texts,"finishOnStop":true});
-    assert_eq!(serde_json::to_value(&offered).unwrap()["call"], marked(json!(["only"])));
+    let marked = |texts: Value| json!({"kind":"embed","model":"nomicGPU","texts":texts,"finishOnStop":true});
+    assert_eq!(serde_json::to_value(&offered).unwrap()["call"], marked(json!(["only"])), "trigger embedding model and documents");
     let part = serde_json::from_value(json!({"id":id,"index":0,"last":true,"text":answer(&[vec![1.0]]).to_string()})).unwrap();
     exchange(Some(id), Some(part), None).await.unwrap();
     let offered = exchange(None, None, Some(25_000)).await.unwrap();
@@ -273,6 +273,9 @@ async fn start_trigger_similarity_finishes_after_a_stop_that_stops_hypa_v3_embed
     assert!(!matches!(left, HostExchange::Call { .. }), "no HypaV3 call reaches the page: {left:?}");
     let mut expected = before;
     expected["scriptstate"]["$sim"] = json!("only");
+    let cached = cache_rows(&harness);
+    assert_eq!(cached[0]["model"], "nomicGPU");
+    assert_eq!(cached[0]["key"], hex::encode(Sha256::digest(b"hypa-v1-text\0only\0nomicGPU\0\x001\0")));
     assert_eq!(harness.conversation(), expected);
     assert_eq!(server.requests(), 0);
 }
