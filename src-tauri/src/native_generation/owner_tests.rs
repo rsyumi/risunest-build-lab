@@ -4003,7 +4003,7 @@ async fn send_effects_and_output_metadata_match_the_typescript_oracle() {
         }
         compared += 1;
     }
-    assert_eq!(compared, 36);
+    assert_eq!(compared, 37);
 }
 
 #[tokio::test]

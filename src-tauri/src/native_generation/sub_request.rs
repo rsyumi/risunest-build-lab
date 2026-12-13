@@ -19,7 +19,7 @@ fn property(object: &mut OwnedVec<(Text, Value)>, key: &str, value: Value, budge
     object.push((Text::from_str(key, budget)?, value))?;
     Ok(())
 }
-fn body(request: &SubRequest, config: &MemoryRequestConfig<'_>, budget: &Budget) -> Result<Value, StageError> {
+pub(super) fn body(request: &SubRequest, config: &MemoryRequestConfig<'_>, streaming: bool, budget: &Budget) -> Result<Value, StageError> {
     let mut messages = OwnedVec::new(budget)?;
     for message in &request.messages {
         budget.work(1)?;
@@ -33,7 +33,7 @@ fn body(request: &SubRequest, config: &MemoryRequestConfig<'_>, budget: &Budget)
     let mut body = OwnedVec::new(budget)?;
     property(&mut body, "model", Value::Text(Text::from_str(config.ollama.model, budget)?), budget)?;
     property(&mut body, "messages", Value::Array(messages), budget)?;
-    property(&mut body, "stream", Value::Bool(false), budget)?;
+    property(&mut body, "stream", Value::Bool(streaming), budget)?;
     if let Some(think) = config.ollama.think {
         let value = match think {
             Think::Boolean(value) => Value::Bool(value),
@@ -66,7 +66,7 @@ pub(super) fn completed(value: Value, cancel: &Cancellation, aborted: Text, hypa
         thoughts: Vec::new(), tool_calls: Vec::new(), usage: None, finish: None })))
 }
 
-fn failure(failure: Failure, aborted: Text, hypa_v3: bool, budget: &Budget) -> Result<HostReply, StageError> {
+pub(super) fn failure(failure: Failure, aborted: Text, hypa_v3: bool, budget: &Budget) -> Result<HostReply, StageError> {
     let message = match failure {
         Failure::Cancelled => aborted,
         Failure::Http { status_code, message, .. } if hypa_v3 => {
@@ -98,7 +98,7 @@ pub(crate) async fn execute(request: &SubRequest, config: &MemoryRequestConfig<'
     let returned_abort = Text::from_str("Aborted", budget)?;
     if cancel.is_cancelled() { return Ok(returned_cancelled(returned_abort)); }
     let thrown_abort = Text::from_str("This operation was aborted", budget)?;
-    let body = body(request, config, budget)?;
+    let body = body(request, config, false, budget)?;
     let wire = BufferedOllamaRequest { body: &body, messages: &request.messages, user_name: &config.user_name, character_name: config.character_name };
     match transport::buffered(wire, &config.ollama, limits, budget, cancel).await {
         Ok(value) => completed(value, cancel, returned_abort, hypa_v3, budget),

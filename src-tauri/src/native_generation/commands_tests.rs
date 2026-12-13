@@ -1790,6 +1790,159 @@ fn start_trigger(effects: Value) -> Value {
     json!({"triggerscript":[{"comment":"","type":"start","conditions":[],"effect":effects}]})
 }
 
+fn llm_trigger(effects: Value) -> Value {
+    let mut card = start_trigger(effects);
+    card["lowLevelAccess"] = json!(true);
+    card
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn start_trigger_llm_chains_modes_and_commits_provider_results_once() {
+    use super::anthropic_transport::tests::completion;
+    for fail in [false, true] {
+        let main = serve("200 OK", &reply(json!("Main answer.")), false).await;
+        let sub = if fail { serve("400 Bad Request", r#"{"error":{"message":"Synthetic rejection"}}"#, false).await }
+            else { serve("200 OK", &completion("Sub answer.").to_string(), false).await };
+        let data = fixture();
+        let mut root = data["root"].clone();
+        root["ollamaURL"] = json!(main.origin);
+        root["autofillRequestUrl"] = json!(false);
+        let mut preset = data["preset"].clone();
+        preset["subModel"] = json!("reverse_proxy");
+        preset["customAPIFormat"] = json!(2);
+        preset["customProxyRequestModel"] = json!("synthetic-proxy");
+        preset["forceReplaceUrl"] = json!(format!("{}/fixture/custom", sub.origin));
+        let mut card = data["character"].clone();
+        card["chats"] = json!([data["conversation"]]);
+        card["chats"][0]["message"] = data["messages"].clone();
+        card["lowLevelAccess"] = json!(true);
+        card["triggerscript"] = start_trigger(json!([
+            {"type":"runLLM","value":"<|im_start|>system\nBrief<|im_end|><|im_start|>user\nHello<|im_end|>","inputVar":"first"},
+            {"type":"v2RunLLM","model":"submodel","value":"first","valueType":"var","outputVar":"second","indent":0}
+        ]))["triggerscript"].clone();
+        let harness = setup_database(root, preset, card);
+        let ticket = harness.reserve().await;
+        bounded(harness.execute(&ticket)).await;
+        let status = harness.settled(&ticket).await;
+        assert_eq!((status.phase, status.dispatch), (Phase::Completed, RouteDispatch::Issued), "{:?}", status.failure);
+        assert_eq!(harness.execute(&ticket).await.ticket, ticket);
+        assert_eq!((main.requests(), sub.requests()), (2, 1));
+        let first: Value = serde_json::from_slice(&main.bodies()[0]).unwrap();
+        assert_eq!(first["messages"], json!([{"role":"system","content":"Brief"},{"role":"user","content":"Hello"}]));
+        assert_eq!(first["stream"], false);
+        let second: Value = serde_json::from_slice(&sub.bodies()[0]).unwrap();
+        assert_eq!(second["model"], "synthetic-proxy");
+        assert!(second["messages"].to_string().contains("Main answer."));
+        assert_eq!(harness.conversation()["scriptstate"], json!({"preserve":"value","$first":"Main answer.",
+            "$second":if fail { "null" } else { "Sub answer." }}));
+        assert_eq!(harness.messages().last().unwrap()["data"], "Main answer.");
+    }
+}
+
+#[tokio::test]
+async fn start_trigger_llm_throw_fails_once_and_keeps_provider_text_out_of_diagnostics() {
+    let server = serve("500 Internal Server Error", r#"{"error":"Synthetic private response"}"#, false).await;
+    let card = llm_trigger(json!([{"type":"runLLM","value":"Hello","inputVar":"answer"}]));
+    let harness = setup_character(&server.origin, json!({}), None, card);
+    let ticket = harness.reserve().await;
+    harness.execute(&ticket).await;
+    let status = harness.settled(&ticket).await;
+    assert_eq!((status.phase, status.dispatch), (Phase::Failed, RouteDispatch::None));
+    assert_eq!(status.preparation_error, Some(super::inputs::PreparationError::Invalid("trigger-llm".into())));
+    let failure = status.failure.unwrap();
+    assert_eq!((failure.category.as_str(), failure.sdk_message.as_deref()), ("sdk", Some("Trigger model request failed")));
+    assert!(harness.conversation()["scriptstate"]["$answer"].is_null());
+    assert_eq!(harness.execute(&ticket).await.ticket, ticket);
+    assert_eq!(server.requests(), 1);
+}
+
+// The primary request never starts on Stop. Only a hard cancellation interrupts a start trigger's own request.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn start_trigger_llm_stop_and_duplicate_execute_during_stream() {
+    for hard in [false, true] {
+        let mut first = serde_json::from_str::<Value>(&reply(json!("First "))).unwrap();
+        first["done"] = json!(false);
+        let body = format!("{}\n{}\n", first, reply(json!("second.")));
+        let server = serve("200 OK", &body, true).await;
+        let follow = serve("200 OK", &super::anthropic_transport::tests::completion("Follow-up.").to_string(), false).await;
+        let mut data = fixture();
+        data["root"]["ollamaURL"] = json!(server.origin);
+        data["root"]["useStreaming"] = json!(true);
+        data["root"]["autofillRequestUrl"] = json!(false);
+        data["preset"]["subModel"] = json!("reverse_proxy");
+        data["preset"]["customAPIFormat"] = json!(2);
+        data["preset"]["customProxyRequestModel"] = json!("synthetic-proxy");
+        data["preset"]["forceReplaceUrl"] = json!(format!("{}/fixture/custom", follow.origin));
+        let mut card = data["character"].clone();
+        card["chats"] = json!([data["conversation"]]);
+        card["chats"][0]["message"] = data["messages"].clone();
+        card["lowLevelAccess"] = json!(true);
+        card["triggerscript"] = start_trigger(json!([
+            {"type":"v2RunLLM","model":"model","value":"Stream","valueType":"value","outputVar":"answer","streaming":true,"indent":0},
+            {"type":"v2RunLLM","model":"submodel","value":"answer","valueType":"var","outputVar":"follow","indent":0}
+        ]))["triggerscript"].clone();
+        let harness = setup_database(data["root"].take(), data["preset"].take(), card);
+        let messages = harness.messages();
+        let ticket = harness.reserve().await;
+        let execution = spawn_execute(&harness, &ticket);
+        server.requested(1).await;
+        let body: Value = serde_json::from_slice(&server.bodies()[0]).unwrap();
+        assert_eq!(body["stream"], true);
+        let duplicate = bounded(harness.execute(&ticket)).await;
+        assert_eq!((duplicate.phase, duplicate.dispatch), (Phase::Running, RouteDispatch::None));
+        if hard {
+            abandon(execution).await;
+            server.closed_by_client(1).await;
+        } else {
+            commands::cancel(harness.handle(), ticket.clone(), CancelReason::User).await.unwrap();
+            assert_eq!(follow.requests(), 0);
+            server.release();
+            bounded(execution).await.unwrap().unwrap();
+            assert_eq!(follow.requests(), 1, "user Stop must allow the next trigger model request");
+        }
+        let status = harness.settled(&ticket).await;
+        let reason = if hard { CancelReason::Lifecycle } else { CancelReason::User };
+        assert_eq!((status.phase, status.cancel_decision, status.dispatch, server.requests()),
+            (Phase::Cancelled, Some(reason), RouteDispatch::None, 1));
+        assert_eq!(harness.messages(), messages);
+        if hard {
+            assert_eq!(follow.requests(), 0);
+            assert_eq!(harness.conversation()["scriptstate"], json!({"preserve":"value"}));
+        } else {
+            let second: Value = serde_json::from_slice(&follow.bodies()[0]).unwrap();
+            assert!(second["messages"].to_string().contains("First second."));
+            assert_eq!(harness.conversation()["scriptstate"], json!({"preserve":"value","$answer":"First second.","$follow":"Follow-up."}));
+        }
+    }
+}
+
+#[tokio::test]
+async fn start_trigger_llm_screens_reachable_modes_and_hooks_before_reservation() {
+    let server = serve("200 OK", &reply(json!("Unused.")), false).await;
+    let request = json!({"type":"v2RunLLM","model":"submodel","value":"Hi","valueType":"value","outputVar":"result","indent":0});
+    let mut card = llm_trigger(json!([{"type":"v2RunTrigger","target":"child","indent":0}]));
+    card["triggerscript"].as_array_mut().unwrap().push(json!({"type":"manual","comment":"child","conditions":[],"effect":[request]}));
+    let mut plugins = page_host(false);
+    plugins["plugins"] = json!({"settled":true,"editProcess":0,"editOutput":0,"replacerBeforeRequest":1,
+        "replacerAfterRequest":0,"chatOutput":0,"bodyIntercepters":0});
+    let listener = json!({"id":"module","trigger":[{"type":"start","effect":[
+        {"type":"triggerlua","code":"listenEdit('editRequest', function(id, value) return value end)"}]}]});
+    for (settings, host, reason) in [
+        (json!({"subModel":"novelai"}), page_host(false), "model"),
+        (json!({"subModel":"ollama-hosted","modules":[listener],"enabledModules":["module"]}), page_host(false), "lua-edit-request"),
+        (json!({"subModel":"ollama-hosted"}), plugins, "plugins"),
+    ] {
+        let harness = setup_character(&server.origin, settings, None, card.clone());
+        let revision = harness.revision();
+        assert_eq!(harness.reservation_with_host(host).await, Reservation::Unsupported { unsupported: reason.into() });
+        assert!(harness.active().await.is_empty());
+        assert_eq!(harness.revision(), revision);
+    }
+    card["lowLevelAccess"] = json!(false);
+    let harness = setup_character(&server.origin, json!({"subModel":"novelai"}), None, card);
+    assert!(matches!(harness.reservation().await, Reservation::Ticket { .. }));
+}
+
 fn ask_name() -> Value {
     json!({"type":"v2GetAlertInput","display":"name?","displayType":"value","outputVar":"name","indent":0})
 }

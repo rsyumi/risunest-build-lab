@@ -276,6 +276,31 @@ use risunest_tokenizer::{counter::{Counter, ChatAccounting}, id::TokenizerId};
 
 fn counter() -> Counter { Counter::new(TokenizerId::Cl100kBase, ChatAccounting::default()) }
 
+#[tokio::test]
+async fn start_trigger_llm_response_limit_keeps_prior_writes_and_fails_once() {
+    if isolate_loopback(concat!(module_path!(), "::start_trigger_llm_response_limit_keeps_prior_writes_and_fails_once")) { return; }
+    let body = br#"{"message":{"content":"Synthetic private response"},"done":true}"#;
+    let server = serve(|_, _| vec![respond("200 OK", &[("Content-Type", "application/json")], vec![body.to_vec()], End::Finish)]).await;
+    let snapshot = snapshot(&json!({"root":{"ollamaURL":server.origin,"requestRetrys":2},"character":{"lowLevelAccess":true,
+        "triggerscript":[{"comment":"","type":"start","conditions":[],"effect":[
+            {"type":"v2SetVar","operator":"=","var":"before","valueType":"value","value":"kept","indent":0},
+            {"type":"v2RunLLM","model":"model","value":"First","valueType":"value","outputVar":"answer","indent":0},
+            {"type":"v2RunLLM","model":"model","value":"Later","valueType":"value","outputVar":"later","indent":0}
+        ]}]}}));
+    let (operation, _, _) = operation_fixture();
+    let mut transport = OwnerLimits::production().transport;
+    transport.max_buffered_bytes = body.len() - 1;
+    let resources = Resources::for_snapshot(operation, transport, &OwnerHost::new("synthetic owner").unwrap(), None, None).unwrap();
+    let completion = prepare(snapshot, resources).await;
+    let CompletionValue::Prepared { attempt, .. } = &completion.value else { panic!("trigger failure lost its preparation outcome") };
+    assert_eq!(attempt.result.as_ref().unwrap_err(), &PreparationError::TriggerLlm("Trigger model request failed".into()));
+    assert_eq!(attempt.variables.assignments, vec![("before".to_owned(), json!("kept"))]);
+    let requests = server.requests();
+    assert_eq!(requests.len(), 1);
+    let wire: Value = serde_json::from_slice(&requests[0].body).unwrap();
+    assert_eq!(wire["messages"], json!([{"role":"user","content":"First"}]));
+}
+
 fn memory_snapshot(hanurai: bool) -> PreparationSnapshot {
     let messages: Vec<_> = (0..if hanurai {4} else {12}).map(|index| json!({"role": if index % 2 == 0 {"user"} else {"char"},
         "chatId":format!("owned-{index}"),"data":format!("Synthetic memory {index}. {}", "word ".repeat(48))})).collect();
@@ -426,7 +451,7 @@ async fn http_resume_distinguishes_rejected_callback_from_real_completion_and_ou
 }
 
 fn supa_core(snapshot: &PreparationSnapshot, state: Arc<PersistentStoreState>, origin: &str, operation: &Operation)
-    -> (MachineCore, MemoryConfig) {
+    -> (MachineCore, AuxConfig) {
     use risunest_memory::{supa::{SupaMemory, SupaMemoryConfig}, summary::Summary};
     let budget = operation.budget();
     let input = prepare::prompt_input(snapshot, budget).unwrap();
@@ -437,7 +462,7 @@ fn supa_core(snapshot: &PreparationSnapshot, state: Arc<PersistentStoreState>, o
         char_name: Text::from_str("Synthetic character", budget).unwrap(), user_name: Text::from_str("Synthetic user", budget).unwrap() },
         None, counter(), retrieval(state, Arc::new(|| {}), origin, &operation), summary);
     let core = prepare::lower_machine(snapshot, budget, Box::new(stage)).ok().unwrap();
-    let config = MemoryConfig::new(&Text::from_str("Synthetic user", budget).unwrap(),
+    let config = AuxConfig::new(&Text::from_str("Synthetic user", budget).unwrap(),
         AuxPlan::ollama(origin, "owned-submodel", "synthetic owner"), budget).unwrap();
     (core, config)
 }

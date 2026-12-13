@@ -1094,6 +1094,12 @@ pub(crate) async fn buffered(request: BufferedOllamaRequest<'_>, config: &Captur
     Ok(value)
 }
 
+pub(super) async fn streamed_sub_request(body: &Value, config: &CapturedOllamaConfig<'_>, limits: TransportLimits,
+    delivery: &mut Delivery<'_>) -> Result<(), Failure> {
+    let response = response_body(RequestPayload::Memory(body), config, None, limits, delivery.budget, delivery.cancel, None).await?;
+    stream(response.body, delivery, limits).await
+}
+
 async fn execute(prepared: &PreparedOllamaTurn, config: &CapturedOllamaConfig<'_>, cloud: Option<&CloudRequest>, limits: TransportLimits, delivery: &mut Delivery<'_>,
     context: &TransportContext) -> Result<(), Failure> {
     let response = response_body(RequestPayload::Main(prepared), config, cloud, limits, delivery.budget, delivery.cancel, Some(context)).await?;

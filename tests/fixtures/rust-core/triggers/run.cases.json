@@ -12109,6 +12109,102 @@
    }
   },
   {
+   "id": "llm-stream-replaces-draft-then-submodel-chatml",
+   "mode": "start",
+   "llm": [
+    {
+     "type": "streaming",
+     "chunks": [
+      "discarded draft",
+      "final\nline"
+     ]
+    },
+    {
+     "type": "success",
+     "result": "revised"
+    }
+   ],
+   "character": {
+    "lowLevelAccess": true,
+    "triggerscript": [
+     {
+      "comment": "",
+      "type": "start",
+      "conditions": [],
+      "effect": [
+       {
+        "type": "v2RunLLM",
+        "value": "draft",
+        "valueType": "value",
+        "model": "model",
+        "outputVar": "llm",
+        "streaming": true,
+        "indent": 0
+       },
+       {
+        "type": "v2RunLLM",
+        "value": "<|im_start|>system\nRevise<|im_end|><|im_start|>user\n{{getvar::llm}}<|im_end|>",
+        "valueType": "value",
+        "model": "submodel",
+        "outputVar": "edited",
+        "indent": 0
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "id": "llm-empty-stream-overwrites-previous-answer",
+   "mode": "start",
+   "chat": {
+    "scriptstate": {
+     "$hp": "10",
+     "$name": "Bob",
+     "$arr": "[\"a\",\"b\",\"c\"]",
+     "$dict": "{\"k\":\"v\",\"2\":\"two\"}",
+     "$flag": "true",
+     "$num": "1.0",
+     "$llm": "old"
+    }
+   },
+   "llm": [
+    {
+     "type": "streaming",
+     "chunks": []
+    }
+   ],
+   "character": {
+    "lowLevelAccess": true,
+    "triggerscript": [
+     {
+      "comment": "",
+      "type": "start",
+      "conditions": [],
+      "effect": [
+       {
+        "type": "v2RunLLM",
+        "value": "q",
+        "valueType": "value",
+        "model": "submodel",
+        "outputVar": "llm",
+        "streaming": true,
+        "indent": 0
+       },
+       {
+        "type": "v2SetVar",
+        "operator": "=",
+        "var": "seen",
+        "valueType": "value",
+        "value": "[{{getvar::llm}}]",
+        "indent": 0
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
    "id": "llm-submodel-streaming",
    "mode": "start",
    "llm": [
@@ -12900,6 +12996,55 @@
         "valueType": "var",
         "outputVar": "sim",
         "indent": 0
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "id": "v1-llm-failure-then-submodel-failure-and-recovery",
+   "mode": "start",
+   "llm": [
+    {
+     "type": "fail",
+     "result": "unavailable"
+    },
+    {
+     "type": "fail",
+     "result": "busy"
+    },
+    {
+     "type": "success",
+     "result": "back"
+    }
+   ],
+   "character": {
+    "lowLevelAccess": true,
+    "triggerscript": [
+     {
+      "comment": "",
+      "type": "start",
+      "conditions": [],
+      "effect": [
+       {
+        "type": "runLLM",
+        "value": "first",
+        "inputVar": "legacy"
+       },
+       {
+        "type": "v2RunLLM",
+        "value": "legacy",
+        "valueType": "var",
+        "model": "submodel",
+        "outputVar": "llm",
+        "streaming": true,
+        "indent": 0
+       },
+       {
+        "type": "runLLM",
+        "value": "retry [{{getvar::llm}}]",
+        "inputVar": "recovered"
        }
       ]
      }

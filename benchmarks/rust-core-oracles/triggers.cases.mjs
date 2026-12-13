@@ -795,6 +795,17 @@ add('llm-chat-ml', {
 add('llm-plain-text-is-not-parsed-again', {
     character: low, chat: { scriptstate: { $raw: 'plain {{char}} {{getvar::name}}' } }, triggers: [S([llm('raw', { valueType: 'var' })])], llm: [ok('x')],
 })
+add('llm-stream-replaces-draft-then-submodel-chatml', {
+    character: low,
+    triggers: [S([llm('draft', { streaming: true }),
+        llm('<|im_start|>system\nRevise<|im_end|><|im_start|>user\n{{getvar::llm}}<|im_end|>', { model: 'submodel', outputVar: 'edited' })])],
+    llm: [{ type: 'streaming', chunks: ['discarded draft', 'final\nline'] }, ok('revised')],
+})
+add('llm-empty-stream-overwrites-previous-answer', {
+    character: low, chat: { scriptstate: { $llm: 'old' } },
+    triggers: [S([llm('q', { streaming: true, model: 'submodel' }), set('seen', '[{{getvar::llm}}]')])],
+    llm: [{ type: 'streaming', chunks: [] }],
+})
 add('llm-submodel-streaming', { character: low, triggers: [S([llm('q', { model: 'submodel', streaming: true })])], llm: [{ type: 'streaming', chunks: ['par', 'partial reply'] }] })
 add('llm-null-streaming', { character: low, triggers: [S([llm('q', { streaming: null })])], llm: [ok('r')] })
 add('llm-fail-stores-null', { character: low, triggers: [S([llm('q'), set('after', '{{getvar::llm}}')])], llm: [{ type: 'fail', result: 'boom' }] })
@@ -846,6 +857,12 @@ add('similarity-object-value-declines', {
 // success, and `checkSimilarity` parses `value` before `source`.
 const llm1 = (value, inputVar = 'llm') => v1('runLLM', { value, inputVar })
 const similar1 = (source, value, inputVar = 'sim') => v1('checkSimilarity', { source, value, inputVar })
+add('v1-llm-failure-then-submodel-failure-and-recovery', {
+    character: low,
+    triggers: [S([llm1('first', 'legacy'), llm('legacy', { valueType: 'var', model: 'submodel', streaming: true }),
+        llm1('retry [{{getvar::llm}}]', 'recovered')])],
+    llm: [{ type: 'fail', result: 'unavailable' }, { type: 'fail', result: 'busy' }, ok('back')],
+})
 add('v1-llm-value', { character: low, triggers: [S([set('a', '1'), llm1('hello {{getvar::name}}'), set('after', '[{{getvar::llm}}]')])], llm: [ok('reply one')] })
 add('v1-llm-chat-ml', { character: low, triggers: [S([llm1('<|im_start|>system\nBe {{getvar::name}}<|im_end|><|im_start|>user\nHi {{char}}<|im_end|>')])], llm: [ok('x')] })
 add('v1-llm-input-var-as-written', { character: low, triggers: [S([llm1('q', '{{getvar::name}}llm'), set('after', '[{{getvar::Bobllm}}]')])], llm: [ok('named')] })

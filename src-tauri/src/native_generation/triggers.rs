@@ -1,6 +1,8 @@
 //! Start and buffered output triggers through the native runner over the send's records.
 
+use super::aux_request::{self, AuxPlan, Overrides};
 use super::cbs::{HostCapture, ScopedText};
+use super::inputs::{PreparationError, PreparationSnapshot};
 use super::rng::{RunEntropy, SharedRng};
 use risunest_ir::rng::OsEntropy;
 use risunest_ir::stage::{
@@ -169,11 +171,43 @@ pub(super) fn reaches_counts(input: &TriggerInput, budget: &Budget) -> Result<bo
 
 /// The declines the machine's admission of the start trigger gives before the run, with the dependencies [`stage`]
 /// wires: Lua, the similarity search, the page's dialogs when `page_calls` says the page answers them, the record writes
-/// the send stores, and no model host. `Ok(true)` when the run can reach a dialog.
+/// the send stores, and the owner's auxiliary requests. `Ok(true)` when the run can reach a page call.
 pub(super) fn admit_start(input: &TriggerInput, page_calls: bool, budget: &Budget) -> Result<bool, StageError> {
-    runner::admit(input, &start(), Dependencies { lua: true, similarity: true, page: page_calls, records: true, ..Dependencies::default() },
+    runner::admit(input, &start(), Dependencies { lua: true, llm: true, similarity: true, page: page_calls, records: true, ..Dependencies::default() },
         budget).map_err(route_error)?;
     runner::reaches_page_calls(input, &start(), budget).map_err(route_error)
+}
+
+fn llm_mode(model: &Text) -> Result<&'static str, StageError> {
+    ["model", "submodel"].into_iter().find(|mode| model.equals_ascii(mode.as_bytes()))
+        .ok_or(StageError::Unsupported(Cow::Borrowed("model")))
+}
+
+fn llm_error(error: PreparationError) -> StageError {
+    match error {
+        PreparationError::Unsupported(name) => StageError::Unsupported(Cow::Owned(name)),
+        _ => StageError::Invalid(Cow::Borrowed("trigger-llm-config")),
+    }
+}
+
+pub(super) fn llm_plan(snapshot: &PreparationSnapshot, db: &serde_json::Value, model: &Text, streaming: bool, user_agent: &str)
+    -> Result<AuxPlan, StageError> {
+    let options = Overrides { no_multi_gen: true, use_streaming: streaming, ..Default::default() };
+    aux_request::resolve_script(llm_mode(model)?, options, snapshot, db, snapshot.host.as_ref(), user_agent).map_err(llm_error)
+}
+
+/// Screen the selected hooks once and each distinct request profile once, only when the start program calls a model.
+pub(super) fn admit_llm(input: &TriggerInput, snapshot: &PreparationSnapshot, db: &serde_json::Value, budget: &Budget)
+    -> Result<(), StageError> {
+    let mut seen = Vec::new();
+    runner::visit_llm_requests(input, &start(), budget, |model, streaming| {
+        let key = (llm_mode(model)?, streaming);
+        if seen.contains(&key) { return Ok(()); }
+        if seen.is_empty() { aux_request::screen_request(snapshot, db, budget).map_err(llm_error)?; }
+        llm_plan(snapshot, db, model, streaming, "")?;
+        seen.push(key);
+        Ok(())
+    })
 }
 
 /// The record fields a start trigger run can write, which the reservation's guard holds.
@@ -193,13 +227,12 @@ pub(super) fn reaches_similarity(input: &TriggerInput, budget: &Budget) -> Resul
 
 /// The start trigger stage: CBS through the prompt's snapshot under the trigger's variables, `Math.random()` from the
 /// prompt's draws, the route's token counts, and appended message IDs from operating-system entropy, as TS draws them
-/// with `v4()`. The route answers no model request, so a run that can reach a low-level model call declines before it
-/// starts; a similarity search runs through `search`, which a run that reaches none does not hold. A `triggerlua`
+/// with `v4()`. The owner sends model requests and a similarity search runs through `search`. A `triggerlua`
 /// effect asks the owner for its Lua call, an alert effect asks the page for its dialog when `page_calls` is set, and
 /// `v2Wait` asks the owner for its timer. A run that sets `stopSending` ends the send with its writes stored.
 pub(super) fn stage<C: TokenCounter + Send + 'static>(input: TriggerInput, text: ScopedText, counter: C, rng: SharedRng,
     search: Option<Box<dyn SimilaritySearch + Send>>, page_calls: bool) -> Box<dyn TriggerRunner + Send> {
-    let run = TriggerRun::new(input, text, counter, JsPatternEngine::default(), rng, RandomIds(OsEntropy)).with_lua().with_records();
+    let run = TriggerRun::new(input, text, counter, JsPatternEngine::default(), rng, RandomIds(OsEntropy)).with_lua().with_records().with_llm();
     let run = match search { Some(search) => run.with_similarity(search), None => run };
     let run = if page_calls { run.with_page_calls() } else { run };
     Box::new(StartTrigger { run })

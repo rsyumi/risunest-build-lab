@@ -422,6 +422,75 @@ async fn hypa_v3_ollama_http_throw_never_sends_the_summary_to_a_fallback() {
     assert_eq!(text(failure.sdk_message.as_ref().unwrap()), "synthetic");
 }
 
+async fn script_request(family: &str, origin: &str) -> HostReply {
+    let fixture = fixture(match family { "ollama" | "custom" => "openai", _ => family });
+    let mut settings = settings(&fixture, &json!({
+        "ollamaURL":origin, "ollamaModel":"synthetic", "banCharacterset":["Hangul"],
+        "fallbackModels":{"submodel":["","ollama-hosted"]}, "fallbackWhenBlankResponse":true,
+    }));
+    if family == "ollama" { settings["subModel"] = json!("ollama-hosted"); }
+    if family == "custom" {
+        settings["openAIKey"] = json!("synthetic-main-key");
+        settings["subModel"] = json!("xcustom:::script");
+        settings["customModels"] = json!([{"id":"xcustom:::script", "internalId":"synthetic-script", "format":0,
+            "key":"", "url":format!("{origin}/v1/chat/completions"), "flags":[], "params":""}]);
+    }
+    let (_directory, snapshot) = snapshot(&settings);
+    let db = effective_settings(&snapshot).unwrap();
+    let options = Overrides { no_multi_gen: true, use_streaming: true, ..Default::default() };
+    let mut plan = super::resolve_script("submodel", options, &snapshot, &db, None, AGENT).unwrap();
+    if family != "custom" {
+        if let Some(provider) = plan.provider_mut() { point(provider, origin); }
+    }
+    let budget = budget();
+    let user = Text::from_str("Synthetic user", &budget).unwrap();
+    let mut request = request(&fixture, &budget);
+    request.mode = Text::from_str("submodel", &budget).unwrap();
+    let context = AuxContext { limits: OwnerLimits::production().transport, budget: &budget, user_name: &user, character_name: None, hypa_v3: false };
+    run(&mut plan, &request, context, &Cancellation::new()).await.unwrap()
+}
+
+#[tokio::test]
+async fn script_aux_collects_provider_streams_once() {
+    for family in ["custom", "anthropic", "gemini", "ollama"] {
+        let parts = ["Synthetic ", "답변"].into_iter().enumerate().map(|(index, content)| {
+            let frame = match family {
+                "anthropic" => json!({"type":"content_block_delta","delta":{"type":"text_delta","text":content}}),
+                "gemini" => json!({"candidates":[{"content":{"parts":[{"text":content}]}}]}),
+                "ollama" => return format!("{}\n", json!({"message":{"content":content},"done":index == 1})).into_bytes(),
+                _ => json!({"choices":[{"index":0,"delta":{"content":content}}]}),
+            };
+            format!("data: {frame}\n\n").into_bytes()
+        }).collect();
+        let mime = if family == "ollama" { "application/x-ndjson" } else { "text/event-stream" };
+        let server = serve(|_, _| vec![respond("200 OK", &[("Content-Type", mime)], parts, End::Finish)]).await;
+        let result = script_request(family, &server.origin).await;
+        let requests = server.requests();
+        assert_eq!(requests.len(), 1, "{family}: a stream bypasses buffered character bans");
+        let sent = &requests[0];
+        let body: Json = serde_json::from_slice(&sent.body).unwrap();
+        if family == "gemini" { assert!(sent.path.contains(":streamGenerateContent")); }
+        else { assert_eq!(body["stream"], true, "{family}"); }
+        if family == "custom" {
+            assert_eq!(sent.header("authorization"), Some("Bearer"));
+            assert_eq!(body["model"], "synthetic-script");
+        }
+        let HostReply::Llm(Ok(output)) = result else { panic!("{family}: {result:?}") };
+        assert_eq!(output.shape, risunest_ir::provider::OutputShape::Streamed, "{family}");
+        assert_eq!(output.texts.iter().map(text).collect::<Vec<_>>(), ["Synthetic 답변"], "{family}");
+    }
+}
+
+#[tokio::test]
+async fn script_aux_never_replays_a_broken_stream() {
+    let partial = json!({"choices":[{"index":0,"delta":{"content":"Partial"}}]});
+    let server = serve(|_, _| vec![respond("200 OK", &[("Content-Type", "text/event-stream")],
+        vec![format!("data: {partial}\n\n").into_bytes()], End::Reset)]).await;
+    let result = script_request("openai", &server.origin).await;
+    assert_eq!(server.requests().len(), 1, "a failed stream read must not retry or advance to Ollama");
+    assert!(matches!(result, HostReply::Failed { .. }), "{result:?}");
+}
+
 #[tokio::test]
 async fn memory_summary_plan_serves_only_its_own_mode() {
     let fixture = fixture("openai");

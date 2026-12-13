@@ -301,9 +301,7 @@ impl Profile {
                 let id = snapshot.preset["aiModel"].as_str().ok_or_else(|| unsupported("model"))?;
                 let config = openai_config(id, &source, &snapshot.root, &budget)?
                     .with_tool_records(ToolRecords::capture(&snapshot.history.conversation)).with_continue(snapshot.mode.is_continue());
-                let other_direct_chat = matches!(id, "openrouter" | "nanogpt") || catalog::is_direct_deepseek(id)
-                    || catalog::is_direct_deepinfra(id);
-                let idle_timeout = if other_direct_chat { None } else { local_stream_timeout(&source) };
+                let idle_timeout = openai_stream_timeout(id, &source);
                 CompatibleProvider::OpenAiCompatible(Box::new(config.with_streaming(streaming, idle_timeout)))
             },
             Self::Anthropic => {
@@ -995,7 +993,8 @@ fn chat_template_models_send_one_buffered_ordinary_request() {
     }
 }
 
-fn local_stream_timeout(source: &ProviderSource<'_>) -> Option<Duration> {
+pub(super) fn openai_stream_timeout(id: &str, source: &ProviderSource<'_>) -> Option<Duration> {
+    if matches!(id, "openrouter" | "nanogpt") || catalog::is_direct_deepseek(id) || catalog::is_direct_deepinfra(id) { return None; }
     if !source.get("localNetworkMode").is_some_and(Ir::truthy) { return None; }
     let timeout = match source.get("localNetworkTimeoutSec") {
         Some(Ir::Number(seconds)) if seconds.is_finite() && *seconds > 0.0 => *seconds,

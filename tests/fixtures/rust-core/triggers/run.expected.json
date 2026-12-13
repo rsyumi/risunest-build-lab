@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "generator": "benchmarks/rust-core-oracles/triggers.oracle.test.ts",
-  "fixtureSha256": "49a25a41deecc40409b26d95a1059a7e2f4dade8917fc72d0e3481d6b4fa544a",
+  "fixtureSha256": "08451af094d0395a92eadf1df1c302e6d81557f1f5ec0bcb42b4a46fd0676cdd",
   "tsSourceSha256": {
     "src/ts/process/triggers.ts": "83429733997250ec05722b0cecc8e6b1fe54924608e237071185a95bf1b862db",
     "src/ts/process/scriptConversationAccess.ts": "97e3056490e53cf7a2e8245ec775054c8bf12c5e322ec82ce26e37c4921cdbfa",
@@ -12,7 +12,7 @@
     "src/ts/process/regexExecutor.ts": "15c93b976968998007c42ff20438f5f7326b23d9e160de2d1b96659a9c394374",
     "src/ts/process/modules.ts": "2bda9385874148b88eae3baeaf143d7197dd98eda90f384ae3588c8ec584bcbc",
     "src/ts/util.ts": "39d3332ba89d4049258c7ab598981f95bf515bc99eb6c922b971f2fca2ad6872",
-    "src/ts/tokenizer.ts": "9e4abd538edf4fca9e94e70870325d89d1092300cb0b39e354c17829e662f550",
+    "src/ts/tokenizer.ts": "d291d908b2733586f54c0b8629dae8619b7d2690a27d2effc4c0e05b3c175b13",
     "src/ts/storage/database.svelte.ts": "87aa782b096bc613499728516c3d6e8226e6a1f14497fd627bf10bcaa1b94f1b",
     "src/ts/storage/effectiveIdentityState.ts": "342cd2036608a533e4d00eed778ce0af390c9857af5f1a6e7dcb46efbc5606c0"
   },
@@ -22233,6 +22233,231 @@
       }
     },
     {
+      "id": "llm-stream-replaces-draft-then-submodel-chatml",
+      "result": {
+        "returned": "result",
+        "systemPrompt": {
+          "start": "",
+          "historyend": "",
+          "promptend": ""
+        },
+        "tokens": 0,
+        "stopSending": false,
+        "sendAIprompt": false,
+        "writes": [
+          [
+            "llm",
+            "final\nline"
+          ],
+          [
+            "edited",
+            "revised"
+          ]
+        ],
+        "messages": [
+          [
+            "user",
+            "hello world",
+            "m0"
+          ],
+          [
+            "char",
+            "Hi! How are you?",
+            "m1"
+          ],
+          [
+            "user",
+            "I am Fine, thanks",
+            "m2"
+          ],
+          [
+            "char",
+            "Great to hear",
+            "m3"
+          ]
+        ],
+        "note": "base note",
+        "scriptstate": [
+          [
+            "$hp",
+            "10"
+          ],
+          [
+            "$name",
+            "Bob"
+          ],
+          [
+            "$arr",
+            "[\"a\",\"b\",\"c\"]"
+          ],
+          [
+            "$dict",
+            "{\"k\":\"v\",\"2\":\"two\"}"
+          ],
+          [
+            "$flag",
+            "true"
+          ],
+          [
+            "$num",
+            "1.0"
+          ],
+          [
+            "$llm",
+            "final\nline"
+          ],
+          [
+            "$edited",
+            "revised"
+          ]
+        ],
+        "triggerId": null,
+        "random": 0,
+        "tokenizer": [],
+        "console": [],
+        "hosts": [
+          [
+            "llm",
+            "model",
+            [
+              {
+                "role": "user",
+                "content": "draft"
+              }
+            ],
+            {
+              "bias": {},
+              "useStreaming": true,
+              "noMultiGen": true
+            }
+          ],
+          [
+            "llm",
+            "submodel",
+            [
+              {
+                "role": "system",
+                "content": "Revise",
+                "thoughts": []
+              },
+              {
+                "role": "user",
+                "content": "final\nline",
+                "thoughts": []
+              }
+            ],
+            {
+              "bias": {},
+              "useStreaming": false,
+              "noMultiGen": true
+            }
+          ]
+        ]
+      }
+    },
+    {
+      "id": "llm-empty-stream-overwrites-previous-answer",
+      "result": {
+        "returned": "result",
+        "systemPrompt": {
+          "start": "",
+          "historyend": "",
+          "promptend": ""
+        },
+        "tokens": 0,
+        "stopSending": false,
+        "sendAIprompt": false,
+        "writes": [
+          [
+            "llm",
+            ""
+          ],
+          [
+            "seen",
+            "[]"
+          ]
+        ],
+        "messages": [
+          [
+            "user",
+            "hello world",
+            "m0"
+          ],
+          [
+            "char",
+            "Hi! How are you?",
+            "m1"
+          ],
+          [
+            "user",
+            "I am Fine, thanks",
+            "m2"
+          ],
+          [
+            "char",
+            "Great to hear",
+            "m3"
+          ]
+        ],
+        "note": "base note",
+        "scriptstate": [
+          [
+            "$hp",
+            "10"
+          ],
+          [
+            "$name",
+            "Bob"
+          ],
+          [
+            "$arr",
+            "[\"a\",\"b\",\"c\"]"
+          ],
+          [
+            "$dict",
+            "{\"k\":\"v\",\"2\":\"two\"}"
+          ],
+          [
+            "$flag",
+            "true"
+          ],
+          [
+            "$num",
+            "1.0"
+          ],
+          [
+            "$llm",
+            ""
+          ],
+          [
+            "$seen",
+            "[]"
+          ]
+        ],
+        "triggerId": null,
+        "random": 0,
+        "tokenizer": [],
+        "console": [],
+        "hosts": [
+          [
+            "llm",
+            "submodel",
+            [
+              {
+                "role": "user",
+                "content": "q"
+              }
+            ],
+            {
+              "bias": {},
+              "useStreaming": true,
+              "noMultiGen": true
+            }
+          ]
+        ]
+      }
+    },
+    {
       "id": "llm-submodel-streaming",
       "result": {
         "returned": "result",
@@ -24083,6 +24308,146 @@
           "name": "TypeError",
           "message": "value.split is not a function"
         }
+      }
+    },
+    {
+      "id": "v1-llm-failure-then-submodel-failure-and-recovery",
+      "result": {
+        "returned": "result",
+        "systemPrompt": {
+          "start": "",
+          "historyend": "",
+          "promptend": ""
+        },
+        "tokens": 0,
+        "stopSending": false,
+        "sendAIprompt": false,
+        "writes": [
+          [
+            "legacy",
+            "Error: unavailable"
+          ],
+          [
+            "llm",
+            "null"
+          ],
+          [
+            "recovered",
+            "back"
+          ]
+        ],
+        "messages": [
+          [
+            "user",
+            "hello world",
+            "m0"
+          ],
+          [
+            "char",
+            "Hi! How are you?",
+            "m1"
+          ],
+          [
+            "user",
+            "I am Fine, thanks",
+            "m2"
+          ],
+          [
+            "char",
+            "Great to hear",
+            "m3"
+          ]
+        ],
+        "note": "base note",
+        "scriptstate": [
+          [
+            "$hp",
+            "10"
+          ],
+          [
+            "$name",
+            "Bob"
+          ],
+          [
+            "$arr",
+            "[\"a\",\"b\",\"c\"]"
+          ],
+          [
+            "$dict",
+            "{\"k\":\"v\",\"2\":\"two\"}"
+          ],
+          [
+            "$flag",
+            "true"
+          ],
+          [
+            "$num",
+            "1.0"
+          ],
+          [
+            "$legacy",
+            "Error: unavailable"
+          ],
+          [
+            "$llm",
+            "null"
+          ],
+          [
+            "$recovered",
+            "back"
+          ]
+        ],
+        "triggerId": null,
+        "random": 0,
+        "tokenizer": [],
+        "console": [],
+        "hosts": [
+          [
+            "llm",
+            "model",
+            [
+              {
+                "role": "user",
+                "content": "first"
+              }
+            ],
+            {
+              "bias": {},
+              "useStreaming": false,
+              "noMultiGen": true
+            }
+          ],
+          [
+            "llm",
+            "submodel",
+            [
+              {
+                "role": "user",
+                "content": "Error: unavailable"
+              }
+            ],
+            {
+              "bias": {},
+              "useStreaming": true,
+              "noMultiGen": true
+            }
+          ],
+          [
+            "llm",
+            "model",
+            [
+              {
+                "role": "user",
+                "content": "retry [null]"
+              }
+            ],
+            {
+              "bias": {},
+              "useStreaming": false,
+              "noMultiGen": true
+            }
+          ]
+        ]
       }
     },
     {

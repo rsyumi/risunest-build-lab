@@ -1618,7 +1618,7 @@ fn every_reserved_send_prepares() {
     // decline only a run reaches fails its send: the listed run failures, and the two local-time cases, whose recorded
     // time zone capture has ended; at least as many inputs as the cases the route admits, plus two, reserve.
     let admitted = fixture["cases"].as_array().unwrap().iter().filter(|case| route_decline(case).is_none()).count();
-    assert_eq!((refused, stopped, failed, run_declined), (6, 3, run_failures().len() + machine_failures().len(),
+    assert_eq!((refused, stopped, failed, run_declined), (5, 3, run_failures().len() + machine_failures().len(),
         [("cbs.local-time".to_owned(), 2)].into()));
     assert!(reserved >= admitted + 2, "{reserved}");
 }
@@ -1920,7 +1920,7 @@ fn every_ollama_case_prepares_what_the_recorded_send_sent() {
             "maxContext": prepared.max_context}), expected_turn, "{}", case["id"]);
         assert_eq!(json!(prepared.last_memory), result["lastMemory"], "{}", case["id"]);
     }
-    assert_eq!(refused, 6);
+    assert_eq!(refused, 5);
 }
 
 // The `multimodal-*` rows of the Send oracle (`benchmarks/rust-core-oracles/prompt.oracle.test.ts`): a start trigger's Lua
@@ -2115,7 +2115,7 @@ fn start_trigger_rows_run_natively_or_decline_the_reservation() {
             }
         }
     }
-    assert_eq!((native, declined), (43, 6));
+    assert_eq!((native, declined), (44, 5));
 }
 
 // The admission that reserves a send runs no Lua. The owned run serves the start trigger's Lua and keeps its writes, and
@@ -3169,7 +3169,7 @@ fn selected_unsupported_module_contributions_refuse_before_reservation_and_unsel
         (json!({"trigger":[{"type":"start","effect":[{"type":"v2StopTrigger"},{"type":"triggerlua","code":""}]}]}), "modules"),
         (json!({"trigger":[{"type":"output","effect":[{"type":"v2SetVar","var":"late","value":"bad","operator":"="}]}]}), "modules"),
         (json!({"lowLevelAccess":true,"trigger":[{"type":"start","effect":[
-            {"type":"v2SetVar","var":"early","value":"bad","operator":"="},{"type":"v2RunLLM","value":"hi","valueType":"value","outputVar":"llm"}]}]}), "triggers"),
+            {"type":"v2SetVar","var":"early","value":"bad","operator":"="},{"type":"v2RunLLM","value":"hi","valueType":"value","model":"unknown","outputVar":"llm"}]}]}), "model"),
         (json!({"trigger":[{"type":"start","effect":[{"type":"triggerlua","code":"listenEdit('editOutput', function(id, value) setChatRole(id, 0, 'user') return value end)"}]}]}),
             "lua-output"),
         (json!({"trigger":[{"type":"output","effect":[{"type":"triggerlua","code":"function onOutput(id) setFullChat(id, {}) end"}]}]}),

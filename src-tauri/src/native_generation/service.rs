@@ -633,6 +633,7 @@ fn finish_completion(store: &mut PersistentStore, session: PreparingSession, pay
     if let Some(error) = error.filter(|_| !stoppable_memory_failure || status.phase == Phase::Failed) {
         if status.phase.terminal() && !status.pending_commit { session.lifecycle.release(); }
         let error = match (&status.preparation_error, &error) {
+            (Some(stored), PreparationError::TriggerLlm(_)) if *stored == error.recorded() => error,
             (Some(PreparationError::MemoryFailed), PreparationError::Memory(_))
                 | (Some(PreparationError::PluginFailed(_)), PreparationError::Plugin { .. }) => error,
             (Some(PreparationError::Invalid(field)), PreparationError::Inlay(_)) if field == "inlay-read" => error,

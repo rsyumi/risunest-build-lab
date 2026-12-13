@@ -598,6 +598,7 @@ fn admit_stored(snapshot: &PreparationSnapshot, db: &Value, scripts: &[&Value], 
         super::triggers::reaches_counts(&trigger, budget)?;
         risunest_prompt::machine::admit_records(input, modules, budget)?;
         let page_calls = super::triggers::admit_start(&trigger, page_calls(snapshot), budget)?;
+        super::triggers::admit_llm(&trigger, snapshot, db, budget)?;
         let records = super::triggers::record_writes(&trigger, budget)?;
         let search = super::trigger_similarity::admit(snapshot, db, &trigger, budget)?;
         risunest_prompt::machine::admit_template(input, budget)?;
@@ -641,7 +642,9 @@ struct MachineTrace {
     failure: TokenizerFailure,
     lua_init_failed: bool,
     inlay_failed: bool,
-    inlay_stop: Option<PreparationError>,
+    /// The reason for resuming with Cancelled so the machine returns its pending effects.
+    host_stop: Option<PreparationError>,
+    trigger_llm_failure: Option<&'static str>,
     memory_cut: super::rng::DependencyCut,
     /// Why the plugin call this core yielded last failed, and whether its message is shown.
     plugin_failure: Option<(&'static str, bool)>,
@@ -666,9 +669,10 @@ impl MachineTrace {
     // An init error of trigger Lua: TS throws out of `runTrigger`, and the send fails with what it stored.
     fn error(&self, error: StageError) -> PreparationError {
         if let Some(error) = self.plugin_error(&error) { return error; }
-        if let (StageError::Cancelled, Some(reason)) = (&error, &self.inlay_stop) { return reason.clone(); }
+        if let (StageError::Cancelled, Some(reason)) = (&error, &self.host_stop) { return reason.clone(); }
         if let StageError::Host(message) = &error {
             if self.inlay_failed { return PreparationError::Inlay(String::from_utf16_lossy(message)); }
+            if let Some(reason) = self.trigger_llm_failure { return PreparationError::TriggerLlm(reason.into()); }
         }
         match error {
             StageError::Host(_) if self.lua_init_failed => PreparationError::Invalid("trigger-error".into()),
@@ -715,6 +719,22 @@ impl MachineCore {
     pub(super) fn waiting_on_trigger_search(&self) -> bool { self.trace.memory_cut.pending(Dependency::TriggerSearch) }
     pub(super) fn waiting_on_count(&self) -> bool { self.trace.count_http.load(Ordering::Acquire) }
 
+    const TRIGGER_LLM_FAILED: &'static str = "Trigger model request failed";
+    pub(super) fn trigger_llm_limit(&mut self) {
+        self.trace.host_stop = Some(PreparationError::TriggerLlm(Self::TRIGGER_LLM_FAILED.into()));
+    }
+    /// A throw ends the trigger. Only local diagnostics are safe to display, as a provider may echo the request.
+    pub(super) fn served_trigger_llm(&mut self, reply: &HostReply) {
+        let HostReply::Failed { message } = reply else { return; };
+        self.trace.trigger_llm_failure = Some(match message.as_unicode() {
+            Some("Failed to fetch") => "Failed to fetch",
+            Some("Invalid URL") => "Invalid URL",
+            Some("Request URL includes credentials") => "Request URL includes credentials",
+            Some("Response decoding failed") => "Response decoding failed",
+            Some(text) if text.starts_with("No seperate parameters found for model ") => "Please set parameters for this model",
+            _ => Self::TRIGGER_LLM_FAILED,
+        });
+    }
     /// Records that the owned run's Lua thread answered the request this core yielded last.
     pub(super) fn served_lua(&mut self, reply: &HostReply) {
         if matches!(reply, HostReply::Failed { .. }) { self.trace.lua_init_failed = true; }
@@ -724,10 +744,10 @@ impl MachineCore {
         self.trace.plugin_failure = Some((cause, shown));
     }
     pub(super) fn inlay_stopped(&mut self) {
-        self.trace.inlay_stop = Some(PreparationError::Invalid("inlay-stopped".into()));
+        self.trace.host_stop = Some(PreparationError::Invalid("inlay-stopped".into()));
     }
     pub(super) fn inlay_limit(&mut self, label: Cow<'static, str>) {
-        self.trace.inlay_stop = Some(PreparationError::Invalid(format!("limit:{label}")));
+        self.trace.host_stop = Some(PreparationError::Invalid(format!("limit:{label}")));
     }
     pub(super) fn start(mut self, budget: &Budget) -> CoreYield {
         let step = self.machine.start(budget);
@@ -762,8 +782,10 @@ impl RawMachineCompletion {
             }
         }
         match &self.outcome {
-            Err(StageError::Cancelled) if self.trace.inlay_stop.is_some() => self.trace.inlay_stop.clone(),
+            Err(StageError::Cancelled) if self.trace.host_stop.is_some() => self.trace.host_stop.clone(),
             Err(StageError::Host(message)) if self.trace.inlay_failed => Some(PreparationError::Inlay(String::from_utf16_lossy(message))),
+            Err(StageError::Host(_)) if self.trace.trigger_llm_failure.is_some() =>
+                Some(PreparationError::TriggerLlm(self.trace.trigger_llm_failure.unwrap().into())),
             Err(StageError::Host(_)) if self.trace.lua_init_failed => Some(PreparationError::Invalid("trigger-error".into())),
             Err(error) => Some(match error {
                 StageError::Unsupported(name) => PreparationError::Unsupported(name.to_string()),

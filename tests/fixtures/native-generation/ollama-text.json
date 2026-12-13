@@ -2297,7 +2297,6 @@
     },
     {
       "id": "trigger-decline-run-llm",
-      "decline": "triggers",
       "observeTriggers": true,
       "character": {
         "lowLevelAccess": true,

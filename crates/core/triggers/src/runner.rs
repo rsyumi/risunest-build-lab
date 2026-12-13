@@ -555,6 +555,17 @@ pub fn admit(input: &TriggerInput, request: &TriggerRequest, dependencies: Depen
     admission(input, request, dependencies, false, budget).map(|_| ())
 }
 
+/// The model calls in the reachable program, including nested triggers. The owner screens each requested
+/// mode and streaming setting before the first effect.
+pub fn visit_llm_requests(input: &TriggerInput, request: &TriggerRequest, budget: &Budget,
+    mut visit: impl FnMut(&Text, bool) -> Result<(), StageError>) -> Result<(), StageError> {
+    let Some(compiled) = compile(input, request, budget)? else { return Ok(()) };
+    for effect in compiled.program.triggers.iter().filter_map(|trigger| trigger.body.as_ref()).flat_map(|body| &body.effects) {
+        if let Op::RunLlm { model, streaming, .. } = &effect.op { visit(model, *streaming)?; }
+    }
+    Ok(())
+}
+
 /// Screens the output program before the buffered Send owner issues any request.
 pub fn admit_buffered_output(input: &TriggerInput, request: &TriggerRequest, patterns: &mut impl PatternEngine, lua: bool, budget: &Budget)
     -> Result<(), StageError> {

@@ -29,12 +29,12 @@ pub(super) fn http_limits(transport: TransportLimits) -> http::Limits {
     }
 }
 
-pub(super) struct MemoryConfig {
+pub(super) struct AuxConfig {
     user_name: Text, plan: AuxPlan,
     _charge: Charge,
 }
 
-impl MemoryConfig {
+impl AuxConfig {
     pub(super) fn new(user_name: &Text, plan: AuxPlan, budget: &Budget) -> Result<Self, StageError> {
         let bytes = size_of::<Self>().checked_add(plan.retained_bytes()).ok_or(StageError::Limit(Cow::Borrowed("memory-config")))?;
         let charge = budget.reserve_owned(bytes)?;
@@ -167,7 +167,7 @@ pub(super) async fn settle_step(handle: JoinHandle<StepOutput>, operation: &Oper
 
 pub(super) struct Resources {
     executor: Option<Executor>,
-    memory: Option<MemoryConfig>,
+    memory: Option<AuxConfig>,
     cache: Option<NativeCache>,
     host: Option<OwnerHost>,
     transport: TransportLimits,
@@ -183,7 +183,7 @@ pub(super) struct Resources {
 }
 
 impl Resources {
-    pub(super) fn new(operation: Operation, limits: http::Limits, transport: TransportLimits, memory: Option<MemoryConfig>,
+    pub(super) fn new(operation: Operation, limits: http::Limits, transport: TransportLimits, memory: Option<AuxConfig>,
         stop: Option<Cancellation>) -> Result<Self, Failure> {
         let charge = Self::reserve(&operation)?;
         let executor = Executor::new(operation.clone(), limits)?;
@@ -226,8 +226,19 @@ impl Resources {
         let plan = effective_settings(snapshot).ok().and_then(|db| aux_request::resolve("memory", Overrides { no_multi_gen: true, ..Default::default() },
             snapshot, &db, snapshot.host.as_ref(), host.user_agent()).ok()).ok_or_else(|| StageError::Invalid("memory-config".into()))?;
         let budget = self.operation.budget();
-        self.memory = Some(MemoryConfig::new(&Text::from_str(&names.user_name, budget)?, plan, budget)?);
+        self.memory = Some(AuxConfig::new(&Text::from_str(&names.user_name, budget)?, plan, budget)?);
         Ok(())
+    }
+    // Each effect has its own mode and streaming setting. Keep this plan out of the memory summary slot.
+    fn trigger_config(&self, snapshot: &PreparationSnapshot, names: &Names, request: &risunest_ir::stage::SubRequest)
+        -> Result<AuxConfig, StageError> {
+        let invalid = || StageError::Invalid("trigger-llm-config".into());
+        let budget = self.operation.budget();
+        let Some(Value::Bool(streaming)) = request.options.get(b"useStreaming", budget)? else { return Err(invalid()); };
+        let host = self.host.as_ref().ok_or_else(invalid)?;
+        let db = effective_settings(snapshot).map_err(|_| invalid())?;
+        let plan = super::triggers::llm_plan(snapshot, &db, &request.mode, *streaming, host.user_agent()).map_err(|_| invalid())?;
+        AuxConfig::new(&Text::from_str(&names.user_name, budget)?, plan, budget)
     }
     fn reserve(operation: &Operation) -> Result<Charge, Failure> {
         let bytes = size_of::<Self>().checked_add(size_of::<Work>().max(size_of::<CompletionValue>()))
@@ -300,7 +311,7 @@ impl Completion {
     }
 }
 
-async fn memory_call(request: &risunest_ir::stage::SubRequest, config: &mut MemoryConfig, transport: TransportLimits,
+async fn aux_call(request: &risunest_ir::stage::SubRequest, config: &mut AuxConfig, transport: TransportLimits,
     operation: &Operation, stop: Option<&Cancellation>, hypa_v3: bool) -> Result<HostReply, OwnerError> {
     let controls = http::arc_bytes::<AtomicBool>()?.checked_add(http::arc_bytes::<AtomicU8>()?)
         .and_then(|bytes| bytes.checked_add(http::arc_bytes::<tokio::sync::Notify>().ok()?))
@@ -560,10 +571,29 @@ async fn drive(mut work: Work, mut resources: Resources) -> Completion {
                         }
                         let hypa_v3 = core.waiting_on_hypa_v3_summary();
                         let stop = resources.stop.as_ref().filter(|_| hypa_v3 || resources.host.is_none());
-                        let reply = memory_call(&request, resources.memory.as_mut().unwrap(), resources.transport,
+                        let reply = aux_call(&request, resources.memory.as_mut().unwrap(), resources.transport,
                             &resources.operation, stop, hypa_v3).await;
                         match reply {
                             Ok(reply) => work = Work::Resume { core, reply },
+                            Err(error) => return Completion::failed(error, FailureState::Core(core), resources),
+                        }
+                    }
+                    HostRequest::Llm(request) if resources.host.is_some() && context.is_some() && !core.waiting_on_summary() => {
+                        let (snapshot, names) = context.as_ref().unwrap();
+                        // Start triggers pass no abort signal. A user Stop keeps their writes, a hard stop cancels the call.
+                        let result = match resources.trigger_config(snapshot, names, &request) {
+                            Ok(mut config) => aux_call(&request, &mut config, resources.transport, &resources.operation, None, false).await,
+                            Err(error) => Err(error.into()),
+                        };
+                        match result {
+                            Ok(reply) => {
+                                core.served_trigger_llm(&reply);
+                                work = Work::Resume { core, reply };
+                            }
+                            Err(OwnerError::Stage(StageError::Limit(_))) => {
+                                core.trigger_llm_limit();
+                                work = Work::Resume { core, reply: HostReply::Cancelled };
+                            }
                             Err(error) => return Completion::failed(error, FailureState::Core(core), resources),
                         }
                     }

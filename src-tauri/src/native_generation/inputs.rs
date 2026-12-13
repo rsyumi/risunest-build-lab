@@ -96,6 +96,8 @@ pub(crate) enum PreparationError {
     Invalid(String),
     Tokenizer(String),
     #[serde(skip)]
+    TriggerLlm(String),
+    #[serde(skip)]
     Memory(String),
     #[serde(rename = "memory")]
     MemoryFailed,
@@ -112,9 +114,12 @@ pub(crate) enum PreparationError {
 }
 
 impl PreparationError {
-    /// The form the generation record stores; a plugin's message never reaches it.
+    pub(super) const TRIGGER_LLM: &'static str = "trigger-llm";
+
+    /// The form the generation record stores, without live diagnostic messages.
     pub(crate) fn recorded(&self) -> Self {
         match self {
+            Self::TriggerLlm(_) => Self::Invalid(Self::TRIGGER_LLM.into()),
             Self::Plugin { cause, .. } => Self::PluginFailed(cause.clone()),
             Self::Inlay(_) => Self::Invalid("inlay-read".into()),
             error => error.clone(),

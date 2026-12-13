@@ -6,7 +6,7 @@ use super::{
     memory,
     mistral_transport::MistralConfig,
     ollama_decode::Cancellation,
-    ollama_transport::{CapturedOllamaConfig, ConsumerStop, Failure, OfferResult, OutputSink, Settlement, Snapshot, Think,
+    ollama_transport::{self, CapturedOllamaConfig, ConsumerStop, Delivery, Failure, OfferResult, OutputSink, Settlement, Snapshot, Think,
         TransportContext, TransportLimits},
     openai_transport,
     operation::StoredHistory,
@@ -126,6 +126,12 @@ pub(super) struct Overrides {
     pub(super) has_schema: bool,
 }
 
+impl Overrides {
+    fn streaming(&self, db: &Value) -> bool {
+        self.force_streaming || (self.use_streaming && truth(&db["useStreaming"]))
+    }
+}
+
 /// One sub-request's model and provider settings, read from the reserved records.
 pub(super) struct AuxPlan {
     mode: &'static str,
@@ -148,7 +154,7 @@ enum Attempt {
     Thrown(Vec<u16>),
 }
 
-struct OllamaTarget { host: String, model: String, think: Option<Think>, user_agent: String }
+struct OllamaTarget { host: String, model: String, streaming: bool, think: Option<Think>, user_agent: String }
 
 impl AuxPlan {
     /// The heap the plan holds outside any budget.
@@ -176,7 +182,7 @@ impl AuxPlan {
 
     #[cfg(test)]
     pub(super) fn ollama(host: &str, model: &str, user_agent: &str) -> Self {
-        let attempt = Attempt::Ollama(OllamaTarget { host: host.into(), model: model.into(), think: None, user_agent: user_agent.into() });
+        let attempt = Attempt::Ollama(OllamaTarget { host: host.into(), model: model.into(), streaming: false, think: None, user_agent: user_agent.into() });
         Self { mode: "memory", direct: false, http_error_prefix: DEFAULT_HTTP_ERROR_PREFIX.into(), targets: vec![Target { explicit: None, attempt }],
             blank_fallback: false, banned: Vec::new() }
     }
@@ -220,7 +226,13 @@ fn budget_refusal<E>(_: E) -> PreparationError { unsupported("requestBudget") }
 /// would. `db` is the effective settings of the reserved records.
 pub(super) fn resolve(mode: &'static str, overrides: Overrides, snapshot: &PreparationSnapshot, db: &Value,
     host: Option<&HostCapture>, user_agent: &str) -> Result<AuxPlan, PreparationError> {
-    if overrides.force_streaming || (overrides.use_streaming && truth(&db["useStreaming"])) { return Err(unsupported("useStreaming")); }
+    if overrides.streaming(db) { return Err(unsupported("useStreaming")); }
+    resolve_script(mode, overrides, snapshot, db, host, user_agent)
+}
+
+/// Script callers can also consume a stream, collected into one final text.
+pub(super) fn resolve_script(mode: &'static str, overrides: Overrides, snapshot: &PreparationSnapshot, db: &Value,
+    host: Option<&HostCapture>, user_agent: &str) -> Result<AuxPlan, PreparationError> {
     if overrides.has_schema { return Err(unsupported("jsonSchema")); }
     if overrides.has_tools { return Err(unsupported("tools")); }
     if host.is_some_and(|host| host.has_before_request() || host.has_after_request(false)) { return Err(hooks_refusal(mode)); }
@@ -265,8 +277,8 @@ fn resolve_attempt(mode: &'static str, id: &str, overrides: &Overrides, snapshot
                 return Err(unsupported("additionalParams"));
             }
             let config = memory::ollama_config(db, user_agent).map_err(|_| model_refusal(mode))?;
-            Ok(Attempt::Ollama(OllamaTarget { host: config.host.into(), model: config.model.into(), think: config.think,
-                user_agent: user_agent.into() }))
+            Ok(Attempt::Ollama(OllamaTarget { host: config.host.into(), model: config.model.into(), streaming: overrides.streaming(db),
+                think: config.think, user_agent: user_agent.into() }))
         }
         // The sub-request transport has no Ollama Cloud request.
         Profile::OllamaCloud => return Err(model_refusal(mode)),
@@ -277,7 +289,7 @@ fn resolve_attempt(mode: &'static str, id: &str, overrides: &Overrides, snapshot
         Profile::NovelAi | Profile::NovelList | Profile::LegacyInstruct | Profile::Echo | Profile::Cohere | Profile::Plugin => return Err(model_refusal(mode)),
         profile => {
             screen(profile, id, snapshot, db, host)?;
-            compatible(profile, id, mode, overrides, snapshot)
+            compatible(profile, id, mode, overrides, snapshot, overrides.streaming(db))
         }
     }
 }
@@ -320,7 +332,7 @@ impl Source for TargetSource<'_> {
     fn default(&self, name: &str) -> Option<&Ir> { self.settings.default(name) }
 }
 
-fn compatible(profile: Profile, id: &str, mode: &'static str, overrides: &Overrides, snapshot: &PreparationSnapshot)
+fn compatible(profile: Profile, id: &str, mode: &'static str, overrides: &Overrides, snapshot: &PreparationSnapshot, streaming: bool)
     -> Result<Attempt, PreparationError> {
     let provider_fields;
     let fields = match profile {
@@ -330,6 +342,10 @@ fn compatible(profile: Profile, id: &str, mode: &'static str, overrides: &Overri
         }
         Profile::Gemini => gemini::FIELDS,
         Profile::Mistral => mistral::FIELDS,
+        Profile::OpenAiCompatible if streaming => {
+            provider_fields = [openai::FIELDS, &["localNetworkMode", "localNetworkTimeoutSec"]].concat();
+            &provider_fields
+        }
         _ => openai::FIELDS,
     };
     let budget = Budget::new(PREPARATION_LIMITS, Arc::new(AtomicBool::new(false))).map_err(budget_refusal)?;
@@ -358,12 +374,12 @@ fn compatible(profile: Profile, id: &str, mode: &'static str, overrides: &Overri
             Profile::Anthropic => {
                 // requestClaude registers Messages requests for retrieval caching in every mode, except on Bedrock.
                 let config = profile::anthropic_config_in_mode(&target, mode, &budget)?
-                    .with_retrieval_caching(truth(&snapshot.root["claudeRetrivalCaching"])).with_tool_records(records());
+                    .with_streaming(streaming).with_retrieval_caching(truth(&snapshot.root["claudeRetrivalCaching"])).with_tool_records(records());
                 anthropic_transport::build(messages, &config, &budget)?;
                 CompatibleProvider::Anthropic(Box::new(config))
             }
             Profile::Gemini => {
-                let config = GeminiConfig::new(gemini::project(&target, &budget)?, false).with_mode(mode).with_tool_records(records());
+                let config = GeminiConfig::new(gemini::project(&target, &budget)?, streaming).with_mode(mode).with_tool_records(records());
                 config.build(messages, &budget)?;
                 CompatibleProvider::Gemini(Box::new(config))
             }
@@ -378,7 +394,7 @@ fn compatible(profile: Profile, id: &str, mode: &'static str, overrides: &Overri
                 let bias = overrides.bias.iter().map(|(id, value)| Ok((Text::from_str(id, &budget)?, value.unwrap_or(f64::NAN))))
                     .collect::<Result<Vec<_>, Error>>()?;
                 let config = profile::openai_config_in_mode(id, &target, &snapshot.root, mode, overrides.no_multi_gen, &budget)?
-                    .with_bias(bias).with_tool_records(records());
+                    .with_streaming(streaming, profile::openai_stream_timeout(id, &source)).with_bias(bias).with_tool_records(records());
                 openai_transport::build(messages, &config, &budget)?;
                 CompatibleProvider::OpenAiCompatible(Box::new(config))
             }
@@ -430,10 +446,14 @@ async fn run_targets(plan: &mut AuxPlan, request: &SubRequest, context: AuxConte
                 Attempt::Ollama(target) => {
                     let config = MemoryRequestConfig {
                         user_name: context.user_name.copy(budget)?, character_name: context.character_name, direct: plan.direct,
-                        ollama: CapturedOllamaConfig { host: &target.host, model: &target.model, streaming: false,
+                        ollama: CapturedOllamaConfig { host: &target.host, model: &target.model, streaming: target.streaming,
                             think: target.think, browser_user_agent: &target.user_agent },
                     };
-                    sub_request::execute(request, &config, context.limits, budget, cancel, context.hypa_v3).await?
+                    if target.streaming {
+                        Box::pin(stream_ollama(request, &config, &context, cancel)).await?
+                    } else {
+                        sub_request::execute(request, &config, context.limits, budget, cancel, context.hypa_v3).await?
+                    }
                 }
                 Attempt::Thrown(_) if cancel.is_cancelled() => aborted(budget)?,
                 Attempt::Thrown(message) => HostReply::Failed { message: Text::from_units(message, budget)? },
@@ -442,7 +462,8 @@ async fn run_targets(plan: &mut AuxPlan, request: &SubRequest, context: AuxConte
             };
             let mut model = None;
             let advance = match &reply {
-                HostReply::Llm(Ok(output)) => {
+                // requestChatData only checks a buffered success for banned characters or a blank fallback.
+                HostReply::Llm(Ok(output)) if output.shape == OutputShape::Text => {
                     let text = output.texts.first().ok_or_else(|| invalid("aux-output"))?;
                     if !plan.banned.is_empty() {
                         let value = text.units().collect::<Vec<_>>();
@@ -486,13 +507,39 @@ fn aborted(budget: &Budget) -> Result<HostReply, StageError> {
     Ok(sub_request::returned_cancelled(Text::from_str("Aborted", budget)?))
 }
 
-// The buffered request has no consumer of its own: the reply is the call's result.
+// The script sees the terminal snapshot only. Defer intermediate delivery until the provider finishes.
 struct Accept;
 
 #[async_trait]
 impl OutputSink for Accept {
+    fn stream_ready_at(&self) -> Option<tokio::time::Instant> { Some(tokio::time::Instant::now()) }
+    fn stream_ready(&self) -> Option<ollama_transport::StreamReady> { None }
     async fn credit(&mut self) -> Result<(), ConsumerStop> { Ok(()) }
     async fn offer(&mut self, _: Arc<Snapshot>) -> OfferResult { OfferResult::Accepted }
+}
+
+async fn stream_ollama(request: &SubRequest, config: &MemoryRequestConfig<'_>, context: &AuxContext<'_>, cancel: &Cancellation)
+    -> Result<HostReply, StageError> {
+    let budget = context.budget;
+    if cancel.is_cancelled() { return aborted(budget); }
+    let body = sub_request::body(request, config, true, budget)?;
+    let transport = TransportContext { budget: budget.clone(), cancel: cancel.clone(), interceptors: None };
+    let mut sink = Accept;
+    let mut delivery = Delivery::new(&transport, &mut sink);
+    let result = ollama_transport::streamed_sub_request(&body, &config.ollama, context.limits, &mut delivery).await;
+    match result {
+        Ok(()) => completed(delivery.settle(Ok(())).last_accepted, budget, cancel),
+        Err(error) => sub_request::failure(error, Text::from_str(THROWN_ABORT, budget)?, false, budget),
+    }
+}
+
+fn completed(reply: Option<Arc<Snapshot>>, budget: &Budget, cancel: &Cancellation) -> Result<HostReply, StageError> {
+    if cancel.is_cancelled() { return aborted(budget); }
+    let reply = reply.ok_or_else(|| invalid("aux-delivery"))?;
+    let Ir::Text(text) = &reply.value else { return Err(invalid("aux-output")); };
+    let shape = if reply.buffered { OutputShape::Text } else { OutputShape::Streamed };
+    Ok(HostReply::Llm(Ok(ProviderOutput { texts: vec![text.copy(budget)?], shape,
+        thoughts: Vec::new(), tool_calls: Vec::new(), usage: None, finish: None })))
 }
 
 async fn wait(cancel: &Cancellation, wait_ms: u32) -> Result<(), Failure> {
@@ -546,21 +593,15 @@ async fn send(provider: &mut CompatibleProvider, request: &SubRequest, context: 
     };
     let gemini = matches!(provider, CompatibleProvider::Gemini(_));
     match outcome.settlement {
-        Settlement::Normal => {
-            // requestChatData checks the signal again after the provider returns.
-            if cancel.is_cancelled() { return aborted(budget); }
-            let reply = outcome.last_accepted.ok_or_else(|| invalid("aux-delivery"))?;
-            let Ir::Text(text) = &reply.value else { return Err(invalid("aux-output")); };
-            Ok(HostReply::Llm(Ok(ProviderOutput { texts: vec![text.copy(budget)?], shape: OutputShape::Text,
-                thoughts: Vec::new(), tool_calls: Vec::new(), usage: None, finish: None })))
-        }
+        Settlement::Normal => completed(outcome.last_accepted, budget, cancel),
         // requestGoogle calls fetchNative, which rejects when the signal aborts the request.
         Settlement::Cancelled(_) if gemini => Ok(HostReply::Failed { message: Text::from_str(THROWN_ABORT, budget)? }),
         Settlement::Cancelled(_) => aborted(budget),
         Settlement::ConsumerCancelled => Err(invalid("aux-delivery")),
-        // Every requestGoogle failure it does not return as a result is thrown from fetchNative or the body read.
-        Settlement::Failed(failure) if gemini && !returned => match failed(failure, http_error_prefix, budget)? {
+        // A thrown fetch or stream read cannot advance to another fallback model.
+        Settlement::Failed(failure) if !returned => match failed(failure, http_error_prefix, budget)? {
             HostReply::Llm(Err(ProviderFailure { sdk_message: Some(message), .. })) => Ok(HostReply::Failed { message }),
+            HostReply::Unsupported(reason) => Ok(HostReply::Failed { message: Text::from_str(&reason, budget)? }),
             reply => Ok(reply),
         },
         Settlement::Failed(failure) => failed(failure, http_error_prefix, budget),
