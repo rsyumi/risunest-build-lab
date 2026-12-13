@@ -2968,7 +2968,7 @@ export const languageKorean = {
             title: '백업·복원',
             groupFiles: '백업 파일',
             filesHelp:
-                'RisuAI와 호환되는 백업 파일입니다. 다른 기기로 옮기거나 보관할 때 씁니다.',
+                '가져오기는 백업 파일을 복원합니다. 내보내기는 DB만 .risudat 파일로 저장합니다. 에셋과 채팅 첨부 파일을 포함하려면 계정 & 파일 → RisuNest 전체 백업 (.risunest)을 선택하세요.',
             importFile: '가져오기',
             exportFile: '내보내기',
             groupRestore: '복원',
@@ -3271,6 +3271,8 @@ export const languageKorean = {
             liveActivity: '실시간 현황',
             liveActivityHelp: '앱이 백그라운드에서 실행 중일 때 잠금 화면에 상태를 표시합니다.',
             openLiveActivitySettings: '실시간 현황 설정 열기',
+            completionAlertsOff: '완료 알림 꺼짐',
+            openDisplaySettings: '디스플레이 설정 열기',
         },
         boot: {
             title: 'RisuNest를 시작하지 못했습니다',
