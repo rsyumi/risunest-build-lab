@@ -514,7 +514,7 @@ final class IosNativePlugin: Plugin, UIDocumentPickerDelegate, ASWebAuthenticati
             }
             // Private, undocumented: animates back to the Home Screen as the Home gesture does.
             let suspend = NSSelectorFromString("suspend")
-            if application.responds(to: suspend) { application.perform(suspend) }
+            _ = suspend
             var schedule = AppLeaveSchedule(requestedAt: ProcessInfo.processInfo.systemUptime)
             // Runs on every poll and as soon as the app reaches the background, the save ends or the activities end.
             self.leaveCheck = {
