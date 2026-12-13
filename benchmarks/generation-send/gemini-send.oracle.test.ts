@@ -365,7 +365,7 @@ it('records the body interceptor and response metadata rounds of stock Gemini fr
 it('captures real Vertex Send with OAuth, reuse, expiry and failures on loopback', async () => {
     for (const method of ['log', 'debug', 'warn', 'error'] as const) vi.spyOn(console, method).mockImplementation(() => {})
     const gemma = await warmGemma()
-    const key = readFileSync('tests/fixtures/rust-core/providers/google/synthetic-vertex-key.pem', 'utf8')
+    const key = JSON.parse(readFileSync('tests/fixtures/rust-core/providers/google/requests.cases.json', 'utf8')).baseDb.vertexPrivateKey
     const projectId = 'synthetic-vertex-project'
     const region = 'us-central1'
     const replyText = 'Synthetic Vertex reply.'

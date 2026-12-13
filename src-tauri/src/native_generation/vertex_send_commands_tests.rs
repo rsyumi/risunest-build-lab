@@ -3,7 +3,14 @@ use super::{finish, gemini_send::{replay_reply, widened_harness}, journal, loopb
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use serde_json::{json, Value};
 
-const PRIVATE_KEY: &str = include_str!("../../../tests/fixtures/rust-core/providers/google/synthetic-vertex-key.pem");
+fn synthetic_key() -> &'static str {
+    static KEY: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    KEY.get_or_init(|| {
+        let cases: Value = serde_json::from_str(include_str!("../../../tests/fixtures/rust-core/providers/google/requests.cases.json")).unwrap();
+        cases["baseDb"]["vertexPrivateKey"].as_str().unwrap().to_owned()
+    })
+}
+
 const NOW: i64 = 1_800_000_000_000;
 const STORED: &str = "synthetic-vertex-stored";
 const STORED_EXPIRY: i64 = 4_102_444_800_000;
@@ -80,7 +87,7 @@ async fn vertex_capture_excludes_credentials_and_auth_echoes_with_masking_off() 
 
     let echo = Reply::Respond { status: "403 Forbidden", body: format!("Rejected {MINTED}").into_bytes() };
     let server = loopback::serve(vec![minted(MINTED), echo]).await;
-    let mut harness = harness_for("capture", PRIVATE_KEY, 0);
+    let mut harness = harness_for("capture", synthetic_key(), 0);
     let mut ready = harness.ready().await;
     ready.set_vertex_test_origin(&server.origin, NOW);
     let execution = finish(harness.execute(ready)).await;
@@ -107,12 +114,12 @@ async fn vertex_cache_isolated_by_credentials() {
     let other = "synthetic-vertex-minted-other";
     let server = loopback::serve(vec![minted(MINTED), reply(), reply(), minted(refreshed), reply(), minted(other), reply()]).await;
     for (name, key, elapsed, mint, token) in [
-        ("first", PRIVATE_KEY, 0, true, MINTED),
-        ("first", PRIVATE_KEY, 3_500_000, false, MINTED),
-        ("first", PRIVATE_KEY, 3_500_001, true, refreshed),
-        ("second", PRIVATE_KEY, 3_500_002, true, other),
+        ("first", synthetic_key(), 0, true, MINTED),
+        ("first", synthetic_key(), 3_500_000, false, MINTED),
+        ("first", synthetic_key(), 3_500_001, true, refreshed),
+        ("second", synthetic_key(), 3_500_002, true, other),
         ("second", "", 3_500_003, false, ""),
-        ("", PRIVATE_KEY, 3_500_004, false, ""),
+        ("", synthetic_key(), 3_500_004, false, ""),
     ] {
         let start = server.requests().len();
         let mut harness = harness_for(name, key, 0);
@@ -145,7 +152,7 @@ async fn vertex_oauth_stop_and_redirect() {
             Reply::Respond { status: "307 Temporary Redirect\r\nLocation: /unexpected", body: Vec::new() }
         };
         let server = loopback::serve(vec![reply]).await;
-        let mut harness = harness_for("oauth", PRIVATE_KEY, 0);
+        let mut harness = harness_for("oauth", synthetic_key(), 0);
         let before = harness.messages();
         let mut ready = harness.ready().await;
         let ticket = ready.ticket().clone();
@@ -174,7 +181,7 @@ async fn vertex_retries_and_redacts() {
                 Reply::Respond { status: "403 Forbidden", body: format!("Rejected {MINTED}").into_bytes() }]
         };
         let server = loopback::serve(replies).await;
-        let mut harness = harness_for("retry", PRIVATE_KEY, 1);
+        let mut harness = harness_for("retry", synthetic_key(), 1);
         let mut ready = harness.ready().await;
         ready.set_vertex_test_origin(&server.origin, NOW);
         let execution = finish(harness.execute(ready)).await;
@@ -226,7 +233,7 @@ async fn vertex_send_matches_typescript() {
         let mut root = db["root"].clone();
         assert!(root["vertexPrivateKey"] == "" && root["vertexAccessToken"] == "", "{id}");
         assert!(root["googleClaudeTokenizing"] == false, "{id}");
-        if id != "missing" { root["vertexPrivateKey"] = json!(PRIVATE_KEY); }
+        if id != "missing" { root["vertexPrivateKey"] = json!(synthetic_key()); }
         if matches!(id, "stored" | "expired") { root["vertexAccessToken"] = json!(STORED); }
         root["botPresets"] = json!([db["preset"]]);
         root["characters"] = json!([db["character"]]);

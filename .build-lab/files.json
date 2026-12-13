@@ -267,8 +267,8 @@
     {
       "path": "benchmarks/generation-send/gemini-send.oracle.test.ts",
       "mode": "100644",
-      "bytes": 28626,
-      "sha256": "7b7f51971524504b99b08e6eae9b1e20bbf069eab5aa0c10e34b8b7a3cb8bf34"
+      "bytes": 28657,
+      "sha256": "a66629bb5c1847899c13e7314f6559c34c01897ad7a47ffa107ff46613d25675"
     },
     {
       "path": "benchmarks/generation-send/happyDomLuaRuntime.ts",
@@ -14157,8 +14157,8 @@
     {
       "path": "src-tauri/src/native_generation/vertex_send_commands_tests.rs",
       "mode": "100644",
-      "bytes": 15980,
-      "sha256": "7d1a9a58b671aa86f9399e7ddb33eb367f1aa344a0f8f3da40106185a560bfc6"
+      "bytes": 16262,
+      "sha256": "258aa5ed0f8ad8b794ac759bfa556a0bbfa76e951a6f9fcb9d072d3e8288e588"
     },
     {
       "path": "src-tauri/src/native_log/file_export.rs",
@@ -23025,8 +23025,8 @@
     {
       "path": "src/ts/process/nativeOllamaRoute.test.ts",
       "mode": "100644",
-      "bytes": 259152,
-      "sha256": "d0d1ab9769004d42322736343799d38aa24f377067857c1637804a91b27caa31"
+      "bytes": 259183,
+      "sha256": "2a97e917a532a42ce9ab8dae86f77e8157bdec2b47c83592886d9539ca835940"
     },
     {
       "path": "src/ts/process/nativeOllamaRoute.ts",

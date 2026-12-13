@@ -2314,7 +2314,7 @@ describe('ordinary native Send', () => {
         Object.assign(h.database, {
             google: { projectId: 'synthetic-project', accessToken: 'unused-google' }, vertexRegion: 'us-central1',
             vertexClientEmail: 'one@synthetic.iam.gserviceaccount.com',
-            vertexPrivateKey: readFileSync('tests/fixtures/rust-core/providers/google/synthetic-vertex-key.pem', 'utf8'),
+            vertexPrivateKey: JSON.parse(readFileSync('tests/fixtures/rust-core/providers/google/requests.cases.json', 'utf8')).baseDb.vertexPrivateKey,
             vertexAccessToken: 'unused-stored', vertexAccessTokenExpires: expires,
         })
         const request = (previewBody = false) => requestChatDataMain({
