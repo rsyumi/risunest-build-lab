@@ -23,7 +23,7 @@ export function importNativeRegexFromPicker(
 }
 
 interface EditorJsonImport<T> {
-    destination: 'lorebookJson' | 'regexJson'
+    destination: 'lorebookJson' | 'regexJson' | 'triggerJson'
     label: string
     extensions: string[]
     limitCode: string

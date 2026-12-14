@@ -92,7 +92,8 @@ import {
 import { downloadFile } from '../globalApi.svelte'
 // Load lorebook before editorJsonExport reaches it through the util mock's importOriginal cycle.
 import { exportLoreBook, exportLorebookEntries, importLoreBook, importModuleLorebook, loadLoreBookV3Prompt } from './lorebook.svelte'
-import { exportRegex } from './editorJsonExport'
+import { exportRegex, exportTriggers } from './editorJsonExport'
+import { importTriggers } from './triggerImport'
 import { selectMultipleFile, selectSingleFile } from '../util'
 import { alertError, alertNormal } from '../alert'
 import { editSelectedChatList } from '../characters'
@@ -102,7 +103,7 @@ describe('lorebook editor import', () => {
     const entries = [{ key: 'Synthetic one', id: 'retained' }, { key: 'Synthetic two', mode: 'child' }]
     const file = { path: '/owned/selection/source', name: 'synthetic.lorebook', bytes: 36, mimeType: 'application/json' }
     const jobId = 'lorebook-1'
-    const prepareJob = (entries: unknown[] | (() => unknown[]), state = 'succeeded') => {
+    const prepareJob = (entries: unknown[] | (() => unknown[]), state = 'succeeded', format = 'lorebook') => {
         native.invoke.mockImplementation(async (cmd: string) => {
             if (cmd === 'app_paths_roots') return { data: '/owned' }
             if (cmd === 'plugin:ios-native|pick_files') return native.pick(false)
@@ -112,11 +113,11 @@ describe('lorebook editor import', () => {
                 jobId, state: state === 'limit' ? 'failed' : state, kind: 'prepare-content-import', phase: 'complete',
                 progress: { completedBytes: file.bytes, completedItems: 1 },
                 ...(state === 'failed' && { error: { code: 'invalid-input', message: 'Invalid synthetic lorebook' } }),
-                ...(state === 'limit' && { error: { code: 'native-lorebook-import-limit', message: 'Synthetic native import budget' } }),
+                ...(state === 'limit' && { error: { code: `native-${format}-import-limit`, message: 'Synthetic native import budget' } }),
             }
             if (cmd === 'native_file_job_prepared_content') return {
-                casSessionId: jobId, format: 'lorebook-json', assets: [], metadata: {},
-                nativeMapping: { outcome: 'mapped', entries: typeof entries === 'function' ? entries() : entries },
+                casSessionId: jobId, format: `${format}-json`, assets: [], metadata: {},
+                nativeMapping: { outcome: 'mapped', [format === 'trigger' ? 'triggers' : 'entries']: typeof entries === 'function' ? entries() : entries },
             }
             if (cmd === 'asset_cas_job_release' || cmd === 'native_file_job_forget') return true
             throw new Error(cmd)
@@ -296,6 +297,60 @@ describe('lorebook editor import', () => {
             expect(alertNormal).toHaveBeenCalled()
         },
     )
+
+    test('round trips native trigger drafts through editor jobs', async () => {
+        native.platform = 'desktop'
+        const path = '/chosen/triggers.json'
+        const snapshot = [
+            { comment: '첫째', type: 'manual', conditions: [], effect: [], extra: { test: 1 } },
+            { comment: null, type: false, conditions: [], effect: [] },
+        ]
+        native.open.mockResolvedValueOnce(path)
+        prepareJob(structuredClone(snapshot), 'succeeded', 'trigger')
+        const drafts = await importTriggers()
+        expect(drafts).toEqual(snapshot)
+        expect(native.invoke).toHaveBeenCalledWith('native_file_job_start', { request: {
+            kind: 'prepare-content-import', source: { type: 'desktopPath', path },
+            displayName: 'triggers.json', importDestination: 'triggerJson',
+        } })
+        expect(native.invoke).toHaveBeenCalledWith('asset_cas_job_release', { sessionId: jobId, outcome: 'aborted' })
+        expect(native.readFile).not.toHaveBeenCalled()
+
+        const chunks = prepareExport()
+        const destination = '/chosen/export.json'
+        native.save.mockImplementationOnce(async () => {
+            drafts[0].comment = 'Later edit'
+            return destination
+        })
+        await exportTriggers(drafts)
+        expect(native.save).toHaveBeenCalledWith(expect.objectContaining({ defaultPath: expect.stringMatching(/^triggers-\d+\.json$/) }))
+        expect(native.invoke).toHaveBeenCalledWith('native_file_job_start', { request: {
+            kind: 'export-editor-json', format: 'trigger', sourcePath, destination,
+        } })
+        const staged = Buffer.concat(chunks).toString()
+        expect(staged).toBe(JSON.stringify(snapshot, null, 2))
+        expect(native.invoke).toHaveBeenCalledWith('native_download_handoff_cleanup', { path: sourcePath })
+        expect(alertNormal).not.toHaveBeenCalled()
+        expect(alertError).not.toHaveBeenCalled()
+    })
+
+    test('reads trigger bytes only on the native trigger limit', async () => {
+        native.platform = 'desktop'
+        const rows = [{ comment: 'Fallback', type: 'manual', conditions: [], effect: [] }]
+        const path = '/chosen/triggers.json'
+        native.open.mockResolvedValue(path)
+        native.readFile.mockResolvedValue(new TextEncoder().encode('\ufeff' + JSON.stringify(rows)))
+        prepareJob([], 'cancelled', 'trigger')
+        expect(await importTriggers()).toEqual([])
+        expect(native.readFile).not.toHaveBeenCalled()
+        prepareJob([], 'limit', 'trigger')
+        expect(await importTriggers()).toEqual(rows)
+        expect(native.readFile).toHaveBeenCalledWith(path)
+
+        const invalid = [...rows, { type: 'manual', conditions: [], effect: [] }]
+        native.readFile.mockResolvedValueOnce(new TextEncoder().encode(JSON.stringify(invalid)))
+        expect(await importTriggers()).toEqual([])
+    })
 
     test('cancels desktop editor export without publishing or announcing success', async () => {
         native.platform = 'desktop'

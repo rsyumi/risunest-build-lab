@@ -327,6 +327,82 @@ async fn disabling_tool_history_keeps_the_call_on_the_wire_only() {
     assert!(!data.contains("<tool_call>") && data.ends_with("You rolled 5."), "{data}");
 }
 
+#[cfg(desktop)]
+mod stdio {
+    use super::*;
+
+    const ENTRY: &str = r#"stdio:{"command":"node","args":["synthetic.js"],"env":{"SYNTHETIC":"private-value"}}"#;
+
+    // Replay the same provider exchange as the HTTP peer, or the dice exchange when the user denies the local entry.
+    async fn send(approve: bool) {
+        let id = if approve { "remote" } else { "dice" };
+        let (first, mut expected) = case(id);
+        expected["events"].as_array_mut().unwrap().retain(|event| event == "chat");
+        let server = serve(replies(&expected)).await;
+        let mut db = database(&first, &expected, &server.origin);
+        if approve {
+            db["modules"][0]["mcp"]["url"] = json!(ENTRY);
+        } else {
+            db["modules"].as_array_mut().unwrap().insert(0, json!({"id":"local","name":"Local","lorebook":[],"mcp":{"url":ENTRY}}));
+            db["enabledModules"].as_array_mut().unwrap().insert(0, json!("local"));
+        }
+        let (registry, log) = crate::native_mcp::tests::stdio(approve, false, &expected["remote"]);
+        let mut harness = setup_database(db);
+        let mut ready = harness.ready().await;
+        ready.set_openai_direct_test_url(format!("{}/v1/chat/completions", server.origin));
+        ready.attach_tools_with(registry.as_ref().clone(), Box::new(Tape::new(vec![0.5, 0.0, 0.5, 0.0])));
+        let execution = finish(harness.execute(ready)).await;
+        registry.reset();
+        assert_eq!(phase(&execution), Phase::Completed, "{execution:?}");
+        assert_eq!(log.approvals(), [ENTRY]);
+        assert_eq!(log.launches(), usize::from(approve));
+        if approve {
+            assert_eq!(log.calls(), [json!({"name":"lookup","arguments":{"query":"cats"}})]);
+        }
+        assert_exchanges(&server, &expected, id);
+        let reopened = harness.store.open_native_job_store().unwrap();
+        let chat = reopened.read_conversation("character", "conversation", None).unwrap().unwrap().value;
+        assert_eq!(chat["message"].as_array().unwrap().last().unwrap()["data"], expected["text"]);
+        assert_eq!(chat["toolCalls"], expected["toolCalls"]);
+    }
+
+    #[tokio::test]
+    async fn stdio_send_keeps_the_call_and_follow_up() { send(true).await; }
+
+    #[tokio::test]
+    async fn stdio_refusal_skips_only_the_denied_entry() { send(false).await; }
+
+    #[tokio::test]
+    async fn stdio_start_failure_ends_send_before_provider_dispatch() {
+        let (first, remote) = case("remote");
+        for (entry, launches, reason) in [
+            (ENTRY, 1, "Could not start MCP command."),
+            ("stdio:{}", 0, "MCP JSON does not contain a valid URL"),
+        ] {
+            let server = serve(vec![]).await;
+            let mut db = database(&first, &remote, &server.origin);
+            db["modules"][0]["mcp"]["url"] = json!(entry);
+            let (registry, log) = crate::native_mcp::tests::stdio(true, true, &remote["remote"]);
+            let mut harness = setup_database(db);
+            let before = harness.messages();
+            let mut ready = harness.ready().await;
+            ready.set_openai_direct_test_url(format!("{}/v1/chat/completions", server.origin));
+            ready.attach_tools(registry.as_ref().clone());
+            let execution = finish(harness.execute(ready)).await;
+            registry.reset();
+            assert_eq!(phase(&execution), Phase::Failed, "{execution:?}");
+            assert!(server.requests().is_empty());
+            assert_eq!(log.launches(), launches);
+            assert_eq!(harness.messages(), before);
+            let diagnostic = execution.diagnostic.unwrap();
+            assert_eq!(diagnostic.failure.category, "sdk");
+            let message = String::from_utf16_lossy(diagnostic.message.as_deref().unwrap());
+            assert!(message.starts_with(&format!("Error: Failed to initialize stdio MCP: Error: {reason}")), "{message}");
+            assert!(!message.contains("private-value") && !message.contains("synthetic.js"));
+        }
+    }
+}
+
 // A page reset drops the client after the peer has seen its call.
 #[tokio::test]
 async fn a_lost_mcp_call_is_not_reissued() {

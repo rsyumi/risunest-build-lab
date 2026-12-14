@@ -1,10 +1,11 @@
-//! The native owner of remote MCP clients: one `risunest_services::mcp` client for each remote entry `initializeMCPs`
-//! (`src/ts/process/mcp/mcp.ts`) selects, sending its requests with the native HTTP client. The page serves the browser,
-//! the code prompt and the refresh records it stores (see [`page`]). A page start drops every client.
+//! One native MCP client per selected remote or desktop stdio entry. The page serves the browser, prompts,
+//! device approvals and refresh records (see [`page`]). A page start drops every client.
 
 mod actor;
 mod http;
 mod page;
+#[cfg(desktop)]
+mod stdio;
 #[cfg(test)]
 pub(crate) mod tests;
 
@@ -40,14 +41,27 @@ struct Instance {
     entry: String,
     inbox: mpsc::Sender<Msg>,
     connected: bool,
+    #[cfg(desktop)]
+    process: Option<stdio::Stop>,
+    #[cfg(desktop)]
+    handshake: Option<Reply>,
     task: tauri::async_runtime::JoinHandle<()>,
+}
+
+#[cfg(desktop)]
+struct Pending {
+    instance: u64,
+    approval: u64,
+    waiters: Vec<oneshot::Sender<Opened>>,
 }
 
 #[derive(Default)]
 struct Registry {
     /// Every selected entry of any kind, in the order it was first selected.
     order: Vec<String>,
-    /// The client each remote entry uses.
+    /// A process is published in `live` only after the handshake.
+    #[cfg(desktop)]
+    starting: HashMap<String, Pending>,
     live: HashMap<String, u64>,
     instances: HashMap<u64, Instance>,
     last_instance: u64,
@@ -87,6 +101,8 @@ pub(crate) struct McpOwner {
     registry: Arc<Mutex<Registry>>,
     page: Arc<PageQueue>,
     connect: Arc<Connector>,
+    #[cfg(desktop)]
+    launch: Arc<stdio::Launcher>,
     limits: Limits,
 }
 
@@ -104,7 +120,11 @@ struct ToolCall<'a> {
 
 impl McpOwner {
     fn with_connector(connect: Arc<Connector>, limits: Limits) -> Self {
-        Self { registry: Arc::default(), page: Arc::default(), connect, limits }
+        Self {
+            registry: Arc::default(), page: Arc::default(), connect, limits,
+            #[cfg(desktop)]
+            launch: Arc::new(stdio::spawn),
+        }
     }
 
     fn registry(&self) -> MutexGuard<'_, Registry> { lock(&self.registry) }
@@ -112,6 +132,11 @@ impl McpOwner {
     /// The client of `entry`: the one it has, else a new one for `url`. `None` where the native client declines the
     /// URL; the TypeScript client then serves the entry.
     pub(crate) async fn open(&self, entry: &str, url: &str) -> Option<u64> {
+        // A URL-wrapped entry is remote. A command entry must never alias an HTTP client.
+        if let Some(json) = entry.strip_prefix("stdio:") {
+            let data: serde_json::Value = serde_json::from_str(json).ok()?;
+            if data["url"].as_str() != Some(url) || url.is_empty() { return None; }
+        }
         if let Some(&instance) = self.registry().live.get(entry) { return Some(instance); }
         let budget = Budget::new(self.limits, Arc::new(AtomicBool::new(false))).ok()?;
         let client = Client::http(&Text::from_str(url, &budget).ok()?, Box::new(OsEntropy), &budget).ok()?;
@@ -129,13 +154,25 @@ impl McpOwner {
         let actor = Actor::new(client, budget, entry.to_owned(), inbox, sender.downgrade(), Arc::new(http), self.page.clone(), on_exit);
         let task = tauri::async_runtime::spawn(actor.run());
         registry.live.insert(entry.to_owned(), instance);
-        registry.instances.insert(instance, Instance { entry: entry.to_owned(), inbox: sender, connected: false, task });
+        registry.instances.insert(instance, Instance {
+            entry: entry.to_owned(), inbox: sender, connected: false, task,
+            #[cfg(desktop)]
+            process: None,
+            #[cfg(desktop)]
+            handshake: None,
+        });
         Some(instance)
     }
 
     /// Only a call that never reached the client's inbox can safely be submitted again.
     async fn submit(&self, instance: u64, call: StartCall) -> Option<oneshot::Receiver<Reply>> {
-        let inbox = self.registry().instances.get(&instance)?.inbox.clone();
+        let inbox = {
+            let registry = self.registry();
+            let client = registry.instances.get(&instance)?;
+            #[cfg(desktop)]
+            if client.process.is_some() && !client.connected { return None; }
+            client.inbox.clone()
+        };
         let (reply, answer) = oneshot::channel();
         inbox.send(Msg::Start { call, reply }).await.ok()?;
         // A waiting call must not keep its client open: a closed client ends once nothing can answer its calls.
@@ -154,6 +191,8 @@ impl McpOwner {
 
     /// `checkHandshake()`. A client whose handshake fails is forgotten, as `initializeMCPs` drops that `MCPClient`.
     pub(crate) async fn connect(&self, instance: u64) -> Option<Reply> {
+        #[cfg(desktop)]
+        if let Some(handshake) = self.registry().instances.get(&instance)?.handshake.clone() { return Some(handshake); }
         let reply = self.start(instance, StartCall::Connect).await;
         if let Some(reply) = &reply {
             let mut registry = self.registry();
@@ -175,10 +214,25 @@ impl McpOwner {
         self.start(instance, StartCall::CallTool(call)).await
     }
 
-    /// `destroy()`: the client forgets its session and ends once its calls are done or none can be answered any more.
+    /// A stdio shutdown must reap the process before another registration can take its place.
     pub(crate) fn close(&self, instance: u64) {
-        let Some(closed) = forget(&mut self.registry(), instance) else { return };
-        release(closed.inbox, true);
+        let mut registry = self.registry();
+        if let Some(closed) = forget(&mut registry, instance) { closed.close(); }
+    }
+
+    /// The native owner may have opened this entry for Send without the page holding an instance.
+    #[cfg(desktop)]
+    fn close_stdio(&self, entry: &str) {
+        if stdio_config(entry).is_none() { return; }
+        let mut registry = self.registry();
+        registry.order.retain(|selected| selected != entry);
+        let instance = if let Some(pending) = registry.starting.remove(entry) {
+            self.page.cancel_approval(pending.approval);
+            pending.instance
+        } else if let Some(&instance) = registry.live.get(entry) {
+            instance
+        } else { return };
+        if let Some(closed) = forget(&mut registry, instance) { closed.close(); }
     }
 
     /// The order of the selected entries: each where it was first selected, an entry that left the selection dropped
@@ -189,25 +243,216 @@ impl McpOwner {
         for entry in selected {
             if !registry.order.contains(entry) { registry.order.push(entry.clone()); }
         }
-        let left: Vec<u64> = registry.live.iter().filter(|(entry, _)| !selected.contains(*entry)).map(|(_, &instance)| instance).collect();
-        let closed: Vec<Instance> = left.into_iter().filter_map(|instance| forget(&mut registry, instance)).collect();
+        #[cfg(desktop)]
+        registry.starting.retain(|entry, pending| {
+            if !selected.contains(entry) {
+                self.page.cancel_approval(pending.approval);
+                return false;
+            }
+            true
+        });
+        let left: Vec<u64> = registry.instances.iter().filter(|(_, client)| !selected.contains(&client.entry))
+            .map(|(&instance, _)| instance).collect();
+        for instance in left {
+            if let Some(closed) = forget(&mut registry, instance) { closed.close(); }
+        }
         let (mut ordered, last): (Vec<String>, Vec<String>) = registry.order.iter().cloned().partition(|entry| !call_only.contains(entry));
         drop(registry);
-        for instance in closed { release(instance.inbox, true); }
         ordered.extend(last);
         ordered
     }
 
     /// A page start: every client is dropped with its requests, and every request to the page with it.
     pub(crate) fn reset(&self) {
-        let instances: Vec<Instance> = {
-            let mut registry = self.registry();
-            registry.order.clear();
-            registry.live.clear();
-            registry.instances.drain().map(|(_, instance)| instance).collect()
-        };
+        let mut registry = self.registry();
+        registry.order.clear();
+        registry.live.clear();
+        #[cfg(desktop)]
+        registry.starting.clear();
         self.page.reset();
-        for instance in instances { instance.task.abort(); }
+        for (_, instance) in registry.instances.drain() { instance.task.abort(); }
+    }
+}
+
+impl Instance {
+    fn close(self) {
+        #[cfg(desktop)]
+        if self.process.is_some() {
+            self.task.abort();
+            return;
+        }
+        release(self.inbox, true);
+    }
+}
+
+const STDIO_FAILED: &str = "Failed to initialize stdio MCP: Error: MCP client stopped";
+
+#[cfg(desktop)]
+fn stdio_config(entry: &str) -> Option<stdio::Config> {
+    let mut data: serde_json::Value = serde_json::from_str(entry.strip_prefix("stdio:")?).ok()?;
+    let fields = data.as_object_mut()?;
+    let truthy = |value: &serde_json::Value| match value {
+        serde_json::Value::Null => false,
+        serde_json::Value::Bool(value) => *value,
+        serde_json::Value::Number(value) => value.as_f64() != Some(0.0),
+        serde_json::Value::String(value) => !value.is_empty(),
+        _ => true,
+    };
+    if fields.get("url").is_some_and(truthy) { return None; }
+    let config = stdio::Config {
+        command: fields.remove("command")?.as_str()?.to_owned(),
+        args: match fields.remove("args")? {
+            serde_json::Value::String(arg) if !arg.is_empty() => vec![arg],
+            args => serde_json::from_value(args).ok()?,
+        },
+        env: match fields.remove("env").filter(truthy) {
+            Some(env) => serde_json::from_value(env).ok()?,
+            None => Default::default(),
+        },
+    };
+    if !config.allowed() { return None; }
+    Some(config)
+}
+
+impl McpOwner {
+    pub(crate) async fn ensure_stdio(&self, entry: &str) -> Result<bool, &'static str> {
+        match Box::pin(self.open_stdio(entry, None)).await {
+            Opened::Opened { .. } => Ok(true),
+            #[cfg(desktop)]
+            Opened::Denied => Ok(false),
+            Opened::Failed { message } => Err(message),
+            Opened::Declined => Err(STDIO_FAILED),
+        }
+    }
+
+    #[cfg(mobile)]
+    async fn open_stdio(&self, _entry: &str, _consumer: Option<Uuid>) -> Opened {
+        Opened::Failed { message: STDIO_FAILED }
+    }
+
+    /// A page may have waited on another client while Send deselected this entry.
+    #[cfg(desktop)]
+    async fn open_stdio(&self, entry: &str, consumer: Option<Uuid>) -> Opened {
+        let failed = Opened::Failed { message: STDIO_FAILED };
+        let Some(config) = stdio_config(entry) else {
+            return Opened::Failed { message: "Failed to initialize stdio MCP: Error: Invalid MCP command or arguments" };
+        };
+        let (reply, result) = oneshot::channel();
+        let start = {
+            let mut registry = self.registry();
+            if consumer.is_some_and(|consumer| !self.page.current(consumer)) { return failed; }
+            if !registry.order.iter().any(|key| key == entry) { return failed; }
+            if let Some(&instance) = registry.live.get(entry) { return Opened::Opened { instance }; }
+            if let Some(pending) = registry.starting.get_mut(entry) {
+                pending.waiters.push(reply);
+                None
+            } else {
+                let Some((approval, answer)) = self.page.approve(entry, consumer) else { return failed };
+                registry.last_instance += 1;
+                let instance = registry.last_instance;
+                registry.starting.insert(entry.to_owned(), Pending { instance, approval, waiters: vec![reply] });
+                Some((instance, answer))
+            }
+        };
+        if let Some((instance, answer)) = start {
+            let mut registration = Registration { owner: self, entry, instance, result: None };
+            registration.result = Some(registration.initialize(config, answer).await);
+        }
+        result.await.unwrap_or(failed)
+    }
+
+    /// Recheck the reservation and page together after entering the blocking pool. Neither lock is held
+    /// while waiting for a prompt, a worker, a message or the handshake.
+    #[cfg(desktop)]
+    fn launch_stdio(&self, entry: String, instance: u64, config: stdio::Config) -> Result<oneshot::Receiver<Reply>, &'static str> {
+        let budget = Budget::new(self.limits, Arc::new(AtomicBool::new(false))).map_err(|_| STDIO_FAILED)?;
+        let client = Client::stdio(Box::new(OsEntropy), &budget).map_err(|_| STDIO_FAILED)?;
+        let (sender, inbox) = mpsc::channel(actor::INBOX);
+        let (reply, answer) = oneshot::channel();
+        sender.try_send(Msg::Start { call: StartCall::Connect, reply }).map_err(|_| STDIO_FAILED)?;
+        let mut registry = self.registry();
+        let pending = registry.starting.get(&entry).filter(|start| start.instance == instance).ok_or(STDIO_FAILED)?;
+        let process = self.page.approved(pending.approval, || stdio::open(&config, &*self.launch, sender.downgrade()))
+            .ok_or(STDIO_FAILED)?.map_err(|error| match error.kind() {
+                std::io::ErrorKind::NotFound => "Failed to initialize stdio MCP: Error: Could not start MCP command. Check that the tool is installed and set env.PATH in this MCP configuration so RisuNest can find it. A command available in Terminal may not be available to a desktop launch.",
+                _ => "Failed to initialize stdio MCP: Error: Could not start MCP command.",
+            })?;
+        let stop = process.stop_handle();
+        let exit = Arc::downgrade(&self.registry);
+        let on_exit = Box::new(move || {
+            if let Some(registry) = exit.upgrade() { forget(&mut lock(&registry), instance); }
+        });
+        let actor = Actor::new(client, budget, String::new(), inbox, sender.downgrade(), Arc::new(Err(String::new())),
+            self.page.clone(), on_exit).with_stdio(process);
+        let task = tauri::async_runtime::spawn(actor.run());
+        registry.instances.insert(instance, Instance {
+            entry, inbox: sender, connected: false, task, process: Some(stop), handshake: None,
+        });
+        Ok(answer)
+    }
+}
+
+/// A cancelled opener must release both the page request and any process in the middle of its handshake.
+#[cfg(desktop)]
+struct Registration<'a> {
+    owner: &'a McpOwner,
+    entry: &'a str,
+    instance: u64,
+    result: Option<Result<Option<Reply>, &'static str>>,
+}
+
+#[cfg(desktop)]
+impl Registration<'_> {
+    async fn initialize(&self, config: stdio::Config, mut answer: tokio::sync::watch::Receiver<Option<bool>>)
+        -> Result<Option<Reply>, &'static str> {
+        answer.changed().await.map_err(|_| STDIO_FAILED)?;
+        match *answer.borrow_and_update() {
+            Some(true) => {}
+            Some(false) => return Ok(None),
+            None => return Err(STDIO_FAILED),
+        }
+        let (owner, entry, instance) = (self.owner.clone(), self.entry.to_owned(), self.instance);
+        let handshake = tauri::async_runtime::spawn_blocking(move || owner.launch_stdio(entry, instance, config))
+            .await.map_err(|_| STDIO_FAILED)??;
+        let reply = tokio::select! {
+            _ = answer.changed() => return Err(STDIO_FAILED),
+            reply = handshake => reply.map_err(|_| STDIO_FAILED)?,
+        };
+        match reply {
+            Reply::Returned { .. } => Ok(Some(reply)),
+            Reply::Threw { error, .. } => Err(match error.as_str() {
+                r#""Error: Failed to initialize stdio MCP: Error: MCP did not respond""# => "Failed to initialize stdio MCP: Error: MCP did not respond",
+                r#""Error: Failed to initialize stdio MCP: Error: MCP write failed""# => "Failed to initialize stdio MCP: Error: MCP write failed",
+                _ => "Failed to initialize stdio MCP: MCP Handshake Failed",
+            }),
+            Reply::Failed { .. } => Err(STDIO_FAILED),
+        }
+    }
+}
+
+#[cfg(desktop)]
+impl Drop for Registration<'_> {
+    fn drop(&mut self) {
+        let mut registry = self.owner.registry();
+        if !registry.starting.get(self.entry).is_some_and(|pending| pending.instance == self.instance) { return; }
+        let pending = registry.starting.remove(self.entry).unwrap();
+        let result = match self.result.take().unwrap_or(Err(STDIO_FAILED)) {
+            Ok(Some(handshake)) => self.owner.page.approved(pending.approval, || {
+                let client = registry.instances.get_mut(&self.instance)?;
+                client.connected = true;
+                client.handshake = Some(handshake);
+                registry.live.insert(self.entry.to_owned(), self.instance);
+                Some(Opened::Opened { instance: self.instance })
+            }).flatten().unwrap_or(Opened::Failed { message: STDIO_FAILED }),
+            Ok(None) => Opened::Denied,
+            Err(message) => Opened::Failed { message },
+        };
+        self.owner.page.cancel_approval(pending.approval);
+        if !matches!(result, Opened::Opened { .. }) {
+            if let Some(client) = forget(&mut registry, self.instance) { client.task.abort(); }
+        }
+        drop(registry);
+        for waiter in pending.waiters { let _ = waiter.send(result); }
     }
 }
 
@@ -257,11 +502,14 @@ impl McpOwner {
     }
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Copy, Serialize)]
 #[serde(tag = "state", rename_all = "camelCase")]
 pub(crate) enum Opened {
     Opened { instance: u64 },
     Declined,
+    #[cfg(desktop)]
+    Denied,
+    Failed { message: &'static str },
 }
 
 #[derive(Serialize)]
@@ -302,7 +550,11 @@ impl From<Option<Reply>> for CallReply {
 fn consumer(consumer: &str) -> Result<Uuid, String> { Uuid::parse_str(consumer).map_err(|_| "invalid MCP page consumer".to_owned()) }
 
 #[tauri::command]
-pub(crate) async fn native_mcp_open(owner: State<'_, McpOwner>, entry: String, url: String) -> Result<Opened, String> {
+pub(crate) async fn native_mcp_open(owner: State<'_, McpOwner>, entry: String, url: String, consumer: Option<String>) -> Result<Opened, String> {
+    if url.is_empty() {
+        let Some(consumer) = consumer.as_deref() else { return Ok(Opened::Failed { message: STDIO_FAILED }); };
+        return Ok(Box::pin(owner.open_stdio(&entry, Some(self::consumer(consumer)?))).await);
+    }
     Ok(match Box::pin(owner.open(&entry, &url)).await {
         Some(instance) => Opened::Opened { instance },
         None => Opened::Declined,
@@ -311,11 +563,13 @@ pub(crate) async fn native_mcp_open(owner: State<'_, McpOwner>, entry: String, u
 
 #[tauri::command]
 pub(crate) async fn native_mcp_connect(owner: State<'_, McpOwner>, instance: u64) -> Result<CallReply, String> {
+    if !owner.registry().instances.contains_key(&instance) { return Ok(CallReply::NotStarted); }
     Ok(Box::pin(owner.connect(instance)).await.into())
 }
 
 #[tauri::command]
 pub(crate) async fn native_mcp_list_tools(owner: State<'_, McpOwner>, instance: u64) -> Result<CallReply, String> {
+    if !owner.registry().instances.contains_key(&instance) { return Ok(CallReply::NotStarted); }
     Ok(Box::pin(owner.list_tools(instance)).await.into())
 }
 
@@ -325,7 +579,14 @@ pub(crate) async fn native_mcp_call_tool(owner: State<'_, McpOwner>, instance: u
 }
 
 #[tauri::command]
-pub(crate) fn native_mcp_close(owner: State<'_, McpOwner>, instance: u64) { owner.close(instance); }
+pub(crate) fn native_mcp_close(owner: State<'_, McpOwner>, instance: Option<u64>, entry: Option<String>) {
+    match (instance, entry) {
+        (Some(instance), None) => owner.close(instance),
+        #[cfg(desktop)]
+        (None, Some(entry)) => owner.close_stdio(&entry),
+        _ => {}
+    }
+}
 
 #[tauri::command]
 pub(crate) fn native_mcp_order(owner: State<'_, McpOwner>, selected: Vec<String>, call_only: Vec<String>) -> Vec<String> {

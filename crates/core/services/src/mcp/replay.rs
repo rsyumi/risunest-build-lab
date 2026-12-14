@@ -302,20 +302,16 @@ pub(super) fn run(client: &mut Client, events: Vec<Event>, b: &Budget) -> Vec<Ac
     actions
 }
 
-// The stdio server's output is read a line at a time: a line may arrive in pieces, or several in one piece with the start
-// of the next, one that is not UTF-8 or not JSON is dropped, and the end of the output ends the last line.
-#[test]
-fn stdio_output_is_framed_by_line() {
-    let b = budget();
-    let mut client = Client::stdio(numbered(), &b).unwrap();
-    let actions = run(&mut client, vec![Event::Start { op: 1, call: Call::Connect }], &b);
+fn stdio_until_initialized_write(b: &Budget) -> Client {
+    let mut client = Client::stdio(numbered(), b).unwrap();
+    let actions = run(&mut client, vec![Event::Start { op: 1, call: Call::Connect }], b);
     assert!(matches!(actions.as_slice(), [Action::Write { write: 1, .. }]), "{actions:?}");
     let actions = run(&mut client, vec![
         Event::Written { write: 1, error: None },
         Event::Stdout { bytes: b"\xff\xfe\n not json\n{\"jsonrpc\":\"2.0\",\"id\":\"00000002-00".to_vec() },
         Event::Stdout { bytes: b"00-4000-8000-000000000002\",\"result\":{}}\r\n".to_vec() },
         Event::Timer { timer: 1 },
-    ], &b);
+    ], b);
     let Some(Action::Write { write: 2, bytes }) = actions.last() else { panic!("{actions:?}") };
     assert!(String::from_utf8_lossy(bytes).contains("\"method\":\"initialize\""));
     let answer = r#"{"jsonrpc":"2.0","id":"00000003-0000-4000-8000-000000000003","result":{"protocolVersion":"2024-11-05","capabilities":{"tools":{}},"serverInfo":{"name":"s","version":"1"}}}"#;
@@ -324,20 +320,42 @@ fn stdio_output_is_framed_by_line() {
         Event::Written { write: 2, error: None },
         Event::Stdout { bytes: first.to_vec() },
         Event::Stdout { bytes: second.to_vec() },
-    ], &b);
+    ], b);
     assert!(actions.is_empty(), "a line without its end waits: {actions:?}");
-    let actions = run(&mut client, vec![Event::Stdout { bytes: b"\n".to_vec() }], &b);
-    let Some(Action::Write { write: 3, bytes }) = actions.last() else { panic!("{actions:?}") };
+    let actions = run(&mut client, vec![Event::Stdout { bytes: b"\n".to_vec() }], b);
+    let [Action::Write { write: 3, bytes }] = actions.as_slice() else { panic!("{actions:?}") };
     assert_eq!(bytes, b"{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}\n");
-    // A message without an id ends the handshake; the tool list's answer after it waits for its line end.
-    let mut output = b"{\"jsonrpc\":\"2.0\",\"method\":\"notifications/message\"}\n".to_vec();
-    output.extend_from_slice(b"{\"jsonrpc\":\"2.0\",\"id\":\"00000005-0000-4000-8000-000000000005\",\"result\":{\"tools\":[]}}");
-    let actions = run(&mut client, vec![Event::Written { write: 3, error: None }, Event::Stdout { bytes: output }], &b);
+    client
+}
+
+// The stdio server's output is read a line at a time: a line may arrive in pieces, or several in one piece with the start
+// of the next, one that is not UTF-8 or not JSON is dropped, and the end of the output ends the last line.
+#[test]
+fn stdio_output_is_framed_by_line() {
+    let b = budget();
+    let mut client = stdio_until_initialized_write(&b);
+    let actions = run(&mut client, vec![Event::Written { write: 3, error: None }], &b);
     assert!(matches!(actions.as_slice(), [Action::Settled { op: 1, outcome: Outcome::Returned(_) }]), "{actions:?}");
     let actions = run(&mut client, vec![Event::Start { op: 2, call: Call::ListTools }], &b);
     assert!(matches!(actions.as_slice(), [Action::Write { write: 4, .. }]), "{actions:?}");
-    let actions = run(&mut client, vec![Event::Written { write: 4, error: None }, Event::StdoutClosed], &b);
+    let mut output = b"{\"jsonrpc\":\"2.0\",\"method\":\"notifications/message\"}\n".to_vec();
+    output.extend_from_slice(b"{\"jsonrpc\":\"2.0\",\"id\":\"00000005-0000-4000-8000-000000000005\",\"result\":{\"tools\":[]}}");
+    let actions = run(&mut client, vec![Event::Written { write: 4, error: None }, Event::Stdout { bytes: output }], &b);
+    assert!(actions.is_empty(), "the tool list still waits for its line end: {actions:?}");
+    let actions = run(&mut client, vec![Event::StdoutClosed], &b);
     assert!(matches!(actions.as_slice(), [Action::Settled { op: 2, outcome: Outcome::Returned(Value::Array(tools)) }] if tools.as_slice().is_empty()), "{actions:?}");
+    assert!(client.pending().is_empty());
+}
+
+#[test]
+fn stdio_initialized_write_failure_rejects_connect() {
+    let b = budget();
+    let mut client = stdio_until_initialized_write(&b);
+    let actions = run(&mut client, vec![Event::Stdout { bytes: b"{\"jsonrpc\":\"2.0\",\"method\":\"notifications/message\"}\n".to_vec() }], &b);
+    assert!(actions.is_empty(), "an unrelated notification cannot complete the handshake: {actions:?}");
+    let actions = run(&mut client, vec![Event::Written { write: 3, error: Some(text("Error: EPIPE", &b)) }], &b);
+    assert!(matches!(actions.as_slice(), [Action::Kill, Action::Settled { op: 1, outcome: Outcome::Threw(error) }]
+        if error.equals_ascii(b"Error: Failed to initialize stdio MCP: Error: EPIPE")), "{actions:?}");
     assert!(client.pending().is_empty());
 }
 

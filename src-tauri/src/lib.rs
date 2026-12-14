@@ -1241,6 +1241,14 @@ pub fn invoke_handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Sen
             invoke.resolver.reject("cleanup-pending");
             return true;
         }
+        // Tauri rejects remote origins before dispatch. MCP IPC belongs only to the main document.
+        if invoke.message.command().starts_with("native_mcp_") {
+            let webview = invoke.message.webview_ref();
+            if webview.label() != "main" || webview.window().label() != "main" {
+                invoke.resolver.reject("mcp-main-document-required");
+                return true;
+            }
+        }
         #[cfg(all(test, target_os = "windows"))]
         if invoke.message.command().starts_with("ollama_ui_") {
             return verification_handler(invoke);
@@ -1251,6 +1259,8 @@ pub fn invoke_handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Sen
 
 pub fn handle_run_event(_app: &tauri::AppHandle, _event: tauri::RunEvent) {
     if matches!(&_event, tauri::RunEvent::Exit) {
+        #[cfg(desktop)]
+        if let Some(owner) = _app.try_state::<native_mcp::McpOwner>() { owner.reset(); }
         if let Some(recorder) = risunest_network_log::global() { recorder.shutdown(); }
         native_generation::lua_admission::shutdown();
     }

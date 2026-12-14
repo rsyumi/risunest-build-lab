@@ -642,18 +642,18 @@ function oauthUrls() {
 const line = value => `${typeof value === 'string' ? value : JSON.stringify(value)}\n`
 const pong = n => ({ stdout: line({ jsonrpc: '2.0', id: uuid(n), result: {} }) })
 const stdioConnected = (op = 'c') => [
-    start(op, 'connect'), pong(2), { timer: 1 }, { stdout: line(result(3, serverInfo)) }, { stdout: line(notification) },
+    start(op, 'connect'), pong(2), { timer: 1 }, { stdout: line(result(3, serverInfo)) },
 ]
 
 function stdio() {
     const call = (op, args = { text: 'hello' }, name = 'echo') => start(op, 'callTool', { name, args })
     return [
-        { id: 'stdio-connect-after-notification', client: { stdio: STDIO }, steps: stdioConnected() },
+        { id: 'stdio-quiet-server-connects', client: { stdio: STDIO }, steps: stdioConnected() },
         // The start runs once per spawned server; a later connect finds the client and reads its server info.
         { id: 'stdio-connect-twice-handshakes-only', client: { stdio: STDIO }, steps: [...stdioConnected(), start('again', 'connect')] },
         {
-            id: 'stdio-quiet-server-leaves-connect-pending', client: { stdio: STDIO },
-            steps: [start('c', 'connect'), pong(2), { timer: 1 }, { stdout: line(result(3, serverInfo)) }],
+            id: 'stdio-notification-during-list', client: { stdio: STDIO },
+            steps: [...stdioConnected(), start('l', 'listTools'), { stdout: line(notification) }, { stdout: line(result(5, { tools: [echo] })) }],
         },
         {
             id: 'stdio-late-pong', client: { stdio: STDIO },
@@ -676,8 +676,8 @@ function stdio() {
             steps: [...stdioConnected(), call('t'), { stdout: line(rpcError(5, { code: -32601, message: 'Method not found' })) }],
         },
         {
-            id: 'stdio-primitive-line-ends-wait', client: { stdio: STDIO },
-            steps: [start('c', 'connect'), pong(2), { timer: 1 }, { stdout: line(result(3, serverInfo)) }, { stdout: line('5') }],
+            id: 'stdio-primitive-line-during-call', client: { stdio: STDIO },
+            steps: [...stdioConnected(), call('t'), { stdout: line('5') }, { stdout: line(result(5, content('ok'))) }],
         },
         {
             id: 'stdio-server-ping-unanswered', client: { stdio: STDIO },

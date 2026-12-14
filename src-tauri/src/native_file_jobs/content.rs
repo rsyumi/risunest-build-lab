@@ -197,6 +197,7 @@ pub(super) fn prepare_content(
         ContentDestination::ModuleJson => Some((PreparedContentFormat::ModuleJson, read_module_json(&mut source, job)?)),
         ContentDestination::LorebookJson => Some(read_editor_json(&mut source, job, EditorJson::Lorebook)?),
         ContentDestination::RegexJson => Some(read_editor_json(&mut source, job, EditorJson::Regex)?),
+        ContentDestination::TriggerJson => Some(read_editor_json(&mut source, job, EditorJson::Trigger)?),
         _ => None,
     };
     if let Some((format, metadata)) = prepared_json {

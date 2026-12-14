@@ -1,10 +1,10 @@
 {
   "schema": 1,
   "generator": "benchmarks/rust-core-oracles/services-mcp.oracle.test.ts",
-  "fixtureSha256": "4de926f74fca0335774358afce863dbbf78f69f01ba586c5e402f02f8b8cc5ce",
+  "fixtureSha256": "e75fca5262543ec9e446931b75eb6b8f38da3d8706ad67c4533cf0c0108a5e3b",
   "tsSourceSha256": {
-    "src/ts/process/mcp/mcplib.ts": "4ed11c84026f457ecf216eed9c3a2a489b24cf0100f9dbccffe8c6b0ddee8863",
-    "src/ts/process/mcp/mcp.ts": "a5d0acd79e3ecf5d9b6303f5d5eb8eabe2bea8bf15bd7a000ea369259908bc06",
+    "src/ts/process/mcp/mcplib.ts": "7943e6f280f628e20b478ec82a6d0873c3d9994aa57448dd89e83d3e37e29ff6",
+    "src/ts/process/mcp/mcp.ts": "033add8228c6b80b7e21938f634dc8d5b124c8e0a2debe77272b23c636e6f268",
     "src/ts/process/mcp/stdio.ts": "eef5863e2b83afc43e21f63fc94d425c19b1f84379f3fb7054f87aec14414128",
     "src/ts/globalApi.svelte.ts": "035a378fac987ad12c9907b57b2f97a11551e0d14b604c42943212813a23437d",
     "src/ts/network/tauriHttpStream.ts": "4733e3138406501526ecf908111544f621f74afbcbb1962b81f111350b853b49"
@@ -14,7 +14,7 @@
   "vitest": "4.1.11",
   "cases": [
     {
-      "id": "stdio-connect-after-notification",
+      "id": "stdio-quiet-server-connects",
       "result": {
         "steps": [
           {
@@ -35,11 +35,6 @@
             ]
           },
           {
-            "writes": [
-              "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}\n"
-            ]
-          },
-          {
             "settled": [
               {
                 "op": "c",
@@ -57,6 +52,9 @@
                   "instructions": "Synthetic instructions."
                 }
               }
+            ],
+            "writes": [
+              "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}\n"
             ]
           }
         ],
@@ -86,11 +84,6 @@
             ]
           },
           {
-            "writes": [
-              "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}\n"
-            ]
-          },
-          {
             "settled": [
               {
                 "op": "c",
@@ -108,6 +101,9 @@
                   "instructions": "Synthetic instructions."
                 }
               }
+            ],
+            "writes": [
+              "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}\n"
             ]
           },
           {
@@ -136,7 +132,7 @@
       }
     },
     {
-      "id": "stdio-quiet-server-leaves-connect-pending",
+      "id": "stdio-notification-during-list",
       "result": {
         "steps": [
           {
@@ -157,15 +153,61 @@
             ]
           },
           {
+            "settled": [
+              {
+                "op": "c",
+                "value": {
+                  "protocolVersion": "2025-03-26",
+                  "capabilities": {
+                    "tools": {
+                      "listChanged": true
+                    }
+                  },
+                  "serverInfo": {
+                    "name": "Synthetic MCP",
+                    "version": "1.0.0"
+                  },
+                  "instructions": "Synthetic instructions."
+                }
+              }
+            ],
             "writes": [
               "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}\n"
             ]
+          },
+          {
+            "writes": [
+              "{\"jsonrpc\":\"2.0\",\"id\":\"00000005-0000-4000-8000-000000000005\",\"method\":\"tools/list\",\"params\":{}}\n"
+            ]
+          },
+          {},
+          {
+            "settled": [
+              {
+                "op": "l",
+                "value": [
+                  {
+                    "name": "echo",
+                    "description": "Echoes text.",
+                    "inputSchema": {
+                      "type": "object",
+                      "properties": {
+                        "text": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "text"
+                      ]
+                    }
+                  }
+                ]
+              }
+            ]
           }
         ],
-        "pending": [
-          "c"
-        ],
-        "uuids": 4
+        "pending": [],
+        "uuids": 5
       }
     },
     {
@@ -201,11 +243,6 @@
             ]
           },
           {
-            "writes": [
-              "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}\n"
-            ]
-          },
-          {
             "settled": [
               {
                 "op": "c",
@@ -223,8 +260,12 @@
                   "instructions": "Synthetic instructions."
                 }
               }
+            ],
+            "writes": [
+              "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}\n"
             ]
-          }
+          },
+          {}
         ],
         "pending": [],
         "uuids": 5
@@ -350,7 +391,8 @@
                 "op": "c",
                 "thrown": "Error: Failed to initialize stdio MCP: Error: MCP did not respond"
               }
-            ]
+            ],
+            "kills": 1
           }
         ],
         "pending": [],
@@ -379,11 +421,6 @@
             ]
           },
           {
-            "writes": [
-              "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}\n"
-            ]
-          },
-          {
             "settled": [
               {
                 "op": "c",
@@ -401,6 +438,9 @@
                   "instructions": "Synthetic instructions."
                 }
               }
+            ],
+            "writes": [
+              "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}\n"
             ]
           },
           {
@@ -480,11 +520,6 @@
             ]
           },
           {
-            "writes": [
-              "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}\n"
-            ]
-          },
-          {
             "settled": [
               {
                 "op": "c",
@@ -502,6 +537,9 @@
                   "instructions": "Synthetic instructions."
                 }
               }
+            ],
+            "writes": [
+              "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}\n"
             ]
           },
           {
@@ -528,7 +566,7 @@
       }
     },
     {
-      "id": "stdio-primitive-line-ends-wait",
+      "id": "stdio-primitive-line-during-call",
       "result": {
         "steps": [
           {
@@ -549,11 +587,6 @@
             ]
           },
           {
-            "writes": [
-              "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}\n"
-            ]
-          },
-          {
             "settled": [
               {
                 "op": "c",
@@ -571,11 +604,33 @@
                   "instructions": "Synthetic instructions."
                 }
               }
+            ],
+            "writes": [
+              "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}\n"
+            ]
+          },
+          {
+            "writes": [
+              "{\"jsonrpc\":\"2.0\",\"id\":\"00000005-0000-4000-8000-000000000005\",\"method\":\"tools/call\",\"params\":{\"name\":\"echo\",\"arguments\":{\"text\":\"hello\"}}}\n"
+            ]
+          },
+          {},
+          {
+            "settled": [
+              {
+                "op": "t",
+                "value": [
+                  {
+                    "type": "text",
+                    "text": "ok"
+                  }
+                ]
+              }
             ]
           }
         ],
         "pending": [],
-        "uuids": 4
+        "uuids": 5
       }
     },
     {
@@ -600,11 +655,6 @@
             ]
           },
           {
-            "writes": [
-              "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}\n"
-            ]
-          },
-          {
             "settled": [
               {
                 "op": "c",
@@ -622,6 +672,9 @@
                   "instructions": "Synthetic instructions."
                 }
               }
+            ],
+            "writes": [
+              "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}\n"
             ]
           },
           {},
@@ -670,11 +723,6 @@
             ]
           },
           {
-            "writes": [
-              "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}\n"
-            ]
-          },
-          {
             "settled": [
               {
                 "op": "c",
@@ -692,6 +740,9 @@
                   "instructions": "Synthetic instructions."
                 }
               }
+            ],
+            "writes": [
+              "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}\n"
             ]
           },
           {

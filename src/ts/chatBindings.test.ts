@@ -1,6 +1,8 @@
 import { beforeEach, expect, it, vi } from 'vitest'
 import { get, writable } from 'svelte/store'
 import type { Chat } from './storage/database.svelte'
+import type { PreparedUnitIntent } from './storage/saveCoordinator'
+import type { PersistentRevisionReader } from './storage/persistentDataStore'
 import type { ConversationBindingPatch } from './storage/conversationBinding'
 import { cloneConversationMetadata, createMetadataOnlySelectedConversation } from './storage/selectedConversationLifecycle'
 import { ActiveConversationSession } from './storage/activeConversationSession'
@@ -10,6 +12,7 @@ const state = vi.hoisted(() => ({
     epoch: 0,
     session: null as unknown,
     selection: null as unknown,
+    intent: null as PreparedUnitIntent | null,
     promotions: 0,
     released: 0,
     flushes: [] as string[],
@@ -30,6 +33,7 @@ vi.mock('./storage/persistentDataRuntime.svelte', () => ({
     captureSelectedConversationTarget: () => state.selection,
     // Promotes the windowed selection to a complete conversation owned by a session, as the working set does.
     acquireCompleteConversation: async (reason: string, target: unknown) => {
+        if (state.session) return { reason, session: state.session, target, release: () => { state.released++ } }
         state.promotions++
         const owner = state.db.characters[0]
         const conversation = { ...cloneConversationMetadata(owner.chats[0]), message: [] } as Chat
@@ -41,6 +45,19 @@ vi.mock('./storage/persistentDataRuntime.svelte', () => ({
     },
     flushPendingData: async (reason: string) => { state.flushes.push(reason) },
     getPersistentDataRuntime: () => ({
+        captureSelectedConversationAuthority: () => state.selection && !state.session ? { sessionToken: 1 } : null,
+        commitPreparedUnitIntent: async (
+            _reason: string,
+            prepare: (reader: Pick<PersistentRevisionReader, 'readConversationMetadata'>) => Promise<PreparedUnitIntent | null>,
+        ) => {
+            state.intent = await prepare({
+                readConversationMetadata: async (characterId, conversationId) => ({
+                    revision: 1,
+                    value: { characterId, conversationId, conversation: cloneConversationMetadata(selectedChat()), totalMessages: 12 },
+                }),
+            })
+            return state.intent ? 2 : null
+        },
         mutateConversationBinding: async (
             characterId: string,
             conversationId: string,
@@ -72,6 +89,7 @@ beforeEach(() => {
     state.epoch = 0
     state.session = null
     state.selection = null
+    state.intent = null
     state.promotions = 0
     state.released = 0
     state.flushes = []
@@ -316,8 +334,55 @@ it('blocks binding edits with a notice only while a response is generating', () 
 const windowedSelection = { characterId: 'character', conversationId: 'chat', navigationGeneration: 0, storeRevision: 1 }
 const selectedChat = (): Chat => state.db.characters[0].chats[0]
 
+it('writes onboarding answers without promoting a windowed chat and refreshes its rows', async () => {
+    state.selection = windowedSelection
+    const shell = selectedChat()
+    shell.scriptstate = { $route: 'old', $count: 2, $visible: false }
+    const row = registerDisplayRow(() => 3)
+    try {
+        const result = await finishOnboarding(captureOnboardingTarget()!, new Map([['route', 'a'], ['tags', '["x","y"]']]))
+        expect(selectedChat(), 'onboarding keeps the selected window').toBe(shell)
+        expect(result).toBe('applied')
+        expect(state.intent?.unitMutations).toEqual(expect.arrayContaining([
+            { type: 'set', key: '["conversation","character","chat","scriptstate"]',
+                value: { $route: 'a', $tags: '["x","y"]', $count: 2, $visible: false } },
+            { type: 'set', key: '["conversation","character","chat","onboardingDone"]', value: true },
+        ]))
+        await vi.waitFor(() => expect(get(ReloadChatPointer)).toEqual({ 3: 1 }))
+    } finally {
+        row.dispose()
+    }
+    expect(state.flushes).toEqual(['chat-binding'])
+    expect(state.bindings).toEqual([])
+})
+
+it('drops pending onboarding answers when generation starts during the metadata read', async () => {
+    state.selection = windowedSelection
+    const pending = finishOnboarding(captureOnboardingTarget()!, new Map([['route', 'a']]))
+    doingChat.set(true)
+    try {
+        expect(await pending, 'onboarding checks generation after reading').toBe('blocked')
+        expect(state.intent).toBeNull()
+    } finally {
+        doingChat.set(false)
+    }
+})
+
+it('drops pending onboarding answers when navigation changes during the metadata read', async () => {
+    state.selection = windowedSelection
+    const pending = finishOnboarding(captureOnboardingTarget()!, new Map([['route', 'a']]))
+    state.navigation++
+    expect(await pending, 'onboarding rechecks navigation after reading').toBe('stale')
+    expect(state.intent).toBeNull()
+})
+
 it('writes onboarding answers through a complete-conversation lease and marks the chat done', async () => {
     state.selection = windowedSelection
+    const conversation = { ...cloneConversationMetadata(selectedChat()), message: [] } as Chat
+    state.db.characters[0].chats[0] = conversation
+    state.session = new ActiveConversationSession({
+        characterId: 'character', conversationId: 'chat', conversation, storeRevision: 1,
+    })
     const row = registerDisplayRow(() => 3)
     const reads = new DisplayReadRecord()
     reads.note('route')

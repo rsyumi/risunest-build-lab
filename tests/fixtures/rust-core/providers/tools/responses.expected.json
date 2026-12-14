@@ -3,13 +3,13 @@
   "generator": "benchmarks/rust-core-oracles/providers-tools.oracle.test.ts",
   "fixtureSha256": "b30fc78367618ea54a07b4c6d28a39f43ddd1fd5dfad5d7b365552524fab6198",
   "tsSourceSha256": {
-    "src/ts/process/request/request.ts": "3e1f7e935f2a5ef19f5fcff2a470d3fc28e5a1be051a981f74bb3435a28ccef4",
-    "src/ts/process/request/shared.ts": "886da326d52400866db54da16ef203666892d8d5f68eba646bab86d12da640e1",
-    "src/ts/process/mcp/mcp.ts": "a5d0acd79e3ecf5d9b6303f5d5eb8eabe2bea8bf15bd7a000ea369259908bc06",
+    "src/ts/process/request/request.ts": "de1d56249df3118379ddcfc9f12eb62eec64ad5d87f7f5c33cf0f7795703030f",
+    "src/ts/process/request/shared.ts": "ed8ce4bdf53c8fed7d96c636b090a0fe57d21e2905476b7433d380561f46d88c",
+    "src/ts/process/mcp/mcp.ts": "033add8228c6b80b7e21938f634dc8d5b124c8e0a2debe77272b23c636e6f268",
     "src/ts/process/mcp/pluginmcp.ts": "a02510a459221c40031e8ec5979834c9df0ef83ce65b01304757414eaf0e709e",
     "src/ts/alert.ts": "acd9d9c8472a249ecef9a2b0b1d3fac23696abb6ecadf197ec095336242d625a",
     "src/ts/globalApi.svelte.ts": "035a378fac987ad12c9907b57b2f97a11551e0d14b604c42943212813a23437d",
-    "src/ts/process/request/openAI/responses.ts": "0ac6d423dbb8929346fa6dc421414063242429e4c704dcc3641fc6c77196a315"
+    "src/ts/process/request/openAI/responses.ts": "3c56fb4d3f84448fa7ebaf8621ea9c6d39283ef5a80bea872a34ee550d2b0d7c"
   },
   "node": "v24.12.0",
   "unicode": "16.0",

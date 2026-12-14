@@ -1,11 +1,12 @@
 import { invoke } from '@tauri-apps/api/core'
-import { isTauri } from 'src/ts/platform'
+import { isTauri, isTauriDesktop } from 'src/ts/platform'
 import { getNativeOllamaGeneration } from 'src/ts/storage/deviceSettings'
 import type { MCPClient, MCPTool, RPCToolCallContent } from './mcplib'
 
 type ServerInfo = MCPClient['serverInfo']
 
 type Opened = { state: 'opened', instance: number } | { state: 'declined' }
+    | { state: 'denied' } | { state: 'failed', message: string }
 
 type CallReply =
     | { state: 'returned', value?: unknown, serverInfo?: ServerInfo }
@@ -15,6 +16,7 @@ type CallReply =
     | { state: 'gone' }
 
 type PageRequest =
+    | { kind: 'approveStdio', id: number, entry: string }
     | { kind: 'openUrl', id: number, url: string }
     | { kind: 'prompt', id: number, message: string }
     | { kind: 'loadRefresh', id: number, entry: string }
@@ -29,7 +31,7 @@ const errors: Record<string, new (message?: string) => Error> = {
     Error, TypeError, RangeError, SyntaxError, ReferenceError, EvalError, URIError,
 }
 
-/** Whether remote MCP entries run on the native client. */
+/** Whether supported MCP entries run on the native client. */
 export function nativeMcpRoute(): boolean {
     return isTauri && getNativeOllamaGeneration()
 }
@@ -47,6 +49,30 @@ let consumer: string | undefined
 let after = 0
 let serving: Promise<void> | undefined
 
+// A native Send can ask to take over while the page's spawn is still pending.
+export const pageStdio = new Map<string, { ready: Promise<void>, handoff: AbortController, stop: () => Promise<void> }>()
+
+export async function releasePageStdio(entry: string) {
+    const local = pageStdio.get(entry)
+    local?.handoff.abort()
+    await local?.stop()
+}
+
+// Send can start a client without ever putting it in the page's client map.
+const approvedStdio = new Set<string>()
+
+export async function releaseNativeStdio(): Promise<void> {
+    for (const entry of approvedStdio) {
+        if (nativeMcpRoute()) return
+        try {
+            await invoke('native_mcp_close', { entry })
+        } catch {
+            throw new Error('Failed to stop stdio MCP')
+        }
+        approvedStdio.delete(entry)
+    }
+}
+
 type PageSession = { closed: boolean }
 
 // Only these two commands are replayable. The queue acknowledges a cursor and accepts one answer per id.
@@ -61,6 +87,26 @@ async function pageIpc<T>(page: PageSession, command: 'native_mcp_page_next' | '
 async function servePageRequest(page: PageSession, request: PageRequest): Promise<void> {
     const answer = (value: string | null) => pageIpc<void>(page, 'native_mcp_page_answer', { id: request.id, answer: value })
     switch (request.kind) {
+        case 'approveStdio': {
+            if (!isTauriDesktop || !nativeMcpRoute() || !request.entry.startsWith('stdio:')) return answer(null)
+            try {
+                const { approveLocalMCP } = await import('./stdioApproval')
+                if (page.closed) return
+                const config = JSON.parse(request.entry.slice('stdio:'.length))
+                if (config.url || !config.command || !config.args) return answer(null)
+                const approved = await approveLocalMCP(config)
+                if (approved) {
+                    const stale = () => page.closed || !nativeMcpRoute()
+                    if (stale()) return answer(null)
+                    await releasePageStdio(request.entry)
+                    if (stale()) return answer(null)
+                    approvedStdio.add(request.entry)
+                }
+                return answer(JSON.stringify(approved))
+            } catch {
+                return answer(null)
+            }
+        }
         case 'openUrl': {
             const { openURL } = await import('src/ts/globalApi.svelte')
             if (!page.closed) openURL(request.url)
@@ -116,7 +162,17 @@ export function serveNativeMcpPage(): void {
         .finally(() => { serving = undefined })
 }
 
-/** One remote entry's native client, with the methods `MCPClient` offers the rest of the app. */
+async function openStdio(entry: string) {
+    if (!isTauriDesktop || !nativeMcpRoute()) throw new Error('MCP client stopped')
+    serveNativeMcpPage()
+    try {
+        return await invoke<Opened>('native_mcp_open', { entry, url: '', consumer })
+    } catch {
+        throw new Error('Failed to initialize stdio MCP: MCP client stopped')
+    }
+}
+
+/** One entry's native client, with the methods `MCPClient` offers the rest of the app. */
 export class NativeMCPClient {
     serverInfo: ServerInfo
     private destroys = 0
@@ -130,8 +186,11 @@ export class NativeMCPClient {
             // A call that destroy() cut off never settles, as in TypeScript, where destroy() aborts the stream it waits on.
             if (this.destroys !== destroys) return await new Promise<never>(() => {})
             // A submitted tool may already have run even if its client stopped before answering.
-            if (tool && reply.state === 'gone') throw new Error('MCP client stopped')
-            const opened = await invoke<Opened>('native_mcp_open', { entry: this.entry, url: this.url })
+            if ((tool || !this.url) && reply.state === 'gone') throw new Error('MCP client stopped')
+            const opened = this.url
+                ? await invoke<Opened>('native_mcp_open', { entry: this.entry, url: this.url })
+                : await openStdio(this.entry)
+            if (opened.state === 'failed') throw new Error(opened.message)
             if (opened.state !== 'opened') throw new Error('MCP client stopped')
             this.instance = opened.instance
             reply = await call(this.instance)
@@ -173,9 +232,23 @@ export async function openRemoteMCP<T>(entry: string, url: string, makeClient: (
     return new NativeMCPClient(entry, url, opened.instance)
 }
 
-/** Puts `clients` in the native registry's order of the selected entries. */
-export async function orderNativeMCPs(clients: Record<string, unknown>, selected: string[], callOnly: string[]): Promise<void> {
-    const order = await invoke<string[]>('native_mcp_order', { selected, callOnly })
+/** Only an explicit refusal skips an entry. Never fall back to a second launch on the page. */
+export async function openNativeStdioMCP(entry: string): Promise<NativeMCPClient | undefined> {
+    const opened = await openStdio(entry)
+    if (opened.state === 'denied') return
+    if (opened.state === 'failed') throw new Error(opened.message)
+    if (opened.state !== 'opened') throw new Error('Failed to initialize stdio MCP: MCP client stopped')
+    const client = new NativeMCPClient(entry, '', opened.instance)
+    await client.checkHandshake()
+    return client
+}
+
+/** Register the selection before opening any client. Send may change it while the page waits. */
+export function orderNativeMCPs(selected: string[], callOnly: string[]): Promise<string[]> {
+    return invoke<string[]>('native_mcp_order', { selected, callOnly })
+}
+
+export function applyNativeMCPOrder(clients: Record<string, unknown>, order: string[]): void {
     const ordered = [...order.filter(key => Object.hasOwn(clients, key)), ...Object.keys(clients).filter(key => !order.includes(key))]
     const values = ordered.map(key => clients[key])
     for (const key of ordered) delete clients[key]

@@ -1781,6 +1781,56 @@ describe('selected chat list edits', () => {
         })
     })
 
+    it('persists onboarding answers across a concurrent variable edit without loading history', async () => {
+        await withWindowedWriters(async ({ app, window, history, other, reopen, saveFailures }) => {
+            const { captureOnboardingTarget, finishOnboarding } = await import('../chatBindings.svelte')
+            const { runtime } = app
+            const draft = window(history.length, [])
+            draft.chat.scriptstate = { $count: 7, $flag: true, $route: '2' }
+            expect(draft.applyRange(0, 0, [], 'update-metadata')).toBe(true)
+            draft.release()
+            await runtime.flushPendingData('settle-variables')
+            const target = captureOnboardingTarget()!
+            const remote = await other.commit({ expectedRevision: runtime.revision, unitMutations: [{
+                key: JSON.stringify(['conversation', ownerId, selectedId, 'scriptstate']),
+                type: 'set', value: { $count: 7, $flag: false, $route: 'remote', $added: 'keep' },
+            }] })
+            const read = vi.spyOn(runtime.store, 'readConversation')
+            const acquire = runtime.store.acquireRevision.bind(runtime.store)
+            const leasedRead = vi.fn()
+            const leases = vi.spyOn(runtime.store, 'acquireRevision').mockImplementation(async revision => {
+                const lease = await acquire(revision)
+                const original = lease.readConversation.bind(lease)
+                lease.readConversation = (...args) => {
+                    leasedRead()
+                    return original(...args)
+                }
+                return lease
+            })
+            try {
+                const answers = new Map([['route', '2'], ['tags', '["x","y"]']])
+                const result = await finishOnboarding(target, answers)
+                expect(read, 'onboarding avoids full history reads').not.toHaveBeenCalled()
+                expect(leasedRead).not.toHaveBeenCalled()
+                expect(result).toBe('applied')
+                const reader = await reopen()
+                const stored = (await reader.readConversation(ownerId, selectedId))!.value
+                const expected = { $count: 7, $flag: false, $route: '2', $added: 'keep', $tags: '["x","y"]' }
+                expect(stored.scriptstate, 'onboarding persists keyed answers').toEqual(expected)
+                expect(stored.onboardingDone).toBe(true)
+                expect(stored.message).toEqual(history)
+                expect(runtime.getSelectedConversationMode()).toBe('windowed')
+                expect(target.conversation).toMatchObject({ scriptstate: expected, onboardingDone: true })
+                await runtime.flushPendingData('after-onboarding')
+                expect((await reader.readRoot()).revision).toBe(remote.revision + 1)
+                expect(saveFailures).toEqual([])
+            } finally {
+                leases.mockRestore()
+                read.mockRestore()
+            }
+        })
+    })
+
     it('reconciles selection when a conditional binding finds the clean selected conversation deleted', async () => {
         await withWindowedWriters(async ({ app, other }) => {
             const { updateChatBinding } = await import('../chatBindings.svelte')

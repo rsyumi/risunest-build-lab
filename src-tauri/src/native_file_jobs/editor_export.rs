@@ -8,7 +8,7 @@ use uuid::Uuid;
 
 #[derive(Debug, Clone, Copy, Deserialize)]
 #[serde(rename_all = "lowercase")]
-pub(crate) enum EditorFormat { Lorebook, Regex }
+pub(crate) enum EditorFormat { Lorebook, Regex, Trigger }
 
 const CANCELLED: &str = "Editor export cancelled";
 
@@ -47,9 +47,10 @@ pub(super) fn write_editor_json(
     job: &JobControl,
     chunk_size: usize,
 ) -> Result<(), NativeJobError> {
-    let prefix = match format {
-        EditorFormat::Lorebook => r#"{"type":"risu","ver":1,"data":"#,
-        EditorFormat::Regex => r#"{"type":"regex","data":"#,
+    let (prefix, suffix) = match format {
+        EditorFormat::Lorebook => (r#"{"type":"risu","ver":1,"data":"#, "}"),
+        EditorFormat::Regex => (r#"{"type":"regex","data":"#, "}"),
+        EditorFormat::Trigger => ("", ""),
     };
     if job.is_cancel_requested() { return Err(cancelled(CANCELLED)); }
     output.write_all(prefix.as_bytes()).map_err(io_error)?;
@@ -64,8 +65,8 @@ pub(super) fn write_editor_json(
         });
     }
     if draft.first != Some(b'[') { return Err(invalid_input("Editor data must be a JSON array")); }
-    output.write_all(b"}").map_err(io_error)?;
-    let written = total_bytes + prefix.len() as u64 + 1;
+    output.write_all(suffix.as_bytes()).map_err(io_error)?;
+    let written = total_bytes + (prefix.len() + suffix.len()) as u64;
     job.set_export_bytes(written, Some(written)).map_err(|error| {
         if job.is_cancel_requested() { cancelled(CANCELLED) } else { job_error(error) }
     })

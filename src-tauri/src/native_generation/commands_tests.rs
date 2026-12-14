@@ -738,8 +738,11 @@ async fn remote_tool_reservation_starts_the_page_only_for_an_admitted_remote() {
     let server = serve("200 OK", "", false).await;
     let remote = format!("{}/mcp", server.origin);
     let wrapped = format!("stdio:{}", json!({"url":remote}));
+    let stdio_refusal = cfg!(mobile).then_some("tools.stdio");
     for (entries, format, refusal, remote_page) in [
         (vec!["internal:dice"], 0, None, false),
+        (vec![r#"stdio:{"command":"node","args":["synthetic.js"]}"#], 0, stdio_refusal, !cfg!(mobile)),
+        (vec!["stdio:not json"], 0, stdio_refusal, false),
         (vec![remote.as_str()], 0, None, true),
         (vec!["internal:dice", wrapped.as_str()], 0, None, true),
         (vec![remote.as_str()], 18, Some("tools.loop"), false),

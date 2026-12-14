@@ -6,7 +6,7 @@ import { runSharedNativeFileOperation } from './nativeFileJobManager'
 import { runNativeEditorJsonExport, type NativeCharacterCharxExportDestination } from './nativeFileJobs'
 
 export function exportNativeEditorJson(
-    format: 'lorebook' | 'regex',
+    format: 'lorebook' | 'regex' | 'trigger',
     suggestedName: string,
     dataJson: string,
 ): Promise<boolean> {

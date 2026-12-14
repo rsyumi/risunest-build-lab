@@ -24,10 +24,12 @@ pub(super) type Pending<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 pub(super) type Settled = Result<Value, Text>;
 
 /// What ends a listing or a call outside the TypeScript client's own results.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq)]
 pub(super) enum ToolsError {
     /// A budget limit or the cancellation the budget carries.
     Budget(Error),
+    /// Initialization threw before the client was ready.
+    Thrown(Text),
     /// The native client declines an entry that static admission let through.
     Declined(String),
     /// A built-in asked for something its executor does not serve.
@@ -90,7 +92,9 @@ impl Tools {
                     let rng = rng.take().ok_or(ToolsError::Declined(key.clone()))?;
                     Box::new(BuiltinExecutor { server: Server::new(Builtin::Dice, rng) })
                 }
-                Kind::Remote { url } => Box::new(RemoteExecutor { owner: registry.clone(), entry: key.clone(), url }),
+                Kind::Remote { .. } | Kind::StdioCommand | Kind::StdioInvalid => Box::new(McpExecutor {
+                    owner: registry.clone(), entry: key.clone(), kind, denied: false,
+                }),
                 _ => return Err(ToolsError::Declined(key)),
             };
             slots.push(Slot { key, executor, ready: false });
@@ -109,14 +113,15 @@ impl Tools {
 
     pub(super) fn has_entries(&self) -> bool { !self.slots.is_empty() }
 
-    /// `initializeMCPs()`: each entry in selection order gets its client, then the clients take the owner's order.
+    /// `initializeMCPs()`: register the selection, then initialize each entry in selection order.
     /// Returns the indexes of the slots with a client, in that order.
     async fn initialize(&mut self, budget: &Budget) -> Result<Vec<usize>, ToolsError> {
+        // The owner must know the selection before it reserves a pending stdio approval.
+        let order = self.registry.order(&self.selected, &self.call_only);
         for slot in &mut self.slots {
             budget.check()?;
             slot.ready = slot.executor.initialize(budget).await?;
         }
-        let order = self.registry.order(&self.selected, &self.call_only);
         let mut ready = Vec::with_capacity(self.slots.len());
         for key in &order {
             budget.work(1)?;
@@ -234,14 +239,15 @@ impl Executor for BuiltinExecutor {
     }
 }
 
-/// A remote entry on the native MCP owner's client, as `NativeMCPClient` of `src/ts/process/mcp/nativeMcp.ts` runs it.
-struct RemoteExecutor {
+/// HTTP and stdio share the owner's list and call protocol.
+struct McpExecutor {
     owner: McpOwner,
     entry: String,
-    url: String,
+    kind: Kind,
+    denied: bool,
 }
 
-impl RemoteExecutor {
+impl McpExecutor {
     fn settle(reply: Option<Reply>, budget: &Budget) -> Result<Settled, ToolsError> {
         Ok(match reply {
             Some(Reply::Returned { value: Some(value), .. }) => Ok(json::parse_json(&value, budget)?),
@@ -265,12 +271,28 @@ fn rethrown(text: String) -> String {
     }
 }
 
-impl Executor for RemoteExecutor {
-    fn initialize<'a>(&'a mut self, _budget: &'a Budget) -> Pending<'a, Result<bool, ToolsError>> {
+impl Executor for McpExecutor {
+    fn initialize<'a>(&'a mut self, budget: &'a Budget) -> Pending<'a, Result<bool, ToolsError>> {
         Box::pin(async move {
-            let declined = Box::pin(self.owner.ensure(&[RemoteEntry { entry: self.entry.clone(), url: self.url.clone() }])).await;
-            if !declined.is_empty() { return Err(ToolsError::Declined(self.entry.clone())); }
-            Ok(self.owner.connected(&self.entry).is_some())
+            match &self.kind {
+                Kind::Remote { url } => {
+                    let declined = Box::pin(self.owner.ensure(&[RemoteEntry { entry: self.entry.clone(), url: url.clone() }])).await;
+                    if !declined.is_empty() { return Err(ToolsError::Declined(self.entry.clone())); }
+                    Ok(self.owner.connected(&self.entry).is_some())
+                }
+                // A call initializes the selection again. Don't repeat a declined prompt in this send.
+                Kind::StdioCommand if self.denied => Ok(false),
+                Kind::StdioCommand => match Box::pin(self.owner.ensure_stdio(&self.entry)).await {
+                    Ok(ready) => {
+                        self.denied = !ready;
+                        Ok(ready)
+                    }
+                    Err(message) => Err(ToolsError::Thrown(Text::from_str(&error_text(message), budget)?)),
+                },
+                Kind::StdioInvalid => Err(ToolsError::Thrown(Text::from_str(
+                    "Error: Failed to initialize stdio MCP: Error: MCP JSON does not contain a valid URL", budget)?)),
+                _ => Err(ToolsError::Protocol("tools-mcp-entry")),
+            }
         })
     }
 

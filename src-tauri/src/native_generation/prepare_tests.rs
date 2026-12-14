@@ -3377,8 +3377,8 @@ fn each_selected_tool_entry_kind_refuses_under_its_name_before_reservation() {
     for (url, plugins, refusal) in [
         (json!("https://mcp.example.invalid/mcp"), None, Some("tools.loop")),
         (json!("stdio:{\"url\":\"http://127.0.0.1:9/mcp\"}"), None, Some("tools.loop")),
-        (json!("stdio:{\"command\":\"node\",\"args\":[\"server.js\"]}"), None, Some("tools.stdio")),
-        (json!("stdio:not json"), None, Some("tools.stdio")),
+        (json!("stdio:{\"command\":\"node\",\"args\":[\"server.js\"]}"), None, Some(if cfg!(mobile) { "tools.stdio" } else { "tools.loop" })),
+        (json!("stdio:not json"), None, Some(if cfg!(mobile) { "tools.stdio" } else { "tools.loop" })),
         (json!("plugin:synthetic"), report("plugin:synthetic"), Some("tools.plugin")),
         (json!("plugin:synthetic"), None, Some("tools.plugin")),
         (json!("internal:fs"), None, Some("tools.fs")),

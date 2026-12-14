@@ -276,7 +276,8 @@ async function fixture(seed: Parameters<typeof bootChatInteractionApp>[0] = {}) 
                 reserveRequests.push(args.request)
                 await options.onReserve?.()
                 if (options.unsupported) return { unsupported: options.unsupported }
-                if (status.phase === 'completed' && (status.followUp || status.resendChat)) {
+                if ((status.phase === 'completed' && (status.followUp || status.resendChat))
+                    || (status.phase === 'cancelled' && status.dispatch === 'none')) {
                     ticket = { epoch: ticket.epoch, sequence: String(Number(ticket.sequence) + 1) }
                     status = { ...initialStatus, ticket, messageId: 'native-answer-' + ticket.sequence }
                     effectsCommitted = outputCommitted = rerollOutputCommitted = executionFinished = false
@@ -3751,6 +3752,67 @@ describe('ordinary native Send', () => {
         }
     })
 
+    it('releases the previous page child before a tool-free native Send', async () => {
+        const h = await fixture({ messageCount: 2 })
+        const { alertStore } = h.current.stores
+        const { updateNativeOllamaGeneration } = await import('../storage/deviceSettings')
+        const { Command } = await import('@tauri-apps/plugin-shell')
+        const { getMCPMeta, MCPs } = await import('./mcp/mcp')
+        const entry = 'stdio:{"command":"node","args":["previous-page.js"]}'
+        const info = { protocolVersion: '2025-03-26', capabilities: {}, serverInfo: { name: 'Page', version: '1' } }
+        let stdout!: (line: string) => void
+        let live = false
+        let rejectStop = true
+        vi.spyOn(Command, 'create').mockReturnValue({
+            on: vi.fn(),
+            stdout: { on: (_event: string, listener: typeof stdout) => { stdout = listener } },
+            spawn: async () => {
+                live = true
+                return {
+                    kill: async () => {
+                        if (rejectStop) throw new Error('Synthetic process still running')
+                        live = false
+                    },
+                    write: async (line: string) => {
+                        const { id, method } = JSON.parse(line)
+                        if (id) stdout(JSON.stringify({ jsonrpc: '2.0', id, result: method === 'initialize' ? info : {} }))
+                    },
+                }
+            },
+        } as never)
+        expect(updateNativeOllamaGeneration(false)).toBe(true)
+        const opening = getMCPMeta([entry])
+        try {
+            await vi.waitFor(() => expect(get(alertStore).type).toBe('ask'))
+            alertStore.set({ type: 'none', msg: 'yes' })
+            await expect(opening).resolves.toMatchObject({ [entry]: info })
+            expect(live).toBe(true)
+            expect(updateNativeOllamaGeneration(true)).toBe(true)
+            let liveAtExecute: boolean | undefined
+            h.options.onExecute = () => { liveAtExecute = live }
+            h.options.rejectExecute = true
+            await expect(h.sendChat({ nativeIntent: 'ordinary' })).rejects.toThrow('Failed to stop stdio MCP')
+            expect(h.commands).not.toContain('native_generation_execute')
+            expect(h.status()).toMatchObject({ phase: 'cancelled', dispatch: 'none' })
+            expect(live).toBe(true)
+
+            rejectStop = false
+            h.options.rejectExecute = false
+            const sending = h.sendChat({ nativeIntent: 'ordinary' })
+            await h.pending()
+            await h.finish()
+            await expect(sending).resolves.toBe(true)
+            expect(liveAtExecute, 'page child still running on Execute').toBe(false)
+            expect(MCPs[entry]).toBeUndefined()
+        } finally {
+            rejectStop = false
+            if (alertStore.dialogVisible()) alertStore.set({ type: 'none', msg: '' })
+            if (h.status().phase === 'running') await h.finish()
+            MCPs[entry]?.destroy()
+            await opening.catch(() => {})
+        }
+    })
+
     it('answers a cold remote MCP prompt on Send without a trigger or plugin host', async () => {
         const h = await fixture({ messageCount: 2 })
         const { alertStore } = h.current.stores
@@ -3761,6 +3823,7 @@ describe('ordinary native Send', () => {
             await h.pending()
             await vi.waitFor(() => expect(get(alertStore)).toMatchObject({ type: 'input', msg: h.options.mcpPrompt }))
             alertStore.set({ type: 'none', msg: 'Synthetic code' })
+            expect(h.commands.indexOf('native_mcp_page_next')).toBeLessThan(h.commands.indexOf('native_generation_execute'))
             const answer = { id: 1, answer: JSON.stringify('Synthetic code') }
             await vi.waitFor(() => expect(h.mcpAnswers).toEqual([answer, answer, answer, answer]))
             await h.finish()

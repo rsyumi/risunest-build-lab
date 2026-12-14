@@ -151,6 +151,7 @@ describe('native prepared content import', () => {
         ['lorebookJson', 'lorebook-json', 'entries', { metadata: { source: 'synthetic JSON' } }],
         ['lorebookJson', 'lorebook-json', 'entries', { nativeMapping: { outcome: 'mapped', entries: {} } }],
         ['lorebookJson', 'lorebook-json', 'entries', { nativeMapping: { outcome: 'mapped', entries: [], source: 'synthetic JSON' } }],
+        ['triggerJson', 'trigger-json', 'triggers', { nativeMapping: { outcome: 'mapped', triggers: [{ comment: '', type: '', conditions: [], effect: {} }] } }],
         ['regexJson', 'regex-json', 'scripts', { nativeMapping: { outcome: 'mapped', entries: [] } }],
         ['regexJson', 'regex-json', 'scripts', { nativeMapping: { outcome: 'mapped', scripts: [], source: 'synthetic JSON' } }],
     ] as const)('rejects and releases a malformed %s receipt: %j', async (destination, format, field, invalid) => {

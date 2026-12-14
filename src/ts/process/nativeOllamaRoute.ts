@@ -19,7 +19,7 @@ import {
     type NativeGenerationWitness, type NativeSendIntent, type NativeGenerationReserveRequest,
     type NativeGenerationPreview,
 } from '../storage/nativeGeneration'
-import { serveNativeMcpPage } from './mcp/nativeMcp'
+import { pageStdio, releasePageStdio, serveNativeMcpPage } from './mcp/nativeMcp'
 import { captureNativeHost, templateMonthNames } from './nativeHostCapture'
 import type { startNativeEmbeddingHost, startNativePluginHost } from './nativePluginHost'
 import { noticeRegexTimeout, noticeScriptTimeout } from './scriptTimeoutNotice'
@@ -227,7 +227,6 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
     let serveEditOutput = false
     let servePageCalls = false
     let serveProvider = false
-    let serveRemoteMcp = false
     let shownToolAlerts = 0
     let executing: Promise<NativeGenerationStatus> | undefined
     let openRequestPhase: (() => void) | undefined
@@ -425,7 +424,11 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
             ticket = reservation.ticket
             servePageCalls = reservation.pageCalls === true
             serveProvider = !!(host.plugins?.requestProvider || host.plugins?.provider)
-            serveRemoteMcp = reservation.remoteMcp === true
+            // Even a Send with no tools replaces the previous page selection.
+            if (pageStdio.size && !signal?.aborted) {
+                const stops = await Promise.allSettled(Array.from(pageStdio.keys(), releasePageStdio))
+                if (stops.some(stop => stop.status === 'rejected')) throw new Error('Failed to stop stdio MCP')
+            }
             runtime.assertNativeGenerationPreparationCurrent(token)
             if (!options.isPreparationTargetCurrent()) throw new PersistentMutationFencedError()
             const effectKeys = [
@@ -457,6 +460,7 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
             } else {
                 // A lost execute reply is recovered by status, never by executing again. The preparation runs after
                 // the pause ends, so a plugin it calls can read and write through the save queue.
+                if (reservation.remoteMcp) serveNativeMcpPage()
                 executing = nativeGenerationExecute(ticket)
                 void executing.catch(() => {})
                 if (startEmbedding) {
@@ -486,7 +490,6 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
         if (refused !== undefined) return { refused }
         if (!ticket) return { completed: false }
         if (executing) {
-            if (serveRemoteMcp) serveNativeMcpPage()
             if ((serveEditProcess && !signal?.aborted) || servePageCalls) {
                 const { startNativePluginHost } = await import('./nativePluginHost')
                 // Summary callbacks run during preparation. The main request waits for commit adoption.

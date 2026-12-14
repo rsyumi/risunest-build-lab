@@ -542,6 +542,7 @@ pub(crate) enum PreparedContentFormat {
     ModuleJson,
     LorebookJson,
     RegexJson,
+    TriggerJson,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -2397,7 +2398,7 @@ impl NativeFileJobState {
         let selected_json_source = match (&source, import_destination) {
             (JobSource::DesktopPath { path },
                 card_mapping::ContentDestination::ModuleJson | card_mapping::ContentDestination::LorebookJson
-                | card_mapping::ContentDestination::RegexJson) => {
+                | card_mapping::ContentDestination::RegexJson | card_mapping::ContentDestination::TriggerJson) => {
                 Some(open_selected(path)?)
             }
             _ => None,
@@ -7457,7 +7458,9 @@ mod tests {
         let output = directory.path().join("lorebook_export.json");
         let lore = r#"[{"key":"둘","content":"new\ntext","future":{"on":false}},{"key":"one","content":"edited"}]"#;
         let scripts = r#"[{"in":"\\w+","out":"$1","type":"editoutput","flag":"gi"},{"in":"x","out":"\ud800"}]"#;
+        let triggers = "[\n  {\n    \"comment\": \"\\ud800\"\n  }\n]";
         for (format, input, destination, expected) in [
+            ("trigger", triggers, None, triggers.to_owned()),
             ("lorebook", lore, Some(output.as_path()), format!(r#"{{"type":"risu","ver":1,"data":{lore}}}"#)),
             ("regex", scripts, None, format!(r#"{{"type":"regex","data":{scripts}}}"#)),
         ] {
@@ -7586,6 +7589,49 @@ mod tests {
     }
 
     #[test]
+    fn trigger_json_import_validates_all_rows_and_preserves_the_plain_array() {
+        let directory = TempDir::new().unwrap();
+        let source = directory.path().join("selected.json");
+        let state = NativeFileJobState::initialize(directory.path().join("native-file-jobs"));
+        let prepare = |input: &str| prepare_editor_test_file(&state, &source, "triggerJson", input.as_bytes());
+        let first = r#"{"comment":null,"type":false,"conditions":[],"effect":[{"future":1}],"extra":"\ud800"}"#;
+        let rows = format!(r#"[{first},{{"comment":"둘","type":"input","conditions":[null],"effect":[]}}]"#);
+        for expected in ["[]", rows.as_str()] {
+            let status = prepare(&format!("\u{feff}{expected}"));
+            assert_eq!(status.state, JobState::Succeeded, "{status:?}");
+            let (content, destination) = state.prepared_content_for_mapping(&status.job_id).unwrap();
+            let receipt = serde_json::to_string(&card_mapping::receipt(content, destination)).unwrap();
+            type Object = std::collections::BTreeMap<String, Box<serde_json::value::RawValue>>;
+            let receipt: Object = serde_json::from_str(&receipt).unwrap();
+            assert_eq!(receipt["format"].get(), r#""trigger-json""#);
+            assert_eq!(receipt["metadata"].get(), "{}");
+            let mapping: Object = serde_json::from_str(receipt["nativeMapping"].get()).unwrap();
+            assert_eq!(mapping["outcome"].get(), r#""mapped""#);
+            assert_eq!(mapping["triggers"].get(), expected);
+            let mut session = crate::asset_repository::job_pins::DurableCasJob::open(directory.path(), &status.job_id).unwrap();
+            session.release(crate::asset_repository::job_pins::CasReleaseOutcome::Aborted).unwrap();
+            assert!(state.forget(&status.job_id).unwrap());
+        }
+
+        let depth = card_mapping::MAPPING_LIMITS.max_depth + 2;
+        for (input, code) in [
+            (first.to_owned(), "invalid-input"),
+            (format!("[{first},null]"), "invalid-input"),
+            (format!(r#"[{first},{{"type":1,"conditions":[],"effect":[]}}]"#), "invalid-input"),
+            (format!(r#"[{first},{{"comment":"","conditions":[],"effect":[]}}]"#), "invalid-input"),
+            (format!(r#"[{first},{{"comment":"","type":1,"conditions":false,"effect":[]}}]"#), "invalid-input"),
+            (format!(r#"[{first},{{"comment":"","type":1,"conditions":[],"effect":null}}]"#), "invalid-input"),
+            (format!("{}0{}", "[".repeat(depth), "]".repeat(depth)), "native-trigger-import-limit"),
+        ] {
+            let status = prepare(&input);
+            assert_eq!(status.state, JobState::Failed, "{status:?}");
+            assert_eq!(status.error.unwrap().code, code);
+            assert!(state.prepared_content_receipt(&status.job_id).is_err());
+            assert!(state.forget(&status.job_id).unwrap());
+        }
+    }
+
+    #[test]
     fn regex_editor_job_returns_only_ordered_scripts_from_the_selected_file() {
         use serde_json::value::RawValue;
         type Object = std::collections::BTreeMap<String, Box<RawValue>>;
@@ -7702,7 +7748,7 @@ mod tests {
             })).unwrap();
             state.start_content(request, |path| open_intake_path(webview, path))
         };
-        for destination in ["moduleJson", "lorebookJson", "regexJson"] {
+        for destination in ["moduleJson", "lorebookJson", "regexJson", "triggerJson"] {
             for path in [&unselected, &denied] {
                 assert_eq!(start(path, destination).unwrap_err().code, "invalid-source");
             }

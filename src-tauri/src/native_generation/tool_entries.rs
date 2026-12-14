@@ -48,8 +48,8 @@ pub(super) struct ToolSelection {
 }
 
 impl ToolSelection {
-    pub(super) fn has_remote(&self) -> bool {
-        self.entries.iter().any(|entry| matches!(entry.kind, Kind::Remote { .. }))
+    pub(super) fn needs_mcp_page(&self) -> bool {
+        self.entries.iter().any(|entry| matches!(entry.kind, Kind::Remote { .. } | Kind::StdioCommand))
     }
 }
 
@@ -168,9 +168,8 @@ fn admit_entries(entries: &[Entry], mobile: bool) -> Result<(), PreparationError
         let refusal = match entry.kind {
             Kind::Remote { .. } | Kind::Internal(Internal::Dice) => None,
             // `mcpDesktopOnly` fails the TypeScript send on Android and iOS, which keeps this refusal there.
-            Kind::StdioCommand if mobile => Some(unsupported("tools.stdio")),
-            Kind::StdioCommand => Some(unsupported("tools.stdio")),
-            Kind::StdioInvalid => Some(unsupported("tools.stdio")),
+            Kind::StdioCommand | Kind::StdioInvalid if mobile => Some(unsupported("tools.stdio")),
+            Kind::StdioCommand | Kind::StdioInvalid => None,
             Kind::Plugin => Some(unsupported("tools.plugin")),
             Kind::Internal(Internal::Fs) => Some(unsupported("tools.fs")),
             Kind::Internal(Internal::RisuAi) => Some(unsupported("tools.risuai")),
@@ -255,17 +254,17 @@ mod tests {
             ("stdio:{\"url\":\"ws://mcp.example.invalid\",\"command\":\"node\",\"args\":[]}", None, None),
             ("stdio:{\"url\":5,\"command\":\"node\",\"args\":[]}", None, None),
             ("stdio:{\"url\":{}}", None, None),
-            ("stdio:{\"url\":\"\",\"command\":\"node\",\"args\":[\"server.js\"]}", Some("tools.stdio"), Some("tools.stdio")),
-            ("stdio:{\"command\":\"node\",\"args\":[]}", Some("tools.stdio"), Some("tools.stdio")),
-            ("stdio:{\"command\":\"node\",\"args\":\"server.js\",\"env\":{\"A\":\"1\"}}", Some("tools.stdio"), Some("tools.stdio")),
+            ("stdio:{\"url\":\"\",\"command\":\"node\",\"args\":[\"server.js\"]}", None, Some("tools.stdio")),
+            ("stdio:{\"command\":\"node\",\"args\":[]}", None, Some("tools.stdio")),
+            ("stdio:{\"command\":\"node\",\"args\":\"server.js\",\"env\":{\"A\":\"1\"}}", None, Some("tools.stdio")),
             // `MCP JSON does not contain a valid URL`, a parse error and `null.url` fail the send.
-            ("stdio:{\"command\":\"node\"}", Some("tools.stdio"), Some("tools.stdio")),
-            ("stdio:{\"command\":\"node\",\"args\":\"\"}", Some("tools.stdio"), Some("tools.stdio")),
-            ("stdio:{}", Some("tools.stdio"), Some("tools.stdio")),
-            ("stdio:[]", Some("tools.stdio"), Some("tools.stdio")),
-            ("stdio:5", Some("tools.stdio"), Some("tools.stdio")),
-            ("stdio:null", Some("tools.stdio"), Some("tools.stdio")),
-            ("stdio:not json", Some("tools.stdio"), Some("tools.stdio")),
+            ("stdio:{\"command\":\"node\"}", None, Some("tools.stdio")),
+            ("stdio:{\"command\":\"node\",\"args\":\"\"}", None, Some("tools.stdio")),
+            ("stdio:{}", None, Some("tools.stdio")),
+            ("stdio:[]", None, Some("tools.stdio")),
+            ("stdio:5", None, Some("tools.stdio")),
+            ("stdio:null", None, Some("tools.stdio")),
+            ("stdio:not json", None, Some("tools.stdio")),
             ("internal:fs", Some("tools.fs"), Some("tools.fs")),
             ("internal:risuai", Some("tools.risuai"), Some("tools.risuai")),
             ("internal:aiaccess", Some("tools.aiaccess"), Some("tools.aiaccess")),

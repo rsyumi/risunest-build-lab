@@ -1,3 +1,5 @@
+import { isTriggerArray } from '../process/triggerJson'
+import type { triggerscript } from '../process/triggers'
 import type { AlertConfirmDetail } from '../alert'
 import type { PortraitRenditionDescriptor } from './characterPortraitRendition'
 import type { customscript, loreBook } from './database.svelte'
@@ -151,12 +153,13 @@ export interface PreparedNativeContent {
         | 'module-json'
         | 'lorebook-json'
         | 'regex-json'
+        | 'trigger-json'
     metadata: Record<string, unknown>
     assets: PreparedContentAssetDescriptor[]
     portraitLogicalId?: string
     module?: PreparedNativeCharacterCardModule
     ownerHead?: PreparedRisumOwnerHead
-    nativeMapping?: PreparedNativeCharacterMapping | PreparedNativeModuleMapping | PreparedNativeLorebookMapping | PreparedNativeRegexMapping
+    nativeMapping?: PreparedNativeCharacterMapping | PreparedNativeModuleMapping | PreparedNativeLorebookMapping | PreparedNativeRegexMapping | PreparedNativeTriggerMapping
     nativeModuleMapping?: PreparedNativeModuleMapping
 }
 
@@ -178,6 +181,7 @@ export type PreparedNativeModuleMapping =
     | PreparedNativeMappingDecline
 
 type PreparedNativeLorebookMapping = { outcome: 'mapped'; entries: loreBook[] }
+type PreparedNativeTriggerMapping = { outcome: 'mapped'; triggers: triggerscript[] }
 type PreparedNativeRegexMapping = { outcome: 'mapped'; scripts: customscript[] }
 
 const nativeMappingReasons = new Set(['unsupported', 'invalid', 'limit', 'cancelled', 'host', 'failed'])
@@ -191,7 +195,7 @@ export interface PreparedNativeRisumContent extends PreparedNativeContent {
 }
 
 // What a content import is for: a card imported as a module is converted too.
-export type PreparedContentImportDestination = 'character' | 'module' | 'moduleJson' | 'lorebookJson' | 'regexJson'
+export type PreparedContentImportDestination = 'character' | 'module' | 'moduleJson' | 'lorebookJson' | 'regexJson' | 'triggerJson'
 
 export interface PreparedNativeModuleJsonContent extends PreparedNativeContent {
     format: 'module-json'
@@ -205,6 +209,13 @@ export interface PreparedNativeLorebookJsonContent extends PreparedNativeContent
     metadata: Record<string, never>
     assets: []
     nativeMapping: PreparedNativeLorebookMapping
+}
+
+export interface PreparedNativeTriggerJsonContent extends PreparedNativeContent {
+    format: 'trigger-json'
+    metadata: Record<string, never>
+    assets: []
+    nativeMapping: PreparedNativeTriggerMapping
 }
 
 export interface PreparedNativeRegexJsonContent extends PreparedNativeContent {
@@ -1072,6 +1083,7 @@ function validatePreparedContent(
         content.format !== 'risu-module' &&
         content.format !== 'module-json' &&
         content.format !== 'lorebook-json' &&
+        content.format !== 'trigger-json' &&
         content.format !== 'regex-json'
     ) {
         throw preparedContentError('Prepared content format is unsupported')
@@ -1119,6 +1131,7 @@ function validatePreparedContent(
     }
     if ((content.format === 'module-json') !== (destination === 'moduleJson') ||
         (content.format === 'lorebook-json') !== (destination === 'lorebookJson') ||
+        (content.format === 'trigger-json') !== (destination === 'triggerJson') ||
         (content.format === 'regex-json') !== (destination === 'regexJson')) {
         throw preparedContentError('Prepared content does not match the import destination')
     }
@@ -1142,15 +1155,22 @@ function validatePreparedContent(
         if (nativeMapping.outcome !== 'mapped') throw preparedContentError('Prepared module JSON mapping is invalid')
         return { casSessionId, format: 'module-json', metadata: { location: { kind: location.kind } }, assets: [], nativeMapping } satisfies PreparedNativeModuleJsonContent
     }
-    if (content.format === 'lorebook-json' || content.format === 'regex-json') {
-        const field = content.format === 'lorebook-json' ? 'entries' : 'scripts'
+    if (content.format === 'lorebook-json' || content.format === 'regex-json' || content.format === 'trigger-json') {
+        const field = content.format === 'lorebook-json' ? 'entries' : content.format === 'regex-json' ? 'scripts' : 'triggers'
         const mapping = content.nativeMapping
         const items = mapping && typeof mapping === 'object' ? (mapping as Record<string, unknown>)[field] : undefined
         if (Object.keys(content.metadata).length !== 0 || content.assets.length !== 0 ||
             expectedContentFields.length !== 5 || typeof mapping !== 'object' || !mapping ||
             Object.keys(mapping).length !== 2 || !('outcome' in mapping) || mapping.outcome !== 'mapped' ||
             !Array.isArray(items)) {
-            throw preparedContentError(content.format === 'lorebook-json' ? 'Prepared lorebook JSON is invalid' : 'Prepared regex JSON is invalid')
+            throw preparedContentError(`Prepared ${content.format.split('-')[0]} JSON is invalid`)
+        }
+        if (content.format === 'trigger-json') {
+            if (!isTriggerArray(items)) throw preparedContentError('Prepared trigger JSON is invalid')
+            return {
+                casSessionId, format: 'trigger-json', metadata: {}, assets: [],
+                nativeMapping: { outcome: 'mapped', triggers: items },
+            } satisfies PreparedNativeTriggerJsonContent
         }
         if (content.format === 'regex-json') {
             return {
@@ -3061,7 +3081,7 @@ export function runNativePresetExport(
 }
 
 export function runNativeEditorJsonExport(
-    input: { format: 'lorebook' | 'regex'; sourcePath: string; destination: NativeCharacterCharxExportDestination },
+    input: { format: 'lorebook' | 'regex' | 'trigger'; sourcePath: string; destination: NativeCharacterCharxExportDestination },
     options: NativeFileJobOptions = {},
     dependencies: NativeBackupExportDependencies = productionBackupExportDependencies,
 ): Promise<NativeFileJobResult> {

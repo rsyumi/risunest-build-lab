@@ -58,6 +58,7 @@ pub(crate) enum ContentDestination {
     ModuleJson,
     LorebookJson,
     RegexJson,
+    TriggerJson,
 }
 
 /// What `native_file_job_prepared_content` returns: the prepared content and the port's mapping of it, and for a card
@@ -88,6 +89,7 @@ pub(crate) enum Mapped {
     Module(Box<RawValue>),
     Entries(Box<RawValue>),
     Scripts(Box<RawValue>),
+    Triggers(Box<RawValue>),
 }
 
 /// The `StageError` kind, or `Failed` when the input or the output could not cross to or from the port.
@@ -106,6 +108,7 @@ pub(crate) fn receipt(mut content: PreparedContent, destination: ContentDestinat
     match content.format {
         PreparedContentFormat::LorebookJson => return editor_receipt(content, Mapped::Entries, "lorebookJson"),
         PreparedContentFormat::RegexJson => return editor_receipt(content, Mapped::Scripts, "regexJson"),
+        PreparedContentFormat::TriggerJson => return editor_receipt(content, Mapped::Triggers, "triggerJson"),
         _ => {}
     }
     if content.format == PreparedContentFormat::ModuleJson {
@@ -134,6 +137,21 @@ fn editor_receipt(mut content: PreparedContent, mapped: fn(Box<RawValue>) -> Map
 pub(super) enum EditorJson {
     Lorebook,
     Regex,
+    Trigger,
+}
+
+fn trigger_rows(parsed: Value, budget: &Budget) -> Result<Value, StageError> {
+    let invalid = || StageError::Invalid(Cow::Borrowed("triggerJson"));
+    let Value::Array(rows) = &parsed else { return Err(invalid()) };
+    for row in rows.as_slice() {
+        if row.get(b"comment", budget)?.is_none() || row.get(b"type", budget)?.is_none()
+            || !matches!(row.get(b"conditions", budget)?, Some(Value::Array(_)))
+            || !matches!(row.get(b"effect", budget)?, Some(Value::Array(_)))
+        {
+            return Err(invalid());
+        }
+    }
+    Ok(parsed)
 }
 
 impl EditorJson {
@@ -141,6 +159,7 @@ impl EditorJson {
         match self {
             Self::Lorebook => PreparedContentFormat::LorebookJson,
             Self::Regex => PreparedContentFormat::RegexJson,
+            Self::Trigger => PreparedContentFormat::TriggerJson,
         }
     }
 
@@ -153,11 +172,17 @@ impl EditorJson {
                 .spawn_scoped(scope, || {
                     let budget = Budget::new(EDITOR_JSON_LIMITS, cancel).map_err(|err| error(err.into()))?;
                     let rows = {
+                        // File.text() strips one UTF-8 BOM in the trigger editor.
+                        let bytes = match self {
+                            Self::Trigger => bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes),
+                            _ => bytes,
+                        };
                         let input = String::from_utf8_lossy(bytes);
                         let parsed = parse_json(&input, &budget).map_err(|err| error(err.into()))?;
                         match self {
                             Self::Lorebook => map_lorebook_editor_json(parsed, &budget),
                             Self::Regex => map_regex_editor_json(parsed, &budget),
+                            Self::Trigger => trigger_rows(parsed, &budget),
                         }
                         .map_err(error)?
                     };
@@ -178,6 +203,7 @@ impl EditorJson {
         match self {
             Self::Lorebook => NativeJobError::new("native-lorebook-import-limit", "Lorebook JSON exceeds native import limits"),
             Self::Regex => NativeJobError::new("native-regex-import-limit", "Regex JSON exceeds native import limits"),
+            Self::Trigger => NativeJobError::new("native-trigger-import-limit", "Trigger JSON exceeds native import limits"),
         }
     }
 
@@ -185,6 +211,7 @@ impl EditorJson {
         let message = match self {
             Self::Lorebook => "Lorebook JSON or its entries are invalid",
             Self::Regex => "Regex JSON or its scripts are invalid",
+            Self::Trigger => "Trigger JSON or its rows are invalid",
         };
         NativeJobError::new("invalid-input", message)
     }

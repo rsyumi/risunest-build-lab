@@ -7,6 +7,8 @@ use serde_json::value::RawValue;
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
+#[cfg(desktop)]
+use tokio::sync::watch;
 use tokio::sync::{oneshot, Notify};
 use tokio::time::{timeout_at, Instant};
 use uuid::Uuid;
@@ -18,6 +20,8 @@ const MAX_UNANSWERED: usize = 4096;
 
 #[derive(Clone)]
 pub(crate) enum PageRequest {
+    #[cfg(desktop)]
+    ApproveStdio { entry: String },
     OpenUrl { url: String },
     Prompt { message: &'static str },
     /// The refresh record stored for `entry`, answered with its JSON or nothing.
@@ -29,12 +33,21 @@ pub(crate) enum PageRequest {
 }
 
 impl PageRequest {
-    fn answered(&self) -> bool { matches!(self, Self::Prompt { .. } | Self::LoadRefresh { .. }) }
+    fn answered(&self) -> bool {
+        match self {
+            #[cfg(desktop)]
+            Self::ApproveStdio { .. } => true,
+            Self::Prompt { .. } | Self::LoadRefresh { .. } => true,
+            _ => false,
+        }
+    }
 }
 
 #[derive(Serialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub(crate) enum WireRequest {
+    #[cfg(desktop)]
+    ApproveStdio { id: u64, entry: String },
     OpenUrl { id: u64, url: String },
     Prompt { id: u64, message: &'static str },
     LoadRefresh { id: u64, entry: String },
@@ -50,6 +63,13 @@ pub(crate) enum PageBatch {
     Closed,
 }
 
+/// Unlike an OAuth answer, permission to launch expires if the serving document changes during startup.
+#[cfg(desktop)]
+struct Approval {
+    delivered: bool,
+    answer: watch::Sender<Option<bool>>,
+}
+
 #[derive(Default)]
 struct State {
     consumer: Option<Uuid>,
@@ -57,6 +77,8 @@ struct State {
     last_id: u64,
     queued: VecDeque<(u64, PageRequest)>,
     waiting: HashMap<u64, oneshot::Sender<Option<String>>>,
+    #[cfg(desktop)]
+    approvals: HashMap<u64, Approval>,
 }
 
 impl State {
@@ -66,6 +88,11 @@ impl State {
         if self.retired.contains(&consumer) { return false; }
         if let Some(previous) = self.consumer.take() {
             self.retire(previous);
+            #[cfg(desktop)]
+            {
+                self.approvals.clear();
+                self.queued.retain(|(_, request)| !matches!(request, PageRequest::ApproveStdio { .. }));
+            }
             changed.notify_waiters();
         }
         self.consumer = Some(consumer);
@@ -115,6 +142,41 @@ impl PageQueue {
         receiver
     }
 
+    /// A page may begin opening a client before its first long poll reaches the owner.
+    #[cfg(desktop)]
+    pub(super) fn current(&self, consumer: Uuid) -> bool {
+        let mut state = self.state();
+        state.consumer.is_none_or(|active| active == consumer) && state.accepts(consumer, &self.changed)
+    }
+
+    #[cfg(desktop)]
+    pub(super) fn approve(&self, entry: &str, consumer: Option<Uuid>) -> Option<(u64, watch::Receiver<Option<bool>>)> {
+        let mut state = self.state();
+        if consumer.is_some() && consumer != state.consumer { return None; }
+        let (answer, receiver) = watch::channel(None);
+        let id = state.push(PageRequest::ApproveStdio { entry: entry.to_owned() });
+        state.approvals.insert(id, Approval { delivered: false, answer });
+        drop(state);
+        self.changed.notify_waiters();
+        Some((id, receiver))
+    }
+
+    #[cfg(desktop)]
+    pub(super) fn cancel_approval(&self, id: u64) {
+        let mut state = self.state();
+        state.approvals.remove(&id);
+        state.queued.retain(|(queued, _)| *queued != id);
+    }
+
+    /// Keep the authorization valid at the instant the process starts.
+    #[cfg(desktop)]
+    pub(super) fn approved<T>(&self, id: u64, launch: impl FnOnce() -> T) -> Option<T> {
+        let state = self.state();
+        let approval = state.approvals.get(&id)?;
+        if *approval.answer.borrow() != Some(true) { return None; }
+        Some(launch())
+    }
+
     /// Keep the batch until the page's next poll acknowledges receipt, independently of any pending answers.
     pub(crate) async fn next(&self, consumer: Uuid, after: u64, wait: Duration) -> PageBatch {
         let deadline = Instant::now() + wait;
@@ -125,9 +187,18 @@ impl PageQueue {
             {
                 let mut state = self.state();
                 if !state.accepts(consumer, &self.changed) { return PageBatch::Closed; }
-                while state.queued.front().is_some_and(|(id, _)| *id <= after) { state.queued.pop_front(); }
+                while let Some((id, _)) = state.queued.front() {
+                    if *id > after { break; }
+                    #[cfg(desktop)]
+                    if state.approvals.get(id).is_some_and(|approval| !approval.delivered) { break; }
+                    state.queued.pop_front();
+                }
                 if !state.queued.is_empty() {
+                    #[cfg(desktop)]
+                    for approval in state.approvals.values_mut() { approval.delivered = true; }
                     let requests = state.queued.iter().cloned().filter_map(|(id, request)| Some(match request {
+                        #[cfg(desktop)]
+                        PageRequest::ApproveStdio { entry } => WireRequest::ApproveStdio { id, entry },
                         PageRequest::OpenUrl { url } => WireRequest::OpenUrl { id, url },
                         PageRequest::Prompt { message } => WireRequest::Prompt { id, message },
                         PageRequest::LoadRefresh { entry } => WireRequest::LoadRefresh { id, entry },
@@ -144,7 +215,18 @@ impl PageQueue {
     /// The page's answer to request `id`; `None` where the page had nothing to give.
     pub(crate) fn answer(&self, consumer: Uuid, id: u64, answer: Option<String>) {
         let mut state = self.state();
-        if !state.accepts(consumer, &self.changed) { return; }
+        if state.consumer != Some(consumer) { return; }
+        #[cfg(desktop)]
+        if let Some(approval) = state.approvals.get(&id) {
+            if !approval.delivered || approval.answer.borrow().is_some() { return; }
+            match answer.as_deref() {
+                Some("true") => { approval.answer.send_replace(Some(true)); }
+                Some("false") => { approval.answer.send_replace(Some(false)); }
+                _ => { state.approvals.remove(&id); }
+            }
+            state.queued.retain(|(queued, _)| *queued != id);
+            return;
+        }
         if let Some(sender) = state.waiting.remove(&id) { let _ = sender.send(answer); }
     }
 
@@ -166,6 +248,8 @@ impl PageQueue {
         if let Some(consumer) = state.consumer.take() { state.retire(consumer); }
         state.queued.clear();
         state.waiting.clear();
+        #[cfg(desktop)]
+        state.approvals.clear();
         drop(state);
         self.changed.notify_waiters();
     }

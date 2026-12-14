@@ -162,6 +162,7 @@ fn describe(mapping: &NativeMapping) -> Value {
         NativeMapping::Mapped(Mapped::Module(module)) => json!({"module": module.get()}),
         NativeMapping::Mapped(Mapped::Entries(entries)) => json!({"entries": entries.get()}),
         NativeMapping::Mapped(Mapped::Scripts(scripts)) => json!({"scripts": scripts.get()}),
+        NativeMapping::Mapped(Mapped::Triggers(triggers)) => json!({"triggers": triggers.get()}),
         NativeMapping::Declined { reason, name } => json!({"reason": reason, "name": name}),
     }
 }

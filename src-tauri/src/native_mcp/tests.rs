@@ -249,6 +249,8 @@ fn serve_page(owner: Arc<McpOwner>, page: Arc<TestPage>, code: &'static str) -> 
             };
             for request in requests {
                 match request {
+                    #[cfg(desktop)]
+                    WireRequest::ApproveStdio { .. } => panic!("unexpected local approval"),
                     WireRequest::OpenUrl { url, .. } => page.opened.lock().unwrap().push(url),
                     WireRequest::Prompt { id, message } => {
                         page.prompts.lock().unwrap().push(message.to_owned());
@@ -828,4 +830,274 @@ fn native_mcp_counts_json_values_per_event_on_the_client_budget() {
         }
         owner.reset();
     });
+}
+
+#[cfg(desktop)]
+pub(crate) use process::scripted_stdio as stdio;
+
+#[cfg(desktop)]
+mod process {
+    use super::*;
+    use std::io::{self, Read, Write};
+    use std::sync::mpsc::{channel, Receiver, Sender};
+
+    const ENTRY: &str = r#"stdio:{"command":"node","args":["a b","$HOME;&",""],"env":{"Z":"last","A":"first"}}"#;
+
+    #[derive(Default)]
+    pub(crate) struct StdioLog {
+        approvals: Mutex<Vec<String>>,
+        launched: Mutex<Vec<Json>>,
+        calls: Mutex<Vec<Json>>,
+        stopped: Notify,
+    }
+
+    impl StdioLog {
+        pub(crate) fn launches(&self) -> usize { self.launched.lock().unwrap().len() }
+        pub(crate) fn approvals(&self) -> Vec<String> { self.approvals.lock().unwrap().clone() }
+        pub(crate) fn calls(&self) -> Vec<Json> { self.calls.lock().unwrap().clone() }
+    }
+
+    #[derive(Clone, Copy, PartialEq)]
+    enum Mode { Serve, LaunchFailure, BadHandshake, WriteFailure, FinalLine }
+
+    // Only the child boundary is synthetic. The owner still runs the production readers, writer and MCP client.
+    struct Output(Receiver<Vec<u8>>, io::Cursor<Vec<u8>>);
+
+    impl Read for Output {
+        fn read(&mut self, bytes: &mut [u8]) -> io::Result<usize> {
+            if self.1.position() == self.1.get_ref().len() as u64 {
+                // End a stalled test peer if the client waits for a reply to a notification.
+                self.1 = io::Cursor::new(self.0.recv_timeout(Duration::from_secs(15)).unwrap_or_default());
+            }
+            Read::read(&mut self.1, bytes)
+        }
+    }
+
+    struct Input {
+        output: Sender<Vec<u8>>,
+        log: Arc<StdioLog>,
+        mode: Mode,
+        initialized: bool,
+        remote: Json,
+    }
+
+    impl Write for Input {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            if self.mode == Mode::WriteFailure { return Err(io::Error::other("private write error")); }
+            let request: Json = serde_json::from_slice(bytes)?;
+            let mut eof = false;
+            let result = match request["method"].as_str().unwrap() {
+                "initialize" if self.mode == Mode::BadHandshake => json!({"diagnostic": "private output"}),
+                "initialize" => init_result(),
+                "ping" => json!({}),
+                "notifications/initialized" if request.get("id").is_none() => {
+                    self.initialized = true;
+                    return Ok(bytes.len());
+                }
+                "tools/list" | "tools/call" if !self.initialized => return Err(io::ErrorKind::InvalidData.into()),
+                "tools/list" => json!({"tools": self.remote["tools"]}),
+                "tools/call" => {
+                    self.log.calls.lock().unwrap().push(request["params"].clone());
+                    if self.mode == Mode::FinalLine {
+                        if request["params"]["arguments"]["q"] == "held" { return Ok(bytes.len()); }
+                        eof = true;
+                    }
+                    json!({"content": self.remote["content"]})
+                }
+                other => panic!("unexpected method {other}"),
+            };
+            let mut reply = json!({"jsonrpc": "2.0", "result": result});
+            if let Some(id) = request.get("id") { reply["id"] = id.clone(); }
+            let mut line = serde_json::to_vec(&reply)?;
+            if !eof { line.push(b'\n'); }
+            self.output.send(line).map_err(|_| io::ErrorKind::BrokenPipe)?;
+            if eof { let _ = self.output.send(Vec::new()); }
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> { Ok(()) }
+    }
+
+    fn scripted(mode: Mode, remote: Json) -> (Arc<McpOwner>, Arc<StdioLog>) {
+        let mut owner = standard();
+        let log = Arc::new(StdioLog::default());
+        let launched = log.clone();
+        Arc::get_mut(&mut owner).unwrap().launch = Arc::new(move |config| {
+            let log = launched.clone();
+            log.launched.lock().unwrap().push(json!({"command": config.command, "args": config.args, "env": config.env}));
+            if mode == Mode::LaunchFailure { return Err(io::Error::other("private launch error")); }
+            let (output, receive) = channel();
+            Ok(super::super::stdio::Child {
+                stdin: Box::new(Input { output: output.clone(), log: log.clone(), mode, initialized: false, remote: remote.clone() }),
+                stdout: Box::new(Output(receive, io::Cursor::new(Vec::new()))),
+                stop: Box::new(move || {
+                    let _ = output.send(Vec::new());
+                    log.stopped.notify_one();
+                }),
+            })
+        });
+        (owner, log)
+    }
+
+    async fn approval(page: &PageQueue, consumer: Uuid) -> Option<(u64, String)> {
+        let PageBatch::Requests { mut requests, .. } = page.next(consumer, 0, MAX_PAGE_WAIT).await else { return None };
+        assert_eq!(requests.len(), 1, "one approval per entry");
+        let WireRequest::ApproveStdio { id, entry } = requests.pop().unwrap() else { panic!("expected approval") };
+        Some((id, entry))
+    }
+
+    pub(crate) fn scripted_stdio(approve: bool, fail_launch: bool, remote: &Json) -> (Arc<McpOwner>, Arc<StdioLog>) {
+        let (owner, log) = scripted(if fail_launch { Mode::LaunchFailure } else { Mode::Serve }, remote.clone());
+        let page = owner.page.clone();
+        let prompts = log.clone();
+        tokio::spawn(async move {
+            let consumer = Uuid::new_v4();
+            let Some((id, entry)) = approval(&page, consumer).await else { return };
+            prompts.approvals.lock().unwrap().push(entry);
+            page.answer(consumer, id, Some(approve.to_string()));
+        });
+        (owner, log)
+    }
+
+    async fn start(owner: &McpOwner, entry: &str) -> Result<bool, &'static str> {
+        owner.order(&[entry.to_owned()], &[]);
+        let consumer = Uuid::new_v4();
+        let mut opening = Box::pin(owner.ensure_stdio(entry));
+        tokio::select! {
+            result = &mut opening => result,
+            Some((id, requested)) = approval(&owner.page, consumer) => {
+                assert_eq!(requested, entry);
+                owner.page.answer(consumer, id, Some("true".into()));
+                opening.await
+            }
+        }
+    }
+
+    #[test]
+    fn native_mcp_stdio_scope() {
+        run(async {
+            for name in ["./node", "node.exe", "Node", "node ", "other", "cmd"] {
+                let (owner, log) = scripted(Mode::LaunchFailure, Json::Null);
+                let entry = format!("stdio:{}", json!({"command": name, "args": []}));
+                assert!(start(&owner, &entry).await.is_err());
+                assert_eq!(log.launches(), 0, "out-of-scope command {name}");
+            }
+            for name in ["node", "npm", "npx", "docker", "uvx"] {
+                let (owner, log) = scripted(Mode::LaunchFailure, Json::Null);
+                let entry = format!("stdio:{}", json!({"command": name, "args": "private argument"}));
+                let message = start(&owner, &entry).await.unwrap_err();
+                assert_eq!(log.launched.lock().unwrap().as_slice(), &[json!({"command":name, "args":["private argument"], "env":{}})]);
+                assert!(!message.contains("private"), "launch diagnostic leaked input or child error");
+            }
+        });
+    }
+
+    #[test]
+    fn native_mcp_stdio_shared_approval() {
+        run(async {
+            let (owner, log) = scripted(Mode::Serve, json!({"tools": tools()}));
+            owner.order(&[ENTRY.into()], &[]);
+            let consumer = Uuid::new_v4();
+            assert!(matches!(owner.page.next(consumer, 0, Duration::ZERO).await, PageBatch::Idle));
+            owner.order(&[], &[]);
+            let mut stale = Box::pin(owner.open_stdio(ENTRY, Some(consumer)));
+            assert!(matches!(futures::poll!(&mut stale), std::task::Poll::Ready(Opened::Failed { .. })),
+                "a stale first open must not prompt after deselection");
+            owner.order(&[ENTRY.into()], &[]);
+            let mut page = Box::pin(owner.open_stdio(ENTRY, Some(consumer)));
+            let mut send = Box::pin(owner.ensure_stdio(ENTRY));
+            assert!(futures::poll!(&mut page).is_pending());
+            assert!(futures::poll!(&mut send).is_pending());
+            let (id, requested) = approval(&owner.page, consumer).await.expect("missing approval");
+            assert_eq!(requested, ENTRY);
+            assert_eq!(log.launches(), 0);
+            owner.page.answer(Uuid::new_v4(), id, Some("false".into()));
+            owner.page.answer(consumer, id, Some("true".into()));
+            let (opened, result) = tokio::join!(page, send);
+            let Opened::Opened { instance } = opened else { panic!("approved page did not open") };
+            assert_eq!(result, Ok(true));
+            assert_eq!(owner.connected(ENTRY), Some(instance));
+            assert_eq!(returned(owner.connect(instance).await), init_result());
+            assert_eq!(owner.open(ENTRY, "https://peer.invalid").await, None, "HTTP cannot reuse a process entry");
+            assert_eq!(returned(owner.entry_tools(ENTRY).await), tools());
+            let approved: Json = serde_json::from_str(requested.strip_prefix("stdio:").unwrap()).unwrap();
+            assert_eq!(log.launched.lock().unwrap().as_slice(), &[approved], "launch only the approved arguments and environment");
+            owner.order(&[], &[]);
+            assert_eq!(owner.connected(ENTRY), None);
+            log.stopped.notified().await;
+            tokio::select! {
+                reopened = owner.open_stdio(ENTRY, Some(consumer)) => assert!(matches!(reopened, Opened::Failed { .. })),
+                _ = owner.page.until_queued(1) => panic!("a stale reopen must not prompt after deselection"),
+            }
+
+            // Turning off the native owner must also release a process opened only by Send.
+            let (send_only, log) = scripted(Mode::Serve, Json::Null);
+            assert_eq!(start(&send_only, ENTRY).await, Ok(true));
+            send_only.close_stdio(ENTRY);
+            assert_eq!(send_only.connected(ENTRY), None);
+            log.stopped.notified().await;
+        });
+    }
+
+    #[test]
+    fn native_mcp_stdio_stale_approval() {
+        run(async {
+            for action in ["replace", "deselect", "gate-off", "reset"] {
+                let (owner, log) = scripted(Mode::LaunchFailure, Json::Null);
+                owner.order(&[ENTRY.into()], &[]);
+                let mut opening = Box::pin(owner.ensure_stdio(ENTRY));
+                assert!(futures::poll!(&mut opening).is_pending());
+                let consumer = Uuid::new_v4();
+                let (id, _) = approval(&owner.page, consumer).await.expect("missing approval");
+                match action {
+                    "replace" => assert!(matches!(owner.page.next(Uuid::new_v4(), 0, Duration::ZERO).await, PageBatch::Idle),
+                        "replacement page must not inherit an approval"),
+                    "deselect" => { owner.order(&[], &[]); }
+                    "gate-off" => owner.close_stdio(ENTRY),
+                    _ => owner.reset(),
+                }
+                owner.order(&[ENTRY.into()], &[]);
+                owner.page.answer(consumer, id, Some("true".into()));
+                assert!(opening.await.is_err(), "{action} must end the old registration");
+                if action == "replace" {
+                    assert!(matches!(owner.open_stdio(ENTRY, Some(consumer)).await, Opened::Failed { .. }));
+                }
+                assert_eq!(log.launches(), 0, "stale approval after {action}");
+            }
+        });
+    }
+
+    #[test]
+    fn native_mcp_stdio_eof() {
+        run(async {
+            let (owner, log) = scripted(Mode::FinalLine, json!({"content": content("last")}));
+            assert_eq!(start(&owner, ENTRY).await, Ok(true));
+            let instance = owner.connected(ENTRY).unwrap();
+            let mut held = Box::pin(owner.page_call(instance, call("held")));
+            assert!(futures::poll!(&mut held).is_pending());
+            assert_eq!(returned(owner.call_tool(instance, call("last")).await), content("last"));
+            assert!(matches!(held.await, CallReply::Gone | CallReply::Failed { .. }), "a submitted call is never safe to replay");
+            log.stopped.notified().await;
+            assert_eq!(owner.entry_tools(ENTRY).await, None, "a dead actor cannot list cached tools");
+            assert_eq!(owner.connected(ENTRY), None);
+            assert_eq!(log.calls(), [parse(Some(call("held"))), parse(Some(call("last")))]);
+            assert_eq!(log.launches(), 1);
+        });
+    }
+
+    #[test]
+    fn native_mcp_stdio_handshake_failure() {
+        run(async {
+            for (mode, expected) in [
+                (Mode::BadHandshake, "Failed to initialize stdio MCP: MCP Handshake Failed"),
+                (Mode::WriteFailure, "Failed to initialize stdio MCP: Error: MCP write failed"),
+            ] {
+                let (owner, log) = scripted(mode, Json::Null);
+                assert_eq!(start(&owner, ENTRY).await, Err(expected));
+                log.stopped.notified().await;
+                assert_eq!(owner.connected(ENTRY), None);
+                assert_eq!(log.launches(), 1);
+            }
+        });
+    }
 }

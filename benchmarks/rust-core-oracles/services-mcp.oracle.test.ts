@@ -1,4 +1,4 @@
-import { afterAll, afterEach, beforeAll, describe, it, vi } from 'vitest'
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import 'fake-indexeddb/auto'
 import { readFileSync } from 'node:fs'
 import { Worker } from 'node:worker_threads'
@@ -231,6 +231,7 @@ async function observe(entry: Case) {
     })
     vi.mocked(shell.open).mockImplementation(async (url: string) => { current.opened.push(url) })
     vi.mocked(shell.Command.create).mockImplementation(((_command: string, _args: string | string[], _options?: unknown) => ({
+        on: vi.fn(),
         stdout: { on: (event: string, listener: (line: string) => void) => { if (event === 'data') stdout = listener } },
         spawn: async () => ({
             write: async (data: string) => { current.writes.push(data) },
@@ -430,7 +431,17 @@ describe('MCP client sessions', () => {
             const fixture = JSON.parse(readFileSync(set.casesPath, 'utf8')) as { cases: Case[] }
             if (fixture.cases.length !== set.cases.length) throw new Error('case count')
             const results: unknown[] = []
-            for (const entry of set.cases) results.push(await observe(entry))
+            for (const entry of set.cases) {
+                const result = await observe(entry)
+                if (entry.id === 'stdio-quiet-server-connects') {
+                    expect(result.pending, entry.id).toEqual([])
+                    expect(result.steps.at(-1), entry.id).toMatchObject({
+                        writes: ['{"jsonrpc":"2.0","method":"notifications/initialized"}\n'],
+                        settled: [{ op: 'c', value: { serverInfo: { name: 'Synthetic MCP' } } }],
+                    })
+                }
+                results.push(result)
+            }
             settleOracle(set, results, { generator: import.meta.url, tsSources: sources })
         })
     }

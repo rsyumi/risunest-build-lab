@@ -190,7 +190,8 @@ describe('native MCP forwarding', () => {
         owner(invoke, ({ args }) => ['internal:dice', 'https://b.test/mcp', 'https://a.test/mcp', 'internal:risuai']
             .filter((entry) => (args.selected as string[]).includes(entry)))
         const clients: Record<string, unknown> = { 'https://a.test/mcp': 'a', 'internal:dice': 'dice', 'https://b.test/mcp': 'b' }
-        await native.orderNativeMCPs(clients, ['https://a.test/mcp', 'internal:dice', 'https://b.test/mcp', 'internal:risuai'], ['internal:risuai'])
+        const order = await native.orderNativeMCPs(['https://a.test/mcp', 'internal:dice', 'https://b.test/mcp', 'internal:risuai'], ['internal:risuai'])
+        native.applyNativeMCPOrder(clients, order)
         expect(Object.entries(clients)).toEqual([['internal:dice', 'dice'], ['https://b.test/mcp', 'b'], ['https://a.test/mcp', 'a']])
         expect(invoke).toHaveBeenCalledWith('native_mcp_order', {
             selected: ['https://a.test/mcp', 'internal:dice', 'https://b.test/mcp', 'internal:risuai'], callOnly: ['internal:risuai'],

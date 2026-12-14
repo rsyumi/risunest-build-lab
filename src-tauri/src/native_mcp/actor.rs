@@ -1,4 +1,4 @@
-//! One remote MCP client and the work it asks of the host. The client and its budget live on this task alone, which
+//! One MCP client and the work it asks of the host. The client and its budget live on this task alone, which
 //! takes one message at a time.
 
 use super::http::{self, Http, Transfer};
@@ -28,7 +28,7 @@ pub(crate) enum StartCall {
 
 /// How a call ended. Values are JSON texts: `value` absent where the call returned `undefined`, `error` the JSON string
 /// of `String(error)`, `server_info` the client's `serverInfo` after the call, absent while it is `undefined`.
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Reply {
     Returned { value: Option<String>, server_info: Option<String> },
     Threw { error: String, server_info: Option<String> },
@@ -39,6 +39,10 @@ pub(crate) enum Reply {
 pub(super) enum Msg {
     Start { call: StartCall, reply: oneshot::Sender<Reply> },
     Http { request: u64, transfer: Transfer },
+    #[cfg(desktop)]
+    Stdout(Vec<u8>),
+    #[cfg(desktop)]
+    Written { write: u64, failed: bool },
     Timer { timer: u64 },
     /// The prompt's answer as a JSON string; `None` where the page had none.
     Answer { prompt: u64, text: Option<String> },
@@ -64,6 +68,8 @@ pub(super) struct Actor {
     out: mpsc::WeakSender<Msg>,
     http: Arc<Result<Http, String>>,
     page: Arc<PageQueue>,
+    #[cfg(desktop)]
+    process: Option<super::stdio::Process>,
     ops: HashMap<u64, oneshot::Sender<Reply>>,
     last_op: u64,
     tasks: HashMap<Task, AbortHandle>,
@@ -95,7 +101,15 @@ impl Actor {
     pub(super) fn new(client: Client, budget: Budget, entry: String, inbox: mpsc::Receiver<Msg>, out: mpsc::WeakSender<Msg>,
         http: Arc<Result<Http, String>>, page: Arc<PageQueue>, on_exit: Box<dyn FnOnce() + Send>) -> Self {
         Self { client, budget, entry, inbox, out, http, page, ops: HashMap::new(), last_op: 0, tasks: HashMap::new(), detached: false,
+            #[cfg(desktop)]
+            process: None,
             on_exit: Some(on_exit) }
+    }
+
+    #[cfg(desktop)]
+    pub(super) fn with_stdio(mut self, process: super::stdio::Process) -> Self {
+        self.process = Some(process);
+        self
     }
 
     pub(super) async fn run(mut self) {
@@ -112,13 +126,26 @@ impl Actor {
             Ok(None) => return self.live(),
             Err(error) => return self.stop(error, Vec::new()),
         };
-        match self.client.handle(event, &self.budget) {
-            Ok(actions) => {
-                for action in actions { self.apply(action); }
-                self.live()
+        // The core can settle a call on the last line, or reject the initial ping on a failed write.
+        // Process those replies before ending every call the transport can no longer answer.
+        let mut end = match &event {
+            Event::StdoutClosed => Some(ServiceError::Protocol("mcp-stdio-closed")),
+            Event::Written { error: Some(_), .. } => Some(ServiceError::Protocol("mcp-stdio-write")),
+            _ => None,
+        };
+        let actions = match self.client.handle(event, &self.budget) {
+            Ok(actions) => actions,
+            Err(Stopped { error, actions }) => return self.stop(error, actions),
+        };
+        for action in actions {
+            if end.is_some() {
+                self.settle_only(action);
+            } else if let Err(error) = self.apply(action) {
+                end = Some(error);
             }
-            Err(Stopped { error, actions }) => self.stop(error, actions),
         }
+        if let Some(error) = end { return self.stop(error, Vec::new()); }
+        self.live()
     }
 
     fn live(&self) -> bool { !(self.detached && self.ops.is_empty()) }
@@ -155,6 +182,14 @@ impl Actor {
                     Event::Failed { request, error: Text::from_str(&error, budget)? }
                 }
             },
+            #[cfg(desktop)]
+            Msg::Stdout(bytes) if bytes.is_empty() => Event::StdoutClosed,
+            #[cfg(desktop)]
+            Msg::Stdout(bytes) => Event::Stdout { bytes },
+            #[cfg(desktop)]
+            Msg::Written { write, failed } => Event::Written {
+                write, error: if failed { Some(Text::from_str("Error: MCP write failed", budget)?) } else { None },
+            },
             Msg::Timer { timer } => {
                 self.tasks.remove(&Task::Timer(timer));
                 Event::Timer { timer }
@@ -174,6 +209,8 @@ impl Actor {
                 Event::Refresh { load, record }
             }
             Msg::Detach => {
+                #[cfg(desktop)]
+                if self.process.is_some() { return Err(ServiceError::Protocol("mcp-stdio-closed")); }
                 self.detached = true;
                 return Ok(None);
             }
@@ -185,9 +222,10 @@ impl Actor {
         if let Some(previous) = self.tasks.insert(task, handle) { previous.abort(); }
     }
 
-    fn apply(&mut self, action: Action) {
+    fn apply(&mut self, action: Action) -> Result<(), ServiceError> {
         let Some(out) = self.out.upgrade() else {
-            return self.settle_only(action);
+            self.settle_only(action);
+            return Ok(());
         };
         match action {
             Action::Send { request, need } => {
@@ -204,8 +242,12 @@ impl Actor {
                     let _ = out.send(Msg::Timer { timer }).await;
                 });
             }
-            // Only a stdio client writes or kills a process.
-            Action::Write { .. } | Action::Kill => {}
+            #[cfg(desktop)]
+            Action::Write { write, bytes } => {
+                let process = self.process.as_ref().ok_or(ServiceError::Protocol("mcp-not-stdio"))?;
+                process.write(write, bytes, &self.budget)?;
+            }
+            Action::Kill => return Err(ServiceError::Protocol("mcp-stdio-closed")),
             Action::OpenUrl { url } => self.page.post(PageRequest::OpenUrl { url }),
             Action::Prompt { prompt, message } => {
                 let answer = self.page.ask(PageRequest::Prompt { message });
@@ -221,6 +263,7 @@ impl Actor {
             }
             other => self.settle_only(other),
         }
+        Ok(())
     }
 
     /// The actions a stopped client still has applied: results, unhandled rejections and stored refresh records.
@@ -231,6 +274,8 @@ impl Actor {
                 let _ = reply.send(self.reply(outcome).unwrap_or_else(|error| Reply::Failed { message: format!("MCP result refused: {}", code(&error)) }));
             }
             Action::Unhandled { error } => {
+                #[cfg(desktop)]
+                if self.process.is_some() { return; }
                 if let Ok(Some(error)) = json_text(&Value::Text(error), &self.budget) { self.page.post(PageRequest::Unhandled { error }); }
             }
             Action::StoreRefresh(record) => match refresh_json(record, &self.budget) {
@@ -242,6 +287,17 @@ impl Actor {
     }
 
     fn reply(&self, outcome: Outcome) -> Result<Reply, ServiceError> {
+        #[cfg(desktop)]
+        if let (Some(_), Outcome::Threw(error)) = (&self.process, &outcome) {
+            // Preserve the core's fixed diagnostics without exposing server data in an error reply.
+            let message = [
+                "Error: Failed to initialize stdio MCP: Error: MCP did not respond",
+                "Error: Failed to initialize stdio MCP: Error: MCP write failed",
+                "Error: Failed to initialize stdio MCP: MCP Handshake Failed",
+                "Error: MCP Server does not support tools",
+            ].into_iter().find(|text| error.equals_ascii(text.as_bytes())).unwrap_or("Error: MCP request failed");
+            return Ok(Reply::Threw { error: format!("\"{message}\""), server_info: None });
+        }
         let server_info = json_text(&self.client.server_info(&self.budget)?, &self.budget)?;
         Ok(match outcome {
             Outcome::Returned(value) => Reply::Returned { value: json_text(&value, &self.budget)?, server_info },
@@ -262,6 +318,8 @@ impl Actor {
 
 impl Drop for Actor {
     fn drop(&mut self) {
+        #[cfg(desktop)]
+        drop(self.process.take());
         for (_, task) in self.tasks.drain() { task.abort(); }
         if let Some(on_exit) = self.on_exit.take() { on_exit(); }
     }

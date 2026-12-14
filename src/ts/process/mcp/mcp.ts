@@ -14,7 +14,7 @@ import { isTauriDesktop } from "src/ts/platform"
 import { sleep } from "src/ts/util";
 import { registeredCustomPluginMCPs } from "./pluginmcp";
 import { spawnMCPProcess, writeMCPMessage } from "./stdio";
-import { type NativeMCPClient, nativeMcpRoute, openRemoteMCP, orderNativeMCPs } from "./nativeMcp";
+import { applyNativeMCPOrder, NativeMCPClient, nativeMcpRoute, openNativeStdioMCP, openRemoteMCP, orderNativeMCPs, pageStdio, releaseNativeStdio, releasePageStdio } from "./nativeMcp";
 
 export type MCPToolWithURL = MCPTool & {
     mcpURL: string;
@@ -26,14 +26,10 @@ const callOnlyMCPUrls = [
     'internal:risuai',
 ]
 
+let nativeSelection: { entries: string[], callOnly: string[] } | undefined
+
 export async function initializeMCPs(additionalMCPs?:string[]) {
-    for (const clients of [MCPs, callOnlyMCPs]) {
-        for (const key of Object.keys(clients)) {
-            if (key.startsWith('plugin:') && clients[key] !== registeredCustomPluginMCPs.get(key)) {
-                delete clients[key];
-            }
-        }
-    }
+    if(isTauriDesktop && !nativeMcpRoute()) await releaseNativeStdio();
     const db = getDatabase()
     const mcpUrls = getModuleMcps()
     if(additionalMCPs && additionalMCPs.length > 0) {
@@ -50,7 +46,33 @@ export async function initializeMCPs(additionalMCPs?:string[]) {
             callOnlyMCPUrlsThatIsNotInDefault.push(mcp);
         }
     }
+    // Concurrent listings of the same selection can share clients. A different selection supersedes a slow listing.
+    const sameEntries = (a: string[], b: string[]) => a.length === b.length && a.every((entry, index) => entry === b[index]);
+    if(!nativeMcpRoute()) nativeSelection = undefined;
+    else if(!nativeSelection || !sameEntries(nativeSelection.entries, mcpUrls) || !sameEntries(nativeSelection.callOnly, callOnlyMCPUrlsThatIsNotInDefault)) {
+        nativeSelection = { entries: mcpUrls, callOnly: callOnlyMCPUrlsThatIsNotInDefault };
+    }
+    const selection = nativeSelection;
+    const nativeOrder = selection ? await orderNativeMCPs(mcpUrls, callOnlyMCPUrlsThatIsNotInDefault) : undefined;
+    const assertCurrentSelection = () => {
+        if(selection !== nativeSelection || (selection && !nativeMcpRoute())) throw new Error('MCP client changed');
+    };
+    assertCurrentSelection();
+    for (const clients of [MCPs, callOnlyMCPs]) {
+        for (const key of Object.keys(clients)) {
+            if (key.startsWith('stdio:') && (clients[key] instanceof NativeMCPClient) !== nativeMcpRoute() && !parseStdioEntry(key).url) {
+                const previous = clients[key];
+                if (!(previous instanceof NativeMCPClient)) await releasePageStdio(key);
+                assertCurrentSelection();
+                if (clients[key] === previous) delete clients[key];
+            }
+            if (key.startsWith('plugin:') && clients[key] !== registeredCustomPluginMCPs.get(key)) {
+                delete clients[key];
+            }
+        }
+    }
     for(const mcp of mcpUrls) {
+        assertCurrentSelection();
         if(!MCPs[mcp]) {
 
             let mcpUrl = mcp;
@@ -59,31 +81,37 @@ export async function initializeMCPs(additionalMCPs?:string[]) {
                 switch(mcp) {
                     case 'internal:fs':{
                         const { FileSystemClient } = await import('./filesystemclient');
+                        assertCurrentSelection();
                         MCPs[mcp] = new FileSystemClient();
                         break;
                     }
                     case 'internal:risuai':{
                         const { RisuAccessClient } = await import('./risuaccess');
+                        assertCurrentSelection();
                         MCPs[mcp] = new RisuAccessClient();
                         break;
                     }
                     case 'internal:aiaccess':{
                         const { AIAccessClient } = await import('./aiaccess');
+                        assertCurrentSelection();
                         MCPs[mcp] = new AIAccessClient();
                         break;
                     }
                     case 'internal:googlesearch': {
                         const { GoogleSearchClient } = await import('./googlesearchclient');
+                        assertCurrentSelection();
                         MCPs[mcp] = new GoogleSearchClient();
                         break;
                     }
                     case 'internal:graphmem':{
                         const { GraphMemClient } = await import('./graphmem');
+                        assertCurrentSelection();
                         MCPs[mcp] = new GraphMemClient();
                         break;
                     }
                     case 'internal:dice':{
                         const { DiceClient } = await import('./dice');
+                        assertCurrentSelection();
                         MCPs[mcp] = new DiceClient();
                         break;
                     }
@@ -103,32 +131,49 @@ export async function initializeMCPs(additionalMCPs?:string[]) {
                 continue;
             }
             if(mcp.startsWith('stdio:')){
-                const MCPJSON = mcp.slice('stdio:'.length);
-                try {
-                    const MCPData = JSON.parse(MCPJSON);
-                    if(MCPData.url) {
-                        mcpUrl = MCPData.url;
+                const MCPData = parseStdioEntry(mcp);
+                if(MCPData.url) {
+                    mcpUrl = MCPData.url;
+                }
+                else if(MCPData.command && MCPData.args) {
+                    if(!isTauriDesktop){
+                        throw new Error(`Failed to initialize stdio MCP: Error: ${language.mcpDesktopOnly}`);
                     }
-                    else if(MCPData.command && MCPData.args) {
+
+                    if(nativeMcpRoute()) {
+                        const client = await openNativeStdioMCP(mcp);
+                        assertCurrentSelection();
+                        if(client) MCPs[mcp] = client;
+                        continue;
+                    }
+
+                    let stop: (() => Promise<void>) | undefined;
+                    let complete: (() => void) | undefined;
+                    try {
                         const command = MCPData.command as string;
                         const args: string[] = Array.isArray(MCPData.args) ? MCPData.args : [MCPData.args];
                         const env: Record<string, string> = MCPData.env || {};
 
-                        if(!isTauriDesktop){
-                            throw new Error(language.mcpDesktopOnly);
-                        }
-
                         if (!await approveLocalMCP(MCPData)) continue;
 
                         const { Command } = await import('@tauri-apps/plugin-shell');
+                        await releaseNativeStdio();
+                        if(nativeMcpRoute()) throw new Error('MCP client changed');
+                        const previous = pageStdio.get(mcp);
+                        if (previous) {
+                            await previous.ready;
+                            if (MCPs[mcp]) continue;
+                            throw new Error('MCP client stopped');
+                        }
                         const listeners = new Set<(message: JsonRPC) => void | Promise<void>>();
                         const cmd = Command.create(command, args, {
-                            env: env
+                            env,
+                            // Decode non-UTF-8 diagnostics without a shell error event.
+                            encoding: 'utf-8'
                         })
                         let gotPong = false;
                         let pingIds: string[] = [];
                         cmd.stdout.on('data', ((line) => {
-                            console.log('MCP JSON:', line);
                             try {
                                 const data = JSON.parse(line);
                                 if(pingIds.includes(data.id)){
@@ -138,16 +183,43 @@ export async function initializeMCPs(additionalMCPs?:string[]) {
                                 for(const listener of listeners) {
                                     listener(data);
                                 }
-                            } catch (error) {
-                                console.error('Failed to parse MCP JSON:', error);
+                            } catch {
+                                console.error('Failed to parse MCP JSON');
                             }
                         }))
-                        const child = await spawnMCPProcess(command, () => cmd.spawn());
-
                         const client = new MCPClient(mcp);
+                        const handoff = new AbortController();
+                        let stopping: Promise<void> | undefined;
+                        let exited = false;
+                        const forget = () => {
+                            listeners.clear();
+                            if (MCPs[mcp] === client) delete MCPs[mcp];
+                            if (pageStdio.get(mcp)?.handoff === handoff) pageStdio.delete(mcp);
+                        };
+                        const closed = () => {
+                            exited = true;
+                            if (!stopping) handoff.abort();
+                            forget();
+                        };
+                        const failed = () => {
+                            if (stopping) return;
+                            handoff.abort();
+                            void stop?.().catch(() => console.error('Failed to stop stdio MCP'));
+                        };
+                        cmd.on('close', closed);
+                        cmd.on('error', failed);
+                        const starting = spawnMCPProcess(command, () => cmd.spawn());
+                        stop = () => stopping ??= starting.then(child => exited ? undefined : child.kill(), () => {}).then(forget).catch(() => {
+                            stopping = undefined;
+                            throw new Error('Failed to stop stdio MCP');
+                        });
+                        const ready = new Promise<void>(resolve => { complete = resolve });
+                        pageStdio.set(mcp, { ready, handoff, stop });
+                        const child = await starting;
+                        if (stopping || nativeMcpRoute()) throw new Error('MCP client changed');
                         client.customTransport = {
+                            signal: handoff.signal,
                             send: async (data) => {
-                                console.log('Sending data to MCP:', data);
                                 await writeMCPMessage(child, data)
                             },
                             addListener: (callback) => {
@@ -159,17 +231,14 @@ export async function initializeMCPs(additionalMCPs?:string[]) {
                         }
 
                         client.onDestroy = () => {
-                            child.kill();
-                            for(const listener of listeners) {
-                                client.customTransport?.removeListener(listener);
-                            }
+                            void stop?.().catch(() => console.error('Failed to stop stdio MCP'));
                         }
 
                         //ping-pong before handshake, ensure MCP is ready
                         for(let i=0;i<10;i++){
+                            if (handoff.signal.aborted) throw new Error('MCP client stopped');
                             const pingId = v4();
                             pingIds.push(pingId);
-                            console.log('Sending ping to MCP:', pingId);
                             await writeMCPMessage(child, {
                                 jsonrpc: "2.0",
                                 id: pingId,
@@ -185,16 +254,23 @@ export async function initializeMCPs(additionalMCPs?:string[]) {
                             throw new Error('MCP did not respond');
                         }
 
+                        if (stopping || nativeMcpRoute()) throw new Error('MCP client changed');
                         await client.checkHandshake();
+                        if (handoff.signal.aborted) throw new Error('MCP client stopped');
+                        if (stopping || nativeMcpRoute()) throw new Error('MCP client changed');
                         MCPs[mcp] = client;
                         continue
                     }
-                    else {
-                        throw new Error('MCP JSON does not contain a valid URL');
+                    catch (error) {
+                        await stop?.().catch(() => {});
+                        throw new Error(`Failed to initialize stdio MCP: ${error}`, { cause: error });
                     }
-                }                   
-                catch (error) {
-                    throw new Error(`Failed to initialize stdio MCP: ${error}`, { cause: error });
+                    finally {
+                        complete?.();
+                    }
+                }
+                else {
+                    throw new Error('Failed to initialize stdio MCP: Error: MCP JSON does not contain a valid URL');
                 }
             }
 
@@ -225,13 +301,15 @@ export async function initializeMCPs(additionalMCPs?:string[]) {
                     return client;
                 });
                 await mcpClient.checkHandshake()
-                MCPs[mcp] = mcpClient;
+                if(selection === nativeSelection) MCPs[mcp] = mcpClient;
             } catch (error) {
-                console.error(`MCP: Failed to initialize MCP at ${mcp}:`, error);
+                if(mcp.startsWith('stdio:')) console.error('MCP: Failed to initialize remote MCP');
+                else console.error(`MCP: Failed to initialize MCP at ${mcp}:`, error);
             }
         }
     }
 
+    assertCurrentSelection();
     for(const key of Object.keys(MCPs)) {
         if(!mcpUrls.includes(key)) {
             MCPs[key].destroy()
@@ -246,9 +324,7 @@ export async function initializeMCPs(additionalMCPs?:string[]) {
         }
     }
 
-    if(nativeMcpRoute()) {
-        await orderNativeMCPs(MCPs, mcpUrls, callOnlyMCPUrlsThatIsNotInDefault);
-    }
+    if(nativeOrder) applyNativeMCPOrder(MCPs, nativeOrder);
 }
 
 export async function getMCPTools(additionalMCPs?:string[], dispatch?: OutputPluginDispatch) {
@@ -309,6 +385,16 @@ export async function callTool(methodName:string, args:any, dispatch?: OutputPlu
     return await callMCPTool(methodName, args, dispatch);
 }
 
+function parseStdioEntry(entry: string) {
+    try {
+        const config = JSON.parse(entry.slice('stdio:'.length));
+        if (!config || typeof config !== 'object') throw new Error();
+        return config;
+    } catch {
+        throw new Error('Failed to initialize stdio MCP: Invalid MCP JSON');
+    }
+}
+
 export async function importMCPModule(){
     const x = await alertInput('Please enter the URL of the MCP module to import:', [
         ['internal:aiaccess', 'LLM Call Client (internal:aiaccess)'],
@@ -337,7 +423,7 @@ export async function importMCPModule(){
     }
     try {
         if (x.startsWith('stdio:')) {
-            const config = JSON.parse(x.slice('stdio:'.length));
+            const config = parseStdioEntry(x);
             if (!config.url && config.command && config.args) {
                 if (!isTauriDesktop) {
                     throw new Error(language.mcpDesktopOnly);
@@ -347,7 +433,6 @@ export async function importMCPModule(){
             }
         }
         const metas = (await getMCPMeta([x]))
-        console.log(metas)
         const meta = metas[x];
         if(!meta) {
             alertError('MCP module not found or invalid URL');

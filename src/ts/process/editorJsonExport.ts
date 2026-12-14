@@ -1,3 +1,4 @@
+import type { triggerscript } from './triggers'
 import { language } from 'src/lang'
 import { alertError, alertNormal } from '../alert'
 import { downloadFile } from '../globalApi.svelte'
@@ -12,19 +13,25 @@ export function exportLorebookEntries(entries: loreBook[]) {
     return exportEditorJson('lorebook', entries)
 }
 
-async function exportEditorJson(format: 'regex' | 'lorebook', data: customscript[] | loreBook[]) {
-    const name = format === 'regex' ? 'regexscript_export.json' : 'lorebook_export.json'
+export function exportTriggers(triggers: triggerscript[]) {
+    return exportEditorJson('trigger', triggers)
+}
+
+async function exportEditorJson(format: 'regex' | 'lorebook' | 'trigger', data: customscript[] | loreBook[] | triggerscript[]) {
+    const name = format === 'trigger' ? `triggers-${Date.now()}.json`
+        : format === 'regex' ? 'regexscript_export.json' : 'lorebook_export.json'
     try {
+        const indent = format === 'trigger' ? 2 : undefined
         if (isTauri) {
             // Capture the selected draft before yielding to the picker or another editor.
-            const dataJson = JSON.stringify(data)
+            const dataJson = JSON.stringify(data, null, indent)
             const { exportNativeEditorJson } = await import('../storage/nativeEditorJsonExportRoute')
             if (!await exportNativeEditorJson(format, name, dataJson)) return
         } else {
-            const file = format === 'regex' ? { type: 'regex', data } : { type: 'risu', ver: 1, data }
-            await downloadFile(name, Buffer.from(JSON.stringify(file), 'utf-8'))
+            const file = format === 'trigger' ? data : format === 'regex' ? { type: 'regex', data } : { type: 'risu', ver: 1, data }
+            await downloadFile(name, Buffer.from(JSON.stringify(file, null, indent), 'utf-8'))
         }
-        alertNormal(language.successExport)
+        if (format !== 'trigger') alertNormal(language.successExport)
     } catch (error) {
         const cancelled = error instanceof DOMException && error.name === 'AbortError'
         if (error && typeof error === 'object' && 'warningCodes' in error) {

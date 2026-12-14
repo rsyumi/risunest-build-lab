@@ -1129,7 +1129,7 @@ fn admit_route(snapshot: &PreparationSnapshot, preview: bool) -> Result<Admissio
     // A memory policy keeps its own Stop rule for the page's embedding calls; a trigger search alone finishes on Stop.
     let local_embedding = super::memory::local_embedding(snapshot, &db).or((local_search || local_lua).then_some(LocalEmbedding::FinishOnStop));
     let summary_calls = super::memory::summary_page_calls(snapshot);
-    Ok(Admission { streaming, local_embedding, page_calls: page_calls || lua.page.is_some() || igp_page || summary_calls, remote_mcp: tools.has_remote(),
+    Ok(Admission { streaming, local_embedding, page_calls: page_calls || lua.page.is_some() || igp_page || summary_calls, remote_mcp: tools.needs_mcp_page(),
         record_units: record_units(snapshot, &records)? })
 }
 

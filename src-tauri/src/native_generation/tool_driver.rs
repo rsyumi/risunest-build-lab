@@ -151,6 +151,7 @@ pub(super) fn chat_parts(value: &Value, budget: &Budget) -> Result<Result<Vec<To
 pub(super) fn tools_failure(error: ToolsError) -> Failure {
     match error {
         ToolsError::Budget(error) => transport::at(Stage::Request, error),
+        ToolsError::Thrown(message) => Failure::Sdk { stage: Stage::Request, message },
         ToolsError::Declined(_) => http::diagnostic("unsupported", Stage::Request, Some("tools-remote-url"), None, None),
         ToolsError::Protocol(name) => http::diagnostic("compat", Stage::Request, Some(name), None, None),
     }

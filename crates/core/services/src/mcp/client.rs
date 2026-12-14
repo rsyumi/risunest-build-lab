@@ -293,9 +293,13 @@ pub(super) fn request(ctx: Ctx, method: &'static str, params: Value, options: Op
         let key = if sent_id { IdKey::of(&id) } else { IdKey::Undefined };
 
         if stdio {
-            let cell = ctx.with(|state| state.listen_stdio(key))?;
             body.push('\n');
-            // A failed send is ignored, and the request waits on.
+            if !sent_id {
+                // A notification has no reply. The write itself completes the handshake.
+                stdio_write(&ctx, body.into_bytes()).await?;
+                return Ok(Rpc { rpc: Value::Undefined, status: 200 });
+            }
+            let cell = ctx.with(|state| state.listen_stdio(key))?;
             ctx.with(|state| state.write(body.into_bytes(), false));
             return match ctx.wait(cell).await {
                 Delivery::Message(rpc) => Ok(Rpc { rpc, status: 200 }),
@@ -563,6 +567,15 @@ async fn call_tool(ctx: Ctx, name: Text, arguments: Option<Value>) -> Result<Val
     Ok(owned(content, &budget)?)
 }
 
+async fn stdio_write(ctx: &Ctx, bytes: Vec<u8>) -> Result<(), Fault> {
+    let cell = ctx.with(|state| state.write(bytes, true)).ok_or_else(protocol)?;
+    match ctx.wait(cell).await {
+        Delivery::Written(None) => Ok(()),
+        Delivery::Written(Some(error)) => Err(Fault::Thrown(error)),
+        _ => Err(protocol()),
+    }
+}
+
 /// The stdio start: up to ten pings a second apart until one is answered, then `checkHandshake()`.
 async fn stdio_start(ctx: &Ctx) -> Result<Value, Fault> {
     for _ in 0..10 {
@@ -572,12 +585,7 @@ async fn stdio_start(ctx: &Ctx) -> Result<Value, Fault> {
             Ok(id)
         })?;
         let line = format!("{{\"jsonrpc\":\"2.0\",\"id\":\"{}\",\"method\":\"ping\"}}\n", lossy(&id));
-        let cell = ctx.with(|state| state.write(line.into_bytes(), true)).ok_or_else(protocol)?;
-        match ctx.wait(cell).await {
-            Delivery::Written(None) => {}
-            Delivery::Written(Some(error)) => return Err(Fault::Thrown(error)),
-            _ => return Err(protocol()),
-        }
+        stdio_write(ctx, line.into_bytes()).await?;
         let cell = ctx.with(|state| state.timer(1000.0));
         ctx.wait(cell).await;
         if ctx.with(|state| state.client.stdio.as_ref().is_some_and(|stdio| stdio.got_pong)) { break; }
@@ -616,6 +624,7 @@ pub(super) fn operation(ctx: Ctx, op: u64, call: Call) -> Boxed<()> {
         let result = match call {
             Call::Connect if start => match stdio_start(&ctx).await {
                 Err(Fault::Thrown(error)) => {
+                    ctx.with(destroy);
                     let mut message = utf16("Error: Failed to initialize stdio MCP: ");
                     message.extend(error);
                     Err(Fault::Thrown(message))
