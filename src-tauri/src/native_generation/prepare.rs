@@ -61,6 +61,10 @@ pub(crate) struct PreparedOllamaTurn {
     pub(super) buffered_messages: Option<Vec<PromptMessage>>,
     #[serde(skip)]
     pub(super) ollama_format: Option<risunest_providers::common::reformat::MessageFormat>,
+    #[serde(skip)]
+    pub(super) bias: Vec<(Text, f64)>,
+    #[serde(skip)]
+    pub(super) bias_tokens: super::novelai_transport::BiasTokens,
     pub input_tokens: Number,
     pub output_tokens: Number,
     pub max_context: Number,
@@ -197,10 +201,6 @@ fn admit<'a>(snapshot: &'a PreparationSnapshot, db: &'a Value, allow_nullish_ids
     admit_response_prompts(snapshot, db, snapshot, streaming)?;
     let responses = snapshot.request_model().as_str().is_some_and(|id| profile::uses_responses(id, &snapshot.preset, &snapshot.root));
     if responses { super::tool_entries::admit_model_tools(db)?; }
-    if profile.is_ollama() && !responses && truth(&db["applyAdditionalParamsToAll"])
-        && array(&db["additionalParams"]).iter().any(|pair| truth(&pair[0]) && truth(&pair[1])) {
-        return Err(unsupported("additionalParams"));
-    }
     if array(&db["fallbackModels"]["model"]).iter().any(truth) { return Err(unsupported("fallbackModels")); }
     if !array(&db["banCharacterset"]).is_empty() { return Err(unsupported("banCharacterset")); }
     let start = snapshot.history.messages.iter().rposition(|entry| entry["disabled"] == "allBefore");
@@ -650,11 +650,17 @@ fn qualify_continue_edits(snapshot: &PreparationSnapshot, plan: &PreparedVariabl
         .map_err(|error| preparation_error(error, &TokenizerFailure::default()))
 }
 
-struct Machine { outcome: Result<PromptOutcome, PreparationError>, effects: Vec<Effect>, text: Option<SharedText> }
+struct Machine {
+    outcome: Result<PromptOutcome, PreparationError>,
+    effects: Vec<Effect>,
+    text: Option<SharedText>,
+    novelai_counter: Option<GenerationCounter>,
+}
 
 #[derive(Default)]
 struct MachineTrace {
     failure: TokenizerFailure,
+    novelai_counter: Option<GenerationCounter>,
     lua_init_failed: bool,
     inlay_failed: bool,
     /// The reason for resuming with Cancelled so the machine returns its pending effects.
@@ -821,7 +827,7 @@ impl RawMachineCompletion {
     fn report(self) -> Machine {
         let Self { outcome, effects, mut trace } = self;
         let text = trace.text.take();
-        Machine { outcome: outcome.map_err(|error| trace.error(error)), effects, text }
+        Machine { outcome: outcome.map_err(|error| trace.error(error)), effects, text, novelai_counter: trace.novelai_counter }
     }
     pub(super) fn finish(self, snapshot: &PreparationSnapshot, names: Names, budget: &Budget) -> PreparationAttempt {
         let stoppable_embedding_failure = self.trace.memory_cut.pending(Dependency::StoppableEmbeddingFailure)
@@ -950,6 +956,9 @@ fn build_machine(snapshot: &PreparationSnapshot, db: &Value, scripts: &[&Value],
             Some(stage) => stage,
             None => super::memory::stage(snapshot, db, tokens(), text.clone(), (runtime.cut, runtime.rng), cache, budget)?,
         };
+        if snapshot.request_model().as_str().is_some_and(risunest_providers::catalog::is_direct_novelai) {
+            trace.novelai_counter = Some(counter);
+        }
         let stages = PromptStages { text: Box::new(text), scripts: Box::new(scripts), lore, triggers,
             memory, tokens: Box::new(prompt_tokens) };
         Ok((PromptMachine::with_captured_modules(input, stages, PromptPolicy::Owned, modules), accounting.inlay_images))
@@ -1058,10 +1067,11 @@ pub(super) fn lower_messages(messages: &[PromptMessage], content: impl Fn(&Text)
     }).collect()
 }
 
-fn prepared_turn(output: PromptOutput, variables: &PreparedVariablePlan, names: Names, profile: Profile, before_request: bool,
+fn prepared_turn(output: PromptOutput, variables: &PreparedVariablePlan, names: Names, profile: Profile, snapshot: &PreparationSnapshot,
     ollama_format: Option<risunest_providers::common::reformat::MessageFormat>)
     -> Result<PreparedOllamaTurn, PreparationError>
 {
+    let before_request = snapshot.host.as_ref().is_some_and(HostCapture::has_before_request);
     let (messages, before_request, buffered_messages) = match profile {
         Profile::OpenAiCompatible | Profile::Anthropic | Profile::Gemini | Profile::Mistral | Profile::TextTemplate(_)
             | Profile::NovelAi | Profile::NovelList | Profile::LegacyInstruct | Profile::Echo | Profile::Cohere | Profile::Plugin => (Vec::new(), None, Some(output.messages)),
@@ -1069,7 +1079,14 @@ fn prepared_turn(output: PromptOutput, variables: &PreparedVariablePlan, names: 
         Profile::Ollama | Profile::OllamaCloud if ollama_format.is_some() => (Vec::new(), None, Some(output.messages)),
         Profile::Ollama | Profile::OllamaCloud => (lower_messages(&output.messages, unescape), None, Some(output.messages)),
     };
-    Ok(PreparedOllamaTurn { messages, before_request, buffered_messages, ollama_format, input_tokens: finite_metadata(output.input_tokens, "inputTokens")?,
+    // NovelAI previews return before tokenizing bias. Only a reserved Send has record units.
+    let bias = match profile {
+        Profile::NovelList => output.biases,
+        Profile::NovelAi if snapshot.record_units.is_some() => output.biases,
+        _ => Vec::new(),
+    };
+    Ok(PreparedOllamaTurn { messages, before_request, buffered_messages, ollama_format, bias, bias_tokens: Default::default(),
+        input_tokens: finite_metadata(output.input_tokens, "inputTokens")?,
         output_tokens: finite_metadata(output.output_tokens, "outputTokens")?, max_context: finite_metadata(output.max_context, "maxContext")?,
         last_memory: variables.last_memory.as_ref().map(|memory| memory.value.clone()),
         character_name: names.character_name, user_name: names.user_name, prompt_info: names.prompt_info, stop_strings: None, tools: names.tools })
@@ -1198,13 +1215,18 @@ fn finish_preparation(snapshot: &PreparationSnapshot, machine: Machine, names: N
         PromptOutcome::Ready(output) => {
             conversion?;
             qualify_continue_edits(snapshot, variables)?;
-            let before_request = snapshot.host.as_ref().is_some_and(HostCapture::has_before_request);
             let profile = Profile::select_for(&snapshot.preset, &snapshot.root, snapshot.host.as_ref())?.transport(&snapshot.root);
             let stop_strings = local_stop_strings(snapshot, profile, machine.text, budget)?;
             let format = if profile.is_ollama() {
                 super::ollama_transport::message_format(snapshot, profile == Profile::OllamaCloud, budget)?
             } else { None };
-            let mut turn = prepared_turn(output, variables, names, profile, before_request, format)?;
+            let mut turn = prepared_turn(output, variables, names, profile, snapshot, format)?;
+            if let Some(counter) = machine.novelai_counter.filter(|_| !turn.bias.is_empty()) {
+                turn.bias_tokens = super::novelai_transport::bias_tokens(&counter, &turn.bias, budget).map_err(|error| match error {
+                    GenerationCountError::Stage(error) => preparation_error(error, &TokenizerFailure::default()),
+                    GenerationCountError::Tokenizer(code) => PreparationError::Tokenizer(code),
+                })?;
+            }
             turn.stop_strings = stop_strings;
             Ok(PreparedSend::Turn(turn))
         }
@@ -1227,7 +1249,7 @@ pub(crate) fn preparation_from_outcome(snapshot: &PreparationSnapshot, mut outco
     let mut variables = PreparedVariablePlan::default();
     let budget = Budget::new(PREPARATION_LIMITS, Arc::new(AtomicBool::new(false))).unwrap();
     let names = names(snapshot, &effective_settings(snapshot).unwrap(), &budget).unwrap();
-    let result = finish_preparation(snapshot, Machine { outcome, effects, text: None }, names, &mut variables, &budget);
+    let result = finish_preparation(snapshot, Machine { outcome, effects, text: None, novelai_counter: None }, names, &mut variables, &budget);
     PreparationAttempt { result, variables, stoppable_embedding_failure: false }
 }
 

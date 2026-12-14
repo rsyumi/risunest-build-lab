@@ -198,7 +198,8 @@
       "id": "novelai",
       "family": "novelai",
       "root": { "novelai": { "token": "synthetic-preview-novelai-token-5d8c" } },
-      "preset": { "aiModel": "novelai_kayra" }
+      "preset": { "aiModel": "novelai_kayra", "bias": [["{{char}}", 1.5]] },
+      "character": { "bias": [["synthetic", -2]] }
     },
     {
       "id": "openai-legacy-instruct",

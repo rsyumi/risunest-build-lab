@@ -59,10 +59,26 @@ fn added_reply(harness: &Harness, before: &[Value]) -> (Value, Value) {
     (rows[before.len()]["data"].clone(), rows[before.len()]["generationInfo"]["model"].clone())
 }
 
+fn novelai_bias_case(model: &str) -> (Value, Value) {
+    let (input, capture) = super::buffered_oracle(
+        include_bytes!("../../../tests/fixtures/rust-core/native-generation/novelai/bias.cases.json"),
+        include_bytes!("../../../tests/fixtures/rust-core/native-generation/novelai/bias.expected.json"),
+    );
+    let cases = input["cases"].as_array().unwrap();
+    let index = cases.iter().position(|case| case["id"] == model).unwrap();
+    let case = &cases[index];
+    let output = &capture["cases"][index];
+    assert_eq!(output["id"], model);
+    let preset = json!({"aiModel":model,"bias":case["preset"],"character":{"bias":case["character"]}});
+    (preset, output["result"].clone())
+}
+
 #[tokio::test]
 async fn novelai_sends_one_buffered_request_and_cuts_the_reply_at_a_speaker_name() {
-    let mut harness = plain_harness(json!({"aiModel":"novelai_kayra","enableCustomFlags":true,"customFlags":[7]}),
-        json!({"novelai":{"token":NOVELAI_TOKEN},"useStreaming":true}));
+    let (mut preset, bias) = novelai_bias_case("novelai_kayra");
+    preset["enableCustomFlags"] = json!(true);
+    preset["customFlags"] = json!([7]);
+    let mut harness = plain_harness(preset, json!({"novelai":{"token":NOVELAI_TOKEN},"useStreaming":true}));
     let before = harness.messages();
     let output = json!({"output":"Synthetic NovelAI reply.\nSynthetic character: the next turn"}).to_string();
     let server = loopback::serve(vec![reply(200, &output)]).await;
@@ -75,6 +91,7 @@ async fn novelai_sends_one_buffered_request_and_cuts_the_reply_at_a_speaker_name
     let body: Value = serde_json::from_slice(&requests[0].body).unwrap();
     assert_eq!((&body["model"], &body["parameters"]["max_length"], &body["parameters"]["use_string"]), (&json!("kayra-v1"), &json!(64), &json!(true)));
     assert!(body["input"].as_str().unwrap().starts_with("Synthetic main.\n\nSynthetic description."), "{body}");
+    assert_eq!(body["parameters"]["logit_bias_exp"], bias, "Kayra bias sequences");
     assert!(body["input"].as_str().unwrap().contains("Second question."), "{body}");
     assert!(body.get("stream").is_none() && body["parameters"].get("stream").is_none(), "{body}");
     assert_eq!(added_reply(&harness, &before), (json!("Synthetic NovelAI reply."), json!("novelai_kayra")));
@@ -83,7 +100,8 @@ async fn novelai_sends_one_buffered_request_and_cuts_the_reply_at_a_speaker_name
 
 #[tokio::test]
 async fn a_novelai_reply_without_output_is_retried_and_fails_with_the_http_error_prefix() {
-    let mut harness = plain_harness(json!({"aiModel":"novelai"}), json!({"novelai":{"token":NOVELAI_TOKEN},"requestRetrys":1}));
+    let (preset, bias) = novelai_bias_case("novelai");
+    let mut harness = plain_harness(preset, json!({"novelai":{"token":NOVELAI_TOKEN},"requestRetrys":1}));
     let before = harness.messages();
     let empty = r#"{"error":"Synthetic missing output."}"#;
     let server = loopback::serve(vec![reply(200, empty), reply(200, empty)]).await;
@@ -93,13 +111,66 @@ async fn a_novelai_reply_without_output_is_retried_and_fails_with_the_http_error
     assert_eq!(requests.len(), 2);
     for request in &requests {
         assert_eq!(request.path, "/ai/generate");
-        assert_eq!(serde_json::from_slice::<Value>(&request.body).unwrap()["model"], "clio-v1");
+        let body: Value = serde_json::from_slice(&request.body).unwrap();
+        assert_eq!(body["model"], "clio-v1");
+        assert_eq!(body["parameters"]["logit_bias_exp"], bias, "Clio bias sequences on each attempt");
     }
     let diagnostic = execution.diagnostic.as_ref().unwrap();
     assert_eq!((diagnostic.failure.category.as_str(), diagnostic.failure.http_status, diagnostic.prefix), ("decode", Some(200), Some("httpError")));
     assert_eq!(String::from_utf16_lossy(diagnostic.message.as_ref().unwrap()), empty);
     assert!(execution.output.is_none());
     assert_eq!(harness.messages(), before);
+}
+
+#[tokio::test]
+async fn novelai_override_encodes_bias_with_the_base_model_tokenizer() {
+    let mut harness = plain_harness(json!({
+        "aiModel":"gpt4o", "seperateModelsForAxModels":true, "seperateModels":{"model":"novelai"},
+        "bias":[["Hello",1.5]]
+    }), json!({"novelai":{"token":NOVELAI_TOKEN}}));
+    let server = loopback::serve(vec![reply(200, r#"{"output":"Synthetic reply."}"#)]).await;
+    let execution = send(&mut harness, Origin::NovelAi(&server.origin)).await;
+    assert_eq!(phase(&execution), Phase::Completed, "{execution:?}");
+    let requests = server.requests();
+    assert_eq!(requests.len(), 1);
+    let body: Value = serde_json::from_slice(&requests[0].body).unwrap();
+    assert_eq!(body["model"], "clio-v1");
+    assert_eq!(body["parameters"]["logit_bias_exp"], json!([{
+        "sequence":[13225], "bias":1.5, "ensure_sequence_finish":false, "generate_once":true
+    }]));
+}
+
+#[tokio::test]
+async fn novelai_scrubs_stored_and_wire_credentials_from_replies_and_errors() {
+    let key = "synthetic-novelai-override";
+    let other = "synthetic-novelai-second";
+    let api_key = "synthetic-novelai-api-key";
+    let echoed = format!("ordinary-value {NOVELAI_TOKEN} {key} {other} {api_key}");
+    let scrubbed = "ordinary-value [redacted] [redacted] [redacted] [redacted]";
+    for error in [false, true] {
+        let mut harness = plain_harness(json!({"aiModel":"novelai","bias":[["rain",1]]}), json!({
+            "novelai":{"token":NOVELAI_TOKEN}, "applyAdditionalParamsToAll":true, "requestRetrys":0,
+            "additionalParams":[["header::Authorization",format!("bEaReR  {key}")],
+                ["header::authorization",format!("Bearer {other}")],["header::X-API-Key",api_key],["header::X-Label","ordinary-value"]]
+        }));
+        let (status, body) = if error { (400, json!({"error":echoed})) } else { (200, json!({"output":echoed})) };
+        let server = loopback::serve(vec![reply(status, &body.to_string())]).await;
+        let execution = send(&mut harness, Origin::NovelAi(&server.origin)).await;
+        assert_eq!(server.requests()[0].header("authorization"), Some(format!("bEaReR  {key}, Bearer {other}").as_str()));
+        assert_eq!(server.requests()[0].header("x-api-key"), Some(api_key));
+        if error {
+            assert_eq!(phase(&execution), Phase::Failed, "{execution:?}");
+            let message = execution.diagnostic.as_ref().unwrap().message.as_ref().unwrap();
+            assert_eq!(String::from_utf16_lossy(message), json!({"error":scrubbed}).to_string(), "NovelAI diagnostic credentials");
+        } else {
+            assert_eq!(phase(&execution), Phase::Completed, "{execution:?}");
+            assert_eq!(harness.messages().pop().unwrap()["data"], scrubbed, "NovelAI reply credentials");
+        }
+        for secret in [NOVELAI_TOKEN, key, other, api_key] {
+            assert!(!journal(&harness.store).contains(secret));
+            assert!(!format!("{execution:?}").contains(secret));
+        }
+    }
 }
 
 #[tokio::test]
@@ -164,25 +235,27 @@ async fn novellist_same_name_stores_the_first_speaker_as_user() {
 #[tokio::test]
 async fn novellist_scrubs_the_overridden_and_stored_keys_from_replies_and_errors() {
     let key = "synthetic-alternate-credential-7451";
-    let echoed = format!("{key} and {NOVELLIST_KEY}");
+    let api_key = "synthetic-novellist-api-key";
+    let echoed = format!("{key} and {NOVELLIST_KEY} and {api_key}");
     for error in [false, true] {
         let mut harness = plain_harness(json!({"aiModel":"novellist"}), json!({
             "novellistAPI":NOVELLIST_KEY, "applyAdditionalParamsToAll":true, "requestRetrys":0,
-            "additionalParams":[["header::Authorization",format!("bEaReR  {key}")]]
+            "additionalParams":[["header::Authorization",format!("bEaReR  {key}")],["header::X-API-Key",api_key]]
         }));
         let body = if error { json!({"error":format!("invalid token {echoed}")}) } else { json!({"data":[format!("{echoed}」")]}) };
         let server = loopback::serve(vec![reply(200, &body.to_string())]).await;
         let execution = send(&mut harness, Origin::NovelList(&server.origin)).await;
         assert_eq!(server.requests()[0].header("authorization"), Some(format!("bEaReR  {key}").as_str()));
+        assert_eq!(server.requests()[0].header("x-api-key"), Some(api_key));
         if error {
             assert_eq!(phase(&execution), Phase::Failed, "{execution:?}");
             let message = execution.diagnostic.as_ref().unwrap().message.as_ref().unwrap();
-            assert_eq!(String::from_utf16_lossy(message), "invalid api key [redacted] and [redacted]");
+            assert_eq!(String::from_utf16_lossy(message), "invalid api key [redacted] and [redacted] and [redacted]");
         } else {
             assert_eq!(phase(&execution), Phase::Completed, "{execution:?}");
-            assert_eq!(harness.messages().pop().unwrap()["data"], "「[redacted] and [redacted]」");
+            assert_eq!(harness.messages().pop().unwrap()["data"], "「[redacted] and [redacted] and [redacted]」");
         }
-        for secret in [key, NOVELLIST_KEY] {
+        for secret in [key, NOVELLIST_KEY, api_key] {
             assert!(!journal(&harness.store).contains(secret));
             assert!(!format!("{execution:?}").contains(secret));
         }
@@ -207,13 +280,21 @@ async fn novellist_zero_results_complete_without_inserting_a_message() {
 
 #[tokio::test]
 async fn novellist_retries_and_shows_the_api_key_error_without_a_prefix() {
-    let mut harness = plain_harness(json!({"aiModel":"novellist"}), json!({"novellistAPI":NOVELLIST_KEY,"requestRetrys":1}));
+    let mut harness = plain_harness(json!({
+        "aiModel":"novellist", "bias":[["{{char}}\\n夜",-1.5],["again",0]], "character":{"bias":[["again",2]]}
+    }), json!({"novellistAPI":NOVELLIST_KEY,"requestRetrys":1}));
     let before = harness.messages();
     let error = json!({"error":format!("invalid token {NOVELLIST_KEY}, token expired")}).to_string();
     let server = loopback::serve(vec![reply(400, r#"{"message":"retry"}"#), reply(200, &error)]).await;
     let execution = send(&mut harness, Origin::NovelList(&server.origin)).await;
     assert_eq!(phase(&execution), Phase::Failed, "{execution:?}");
-    assert_eq!(server.requests().len(), 2);
+    let requests = server.requests();
+    assert_eq!(requests.len(), 2);
+    for request in requests {
+        let body: Value = serde_json::from_slice(&request.body).unwrap();
+        assert_eq!(body["logit_bias"], "Synthetic character\n夜<<|>>again<<|>>again");
+        assert_eq!(body["logit_bias_values"], "-1.5|0|2");
+    }
     let diagnostic = execution.diagnostic.as_ref().unwrap();
     assert_eq!((diagnostic.failure.category.as_str(), diagnostic.failure.http_status, diagnostic.prefix), ("decode", Some(200), None));
     assert_eq!(String::from_utf16_lossy(diagnostic.message.as_ref().unwrap()), "invalid api key [redacted], token expired");
@@ -277,18 +358,6 @@ async fn live_novellist_send_matches_fresh_typescript_oracle() {
         }
         assert!(!journal(&harness.store).contains(key), "{id}");
         assert!(!format!("{execution:?}").contains(key), "{id}");
-    }
-}
-
-#[tokio::test]
-async fn novelai_and_novellist_refuse_a_logit_bias_before_the_send() {
-    for preset in [
-        json!({"aiModel":"novelai","bias":[["synthetic",5]]}), json!({"aiModel":"novelai","character":{"bias":[["synthetic",5]]}}),
-        json!({"aiModel":"novellist","bias":[["synthetic",5]]}), json!({"aiModel":"novellist_damsel","character":{"bias":[["synthetic",5]]}}),
-    ] {
-        let mut harness = plain_harness(preset.clone(), json!({"novelai":{"token":NOVELAI_TOKEN}}));
-        assert!(matches!(service::reserve_ollama(&mut harness.store, &harness.intent),
-            Err(GenerationError::Preparation(PreparationError::Unsupported(field))) if field == "logitBias"), "{preset}");
     }
 }
 

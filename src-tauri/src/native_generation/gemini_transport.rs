@@ -178,7 +178,10 @@ impl GeminiConfig {
             .filter(|(name, _)| http::auth_header(name))
             .flat_map(|(name, value)| http::header_secrets(name, value)));
         let diagnostics = Arc::new(DiagnosticSecrets::credentials(values().chain(self.diagnostic_headers()), budget)?);
-        let replies = if self.is_vertex() { Arc::clone(&diagnostics) } else { Arc::new(DiagnosticSecrets::new(values(), budget)?) };
+        // A successful reply may contain ordinary header values or credentials removed before dispatch.
+        let replies = if !self.is_vertex() { Arc::new(DiagnosticSecrets::new(values(), budget)?) }
+            else if self.projected.settings.additional_params.is_empty() { Arc::clone(&diagnostics) }
+            else { Arc::new(DiagnosticSecrets::credentials(values(), budget)?) };
         Ok((request, ReplySecrets { diagnostics, replies }))
     }
 
@@ -209,9 +212,12 @@ async fn observe_meta(meta: Vec<Meta>, context: &TransportContext, secrets: &Dia
         let mut value = Value::Object(OwnedVec::new(budget).map_err(at)?);
         for (name, field) in [("usageMetadata", item.usage_metadata), ("modelStatus", item.model_status), ("promptFeedback", item.prompt_feedback)] {
             // An undefined property does not cross the plugin JSON boundary.
-            if !matches!(field, Value::Undefined) { value.define(Text::from_str(name, budget).map_err(at)?, field, budget).map_err(at)?; }
+            if !matches!(field, Value::Undefined) {
+                let field = transport::redact_output(field, secrets, budget)?;
+                value.define(Text::from_str(name, budget).map_err(at)?, field, budget).map_err(at)?;
+            }
         }
-        http::observe("meta_gemini", transport::redact_output(value, secrets, budget)?, Stage::BufferedJson, context).await?;
+        http::observe("meta_gemini", value, Stage::BufferedJson, context).await?;
     }
     Ok(())
 }
@@ -402,6 +408,7 @@ mod tests {
     use super::*;
     use crate::native_generation::{
         anthropic_transport::tests::{assert_stalled_preview, messages, messages_with_image, Sink, TestSource},
+        host_port::{HostExchange, HostPort},
         ollama_decode::Cancellation, ollama_transport::Settlement,
         ollama_transport_tests::generation::loopback::{respond, serve, End}, owner::OwnerLimits,
     };
@@ -419,34 +426,90 @@ mod tests {
         }).await;
     }
 
+    async fn intercept_reply(port: &HostPort, streaming: bool) -> serde_json::Value {
+        use std::time::Duration;
+        let consumer = uuid::Uuid::new_v4();
+        let labels = if streaming { ["gemini_base_stream", "meta_gemini_stream"] } else { ["gemini_base", "meta_gemini"] };
+        let mut body = serde_json::Value::Null;
+        for label in labels {
+            let next = port.exchange(consumer, true, None, None, Duration::from_secs(20)).await.unwrap();
+            let HostExchange::Call { id, .. } = next else { panic!("missing {label} callback"); };
+            let mut offered = serde_json::to_value(next).unwrap();
+            assert_eq!(offered["call"]["label"], label);
+            body = offered["call"]["body"].take();
+            let answer = serde_json::from_value(serde_json::json!({
+                "id": id, "index": 0, "last": true, "text": r#"{"ok":true}"#
+            })).unwrap();
+            port.exchange(consumer, true, Some(id), Some(answer), Duration::ZERO).await.unwrap();
+        }
+        body
+    }
+
     #[tokio::test]
     async fn gemini_reads_status_200_without_mime_and_redacts_echoed_query_keys() {
         const KEY: &str = "synthetic-gemini-query-key";
+        const TOKEN: &str = "synthetic-gemini-header-token";
+        const EXTRA: &str = "synthetic-gemini-header-key";
+        const ALIAS: &str = "synthetic-gemini-header-alias";
         let limits = OwnerLimits::production();
-        for (streaming, status) in [(true, "200 OK"), (false, "403 Forbidden"), (true, "403 Forbidden")] {
-            let context = TransportContext::new(limits.compat, Cancellation::new()).unwrap();
-            let fields = serde_json::json!({"aiModel": "gemini-flash-latest", "google": {"accessToken": KEY}});
+        for (streaming, status) in [(true, "200 OK"), (false, "200 OK"), (false, "403 Forbidden"), (true, "403 Forbidden")] {
+            let mut context = TransportContext::new(limits.compat, Cancellation::new()).unwrap();
+            if status == "200 OK" { context.interceptors = Some(Default::default()); }
+            let fields = serde_json::json!({"aiModel": "gemini-flash-latest", "google": {"accessToken": KEY},
+                "applyAdditionalParamsToAll": true, "additionalParams": [
+                    ["header::Authorization", format!("Bearer  {TOKEN}")], ["header::X-Goog-Api-Key", EXTRA],
+                    ["header::api-key", "0"], ["header::api-key", "{{none}}"],
+                    ["header::apiKey", ALIAS], ["header::X-Api-Key", "deleted-key"], ["header::X-Api-Key", "{{none}}"], ["header::X-Trace", "ordinary-trace"]
+                ]});
             let source = TestSource(risunest_ir::json::parse_json(&fields.to_string(), &context.budget).unwrap());
             let projected = risunest_providers::google::project::project(&source, &context.budget).unwrap();
             let mut config = GeminiConfig::new(projected, streaming);
             let body = if status == "200 OK" {
-                let part = serde_json::json!({"candidates":[{"content":{"parts":[{"text":"Synthetic reply"}]}}]});
-                format!("data: {part}\n\n")
-            } else { format!("Request rejected for ?key={KEY}") };
+                let text = format!("Synthetic reply {KEY} {TOKEN} {EXTRA} {ALIAS} ordinary-trace deleted-key");
+                let part = serde_json::json!({
+                    "candidates":[{"content":{"parts":[{"thought":true, "text":format!("Note {TOKEN}")}, {"text":text}]}}],
+                    "usageMetadata":{"totalTokenCount":12, "details":[{"message":format!("Echo {ALIAS}")}]},
+                    "modelStatus":{"message":format!("Status {KEY}")},
+                    "promptFeedback":{"message":format!("Feedback {EXTRA}")}
+                });
+                if streaming { format!("data: {part}\n\n") } else { part.to_string() }
+            } else { format!("Request rejected for ?key={KEY} {TOKEN} {EXTRA} {ALIAS} ordinary-trace") };
             let server = serve(|_, _| vec![respond(status, &[], vec![body.into_bytes()], End::Finish)]).await;
             config.set_test_origin(&server.origin);
-            let (outcome, _, allow_retry) = generate(messages_with_image(&context.budget), &mut config, limits.transport, &context, &mut Sink::default()).await;
+            let mut sink = Sink::default();
+            let ((outcome, _, allow_retry), meta) = tokio::join!(
+                generate(messages_with_image(&context.budget), &mut config, limits.transport, &context, &mut sink),
+                async { match &context.interceptors {
+                    Some(port) => intercept_reply(port, streaming).await,
+                    None => serde_json::Value::Null,
+                } }
+            );
             match outcome.settlement {
                 Settlement::Normal if status == "200 OK" => {
                     let snapshot = outcome.last_accepted.unwrap();
                     let Value::Text(text) = &snapshot.value else { panic!("expected visible Gemini text"); };
-                    assert_eq!(text.as_unicode(), Some("Synthetic reply"));
+                    let answer = "Synthetic reply [redacted] [redacted] [redacted] [redacted] ordinary-trace deleted-key";
+                    let expected = format!("<Thoughts>\n\nNote [redacted]\n\n</Thoughts>\n\n{answer}");
+                    assert_eq!(text.as_unicode(), Some(expected.as_str()), "Gemini reply credentials");
+                    let usage = serde_json::json!({"totalTokenCount":12, "details":[{"message":"Echo [redacted]"}]});
+                    let status = serde_json::json!({"message":"Status [redacted]"});
+                    if streaming {
+                        assert_eq!(meta["0"], answer, "Gemini stream interceptor credentials");
+                        assert_eq!(meta["__thoughts"], "Note [redacted]");
+                        let decode = |name: &str| serde_json::from_str::<serde_json::Value>(meta[name].as_str().unwrap()).unwrap();
+                        assert_eq!(decode("__usageMetadata"), usage);
+                        assert_eq!(decode("__modelStatus"), status);
+                    } else {
+                        assert_eq!(meta, serde_json::json!({
+                            "usageMetadata":usage, "modelStatus":status, "promptFeedback":{"message":"Feedback [redacted]"}
+                        }), "Gemini buffered interceptor credentials");
+                    }
                 }
                 Settlement::Failed(Failure::Provider { status: Some(403), message: Some(message), .. }) if status != "200 OK" => {
                     assert!(allow_retry);
-                    let expected = if streaming { "Request rejected for ?key=[redacted]" }
-                        else { "\"Request rejected for ?key=[redacted]\" (status: 403)" };
-                    assert_eq!(String::from_utf16_lossy(&message), expected);
+                    let rejected = "Request rejected for ?key=[redacted] [redacted] [redacted] [redacted] [redacted]";
+                    let expected = if streaming { rejected.to_owned() } else { format!("\"{rejected}\" (status: 403)") };
+                    assert_eq!(String::from_utf16_lossy(&message), expected, "Gemini diagnostic credentials");
                 }
                 other => panic!("unexpected settlement {other:?}"),
             }
@@ -455,7 +518,12 @@ mod tests {
                 {"text": "Second question."},
                 {"inlineData": {"mimeType":"image/png","data":"QUJD"}},
             ]));
-            assert!(server.requests()[0].path.contains(&format!("?key={KEY}")));
+            let requests = server.requests();
+            assert!(requests[0].path.contains(&format!("?key={KEY}")));
+            assert_eq!(requests[0].header("authorization"), Some(format!("Bearer  {TOKEN}").as_str()));
+            assert_eq!(requests[0].header("x-goog-api-key"), Some(EXTRA));
+            assert_eq!(requests[0].header("apikey"), Some(ALIAS));
+            assert_eq!(requests[0].header("x-api-key"), None);
         }
     }
 

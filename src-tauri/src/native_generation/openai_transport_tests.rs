@@ -362,9 +362,9 @@ async fn direct_stock_chat_uses_fixed_openai_url_and_the_catalog_wire_model() {
         let budget = &context.budget;
         let mut model = config("http://synthetic-proxy.invalid/ignored", json!({
             "aiModel": model_id, "openAIKey": DIRECT_KEY, "openAIFlexProcessing": true, "reasoningEffort": 3, "verbosity": 2,
-            "applyAdditionalParamsToAll": true, "additionalParams": [["header::X-Trace-Mode", "development"]],
+            "applyAdditionalParamsToAll": true, "additionalParams": [["header::X-Trace-Mode", "development"], ["logit_bias", r#"json::{"1":10}"#]],
         }), budget).with_streaming(streaming, None);
-        let built = build(messages(budget), &model, budget).unwrap();
+        let built = build(messages(budget), &model, budget).expect("direct Chat with explicit bias");
         let spec = &built.spec;
         assert_eq!(spec.url, "https://api.openai.com/v1/chat/completions");
         assert!(!format!("{model:?} {built:?}").contains(DIRECT_KEY));
@@ -374,6 +374,7 @@ async fn direct_stock_chat_uses_fixed_openai_url_and_the_catalog_wire_model() {
         assert_eq!(body.get("reasoning_effort").and_then(Json::as_str), effort);
         assert_eq!(body.get("verbosity").and_then(Json::as_str), effort.map(|_| "high"));
         assert_eq!(body["service_tier"], "flex");
+        assert_eq!(body["logit_bias"], json!({"1":10}));
         assert_eq!(body["stream"], streaming);
         assert_eq!(model.model_label(), model_id);
         model.set_direct_test_url(format!("{}{PATH}", server.origin));
@@ -405,7 +406,6 @@ fn direct_chat_preparation_declines_advanced_additional_parameters_only_for_dire
     for (parameter, value, reason) in [
         ("tools", r#"json::[{"type":"function","function":{"name":"synthetic"}}]"#, "tools"),
         ("response_format.type", "json_object", "jsonSchema"),
-        ("logit_bias", r#"json::{"1":10}"#, "logitBias"),
     ] {
         for model in ["gpt41-mini", "deepinfra_deepseek-ai/DeepSeek-V3", "reverse_proxy"] {
             let cfg = config("http://synthetic-proxy.invalid/ignored", json!({"aiModel":model,
@@ -414,6 +414,19 @@ fn direct_chat_preparation_declines_advanced_additional_parameters_only_for_dire
             if model == "reverse_proxy" { assert!(result.is_ok()); }
             else { assert!(matches!(result, Err(BuildError::Unsupported(detail)) if detail == reason), "{result:?}"); }
         }
+    }
+    for model in ["gpt41-mini", "deepinfra_deepseek-ai/DeepSeek-V3", "reverse_proxy"] {
+        let mut cfg = config("http://synthetic-proxy.invalid/ignored", json!({"aiModel":model,
+            "applyAdditionalParamsToAll":true,"additionalParams":[["logit_bias",r#"json::{"1":10}"#]]}), budget);
+        cfg.offer(vec![ToolSpec {
+            name: Value::Text(Text::from_str("synthetic_lookup", budget).unwrap()),
+            description: Value::Text(Text::from_str("Synthetic lookup.", budget).unwrap()),
+            input_schema: json::parse_json(r#"{"type":"object","properties":{}}"#, budget).unwrap(),
+        }]);
+        let request = build(messages(budget), &cfg, budget).expect("tool-enabled Chat with explicit bias");
+        let body: Json = serde_json::from_slice(&request.spec.body).unwrap();
+        assert_eq!(body["tools"][0]["function"]["name"], "synthetic_lookup");
+        assert_eq!(body["logit_bias"], json!({"1":10}), "{model}");
     }
     let cfg = config("http://synthetic-proxy.invalid/ignored", json!({"aiModel":"gpt41-mini",
         "applyAdditionalParamsToAll":true,"additionalParams":[["n","2"],["tools","json::[]"],["response_format.type","text"]]}), budget);

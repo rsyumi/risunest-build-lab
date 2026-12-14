@@ -11,7 +11,7 @@ use risunest_providers::openai_compatible::{
     owner::{read_buffered, BufferedReply},
     project::Projected,
     reformat::reformat,
-    request::{build_request, check_direct_reply_with_bias, check_direct_reply_with_tools, check_ordinary_direct_reply, BuiltRequest},
+    request::{build_request, check_direct_reply_with_tools, check_ordinary_direct_reply, BuiltRequest},
     response::{Buffered, ParseContext},
     responses_response::{self, ResponsesContext, ResponsesOutcome},
     responses_stream,
@@ -259,7 +259,6 @@ pub(super) fn build(messages: Vec<PromptMessage>, config: &OpenAiConfig, budget:
         let built = build_request(&call, &projected.inputs(&config.caller_bias, config.multi_gen()), &mut |marker| records.chat(marker, budget), budget)?;
         if projected.provider_is_openai || config.is_openrouter() || config.is_nanogpt() || config.is_deepseek() || config.is_deepinfra() {
             if tool_rounds { check_direct_reply_with_tools(&built)?; }
-            else if !config.caller_bias.is_empty() { check_direct_reply_with_bias(&built)?; }
             else { check_ordinary_direct_reply(&built)?; }
         }
         built

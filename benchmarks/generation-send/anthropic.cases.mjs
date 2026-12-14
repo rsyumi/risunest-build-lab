@@ -64,7 +64,7 @@ const toolHistory = { conversation: { toolCalls }, messages: toolRows }
 
 const send = [
     { id: 'default-sonnet', shippedPreset: true },
-    { id: 'synthetic-sonnet' },
+    { id: 'synthetic-sonnet', preset: { bias: [['{{char}}', 1.5]] }, character: { bias: [['synthetic', -2]] } },
     { id: 'missing-key', credential: 'missing' },
     { id: 'empty-key', credential: 'empty' },
     { id: 'null-key', credential: 'null' },

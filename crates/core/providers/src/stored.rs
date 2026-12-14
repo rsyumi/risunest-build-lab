@@ -55,6 +55,20 @@ pub(crate) fn entries(value: Option<&Value>) -> &[(Text, Value)] { value.and_the
 /// The items of a stored array; any other value has none.
 pub(crate) fn items(value: Option<&Value>) -> &[Value] { value.and_then(Value::array).unwrap_or(&[]) }
 
+fn text_or_empty(value: Option<&Value>, budget: &Budget) -> Result<Text, Error> {
+    match text(value, budget)? { Some(text) => Ok(text), None => Text::from_str("", budget) }
+}
+
+/// `db.additionalParams`: the `[key, value]` entries, each read as text; an entry that is not an array is skipped.
+pub(crate) fn pair_list(value: Option<&Value>, budget: &Budget) -> Result<Vec<(Text, Text)>, Error> {
+    let mut output = Vec::new();
+    for item in items(value) {
+        let Some(pair) = item.array() else { continue };
+        output.push((text_or_empty(pair.first(), budget)?, text_or_empty(pair.get(1), budget)?));
+    }
+    Ok(output)
+}
+
 /// A deep copy of a stored value.
 pub(crate) fn copy(value: &Value, depth: usize, budget: &Budget) -> Result<Value, Error> {
     budget.work(1)?;
@@ -108,7 +122,7 @@ impl Reader<'_> {
     pub(crate) fn get(&self, name: &str) -> Option<&Value> { self.source.get(name) }
 
     pub(crate) fn text(&self, name: &str) -> Result<Text, Error> {
-        match text(self.get(name), self.budget)? { Some(text) => Ok(text), None => Text::from_str("", self.budget) }
+        text_or_empty(self.get(name), self.budget)
     }
 
     pub(crate) fn optional_text(&self, name: &str) -> Result<Option<Text>, Error> { text(self.get(name), self.budget) }
@@ -125,21 +139,11 @@ impl Reader<'_> {
 
     /// The entries of a stored object, each value read as text.
     pub(crate) fn text_entries(&self, name: &str) -> Result<Vec<(Text, Text)>, Error> {
-        entries(self.get(name)).iter().map(|(key, value)| Ok((key.copy(self.budget)?, self.text_of(Some(value))?))).collect()
+        entries(self.get(name)).iter().map(|(key, value)| Ok((key.copy(self.budget)?, text_or_empty(Some(value), self.budget)?))).collect()
     }
 
-    /// `db.additionalParams`: the `[key, value]` entries, each read as text; an entry that is not an array is skipped.
     pub(crate) fn pair_list(&self, name: &str) -> Result<Vec<(Text, Text)>, Error> {
-        let mut output = Vec::new();
-        for item in items(self.get(name)) {
-            let Some(pair) = item.array() else { continue };
-            output.push((self.text_of(pair.first())?, self.text_of(pair.get(1))?));
-        }
-        Ok(output)
-    }
-
-    fn text_of(&self, value: Option<&Value>) -> Result<Text, Error> {
-        match text(value, self.budget)? { Some(text) => Ok(text), None => Text::from_str("", self.budget) }
+        pair_list(self.get(name), self.budget)
     }
 
     pub(crate) fn text_list(&self, value: Option<&Value>) -> Result<Vec<Text>, Error> {

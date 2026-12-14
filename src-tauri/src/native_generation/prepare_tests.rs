@@ -143,7 +143,6 @@ fn route_refusals() -> Vec<(Value, &'static str)> {
         (json!({"character":{"postHistoryInstructions":"legacy note"}}), "postHistoryInstructions"),
         (json!({"character":{"inlayViewScreen":true,"viewScreen":"emotion"}}), "inlayViewScreen"),
         (json!({"preset":{"seperateModelsForAxModels":true,"seperateModels":{"model":"unwired-target"}}}), "model"),
-        (json!({"root":{"applyAdditionalParamsToAll":true,"additionalParams":[["temperature","1"]]}}), "additionalParams"),
         (json!({"preset":{"fallbackModels":{"model":["fallback"]}}}), "fallbackModels"),
         (json!({"root":{"autoContinueChat":true,"useStreaming":true}}), "autoContinueChat"),
         (json!({"root":{"banCharacterset":["Latin"]}}), "banCharacterset"),
@@ -1105,7 +1104,6 @@ fn direct_gemini_declines_out_of_scope_options_before_dispatch() {
         // The count API prints the stored key into its URL.
         ("gemini-flash-latest", json!({"root":{"googleClaudeTokenizing":true,"google":{"accessToken":7}}}), "tokenizer"),
         ("gemini-2.5-flash-lite", json!({"preset":{"jsonSchemaEnabled":true}}), "jsonSchema"),
-        ("gemini-2.5-flash", json!({"root":{"applyAdditionalParamsToAll":true,"additionalParams":[["temperature","1"]]}}), "additionalParams"),
         ("gemini-unregistered-flash", json!({}), "model"),
         ("gemini-2.5-flash-image-vertex", json!({}), "model"),
         ("gemini-flash-latest-vertex", json!({"preset":{"outputImageModal":true}}), "outputImageModal"),
@@ -1781,8 +1779,7 @@ fn supa_admission_checks_summary_capabilities_whenever_memory_is_active() {
     snapshot.root["additionalParams"] = json!([["temperature","1"]]);
     snapshot.preset["aiModel"] = json!("reverse_proxy");
     snapshot.preset["forceReplaceUrl"] = json!("http://127.0.0.1:1/v1/chat/completions");
-    assert_eq!(admitted(&snapshot), refuse("additionalParams"));
-    // The parameters are sent with a summary from a model whose request takes them.
+    assert_eq!(admitted(&snapshot), Ok(()));
     snapshot.preset["seperateModels"]["memory"] = json!("reverse_proxy");
     assert_eq!(admitted(&snapshot), Ok(()));
     snapshot.preset["seperateModels"]["memory"] = json!("ollama-hosted");

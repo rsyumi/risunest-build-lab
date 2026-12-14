@@ -159,16 +159,21 @@ pub(crate) struct ReadyOllamaConfig {
     streaming: bool,
     think: Option<Think>,
     model_label: String,
+    additional: Option<ir::Value>,
     user_agent: Arc<str>,
 }
 
 impl ReadyOllamaConfig {
-    pub(super) fn new(host: String, cloud: Option<CloudRequest>, model: String, streaming: bool, think: Option<Think>, model_label: String, owner: &OwnerHost) -> Self {
-        Self { host, cloud, model, streaming, think, model_label, user_agent: owner.user_agent.clone() }
+    pub(super) fn new(host: String, cloud: Option<CloudRequest>, model: String, streaming: bool, think: Option<Think>, model_label: String,
+        additional: Option<ir::Value>, owner: &OwnerHost) -> Self {
+        Self { host, cloud, model, streaming, think, model_label, additional, user_agent: owner.user_agent.clone() }
     }
     pub(crate) fn model_label(&self) -> &str { &self.model_label }
     pub(crate) fn captured(&self) -> CapturedOllamaConfig<'_> {
-        CapturedOllamaConfig { host: &self.host, model: &self.model, streaming: self.streaming, think: self.think, browser_user_agent: &self.user_agent }
+        CapturedOllamaConfig {
+            host: &self.host, model: &self.model, streaming: self.streaming, think: self.think, browser_user_agent: &self.user_agent,
+            additional: self.additional.as_ref(),
+        }
     }
     pub(super) fn cloud(&self) -> Option<&CloudRequest> { self.cloud.as_ref() }
 }

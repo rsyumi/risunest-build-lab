@@ -10,6 +10,7 @@ use risunest_providers::{
 
 pub(super) struct NovelListConfig {
     projected: Projected,
+    bias: Vec<(Text, f64)>,
     retry_count: u32,
     char_name: String,
     user_name: String,
@@ -27,7 +28,11 @@ struct Built {
 
 impl NovelListConfig {
     pub(super) fn new(projected: Projected, retry_count: u32, char_name: String, user_name: String) -> Self {
-        Self { projected, retry_count, char_name, user_name, #[cfg(test)] test_origin: None }
+        Self { projected, bias: Vec::new(), retry_count, char_name, user_name, #[cfg(test)] test_origin: None }
+    }
+
+    pub(super) fn set_bias(&mut self, bias: Vec<(Text, f64)>) {
+        self.bias = bias;
     }
 
     pub(super) fn retry_count(&self) -> u32 { self.retry_count }
@@ -52,8 +57,13 @@ impl NovelListConfig {
 
     fn request(&self, messages: Vec<PromptMessage>, budget: &Budget) -> Result<Built, BuildError> {
         let projected = &self.projected;
+        let _pairs = budget.reserve_owned(std::mem::size_of_val(self.bias.as_slice()))?;
+        let mut bias = Vec::with_capacity(self.bias.len());
+        for (text, weight) in &self.bias {
+            bias.push((text.copy(budget)?, *weight));
+        }
         let call = ProviderCall {
-            model: projected.model_copy(budget)?, messages, sampling: Vec::new(), bias: Vec::new(), tools: Vec::new(),
+            model: projected.model_copy(budget)?, messages, sampling: Vec::new(), bias, tools: Vec::new(),
             schema: None, stream: false, mode: Text::from_str("model", budget)?,
         };
         let (char_name, user_name) = (Text::from_str(&self.char_name, budget)?, Text::from_str(&self.user_name, budget)?);
@@ -93,18 +103,14 @@ async fn execute(messages: Vec<PromptMessage>, config: &NovelListConfig, limits:
         spec
     } else { spec };
     let stored = config.projected.credential().and_then(Text::as_unicode);
+    // The default Bearer header spells out an absent key as "undefined" or "null".
+    let missing = if stored.is_none() { config.projected.settings.api_key.as_unicode() } else { None };
     let credentials = || {
-        let sent = spec.headers.iter().filter(|(name, _)| name.eq_ignore_ascii_case("authorization")).filter_map(|(_, value)| {
-            let value = value.trim_start_matches([' ', '\t', '\r', '\n']);
-            let key = match value.split_once([' ', '\t']) {
-                Some((scheme, token)) if scheme.eq_ignore_ascii_case("bearer") => http::header_value(token),
-                _ => http::header_value(value),
-            };
-            // The default header interpolates a missing key as "undefined" or "null".
-            if stored.is_none() && Some(key) == config.projected.settings.api_key.as_unicode() { return None; }
-            Some(key)
+        let sent = spec.headers.iter().filter(|(name, value)| {
+            http::auth_header(name) && !(name.eq_ignore_ascii_case("authorization")
+                && missing.is_some_and(|placeholder| value.strip_prefix("Bearer ") == Some(placeholder)))
         });
-        DiagnosticSecrets::credential_versions(stored).chain(sent)
+        DiagnosticSecrets::credential_versions(stored).chain(sent.flat_map(|(name, value)| http::header_secrets(name, value)))
     };
     let secrets = DiagnosticSecrets::credentials(credentials(), budget)?;
     let output = DiagnosticSecrets::new(credentials(), budget)?;

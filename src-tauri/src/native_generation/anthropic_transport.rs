@@ -1,6 +1,6 @@
 use super::{
     ollama_transport::{self as transport, Delivery, Failure, Outcome, OutputSink, Stage, TransportContext, TransportLimits},
-    provider_http::{self as http, BufferedResponse, DiagnosticSecrets},
+    provider_http::{self as http, auth_header, header_secrets, raw_and_trimmed, BufferedResponse, DiagnosticSecrets},
     tool_records::ToolRecords,
 };
 use risunest_ir::{chat::PromptMessage, clock::{Clock, System}, provider::{FailureCategory, LlmFormat, ProviderCall}, Budget, Text, Value};
@@ -146,24 +146,11 @@ impl AnthropicConfig {
     }
 }
 
-fn auth_header(name: &str) -> bool {
-    ["authorization", "proxy-authorization", "x-api-key", "api-key", "x-goog-api-key", "cookie", "set-cookie", "x-amz-security-token"]
-        .iter().any(|header| name.eq_ignore_ascii_case(header))
-}
-
-fn header_secrets<'a>(name: &str, value: &'a str) -> impl Iterator<Item = &'a str> {
-    let token = if name.eq_ignore_ascii_case("authorization") || name.eq_ignore_ascii_case("proxy-authorization") {
-        http::header_value(value).split_once([' ', '\t']).map(|(_, token)| http::header_value(token))
-    } else { None };
-    raw_and_trimmed(value).chain(token)
-}
-
-fn raw_and_trimmed(value: &str) -> impl Iterator<Item = &str> {
-    let trimmed = http::header_value(value);
-    std::iter::once(value).chain((trimmed != value).then_some(trimmed))
-}
-
 pub(super) fn build(messages: Vec<PromptMessage>, config: &AnthropicConfig, budget: &Budget) -> Result<BuiltRequest, BuildError> {
+    build_inner(messages, config, budget, false)
+}
+
+fn build_inner(messages: Vec<PromptMessage>, config: &AnthropicConfig, budget: &Budget, preview: bool) -> Result<BuiltRequest, BuildError> {
     let projected = &config.projected;
     let messages = reformat(messages, &projected.descriptor.flags, &projected.system_replacement(), budget)?;
     let call = ProviderCall {
@@ -175,7 +162,7 @@ pub(super) fn build(messages: Vec<PromptMessage>, config: &AnthropicConfig, budg
     if config.bedrock() { inputs.now_ms = config.signing_time(); }
     let request = build_request(&call, &inputs, &mut |marker| records.anthropic(marker, budget), budget)?;
     if !config.bedrock() {
-        if !config.is_batch() && requests_streaming(&request) != config.streaming { return Err(BuildError::Unsupported("useStreaming")); }
+        if !preview && !config.is_batch() && requests_streaming(&request) != config.streaming { return Err(BuildError::Unsupported("useStreaming")); }
         if requests_tools(&request) { return Err(BuildError::Unsupported("tools")); }
     }
     #[cfg(test)]
@@ -215,9 +202,10 @@ pub(super) fn build_failure(error: BuildError, config: &AnthropicConfig, budget:
     }
 }
 
-// The `previewBody` result: the request `build` makes for these messages, as TS shows it instead of sending.
+// A preview shows the final stream parameter without opening a response decoder.
 pub(super) fn preview(messages: Vec<PromptMessage>, config: &AnthropicConfig, budget: &Budget) -> Result<Text, Failure> {
-    build(messages, config, budget).and_then(|built| built.preview(budget)).map_err(|error| build_failure(error, config, budget))
+    build_inner(messages, config, budget, true).and_then(|built| built.preview(budget))
+        .map_err(|error| build_failure(error, config, budget))
 }
 
 async fn execute(messages: Vec<PromptMessage>, config: &AnthropicConfig, limits: TransportLimits, context: &TransportContext,

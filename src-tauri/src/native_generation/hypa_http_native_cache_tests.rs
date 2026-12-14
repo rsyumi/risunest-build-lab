@@ -1218,7 +1218,7 @@ async fn real_memory_and_shared_ollama_http_obey_network_log_capture_masking_and
     let user = Text::from_str("Synthetic", &budget).unwrap();
     let messages = [PromptMessage::new(Role::User, Text::from_str("synthetic history", &budget).unwrap())];
     let host = server.url.clone();
-    let config = CapturedOllamaConfig { host: &host, model: "synthetic", streaming: false, think: None, browser_user_agent: "Synthetic RisuNest" };
+    let config = CapturedOllamaConfig { host: &host, model: "synthetic", streaming: false, think: None, additional: None, browser_user_agent: "Synthetic RisuNest" };
     let transport_limits = TransportLimits { decode: limits().decode, max_request_bytes: 65536, max_url_bytes: 4096, max_user_agent_bytes: 4096,
         max_buffered_bytes: 65536, max_line_bytes: 65536, max_output_bytes: 65536, max_output_value_units: 65536 };
     let context = ollama_transport::TransportContext { budget: budget.clone(), cancel: operation.cancel().clone(), interceptors: None };

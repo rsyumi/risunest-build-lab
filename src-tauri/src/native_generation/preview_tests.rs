@@ -203,9 +203,29 @@ async fn gemini_image_body_preview_is_buffered_and_read_only() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn direct_gemini_previews_global_parameters_at_the_fixed_endpoint() {
+    let (mut root, preset, character) = case_records("gemini-flash");
+    root["additionalParams"] = json!([["model","body-model"],["header::X-Trace","synthetic-trace"]]);
+    for enabled in [true, false] {
+        root["applyAdditionalParamsToAll"] = json!(enabled);
+        let harness = setup(&root, &preset, &character);
+        let before = harness.stored().await;
+        let Ok(Preview::Body { body }) = commands::preview(harness.handle(), harness.request("body", None)).await
+            else { panic!("no direct Gemini preview") };
+        let request: Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(request["body"]["model"].as_str(), enabled.then_some("body-model"), "Gemini preview parameter");
+        assert_eq!(request["headers"]["X-Trace"].as_str(), enabled.then_some("synthetic-trace"));
+        assert_eq!(request["url"], "https://generativelanguage.googleapis.com/v1beta/models/gemini-flash-latest:generateContent?key=synthetic-preview-gemini-key-2c7e");
+        assert_eq!(harness.stored().await, before);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn novellist_previews_the_buffered_ain_request() {
-    let (mut root, mut preset, character) = case_records("novelai");
+    let (mut root, mut preset, mut character) = case_records("novelai");
     preset["aiModel"] = json!("novellist");
+    preset["bias"] = json!([["rain\\nfall",-2]]);
+    character["bias"] = json!([["晴れ",3]]);
     root["novellistAPI"] = json!("synthetic-novellist-key");
     for first_system in [false, true] {
         if first_system {
@@ -220,6 +240,8 @@ async fn novellist_previews_the_buffered_ain_request() {
         assert_eq!(request["url"], "https://api.tringpt.com//api");
         assert_eq!(request["headers"]["Authorization"], "Bearer synthetic-novellist-key");
         assert_eq!(request["body"]["model"], "supertrin");
+        assert_eq!(request["body"]["logit_bias"], "rain\nfall<<|>>晴れ");
+        assert_eq!(request["body"]["logit_bias_values"], "-2|3");
         let text = request["body"]["text"].as_str().unwrap();
         assert_eq!(text.starts_with("Synthetic main.\n\nSynthetic description.\n\nSynthetic persona."), first_system, "{text}");
         assert!(text.ends_with("NaN"));
@@ -260,6 +282,28 @@ async fn anthropic_batch_preview_keeps_the_original_messages_body_and_custom_key
         assert_eq!(request["body"]["stream"], streamed, "batch preview stream flag");
         assert!(request["body"]["messages"].is_array());
         assert_eq!(request["headers"]["x-api-key"], "");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn ollama_parameters_preview_keeps_explicit_headers_and_omits_deleted_credentials() {
+    for id in ["ollama-hosted", "ollama-cloud", "ollama-cloud-chat", "ollama-cloud-messages"] {
+        let (mut root, preset, character) = case_records(id);
+        for name in ["ollamaApiKey", "openAIKey", "claudeAPIKey"] { root[name] = json!(format!("unused-{name}")); }
+        root["applyAdditionalParamsToAll"] = json!(true);
+        root["additionalParams"] = json!([
+            ["header::Authorization","{{none}}"], ["header::X-Synthetic","preview-value"],
+            ["options.seed","27"], ["stream","true"],
+        ]);
+        let harness = setup(&root, &preset, &character);
+        let Ok(Preview::Body { body }) = commands::preview(harness.handle(), harness.request("body", None)).await
+            else { panic!("{id}: no preview") };
+        let request: Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(request["headers"]["X-Synthetic"], "preview-value", "{id}: header");
+        assert!(request["headers"].get("Authorization").is_none() && !body.contains("unused-"), "{id}");
+        assert_eq!(request["body"]["options"]["seed"], 27, "{id}");
+        // OpenAI Chat forces the selected delivery mode after applying additional parameters.
+        assert_eq!(request["body"]["stream"], id != "ollama-cloud-chat", "{id}: preview stream override");
     }
 }
 

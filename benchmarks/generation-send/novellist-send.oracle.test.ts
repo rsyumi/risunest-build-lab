@@ -22,7 +22,7 @@ vi.mock('@mlc-ai/web-tokenizers', async original => {
 import { sendChat } from '../../src/ts/process/index.svelte'
 import { resetScriptCache } from '../../src/ts/process/scripts'
 import { createPersistentDataStore } from '../../src/ts/storage/persistentDataStoreFactory'
-import { readOracleCases } from '../rust-core-oracles/oracleFile'
+import { readOracleCases, settleOracle } from '../rust-core-oracles/oracleFile'
 import {
     databaseFor, installCase, observeAlerts, outputObservation, readBase, storedConversation, storedRecords,
     startFixture, writeFreshCapture,
@@ -48,7 +48,12 @@ afterAll(() => {
     vi.restoreAllMocks()
 })
 
-it('captures buffered NovelList Send and its stored replies across both stock models', async () => {
+function activateRoots() {
+    startup.ready = true
+    for (const activate of startup.roots.splice(0)) activate()
+}
+
+async function warmTokenizer(tokenizerAsset: string) {
     for (const method of ['log', 'debug', 'warn', 'error'] as const) vi.spyOn(console, method).mockImplementation(() => {})
     const asset = new Uint8Array(readFileSync('public' + tokenizerAsset))
     const { Tokenizer } = await import('@mlc-ai/web-tokenizers')
@@ -61,6 +66,11 @@ it('captures buffered NovelList Send and its stored replies across both stock mo
     } finally {
         Object.defineProperty(process.versions, 'node', node)
     }
+    return asset
+}
+
+it('captures buffered NovelList Send and its stored replies across both stock models', async () => {
+    const asset = await warmTokenizer(tokenizerAsset)
     const { fixture, dispose } = await startFixture()
     const forward = globalThis.fetch
     const cases = []
@@ -69,12 +79,15 @@ it('captures buffered NovelList Send and its stored replies across both stock mo
             const damsel = id === 'damsel-streaming-on'
             const failing = id === 'error-token'
             const model = damsel ? 'novellist_damsel' : 'novellist'
+            const biased = damsel || failing
             const database = databaseFor(base, {
+                character: { bias: biased ? [['again', 2], ['{{user}}', 0.25]] : [] },
                 root: {
                     novellistAPI: key, usePlainFetch: true, useStreaming: damsel, requestRetrys: failing ? 1 : 0,
                     removeIncompleteResponse: false, streamingDisplayOptimizationMode: 'off',
                 },
                 preset: {
+                    bias: biased ? [['{{char}}\\n夜', -1.5], ['again', 0]] : [],
                     aiModel: model, temperature: 37, forceReplaceUrl: 'https://synthetic-unused.invalid',
                     ainconfig: {
                         top_p: 0.72, top_k: 12, rep_pen: 1.1, rep_pen_slope: 1.4, rep_pen_range: 256,
@@ -83,10 +96,7 @@ it('captures buffered NovelList Send and its stored replies across both stock mo
                 },
             })
             if (persona) database.personas[0].name = persona
-            const runtime = await installCase(database, 'novellist-' + id, () => {
-                startup.ready = true
-                for (const activate of startup.roots.splice(0)) activate()
-            })
+            const runtime = await installCase(database, 'novellist-' + id, activateRoots)
             const records = await storedRecords()
             const before = (await storedConversation()).message
             fixture.reset()
@@ -132,6 +142,8 @@ it('captures buffered NovelList Send and its stored replies across both stock mo
                     model: damsel ? 'damsel' : 'supertrin', length: 64, temperature: 0.37,
                     top_p: 0.72, top_k: 12, stoptokens: '「<<|>>END',
                 })
+                expect(payload.logit_bias, id).toBe(biased ? 'Synthetic character\n夜<<|>>again<<|>>again<<|>>Synthetic user' : undefined)
+                expect(payload.logit_bias_values, id).toBe(biased ? '-1.5|0|2|0.25' : undefined)
                 expect(payload, id).not.toHaveProperty('stream')
                 const headers = Object.fromEntries([...sent[index].keys()].map(name => [name, request.headers[name]]))
                 return { url: endpoint, method: request.method, headers, body: request.text, reply }
@@ -168,4 +180,58 @@ it('captures buffered NovelList Send and its stored replies across both stock mo
     } finally {
         await dispose()
     }
+}, 120_000)
+
+it('captures NovelAI Send bias sequences with the packaged tokenizer', async () => {
+    type Bias = [string, number][]
+    const set = readOracleCases<{ id: string; preset: Bias; character: Bias }>('native-generation/novelai', 'bias')
+    const path = '/token/nai/nerdstash_v2.model'
+    const asset = await warmTokenizer(path)
+    const results = []
+    for (const { id, preset, character } of set.cases) {
+        const kayra = id === 'novelai_kayra'
+        const endpoint = kayra ? 'https://text.novelai.net/ai/generate' : 'https://api.novelai.net/ai/generate'
+        const database = databaseFor(base, {
+            root: { novelai: { token: 'synthetic-novelai-token-4b7e' }, usePlainFetch: true, requestRetrys: 0 },
+            preset: { aiModel: id, bias: preset, forceReplaceUrl: 'https://synthetic-unused.invalid' },
+            character: { bias: character },
+        })
+        const runtime = await installCase(database, 'bias-' + id, activateRoots)
+        const bodies: string[] = []
+        const unexpected: string[] = []
+        const fetch = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+            const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
+            if (url === path) return new Response(asset.slice())
+            if (url !== endpoint || typeof init?.body !== 'string') {
+                unexpected.push(url)
+                throw new Error('Unexpected NovelAI fixture request')
+            }
+            bodies.push(init.body)
+            return Response.json({ output: 'Synthetic NovelAI reply.' })
+        })
+        const alerts = observeAlerts()
+        resetScriptCache()
+        try {
+            const returned = await sendChat({ historyLimit: false })
+            await runtime.flushPendingDataLocally('bias-result-' + id)
+            await alerts.drain()
+            expect(unexpected, id).toEqual([])
+            expect(alerts.shown, id).toEqual([])
+            expect(returned, id).toBe(true)
+        } finally {
+            fetch.mockRestore()
+            alerts.unsubscribe()
+        }
+        expect(bodies, id).toHaveLength(1)
+        const body = JSON.parse(bodies[0])
+        expect(body.model, id).toBe(kayra ? 'kayra-v1' : 'clio-v1')
+        const entries = body.parameters.logit_bias_exp
+        expect(entries, id).toEqual([...preset, ...character].map(([, bias]) => ({
+            sequence: expect.arrayContaining([expect.any(Number)]), bias, ensure_sequence_finish: false, generate_once: true,
+        })))
+        results.push(entries)
+    }
+    settleOracle(set, results, { generator: import.meta.url, tsSources: [
+        'src/ts/process/index.svelte.ts', 'src/ts/process/request/request.ts', 'src/ts/tokenizer.ts', 'src/ts/model/modellist.ts',
+    ] })
 }, 120_000)

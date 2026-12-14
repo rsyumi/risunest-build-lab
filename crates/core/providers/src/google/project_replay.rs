@@ -22,15 +22,8 @@ const REQUESTS_EXPECTED: &[u8] = include_bytes!("../../../../../tests/fixtures/r
 const RUN_ARGUMENTS: [&str; 8] = ["customModels", "mode", "maxTokens", "tools", "schema", "imageResponse", "decodings", "mint"];
 
 /// The selected cases the projection refuses by name before any request is built.
-const REFUSED: [(&str, &str); 10] = [
+const REFUSED: [(&str, &str); 3] = [
     ("json-schema-enabled-declines", "jsonSchema"),
-    ("additional-body-key", "additionalParams"),
-    ("additional-header", "additionalParams"),
-    ("additional-header-authorization-vertex", "additionalParams"),
-    ("additional-none-deletes", "additionalParams"),
-    ("additional-json", "additionalParams"),
-    ("additional-model-override", "additionalParams"),
-    ("additional-tools-after-undefined", "additionalParams"),
     ("reverse-proxy-vertex", "model"),
     ("reverse-proxy-output-modality-flags", "model"),
 ];
@@ -82,6 +75,33 @@ fn static_catalog_matches_typescript_records_and_sampling_parameters() {
     }
     for id in result.need("refused").list().iter().map(Jv::string) {
         assert!(!is_direct_gemini(&id), "{id} must keep the static refusal");
+    }
+}
+
+#[test]
+fn direct_gemini_declines_only_effective_client_declarations() {
+    let b = budget();
+    let project_params = |params: &str| {
+        let stored = Stored { fields: vec![
+            ("aiModel".into(), Value::Text(t("gemini-2.5-pro", &b))),
+            ("applyAdditionalParamsToAll".into(), Value::Bool(true)),
+            ("additionalParams".into(), json::parse_json(params, &b).unwrap()),
+        ] };
+        project(&stored, &b)
+    };
+    for params in [
+        r#"[["tools","json::[{\"codeExecution\":{}},{\"functionDeclarations\":[{\"name\":\"lookup\"}]}]"]]"#,
+        r#"[["tools.functionDeclarations","json::[{\"name\":\"lookup\"}]"]]"#,
+        r#"[["tools","json::{\"function_declarations\":[{\"name\":\"lookup\"}]}"]]"#,
+    ] {
+        assert!(matches!(project_params(params), Err(BuildError::Unsupported("tools"))), "{params}");
+    }
+    for params in [
+        r#"[["tools.functionDeclarations","json::[{\"name\":\"lookup\"}]"],["tools","{{none}}"]]"#,
+        r#"[["tools","json::[{\"googleMaps\":{}},{\"functionDeclarations\":[]}]"]]"#,
+        r#"[["header::tools","json::{\"functionDeclarations\":[{}]}"],["other.functionDeclarations","json::[{}]"]]"#,
+    ] {
+        project_params(params).unwrap();
     }
 }
 
@@ -204,7 +224,7 @@ fn projected_google_requests_match_oracle() {
     let mut table: Vec<_> = REFUSED.iter().map(|(id, _)| id.to_string()).collect();
     table.sort();
     assert_eq!(refused, table, "every refusal in the table is reached");
-    assert_eq!((built, thrown, declined, missing, invalid_url), (103, 7, 0, 2, 1), "the replayed cases changed");
+    assert_eq!((built, thrown, declined, missing, invalid_url), (110, 7, 0, 2, 1), "the replayed cases changed");
 }
 
 #[test]

@@ -182,17 +182,6 @@ impl Profile {
             google_count(snapshot, db, &budget)?;
         }
         let transport = self.transport(&snapshot.root);
-        if transport == Self::Anthropic {
-            if !array(&db["bias"]).is_empty() || !array(&snapshot.history.character["bias"]).is_empty() {
-                return Err(unsupported("logitBias"));
-            }
-            return Ok(());
-        }
-        // NovelAI tokenizes bias strings, and NovelList joins them into `logit_bias` and `logit_bias_values`.
-        if matches!(self, Self::NovelAi | Self::NovelList)
-            && (!array(&db["bias"]).is_empty() || !array(&snapshot.history.character["bias"]).is_empty()) {
-            return Err(unsupported("logitBias"));
-        }
         if self == Self::NovelList && super::lua_admission::has_output_listener(&snapshot.history.character) {
             return Err(unsupported("lua-output"));
         }

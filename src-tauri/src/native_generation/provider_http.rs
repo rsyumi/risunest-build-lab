@@ -67,7 +67,7 @@ pub(super) fn raw_and_trimmed(value: &str) -> impl Iterator<Item = &str> {
     std::iter::once(value).chain((trimmed != value).then_some(trimmed))
 }
 
-fn headers_for(values: Vec<(String, String)>, maximum: usize, budget: &Budget) -> Result<HeaderMap, Failure> {
+pub(super) fn custom_headers(values: Vec<(String, String)>, maximum: usize, budget: &Budget) -> Result<HeaderMap, Failure> {
     let at = |error| transport::at(Stage::Request, error);
     let invalid = || Failure::Type { stage: Stage::Request, operation: "header-value" };
     let mut headers = HeaderMap::<HeaderValue>::new();
@@ -100,6 +100,11 @@ fn headers_for(values: Vec<(String, String)>, maximum: usize, budget: &Budget) -
         value.set_sensitive(true);
         headers.try_append(name, value).map_err(|_| Failure::Limit("request-header-count"))?;
     }
+    Ok(headers)
+}
+
+fn headers_for(values: Vec<(String, String)>, maximum: usize, budget: &Budget) -> Result<HeaderMap, Failure> {
+    let mut headers = custom_headers(values, maximum, budget)?;
     if !headers.contains_key(header::USER_AGENT) { headers.insert(header::USER_AGENT, HeaderValue::from_static(PLUGIN_USER_AGENT)); }
     if !headers.contains_key(header::ACCEPT) { headers.insert(header::ACCEPT, HeaderValue::from_static("*/*")); }
     let coding = if headers.contains_key(header::RANGE) { "identity" } else { "gzip" };

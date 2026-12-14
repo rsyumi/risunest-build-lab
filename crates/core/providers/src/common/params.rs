@@ -177,26 +177,42 @@ fn parse_additional_json(value: &Text, budget: &Budget) -> Result<Option<J>, Bui
 const PROTOTYPE_NAMES: [&str; 12] = ["constructor", "toString", "toLocaleString", "valueOf", "hasOwnProperty", "isPrototypeOf",
     "propertyIsEnumerable", "__proto__", "__defineGetter__", "__defineSetter__", "__lookupGetter__", "__lookupSetter__"];
 
-/// `setObjectValue(obj, key, value)`: a dotted key creates or walks nested objects.
+/// `setObjectValue(obj, key, value)`: missing containers are objects, even before a numeric key.
 pub(crate) fn set_object_value(object: &mut J, key: &Text, value: J, budget: &Budget) -> Result<(), BuildError> {
+    budget.work(key.len_units())?;
     let all = js::units(key);
-    if let Some(dot) = all.iter().position(|&unit| unit == 46) {
-        let first = js::from_units(&all[..dot], budget)?;
-        let rest = js::from_units(&all[dot + 1..], budget)?;
-        let reserved = PROTOTYPE_NAMES.iter().any(|name| first.equals_ascii(name.as_bytes()));
-        let J::Obj(entries) = object else { return Err(BuildError::Unsupported("additional-parameter-receiver")) };
-        let at = js::find(entries, &first);
-        if reserved && at.is_none() { return Err(BuildError::Unsupported("additional-parameter-prototype-key")); }
-        let present = at.map(|at| js::truthy(&entries[at].1)).unwrap_or(false);
-        if !present { js::set(object, first.copy(budget)?, js::new_object(), budget)?; }
-        let J::Obj(entries) = object else { unreachable!() };
-        let at = js::find(entries, &first).expect("set above");
-        if !matches!(entries[at].1, J::Obj(_)) { return Err(BuildError::Unsupported("additional-parameter-receiver")); }
-        return set_object_value(&mut entries[at].1, &rest, value, budget);
+    let mut parts = all.split(|&unit| unit == 46).enumerate().peekable();
+    let mut object = object;
+    while let Some((depth, part)) = parts.next() {
+        if depth >= budget.limits().max_depth { return Err(Error::Limit("json-depth").into()); }
+        let key = js::from_units(part, budget)?;
+        let last = parts.peek().is_none();
+        object = if let J::Arr(items) = object {
+            budget.work(1)?;
+            let index = js::array_index(&key).map(|i| i as usize).filter(|&i| i <= items.len())
+                .ok_or(BuildError::Unsupported("additional-parameter-receiver"))?;
+            if index == items.len() { items.push(J::Undefined); }
+            if last { items[index] = value; return Ok(()); }
+            &mut items[index]
+        } else {
+            let J::Obj(entries) = object else { return Err(BuildError::Unsupported("additional-parameter-receiver")) };
+            if last {
+                if key.equals_ascii(b"__proto__") { return Err(BuildError::Unsupported("additional-parameter-prototype-key")); }
+                return Ok(js::set(object, key, value, budget)?);
+            }
+            if js::find(entries, &key).is_none() {
+                if PROTOTYPE_NAMES.iter().any(|name| key.equals_ascii(name.as_bytes())) {
+                    return Err(BuildError::Unsupported("additional-parameter-prototype-key"));
+                }
+                js::set(object, key.copy(budget)?, js::new_object(), budget)?;
+            }
+            let J::Obj(entries) = object else { unreachable!() };
+            let at = js::find(entries, &key).expect("set above");
+            &mut entries[at].1
+        };
+        if !js::truthy(object) { *object = js::new_object(); }
     }
-    if key.equals_ascii(b"__proto__") { return Err(BuildError::Unsupported("additional-parameter-prototype-key")); }
-    js::set(object, key.copy(budget)?, value, budget)?;
-    Ok(())
+    unreachable!("split always yields a final key")
 }
 
 /// `applyAdditionalParameters(body, headers, additionalParams)`.
@@ -240,7 +256,85 @@ pub(crate) fn apply_additional_parameters(
     Ok(())
 }
 
+/// Apply the enabled additionalParams array to an Ollama SDK body and its custom headers.
+/// A preview keeps the user's stream field. The SDK call forces the selected delivery mode.
+pub fn apply_ollama_parameters(
+    body: &Value, authorization: Option<&str>, params: &Value, stream: Option<bool>, budget: &Budget,
+) -> Result<(Vec<u8>, Vec<(String, String)>), BuildError> {
+    if !matches!(body, Value::Object(_)) { return Err(Error::Type { operation: "ollama-request-body" }.into()); }
+    let mut body = js::from_value(body, budget)?;
+    let mut headers = js::new_object();
+    if let Some(value) = authorization {
+        js::set_str(&mut headers, "Authorization", js::str_value(value, budget)?, budget)?;
+    }
+    let pairs = crate::stored::pair_list(Some(params), budget)?;
+    apply_additional_parameters(&mut body, &mut headers, &pairs, budget)?;
+    if let Some(stream) = stream { js::set_str(&mut body, "stream", J::Bool(stream), budget)?; }
+    let bytes = super::wire::stringify(&body, budget)?.expect("parameter edits preserve the Ollama request object");
+    Ok((bytes, super::built::wire_headers(&headers, risunest_ir::provider::ResponseKind::NdJson)?))
+}
+
 /// `string.replace(prefix, '')` for a prefix known to start the string.
 fn replace_prefix(value: &Text, prefix: &str, budget: &Budget) -> Result<Text, Error> {
     value.slice(prefix.encode_utf16().count(), value.len_units(), budget)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::common::wire;
+
+    #[test]
+    fn additional_parameters_write_array_entries() {
+        let budget = js::tests::budget();
+        let text = |s: &str| js::text(s, &budget).unwrap();
+        let mut body = js::new_object();
+        let params = [
+            ("groups", r#"json::[{"labels":["first","old"]},[null]]"#),
+            ("groups.0.labels.1", "new"),
+            ("groups.0.labels.2", "last"),
+            ("groups.1.0.active", "true"),
+            ("groups.2.name", "added"),
+            ("groups.2.0", "1"),
+        ].map(|(key, value)| (text(key), text(value)));
+        apply_additional_parameters(&mut body, &mut js::new_object(), &params, &budget).unwrap();
+        let bytes = wire::stringify(&body, &budget).unwrap().unwrap();
+        assert_eq!(String::from_utf8(bytes).unwrap(),
+            r#"{"groups":[{"labels":["first","new","last"]},[{"active":true}],{"0":1,"name":"added"}]}"#,
+            "additional parameter array body");
+    }
+
+    #[test]
+    fn additional_parameters_reject_invalid_array_paths() {
+        let budget = js::tests::budget();
+        let text = |s: &str| js::text(s, &budget).unwrap();
+        for path in ["groups.3", "groups.4294967294.name", "groups.4294967295", "groups.01", "groups.length",
+            "groups.0.name", "groups.1.constructor.x", "groups.1.__proto__"] {
+            let mut body = js::new_object();
+            let params = [(text("groups"), text("json::[true,{}]")), (text(path), text("true"))];
+            let result = apply_additional_parameters(&mut body, &mut js::new_object(), &params, &budget);
+            let reason = match result { Err(BuildError::Unsupported(reason)) => Some(reason), _ => None };
+            let expected = if path.starts_with("groups.1.") { "additional-parameter-prototype-key" } else { "additional-parameter-receiver" };
+            assert_eq!(reason, Some(expected), "invalid additional parameter array path {path}");
+        }
+    }
+
+    #[test]
+    fn additional_parameters_edit_array_members_without_sparse_growth() {
+        let b = js::tests::budget();
+        let body = json::parse_json(r#"{"messages":[{"content":"first"}]}"#, &b).unwrap();
+        let apply = |params: &str| {
+            let params = json::parse_json(params, &b).unwrap();
+            apply_ollama_parameters(&body, None, &params, None, &b)
+        };
+        let (bytes, _) = apply(r#"[["messages.1.role","user"],["messages.1.content","second"]]"#)
+            .expect("append a parameter to a populated array");
+        assert_eq!(bytes.as_slice(), br#"{"messages":[{"content":"first"},{"role":"user","content":"second"}]}"#);
+        for key in ["messages.4294967294.content", "messages.01", "messages.0.content.key"] {
+            assert!(matches!(apply(&format!(r#"[["{key}","value"]]"#)), Err(BuildError::Unsupported("additional-parameter-receiver"))));
+        }
+        let path = "x.".repeat(b.limits().max_depth - 2);
+        let result = apply(&format!(r#"[["messages.0.{path}name","value"]]"#));
+        assert!(matches!(result, Err(BuildError::Budget(Error::Limit("json-depth")))));
+    }
 }

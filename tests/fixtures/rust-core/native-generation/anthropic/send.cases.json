@@ -93,7 +93,23 @@
       "shippedPreset": true
     },
     {
-      "id": "synthetic-sonnet"
+      "id": "synthetic-sonnet",
+      "preset": {
+        "bias": [
+          [
+            "{{char}}",
+            1.5
+          ]
+        ]
+      },
+      "character": {
+        "bias": [
+          [
+            "synthetic",
+            -2
+          ]
+        ]
+      }
     },
     {
       "id": "missing-key",

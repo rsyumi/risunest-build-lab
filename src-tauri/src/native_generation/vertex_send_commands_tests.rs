@@ -109,10 +109,14 @@ async fn vertex_capture_excludes_credentials_and_auth_echoes_with_masking_off() 
 #[tokio::test]
 async fn vertex_cache_isolated_by_credentials() {
     let _guard = VERTEX_SENDS.lock().await;
-    let reply = || Reply::Respond { status: "200 OK", body: br#"{"candidates":[{"content":{"parts":[{"text":"Synthetic reply."}]}}]}"#.to_vec() };
+    use crate::persistent_store::{RootMutation, WorkingSetCommit};
+    let reply = |text: &str| Reply::Respond { status: "200 OK",
+        body: json!({"candidates":[{"content":{"parts":[{"text":text}]}}]}).to_string().into_bytes() };
+    let plain = "Synthetic reply.";
+    let echo = format!("{plain} {MINTED} api42 ordinary-trace deleted-key");
     let refreshed = "synthetic-vertex-minted-fresh";
     let other = "synthetic-vertex-minted-other";
-    let server = loopback::serve(vec![minted(MINTED), reply(), reply(), minted(refreshed), reply(), minted(other), reply()]).await;
+    let server = loopback::serve(vec![minted(MINTED), reply(plain), reply(&echo), minted(refreshed), reply(plain), minted(other), reply(plain)]).await;
     for (name, key, elapsed, mint, token) in [
         ("first", synthetic_key(), 0, true, MINTED),
         ("first", synthetic_key(), 3_500_000, false, MINTED),
@@ -123,6 +127,16 @@ async fn vertex_cache_isolated_by_credentials() {
     ] {
         let start = server.requests().len();
         let mut harness = harness_for(name, key, 0);
+        let cached = !mint && !token.is_empty();
+        if cached {
+            harness.commit(WorkingSetCommit { root_mutations: Some(vec![
+                RootMutation::Set { key: "applyAdditionalParamsToAll".into(), value: json!(true) },
+                RootMutation::Set { key: "additionalParams".into(), value: json!([
+                    ["header::apiKey","api42"], ["header::X-Trace","ordinary-trace"],
+                    ["header::X-Api-Key","deleted-key"], ["header::X-Api-Key","{{none}}"]
+                ]) },
+            ]), ..Default::default() });
+        }
         let mut ready = harness.ready().await;
         ready.set_vertex_test_origin(&server.origin, NOW + elapsed);
         let execution = finish(harness.execute(ready)).await;
@@ -136,8 +150,15 @@ async fn vertex_cache_isolated_by_credentials() {
             assert_eq!(phase(&execution), Phase::Completed);
             assert_eq!(requests.len(), if mint { 2 } else { 1 });
             if mint { assert_mint(&requests[0], &account(name), NOW + elapsed); }
-            assert_bearer(requests.last().unwrap(), token);
-            assert_eq!(harness.messages().last().unwrap()["data"], "Synthetic reply.");
+            let sent = requests.last().unwrap();
+            assert_bearer(sent, token);
+            if cached {
+                assert_eq!(sent.header("apikey"), Some("api42"));
+                assert_eq!(sent.header("x-trace"), Some("ordinary-trace"));
+                assert_eq!(sent.header("x-api-key"), None);
+            }
+            let expected = if cached { "Synthetic reply. [redacted] [redacted] ordinary-trace deleted-key" } else { plain };
+            assert_eq!(harness.messages().last().unwrap()["data"], expected, "Vertex reply masks only effective credentials");
         }
         let root = harness.store.open_native_job_store().unwrap().read_root(None).unwrap().value;
         assert!(root["vertexAccessToken"] == STORED && root["vertexAccessTokenExpires"] == STORED_EXPIRY);

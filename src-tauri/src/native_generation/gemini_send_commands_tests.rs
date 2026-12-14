@@ -225,6 +225,42 @@ async fn widened_gemini_routes_send_through_the_owner_with_their_url_key_and_lab
     }
 }
 
+#[tokio::test]
+async fn direct_gemini_global_parameters_reach_the_owner() {
+    let header = "synthetic-gemini-extra-key";
+    let server = loopback::serve(vec![
+        Reply::Respond { status: "429 Too Many Requests", body: b"RESOURCE_EXHAUSTED".to_vec() },
+        Reply::Respond { status: "200 OK", body: json!({"candidates":[{"content":{"parts":[
+            {"text":format!("Synthetic Gemini reply {header}")}
+        ]}}]}).to_string().into_bytes() },
+    ]).await;
+    let mut harness = widened_harness(json!({"aiModel":"gemini-2.5-flash"}), json!({
+        "applyAdditionalParamsToAll":true, "antiServerOverloads":true,
+        "additionalParams":[["temperature","1"],["model","body-model"],
+            ["safetySettings.2.threshold","BLOCK_ONLY_HIGH"],["header::X-Goog-Api-Key",header]]
+    }));
+    let mut ready = harness.ready().await;
+    let ticket = ready.ticket().clone();
+    ready.set_gemini_test_origin(&server.origin);
+    let execution = finish(harness.execute(ready)).await;
+    let requests = server.requests();
+    assert_eq!(requests.len(), 2, "{execution:?}");
+    assert_eq!(requests[0].body, requests[1].body);
+    let body: Value = serde_json::from_slice(&requests[0].body).unwrap();
+    assert_eq!(body["temperature"], 1, "Gemini owner parameter");
+    assert_eq!(body["model"], "body-model");
+    assert_eq!(body["safetySettings"][2]["category"], "HARM_CATEGORY_HARASSMENT");
+    assert_eq!(body["safetySettings"][2]["threshold"], "BLOCK_ONLY_HIGH", "Gemini owner array threshold");
+    for request in requests {
+        assert_eq!(request.header("x-goog-api-key"), Some(header));
+        assert_eq!(request.path, format!("/v1beta/models/gemini-2.5-flash:generateContent?key={KEY}"));
+    }
+    assert_eq!(phase(&execution), Phase::Completed);
+    assert_labeled_output_row(&harness, &ticket, &execution, "Synthetic Gemini reply [redacted]", "gemini-2.5-flash");
+    let journal = journal(&harness.store);
+    assert!(!journal.contains(KEY) && !journal.contains(header));
+}
+
 const COUNTED_REPLY: &str = "Synthetic counted reply.";
 
 // Enough count replies for every text one Send counts.

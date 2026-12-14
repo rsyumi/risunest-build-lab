@@ -121,7 +121,8 @@ pub(super) mod generation {
             max_buffered_bytes: 65536, max_line_bytes: 65536, max_output_bytes: 65536, max_output_value_units: 65536 }
     }
     fn turn(character: &str, user: &str) -> PreparedOllamaTurn {
-        PreparedOllamaTurn { messages: Vec::new(), before_request: None, buffered_messages: None, ollama_format: None, input_tokens: 0.into(), output_tokens: 1.into(), max_context: 4096.into(), last_memory: None,
+        PreparedOllamaTurn { messages: Vec::new(), before_request: None, buffered_messages: None, ollama_format: None, bias: Vec::new(), bias_tokens: Default::default(),
+            input_tokens: 0.into(), output_tokens: 1.into(), max_context: 4096.into(), last_memory: None,
             character_name: character.into(), user_name: user.into(), prompt_info: None, stop_strings: None, tools: Default::default() }
     }
     fn json_value(value: &Value) -> Json {
@@ -163,12 +164,17 @@ pub(super) mod generation {
         run_config(prepared, host, None, streaming, think, stop).await
     }
     async fn run_config(prepared: &PreparedOllamaTurn, host: &str, cloud: Option<&CloudRequest>, streaming: bool, think: Option<Think>, stop: Stop<'_>) -> Run {
+        run_parameters(prepared, host, cloud, streaming, think, stop, None).await
+    }
+    async fn run_parameters(prepared: &PreparedOllamaTurn, host: &str, cloud: Option<&CloudRequest>, streaming: bool,
+        think: Option<Think>, stop: Stop<'_>, parameters: Option<&str>) -> Run {
         let cancel = Cancellation::new();
         let context = TransportContext::new(Limits { max_owned_bytes: 8 * 1024 * 1024, max_json_bytes: 65536, max_text_units: 65536,
             max_values: 4096, max_depth: 32, max_work: 16 * 1024 * 1024 }, cancel.clone()).unwrap();
         let accepted = Arc::new(Notify::new());
         let mut sink = Recorder { snapshots: Vec::new(), accepted: accepted.clone() };
-        let config = CapturedOllamaConfig { host, model: MODEL, streaming, think, browser_user_agent: AGENT };
+        let additional = parameters.map(|input| risunest_ir::parse_json(input, &context.budget).unwrap());
+        let config = CapturedOllamaConfig { host, model: MODEL, streaming, think, additional: additional.as_ref(), browser_user_agent: AGENT };
         let outcome = {
             let pending = generate(prepared, &config, cloud, transport_limits(), &context, &mut sink); tokio::pin!(pending);
             let origin = match stop {
@@ -278,6 +284,48 @@ pub(super) mod generation {
         assert!(matches!(result.outcome.settlement, Settlement::Cancelled(CancelOrigin::Caller)));
         assert_eq!(result.snapshots.len(), 1);
         server.client_closed().await;
+    }
+
+    #[tokio::test]
+    async fn ollama_parameters_preserve_public_header_values_in_replies() {
+        let server = serve(|_, _| vec![buffered_reply(r#"{"message":{"content":"Welcome to RisuNest, synthetic-local-key"}}"#)]).await;
+        let prepared = turn("Synthetic character", "Synthetic user");
+        let parameters = json!([["header::X-Title","RisuNest"],["header::X-API-Key","synthetic-local-key"]]).to_string();
+        let result = run_parameters(&prepared, &server.origin, None, false, None, Stop::Never, Some(&parameters)).await;
+        assert_eq!(server.requests()[0].header("x-title"), Some("RisuNest"));
+        assert_eq!(result.snapshots, [json!("Welcome to RisuNest, [redacted]")]);
+    }
+
+    #[tokio::test]
+    async fn ollama_parameters_omit_cookie_only_on_the_local_webview_path() {
+        let reply = || buffered_reply(r#"{"message":{"content":"reply"}}"#);
+        let server = serve(|_, _| vec![reply(), reply()]).await;
+        let prepared = turn("Synthetic character", "Synthetic user");
+        let mut cloud = CloudRequest::new(CLOUD_TEST_KEY).unwrap();
+        cloud.use_loopback(&server.origin, None);
+        let parameters = json!([["header::Cookie","session=synthetic"]]).to_string();
+        for target in [None, Some(&cloud)] {
+            let result = run_parameters(&prepared, &server.origin, target, false, None, Stop::Never, Some(&parameters)).await;
+            assert_eq!(result.snapshots, [json!("reply")]);
+        }
+        let requests = server.requests();
+        assert_eq!(requests.len(), 2);
+        assert_eq!(requests[0].header("cookie"), None, "local cookie");
+        assert_eq!(requests[1].header("cookie"), Some("session=synthetic"));
+    }
+
+    #[tokio::test]
+    async fn ollama_parameters_mask_reflected_headers_in_http_failures() {
+        let secret = "synthetic-local-header";
+        let server = serve(|_, _| vec![respond("403 Forbidden", &[("Content-Type", "application/json")],
+            vec![json!({"error":format!("Rejected {secret}")}).to_string().into_bytes()], End::Finish)]).await;
+        let prepared = turn("Synthetic character", "Synthetic user");
+        let parameters = json!([["header::X-API-Key", secret]]).to_string();
+        let result = run_parameters(&prepared, &server.origin, None, false, None, Stop::Never, Some(&parameters)).await;
+        assert_eq!(server.requests()[0].header("x-api-key"), Some(secret));
+        let Settlement::Failed(Failure::Http { status_code: 403, error: Value::Null, message, .. }) = result.outcome.settlement
+            else { panic!("expected a credential-free HTTP error"); };
+        assert_eq!(message.as_unicode(), Some("Rejected [redacted]"));
     }
 
     #[tokio::test]

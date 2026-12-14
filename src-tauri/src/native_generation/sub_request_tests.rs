@@ -51,7 +51,7 @@ fn config<'a>(host: &'a str, fixture: &'a Json, row: &Json, budget: &Budget) -> 
         user_name: Text::from_str(fixture["request"]["userName"].as_str().unwrap(), budget).unwrap(),
         ollama: CapturedOllamaConfig { host, model: fixture["request"]["model"].as_str().unwrap(),
             // The memory entry must force buffering even if a main-turn capture enables streaming.
-            streaming: true, think: match row["thinkingMode"].as_str().unwrap() { "on" => Some(Think::Boolean(true)), "off" => Some(Think::Boolean(false)), _ => None },
+            streaming: true, additional: None, think: match row["thinkingMode"].as_str().unwrap() { "on" => Some(Think::Boolean(true)), "off" => Some(Think::Boolean(false)), _ => None },
             browser_user_agent: "Mozilla/5.0 (Synthetic RisuNest memory test)" } }
 }
 

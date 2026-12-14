@@ -639,8 +639,6 @@ fn memory_summary_plans_refuse_what_the_native_requests_do_not_reproduce() {
         ("image preset without writer", &openai, json!({"subModel":"gemini-flash-lite-latest","outputImageModal":true}), None, "outputImageModal"),
         ("cipher chat", &openai, json!({"cipherChat":true}), None, "cipherChat"),
         ("JSON schema", &openai, json!({"jsonSchemaEnabled":true}), None, "jsonSchema"),
-        ("Ollama parameters", &openai, json!({"subModel":"ollama-hosted","applyAdditionalParamsToAll":true,
-            "additionalParams":[["temperature","1"]]}), None, "additionalParams"),
         ("Claude batch stream", &anthropic, json!({"claudeBatching":true}), None, "useStreaming"),
     ];
     for (label, fixture, patch, host, expected) in cases {
@@ -813,7 +811,7 @@ async fn cloud_summary_masks_reflections_and_finishes_transport_failures_without
     let key = "synthetic-cloud-summary-key";
     let server = serve(|_, _| vec![
         respond("200 OK", &[("Content-Type", "application/json")],
-            vec![json!({"message":{"content":format!("Echo {key} end")}}).to_string().into_bytes()], End::Finish),
+            vec![json!({"message":{"content":format!("Echo {key} synthetic-summary-override end")}}).to_string().into_bytes()], End::Finish),
         respond("403 Forbidden", &[("Content-Type", "application/json")],
             vec![json!({"error":format!("Rejected {key}")}).to_string().into_bytes()], End::Finish),
         Reply::Close,
@@ -821,7 +819,8 @@ async fn cloud_summary_masks_reflections_and_finishes_transport_failures_without
     let settings = json!({"aiModel":"pluginmodel:::fixture", "enableCustomFlags":true, "customFlags":[],
         "systemRoleReplacement":"assistant", "systemContentReplacement":"Note: {{slot}}",
         "subModel":"ollama-cloud","ollamaRequestFormat":15,"ollamaCloudModel":"synthetic-cloud",
-        "ollamaApiKey":key,"ollamaURL":server.origin,"requestRetrys":0});
+        "ollamaApiKey":key,"ollamaURL":server.origin,"requestRetrys":0,
+        "applyAdditionalParamsToAll":true,"additionalParams":[["header::X-Api-Key","synthetic-summary-override"]]});
     let (_directory, mut store, intent) = stored(&database(&records(&settings)));
     let mut outcomes = Vec::new();
     for _ in 0..3 {
@@ -862,12 +861,13 @@ async fn cloud_summary_masks_reflections_and_finishes_transport_failures_without
     assert_eq!(requests.len(), 3, "one request per call");
     for request in requests {
         assert_eq!(request.header("authorization"), Some("Bearer synthetic-cloud-summary-key"));
+        assert_eq!(request.header("x-api-key"), Some("synthetic-summary-override"));
         let body: Json = serde_json::from_slice(&request.body).unwrap();
         assert_eq!(body["messages"], json!([{"role":"assistant","content":"Note: Brief"}, {"role":"user","content":"Summarize the tide."}]));
         assert_eq!(body["options"]["temperature"], 0.7);
     }
     assert_eq!(outcomes, [
-        json!({"type":"success","model":"ollama-cloud","result":"Echo [redacted] end"}),
+        json!({"type":"success","model":"ollama-cloud","result":"Echo [redacted] [redacted] end"}),
         json!({"type":"fail","result":"Rejected [redacted]","thrown":true}),
         json!({"type":"fail","result":"Failed to fetch","thrown":true}),
     ]);
@@ -903,7 +903,8 @@ async fn hypa_v3_ollama_http_throw_never_sends_the_summary_to_a_fallback() {
     let server = serve(|_, _| vec![respond("400 Bad Request", &[("Content-Type", "application/json")],
         vec![br#"{"error":"synthetic"}"#.to_vec()], End::Finish)]).await;
     let mut plan = plan(&settings(&fixture, &json!({
-        "fallbackModels":{"memory":["ollama-hosted","gpt4o"]}, "ollamaURL":server.origin, "ollamaModel":"synthetic"
+        "fallbackModels":{"memory":["ollama-hosted","gpt4o"]}, "ollamaURL":server.origin, "ollamaModel":"synthetic",
+        "applyAdditionalParamsToAll":true, "additionalParams":[["header::X-Summary","synthetic-summary-header"],["options.temperature","0.3"],["stream","true"]]
     })), None).unwrap();
     for target in &mut plan.targets {
         if let super::Attempt::Compatible(provider) = &mut target.attempt { point(provider, &server.origin); }
@@ -912,7 +913,12 @@ async fn hypa_v3_ollama_http_throw_never_sends_the_summary_to_a_fallback() {
     let user = Text::from_str("Synthetic user", &budget).unwrap();
     let context = AuxContext { limits: OwnerLimits::production().transport, budget: &budget, user_name: &user, character_name: None, plugin_port: None, hypa_v3: true };
     let result = run(&mut plan, &request(&fixture, &budget), context, &Cancellation::new()).await.unwrap();
-    assert_eq!(server.requests().len(), 1);
+    let requests = server.requests();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(requests[0].header("x-summary"), Some("synthetic-summary-header"));
+    let body: Json = serde_json::from_slice(&requests[0].body).unwrap();
+    assert_eq!(body["options"]["temperature"], 0.3);
+    assert_eq!(body["stream"], false);
     let HostReply::Llm(Err(failure)) = result else { panic!("{result:?}") };
     assert_eq!(failure.category, FailureCategory::Http);
     assert_eq!(failure.http_status, Some(400));
@@ -931,6 +937,11 @@ async fn script_request(family: &str, origin: &str) -> HostReply {
         settings["ollamaRequestFormat"] = json!(15);
         settings["ollamaCloudModel"] = json!("synthetic-cloud");
         settings["ollamaApiKey"] = json!("synthetic-cloud-script-key");
+        settings["applyAdditionalParamsToAll"] = json!(true);
+        settings["additionalParams"] = json!([
+            ["header::X-Api-Key","synthetic-script-override"], ["header::X-Trace","synthetic-public"],
+            ["header::Api-Key","synthetic-deleted"], ["header::Api-Key","{{none}}"], ["stream","false"],
+        ]);
         settings["useStreaming"] = json!(false);
     }
     if family == "custom" {
@@ -993,22 +1004,31 @@ async fn script_aux_cloud_stream_masks_reflected_credentials_in_replies_and_fail
     let server = serve(|_, _| vec![
         respond("200 OK", &[("Content-Type", "application/x-ndjson")], vec![
             br#"{"message":{"content":"Echo synthetic-cloud-"},"done":false}"#.to_vec(),
-            br#"{"message":{"content":"script-key end"},"done":true}"#.to_vec(),
+            br#"{"message":{"content":"script-key synthetic-script-"},"done":false}"#.to_vec(),
+            br#"{"message":{"content":"override synthetic-public synthetic-deleted end"},"done":true}"#.to_vec(),
         ], End::Finish),
         respond("403 Forbidden", &[("Content-Type", "application/json")],
             vec![br#"{"error":"Rejected synthetic-cloud-script-key"}"#.to_vec()], End::Finish),
+        respond("200 OK", &[("Content-Type", "application/x-ndjson")],
+            vec![br#"{"error":"Invalid synthetic-script-override synthetic-public"}"#.to_vec()], End::Finish),
     ]).await;
     let reply = script_request("ollama-cloud", &server.origin).await;
     let HostReply::Llm(Ok(output)) = reply else { panic!("unexpected Cloud reply: {reply:?}") };
     assert_eq!(output.shape, risunest_ir::provider::OutputShape::Streamed);
-    assert_eq!(output.texts.iter().map(text).collect::<Vec<_>>(), ["Echo [redacted] end"]);
+    assert_eq!(output.texts.iter().map(text).collect::<Vec<_>>(), ["Echo [redacted] [redacted] synthetic-public synthetic-deleted end"]);
     let failure = script_request("ollama-cloud", &server.origin).await;
     let HostReply::Failed { message } = failure else { panic!("unexpected Cloud failure: {failure:?}") };
     assert_eq!(text(&message), "Rejected [redacted]");
+    let failure = script_request("ollama-cloud", &server.origin).await;
+    let HostReply::Failed { message } = failure else { panic!("unexpected Cloud stream failure: {failure:?}") };
+    assert_eq!(text(&message), "Invalid [redacted] [redacted]");
     let requests = server.requests();
-    assert_eq!(requests.len(), 2, "one request per script call");
+    assert_eq!(requests.len(), 3, "one request per script call");
     for request in requests {
         assert_eq!(request.header("authorization"), Some("Bearer synthetic-cloud-script-key"));
+        assert_eq!(request.header("x-api-key"), Some("synthetic-script-override"));
+        assert_eq!(request.header("x-trace"), Some("synthetic-public"));
+        assert_eq!(request.header("api-key"), None);
         let body: Json = serde_json::from_slice(&request.body).unwrap();
         assert_eq!(body["stream"], true);
         assert_eq!(body["model"], "synthetic-cloud");

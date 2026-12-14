@@ -1120,6 +1120,53 @@ async fn ordinary_send_posts_the_previewed_cbs_host_values() {
 }
 
 #[tokio::test]
+async fn ollama_parameters_match_the_typescript_send_oracle() {
+    let (definitions, oracle) = buffered_oracle(
+        include_bytes!("../../../tests/fixtures/rust-core/native-generation/ollama-parameters/send.cases.json"),
+        include_bytes!("../../../tests/fixtures/rust-core/native-generation/ollama-parameters/send.expected.json"),
+    );
+    let cases = oracle["cases"].as_array().unwrap();
+    let first = &cases[0]["result"];
+    for (definition, case) in definitions["cases"].as_array().unwrap().iter().zip(cases) {
+        let id = case["id"].as_str().unwrap();
+        assert_eq!(definition["id"], id);
+        let result = &case["result"];
+        assert_eq!(result["requests"].as_array().unwrap().len(), 1, "{id}");
+        let expected = &result["requests"][0];
+        let body = expected["reply"]["body"].as_str().unwrap().as_bytes().to_vec();
+        let server = serve(vec![if definition["streaming"] == true { Reply::Stream(vec![(body, None)]) }
+            else { Reply::Respond { status: "200 OK", body } }]).await;
+        let mut database = buffered_oracle_database(first, result, &server.origin);
+        database["ollamaURL"] = json!(server.origin);
+        let mut harness = setup_database(database);
+        let mut ready = harness.ready().await;
+        if definition["local"] != true { ready.set_cloud_test_origin(&server.origin); }
+        let execution = finish(harness.execute(ready)).await;
+        let requests = server.requests();
+        assert_eq!(requests.len(), 1, "{id}: {execution:?}");
+        let request = &requests[0];
+        assert_eq!(request.method, expected["method"], "{id}");
+        assert_eq!(request.path, expected["path"], "{id}");
+        assert_eq!(std::str::from_utf8(&request.body).unwrap(), expected["body"], "{id}: wire body");
+        let mut headers = expected["headers"].as_object().unwrap().clone();
+        if id == "cloud-messages" {
+            // The web oracle enables plain fetch. Native ignores that setting but still applies explicit headers.
+            let browser_header = "anthropic-dangerous-direct-browser-access";
+            assert_eq!(headers.remove(browser_header), Some(json!("true")), "{id}: web {browser_header}");
+            assert_eq!(request.header(browser_header), None, "{id}: native {browser_header}");
+        }
+        for (name, value) in &headers {
+            assert_eq!(request.header(name), value.as_str(), "{id}: header {name}");
+        }
+        for name in ["authorization", "x-api-key", "x-synthetic", "x-removed"] {
+            if headers.get(name).is_none() { assert_eq!(request.header(name), None, "{id}: {name}"); }
+        }
+        assert_eq!(phase(&execution), Phase::Completed, "{id}: {execution:?}");
+        assert_eq!(harness.messages().last().unwrap()["data"], result["output"], "{id}");
+    }
+}
+
+#[tokio::test]
 async fn custom_and_cloud_responses_send_the_previewed_body_and_store_the_reply() {
     let (_, oracle) = buffered_oracle(
         include_bytes!("../../../tests/fixtures/rust-core/native-generation/previews/preview.cases.json"),

@@ -1,9 +1,9 @@
 {
   "schema": 1,
   "generator": "benchmarks/generation-send/previews.oracle.test.ts",
-  "fixtureSha256": "f705952b69a2a45af027f51eb1b914fd07445ba720838950b673ab20bc951c9c",
+  "fixtureSha256": "810475c5a177e2f7319ca345749ea31b583dedf1383457381d49ef70193d2bc2",
   "tsSourceSha256": {
-    "src/ts/process/index.svelte.ts": "ac5d9762b9326021cac9519e7b5f44a7b5bac84b242032216c08a5f9f80cbaf9",
+    "src/ts/process/index.svelte.ts": "73626df6edbfd89f2ffb688619870b9ee8f019e9bee5ec15833b61f6e34e44e1",
     "src/ts/process/request/request.ts": "de1d56249df3118379ddcfc9f12eb62eec64ad5d87f7f5c33cf0f7795703030f",
     "src/ts/process/request/openAI/requests.ts": "1be39fec5356ed845d6a5db2fe376eb30cf11750c18b19a2adab84de75a63437",
     "src/ts/process/request/openAI/shared.ts": "c5a595e64a72f2994dd4498129a9eb7e10380e545db07465999c16359cfb541a",
@@ -20,7 +20,7 @@
     "src/ts/process/request/google.ts": "6e01c9a043b85e4c827317ee604c3a5d8353adbd873cd84c61f2c41fdf626876",
     "src/ts/process/templates/chatTemplate.ts": "d302dcdc22313a8f1961f96efe018e2fe3209daab5cf0bac6bd5fed5aca88ab7",
     "src/ts/process/models/nai.ts": "575ee5f527a94bb3cbcbcdaead0aeec001c4ca9ad01ad9cd1e8aec8bbe151da8",
-    "src/ts/process/nativeHostCapture.ts": "62fdd24ce54586ff262e3a7c76a4ff1f591c07d514f7548cf5fbb595f08ebf65"
+    "src/ts/process/nativeHostCapture.ts": "78680236ca8a3dfd134dd87d610ede49c0a749c4c6726e2d4e76481b60291da2"
   },
   "node": "v24.12.0",
   "unicode": "16.0",
@@ -6461,6 +6461,12 @@
               "globalNote",
               "authorNote"
             ],
+            "bias": [
+              [
+                "{{char}}",
+                1.5
+              ]
+            ],
             "localNetworkMode": false,
             "localNetworkTimeoutSec": 600
           },
@@ -6471,7 +6477,12 @@
             "chatPage": 0,
             "desc": "Synthetic description.",
             "firstMessage": "Synthetic greeting.",
-            "bias": [],
+            "bias": [
+              [
+                "synthetic",
+                -2
+              ]
+            ],
             "globalLore": [],
             "customscript": [],
             "triggerscript": [],
@@ -6583,7 +6594,13 @@
               "aiModel": "novelai_kayra",
               "novelai": {
                 "token": "synthetic-preview-novelai-token-5d8c"
-              }
+              },
+              "bias": [
+                [
+                  "{{char}}",
+                  1.5
+                ]
+              ]
             },
             "removed": []
           }

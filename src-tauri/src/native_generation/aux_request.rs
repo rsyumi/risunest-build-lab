@@ -168,6 +168,7 @@ enum Attempt {
 struct OllamaTarget {
     host: String, model: String, streaming: bool, think: Option<Think>, user_agent: String,
     cloud: Option<CloudRequest>,
+    additional: Option<Ir>,
     format: Option<risunest_providers::common::reformat::MessageFormat>,
 }
 
@@ -225,7 +226,7 @@ impl AuxPlan {
     #[cfg(test)]
     pub(super) fn ollama(host: &str, model: &str, user_agent: &str) -> Self {
         let attempt = Attempt::Ollama(OllamaTarget { host: host.into(), model: model.into(), streaming: false, think: None,
-            user_agent: user_agent.into(), cloud: None, format: None });
+            user_agent: user_agent.into(), cloud: None, additional: None, format: None });
         Self { mode: "memory", direct: false, http_error_prefix: DEFAULT_HTTP_ERROR_PREFIX.into(), targets: vec![Target::new(attempt, false)],
             blank_fallback: false, banned: Vec::new(), before_request: false, after_request: false, body_intercepters: false }
     }
@@ -321,11 +322,6 @@ fn resolve_attempt(mode: &'static str, id: &str, overrides: &Overrides, snapshot
     let transport = profile.transport(&snapshot.root);
     let streaming = transport.check_streaming(SendMode::Ordinary, &snapshot.root, overrides.streaming(db))?;
     if profile != Profile::Ollama { screen(transport, id, snapshot, db)?; }
-    if profile.is_ollama() && !profile::uses_responses(id, &snapshot.preset, &snapshot.root)
-        && truth(&db["applyAdditionalParamsToAll"])
-        && array(&db["additionalParams"]).iter().any(|pair| truth(&pair[0]) && truth(&pair[1])) {
-        return Err(unsupported("additionalParams"));
-    }
     let format = if transport.is_ollama() {
         let budget = Budget::new(PREPARATION_LIMITS, Arc::new(AtomicBool::new(false))).map_err(budget_refusal)?;
         ollama_transport::message_format(snapshot, transport == Profile::OllamaCloud, &budget)?
@@ -334,12 +330,12 @@ fn resolve_attempt(mode: &'static str, id: &str, overrides: &Overrides, snapshot
         Profile::Ollama => {
             let config = memory::ollama_config(db, user_agent).map_err(|_| model_refusal(mode))?;
             OllamaTarget { host: config.host.into(), model: config.model.into(), streaming, think: config.think,
-                user_agent: user_agent.into(), cloud: None, format }
+                user_agent: user_agent.into(), cloud: None, additional: ollama_transport::additional(db)?, format }
         }
         Profile::OllamaCloud => {
             let config = super::service::capture_ollama(&snapshot.root, streaming, profile)?;
             OllamaTarget { host: config.host, model: config.model, streaming, think: config.think,
-                user_agent: user_agent.into(), cloud: config.cloud, format }
+                user_agent: user_agent.into(), cloud: config.cloud, additional: config.additional, format }
         }
         _ => return compatible(transport, id, mode, overrides, snapshot, host, streaming),
     };
@@ -589,7 +585,7 @@ async fn run_targets(plan: &mut AuxPlan, request: &SubRequest, context: AuxConte
                         prepared: prepared.as_deref(),
                         cloud: target.cloud.as_ref(),
                         ollama: CapturedOllamaConfig { host: &target.host, model: &target.model, streaming: target.streaming,
-                            think: target.think, browser_user_agent: &target.user_agent },
+                            think: target.think, additional: target.additional.as_ref(), browser_user_agent: &target.user_agent },
                     };
                     if target.streaming {
                         Box::pin(stream_ollama(request, &config, context.limits, &transport)).await?

@@ -118,13 +118,18 @@ impl CapturedSettings {
                 ReadyConfig::Ollama(config.ready(host))
             }
             Self::Compatible(CapturedProvider { mut provider, base_label, first_system }) => {
-                if let CompatibleProvider::Gemini(config) = &mut provider {
-                    config.capture_images(snapshot, host.inlay_encoder.as_ref());
-                }
-                if let CompatibleProvider::TextTemplate(config) = &mut provider {
-                    let char_name = (!snapshot.history.character["name"].is_null()).then(|| prepared.character_name.clone());
-                    config.set_names(char_name, prepared.user_name.clone());
-                    config.set_stop_strings(prepared.stop_strings.take());
+                match &mut provider {
+                    CompatibleProvider::Gemini(config) => config.capture_images(snapshot, host.inlay_encoder.as_ref()),
+                    CompatibleProvider::TextTemplate(config) => {
+                        let char_name = (!snapshot.history.character["name"].is_null()).then(|| prepared.character_name.clone());
+                        config.set_names(char_name, prepared.user_name.clone());
+                        config.set_stop_strings(prepared.stop_strings.take());
+                    }
+                    CompatibleProvider::NovelList(config) => config.set_bias(std::mem::take(&mut prepared.bias)),
+                    CompatibleProvider::NovelAi(config) => {
+                        config.set_bias(std::mem::take(&mut prepared.bias), std::mem::take(&mut prepared.bias_tokens));
+                    }
+                    _ => {}
                 }
                 let messages = prepared.buffered_messages.take().expect("profile prepared a provider prompt");
                 let before_request = snapshot.host.as_ref().is_some_and(super::cbs::HostCapture::has_before_request);
@@ -147,11 +152,12 @@ pub(super) struct CapturedOllama {
     streaming: bool,
     pub(super) think: Option<Think>,
     model_label: String,
+    pub(super) additional: Option<risunest_ir::Value>,
 }
 
 impl CapturedOllama {
     fn ready(self, host: &OwnerHost) -> ReadyOllamaConfig {
-        ReadyOllamaConfig::new(self.host, self.cloud, self.model, self.streaming, self.think, self.model_label, host)
+        ReadyOllamaConfig::new(self.host, self.cloud, self.model, self.streaming, self.think, self.model_label, self.additional, host)
     }
 }
 
@@ -172,7 +178,8 @@ pub(super) fn capture_ollama(settings: &Value, streaming: bool, profile: Profile
         _ => None,
     };
     let model_label = match settings[label_field].as_str() { Some(name) if !name.is_empty() => name.to_owned(), _ => model.to_owned() };
-    Ok(CapturedOllama { host, cloud, model: model.to_owned(), streaming, think, model_label })
+    let additional = super::ollama_transport::additional(settings)?;
+    Ok(CapturedOllama { host, cloud, model: model.to_owned(), streaming, think, model_label, additional })
 }
 
 #[cfg(test)]

@@ -498,6 +498,13 @@ pub(crate) enum GenerationCountError {
     Tokenizer(String),
 }
 
+fn tiktoken_input(text: &Text) -> Cow<'_, str> {
+    match text.as_unicode() {
+        Some(value) => Cow::Borrowed(value),
+        None => Cow::Owned(String::from_utf16_lossy(&text.units().collect::<Vec<_>>())),
+    }
+}
+
 impl GenerationCounter {
     pub(crate) fn resolve(id: TokenizerId) -> Result<Self, &'static str> {
         #[cfg(test)]
@@ -526,34 +533,37 @@ impl GenerationCounter {
 
     pub(crate) fn evaluate(&self, text: &Text, budget: &Budget, screen: bool) -> Result<u32, GenerationCountError> {
         use GenerationCountError::{Stage, Tokenizer};
-        let too_long = || Stage(StageError::Unsupported(Cow::Borrowed("tokenizer-input-limit")));
         match self {
             Self::PluginMissing => Ok(1),
             Self::Tiktoken(encoding) => {
-                let lossy;
-                let input = match text.as_unicode() {
-                    Some(text) => text,
-                    None => { lossy = String::from_utf16_lossy(&text.units().collect::<Vec<_>>()); &lossy }
-                };
+                let input = tiktoken_input(text);
                 if screen {
-                    if input.len() > MAX_AGGREGATE_INPUT_BYTES { return Err(too_long()); }
-                    if encoding.screen(input).is_err() {
+                    if input.len() > MAX_AGGREGATE_INPUT_BYTES {
+                        return Err(Stage(StageError::Unsupported(Cow::Borrowed("tokenizer-input-limit"))));
+                    }
+                    if encoding.screen(&input).is_err() {
                         return Err(Stage(StageError::Unsupported(Cow::Borrowed("tokenizer-regex-limit"))));
                     }
                 }
-                count_tiktoken(*encoding, input).map_err(|error| Tokenizer(error.code))
+                count_tiktoken(*encoding, &input).map_err(|error| Tokenizer(error.code))
             }
-            Self::Model(model) => {
-                if text.utf8_accounting_len(budget).map_err(|error| Stage(error.into()))? > MAX_AGGREGATE_INPUT_BYTES {
-                    return Err(too_long());
-                }
-                // The model's pre-tokenizer screens its input as it encodes.
-                let ids = model.encode(text, budget).map_err(|error| match error {
-                    StageError::Invalid(_) => Tokenizer("tokenizer_failed".into()),
-                    error => Stage(error),
-                })?;
-                Ok(ids.len() as u32)
-            }
+            Self::Model(_) => self.model_ids(text, budget).map(|ids| ids.len() as u32),
+        }
+    }
+
+    pub(crate) fn model_ids(&self, text: &Text, budget: &Budget) -> Result<Vec<u32>, GenerationCountError> {
+        use GenerationCountError::{Stage, Tokenizer};
+        if text.utf8_accounting_len(budget).map_err(|error| Stage(error.into()))? > MAX_AGGREGATE_INPUT_BYTES {
+            return Err(Stage(StageError::Unsupported(Cow::Borrowed("tokenizer-input-limit"))));
+        }
+        match self {
+            Self::PluginMissing => Ok(vec![0]),
+            Self::Tiktoken(encoding) => encoding.encode(&tiktoken_input(text))
+                .map_err(|refusal| Tokenizer(refused(0, refusal).code)),
+            Self::Model(model) => model.encode(text, budget).map_err(|error| match error {
+                StageError::Invalid(_) => Tokenizer("tokenizer_failed".into()),
+                error => Stage(error),
+            }),
         }
     }
 }

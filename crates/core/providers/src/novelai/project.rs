@@ -43,7 +43,7 @@ impl Projected {
         })
     }
 
-    /// The inputs of an ordinary Send, which carries no logit bias.
+    /// The caller supplies token sequences for any bias text after prompt evaluation.
     pub fn inputs<'a>(&'a self, char_name: &'a Text, user_name: &'a Text) -> NovelAiInputs<'a> {
         NovelAiInputs {
             ai_model: &self.ai_model, key: None, max_tokens: self.max_tokens, temperature: self.temperature, bias_tokens: &[],
@@ -150,7 +150,7 @@ mod tests {
         let (mut sent, mut declined) = (0, 0);
         for (entry, record) in fixture.need("cases").list().iter().zip(expected.need("cases").list()) {
             let id = entry.need("id").string();
-            // Request arguments, logit bias and the proxy or custom models are not stored settings of an ordinary Send.
+            // This projection replay has no caller arguments, tokenizer or custom provider.
             if ["maxTokens", "continue", "biasString", "customModels"].iter().any(|field| entry.has(field))
                 || entry.need("model").string() == "reverse_proxy" { continue; }
             let db = Db::new(&fixture, entry);

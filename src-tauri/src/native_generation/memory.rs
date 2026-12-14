@@ -217,7 +217,7 @@ fn ollama_thinking(settings: &Value) -> Option<Think> {
 
 pub(super) fn ollama_config<'a>(root: &'a Value, user_agent: &'a str) -> Result<CapturedOllamaConfig<'a>, PreparationError> {
     Ok(CapturedOllamaConfig { host: text(root, "ollamaURL", "")?, model: text(root, "ollamaModel", "")?,
-        streaming: false, think: ollama_thinking(root), browser_user_agent: user_agent })
+        streaming: false, think: ollama_thinking(root), additional: None, browser_user_agent: user_agent })
 }
 
 fn qualify(snapshot: &PreparationSnapshot, db: &Value, model_type: &Text) -> Result<(), StageError> {

@@ -2,13 +2,13 @@ use super::{
     inputs::{truth, unsupported, PreparationError, PreparationSnapshot},
     memory_http::poll_response_finish,
     ollama_decode::{self as decode, Cancellation, Chunk, ChunkSource, DecodeError, DecodeLimits, Pipeline},
-    prepare::PreparedOllamaTurn,
-    provider_http::{header_value, DiagnosticSecrets},
+    prepare::{ir_value, PreparedOllamaTurn, PREPARATION_LIMITS},
+    provider_http::{auth_header, custom_headers, header_secrets, DiagnosticSecrets},
 };
 use risunest_ir::{self as ir, chat::{MessageRole, PromptMessage}, Budget, Charge, Error as CompatError, Text, Utf8Decoder, Value};
-use risunest_providers::common::{reformat::MessageFormat, BuildError};
+use risunest_providers::common::{params::apply_ollama_parameters, reformat::MessageFormat, BuildError};
 use async_trait::async_trait;
-use reqwest::{header::{HeaderValue, ACCEPT, ACCEPT_ENCODING, AUTHORIZATION, CONTENT_TYPE, USER_AGENT}, Response, Url, Version};
+use reqwest::{header::{HeaderValue, ACCEPT, ACCEPT_ENCODING, CONTENT_TYPE, USER_AGENT}, Response, Url, Version};
 use serde::{Serialize, ser::{SerializeSeq, Serializer}};
 use std::{io, mem::size_of, sync::Arc, task::{Context, Poll}, time::Duration};
 
@@ -24,8 +24,18 @@ pub(crate) struct CapturedOllamaConfig<'a> {
     pub model: &'a str,
     pub streaming: bool,
     pub think: Option<Think>,
+    pub additional: Option<&'a Value>,
     // Raw navigator metadata, not the SDK's attempted browser-controlled UA value.
     pub browser_user_agent: &'a str,
+}
+
+pub(super) fn additional(db: &serde_json::Value) -> Result<Option<Value>, super::inputs::PreparationError> {
+    if !super::inputs::truth(&db["applyAdditionalParamsToAll"]) || super::inputs::array(&db["additionalParams"]).is_empty() {
+        return Ok(None);
+    }
+    let refusal = |_| super::inputs::unsupported("requestBudget");
+    let budget = Budget::new(PREPARATION_LIMITS, Arc::new(std::sync::atomic::AtomicBool::new(false))).map_err(refusal)?;
+    ir_value(&db["additionalParams"], 0, &budget).map(Some).map_err(refusal)
 }
 
 const CLOUD_HOST: &str = "https://ollama.com";
@@ -79,35 +89,8 @@ impl CloudRequest {
         self.authorization.as_ref().map_or(0, |header| header.as_bytes().len())
     }
 
-    fn credential(&self) -> Option<&str> {
-        self.authorization.as_ref()?.to_str().ok()?.strip_prefix("Bearer ")
-    }
-
-    fn request_header(&self) -> Option<HeaderValue> {
-        let authorization = self.authorization.as_ref()?;
-        let raw = authorization.to_str().expect("validated Cloud Authorization");
-        let mut header = HeaderValue::from_str(header_value(raw)).expect("trimmed valid Authorization");
-        header.set_sensitive(true);
-        Some(header)
-    }
-
-    fn redact_failure(&self, mut failure: Failure, budget: &Budget) -> Result<Failure, Failure> {
-        if !matches!(&failure, Failure::Sdk { .. } | Failure::Http { .. }) { return Ok(failure); }
-        let Some(key) = self.credential() else { return Ok(failure); };
-        let secrets = DiagnosticSecrets::for_credential(Some(key), budget)?;
-        let redact = |value| {
-            let units = secrets.shown(value, budget)?;
-            Text::from_units(&units, budget).map_err(|error| at(Stage::Body, error))
-        };
-        match &mut failure {
-            Failure::Sdk { message, .. } => *message = redact(message)?,
-            Failure::Http { message, error, .. } => {
-                *message = redact(message)?;
-                *error = Value::Null;
-            }
-            _ => (),
-        }
-        Ok(failure)
+    fn authorization(&self) -> Option<&str> {
+        self.authorization.as_ref().map(|header| header.to_str().expect("validated Cloud Authorization"))
     }
 
     #[cfg(test)]
@@ -182,6 +165,40 @@ pub(super) fn at(stage: Stage, error: CompatError) -> Failure {
 }
 fn text(value: &str, budget: &Budget, stage: Stage) -> Result<Text, Failure> { Text::from_str(value, budget).map_err(|error| at(stage, error)) }
 fn empty(budget: &Budget, stage: Stage) -> Result<Value, Failure> { Ok(Value::Text(text("", budget, stage)?)) }
+
+struct RequestSecrets {
+    diagnostics: DiagnosticSecrets,
+    output: DiagnosticSecrets,
+}
+
+impl RequestSecrets {
+    fn from_headers(headers: &[(String, String)], budget: &Budget) -> Result<Option<Self>, Failure> {
+        if headers.is_empty() { return Ok(None); }
+        let values = || headers.iter().flat_map(|(name, value)| header_secrets(name, value)
+            .filter(move |secret| auth_header(name) || secret.encode_utf16().take(8).count() == 8));
+        let diagnostics = DiagnosticSecrets::credentials(values(), budget)?;
+        let reply = headers.iter().filter(|(name, _)| auth_header(name));
+        let output = DiagnosticSecrets::new(reply.flat_map(|(name, value)| header_secrets(name, value)), budget)?;
+        Ok(Some(Self { diagnostics, output }))
+    }
+}
+
+fn redact_failure(mut failure: Failure, secrets: Option<&DiagnosticSecrets>, budget: &Budget) -> Failure {
+    let Some(secrets) = secrets else { return failure; };
+    let message = match &mut failure {
+        Failure::Sdk { message, .. } => message,
+        Failure::Http { message, error, .. } => {
+            *error = Value::Null;
+            message
+        }
+        _ => return failure,
+    };
+    match secrets.shown(message, budget)
+        .and_then(|units| Text::from_units(&units, budget).map_err(|error| at(Stage::Body, error))) {
+        Ok(redacted) => { *message = redacted; failure }
+        Err(error) => error,
+    }
+}
 
 pub(super) fn redact_output(value: Value, secrets: &DiagnosticSecrets, budget: &Budget) -> Result<Value, Failure> {
     budget.work(1).map_err(|error| at(Stage::Transform, error))?;
@@ -282,11 +299,12 @@ impl<'a> Delivery<'a> {
         Self { sink, cancel, budget, cloud: false, output_secrets: None, last: None, in_flight: None, next: 1 }
     }
 
-    fn configure_cloud(&mut self, cloud: Option<&CloudRequest>) -> Result<(), Failure> {
+    fn configure_response(&mut self, cloud: Option<&CloudRequest>, secrets: Option<RequestSecrets>) -> Option<DiagnosticSecrets> {
         self.cloud = cloud.is_some();
-        self.output_secrets = cloud.and_then(CloudRequest::credential)
-            .map(|key| DiagnosticSecrets::for_output_credential(key, self.budget)).transpose()?;
-        Ok(())
+        secrets.map(|secrets| {
+            self.output_secrets = Some(secrets.output);
+            secrets.diagnostics
+        })
     }
 
     pub(super) fn settle(self, result: Result<(), Failure>) -> Outcome {
@@ -434,7 +452,9 @@ impl Serialize for WireMessages<'_> {
 }
 #[derive(Serialize)]
 struct WireBody<'a> {
-    model: &'a str, messages: WireMessages<'a>, stream: bool,
+    model: &'a str, messages: WireMessages<'a>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    stream: Option<&'a serde_json::Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
     think: Option<Think>,
 }
@@ -456,8 +476,9 @@ impl io::Write for BodyWriter<'_> {
     }
     fn flush(&mut self) -> io::Result<()> { Ok(()) }
 }
-fn request_body(prepared: &PreparedOllamaTurn, config: &CapturedOllamaConfig<'_>, limits: TransportLimits, budget: &Budget) -> Result<(Vec<u8>, Charge, Option<Charge>), Failure> {
-    let body = WireBody { model: config.model, messages: WireMessages(prepared), stream: config.streaming, think: config.think };
+fn main_body(prepared: &PreparedOllamaTurn, config: &CapturedOllamaConfig<'_>, stream: Option<&serde_json::Value>,
+    limits: TransportLimits, budget: &Budget) -> Result<(Vec<u8>, Charge, Option<Charge>), Failure> {
+    let body = WireBody { model: config.model, messages: WireMessages(prepared), stream, think: config.think };
     let mut count = BodyWriter { data: None, length: 0, maximum: limits.max_request_bytes, budget, error: None };
     if serde_json::to_writer(&mut count, &body).is_err() { return Err(count.error.unwrap_or(Failure::Type { stage: Stage::Request, operation: "serialize-request" })); }
     let charge = budget.reserve_owned(count.length).map_err(|error| at(Stage::Request, error))?;
@@ -484,31 +505,53 @@ fn ir_request_body(value: &Value, limits: TransportLimits, budget: &Budget) -> R
     Ok((data, charge, extra))
 }
 
+struct RequestBody {
+    bytes: Vec<u8>,
+    charge: Charge,
+    extra: Option<Charge>,
+    headers: Vec<(String, String)>,
+}
+
+fn request_body(payload: RequestPayload<'_>, config: &CapturedOllamaConfig<'_>, cloud: Option<&CloudRequest>,
+    limits: TransportLimits, budget: &Budget) -> Result<RequestBody, Failure> {
+    let authorization = cloud.and_then(CloudRequest::authorization);
+    let delivery = serde_json::Value::Bool(config.streaming);
+    let stream = match payload { RequestPayload::Preview(_, stream) => stream, _ => Some(&delivery) };
+    let Some(params) = config.additional else {
+        let (bytes, charge, extra) = match payload {
+            RequestPayload::Main(prepared) | RequestPayload::Preview(prepared, _) => main_body(prepared, config, stream, limits, budget)?,
+            RequestPayload::Memory(value) => ir_request_body(value, limits, budget)?,
+        };
+        let headers = authorization.map(|value| ("Authorization".to_owned(), value.to_owned())).into_iter().collect();
+        return Ok(RequestBody { bytes, charge, extra, headers });
+    };
+
+    let parsed;
+    let body = match payload {
+        RequestPayload::Memory(value) => value,
+        RequestPayload::Main(prepared) | RequestPayload::Preview(prepared, _) => {
+            let (bytes, _charge, _extra) = main_body(prepared, config, stream, limits, budget)?;
+            parsed = ir::parse_json(std::str::from_utf8(&bytes).expect("serialized JSON"), budget)
+                .map_err(|error| at(Stage::Request, error))?;
+            &parsed
+        }
+    };
+    let force = (!matches!(payload, RequestPayload::Preview(..))).then_some(config.streaming);
+    let (bytes, headers) = apply_ollama_parameters(body, authorization, params, force, budget).map_err(|error| match error {
+        BuildError::Budget(error) => at(Stage::Request, error),
+        _ => Failure::Type { stage: Stage::Request, operation: "ollama-parameters" },
+    })?;
+    if bytes.len() > limits.max_request_bytes { return Err(Failure::Limit("request-bytes")); }
+    let charge = budget.reserve_owned(bytes.capacity()).map_err(|error| at(Stage::Request, error))?;
+    Ok(RequestBody { bytes, charge, extra: None, headers })
+}
+
 // The `previewBody` of `requestOllama`, `JSON.stringify({url, model, source, stream, think, headers, body})`, around the
 // body this transport sends. The URL is the stored host as TS joins it, before any normalization. `stream` is TS's
 // `arg.useStreaming`, which the preview shows in place of the boolean this transport sends and omits when undefined.
 pub(super) fn preview(prepared: &PreparedOllamaTurn, config: &CapturedOllamaConfig<'_>, cloud: Option<&CloudRequest>,
     source: &serde_json::Value, stream: Option<&serde_json::Value>, limits: TransportLimits, budget: &Budget) -> Result<String, Failure> {
     use serde_json::value::RawValue;
-    #[derive(Serialize)]
-    struct Headers<'a> { #[serde(rename = "Authorization")] authorization: &'a str }
-    #[derive(serde::Deserialize)]
-    struct Sent<'a> {
-        #[serde(borrow)]
-        model: &'a RawValue,
-        #[serde(borrow)]
-        messages: &'a RawValue,
-        #[serde(borrow, default)]
-        think: Option<&'a RawValue>,
-    }
-    #[derive(Serialize)]
-    struct Body<'a> {
-        model: &'a RawValue, messages: &'a RawValue,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        stream: Option<&'a serde_json::Value>,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        think: Option<&'a RawValue>,
-    }
     #[derive(Serialize)]
     struct Preview<'a> {
         url: String, model: &'a str,
@@ -519,27 +562,24 @@ pub(super) fn preview(prepared: &PreparedOllamaTurn, config: &CapturedOllamaConf
         #[serde(skip_serializing_if = "Option::is_none")]
         think: Option<Think>,
         #[serde(skip_serializing_if = "Option::is_none")]
-        headers: Option<Headers<'a>>,
-        body: Body<'a>,
+        headers: Option<serde_json::Map<String, serde_json::Value>>,
+        body: &'a RawValue,
     }
-    let (body, _charge, _extra) = request_body(prepared, config, limits, budget)?;
+    let request = request_body(RequestPayload::Preview(prepared, stream), config, cloud, limits, budget)?;
     let invalid = || Failure::Type { stage: Stage::Request, operation: "serialize-request" };
-    let authorization = match cloud.and_then(|cloud| cloud.authorization.as_ref()) {
-        Some(value) => Some(Headers { authorization: value.to_str().map_err(|_| invalid())? }),
-        None => None,
-    };
+    let headers = (!request.headers.is_empty()).then(|| request.headers.into_iter()
+        .map(|(name, value)| (name, serde_json::Value::String(value))).collect());
     let url = if cloud.is_some() { format!("{CLOUD_HOST}/api/chat") } else { format!("{}/api/chat", config.host) };
-    let sent: Sent<'_> = serde_json::from_slice(&body).map_err(|_| invalid())?;
-    let preview = Preview { url, model: config.model, source, stream, think: config.think, headers: authorization,
-        body: Body { model: sent.model, messages: sent.messages, stream, think: sent.think } };
+    let body = serde_json::from_slice(&request.bytes).map_err(|_| invalid())?;
+    let preview = Preview { url, model: config.model, source, stream, think: config.think, headers, body };
     serde_json::to_string(&preview).map_err(|_| invalid())
 }
 
 #[cfg(test)]
 pub(crate) fn request_bytes(prepared: &PreparedOllamaTurn, config: &CapturedOllamaConfig<'_>, limits: TransportLimits, compat: ir::Limits) -> Vec<u8> {
     let budget = Budget::new(compat, Arc::new(std::sync::atomic::AtomicBool::new(false))).expect("request budget");
-    match request_body(prepared, config, limits, &budget) {
-        Ok((bytes, ..)) => bytes,
+    match request_body(RequestPayload::Main(prepared), config, None, limits, &budget) {
+        Ok(request) => request.bytes,
         Err(_) => panic!("request body"),
     }
 }
@@ -1011,8 +1051,9 @@ async fn stream(mut body: Pipeline, delivery: &mut Delivery<'_>, limits: Transpo
     }
 }
 
-enum RequestPayload<'a> { Main(&'a PreparedOllamaTurn), Memory(&'a Value) }
+enum RequestPayload<'a> { Main(&'a PreparedOllamaTurn), Memory(&'a Value), Preview(&'a PreparedOllamaTurn, Option<&'a serde_json::Value>) }
 struct OpenResponse {
+    secrets: Option<RequestSecrets>,
     body: Pipeline, _client: reqwest::Client, _metadata: ResponseMetadata,
     _url_charge: Charge, _agent_charge: Charge, _body_charge: Charge, _extra_body_charge: Option<Charge>,
 }
@@ -1021,8 +1062,22 @@ pub(super) fn exposes_cloud_credential(history: &[Url], next: &Url) -> bool {
     let same_authority = |url: &Url| {
         url.host_str() == next.host_str() && url.port_or_known_default() == next.port_or_known_default()
     };
-    // reqwest has already dropped sensitive headers if a previous hop changed authority.
+    // reqwest drops Authorization when an earlier hop changes authority.
     previous.scheme() == "https" && next.scheme() == "http" && history.iter().all(same_authority)
+}
+
+// Local Ollama uses the WebView's fetch. The Cloud HTTP plugin permits caller-supplied headers.
+fn browser_header(name: &str, value: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    if name.starts_with("proxy-") || name.starts_with("sec-") { return false; }
+    match name.as_str() {
+        "accept-charset" | "accept-encoding" | "access-control-request-headers" | "access-control-request-method" |
+        "connection" | "content-length" | "cookie" | "cookie2" | "date" | "dnt" | "expect" | "host" | "keep-alive" |
+        "origin" | "referer" | "set-cookie" | "te" | "trailer" | "transfer-encoding" | "upgrade" | "via" => false,
+        "x-http-method" | "x-http-method-override" | "x-method-override" => !value.split(',').any(|method|
+            ["connect", "trace", "track"].iter().any(|blocked| method.trim().eq_ignore_ascii_case(blocked))),
+        _ => true,
+    }
 }
 
 async fn response_body(payload: RequestPayload<'_>, config: &CapturedOllamaConfig<'_>, cloud: Option<&CloudRequest>, limits: TransportLimits, budget: &Budget, cancel: &Cancellation,
@@ -1033,10 +1088,14 @@ async fn response_body(payload: RequestPayload<'_>, config: &CapturedOllamaConfi
     if config.browser_user_agent.len() > limits.max_user_agent_bytes { return Err(Failure::Limit("user-agent-bytes")); }
     let _agent_charge = budget.reserve_owned(config.browser_user_agent.len()).map_err(|error| at(Stage::Request, error))?;
     let agent = user_agent(config.browser_user_agent, limits.max_user_agent_bytes)?;
-    let (mut bytes, mut _body_charge, mut _extra_body_charge) = match payload {
-        RequestPayload::Main(prepared) => request_body(prepared, config, limits, budget)?,
-        RequestPayload::Memory(value) => ir_request_body(value, limits, budget)?,
-    };
+    let RequestBody { mut bytes, charge: mut _body_charge, extra: mut _extra_body_charge, mut headers } =
+        request_body(payload, config, cloud, limits, budget)?;
+    // The SDK keeps its own defaults even when a custom header uses different casing.
+    headers.retain(|(name, value)| !["accept", "content-type", "user-agent"].iter().any(|default| name.eq_ignore_ascii_case(default))
+        && (cloud.is_some() || browser_header(name, value)));
+    let secrets = RequestSecrets::from_headers(&headers, budget)?;
+    let headers = custom_headers(headers, limits.decode.max_header_bytes, budget)?;
+    let authenticated = headers.keys().any(|name| auth_header(name.as_str()));
     // The Ollama SDK request of Ollama Cloud passes its JSON text through the plugin body interceptors.
     if let (Some(context), Some(_)) = (interceptors.filter(|context| context.interceptors.is_some()), cloud) {
         super::provider_http::intercept_body(&mut bytes, "ollama_sdk", super::provider_http::BodyForm::Text, context).await?;
@@ -1048,7 +1107,6 @@ async fn response_body(payload: RequestPayload<'_>, config: &CapturedOllamaConfi
     crate::ollama_ui_verification::adapters::observe(crate::ollama_ui_verification::controller::Kind::RequestFormatted);
     let builder = crate::platform_tls::client_builder();
     let builder = if let Some(cloud) = cloud {
-        let authenticated = cloud.authorization.is_some();
         #[cfg(test)]
         let loopback = cloud.loopback.is_some();
         #[cfg(test)]
@@ -1065,22 +1123,20 @@ async fn response_body(payload: RequestPayload<'_>, config: &CapturedOllamaConfi
         }))
     } else {
         builder.no_gzip().no_brotli().no_deflate().no_zstd()
-            .retry(reqwest::retry::never()).redirect(reqwest::redirect::Policy::custom(|attempt| {
-                if !matches!(attempt.url().scheme(), "http" | "https") || !attempt.url().username().is_empty() || attempt.url().password().is_some() {
+            .retry(reqwest::retry::never()).redirect(reqwest::redirect::Policy::custom(move |attempt| {
+                if authenticated && exposes_cloud_credential(attempt.previous(), attempt.url()) {
+                    attempt.error("Refusing to forward authorization over plaintext")
+                } else if !matches!(attempt.url().scheme(), "http" | "https") || !attempt.url().username().is_empty() || attempt.url().password().is_some() {
                     attempt.error("Redirect URL is not fetchable")
                 } else { reqwest::redirect::Policy::limited(20).redirect(attempt) }
             }))
     };
     let client = builder.build().map_err(|_| Failure::Network { stage: Stage::Request })?;
     let request = client.post(url).header(CONTENT_TYPE, "application/json").header(ACCEPT, "application/json")
-        .header(USER_AGENT, agent).body(bytes);
+        .header(USER_AGENT, agent).headers(headers).body(bytes);
     let send = async {
         let failed = |_| Failure::Network { stage: Stage::Headers };
         if let Some(cloud) = cloud {
-            let request = match cloud.request_header() {
-                Some(value) => request.header(AUTHORIZATION, value),
-                None => request,
-            };
             let logged = risunest_network_log::reqwest::RequestBuilderExt::send_logged(request, "native-generation-ollama");
             tokio::time::timeout(cloud.idle_timeout(), logged).await
                 .map_err(|_| Failure::Network { stage: Stage::Headers })?.map_err(failed)
@@ -1099,9 +1155,10 @@ async fn response_body(payload: RequestPayload<'_>, config: &CapturedOllamaConfi
     }
     let body = pipeline(response, limits, budget)?;
     if !(200..300).contains(&metadata.status) {
-        return Err(http_failure(body, metadata, limits, cancel, budget).await?);
+        let failure = http_failure(body, metadata, limits, cancel, budget).await?;
+        return Err(redact_failure(failure, secrets.as_ref().map(|secrets| &secrets.diagnostics), budget));
     }
-    Ok(OpenResponse { body, _client: client, _metadata: metadata, _url_charge, _agent_charge, _body_charge, _extra_body_charge })
+    Ok(OpenResponse { body, secrets, _client: client, _metadata: metadata, _url_charge, _agent_charge, _body_charge, _extra_body_charge })
 }
 
 async fn buffered_body(body: Pipeline, names: ReplyNames<'_>, limits: TransportLimits, budget: &Budget,
@@ -1127,26 +1184,16 @@ pub(crate) struct BufferedOllamaRequest<'a> {
     pub character_name: Option<&'a Text>,
 }
 
-fn request_failure(failure: Failure, cloud: Option<&CloudRequest>, budget: &Budget) -> Failure {
-    match cloud {
-        Some(cloud) => cloud.redact_failure(failure, budget).unwrap_or_else(|error| error),
-        None => failure,
-    }
-}
-
 // A subrequest shares the main transport's request, decoding and cleanup, without a generation delivery sink.
 pub(super) async fn buffered(request: BufferedOllamaRequest<'_>, config: &CapturedOllamaConfig<'_>, cloud: Option<&CloudRequest>,
     limits: TransportLimits, context: &TransportContext) -> Result<Value, Failure> {
     let budget = &context.budget;
     let cancel = &context.cancel;
-    let response = response_body(RequestPayload::Memory(request.body), config, cloud, limits, budget, cancel, Some(context)).await
-        .map_err(|failure| request_failure(failure, cloud, budget))?;
+    let response = response_body(RequestPayload::Memory(request.body), config, cloud, limits, budget, cancel, Some(context)).await?;
     let names = ReplyNames::Auxiliary { user_name: request.user_name, character_name: request.character_name, messages: request.messages };
     let mut value = buffered_body(response.body, names, limits, budget, cancel).await?;
+    if let Some(secrets) = response.secrets { value = redact_output(value, &secrets.output, budget)?; }
     budget.check().map_err(|error| at(Stage::Transform, error))?;
-    if let Some(key) = cloud.and_then(CloudRequest::credential) {
-        value = redact_output(value, &DiagnosticSecrets::for_output_credential(key, budget)?, budget)?;
-    }
     output_value_units(&value, limits.max_output_value_units, budget)?;
     if let Value::Text(value) = &value {
         if value.utf8_accounting_len(budget).map_err(|error| at(Stage::Transform, error))? > limits.max_output_bytes {
@@ -1158,16 +1205,20 @@ pub(super) async fn buffered(request: BufferedOllamaRequest<'_>, config: &Captur
 
 pub(super) async fn streamed_sub_request(body: &Value, config: &CapturedOllamaConfig<'_>, cloud: Option<&CloudRequest>,
     limits: TransportLimits, delivery: &mut Delivery<'_>) -> Result<(), Failure> {
-    delivery.configure_cloud(cloud)?;
-    let response = response_body(RequestPayload::Memory(body), config, cloud, limits, delivery.budget, delivery.cancel, None).await
-        .map_err(|failure| request_failure(failure, cloud, delivery.budget))?;
-    stream(response.body, delivery, limits).await.map_err(|failure| request_failure(failure, cloud, delivery.budget))
+    let response = response_body(RequestPayload::Memory(body), config, cloud, limits, delivery.budget, delivery.cancel, None).await?;
+    let diagnostics = delivery.configure_response(cloud, response.secrets);
+    stream(response.body, delivery, limits).await
+        .map_err(|failure| redact_failure(failure, diagnostics.as_ref(), delivery.budget))
 }
 
 async fn execute(prepared: &PreparedOllamaTurn, config: &CapturedOllamaConfig<'_>, cloud: Option<&CloudRequest>, limits: TransportLimits, delivery: &mut Delivery<'_>,
     context: &TransportContext) -> Result<(), Failure> {
     let response = response_body(RequestPayload::Main(prepared), config, cloud, limits, delivery.budget, delivery.cancel, Some(context)).await?;
-    if config.streaming { return stream(response.body, delivery, limits).await; }
+    let diagnostics = delivery.configure_response(cloud, response.secrets);
+    if config.streaming {
+        return stream(response.body, delivery, limits).await
+            .map_err(|failure| redact_failure(failure, diagnostics.as_ref(), delivery.budget));
+    }
     let value = buffered_body(response.body, ReplyNames::Main(prepared), limits, delivery.budget, delivery.cancel).await?;
     delivery.publish_buffered(value, limits).await
 }
@@ -1187,9 +1238,7 @@ impl TransportContext {
 pub(super) async fn generate(prepared: &PreparedOllamaTurn, config: &CapturedOllamaConfig<'_>, cloud: Option<&CloudRequest>, limits: TransportLimits,
     context: &TransportContext, sink: &mut dyn OutputSink) -> Outcome {
     let mut delivery = Delivery::new(context, sink);
-    if let Err(failure) = delivery.configure_cloud(cloud) { return delivery.settle(Err(failure)); }
-    let result = execute(prepared, config, cloud, limits, &mut delivery, context).await
-        .map_err(|failure| request_failure(failure, cloud, &context.budget));
+    let result = execute(prepared, config, cloud, limits, &mut delivery, context).await;
     delivery.settle(result)
 }
 #[cfg(test)]
@@ -1217,7 +1266,8 @@ mod tests {
         assert!(!exposes_cloud_credential(&[first, foreign], &url("http://synthetic.invalid:443/plain")));
     }
     fn prepared() -> PreparedOllamaTurn {
-        PreparedOllamaTurn { messages: Vec::new(), before_request: None, buffered_messages: None, ollama_format: None, input_tokens: 0.into(), output_tokens: 1.into(), max_context: 4096.into(), last_memory: None,
+        PreparedOllamaTurn { messages: Vec::new(), before_request: None, buffered_messages: None, ollama_format: None, bias: Vec::new(), bias_tokens: Default::default(),
+            input_tokens: 0.into(), output_tokens: 1.into(), max_context: 4096.into(), last_memory: None,
             character_name: "Synthetic".into(), user_name: "Earlier".into(), prompt_info: None, stop_strings: None, tools: Default::default() }
     }
     fn parse(input: &str, budget: &Budget) -> Value { ir::parse_json(input, budget).unwrap() }
