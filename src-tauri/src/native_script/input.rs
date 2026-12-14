@@ -362,7 +362,7 @@ fn admit_input(records: &Records, budget: &Budget) -> Result<Option<Vec<(Text, b
     let modules = modules(&records.input, budget)?;
     let triggers = crate::native_generation::trigger_input(&records.input, &modules, budget)?;
     let request = input_trigger();
-    admit(&triggers, &request, Dependencies { lua: true, ..Dependencies::default() }, budget)?;
+    admit(&triggers, &request, Dependencies { lua: true, records: true, ..Dependencies::default() }, budget)?;
     if reaches_tokenize(&triggers, &request, budget)? { return Err(StageError::Unsupported(Cow::Borrowed(TOKENIZE))); }
     lua_admission::screen_input(&records.snapshot, &triggers, &request, budget)
 }
@@ -443,7 +443,7 @@ fn run_trigger<R: Rng + Send>(records: &mut Records, request: &InputRequest, rng
     // `runTrigger` sets the trigger ID store to null for the run, which `{{trigger_id}}` reads.
     cbs.declined.retain(|name| *name != "trigger_id");
     let text = Processor::with_clock(cbs, rng.clone(), clock);
-    let mut run = TriggerRun::new(input, text, SkippedCounts, JsPatternEngine::default(), rng, Ids(new_id)).with_lua();
+    let mut run = TriggerRun::new(input, text, SkippedCounts, JsPatternEngine::default(), rng, Ids(new_id)).with_lua().with_records();
     let mut step = run.run(input_trigger(), budget)?;
     let mut effects = Vec::new();
     let mut cache = LuaRecords::preparation();

@@ -58,6 +58,118 @@ fn openai_mapping_preserves_absent_blank_and_override_credentials() {
     }
 }
 
+const VOYAGE_TOKEN: &str = "synthetic-voyage";
+fn voyage_query(b: &Budget) -> Request {
+    let target = RemoteTarget::capture(&text("voyageContext4", b), None, None, None, b).unwrap();
+    let config = CapturedConfig::voyage(Some(&text(&format!("  {VOYAGE_TOKEN}\n"), b)), b).unwrap();
+    Request { target, config, purpose: Purpose::Query, input: Input::Scalar(text("lookup", b)) }
+}
+
+#[test]
+fn voyage_document_and_query_singletons() {
+    let b = ample();
+    for document in [true, false] {
+        let mut req = voyage_query(&b);
+        if document {
+            req.target = RemoteTarget::capture(&text("auto", &b), Some(&text("voyageContext3", &b)), Some(&text("unused", &b)), None, &b).unwrap();
+            req.purpose = Purpose::Document;
+            let mut input = OwnedVec::new(&b).unwrap();
+            for value in ["first", "second"] { input.push(text(value, &b)).unwrap(); }
+            req.input = Input::Batch(input);
+        }
+        assert!(!format!("{req:?}").contains(VOYAGE_TOKEN));
+        let mut service = Service::new();
+        let http = http(&mut service, req, &b);
+        assert!(!format!("{http:?} {service:?}").contains(VOYAGE_TOKEN));
+        assert!(http.url == "https://api.voyageai.com/v1/contextualizedembeddings");
+        let expected_headers = [("Authorization".to_owned(), format!("Bearer {VOYAGE_TOKEN}")), ("Content-Type".to_owned(), "application/json".to_owned())];
+        assert!(http.headers == expected_headers);
+        let (body, response, expected): (&[u8], &[u8], &[[f64; 2]]) = if document {
+            (br#"{"model":"voyage-context-3","inputs":[["first"],["second"]],"input_type":"document"}"#,
+             br#"{"data":[{"index":1,"data":[{"embedding":[1.5,-2]}]},{"index":0,"data":[{"embedding":[3,4]}]}]}"#,
+             &[[1.5, -2.0], [3.0, 4.0]])
+        } else {
+            (br#"{"model":"voyage-context-4","inputs":[["lookup"]],"input_type":"query"}"#,
+             br#"{"data":[{"data":[{"embedding":[5,6]}]}]}"#, &[[5.0, 6.0]])
+        };
+        assert!(http.body == body);
+        drop(http);
+        let Step::Done(output) = reply(&mut service, 200, response, &b).unwrap() else { panic!() };
+        assert_eq!(output.as_slice().len(), expected.len());
+        for (row, vector) in output.as_slice().iter().zip(expected) {
+            assert_eq!(row.as_ref().unwrap().as_slice(), vector);
+        }
+    }
+    assert_eq!(b.owned_bytes(), Budget::context_bytes());
+}
+
+#[test]
+fn voyage_requires_its_own_key() {
+    let b = ample();
+    let unrelated = text("unrelated", &b);
+    let other = Some(&unrelated);
+    for config in [
+        CapturedConfig::voyage(None, &b).unwrap(),
+        CapturedConfig::voyage(Some(&text("  \n", &b)), &b).unwrap(),
+        CapturedConfig::capture(None, other, other, other, &b).unwrap(),
+    ] {
+        let req = Request { config, ..voyage_query(&b) };
+        assert!(matches!(Service::new().run(req, &b), Err(Failure::Invalid("voyage-api-key"))));
+    }
+}
+
+#[test]
+fn voyage_rejects_malformed_groups() {
+    let b = ample();
+    for rows in [
+        r#"[]"#,
+        r#"[{"data":[{"embedding":[1]}]},{"data":[{"embedding":[2]}]}]"#,
+        r#"[{"embedding":[1]}]"#,
+        r#"[{"data":[]}]"#,
+        r#"[{"data":[{"embedding":[1]},{"embedding":[2]}]}]"#,
+        r#"[{"data":[null]}]"#,
+        r#"[{"data":[{}]}]"#,
+        r#"[{"data":[{"embedding":null}]}]"#,
+        r#"[{"data":[{"embedding":[]}]}]"#,
+        r#"[{"data":[{"embedding":["1"]}]}]"#,
+        r#"[{"data":[{"embedding":[1e999]}]}]"#,
+    ] {
+        let mut service = Service::new();
+        drop(http(&mut service, voyage_query(&b), &b));
+        let body = format!(r#"{{"data":{rows}}}"#);
+        assert!(matches!(reply(&mut service, 200, body.as_bytes(), &b), Err(Failure::Decode { .. })));
+    }
+    let mut service = Service::new();
+    let mut input = OwnedVec::new(&b).unwrap();
+    for value in ["a", "b"] { input.push(text(value, &b)).unwrap(); }
+    drop(http(&mut service, Request { input: Input::Batch(input), purpose: Purpose::Document, ..voyage_query(&b) }, &b));
+    let body = br#"{"data":[{"data":[{"embedding":[1]}]},{"data":[{"embedding":[2,3]}]}]}"#;
+    assert!(matches!(reply(&mut service, 200, body, &b), Err(Failure::Decode { .. })));
+}
+
+#[test]
+fn voyage_omits_echoed_secrets() {
+    let b = ample();
+    let echo = format!(r#"{{"error":"Bearer {VOYAGE_TOKEN}"}}"#);
+    for reply in [
+        HostReply::Http { status: 403, body: echo.as_bytes().to_vec() },
+        HostReply::Http { status: 200, body: echo.as_bytes().to_vec() },
+        HostReply::Http { status: 200, body: VOYAGE_TOKEN.as_bytes().to_vec() },
+        HostReply::Failed { message: text(&echo, &b) },
+    ] {
+        let mut service = Service::new();
+        drop(http(&mut service, voyage_query(&b), &b));
+        let failure = service.resume(reply, &b).unwrap_err();
+        assert!(!format!("{failure:?}").contains(VOYAGE_TOKEN));
+        let diagnostic = match failure {
+            Failure::Remote { status: 403, diagnostic } | Failure::Decode { diagnostic } | Failure::Transport { diagnostic } => diagnostic,
+            _ => panic!(),
+        };
+        assert!(!diagnostic.as_unicode().unwrap().contains(VOYAGE_TOKEN));
+    }
+    assert_eq!(b.owned_bytes(), Budget::context_bytes());
+}
+
 #[test]
 fn replies_keep_server_order_optional_vectors_and_f64_values() {
     let b = ample();

@@ -4572,6 +4572,7 @@ export async function runScenario({ name, driver, fixture, manifest, restart, cr
         })()`)
         await until(() => driver.errorDialogs(), dialogs => dialogs.length === 0, 'post-parser notice dismissed')
     }
+    if (name === 'SUCC') await driver.shown(status.messageId, reply)
     const witness = await driver.witness()
     let recoveryKind = null
     const recoveredCommittedRows = beforeCommittedRows ? await driver.messages() : null
@@ -4591,6 +4592,9 @@ export async function runScenario({ name, driver, fixture, manifest, restart, cr
             for (const [engine, value] of Object.entries(counts)) combined.counts[id][engine] += value
         }
         assertNoJsProcessing(combined, manifest)
+    } else if (name === 'SUCC') {
+        assert.ok(witness.nativeDisplayRows > 0, 'An ordinary row finishes the native script and render stages')
+        assertNoJsProcessing(snapshot, manifest, { nativeModes: ['editdisplay', 'display'] })
     } else assertNoJsProcessing(snapshot, manifest)
     const proof = await driver.invoke('native_generation_proof', { ticket, normalization: null })
     if (wireCases.includes(name)) verifyWireProof(name, status, proof, issuedProof)
@@ -4624,7 +4628,7 @@ export async function runScenario({ name, driver, fixture, manifest, restart, cr
         assert.equal(proof.outputMessageId, status.messageId)
         const output = rows.find(value => value.chatId === status.messageId)
         assert.deepEqual([output?.role, output?.data], ['char', expectedOutput])
-        if (name !== 'NAV') await driver.shown(status.messageId, expectedDisplayedOutput, outputDisplay)
+        if (name !== 'NAV' && name !== 'SUCC') await driver.shown(status.messageId, expectedDisplayedOutput, outputDisplay)
         await heap?.stop()
         if (response?.scriptstate) await verifyResponseVariables(driver, response.scriptstate.after, !response.seed)
         if (response?.rewrittenRow) {

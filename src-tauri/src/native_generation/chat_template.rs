@@ -3,11 +3,13 @@
 //! the Jinja port needs.
 
 use super::{
+    cbs::HostCapture,
     ollama_transport::{self as transport, Failure, Stage},
     provider_http as http,
 };
-use risunest_ir::{chat::PromptMessage, Budget, Text, Value as Ir};
-use risunest_prompt::templates::chat_template::{render_chat_template, ChatTemplateError, ChatTemplateSettings, JinjaError, RenderOptions};
+use risunest_cbs_experimental::cbs::processor::TimeZone;
+use risunest_ir::{chat::PromptMessage, clock::Clock, Budget, Text, Value as Ir};
+use risunest_prompt::templates::chat_template::{render_chat_template, ChatTemplateError, ChatTemplateSettings, JinjaError, LocalTime, MonthNames, RenderOptions};
 use risunest_providers::{catalog::Source, common::BuildError};
 
 /// The stored fields [`ChatTemplate::capture`] reads.
@@ -22,72 +24,68 @@ const PROTOTYPE_NAMES: [&str; 12] = [
     "propertyIsEnumerable", "toString", "valueOf", "__proto__", "toLocaleString",
 ];
 
-/// What `new Template(db.JinjaTemplate)` reads when the stored template is not text.
+/// What `new Template(db.JinjaTemplate)` reads when the stored template is nullish.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Missing { Undefined, Null, NotText }
+enum Missing { Undefined, Null }
 
 /// What `applyChatTemplate` throws, with its message.
 fn thrown(message: Vec<u16>) -> Failure { http::diagnostic("type", Stage::Request, Some("chat-template"), None, Some(message)) }
 
-/// A truthy `db.instructChatTemplate`.
-enum Kind {
-    Text(Text),
-    /// A stored value that is not text, by its string form: `chatTemplates[type]` reads it by that name, while
-    /// `type === 'jinja'` is false for it.
-    Other(Text),
-    /// An object whose string form throws.
-    Unnamed,
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct MonthLabels {
+    short: [String; 12],
+    long: [String; 12],
+}
+
+impl MonthLabels {
+    fn names(&self, budget: &Budget) -> Result<MonthNames, risunest_ir::Error> {
+        let convert = |labels: &[String; 12]| -> Result<[Text; 12], risunest_ir::Error> {
+            let names = labels.iter().map(|label| Text::from_str(label, budget)).collect::<Result<Vec<_>, _>>()?;
+            Ok(names.try_into().expect("one name per month"))
+        };
+        Ok(MonthNames { short: convert(&self.short)?, long: convert(&self.long)? })
+    }
+}
+
+/// Use the send's captured Date offsets, including transitions between reservation and a retry.
+fn local_time(zone: &TimeZone, now: f64) -> Option<LocalTime> {
+    if now >= zone.end { return None; }
+    let index = zone.transitions.partition_point(|&(start, _)| start <= now).checked_sub(1)?;
+    let offset = zone.transitions[index].1;
+    let local_ms = now + offset;
+    let date = time::OffsetDateTime::from_unix_timestamp((local_ms as i64).div_euclid(1000)).ok()?;
+    Some(LocalTime { year: date.year(), month: date.month() as u8, day: date.day(), hour: date.hour(), minute: date.minute() })
 }
 
 /// `db.instructChatTemplate`, `db.JinjaTemplate` and the names the template reads.
 pub(super) struct ChatTemplate {
-    /// The template type; `None` when it is falsy.
-    kind: Option<Kind>,
-    /// `db.JinjaTemplate`, or what it is when it is not text.
+    kind: Option<Text>,
     jinja: Result<Text, Missing>,
     /// `getCurrentCharacter().name`; `None` when it is nullish.
     char_name: Option<String>,
     /// `getUserName()`.
     user_name: String,
+    zone: Option<TimeZone>,
+    month_names: Option<Box<MonthLabels>>,
 }
 
 impl ChatTemplate {
-    /// Reads the stored template settings. A Jinja template that calls `strftime_now` reads the WebView's clock and
-    /// month names, which the native route does not have, so its send stays on the TypeScript route.
-    pub(super) fn capture(source: &dyn Source, budget: &Budget) -> Result<Self, BuildError> {
-        let kind = match source.get("instructChatTemplate") {
-            Some(value) if value.truthy() => Some(match value {
-                Ir::Text(text) => Kind::Text(text.copy(budget)?),
-                other => match other.to_text(budget) {
-                    Ok(text) => Kind::Other(text),
-                    Err(risunest_ir::Error::Type { .. }) => Kind::Unnamed,
-                    Err(error) => return Err(error.into()),
-                },
-            }),
-            _ => None,
-        };
-        let jinja = match source.get("JinjaTemplate") {
-            Some(Ir::Text(text)) => Ok(text.copy(budget)?),
-            None | Some(Ir::Undefined) => Err(Missing::Undefined),
-            Some(Ir::Null) => Err(Missing::Null),
-            Some(_) => Err(Missing::NotText),
-        };
-        let template = Self { kind, jinja, char_name: None, user_name: String::new() };
-        if template.reads_clock() { return Err(BuildError::Unsupported("JinjaTemplate")); }
-        Ok(template)
+    pub(super) fn capture(source: &dyn Source, host: Option<&HostCapture>, budget: &Budget) -> Result<Self, BuildError> {
+        let read = |value: Option<&Ir>| value.unwrap_or(&Ir::Undefined).stored_text(budget);
+        let kind = read(source.get("instructChatTemplate"))?;
+        let source = source.get("JinjaTemplate");
+        let jinja = read(source)?.ok_or(if matches!(source, Some(Ir::Null)) { Missing::Null } else { Missing::Undefined });
+        let host = host.filter(|_| kind.as_ref().is_some_and(|name| name.equals_ascii(b"jinja")));
+        Ok(Self { kind, jinja, char_name: None, user_name: String::new(),
+            zone: host.and_then(HostCapture::time_zone), month_names: host.and_then(|host| host.month_names.clone()) })
     }
 
-    fn is_jinja(&self) -> bool { matches!(&self.kind, Some(Kind::Text(kind)) if kind.equals_ascii(b"jinja")) }
-
-    /// The name `chatTemplates[type]` reads.
-    fn name(&self) -> Option<&Text> {
-        match &self.kind { Some(Kind::Text(name) | Kind::Other(name)) => Some(name), _ => None }
-    }
-
-    fn reads_clock(&self) -> bool {
-        let Ok(source) = self.jinja.as_ref().map(|source| source.units().collect::<Vec<_>>()) else { return false };
-        let needle: Vec<u16> = "strftime_now".encode_utf16().collect();
-        self.is_jinja() && source.windows(needle.len()).any(|window| window == needle.as_slice())
+    pub(super) fn retained_host_bytes(&self) -> usize {
+        let transitions = self.zone.as_ref().map_or(0, |zone| zone.transitions.capacity() * size_of::<(f64, f64)>());
+        transitions + self.month_names.as_deref().map_or(0, |labels| {
+            size_of::<MonthLabels>() + labels.short.iter().chain(&labels.long).map(String::capacity).sum::<usize>()
+        })
     }
 
     /// The character and user names the send's preparation resolved.
@@ -100,28 +98,21 @@ impl ChatTemplate {
     pub(super) fn names(&self) -> (&str, &str) { (self.char_name.as_deref().unwrap_or(""), &self.user_name) }
 
     /// `applyChatTemplate(formated)`. A template that does not render ends the request with the error TS throws.
-    pub(super) fn render(&self, messages: &[PromptMessage], budget: &Budget) -> Result<Text, Failure> {
+    pub(super) fn render(&self, messages: &[PromptMessage], clock: &dyn Clock, budget: &Budget) -> Result<Text, Failure> {
         let at = |error| transport::at(Stage::Request, error);
-        let renamed;
-        let kind = match &self.kind {
-            None => None,
-            Some(Kind::Unnamed) => return Err(thrown("Cannot convert object to primitive value".encode_utf16().collect())),
-            // Not the string `'jinja'`, so `chatTemplates['jinja']`, which holds no template.
-            Some(Kind::Other(name)) if name.equals_ascii(b"jinja") => {
-                renamed = Text::from_str("[object Object]", budget).map_err(at)?;
-                Some(&renamed)
-            }
-            Some(Kind::Text(name) | Kind::Other(name)) => Some(name),
-        };
         let char_name = self.char_name.as_deref().map(|name| Text::from_str(name, budget)).transpose().map_err(at)?;
         let user_name = Text::from_str(&self.user_name, budget).map_err(at)?;
         let settings = ChatTemplateSettings {
-            type_override: None, custom: None, instruct_chat_template: kind, jinja_template: self.jinja.as_ref().ok(),
+            type_override: None, custom: None, instruct_chat_template: self.kind.as_ref(), jinja_template: self.jinja.as_ref().ok(),
             char_name: char_name.as_ref(), user_name: &user_name,
+        };
+        let options = RenderOptions {
+            now: self.zone.as_ref().and_then(|zone| local_time(zone, clock.now_ms())),
+            month_names: self.month_names.as_ref().map(|labels| labels.names(budget)).transpose().map_err(at)?,
         };
         let rendered = std::thread::scope(|scope| {
             std::thread::Builder::new().name("risunest-chat-template".into()).stack_size(RENDER_STACK)
-                .spawn_scoped(scope, || render_chat_template(messages, &settings, &RenderOptions::default(), budget))
+                .spawn_scoped(scope, || render_chat_template(messages, &settings, &options, budget))
                 .map(|worker| worker.join())
         });
         match rendered {
@@ -135,16 +126,12 @@ impl ChatTemplate {
         let text = |message: &str| thrown(message.encode_utf16().collect());
         match error {
             ChatTemplateError::TypeNotSet => text("Template type is not set"),
-            ChatTemplateError::NoTemplate(_) => {
-                let missing = if self.is_jinja() { self.jinja.as_ref().err().copied().unwrap_or(Missing::Undefined) }
-                    else if self.name().is_some_and(|kind| PROTOTYPE_NAMES.iter().any(|name| kind.equals_ascii(name.as_bytes()))) { Missing::NotText }
-                    else { Missing::Undefined };
-                text(match missing {
-                    Missing::Undefined => "Cannot read properties of undefined (reading 'endsWith')",
-                    Missing::Null => "Cannot read properties of null (reading 'endsWith')",
-                    Missing::NotText => "template.endsWith is not a function",
-                })
-            }
+            ChatTemplateError::NoTemplate("JinjaTemplate") if matches!(self.jinja, Err(Missing::Null)) =>
+                text("Cannot read properties of null (reading 'endsWith')"),
+            ChatTemplateError::NoTemplate(_) if self.kind.as_ref().is_some_and(|kind|
+                PROTOTYPE_NAMES.iter().any(|name| kind.equals_ascii(name.as_bytes()))) =>
+                text("template.endsWith is not a function"),
+            ChatTemplateError::NoTemplate(_) => text("Cannot read properties of undefined (reading 'endsWith')"),
             ChatTemplateError::Jinja(JinjaError::Raised(message)) => thrown(message),
             ChatTemplateError::Jinja(JinjaError::Syntax(message) | JinjaError::Runtime(message)) => text(&message),
             ChatTemplateError::Jinja(JinjaError::Unsupported(name)) => http::diagnostic("unsupported", Stage::Request, Some(name), None, None),
@@ -168,24 +155,20 @@ mod tests {
         fn default(&self, _: &str) -> Option<&Ir> { None }
     }
 
-    // `chatTemplates[type]` reads a stored type by its string form, and `type === 'jinja'` holds only for text.
     #[test]
-    fn a_stored_type_that_is_not_text_names_a_template_by_its_string_form() {
+    fn stored_template_fields_use_text_defaults() {
         let budget = Budget::new(super::super::owner::OwnerLimits::production().compat, Arc::new(AtomicBool::new(false))).unwrap();
         let messages = [PromptMessage::new(Role::User, Text::from_str("Synthetic question.", &budget).unwrap())];
         let render = |stored: &str| {
-            let template = ChatTemplate::capture(&Stored(risunest_ir::parse_json(stored, &budget).unwrap()), &budget).unwrap();
-            match template.render(&messages, &budget) {
+            let template = ChatTemplate::capture(&Stored(risunest_ir::parse_json(stored, &budget).unwrap()), None, &budget).unwrap();
+            match template.render(&messages, &risunest_ir::clock::System, &budget) {
                 Ok(text) => Ok(String::from_utf16(&text.units().collect::<Vec<_>>()).unwrap()),
                 Err(Failure::Provider { category: "type", message: Some(message), .. }) => Err(String::from_utf16(&message).unwrap()),
                 Err(other) => panic!("{other:?}"),
             }
         };
-        assert_eq!(render(r#"{"instructChatTemplate":["chatml"]}"#),
-            Ok("<|im_start|>user\nSynthetic question.<|im_end|>\n<|im_start|>assistant\n".to_owned()));
-        assert_eq!(render(r#"{"instructChatTemplate":["jinja"],"JinjaTemplate":"Synthetic {{ risu_user }}"}"#),
-            Err("Cannot read properties of undefined (reading 'endsWith')".to_owned()));
-        assert_eq!(render(r#"{"instructChatTemplate":{"toString":"chatml"}}"#), Err("Cannot convert object to primitive value".to_owned()));
+        assert_eq!(render(r#"{"instructChatTemplate":["chatml"]}"#), Err("Template type is not set".to_owned()));
+        assert_eq!(render(r#"{"instructChatTemplate":"jinja","JinjaTemplate":42}"#), Ok("42".to_owned()));
     }
 
     // The owner renders on runtime threads with the default 2 MiB stack; templates that nest to the port's depth bounds
@@ -201,10 +184,11 @@ mod tests {
         for source in sources {
             let outcome = std::thread::Builder::new().stack_size(2 * 1024 * 1024).spawn(move || {
                 let budget = Budget::new(super::super::owner::OwnerLimits::production().compat, Arc::new(AtomicBool::new(false))).unwrap();
-                let template = ChatTemplate { kind: Some(Kind::Text(Text::from_str("jinja", &budget).unwrap())),
-                    jinja: Ok(Text::from_str(&source, &budget).unwrap()), char_name: None, user_name: "User".into() };
+                let template = ChatTemplate { kind: Some(Text::from_str("jinja", &budget).unwrap()),
+                    jinja: Ok(Text::from_str(&source, &budget).unwrap()), char_name: None, user_name: "User".into(),
+                    zone: None, month_names: None };
                 let messages = [PromptMessage::new(Role::User, Text::from_str("Synthetic question.", &budget).unwrap())];
-                match template.render(&messages, &budget) {
+                match template.render(&messages, &risunest_ir::clock::System, &budget) {
                     Err(Failure::Provider { category, detail, .. }) => (category, detail),
                     other => panic!("{other:?}"),
                 }

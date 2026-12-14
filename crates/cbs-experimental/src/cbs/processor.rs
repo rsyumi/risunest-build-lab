@@ -320,6 +320,20 @@ impl<R: Rng + Send> Processor<R> {
         let options = Options { tokenize_accurate, ..Options::default() };
         Self { context, options, last_arg: arg.clone(), next_arg: arg, rng }
     }
+    /// The page can supply the current row's exact localized strings, including dates outside the zone capture.
+    pub fn set_message_locale(&mut self, timestamp: f64, date: Units, time: Units) {
+        if let Some(host) = self.context.host.as_mut() {
+            host.message_locale = Some((timestamp, date, time));
+        }
+    }
+
+    /// Observe chat variable keys, including missing ones. A global variable has no chat key.
+    pub fn observe_variables(&mut self, observe: impl Fn(Option<&[u16]>) + Send + Sync + 'static) {
+        if let Some(host) = self.context.host.as_mut() {
+            host.variable_observer = Some(Arc::new(observe));
+        }
+    }
+
     pub fn rng(&self) -> &R {
         &self.rng
     }

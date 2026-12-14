@@ -162,7 +162,7 @@ fn direct_responses_entry(id: &str) -> Option<&'static Entry> {
 
 fn direct_vertex_entry(id: &str) -> Option<&'static Entry> {
     let base = id.strip_suffix("-vertex")?;
-    google::ENTRIES.iter().find(|entry| entry.id == base)
+    google::ENTRIES.iter().find(|entry| entry.id == base && !entry.flags.contains(&LlmFlag::HasImageOutput))
 }
 
 pub(crate) fn entry(id: &Text) -> Option<&'static Entry> {
@@ -197,9 +197,13 @@ pub fn is_bedrock_claude(id: &str) -> bool {
         && entry.format == LlmFormat::AWSBedrockClaude)
 }
 
-/// Stock Google AI Studio text models and their Vertex AI twins.
+/// Stock Google AI Studio models and text-only Vertex AI models.
 pub fn is_direct_gemini(id: &str) -> bool {
     google::ENTRIES.iter().any(|entry| entry.id == id) || direct_vertex_entry(id).is_some()
+}
+
+pub fn is_gemini_image_model(id: &str) -> bool {
+    google::ENTRIES.iter().any(|entry| entry.id == id && entry.flags.contains(&LlmFlag::HasImageOutput))
 }
 
 /// Stock models of the Mistral API.

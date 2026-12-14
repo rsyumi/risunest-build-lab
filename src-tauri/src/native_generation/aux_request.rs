@@ -305,6 +305,7 @@ fn resolve_attempt(mode: &'static str, id: &str, overrides: &Overrides, snapshot
     if !overrides.no_multi_gen && id.starts_with("gpt") && db["genTime"].as_f64().is_some_and(|n| n > 1.0) {
         return Err(unsupported("multiGen"));
     }
+    if catalog::is_gemini_image_model(id) { return Err(model_refusal(mode)); }
     if overrides.block_plugins && id.starts_with("pluginmodel:::") {
         let retries = snapshot.root["requestRetrys"].as_f64().unwrap_or(2.0) as u32;
         return Ok(Target::new(Attempt::BlockedPlugin(retries), false));
@@ -361,7 +362,11 @@ fn screen(profile: Profile, id: &str, snapshot: &PreparationSnapshot, db: &Value
             }
             if truth(&snapshot.preset["jsonSchemaEnabled"]) { return Err(unsupported("jsonSchema")); }
         }
-        Profile::Gemini | Profile::Mistral | Profile::Ollama | Profile::OllamaCloud | Profile::TextTemplate(_) | Profile::NovelAi
+        Profile::Gemini => {
+            // Sub-requests have no destination for generated inlays.
+            if truth(&snapshot.preset["outputImageModal"]) { return Err(unsupported("outputImageModal")); }
+        }
+        Profile::Mistral | Profile::Ollama | Profile::OllamaCloud | Profile::TextTemplate(_) | Profile::NovelAi
             | Profile::NovelList | Profile::LegacyInstruct | Profile::Echo | Profile::Cohere | Profile::Plugin => {}
     }
     Ok(())

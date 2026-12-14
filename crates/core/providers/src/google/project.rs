@@ -1,4 +1,4 @@
-//! Stored settings for text requests to AI Studio, Vertex AI or the Gemini-compatible Custom API.
+//! Stored settings for AI Studio, Vertex AI or the Gemini-compatible Custom API.
 
 use super::{request::RequestInputs, settings::Settings, BuildError};
 use crate::catalog::{self, Source};
@@ -38,6 +38,7 @@ pub struct Projected {
     key: Option<Text>,
     custom_url: Option<Text>,
     max_tokens: f64,
+    image_response: bool,
     sampling: SamplingSettings,
     system_content: Option<Text>,
     system_role: Option<Role>,
@@ -56,9 +57,13 @@ impl Projected {
         })
     }
 
+    pub fn image_output(&self) -> bool {
+        self.image_response || self.descriptor.flags.contains(&LlmFlag::HasImageOutput)
+    }
+
     pub fn inputs(&self) -> RequestInputs<'_> {
         RequestInputs {
-            key: self.key.as_ref(), custom_url: self.custom_url.as_ref(), max_tokens: self.max_tokens, image_response: false,
+            key: self.key.as_ref(), custom_url: self.custom_url.as_ref(), max_tokens: self.max_tokens, image_response: self.image_response,
             bearer: None, sampling: &self.sampling, settings: &self.settings,
         }
     }
@@ -79,7 +84,6 @@ pub fn project(source: &dyn Source, budget: &Budget) -> Result<Projected, BuildE
     let reverse = model.equals_ascii(b"reverse_proxy");
     let custom = catalog::custom_model(&model, source).is_some();
     if !reverse && !custom && !model.as_unicode().is_some_and(catalog::is_direct_gemini) { return Err(BuildError::Unsupported("model")); }
-    if reader.flag("outputImageModal") { return Err(BuildError::Unsupported("outputImageModal")); }
     if reader.flag("jsonSchemaEnabled") { return Err(BuildError::Unsupported("jsonSchema")); }
     let anti_server_overloads = reader.flag("antiServerOverloads");
     let empty = || Text::from_str("", budget);
@@ -103,8 +107,13 @@ pub fn project(source: &dyn Source, budget: &Budget) -> Result<Projected, BuildE
         let target = reader.target(&model)?;
         (target.key, target.custom_url, model.copy(budget)?)
     } else { (None, None, model.copy(budget)?) };
-    // Custom flags can ask for image or audio output, which the native reply does not read.
-    if descriptor.flags.iter().any(|flag| matches!(flag, LlmFlag::HasImageOutput | LlmFlag::HasAudioOutput)) {
+    let image_response = reader.flag("outputImageModal");
+    if image_response && descriptor.format == LlmFormat::VertexAIGemini {
+        return Err(BuildError::Unsupported("outputImageModal"));
+    }
+    // Only the preset and stock model capabilities can select image output.
+    if descriptor.flags.contains(&LlmFlag::HasAudioOutput)
+        || (descriptor.flags.contains(&LlmFlag::HasImageOutput) && (custom || reader.flag("enableCustomFlags"))) {
         return Err(BuildError::Unsupported("model"));
     }
     if descriptor.internal_id.is_none() { return Err(BuildError::Unsupported("model")); }
@@ -153,6 +162,7 @@ pub fn project(source: &dyn Source, budget: &Budget) -> Result<Projected, BuildE
         key,
         custom_url,
         max_tokens: reader.number("maxResponse", 500.0)?,
+        image_response,
         sampling: reader.sampling_settings()?,
         system_content: reader.optional_text("systemContentReplacement")?,
         system_role: reader.role("systemRoleReplacement")?,

@@ -16,6 +16,11 @@ import { captureRootFields, sameRootDigests, type PersistentRootCapture } from '
 
 /** Production-only: read closures must expose the deeply reactive DBState working set. */
 export interface PersistenceCanonicalCapture {
+    readonly display?: {
+        rootDigests(): ReadonlyMap<string, string>
+        live: Omit<character, 'chats'>
+        chat: Omit<Chat, 'message'>
+    } | null
     characterShell?(): { value: Omit<character, 'chats'> & { chats: Array<Omit<Chat, 'message'>> }; json: string } | null
     materializedCharacters?(): ReadonlyMap<string, character>
     characters?(): ReadonlyMap<string, string>
@@ -189,10 +194,11 @@ function objectCapture(
         }
         return previous
     }
-    return () => {
+    return (reactiveOnly = false) => {
         const captured = snapshot()
         if (!captured) return null
         if (captured.volatile === false) return captured
+        if (reactiveOnly) return null
         // Plain objects, getters and callable hooks can change without a reactive
         // notification. Preserve their full-object JSON semantics on every read.
         const source = read()
@@ -248,9 +254,10 @@ function rootCapture(
     const fields = new Map<string, ReturnType<typeof rootFieldCapture>>()
     let previous: ReadonlyMap<string, string> | undefined
     const fieldValue = (source: Record<string, unknown>, key: string) => transform ? transform(key, source[key]) : source[key]
-    return (against: ReadonlyMap<string, string> | null | undefined, withJson: boolean): PersistentRootCapture => {
+    return (against: ReadonlyMap<string, string> | null | undefined, withJson: boolean, reactiveOnly = false): PersistentRootCapture => {
         const source = read()
         if (!isDeepState(source) || requiresWholeObjectCapture(source, omit)) {
+            if (reactiveOnly) throw volatileValue
             // Plain objects, getters and callable hooks can change without a reactive
             // notification. Preserve their full-object JSON semantics on every read.
             fields.clear()
@@ -293,6 +300,7 @@ function rootCapture(
             } else field.release()
             // A value that cannot be cached is serialized again on every capture.
             if (state.volatile || (text === undefined && digest !== undefined && withJson && against?.get(key) !== digest)) {
+                if (reactiveOnly) throw volatileValue
                 text = canonicalFieldJson(fieldValue(source, key))
                 digest = text === undefined ? undefined : canonicalJsonDigest(text)
             }
@@ -324,6 +332,26 @@ export function createPersistenceCanonicalCapture(read: {
     const ownedValue = (captured: NonNullable<ReturnType<ReturnType<typeof objectCapture>>>) =>
         captured.values ? Object.fromEntries(captured.values) : JSON.parse(captured.json)
     const shellDetail = objectCapture(() => read.character() as Record<string, unknown> | null, new Set(['chats']), false, undefined, true)
+    // Share one reactive read across rendered rows. Untracked fields cannot establish freshness.
+    const displayRoot = $derived.by(() => {
+        try {
+            return captureRoot(null, false, true).digests
+        } catch (error) {
+            if (error !== volatileValue) throw error
+            return null
+        }
+    })
+    const displayChat = objectCapture(() => {
+        const owner = read.character() as character | null
+        return (owner?.chats[owner.chatPage ?? 0] ?? null) as unknown as Record<string, unknown> | null
+    }, new Set(['message', 'scriptstate', 'isStreaming']), false, undefined, true)
+    const display = $derived.by(() => {
+        const digests = displayRoot
+        const detail = shellDetail(true)
+        const metadata = displayChat(true)
+        if (!digests || !detail || !metadata) return null
+        return { rootDigests: () => digests, live: ownedValue(detail), chat: ownedValue(metadata) }
+    })
     const shellChats = new Map<Chat, ReturnType<typeof objectCapture>>()
     let previousShellParts: unknown[] = []
     let previousShell: NonNullable<ReturnType<NonNullable<PersistenceCanonicalCapture['characterShell']>>> | null = null
@@ -471,6 +499,7 @@ export function createPersistenceCanonicalCapture(read: {
     const presets = fieldCapture(read.presets)
     const character = fieldCapture(read.character)
     return {
+        get display() { return display },
         characterShell: captureShell,
         characters: () => new Map([...captureCharacters()].map(([id,value]) => [id,value.json])),
         materializedCharacters: () => new Map([...captureCharacters()].map(([id,value]) => [id,value.value])),

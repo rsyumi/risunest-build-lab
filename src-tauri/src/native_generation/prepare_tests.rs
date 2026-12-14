@@ -1104,13 +1104,12 @@ fn direct_gemini_declines_out_of_scope_options_before_dispatch() {
         ("reverse_proxy", custom(json!({"customAPIFormat":6}), json!({})), "model"),
         // The count API prints the stored key into its URL.
         ("gemini-flash-latest", json!({"root":{"googleClaudeTokenizing":true,"google":{"accessToken":7}}}), "tokenizer"),
-        ("gemini-flash-lite-latest", json!({"preset":{"outputImageModal":true}}), "outputImageModal"),
         ("gemini-2.5-flash-lite", json!({"preset":{"jsonSchemaEnabled":true}}), "jsonSchema"),
         ("gemini-2.5-flash", json!({"root":{"applyAdditionalParamsToAll":true,"additionalParams":[["temperature","1"]]}}), "additionalParams"),
         ("gemini-unregistered-flash", json!({}), "model"),
         ("gemini-2.5-flash-image-vertex", json!({}), "model"),
         ("gemini-flash-latest-vertex", json!({"preset":{"outputImageModal":true}}), "outputImageModal"),
-        ("gemini-2.5-flash-image", json!({}), "model"),
+        ("gemini-2.5-flash-image", json!({"root":{"modules":[{"id":"tool","mcp":{"url":"internal:dice"}}],"enabledModules":["tool"]}}), "tools.loop"),
     ] {
         let mut card = database(&patch);
         if card["google"].is_null() { card["google"] = json!({"accessToken":"synthetic"}); }
@@ -1122,6 +1121,19 @@ fn direct_gemini_declines_out_of_scope_options_before_dispatch() {
         assert!(matches!(service::reserve_ollama(&mut store, &intent), Err(GenerationError::Preparation(error)) if error == refusal));
         assert!(service::active_generations(&store).unwrap().is_empty());
         assert_eq!(store.revision().unwrap(), intent.target.expected_revision);
+    }
+    let image = "gemini-2.5-flash-image";
+    let text = "gemini-flash-lite-latest";
+    for (model, target, enabled, streaming) in [
+        (image, None, false, false), (text, None, true, false), (text, None, false, true),
+        (text, Some(image), false, false), (image, Some(text), false, true),
+    ] {
+        let card = database(&json!({"root":{"google":{"accessToken":"synthetic"},"useStreaming":true},
+            "preset":{"aiModel":model,"outputImageModal":enabled,"seperateModelsForAxModels":target.is_some(),"seperateModels":{"model":target}}}));
+        let (_directory, mut store, intent) = stored(&card);
+        let (_, reserved, ..) = store.generation_reserve_ollama(&intent, None).unwrap();
+        assert_eq!(reserved, streaming, "image reservation is buffered: {model}, target={target:?}, preset={enabled}");
+        assert_eq!(store.read_root(None).unwrap().value["useStreaming"], true);
     }
     // TypeScript counts a Custom API send with its own tokenizer setting, and a stock model through the count API.
     for (model, patch) in [("reverse_proxy", custom(json!({}), json!({"root":{"googleClaudeTokenizing":true}}))),

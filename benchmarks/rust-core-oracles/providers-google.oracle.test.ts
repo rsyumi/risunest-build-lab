@@ -141,7 +141,7 @@ function requestArgument(entry: Case, preview: boolean) {
         maxTokens: entry.maxTokens,
         tools: structuredClone(entry.tools ?? []) as never,
         schema: entry.schema,
-        imageResponse: entry.imageResponse,
+        imageResponse: entry.imageResponse ?? getDatabase().outputImageModal,
         previewBody: preview,
     }
 }
@@ -270,16 +270,16 @@ describe('Google replies', () => {
 const catalogSources = ['src/ts/model/modellist.ts', 'src/ts/model/providers/google.ts', 'src/ts/model/types.ts']
 const record = ({ id, name, shortName, internalID, provider, format, flags, tokenizer }: LLMModel) =>
     ({ id, name, shortName, internalID, provider, format, flags, tokenizer })
-// The AI Studio rows that answer with text only, which the native route sends.
-const textModel = (model: LLMModel) => model.provider === LLMProvider.GoogleCloud && model.format === LLMFormat.GoogleCloud
+// Direct AI Studio rows supported by ordinary Send.
+const directModel = (model: LLMModel) => model.provider === LLMProvider.GoogleCloud && model.format === LLMFormat.GoogleCloud
     && model.tokenizer === LLMTokenizer.GoogleCloud
-    && !model.flags.includes(LLMFlags.hasImageOutput) && !model.flags.includes(LLMFlags.hasAudioOutput)
+    && !model.flags.includes(LLMFlags.hasAudioOutput)
 
 it('checks the generated static model catalog', () => {
     const set = readOracleCases<OracleCase>(lane, 'catalog')
     const normal = normalizeDatabaseDefaults({} as Database)
     const custom = { ...normal, enableCustomFlags: true, customFlags: [LLMFlags.hasFirstSystemPrompt, LLMFlags.geminiThinking] }
-    const generated = GoogleModels.filter(textModel).map(entry => getModelInfo(entry.id, normal))
+    const generated = GoogleModels.filter(directModel).map(entry => getModelInfo(entry.id, normal))
     const string = (value: string | undefined) => value === undefined ? 'None' : 'Some(' + JSON.stringify(value) + ')'
     const array = (value: readonly string[]) => '&[' + value.join(', ') + ']'
     const code = [
@@ -314,6 +314,6 @@ it('checks the generated static model catalog', () => {
         parameters: model.parameters,
     }))
     // The rows the native route refuses as `model`.
-    const refused = GoogleModels.filter(model => !textModel(model)).map(model => model.id)
+    const refused = GoogleModels.filter(model => !directModel(model)).map(model => model.id)
     settleOracle(set, [{ entries, refused }], { generator: import.meta.filename, tsSources: [...catalogSources, 'src/ts/storage/database.svelte.ts'] })
 })

@@ -1,5 +1,5 @@
 //! Declarative and Lua trigger similarity searches. Each search builds the HypaV1 retrieval
-//! that `new HypaProcesser()` builds from the stored settings: local models through the page's embedding call, the four remote
+//! that `new HypaProcesser()` builds from the stored settings: local models through the page's embedding call, remote
 //! models over native HTTP.
 
 use super::{
@@ -97,9 +97,9 @@ pub(super) async fn lua(snapshot: &PreparationSnapshot, source: Text, values: Ve
             Ok(Step::NeedsHost(_)) => return Err(invalid("lua-similarity-host")),
             Err(StageError::Host(message)) => {
                 let message = Text::from_units(&message, budget)?;
-                // HypaProcesser throws a string for a failed HTTP reply. A missing URL or local inference error
-                // rejects with an Error, whose message a Lua catch handler can read.
-                return Ok(if executor.is_some() { HostAnswer::Similarity(HostReply::Failed { message }) }
+                // Voyage rejects with an Error, as do local failures. Other HTTP failures reject with a string.
+                let voyage = db["hypaModel"].as_str().is_some_and(super::memory::voyage_model);
+                return Ok(if executor.is_some() && !voyage { HostAnswer::Similarity(HostReply::Failed { message }) }
                     else { HostAnswer::SimilarityError(message) });
             }
             Err(error) => return Err(error),
@@ -123,8 +123,12 @@ impl Search {
     pub(super) fn capture(db: &Value, model: Model, cut: DependencyCut, cache: Option<(&Operation, NativeCache)>, budget: &Budget)
         -> Result<Self, StageError> {
         let custom = &db["hypaCustomSettings"];
-        let settings = json!({ "hypaModel": db["hypaModel"], "supaMemoryKey": db["supaMemoryKey"],
-            "hypaCustomSettings": { "url": custom["url"], "model": custom["model"], "key": custom["key"] } });
+        let settings = if db["hypaModel"].as_str().is_some_and(super::memory::voyage_model) {
+            json!({ "hypaModel": db["hypaModel"], "voyageApiKey": db["voyageApiKey"] })
+        } else {
+            json!({ "hypaModel": db["hypaModel"], "supaMemoryKey": db["supaMemoryKey"],
+                "hypaCustomSettings": { "url": custom["url"], "model": custom["model"], "key": custom["key"] } })
+        };
         let bytes = serde_json::to_vec(&settings).map_err(|_| invalid("trigger-similarity-settings"))?.len();
         let charge = budget.reserve_owned(bytes)?;
         Ok(Self { settings, _charge: charge, model, cut, cache: cache.map(|(operation, cache)| (operation.clone(), cache)), running: None })

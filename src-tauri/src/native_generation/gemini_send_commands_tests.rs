@@ -39,7 +39,7 @@ async fn live_gemini_send_matches_fresh_typescript_oracle() {
     let cases = oracle["cases"].as_array().unwrap();
     assert_eq!(cases.iter().map(|case| case["id"].as_str().unwrap()).collect::<Vec<_>>(), [
         "flash-latest-buffered", "flash-lite-latest-stream", "flash-latest-stop", "flash-lite-2.5-buffered",
-        "flash-2.5-overload-stream", "flash-lite-latest-error", "flash-latest-count-api", "flash-lite-latest-count-api-stream",
+        "flash-2.5-overload-stream", "flash-lite-latest-error", "flash-latest-count-api", "flash-lite-latest-count-api-stream", "flash-latest-image-preset",
     ]);
     // Each count request against the one TS made in the same place.
     let same_counts = |id: &str, asked: &[loopback::Request], counts: &[Value]| {
@@ -52,6 +52,9 @@ async fn live_gemini_send_matches_fresh_typescript_oracle() {
             assert_eq!(std::str::from_utf8(&request.body).unwrap(), count["body"].as_str().unwrap(), "{id}");
         }
     };
+    use tauri::Manager;
+    let app = crate::test_app::mock_app();
+    app.manage(crate::native_media::ipc::NativeMediaIpcState::default());
     for case in cases {
         let id = case["id"].as_str().unwrap();
         let result = &case["result"];
@@ -62,6 +65,7 @@ async fn live_gemini_send_matches_fresh_typescript_oracle() {
         database["botPresets"] = json!([db["preset"]]);
         database["characters"] = json!([db["character"]]);
         let mut harness = setup_database(database);
+        harness.host = harness.host.clone().with_inlay_writer(app.handle().clone());
         let before = harness.messages();
         assert_eq!(json!(before), db["character"]["chats"][0]["message"], "{id}");
         let expected_requests = result["requests"].as_array().unwrap();

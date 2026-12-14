@@ -12,6 +12,8 @@ export function installCommandWitness(internals) {
     const chatDuplicates = []
     const duplicateDestinationReads = { complete: 0, windowed: 0, maxWindowRows: 0 }
     const pluginCalls = { count: 0, delivered: [] }
+    const displaySessions = new Set()
+    let nativeDisplayRows = 0
     const conversationReads = { complete: 0, windowed: 0, maxWindowRows: 0, earliestWindowStart: null }
     // Each native input stage call: the composer text it was given and its reply.
     const inputCalls = []
@@ -71,6 +73,12 @@ export function installCommandWitness(internals) {
         if (reservationOnly && !reservationCommands.has(command)) throw new Error('ollama-ui:reservation-only-command-refused')
         if (blockTokenizer && command === 'tokenize_batch') throw new Error('Command tokenize_batch not found')
         if (!active) return original(command, args, options)
+        if (command === 'render_display_resume') {
+            const result = await original(command, args, options)
+            if (args.reply?.kind === 'runScripts' && result?.step?.kind === 'scriptStep') displaySessions.add(args.session)
+            if (result?.step?.kind === 'done' && displaySessions.delete(args.session)) nativeDisplayRows++
+            return result
+        }
         if (command === 'desktop_notify') {
             notifications.push(clone(args))
             if (interceptDesktopNotification) return undefined
@@ -271,6 +279,8 @@ export function installCommandWitness(internals) {
             duplicateDestinationReads.windowed = 0
             duplicateDestinationReads.maxWindowRows = 0
             pluginCalls.count = 0
+            displaySessions.clear()
+            nativeDisplayRows = 0
             pluginCalls.delivered.length = 0
             conversationReads.complete = 0
             conversationReads.windowed = 0
@@ -294,13 +304,13 @@ export function installCommandWitness(internals) {
         },
         snapshot() { return clone({ events, generationEnds, notifications, openedModules, allChatsExports, allChatsImports,
             allChatsSourceReads, allChatsPluginReads, chatDuplicates, duplicateSourceBodyReads, duplicateDestinationReads,
-            blocked, active, conversationReads, pluginCalls, inputCalls }) },
+            blocked, active, conversationReads, nativeDisplayRows, pluginCalls, inputCalls }) },
         end() {
             if (blocked || barrier) throw new Error('ollama-ui:unresolved-barrier')
             active = false
             return clone({ events, generationEnds, notifications, openedModules, allChatsExports, allChatsImports,
                 allChatsSourceReads, allChatsPluginReads, chatDuplicates, duplicateSourceBodyReads, duplicateDestinationReads,
-                blocked, active, conversationReads, pluginCalls, inputCalls })
+                blocked, active, conversationReads, nativeDisplayRows, pluginCalls, inputCalls })
         },
     })
 }

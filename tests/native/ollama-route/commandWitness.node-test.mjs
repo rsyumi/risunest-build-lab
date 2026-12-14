@@ -8,6 +8,21 @@ const boundary = handler => {
     return { internals, witness: installCommandWitness(internals) }
 }
 
+test('counts completed native script and render stages only for the same session', async () => {
+    const { witness } = boundary(async (_command, { reply }) => ({
+        step: { kind: reply.kind === 'runScripts' ? 'scriptStep' : 'done' },
+    }))
+    const resume = (session, kind) => witness.invoke('render_display_resume', { session, reply: { kind } })
+    witness.begin()
+    await resume(1, 'runScripts')
+    await resume(2, 'scripts')
+    assert.equal(witness.snapshot().nativeDisplayRows, 0)
+    await resume(1, 'scripts')
+    assert.equal(witness.end().nativeDisplayRows, 1)
+    witness.begin()
+    assert.equal(witness.end().nativeDisplayRows, 0)
+})
+
 test('stock notification capture is scoped to the synthetic run', async () => {
     const body = { body: 'Synthetic finished reply.' }
     const { witness } = boundary(async () => 'native result')

@@ -2159,10 +2159,215 @@ async fn a_reachable_dialog_reserves_only_with_a_page_that_answers_it() {
     }
 }
 
-fn store_send_image(harness: &Harness, mime: &str) {
+fn manage_send_media(harness: &Harness) {
     let root = with_store(harness.state(), |store| Ok(store.repository_root().to_path_buf())).unwrap();
     harness.app.manage(crate::app_paths::AppPaths::isolated(root).unwrap());
     harness.app.manage(crate::native_media::ipc::NativeMediaIpcState::default());
+}
+
+fn gemini_image_route(origin: &str, retries: u32) -> Harness {
+    let mut seed = fixture();
+    let root = &mut seed["root"];
+    root["requestRetrys"] = json!(retries);
+    root["antiServerOverloads"] = json!(true);
+    root["additionalParams"] = json!([
+        ["header::Authorization", "Bearer  image-auth-token"], ["header::X-Goog-Api-Key", "image-header-key"],
+        ["header::apiKey", "image-alias-key"], ["header::X-Trace", "ordinary-trace"]
+    ]);
+    root["useStreaming"] = json!(true);
+    root["risunestInlayFormat"] = json!("original");
+    root["google"] = json!({"accessToken":"unused-image-key"});
+    let preset = &mut seed["preset"];
+    preset["aiModel"] = json!("reverse_proxy");
+    preset["customAPIFormat"] = json!(5);
+    preset["customProxyRequestModel"] = json!("gemini-synthetic");
+    preset["forceReplaceUrl"] = json!(format!("{origin}/gemini"));
+    preset["proxyKey"] = json!("image-proxy-key");
+    preset["outputImageModal"] = json!(true);
+    seed["conversation"]["message"] = seed["messages"].take();
+    seed["character"]["chats"] = json!([seed["conversation"]]);
+    let harness = setup_database(seed["root"].take(), seed["preset"].take(), seed["character"].take());
+    manage_send_media(&harness);
+    harness
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn streamed_ticket_rejects_new_image_output_before_dispatch() {
+    let server = serve("200 OK", "{}", false).await;
+    let harness = gemini_image_route(&server.origin, 0);
+    let set_images = |enabled: bool| with_store_mut(harness.state(), |store| {
+        let mut preset = store.read_preset("preset-a", None)?.unwrap().value;
+        preset["outputImageModal"] = json!(enabled);
+        store.commit(&crate::persistent_store::WorkingSetCommit {
+            expected_revision: store.revision()?, replace_presets: Some(vec![preset]), ..Default::default()
+        })
+    }).unwrap();
+    set_images(false);
+    let ticket = harness.reserve().await;
+    assert_eq!(harness.status(&ticket).await.phase, Phase::Reserved);
+    set_images(true);
+    harness.execute(&ticket).await;
+    let status = harness.settled(&ticket).await;
+    assert_eq!((status.phase, status.dispatch), (Phase::Stale, RouteDispatch::None), "image mode changed after reservation");
+    assert_eq!(server.requests(), 0);
+}
+
+// Resolve through Gallery and the CAS, including while the plugin callback is waiting.
+fn gallery_marker(harness: &Harness, png: &[u8]) -> String {
+    with_store_mut(harness.state(), |store| {
+        let page = store.gallery_page(&serde_json::from_value(json!({"type":"image"})).unwrap())?;
+        assert_eq!(page.total, 1, "image published exactly once");
+        let alias = &page.items[0].alias;
+        assert_eq!(uuid::Uuid::parse_str(&alias.key).unwrap().get_version_num(), 4);
+        assert_eq!(alias.name, alias.key);
+        assert_eq!(alias.mime, "image/png");
+        assert_eq!((alias.width, alias.height), (Some(3), Some(2)));
+        assert_eq!(alias.metadata["charId"], "character", "image character target");
+        assert_eq!(alias.metadata["chatId"], "conversation", "image conversation target");
+        assert!(alias.metadata["createdAt"].as_u64().unwrap() > 0);
+        let cas = crate::asset_repository::PayloadCas::new(store.repository_root()).unwrap();
+        assert_eq!(cas.read_object(alias.object_hash.as_ref().unwrap()).unwrap().unwrap(), png);
+        Ok(format!("{{{{inlayeddata::{}}}}}", alias.key))
+    }).unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn gemini_image_replies_publish_before_usage_and_survive_stop() {
+    use super::host_port::HostExchange;
+    use base64::{engine::general_purpose::STANDARD, Engine};
+    let mut bytes = std::io::Cursor::new(Vec::new());
+    image::DynamicImage::new_rgb8(3, 2).write_to(&mut bytes, image::ImageFormat::Png).unwrap();
+    let png = bytes.into_inner();
+    let encoded = STANDARD.encode(&png);
+    let image = json!({"inlineData":{"mimeType":"image/png","data":encoded}});
+    let echo = "image-proxy-key image-auth-token image-header-key image-alias-key ordinary-trace";
+    let shown = "[redacted] [redacted] [redacted] [redacted] ordinary-trace";
+    for case in ["image", "mixed", "edit-only", "stop", "invalid"] {
+        let parts = match case {
+            "mixed" => json!([{"text":format!("Before {echo}")}, image, {"text":"After"}]),
+            "invalid" => json!([image, {"inlineData":{"mimeType":"image/png","data":"invalid%%%base64"}}]),
+            _ => json!([image]),
+        };
+        let reply = json!({"candidates":[{"content":{"parts":parts}}],"usageMetadata":{"totalTokenCount":12,"details":[{"message":echo}]}});
+        // Stop at the first item's usage callback, before the second image can be published.
+        let response = if case == "stop" { json!([reply, {"candidates":[{"content":{"parts":[image]}}]}]) } else { reply };
+        let server = serve("200 OK", &response.to_string(), false).await;
+        let harness = gemini_image_route(&server.origin, 1);
+        let before = harness.messages();
+        let observed = matches!(case, "mixed" | "stop" | "edit-only");
+        let ticket = if observed {
+            let host = json!({"timeZone":{"transitions":[[0,0]],"end":8_640_000_000_000_000_i64},"regexExcluded":false,
+                "plugins":{"settled":true,"editProcess":0,"editOutput":1,"replacerBeforeRequest":0,
+                    "replacerAfterRequest":0,"chatOutput":0,"bodyIntercepters":u32::from(case != "edit-only")}});
+            let Reservation::Ticket { ticket, .. } = harness.reservation_with_host(host).await else { panic!("image hooks refused") };
+            ticket
+        } else if case == "image" {
+            // A background page has an exchange port but no plugin callback to serve.
+            let Reservation::Ticket { ticket, page_calls: true, .. } = harness.reservation_with_host(page_host(true)).await
+                else { panic!("image-only send with page calls refused") };
+            ticket
+        } else { harness.reserve().await };
+        let execute = spawn_execute(&harness, &ticket);
+        let mut published = None;
+        if observed {
+            let mut consumer = uuid::Uuid::new_v4().to_string();
+            let exchange = |page: &str, holding, answer, wait| commands::host_exchange(harness.handle(), ticket.clone(), page.to_owned(), true, holding, answer, wait);
+            // Without a usage interceptor the output worker makes the first call after publication.
+            let steps: &[&str] = if case == "edit-only" { &["publish", "output"] } else { &["request", "publish", "usage", "output"] };
+            for &step in steps {
+                let next = exchange(&consumer, None, None, Some(25_000)).await
+                    .unwrap_or_else(|error| panic!("{case} callback unavailable: {step}: {error:?}"));
+                let HostExchange::Call { id, .. } = next else { panic!("{case} callback unavailable: {step}: {next:?}") };
+                let wire = serde_json::to_value(&next).unwrap();
+                let call = &wire["call"];
+                assert!(!call.to_string().contains(&encoded));
+                match step {
+                    "request" => assert_eq!(call["label"], "gemini_base", "image request buffered before hooks"),
+                    "publish" => {
+                        assert_eq!(call, &json!({"kind":"inlayPublished"}), "image callback must acknowledge publication");
+                        published = Some(gallery_marker(&harness, &png));
+                        assert_eq!(harness.messages(), before);
+                        if case == "stop" {
+                            commands::cancel(harness.handle(), ticket.clone(), CancelReason::User).await.unwrap();
+                            break;
+                        }
+                        if case == "mixed" {
+                            // A replacement page can still adopt this commit before serving the callback.
+                            consumer = uuid::Uuid::new_v4().to_string();
+                            let repeated = exchange(&consumer, None, None, None).await.unwrap();
+                            assert_eq!(serde_json::to_value(repeated).unwrap(), wire, "replacement page adopts the same inlay");
+                        }
+                    }
+                    "usage" => {
+                        assert_eq!(call["label"], "meta_gemini", "image usage after publication");
+                        assert_eq!(call["body"]["usageMetadata"], json!({"totalTokenCount":12,"details":[{"message":shown}]}),
+                            "image usage credentials");
+                    }
+                    _ => {
+                        assert_eq!(call["mode"], "editoutput", "no repeat inlay acknowledgment before output");
+                        let marker = published.as_ref().unwrap();
+                        if case == "edit-only" { assert_eq!(call["text"], marker.as_str(), "edit-only image marker"); }
+                        else { assert_eq!(call["text"], format!("Before {shown}\n\n{marker}\n\nAfter"), "image output credentials"); }
+                    }
+                }
+                let answer = serde_json::from_value(json!({"id":id,"index":0,"last":true,"text":r#"{"ok":true}"#})).unwrap();
+                exchange(&consumer, Some(id), Some(answer), None).await
+                    .unwrap_or_else(|error| panic!("{case} callback unavailable: {step} reply: {error:?}"));
+            }
+        }
+        bounded(execute).await.unwrap().unwrap();
+        let status = harness.settled(&ticket).await;
+        let expected = match case { "stop" => Phase::Cancelled, "invalid" => Phase::Failed, _ => Phase::Completed };
+        assert_eq!(status.phase, expected, "{case}: image settlement: {status:?}");
+        assert_eq!(harness.execute(&ticket).await.phase, expected);
+        assert_eq!(server.requests(), 1, "{case}: image response replayed");
+        let body: Value = serde_json::from_slice(&server.bodies()[0]).unwrap();
+        assert_eq!(body["generation_config"]["responseModalities"], json!(["TEXT","IMAGE"]), "live image modalities");
+        let marker = gallery_marker(&harness, &png);
+        if let Some(id) = published { assert_eq!(marker, id, "published image replaced"); }
+        match case {
+            "image" | "edit-only" => assert_eq!(harness.messages().last().unwrap()["data"], marker, "image-only reply"),
+            "mixed" => assert_eq!(harness.messages().last().unwrap()["data"], format!("Before {shown}\n\n{marker}\n\nAfter"), "mixed image reply"),
+            _ => assert_eq!(harness.messages(), before, "{case}: incomplete image reply stored"),
+        }
+        let journal = with_store(harness.state(), |store| Ok(generation_journal(store))).unwrap();
+        let exposed = json!([journal,status,harness.messages()]).to_string();
+        for private in [&encoded[..], "invalid%%%base64", "image-proxy-key", "unused-image-key", "data:image/",
+            "image-auth-token", "image-header-key", "image-alias-key"] {
+            assert!(!exposed.contains(private), "{case}: private image data in send result");
+        }
+    }
+
+    // The overload repeats the prepared request before the outer retry policy sees the rejection.
+    use super::ollama_transport_tests::generation::loopback::{respond, serve as serve_wire, End};
+    let server = serve_wire(|_, _| vec![
+        respond("429 Too Many Requests", &[], vec![b"RESOURCE_EXHAUSTED".to_vec()], End::Finish),
+        respond("403 Forbidden", &[], vec![format!("Rejected {echo}").into_bytes()], End::Finish),
+    ]).await;
+    let harness = gemini_image_route(&server.origin, 0);
+    let before = harness.messages();
+    let ticket = harness.reserve().await;
+    harness.execute(&ticket).await;
+    let status = harness.settled(&ticket).await;
+    assert_eq!((status.phase, status.output), (Phase::Failed, RouteOutput::None));
+    assert_eq!(harness.messages(), before);
+    let failure = status.failure.unwrap();
+    assert_eq!((failure.category.as_str(), failure.http_status), ("http", Some(403)));
+    assert_eq!(failure.sdk_message.as_deref(), Some("\"Rejected [redacted] [redacted] [redacted] [redacted] [redacted]\" (status: 403)"),
+        "image retry diagnostic credentials");
+    let requests = server.requests();
+    assert_eq!(requests.len(), 2);
+    for request in requests {
+        assert_eq!(request.path, "/gemini/models/gemini-synthetic:generateContent?key=image-proxy-key");
+        assert_eq!(request.header("authorization"), Some("Bearer  image-auth-token"));
+        assert_eq!(request.header("x-goog-api-key"), Some("image-header-key"));
+        assert_eq!(request.header("apikey"), Some("image-alias-key"));
+        assert_eq!(request.header("x-trace"), Some("ordinary-trace"));
+    }
+}
+
+fn store_send_image(harness: &Harness, mime: &str) {
+    manage_send_media(harness);
     with_store_mut(harness.state(), |store| {
         let hash = crate::external_storage::lww_tests::small_asset(store, "assets/photo.png", &[1, 2, 3]);
         store.commit_asset_alias(&crate::persistent_store::AssetAlias {

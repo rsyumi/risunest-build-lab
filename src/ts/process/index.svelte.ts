@@ -876,10 +876,11 @@ function hasNativeSendProfile(preset: NativeSendPreset, db: Database, continuing
             && model.provider === LLMProvider.OpenAI && model.format === LLMFormat.OpenAICompatible
             && model.flags.includes(LLMFlags.hasStreaming)
             && (model.tokenizer === LLMTokenizer.tiktokenCl100kBase || model.tokenizer === LLMTokenizer.tiktokenO200Base)))
-        || (!continuing && GoogleModels.some(model => (model.id === aiModel || `${model.id}-vertex` === aiModel)
+        || (!continuing && GoogleModels.some(model => (model.id === aiModel
+            || (!model.flags.includes(LLMFlags.hasImageOutput) && `${model.id}-vertex` === aiModel))
             && model.provider === LLMProvider.GoogleCloud && model.format === LLMFormat.GoogleCloud
             && model.tokenizer === LLMTokenizer.GoogleCloud
-            && !model.flags.includes(LLMFlags.hasImageOutput) && !model.flags.includes(LLMFlags.hasAudioOutput)))
+            && !model.flags.includes(LLMFlags.hasAudioOutput)))
         || (!continuing && LLMModels.some(model => model.id === aiModel
             && model.provider === LLMProvider.AWS && model.format === LLMFormat.AWSBedrockClaude))
         || AnthropicModels.some(model => model.id === aiModel

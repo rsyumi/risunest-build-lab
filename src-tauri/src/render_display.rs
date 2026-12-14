@@ -1,4 +1,4 @@
-//! The display render of `parseMarkdownForDisplay` in Rust (`risunest-render`'s `DisplaySession`), behind four
+//! The display render of `parseMarkdownForDisplay` in Rust (`risunest-render`'s `DisplaySession`), behind the display
 //! commands. `render_display_start` runs a message up to the first request the WebView answers, `render_display_resume`
 //! takes that answer and runs on to the next request or the HTML, and `render_display_cancel` drops a session the page
 //! no longer needs. Open sessions live in a capped map that a reload of the main page empties.
@@ -7,32 +7,38 @@
 //! Strings travel as JSON strings, or as `{ "u": [...] }` UTF-16 units when they hold an isolated surrogate, which a
 //! JSON string cannot carry into Rust.
 
+use crate::persistent_store::{commands::with_store_mut, PersistentStoreState, StoreError};
+use crate::render_display_cbs::{DisplayHost, DisplayPrepared, DisplayReadError, DisplayRecords};
+use crate::render_display_context::{DisplayAssets, DisplayAssetSettings, DisplayContext, DisplayRow, StyleTarget};
+use crate::render_display_regex::{DisplayPass, DisplayScriptHost, WireScriptReply, WireScriptStep};
 use risunest_ir::budget::{Budget, Limits};
+use risunest_ir::stage::{StageError, Step};
 use risunest_ir::Text;
 use risunest_render::{
     AssetPath, AssetTag, DisplayCharacter, DisplayMode, DisplayReply, DisplayRequest, DisplaySession, DisplayStep, HighlightKind, InlayEntry,
     InlayKind, InlaySource, JsEngine, QuoteSettings, RenderError, StyleOutcome, ThoughtMode, UnicodeVersion,
 };
 use serde::{Deserialize, Serialize};
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use tauri::Manager;
 
-/// Sessions waiting for an answer; past this the oldest is dropped.
+/// Sessions waiting for an answer. The oldest restartable render is dropped past this cap.
 const MAX_SESSIONS: usize = 64;
 /// The Markdown rules recurse with the nesting of the source.
 const STACK_BYTES: usize = 8 << 20;
-/// What one render may own. A Markdown-heavy message peaks near 100 bytes per unit, so this holds messages several
-/// times the size the page routes here.
+/// What one render may own, including its stored records and script state.
 const SESSION_BYTES: usize = 64 << 20;
-/// What the sessions together may own: the bytes the waiting ones hold, plus `SESSION_BYTES` for each render that runs.
+/// The total includes a full reservation for running renders and continuations that cannot be safely restarted.
 const TOTAL_BYTES: usize = 256 << 20;
 
-/// One render's limits. A render that reaches one fails as `budget` and the page renders the message in TS.
+/// One budget covers the stored records, both asset passes, scripts, Markdown and any sanitized styles.
 fn limits(session_bytes: usize) -> Limits {
     Limits {
         max_owned_bytes: session_bytes,
-        max_json_bytes: 1 << 20,
+        max_json_bytes: session_bytes,
         max_text_units: 16 << 20,
         max_values: 1 << 20,
         max_depth: 128,
@@ -48,14 +54,14 @@ pub enum WireText {
 }
 
 impl WireText {
-    fn text(&self, budget: &Budget) -> Result<Text, RenderError> {
+    pub(crate) fn text(&self, budget: &Budget) -> Result<Text, RenderError> {
         Ok(match self {
             WireText::Text(value) => Text::from_str(value, budget)?,
             WireText::Units { u } => Text::from_units(u, budget)?,
         })
     }
 
-    fn of(text: &Text) -> WireText {
+    pub(crate) fn of(text: &Text) -> WireText {
         if let Some(value) = text.as_unicode() {
             return WireText::Text(value.to_owned());
         }
@@ -77,6 +83,20 @@ pub enum WireStyle {
     Css { css: WireText },
     Fallback { fallback: WireText },
     Decoded { decoded: WireText },
+}
+
+#[derive(Serialize)]
+#[serde(untagged)]
+pub enum WireStyleBatch {
+    Plain(Vec<WireStyle>),
+    Row { styles: Vec<WireStyle>, reads: Vec<WireText>, untracked: bool },
+}
+
+fn wire_style(outcome: &StyleOutcome) -> WireStyle {
+    match outcome {
+        StyleOutcome::Style(css) => WireStyle::Css { css: WireText::of(css) },
+        StyleOutcome::Fallback(text) => WireStyle::Fallback { fallback: WireText::of(text) },
+    }
 }
 
 fn optional(value: &Option<WireText>, budget: &Budget) -> Result<Option<Text>, RenderError> {
@@ -152,6 +172,8 @@ pub struct WireCharacter {
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct RenderDisplayRequest {
+    epoch: Option<u32>,
+    context: Option<Box<DisplayContext>>,
     text: WireText,
     mode: WireMode,
     character: Option<WireCharacter>,
@@ -238,6 +260,14 @@ pub struct WireInlay {
 pub enum RenderDisplayReply {
     AssetLookups { found: Vec<Option<WireAssetPath>> },
     AssetUrls { urls: Vec<WireText> },
+    RunScripts {
+        live: bool,
+        host: DisplayHost,
+        scripts: DisplayScriptHost,
+        previous_id: Option<WireText>,
+        scriptstate: Option<serde_json::Value>,
+    },
+    ScriptReply { value: WireScriptReply },
     Scripts { text: WireText },
     Inlays { inlays: Vec<WireInlay> },
     Math { values: Vec<Option<WireText>> },
@@ -247,6 +277,9 @@ pub enum RenderDisplayReply {
 impl RenderDisplayReply {
     fn reply(&self, budget: &Budget) -> Result<DisplayReply, RenderError> {
         Ok(match self {
+            RenderDisplayReply::RunScripts { .. } | RenderDisplayReply::ScriptReply { .. } => {
+                return Err(RenderError::Unsupported("display-reply"));
+            }
             RenderDisplayReply::AssetLookups { found } => DisplayReply::AssetLookups(
                 found.iter().map(|found| found.as_ref().map(|found| -> Result<AssetPath, RenderError> {
                     Ok(AssetPath { src_paths: texts(&found.src_paths, budget)?, ext: optional(&found.ext, budget)? })
@@ -306,6 +339,7 @@ pub enum WireStep {
     AssetLookups { pass: usize, lookups: Vec<WireLookup> },
     AssetUrls { pass: usize, requests: Vec<WireUrlRequest> },
     Scripts { text: WireText },
+    ScriptStep { value: WireScriptStep },
     Inlays { ids: Vec<WireText> },
     Math { tex: Vec<WireText> },
     Highlights { blocks: Vec<WireHighlight> },
@@ -358,8 +392,8 @@ fn wire_step(step: &DisplayStep) -> WireStep {
     }
 }
 
-/// What a command answers: the next step with the session that waits for its answer (`None` once done), or why the
-/// render stopped: a decline by name, which the page renders in TS, or `budget` for a limit or cancellation.
+/// The next step and the session that waits for its answer. A completed row with styles retains only its script
+/// context until the page submits the sanitized payloads or cancels. After a host effect a failure cannot be retried.
 #[derive(Debug, Serialize, PartialEq)]
 #[serde(untagged)]
 pub enum RenderDisplayResponse {
@@ -368,24 +402,133 @@ pub enum RenderDisplayResponse {
     Failed { failed: &'static str },
 }
 
-fn stopped(error: RenderError) -> RenderDisplayResponse {
+fn stopped(error: StageError) -> RenderDisplayResponse {
     match error {
-        RenderError::Unsupported(name) => RenderDisplayResponse::Declined { declined: name },
-        RenderError::Budget(_) => RenderDisplayResponse::Failed { failed: "budget" },
+        StageError::Unsupported(Cow::Borrowed(declined)) => RenderDisplayResponse::Declined { declined },
+        StageError::Limit(_) | StageError::Cancelled => RenderDisplayResponse::Failed { failed: "budget" },
+        _ => RenderDisplayResponse::Failed { failed: "display" },
     }
 }
 
-/// A render that does not fit beside the others: the page renders the message in TS.
+fn read_error(error: DisplayReadError) -> StageError {
+    match error {
+        DisplayReadError::Stage(error) => error,
+        DisplayReadError::Missing(name) => StageError::Unsupported(name.into()),
+        DisplayReadError::Store(_) => StageError::Invalid("display-store".into()),
+    }
+}
+
+fn wrong_reply() -> StageError { StageError::Unsupported("display-reply".into()) }
+
 const NO_ROOM: RenderDisplayResponse = RenderDisplayResponse::Declined { declined: "display-memory" };
+const STALE: RenderDisplayResponse = RenderDisplayResponse::Declined { declined: "display-session" };
+
+enum Scripts {
+    Page,
+    Stored { records: Box<DisplayRecords>, row: DisplayRow, input: Option<Text> },
+    Native { pass: Box<DisplayPass>, awaiting_host: bool },
+}
 
 struct Entry {
-    session: DisplaySession,
+    session: Option<Box<DisplaySession>>,
+    assets: Option<DisplayAssets>,
+    asset_settings: DisplayAssetSettings,
+    style_target: Option<StyleTarget>,
+    scripts: Scripts,
     budget: Budget,
     cancel: Arc<AtomicBool>,
 }
 
+impl Entry {
+    // Lua and plugins may have committed by the time the answer arrives. After the HTML handoff only the
+    // original row context can finish its styles. Keep room to resume both, even under competing starts.
+    fn protected(&self) -> bool {
+        self.session.is_none() || matches!(self.scripts, Scripts::Native { awaiting_host: true, .. })
+    }
+
+    fn advance(&mut self, mut step: DisplayStep) -> Result<WireStep, StageError> {
+        while let DisplayStep::AssetLookups { lookups, .. } = &step {
+            let assets = match &mut self.assets {
+                Some(assets) => assets,
+                None => {
+                    let input = match &mut self.scripts {
+                        Scripts::Page => break,
+                        Scripts::Stored { records, .. } => &records.input,
+                        Scripts::Native { pass, .. } => pass.input(),
+                    };
+                    self.assets.insert(DisplayAssets::new(input, self.asset_settings, &self.budget)?)
+                }
+            };
+            let found = assets.resolve(lookups, &self.budget)?;
+            step = self.session.as_mut().ok_or_else(wrong_reply)?.resume(DisplayReply::AssetLookups(found), &self.budget)?;
+        }
+        let wire = wire_step(&step);
+        match step {
+            DisplayStep::Scripts(text) => {
+                if let Scripts::Stored { input, .. } = &mut self.scripts { *input = Some(text); }
+            }
+            DisplayStep::Done(output) => {
+                self.session = None;
+                self.assets = None;
+                if !output.style_history { self.scripts = Scripts::Page; }
+            }
+            _ => {}
+        }
+        Ok(wire)
+    }
+
+    fn resume(&mut self, reply: RenderDisplayReply) -> Result<WireStep, StageError> {
+        let session = self.session.as_mut().ok_or_else(wrong_reply)?;
+        let budget = &self.budget;
+        let step = match reply {
+            RenderDisplayReply::RunScripts { live, host, scripts, previous_id, scriptstate } => {
+                if !matches!(self.scripts, Scripts::Stored { input: Some(_), .. }) { return Err(wrong_reply()); }
+                let Scripts::Stored { mut records, row, input: Some(text) } = std::mem::replace(&mut self.scripts, Scripts::Page)
+                    else { return Err(wrong_reply()) };
+                // The page acquires the display lock after the asset pass. A previous row may just have committed.
+                if let Some(state) = scriptstate { records.override_scriptstate(&state, budget).map_err(read_error)?; }
+                if live { self.style_target = None; }
+                let previous = optional(&previous_id, budget)?;
+                let mut pass = Box::new(DisplayPass::new(*records, &host, &scripts, previous, live, budget)?);
+                let step = pass.start(row.row(), &text, budget)?;
+                self.scripts = Scripts::Native { pass, awaiting_host: false };
+                step
+            }
+            RenderDisplayReply::ScriptReply { value } => {
+                let Scripts::Native { pass, awaiting_host: true } = &mut self.scripts else { return Err(wrong_reply()) };
+                pass.resume(value, budget)?
+            }
+            other => {
+                if matches!(self.scripts, Scripts::Native { awaiting_host: true, .. }) { return Err(wrong_reply()); }
+                let step = session.resume(other.reply(budget)?, budget)?;
+                if matches!(other, RenderDisplayReply::Scripts { .. }) && matches!(self.scripts, Scripts::Stored { .. }) {
+                    // The page took over under its display lock. Resolve any new assets and styles on that same view.
+                    self.scripts = Scripts::Page;
+                    self.assets = None;
+                    self.style_target = None;
+                }
+                return self.advance(step);
+            }
+        };
+        if let Scripts::Native { awaiting_host, .. } = &mut self.scripts { *awaiting_host = matches!(step, Step::NeedsHost(_)); }
+        Ok(WireStep::ScriptStep { value: WireScriptStep::from_step(step)? })
+    }
+
+    fn styles(self, payloads: &[WireText], return_css_error: bool) -> Option<WireStyleBatch> {
+        if self.session.is_some() { return None; }
+        let Scripts::Native { mut pass, awaiting_host: false } = self.scripts else { return None };
+        let payloads = texts(payloads, &self.budget).ok()?;
+        let outcomes = pass.styles(&payloads, return_css_error, &self.budget).ok()?;
+        let styles = outcomes.iter().map(wire_style).collect();
+        let (reads, untracked) = pass.take_reads();
+        self.budget.check().ok()?;
+        Some(WireStyleBatch::Row { styles, reads, untracked })
+    }
+}
+
 #[derive(Default)]
 struct Sessions {
+    epoch: u32,
     next_id: u32,
     waiting: BTreeMap<u32, Entry>,
     /// The cancel flags of the renders that run now, by session.
@@ -393,18 +536,20 @@ struct Sessions {
 }
 
 impl Sessions {
-    /// Keeps a session that waits for an answer, dropping the oldest past the cap.
+    /// Protected entries are already bounded by the total budget (four at most).
     fn keep(&mut self, id: u32, entry: Entry) {
         self.waiting.insert(id, entry);
         while self.waiting.len() > MAX_SESSIONS {
-            let Some((_, oldest)) = self.waiting.pop_first() else { break };
-            oldest.cancel.store(true, Ordering::Relaxed);
+            let Some((&id, _)) = self.waiting.iter().find(|(_, entry)| !entry.protected()) else { break };
+            if let Some(oldest) = self.waiting.remove(&id) { oldest.cancel.store(true, Ordering::Relaxed); }
         }
     }
 
     /// Whether one more render fits in the total beside what the waiting sessions hold and the renders that run.
     fn admits(&self, caps: Caps) -> bool {
-        let held = self.waiting.values().fold(0usize, |held, entry| held.saturating_add(entry.budget.owned_bytes()));
+        let held = self.waiting.values().fold(0usize, |held, entry| {
+            held.saturating_add(if entry.protected() { caps.session } else { entry.budget.owned_bytes() })
+        });
         held.saturating_add(caps.session.saturating_mul(self.running.len() + 1)) <= caps.total
     }
 }
@@ -460,6 +605,7 @@ impl RenderDisplaySessions {
     /// and counts against the total until then.
     pub fn reset_renderer_session(&self) {
         let mut sessions = self.lock();
+        sessions.epoch = sessions.epoch.wrapping_add(1);
         for entry in std::mem::take(&mut sessions.waiting).into_values() {
             entry.cancel.store(true, Ordering::Relaxed);
         }
@@ -468,13 +614,23 @@ impl RenderDisplaySessions {
         }
     }
 
-    /// Enters a new render in `running`, so a cancel or a reload stops it from here on.
+    fn epoch(&self) -> u32 { self.lock().epoch }
+
     fn begin(&self) -> Result<(Run, Budget), RenderDisplayResponse> {
+        self.begin_at(None)
+    }
+
+    /// Test the document id under the same lock that registers the render. A queued start from a previous
+    /// document must not create a waiting session after reset.
+    fn begin_at(&self, epoch: Option<u32>) -> Result<(Run, Budget), RenderDisplayResponse> {
         let cancel = Arc::new(AtomicBool::new(false));
         let Ok(budget) = Budget::new(limits(self.0.caps.session), cancel.clone()) else {
             return Err(RenderDisplayResponse::Failed { failed: "budget" });
         };
         let mut sessions = self.lock();
+        if epoch.is_some_and(|epoch| epoch != sessions.epoch) {
+            return Err(STALE);
+        }
         if !sessions.admits(self.0.caps) {
             return Err(NO_ROOM);
         }
@@ -484,35 +640,90 @@ impl RenderDisplaySessions {
         Ok((Run { sessions: self.clone(), id, cancel, left: false }, budget))
     }
 
+    #[cfg(test)]
     fn start(&self, request: RenderDisplayRequest) -> RenderDisplayResponse {
-        match self.begin() {
-            Ok((run, budget)) => self.render_start(run, budget, request),
-            Err(response) => response,
-        }
+        self.start_with(request, |_, _| panic!("use start_stored for a row with context"))
     }
 
-    // Done has already closed the session. Take a fresh budget under the same render and reload limits.
+    #[cfg(test)]
+    fn start_stored(&self, request: RenderDisplayRequest, store: &mut crate::persistent_store::PersistentStore) -> RenderDisplayResponse {
+        self.start_with(request, |context, budget| context.read(store, budget))
+    }
+
+    fn start_with(&self, request: RenderDisplayRequest,
+        read: impl FnOnce(&DisplayContext, &Budget) -> Result<(DisplayRecords, DisplayRow), DisplayReadError>) -> RenderDisplayResponse {
+        let (run, budget) = match self.begin_at(request.epoch) {
+            Ok(start) => start,
+            Err(response) => return response,
+        };
+        let stored = match request.context.as_deref().map(|context| read(context, &budget)).transpose() {
+            Ok(stored) => stored,
+            Err(error) => return stopped(read_error(error)),
+        };
+        self.render_start(run, budget, request, stored)
+    }
+
+    // A detached render has no stored script context. Decode the page's distinct payloads on a fresh budget.
     fn styles(&self, payloads: &[WireText], return_css_error: bool) -> Option<Vec<WireStyle>> {
         let (_run, budget) = self.begin().ok()?;
         let payloads = texts(payloads, &budget).ok()?;
         let table = risunest_render::style_table(&payloads, return_css_error, &budget).ok()?;
         Some(table.into_iter().map(|entry| match entry.outcome {
-            Some(StyleOutcome::Style(css)) => WireStyle::Css { css: WireText::of(&css) },
-            Some(StyleOutcome::Fallback(text)) => WireStyle::Fallback { fallback: WireText::of(&text) },
+            Some(outcome) => wire_style(&outcome),
             None => WireStyle::Decoded { decoded: WireText::of(&entry.decoded) },
         }).collect())
     }
 
-    fn render_start(&self, run: Run, budget: Budget, request: RenderDisplayRequest) -> RenderDisplayResponse {
-        let started = request.request(&budget).and_then(|request| DisplaySession::start(request, &budget));
-        drop(request);
-        match started {
-            Ok((session, step)) => {
-                let cancel = run.cancel.clone();
-                self.finish(run, Some(Entry { session, budget, cancel }), Ok(step))
+    fn session_styles(&self, id: u32, payloads: &[WireText], return_css_error: bool) -> Option<WireStyleBatch> {
+        let (_run, entry) = self.take(id).ok()?;
+        entry.styles(payloads, return_css_error)
+    }
+
+    fn session_styles_with(&self, id: u32, payloads: &[WireText], return_css_error: bool,
+        read: impl FnOnce(&StyleTarget, &Budget) -> Result<(Vec<risunest_ir::Value>, DisplayPrepared), DisplayReadError>)
+        -> Option<WireStyleBatch> {
+        let (_run, mut entry) = self.take(id).ok()?;
+        if entry.session.is_some() { return None; }
+        let Scripts::Native { pass, awaiting_host: false } = &mut entry.scripts else { return None };
+        match read(entry.style_target.as_ref()?, &entry.budget) {
+            Ok((messages, prepared)) => pass.replace_history(messages, prepared),
+            // Only a detached capture can request more rows. If the store has since advanced, use the page's
+            // original projection for style CBS. No style has run yet and the scripts are never repeated.
+            Err(DisplayReadError::Store(StoreError::RevisionConflict { .. })) => {
+                let mut styles = Vec::with_capacity(payloads.len());
+                for payload in texts(payloads, &entry.budget).ok()? {
+                    let decoded = risunest_render::decode_style_hex(&payload, &entry.budget).ok()?;
+                    styles.push(if risunest_render::has_cbs_syntax(&decoded) {
+                        WireStyle::Decoded { decoded: WireText::of(&decoded) }
+                    } else {
+                        wire_style(&risunest_render::scope_style(&decoded, return_css_error, &entry.budget).ok()?)
+                    });
+                }
+                entry.budget.check().ok()?;
+                return Some(WireStyleBatch::Row { styles, reads: Vec::new(), untracked: false });
             }
-            Err(error) => self.finish(run, None, Err(error)),
+            Err(_) => return None,
         }
+        entry.styles(payloads, return_css_error)
+    }
+
+    fn render_start(&self, run: Run, budget: Budget, request: RenderDisplayRequest, stored: Option<(DisplayRecords, DisplayRow)>)
+        -> RenderDisplayResponse {
+        let started = request.request(&budget).and_then(|request| DisplaySession::start(request, &budget));
+        let style_target = request.context.as_deref().and_then(DisplayContext::style_target);
+        let asset_settings = request.context.as_deref().map(DisplayContext::asset_settings).unwrap_or_default();
+        drop(request);
+        let (session, step) = match started {
+            Ok(start) => start,
+            Err(error) => return stopped(error.into()),
+        };
+        let scripts = match stored {
+            Some((records, row)) => Scripts::Stored { records: Box::new(records), row, input: None },
+            None => Scripts::Page,
+        };
+        let mut entry = Entry { session: Some(Box::new(session)), assets: None, asset_settings, style_target, scripts, budget, cancel: run.cancel.clone() };
+        let result = entry.advance(step);
+        self.finish(run, entry, result)
     }
 
     fn resume(&self, id: u32, reply: RenderDisplayReply) -> RenderDisplayResponse {
@@ -520,9 +731,8 @@ impl RenderDisplaySessions {
             Ok(taken) => taken,
             Err(response) => return response,
         };
-        let result = reply.reply(&entry.budget).and_then(|reply| entry.session.resume(reply, &entry.budget));
-        drop(reply);
-        self.finish(run, Some(entry), result)
+        let result = entry.resume(reply);
+        self.finish(run, entry, result)
     }
 
     /// Takes a waiting session out of the map while a resume runs it. A session that does not fit beside the
@@ -530,7 +740,7 @@ impl RenderDisplaySessions {
     fn take(&self, id: u32) -> Result<(Run, Entry), RenderDisplayResponse> {
         let mut sessions = self.lock();
         let Some(entry) = sessions.waiting.remove(&id) else {
-            return Err(RenderDisplayResponse::Declined { declined: "display-session" });
+            return Err(STALE);
         };
         if !sessions.admits(self.0.caps) {
             entry.cancel.store(true, Ordering::Relaxed);
@@ -542,15 +752,15 @@ impl RenderDisplaySessions {
     }
 
     /// Ends a render, keeping its session while it waits for another answer, unless a cancel or a reload came first.
-    fn finish(&self, mut run: Run, entry: Option<Entry>, result: Result<DisplayStep, RenderError>) -> RenderDisplayResponse {
+    fn finish(&self, mut run: Run, entry: Entry, result: Result<WireStep, StageError>) -> RenderDisplayResponse {
         // A reply of another kind leaves the request open, as the session does.
         let open = match &result {
-            Ok(DisplayStep::Done(_)) => false,
-            Ok(_) | Err(RenderError::Unsupported("display-reply")) => true,
+            Ok(WireStep::Done { .. }) => matches!(entry.scripts, Scripts::Native { .. }),
+            Ok(_) | Err(StageError::Unsupported(Cow::Borrowed("display-reply"))) => true,
             Err(_) => false,
         };
         let response = match result {
-            Ok(step) => RenderDisplayResponse::Step { session: open.then_some(run.id), step: wire_step(&step) },
+            Ok(step) => RenderDisplayResponse::Step { session: open.then_some(run.id), step },
             Err(error) => stopped(error),
         };
         let mut sessions = self.lock();
@@ -562,7 +772,7 @@ impl RenderDisplaySessions {
                 other => other,
             };
         }
-        if let (true, Some(entry)) = (open, entry) {
+        if open {
             sessions.keep(run.id, entry);
         }
         response
@@ -593,10 +803,20 @@ async fn on_render_thread<T: Send + 'static>(work: impl FnOnce() -> T + Send + '
 }
 
 #[tauri::command]
-pub async fn render_display_start(state: tauri::State<'_, RenderDisplaySessions>, request: RenderDisplayRequest)
+pub fn render_display_epoch(state: tauri::State<'_, RenderDisplaySessions>) -> u32 {
+    state.epoch()
+}
+
+#[tauri::command]
+pub async fn render_display_start(app: tauri::AppHandle, state: tauri::State<'_, RenderDisplaySessions>, request: RenderDisplayRequest)
     -> Result<RenderDisplayResponse, String> {
+    if request.epoch.is_none() { return Ok(STALE); }
     let sessions = state.inner().clone();
-    crate::native_log::logged_without_detail("render_display_start", on_render_thread(move || sessions.start(request)).await)
+    crate::native_log::logged_without_detail("render_display_start", on_render_thread(move || {
+        sessions.start_with(request, |context, budget| {
+            with_store_mut(app.state::<PersistentStoreState>(), |store| Ok(context.read(store, budget)))?
+        })
+    }).await)
 }
 
 #[tauri::command]
@@ -607,10 +827,21 @@ pub async fn render_display_resume(state: tauri::State<'_, RenderDisplaySessions
 }
 
 #[tauri::command]
-pub async fn render_display_styles(state: tauri::State<'_, RenderDisplaySessions>, payloads: Vec<WireText>, return_css_error: bool)
-    -> Result<Option<Vec<WireStyle>>, String> {
+pub async fn render_display_styles(app: tauri::AppHandle, state: tauri::State<'_, RenderDisplaySessions>, session: Option<u32>,
+    payloads: Vec<WireText>, return_css_error: bool, prepared: Option<Vec<usize>>, searches: Option<Vec<String>>,
+    complete: Option<bool>) -> Result<Option<WireStyleBatch>, String> {
     let sessions = state.inner().clone();
-    crate::native_log::logged_without_detail("render_display_styles", on_render_thread(move || sessions.styles(&payloads, return_css_error)).await)
+    crate::native_log::logged_without_detail("render_display_styles", on_render_thread(move || match session {
+        Some(id) if prepared.is_some() || complete == Some(true) => {
+            sessions.session_styles_with(id, &payloads, return_css_error, |target, budget| {
+                with_store_mut(app.state::<PersistentStoreState>(), |store| {
+                    Ok(target.read(store, prepared, searches.unwrap_or_default(), budget))
+                })?
+            })
+        }
+        Some(id) => sessions.session_styles(id, &payloads, return_css_error),
+        None => sessions.styles(&payloads, return_css_error).map(WireStyleBatch::Plain),
+    }).await)
 }
 
 #[tauri::command]

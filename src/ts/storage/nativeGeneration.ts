@@ -47,6 +47,8 @@ export interface NativeGenerationHost {
     }
     /** The offsets `Date`'s local getters add: each `[start, offset]` holds from its start until the next, in milliseconds, up to `end`. */
     timeZone: { transitions: [number, number][]; end: number }
+    /** Localized names for Jinja's %b and %B, January first. */
+    monthNames?: { short: string[]; long: string[] }
     /** Whether this start excludes regex, so a script run takes only the character's scripts. */
     regexExcluded: boolean
     displayRecovery?: boolean
@@ -95,6 +97,7 @@ export type NativeHostCall = { preparing?: true } & (
     | { kind: 'bodyIntercepter'; label: string; body: unknown }
     | { kind: 'toolRoundIntercepter'; label: string; body: unknown }
     | { kind: 'inlayImage' | 'inlayCaption'; key: string }
+    | { kind: 'inlayPublished' }
     | { kind: 'assetImage'; path: string }
     | { kind: 'image'; prompt: string; negative: string; orientation?: 'portrait' | 'landscape'; v2: boolean
         character: { chaId: string; image?: string } }

@@ -172,7 +172,7 @@ fn a_replayed_request_returns_its_first_reply_and_commits_once() {
 }
 
 fn lua_card(code: &str) -> (tempfile::TempDir, PersistentStore) {
-    crate::native_generation::commands::host_init("test").unwrap();
+    crate::native_generation::commands::host_init("Mozilla/5.0 (Synthetic) RisuNest-command-test").unwrap();
     fixture_with(|database| {
         database["characters"][0]["triggerscript"] = json!([stored_trigger(json!([{"type": "triggerlua", "code": code}]))]);
     })
@@ -352,7 +352,8 @@ fn the_input_trigger_commits_its_writes_with_the_user_row_in_one_revision() {
         database["characters"][0]["triggerscript"] = json!([
             stored_trigger(json!([
                 {"type": "setvar", "operator": "=", "var": "a", "value": "1"},
-                {"type": "impersonate", "role": "char", "value": "Impersonated."},
+                {"type": "v2SetCharacterDesc", "value": "Updated", "valueType": "value", "indent": 0},
+                {"type": "impersonate", "role": "char", "value": "{{description}}."},
                 {"type": "v2Wait", "value": "0", "valueType": "value", "indent": 0},
                 {"type": "cutchat", "start": "1", "end": "4"},
                 {"type": "v2SetAuthorNote", "value": "Trigger note.", "valueType": "value", "indent": 0},
@@ -364,15 +365,18 @@ fn the_input_trigger_commits_its_writes_with_the_user_row_in_one_revision() {
             ]}),
         ]);
     });
-    let said = request(&store, "said [{{getvar::a}}]");
+    let said = request(&store, "said [{{getvar::a}}] {{description}}");
+    let desc = risunest_sync_wire::unit::UnitKey::new(&["character", "char-b", "desc"]).unwrap();
     assert_eq!(run(&mut store, &said).unwrap(), InputReply::Committed { revision: said.expected_revision + 1,
-        affected_unit_keys: vec![messages_key(), conversation_key("scriptstate"), conversation_key("note")], emotions: Vec::new(), lua: InputLua::default() });
+        affected_unit_keys: vec![messages_key(), conversation_key("scriptstate"), conversation_key("note"), desc.as_str().to_owned()],
+        emotions: Vec::new(), lua: InputLua::default() });
     assert_eq!(store.revision().unwrap(), said.expected_revision + 1);
     let conversation = store.read_conversation("char-b", "conv-beta", None).unwrap().unwrap().value;
     let rows: Vec<_> = conversation["message"].as_array().unwrap().iter()
         .map(|row| (row["role"].clone(), row["data"].clone(), row["chatId"].clone())).collect();
     assert_eq!(rows, [(json!("char"), json!("message-001"), json!("msg-001")), (json!("user"), json!("message-002"), json!("msg-002")),
-        (json!("char"), json!("Impersonated."), json!("id-1")), (json!("user"), json!("said [1]"), json!("id-2"))]);
+        (json!("char"), json!("Updated."), json!("id-1")), (json!("user"), json!("said [1] Updated"), json!("id-2"))]);
+    assert_eq!(store.read_character("char-b", None).unwrap().unwrap().value["desc"], "Updated");
     assert_eq!(conversation["scriptstate"], json!({"$a": "1"}));
     assert_eq!(conversation["note"], json!("Trigger note."));
 
@@ -394,7 +398,7 @@ fn the_input_trigger_commits_its_writes_with_the_user_row_in_one_revision() {
 
 #[test]
 fn every_trigger_admission_decline_is_named_before_any_effect() {
-    crate::native_generation::commands::host_init("test").unwrap();
+    crate::native_generation::commands::host_init("Mozilla/5.0 (Synthetic) RisuNest-command-test").unwrap();
     let value = |kind: &str| json!({"type": kind, "value": "x", "valueType": "value", "outputVar": "out", "indent": 0});
     let cases: Vec<(&str, bool, Value)> = vec![
         ("trigger-effect-v2ShowAlert", false, stored_trigger(json!([value("v2ShowAlert")]))),
@@ -405,7 +409,6 @@ fn every_trigger_admission_decline_is_named_before_any_effect() {
         ("trigger-effect-v2RunLLM", true, stored_trigger(json!([value("v2RunLLM")]))),
         ("trigger-effect-checkSimilarity", true, stored_trigger(json!([{"type": "checkSimilarity", "source": "a", "value": "b", "inputVar": "out"}]))),
         ("trigger-effect-v2CheckSimilarity", true, stored_trigger(json!([value("v2CheckSimilarity")]))),
-        ("trigger-effect-v2SetCharacterDesc", false, stored_trigger(json!([value("v2SetCharacterDesc")]))),
         ("lua-std:collectgarbage", false, stored_trigger(json!([value("v2SetVar"), {"type": "triggerlua", "code": "collectgarbage('count')"}]))),
         ("trigger-effect-v2Tokenize", false, stored_trigger(json!([value("v2Tokenize")]))),
         // A `triggercode`-first trigger runs for input whatever its type.
@@ -480,7 +483,7 @@ fn device_maintenance_interrupts_the_wait() {
 
 #[test]
 fn device_maintenance_cancels_before_the_commit() {
-    crate::native_generation::commands::host_init("test").unwrap();
+    crate::native_generation::commands::host_init("Mozilla/5.0 (Synthetic) RisuNest-command-test").unwrap();
     let state = PersistentStoreState::default();
     let (_directory, mut store) = fixture_with(|database| {
         database["characters"][0]["triggerscript"] = json!([stored_trigger(json!([
@@ -508,7 +511,7 @@ fn device_maintenance_cancels_before_the_commit() {
 
 #[test]
 fn the_call_after_the_handlers_runs_the_stage_over_their_text() {
-    crate::native_generation::commands::host_init("test").unwrap();
+    crate::native_generation::commands::host_init("Mozilla/5.0 (Synthetic) RisuNest-command-test").unwrap();
     let (_directory, mut store) = fixture_with(|database| {
         database["characters"][0]["customscript"] = json!([editinput("plugin", "regex")]);
     });
@@ -557,6 +560,7 @@ fn a_stopped_send_keeps_the_module_trigger_and_only_reports_emotions_after_the_h
         database["modules"] = json!([{"id": "module-b", "name": "Synthetic", "regex": [], "lorebook": [], "trigger": [
             stored_trigger(json!([
                 {"type": "setvar", "operator": "=", "var": "a", "value": "{{getvar::a}}1"},
+                {"type": "v2SetReplaceGlobalNote", "value": "Module note.", "valueType": "value", "indent": 0},
                 {"type": "impersonate", "role": "char", "value": "Impersonated."},
                 {"type": "v2SetAuthorNote", "value": "Trigger note.", "valueType": "value", "indent": 0},
             ])),
@@ -565,10 +569,12 @@ fn a_stopped_send_keeps_the_module_trigger_and_only_reports_emotions_after_the_h
     });
     let trigger = with_handlers(&store, text, InputPhase::Trigger);
     let revision = trigger.expected_revision + 1;
+    let note = risunest_sync_wire::unit::UnitKey::new(&["character", "char-b", "replaceGlobalNote"]).unwrap();
     let committed = InputReply::Committed { revision, affected_unit_keys: vec![messages_key(), conversation_key("scriptstate"),
-        conversation_key("note")], emotions: Vec::new(), lua: InputLua::default() };
+        conversation_key("note"), note.as_str().to_owned()], emotions: Vec::new(), lua: InputLua::default() };
     assert_eq!(run(&mut store, &trigger).unwrap(), committed);
     assert_eq!(run(&mut store, &trigger).unwrap(), committed);
+    assert_eq!(store.read_character("char-b", None).unwrap().unwrap().value["replaceGlobalNote"], "Module note.");
     let handlers = with_handlers(&store, text, InputPhase::Handlers);
     assert_eq!(run(&mut store, &handlers).unwrap(), InputReply::Chained { text: text.into() });
     let request = with_handlers(&store, text, InputPhase::Stopped);
@@ -586,6 +592,10 @@ fn page_answer(store: &mut PersistentStore, handlers: &[Value], text: &str, hand
     let mut data = text.to_owned();
     for handler in handlers {
         if let Some(message) = handler["throws"].as_str() { return json!({ "ok": false, "message": message }).to_string(); }
+        if handler["readDescription"] == true {
+            let character = store.read_character("character", None).unwrap().unwrap().value;
+            assert_eq!(&json!({"desc": character["desc"]}), handler_read);
+        }
         if let Some(value) = handler.get("replaceA") {
             let chat = store.read_conversation("character", "conversation", None).unwrap().unwrap().value;
             let mut state = chat["scriptstate"].clone();
@@ -665,12 +675,12 @@ fn check_lua(store: &PersistentStore, reply: &InputReply, result: &Value) {
 }
 
 // The committed input stage oracle (`benchmarks/rust-core-oracles/input-stage.oracle.test.ts`): over the records TS stored for
-// each case, the command stores the rows and chat variables the TypeScript stage stored and reports the emotions it recorded,
+// each case, the command stores the rows, chat variables and records TypeScript stored and reports the emotions it recorded,
 // or declines as the case names.
 #[test]
 fn every_oracle_case_stores_what_the_typescript_stage_stored() {
     use sha2::{Digest, Sha256};
-    crate::native_generation::commands::host_init("test").unwrap();
+    crate::native_generation::commands::host_init("Mozilla/5.0 (Synthetic) RisuNest-command-test").unwrap();
     let cases = include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../tests/fixtures/rust-core/input/stage.cases.json"));
     let expected: Value = serde_json::from_slice(include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"),
         "/../tests/fixtures/rust-core/input/stage.expected.json"))).unwrap();
@@ -752,13 +762,21 @@ fn every_oracle_case_stores_what_the_typescript_stage_stored() {
             assert_eq!(native, window, "{id}");
         }
         assert_eq!(Value::Array(rows), expected_rows, "{id}");
+        if let Some(records) = result.get("records") {
+            let character = store.read_character("character", None).unwrap().unwrap().value;
+            for field in ["desc", "replaceGlobalNote", "globalLore"] {
+                assert_eq!(character.get(field), records.get(field), "{id}: {field}");
+            }
+            let root = store.read_root(None).unwrap().value;
+            assert_eq!(root["personas"][0]["personaPrompt"], records["personaPrompt"], "{id}");
+        }
         assert_eq!(conversation.get("scriptstate").cloned().unwrap_or(Value::Null), result["scriptstate"], "{id}");
         assert_eq!(conversation.get("note").cloned().unwrap_or(Value::Null), result["note"], "{id}");
         assert_eq!(json!(emotions), result["emotions"], "{id}");
         let errors = if id == "lua-handler-errors" { json!(["input boom", "edit boom"]) } else { json!([]) };
         assert_eq!(result["errors"], errors, "{id}");
     }
-    assert_eq!(declined, 2);
+    assert_eq!(declined, 1);
 }
 
 #[test]

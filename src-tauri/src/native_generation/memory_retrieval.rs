@@ -72,6 +72,8 @@ impl<C: Fn(&Budget) -> Result<CapturedConfig, Failure>> Adapter<C> {
         self.pending = None;
         let result = match &error {
             Failure::Remote { diagnostic, .. } | Failure::Decode { diagnostic } | Failure::Transport { diagnostic } => host_units(diagnostic, budget),
+            Failure::Invalid("voyage-api-key") => Text::from_str("A Voyage API Key is required.", budget)
+                .map_err(StageError::from).and_then(|text| host_units(&text, budget)),
             Failure::Invalid("embedding-custom-url") => Text::from_str("Custom model requires a Custom Server URL", budget)
                 .map_err(StageError::from).and_then(|text| host_units(&text, budget)),
             _ => return terminal_failure(error),

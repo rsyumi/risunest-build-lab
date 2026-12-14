@@ -9,7 +9,7 @@ import { nativeGenerationHostInit } from '../../storage/nativeGeneration'
 import { getPersistentDataStore } from '../../storage/persistentDataStoreFactory'
 import { MCPs } from '../mcp/mcp'
 import { getModuleMcps } from '../modules'
-import { captureNativeHost } from '../nativeHostCapture'
+import { captureNativeHost, templateMonthNames } from '../nativeHostCapture'
 import type { OpenAIChat } from '../index.svelte'
 import { startNativeAuxHost } from '../nativePluginHost'
 import { selectRequestModel, type requestChatData, type requestDataResponse } from './request'
@@ -99,7 +99,7 @@ export async function requestNativeAux(
                 hasTools: !direct && !!(arg.tools?.length || Object.keys(MCPs).length || getModuleMcps().length),
                 hasSchema: !!arg.schema, hasCurrentChar: !!arg.currentChar, banCharacterset,
             },
-            host: { ...captureNativeHost(undefined, direct ? undefined : mode), httpErrorPrefix: language.errors.httpError },
+            host: { ...captureNativeHost(undefined, direct ? undefined : mode), monthNames: templateMonthNames(), httpErrorPrefix: language.errors.httpError },
         }
         requestId = request.requestId
         const plugins = request.host.plugins

@@ -57,6 +57,7 @@ import type {
     ConversationSessionToken,
 } from './activeConversationSession'
 import { safeStructuredClone } from '../safeStructuredClone'
+import { canonicalJsonDigest } from './persistenceDigest'
 import {
     applyPluginStorageMutations,
     orderPluginStorageKeys,
@@ -891,6 +892,10 @@ export class SaveCoordinator {
     }
     private readonly presetRecordBaselines = new Map<string, botPreset>()
     private presetsBaseline: string | null = null
+    private readonly displayPresetDigests = new WeakMap<botPreset, string>()
+    private readonly displayShellChecks = new WeakMap<NonNullable<PersistenceCanonicalCapture['display']>, {
+        root: ReadonlyMap<string, string>; matches: WeakMap<WindowedCharacterShell, boolean>
+    }>()
     private readonly materializedCanonicalBaselines = new Map<string, string>()
     private readonly materializedBaselines = new Map<string, CompleteCharacter>()
     private characterBaseline: string | null = null
@@ -6836,6 +6841,50 @@ export class SaveCoordinator {
         if (this.selectedConversationTransitionActive) {
             throw new SelectedConversationTransitionInProgressError()
         }
+    }
+
+    /** The renderer supplies live rows and scriptstate separately. Never flush identity mirrors on a read. */
+    peekDisplayRecordRevision(characterId: string, conversationId: string, preset?: { id: string; digest: string } | null): DataRevision | null {
+        const revision = this.currentRevision
+        if (revision === null || this.committedRefreshRevision !== null || this.destructiveReplacementFence ||
+            this.selectedConversationTransitionActive || this.pendingCommittedProjections.length) return null
+        const authority = this.dependencies.captureSelectedConversationAuthority?.()
+        const windowed = this.windowedCharacterBaseline
+        if (windowed || authority) {
+            if (!windowed || !authority || authority.characterId !== characterId || authority.conversationId !== conversationId ||
+                authority.storeRevision !== revision || windowed.authority.storeRevision !== revision ||
+                windowed.authority.sessionToken !== authority.sessionToken || windowed.authority.overlay !== authority.overlay) return null
+        }
+        const baseline = windowed?.shell ?? this.materializedBaselines.get(characterId)
+        const canonical = this.dependencies.canonicalCapture
+        if (!canonical || !baseline || baseline.chaId !== characterId) return null
+        const presets = canonical.presets()
+        if (presets !== null && presets !== this.presetsBaseline) return null
+        if (preset) {
+            const stored = this.presetRecordBaselines.get(preset.id)
+            if (!stored) return null
+            let digest = this.displayPresetDigests.get(stored)
+            if (!digest) {
+                digest = canonicalJsonDigest(canonicalJson(stored))
+                this.displayPresetDigests.set(stored, digest)
+            }
+            if (digest !== preset.digest) return null
+        }
+        const capture = canonical.display
+        if (capture && (capture.live.chaId !== characterId || capture.chat.id !== conversationId)) return null
+
+        // Compare immutable snapshots once per change, even when rendering many rows together.
+        const cached = capture && this.displayShellChecks.get(capture)
+        const checked = cached && cached.root === this.rootBaseline?.digests ? cached.matches.get(baseline) : undefined
+        if (checked !== undefined) return checked ? revision : null
+        if (!capture || !this.rootBaseline?.matches(capture.rootDigests())) return null
+        const { live, chat } = capture
+        const stored = baseline.chats.find(value => value.id === conversationId)
+        const matches = !!stored &&
+            !diffFields([], baseline, live, new Set(['chats', 'chatPage', 'lastInteraction'])).length &&
+            !diffFields([], stored, chat, new Set(['message', 'scriptstate', 'isStreaming'])).length
+        this.displayShellChecks.set(capture, { root: this.rootBaseline.digests, matches: new WeakMap([[baseline, matches]]) })
+        return matches ? revision : null
     }
 
     private captureMatchesBaseline(): boolean {

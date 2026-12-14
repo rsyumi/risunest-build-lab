@@ -4,13 +4,13 @@ import { prepareYouTubeIframe } from './youtubeEmbed';
 import { hasCbsSyntax } from './cbsSyntax';
 import { CbsHistoryAccessError, type CbsHistoryAccess } from '../cbsHistoryAccess';
 import markdownit from 'markdown-it'
-import { appVer, getCurrentCharacter, getDatabase, type Database, type character, type customscript, type loreBook, type triggerscript } from '../storage/database.svelte';
+import { appVer, getCurrentCharacter, getDatabase, getEffectivePresetId, type Database, type character, type customscript, type loreBook, type triggerscript } from '../storage/database.svelte';
 import { DBState, selIdState } from '../stores.svelte';
 import { aiWatermarkingLawApplies, getFileSrc, getFileImageSource } from '../globalApi.svelte';
 import { isTauri } from "src/ts/platform"
 import { getChatVar, setChatVar, getGlobalChatVar } from './chatVar.svelte';
 import { noteChatVariableRead, noteUntrackedVariableRead, recordChatVariableReads, type DisplayReadRecord } from '../process/scriptVariableReads';
-import { processScriptFull, type ProcessScriptCaptureContext } from '../process/scripts';
+import { peekActiveConversationSession, peekDisplayRecordRevision, processScriptFull, type ProcessScriptCaptureContext } from '../process/scripts';
 import { nextDisplayListenerOrder } from '../process/luaDisplayTimeouts';
 import { beginDisplayWork, displayRecoveryTarget } from '../displayRecovery.svelte';
 import { untrack } from 'svelte';
@@ -23,8 +23,9 @@ import { getInlayAssetMetadata } from '../process/files/inlays';
 import { DeferredInlayMarkerRegistry, getInlayRenderSources, renderDeferredInlaySourceMarkup, type InlayRenderSource } from '../process/files/inlayRenderSource';
 import { supportsImageReservation } from '../process/files/imageGeometryRender';
 import { routesDisplayNatively } from './nativeDisplayRouting';
-import { nativeDisplayStyles, renderDisplayNatively, type NativeDisplayHost, type NativeDisplayMode, type NativeDisplayRequest,
-    type NativeDisplayResult, type NativeStyleTable } from './nativeDisplayRender';
+import { nativeDisplayContext, nativeDisplayStyles, renderDisplayNatively, type NativeDisplayHost, type NativeDisplayMode,
+    type NativeDisplayRequest, type NativeDisplayResult, type NativeDisplayRunner, type NativeDisplayStyles, type NativeStyleTable } from './nativeDisplayRender';
+import type { BoundedLiveChatParserProjection } from '../selectedConversationLiveParserProjection';
 import { getModuleAssets, getModuleLorebooks, getModules, type RisuModule } from '../process/modules';
 import hljs from 'highlight.js/lib/core'
 import 'highlight.js/styles/atom-one-dark.min.css'
@@ -499,11 +500,11 @@ const imageCBS = ['img', 'image', 'emotion', 'asset', 'bg', 'raw', 'path']
 const videoExtensions = ['mp4', 'webm', 'avi', 'm4p', 'm4v']
 
 /** The asset index of `char` for one render, built on first use. */
-function assetLookupFor(char:simpleCharacterArgument|character, renderContext:ParseMarkdownRenderContext): () => AssetLookupIndex {
+function assetLookupFor(char:simpleCharacterArgument|character, renderContext:ParseMarkdownRenderContext, fresh = false): () => AssetLookupIndex {
     const characterAssets = char.additionalAssets ?? []
     const emotionAssets = char.emotionImages ?? []
     let canUseSelectedCache = false
-    if (!renderContext.moduleAssets) {
+    if (!fresh && !renderContext.moduleAssets) {
         const selectedIndex = selIdState.selId
         const selectedCharacter = DBState.db.characters?.[selectedIndex]
         const selectedOwnerToken = `${selectedIndex}:${char.chaId}`
@@ -527,11 +528,11 @@ function assetLookupFor(char:simpleCharacterArgument|character, renderContext:Pa
     return getAssetLookup
 }
 
-async function parseAdditionalAssets(data:string, char:simpleCharacterArgument|character, mode:'normal'|'back', arg:{ch:number}, renderContext:ParseMarkdownRenderContext = {}){
+async function parseAdditionalAssets(data:string, char:simpleCharacterArgument|character, mode:'normal'|'back', arg:{ch:number}, renderContext:ParseMarkdownRenderContext = {}, fresh = false){
     const assetWidth = renderContext.assetWidth ?? DBState.db.assetWidth
     const assetWidthString = (assetWidth && assetWidth !== -1 || assetWidth === 0) ? `max-width:${assetWidth}rem;` : ''
 
-    const getAssetLookup = assetLookupFor(char, renderContext)
+    const getAssetLookup = assetLookupFor(char, renderContext, fresh)
 
     let needsSourceAccess = false
     let cx: number|null = null
@@ -729,13 +730,18 @@ export interface ParseMarkdownRenderContext {
     characterImageSource?: string
     userImageSource?: string
     scriptContext?: ProcessScriptCaptureContext
+    parserProjection?: BoundedLiveChatParserProjection
     markdownSettings?: MarkdownRenderSettings
     returnCSSError?: boolean
     projectedChatID?: number
     /** Collects the chat variables this render reads. */
     variableReads?: DisplayReadRecord
     /** A notrim caller sanitizes the native HTML later, after any translation. */
-    onNativeMarkup?: () => void
+    onNativeMarkup?: (styles?: NativeDisplayStyles) => void
+    /** A live pass may change chat state even when a later render step fails. */
+    onLiveScripts?: () => void
+    /** Finish the original Markdown on a translation miss without running scripts or style CBS again. */
+    onUntranslated?: (format: () => Promise<string>, styles?: PreparedDisplayStyles) => void
     /** When the view asked for this render, from `nextDisplayListenerOrder`. */
     displayRequestOrder?: number
 }
@@ -828,10 +834,16 @@ function nativeDisplayRequest(
     chatID:number,
     renderContext:ParseMarkdownRenderContext,
     reads:FirstAssetPassReads,
+    cbsConditions:CbsConditions,
 ): NativeDisplayRequest {
     return {
         text: data,
         mode,
+        context: char && (!renderContext.scriptContext || renderContext.parserProjection)
+            ? untrack(() => nativeDisplayContext(char, chatID, renderContext, cbsConditions, getCurrentCharacter(),
+                () => getEffectivePresetId(), () => peekActiveConversationSession(),
+                (characterId, conversationId) => peekDisplayRecordRevision(characterId, conversationId)))
+            : undefined,
         character: char ? {
             assetWidth: renderContext.assetWidth ?? DBState.db.assetWidth ?? null,
             chatId: chatID,
@@ -865,23 +877,31 @@ function nativeDisplayRequest(
 /** The answers parseAdditionalAssets, parseInlayAssets and the scripts give the TS stages. */
 function nativeDisplayHost(
     char:simpleCharacterArgument|character|undefined,
-    scripts:(text:string) => Promise<string>,
+    scripts:NativeDisplayHost['scripts'],
     registry:DeferredInlayMarkerRegistry,
     renderContext:ParseMarkdownRenderContext,
     reads:FirstAssetPassReads,
 ): NativeDisplayHost {
-    const getAssetLookup = char ? assetLookupFor(char, renderContext) : null
+    if (char && $effect.tracking()) assetLookupFor(char, renderContext)
+    let assets: AssetLookupIndex | undefined
     const maxDifference = tracked(reads.mediaFindings, () => {
         const exactOnly = (renderContext.legacyMediaFindings ?? DBState.db.legacyMediaFindings) === true
         return exactOnly ? -1 : (renderContext.assetMaxDifference ?? DBState.db.assetMaxDifference)
     })
     return {
+        assetMaxDifference: maxDifference,
+        pluginModel: untrack(() => {
+            const db = renderContext.scriptContext?.parserContext.database ?? DBState.db
+            return typeof db.aiModel === 'string' && db.aiModel.startsWith('pluginmodel:::') ? getModelInfo(db.aiModel, db) : undefined
+        }),
         lookup: (tag, name) => {
-            if (!getAssetLookup) return null
+            if (!char) return null
+            // Page lookups can see edits to asset tuples before the selected index refreshes.
+            assets ??= assetLookupFor(char, renderContext, true)()
             name = name.toLocaleLowerCase()
             return tag === 'emotion'
-                ? resolveEmotionAsset(getAssetLookup(), name)
-                : resolveAdditionalAsset(getAssetLookup(), name, maxDifference, getAssetDistance)
+                ? resolveEmotionAsset(assets, name)
+                : resolveAdditionalAsset(assets, name, maxDifference, getAssetDistance)
         },
         url: async (path, image) => {
             const source = image ? await getFileImageSource(path) : null
@@ -935,22 +955,32 @@ async function parseMarkdownForDisplay(
     let firstParsed = ''
     const additionalAssetMode = (mode === 'back') ? 'back' : 'normal'
     let char = (typeof(charArg) === 'string') ? (findCharacterbyId(charArg)) : (charArg)
-    const displayScripts = async (text:string) => (await processScriptFull(char, text, 'editdisplay', chatID, cbsConditions, {
-        captureContext: renderContext.scriptContext,
-        cache: renderContext.scriptContext ? 'bypass' : 'normal',
-        projectedChatID: renderContext.projectedChatID,
-        signal: renderContext.signal,
-        variableReads: renderContext.variableReads,
-        displayRequestOrder: renderContext.displayRequestOrder,
-    })).data
+    // A stale first asset pass can restart here. Keep checking the original row under the lock.
+    let displayTarget: NativeDisplayRunner | undefined
+    const displayScripts: NativeDisplayHost['scripts'] = async (text, nativeDisplay) => {
+        displayTarget ??= nativeDisplay
+        if (!renderContext.scriptContext) renderContext.onLiveScripts?.()
+        return (await processScriptFull(char, text, 'editdisplay', chatID, cbsConditions, {
+            captureContext: renderContext.scriptContext,
+            cache: renderContext.scriptContext || native?.kind === 'declined' ? 'bypass' : 'normal',
+            projectedChatID: renderContext.projectedChatID,
+            signal: renderContext.signal,
+            variableReads: renderContext.variableReads,
+            displayRequestOrder: renderContext.displayRequestOrder,
+            nativeDisplay: displayTarget,
+        })).data
+    }
     const trimDisplay = async (data:string, styleHistory:boolean) => {
-        if (prepareStyleHistory && styleHistory) {
+        if (prepareStyleHistory && styleHistory && native?.kind !== 'done') {
             const context = renderContext.scriptContext!
             const historyAccess = await prepareStyleHistory(data, chatID, false)
             renderContext = { ...renderContext, scriptContext: { ...context,
                 parserContext: { ...context.parserContext, historyAccess } } }
         }
+        const captureStyles: PreparedDisplayStyles | undefined = mode === 'pretranslate' && renderContext.onUntranslated && styleHistory
+            ? new Map() : undefined
         const context: TrimMarkdownRenderContext = {
+            captureStyles,
             hideAllImages: renderContext.hideAllImages,
             returnCSSError: renderContext.returnCSSError,
             parserContext: renderContext.scriptContext?.parserContext,
@@ -959,21 +989,35 @@ async function parseMarkdownForDisplay(
             cbsConditions,
             deferredInlays: renderContext.deferredInlays,
         }
-        if (native?.kind === 'done') return trimNativeMarkdown(data, context, renderContext.variableReads, renderContext.signal)
-        return recordChatVariableReads(renderContext.variableReads, () => trimMarkdown(data, context))
+        const trimmed = native?.kind === 'done'
+            ? await trimNativeMarkdown(data, context, renderContext.variableReads, renderContext.signal, native.styles)
+            : recordChatVariableReads(renderContext.variableReads, () => trimMarkdown(data, context))
+        if (mode === 'pretranslate' && renderContext.onUntranslated) {
+            const settings = renderContext.markdownSettings
+            renderContext.onUntranslated(() => renderHighlightableMarkdown(data, settings), captureStyles)
+        }
+        return trimmed
     }
 
     // A message the app core declines renders here, from the script result once the scripts have run.
     let native: NativeDisplayResult | null = null
     if (routesDisplayNatively(data)) {
         const reads = firstAssetPassReads(data, char, renderContext)
-        native = await renderDisplayNatively(nativeDisplayRequest(data, char, mode, chatID, renderContext, reads),
+        native = await renderDisplayNatively(nativeDisplayRequest(data, char, mode, chatID, renderContext, reads, cbsConditions),
             nativeDisplayHost(char, displayScripts, renderContext.deferredInlays!, renderContext, reads), recordStored)
     }
     if(native?.kind === 'done'){
-        if (native.trim) return trimDisplay(native.html, native.styleHistory)
-        renderContext.onNativeMarkup?.()
-        return native.html
+        let transferred = false
+        try {
+            if (native.trim) return await trimDisplay(native.html, native.styleHistory)
+            if (renderContext.onNativeMarkup) {
+                renderContext.onNativeMarkup(native.styles)
+                transferred = true
+            }
+            return native.html
+        } finally {
+            if (!transferred) native.styles?.cancel()
+        }
     }
     const scripted = native?.scripted
 
@@ -985,7 +1029,7 @@ async function parseMarkdownForDisplay(
         // Started before waiting for the record, so a reactive caller still tracks the assets it reads.
         [data] = await Promise.all([parseAdditionalAssets(data, char, additionalAssetMode, {
             ch: chatID
-        }, renderContext), recordStored])
+        }, renderContext, !!native), recordStored])
         renderContext.signal?.throwIfAborted()
         firstParsed = data
     }
@@ -999,7 +1043,7 @@ async function parseMarkdownForDisplay(
     if(firstParsed !== data && char){
         data = await parseAdditionalAssets(data, char, additionalAssetMode, {
             ch: chatID
-        }, renderContext)
+        }, renderContext, !!native)
         renderContext.signal?.throwIfAborted()
     }
 
@@ -1017,7 +1061,7 @@ async function parseMarkdownForDisplay(
             return data
         }
     }
-    return trimDisplay(data, Boolean(prepareStyleHistory) && /<risu-style\b/i.test(data))
+    return trimDisplay(data, /<risu-style\b/i.test(data))
 }
 
 const trimPurifyConfig = {
@@ -1027,7 +1071,12 @@ const trimPurifyConfig = {
     ADD_ATTR: ["allow", "allowfullscreen", "frameborder", "scrolling", "risu-btn", "risu-ctrl", 'risu-form', 'risu-trigger', 'risu-mark', 'risu-id', 'x-hl-lang', 'x-hl-text'],
 }
 
+type DisplayStyleResult = { css: string } | { fallback: string }
+export type PreparedDisplayStyles = Map<string, DisplayStyleResult[]>
+
 export interface TrimMarkdownRenderContext {
+    captureStyles?: PreparedDisplayStyles
+    preparedStyles?: PreparedDisplayStyles
     deferredInlays?: DeferredInlayMarkerRegistry
     hideAllImages?: boolean
     returnCSSError?: boolean
@@ -1075,14 +1124,31 @@ export function trimMarkdown(
     return applyStyles(root, Array.from(root.querySelectorAll('risu-style')), renderContext)
 }
 
-export async function trimNativeMarkdown(data: string, context: TrimMarkdownRenderContext, reads?: DisplayReadRecord, signal?: AbortSignal) {
+export async function trimNativeMarkdown(data: string, context: TrimMarkdownRenderContext, reads?: DisplayReadRecord,
+    signal?: AbortSignal, styles?: NativeDisplayStyles) {
     signal?.throwIfAborted()
     const root = sanitizeMarkdown(data, context)
     if (typeof root === 'string') return root
     const elements = Array.from(root.querySelectorAll('risu-style'))
     if (!elements.length) return root.innerHTML
-    const table = await nativeDisplayStyles(elements.map(el => el.textContent ?? ''),
-        context.returnCSSError ?? DBState.db.returnCSSError ?? false)
+    const payloads = elements.map(el => el.textContent ?? '')
+    const parser = context.parserContext
+    if (parser?.prepareHistory) {
+        const source = payloads.map(payload => `<risu-style>${payload}</risu-style>`).join('\n')
+        const historyAccess = await parser.prepareHistory(source, context.chatID ?? -1, false)
+        signal?.throwIfAborted()
+        context = { ...context, parserContext: { ...parser, historyAccess } }
+    }
+    const returnCssError = context.returnCSSError ?? DBState.db.returnCSSError ?? false
+    let table: NativeStyleTable | undefined
+    if (styles) {
+        const result = await styles.resolve(payloads, returnCssError, context.parserContext?.historyAccess)
+        table = result.styles
+        if (result.untracked) reads?.markUntracked()
+        for (const key of result.reads) reads?.note(key)
+    } else {
+        table = await nativeDisplayStyles(payloads, returnCssError)
+    }
     signal?.throwIfAborted()
     return recordChatVariableReads(reads, () => applyStyles(root, elements, context, table))
 }
@@ -1129,12 +1195,20 @@ function sanitizeMarkdown(data: string, renderContext: TrimMarkdownRenderContext
 
 // Only actual elements in the sanitized tree can become styles. Attribute text stays inert.
 function applyStyles(root: HTMLElement, elements: Element[], context: TrimMarkdownRenderContext, table?: NativeStyleTable) {
-    for (const el of elements) {
+    const occurrences = context.preparedStyles ? new Map<string, number>() : undefined
+    for (const [index, el] of elements.entries()) {
         const payload = el.textContent ?? ''
-        const entry = table?.get(payload)
-        // The native style table has no row context yet. Run CBS for each occurrence, in DOM order.
+        // Equal payloads can produce different CBS results at different positions.
+        const occurrence = occurrences?.get(payload) ?? 0
+        occurrences?.set(payload, occurrence + 1)
+        const entry = context.preparedStyles?.get(payload)?.[occurrence] ?? table?.[index]
         const decoded = !entry ? decodeStyleContent(payload, context)
             : 'decoded' in entry ? decodeStyleContent(payload, context, entry.decoded) : entry
+        if (context.captureStyles) {
+            const saved = context.captureStyles.get(payload)
+            if (saved) saved.push(decoded)
+            else context.captureStyles.set(payload, [decoded])
+        }
         if ('fallback' in decoded) {
             el.replaceWith(root.ownerDocument.createTextNode(decoded.fallback))
             continue

@@ -13,11 +13,12 @@ fn encoded(hash: &mut Sha256, ch: char, budget: &Budget) -> Result<(), StageErro
     Ok(())
 }
 
-fn text(hash: &mut Sha256, value: &Text, normalize: bool, budget: &Budget) -> Result<(), StageError> {
-    if !normalize {
-        for ch in char::decode_utf16(value.units()) { encoded(hash, ch.unwrap_or(char::REPLACEMENT_CHARACTER), budget)?; }
-        return Ok(());
-    }
+fn text(hash: &mut Sha256, value: &Text, budget: &Budget) -> Result<(), StageError> {
+    for ch in char::decode_utf16(value.units()) { encoded(hash, ch.unwrap_or(char::REPLACEMENT_CHARACTER), budget)?; }
+    Ok(())
+}
+
+fn normalized_content(hash: &mut Sha256, value: &Text, budget: &Budget) -> Result<usize, StageError> {
     // Preflight the trusted iterator's maximum decomposition and stable-sort storage.
     // Replacement characters are inert starters, preserving isolated-surrogate NFC barriers.
     let mut count = 0usize;
@@ -50,24 +51,26 @@ fn text(hash: &mut Sha256, value: &Text, normalize: bool, budget: &Budget) -> Re
         if let Err(error) = budget.work(1) { *failure.borrow_mut() = Some(error); return None; }
         Some(ch.unwrap_or(char::REPLACEMENT_CHARACTER))
     });
+    let mut bytes = 0usize;
     for ch in source.nfc() {
         if let Some(error) = failure.borrow_mut().take() { return Err(error.into()); }
         encoded(hash, ch, budget)?;
+        bytes = bytes.saturating_add(ch.len_utf8());
     }
     if let Some(error) = failure.into_inner() { return Err(error.into()); }
     budget.check()?;
-    Ok(())
+    Ok(bytes)
 }
 
-pub(super) fn key(content: &Text, target: &EmbeddingTarget, budget: &Budget) -> Result<CacheKey, StageError> {
+pub(super) fn key(content: &Text, target: &EmbeddingTarget, budget: &Budget) -> Result<(CacheKey, usize), StageError> {
     budget.work(18)?;
     let mut hash = Sha256::new();
     hash.update(b"hypa-v1-text\0");
-    text(&mut hash, content, true, budget)?;
+    let bytes = normalized_content(&mut hash, content, budget)?;
     hash.update([0]);
-    text(&mut hash, &target.identity_model, false, budget)?;
+    text(&mut hash, &target.identity_model, budget)?;
     hash.update([0]);
-    text(&mut hash, &target.identity_endpoint, false, budget)?;
+    text(&mut hash, &target.identity_endpoint, budget)?;
     hash.update(b"\x001\0");
-    Ok(CacheKey(hash.finalize().into()))
+    Ok((CacheKey(hash.finalize().into()), bytes))
 }

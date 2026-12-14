@@ -3,7 +3,7 @@
 //! input and the token the owner caches in memory is an explicit output.
 
 use crate::common::js::{self, J};
-use crate::common::owner::{error_message, json_parse_error, response_text};
+use crate::common::owner::{error_message, json_response_error, response_text};
 use crate::common::wire;
 use crate::common::BuildError;
 use risunest_ir::provider::{HttpMethod, HttpRequestSpec, ResponseKind};
@@ -166,7 +166,7 @@ pub fn read_token(reply: Result<(u16, &[u8]), &Text>, now_ms: i64, budget: &Budg
     }
     let value = match parsed {
         Ok(value) => value,
-        Err(Error::Syntax { .. }) => return Err(BuildError::Thrown(error_message(&json_parse_error(&text, budget)?, budget)?)),
+        Err(Error::Syntax { byte }) => return Err(BuildError::Thrown(json_response_error(&text, byte, budget)?)),
         Err(other) => return Err(other.into()),
     };
     let token = match &value {

@@ -108,7 +108,8 @@ fn prepare(fixture: &Jv, entry: &Jv, model: &Jv, b: &Budget) -> Result<Prepared,
     let call = ProviderCall { model: descriptor, messages, sampling: Vec::new(), bias: Vec::new(), tools, schema, stream, mode: t(&mode, b) };
     let now_ms = entry.get("clock").map(|clock| clock_ms(&clock.string())).unwrap_or(0);
     Ok(Prepared {
-        call, key: target.key, custom_url: target.custom_url, max_tokens, image_response: entry.get("imageResponse").is_some_and(Jv::flag), now_ms,
+        call, key: target.key, custom_url: target.custom_url, max_tokens,
+        image_response: entry.get("imageResponse").or_else(|| db.get("outputImageModal")).is_some_and(Jv::flag), now_ms,
         settings, sampling: sampling_settings(&db, b), decodings,
         client_email: db.text("vertexClientEmail", b), private_key: db.text("vertexPrivateKey", b), cached_token: db.text("vertexAccessToken", b),
         expires: db.num("vertexAccessTokenExpires"),
@@ -187,7 +188,7 @@ fn assert_request(id: &str, which: &str, spec: &HttpRequestSpec, want: &Jv) {
     assert_eq!(text_of(&spec.body), want.need("body").string(), "{id}: {which} body");
 }
 
-const REQUEST_CASES: usize = 182;
+const REQUEST_CASES: usize = 188;
 const REQUEST_DECLINED: [&str; 6] = [
     "json-schema-enabled-declines", "schema-argument-declines", "token-key-not-base64-declines",
     "token-key-bad-length-declines", "token-key-not-der-declines", "token-reply-number-token-declines",

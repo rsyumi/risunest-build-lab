@@ -188,6 +188,10 @@ function writeRequests() {
     add('non-thinking-model', { model: 'gemini-2.0-flash', messages: chat })
     add('vision-high', { db: { gptVisionQuality: 'high' }, messages: chat })
     add('image-output-model-never-streams', { model: 'gemini-2.5-flash-image', stream: true, messages: chat })
+    for (const model of ['gemini-3-pro-image-preview', 'gemini-2.5-pro-exp', 'gemini-2.5-flash-image-preview', 'gemini-2.0-flash-preview-image-generation', 'gemini-2.0-flash-exp']) {
+        add('image-output-' + model, { model, stream: true, messages: chat })
+    }
+    add('preset-image-response', { db: { outputImageModal: true }, stream: true, messages: chat })
     add('image-output-vertex', { model: 'gemini-2.5-flash-image-vertex', stream: true, messages: chat })
     add('image-response-argument', { imageResponse: true, stream: true, messages: chat })
     add('audio-output-flag', { model: 'xcustom:::one', customModels: [customModel({ flags: [F.hasFirstSystemPrompt, F.hasStreaming, F.hasAudioOutput] })], stream: true, messages: chat })

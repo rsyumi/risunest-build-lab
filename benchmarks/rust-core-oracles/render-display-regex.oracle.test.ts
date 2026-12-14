@@ -52,7 +52,6 @@ type DisplayCase = OracleCase & {
     live?: boolean
     previousTriggerId?: string
     random?: number[]
-    rustDecline?: string
 }
 type Callback = { kind: 'lua' | 'plugin'; index: number; data: string; reply?: string; error?: string }
 const tape = vi.hoisted(() => ({ entry: null as DisplayCase | null, calls: [] as Callback[] }))

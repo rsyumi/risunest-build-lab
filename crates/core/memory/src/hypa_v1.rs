@@ -45,7 +45,7 @@ impl EmbeddingTarget {
             custom_model: self.custom_model.copy(budget)?, identity_model: self.identity_model.copy(budget)?,
             identity_endpoint: self.identity_endpoint.copy(budget)? })
     }
-    pub fn cache_key(&self, document: &Text, budget: &Budget) -> Result<CacheKey, StageError> { key::key(document, self, budget) }
+    pub fn cache_key(&self, document: &Text, budget: &Budget) -> Result<CacheKey, StageError> { Ok(key::key(document, self, budget)?.0) }
     pub fn model(&self) -> &Text { &self.model }
     pub fn custom_endpoint(&self) -> &Text { &self.custom_endpoint }
     pub fn custom_model(&self) -> &Text { &self.custom_model }
@@ -122,6 +122,26 @@ struct Preparation {
     documents: OwnedVec<Text>, keys: OwnedVec<CacheKey>, rows: OwnedVec<Option<CacheRow>>, index: KeyIndex,
     pending: OwnedVec<usize>, vectors: OwnedVec<ProducedVector>, next: usize, stale_checked: bool,
     fresh_width: usize, requested: usize, short_reply: bool,
+    window_end: usize, voyage: Option<(usize, OwnedVec<usize>)>,
+}
+impl Preparation {
+    fn batch_end(&mut self, budget: &Budget) -> Result<usize, StageError> {
+        // embedDocuments starts a fresh set of singleton groups every 50 pending texts.
+        if self.next == self.window_end {
+            self.window_end = self.next.saturating_add(50).min(self.pending.as_slice().len());
+        }
+        let Some((limit, sizes)) = &self.voyage else { return Ok(self.window_end); };
+        let mut end = self.next;
+        let mut bound = 0usize;
+        for &index in &self.pending.as_slice()[self.next..self.window_end] {
+            budget.work(1)?;
+            bound = bound.saturating_add(sizes.as_slice()[index]).saturating_add(64);
+            // Keep a single oversized document intact for the provider's own tokenizer.
+            if end > self.next && bound > *limit { break; }
+            end += 1;
+        }
+        Ok(end)
+    }
 }
 enum State { New, Preparing(Preparation), Ready(OwnedVec<Entry>), Querying(OwnedVec<Entry>), Failed }
 pub struct HypaV1Retrieval<C, E> {
@@ -137,11 +157,17 @@ impl<C: ImmediateCache, E: EmbeddingService> HypaV1Retrieval<C, E> {
     pub fn for_summary_chunks(mut self) -> Self { self.summary_chunks = true; self }
     fn initial(&mut self, documents: Vec<Text>, budget: &Budget) -> Result<Preparation, StageError> {
         let _input = budget.reserve_owned(documents.capacity().checked_mul(size_of::<Text>()).ok_or_else(owned_limit)?)?;
+        let voyage = if self.target.model.equals_ascii(b"voyageContext3") { Some((120_000, OwnedVec::new(budget)?)) }
+            else if self.target.model.equals_ascii(b"voyageContext4") { Some((32_000, OwnedVec::new(budget)?)) }
+            else { None };
         let mut state = Preparation { documents: OwnedVec::new(budget)?, keys: OwnedVec::new(budget)?,
             rows: OwnedVec::new(budget)?, index: KeyIndex::new(), pending: OwnedVec::new(budget)?,
-            vectors: OwnedVec::new(budget)?, next: 0, stale_checked: false, fresh_width: 0, requested: 0, short_reply: false };
+            vectors: OwnedVec::new(budget)?, next: 0, stale_checked: false, fresh_width: 0, requested: 0, short_reply: false,
+            window_end: 0, voyage };
         for document in documents {
-            state.keys.push(self.target.cache_key(&document, budget)?)?;
+            let (key, nfc_bytes) = key::key(&document, &self.target, budget)?;
+            state.keys.push(key)?;
+            if let Some((_, sizes)) = &mut state.voyage { sizes.push(nfc_bytes)?; }
             state.documents.push(document)?;
         }
         for keys in state.keys.as_slice().chunks(self.cache_batch) {
@@ -204,7 +230,7 @@ impl<C: ImmediateCache, E: EmbeddingService> HypaV1Retrieval<C, E> {
         loop {
             budget.check()?;
             if state.next < state.pending.as_slice().len() && !state.short_reply {
-                let end = state.next.saturating_add(50).min(state.pending.as_slice().len());
+                let end = state.batch_end(budget)?;
                 let mut texts = OwnedVec::new(budget)?;
                 for &index in &state.pending.as_slice()[state.next..end] { texts.push(state.documents.as_slice()[index].copy(budget)?)?; }
                 state.requested = end - state.next;
@@ -426,6 +452,53 @@ mod tests {
             else { panic!("expected scored documents"); };
         let top: Vec<_> = scores.iter().take(3).map(|score| score.document.as_ref().unwrap().as_unicode().unwrap()).collect();
         assert_eq!(top, ["Basalt observatory", "Copper lighthouse", "Wooden clocktower"]);
+    }
+
+    #[test]
+    fn voyage_batches_respect_nfc_and_document_windows() {
+        struct Documents<'a> { remaining: &'a [&'a str], batches: Vec<usize> }
+        impl EmbeddingService for Documents<'_> {
+            fn embed(&mut self, request: EmbeddingRequest, budget: &Budget) -> Result<Step<EmbeddingBatch>, StageError> {
+                let EmbeddingInput::Batch(texts) = request.input else { panic!("expected documents"); };
+                let count = texts.as_slice().len();
+                assert!(count > 0);
+                self.batches.push(count);
+                let mut batch = OwnedVec::new(budget)?;
+                for (text, expected) in texts.as_slice().iter().zip(&self.remaining[..count]) {
+                    assert!(text.as_unicode() == Some(*expected), "preserve original text and order");
+                    let mut vector = OwnedVec::new(budget)?;
+                    vector.push(1.0)?;
+                    batch.push(Some(EmbeddingVector::F64(vector)))?;
+                }
+                self.remaining = &self.remaining[count..];
+                Ok(Step::Done(batch))
+            }
+            fn resume(&mut self, _: HostReply, _: &Budget) -> Result<Step<EmbeddingBatch>, StageError> { unreachable!() }
+        }
+
+        let document = "e\u{301}".repeat(1968); // 4,000 bytes including framing after NFC.
+        let shorter = "e\u{301}".repeat(1936);
+        let oversized = "🦀".repeat(8100);
+        let mut input = vec![document.as_str(); 51];
+        // Together the first two cost 4,001, putting the ninth and 31st one byte over.
+        input[0] = "x";
+        input[1] = &shorter;
+        input.extend([oversized.as_str(), document.as_str()]);
+        for (model, expected) in [
+            ("voyageContext3", &[30, 20, 3][..]),
+            ("voyageContext4", &[8, 8, 8, 8, 8, 8, 2, 1, 1, 1][..]),
+            ("ada", &[50, 3][..]),
+        ] {
+            let b = budget(10_000_000, Arc::new(AtomicBool::new(false)));
+            let text = |value: &str| Text::from_str(value, &b).unwrap();
+            let target = EmbeddingTarget::capture(&text("auto"), Some(&text(model)), &text(""), &text(""), &b).unwrap();
+            let service = Documents { remaining: &input, batches: Vec::new() };
+            let mut retrieval = HypaV1Retrieval::new(target, ChunkCache::default(), service, 64).unwrap();
+            let documents = input.iter().copied().map(text).collect();
+            assert!(matches!(retrieval.prepare(documents, &b).unwrap(), Step::Done(RetrievalOutput::Prepared)));
+            assert_eq!(retrieval.embeddings.batches, expected, "document batches for {model}");
+            assert_eq!(retrieval.cache.written.len(), input.len());
+        }
     }
 
     #[test]

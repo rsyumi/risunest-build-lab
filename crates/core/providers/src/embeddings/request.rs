@@ -1,4 +1,4 @@
-use super::{Failure, Input, RemoteTarget, Request};
+use super::{Failure, Input, Purpose, RemoteTarget, Request};
 use risunest_ir::provider::{HttpMethod, HttpRequestSpec, ResponseKind};
 use risunest_ir::{json, Budget, Charge, OwnedVec, Text, Value};
 use std::mem::size_of;
@@ -65,25 +65,53 @@ fn input_value(input: &Input, budget: &Budget) -> Result<Value, Failure> {
         }
     })
 }
+fn singleton_groups(input: &Input, budget: &Budget) -> Result<OwnedVec<Value>, Failure> {
+    let values = match input {
+        Input::Scalar(value) => std::slice::from_ref(value),
+        Input::Batch(values) => values.as_slice(),
+    };
+    let mut groups = OwnedVec::new(budget)?;
+    for value in values {
+        budget.work(1)?;
+        let mut group = OwnedVec::new(budget)?;
+        group.push(Value::Text(value.copy(budget)?))?;
+        groups.push(Value::Array(group))?;
+    }
+    Ok(groups)
+}
 fn bearer(value: Option<&Text>, budget: &Budget) -> Result<Text, Failure> {
     let mut output = Text::from_str("Bearer ", budget)?;
     match value { Some(value) => output.append(value)?, None => output.append(&Text::from_str("undefined", budget)?)? }
     Ok(output)
 }
 
-pub(super) fn build(request: Request, budget: &Budget) -> Result<(HttpRequestSpec, Leases), Failure> {
+pub(super) fn build(request: Request, budget: &Budget) -> Result<(HttpRequestSpec, Leases, Option<usize>), Failure> {
     let mut leases = OwnedVec::new(budget)?;
     let mut body = Value::Object(OwnedVec::new(budget)?);
-    body.define(Text::from_str("input", budget)?, input_value(&request.input, budget)?, budget)?;
+    let mut groups = None;
     let (url_text, authorization) = match &request.target {
+        RemoteTarget::VoyageContext3 | RemoteTarget::VoyageContext4 => {
+            let key = request.config.voyage_key.0.as_ref().filter(|value| value.len_units() > 0)
+                .ok_or(Failure::Invalid("voyage-api-key"))?;
+            let model = if matches!(request.target, RemoteTarget::VoyageContext3) { "voyage-context-3" } else { "voyage-context-4" };
+            let purpose = match request.purpose { Purpose::Document => "document", Purpose::Query => "query" };
+            let inputs = singleton_groups(&request.input, budget)?;
+            groups = Some(inputs.as_slice().len());
+            body.define(Text::from_str("model", budget)?, Value::Text(Text::from_str(model, budget)?), budget)?;
+            body.define(Text::from_str("inputs", budget)?, Value::Array(inputs), budget)?;
+            body.define(Text::from_str("input_type", budget)?, Value::Text(Text::from_str(purpose, budget)?), budget)?;
+            (Text::from_str("https://api.voyageai.com/v1/contextualizedembeddings", budget)?, Some(bearer(Some(key), budget)?))
+        }
         RemoteTarget::Custom { endpoint: custom_url } => {
+            body.define(Text::from_str("input", budget)?, input_value(&request.input, budget)?, budget)?;
             if let Some(model) = request.config.custom_model.as_ref().filter(|value| value.len_units() > 0) {
                 body.define(Text::from_str("model", budget)?, Value::Text(model.copy(budget)?), budget)?;
             }
             (endpoint(custom_url, budget)?, request.config.custom_key.0.as_ref().filter(|value| value.len_units() > 0).map(|value| bearer(Some(value), budget)).transpose()?)
         }
         target => {
-            let model = match target { RemoteTarget::Ada => "text-embedding-ada-002", RemoteTarget::OpenAi3Small => "text-embedding-3-small", RemoteTarget::OpenAi3Large => "text-embedding-3-large", RemoteTarget::Custom { .. } => unreachable!() };
+            body.define(Text::from_str("input", budget)?, input_value(&request.input, budget)?, budget)?;
+            let model = match target { RemoteTarget::Ada => "text-embedding-ada-002", RemoteTarget::OpenAi3Small => "text-embedding-3-small", RemoteTarget::OpenAi3Large => "text-embedding-3-large", _ => unreachable!() };
             body.define(Text::from_str("model", budget)?, Value::Text(Text::from_str(model, budget)?), budget)?;
             let key = request.config.openai_override.0.as_ref().filter(|value| value.len_units() > 0).or(request.config.openai_fallback.0.as_ref());
             (Text::from_str("https://api.openai.com/v1/embeddings", budget)?, Some(bearer(key, budget)?))
@@ -93,10 +121,11 @@ pub(super) fn build(request: Request, budget: &Budget) -> Result<(HttpRequestSpe
     let mut headers = raw_buffer(if authorization.is_some() { 2 } else { 1 }, &mut leases, budget)?;
     headers.push((literal("Content-Type", &mut leases, budget)?, literal("application/json", &mut leases, budget)?));
     if let Some(value) = authorization { headers.push((literal("Authorization", &mut leases, budget)?, usv(&value, &mut leases, budget)?)); }
+    if groups.is_some() { headers.reverse(); }
     let serialized = json::stringify(&body, budget)?.ok_or(Failure::Invalid("embedding-body"))?;
     let body = bytes(serialized.as_unicode().ok_or(Failure::Invalid("embedding-body-unicode"))?.as_bytes(), &mut leases, budget)?;
     budget.check()?;
-    Ok((HttpRequestSpec { method: HttpMethod::Post, url, headers, body, response: ResponseKind::Buffered }, leases))
+    Ok((HttpRequestSpec { method: HttpMethod::Post, url, headers, body, response: ResponseKind::Buffered }, leases, groups))
 }
 
 #[cfg(test)]

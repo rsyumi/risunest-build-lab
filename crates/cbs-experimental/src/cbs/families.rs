@@ -780,13 +780,22 @@ pub(super) fn stored_chat_var<'a>(context: &'a Context, key: Option<&[u16]>) -> 
         return None;
     }
     let name = key.unwrap_or(UNDEFINED);
+    if let Some(observe) = context.host.as_ref().and_then(|host| host.variable_observer.as_ref()) {
+        observe(Some(name));
+    }
     // A stored value whose JS toString() throws reads as empty text.
     if context.unreadable.contains(name) {
         return Some(&[]);
     }
     context.variables.get(name).or_else(|| key.and_then(|k| context.defaults.get(k))).map(Vec::as_slice)
 }
+pub(super) fn observe_global(context: &Context) {
+    if let Some(observe) = context.host.as_ref().and_then(|host| host.variable_observer.as_ref()) {
+        observe(None);
+    }
+}
 pub(super) fn global_var(context: &Context, key: &[u16]) -> Result<Units, String> {
+    observe_global(context);
     snapshot_read(&context.globals, key)
 }
 fn getvar(c: &mut Call) -> Result<Out, String> {

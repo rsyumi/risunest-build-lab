@@ -60,12 +60,12 @@ fn static_catalog_matches_typescript_records_and_sampling_parameters() {
     same_hash(CATALOG, &expected);
     let result = observations(&expected)[0].need("result");
     let entries = result.need("entries").list();
-    assert!(!entries.is_empty());
+    assert_eq!(entries.len(), 49);
     for row in entries {
         let record = row.need("record");
         let id = record.need("id").text(&b);
         let id_label = record.need("id").string();
-        assert!(is_direct_gemini(&id_label), "{id_label} is a direct Gemini text model");
+        assert!(is_direct_gemini(&id_label), "{id_label} is a direct Gemini model");
         let normal: Stored = Default::default();
         let custom = Stored {
             fields: vec![("enableCustomFlags".into(), Value::Bool(true)), ("customFlags".into(), to_value(row.need("flags"), &b))],
@@ -80,10 +80,8 @@ fn static_catalog_matches_typescript_records_and_sampling_parameters() {
         let parameters: Vec<_> = description.parameters.iter().map(|p| p.as_unicode().unwrap()).collect();
         assert_eq!(parameters, row.need("parameters").list().iter().map(Jv::string).collect::<Vec<_>>(), "{id_label}");
     }
-    let refused = result.need("refused").list();
-    assert!(!refused.is_empty());
-    for id in refused.iter().map(Jv::string) {
-        assert!(!is_direct_gemini(&id), "{id} answers with more than text and keeps the static refusal");
+    for id in result.need("refused").list().iter().map(Jv::string) {
+        assert!(!is_direct_gemini(&id), "{id} must keep the static refusal");
     }
 }
 
@@ -206,7 +204,7 @@ fn projected_google_requests_match_oracle() {
     let mut table: Vec<_> = REFUSED.iter().map(|(id, _)| id.to_string()).collect();
     table.sort();
     assert_eq!(refused, table, "every refusal in the table is reached");
-    assert_eq!((built, thrown, declined, missing, invalid_url), (95, 7, 0, 2, 1), "the replayed cases changed");
+    assert_eq!((built, thrown, declined, missing, invalid_url), (103, 7, 0, 2, 1), "the replayed cases changed");
 }
 
 #[test]

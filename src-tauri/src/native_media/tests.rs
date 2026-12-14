@@ -669,6 +669,25 @@ fn configurable_inlay_encoding_preserves_original_and_skipped_webp_bytes() {
 }
 
 #[test]
+fn generated_inlay_uses_send_settings() {
+    let ipc = super::ipc::NativeMediaIpcState::default();
+    let webp = encoded_fixture(ImageFormat::WebP, 20, 10);
+    let defaults = InlayEncodeOptions::for_generation(&json!({}), false);
+    let (stored, _) = super::encode_generated_inlay(&ipc, "generated", webp.clone(), defaults).unwrap();
+    assert_eq!(stored, webp, "default Send should preserve WebP bytes");
+
+    let options = InlayEncodeOptions::for_generation(&json!({
+        "risunestInlayFormat": "png",
+        "risunestInlayMaxDimension": 4.5,
+    }), true);
+    let (png, metadata) = super::encode_generated_inlay(&ipc, "generated", webp, options).unwrap();
+    assert_eq!(metadata.mime, "image/png");
+    assert_eq!((metadata.width, metadata.height), (Some(5), Some(3)));
+    let decoded = image::load_from_memory_with_format(&png, ImageFormat::Png).unwrap();
+    assert_eq!((decoded.width(), decoded.height()), (5, 3));
+}
+
+#[test]
 fn configurable_inlay_encoding_resizes_before_webp_encoding() {
     let source = encoded_fixture(ImageFormat::Png, 20, 10);
     let result = encode_inlay_image(

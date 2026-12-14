@@ -367,7 +367,7 @@ async fn the_failed_follow_up_alert_precedes_output() {
     app.manage(registry.as_ref().clone());
     app.manage(PersistentStoreState::with_test_store(harness.store.open_native_job_store().unwrap()));
     app.manage(commands::OpenAiTestUrl(format!("{}/v1/chat/completions", server.origin)));
-    commands::host_init(super::USER_AGENT).unwrap();
+    commands::host_init("Mozilla/5.0 (Synthetic) RisuNest-command-test").unwrap();
     let target = &harness.intent.target;
     let request = serde_json::from_value(json!({
         "characterId":"character","conversationId":"conversation","effectivePresetId":"preset-a",

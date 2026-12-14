@@ -377,12 +377,29 @@ async function runMediaRead(call: MediaRead, signal: AbortSignal): Promise<strin
     }
 }
 
+async function adoptInlay(ticket: NativeGenerationTicket | undefined, signal: AbortSignal): Promise<string> {
+    if (!ticket) throw new Error('Unexpected native inlay publication')
+    const { getPersistentDataRuntime } = await import('../storage/persistentDataRuntime.svelte')
+    const runtime = getPersistentDataRuntime()
+    const proof = await retryNativeGenerationRead(() => nativeGenerationProof(ticket), signal)
+    signal.throwIfAborted()
+    if (proof.at !== 'issued' || proof.ticket.epoch !== ticket.epoch || proof.ticket.sequence !== ticket.sequence
+        || !runtime.getNativeGenerationGuards().some(entry => entry.ticket.epoch === ticket.epoch
+            && entry.ticket.sequence === ticket.sequence && entry.state === 'holding' && !entry.cancelled)) {
+        throw new Error('Invalid native inlay publication')
+    }
+    // An alias is read directly from the store, but the next plugin write needs its revision.
+    if (runtime.revision < proof.revision) await runtime.adoptNativeGenerationCommit(proof)
+    return '{"ok":true}'
+}
+
 function runPluginCall(call: Exclude<NativeHostCall, ProviderCall>, signal: AbortSignal, options: NativePluginHostOptions): Promise<string> {
     const { preview } = options
     if (call.kind === 'igpPrimary') {
         if (!options.igpPrimary) throw new Error('IGP reply belongs to the initiating Send')
         return options.igpPrimary(call.messageId, call.outputHash, signal).then(() => '{"ok":true}')
     }
+    if (call.kind === 'inlayPublished') return adoptInlay(options.ticket, signal)
     if (isMediaRead(call)) return runMediaRead(call, signal)
     if (call.kind === 'embed') throw new Error('Unexpected embedding on the native plugin host')
     if (call.kind === 'script') return runScripts(call, signal, preview)
@@ -461,6 +478,7 @@ function previewHook(preview: NativePreviewHost, call: NativeHostCall): boolean 
 }
 
 interface NativePluginHostOptions {
+    ticket?: NativeGenerationTicket
     igpPrimary?(messageId: string, outputHash: string, signal: AbortSignal): Promise<void>
     preview?: NativePreviewHost
     /** Settles once the page has adopted the preparation commit. */
@@ -683,7 +701,7 @@ export async function handoffNativePluginHost(ticket: NativeGenerationTicket, si
 
 /** Starts the main-frame exchange for one live generation ticket. */
 export function startNativePluginHost(ticket: NativeGenerationTicket, signal?: AbortSignal, options?: NativePluginHostOptions): NativePluginHost {
-    return startHost(ticket, signal, undefined, options)
+    return startHost(ticket, signal, undefined, { ...options, ticket })
 }
 
 /**

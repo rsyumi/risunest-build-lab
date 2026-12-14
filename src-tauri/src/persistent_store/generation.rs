@@ -1,4 +1,5 @@
 use super::{lww::UnitMutation, ConversationMutation, ConversationWindowQuery, PersistentStore, StoreError, StoreResult, WorkingSetCommit};
+use crate::asset_repository::{job_pins::{CasJobKind, CasJobOwner, CasObjectRole, CasReleaseOutcome, DurableCasJob}, PayloadCas};
 use crate::native_generation::operation::{runtime_session_id, ActiveGeneration, Checkpoint, FollowUp, Owner, Phase, Start, Status, StoredHistory, StoredWindow, Target, Ticket};
 use crate::native_generation::operation::{GenerationLease, ProjectionIdentity, OriginalIdState, OriginalRowWitness,
     NormalizationWitness, NormalizationReceipt, NormalizationEvidence, NormalizationResolution,
@@ -66,6 +67,7 @@ const MAX_REVISION_RETRIES: usize = 8;
 std::thread_local! {
     static FINISH_WAITING_FOR_SEGMENT: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
     pub(crate) static BEFORE_PREPARING_JOURNAL_ADMISSION: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
+    pub(crate) static BEFORE_GENERATION_LEASE: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
     pub(crate) static BEFORE_CHECKPOINT_COMMIT: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
 }
 
@@ -1308,6 +1310,59 @@ fn segment_gate(ticket: &Ticket) -> StoreResult<Arc<Mutex<()>>> {
 
 struct DeviceBarrier { _connection: Connection }
 
+// The blocking encoder prepares the CAS object without a store segment. Keep its pin until
+// activation, including when a stopped owner never enters the publication segment.
+pub(crate) struct PreparedInlay {
+    job: DurableCasJob,
+    outcome: CasReleaseOutcome,
+    alias: super::AssetAlias,
+    created_at: i64,
+}
+
+impl PreparedInlay {
+    pub(crate) fn prepare(root: &std::path::Path, bytes: Vec<u8>, image: crate::native_media::InlayImageMetadata) -> StoreResult<Self> {
+        if image.kind != "inlay" || image.inlay_type != "image" || image.key != image.name || image.size != bytes.len() as u64 {
+            return Err(invalid("inlay-metadata"));
+        }
+        let created_at = i64::try_from(now_millis()?).map_err(|_| invalid("invalid-clock"))?;
+        let cas = PayloadCas::new(root)?;
+        let size = i64::try_from(image.size).map_err(|_| invalid("inlay-size"))?;
+        let job = DurableCasJob::begin(root, &image.key, CasJobKind::DirectAssetOrInlayWrite, CasJobOwner::native_file_job(&image.key), created_at)?;
+        let mut prepared = Self {
+            job, outcome: CasReleaseOutcome::Aborted, created_at,
+            alias: super::AssetAlias {
+                key: image.key, object_hash: None, kind: image.kind, size, mime: image.mime, name: image.name, ext: image.ext,
+                inlay_type: Some(image.inlay_type), width: image.width.map(i64::from), height: image.height.map(i64::from),
+                metadata: json!({}),
+            },
+        };
+        let object = prepared.job.prepare_bytes(&cas, &bytes, CasObjectRole::DirectObject)?;
+        prepared.alias.object_hash = Some(object.content_hash);
+        Ok(prepared)
+    }
+}
+
+impl Drop for PreparedInlay {
+    fn drop(&mut self) {
+        if self.job.release(self.outcome).is_err() {
+            crate::nlog!("warn", "Generated inlay CAS pin cleanup failed");
+        }
+    }
+}
+
+fn require_image_dispatch(record: &Record, owner: &Owner, lifecycle_id: &str, dispatch_id: &str) -> StoreResult<()> {
+    require_owner(record, owner)?;
+    let execution = record.execution.as_ref().ok_or_else(|| invalid("execution-evidence-lost"))?;
+    if execution.lifecycle_id != lifecycle_id { return Err(invalid("stale-lifecycle")); }
+    if execution.dispatch_id.as_deref() != Some(dispatch_id) { return Err(invalid("stale-dispatch")); }
+    if record.phase != Phase::Running || record.attempt.is_some() || record.checkpoint != 0
+        || execution.cancel.is_some() || execution.terminal.is_some() || execution.output_receipt.is_some()
+        || !record.preparation.as_ref().is_some_and(|value| value.ready && !value.streaming) {
+        return Err(invalid("execution-closed"));
+    }
+    Ok(())
+}
+
 fn row_hash(row: &Value) -> StoreResult<String> {
     Ok(risunest_sync_wire::hash(&serde_json::to_vec(row)?))
 }
@@ -1711,12 +1766,25 @@ impl PersistentStore {
         self.generation_history_on_lease(target, |store, lease| store.generation_snapshot_at_lease(target, history, max_messages, max_bytes, lease))
     }
 
-    fn generation_history_on_lease<T>(&mut self, target: &Target, read: impl FnOnce(&Self, &str) -> StoreResult<T>) -> StoreResult<T> {
-        if self.lww_binding_authority()? != target.binding_authority || self.library_identity()? != target.library_identity {
-            return Err(invalid("stale-target"));
+    fn generation_current_lease(&mut self, target: &Target) -> StoreResult<String> {
+        let mut retries = 0;
+        loop {
+            if self.lww_binding_authority()? != target.binding_authority || self.library_identity()? != target.library_identity {
+                return Err(invalid("stale-target"));
+            }
+            let revision = self.revision()?;
+            #[cfg(test)]
+            BEFORE_GENERATION_LEASE.with(|hook| hook.borrow_mut().take()).map(|hook| hook());
+            match self.acquire_revision(revision) {
+                Ok(snapshot) => return Ok(snapshot.lease),
+                Err(StoreError::RevisionConflict { .. }) if retries < MAX_REVISION_RETRIES => retries += 1,
+                Err(error) => return Err(error),
+            }
         }
-        let revision = self.revision()?;
-        let lease = self.acquire_revision(revision)?.lease;
+    }
+
+    fn generation_history_on_lease<T>(&mut self, target: &Target, read: impl FnOnce(&Self, &str) -> StoreResult<T>) -> StoreResult<T> {
+        let lease = self.generation_current_lease(target)?;
         let result = read(self, &lease);
         let released = self.release_revision(&lease);
         match result { Ok(value) => { released?; Ok(value) }, Err(error) => { let _ = released; Err(error) } }
@@ -2091,9 +2159,10 @@ impl PersistentStore {
         })?;
         send_mode::admit(&snapshot, intent.mode, false)?;
         normalized_history_fits(&snapshot.history.messages, MAX_HISTORY_BYTES).map_err(history_read_decline)?;
+        // A preview keeps the request's streaming mode but never displays an intermediate reply.
+        snapshot.defer_streaming_display = Some(true);
         let admission = crate::native_generation::prepare::admit_preview(&snapshot)?;
         snapshot.streaming = Some(admission.streaming);
-        snapshot.defer_streaming_display = Some(admission.streaming && snapshot.streaming_display_deferred());
         Ok(snapshot)
     }
 
@@ -2382,11 +2451,8 @@ impl PersistentStore {
 
     fn generation_preparation_for_record(&mut self, record: &Record) -> StoreResult<(PreparationSnapshot, Fence)> {
         let preparation = record.preparation.as_ref().ok_or_else(|| invalid("preparation-required"))?;
-        if self.lww_binding_authority()? != record.target.binding_authority || self.library_identity()? != record.target.library_identity {
-            return Err(invalid("stale-target"));
-        }
+        let lease = self.generation_current_lease(&record.target)?;
         let intent = OllamaIntent { target: record.target.clone(), effective_preset_id: preparation.preset_id.clone(), mode: preparation.mode, host: preparation.host.clone(), history_window: None };
-        let lease = self.acquire_revision(self.revision()?)?.lease;
         let result = (|| {
             let hypa_v3_window = preparation.hypa_v3_window.as_ref().filter(|_| !preparation.ready);
             if let Some(window) = hypa_v3_window {
@@ -2401,6 +2467,10 @@ impl PersistentStore {
             } else { HistoryRead::recorded(record) };
             let (mut snapshot, fence) = self.generation_preparation_with_fence(&intent, &lease, history,
                 MAX_HISTORY_MESSAGES, MAX_HISTORY_BYTES)?;
+            // A streamed ticket cannot publish images if the preset changed before preparation.
+            if !preparation.ready && preparation.streaming && snapshot.gemini_image_output() {
+                return Err(invalid("stale-target"));
+            }
             // The route was reserved with the checks for this delivery mode. Later setting edits apply to the next send.
             if snapshot.anthropic_batch() != preparation.anthropic_batch {
                 snapshot.root["claudeBatching"] = Value::Bool(preparation.anthropic_batch);
@@ -2456,10 +2526,7 @@ impl PersistentStore {
     fn generation_effect_view(&mut self, target: &Target, preset_id: Option<&str>, hypa_v3_window: Option<&HypaV3WindowRecord>)
         -> StoreResult<(StoredHistory, Value, Fence, Option<String>)>
     {
-        if self.lww_binding_authority()? != target.binding_authority || self.library_identity()? != target.library_identity {
-            return Err(invalid("stale-target"));
-        }
-        let lease = self.acquire_revision(self.revision()?)?.lease;
+        let lease = self.generation_current_lease(target)?;
         let result = self.generation_snapshot_at_lease(target, HistoryRead::Metadata, MAX_HISTORY_MESSAGES, MAX_HISTORY_BYTES, &lease)
             .and_then(|(history, fence)| {
                 if let Some(window) = hypa_v3_window {
@@ -3018,7 +3085,7 @@ impl PersistentStore {
         Ok(Start::Started { owner, history, status: status(ticket, &next) })
     }
 
-    fn generation_barrier(&self, owner: &Owner, attempt: &Attempt) -> StoreResult<DeviceBarrier> {
+    fn generation_device_lock(&self) -> StoreResult<Connection> {
         let path = self.device_store()?.connection().path().filter(|path| !path.is_empty()).ok_or_else(|| invalid("device-path"))?;
         let db = crate::sqlite_open::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX)?;
         db.busy_timeout(Duration::ZERO)?;
@@ -3026,6 +3093,11 @@ impl PersistentStore {
             rusqlite::Error::SqliteFailure(ref code, _) if matches!(code.code, rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked) => StoreError::CommitBusy,
             error => error.into(),
         })?;
+        Ok(db)
+    }
+
+    fn generation_barrier(&self, owner: &Owner, attempt: &Attempt) -> StoreResult<DeviceBarrier> {
+        let db = self.generation_device_lock()?;
         let journal = read_journal(&db)?.ok_or_else(|| invalid("expired-ticket"))?;
         let record = journal.record(&owner.ticket)?;
         require_owner(record, owner)?;
@@ -3035,6 +3107,64 @@ impl PersistentStore {
         let digest: String = db.query_row("SELECT digest FROM lww_intents WHERE request_id=?1", [&attempt.request_id], |row| row.get(0))?;
         if digest != attempt.intent_digest { return Err(invalid("intent-integrity")); }
         Ok(DeviceBarrier { _connection: db })
+    }
+
+    pub(crate) fn generation_inlay_root(&self, owner: &Owner, lifecycle_id: &str, dispatch_id: &str) -> StoreResult<std::path::PathBuf> {
+        let record = self.generation_record(&owner.ticket)?;
+        require_image_dispatch(&record, owner, lifecycle_id, dispatch_id)?;
+        if self.lww_binding_authority()? != record.target.binding_authority || self.library_identity()? != record.target.library_identity {
+            return Err(invalid("stale-target"));
+        }
+        Ok(self.repository_root().to_owned())
+    }
+
+    pub(crate) fn generation_publish_inlay(&mut self, owner: &Owner, lifecycle_id: &str, dispatch_id: &str,
+        cancelled: &AtomicBool, mut prepared: PreparedInlay) -> StoreResult<i64> {
+        let check = || if cancelled.load(Ordering::Acquire) { Err(invalid("execution-closed")) } else { Ok(()) };
+        check()?;
+        let gate = segment_gate(&owner.ticket)?;
+        let _segment = gate.lock().map_err(|_| invalid("segment-poisoned"))?;
+        let record = self.generation_record(&owner.ticket)?;
+        require_image_dispatch(&record, owner, lifecycle_id, dispatch_id)?;
+        let target = &record.target;
+        prepared.alias.metadata = json!({ "createdAt": prepared.created_at, "charId": target.character_id, "chatId": target.conversation_id });
+        let mut retries = 0;
+        loop {
+            check()?;
+            let (snapshot, fence) = self.generation_snapshot(target, false)?;
+            if fence != record.fence || !reroll_matches(&record, &snapshot.conversation) { return Err(invalid("stale-target")); }
+            if self.read_asset_alias("inlay", &prepared.alias.key, None)?.is_some() { return Err(invalid("inlay-exists")); }
+            if !prepared.job.is_sealed() { prepared.job.seal(self, prepared.created_at)?; }
+            let commit = WorkingSetCommit {
+                expected_revision: snapshot.revision, binding_authority: Some(target.binding_authority), ..Default::default()
+            };
+            // The alias has its own library receipt. It must neither consume the reply checkpoint
+            // nor be issued again when only completion of the device intent failed.
+            let mut committed_revision = None;
+            let document = crate::generation_diagnostics::commit_document();
+            let result = self.waiting_for_admission(|store| {
+                store.lww_commit_holding(&commit, std::slice::from_ref(&prepared.alias), &mut committed_revision,
+                    None, Some(&|_| check()), |store| {
+                        let db = store.generation_device_lock()?;
+                        let journal = read_journal(&db)?.ok_or_else(|| invalid("expired-ticket"))?;
+                        if journal.record(&owner.ticket)? != &record || super::lww::authority(&db)? != target.binding_authority {
+                            return Err(invalid("stale-target"));
+                        }
+                        check()?;
+                        Ok(DeviceBarrier { _connection: db })
+                    })
+            });
+            crate::generation_diagnostics::commit_finished(document, commit.expected_revision, &result, committed_revision);
+            if let Some(revision) = committed_revision {
+                prepared.outcome = CasReleaseOutcome::Committed;
+                return Ok(revision);
+            }
+            match result {
+                Err(StoreError::RevisionConflict { .. }) if retries < MAX_REVISION_RETRIES => retries += 1,
+                Err(error) => return Err(error),
+                Ok(_) => return Err(invalid("receipt-missing")),
+            }
+        }
     }
 
     fn generation_resolve_attempt(&mut self, ticket: &Ticket, previous: &Record) -> StoreResult<Record> {
@@ -3250,9 +3380,15 @@ impl PersistentStore {
         self.generation_output_commit_with_variants(owner, checkpoint, effects, info, CheckpointRows::Reply { role: MessageRole::Char, variants: Vec::new() })
     }
 
-    /// The buffered output, with the texts of its response variants when a `multiline` result gave two or more.
+    #[cfg(test)]
     pub(crate) fn generation_output_commit_with_variants(&mut self, owner: &Owner, checkpoint: &Checkpoint, effects: &PreparedVariablePlan,
         info: &OutputInfo, rows: CheckpointRows) -> StoreResult<Status> {
+        self.generation_output_commit_with_inlays(owner, checkpoint, effects, info, rows, &[])
+    }
+
+    /// The buffered output, with the texts of its response variants when a `multiline` result gave two or more.
+    pub(crate) fn generation_output_commit_with_inlays(&mut self, owner: &Owner, checkpoint: &Checkpoint, effects: &PreparedVariablePlan,
+        info: &OutputInfo, rows: CheckpointRows, inlays: &[String]) -> StoreResult<Status> {
         let sequence = if matches!(rows, CheckpointRows::FinalChoices { .. }) { 2 } else { 1 };
         if checkpoint.sequence != sequence { return Err(invalid("checkpoint-sequence")); }
         if let CheckpointRows::Reply { variants, .. } | CheckpointRows::FinalChoices { variants, .. } = &rows {
@@ -3264,7 +3400,7 @@ impl PersistentStore {
         let gate = segment_gate(&owner.ticket)?;
         let _segment = gate.lock().map_err(|_| invalid("segment-poisoned"))?;
         let previous = self.generation_record(&owner.ticket)?;
-        self.generation_write_checkpoint_with_variants(owner, previous, checkpoint, Some(effects), Some(info), false, rows)
+        self.generation_write_checkpoint_with_variants(owner, previous, checkpoint, Some(effects), Some(info), false, rows, inlays)
     }
 
     fn generation_write_checkpoint(&mut self, owner: &Owner, checkpoint: &Checkpoint, effects: Option<&PreparedVariablePlan>, info: Option<&OutputInfo>) -> StoreResult<Status> {
@@ -3276,12 +3412,12 @@ impl PersistentStore {
 
     fn generation_write_checkpoint_held(&mut self, owner: &Owner, previous: Record, checkpoint: &Checkpoint,
         effects: Option<&PreparedVariablePlan>, info: Option<&OutputInfo>, closing: bool) -> StoreResult<Status> {
-        self.generation_write_checkpoint_with_variants(owner, previous, checkpoint, effects, info, closing, CheckpointRows::Reply { role: MessageRole::Char, variants: Vec::new() })
+        self.generation_write_checkpoint_with_variants(owner, previous, checkpoint, effects, info, closing, CheckpointRows::Reply { role: MessageRole::Char, variants: Vec::new() }, &[])
     }
 
     #[allow(clippy::too_many_arguments)]
     fn generation_write_checkpoint_with_variants(&mut self, owner: &Owner, previous: Record, checkpoint: &Checkpoint,
-        effects: Option<&PreparedVariablePlan>, info: Option<&OutputInfo>, closing: bool, output: CheckpointRows) -> StoreResult<Status> {
+        effects: Option<&PreparedVariablePlan>, info: Option<&OutputInfo>, closing: bool, output: CheckpointRows, inlays: &[String]) -> StoreResult<Status> {
         if checkpoint.text.len() > MAX_OUTPUT_BYTES || checkpoint.sequence == 0 { return Err(invalid("checkpoint-limit")); }
         require_owner(&previous, owner)?;
         let mut previous = self.generation_resolve_attempt(&owner.ticket, &previous)?;
@@ -3449,6 +3585,20 @@ impl PersistentStore {
                 }
             } else {
                 rows.push(message);
+            }
+            // A Gallery deletion can land during output hooks. The expected revision fences these
+            // reads, so a deletion racing this commit also gets checked on the next attempt.
+            for key in inlays {
+                if self.read_asset_alias("inlay", key, None)?.is_some_and(|entry| {
+                    entry.value.object_hash.is_some() && entry.value.inlay_type.as_deref() == Some("image")
+                }) { continue; }
+                for name in ["inlayeddata", "inlayed", "inlay"] {
+                    let marker = format!("{{{{{name}::{key}}}}}");
+                    if rows.iter().any(|row| row["data"].as_str().is_some_and(|text| text.contains(&marker)))
+                        || variants.iter().any(|text| text.contains(&marker)) {
+                        return Err(invalid("missing-inlay"));
+                    }
+                }
             }
             // Even a no-op needs a fenced request and its durable receipt for recovery.
             let request_id = uuid::Uuid::new_v4().to_string();

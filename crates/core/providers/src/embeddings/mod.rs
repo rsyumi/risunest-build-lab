@@ -8,7 +8,7 @@ use std::fmt;
 
 /// Custom endpoints are the effective, trimmed instance snapshot, as produced by capture.
 /// The per-call custom model and credentials belong to CapturedConfig.
-pub enum RemoteTarget { Ada, OpenAi3Small, OpenAi3Large, Custom { endpoint: Text } }
+pub enum RemoteTarget { Ada, OpenAi3Small, OpenAi3Large, VoyageContext3, VoyageContext4, Custom { endpoint: Text } }
 impl RemoteTarget {
     /// Capture the instance model and its effective custom URL, independently of per-call settings.
     pub fn capture(model: &Text, configured_model: Option<&Text>, override_url: Option<&Text>, configured_url: Option<&Text>, budget: &Budget) -> Result<Self, Failure> {
@@ -20,6 +20,8 @@ impl RemoteTarget {
         Ok(if model.equals_ascii(b"ada") { Self::Ada }
         else if model.equals_ascii(b"openai3small") { Self::OpenAi3Small }
         else if model.equals_ascii(b"openai3large") { Self::OpenAi3Large }
+        else if model.equals_ascii(b"voyageContext3") { Self::VoyageContext3 }
+        else if model.equals_ascii(b"voyageContext4") { Self::VoyageContext4 }
         else if model.equals_ascii(b"custom") {
             let explicit = override_url.map(|value| value.trim(budget)).transpose()?;
             let endpoint = match explicit {
@@ -32,7 +34,8 @@ impl RemoteTarget {
 }
 impl fmt::Debug for RemoteTarget {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(match self { Self::Ada => "Ada", Self::OpenAi3Small => "OpenAi3Small", Self::OpenAi3Large => "OpenAi3Large", Self::Custom { .. } => "Custom { endpoint: <redacted> }" })
+        f.write_str(match self { Self::Ada => "Ada", Self::OpenAi3Small => "OpenAi3Small", Self::OpenAi3Large => "OpenAi3Large",
+            Self::VoyageContext3 => "VoyageContext3", Self::VoyageContext4 => "VoyageContext4", Self::Custom { .. } => "Custom { endpoint: <redacted> }" })
     }
 }
 
@@ -48,13 +51,17 @@ pub struct CapturedConfig {
     custom_key: Credentials,
     openai_override: Credentials,
     openai_fallback: Credentials,
+    voyage_key: Credentials,
 }
 impl CapturedConfig {
     /// Capture the current request settings. Cache identity does not supply these values.
     pub fn capture(custom_model: Option<&Text>, custom_key: Option<&Text>, openai_override: Option<&Text>, openai_fallback: Option<&Text>, budget: &Budget) -> Result<Self, Failure> {
         Ok(Self { custom_model: custom_model.map(|value| value.trim(budget)).transpose()?,
             custom_key: Credentials::capture(custom_key, budget)?, openai_override: Credentials::capture(openai_override, budget)?,
-            openai_fallback: Credentials::capture(openai_fallback, budget)? })
+            openai_fallback: Credentials::capture(openai_fallback, budget)?, voyage_key: Credentials(None) })
+    }
+    pub fn voyage(key: Option<&Text>, budget: &Budget) -> Result<Self, Failure> {
+        Ok(Self { voyage_key: Credentials::capture(key, budget)?, ..Self::capture(None, None, None, None, budget)? })
     }
 }
 impl fmt::Debug for CapturedConfig { fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { f.write_str("CapturedConfig(<redacted>)") } }
@@ -102,13 +109,13 @@ impl From<Error> for Failure {
     }
 }
 
-enum State { Fresh, Pending(OwnedVec<Charge>), Terminal }
+enum State { Fresh, Pending(OwnedVec<Charge>, Option<usize>), Terminal }
 /// One instance owns one HTTP operation. Route its reply back to this same instance.
 pub struct Service { state: State }
 impl Default for Service { fn default() -> Self { Self::new() } }
 impl fmt::Debug for Service {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Service").field("state", &match self.state { State::Fresh => "fresh", State::Pending(_) => "pending", State::Terminal => "terminal" }).finish()
+        f.debug_struct("Service").field("state", &match self.state { State::Fresh => "fresh", State::Pending(..) => "pending", State::Terminal => "terminal" }).finish()
     }
 }
 impl Service {
@@ -117,18 +124,20 @@ impl Service {
         let previous = std::mem::replace(&mut self.state, State::Terminal);
         if !matches!(previous, State::Fresh) { return Err(Failure::Invalid("embedding-run-state")); }
         budget.check()?;
-        let (http, leases) = request::build(request, budget)?;
+        let (http, leases, groups) = request::build(request, budget)?;
         budget.check()?;
-        self.state = State::Pending(leases);
+        self.state = State::Pending(leases, groups);
         Ok(Step::NeedsHost(risunest_ir::stage::HostRequest::Http(http)))
     }
     pub fn resume(&mut self, reply: HostReply, budget: &Budget) -> Result<Step<Output>, Failure> {
         let previous = std::mem::replace(&mut self.state, State::Terminal);
-        let State::Pending(_leases) = previous else { return Err(Failure::Invalid("embedding-resume-state")); };
+        let State::Pending(_leases, groups) = previous else { return Err(Failure::Invalid("embedding-resume-state")); };
         budget.check()?;
         let output = match reply {
-            HostReply::Http { status, body } => response::decode(status, body, budget)?,
-            HostReply::Failed { message } => return Err(Failure::Transport { diagnostic: message }),
+            HostReply::Http { status, body } => response::decode(status, body, groups, budget)?,
+            HostReply::Failed { message } => return Err(Failure::Transport {
+                diagnostic: if groups.is_some() { Text::from_str("voyage-transport", budget)? } else { message },
+            }),
             HostReply::Cancelled => return Err(Failure::Cancelled),
             HostReply::Unsupported(_) => return Err(Failure::Unsupported("embedding-http-host")),
             _ => return Err(Failure::Invalid("embedding-http-reply")),

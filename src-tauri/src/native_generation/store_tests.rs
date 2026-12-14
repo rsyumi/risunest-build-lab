@@ -3244,6 +3244,105 @@ fn failure() -> TerminalDecision {
     TerminalDecision::Failed { failure: FailureDescriptor { category: "http".into(), detail: None, stage: Some("response".into()), http_status: Some(503) } }
 }
 
+fn prepared_inlay(root: &Path, key: &str) -> PreparedInlay {
+    use crate::native_media::{encode_generated_inlay, InlayEncodeOptions};
+    let mut png = std::io::Cursor::new(Vec::new());
+    image::DynamicImage::new_rgba8(2, 1).write_to(&mut png, image::ImageFormat::Png).unwrap();
+    let (bytes, metadata) = encode_generated_inlay(&Default::default(), key, png.into_inner(),
+        InlayEncodeOptions::for_generation(&json!({}), false)).unwrap();
+    PreparedInlay::prepare(root, bytes, metadata).unwrap()
+}
+
+#[test]
+fn generated_inlay_publication_checks_dispatch_cancellation_and_target() {
+    for race in ["dispatch", "stop", "during-admission", "edit", "binding"] {
+        let (_directory, mut store, intents) = owned_fixture_with(1, &json!({"root":{"useStreaming":false}}));
+        let (owner, lifecycle) = issued(&mut store, &intents[0]);
+        let dispatch = execution(&store, &owner.ticket).dispatch_id.unwrap();
+        let root = store.generation_inlay_root(&owner, &lifecycle, &dispatch).unwrap();
+        let key = uuid::Uuid::new_v4().to_string();
+        let prepared = prepared_inlay(&root, &key);
+        let cancelled = Arc::new(AtomicBool::new(false));
+        match race {
+            "dispatch" => assert!(matches!(store.generation_claim_retry(&owner, &lifecycle, &dispatch).unwrap(), DispatchClaim::Issued { .. })),
+            "stop" => { store.generation_cancel(&owner.ticket).unwrap(); }
+            "during-admission" => {
+                let flag = cancelled.clone();
+                lww::AFTER_INTENT_RESERVED.with(|hook| *hook.borrow_mut() = Some(Box::new(move || flag.store(true, Ordering::Release))));
+            }
+            "edit" => {
+                let mut message = effects_conversation(&store)["message"][0].clone();
+                message["data"] = json!("Edited before the image arrived.");
+                edit_effect_history(&mut store, 0, 1, vec![message]);
+            }
+            "binding" => switch_binding(&mut store),
+            _ => unreachable!(),
+        }
+        let revision = store.revision().unwrap();
+        let result = store.generation_publish_inlay(&owner, &lifecycle, &dispatch, &cancelled, prepared);
+        assert!(result.is_err(), "an obsolete dispatch must not publish a generated image ({race})");
+        if race == "during-admission" { assert!(cancelled.load(Ordering::Acquire)); }
+        assert_eq!((store.revision().unwrap(), pending_intents(&store)), (revision, 0), "{race}");
+        assert!(store.read_asset_alias("inlay", &key, None).unwrap().is_none(), "{race}");
+        assert!(!DurableCasJob::journal_exists(&root, &key), "{race}");
+    }
+}
+
+#[test]
+fn generated_inlay_settles_once_and_fences_a_deleted_marker() {
+    let (_directory, mut store, intents) = owned_fixture_with(2, &json!({"root":{"useStreaming":false}}));
+    let (owner, lifecycle) = issued(&mut store, &intents[1]);
+    let dispatch = execution(&store, &owner.ticket).dispatch_id.unwrap();
+    let root = store.generation_inlay_root(&owner, &lifecycle, &dispatch).unwrap();
+    let revision = store.revision().unwrap();
+    let first = uuid::Uuid::new_v4().to_string();
+    let second = uuid::Uuid::new_v4().to_string();
+    let publish = |store: &mut PersistentStore, key: &str| store.generation_publish_inlay(
+        &owner, &lifecycle, &dispatch, &AtomicBool::new(false), prepared_inlay(&root, key)).unwrap();
+    let mut other = store.open_native_job_store().unwrap();
+    BEFORE_GENERATION_LEASE.with(|hook| *hook.borrow_mut() = Some(Box::new(move || {
+        let mut message = effects_conversation(&other)["message"][0].clone();
+        message["data"] = json!("Other chat edit.");
+        edit_effect_history(&mut other, 0, 1, vec![message]);
+        conflict_held_commits(other, 1);
+    })));
+    assert_eq!(publish(&mut store, &first), revision + 3);
+    assert_eq!(effects_conversation(&store)["message"][0]["data"], "Other chat edit.");
+
+    // The alias landed, but the device store failed to remove its intent.
+    store.device_store().unwrap().connection().execute_batch(
+        "CREATE TRIGGER synthetic_failed_completion BEFORE DELETE ON lww_intents BEGIN SELECT RAISE(ABORT,'synthetic device store failure'); END;").unwrap();
+    assert_eq!(publish(&mut store, &second), revision + 4);
+    assert_eq!(pending_intents(&store), 1);
+    store.device_store().unwrap().connection().execute_batch("DROP TRIGGER synthetic_failed_completion").unwrap();
+    store.lww_recover_intents().unwrap();
+    assert_eq!(store.revision().unwrap(), revision + 4);
+    assert_eq!(store.generation_status(&owner.ticket).unwrap().checkpoint.0, 0);
+    for key in [&first, &second] {
+        assert!(store.read_asset_alias("inlay", key, None).unwrap().is_some());
+        assert!(!DurableCasJob::journal_exists(&root, key));
+    }
+
+    let mut gallery = store.open_native_job_store().unwrap();
+    let deleted = second.clone();
+    lww::BEFORE_COMMIT_ADMISSION.with(|hook| *hook.borrow_mut() = Some(Box::new(move |_| {
+        gallery.delete_asset_alias("inlay", &deleted, gallery.revision().unwrap()).unwrap();
+    })));
+    let info = OutputInfo { model: "Synthetic model".into(), input_tokens: 3.into(), output_tokens: 2.into(),
+        max_context: 200.into(), stage3: 17, stage4_started: None, prompt_info: None, tool_calls: Vec::new() };
+    for marker in ["inlayeddata", "inlayed", "inlay"] {
+        let output = checkpoint(1, &format!("{{{{{marker}::{second}}}}}"));
+        let result = store.generation_output_commit_with_inlays(&owner, &output, &PreparedVariablePlan::default(), &info,
+            CheckpointRows::Reply { role: MessageRole::Char, variants: Vec::new() }, &[first.clone(), second.clone()]);
+        assert!(matches!(result, Err(ref error) if *error == invalid("missing-inlay")),
+            "a deleted generated image cannot leave a {marker} marker in the reply: {result:?}");
+    }
+    assert_eq!(store.revision().unwrap(), revision + 5);
+    assert!(store.read_asset_alias("inlay", &first, None).unwrap().is_some());
+    assert!(store.read_asset_alias("inlay", &second, None).unwrap().is_none());
+    assert_eq!(store.generation_status(&owner.ticket).unwrap().checkpoint.0, 0);
+}
+
 #[test]
 fn dispatch_claim_is_one_compare_and_replace_per_lifecycle() {
     let (_directory, mut store, intents) = owned_fixture(1);

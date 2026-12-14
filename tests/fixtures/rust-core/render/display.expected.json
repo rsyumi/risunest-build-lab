@@ -3,10 +3,10 @@
   "generator": "benchmarks/rust-core-oracles/render-display.oracle.test.ts",
   "fixtureSha256": "d366d9cf4c1641c63bd4ade682d0afdaa13af73e899e35513651057408657e27",
   "tsSourceSha256": {
-    "src/ts/parser/parser.svelte.ts": "c82e7761818c77a8c1301123d8c2aae979845240c2e1e4d26155dd81a67de6fe",
+    "src/ts/parser/parser.svelte.ts": "d9b302ecc8a15525bc13a8a59443c3029c1d63673ad620b8ef3d4aff5f5815b7",
     "src/ts/parser/streamingThoughtPreview.ts": "235725b4bb0d1b6d8cb4db4e9cbcc28e53b84fb07815a47a640d7114de27d768",
     "src/ts/process/caseUnicode.ts": "510e4e2c3ec8603240cd3ae33569d572a276e840afbf67ccb48bec574e3b2ca7",
-    "src/ts/process/files/inlayRenderSource.ts": "e2c773a335f777e77eceaf9f1ae88caed7ad67f79ad4d2f751ed549ee6b91e56",
+    "src/ts/process/files/inlayRenderSource.ts": "698af8a928379230b46ad4a0aa1bffe97c15fead22f3679cc9044bf8b153d847",
     "src/ts/process/files/imageGeometryRender.ts": "026f6736f0599b1d095c60573c4c8c03d5f0fd4b75a8e0b65061e68f3b87f2b1"
   },
   "node": "v24.12.0",

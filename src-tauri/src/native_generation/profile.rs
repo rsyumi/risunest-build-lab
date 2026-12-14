@@ -375,7 +375,7 @@ fn text_config(profile: Profile, source: &dyn Source, snapshot: &PreparationSnap
                 TextModel::Kobold => Family::Kobold(kobold::project_in_mode(source, &Text::from_str(options.mode, budget)?, budget)?),
                 TextModel::Ooba | TextModel::Mancer => Family::Ooba(ooba::project(source, budget)?),
             };
-            let mut template = ChatTemplate::capture(source, budget)?;
+            let mut template = ChatTemplate::capture(source, snapshot.host.as_ref(), budget)?;
             if let Some(names) = names {
                 let character = (!snapshot.history.character["name"].is_null()).then_some(names.character_name);
                 template.set_names(character, names.user_name);
@@ -514,18 +514,29 @@ fn the_anthropic_catalog_capture_selects_direct_messages_and_bedrock_claude_mode
 
 #[cfg(test)]
 #[test]
-fn the_google_catalog_capture_selects_text_models_and_the_custom_gemini_format() {
+fn the_google_catalog_capture_selects_stock_models_and_the_custom_gemini_format() {
     let catalog: Value = serde_json::from_str(include_str!("../../../tests/fixtures/rust-core/providers/google/catalog.expected.json")).unwrap();
     let budget = Budget::new(PREPARATION_LIMITS, Arc::default()).unwrap();
     let result = &catalog["cases"][0]["result"];
-    for entry in result["entries"].as_array().unwrap() {
+    let entries = result["entries"].as_array().unwrap();
+    assert_eq!(entries.len(), 49);
+    let mut vertex_count = 0;
+    for entry in entries {
         let base = entry["record"]["id"].as_str().unwrap();
-        for id in [base.to_owned(), format!("{base}-vertex")] {
+        let image = entry["record"]["flags"].as_array().unwrap().contains(&serde_json::json!(1)); // LLMFlags.hasImageOutput
+        for (id, vertex) in [(base.to_owned(), false), (format!("{base}-vertex"), true)] {
             let preset = serde_json::json!({"aiModel":id});
-            assert!(matches!(Profile::select(&preset, &Value::Null), Ok(Profile::Gemini)), "{id}");
+            let selected = Profile::select(&preset, &Value::Null);
+            if vertex && image {
+                assert!(matches!(selected, Err(error) if error == unsupported("model")), "{id}");
+                continue;
+            }
+            assert!(matches!(selected, Ok(Profile::Gemini)), "{id}");
             assert_eq!(route_tokenizer(&preset["aiModel"], &Value::Null, &budget).unwrap(), TokenizerId::Gemma, "{id}");
+            if vertex { vertex_count += 1; }
         }
     }
+    assert_eq!(vertex_count, 43);
     for base in result["refused"].as_array().unwrap().iter().map(|id| id.as_str().unwrap()) {
         for id in [base.to_owned(), format!("{base}-vertex")] {
             assert!(matches!(Profile::select(&serde_json::json!({"aiModel":id}), &Value::Null), Err(error) if error == unsupported("model")), "{id}");

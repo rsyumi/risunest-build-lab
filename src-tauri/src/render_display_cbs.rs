@@ -18,8 +18,8 @@ use risunest_ir::{json::parse_json, Budget, Text, Value};
 use risunest_prompt::machine::PromptInput;
 use risunest_records::modules::{module_lorebooks, ModuleSources, SelectedModules};
 use risunest_records::root::{copy, Root};
-use risunest_records::{conversation::Conversation, preset::Preset, settings::Settings};
-use risunest_render::{scope_style, StyleEntry};
+use risunest_records::{preset::Preset, settings::Settings};
+use risunest_render::{decode_style_hex, has_cbs_syntax, scope_style, StyleOutcome};
 use serde::Deserialize;
 use std::borrow::Cow;
 use std::collections::HashMap;
@@ -42,6 +42,17 @@ pub(crate) struct DisplayHost {
     pub(crate) current_time: f64,
     /// The offsets `Date`'s local getters add around `current_time`.
     pub(crate) time_zone: DisplayZone,
+    message_time: Option<DisplayMessageTime>,
+    /// The selected plugin provider is registered in the page, outside stored settings.
+    plugin_model: Option<serde_json::Value>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DisplayMessageTime {
+    timestamp: f64,
+    date: String,
+    time: String,
 }
 
 /// Each `[start, offset]` holds from its start until the next one, in milliseconds, up to `end`.
@@ -64,6 +75,45 @@ pub(crate) struct DisplayTarget<'a> {
 pub(crate) struct DisplayRecords {
     pub(crate) input: PromptInput,
     pub(crate) messages: Vec<Value>,
+    pub(crate) prepared: Option<DisplayPrepared>,
+}
+
+/// Sparse rows correspond to the projection's absolute indices, in ascending order.
+#[derive(Clone)]
+pub(crate) struct DisplayPrepared {
+    pub(crate) indices: Vec<usize>,
+    pub(crate) total: usize,
+    pub(crate) searches: Vec<DisplaySearch>,
+}
+
+#[derive(Clone)]
+pub(crate) struct DisplaySearch {
+    pub(crate) role: String,
+    pub(crate) before: i64,
+    pub(crate) count: i64,
+}
+
+impl DisplayPrepared {
+    pub(crate) fn history(&self, messages: &[Value], budget: &Budget) -> Result<HistoryAccess, StageError> {
+        use risunest_cbs_experimental::cbs::processor::HistorySearch;
+        if messages.len() == self.total { return complete_history(messages, budget); }
+        let rows = self.indices.iter().zip(messages).map(|(&index, message)| Ok((index, copy(message, budget)?)))
+            .collect::<Result<Vec<_>, StageError>>()?;
+        let mut searches = Vec::new();
+        // prepareCbsHistory includes every match of a requested role search among the prepared rows.
+        for search in &self.searches {
+            let mut found = Vec::new();
+            for (&index, message) in self.indices.iter().zip(messages).rev() {
+                if index as i64 >= search.before { continue; }
+                if risunest_records::root::is_text(message.get(b"role", budget)?, &search.role) {
+                    found.push(copy(message, budget)?);
+                    if found.len() as i64 == search.count { break; }
+                }
+            }
+            searches.push(HistorySearch { role: units(&search.role), before: search.before, count: search.count, rows: found });
+        }
+        Ok(HistoryAccess { length: self.total, rows, complete: None, searches })
+    }
 }
 
 #[derive(Debug)]
@@ -84,31 +134,65 @@ impl From<risunest_ir::Error> for DisplayReadError {
 }
 
 // `JSON.parse` of a stored record, in JS property order.
-fn record(value: &serde_json::Value, budget: &Budget) -> Result<Value, DisplayReadError> {
+pub(crate) fn record(value: &serde_json::Value, budget: &Budget) -> Result<Value, DisplayReadError> {
     let text = serde_json::to_string(value).map_err(|_| StageError::Invalid(Cow::Borrowed("record")))?;
     Ok(parse_json(&text, budget)?)
 }
 
 /// The stored records of `target` at `lease`.
+#[cfg(test)]
 pub(crate) fn read_display_records(store: &PersistentStore, target: &DisplayTarget<'_>, lease: Option<&str>, budget: &Budget)
     -> Result<DisplayRecords, DisplayReadError> {
+    read_display_window(store, target, lease, None, None, budget)
+}
+
+pub(crate) fn read_display_window(store: &PersistentStore, target: &DisplayTarget<'_>, lease: Option<&str>,
+    expected_total: Option<usize>, prepared: Option<Vec<usize>>, budget: &Budget) -> Result<DisplayRecords, DisplayReadError> {
     let root = record(&store.read_root(lease)?.value, budget)?;
     let preset = match target.preset_id {
         Some(id) => Some(record(&store.read_preset(id, lease)?.ok_or(DisplayReadError::Missing("preset"))?.value, budget)?),
         None => None,
     };
     let character = record(&store.read_character(target.character_id, lease)?.ok_or(DisplayReadError::Missing("character"))?.value, budget)?;
-    let mut conversation = store.read_conversation(target.character_id, target.conversation_id, lease)?
+    let detail = store.read_conversation_metadata(target.character_id, target.conversation_id, lease)?
         .ok_or(DisplayReadError::Missing("conversation"))?.value;
-    let stored = conversation.as_object_mut().and_then(|fields| fields.remove("message"));
-    let messages = match stored {
-        Some(serde_json::Value::Array(rows)) => rows.iter().map(|row| record(row, budget)).collect::<Result<_, _>>()?,
-        _ => Vec::new(),
-    };
-    let conversation = record(&conversation, budget)?;
+    let total = usize::try_from(detail.total_messages).map_err(|_| DisplayReadError::Missing("length"))?;
+    if expected_total.is_some_and(|expected| expected != total) { return Err(DisplayReadError::Missing("length")); }
+    let conversation = record(&detail.conversation, budget)?;
     let input = PromptInput { root, preset, character, conversation, history_start: None, history_ended_at_all_before: false,
         continue_instruction: false };
-    Ok(DisplayRecords { input, messages })
+    let messages = read_display_messages(store, target, lease, total, prepared.as_deref(), budget)?;
+    Ok(DisplayRecords { input, messages, prepared: prepared.map(|indices| DisplayPrepared { indices, total, searches: Vec::new() }) })
+}
+
+pub(crate) fn read_display_messages(store: &PersistentStore, target: &DisplayTarget<'_>, lease: Option<&str>,
+    total: usize, prepared: Option<&[usize]>, budget: &Budget) -> Result<Vec<Value>, DisplayReadError> {
+    use crate::persistent_store::{ConversationWindowQuery, CONVERSATION_RANGE_MAX_LIMIT};
+
+    let mut messages = Vec::new();
+    let count = prepared.map_or(total, <[usize]>::len);
+    while messages.len() < count {
+        budget.check()?;
+        let offset = messages.len();
+        let limit = (count - offset).min(CONVERSATION_RANGE_MAX_LIMIT as usize);
+        let (start, len) = if let Some(indices) = prepared {
+            let start = indices[offset];
+            if start >= total { return Err(DisplayReadError::Missing("index")); }
+            let len = (1..limit).find(|i| indices[offset + i] != start + i).unwrap_or(limit);
+            (start, len)
+        } else { (offset, limit) };
+        let query = ConversationWindowQuery {
+            character_id: target.character_id.to_owned(), conversation_id: target.conversation_id.to_owned(),
+            start_index: Some(start as i64), limit: Some(len as i64), anchor_message_id: None, anchor_occurrence: None,
+            before: None, after: None, skip_parser_work: None,
+        };
+        let window = store.read_stored_conversation_window(&query, lease)?.ok_or(DisplayReadError::Missing("conversation"))?.value;
+        if window.start_index != start as i64 || window.messages.len() != len || window.total_messages != total as i64 {
+            return Err(DisplayReadError::Missing("window"));
+        }
+        for row in window.messages { messages.push(parse_json(row.get(), budget)?); }
+    }
+    Ok(messages)
 }
 
 /// A history access over every stored message, a superset of the rows `prepareCbsHistory` prepares.
@@ -128,30 +212,56 @@ pub(crate) struct DisplayRow<'a> {
     pub(crate) first_message: bool,
 }
 
-/// The live database supplies custom flags to getModelInfo. A captured database has no flag overrides.
-fn model_info(model: Option<&Value>, live: Option<&risunest_records::settings::EffectiveSettings>, budget: &Budget)
+/// The live database supplies custom flags and models to getModelInfo. A bounded capture omits both.
+fn model_info(model: Option<&Value>, live: Option<&Settings<'_>>, plugin: Option<&serde_json::Value>, budget: &Budget)
     -> Result<Option<Value>, StageError> {
-    struct Flags<'a>(Option<&'a risunest_records::settings::EffectiveSettings>);
+    struct Flags<'a> {
+        settings: Option<&'a risunest_records::settings::EffectiveSettings>,
+        custom_models: Option<&'a Value>,
+    }
     impl risunest_providers::catalog::Source for Flags<'_> {
         fn get(&self, name: &str) -> Option<&Value> {
             match name {
-                "enableCustomFlags" | "customFlags" => self.0?.get(name),
+                "enableCustomFlags" | "customFlags" => self.settings?.get(name),
+                "customModels" => self.custom_models,
                 _ => None,
             }
         }
         fn default(&self, _: &str) -> Option<&Value> { None }
     }
     use risunest_providers::openai_compatible::BuildError;
-    Ok(match model {
-        Some(Value::Text(id)) if id.equals_ascii(b"ollama-hosted") => Some(parse_json(OLLAMA_HOSTED, budget)?),
-        Some(Value::Text(id)) if id.equals_ascii(b"ollama-cloud") => Some(parse_json(OLLAMA_CLOUD, budget)?),
-        Some(Value::Text(id)) => match risunest_providers::catalog::model_record(id, &Flags(live), budget) {
-            Ok(record) => Some(record),
-            Err(BuildError::Budget(error)) => return Err(error.into()),
-            Err(_) => None,
-        },
-        _ => None,
-    })
+    let id = match model {
+        Some(Value::Text(id)) if id.equals_ascii(b"ollama-hosted") => return Ok(Some(parse_json(OLLAMA_HOSTED, budget)?)),
+        Some(Value::Text(id)) if id.equals_ascii(b"ollama-cloud") => return Ok(Some(parse_json(OLLAMA_CLOUD, budget)?)),
+        Some(Value::Text(id)) if id.len_units() != 0 => id,
+        _ => return Ok(Some(parse_json(r#"{"id":"","name":"Unknown","provider":4,"format":0,"tokenizer":0}"#, budget)?)),
+    };
+    if let Some(plugin) = plugin.filter(|info| info["id"].as_str().is_some_and(|key|
+        key.starts_with("pluginmodel:::") && id.units().eq(key.encode_utf16()))) {
+        let json = serde_json::to_string(plugin).map_err(|_| StageError::Invalid("model-info".into()))?;
+        return Ok(Some(parse_json(&json, budget)?));
+    }
+    let source = Flags {
+        settings: live.map(Settings::effective),
+        custom_models: live.map(|settings| settings.get("customModels", budget)).transpose()?.flatten(),
+    };
+    match risunest_providers::catalog::model_record(id, &source, budget) {
+        Ok(record) => return Ok(Some(record)),
+        Err(BuildError::Budget(error)) => return Err(error.into()),
+        Err(_) => {}
+    }
+    // getModelInfo uses the bare name for WebLLM and the id itself for an unregistered model.
+    let mut info = if id.units().take(5).eq("hf:::".encode_utf16()) {
+        let mut info = parse_json(r#"{"provider":9,"format":10,"tokenizer":12}"#, budget)?;
+        let name = id.slice(5, id.len_units(), budget)?;
+        info.define(Text::from_str("name", budget)?, Value::Text(name.copy(budget)?), budget)?;
+        info.define(Text::from_str("internalID", budget)?, Value::Text(name), budget)?;
+        info
+    } else {
+        parse_json(r#"{"provider":4,"format":0,"tokenizer":0}"#, budget)?
+    };
+    info.define(Text::from_str("id", budget)?, Value::Text(id.copy(budget)?), budget)?;
+    Ok(Some(info))
 }
 
 // `parseKeyValue(text)`: each line's text before the first '=' and up to the next one, kept when both are non-empty.
@@ -191,8 +301,6 @@ fn capture_variables(template: Option<&Value>, defaults: Option<&Value>, scripts
 pub(crate) struct DisplayCbs<R> {
     processor: Processor<R>,
     captured_time: Option<f64>,
-    /// `returnCSSError`, which decides a style's fallback text.
-    return_css_error: bool,
 }
 
 impl<R: Rng + Send> DisplayCbs<R> {
@@ -209,7 +317,7 @@ impl<R: Rng + Send> DisplayCbs<R> {
     fn build(input: &PromptInput, host: &DisplayHost, rng: R, capture: bool, previous_id: Option<&Text>, budget: &Budget)
         -> Result<Self, StageError> {
         let cbs_records::Records { user, mut database } =
-            cbs_records::read(input, budget, |settings, model| model_info(model, (!capture).then_some(settings.effective()), budget))?;
+            cbs_records::read(input, budget, |settings, model| model_info(model, (!capture).then_some(settings), host.plugin_model.as_ref(), budget))?;
         let settings = Settings::derive(Root::new(&input.root)?, input.preset.as_ref().map(Preset::new).transpose()?, budget)?;
         let sources = ModuleSources::for_conversation(&input.root, &input.character, &input.conversation, budget)?;
         let selected = SelectedModules::capture(&sources, settings.get("moduleIntergration", budget)?, budget)?;
@@ -244,24 +352,23 @@ impl<R: Rng + Send> DisplayCbs<R> {
             card.prebuilt_asset_exclude.get_or_insert_with(Vec::new);
             card.chat.variables = capture_variables(settings.get("templateDefaultVariables", budget)?, character.get(b"defaultVariables", budget)?,
                 conversation.get(b"scriptstate", budget)?, budget)?;
-            card.chat.first_message_index = Conversation::new(conversation)?.greeting_index(budget)?.unwrap_or(-1.0);
             card.chat.author_note_binding = None;
             card.chat.messages = Vec::new();
             card.chat.window_start = None;
         }
         let snapshot = Snapshot { user, source: Source::Database(Box::new(database)), ..Snapshot::default() };
-        Ok(Self {
-            processor: Processor::with_clock(snapshot, rng, Arc::new(Fixed(host.current_time))),
-            captured_time: capture.then_some(host.current_time),
-            return_css_error: settings.truthy("returnCSSError", budget)?,
-        })
+        let mut processor = Processor::with_clock(snapshot, rng, Arc::new(Fixed(host.current_time)));
+        if let Some(locale) = &host.message_time {
+            budget.work(locale.date.len().saturating_add(locale.time.len()))?;
+            processor.set_message_locale(locale.timestamp, units(&locale.date), units(&locale.time));
+        }
+        Ok(Self { processor, captured_time: capture.then_some(host.current_time) })
     }
 
     pub(crate) fn rng(&self) -> &R { self.processor.rng() }
 
-    /// The style table of a render's `<risu-style>` payloads under this context's `returnCSSError`.
-    pub(crate) fn style_table(&self, payloads: &[Text], budget: &Budget) -> Result<Vec<StyleEntry>, StageError> {
-        Ok(risunest_render::style_table(payloads, self.return_css_error, budget)?)
+    pub(crate) fn observe_variables(&mut self, observe: impl Fn(Option<&[u16]>) + Send + Sync + 'static) {
+        self.processor.observe_variables(observe);
     }
 
     // One `risuChatParser` call with the row's arguments; the style pass passes no `role`.
@@ -290,42 +397,20 @@ impl<R: Rng + Send> DisplayCbs<R> {
         self.call(text, row, history, true, budget)
     }
 
-    /// The outcome of every entry of `table` that `style_table` left open because its CSS holds CBS: the CSS after the
-    /// style pass, scoped. As TS, the pass runs once per `<risu-style>` element of `payloads`, in document order, and
-    /// each reads a history from `history`. Two elements of one payload whose passes differ, as draws of `Math.random`
-    /// can, decline as `style-duplicate`: the table holds one outcome per payload. Returns the passes' variable writes in
-    /// call order.
-    pub(crate) fn fill_styles(&mut self, table: &mut [StyleEntry], payloads: &[Text], row: &DisplayRow<'_>,
-        mut history: impl FnMut() -> Result<HistoryAccess, StageError>, budget: &Budget) -> Result<Vec<Effect>, StageError> {
-        fn key(payload: &Text) -> u64 {
-            use std::hash::{Hash, Hasher};
-            let mut hasher = std::collections::hash_map::DefaultHasher::new();
-            payload.units().for_each(|unit| unit.hash(&mut hasher));
-            hasher.finish()
-        }
-        let mut open: HashMap<u64, Vec<usize>> = HashMap::new();
-        for (index, entry) in table.iter().enumerate().filter(|(_, entry)| entry.outcome.is_none()) {
-            budget.work(entry.payload.len_units().saturating_add(1))?;
-            open.entry(key(&entry.payload)).or_default().push(index);
-        }
-        let mut passes: Vec<Option<Text>> = (0..table.len()).map(|_| None).collect();
-        let mut effects = Vec::new();
+    /// The page passes surviving elements in DOM order. Identical payloads can draw different CBS values.
+    pub(crate) fn styles(&mut self, payloads: &[Text], row: &DisplayRow<'_>, return_css_error: bool,
+        mut history: impl FnMut() -> Result<HistoryAccess, StageError>, budget: &Budget) -> Result<Vec<StyleOutcome>, StageError> {
+        let mut outcomes = Vec::new();
         for payload in payloads {
-            budget.work(payload.len_units().saturating_mul(2).saturating_add(1))?;
-            let found = open.get(&key(payload)).and_then(|candidates| candidates.iter().find(|&&index| table[index].payload == *payload));
-            let Some(&index) = found else { continue };
-            let output = self.call(&table[index].decoded, row, history()?, false, budget)?;
-            effects.extend(output.effects);
-            match &passes[index] {
-                None => {
-                    table[index].outcome = Some(scope_style(&output.text, self.return_css_error, budget)?);
-                    passes[index] = Some(output.text);
-                }
-                Some(first) if *first == output.text => {}
-                Some(_) => return Err(StageError::Unsupported(Cow::Borrowed("style-duplicate"))),
-            }
+            let decoded = decode_style_hex(payload, budget)?;
+            let css = if has_cbs_syntax(&decoded) {
+                let output = self.call(&decoded, row, history()?, false, budget)?;
+                if !output.effects.is_empty() { return Err(StageError::Invalid("display-style-effect".into())); }
+                output.text
+            } else { decoded };
+            outcomes.push(scope_style(&css, return_css_error, budget)?);
         }
-        Ok(effects)
+        Ok(outcomes)
     }
 }
 

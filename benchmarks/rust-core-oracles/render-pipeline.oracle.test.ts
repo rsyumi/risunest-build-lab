@@ -114,6 +114,8 @@ vi.mock('../../src/ts/process/files/inlayRenderSource', async (original) => {
 import { normalizeDatabaseDefaults, setDatabase, getDatabase, getCurrentCharacter, type Database, type customscript } from '../../src/ts/storage/database.svelte'
 import { characterFormatUpdate } from '../../src/ts/characters'
 import { selectedCharID } from '../../src/ts/stores.svelte'
+import { createLocalDeviceMarkers } from '../../src/ts/storage/deviceMarkers'
+import { loadDeviceSettings, updateNativeDisplayRender } from '../../src/ts/storage/deviceSettings'
 import { getUserIcon } from '../../src/ts/util'
 import { ParseMarkdown, parseMarkdownSafe, postTranslationParse, trimMarkdown, type simpleCharacterArgument } from '../../src/ts/parser/parser.svelte'
 import { DeferredInlayMarkerRegistry, type InlayRenderSource } from '../../src/ts/process/files/inlayRenderSource'
@@ -391,6 +393,9 @@ it('reads the labels the Rust pipeline takes from the language file', () => {
 })
 
 it('records the display pipeline, its host answers and the string stages around it', async () => {
+    // The reference must run the page pipeline even for cases that exercise Tauri asset resolution.
+    loadDeviceSettings(createLocalDeviceMarkers(localStorage))
+    expect(updateNativeDisplayRender(false)).toBe(true)
     expect(PolyfillBuffer).not.toBe((await import('node:buffer')).Buffer)
     expect(globalThis.Buffer).toBe(PolyfillBuffer)
     const results: unknown[] = []

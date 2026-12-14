@@ -148,6 +148,16 @@ describe('live row translation around a generation', () => {
         expect(target.textContent).toBe('KO(reply shown translated)')
     })
 
+    test('translates the cached display result without regenerating its key', async () => {
+        const { setLLMCache } = await import('src/ts/translator/translator')
+        await setLLMCache('first display', 'matching translation')
+        await setLLMCache('second display', 'different translation')
+        f.parse.mockResolvedValueOnce('first display')
+        mountLiveRow('second display', { translatorType: 'llm', autoTranslateCachedOnly: true })
+        expect(await waitForDisplayRendersIdle({ timeoutMs: 5_000 })).toBe(true)
+        expect(target.textContent).toBe('matching translation')
+    })
+
     test('keeps a translated row as it is when a generation it did not render in ends', async () => {
         mountLiveRow('reply before a generation')
         await vi.waitFor(() => expect(target.textContent).toBe('KO(reply before a generation)'))
@@ -189,7 +199,7 @@ describe('live row translation around a generation', () => {
     test('shows a row untranslated when its translation request fails', async () => {
         const translationRequests = vi.fn(async (_url: string | URL) => { throw new TypeError('Load failed') })
         vi.stubGlobal('fetch', translationRequests)
-        f.parse.mockImplementation(async (value: string) => `rendered ${value}`)
+        f.parse.mockImplementationOnce(async (value: string) => `rendered ${value}`)
         mountLiveRow('reply the translator cannot reach', { translatorType: 'google' })
 
         await vi.waitFor(() => expect(target.textContent).toBe('rendered reply the translator cannot reach'))

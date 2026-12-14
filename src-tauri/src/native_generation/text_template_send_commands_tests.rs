@@ -72,15 +72,23 @@ async fn kobold_sends_the_rendered_chat_template_and_stores_the_reply() {
     assert_eq!(stored_reply(&harness, &before), (json!("Synthetic Kobold reply."), json!("kobold")));
 }
 
-// The Jinja template reads the persona and character names; the reply loses its `##\n` markers.
+// The Jinja template reads the local clock, persona and character names; the reply loses its `##\n` markers.
 #[tokio::test]
 async fn ooba_sends_a_jinja_template_with_the_names_and_stores_the_cleaned_reply() {
     let server = loopback::serve(vec![ok(json!({"choices":[{"text":"Synthetic ##\nOoba reply."}]}))]).await;
-    let template = "{% for message in messages %}[{{ message.role }}|{{ risu_user }}|{{ risu_char }}] {{ message.content }}\n{% endfor %}";
+    let template = "{{ strftime_now('%Y-%m-%d %H:%M %b %B') }}\n{% for message in messages %}[{{ message.role }}|{{ risu_user }}|{{ risu_char }}] {{ message.content }}\n{% endfor %}";
     let mut harness = text_harness(json!({"aiModel":"ooba","textgenWebUIBlockingURL":format!("{}/api", server.origin),
         "instructChatTemplate":"jinja","JinjaTemplate":template}), json!({}));
+    let now = 1_790_805_900_000_i64; // 2026-09-30 22:05 UTC.
+    let months = |prefix: &str| (1..=12).map(|i| format!("{prefix}{i}")).collect::<Vec<_>>();
+    harness.intent.host = Some(serde_json::from_value(json!({
+        "timeZone": {"transitions": [[0, 0], [now, 32_400_000]], "end": now + 86_400_000},
+        "monthNames": {"short": months("short"), "long": months("long")}, "regexExcluded": false
+    })).unwrap());
     let before = harness.messages();
-    let execution = send(&mut harness).await;
+    let mut ready = harness.ready().await;
+    ready.pin_template_clock(now as f64);
+    let execution = finish(harness.execute(ready)).await;
     assert_eq!(phase(&execution), Phase::Completed, "{execution:?}");
     let requests = server.requests();
     assert_eq!(requests.len(), 1);
@@ -88,7 +96,7 @@ async fn ooba_sends_a_jinja_template_with_the_names_and_stores_the_cleaned_reply
     assert_eq!(requests[0].header("x-api-key"), None);
     let body = body(&requests[0]);
     let prompt = body["prompt"].as_str().unwrap();
-    assert!(prompt.starts_with("[system|Synthetic user|Synthetic character] Synthetic main."), "{prompt}");
+    assert!(prompt.starts_with("2026-10-01 07:05 short10 long10\n[system|Synthetic user|Synthetic character] Synthetic main."), "{prompt}");
     assert!(prompt.contains("[user|Synthetic user|Synthetic character] Second question."), "{prompt}");
     assert!(body["stop"].as_array().unwrap().contains(&json!("Synthetic user:")), "{body}");
     assert_eq!(stored_reply(&harness, &before), (json!("Synthetic Ooba reply."), json!("ooba")));
@@ -166,12 +174,14 @@ async fn a_failed_ooba_reply_is_sent_again_and_carries_the_http_error_prefix() {
 
 // `applyChatTemplate` throws before any request; TS shows the error's message.
 #[tokio::test]
-async fn a_missing_chat_template_fails_the_send_with_the_typescript_message() {
+async fn a_chat_template_error_fails_the_send_with_the_typescript_message() {
     for (model, kind, message) in [("kobold", "", "Template type is not set"),
+        ("ooba", "jinja", "오류 😀"),
         ("ooba", "synthetic-unknown", "Cannot read properties of undefined (reading 'endsWith')")] {
         let server = loopback::serve(Vec::new()).await;
         let url = if model == "kobold" { "koboldURL" } else { "textgenWebUIBlockingURL" };
-        let mut harness = text_harness(json!({"aiModel":model,url:format!("{}/api", server.origin),"instructChatTemplate":kind}),
+        let mut harness = text_harness(json!({"aiModel":model,url:format!("{}/api", server.origin),"instructChatTemplate":kind,
+            "JinjaTemplate":"{{ raise_exception('오류 😀') }}"}),
             json!({"requestRetrys":1}));
         let before = harness.messages();
         let execution = send(&mut harness).await;

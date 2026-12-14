@@ -1268,7 +1268,7 @@ async fn supervise<R: Runtime>(app: AppHandle<R>, ticket: Ticket, host: OwnerHos
             false
         }))
     };
-    let host = host.with_speech(speech).with_inlays(app.clone());
+    let host = host.with_speech(speech).with_inlays(app.clone()).with_inlay_writer(app.clone());
     let (embedding, plugins) = registry().find(&scope, &ticket).filter(|operation| operation.claim_id == claim.id)
         .map(|operation| (operation.preparation_host_port.clone(), operation.host_port.clone())).unwrap_or_default();
     let live_port = embedding.as_ref().filter(|slot| slot.renderer_live()).map(|slot| slot.port.clone());

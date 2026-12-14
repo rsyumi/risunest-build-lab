@@ -122,7 +122,7 @@ const cases = [
     ])] } },
     { id: 'trigger-record-write', text: 'Hello.', character: { triggerscript: [trigger('input', [
         { type: 'v2SetCharacterDesc', value: 'Written.', valueType: 'value', indent: 0 },
-    ])] }, decline: 'trigger-effect-v2SetCharacterDesc' },
+    ])] } },
     // The trigger reads the complete conversation with the option off and the history window with it on.
     { id: 'trigger-history-option-off', text: historyTriggerText, messages: history, character: { triggerscript: historyTrigger } },
     { id: 'trigger-history-option-on', text: historyTriggerText, messages: history, character: { triggerscript: historyTrigger },
@@ -191,6 +191,21 @@ ${listener("return text .. ':module:' .. getChatVar(id, 'order')")}`),
         additionalAssets: [['Hidden', 'assets/hidden.png', 'png'], ['Dawn', 'assets/dawn.png', 'png']],
         prebuiltAssetExclude: ['assets/hidden.png'],
     } },
+    { id: 'record-v1-v2', text: '[{{getvar::note}}] [{{getvar::count}}]', character: { triggerscript: [trigger('input', [
+        setvar('location', 'Harbor'),
+        { type: 'v2SetReplaceGlobalNote', value: 'location', valueType: 'var', indent: 0 },
+        { type: 'v2GetReplaceGlobalNote', outputVar: 'note', indent: 0 },
+        { type: 'v2CreateLorebook', name: 'Port', nameType: 'value', key: 'note', keyType: 'var',
+            content: 'Quiet docks.', contentType: 'value', insertOrder: '80', insertOrderType: 'value', indent: 0 },
+        { type: 'v2GetLorebookCount', outputVar: 'count', indent: 0 },
+    ])] } },
+    { id: 'record-v2-plugin-window', text: 'Hello', messages: history, window: { multiplier: 1 }, preset: { maxContext: 100 },
+        plugins: [handler('reader', { readDescription: true, append: ' [{{getvar::persona}}]' })],
+        character: { triggerscript: [trigger('input', [
+            { type: 'v2SetCharacterDesc', value: 'Guide.', valueType: 'value', indent: 0 },
+            { type: 'v2SetPersonaDesc', value: 'Visitor.', valueType: 'value', indent: 0 },
+            { type: 'v2GetPersonaDesc', outputVar: 'persona', indent: 0 },
+        ])] } },
 ]
 
 writeFileSync(`${out}/stage.cases.json`, JSON.stringify({ schema: 1, base, cases }, null, 2) + '\n')

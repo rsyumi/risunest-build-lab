@@ -668,8 +668,7 @@
             ]
           }
         ]
-      },
-      "decline": "trigger-effect-v2SetCharacterDesc"
+      }
     },
     {
       "id": "trigger-history-option-off",
@@ -1431,6 +1430,129 @@
         ],
         "prebuiltAssetExclude": [
           "assets/hidden.png"
+        ]
+      }
+    },
+    {
+      "id": "record-v1-v2",
+      "text": "[{{getvar::note}}] [{{getvar::count}}]",
+      "character": {
+        "triggerscript": [
+          {
+            "comment": "",
+            "type": "input",
+            "conditions": [],
+            "effect": [
+              {
+                "type": "setvar",
+                "operator": "=",
+                "var": "location",
+                "value": "Harbor"
+              },
+              {
+                "type": "v2SetReplaceGlobalNote",
+                "value": "location",
+                "valueType": "var",
+                "indent": 0
+              },
+              {
+                "type": "v2GetReplaceGlobalNote",
+                "outputVar": "note",
+                "indent": 0
+              },
+              {
+                "type": "v2CreateLorebook",
+                "name": "Port",
+                "nameType": "value",
+                "key": "note",
+                "keyType": "var",
+                "content": "Quiet docks.",
+                "contentType": "value",
+                "insertOrder": "80",
+                "insertOrderType": "value",
+                "indent": 0
+              },
+              {
+                "type": "v2GetLorebookCount",
+                "outputVar": "count",
+                "indent": 0
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "record-v2-plugin-window",
+      "text": "Hello",
+      "messages": [
+        {
+          "role": "user",
+          "data": "Old question. word word word word word word word word word word word word word word word word word word word word word word word word",
+          "chatId": "history-a"
+        },
+        {
+          "role": "char",
+          "data": "Old answer. word word word word word word word word word word word word word word word word word word word word word word word word"
+        },
+        {
+          "role": "user",
+          "data": "Middle question. word word word word word word word word word word word word word word word word word word word word word word word word",
+          "chatId": "history-c"
+        },
+        {
+          "role": "char",
+          "data": "Middle answer. word word word word word word word word word word word word word word word word word word word word word word word word"
+        },
+        {
+          "role": "user",
+          "data": "Recent question. word word word word word word word word word word word word word word word word word word word word word word word word",
+          "chatId": "history-e"
+        },
+        {
+          "role": "char",
+          "data": "Recent answer. word word word word word word word word word word word word word word word word word word word word word word word word"
+        }
+      ],
+      "window": {
+        "multiplier": 1
+      },
+      "preset": {
+        "maxContext": 100
+      },
+      "plugins": [
+        {
+          "name": "reader",
+          "readDescription": true,
+          "append": " [{{getvar::persona}}]"
+        }
+      ],
+      "character": {
+        "triggerscript": [
+          {
+            "comment": "",
+            "type": "input",
+            "conditions": [],
+            "effect": [
+              {
+                "type": "v2SetCharacterDesc",
+                "value": "Guide.",
+                "valueType": "value",
+                "indent": 0
+              },
+              {
+                "type": "v2SetPersonaDesc",
+                "value": "Visitor.",
+                "valueType": "value",
+                "indent": 0
+              },
+              {
+                "type": "v2GetPersonaDesc",
+                "outputVar": "persona",
+                "indent": 0
+              }
+            ]
+          }
         ]
       }
     }

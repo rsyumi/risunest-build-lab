@@ -118,6 +118,9 @@ impl CapturedSettings {
                 ReadyConfig::Ollama(config.ready(host))
             }
             Self::Compatible(CapturedProvider { mut provider, base_label, first_system }) => {
+                if let CompatibleProvider::Gemini(config) = &mut provider {
+                    config.capture_images(snapshot, host.inlay_encoder.as_ref());
+                }
                 if let CompatibleProvider::TextTemplate(config) = &mut provider {
                     let char_name = (!snapshot.history.character["name"].is_null()).then(|| prepared.character_name.clone());
                     config.set_names(char_name, prepared.user_name.clone());

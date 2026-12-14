@@ -56,19 +56,19 @@ const FIRST_FRAME_MIN_DELAY_MS: u32 = 10;
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct InlayImageMetadata {
-    key: String,
-    kind: String,
-    size: u64,
-    mime: String,
-    name: String,
-    ext: String,
-    inlay_type: String,
+    pub(crate) key: String,
+    pub(crate) kind: String,
+    pub(crate) size: u64,
+    pub(crate) mime: String,
+    pub(crate) name: String,
+    pub(crate) ext: String,
+    pub(crate) inlay_type: String,
     #[serde(skip_serializing_if = "Option::is_none")]
-    width: Option<u32>,
+    pub(crate) width: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    height: Option<u32>,
+    pub(crate) height: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    preservation_reason: Option<String>,
+    pub(crate) preservation_reason: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -171,6 +171,47 @@ impl Default for InlayEncodeOptions {
             animation_decode_bytes: default_animation_decode_bytes(),
         }
     }
+}
+
+impl InlayEncodeOptions {
+    pub(crate) fn for_generation(root: &serde_json::Value, low_spec: bool) -> Self {
+        let defaults = Self::default();
+        let rounded = |key: &str, default: f64| root[key].as_f64().unwrap_or(default).round();
+        Self {
+            format: match root["risunestInlayFormat"].as_str() {
+                Some("original") => InlayEncodeFormat::Original,
+                Some("png") => InlayEncodeFormat::Png,
+                _ => defaults.format,
+            },
+            quality: rounded("risunestInlayWebpQuality", f64::from(defaults.quality)).clamp(1.0, 100.0) as u8,
+            max_dimension: rounded("risunestInlayMaxDimension", 0.0).clamp(0.0, f64::from(MAX_INLAY_DIMENSION)) as u32,
+            skip_reencode: root["risunestInlaySkipReencode"].as_bool().unwrap_or(true),
+            animation_max_fps: rounded("risunestInlayAnimationMaxFps", 0.0).clamp(0.0, f64::from(MAX_INLAY_ANIMATION_FPS)) as u32,
+            animation_decode_bytes: if low_spec { 64 * 1024 * 1024 } else { defaults.animation_decode_bytes },
+        }
+    }
+}
+
+pub(crate) const MAX_NEW_INLAY_INPUT_BYTES: usize = 64 * 1024 * 1024;
+
+pub(crate) fn encode_generated_inlay(
+    ipc: &ipc::NativeMediaIpcState,
+    id: &str,
+    bytes: Vec<u8>,
+    options: InlayEncodeOptions,
+) -> Result<(Vec<u8>, InlayImageMetadata), String> {
+    if bytes.len() > MAX_NEW_INLAY_INPUT_BYTES {
+        return Err("The Inlay attachment is larger than the input limit".to_owned());
+    }
+    let _processing = ipc.lock_processing()?;
+    let EncodedInlayImage { data, metadata } = std::panic::catch_unwind(|| {
+        encode_inlay_image(id, &bytes, id, Some(options))
+    }).map_err(|_| "Inlay image encoding failed".to_owned())??;
+    let stored = match data {
+        Cow::Borrowed(_) => bytes,
+        Cow::Owned(encoded) => encoded,
+    };
+    Ok((stored, metadata))
 }
 
 struct ResolvedBlob {

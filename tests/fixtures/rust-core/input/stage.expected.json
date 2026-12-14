@@ -1,16 +1,16 @@
 {
   "schema": 1,
   "generator": "benchmarks/rust-core-oracles/input-stage.oracle.test.ts",
-  "fixtureSha256": "b359658f76829878dd7c26b1792586c75cc459b3191aab3cef0007c34263f98e",
+  "fixtureSha256": "c9457d160209a423e06e17fb6bca2a75bc70ae7986ffb6d502b8160a4c4ac858",
   "tsSourceSha256": {
     "src/lib/ChatScreens/defaultChatInput.ts": "daec465ae78da6c8624aedc8b7c68ca27199daf413f10ea9c4c7128024dca25f",
     "src/ts/conversationMutations.ts": "0352b03cf7e88f86de97b24789884bc0f4d295bdddc7392b9a785468c6bc24c8",
-    "src/ts/process/scripts.ts": "3ded208ce89d6b9136e83d1c63a9cd7892d48e7b61bc8ec9d5500817b44a9f6e",
+    "src/ts/process/scripts.ts": "e0bc01c0285c5f3c64d7608aad3fa38d0886779c3e9076a07df394e609797c18",
     "src/ts/process/regexExecutionPlan.ts": "29c845dc502c26056253312bcac7f527663e07d292e0b1db78c0dad539372075",
     "src/ts/process/triggers.ts": "83429733997250ec05722b0cecc8e6b1fe54924608e237071185a95bf1b862db",
     "src/ts/parser/parser.svelte.ts": "cf1ef8bf480ad25318dbf9770ff0fda4e3d8847be1531b37f4190b90f7f1e93e",
     "src/ts/cbs.ts": "62c99c2a199b046f66147fe5db2e6e3e5835ac5d672919c3940158e9c408b612",
-    "src/ts/process/index.svelte.ts": "ac5d9762b9326021cac9519e7b5f44a7b5bac84b242032216c08a5f9f80cbaf9",
+    "src/ts/process/index.svelte.ts": "05a5c4328f53b6750429834f9752f8486112b169145343deb422875b23c687be",
     "src/ts/process/historyWindowSelection.ts": "b2ff45aa7e4fd74cb2e10fee2c7e2c623a5539e8b7ad78ca2061a2be08dc279d",
     "src/ts/storage/database.svelte.ts": "87aa782b096bc613499728516c3d6e8226e6a1f14497fd627bf10bcaa1b94f1b",
     "src/ts/plugins/plugins.svelte.ts": "bb59ce45f6944981061880f8c384cc0281ed1be8a292c0e56fe0dbba3524dd89",
@@ -4926,6 +4926,11 @@
           }
         },
         "window": null,
+        "records": {
+          "desc": "Written.",
+          "globalLore": [],
+          "personaPrompt": "Synthetic persona."
+        },
         "rows": [
           {
             "role": "user",
@@ -8947,6 +8952,463 @@
         "note": "",
         "emotions": [],
         "errors": []
+      }
+    },
+    {
+      "id": "record-v1-v2",
+      "result": {
+        "database": {
+          "preset": {
+            "id": "preset-a",
+            "name": "Synthetic preset",
+            "aiModel": "ollama-hosted",
+            "mainPrompt": "",
+            "jailbreak": "",
+            "globalNote": "",
+            "maxContext": 4000,
+            "maxResponse": 64,
+            "regex": [],
+            "localNetworkMode": false,
+            "localNetworkTimeoutSec": 600
+          },
+          "character": {
+            "type": "character",
+            "chaId": "character",
+            "name": "Synthetic character",
+            "chatPage": 0,
+            "desc": "",
+            "firstMessage": "Synthetic greeting.",
+            "alternateGreetings": [],
+            "bias": [],
+            "globalLore": [],
+            "customscript": [],
+            "triggerscript": [
+              {
+                "comment": "",
+                "type": "input",
+                "conditions": [],
+                "effect": [
+                  {
+                    "type": "setvar",
+                    "operator": "=",
+                    "var": "location",
+                    "value": "Harbor"
+                  },
+                  {
+                    "type": "v2SetReplaceGlobalNote",
+                    "value": "location",
+                    "valueType": "var",
+                    "indent": 0
+                  },
+                  {
+                    "type": "v2GetReplaceGlobalNote",
+                    "outputVar": "note",
+                    "indent": 0
+                  },
+                  {
+                    "type": "v2CreateLorebook",
+                    "name": "Port",
+                    "nameType": "value",
+                    "key": "note",
+                    "keyType": "var",
+                    "content": "Quiet docks.",
+                    "contentType": "value",
+                    "insertOrder": "80",
+                    "insertOrderType": "value",
+                    "indent": 0
+                  },
+                  {
+                    "type": "v2GetLorebookCount",
+                    "outputVar": "count",
+                    "indent": 0
+                  }
+                ]
+              }
+            ],
+            "emotionImages": [],
+            "sdData": [
+              [
+                "always",
+                "solo, 1girl"
+              ],
+              [
+                "negative",
+                ""
+              ],
+              [
+                "|character's appearance",
+                ""
+              ],
+              [
+                "current situation",
+                ""
+              ],
+              [
+                "$character's pose",
+                ""
+              ],
+              [
+                "$character's emotion",
+                ""
+              ],
+              [
+                "current location",
+                ""
+              ]
+            ],
+            "utilityBot": false,
+            "exampleMessage": "",
+            "creatorNotes": "",
+            "systemPrompt": "",
+            "tags": [],
+            "creator": "",
+            "characterVersion": "",
+            "personality": "",
+            "scenario": "",
+            "firstMsgIndex": -1,
+            "additionalData": {
+              "tag": [],
+              "creator": "",
+              "character_version": ""
+            },
+            "voicevoxConfig": {
+              "SPEED_SCALE": 1,
+              "PITCH_SCALE": 0,
+              "INTONATION_SCALE": 1,
+              "VOLUME_SCALE": 1
+            },
+            "additionalText": "",
+            "depth_prompt": {
+              "depth": 0,
+              "prompt": ""
+            },
+            "hfTTS": {
+              "model": "",
+              "language": "en"
+            },
+            "backgroundHTML": "",
+            "backgroundCSS": "",
+            "creation_date": 1767225600000,
+            "viewScreen": "none",
+            "newGenData": {
+              "prompt": "",
+              "negative": "",
+              "instructions": "",
+              "emotionInstructions": ""
+            },
+            "ttsMode": "",
+            "lastInteraction": 1767225600000
+          },
+          "conversation": {
+            "id": "conversation",
+            "name": "Synthetic conversation",
+            "note": "",
+            "fmIndex": -1,
+            "localLore": [],
+            "isStreaming": false,
+            "message": [
+              {
+                "role": "user",
+                "data": "First question.",
+                "chatId": "message-a"
+              },
+              {
+                "role": "char",
+                "data": "First answer.",
+                "chatId": "message-b"
+              }
+            ]
+          },
+          "rootChanges": {
+            "set": {},
+            "removed": []
+          }
+        },
+        "window": null,
+        "records": {
+          "desc": "",
+          "replaceGlobalNote": "Harbor",
+          "globalLore": [
+            {
+              "alwaysActive": false,
+              "comment": "Port",
+              "content": "Quiet docks.",
+              "insertorder": 80,
+              "key": "Harbor",
+              "mode": "normal",
+              "secondkey": "",
+              "selective": false
+            }
+          ],
+          "personaPrompt": "Synthetic persona."
+        },
+        "rows": [
+          {
+            "role": "user",
+            "data": "First question.",
+            "chatId": "message-a"
+          },
+          {
+            "role": "char",
+            "data": "First answer.",
+            "chatId": "message-b"
+          },
+          {
+            "data": "[Harbor] [1]",
+            "name": null,
+            "role": "user",
+            "time": 1765000000123,
+            "chatId": {
+              "new": true
+            }
+          }
+        ],
+        "scriptstate": {
+          "$count": "1",
+          "$location": "Harbor",
+          "$note": "Harbor"
+        },
+        "note": "",
+        "emotions": [],
+        "errors": []
+      }
+    },
+    {
+      "id": "record-v2-plugin-window",
+      "result": {
+        "database": {
+          "preset": {
+            "id": "preset-a",
+            "name": "Synthetic preset",
+            "aiModel": "ollama-hosted",
+            "mainPrompt": "",
+            "jailbreak": "",
+            "globalNote": "",
+            "maxContext": 100,
+            "maxResponse": 64,
+            "regex": [],
+            "localNetworkMode": false,
+            "localNetworkTimeoutSec": 600
+          },
+          "character": {
+            "type": "character",
+            "chaId": "character",
+            "name": "Synthetic character",
+            "chatPage": 0,
+            "desc": "",
+            "firstMessage": "Synthetic greeting.",
+            "alternateGreetings": [],
+            "bias": [],
+            "globalLore": [],
+            "customscript": [],
+            "triggerscript": [
+              {
+                "comment": "",
+                "type": "input",
+                "conditions": [],
+                "effect": [
+                  {
+                    "type": "v2SetCharacterDesc",
+                    "value": "Guide.",
+                    "valueType": "value",
+                    "indent": 0
+                  },
+                  {
+                    "type": "v2SetPersonaDesc",
+                    "value": "Visitor.",
+                    "valueType": "value",
+                    "indent": 0
+                  },
+                  {
+                    "type": "v2GetPersonaDesc",
+                    "outputVar": "persona",
+                    "indent": 0
+                  }
+                ]
+              }
+            ],
+            "emotionImages": [],
+            "sdData": [
+              [
+                "always",
+                "solo, 1girl"
+              ],
+              [
+                "negative",
+                ""
+              ],
+              [
+                "|character's appearance",
+                ""
+              ],
+              [
+                "current situation",
+                ""
+              ],
+              [
+                "$character's pose",
+                ""
+              ],
+              [
+                "$character's emotion",
+                ""
+              ],
+              [
+                "current location",
+                ""
+              ]
+            ],
+            "utilityBot": false,
+            "exampleMessage": "",
+            "creatorNotes": "",
+            "systemPrompt": "",
+            "tags": [],
+            "creator": "",
+            "characterVersion": "",
+            "personality": "",
+            "scenario": "",
+            "firstMsgIndex": -1,
+            "additionalData": {
+              "tag": [],
+              "creator": "",
+              "character_version": ""
+            },
+            "voicevoxConfig": {
+              "SPEED_SCALE": 1,
+              "PITCH_SCALE": 0,
+              "INTONATION_SCALE": 1,
+              "VOLUME_SCALE": 1
+            },
+            "additionalText": "",
+            "depth_prompt": {
+              "depth": 0,
+              "prompt": ""
+            },
+            "hfTTS": {
+              "model": "",
+              "language": "en"
+            },
+            "backgroundHTML": "",
+            "backgroundCSS": "",
+            "creation_date": 1767225600000,
+            "viewScreen": "none",
+            "newGenData": {
+              "prompt": "",
+              "negative": "",
+              "instructions": "",
+              "emotionInstructions": ""
+            },
+            "ttsMode": "",
+            "lastInteraction": 1767225600000
+          },
+          "conversation": {
+            "id": "conversation",
+            "name": "Synthetic conversation",
+            "note": "",
+            "fmIndex": -1,
+            "localLore": [],
+            "isStreaming": false,
+            "message": [
+              {
+                "role": "user",
+                "data": "Old question. word word word word word word word word word word word word word word word word word word word word word word word word",
+                "chatId": "history-a"
+              },
+              {
+                "role": "char",
+                "data": "Old answer. word word word word word word word word word word word word word word word word word word word word word word word word"
+              },
+              {
+                "role": "user",
+                "data": "Middle question. word word word word word word word word word word word word word word word word word word word word word word word word",
+                "chatId": "history-c"
+              },
+              {
+                "role": "char",
+                "data": "Middle answer. word word word word word word word word word word word word word word word word word word word word word word word word"
+              },
+              {
+                "role": "user",
+                "data": "Recent question. word word word word word word word word word word word word word word word word word word word word word word word word",
+                "chatId": "history-e"
+              },
+              {
+                "role": "char",
+                "data": "Recent answer. word word word word word word word word word word word word word word word word word word word word word word word word"
+              }
+            ]
+          },
+          "rootChanges": {
+            "set": {
+              "maxContext": 100
+            },
+            "removed": []
+          }
+        },
+        "window": {
+          "start": 2
+        },
+        "records": {
+          "desc": "Guide.",
+          "globalLore": [],
+          "personaPrompt": "Visitor."
+        },
+        "rows": [
+          {
+            "role": "user",
+            "data": "Old question. word word word word word word word word word word word word word word word word word word word word word word word word",
+            "chatId": "history-a"
+          },
+          {
+            "role": "char",
+            "data": "Old answer. word word word word word word word word word word word word word word word word word word word word word word word word"
+          },
+          {
+            "role": "user",
+            "data": "Middle question. word word word word word word word word word word word word word word word word word word word word word word word word",
+            "chatId": "history-c"
+          },
+          {
+            "data": "Middle answer. word word word word word word word word word word word word word word word word word word word word word word word word",
+            "role": "char",
+            "chatId": {
+              "new": true
+            }
+          },
+          {
+            "role": "user",
+            "data": "Recent question. word word word word word word word word word word word word word word word word word word word word word word word word",
+            "chatId": "history-e"
+          },
+          {
+            "data": "Recent answer. word word word word word word word word word word word word word word word word word word word word word word word word",
+            "role": "char",
+            "chatId": {
+              "new": true
+            }
+          },
+          {
+            "data": "Hello [Visitor.]",
+            "name": null,
+            "role": "user",
+            "time": 1765000000123,
+            "chatId": {
+              "new": true
+            }
+          }
+        ],
+        "scriptstate": {
+          "$persona": "Visitor."
+        },
+        "note": "",
+        "emotions": [],
+        "errors": [],
+        "calls": [
+          "reader"
+        ],
+        "handlerRead": {
+          "desc": "Guide."
+        }
       }
     }
   ]

@@ -635,6 +635,8 @@ fn memory_summary_plans_refuse_what_the_native_requests_do_not_reproduce() {
         ("different legacy provider", &openai, json!({"subModel":"custom","currentPluginProvider":"other"}),
             Some(host(plugin_capture("provider"))), "memory-model"),
         ("unregistered plugin", &openai, json!({"subModel":"pluginmodel:::unknown"}), Some(host(plugin_capture("provider"))), "memory-model"),
+        ("image model without writer", &openai, json!({"subModel":"gemini-2.5-flash-image"}), None, "memory-model"),
+        ("image preset without writer", &openai, json!({"subModel":"gemini-flash-lite-latest","outputImageModal":true}), None, "outputImageModal"),
         ("cipher chat", &openai, json!({"cipherChat":true}), None, "cipherChat"),
         ("JSON schema", &openai, json!({"jsonSchemaEnabled":true}), None, "jsonSchema"),
         ("Ollama parameters", &openai, json!({"subModel":"ollama-hosted","applyAdditionalParamsToAll":true,
@@ -727,15 +729,24 @@ async fn mancer_retries_an_unreadable_reply_then_uses_the_echo_fallback() {
         let settings = json!({
             "fallbackModels":{"memory":models}, "requestRetrys":1, "useStreaming":true,
             "textgenWebUIBlockingURL":format!("{}/api", server.origin), "mancerHeader":"synthetic-mancer",
-            "instructChatTemplate":"chatml", "localStopStrings":[], "maxResponse":321, "temperature":80,
+            "instructChatTemplate":"jinja", "JinjaTemplate":"{{ strftime_now('%b %B') }}", "localStopStrings":[], "maxResponse":321, "temperature":80,
             "echoMessage":"Fallback summary.", "echoDelay":0
         });
         let (_directory, mut store, intent) = stored(&database(&records(&settings)));
-        let request = page_request("mancer-summary", intent.target.expected_revision, "memory",
+        let mut request = page_request("mancer-summary", intent.target.expected_revision, "memory",
             &json!([{"role":"user","content":"Summarize the tide."}]),
             &json!({"useStreaming":false,"maxTokens":94,"temperature":0.26}));
-        let prepared = request.capture(&mut store, AGENT).unwrap()
+        let months = |prefix: &str| (1..=12).map(|i| format!("{prefix}{i}")).collect::<Vec<_>>();
+        request.host = serde_json::from_value(json!({
+            "timeZone":{"transitions":[[0,-3_600_000]],"end":1000}, "regexExcluded":false,
+            "monthNames":{"short":months("short"),"long":months("long")}
+        })).unwrap();
+        let mut prepared = request.capture(&mut store, AGENT).unwrap()
             .unwrap_or_else(|refusal| panic!("{}", serde_json::to_value(refusal).unwrap()));
+        let super::Attempt::Compatible(CompatibleProvider::TextTemplate(config)) = &mut prepared.plan.targets[0].attempt else {
+            panic!("expected Mancer");
+        };
+        config.clock = Box::new(risunest_ir::clock::Fixed(0.0));
         let response = serde_json::to_value(prepared.execute(&Cancellation::new(), None).await).unwrap();
         let requests = server.requests();
         assert_eq!(requests.len(), 2, "one Mancer retry");
@@ -743,6 +754,7 @@ async fn mancer_retries_an_unreadable_reply_then_uses_the_echo_fallback() {
             assert_eq!((request.method.as_str(), request.path.as_str()), ("POST", "/api/v1/generate"));
             assert_eq!(request.header("x-api-key"), Some("synthetic-mancer"));
             let body: Json = serde_json::from_slice(&request.body).unwrap();
+            assert_eq!(body["prompt"], "short12 long12");
             assert_eq!(body["max_new_tokens"], 321);
             assert_eq!(body["truncation_length"], 94);
             assert_eq!(body["temperature"], 0.8);

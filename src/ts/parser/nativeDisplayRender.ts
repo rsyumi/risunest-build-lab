@@ -2,9 +2,18 @@ import { invoke } from '@tauri-apps/api/core'
 import type { LanguageFn } from 'highlight.js'
 import hljs from 'highlight.js/lib/core'
 import katex from 'katex'
+import { appVer } from '../appVersion'
+import type { CbsHistoryAccess } from '../cbsHistoryAccess'
+import { isMetadataOnlySelectedConversation } from '../storage/selectedConversationLifecycle'
+import { getHistoryMessage, historyLength, resolveHistoryWindowChat } from '../process/historyWindowIndex'
+import { displayTimeZone } from '../process/localTimeZone'
+import type { LLMModel } from '../model/types'
+import type { ActiveConversationSession } from '../storage/activeConversationSession'
+import type { character, Message } from '../storage/database.svelte'
+import type { CbsConditions, ParseMarkdownRenderContext, simpleCharacterArgument } from './parser.svelte'
 import { caseUnicode } from '../process/caseUnicode'
 import type { DeferredInlayMarkerRegistry, InlayRenderSource } from '../process/files/inlayRenderSource'
-import { graphemeSegmenterUnicode, type UnicodeVersion } from './streamingThoughtPreview'
+import { graphemeSegmenterUnicode } from './streamingThoughtPreview'
 
 /** A string as the native render takes and returns it: UTF-16 units when it holds an isolated surrogate. */
 type WireText = string | { u: number[] }
@@ -30,26 +39,180 @@ function wireOrNull(value: string | null | undefined): WireText | null {
 }
 
 type DisplayStyle<T> = { css: T } | { fallback: T } | { decoded: T }
-export type NativeStyleTable = Map<string, DisplayStyle<string>>
+export type NativeStyleTable = DisplayStyle<string>[]
+export interface NativeDisplayStyles {
+    resolve(payloads: string[], returnCssError: boolean, history?: CbsHistoryAccess): Promise<{ styles: NativeStyleTable, reads: string[], untracked: boolean }>
+    cancel(): void
+}
 
-/** The table is in first-seen payload order. A missing command or a budget decline leaves scoping to the page. */
+function readStyle(entry: DisplayStyle<WireText>): DisplayStyle<string> {
+    if ('css' in entry) return { css: read(entry.css) }
+    if ('fallback' in entry) return { fallback: read(entry.fallback) }
+    return { decoded: read(entry.decoded) }
+}
+
+/** A detached render can share the decoded payload. The caller evaluates any CBS for each surviving element. */
 export async function nativeDisplayStyles(payloads: string[], returnCssError: boolean): Promise<NativeStyleTable | undefined> {
     const keys = [...new Set(payloads)]
     try {
-        const entries = await invoke<DisplayStyle<WireText>[] | null>('render_display_styles', {
+        const entries = await renderCommand<DisplayStyle<WireText>[] | null>('render_display_styles', {
             payloads: keys.map(wire), returnCssError,
         })
         if (entries?.length !== keys.length) return
-        const table: NativeStyleTable = new Map()
-        entries.forEach((entry, i) => {
-            table.set(keys[i], 'css' in entry ? { css: read(entry.css) }
-                : 'fallback' in entry ? { fallback: read(entry.fallback) } : { decoded: read(entry.decoded) })
-        })
-        return table
+        const table = new Map(keys.map((key, i) => [key, readStyle(entries[i])]))
+        return payloads.map(key => table.get(key)!)
     } catch {
         return
     }
 }
+
+function cancelSession(session: number) {
+    void invoke('render_display_cancel', { session }).catch(() => {})
+}
+
+function preparedHistory(history: CbsHistoryAccess, transientIndex?: number) {
+    // A streamed reply participates in CBS, but the native store has no row for it.
+    const prepared: number[] = []
+    for (const [index] of history.preparedRows()) {
+        if (index !== transientIndex) prepared.push(index)
+    }
+    return {
+        prepared,
+        searches: Array.from(history.preparedSearches?.() ?? []),
+    }
+}
+
+// A style can introduce a history lookup after scripts or translation have produced the markup.
+function styleHistory(context?: NativeDisplayContext, history?: CbsHistoryAccess) {
+    if (!context?.prepared || context.revision == null || !history) return
+    if (history.dependencies.all) return { complete: true }
+    const prepared = context.prepared
+    const requested = preparedHistory(history, context.transient ? context.index : undefined)
+    if (requested.prepared.some(index => index !== context.index && !prepared.includes(index))
+        || requested.searches.some(key => !context.searches?.includes(key))) return requested
+}
+
+function pendingStyles(session: number, context?: NativeDisplayContext, signal?: AbortSignal): NativeDisplayStyles {
+    let pending = true
+    function cancel() {
+        if (!pending) return
+        pending = false
+        signal?.removeEventListener('abort', cancel)
+        cancelSession(session)
+    }
+    signal?.addEventListener('abort', cancel, { once: true })
+    return {
+        cancel,
+        async resolve(payloads, returnCssError, history) {
+            if (!pending) throw new Error('Display style session closed')
+            try {
+                const result = await renderCommand<{ styles: DisplayStyle<WireText>[], reads: WireText[], untracked: boolean } | null>(
+                    'render_display_styles', {
+                        session, payloads: payloads.map(wire), returnCssError, ...styleHistory(context, history),
+                    }, signal)
+                signal?.throwIfAborted()
+                if (result?.styles.length !== payloads.length) throw new Error('Display style rendering failed')
+                pending = false
+                signal?.removeEventListener('abort', cancel)
+                return { styles: result.styles.map(readStyle), reads: result.reads.map(read), untracked: result.untracked }
+            } finally {
+                cancel()
+            }
+        },
+    }
+}
+
+export interface NativeDisplayContext {
+    characterId: string
+    conversationId: string
+    presetId?: string
+    revision?: number
+    recordsCurrent?: () => boolean
+    totalMessages: number
+    index: number
+    chatId?: string
+    transient?: Message
+    scriptstate?: Record<string, unknown>
+    prepared?: number[]
+    searches?: string[]
+    currentTime?: number
+    messageTimestamp?: number
+    liveVersion?: {
+        session: ActiveConversationSession
+        contentVersion: number
+        wasDirty: boolean
+        target?: Message
+    }
+}
+
+export function nativeDisplayContext(
+    char: character | simpleCharacterArgument | undefined,
+    index: number,
+    context: ParseMarkdownRenderContext,
+    conditions: CbsConditions,
+    selected: character | undefined,
+    preset: () => string | undefined,
+    peekSession?: () => ActiveConversationSession | null,
+    peekRevision?: (characterId: string, conversationId: string) => number | null,
+): NativeDisplayContext | undefined {
+    if (!char || selected?.chaId !== char.chaId || !Number.isSafeInteger(index) || index < -1) return
+    const projection = context.parserProjection
+    if (projection?.pendingHistory || (!projection && context.scriptContext)) return
+    const chat = resolveHistoryWindowChat(selected.chats?.[selected.chatPage])
+    if (!chat?.id) return
+    if (projection) {
+        if (projection.characterId !== char.chaId || projection.conversationId !== chat.id || projection.chatID !== index) return
+    } else if (isMetadataOnlySelectedConversation(chat) || !chat.message) return
+    const message = index < 0 ? undefined : projection ? projection.messages[projection.projectedChatID] : getHistoryMessage(chat, index)
+    if (index >= 0 && !message) return
+    if (conditions.chatRole && conditions.chatRole !== (message?.role ?? 'char')) return
+    if (conditions.firstmsg != null && conditions.firstmsg !== (index < 0)) return
+    const parser = projection?.context.parserContext
+    const transient = projection?.context.transientReply ? message : undefined
+    const history = parser?.historyAccess
+    const session = !projection ? peekSession?.() : null
+    const { chaId: characterId } = char
+    const conversationId = chat.id
+    const presetId = preset()
+    const revision = peekRevision?.(characterId, conversationId)
+    return {
+        characterId, conversationId, presetId,
+        revision: projection?.revision ?? revision ?? undefined,
+        recordsCurrent: peekRevision && (() => revision != null && (!projection || projection.revision === revision)
+            && preset() === presetId && peekRevision(characterId, conversationId) === revision),
+        totalMessages: projection ? projection.totalMessages - (transient ? 1 : 0) : historyLength(chat),
+        index,
+        chatId: message?.chatId,
+        transient,
+        scriptstate: parser?.character.chats[parser.character.chatPage]?.scriptstate,
+        ...(history && !history.dependencies.all ? preparedHistory(history, transient ? index : undefined) : {}),
+        currentTime: parser?.currentTime,
+        messageTimestamp: message?.time,
+        liveVersion: session?.matchesConversation(char.chaId, chat) ? {
+            session, contentVersion: session.contentVersion, wasDirty: session.contentVersion > session.persistedVersion, target: message,
+        } : undefined,
+    }
+}
+
+type ScriptReply = { text: string, variables: [string, string | null][] }
+type ScriptResult<T> = {
+    text: T
+    edits: { index: number, data: T }[]
+    emotions: [T, T][]
+    reads: T[]
+    untracked: boolean
+}
+
+export type NativeDisplayRunner = Pick<NativeDisplayContext, 'characterId' | 'conversationId' | 'chatId' | 'index' | 'liveVersion' | 'recordsCurrent'> & ((input: {
+    live: boolean
+    scripts: { regexExcluded: boolean, displayRecovery: boolean, pluginEditDisplay: number }
+    previousId?: string | null
+    scriptstate?: Record<string, unknown>
+    lua(text: string): Promise<ScriptReply>
+    plugin(text: string): Promise<ScriptReply>
+}) => Promise<ScriptResult<string> | null>)
+
+type ScriptStep = { kind: 'lua' | 'plugin', text: WireText } | ({ kind: 'done' } & ScriptResult<WireText>)
 
 export type NativeDisplayMode = 'normal' | 'back' | 'pretranslate' | 'notrim'
 
@@ -57,6 +220,7 @@ export type NativeDisplayMode = 'normal' | 'back' | 'pretranslate' | 'notrim'
 export interface NativeDisplayRequest {
     text: string
     mode: NativeDisplayMode
+    context?: NativeDisplayContext
     character: {
         assetWidth: number | null
         chatId: number
@@ -80,19 +244,21 @@ export interface NativeDisplayRequest {
 
 /** The app's answers to the render's requests. */
 export interface NativeDisplayHost {
+    assetMaxDifference?: number
+    pluginModel?: LLMModel
     /** `resolveEmotionAsset` for `emotion`, `resolveAdditionalAsset` for the other tags. */
     lookup(tag: string, name: string): { srcPaths: string[], ext?: string } | null | undefined
     /** The URL of an asset path; for an `image` request, the image source when there is one. */
     url(path: string, image: boolean): Promise<string>
     /** The `editdisplay` scripts on `text`. */
-    scripts(text: string): Promise<string>
+    scripts(text: string, nativeDisplay?: NativeDisplayRunner): Promise<string>
     inlays(ids: string[]): Promise<ReadonlyMap<string, InlayRenderSource | null>>
     registry: DeferredInlayMarkerRegistry
     signal?: AbortSignal
 }
 
 export type NativeDisplayResult =
-    | { kind: 'done', html: string, trim: boolean, styleHistory: boolean }
+    | { kind: 'done', html: string, trim: boolean, styleHistory: boolean, styles?: NativeDisplayStyles }
     /** The page renders the message in TS, from `scripted` when the scripts already ran. */
     | { kind: 'declined', reason: string, scripted: { firstParsed: string, data: string } | null }
 
@@ -105,14 +271,56 @@ type Step =
     | { kind: 'highlights', blocks: { language: string, code: WireText }[] }
     | { kind: 'done', html: WireText, registrations: { slot: number, id: WireText }[], trim: boolean, styleHistory: boolean }
 
-type Response = { session: number | null, step: Step } | { declined: string } | { failed: string }
+type Response = { session: number | null, step: Step | { kind: 'scriptStep', value: ScriptStep } } | { declined: string } | { failed: string }
 
-let engine: { caseUnicode: UnicodeVersion, segmenter: UnicodeVersion | null } | undefined
-
-/** The Unicode tables of this WebView's case mapping and of the thought preview's segmenter. */
-function jsEngine() {
-    return engine ??= { caseUnicode: caseUnicode(), segmenter: graphemeSegmenterUnicode() }
+// Hold one epoch for this document, including requests that reach the native queue after a reload.
+let epoch: Promise<number> | undefined
+function rendererEpoch() {
+    return epoch ??= Promise.resolve().then(() => invoke<number>('render_display_epoch')).catch(error => {
+        epoch = undefined
+        throw error
+    })
 }
+
+// Each active command reserves 64 MiB. Leave room in the 256 MiB pool for paused sessions.
+// Release before calling a host, which may itself render a row.
+let active = 0
+const waiting: (() => void)[] = []
+async function renderCommand<T>(command: string, args: Record<string, unknown>, signal?: AbortSignal): Promise<T> {
+    if (active < 3) active++
+    else await new Promise<void>(resolve => waiting.push(resolve))
+    try {
+        signal?.throwIfAborted()
+        return await invoke<T>(command, args)
+    } finally {
+        const next = waiting.shift()
+        if (next) next()
+        else active--
+    }
+}
+
+let zone: { year: number, name: string, offsets: ReturnType<typeof displayTimeZone> } | undefined
+
+function pluginModelInfo(model?: LLMModel) {
+    if (!model?.id.startsWith('pluginmodel:::')) return
+    const { id, name, shortName, internalID, format, provider, tokenizer, flags } = model
+    return { id, name, shortName, internalID, format, provider, tokenizer, flags }
+}
+
+function displayHost(currentTime = Date.now(), timestamp?: number, pluginModel?: LLMModel) {
+    const messageDate = timestamp && Number.isFinite(timestamp) ? new Date(timestamp) : undefined
+    const year = new Date(currentTime).getUTCFullYear()
+    const name = Intl.DateTimeFormat().resolvedOptions().timeZone
+    if (zone?.year !== year || zone.name !== name) zone = { year, name, offsets: displayTimeZone(year) }
+    return {
+        viewportWidth: window.innerWidth, viewportHeight: window.innerHeight, browserLanguage: navigator.language,
+        appVersion: appVer, tauri: true, currentTime, timeZone: zone.offsets,
+        pluginModel: pluginModelInfo(pluginModel),
+        messageTime: messageDate && { timestamp, date: messageDate.toLocaleDateString(), time: messageDate.toLocaleTimeString() },
+    }
+}
+
+const js = { caseUnicode: caseUnicode(), segmenter: graphemeSegmenterUnicode() }
 
 // The languages renderHighlightableMarkdown loads, under the names it registers them by.
 const highlightLanguages: Record<string, () => Promise<{ default: LanguageFn }>> = {
@@ -148,8 +356,10 @@ async function highlight(language: string, code: string): Promise<string | null>
     }
 }
 
-function wireRequest(request: NativeDisplayRequest, firstSlot: number | null) {
+function wireRequest(request: NativeDisplayRequest, firstSlot: number | null, epoch: number, assetMaxDifference?: number) {
     const { character, quotes } = request
+    // Session identity stays in this document. Time values belong to the script host.
+    const { currentTime: _time, messageTimestamp: _timestamp, liveVersion: _version, recordsCurrent: _current, ...context } = request.context ?? {}
     return {
         text: wire(request.text),
         mode: request.mode,
@@ -174,14 +384,16 @@ function wireRequest(request: NativeDisplayRequest, firstSlot: number | null) {
             unformatQuotes: quotes.unformatQuotes,
             blockquoteStyling: quotes.blockquoteStyling,
         },
-        js: jsEngine(),
+        js, epoch, context: request.context ? {
+            ...context, assetMaxDifference, legacyMediaFindings: assetMaxDifference === -1,
+        } : undefined,
     }
 }
 
 /**
  * `parseMarkdownForDisplay` up to `trimMarkdown` in the app core: the render asks for one answer at a time and the
- * host gives it. A decline, a failure or a lost session hands the message back to the TS path; scripts that already
- * ran are not run again, since they have side effects.
+ * host gives it. After a callback we must finish the script pass or report its failure. A later renderer decline
+ * can continue from the completed script result.
  */
 export async function renderDisplayNatively(
     request: NativeDisplayRequest,
@@ -195,9 +407,48 @@ export async function renderDisplayNatively(
     const declined = (reason: string): NativeDisplayResult => ({ kind: 'declined', reason, scripted })
     const call = async (command: string, args: Record<string, unknown>): Promise<Response | null> => {
         try {
-            return await invoke<Response>(command, args)
+            return await renderCommand<Response>(command, args, host.signal)
         } catch {
             return null
+        }
+    }
+    const staleAssets = Symbol('display-records-changed')
+    let stored = false
+    let scriptDecline: string | undefined
+    const runScripts = async (input: Parameters<NativeDisplayRunner>[0]): Promise<ScriptResult<string> | null> => {
+        const { live, scripts, previousId, scriptstate, lua, plugin } = input
+        let reply: Record<string, unknown> = {
+            kind: 'runScripts', live, scripts, previousId: wireOrNull(previousId), scriptstate,
+            host: displayHost(request.context?.currentTime, request.context?.messageTimestamp, host.pluginModel),
+        }
+        let started = false
+        for (;;) {
+            const response = await call('render_display_resume', { session, reply }) ?? { failed: 'invoke' }
+            host.signal?.throwIfAborted()
+            if (!('step' in response)) {
+                const reason = 'declined' in response ? response.declined : response.failed
+                if (started) throw new Error(reason)
+                scriptDecline = reason
+                return null
+            }
+            if (response.session !== session || response.step.kind !== 'scriptStep') throw new Error('Invalid display script response')
+            const step = response.step.value
+            if (step.kind === 'done') {
+                return {
+                    text: read(step.text),
+                    edits: step.edits.map(({ index, data }) => ({ index, data: read(data) })),
+                    emotions: step.emotions.map(([key, value]) => [read(key), read(value)]),
+                    reads: step.reads.map(read),
+                    untracked: step.untracked,
+                }
+            }
+            started = true
+            const result = await (step.kind === 'lua' ? lua : plugin)(read(step.text))
+            host.signal?.throwIfAborted()
+            reply = { kind: 'scriptReply', value: {
+                kind: step.kind, text: wire(result.text),
+                variables: result.variables.map(([name, value]) => [wire(name), wireOrNull(value)]),
+            } }
         }
     }
     const answer = async (step: Exclude<Step, { kind: 'done' }>) => {
@@ -214,7 +465,20 @@ export async function renderDisplayNatively(
                 return { kind: step.kind, urls: (await Promise.all(step.requests.map(({ path, image }) => host.url(read(path), image)))).map(wire) }
             case 'scripts': {
                 const firstParsed = read(step.text)
-                const data = await host.scripts(firstParsed)
+                const target = request.context
+                const runner = target && Object.assign(runScripts, {
+                    characterId: target.characterId, conversationId: target.conversationId, chatId: target.chatId, index: target.index,
+                    liveVersion: target.liveVersion,
+                    recordsCurrent: () => {
+                        // Under the script lock, discard a stale first pass before any live effect.
+                        if (stored && target.recordsCurrent?.() === false) {
+                            stored = false
+                            if (firstParsed !== request.text) throw staleAssets
+                        }
+                        return stored
+                    },
+                })
+                const data = await host.scripts(firstParsed, runner)
                 scripted = { firstParsed, data }
                 return { kind: step.kind, text: wire(data) }
             }
@@ -248,13 +512,19 @@ export async function renderDisplayNatively(
         }
     }
     try {
-        let [response] = await Promise.all([call('render_display_start', { request: wireRequest(request, firstSlot) }), ready])
+        const [epoch] = await Promise.all([rendererEpoch().catch(() => null), ready])
+        host.signal?.throwIfAborted()
+        if (epoch == null || !Number.isSafeInteger(epoch)) return declined('display-session')
+        stored = request.context?.recordsCurrent?.() !== false
+        const start = stored ? request : { ...request, context: undefined }
+        let response = await call('render_display_start', { request: wireRequest(start, firstSlot, epoch, host.assetMaxDifference) })
         for (;;) {
+            if (response && 'step' in response) session = response.session
             host.signal?.throwIfAborted()
             if (!response) return declined('invoke')
             if (!('step' in response)) return declined('declined' in response ? response.declined : response.failed)
-            session = response.session
             const step = response.step
+            if (step.kind === 'scriptStep') throw new Error('Unexpected display script response')
             if (step.kind === 'done') {
                 // The slots are in the HTML, so they must be the ones the registry hands out now, each for an inlay
                 // the render was given; the registry takes none of them otherwise.
@@ -267,13 +537,20 @@ export async function renderDisplayNatively(
                     return declined('display-slots')
                 }
                 for (const { id, source } of registrations) host.registry.register(id, source!)
-                return { kind: 'done', html: read(step.html), trim: step.trim, styleHistory: step.styleHistory }
+                const html = read(step.html)
+                const styles = session === null ? undefined : pendingStyles(session, start.context, host.signal)
+                session = null
+                return { kind: 'done', html, trim: step.trim, styleHistory: step.styleHistory, styles }
             }
             const reply = await answer(step)
             host.signal?.throwIfAborted()
+            if (scriptDecline) return declined(scriptDecline)
             response = await call('render_display_resume', { session, reply })
         }
+    } catch (error) {
+        if (error === staleAssets) return declined('display-records-changed')
+        throw error
     } finally {
-        if (session !== null) void call('render_display_cancel', { session })
+        if (session !== null) cancelSession(session)
     }
 }

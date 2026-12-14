@@ -26,7 +26,10 @@ import type {
 import type { ConversationViewportSource } from '../conversationViewportSource'
 import type { Chat, Database, character, loreBook } from './database.svelte'
 import { carryPresetBinding, carryPresetOverride, deriveEffectivePresetMirrors, fillRootFieldDefaults, getDatabase, restoreSelectedConversationPresetBinding, setDatabase, type PresetSource } from './database.svelte'
-import { getEffectivePresetBinding, getEffectivePresetOverride, isLoadedPresetRecord } from './effectiveIdentityState'
+import { getEffectivePresetBinding, getEffectivePresetOverride, isLoadedPresetRecord, peekEffectivePresetId } from './effectiveIdentityState'
+import { canonicalJson } from './saveCoordinatorHelpers'
+import { canonicalJsonDigest } from './persistenceDigest'
+import { untrack } from 'svelte'
 import { prepareDatabaseForPersistence, preparePersistentRootForWorkingSet } from './databasePreparation'
 import { getPersistentDataStore, getPersistentStorageAuthority } from './persistentDataStoreFactory'
 import { collectCharacterConversationAssetKeys, scheduleDeletedOwnerAssetCleanup, type AssetAliasCleanupTarget } from './deletedOwnerAssetCleanup'
@@ -124,6 +127,10 @@ export function createProductionStateAdapter(options: {
         const presets = getDatabase().botPresets ?? []
         return isCatalogPresetWorkingSet(presets) ? presets.filter((value) => isLoadedPresetRecord(presets, value)) : []
     })
+    const displayPresets = $derived.by(() => new Map(residentPresets.map(preset => {
+        const digest = $derived(canonicalJsonDigest(canonicalJson(preset)))
+        return [preset.id, () => digest] as const
+    })))
     const readSelectedCharacter = () => {
         const selected = getDatabase().characters[selIdState.selId]
         return selected && !isWorkingSetCharacterStub(selected) && !workingSetResidency.isCharacterReleased(selected.chaId) ? selected : null
@@ -187,6 +194,11 @@ export function createProductionStateAdapter(options: {
             for (const mutation of mutations) {
                 notifyPluginStorageCompatibilityMutation(mutation)
             }
+        },
+        captureDisplayPreset() {
+            const id = peekEffectivePresetId(getDatabase())
+            const capture = id && displayPresets.get(id)
+            return id && capture ? { id, digest: capture() } : null
         },
         capturePresetRecords() {
             return residentPresets
@@ -658,6 +670,8 @@ export const refreshSelectedConversationAfterReplacement = (
 )
 export const invalidateActiveConversationSession = (): void =>
     getPersistentDataRuntime().invalidateActiveConversationSession()
+export const peekDisplayRecordRevision = (characterId: string, conversationId: string): DataRevision | null =>
+    untrack(() => productionRuntime?.peekDisplayRecordRevision(characterId, conversationId) ?? null)
 export const peekActiveConversationSession = (): ActiveConversationSession | null =>
     productionRuntime?.getActiveConversationSession() ?? null
 export const deactivateActiveWorkingSet = (): Promise<boolean> =>

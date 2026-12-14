@@ -25,7 +25,7 @@ fn setup(root: &Value, preset: &Value, character: &Value) -> Harness {
     store.replace_commit(&stage.staging_id, Some(0)).unwrap();
     let app = crate::test_app::mock_app();
     app.manage(PersistentStoreState::with_test_store(store));
-    commands::host_init("Mozilla/5.0 (Synthetic) RisuNest-preview-test").unwrap();
+    commands::host_init("Mozilla/5.0 (Synthetic) RisuNest-command-test").unwrap();
     Harness { app, _directory: directory }
 }
 
@@ -182,6 +182,24 @@ async fn openrouter_free_preview_resolves_only_the_body() {
     assert!(!serde_json::to_string(&failure).unwrap().contains(root["openrouterKey"].as_str().unwrap()));
     assert_eq!(server.requests().len(), 2);
     assert_eq!(harness.stored().await, before);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn gemini_image_body_preview_is_buffered_and_read_only() {
+    for (model, enabled) in [("gemini-2.5-flash-image", false), ("gemini-flash-lite-latest", true)] {
+        let (mut root, mut preset, character) = case_records("gemini-flash");
+        root["useStreaming"] = json!(true);
+        preset["aiModel"] = json!(model);
+        preset["outputImageModal"] = json!(enabled);
+        let harness = setup(&root, &preset, &character);
+        let before = harness.stored().await;
+        let Ok(Preview::Body { body }) = commands::preview(harness.handle(), harness.request("body", None)).await
+            else { panic!("{model}: no image preview") };
+        let request: Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(request["body"]["generation_config"]["responseModalities"], json!(["TEXT","IMAGE"]), "preview image modalities: {model}");
+        assert!(request["url"].as_str().unwrap().contains(&format!("/{model}:generateContent?")));
+        assert_eq!(harness.stored().await, before, "{model}: preview changed the store");
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -345,6 +363,41 @@ async fn trigger_search_previews_require_an_embedding_cache_before_effects() {
         }
         assert_eq!(harness.stored().await, before);
     }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn streaming_previews_skip_display_listeners() {
+    let oracle = oracle();
+    let cases = oracle["cases"].as_array().unwrap();
+    let result = &cases.iter().find(|case| case["id"] == "ollama-hosted").unwrap()["result"];
+    let (mut root, preset, mut character) = records(&cases[0]["result"], result);
+    root["useStreaming"] = json!(true);
+    root["streamingDeferDisplayProcessing"] = json!(false);
+    root["plugins"] = json!([{ "name": "synthetic", "enabled": true, "version": "3.0" }]);
+    character["triggerscript"] = json!([{ "comment": "", "type": "manual", "conditions": [], "effect": [{
+        "type": "triggerlua", "code": "listenEdit('editDisplay', function(id, value) return 'display only' end)"
+    }] }]);
+    let host = json!({ "timeZone": { "transitions": [[0, 0]], "end": 8_640_000_000_000_000_i64 }, "regexExcluded": false,
+        "plugins": { "settled": true, "editProcess": 0, "editOutput": 0, "editDisplay": 1, "replacerBeforeRequest": 0,
+            "replacerAfterRequest": 0, "chatOutput": 0, "bodyIntercepters": 0 } });
+    let harness = setup(&root, &preset, &character);
+    let before = harness.stored().await;
+    let prompt = match commands::preview(harness.handle(), harness.request("prompt", Some(host.clone()))).await.unwrap() {
+        Preview::Prompt { prompt } => prompt,
+        Preview::Unsupported { unsupported } => panic!("streaming prompt preview refused as {unsupported}"),
+        _ => panic!("expected a streaming prompt preview"),
+    };
+    assert_eq!(serde_json::from_str::<Value>(prompt.get()).unwrap(), result["prompt"]);
+    let body = match commands::preview(harness.handle(), harness.request("body", Some(host))).await.unwrap() {
+        Preview::Body { body } => body,
+        Preview::Unsupported { unsupported } => panic!("streaming body preview refused as {unsupported}"),
+        _ => panic!("expected a streaming body preview"),
+    };
+    let mut expected = result["body"].clone();
+    expected["stream"] = json!(true);
+    expected["body"]["stream"] = json!(true);
+    assert_eq!(serde_json::from_str::<Value>(&body).unwrap(), expected);
+    assert_eq!(harness.stored().await, before);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

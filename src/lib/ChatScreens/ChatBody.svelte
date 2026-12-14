@@ -2,6 +2,8 @@
     import { getFileImageSource } from 'src/ts/globalApi.svelte'
     import isEqual from "lodash/isEqual"
     import escapeHtml from "lodash/escape"
+    import type { NativeDisplayStyles } from 'src/ts/parser/nativeDisplayRender'
+    import type { PreparedDisplayStyles } from 'src/ts/parser/parser.svelte'
     import { DBState, selIdState } from 'src/ts/stores.svelte'
     import { sleep } from "src/ts/util"
     import { alertError } from "../../ts/alert"
@@ -104,6 +106,8 @@
         promise: Promise<string>
         finalizeMarkup: ReturnType<typeof createMarkupFinalizer>
         nativeMarkup: boolean
+        nativeStyles?: NativeDisplayStyles
+        preparedStyles?: PreparedDisplayStyles
         deferredInlays: DeferredInlayMarkerRegistry
         disposed: boolean
         generation: number
@@ -265,10 +269,11 @@
         // Re-evaluating it in the template restyles the old DOM during a refresh.
         const withMetadata = (html: string) => addMetadataToElement(html, model, frozenLawApplies)
         return {
-            sync: (value: string, deferredInlays?: DeferredInlayMarkerRegistry) =>
-                withMetadata(recordChatVariableReads(reads, () => trimMarkdown(value, { ...renderContext, deferredInlays }))),
-            native: async (value: string, deferredInlays: DeferredInlayMarkerRegistry, signal: AbortSignal) =>
-                withMetadata(await trimNativeMarkdown(value, { ...renderContext, deferredInlays }, reads, signal)),
+            sync: (value: string, deferredInlays?: DeferredInlayMarkerRegistry, preparedStyles?: PreparedDisplayStyles) =>
+                withMetadata(recordChatVariableReads(reads, () => trimMarkdown(value, { ...renderContext, deferredInlays, preparedStyles }))),
+            native: async (value: string, job: ChatBodyParseJob) =>
+                withMetadata(await trimNativeMarkdown(value, { ...renderContext, deferredInlays: job.deferredInlays },
+                    reads, job.controller.signal, job.nativeStyles)),
         }
     }
 
@@ -299,6 +304,16 @@
         }
     })
 
+    // Reflecting a cache hit to the translation button must not replay the display pass that produced its key.
+    let observedTranslation = untrack(() => translated)
+    let translationRevision = $state(0)
+    $effect(() => {
+        if (observedTranslation !== translated) {
+            observedTranslation = translated
+            translationRevision += 1
+        }
+    })
+
     let shouldRenderRawStreaming = $derived(
         !captureContext &&
             renderRawStreaming &&
@@ -322,7 +337,6 @@
     ) {
         // Svelte tracks this derived parse job only until its first await. Keep these
         // reads aligned with the synchronous live ParseMarkdown prefix when it changes.
-        void translated
         void firstMessage
         void role
         void name
@@ -390,11 +404,25 @@
             if (destroyed || job.disposed || activeParseJob !== job)
                 return lastParsed
         }
-        const parseForRender = (value:string, mode:'normal'|'back'|'pretranslate'|'notrim') => {
-            // Each retry or translation pass replaces the result of any cache probe.
+        let liveScriptsStarted = false
+        let formatOriginal: (() => Promise<string>) | undefined
+        const parseForRender = (value:string, mode:'pretranslate'|'notrim') => {
+            job.nativeStyles?.cancel()
+            job.nativeStyles = undefined
             job.nativeMarkup = false
             return ParseMarkdown(value, renderCharacter, mode, chatID, getCbsCondition(), {
-                onNativeMarkup: () => { job.nativeMarkup = true },
+                onNativeMarkup: styles => {
+                    job.nativeMarkup = true
+                    job.nativeStyles = styles
+                },
+                onLiveScripts: () => { liveScriptsStarted = true },
+                onUntranslated: (format, styles) => {
+                    formatOriginal = () => {
+                        job.preparedStyles = styles
+                        return format()
+                    }
+                },
+                parserProjection,
                 streamingThoughtMode: thoughtMode,
                 signal: job.controller.signal,
                 deferredInlays: job.deferredInlays,
@@ -415,11 +443,23 @@
                 displayRequestOrder: job.displayRequestOrder,
             })
         }
-        // Track the translation view even when reading its cache yields.
-        translated;
+        let showTranslation = untrack(() => translated)
         let lastParsedQueue = ''
         let mode = 'notrim' as const
         let translationPhase: 'none' | 'preparing' | 'started' = 'none'
+        let prepared: string | undefined
+        const prepareTranslation = async (legacy: boolean) => {
+            if (prepared === undefined) {
+                prepared = await parseForRender(data, legacy ? mode : 'pretranslate')
+            }
+            return prepared
+        }
+        const untranslated = async () => {
+            if (prepared !== undefined) {
+                return formatOriginal ? formatOriginal() : prepared
+            }
+            return parseForRender(data, mode)
+        }
         try {
             if((!isEqual(lastCharArg, charArg)) || (chatID !== lastChatId)){
                 lastParsedQueue = ''
@@ -432,9 +472,7 @@
                         if(settings.autoTranslateCachedOnly && settings.translatorType === 'llm'){
                             const cache = settings.translateBeforeHTMLFormatting
                             ? await getLLMCache(data)
-                            : !settings.legacyTranslation
-                            ? await getLLMCache(await parseForRender(data, 'pretranslate'))
-                            : await getLLMCache(await parseForRender(data, mode))
+                            : await getLLMCache(await prepareTranslation(settings.legacyTranslation))
                   
                             translateText = cache !== null
                         }
@@ -443,11 +481,12 @@
                         }
                     }
 
-                    const lastTranslated = translated
-
-                    // State change of `translated` triggers markParsing again,
-                    // causing redundant translation attempts
-                    if (lastTranslated !== translateText) {
+                    if (showTranslation !== translateText && prepared !== undefined) {
+                        if (destroyed || job.disposed || activeParseJob !== job) return ''
+                        observedTranslation = translateText
+                        showTranslation = translateText
+                        translated = translateText
+                    } else if (showTranslation !== translateText) {
                         job.transitional = true
                         setTimeout(() => {
                             if (!destroyed && !job.disposed && activeParseJob === job) translated = translateText
@@ -457,10 +496,11 @@
                         return ''
                     }
                 } catch (error) {
+                    if (job.controller.signal.aborted || (liveScriptsStarted && prepared === undefined)) throw error
                     console.error(error)
                 }
             }
-            if(translated){
+            if(showTranslation){
                 translationPhase = 'preparing'
                 // Translation runs its own script pass, which this record does not follow.
                 job.reads?.markUntracked()
@@ -498,7 +538,7 @@
                     transResult = marked
                 }
                 else if(!settings.legacyTranslation){
-                    const marked = await parseForRender(data, 'pretranslate')
+                    const marked = await prepareTranslation(false)
                     translationPhase = 'started'
                     translating = true
                     noteGenerationTranslation(job)
@@ -517,7 +557,7 @@
                     transResult = translated
                 }
                 else{
-                    const marked = await parseForRender(data, mode)
+                    const marked = await prepareTranslation(true)
                     translationPhase = 'started'
                     translating = true
                     noteGenerationTranslation(job)
@@ -539,7 +579,7 @@
                 return transResult
             }
             else{
-                const marked = await parseForRender(data, mode)
+                const marked = await untranslated()
                 lastParsedQueue = marked
                 lastCharArg = charArg
                 return marked
@@ -550,10 +590,12 @@
             if (captureContext && translationPhase === 'started') throw error
             if (translationPhase !== 'none' && !captureContext) {
                 translating = false
-                // A failed translation leaves the message as it renders untranslated.
-                job.deferredInlays.clear()
-                job.deferredInlays = new DeferredInlayMarkerRegistry()
-                const marked = await parseForRender(data, mode).catch(() => null)
+                // Keep the prepared markup and its inlay slots together on a failed translation.
+                if (prepared === undefined) {
+                    job.deferredInlays.clear()
+                    job.deferredInlays = new DeferredInlayMarkerRegistry()
+                }
+                const marked = liveScriptsStarted && prepared === undefined ? null : await untranslated().catch(() => null)
                 job.controller.signal.throwIfAborted()
                 if (marked !== null || translationPhase === 'started') {
                     if (marked === null) job.deferredInlays.clear()
@@ -564,10 +606,12 @@
                 }
             }
             //retry
-            if(tries > 2){
+            if(liveScriptsStarted || tries > 2){
                 if(captureContext) throw error
+                job.deferredInlays.clear()
                 alertParseError(error)
-                return data
+                lastParsedQueue = escapeHtml(data)
+                return lastParsedQueue
             }
             if(job.disposed) return data
             job.deferredInlays.clear()
@@ -732,6 +776,8 @@
         job.endRender()
         job.disposed = true
         job.controller.abort()
+        job.nativeStyles?.cancel()
+        job.nativeStyles = undefined
         job.removeExternalAbortListener()
         job.releaseObjectUrls()
         job.releaseObjectUrls = () => {}
@@ -743,6 +789,7 @@
     let markParsingResult = $derived.by(() => {
         void reloadRevision
         void generationEndRevision
+        void translationRevision
         return currentThoughtPreview || shouldRenderRawStreaming
             ? null
             : startParsing(renderRevision)
@@ -764,13 +811,19 @@
             // Keep the current DOM and its media leases until the replacement is ready.
             let html: string
             if (job.nativeMarkup && /<risu-style\b/i.test(parsed)) {
-                html = await job.finalizeMarkup.native(parsed, job.deferredInlays, job.controller.signal)
+                try {
+                    html = await job.finalizeMarkup.native(parsed, job)
+                } catch (error) {
+                    if (captureContext || job.controller.signal.aborted) throw error
+                    alertParseError(error)
+                    html = job.finalizeMarkup.sync(escapeHtml(msgDisplay))
+                }
                 if (destroyed || job.disposed || job.controller.signal.aborted || job !== markParsingResult) {
                     if (job !== displayedParseJob) disposeParseJob(job)
                     return
                 }
             } else {
-                html = job.finalizeMarkup.sync(parsed, job.deferredInlays)
+                html = job.finalizeMarkup.sync(parsed, job.deferredInlays, job.preparedStyles)
             }
             if ((captureContext?.settings ?? DBState.db).newImageHandlingBeta && /<img\b/i.test(html)) {
                 const template = document.createElement('template')
@@ -871,6 +924,9 @@
             job.onDisplaySettled?.()
             onCaptureError?.(job.generation, error)
         } finally {
+            job.nativeStyles?.cancel()
+            job.nativeStyles = undefined
+            job.preparedStyles = undefined
             // A transitional parse hands over when it changes the translation state.
             if (!job.transitional) job.endRender()
         }

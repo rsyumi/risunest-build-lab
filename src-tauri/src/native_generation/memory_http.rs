@@ -478,7 +478,8 @@ fn test_client(url: url::Url) -> Result<(url::Url, reqwest::Client), reqwest::Er
     // The Google count API keeps its path and key on the loopback.
     let google_count = url.host_str() == Some("generativelanguage.googleapis.com") && url.path().ends_with(":countTokens");
     if let Some(mut loopback) = loopback {
-        assert!(google_count || matches!(url.as_str(), "https://api.openai.com/v1/completions" | "https://api.openai.com/v1/embeddings"));
+        assert!(google_count || matches!(url.as_str(), "https://api.openai.com/v1/completions" | "https://api.openai.com/v1/embeddings"
+            | "https://api.voyageai.com/v1/contextualizedembeddings"));
         assert_eq!((loopback.scheme(), loopback.host_str()), ("http", Some("127.0.0.1")));
         loopback.set_path(url.path());
         loopback.set_query(url.query());
@@ -486,7 +487,7 @@ fn test_client(url: url::Url) -> Result<(url::Url, reqwest::Client), reqwest::Er
             .redirect(reqwest::redirect::Policy::none()).retry(reqwest::retry::never()).build()
             .map(|client| (loopback, client));
     }
-    assert!(!matches!(url.host_str(), Some("api.openai.com" | "generativelanguage.googleapis.com")), "tests must own the HTTP fixture");
+    assert!(!matches!(url.host_str(), Some("api.openai.com" | "api.voyageai.com" | "generativelanguage.googleapis.com")), "tests must own the HTTP fixture");
     plugin_client().map(|client| (url, client))
 }
 

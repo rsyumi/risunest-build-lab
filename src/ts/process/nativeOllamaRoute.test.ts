@@ -17,7 +17,7 @@ import type { GenerationEndRecord } from './generationEnd'
 import type { OpenAIChat } from './index.svelte'
 import type { ChatOutputListener, ChatOutputListenerArg } from '../plugins/pluginChatOutputListeners'
 import { nativeTokenizeAnswer } from '../tokenizer.testSupport'
-import { LLMFormat } from '../model/types'
+import { LLMFlags, LLMFormat } from '../model/types'
 
 vi.mock('@tauri-apps/plugin-fs', async () => (await import('../storage/tauriFs.testSupport')).pluginFsModule({
     readFile: vi.fn<typeof import('@tauri-apps/plugin-fs').readFile>(),
@@ -617,6 +617,14 @@ function stubClaudeProvider(content = 'Synthetic TS reply') {
     return vi.mocked(tauriFetch).mockImplementation(async () => Response.json({
         content: [{ type: 'text', text: content }],
     }))
+}
+
+function expectedMonthNames() {
+    const months = Array.from({ length: 12 }, (_, index) => new Date(2000, index, 15))
+    return {
+        short: months.map(date => date.toLocaleDateString(undefined, { month: 'short' })),
+        long: months.map(date => date.toLocaleDateString(undefined, { month: 'long' })),
+    }
 }
 
 describe('ordinary native Send', () => {
@@ -2001,6 +2009,53 @@ describe('ordinary native Send', () => {
         }
     })
 
+    it('adopts a Gemini inlay before the output hook writes', async () => {
+        const h = await fixture({ messageCount: 2 })
+        h.database.aiModel = 'gemini-2.5-pro'
+        h.database.outputImageModal = true
+        h.options.pageCalls = true
+        const api = (await import('../plugins/plugins.svelte')).getV2PluginAPIs()
+        const published = deferred<NativeHostExchange>()
+        const key = crypto.randomUUID()
+        const marker = `{{inlayeddata::${key}}}`
+        const answers: NativeHostAnswerPart[] = []
+        let seenRevision: number | undefined
+        const replacer = (async (text: string | OpenAIChat[]) => {
+            seenRevision = h.runtime.revision
+            h.current.database.getDatabase().username = 'Synthetic image writer'
+            h.runtime.markPersistentDataDirty(1)
+            await h.runtime.flushPendingDataLocally('synthetic-image-write')
+            return text
+        }) as Parameters<typeof api.addRisuReplacer>[1]
+        api.addRisuReplacer('afterRequest', replacer)
+        h.options.onHostExchange = ({ serve, answer }) => {
+            if (!serve) return new Promise(() => {})
+            if (!answer) return published.promise
+            answers.push(answer)
+            if (answer.id === '1') return { state: 'call', id: '2', call: { kind: 'replacerAfterRequest', mode: 'model', text: marker } }
+            return { state: 'closed' }
+        }
+        try {
+            const sending = h.sendChat({ nativeIntent: 'ordinary' })
+            await h.pending()
+            const { revision } = await h.current.raw.commitAssetAlias({
+                kind: 'inlay', inlayType: 'image', key, name: key, size: 68,
+                mime: 'image/png', ext: 'png', width: 1, height: 1, objectHash: 'a'.repeat(64),
+            }, h.runtime.revision)
+            published.resolve({ state: 'call', id: '1', call: { kind: 'inlayPublished' } })
+            await vi.waitFor(() => expect(answers).toHaveLength(2))
+            await h.finish(false, true, marker)
+            const completed = await sending
+            expect(seenRevision, 'Gemini output hook saw alias revision').toBe(revision)
+            expect(completed).toBe(true)
+            expect(answers.map(answer => JSON.parse(answer.text))).toEqual([{ ok: true }, { ok: true, value: marker }])
+            expect((await h.current.raw.readRoot()).value.username).toBe('Synthetic image writer')
+            expect(await h.storedReply()).toBe(marker)
+        } finally {
+            api.removeRisuReplacer('afterRequest', replacer)
+        }
+    })
+
     it.each(['base', 'override'])('serves the bound custom provider without any registered hooks (%s)', async selection => {
         const h = await fixture({ messageCount: 2 })
         const { language } = await import('src/lang')
@@ -2760,6 +2815,7 @@ describe('ordinary native Send', () => {
                 screenWidth: window.innerWidth, screenHeight: window.innerHeight,
                 appVersion: h.current.database.appVer, language: h.database.language, browserLanguage: navigator.language,
             },
+            monthNames: expectedMonthNames(),
             timeZone: localTimeZone(host.timeZone.end - 30 * 86_400_000),
             regexExcluded: false,
             hanuraiContextLimitError,
@@ -3080,7 +3136,8 @@ describe('ordinary native Send', () => {
         { model: 'gemini-flash-latest-vertex', continuing: true, expected: 'unavailable' },
         { model: 'gemini-unregistered-flash-vertex', continuing: false, expected: 'unavailable' },
         { model: 'gemini-unregistered-flash', continuing: false, expected: 'unavailable' },
-        { model: 'gemini-2.5-flash-image', continuing: false, expected: 'unavailable' },
+        { model: 'gemini-2.5-flash-image', continuing: false, expected: 'native' },
+        { model: 'gemini-2.5-flash-image', continuing: true, expected: 'unavailable' },
         { model: 'instructgpt35', continuing: true, expected: 'unavailable' },
         { model: 'novelai', continuing: false, expected: 'native' },
         { model: 'novelai_kayra', continuing: false, expected: 'native' },
@@ -3110,7 +3167,9 @@ describe('ordinary native Send', () => {
 
     it.each(['', '-vertex'])('routes exactly the Google models of the native Gemini catalog with suffix "%s"', async (suffix) => {
         const catalog = JSON.parse(readFileSync('tests/fixtures/rust-core/providers/google/catalog.expected.json', 'utf8'))
-        const native = new Set(catalog.cases[0].result.entries.map((entry: { record: { id: string } }) => entry.record.id))
+        const entries: { record: { id: string; flags: number[] } }[] = catalog.cases[0].result.entries
+        const native = new Set(entries.filter(({ record }) => !suffix || !record.flags.includes(LLMFlags.hasImageOutput))
+            .map(({ record }) => record.id))
         const h = await fixture({ messageCount: 2 })
         const { getNativeOllamaSendRoute } = await import('./index.svelte')
         const { GoogleModels } = await import('../model/providers/google')
@@ -3122,8 +3181,8 @@ describe('ordinary native Send', () => {
             chat.promptPresetId = await h.current.database.addPresetFrom(selectedPreset.id, preset => { preset.aiModel = id })
             routes.push([id, await getNativeOllamaSendRoute({ nativeIntent: 'ordinary' }, chat)])
         }
-        expect(native.size).toBeGreaterThan(0)
-        expect(routes).toEqual(GoogleModels.map(model => [model.id + suffix, native.has(model.id) ? 'native' : 'unavailable']))
+        expect(native.size).toBe(suffix ? 43 : 49)
+        expect(routes, 'Gemini native image route').toEqual(GoogleModels.map(model => [model.id + suffix, native.has(model.id) ? 'native' : 'unavailable']))
         expect(h.reserveRequests).toEqual([])
     }, 30_000)
 
@@ -4410,6 +4469,7 @@ describe('ordinary native Send', () => {
         else expect(JSON.parse(send.previewBody)).toEqual({ url: 'synthetic-native-url', body: { messages: [] } })
         expect(h.previewRequests).toEqual([expect.objectContaining({ characterId, conversationId, kind, intent: { kind: 'continue' } })])
         expect(h.previewRequests[0].host.cbs).toMatchObject({ screenWidth: window.innerWidth, screenHeight: window.innerHeight })
+        if (kind === 'body') expect(h.previewRequests[0].host.monthNames).toEqual(expectedMonthNames())
         expect(await h.lastStoredMessage()).toEqual(previous)
         expect(provider).not.toHaveBeenCalled()
         expectPreviewCommands(h)

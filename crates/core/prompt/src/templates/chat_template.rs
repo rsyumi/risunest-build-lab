@@ -7,7 +7,7 @@ use risunest_ir::{Budget, Error, Text, Value};
 use risunest_jinja::Template;
 use std::borrow::Cow;
 
-pub use risunest_jinja::{JinjaError, RenderOptions};
+pub use risunest_jinja::{JinjaError, LocalTime, MonthNames, RenderOptions};
 
 /// `chatTemplates`, the built-in templates by `instructChatTemplate` name.
 pub const CHAT_TEMPLATES: [(&str, &str); 8] = [

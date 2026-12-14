@@ -4,8 +4,11 @@ use risunest_ir::{json, Budget, Error, OwnedVec, Text, Utf8Decoder, Value};
 fn malformed(category: &'static str, budget: &Budget) -> Result<Failure, Failure> {
     Ok(Failure::Decode { diagnostic: Text::from_str(category, budget)? })
 }
-pub(super) fn decode(status: u16, body: Vec<u8>, budget: &Budget) -> Result<Output, Failure> {
+pub(super) fn decode(status: u16, body: Vec<u8>, groups: Option<usize>, budget: &Budget) -> Result<Output, Failure> {
     let _received = budget.reserve_owned(body.capacity())?;
+    if groups.is_some() && !(200..300).contains(&status) {
+        return Err(Failure::Remote { status, diagnostic: Text::from_str("voyage-http", budget)? });
+    }
     let text = Utf8Decoder::new().decode(&body, true, budget)?;
     let parsed = match json::parse_text(&text, budget) {
         Ok(value) => value,
@@ -17,22 +20,36 @@ pub(super) fn decode(status: u16, body: Vec<u8>, budget: &Budget) -> Result<Outp
         budget.check()?;
         return Err(Failure::Remote { status, diagnostic });
     }
-    vectors(&parsed, budget)
+    vectors(&parsed, groups, budget)
 }
 
-fn vectors(parsed: &Value, budget: &Budget) -> Result<Output, Failure> {
+fn vectors(parsed: &Value, groups: Option<usize>, budget: &Budget) -> Result<Output, Failure> {
     let Some(Value::Array(rows)) = parsed.get(b"data", budget)? else { return Err(malformed("embedding-response-data", budget)?); };
+    if let Some(count) = groups {
+        if rows.as_slice().len() != count { return Err(malformed("voyage-response-count", budget)?); }
+    }
     let mut output = OwnedVec::new(budget)?;
+    let mut dimension = None;
     for row in rows.as_slice() {
         budget.work(1)?;
+        let row = if groups.is_some() {
+            let Some(Value::Array(items)) = row.get(b"data", budget)? else { return Err(malformed("voyage-response-group", budget)?); };
+            let [item] = items.as_slice() else { return Err(malformed("voyage-response-group", budget)?); };
+            item
+        } else { row };
         if !matches!(row, Value::Object(_)) { return Err(malformed("embedding-response-row", budget)?); }
         let vector = match row.get(b"embedding", budget)? {
-            None | Some(Value::Null) => None,
+            None | Some(Value::Null) if groups.is_none() => None,
             Some(Value::Array(values)) => {
+                if groups.is_some() {
+                    let len = values.as_slice().len();
+                    if len == 0 || *dimension.get_or_insert(len) != len { return Err(malformed("voyage-response-dimension", budget)?); }
+                }
                 let mut vector = OwnedVec::new(budget)?;
                 for value in values.as_slice() {
                     budget.work(1)?;
                     let Value::Number(number) = value else { return Err(malformed("embedding-response-number", budget)?); };
+                    if groups.is_some() && !number.is_finite() { return Err(malformed("voyage-response-number", budget)?); }
                     vector.push(*number)?;
                 }
                 Some(vector)
@@ -65,7 +82,7 @@ mod tests {
                 else { size_of::<Option<OwnedVec<f64>>>() };
             let caller = b.reserve_owned(b.limits().max_owned_bytes - b.owned_bytes() - headroom).unwrap();
             let before = b.owned_bytes();
-            let result = vectors(&parsed, &b);
+            let result = vectors(&parsed, None, &b);
             if generous {
                 let output = result.as_ref().unwrap();
                 assert_eq!(output.as_slice().len(), ROWS);

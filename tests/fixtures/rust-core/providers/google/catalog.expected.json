@@ -356,6 +356,36 @@
           },
           {
             "record": {
+              "id": "gemini-3-pro-image-preview",
+              "name": "Gemini Pro 3 Image Preview",
+              "shortName": "Gemini Pro 3 Image Preview",
+              "internalID": "gemini-3-pro-image-preview",
+              "provider": 2,
+              "format": 5,
+              "flags": [
+                0,
+                1,
+                11,
+                8,
+                9,
+                7
+              ],
+              "tokenizer": 10
+            },
+            "flags": [
+              7,
+              15
+            ],
+            "parameters": [
+              "temperature",
+              "top_k",
+              "top_p",
+              "presence_penalty",
+              "frequency_penalty"
+            ]
+          },
+          {
+            "record": {
               "id": "gemini-2.5-flash-lite-preview-09-2025",
               "name": "Gemini Flash Lite 2.5 Preview (09/25)",
               "shortName": "Gemini Flash Lite 2.5 Preview (09/25)",
@@ -627,6 +657,41 @@
           },
           {
             "record": {
+              "id": "gemini-2.5-pro-exp",
+              "name": "Gemini Pro 2.5 Exp",
+              "shortName": "Gemini Pro 2.5 Exp",
+              "internalID": "gemini-2.5-pro-exp",
+              "provider": 2,
+              "format": 5,
+              "flags": [
+                15,
+                16,
+                0,
+                1,
+                11,
+                2,
+                12,
+                8,
+                9,
+                7
+              ],
+              "tokenizer": 10
+            },
+            "flags": [
+              7,
+              15
+            ],
+            "parameters": [
+              "thinking_tokens",
+              "temperature",
+              "top_k",
+              "top_p",
+              "presence_penalty",
+              "frequency_penalty"
+            ]
+          },
+          {
+            "record": {
               "id": "gemini-2.5-pro",
               "name": "Gemini Pro 2.5",
               "shortName": "Gemini Pro 2.5",
@@ -684,6 +749,68 @@
             ],
             "parameters": [
               "thinking_tokens",
+              "temperature",
+              "top_k",
+              "top_p",
+              "presence_penalty",
+              "frequency_penalty"
+            ]
+          },
+          {
+            "record": {
+              "id": "gemini-2.5-flash-image",
+              "name": "Gemini Flash 2.5 Image",
+              "shortName": "Gemini Flash 2.5 Image",
+              "internalID": "gemini-2.5-flash-image",
+              "provider": 2,
+              "format": 5,
+              "flags": [
+                0,
+                1,
+                11,
+                8,
+                9,
+                7
+              ],
+              "tokenizer": 10
+            },
+            "flags": [
+              7,
+              15
+            ],
+            "parameters": [
+              "temperature",
+              "top_k",
+              "top_p",
+              "presence_penalty",
+              "frequency_penalty"
+            ]
+          },
+          {
+            "record": {
+              "id": "gemini-2.5-flash-image-preview",
+              "name": "Gemini Flash 2.5 Image Preview",
+              "shortName": "Gemini Flash 2.5 Image Preview",
+              "internalID": "gemini-2.5-flash-image-preview",
+              "provider": 2,
+              "format": 5,
+              "flags": [
+                0,
+                11,
+                2,
+                12,
+                8,
+                9,
+                1,
+                7
+              ],
+              "tokenizer": 10
+            },
+            "flags": [
+              7,
+              15
+            ],
+            "parameters": [
               "temperature",
               "top_k",
               "top_p",
@@ -888,6 +1015,36 @@
           },
           {
             "record": {
+              "id": "gemini-2.0-flash-preview-image-generation",
+              "name": "Gemini Flash 2.0 Image Preview",
+              "shortName": "Gemini Flash 2.0 Image Preview",
+              "internalID": "gemini-2.0-flash-preview-image-generation",
+              "provider": 2,
+              "format": 5,
+              "flags": [
+                16,
+                0,
+                1,
+                11,
+                8,
+                9
+              ],
+              "tokenizer": 10
+            },
+            "flags": [
+              7,
+              15
+            ],
+            "parameters": [
+              "temperature",
+              "top_k",
+              "top_p",
+              "presence_penalty",
+              "frequency_penalty"
+            ]
+          },
+          {
+            "record": {
               "id": "gemini-2.0-pro-exp-01-28",
               "name": "Gemini Pro 2.0 Exp 0128",
               "shortName": "Gemini Pro 2.0 Exp 0128",
@@ -978,6 +1135,38 @@
             ],
             "parameters": [
               "thinking_tokens",
+              "temperature",
+              "top_k",
+              "top_p",
+              "presence_penalty",
+              "frequency_penalty"
+            ]
+          },
+          {
+            "record": {
+              "id": "gemini-2.0-flash-exp",
+              "name": "Gemini Flash 2.0 Exp",
+              "shortName": "Gemini Flash 2.0 Exp",
+              "internalID": "gemini-2.0-flash-exp",
+              "provider": 2,
+              "format": 5,
+              "flags": [
+                16,
+                0,
+                1,
+                11,
+                2,
+                12,
+                8,
+                9
+              ],
+              "tokenizer": 10
+            },
+            "flags": [
+              7,
+              15
+            ],
+            "parameters": [
               "temperature",
               "top_k",
               "top_p",
@@ -1333,14 +1522,7 @@
             ]
           }
         ],
-        "refused": [
-          "gemini-3-pro-image-preview",
-          "gemini-2.5-pro-exp",
-          "gemini-2.5-flash-image",
-          "gemini-2.5-flash-image-preview",
-          "gemini-2.0-flash-preview-image-generation",
-          "gemini-2.0-flash-exp"
-        ]
+        "refused": []
       }
     }
   ]

@@ -1,7 +1,8 @@
 //! The editdisplay pass over stored scripts. A bounded projection or detached reply uses DisplayScripts.
 //! LiveDisplayScripts owns the selected conversation and yields the Lua listeners and plugin hooks to the caller.
 
-use crate::render_display_cbs::{complete_history, DisplayCbs, DisplayHost, DisplayRecords, DisplayRow};
+use crate::render_display::WireText;
+use crate::render_display_cbs::{complete_history, DisplayCbs, DisplayHost, DisplayPrepared, DisplayRecords, DisplayRow};
 use crate::script_records;
 use risunest_ir::rng::{OsEntropy, Rng};
 use risunest_ir::stage::{CbsConditions, ConversationRead, Effect, HostReply, HostRequest, ScriptMode, ScriptOutput, ScriptRequest,
@@ -18,9 +19,12 @@ use risunest_regex::directives;
 use risunest_regex::engine::JsPatternEngine;
 use risunest_regex::runner::{Runner, ScriptRunnerConfig};
 use risunest_regex::script;
-use risunest_triggers::{input::RandomIds, runner::TriggerRun};
-use serde::Deserialize;
+use risunest_render::StyleOutcome;
+use risunest_triggers::{input::{RandomIds, TriggerInput}, runner::TriggerRun};
+use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
+use std::collections::BTreeSet;
+use std::sync::{Arc, Mutex};
 
 /// The WebView state the pass reads besides the stored records, sampled by the request.
 #[derive(Debug, Clone, Copy, Deserialize)]
@@ -54,6 +58,8 @@ pub(crate) struct DisplayScriptOutput {
     pub(crate) effects: Vec<Effect>,
     /// `(name, image)` of each `@@emo` match in order: the entries `recordScriptEmotion` adds for the character.
     pub(crate) emotions: Vec<(Text, Text)>,
+    reads: Vec<WireText>,
+    untracked: bool,
 }
 
 fn finish<P: TextProcessor>(runner: &Runner<P>, output: ScriptOutput, budget: &Budget) -> Result<DisplayScriptOutput, StageError> {
@@ -61,7 +67,7 @@ fn finish<P: TextProcessor>(runner: &Runner<P>, output: ScriptOutput, budget: &B
     for event in &runner.report().emotions {
         if let Some(image) = &event.image { emotions.push((event.name.copy(budget)?, image.copy(budget)?)); }
     }
-    Ok(DisplayScriptOutput { text: output.text, effects: output.effects, emotions })
+    Ok(DisplayScriptOutput { text: output.text, effects: output.effects, emotions, reads: Vec::new(), untracked: false })
 }
 
 fn starts_with(value: &[u16], prefix: &str) -> bool {
@@ -69,27 +75,38 @@ fn starts_with(value: &[u16], prefix: &str) -> bool {
     value.starts_with(&prefix)
 }
 
+struct Dependencies {
+    names: Vec<&'static str>,
+    display_trigger: bool,
+}
+
 /// `collectLiveChatParserUnsafeDependencies` (`src/ts/selectedConversationLiveParserProjection.ts`) over what the chat
 /// screen feeds it, with its names and order: `lua` for a trigger of the character or a selected module whose first
 /// effect is `triggerlua`, `display-trigger` for one of type `display`, `plugin-v2` for the request's `editdisplay`
 /// plugin hook count, then `inject` and `repeat-back` for an `editdisplay` plan entry of the preset, character and
 /// module scripts that injects or repeats back, read without the startup exclusion as TypeScript reads them.
-pub(crate) fn live_dependencies(input: &PromptInput, modules: &SelectedModules, plugin_edit_display: usize, budget: &Budget)
-    -> Result<Vec<&'static str>, StageError> {
+fn live_dependencies(input: &PromptInput, modules: &SelectedModules, plugin_edit_display: usize, budget: &Budget)
+    -> Result<Dependencies, StageError> {
     let mut triggers = Vec::new();
     if let Some(list) = input.character.get(b"triggerscript", budget)? { triggers.extend(list.stored_list().iter()); }
     for module in modules.records() {
         if let Some(list) = module.get(b"trigger", budget)? { triggers.extend(list.stored_list().iter()); }
     }
-    let (mut lua, mut display) = (false, false);
+    let (mut lua, mut display, mut display_trigger) = (false, false, false);
     for trigger in triggers {
         budget.work(1)?;
-        let first = match trigger.get(b"effect", budget)?.and_then(Value::array) {
-            Some([first, ..]) => first.get(b"type", budget)?,
-            _ => None,
-        };
-        lua |= is_text(first, "triggerlua");
-        display |= is_text(trigger.get(b"type", budget)?, "display");
+        let effects = trigger.get(b"effect", budget)?.and_then(Value::array).unwrap_or_default();
+        let first = effects.first().map(|effect| effect.get(b"type", budget)).transpose()?.flatten();
+        let listener = is_text(first, "triggerlua");
+        let any_mode = listener || is_text(first, "triggercode");
+        let selected = is_text(trigger.get(b"type", budget)?, "display");
+        lua |= listener;
+        display |= selected;
+        // The display interpreter skips the listener itself. The page tracks the listener's variable reads.
+        if selected || any_mode {
+            let conditions = trigger.get(b"conditions", budget)?.and_then(Value::array).unwrap_or_default();
+            display_trigger |= !conditions.is_empty() || effects.len() > usize::from(any_mode);
+        }
     }
     let mut dependencies = Vec::new();
     if lua { dependencies.push("lua"); }
@@ -101,7 +118,7 @@ pub(crate) fn live_dependencies(input: &PromptInput, modules: &SelectedModules, 
         dependencies.push("inject");
     }
     if plan.iter().any(|entry| directives::repeats_back(entry, 0)) { dependencies.push("repeat-back"); }
-    Ok(dependencies)
+    Ok(Dependencies { names: dependencies, display_trigger })
 }
 
 /// The CBS of one row's pass: the display CBS context over the conversation as the row's projection holds it.
@@ -109,14 +126,35 @@ struct DisplayText<R> {
     cbs: DisplayCbs<R>,
     /// The stored messages, then the transient reply during its pass.
     messages: Vec<Value>,
+    prepared: Option<DisplayPrepared>,
     index: Option<usize>,
     role: Option<String>,
     first_message: bool,
 }
 
+impl<R> DisplayText<R> {
+    // The transient message is after every stored row, even if the projection read only a few of them.
+    fn append_transient(&mut self, message: Value) -> usize {
+        let index = if let Some(prepared) = &mut self.prepared {
+            let index = prepared.total;
+            prepared.indices.push(index);
+            prepared.total += 1;
+            index
+        } else { self.messages.len() };
+        self.messages.push(message);
+        index
+    }
+}
+
+fn history(messages: &[Value], prepared: Option<&DisplayPrepared>, budget: &Budget)
+    -> Result<risunest_cbs_experimental::cbs::processor::HistoryAccess, StageError> {
+    let Some(prepared) = prepared else { return complete_history(messages, budget) };
+    prepared.history(messages, budget)
+}
+
 impl<R: Rng + Send> TextProcessor for DisplayText<R> {
     fn process(&mut self, input: &Text, _: &TextContext, budget: &Budget) -> Result<TextOutput, StageError> {
-        let history = complete_history(&self.messages, budget)?;
+        let history = history(&self.messages, self.prepared.as_ref(), budget)?;
         let row = DisplayRow { index: self.index, role: self.role.as_deref(), first_message: self.first_message };
         self.cbs.run(input, &row, history, budget)
     }
@@ -174,7 +212,11 @@ fn config(input: &PromptInput, modules: &SelectedModules, scripts: &DisplayScrip
 
 fn greeting(input: &PromptInput, budget: &Budget) -> Result<Value, StageError> {
     let character = &input.character;
-    let greeting = match input.conversation.get(b"fmIndex", budget)? {
+    let index = match input.conversation.get(b"fmIndex", budget)? {
+        None | Some(Value::Undefined | Value::Null) => character.get(b"firstMsgIndex", budget)?,
+        index => index,
+    };
+    let greeting = match index {
         None | Some(Value::Undefined | Value::Null) => None,
         Some(Value::Number(index)) if *index == -1.0 => None,
         Some(Value::Number(index)) if index.fract() == 0.0 && *index >= 0.0 => Some(*index as usize),
@@ -211,10 +253,9 @@ fn repeat_back(messages: &[Value], chat_index: i64, greeting: impl FnOnce() -> R
 /// The bounded or detached display pass, including the projection's own history.
 pub(crate) struct DisplayScripts<R> {
     runner: Runner<DisplayText<R>>,
-    live: Vec<&'static str>,
+    live: Dependencies,
     stored: usize,
-    /// What `@@repeat_back` reads before the first message: `firstMessage` for `fmIndex` -1 or missing (as the display
-    /// CBS reads it), else `alternateGreetings[fmIndex]`, from the captured character.
+    /// The greeting selected by `fmIndex ?? firstMsgIndex ?? -1`.
     greeting: Value,
 }
 
@@ -230,12 +271,14 @@ impl<R: Rng + Send> DisplayScripts<R> {
         let greeting = greeting(input, budget)?;
         let messages = records.messages.iter().map(|row| copy(row, budget)).collect::<Result<Vec<_>, _>>()?;
         let stored = messages.len();
-        let text = DisplayText { cbs: DisplayCbs::new(records, host, rng, budget)?, messages, index: None, role: None, first_message: false };
+        let prepared = records.prepared.clone();
+        let text = DisplayText { cbs: DisplayCbs::new(records, host, rng, budget)?, messages, prepared,
+            index: None, role: None, first_message: false };
         Ok(Self { runner: Runner::new(config, text, ResultLimits::NORMAL), live, stored, greeting })
     }
 
     /// What [`live_dependencies`] found for the conversation.
-    pub(crate) fn live_dependencies(&self) -> &[&'static str] { &self.live }
+    pub(crate) fn live_dependencies(&self) -> &[&'static str] { &self.live.names }
 
     /// The display CBS context the pass parses with, which the style pass of the same row shares.
     pub(crate) fn cbs(&mut self) -> &mut DisplayCbs<R> { &mut self.runner.processor().cbs }
@@ -243,24 +286,32 @@ impl<R: Rng + Send> DisplayScripts<R> {
     /// The pass over `text`, the row's display text. For a transient reply without display recovery TypeScript runs the
     /// `display` triggers over the projection first, so `text` is what they left.
     pub(crate) fn run(&mut self, row: DisplayScriptRow<'_>, text: &Text, budget: &Budget) -> Result<DisplayScriptOutput, StageError> {
-        let chat_index = match row {
-            DisplayScriptRow::Stored(index) if index < self.stored => index as i64,
-            DisplayScriptRow::Stored(_) => return Err(StageError::Invalid(Cow::Borrowed("display-row"))),
-            DisplayScriptRow::Greeting => -1,
-            DisplayScriptRow::Transient(_) => self.stored as i64,
-        };
         let processor = self.runner.processor();
-        if let DisplayScriptRow::Transient(message) = row { processor.messages.push(copy(message, budget)?); }
+        // Keep the reply through its style pass, and drop it before rendering another row.
+        if processor.messages.len() > self.stored {
+            processor.messages.pop();
+            if let Some(prepared) = &mut processor.prepared {
+                prepared.indices.pop();
+                prepared.total -= 1;
+            }
+        }
+        let (chat_index, slot) = match row {
+            DisplayScriptRow::Stored(index) => {
+                let slot = processor.prepared.as_ref().map_or(Some(index), |p| p.indices.binary_search(&index).ok())
+                    .filter(|slot| *slot < self.stored).ok_or_else(|| StageError::Invalid("display-row".into()))?;
+                (index as i64, slot)
+            }
+            DisplayScriptRow::Greeting => (-1, 0),
+            DisplayScriptRow::Transient(message) => (processor.append_transient(copy(message, budget)?) as i64, self.stored),
+        };
         let (role, first_message) = match row {
             DisplayScriptRow::Greeting => (Some(String::from("char")), true),
-            _ => (role_text(processor.messages.get(chat_index as usize), budget)?, false),
+            _ => (role_text(processor.messages.get(slot), budget)?, false),
         };
         processor.index = usize::try_from(chat_index).ok();
         processor.role = role;
         processor.first_message = first_message;
-        let result = self.pass(chat_index, text, budget);
-        self.runner.processor().messages.truncate(self.stored);
-        result
+        self.pass(chat_index, text, budget)
     }
 
     fn pass(&mut self, chat_index: i64, text: &Text, budget: &Budget) -> Result<DisplayScriptOutput, StageError> {
@@ -340,12 +391,16 @@ impl<R: Rng + Send + Clone> LiveText<R> {
     fn trigger(&mut self, data: &Text, budget: &Budget) -> Result<Option<Text>, StageError> {
         let mut input = crate::native_generation::trigger_input(&self.input, &self.modules, budget)?;
         input.previous_trigger_id = self.previous_id.as_ref().map(|id| id.copy(budget)).transpose()?;
+        Self::run_trigger(input, &mut self.cbs, data, budget)
+    }
+
+    fn run_trigger(input: TriggerInput, cbs: &mut DisplayCbs<R>, data: &Text, budget: &Budget) -> Result<Option<Text>, StageError> {
         let request = TriggerRequest {
             mode: TriggerMode::Display, display_mode: true, display: Some(data.copy(budget)?), manual_name: None,
             trigger_id: None, temp_vars: None, cbs_variables: TriggerCbsVariables::Conversation,
         };
-        let rng = self.cbs.rng().clone();
-        let mut run = TriggerRun::new(input, &mut self.cbs, DisplayTokens, JsPatternEngine::default(), rng, RandomIds(OsEntropy));
+        let rng = cbs.rng().clone();
+        let mut run = TriggerRun::new(input, cbs, DisplayTokens, JsPatternEngine::default(), rng, RandomIds(OsEntropy));
         match run.run(request, budget) {
             Ok(Step::Done(output)) if output.effects.is_empty() => Ok(output.display),
             Ok(Step::Done(_)) => Err(StageError::Invalid("display-effect".into())),
@@ -363,21 +418,20 @@ impl<R: Rng + Send + Clone> LiveText<R> {
 pub(crate) struct LiveDisplayScripts<R> {
     runner: Runner<LiveText<R>>,
     published_lua: usize,
-    live: Vec<&'static str>,
+    live: Dependencies,
 }
 
 impl<R: Rng + Send + Clone> LiveDisplayScripts<R> {
     pub(crate) fn new(records: DisplayRecords, host: &DisplayHost, scripts: &DisplayScriptHost,
         previous_id: Option<Text>, rng: R, budget: &Budget) -> Result<Self, StageError> {
-        let DisplayRecords { mut input, messages } = records;
+        let DisplayRecords { mut input, messages, prepared } = records;
+        if prepared.is_some() { return Err(StageError::Invalid("display-live-history".into())); }
         let modules = script_records::selected_modules(&input, budget)?;
         let live = live_dependencies(&input, &modules, scripts.plugin_edit_display, budget)?;
         let mut config = config(&input, &modules, scripts, budget)?;
-        config.lua_listeners = live.contains(&"lua");
+        config.lua_listeners = live.names.contains(&"lua");
         config.plugin_hooks.edit_display = scripts.plugin_edit_display;
-        let mut rows = OwnedVec::new(budget)?;
-        for message in messages { rows.push(message)?; }
-        input.conversation.define(Text::from_str("message", budget)?, Value::Array(rows), budget)?;
+        attach_messages(&mut input, messages, budget)?;
         let cbs = DisplayCbs::live(&input, host, rng, previous_id.as_ref(), budget)?;
         let text = LiveText { input, modules, previous_id, cbs };
         // A trigger starting with triggerlua or triggercode can have display effects even under another event.
@@ -385,7 +439,7 @@ impl<R: Rng + Send + Clone> LiveDisplayScripts<R> {
         Ok(Self { runner, published_lua: 0, live })
     }
 
-    pub(crate) fn live_dependencies(&self) -> &[&'static str] { &self.live }
+    pub(crate) fn live_dependencies(&self) -> &[&'static str] { &self.live.names }
 
     pub(crate) fn cbs(&mut self) -> &mut DisplayCbs<R> { &mut self.runner.processor().cbs }
 
@@ -441,6 +495,219 @@ impl<R: Rng + Send + Clone> LiveDisplayScripts<R> {
     }
 }
 
+#[derive(Debug, Serialize, PartialEq)]
+pub(crate) struct WireEdit {
+    index: usize,
+    data: WireText,
+}
+
+#[derive(Debug, Serialize, PartialEq)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub(crate) enum WireScriptStep {
+    Lua { text: WireText },
+    Plugin { text: WireText },
+    Done { text: WireText, edits: Vec<WireEdit>, emotions: Vec<(WireText, WireText)>, reads: Vec<WireText>, untracked: bool },
+}
+
+impl WireScriptStep {
+    pub(crate) fn from_step(step: Step<DisplayScriptOutput>) -> Result<Self, StageError> {
+        Ok(match step {
+            Step::NeedsHost(HostRequest::Lua { payload: Value::Text(data), .. }) => Self::Lua { text: WireText::of(&data) },
+            Step::NeedsHost(HostRequest::PluginHook { payload: Value::Text(data), .. }) => Self::Plugin { text: WireText::of(&data) },
+            Step::NeedsHost(_) => return Err(StageError::Invalid("display-host".into())),
+            Step::Done(output) => {
+                let mut edits = Vec::new();
+                for effect in output.effects {
+                    let Effect::Message(risunest_ir::stage::MessageEdit::SetData { index, data: Value::Text(data) }) = effect else {
+                        return Err(StageError::Invalid("display-effect".into()));
+                    };
+                    edits.push(WireEdit { index: index as usize, data: WireText::of(&data) });
+                }
+                let emotions = output.emotions.iter().map(|(name, image)| (WireText::of(name), WireText::of(image))).collect();
+                Self::Done { text: WireText::of(&output.text), edits, emotions, reads: output.reads, untracked: output.untracked }
+            }
+        })
+    }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) enum WireScriptReply {
+    Lua { text: WireText, #[serde(default)] variables: Vec<(WireText, Option<WireText>)> },
+    Plugin { text: WireText, #[serde(default)] variables: Vec<(WireText, Option<WireText>)> },
+}
+
+#[derive(Default)]
+struct VariableReads {
+    keys: BTreeSet<Vec<u16>>,
+    units: usize,
+    untracked: bool,
+}
+
+impl VariableReads {
+    fn note(&mut self, key: Option<&[u16]>) {
+        let Some(key) = key else { self.untracked = true; return };
+        if self.keys.contains(key) { return; }
+        // Bound the per-row dependency list. A row with more dependencies refreshes on any variable change.
+        self.units = self.units.saturating_add(key.len() + 1);
+        if self.units > 65536 { self.untracked = true; return; }
+        self.keys.insert(key.to_vec());
+    }
+}
+
+fn attach_messages(input: &mut PromptInput, messages: Vec<Value>, budget: &Budget) -> Result<(), StageError> {
+    let mut rows = OwnedVec::new(budget)?;
+    for message in messages { rows.push(message)?; }
+    input.conversation.define(Text::from_str("message", budget)?, Value::Array(rows), budget)?;
+    Ok(())
+}
+
+struct DetachedTrigger {
+    messages: Vec<Value>,
+    host: DisplayHost,
+}
+
+enum PassKind {
+    Capture { scripts: Box<DisplayScripts<OsEntropy>>, input: Box<PromptInput>, trigger: Option<Box<DetachedTrigger>> },
+    Live(Box<LiveDisplayScripts<OsEntropy>>),
+}
+
+/// One row, retained until the sanitized style pass has observed the same history and host writes.
+pub(crate) struct DisplayPass {
+    kind: PassKind,
+    reads: Arc<Mutex<VariableReads>>,
+    pending_lua: Option<bool>,
+}
+
+impl DisplayPass {
+    pub(crate) fn new(records: DisplayRecords, host: &DisplayHost, scripts: &DisplayScriptHost, previous_id: Option<Text>,
+        live: bool, budget: &Budget) -> Result<Self, StageError> {
+        let reads = Arc::new(Mutex::new(VariableReads::default()));
+        let capture = reads.clone();
+        let observe = move |key: Option<&[u16]>| capture.lock().unwrap().note(key);
+        let kind = if live {
+            let mut pass = LiveDisplayScripts::new(records, host, scripts, previous_id, OsEntropy, budget)?;
+            pass.cbs().observe_variables(observe);
+            // A display trigger can also read variables directly, outside CBS.
+            if !scripts.display_recovery && pass.live.display_trigger { reads.lock().unwrap().untracked = true; }
+            PassKind::Live(Box::new(pass))
+        } else {
+            let mut pass = DisplayScripts::new(&records, host, scripts, OsEntropy, budget)?;
+            pass.cbs().observe_variables(observe);
+            let trigger = if !scripts.display_recovery && pass.live.display_trigger {
+                Some(Box::new(DetachedTrigger { messages: records.messages, host: host.clone() }))
+            } else { None };
+            PassKind::Capture { scripts: Box::new(pass), input: Box::new(records.input), trigger }
+        };
+        Ok(Self { kind, reads, pending_lua: None })
+    }
+
+    pub(crate) fn input(&mut self) -> &PromptInput {
+        match &mut self.kind {
+            PassKind::Capture { input, .. } => input,
+            PassKind::Live(pass) => &pass.runner.processor().input,
+        }
+    }
+
+    pub(crate) fn start(&mut self, row: DisplayScriptRow<'_>, text: &Text, budget: &Budget)
+        -> Result<Step<DisplayScriptOutput>, StageError> {
+        let step = match &mut self.kind {
+            PassKind::Live(pass) => pass.start(row, text, budget)?,
+            PassKind::Capture { scripts, input, trigger } => {
+                let mut replacement = None;
+                if matches!(row, DisplayScriptRow::Transient(_)) && (trigger.is_some() || scripts.live.names.contains(&"repeat-back")) {
+                    let processor = scripts.runner.processor();
+                    if processor.prepared.as_ref().is_some_and(|p| p.total != processor.messages.len()) {
+                        return Err(StageError::Unsupported("history-unprepared".into()));
+                    }
+                }
+                if let (DisplayScriptRow::Transient(message), Some(detached)) = (row, trigger.take()) {
+                    let DetachedTrigger { mut messages, host } = *detached;
+                    messages.push(copy(message, budget)?);
+                    attach_messages(input, messages, budget)?;
+                    let modules = script_records::selected_modules(input, budget)?;
+                    let mut cbs = DisplayCbs::live(input, &host, OsEntropy, None, budget)?;
+                    let mut trigger = crate::native_generation::trigger_input(input, &modules, budget)?;
+                    // Both the trigger and its CBS already have a detached full history including the reply.
+                    trigger.transient_display = true;
+                    self.reads.lock().unwrap().untracked = true;
+                    replacement = LiveText::run_trigger(trigger, &mut cbs, text, budget)?;
+                }
+                Step::Done(scripts.run(row, replacement.as_ref().unwrap_or(text), budget)?)
+            }
+        };
+        Ok(self.report(step))
+    }
+
+    pub(crate) fn resume(&mut self, reply: WireScriptReply, budget: &Budget) -> Result<Step<DisplayScriptOutput>, StageError> {
+        let PassKind::Live(pass) = &mut self.kind else { return Err(StageError::Invalid("display-reply".into())) };
+        let (lua, text, variables) = match reply {
+            WireScriptReply::Lua { text, variables } => (true, text, variables),
+            WireScriptReply::Plugin { text, variables } => (false, text, variables),
+        };
+        if self.pending_lua.take() != Some(lua) { return Err(StageError::Invalid("display-reply".into())); }
+        let value = Value::Text(text.text(budget)?);
+        let mut effects = Vec::new();
+        for (name, value) in variables {
+            let value = match value { Some(text) => Value::Text(text.text(budget)?), None => Value::Undefined };
+            let effect = Effect::ChatVariable { name: name.text(budget)?, value };
+            if lua { effects.push(effect); } else { pass.runner.processor().apply(&effect, budget)?; }
+        }
+        let reply = if lua {
+            HostReply::Lua(risunest_ir::stage::LuaReply { value, effects, stop_sending: false })
+        } else { HostReply::Value(value) };
+        let step = pass.resume(reply, budget)?;
+        Ok(self.report(step))
+    }
+
+    fn report(&mut self, mut step: Step<DisplayScriptOutput>) -> Step<DisplayScriptOutput> {
+        match &mut step {
+            Step::NeedsHost(request) => self.pending_lua = Some(matches!(request, HostRequest::Lua { .. })),
+            Step::Done(output) => (output.reads, output.untracked) = self.take_reads(),
+        }
+        step
+    }
+
+    pub(crate) fn take_reads(&mut self) -> (Vec<WireText>, bool) {
+        let reads = std::mem::take(&mut *self.reads.lock().unwrap());
+        let keys = reads.keys.into_iter().map(|u| match String::from_utf16(&u) {
+            Ok(key) => WireText::Text(key),
+            Err(_) => WireText::Units { u },
+        }).collect();
+        (keys, reads.untracked)
+    }
+
+    pub(crate) fn replace_history(&mut self, messages: Vec<Value>, prepared: DisplayPrepared) {
+        if let PassKind::Capture { scripts, .. } = &mut self.kind {
+            let processor = scripts.runner.processor();
+            if processor.prepared.is_some() {
+                let transient = if processor.messages.len() > scripts.stored { processor.messages.pop() } else { None };
+                scripts.stored = messages.len();
+                processor.messages = messages;
+                processor.prepared = Some(prepared);
+                if let Some(message) = transient { processor.append_transient(message); }
+            }
+        }
+    }
+
+    pub(crate) fn styles(&mut self, payloads: &[Text], return_css_error: bool, budget: &Budget)
+        -> Result<Vec<StyleOutcome>, StageError> {
+        match &mut self.kind {
+            PassKind::Live(pass) => {
+                // Without a capture context decodeStyleContent calls risuChatParser with no row arguments.
+                let row = DisplayRow { index: None, role: None, first_message: false };
+                pass.cbs().styles(payloads, &row, return_css_error, || Ok(Default::default()), budget)
+            }
+            PassKind::Capture { scripts, .. } => {
+                let processor = scripts.runner.processor();
+                let row = DisplayRow { index: processor.index, role: processor.role.as_deref(), first_message: processor.first_message };
+                processor.cbs.styles(payloads, &row, return_css_error,
+                    || history(&processor.messages, processor.prepared.as_ref(), budget), budget)
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 #[path = "render_display_regex_tests.rs"]
-mod tests;
+pub(crate) mod tests;

@@ -769,6 +769,178 @@ async fn memory_send_hypav3_retains_the_summary_and_documents_on_similarity_fail
     }
 }
 
+const VOYAGE_KEY: &str = "synthetic-voyage-token";
+
+fn voyage_reply(vectors: &Value) -> Reply {
+    let groups = vectors.as_array().unwrap().iter().map(|vector| json!({"data":[{"embedding":vector}]})).collect::<Vec<_>>();
+    response(&json!({"phase":"embedding","reply":{"data":groups}}))
+}
+
+fn verify_voyage(request: &loopback::Request, model: &str, input: &Value) {
+    assert_eq!(request.method, "POST");
+    assert_eq!(request.path, "/v1/contextualizedembeddings");
+    assert!(request.header("authorization") == Some(format!("Bearer {VOYAGE_KEY}").as_str()), "expected the trimmed Voyage credential");
+    let (purpose, groups) = match input.as_array() {
+        Some(items) => ("document", items.iter().map(|item| json!([item])).collect::<Vec<_>>()),
+        None => ("query", vec![json!([input])]),
+    };
+    let body = json!({"model":model,"inputs":groups,"input_type":purpose});
+    assert!(request.body == body.to_string().as_bytes(), "expected singleton Voyage {purpose} groups");
+}
+
+// Replay the ordinary memory oracles with the same vectors, changing only the embedding protocol.
+#[tokio::test]
+async fn memory_send_voyage_routes_singleton_memory_and_reuses_documents() {
+    let (cases, expected) = buffered_oracle(CASES, CAPTURE);
+    for (id, saved, model) in [
+        ("hanurai-remote-embedding", "voyageContext3", "voyage-context-3"),
+        ("hypav2-remote-embedding", "voyageContext4", "voyage-context-4"),
+        ("legacy-hypa-ranked-stored-resume", "voyageContext3", "voyage-context-3"),
+    ] {
+        let entry = cases["cases"].as_array().unwrap().iter().find(|row| row["id"] == id).unwrap();
+        let observation = &expected["cases"].as_array().unwrap().iter().find(|row| row["id"] == id).unwrap()["result"];
+        let steps = entry["steps"].as_array().unwrap();
+        let trace = observation["trace"].as_array().unwrap();
+        let hanurai = entry["root"]["hanuraiEnable"] == true;
+        let reply = |step: &Value| if step["phase"] == "embedding" { voyage_reply(&step["vectors"]) } else { response(step) };
+        let mut replies = steps.iter().map(reply).collect::<Vec<_>>();
+        if hanurai { replies.extend(steps[1..].iter().map(reply)); }
+        let server = serve(replies).await;
+        let mut db = if hanurai { hanurai_database(&cases["base"], entry, &server.origin) }
+            else { database(&cases["base"], entry, &server.origin) };
+        db["hypaModel"] = json!(saved);
+        db["voyageApiKey"] = json!(format!("\u{00a0}{VOYAGE_KEY}\u{feff}"));
+        db["supaMemoryKey"] = json!("synthetic-other-token");
+        let mut harness = setup_database(db);
+        for (chat, offset) in [("conversation", 0), ("warm", 1)] {
+            if offset == 1 && !hanurai { break; }
+            let start = server.requests().len();
+            let ticket = harness.reserve_in(chat);
+            let ReadyPreparation::Ready(ready) = prepare_completion(&harness, &ticket, &server).await
+                else { panic!("{id}: expected Voyage retrieval"); };
+            assert_eq!(phase(&finish(harness.execute(ready)).await), Phase::Completed);
+            let requests = server.requests();
+            assert_eq!(requests.len() - start, steps.len() - offset);
+            for (request, recorded) in requests[start..].iter().zip(&trace[offset..]) {
+                let body = recorded["body"].as_str().unwrap();
+                if recorded["phase"] == "embedding" {
+                    verify_voyage(request, model, &serde_json::from_str::<Value>(body).unwrap()["input"]);
+                } else {
+                    assert!(request.header("authorization").is_none() && request.body == body.as_bytes(), "{id}: Ollama wire");
+                }
+            }
+            assert_eq!(memory(&stored_conversation(&harness.store, chat)), observation["afterReloadStored"]);
+            assert!(!journal(&harness.store).contains(VOYAGE_KEY));
+        }
+    }
+}
+
+#[tokio::test]
+async fn memory_send_voyage_rejects_missing_credentials_and_redacts_failures() {
+    let (cases, _) = buffered_oracle(CASES, CAPTURE);
+    let entries = cases["cases"].as_array().unwrap();
+    let mut unused = entries.iter().find(|row| row["id"] == "legacy-hypa-ranked-stored-resume").unwrap().clone();
+    unused["preset"]["maxContext"] = cases["base"]["preset"]["maxContext"].clone();
+    unused["root"]["hypaModel"] = json!("voyageContext3");
+    let idle = serve(vec![response(unused["steps"].as_array().unwrap().last().unwrap())]).await;
+    let mut harness = setup_database(database(&cases["base"], &unused, &idle.origin));
+    let ticket = harness.reserve();
+    let ReadyPreparation::Ready(ready) = prepare_completion(&harness, &ticket, &idle).await
+        else { panic!("under-limit memory needs no key") };
+    assert!(idle.requests().is_empty() && harness.cache_opens() == 0);
+    assert_eq!(phase(&finish(harness.execute(ready)).await), Phase::Completed);
+
+    let entry = entries.iter().find(|row| row["id"] == "hanurai-remote-embedding").unwrap();
+    let echo = format!("Bearer {VOYAGE_KEY}");
+    for (key, status, body) in [
+        (" \t", 503, json!({"error":echo})),
+        (VOYAGE_KEY, 503, json!({"error":echo})),
+        (VOYAGE_KEY, 200, json!({"data":[{"data":[{"embedding":echo}]}]})),
+    ] {
+        let server = serve(vec![response(&json!({"phase":"embedding","status":status,"reply":body}))]).await;
+        let mut db = hanurai_database(&cases["base"], entry, &server.origin);
+        db["hypaModel"] = json!("voyageContext4");
+        db["voyageApiKey"] = json!(key);
+        db["supaMemoryKey"] = json!("synthetic-other-token");
+        let mut harness = setup_database(db);
+        let ticket = harness.reserve();
+        let ReadyPreparation::Failed { error: PreparationError::Memory(message), status } = prepare_completion(&harness, &ticket, &server).await
+            else { panic!("expected a memory failure"); };
+        let duplicate = prepare_completion(&harness, &ticket, &server).await;
+        assert!(matches!(duplicate, ReadyPreparation::Existing(previous) if previous.phase == Phase::Failed));
+        assert_eq!(server.requests().len(), usize::from(!key.trim().is_empty()), "no fallback credential or replay");
+        if key.trim().is_empty() { assert!(message.contains("Voyage API Key")); }
+        assert_eq!(status.phase, Phase::Failed);
+        assert!(!message.contains(VOYAGE_KEY) && !journal(&harness.store).contains(VOYAGE_KEY));
+        assert_eq!(harness.evidence(&ticket).dispatch, DispatchState::None);
+        assert_eq!(harness.store.device_store().unwrap().hypa_embedding_usage().unwrap(), (0, 0));
+    }
+}
+
+#[tokio::test]
+async fn lua_voyage_http_failure_exposes_a_redacted_error_message() {
+    use crate::native_generation::{preparation_owner, trigger_similarity};
+    use crate::native_script::lua_thread::HostAnswer;
+    let (cases, _) = buffered_oracle(CASES, CAPTURE);
+    let server = serve(vec![response(&json!({"phase":"embedding","status":503,"reply":{"error":VOYAGE_KEY}}))]).await;
+    let mut db = database(&cases["base"], &json!({}), &server.origin);
+    db["hypaModel"] = json!("voyageContext4");
+    db["voyageApiKey"] = json!(VOYAGE_KEY);
+    let mut harness = setup_database(db);
+    let snapshot = harness.store.generation_preparation_snapshot(&harness.intent).unwrap();
+    let cache = harness.access.memory_cache().unwrap();
+    let operation = preparation_owner::admit(Arc::new(())).unwrap();
+    let text = |s: &str| risunest_ir::Text::from_str(s, operation.budget()).unwrap();
+    let search = trigger_similarity::lua(&snapshot, text("q"), vec![text("a")], &operation,
+        Some(cache), OwnerLimits::production().transport, None);
+    let answer = OPENAI_MEMORY_LOOPBACK.scope(url::Url::parse(&server.origin).unwrap(), search).await.unwrap();
+    assert_eq!(server.requests().len(), 1);
+    let HostAnswer::SimilarityError(message) = answer else { panic!("a Lua catch handler must be able to read error.message") };
+    assert_eq!(message.as_unicode(), Some("voyage-http"));
+}
+
+#[tokio::test]
+async fn memory_send_voyage_trigger_uses_its_own_key() {
+    let (cases, _) = buffered_oracle(CASES, CAPTURE);
+    let server = serve(vec![voyage_reply(&json!([[1,0],[0,1]])), voyage_reply(&json!([[0,1]])),
+        response(&json!({"phase":"main","content":"Synthetic response."}))]).await;
+    let mut db = database(&cases["base"], &json!({}), &server.origin);
+    db["hypaModel"] = json!("voyageContext4");
+    db["voyageApiKey"] = json!(VOYAGE_KEY);
+    db["supaMemoryKey"] = json!("synthetic-other-token");
+    let character = &mut db["characters"][0];
+    character["supaMemory"] = json!(false);
+    character["lowLevelAccess"] = json!(true);
+    character["triggerscript"] = json!([{"comment":"","type":"start","conditions":[],"effect":[{"type":"v2CheckSimilarity",
+        "source":"q","sourceType":"value","value":"a§b","valueType":"value","outputVar":"sim","indent":0}]}]);
+    let mut harness = setup_database(db);
+    let ticket = harness.reserve();
+    let result = prepare_completion(&harness, &ticket, &server).await;
+    assert_eq!(server.requests().len(), 2, "trigger must receive its Voyage credential");
+    let ReadyPreparation::Ready(ready) = result else { panic!("expected the ranked trigger output") };
+    assert_eq!(phase(&finish(harness.execute(ready)).await), Phase::Completed);
+    let requests = server.requests();
+    assert_eq!(requests.len(), 3);
+    verify_voyage(&requests[0], "voyage-context-4", &json!(["a","b"]));
+    verify_voyage(&requests[1], "voyage-context-4", &json!("q"));
+    assert_eq!(harness.conversation()["scriptstate"]["$sim"], "b§a");
+}
+
+#[tokio::test]
+async fn memory_send_voyage_v3_qualifies_only_without_ranking() {
+    let (cases, expected) = buffered_oracle(CASES, CAPTURE);
+    let entries = cases["cases"].as_array().unwrap();
+    let mut ranked = entries.iter().find(|row| row["id"] == "hypav3-remote-similarity-picks-middle").unwrap().clone();
+    ranked["root"]["hypaModel"] = json!("voyageContext3");
+    let server = serve(Vec::new()).await;
+    verify_refusal(&server, setup_database(database(&cases["base"], &ranked, &server.origin)), "memory-local-embedding", "grouped Voyage");
+    let id = "hypav3-similarity-off-random-fill";
+    let mut unranked = entries.iter().find(|row| row["id"] == id).unwrap().clone();
+    unranked["root"]["hypaModel"] = json!("voyageContext4");
+    let recorded = expected["cases"].as_array().unwrap().iter().find(|row| row["id"] == id).unwrap();
+    compare_send(&cases["base"], &unranked, &recorded["result"]).await;
+}
+
 #[tokio::test]
 async fn memory_send_hypav2_keeps_completed_cache_writes_during_stop_and_query_failure() {
     let (cases, expected) = buffered_oracle(CASES, CAPTURE);

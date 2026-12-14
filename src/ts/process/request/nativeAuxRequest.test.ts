@@ -214,6 +214,11 @@ it('uses the selected revision and host for an image prompt before native image 
         return { type: 'success', result: '<Thoughts>hidden</Thoughts> clouds' }
     })
     await expect(stableDiff(getCurrentCharacter(), 'sky')).resolves.toBe('scene clouds')
+    const months = Array.from({ length: 12 }, (_, index) => new Date(2000, index, 15))
+    expect(request.host.monthNames).toEqual({
+        short: months.map(date => date.toLocaleDateString(undefined, { month: 'short' })),
+        long: months.map(date => date.toLocaleDateString(undefined, { month: 'long' })),
+    })
     expect(request).toEqual({
         requestId: expect.any(String), expectedRevision: 42, mode: 'submodel',
         characterId: 'character', conversationId: 'chat', effectivePresetId: 'preset',

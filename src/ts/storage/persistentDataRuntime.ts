@@ -314,6 +314,7 @@ export interface PersistentDataRuntimeStateAdapter {
         keys: readonly string[],
     ): void
     capturePresetRecords?(): readonly botPreset[]
+    captureDisplayPreset?(): { id: string; digest: string } | null
     capturePresets?(): botPreset[] | null
     captureSelectedCharacter(): CompleteCharacter | null
     captureCharacter(id: string): CompleteCharacter | null
@@ -454,6 +455,7 @@ export interface PersistentDataRuntime {
     readonly store: PersistentDataStore
     readonly revision: DataRevision
     readonly mutationGeneration: number
+    peekDisplayRecordRevision(characterId: string, conversationId: string): DataRevision | null
     getStorageAuthorityEpoch(): number
     assertPersistentMutationAllowed(expectedAuthorityEpoch?: number): void
     markCommittedWorkingSetRefreshRequired(revision: DataRevision, error: unknown): void
@@ -2074,7 +2076,16 @@ export function createPersistentDataRuntime(
                 const index = selectedOwner!.chats.indexOf(selectedChat!)
                 if (index >= 0) selectedOwner!.chats[index] = { ...selectedChat! }
             }
-            if (selectedTarget && selectedSession) workingSet.refreshSelectedConversationAfterReplacement(selectedTarget, selectedSession)
+            if (selectedTarget && selectedSession) {
+                workingSet.refreshSelectedConversationAfterReplacement(selectedTarget, selectedSession)
+                // An adjacent receive can change display inputs without touching the complete conversation.
+                if (!localIntent && selectedFields?.size === 0 && lease.revision === selectedTarget.storeRevision + 1 &&
+                    workingSet.navigationGenerationToken === selectedTarget.navigationGeneration &&
+                    workingSet.activeConversationSession === selectedSession && selectedSession.storeRevision === selectedTarget.storeRevision &&
+                    selectedSession.matchesConversation(selectedTarget.characterId, selectedChat!)) {
+                    workingSet.advanceStoreRevision(lease.revision)
+                }
+            }
         }
         const journalAuthority = workingSet.captureSelectedConversationAuthority()
         const assertJournalPublicationCurrent = recovery?.baselineLease ? coordinator.captureWindowedJournalPublicationGuard() : () => {}
@@ -2587,6 +2598,12 @@ export function createPersistentDataRuntime(
         },
         get mutationGeneration() {
             return coordinator.mutationGeneration
+        },
+        peekDisplayRecordRevision(characterId, conversationId) {
+            const target = workingSet.captureSelectedConversationTarget()
+            if (activatedLibraryGuard || !target || target.characterId !== characterId || target.conversationId !== conversationId) return null
+            const revision = coordinator.peekDisplayRecordRevision(characterId, conversationId, dependencies.state.captureDisplayPreset?.())
+            return revision === target.storeRevision ? revision : null
         },
         getStorageAuthorityEpoch: () => coordinator.storageAuthorityEpoch,
         assertPersistentMutationAllowed: (expectedAuthorityEpoch) =>

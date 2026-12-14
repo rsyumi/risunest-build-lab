@@ -4811,7 +4811,7 @@ async fn editoutput_owner_matches_fresh_typescript_response_oracle() {
 }
 
 #[test]
-fn buffered_response_updates_the_shared_cbs_history_once() {
+fn response_updates_the_shared_cbs_history_once() {
     use risunest_ir::{clock::Fixed, stage::{Step, TextContext, TextProcessor}, Text, Value as Ir};
     use risunest_prompt::response::{PassPolicy, Reply, ResponseInput, ResponseOutcome, ResponseSettings, ResponseStage, ResponseStages};
 
@@ -4819,19 +4819,21 @@ fn buffered_response_updates_the_shared_cbs_history_once() {
     let snapshot = harness.store.generation_preparation_snapshot(&harness.intent).unwrap();
     let budget = super::ollama_decode::tests::budget(&super::ollama_decode::Cancellation::new());
     let input = |source| Text::from_str(source, &budget).unwrap();
-    let evaluation = super::prepare::admit_response(&snapshot, &snapshot).unwrap();
-    let (mut text, scripts) = super::prepare::output_scripts(&snapshot, &evaluation, &budget, &super::cbs::Draws::Fresh)
-        .unwrap().for_response();
-    let mut stage = ResponseStage::new(ResponseInput {
-        character: evaluation.input.character, conversation: evaluation.input.conversation, history_start: 0, module_triggers: Vec::new(),
-        reply: Reply::Success(input("Visible reply.")), continue_generation: false, generation_id: input("synthetic-reply"),
-        saying: input("character"), generation_info: Ir::Undefined, prompt_info: Ir::Undefined, settings: ResponseSettings::default(),
-    }, ResponseStages { pass: PassPolicy::Defer, text: Box::new(text.clone()), scripts: Box::new(scripts),
-        triggers: None, clock: Box::new(Fixed(0.0)) });
-    let result = stage.start(&budget).unwrap();
-    assert!(matches!(result, Step::Done(ResponseOutcome::Applied(_))));
-    let index = text.process(&input("{{lastmessageid}}"), &TextContext::default(), &budget).unwrap().text;
-    assert_eq!(index.as_unicode().unwrap(), snapshot.history.messages.len().to_string());
+    for (source, reply) in [("buffered", Reply::Success(input("Visible reply."))), ("empty stream", Reply::EmptyStream)] {
+        let evaluation = super::prepare::admit_response(&snapshot, &snapshot).unwrap();
+        let (mut text, scripts) = super::prepare::output_scripts(&snapshot, &evaluation, &budget, &super::cbs::Draws::Fresh)
+            .unwrap().for_response();
+        let mut stage = ResponseStage::new(ResponseInput {
+            character: evaluation.input.character, conversation: evaluation.input.conversation, history_start: 0, module_triggers: Vec::new(),
+            reply, continue_generation: false, generation_id: input("synthetic-reply"),
+            saying: input("character"), generation_info: Ir::Undefined, prompt_info: Ir::Undefined, settings: ResponseSettings::default(),
+        }, ResponseStages { pass: PassPolicy::Defer, text: Box::new(text.clone()), scripts: Box::new(scripts),
+            triggers: None, clock: Box::new(Fixed(0.0)) });
+        let result = stage.start(&budget).unwrap();
+        assert!(matches!(result, Step::Done(ResponseOutcome::Applied(_))));
+        let index = text.process(&input("{{lastmessageid}}"), &TextContext::default(), &budget).unwrap().text;
+        assert_eq!(index.as_unicode().unwrap(), snapshot.history.messages.len().to_string(), "{source}");
+    }
 }
 
 #[tokio::test]

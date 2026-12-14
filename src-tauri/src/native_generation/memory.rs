@@ -40,8 +40,12 @@ pub(super) fn summary_page_calls(snapshot: &PreparationSnapshot) -> bool {
         && (hypa_v3_active(snapshot, db) || db["supaModelType"] == "subModel")
 }
 
+pub(super) fn voyage_model(model: &str) -> bool {
+    matches!(model, "voyageContext3" | "voyageContext4")
+}
+
 pub(super) fn remote_embedding(db: &Value) -> Option<&str> {
-    db["hypaModel"].as_str().filter(|model| matches!(*model, "ada" | "openai3small" | "openai3large" | "custom"))
+    db["hypaModel"].as_str().filter(|model| voyage_model(model) || matches!(*model, "ada" | "openai3small" | "openai3large" | "custom"))
 }
 
 // Keep these keys in sync with the page's localModels. The device suffix is part of the cache identity.
@@ -160,7 +164,9 @@ fn qualified_v3_preset<'a>(snapshot: &PreparationSnapshot, db: &'a Value) -> Res
     let unsupported = super::inputs::unsupported;
     let preset = V3Preset::selected(db).ok_or_else(|| unsupported("memory"))?;
     if preset.boolean("useExperimentalImpl") { return Err(unsupported("memory")); }
-    if preset.similarity_ratio() > 0.0 && remote_embedding(db).is_none() && !local_embedding_ready(snapshot, db, LocalEmbedding::InterruptOnStop) {
+    // Voyage ranks V3 summaries as groups of chunks with a distinct cache identity.
+    let remote = remote_embedding(db).filter(|model| !voyage_model(model));
+    if preset.similarity_ratio() > 0.0 && remote.is_none() && !local_embedding_ready(snapshot, db, LocalEmbedding::InterruptOnStop) {
         return Err(unsupported("memory-local-embedding"));
     }
     Ok(preset)
@@ -473,18 +479,26 @@ fn route_retrieval(db: &Value, local: bool, cut: DependencyCut, dependency: Depe
     let (operation, cache) = cache.ok_or_else(|| invalid("memory-cache"))?;
     let model = if local { local_model(db) } else { remote_embedding(db) }.ok_or_else(|| decline("memory-local-embedding"))?;
     let custom = model == "custom";
+    let voyage = voyage_model(model);
     let custom_settings = &db["hypaCustomSettings"];
     let scalar = |value: &Value| stored_scalar(value, budget)?.stored_text(budget);
     let model_name = if custom { scalar(&custom_settings["model"])? } else { None };
     let endpoint = if custom { scalar(&custom_settings["url"])? } else { None };
-    let credential = scalar(if local { &Value::Null } else if custom { &custom_settings["key"] } else { &db["supaMemoryKey"] })?
-        .map(|text| text.trim(budget)).transpose()?;
-    let request_key = credential.as_ref().map(|text| text.copy(budget)).transpose()?;
+    let key = if local { &Value::Null }
+        else if voyage { &db["voyageApiKey"] }
+        else if custom { &custom_settings["key"] }
+        else { &db["supaMemoryKey"] };
+    // Voyage trims and checks the key only at dispatch and never forwards server diagnostics.
+    let (request_key, credential) = if voyage { (scalar(key)?, None) } else {
+        let credential = scalar(key)?.map(|text| text.trim(budget)).transpose()?;
+        (credential.as_ref().map(|text| text.copy(budget)).transpose()?, credential)
+    };
     let empty = Text::from_str("", budget)?;
     let target = EmbeddingTarget::capture(&Text::from_str(model, budget)?, None,
         endpoint.as_ref().unwrap_or(&empty), model_name.as_ref().unwrap_or(&empty), budget)?;
     let capture = move |budget: &Budget| {
         let key = request_key.as_ref();
+        if voyage { return CapturedConfig::voyage(key, budget); }
         CapturedConfig::capture(model_name.as_ref(), if custom { key } else { None }, None, if custom { None } else { key }, budget)
     };
     // Use short cache segments for document batches on both desktop and mobile.

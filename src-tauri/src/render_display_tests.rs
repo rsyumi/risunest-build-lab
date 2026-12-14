@@ -1,4 +1,6 @@
 use super::*;
+use crate::persistent_store::generation::preparation_tests::stored;
+use crate::render_display_regex::tests::{cases, database, expected, on_stack};
 use serde_json::{json, Value};
 
 fn request(text: Value, mode: &str) -> RenderDisplayRequest {
@@ -33,6 +35,316 @@ fn style_batch_returns_scoped_css_deferred_cbs_and_error_text_in_payload_order()
     assert_eq!(styles[1], json!({"decoded": ".box{color:{{getvar::tone}}}"}));
     assert!(styles[2]["fallback"].as_str().unwrap().starts_with("CSS ERROR: "));
     assert_eq!(serde_json::to_value(sessions.styles(&payloads[3..], false)).unwrap(), json!([{"fallback": ""}]));
+}
+
+fn stored_request(sessions: &RenderDisplaySessions, case: &Value, mut context: Value) -> RenderDisplayRequest {
+    let index = &case["index"];
+    let mut request = request_with_character(case["text"].clone(), "notrim", json!({
+        "assetWidth": 100, "chatId": index, "chaId": "character",
+        "characterImage": null, "userImage": null, "sourcesThrow": false,
+    }));
+    context["characterId"] = json!("character");
+    context["conversationId"] = json!("conversation");
+    context["presetId"] = json!("preset-a");
+    context["totalMessages"] = json!(5);
+    context["index"] = index.clone();
+    request.context = Some(serde_json::from_value(context).unwrap());
+    request.epoch = Some(sessions.epoch());
+    request
+}
+
+fn run_scripts(expected: &Value, case: &Value, live: bool) -> RenderDisplayReply {
+    let sample = expected["cases"].as_array().unwrap().iter().find(|row| row["result"]["kind"] == "bounded").unwrap();
+    let mut host = sample["result"]["host"].clone();
+    if let Some(time) = case.get("messageTime") { host["messageTime"] = time.clone(); }
+    reply(json!({
+        "kind": "runScripts", "live": live, "host": host,
+        "previousId": case["previousTriggerId"], "scriptstate": case["scriptstate"],
+        "scripts": {
+            "regexExcluded": false, "displayRecovery": case["recovery"] == true, "pluginEditDisplay": case["plugins"].as_u64().unwrap_or(0),
+        },
+    }))
+}
+
+// Replay the page callbacks from the script oracle through the command, including the final Markdown handoff.
+#[test]
+fn stored_rows_render_the_recorded_live_recovery_and_transient_passes() {
+    on_stack(|| {
+        let sessions = RenderDisplaySessions::default();
+        let (file, expected) = (cases(), expected());
+        for id in ["live-trigger-order", "live-trigger-greeting", "live-recovery-all", "live-inject-cbs", "transient-inject"] {
+            let case = file["cases"].as_array().unwrap().iter().find(|row| row["id"] == id).unwrap();
+            let result = &expected["cases"].as_array().unwrap().iter().find(|row| row["id"] == id).unwrap()["result"];
+            let live = result["kind"] == "complete";
+            let mut db = database(&file, case);
+            // The page exposes variable writes only. Seed the fixture's other Lua change before the pass.
+            if let Some(edit) = case["lua"].get("setChat") {
+                db["characters"][0]["chats"][0]["message"][edit[0].as_u64().unwrap() as usize]["data"] = edit[1].clone();
+            }
+            let (_dir, mut store, _) = stored(&db);
+            let mut context = json!({});
+            if let Some(transient) = case.get("transient") {
+                context["chatId"] = transient["chatId"].clone();
+                context["transient"] = transient.clone();
+                context["transient"]["data"] = case["text"].clone();
+            } else if let Some(index) = case["index"].as_u64() {
+                context["chatId"] = file["base"]["messages"][index as usize]["chatId"].clone();
+            }
+            let start = wire(&sessions.start_stored(stored_request(&sessions, case, context), &mut store));
+            assert_eq!(start["step"], json!({"kind":"scripts", "text":case["text"]}), "{id}: {start}");
+            let session = start["session"].as_u64().unwrap() as u32;
+            let mut response = wire(&sessions.resume(session, run_scripts(&expected, case, live)));
+            let run = &result["runs"][0];
+            if live {
+                for call in run["calls"].as_array().unwrap() {
+                    assert_eq!(response["step"], json!({"kind":"scriptStep", "value":{"kind":call["kind"], "text":call["data"]}}),
+                        "{id}: {response}");
+                    let mut value = json!({"kind":call["kind"], "text":call["reply"]});
+                    if call["kind"] == "lua" {
+                        value["variables"] = json!([case["lua"]["setVar"]]);
+                    }
+                    response = wire(&sessions.resume(session, reply(json!({"kind":"scriptReply","value":value}))));
+                }
+            }
+            let text = if live { &run["data"] } else { &result["main"] };
+            let output = &response["step"]["value"];
+            assert_eq!(output["kind"], "done", "{id}: {response}");
+            assert_eq!(output["text"], *text, "{id}");
+            let edits = if id == "live-inject-cbs" { json!([{"index":4, "data":run["messages"][4]}]) } else { json!([]) };
+            assert_eq!(output["edits"], edits, "{id}");
+            let done = wire(&sessions.resume(session, reply(json!({"kind":"scripts","text":output["text"]}))));
+            assert_eq!(done["step"]["html"], format!("<p>{}</p>\n", text.as_str().unwrap()), "{id}: {done}");
+            assert_eq!(done["session"], Value::Null, "{id}");
+        }
+    });
+}
+
+#[test]
+fn a_stale_prepared_message_is_declined_before_scripts() {
+    on_stack(|| {
+        let sessions = RenderDisplaySessions::default();
+        let case = json!({"index":3, "text":"Show"});
+        let (_dir, mut store, _) = stored(&database(&cases(), &case));
+        let request = stored_request(&sessions, &case, json!({"chatId":"m1", "prepared":[1,3]}));
+        assert_eq!(wire(&sessions.start_stored(request, &mut store)), json!({"declined":"message"}), "stale prepared row");
+    });
+}
+
+#[test]
+fn live_scripts_see_the_latest_variables_and_resolve_an_asset_added_by_a_plugin() {
+    on_stack(|| {
+        let sessions = RenderDisplaySessions::default();
+        let case = json!({"index":2, "text":"Show", "plugins":1, "scriptstate":{"$mood":"recent"}});
+        let (_dir, mut store, _) = stored(&database(&cases(), &case));
+        let (session, plugin) = begin_stored_pass(&sessions, &case, json!({"chatId":"m2"}), true, &mut store);
+        assert_eq!(plugin["step"]["value"], json!({"kind":"plugin", "text":"Show"}), "{plugin}");
+        let callback = reply(json!({"kind":"scriptReply", "value":{
+            "kind":"plugin", "text":"{{getvar::mood}} {{getvar::color}} {{raw::banner}}", "variables":[["color","pink"]],
+        }}));
+        let response = wire(&sessions.resume(session, callback));
+        let output = &response["step"]["value"];
+        assert_eq!(output["text"], "recent pink {{raw::banner}}", "post-lock variables: {response}");
+        let assets = wire(&sessions.resume(session, reply(json!({"kind":"scripts","text":output["text"]}))));
+        assert_eq!(assets["step"], json!({"kind":"assetUrls", "pass":1, "requests":[{"path":"asset-banner","image":true}]}));
+        let done = wire(&sessions.resume(session, reply(json!({"kind":"assetUrls","urls":["risu://banner"]}))));
+        assert_eq!(done["step"]["html"], "<p>recent pink risu://banner</p>\n");
+    });
+}
+
+#[test]
+fn a_prepared_row_uses_stored_assets_and_current_variables_through_the_style_batch() {
+    on_stack(|| {
+        let sessions = RenderDisplaySessions::default();
+        let text = concat!("{{raw::baner}} {{raw::alpha-asset}} {{chat_index}} {{getvar::mood}} {{previouscharchat}} ",
+            "<style>{{#pure}}.x{color:{{getvar::color}}}{{/pure}}</style>");
+        let file = cases();
+        let case = json!({"index":3, "text":text, "root":{"legacyMediaFindings":true, "assetMaxDifference":0}, "messageTime":{
+            "timestamp":file["base"]["messages"][3]["time"], "time":"15:54", "date":"15.01.2026",
+        }});
+        let (_dir, mut store, _) = stored(&database(&file, &case));
+        let context = json!({
+            "legacyMediaFindings":false, "assetMaxDifference":1,
+            "chatId":"m3", "prepared":[1,3], "searches":["char:3:1"], "scriptstate":{"$mood":"unflushed"}, "revision":store.revision().unwrap(),
+        });
+        let start = wire(&sessions.start_stored(stored_request(&sessions, &case, context), &mut store));
+        assert_eq!(start["step"], json!({"kind":"assetUrls", "pass":0, "requests":[
+            {"path":"asset-banner","image":true}, {"path":"path-alpha","image":true},
+        ]}), "{start}");
+        let session = start["session"].as_u64().unwrap() as u32;
+        let urls = reply(json!({"kind":"assetUrls", "urls":["risu://banner","risu://alpha"]}));
+        let scripts = wire(&sessions.resume(session, urls));
+        assert_eq!(scripts["step"]["kind"], "scripts", "{scripts}");
+        let response = wire(&sessions.resume(session, run_scripts(&expected(), &case, false)));
+        let output = &response["step"]["value"];
+        assert_eq!(output["text"],
+            "risu://banner risu://alpha 3 unflushed Hi, traveler. Code 42. <style>.x{color:{{getvar::color}}}</style>", "{response}");
+        assert_eq!(output["reads"], json!(["mood"]), "captured mood dependency");
+        let done = wire(&sessions.resume(session, reply(json!({"kind":"scripts","text":output["text"]}))));
+        assert_eq!(done["session"], session, "{done}");
+        let html = done["step"]["html"].as_str().unwrap();
+        let payload = html.split_once("<risu-style>").unwrap().1.split_once("</risu-style>").unwrap().0;
+        // A surviving authored element needs a row the message pass did not request.
+        let history = WireText::Text(hex::encode(r#".box::after{content:"{{previouschatlog::2}} {{messagedate}} {{messagetime}}"}"#));
+        let payloads = [WireText::Text(payload.into()), history, WireText::Text(payload.into())];
+        let batch = sessions.session_styles_with(session, &payloads, true, |target, budget| {
+            target.read(&mut store, Some(vec![1,2,3]), vec![], budget)
+        });
+        let styles = serde_json::to_value(batch).unwrap();
+        assert_eq!(styles["styles"], json!([
+            {"css":".chattext .x-risu-x{color:blue;}"},
+            {"css":r#".chattext .x-risu-box::after{content:"How is the harbor? 15.01.2026 15:54";}"#},
+            {"css":".chattext .x-risu-x{color:blue;}"},
+        ]));
+        assert!(styles["reads"].as_array().unwrap().contains(&json!("color")));
+        assert!(sessions.session_styles(session, &payloads, true).is_none());
+    });
+}
+
+#[test]
+fn style_history_conflict_returns_the_surviving_cbs_for_the_original_projection() {
+    on_stack(|| {
+        let sessions = RenderDisplaySessions::default();
+        let css = r#".box::after{content:"{{previouschatlog::2}}"}"#;
+        let payload = hex::encode(css);
+        let case = json!({"index":3, "text":format!("x <risu-style>{payload}</risu-style>")});
+        let (_dir, mut store, _) = stored(&database(&cases(), &case));
+        let revision = store.revision().unwrap();
+        let request = stored_request(&sessions, &case, json!({"chatId":"m3", "prepared":[3], "revision":revision}));
+        let start = wire(&sessions.start_stored(request, &mut store));
+        let session = start["session"].as_u64().unwrap() as u32;
+        let response = wire(&sessions.resume(session, run_scripts(&expected(), &case, false)));
+        let done = wire(&sessions.resume(session, reply(json!({"kind":"scripts","text":response["step"]["value"]["text"]}))));
+        assert_eq!(done["session"], session, "{done}");
+        store.archive_character("character", revision, 10).unwrap();
+        let batch = sessions.session_styles_with(session, &[WireText::Text(payload)], true, |target, budget| {
+            target.read(&mut store, Some(vec![2,3]), vec![], budget)
+        });
+        assert_eq!(serde_json::to_value(batch).unwrap()["styles"], json!([{"decoded":css}]), "style revision conflict");
+        assert_eq!(wire(&sessions.resume(session, math())), json!({"declined":"display-session"}));
+    });
+}
+
+fn begin_stored_pass(sessions: &RenderDisplaySessions, case: &Value, context: Value, live: bool,
+    store: &mut crate::persistent_store::PersistentStore) -> (u32, Value) {
+    let start = wire(&sessions.start_stored(stored_request(sessions, case, context), store));
+    assert_eq!(start["step"]["kind"], "scripts", "stored script handoff: {start}");
+    let session = start["session"].as_u64().unwrap() as u32;
+    (session, wire(&sessions.resume(session, run_scripts(&expected(), case, live))))
+}
+
+#[test]
+fn sparse_transient_and_its_styles_read_only_their_windows_and_keep_the_reply() {
+    on_stack(|| {
+        let cap = 1 << 20;
+        let sessions = RenderDisplaySessions::with_caps(cap, cap * 2);
+        let css = r#".tail::after{content:"{{previouschatlog::2}}|{{lastmessage}}|{{chat_index}}"}"#;
+        let payload = hex::encode(css);
+        let case = json!({
+            "index":5, "text":"Stream", "transient":{"role":"char", "chatId":"live", "data":"Stream"},
+            "character":{"customscript":[{"type":"editdisplay", "comment":"", "ableFlag":false,
+                "in":"Stream", "out":format!("{{{{chat_index}}}} {{{{previouscharchat}}}} <risu-style>{payload}</risu-style>")}]},
+        });
+        let mut db = database(&cases(), &case);
+        // Reading all messages in either pass would exceed the session's JSON budget.
+        db["characters"][0]["chats"][0]["message"][0]["data"] = json!("x".repeat(cap));
+        let (_dir, mut store, _) = stored(&db);
+        let context = json!({"chatId":"live", "transient":case["transient"], "revision":store.revision().unwrap(),
+            "prepared":[3,5], "searches":["char:5:1"]});
+        let (session, response) = begin_stored_pass(&sessions, &case, context, false, &mut store);
+        let text = &response["step"]["value"]["text"];
+        assert_eq!(*text, format!("5 Quiet today. Code 9. <risu-style>{payload}</risu-style>\n"), "{response}");
+        let done = wire(&sessions.resume(session, reply(json!({"kind":"scripts","text":text}))));
+        assert_eq!(done["session"], session, "{done}");
+        let batch = sessions.session_styles_with(session, &[WireText::Text(payload)], true, |target, budget| {
+            target.read(&mut store, Some(vec![2,3,5]), vec![], budget)
+        });
+        assert_eq!(serde_json::to_value(batch).unwrap()["styles"], json!([
+            {"css":r#".chattext .x-risu-tail::after{content:"How is the harbor?|Stream|5";}"#},
+        ]));
+    });
+}
+
+#[test]
+fn a_standalone_lua_listener_does_not_subscribe_to_all_variables() {
+    on_stack(|| {
+        let sessions = RenderDisplaySessions::default();
+        let file = cases();
+        let case = file["cases"].as_array().unwrap().iter().find(|row| row["id"] == "live-lua-trigger").unwrap();
+        let (_dir, mut store, _) = stored(&database(&file, case));
+        let (session, lua) = begin_stored_pass(&sessions, case, json!({"chatId":"m1"}), true, &mut store);
+        assert_eq!(lua["step"]["value"]["kind"], "lua", "{lua}");
+        let callback = reply(json!({"kind":"scriptReply", "value":{"kind":"lua", "text":case["text"]}}));
+        let output = wire(&sessions.resume(session, callback));
+        assert_eq!(output["step"]["value"]["untracked"], false, "standalone Lua dependencies");
+        assert_eq!(output["step"]["value"]["text"], "Hi, x. Code 42.");
+        sessions.cancel(session);
+    });
+}
+
+#[test]
+fn calculator_global_reads_invalidate_the_render_on_variable_changes() {
+    on_stack(|| {
+        let sessions = RenderDisplaySessions::default();
+        let case = json!({"index":1, "text":"{{calc::@score+1}}", "root":{"globalChatVariables":{"score":"41"}}});
+        let (_dir, mut store, _) = stored(&database(&cases(), &case));
+        let (session, response) = begin_stored_pass(&sessions, &case, json!({"prepared":[1]}), false, &mut store);
+        let output = &response["step"]["value"];
+        assert_eq!(output["text"], "42", "{response}");
+        assert_eq!(output["untracked"], true, "calculator global dependency");
+        sessions.cancel(session);
+    });
+}
+
+#[test]
+fn plugin_output_uses_the_local_row_time_and_live_styles_have_no_row_index() {
+    on_stack(|| {
+        let sessions = RenderDisplaySessions::default();
+        let file = cases();
+        let case = json!({"index":1, "text":"Time", "plugins":1, "messageTime":{
+            "timestamp":file["base"]["messages"][1]["time"], "time":"15:34", "date":"15.01.2026",
+        }});
+        let (_dir, mut store, _) = stored(&database(&file, &case));
+        let (session, plugin) = begin_stored_pass(&sessions, &case, json!({"chatId":"m1"}), true, &mut store);
+        assert_eq!(plugin["step"]["value"]["kind"], "plugin", "{plugin}");
+        let css = r#".stamp::after{content:"{{chat_index}}"}"#;
+        let payload = hex::encode(css);
+        let text = format!("{{{{messagetime}}}} {{{{messagedate}}}} <risu-style>{payload}</risu-style>");
+        let callback = reply(json!({"kind":"scriptReply", "value":{"kind":"plugin", "text":text}}));
+        let response = wire(&sessions.resume(session, callback));
+        let output = &response["step"]["value"]["text"];
+        assert_eq!(*output, format!("15:34 15.01.2026 <risu-style>{payload}</risu-style>"), "message time after plugin: {response}");
+        let done = wire(&sessions.resume(session, reply(json!({"kind":"scripts","text":output}))));
+        assert_eq!(done["session"], session, "{done}");
+        let batch = sessions.session_styles(session, &[WireText::Text(payload)], true);
+        assert_eq!(serde_json::to_value(batch).unwrap()["styles"], json!([
+            {"css":r#".chattext .x-risu-stamp::after{content:"-1";}"#},
+        ]));
+    });
+}
+
+#[test]
+fn a_page_script_reply_uses_current_page_assets_after_a_stored_first_pass() {
+    on_stack(|| {
+        let sessions = RenderDisplaySessions::default();
+        let case = json!({"index":1, "text":"{{raw::banner}}"});
+        let (_dir, mut store, _) = stored(&database(&cases(), &case));
+        let request = stored_request(&sessions, &case, json!({"chatId":"m1"}));
+        let start = wire(&sessions.start_stored(request, &mut store));
+        assert_eq!(start["step"]["kind"], "assetUrls", "{start}");
+        let session = start["session"].as_u64().unwrap() as u32;
+        let scripts = wire(&sessions.resume(session, reply(json!({"kind":"assetUrls", "urls":["risu://old"]}))));
+        assert_eq!(scripts["step"]["kind"], "scripts", "{scripts}");
+        let page = reply(json!({"kind":"scripts", "text":"{{raw::banner}} <style>.x{color:red}</style>"}));
+        let lookup = wire(&sessions.resume(session, page));
+        assert_eq!(lookup["step"], json!({"kind":"assetLookups", "pass":1, "lookups":[{"tag":"raw","name":"banner"}]}),
+            "page asset after stale scripts");
+        let current = reply(json!({"kind":"assetLookups", "found":[{"srcPaths":["updated"], "ext":"png"}]}));
+        let urls = wire(&sessions.resume(session, current));
+        assert_eq!(urls["step"]["requests"][0]["path"], "updated", "{urls}");
+        let done = wire(&sessions.resume(session, reply(json!({"kind":"assetUrls", "urls":["risu://new"]}))));
+        assert!(done["step"]["html"].as_str().unwrap().contains("risu://new"));
+        assert_eq!(done["session"], Value::Null);
+    });
 }
 
 /// Starts a render that waits for its KaTeX answer and returns its session.
@@ -121,6 +433,14 @@ fn the_oldest_session_is_dropped_past_the_cap() {
 #[test]
 fn cancel_and_reload_end_sessions_even_while_they_run() {
     let sessions = RenderDisplaySessions::default();
+    let mut queued = request(json!("$$x$$"), "normal");
+    queued.epoch = Some(sessions.epoch());
+    sessions.reset_renderer_session();
+    assert_eq!(wire(&sessions.start(queued)), json!({ "declined": "display-session" }), "queued before reset");
+    let mut current = request(json!("$$x$$"), "normal");
+    current.epoch = Some(sessions.epoch());
+    assert_eq!(wire(&sessions.start(current))["step"]["kind"], "math");
+
     let (cancelled, reloaded) = (waiting(&sessions), waiting(&sessions));
     sessions.cancel(cancelled);
     assert_eq!(wire(&sessions.resume(cancelled, math())), json!({ "declined": "display-session" }));
@@ -133,12 +453,12 @@ fn cancel_and_reload_end_sessions_even_while_they_run() {
         let (run, entry) = sessions.take(id).expect("waiting");
         end(&sessions, id);
         // The resume that was running answers with another request, which no session waits for any more.
-        assert_eq!(wire(&sessions.finish(run, Some(entry), Ok(DisplayStep::Math(Vec::new())))), json!({ "failed": "budget" }));
+        assert_eq!(wire(&sessions.finish(run, entry, Ok(WireStep::Math { tex: Vec::new() }))), json!({ "failed": "budget" }));
         assert_eq!(wire(&sessions.resume(id, math())), json!({ "declined": "display-session" }));
 
         let (run, budget) = sessions.begin().expect("room");
         end(&sessions, run.id);
-        assert_eq!(wire(&sessions.render_start(run, budget, request(json!("$$x$$"), "normal"))), json!({ "failed": "budget" }));
+        assert_eq!(wire(&sessions.render_start(run, budget, request(json!("$$x$$"), "normal"), None)), json!({ "failed": "budget" }));
     }
 }
 
@@ -162,6 +482,21 @@ fn renders_that_do_not_fit_together_are_declined() {
     assert_eq!(wire(&sessions.start(done())), json!({ "declined": "display-memory" }));
     drop(run);
     assert_eq!(wire(&sessions.start(done()))["step"]["kind"], "done");
+
+    on_stack(|| {
+        let sessions = RenderDisplaySessions::with_caps(4 << 20, 6 << 20);
+        let case = json!({"index":1, "text":"Show", "plugins":1});
+        let (_dir, mut store, _) = stored(&database(&cases(), &case));
+        let (session, plugin) = begin_stored_pass(&sessions, &case, json!({}), true, &mut store);
+        assert_eq!(plugin["step"]["value"]["kind"], "plugin", "{plugin}");
+        let other = || sessions.start(request(json!("a"), "pretranslate"));
+        assert_eq!(wire(&other()), json!({"declined":"display-memory"}), "reserve the callback");
+        let callback = reply(json!({"kind":"scriptReply", "value":{"kind":"plugin", "text":"done"}}));
+        let response = wire(&sessions.resume(session, callback));
+        let done = wire(&sessions.resume(session, reply(json!({"kind":"scripts","text":response["step"]["value"]["text"]}))));
+        assert_eq!(done["step"]["html"], "<p>done</p>\n");
+        assert_eq!(wire(&other())["step"]["kind"], "done");
+    });
 }
 
 /// A render past a session's bytes fails as `budget`.

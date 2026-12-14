@@ -14,6 +14,7 @@ const MAX_CONSUMERS: usize = 64;
 
 pub(crate) enum HostCall {
     InlayImage(Text),
+    InlayPublished { bound: bool },
     InlayCaption(Text),
     AssetImage(Text),
     ReplacerBefore { mode: Text, messages: Value },
@@ -32,6 +33,11 @@ pub(crate) enum HostCall {
 }
 
 impl HostCall {
+    fn bound(&self) -> bool {
+        matches!(self, Self::Dialog(_) | Self::Image { .. } | Self::InlayImage(_) | Self::InlayCaption(_) |
+            Self::AssetImage(_) | Self::IgpPrimary { .. } | Self::InlayPublished { bound: true })
+    }
+
     // Trigger clones and Lua's operationCharacter share these two immutable fields of the captured character.
     pub(super) fn page(call: PageCall, character: Option<&serde_json::Value>, budget: &Budget) -> Result<Self, Error> {
         let PageCall::Image { prompt, negative, orientation, v2 } = call else { return Ok(Self::Dialog(call)); };
@@ -72,6 +78,7 @@ impl fmt::Debug for HostCall {
             Self::BodyIntercepter { label, .. } => f.debug_struct("BodyIntercepter").field("label_units", &label.len_units()).finish(),
             Self::ToolRoundIntercepter { label, .. } => f.debug_struct("ToolRoundIntercepter").field("label_units", &label.len_units()).finish(),
             Self::InlayImage(_) => f.write_str("InlayImage"),
+            Self::InlayPublished { .. } => f.write_str("InlayPublished"),
             Self::InlayCaption(_) => f.write_str("InlayCaption"),
             Self::AssetImage(_) => f.write_str("AssetImage"),
             Self::IgpPrimary { .. } => f.write_str("IgpPrimary"),
@@ -219,6 +226,7 @@ struct Call {
     answer_limit: usize,
     // Another document cannot take a page call pending on the original document.
     bound: bool,
+    inlay_ack: bool,
     provider: bool,
 }
 
@@ -243,6 +251,7 @@ struct State {
     answered: Option<(DecimalU64, u64)>,
     detached_embedding: Option<DecimalU64>,
     cancelled: Option<DecimalU64>,
+    pending_inlay: Option<i64>,
     closed: bool,
 }
 
@@ -253,6 +262,8 @@ impl State {
         if let Some(previous) = self.consumer {
             if self.retired.len() == MAX_CONSUMERS - 1 { return Err(ConsumerLimit); }
             self.retired.push(previous);
+            // Reading a proof and adopting its revision can safely restart on the new page.
+            if let Some(call) = self.call.as_mut().filter(|call| call.inlay_ack) { call.parts = None; }
             if self.paused.take().is_some() || self.call.as_ref().is_some_and(|call| call.parts.is_some() || call.bound) {
                 self.call = None; // The old document received the call or owns the dialog. Dropping the sender reports Lost.
             }
@@ -427,12 +438,33 @@ impl HostPort {
 
     fn state(&self) -> MutexGuard<'_, State> { self.state.lock().unwrap_or_else(PoisonError::into_inner) }
 
+    pub(super) fn inlay_published(&self, revision: i64) { self.state().pending_inlay = Some(revision); }
+
+    // The owner serializes image writes and callbacks. A plain reply needs no page until terminal adoption.
+    async fn acknowledge_inlays(&self, bound: bool, cancel: &Cancellation, budget: &Budget) -> Result<(), HostAnswer> {
+        loop {
+            let pending = self.state().pending_inlay;
+            let Some(revision) = pending else { return Ok(()) };
+            let call = HostCall::InlayPublished { bound };
+            match self.call_limited(call, cancel, budget, MAX_REQUEST_BYTES, None).await {
+                HostAnswer::Unchanged => {
+                    let mut state = self.state();
+                    if state.pending_inlay == Some(revision) { state.pending_inlay = None; return Ok(()); }
+                }
+                HostAnswer::Cancelled => return Err(HostAnswer::Cancelled),
+                _ => return Err(HostAnswer::Lost),
+            }
+        }
+    }
+
     pub(crate) async fn call(&self, call: HostCall, cancel: &Cancellation, budget: &Budget) -> HostAnswer {
+        if let Err(error) = self.acknowledge_inlays(call.bound(), cancel, budget).await { return error; }
         self.call_limited(call, cancel, budget, MAX_REQUEST_BYTES, None).await
     }
 
     pub(super) async fn call_script(&self, call: HostCall, cancel: &Cancellation, budget: &Budget,
         processed_choice: Option<&str>) -> HostAnswer {
+        if let Err(error) = self.acknowledge_inlays(call.bound(), cancel, budget).await { return error; }
         self.call_limited(call, cancel, budget, MAX_REQUEST_BYTES, processed_choice).await
     }
 
@@ -481,6 +513,7 @@ impl HostPort {
     pub(super) async fn open_dialog<'a>(&'a self, call: PageCall, cancel: &Cancellation, budget: &'a Budget)
         -> Result<DialogReply<'a>, HostAnswer> {
         if cancel.is_cancelled() { return Err(HostAnswer::Cancelled); }
+        self.acknowledge_inlays(true, cancel, budget).await?;
         let (opened, ready) = oneshot::channel();
         let (id, answer) = self.offer(HostCall::Dialog(call), cancel, budget, MAX_REQUEST_BYTES, Some(opened), None)?;
         tokio::select! { biased;
@@ -522,10 +555,10 @@ impl HostPort {
             HostCall::ToolRoundIntercepter { .. } | HostCall::InlayImage(_) | HostCall::AssetImage(_)) { limit } else { MAX_ANSWER_BYTES };
         let mut finish_on_stop = false;
         let mut display = None;
-        let bound = matches!(call, HostCall::Dialog(_) | HostCall::Image { .. } |
-            HostCall::InlayImage(_) | HostCall::InlayCaption(_) | HostCall::AssetImage(_) | HostCall::IgpPrimary { .. });
+        let bound = call.bound();
         let mut payload = Value::Object(OwnedVec::new(budget)?);
         let provider = matches!(call, HostCall::Provider { .. });
+        let inlay_ack = matches!(call, HostCall::InlayPublished { .. });
         let script = matches!(call, HostCall::Script { .. });
         let (kind, label, selection, name, value) = match call {
             HostCall::IgpPrimary { message_id, output_hash } => ("igpPrimary", "messageId", message_id, "outputHash", Value::Text(output_hash)),
@@ -546,6 +579,7 @@ impl HostPort {
             HostCall::Provider { name, argument } => ("provider", "name", name, "argument", argument),
             HostCall::BodyIntercepter { label, body } => ("bodyIntercepter", "label", label, "body", body),
             HostCall::ToolRoundIntercepter { label, body } => ("toolRoundIntercepter", "label", label, "body", body),
+            HostCall::InlayPublished { .. } => ("inlayPublished", "", Text::from_str("", budget)?, "", Value::Undefined),
             HostCall::InlayImage(key) => ("inlayImage", "key", key, "", Value::Undefined),
             HostCall::InlayCaption(key) => ("inlayCaption", "key", key, "", Value::Undefined),
             HostCall::AssetImage(path) => ("assetImage", "path", path, "", Value::Undefined),
@@ -571,7 +605,7 @@ impl HostPort {
             }
         };
         payload.define(Text::from_str("kind", budget)?, Value::Text(Text::from_str(kind, budget)?), budget)?;
-        payload.define(Text::from_str(label, budget)?, Value::Text(selection), budget)?;
+        if !label.is_empty() { payload.define(Text::from_str(label, budget)?, Value::Text(selection), budget)?; }
         if !name.is_empty() { payload.define(Text::from_str(name, budget)?, value, budget)?; }
         if let Some(display) = display { payload.define(Text::from_str("display", budget)?, display, budget)?; }
         if self.preparing { payload.define(Text::from_str("preparing", budget)?, Value::Bool(true), budget)?; }
@@ -592,7 +626,7 @@ impl HostPort {
         let (reply, receive) = oneshot::channel();
         let slot = if nested { &mut state.script } else { &mut state.call };
         *slot = Some(Call { id, payload: Arc::new(WireCall(payload)), budget: budget.clone(), cancel: cancel.clone(),
-            reply, opened, parts: None, last_poll: Instant::now(), answer_limit, bound, provider });
+            reply, opened, parts: None, last_poll: Instant::now(), answer_limit, bound, inlay_ack, provider });
         self.changed.notify_waiters();
         Ok((id, receive))
     }

@@ -71,8 +71,16 @@ impl PreparationSnapshot {
         self.request_model().as_str().is_some_and(risunest_providers::catalog::is_bedrock_claude)
     }
 
+    pub(crate) fn gemini_image_output(&self) -> bool {
+        use super::profile::Profile;
+        (!truth(&self.preset["enableCustomFlags"])
+            && self.request_model().as_str().is_some_and(risunest_providers::catalog::is_gemini_image_model))
+            || (truth(&self.preset["outputImageModal"]) && Profile::select(&self.preset, &self.root) == Ok(Profile::Gemini))
+    }
+
     pub(super) fn request_stream_flag(&self) -> bool {
-        truth(&self.root["useStreaming"]) && !truth(&self.history.character["escapeOutput"]) && !self.is_bedrock_claude()
+        truth(&self.root["useStreaming"]) && !truth(&self.history.character["escapeOutput"])
+            && !self.is_bedrock_claude() && !self.gemini_image_output()
     }
 
     pub(crate) fn anthropic_batch(&self) -> bool {

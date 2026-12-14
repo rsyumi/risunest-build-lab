@@ -71,7 +71,17 @@ export interface LiveChatParserTransientTailRequest {
     readonly onStale: () => void
 }
 
-export type BoundedLiveChatParserProjection = BoundedChatParserHistoryProjection
+export type BoundedLiveChatParserProjection = BoundedChatParserHistoryProjection & {
+    /** The projection includes edits not yet visible at its stored revision. */
+    readonly pendingHistory?: boolean
+}
+
+function hasPendingHistory(runtime: LiveParserRuntime, authority = runtime.captureSelectedConversationAuthority()) {
+    if (authority) return authority.sessionVersion !== authority.persistedSessionVersion
+    // A greeting or streaming row can use a bounded projection even after promotion.
+    const session = runtime.getActiveConversationSession?.()
+    return !!session && session.contentVersion > session.persistedVersion
+}
 
 export interface CompleteLiveChatParserProjection {
     readonly kind: 'complete'
@@ -104,7 +114,7 @@ type LiveParserRuntime = Pick<
     | 'captureSelectedConversationTarget'
     | 'captureSelectedConversationAuthority'
     | 'acquireCompleteConversation'
-> & Partial<Pick<PersistentDataRuntime, 'getActiveConversationViewportSource'>>
+> & Partial<Pick<PersistentDataRuntime, 'getActiveConversationViewportSource' | 'getActiveConversationSession'>>
 
 export interface SelectedConversationLiveParserProjectionDependencies {
     readonly runtime: LiveParserRuntime
@@ -151,6 +161,7 @@ export function createSelectedConversationLiveParserProjectionResolver(
             const snapshot = source?.snapshot()
             const totalMessages = storedTotalMessages + 1
             const chatID = storedTotalMessages
+            const pendingHistory = hasPendingHistory(dependencies.runtime)
             const projectedMessage = { ...message }
             const historyDependencies = new CbsHistoryDependencies()
             const checkCurrent = () => {
@@ -220,6 +231,7 @@ export function createSelectedConversationLiveParserProjectionResolver(
             return {
                 kind: 'bounded', characterId: target.characterId, conversationId: target.conversationId,
                 revision: target.storeRevision, totalMessages, chatID, projectedChatID: chatID - historyOffset,
+                pendingHistory,
                 historyOffset, messages, context,
             }
         },
@@ -236,6 +248,7 @@ export function createSelectedConversationLiveParserProjectionResolver(
             if (!classification.requiresFullHistory) {
                 const context = forkChatParserContext(dependencies.createBoundedContextSeed(current))
                 const authority = dependencies.runtime.captureSelectedConversationAuthority()
+                const pendingHistory = hasPendingHistory(dependencies.runtime, authority)
                 const source = dependencies.runtime.getActiveConversationViewportSource?.()
                 const version = source?.snapshot().version
                 const historyVersion = source?.snapshot().historyVersion
@@ -295,6 +308,7 @@ export function createSelectedConversationLiveParserProjectionResolver(
                     kind: 'bounded', characterId: target.characterId, conversationId: target.conversationId,
                     revision: target.storeRevision, totalMessages: input.totalMessages,
                     chatID: -1, projectedChatID: -1, historyOffset: 0, messages: [], context,
+                    pendingHistory,
                 }, release() {} }
             }
 
@@ -423,7 +437,7 @@ export function createSelectedConversationLiveParserProjectionResolver(
                         throw error
                     }
                 }
-                return projection
+                return hasPendingHistory(dependencies.runtime, authority) ? { ...projection, pendingHistory: true } : projection
             } catch (error) {
                 if (!input.signal?.aborted && revisionAdvanced()) {
                     input.onStale?.()

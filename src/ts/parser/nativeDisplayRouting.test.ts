@@ -5,17 +5,10 @@ import type { PlatformShape } from '../platform.testSupport'
 
 const shape = vi.hoisted(() => ({ current: { runtime: 'tauri', os: 'windows' } as PlatformShape }))
 vi.mock('../platform', async () => (await import('../platform.testSupport')).platformModule(() => shape.current))
-vi.mock('@tauri-apps/plugin-os', () => ({ platform: () => shape.current.os }))
 
 import { createLocalDeviceMarkers } from '../storage/deviceMarkers'
-import { loadDeviceSettings, updateNativeDisplayRender } from '../storage/deviceSettings'
+import { getNativeDisplayRender, loadDeviceSettings, updateNativeDisplayRender } from '../storage/deviceSettings'
 import { routesDisplayNatively } from './nativeDisplayRouting'
-
-/** `length` units holding `blocks` code blocks fenced with `fence` and `spans` `$$` spans. */
-function message(length: number, blocks: number, spans = 0, fence = '```'): string {
-    const text = `${fence}js\nf()\n${fence}\n`.repeat(blocks) + '$$x$$ '.repeat(spans)
-    return text + 'a'.repeat(length - text.length)
-}
 
 beforeEach(() => {
     localStorage.clear()
@@ -23,34 +16,32 @@ beforeEach(() => {
     shape.current = { runtime: 'tauri', os: 'windows' }
 })
 
-it('routes a long message with a fenced block or a $$ span per 1,000 units to the app core on Windows', () => {
-    expect(routesDisplayNatively(message(65_536, 66))).toBe(true)
-    expect(routesDisplayNatively(message(65_535, 66))).toBe(false)
-    expect(routesDisplayNatively(message(65_536, 65))).toBe(false)
-    expect(routesDisplayNatively(message(65_536, 33, 33))).toBe(true)
-    expect(routesDisplayNatively(message(65_536, 33, 32))).toBe(false)
-    expect(routesDisplayNatively(message(65_536, 66, 0, '~~~'))).toBe(true)
-})
-
-it('leaves every other platform and the web build on TS', () => {
-    for (const os of ['macos', 'linux', 'android', 'ios'] as const) {
+it('routes short messages and long prose to the app core on every native platform', () => {
+    for (const os of ['windows', 'macos', 'linux', 'android', 'ios'] as const) {
         shape.current = { runtime: 'tauri', os }
-        expect(routesDisplayNatively(message(65_536, 66)), os).toBe(false)
+        expect(routesDisplayNatively('short'), os).toBe(true)
+        expect(routesDisplayNatively('a'.repeat(65_536)), os).toBe(true)
     }
-    shape.current = { runtime: 'web', os: 'windows' }
-    expect(routesDisplayNatively(message(65_536, 66))).toBe(false)
 })
 
-it('takes the route the device setting forces, and the rule again once it is cleared', () => {
-    shape.current = { runtime: 'tauri', os: 'linux' }
+it('respects a local opt-out until cleared and always renders on the page for web', () => {
+    expect(updateNativeDisplayRender(false)).toBe(true)
+    expect(routesDisplayNatively('short')).toBe(false)
+    expect(updateNativeDisplayRender(null)).toBe(true)
+    expect(routesDisplayNatively('short')).toBe(true)
     expect(updateNativeDisplayRender(true)).toBe(true)
     expect(routesDisplayNatively('short')).toBe(true)
-    shape.current = { runtime: 'tauri', os: 'windows' }
-    expect(updateNativeDisplayRender(false)).toBe(true)
-    expect(routesDisplayNatively(message(65_536, 66))).toBe(false)
-    expect(updateNativeDisplayRender(null)).toBe(true)
-    expect(routesDisplayNatively(message(65_536, 66))).toBe(true)
-    expect(updateNativeDisplayRender(true)).toBe(true)
     shape.current = { runtime: 'web', os: 'windows' }
     expect(routesDisplayNatively('short')).toBe(false)
+})
+
+it('uses the native default when the local preference is invalid or unreadable', () => {
+    localStorage.setItem('risuNestNativeDisplayRender', 'invalid')
+    expect(getNativeDisplayRender()).toBeNull()
+    expect(routesDisplayNatively('short')).toBe(true)
+    const markers = createLocalDeviceMarkers(localStorage)
+    loadDeviceSettings(markers)
+    markers.getItem = () => { throw new Error('storage unavailable') }
+    expect(getNativeDisplayRender()).toBeNull()
+    expect(routesDisplayNatively('short')).toBe(true)
 })

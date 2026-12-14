@@ -81,6 +81,13 @@ pub(super) const ENTRIES: &[Entry] = &[
         parameters: &["reasoning_effort", "temperature", "top_k", "top_p", "presence_penalty", "frequency_penalty"], key_identifier: None,
     },
     Entry {
+        id: "gemini-3-pro-image-preview", name: "Gemini Pro 3 Image Preview",
+        short_name: None, internal_id: None,
+        provider: Provider::GoogleCloud, format: LlmFormat::GoogleCloud, tokenizer: 10,
+        flags: &[LlmFlag::HasImageInput, LlmFlag::HasImageOutput, LlmFlag::PoolSupported, LlmFlag::HasStreaming, LlmFlag::RequiresAlternateRole, LlmFlag::HasFirstSystemPrompt],
+        parameters: &["temperature", "top_k", "top_p", "presence_penalty", "frequency_penalty"], key_identifier: None,
+    },
+    Entry {
         id: "gemini-2.5-flash-lite-preview-09-2025", name: "Gemini Flash Lite 2.5 Preview (09/25)",
         short_name: None, internal_id: None,
         provider: Provider::GoogleCloud, format: LlmFormat::GoogleCloud, tokenizer: 10,
@@ -137,6 +144,13 @@ pub(super) const ENTRIES: &[Entry] = &[
         parameters: &["thinking_tokens", "temperature", "top_k", "top_p", "presence_penalty", "frequency_penalty"], key_identifier: None,
     },
     Entry {
+        id: "gemini-2.5-pro-exp", name: "Gemini Pro 2.5 Exp",
+        short_name: None, internal_id: None,
+        provider: Provider::GoogleCloud, format: LlmFormat::GoogleCloud, tokenizer: 10,
+        flags: &[LlmFlag::GeminiThinking, LlmFlag::GeminiBlockOff, LlmFlag::HasImageInput, LlmFlag::HasImageOutput, LlmFlag::PoolSupported, LlmFlag::HasAudioInput, LlmFlag::HasVideoInput, LlmFlag::HasStreaming, LlmFlag::RequiresAlternateRole, LlmFlag::HasFirstSystemPrompt],
+        parameters: &["thinking_tokens", "temperature", "top_k", "top_p", "presence_penalty", "frequency_penalty"], key_identifier: None,
+    },
+    Entry {
         id: "gemini-2.5-pro", name: "Gemini Pro 2.5",
         short_name: None, internal_id: None,
         provider: Provider::GoogleCloud, format: LlmFormat::GoogleCloud, tokenizer: 10,
@@ -149,6 +163,20 @@ pub(super) const ENTRIES: &[Entry] = &[
         provider: Provider::GoogleCloud, format: LlmFormat::GoogleCloud, tokenizer: 10,
         flags: &[LlmFlag::HasImageInput, LlmFlag::PoolSupported, LlmFlag::HasAudioInput, LlmFlag::HasVideoInput, LlmFlag::HasStreaming, LlmFlag::RequiresAlternateRole, LlmFlag::GeminiThinking, LlmFlag::HasFirstSystemPrompt],
         parameters: &["thinking_tokens", "temperature", "top_k", "top_p", "presence_penalty", "frequency_penalty"], key_identifier: None,
+    },
+    Entry {
+        id: "gemini-2.5-flash-image", name: "Gemini Flash 2.5 Image",
+        short_name: None, internal_id: None,
+        provider: Provider::GoogleCloud, format: LlmFormat::GoogleCloud, tokenizer: 10,
+        flags: &[LlmFlag::HasImageInput, LlmFlag::HasImageOutput, LlmFlag::PoolSupported, LlmFlag::HasStreaming, LlmFlag::RequiresAlternateRole, LlmFlag::HasFirstSystemPrompt],
+        parameters: &["temperature", "top_k", "top_p", "presence_penalty", "frequency_penalty"], key_identifier: None,
+    },
+    Entry {
+        id: "gemini-2.5-flash-image-preview", name: "Gemini Flash 2.5 Image Preview",
+        short_name: None, internal_id: None,
+        provider: Provider::GoogleCloud, format: LlmFormat::GoogleCloud, tokenizer: 10,
+        flags: &[LlmFlag::HasImageInput, LlmFlag::PoolSupported, LlmFlag::HasAudioInput, LlmFlag::HasVideoInput, LlmFlag::HasStreaming, LlmFlag::RequiresAlternateRole, LlmFlag::HasImageOutput, LlmFlag::HasFirstSystemPrompt],
+        parameters: &["temperature", "top_k", "top_p", "presence_penalty", "frequency_penalty"], key_identifier: None,
     },
     Entry {
         id: "gemini-2.5-flash-lite", name: "Gemini Flash Lite 2.5",
@@ -193,6 +221,13 @@ pub(super) const ENTRIES: &[Entry] = &[
         parameters: &["temperature", "top_k", "top_p", "presence_penalty", "frequency_penalty"], key_identifier: None,
     },
     Entry {
+        id: "gemini-2.0-flash-preview-image-generation", name: "Gemini Flash 2.0 Image Preview",
+        short_name: None, internal_id: None,
+        provider: Provider::GoogleCloud, format: LlmFormat::GoogleCloud, tokenizer: 10,
+        flags: &[LlmFlag::GeminiBlockOff, LlmFlag::HasImageInput, LlmFlag::HasImageOutput, LlmFlag::PoolSupported, LlmFlag::HasStreaming, LlmFlag::RequiresAlternateRole],
+        parameters: &["temperature", "top_k", "top_p", "presence_penalty", "frequency_penalty"], key_identifier: None,
+    },
+    Entry {
         id: "gemini-2.0-pro-exp-01-28", name: "Gemini Pro 2.0 Exp 0128",
         short_name: None, internal_id: None,
         provider: Provider::GoogleCloud, format: LlmFormat::GoogleCloud, tokenizer: 10,
@@ -212,6 +247,13 @@ pub(super) const ENTRIES: &[Entry] = &[
         provider: Provider::GoogleCloud, format: LlmFormat::GoogleCloud, tokenizer: 10,
         flags: &[LlmFlag::HasImageInput, LlmFlag::HasFirstSystemPrompt, LlmFlag::PoolSupported, LlmFlag::HasAudioInput, LlmFlag::HasVideoInput, LlmFlag::HasStreaming, LlmFlag::GeminiThinking, LlmFlag::RequiresAlternateRole],
         parameters: &["thinking_tokens", "temperature", "top_k", "top_p", "presence_penalty", "frequency_penalty"], key_identifier: None,
+    },
+    Entry {
+        id: "gemini-2.0-flash-exp", name: "Gemini Flash 2.0 Exp",
+        short_name: None, internal_id: None,
+        provider: Provider::GoogleCloud, format: LlmFormat::GoogleCloud, tokenizer: 10,
+        flags: &[LlmFlag::GeminiBlockOff, LlmFlag::HasImageInput, LlmFlag::HasImageOutput, LlmFlag::PoolSupported, LlmFlag::HasAudioInput, LlmFlag::HasVideoInput, LlmFlag::HasStreaming, LlmFlag::RequiresAlternateRole],
+        parameters: &["temperature", "top_k", "top_p", "presence_penalty", "frequency_penalty"], key_identifier: None,
     },
     Entry {
         id: "gemini-2.0-pro-exp", name: "Gemini Pro 2.0 Exp",

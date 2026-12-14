@@ -157,6 +157,8 @@ pub struct Host {
     history: Option<Arc<Access>>,
     note: Option<Arc<Note>>,
     written: Written,
+    pub(super) variable_observer: Option<Arc<dyn Fn(Option<&[u16]>) + Send + Sync>>,
+    pub(super) message_locale: Option<(f64, Units, Units)>,
 }
 impl Host {
     pub fn has_character(&self) -> bool {
@@ -302,6 +304,8 @@ pub(super) fn context(database: Database, user: Units, consistant_char: bool, cl
         history: None,
         note: None,
         written: Written::default(),
+        variable_observer: None,
+        message_locale: None,
     };
     Context { variables, unreadable, defaults, globals: global_variables, user, host: Some(Box::new(host)), ..Context::default() }
 }
@@ -1189,6 +1193,9 @@ fn message_text(c: &mut Call, date: bool) -> Result<Out, String> {
     let index = history_chat_id(c, &call, character) as f64;
     let Some(row) = history_row(call.access.as_deref(), character, index)? else { return Ok(Out::Preserve) };
     let Some(time) = message_time(row) else { return text(&units(OLDER)) };
+    if let Some((timestamp, date_text, time_text)) = &host(c)?.message_locale {
+        if *timestamp == time { return text(if date { date_text } else { time_text }); }
+    }
     let local = local(&data)?;
     let pattern = if date { local.date_format.as_ref() } else { local.time_format.as_ref() };
     local_time::locale_string(&local.zone, pattern, time).map(Out::Text)

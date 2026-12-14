@@ -54,7 +54,7 @@ import { createProductionPluginDatabaseAccess } from '../../src/ts/plugins/plugi
 import { pluginStorageStore, pluginV2 } from '../../src/ts/plugins/plugins.svelte'
 
 type RecordValue = Record<string, unknown>
-type Handler = { name: string; replaceA?: string; append?: string; throws?: string; result?: 'null' | 'undefined' }
+type Handler = { name: string; replaceA?: string; readDescription?: boolean; append?: string; throws?: string; result?: 'null' | 'undefined' }
 type Base = { root: RecordValue; preset: RecordValue; character: RecordValue; conversation: RecordValue; messages: Message[] }
 type Case = {
     id: string
@@ -123,7 +123,7 @@ const selectedConversation = () => {
     return character && conversation ? { character, conversation } : null
 }
 
-async function replaceVariable(owner: string, value: string) {
+async function handlerRead(owner: string, replaceA?: string) {
     const storage = pluginStorageStore.forOwner(owner)
     const access = createProductionPluginDatabaseAccess({
         owner, getPersistentRevision, commitPersistentUnitIntent, flushPendingData: flushPendingDataLocally,
@@ -137,9 +137,13 @@ async function replaceVariable(owner: string, value: string) {
     })
     const context = { pluginName: owner, signal: new AbortController().signal }
     try {
+        if (replaceA === undefined) {
+            const character = (await access.getCharacterFromIndex(0, context))!
+            return { desc: character.desc }
+        }
         const chat = (await access.getChatFromIndex(0, 0, context))!
         const read = { value: chat.scriptstate?.$a, last: chat.message.at(-1)?.data }
-        chat.scriptstate = { ...chat.scriptstate, $a: value }
+        chat.scriptstate = { ...chat.scriptstate, $a: replaceA }
         await access.setChatToIndex(0, 0, chat, context)
         return read
     } finally {
@@ -153,7 +157,7 @@ function handler(spec: Handler, calls: string[], trace: PluginTrace) {
     return async (text: string) => {
         if (!calls.length) trace.input = text
         calls.push(spec.name)
-        if (spec.replaceA !== undefined) trace.handlerRead = await replaceVariable(spec.name, spec.replaceA)
+        if (spec.replaceA !== undefined || spec.readDescription) trace.handlerRead = await handlerRead(spec.name, spec.replaceA)
         if (spec.throws !== undefined) throw new Error(spec.throws)
         if (spec.append !== undefined) return text + spec.append
         return spec.result === 'null' ? null : undefined
@@ -284,6 +288,8 @@ it('records what the TypeScript input stage stores for each synthetic submit', a
         CharEmotion.set({})
         errors.length = 0
         notices.length = 0
+        // A character edit needs a resident conversation in TS. The generation history still uses the token limit.
+        const resident = entry.id === 'record-v2-plugin-window' ? await runtime.acquireCompleteConversation('send-message') : null
         const previous = getDeviceSettings()
         updateStartupExclusions(entry.startupExclusions ?? [])
         if (entry.window) updateDeviceSettings({ generationHistoryLimitEnabled: true, generationHistoryLimitMultiplier: entry.window.multiplier })
@@ -306,6 +312,7 @@ it('records what the TypeScript input stage stores for each synthetic submit', a
                     .toBe(entry.plugins?.find(spec => spec.throws !== undefined)?.throws ?? true)
             }
         } finally {
+            resident?.release()
             pluginV2.editinput.clear()
             clock.mockRestore()
             updateStartupExclusions([])
@@ -315,9 +322,19 @@ it('records what the TypeScript input stage stores for each synthetic submit', a
         await runtime.flushPendingDataLocally(`input-stage-${entry.id}-after`)
         const saved = (await store.readConversation('character', 'conversation'))!.value
         const lua = entry.id.startsWith('lua-')
+        let records
+        if (entry.id === 'trigger-record-write' || entry.id.startsWith('record-')) {
+            const { desc, replaceGlobalNote, globalLore } = (await store.readCharacter('character'))!.value
+            records = { desc, replaceGlobalNote, globalLore, personaPrompt: (await store.readRoot()).value.personas[0].personaPrompt }
+            if (entry.id === 'trigger-record-write') expect(records.desc, entry.id).toBe('Written.')
+            if (entry.id === 'record-v2-plugin-window') {
+                expect(start, entry.id).toBeGreaterThan(0)
+                expect(trace.handlerRead, entry.id).toEqual({ desc: 'Guide.' })
+            }
+        }
         expect(notices, entry.id).toEqual(entry.id === 'lua-handler-errors' ? ['Lua (input)', 'Lua (editInput)'] : [])
         results.push(json({
-            database: view, window: start === null ? null : { start },
+            database: view, window: start === null ? null : { start }, records,
             rows: saved.message.map(row => storedRow(row, given)),
             scriptstate: saved.scriptstate ?? null,
             note: saved.note ?? null,

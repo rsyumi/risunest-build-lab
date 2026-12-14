@@ -53,6 +53,7 @@ type Profile = {
     mode: 'buffered' | 'completed-stream' | 'stopped-stream'
     thinkingBudget?: number
     countApi?: boolean
+    outputImageModal?: boolean
     overload?: boolean
     error?: boolean
 }
@@ -66,6 +67,7 @@ const profiles: Profile[] = [
     { id: 'flash-lite-latest-error', model: 'gemini-flash-lite-latest', label: 'Gemini Flash Lite Latest', mode: 'buffered', error: true },
     { id: 'flash-latest-count-api', model: 'gemini-flash-latest', label: 'Gemini Flash Latest', mode: 'buffered', countApi: true },
     { id: 'flash-lite-latest-count-api-stream', model: 'gemini-flash-lite-latest', label: 'Gemini Flash Lite Latest', mode: 'completed-stream', countApi: true },
+    { id: 'flash-latest-image-preset', model: 'gemini-flash-latest', label: 'Gemini Flash Latest', mode: 'buffered', outputImageModal: true },
 ]
 
 afterAll(() => {
@@ -178,10 +180,11 @@ it('captures stock direct Gemini from real Send, including persistence, Stop and
         const runtime = await installCase(databaseFor(base, {
             root: {
                 google: { accessToken: directKey, projectId: '' }, googleClaudeTokenizing: entry.countApi ?? false,
-                usePlainFetch: true, useStreaming: streaming, requestRetrys: 1, antiServerOverloads: entry.overload ?? false,
+                usePlainFetch: true, useStreaming: streaming || !!entry.outputImageModal, requestRetrys: 1, antiServerOverloads: entry.overload ?? false,
                 removeIncompleteResponse: false, streamingDisplayOptimizationMode: 'off', streamGeminiThoughts: false,
             },
             preset: {
+                outputImageModal: entry.outputImageModal ?? false,
                 aiModel: entry.model, forceReplaceUrl: 'https://synthetic-gemini-proxy.invalid/v1/chat/completions',
                 mainPrompt: `Synthetic Gemini ${entry.id} {{metadata::modelname}} / {{metadata::modelinternalid}}.`,
                 temperature: 37, top_p: 0.72, top_k: 31, frequencyPenalty: 13, PresensePenalty: -20,
@@ -193,6 +196,7 @@ it('captures stock direct Gemini from real Send, including persistence, Stop and
             for (const activate of startup.roots.splice(0)) activate()
         })
         const effective = getDatabase()
+        if (entry.outputImageModal) expect(effective, entry.id).toMatchObject({ outputImageModal: true, useStreaming: true })
         expect(effective.google.accessToken, entry.id).toBe(directKey)
         expect(effective.googleClaudeTokenizing, entry.id).toBe(entry.countApi ?? false)
         expect(getModelInfo(effective.aiModel, effective), entry.id).toMatchObject({
@@ -273,6 +277,7 @@ it('captures stock direct Gemini from real Send, including persistence, Stop and
             })
             for (const hidden of [directKey, String(base.preset.proxyKey), priorAlternate]) expect(request.body, entry.id).not.toContain(hidden)
             const body = JSON.parse(request.body)
+            if (entry.outputImageModal) expect(body.generation_config.responseModalities, entry.id).toEqual(['TEXT', 'IMAGE'])
             expect(body.generation_config, entry.id).toMatchObject({
                 maxOutputTokens: 64,
                 thinkingConfig: {

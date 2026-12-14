@@ -28,6 +28,7 @@ const image: InlayRenderSource = { url: 'blob:i', mime: 'image/png', type: 'imag
 function serve(responses: unknown[]) {
     const calls: [string, Record<string, unknown>][] = []
     vi.mocked(invoke).mockImplementation(async (command, args) => {
+        if (command === 'render_display_epoch') return 17
         calls.push([command, structuredClone(args as Record<string, unknown>)])
         return command === 'render_display_cancel' ? null : responses.shift()
     })
@@ -63,7 +64,7 @@ it('answers each request in the wire form and registers the inlays the HTML hold
 
     expect(result).toEqual({ kind: 'done', html: '<p>\uD800', trim: true, styleHistory: false })
     expect(calls[0][0]).toBe('render_display_start')
-    expect(calls[0][1].request).toMatchObject({ text: { u: [0x61, 0xd800] }, firstSlot: 0, character: { chaId: 'c', chatId: 3 } })
+    expect(calls[0][1].request).toMatchObject({ epoch: 17, text: { u: [0x61, 0xd800] }, firstSlot: 0, character: { chaId: 'c', chatId: 3 } })
     const replies = calls.slice(1).map(([command, args]) => (expect(command).toBe('render_display_resume'), expect(args.session).toBe(7), args.reply))
     expect(replies.slice(0, 4)).toEqual([
         { kind: 'assetLookups', found: [{ srcPaths: ['p/happy.png'], ext: 'png' }, null] },

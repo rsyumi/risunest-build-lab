@@ -4,13 +4,12 @@
 // RUST_CORE_ORACLE_WRITE=1.
 //
 // A case is { id, index, text, root?, preset?, character?, conversation?, messages?, transient?, startupExclusions?,
-// recovery?, plugins?, random?, rustDecline? }. Each record override is merged over the base record field by field;
+// recovery?, plugins?, random? }. Each record override is merged over the base record field by field;
 // `messages` replaces the base messages. `text` becomes the `data` of message `index`, or for `index: -1` the greeting
 // the conversation's `fmIndex` selects. With `transient` (a message without `data`) the row is the live reply after
 // the stored messages, `index` is their count and `text` is its `data`. `startupExclusions` are the device's startup
 // exclusions, `recovery` marks the conversation for display recovery, `plugins` is the number of `editdisplay` plugin
-// hooks registered, and `random` holds the `Math.random()` values the pass may draw. `rustDecline` names the
-// `Unsupported` the Rust pass answers instead of a result.
+// hooks registered, and `random` holds the `Math.random()` values the pass may draw.
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 
@@ -151,11 +150,10 @@ c('cbs-pattern-literal-without-flag', ROW, 'x{{user}}y', character(rule('{{user}
 c('cbs-replacement-random', ROW, TEXT, character(rule('traveler', '{{random::a,b,c}}')), { random: [0.5] })
 c('cbs-pattern-random', ROW, 'pick x or y', character(rule('{{random::x,y}}', 'R', 'g<cbs>')), { random: [0.1, 0.9] })
 c('cbs-main-text-and-rule', ROW, '{{getvar::mood}} / Code 42', character(rule('Code', '{{char}}')))
-// A decline of the display CBS inside a rule ends the pass, as it does in the main text.
-c('cbs-decline-in-replacement', ROW, TEXT, { preset: { regex: [rule('traveler', '{{prefillsupported}}')], aiModel: 'synthetic-unknown-model' },
-    rustDecline: 'model-info' })
+// An unknown model reports no prefill support in both the replacement and the main text.
+c('cbs-decline-in-replacement', ROW, TEXT, { preset: { regex: [rule('traveler', '{{prefillsupported}}')], aiModel: 'synthetic-unknown-model' } })
 c('cbs-decline-in-main-text', ROW, '{{prefillsupported}} Code', character(rule('Code', 'C')),
-    { preset: { aiModel: 'synthetic-unknown-model' }, rustDecline: 'model-info' })
+    { preset: { aiModel: 'synthetic-unknown-model' } })
 
 // --- @@emo ---
 c('emo-match', ROW, TEXT, character(rule('traveler', '@@emo happy')))

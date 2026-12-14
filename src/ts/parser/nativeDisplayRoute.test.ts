@@ -6,10 +6,11 @@ import { toStore, writable } from 'svelte/store'
 
 const selection = vi.hoisted(() => {
     const selected = { chaId: 'route-character', image: '', chatPage: 0, chats: [{ id: 'route-chat' }] }
-    return { selected, current: selected as typeof selected | undefined }
+    return { selected, revision: 1 as number | null, current: selected as typeof selected | undefined, runtime: 'tauri' as 'tauri' | 'web' }
 })
 
-vi.mock('../platform', async () => (await import('../platform.testSupport')).platformModule({ runtime: 'tauri', os: 'windows' }))
+vi.mock('localforage', async () => (await import('src/ts/plugins/localforage.testSupport')).localforageModule(new Map()))
+vi.mock('../platform', async () => (await import('../platform.testSupport')).platformModule(() => ({ runtime: selection.runtime, os: 'windows' })))
 vi.mock('@tauri-apps/api/core', async () => (await import('../globalApi.testSupport')).tauriCoreModule())
 vi.mock('@tauri-apps/api/webviewWindow', async () => (await import('../globalApi.testSupport')).webviewWindowModule())
 vi.mock('../process/index.svelte', () => import('../process/generationState'))
@@ -18,6 +19,7 @@ vi.mock('../process/request/request', () => ({ requestChatData: vi.fn() }))
 vi.mock(import('../storage/database.svelte'), () => ({
     appVer: '1.0.0',
     getCurrentCharacter: () => selection.current,
+    getEffectivePresetId: () => undefined,
     getDatabase: () => ({}),
 } as unknown as typeof import('../storage/database.svelte')))
 
@@ -44,6 +46,7 @@ vi.mock(import('../stores.svelte'), async () => ({
         }),
     },
     selIdState: { selId: -1 },
+    alertStore: writable({ type: 'none', msg: '' }),
     selectedCharID: writable(-1),
 } as unknown as typeof import('../stores.svelte')))
 
@@ -54,22 +57,29 @@ vi.mock(import('../process/modules'), () => ({
 }))
 
 vi.mock(import('../process/scripts'), () => ({
+    peekActiveConversationSession: () => null,
+    peekDisplayRecordRevision: () => selection.revision,
     processScriptFull: vi.fn(async (_char: unknown, data: string) => ({ data: data.replace('first', '**scripted**'), emoChanged: false })),
 } as unknown as typeof import('../process/scripts')))
 
 import { invoke } from '@tauri-apps/api/core'
 import ChatBody from '../../lib/ChatScreens/ChatBody.svelte'
-import { DBState } from '../stores.svelte'
-import { ParseMarkdown, type simpleCharacterArgument } from './parser.svelte'
+import { DBState, selIdState } from '../stores.svelte'
+import { ParseMarkdown, resetAssetsCache, type simpleCharacterArgument } from './parser.svelte'
 import { processScriptFull } from '../process/scripts'
+import { DisplayReadRecord } from '../process/scriptVariableReads'
 import { createLocalDeviceMarkers } from '../storage/deviceMarkers'
 import { loadDeviceSettings, updateNativeDisplayRender } from '../storage/deviceSettings'
 
 const character: simpleCharacterArgument = { type: 'simple', chaId: 'route-character', customscript: [], additionalAssets: [], emotionImages: [] }
 
+function respond(answer: (command: string) => unknown) {
+    vi.mocked(invoke).mockImplementation(async command => command === 'render_display_epoch' ? 17 : answer(command))
+}
+
 /** Answers start and resume with `responses` in turn. */
 function serve(responses: unknown[]) {
-    vi.mocked(invoke).mockImplementation(async (command) => command === 'render_display_cancel' ? null : responses.shift())
+    respond(command => command === 'render_display_cancel' ? null : responses.shift())
 }
 
 const commands = () => vi.mocked(invoke).mock.calls.map(([command]) => command)
@@ -79,6 +89,7 @@ const startedCharacter = () => (vi.mocked(invoke).mock.calls.filter(([command]) 
     { request: { character: { sourcesThrow: boolean } } }).request.character
 
 beforeEach(() => {
+    selection.runtime = 'tauri'
     localStorage.clear()
     loadDeviceSettings(createLocalDeviceMarkers(localStorage))
     vi.mocked(invoke).mockReset()
@@ -99,7 +110,7 @@ it('batches only sanitized style elements and evaluates duplicate CBS in order',
         + [0, 1, 2, 1].map(index => tag(payloads[index])).join(''))
     const random = vi.spyOn(Math, 'random')
     try {
-        vi.mocked(invoke).mockImplementation(async command => {
+        respond(command => {
             if (command === 'render_display_start') return page
             random.mockReturnValueOnce(0).mockReturnValueOnce(0.9)
             return [{ css: '.chattext p{content:"</STYLE><img src=x>";}' }, { decoded: dynamic }, { fallback: 'CSS ERROR: <b>bad</b>' }]
@@ -115,13 +126,29 @@ it('batches only sanitized style elements and evaluates duplicate CBS in order',
     }
 })
 
+it('preserves distinct native styles and variable reads for repeated surviving elements', async () => {
+    const payload = Buffer.from('.row{order:{{getvar::order}}}').toString('hex')
+    const tag = `<risu-style>${payload}</risu-style>`
+    const page = stylePage(`<script>${tag}</script>${tag}${tag}`)
+    const reads = new DisplayReadRecord()
+    serve([{ ...page, session: 9 }, {
+        styles: [1, 2].map(order => ({ css: `.chattext .x-risu-row{order:${order};}` })),
+        reads: ['order'], untracked: false,
+    }])
+    const html = await ParseMarkdown('first', character, 'normal', 0, {}, { variableReads: reads })
+    expect(html).toBe('<style>.chattext .x-risu-row{order:1;}</style><style>.chattext .x-risu-row{order:2;}</style>')
+    expect(reads.keys.has('order')).toBe(true)
+    expect(vi.mocked(invoke)).toHaveBeenCalledWith('render_display_styles',
+        expect.objectContaining({ session: 9, payloads: [payload, payload] }))
+})
+
 it('waits for the native style batch when ChatBody trims mixed-case markup after rendering', async () => {
     expect(updateNativeDisplayRender(true)).toBe(true)
     const page = stylePage('<p>row</p><RISU-STYLE>' + Buffer.from('.box{color:red}').toString('hex') + '</RISU-STYLE>')
     page.step.trim = false
     let resolveStyles: () => void
     const styles = new Promise(resolve => { resolveStyles = () => resolve([{ css: '.chattext .x-risu-box{color:red;}' }]) })
-    vi.mocked(invoke).mockImplementation(async command => command === 'render_display_start' ? page : styles)
+    respond(command => command === 'render_display_start' ? page : styles)
     const target = document.createElement('div')
     const mounted = mount(ChatBody, { target, props: {
         msgDisplay: 'first', role: 'char', bodyRoot: target, modelShortName: '', translated: false, translating: false, retranslate: false,
@@ -142,14 +169,14 @@ it('uses the existing script result if native style processing is unavailable an
     expect(updateNativeDisplayRender(true)).toBe(true)
     const page = stylePage('<b>scripted</b><risu-style>' + Buffer.from('.box{color:red}').toString('hex') + '</risu-style>')
     const controller = new AbortController()
-    vi.mocked(invoke).mockImplementation(async command => {
+    respond(command => {
         if (command === 'render_display_start') return { session: 4, step: { kind: 'scripts', text: 'first' } }
         if (command === 'render_display_resume') return page
         throw new Error('command unavailable')
     })
     expect(await ParseMarkdown('first', character)).toBe('<b>scripted</b><style>.chattext .x-risu-box{color:red;}</style>')
     expect(vi.mocked(processScriptFull).mock.calls.map(([, data]) => data)).toEqual(['first'])
-    vi.mocked(invoke).mockImplementation(async command => {
+    respond(command => {
         if (command === 'render_display_start') return page
         controller.abort()
         return null
@@ -158,14 +185,61 @@ it('uses the existing script result if native style processing is unavailable an
         .rejects.toMatchObject({ name: 'AbortError' })
 })
 
-it('renders a message the routing rule leaves to TS in TS', async () => {
+it.each(['tauri', 'web'] as const)('renders without a native command on %s with opt-out or web-only execution', async runtime => {
+    selection.runtime = runtime
+    expect(updateNativeDisplayRender(runtime === 'web')).toBe(true)
     serve([])
     expect(await ParseMarkdown('first', character, 'normal', 0)).toContain('<strong>scripted</strong>')
-    expect(commands()).not.toContain('render_display_start')
+    expect(commands()).toEqual([])
+})
+
+it('uses the edited asset before scripts on an unsaved row', async () => {
+    const text = '{{img::portrait}}'
+    const original = DBState.db.characters
+    const selectedIndex = selIdState.selId
+    try {
+        DBState.db.characters = [{
+            ...selection.selected, type: 'character', customscript: [], emotionImages: [],
+            additionalAssets: [['portrait', 'old.png', 'png']],
+            chats: [{ id: 'route-chat', message: [{ chatId: 'row', role: 'char', data: text }] }],
+        } as unknown as import('../storage/database.svelte').character]
+        selIdState.selId = 0
+        const char = DBState.db.characters[0]
+        if (char.type !== 'character') throw new Error('Expected a selected character')
+        selection.current = char as typeof selection.selected
+        flushSync()
+        resetAssetsCache(char.additionalAssets!, char.emotionImages, [], `${selIdState.selId}:${char.chaId}`)
+        const render = async () => {
+            serve([
+                { session: 4, step: { kind: 'assetLookups', pass: 0, lookups: [{ tag: 'img', name: 'portrait' }] } },
+                { session: 4, step: { kind: 'scripts', text: 'portrait' } },
+                { session: null, step: { kind: 'done', html: '<p>portrait</p>', registrations: [], trim: true, styleHistory: false } },
+            ])
+            await ParseMarkdown(text, char, 'normal', 0)
+            const calls = vi.mocked(invoke).mock.calls
+            return {
+                start: calls.findLast(([command]) => command === 'render_display_start')?.[1],
+                assets: calls.filter(([command]) => command === 'render_display_resume').at(-2)?.[1],
+            }
+        }
+        const clean = await render()
+        expect(clean.start).toMatchObject({ request: { context: { conversationId: 'route-chat' } } })
+        expect(clean.assets).toMatchObject({ reply: { found: [{ srcPaths: ['old.png'] }] } })
+        char.additionalAssets![0][1] = 'edited.png'
+        selection.revision = null
+        const dirty = await render()
+        expect(dirty.start).toMatchObject({ request: { context: undefined } })
+        expect(dirty.assets).toMatchObject({ reply: { found: [{ srcPaths: ['edited.png'] }] } })
+    } finally {
+        selection.revision = 1
+        selection.current = selection.selected
+        DBState.db.characters = original
+        selIdState.selId = selectedIndex
+        flushSync()
+    }
 })
 
 it('sanitizes the HTML the app core renders, and returns it as it is for notrim', async () => {
-    expect(updateNativeDisplayRender(true)).toBe(true)
     const done = (trim: boolean) => ({ session: null, step: {
         kind: 'done', html: '<p>native</p><img src="x" onerror="alert(1)">', registrations: [], trim, styleHistory: false } })
     serve([{ session: 4, step: { kind: 'scripts', text: 'first' } }, done(true)])
@@ -179,6 +253,7 @@ it('sanitizes the HTML the app core renders, and returns it as it is for notrim'
 })
 
 it('goes on in TS from the script result after a decline, without running the scripts again', async () => {
+    expect(updateNativeDisplayRender(false)).toBe(true)
     serve([])
     const expected = await ParseMarkdown('first', character, 'normal', 0)
     vi.mocked(processScriptFull).mockClear()
@@ -186,7 +261,7 @@ it('goes on in TS from the script result after a decline, without running the sc
     serve([{ session: 4, step: { kind: 'scripts', text: 'first' } }, { declined: 'markdown-x' }])
     expect(await ParseMarkdown('first', character, 'normal', 0)).toBe(expected)
     expect(vi.mocked(processScriptFull)).toHaveBeenCalledTimes(1)
-    expect(commands()).toEqual(['render_display_start', 'render_display_resume', 'render_display_cancel'])
+    expect(commands().filter(command => command !== 'render_display_epoch')).toEqual(['render_display_start', 'render_display_resume', 'render_display_cancel'])
 
     vi.mocked(processScriptFull).mockClear()
     serve([{ declined: 'markdown-x' }])
@@ -241,7 +316,7 @@ async function trackedSettings(text: string, char: simpleCharacterArgument | nul
 }
 
 it('makes a reactive caller track the settings the TS stages track', async () => {
-    vi.mocked(invoke).mockImplementation(async (command) => command === 'render_display_cancel' ? null : { declined: 'markdown-x' })
+    respond(command => command === 'render_display_cancel' ? null : { declined: 'markdown-x' })
     const renders: [string, simpleCharacterArgument | null, Record<string, unknown>?][] = [
         ['plain', character], ['plain', null], ['{{img::a}}', character], ['{{emotion::a}}', character],
         ['{{source::char}}', character], ['{{source::other}}', character], ['{{img::a}}', character, { hideAllImages: true }],
@@ -255,4 +330,55 @@ it('makes a reactive caller track the settings the TS stages track', async () =>
     expect(updateNativeDisplayRender(false)).toBe(true)
     expect(await trackedSettings('{{img::a}}', character)).toEqual(['assetWidth', 'hideAllImages', 'legacyMediaFindings', 'assetMaxDifference'])
     expect(await trackedSettings('plain', null)).toEqual([])
+})
+
+it('keeps the first live display result when a translation cache lookup misses', async () => {
+    const { LLMCacheStorage } = await import('../translator/translator')
+    const random = vi.spyOn(Math, 'random').mockReturnValue(0)
+    // The display pass picks 1. Any CBS evaluation after the cache lookup would pick 2.
+    vi.mocked(LLMCacheStorage.getItem).mockImplementationOnce(async () => {
+        random.mockReturnValue(0.9)
+        return null
+    })
+    const source = '<style>p{content:"<svg>";order:{{randint::1::2}}}</style>\n\nfirst'
+    const settings = { autoTranslate: true, autoTranslateCachedOnly: true, translatorType: 'llm', legacyTranslation: false }
+    const db = DBState.db as unknown as Record<string, unknown>
+    const saved = Object.fromEntries(Object.keys(settings).map(key => [key, db[key]]))
+    Object.assign(db, settings)
+    respond(command => command === 'render_display_start'
+        ? { session: 4, step: { kind: 'scripts', text: source } }
+        : { declined: 'markdown-x' })
+    const target = document.createElement('div')
+    const mounted = mount(ChatBody, { target, props: {
+        character, msgDisplay: source, role: 'char', bodyRoot: target, modelShortName: '',
+        translated: false, translating: false, retranslate: false,
+    } })
+    try {
+        await vi.waitFor(() => expect(target.querySelector('strong')?.textContent).toBe('scripted'))
+        expect(target.querySelector('style')?.textContent).toBe('.chattext p{content:"<svg>";order:1;}')
+        expect(commands().filter(name => name === 'render_display_start')).toEqual(['render_display_start'])
+    } finally {
+        random.mockRestore()
+        await unmount(mounted)
+        Object.assign(db, saved)
+    }
+})
+
+it('shows inert source without repeating a failed live display pass', async () => {
+    respond(command => command === 'render_display_start'
+        ? { session: 4, step: { kind: 'scripts', text: 'first' } }
+        : { declined: 'markdown-x' })
+    vi.mocked(processScriptFull).mockRejectedValueOnce(new Error('lost display session'))
+    const target = document.createElement('div')
+    const mounted = mount(ChatBody, { target, props: {
+        character, msgDisplay: '<b>first</b>', role: 'char', bodyRoot: target, modelShortName: '',
+        translated: false, translating: false, retranslate: false,
+    } })
+    try {
+        await vi.waitFor(() => expect(target.textContent).toBe('<b>first</b>'))
+        expect(target.querySelector('b')).toBeNull()
+        expect(commands().filter(name => name === 'render_display_start')).toEqual(['render_display_start'])
+    } finally {
+        await unmount(mounted)
+    }
 })

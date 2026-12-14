@@ -177,6 +177,7 @@ fn substitute<'a>(
             let value = if marker == 36 {
                 super::families::stored_chat_var(context, Some(key))
             } else {
+                super::families::observe_global(context);
                 context.globals.get(key).map(Vec::as_slice)
             }.unwrap_or_default();
             for _ in value.chunks(256) {

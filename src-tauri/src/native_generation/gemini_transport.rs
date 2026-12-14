@@ -1,8 +1,14 @@
 use super::{
+    gemini_images::{Encoder, Writer},
+    host_port::HostPort,
+    inputs::PreparationSnapshot,
     ollama_transport::{self as transport, Delivery, Failure, Outcome, OutputSink, Stage, TransportContext, TransportLimits},
+    operation::Owner,
+    owner::OwnerStore,
     provider_http::{self as http, DiagnosticSecrets, OpenResponse},
     tool_records::ToolRecords,
 };
+use crate::native_media::InlayEncodeOptions;
 use risunest_ir::{
     chat::{copy_value, PromptMessage}, provider::{FailureCategory, HttpRequestSpec, ProviderCall, ResponseKind, ToolSpec}, Budget, Charge, OwnedVec,
     Text, Value,
@@ -12,11 +18,12 @@ use risunest_providers::{
     google::{
         project::Projected,
         request::build_request,
-        response::{read_buffered_reporting, read_stream_start_text, Buffered, Meta, ReplyContext},
+        response::{read_buffered_events, read_buffered_reporting, read_stream_start_text, Buffered, BufferedEvent, Meta, ReplyContext},
         stream::StreamSession,
         BuildError,
     },
 };
+use std::sync::{Arc, Mutex};
 
 #[path = "gemini_vertex.rs"]
 mod vertex;
@@ -24,11 +31,13 @@ mod vertex;
 pub(super) struct GeminiConfig {
     projected: Projected,
     streaming: bool,
+    encoding: Option<(Encoder, InlayEncodeOptions)>,
+    images: Option<Arc<Writer>>,
     tool_records: ToolRecords,
     // The tools offered with the request; a stored record of a tool not offered is left out of the replay.
     offered: Vec<ToolSpec>,
     // RESOURCE_EXHAUSTED retries the identical request after the owner obtains a new dispatch claim.
-    retry_request: Option<(Retry, Charge)>,
+    retry_request: Option<(Retry, Charge, ReplySecrets)>,
     mode: &'static str,
     #[cfg(test)]
     origin: Option<String>,
@@ -39,10 +48,33 @@ pub(super) struct GeminiConfig {
 // TS stringifies the same body again for the retry, so a send with interceptors keeps the body from before them.
 enum Retry { Prepared(reqwest::Request), Built(HttpRequestSpec, Charge) }
 
+#[derive(Clone)]
+struct ReplySecrets {
+    diagnostics: Arc<DiagnosticSecrets>,
+    replies: Arc<DiagnosticSecrets>,
+}
+
 impl GeminiConfig {
     pub(super) fn new(projected: Projected, streaming: bool) -> Self {
-        Self { projected, streaming, tool_records: ToolRecords::default(), offered: Vec::new(), retry_request: None, mode: "model",
+        let streaming = streaming && !projected.image_output();
+        Self { projected, streaming, encoding: None, images: None, tool_records: ToolRecords::default(), offered: Vec::new(), retry_request: None, mode: "model",
             #[cfg(test)] origin: None, #[cfg(test)] test_time_ms: None }
+    }
+
+    pub(super) fn capture_images(&mut self, snapshot: &PreparationSnapshot, encoder: Option<&Encoder>) {
+        if self.projected.image_output() {
+            let low_spec = snapshot.host.as_ref().is_some_and(|host| host.low_spec);
+            self.encoding = encoder.map(|encoder| (encoder.clone(), InlayEncodeOptions::for_generation(&snapshot.root, low_spec)));
+        }
+    }
+
+    pub(super) fn bind_images(&mut self, access: &Arc<dyn OwnerStore>, owner: &Owner, lifecycle: &str,
+        dispatch: &Arc<Mutex<Option<String>>>, port: Option<&Arc<HostPort>>) -> Option<Arc<Writer>> {
+        let (encode, options) = self.encoding.take()?;
+        let writer = Arc::new(Writer { encode, options, access: access.clone(), owner: owner.clone(), lifecycle: lifecycle.into(),
+            dispatch: dispatch.clone(), port: port.cloned(), ids: Mutex::default() });
+        self.images = Some(writer.clone());
+        Some(writer)
     }
 
     pub(super) fn with_mode(mut self, mode: &'static str) -> Self { self.mode = mode; self }
@@ -119,12 +151,41 @@ impl GeminiConfig {
         Ok(built)
     }
 
+    fn diagnostic_headers(&self) -> impl Iterator<Item = &str> {
+        self.projected.settings.additional_params.iter().filter_map(|(name, value)| {
+            let name = name.as_unicode()?.strip_prefix("header::")?;
+            let value = value.as_unicode()?;
+            (value != "{{none}}" && !http::header_value(value).is_empty()).then_some((name, value))
+        }).flat_map(|(name, value)| http::header_secrets(name, value))
+            .filter(|part| part.encode_utf16().take(8).count() == 8)
+    }
+
+    fn request_error(&self, error: BuildError, key: Option<&str>, budget: &Budget) -> Failure {
+        let values = DiagnosticSecrets::credential_versions(key).chain(self.diagnostic_headers());
+        match DiagnosticSecrets::credentials(values, budget) {
+            Ok(secrets) => provider_error(error, Stage::Request, None, &secrets, budget),
+            Err(error) => error,
+        }
+    }
+
+    fn build_for_send(&self, messages: Vec<PromptMessage>, bearer: Option<&Text>, budget: &Budget)
+        -> Result<(BuiltRequest, ReplySecrets), Failure> {
+        let key = self.projected.wire_key().as_unicode();
+        let request = self.build_with_bearer(messages, bearer, budget)
+            .map_err(|error| self.request_error(error, bearer.map_or(key, Text::as_unicode), budget))?;
+        // Studio puts its key in the URL. Vertex sends a minted bearer, and proxies can add auth headers.
+        let values = || DiagnosticSecrets::credential_versions(key).chain(request.spec.headers.iter()
+            .filter(|(name, _)| http::auth_header(name))
+            .flat_map(|(name, value)| http::header_secrets(name, value)));
+        let diagnostics = Arc::new(DiagnosticSecrets::credentials(values().chain(self.diagnostic_headers()), budget)?);
+        let replies = if self.is_vertex() { Arc::clone(&diagnostics) } else { Arc::new(DiagnosticSecrets::new(values(), budget)?) };
+        Ok((request, ReplySecrets { diagnostics, replies }))
+    }
+
     // The `previewBody` result: the request `build` makes for these messages, as TS shows it instead of sending.
     pub(super) fn preview(&self, messages: Vec<PromptMessage>, budget: &Budget) -> Result<Text, Failure> {
-        // The key the request carries: the Custom API's own key where it has one.
-        let secrets = DiagnosticSecrets::for_credential(self.projected.wire_key().as_unicode(), budget)?;
         self.build(messages, budget).and_then(|built| built.preview(budget))
-            .map_err(|error| provider_error(error, Stage::Request, None, &secrets, budget))
+            .map_err(|error| self.request_error(error, self.projected.wire_key().as_unicode(), budget))
     }
 }
 
@@ -155,15 +216,33 @@ async fn observe_meta(meta: Vec<Meta>, context: &TransportContext, secrets: &Dia
     Ok(())
 }
 
+fn redact_stream_meta(mut value: Value, secrets: &DiagnosticSecrets, budget: &Budget) -> Result<Value, Failure> {
+    let at = |error| transport::at(Stage::StreamJson, error);
+    let Value::Object(fields) = &mut value else { return transport::redact_output(value, secrets, budget); };
+    for (name, field) in fields.as_mut_slice() {
+        // These fields are JSON strings. Scrub the decoded values to keep the embedded JSON valid.
+        if name.equals_ascii(b"__usageMetadata") || name.equals_ascii(b"__modelStatus") {
+            let Value::Text(text) = field else { return Err(Failure::Type { stage: Stage::StreamJson, operation: "metadata" }); };
+            let data = risunest_ir::json::parse_json_text(text, budget).map_err(at)?;
+            let data = transport::redact_output(data, secrets, budget)?;
+            *text = risunest_ir::json::stringify(&data, budget).map_err(at)?.expect("parsed JSON has a value");
+        } else {
+            *field = transport::redact_output(std::mem::replace(field, Value::Undefined), secrets, budget)?;
+        }
+    }
+    Ok(value)
+}
+
 async fn publish(session: &StreamSession, terminal: bool, secrets: &DiagnosticSecrets, delivery: &mut Delivery<'_>,
     limits: TransportLimits, budget: &Budget) -> Result<(), Failure> {
     let shown = session.snapshot(budget).map_err(|error| transport::at(Stage::StreamJson, error))?;
     delivery.publish_snapshot(Value::Text(secrets.output(shown, budget)?), limits, false, terminal).await
 }
 
-async fn stream(opened: OpenResponse, stream_thoughts: bool, secrets: &DiagnosticSecrets, limits: TransportLimits,
+async fn stream(opened: OpenResponse, stream_thoughts: bool, keys: &ReplySecrets, limits: TransportLimits,
     context: &TransportContext, delivery: &mut Delivery<'_>) -> Result<(), Failure> {
     let status = opened.status;
+    let secrets = &keys.replies;
     let budget = &context.budget;
     let mut body = opened.into_body(limits, context)?;
     let mut session = StreamSession::new(stream_thoughts, false);
@@ -186,7 +265,7 @@ async fn stream(opened: OpenResponse, stream_thoughts: bool, secrets: &Diagnosti
             Ok(None) => {
                 if context.interceptors.is_some() {
                     let value = session.last_value(budget).map_err(|error| transport::at(Stage::StreamJson, error))?;
-                    http::observe("meta_gemini_stream", transport::redact_output(value, secrets, budget)?, Stage::StreamJson, context).await?;
+                    http::observe("meta_gemini_stream", redact_stream_meta(value, secrets, budget)?, Stage::StreamJson, context).await?;
                 }
                 return publish(&session, true, secrets, delivery, limits, budget).await;
             }
@@ -201,7 +280,7 @@ async fn stream(opened: OpenResponse, stream_thoughts: bool, secrets: &Diagnosti
             Ok(false) => {}
             Err(error) => {
                 if pending && !context.cancel.is_cancelled() { publish(&session, false, secrets, delivery, limits, budget).await?; }
-                return Err(provider_error(error, Stage::StreamJson, Some(status), secrets, budget));
+                return Err(provider_error(error, Stage::StreamJson, Some(status), &keys.diagnostics, budget));
             }
         }
     }
@@ -209,27 +288,27 @@ async fn stream(opened: OpenResponse, stream_thoughts: bool, secrets: &Diagnosti
 
 async fn execute(messages: Vec<PromptMessage>, config: &mut GeminiConfig, limits: TransportLimits, context: &TransportContext,
     delivery: &mut Delivery<'_>, overloaded: &mut bool, allow_retry: &mut bool) -> Result<(), Failure> {
+    if config.projected.image_output() && config.images.is_none() {
+        return Err(http::diagnostic("consumer", Stage::Request, Some("image-writer"), None, None));
+    }
     let budget = &context.budget;
     let bearer = match &config.projected.vertex {
         Some(credentials) => Some(config.bearer(credentials, limits, context, allow_retry).await?),
         None => None,
     };
-    let key = bearer.as_ref().unwrap_or_else(|| config.projected.wire_key()).as_unicode();
-    let secrets = DiagnosticSecrets::for_credential(key, budget)?;
     let anti_server_overloads = !config.is_vertex() && config.projected.settings.anti_server_overloads;
-    let (wire, charge, retry_wire) = match config.retry_request.take() {
-        Some((Retry::Prepared(wire), charge)) => {
+    let (wire, charge, retry_wire, secrets) = match config.retry_request.take() {
+        Some((Retry::Prepared(wire), charge, secrets)) => {
             let retry_wire = anti_server_overloads.then(|| Retry::Prepared(wire.try_clone().expect("reusable Gemini JSON body")));
-            (wire, charge, retry_wire)
+            (wire, charge, retry_wire, secrets)
         }
         kept => {
             // A kept request already passed `fetch`.
-            let (mut spec, fetch_error) = match kept {
-                Some((Retry::Built(spec, _), _)) => (spec, None),
+            let (mut spec, fetch_error, secrets) = match kept {
+                Some((Retry::Built(spec, _), _, secrets)) => (spec, None, secrets),
                 _ => {
-                    let built = config.build_with_bearer(messages, bearer.as_ref(), budget)
-                        .map_err(|error| provider_error(error, Stage::Request, None, &secrets, budget))?;
-                    (built.spec, built.fetch_error)
+                    let (built, secrets) = config.build_for_send(messages, bearer.as_ref(), budget)?;
+                    (built.spec, built.fetch_error, secrets)
                 }
             };
             let built = match anti_server_overloads && context.interceptors.is_some() {
@@ -243,41 +322,65 @@ async fn execute(messages: Vec<PromptMessage>, config: &mut GeminiConfig, limits
             let spec = config.test_target(spec);
             let (wire, charge) = http::prepare_request(spec, limits, budget)?;
             let retry_wire = built.or_else(|| anti_server_overloads.then(|| Retry::Prepared(wire.try_clone().expect("reusable Gemini JSON body"))));
-            (wire, charge, retry_wire)
+            (wire, charge, retry_wire, secrets)
         }
     };
-    let source = if config.is_vertex() { http::VERTEX_SOURCE } else { "native-generation-gemini" };
+    let source = if config.is_vertex() { http::VERTEX_SOURCE }
+        else if config.images.is_some() { http::GEMINI_IMAGE_SOURCE }
+        else { "native-generation-gemini" };
     let opened = http::exchange_prepared(wire, limits, context, source, Some(http::DEFAULT_STREAM_IDLE)).await?;
     let status = opened.status;
-    let studio_secrets = (!config.is_vertex()).then(|| DiagnosticSecrets::for_output_credential(key.unwrap_or(""), budget)).transpose()?;
-    let output_secrets = studio_secrets.as_ref().unwrap_or(&secrets);
+    let output_secrets = &secrets.replies;
     if config.streaming && status == 200 {
         drop(retry_wire);
         drop(charge);
-        return stream(opened, config.projected.settings.stream_gemini_thoughts, output_secrets, limits, context, delivery).await;
+        return stream(opened, config.projected.settings.stream_gemini_thoughts, &secrets, limits, context, delivery).await;
     }
     let reply = ReplyContext { vertex: config.is_vertex(), aborted: context.cancel.is_cancelled(),
         anti_server_overloads: config.projected.settings.anti_server_overloads, save_signatures: false };
     let body = http::read_body_text(opened, limits, context).await?;
+    // An image response can request a wire replay only for a non-2xx status. Free the prompt before decoding images.
+    let repeat = retry_wire.filter(|_| config.images.is_none() || !(200..300).contains(&status)).map(|wire| (wire, charge));
     // A reply that fails after its items are read still reports their usage to the interceptors first.
-    let mut read_meta = Vec::new();
-    let (stage, result) = if config.streaming { (Stage::Body, read_stream_start_text(status, body, &reply, budget)) }
-        else { (Stage::BufferedJson, read_buffered_reporting(status, body, &reply, budget, &mut read_meta)) };
-    observe_meta(read_meta, context, output_secrets).await?;
-    match result.map_err(|error| provider_error(error, stage, Some(status), &secrets, budget))? {
+    let mut published = false;
+    let (stage, result) = if config.streaming {
+        (Stage::Body, read_stream_start_text(status, body, &reply, budget))
+    } else if let Some(writer) = &config.images {
+        let mut events = Vec::new();
+        let result = read_buffered_events(status, body, &reply, budget, &mut events, &mut || uuid::Uuid::new_v4().to_string());
+        for event in events {
+            if context.cancel.is_cancelled() { return Err(Failure::Cancelled); }
+            match event {
+                BufferedEvent::Image { id, data } => {
+                    writer.publish(id, data, context).await?;
+                    published = true;
+                }
+                BufferedEvent::Meta(meta) => observe_meta(vec![meta], context, output_secrets).await?,
+            }
+        }
+        (Stage::BufferedJson, result)
+    } else {
+        let mut read_meta = Vec::new();
+        let result = read_buffered_reporting(status, body, &reply, budget, &mut read_meta);
+        observe_meta(read_meta, context, output_secrets).await?;
+        (Stage::BufferedJson, result)
+    };
+    match result.map_err(|error| provider_error(error, stage, Some(status), &secrets.diagnostics, budget))? {
         Buffered::Success { text, meta } => {
             observe_meta(meta, context, output_secrets).await?;
             delivery.publish_buffered(Value::Text(output_secrets.output(text, budget)?), limits).await
         }
         Buffered::Fail { text, server_error, failure } => {
-            let message = secrets.shown(&text, budget)?;
-            *allow_retry = true;
+            let message = secrets.diagnostics.shown(&text, budget)?;
+            *allow_retry = !published;
             *overloaded = server_error;
             let category = if failure.category == FailureCategory::Http { "http" } else { "decode" };
             Err(http::diagnostic(category, stage, None, Some(status), Some(message)))
         }
+        Buffered::Retry if published => Err(http::diagnostic("http", stage, Some("resource-exhausted"), Some(status), None)),
         Buffered::Retry => {
-            config.retry_request = Some((retry_wire.expect("anti-overload repeat"), charge));
+            let (wire, charge) = repeat.expect("anti-overload repeat");
+            config.retry_request = Some((wire, charge, secrets));
             *allow_retry = true;
             *overloaded = true;
             Err(http::diagnostic("http", stage, Some("resource-exhausted"), Some(status), None))

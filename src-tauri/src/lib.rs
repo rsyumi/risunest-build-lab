@@ -78,9 +78,9 @@ mod publication_upload;
 ))]
 mod regex_shadow;
 mod render_display;
-// The display CBS pass has no caller until the display render routes to it.
-#[cfg_attr(not(test), allow(dead_code))]
 mod render_display_cbs;
+mod render_display_context;
+mod render_display_regex;
 #[cfg(not(target_os = "android"))]
 mod renderer_recovery;
 mod server_sync;
@@ -104,9 +104,6 @@ mod windows_webview;
 mod webview_navigation;
 mod webview_navigation_policy;
 mod script_records;
-// The display regex pass has no caller until the display render routes to it.
-#[cfg_attr(not(test), allow(dead_code))]
-mod render_display_regex;
 
 use risunest_network_log::reqwest::RequestBuilderExt;
 use base64::{engine::general_purpose, Engine as _};
@@ -946,6 +943,7 @@ pub fn invoke_handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Sen
         native_log::file_export::native_log_file_export,
         native_log::native_log_set_file_enabled,
         native_tokenizer::tokenize_batch,
+        render_display::render_display_epoch,
         render_display::render_display_start,
         render_display::render_display_resume,
         render_display::render_display_styles,

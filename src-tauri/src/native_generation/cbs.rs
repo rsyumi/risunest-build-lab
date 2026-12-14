@@ -75,6 +75,8 @@ pub(crate) struct HostCapture {
     time_zone: Zone,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) cbs: Option<crate::cbs_records::CbsHost>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) month_names: Option<Box<super::chat_template::MonthLabels>>,
     /// A recovery start keeps regex off, so a script run takes only the character's scripts.
     regex_excluded: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -218,7 +220,8 @@ pub(crate) struct Zone { transitions: Vec<(i64, i64)>, end: i64 }
 impl HostCapture {
     #[cfg(test)]
     pub(crate) fn new(transitions: Vec<(i64, i64)>, end: i64) -> Self {
-        Self { time_zone: Zone { transitions, end }, cbs: None, regex_excluded: false, display_recovery: false, plugins: None,
+        Self { time_zone: Zone { transitions, end }, cbs: None, month_names: None, regex_excluded: false,
+            display_recovery: false, plugins: None,
             local_mini_lm: false, finish_local_embedding_on_stop: false, hanurai_context_limit_error: None, http_error_prefix: None,
             page_calls: false, low_spec: false }
     }
@@ -228,7 +231,7 @@ impl HostCapture {
 
     pub(crate) fn regex_excluded(&self) -> bool { self.regex_excluded }
 
-    fn time_zone(&self) -> Option<TimeZone> {
+    pub(super) fn time_zone(&self) -> Option<TimeZone> {
         crate::cbs_records::local_time_zone(&self.time_zone.transitions, self.time_zone.end)
     }
 }

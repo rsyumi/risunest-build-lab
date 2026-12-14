@@ -50,6 +50,23 @@ pub(super) enum BufferedResponse {
 
 pub(super) fn header_value(value: &str) -> &str { value.trim_matches([' ', '\t', '\r', '\n']) }
 
+pub(super) fn auth_header(name: &str) -> bool {
+    ["authorization", "proxy-authorization", "x-api-key", "api-key", "apikey", "x-goog-api-key", "cookie", "set-cookie", "x-amz-security-token"]
+        .iter().any(|header| name.eq_ignore_ascii_case(header))
+}
+
+pub(super) fn header_secrets<'a>(name: &str, value: &'a str) -> impl Iterator<Item = &'a str> {
+    let token = if name.eq_ignore_ascii_case("authorization") || name.eq_ignore_ascii_case("proxy-authorization") {
+        header_value(value).split_once([' ', '\t']).map(|(_, token)| header_value(token))
+    } else { None };
+    raw_and_trimmed(value).chain(token)
+}
+
+pub(super) fn raw_and_trimmed(value: &str) -> impl Iterator<Item = &str> {
+    let trimmed = header_value(value);
+    std::iter::once(value).chain((trimmed != value).then_some(trimmed))
+}
+
 fn headers_for(values: Vec<(String, String)>, maximum: usize, budget: &Budget) -> Result<HeaderMap, Failure> {
     let at = |error| transport::at(Stage::Request, error);
     let invalid = || Failure::Type { stage: Stage::Request, operation: "header-value" };
@@ -119,6 +136,7 @@ pub(super) const OPENROUTER_CATALOG: &str = "native-generation-openrouter-catalo
 pub(super) const BEDROCK_SOURCE: &str = "native-generation-anthropic-bedrock";
 pub(super) const VERTEX_SOURCE: &str = "native-generation-vertex";
 pub(super) const VERTEX_TOKEN_SOURCE: &str = "native-generation-vertex-token";
+pub(super) const GEMINI_IMAGE_SOURCE: &str = "native-generation-gemini-image";
 
 pub(super) async fn exchange(request: HttpRequestSpec, limits: TransportLimits, context: &TransportContext, source: &str) -> Result<OpenResponse, Failure> {
     exchange_with_idle(request, limits, context, source, None).await
@@ -179,6 +197,9 @@ pub(super) async fn exchange_prepared(wire: reqwest::Request, limits: TransportL
                 // Region is part of the packed key, and a provider error can echo the signed headers.
                 let url = format!("https://bedrock-runtime.redacted.amazonaws.com{}", wire.url().path());
                 risunest_network_log::reqwest::execute_metadata(&client, wire, source, &url).await
+            } else if source == GEMINI_IMAGE_SOURCE {
+                // Neither inline image data nor a custom endpoint's credentials belong in the log.
+                risunest_network_log::reqwest::execute_metadata(&client, wire, source, "https://gemini.redacted/").await
             } else {
                 risunest_network_log::reqwest::execute(&client, wire, source).await
             }
@@ -383,10 +404,7 @@ impl DiagnosticSecrets {
     }
 
     pub(super) fn credential_versions(value: Option<&str>) -> impl Iterator<Item = &str> {
-        value.into_iter().filter(|value| !header_value(value).is_empty()).flat_map(|value| {
-            let trimmed = header_value(value);
-            std::iter::once(value).chain((value != trimmed).then_some(trimmed))
-        })
+        value.into_iter().filter(|value| !header_value(value).is_empty()).flat_map(raw_and_trimmed)
     }
 
     fn collect<'a>(values: impl Iterator<Item = &'a str>, minimum_units: usize, budget: &Budget) -> Result<Self, Failure> {

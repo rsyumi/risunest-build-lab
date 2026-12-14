@@ -38,6 +38,7 @@ mod anthropic_batch;
 mod anthropic_keepalive;
 mod aux_request;
 mod igp;
+mod gemini_images;
 mod gemini_transport;
 mod mistral_transport;
 mod openai_transport;

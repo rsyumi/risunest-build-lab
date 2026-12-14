@@ -1888,6 +1888,56 @@ describe('received removal of the selected character or conversation', () => {
         expect(commit.mock.calls.map(([input]) => input.unitMutations)).toEqual([[desc, note]])
     })
 
+    it.each([true, false])('uses stored display records only while the live configuration matches (windowed=%s)', async (windowed) => {
+        const { runtime, receive, saveFailures } = await receiveRuntime(windowed, 1)
+        const displayRevision = () => runtime.peekDisplayRecordRevision('char-b', 'b-chat-1')
+        expect(displayRevision()).toBe(runtime.revision)
+        const script = { comment: '', type: 'editdisplay', in: 'before', out: 'after' }
+        await receive([
+            { key: '["character","char-b","customscript"]', type: 'set', value: [script] },
+            { key: '["character","char-b","additionalAssets"]', type: 'set', value: [['face', 'assets/a.png', 'png']] },
+        ])
+        const revision = runtime.revision
+        expect(displayRevision()).toBe(revision)
+        expect(runtime.peekDisplayRecordRevision('char-b', 'b-chat-2')).toBeNull()
+
+        const db = getDatabase()
+        const owner = db.characters[1]
+        owner.customscript[0].out = 'edited'
+        expect(displayRevision()).toBeNull()
+        owner.customscript[0].out = 'after'
+        expect(displayRevision()).toBe(revision)
+        db.modules.push({ id: 'display', name: 'Display', description: '', regex: [{ ...script }] })
+        runtime.markPersistentDataDirty(1)
+        expect(displayRevision()).toBeNull()
+        await runtime.flushPendingDataLocally('display-records')
+        expect(saveFailures).toEqual([])
+        expect(runtime.revision).toBeGreaterThan(revision)
+        expect(displayRevision()).toBe(runtime.revision)
+
+        owner.additionalAssets![0][1] = 'assets/b.png'
+        expect(displayRevision()).toBeNull()
+        owner.additionalAssets![0][1] = 'assets/a.png'
+        expect(displayRevision()).toBe(runtime.revision)
+        const preset = db.botPresets[db.botPresetsId]
+        const original = preset.mainPrompt
+        preset.mainPrompt += ' edited'
+        expect(displayRevision()).toBeNull()
+        preset.mainPrompt = original
+        expect(displayRevision()).toBe(runtime.revision)
+        db.presetRegex.push({ ...script })
+        expect(displayRevision()).toBeNull()
+        db.presetRegex.pop()
+        expect(displayRevision()).toBe(runtime.revision)
+        db.enabledModules.push('display')
+        expect(displayRevision()).toBeNull()
+        db.enabledModules.pop()
+        owner.chats[0].scriptstate = { '$seen': true }
+        expect(displayRevision()).toBe(runtime.revision)
+        owner.chats[0].modules = ['display']
+        expect(displayRevision()).toBeNull()
+    })
+
     it('saves a same-length edit of a long message in a complete conversation', async () => {
         const { store, runtime, saveFailures } = await receiveRuntime(false, 1)
         // After the first save the baseline shares the capture, so only the digests can find the second edit.

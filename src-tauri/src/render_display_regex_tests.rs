@@ -22,16 +22,16 @@ fn budget() -> Budget {
 }
 
 // The CBS engine recurses deeply in debug builds.
-fn on_stack(test: impl FnOnce() + Send + 'static) {
+pub(crate) fn on_stack(test: impl FnOnce() + Send + 'static) {
     let handle = std::thread::Builder::new().stack_size(8 << 20).spawn(test).unwrap();
     if let Err(panic) = handle.join() { std::panic::resume_unwind(panic) }
 }
 
 fn string(text: &Text) -> String { String::from_utf16_lossy(&text.units().collect::<Vec<_>>()) }
 
-fn cases() -> Json { serde_json::from_slice(CASES).unwrap() }
+pub(crate) fn cases() -> Json { serde_json::from_slice(CASES).unwrap() }
 
-fn expected() -> Json { serde_json::from_slice(EXPECTED).unwrap() }
+pub(crate) fn expected() -> Json { serde_json::from_slice(EXPECTED).unwrap() }
 
 // `{...base, ...fields}`: each base key in its place, then the new keys.
 fn merged(base: &Json, fields: Option<&Json>) -> Json {
@@ -44,7 +44,7 @@ fn merged(base: &Json, fields: Option<&Json>) -> Json {
 
 // The stored database of a case, as `databaseFor` in the oracle builds it: the case's text in place of its row's or of
 // the selected greeting's, and nothing for a transient reply, which is not stored.
-fn database(file: &Json, case: &Json) -> Json {
+pub(crate) fn database(file: &Json, case: &Json) -> Json {
     let base = &file["base"];
     let mut conversation = merged(&base["conversation"], case.get("conversation"));
     let mut messages = case.get("messages").unwrap_or(&base["messages"]).clone();
@@ -117,14 +117,6 @@ fn replay(file: &Json, case: &Json, expected: &Json, base: &DisplayHost) -> Vec<
     let text = Text::from_str(case["text"].as_str().unwrap(), &budget).unwrap();
     let result = scripts.run(row, &text, &budget);
     if expected["projection"]["chatID"].as_i64() != Some(index) { found.push(format!("chatID {} != {index}", expected["projection"]["chatID"])); }
-    if let Some(decline) = case.get("rustDecline").and_then(Json::as_str) {
-        match result {
-            Err(StageError::Unsupported(name)) if name == decline => {}
-            Err(error) => found.push(format!("expected the decline {decline}, got {error:?}")),
-            Ok(_) => found.push(format!("expected the decline {decline}, got a result")),
-        }
-        return found;
-    }
     let output = match result {
         Ok(output) => output,
         Err(error) => { found.push(format!("{error:?}")); return found; }
@@ -294,6 +286,35 @@ fn dynamic_assets_of_the_display_pass_decline() {
     });
 }
 
+#[test]
+fn display_greeting_follows_the_normalized_index() {
+    on_stack(|| {
+        let budget = budget();
+        for (selected, expected) in [(None, "0|Hi7"), (Some(-1), "-1|Hi1"), (Some(0), "0|Hi7")] {
+            let mut file = cases();
+            let conversation = file["base"]["conversation"].as_object_mut().unwrap();
+            conversation.remove("fmIndex");
+            if let Some(index) = selected { conversation.insert("fmIndex".into(), json!(index)); }
+            let database = database(&file, &json!({
+                "index": 1, "text": "Hi", "character": {
+                    "firstMsgIndex": 0, "firstMessage": "First1", "alternateGreetings": ["Alt7"],
+                    "customscript": [{"comment":"","in":"[17]","out":"@@repeat_back end","type":"editdisplay","ableFlag":false}]
+                }
+            }));
+            let (_directory, store, _) = stored(&database);
+            let records = read_display_records(&store, &TARGET, None, &budget).unwrap();
+            let mut scripts = DisplayScripts::new(&records, &base_host(), &PLAIN, OsEntropy, &budget).unwrap();
+            let row = DisplayRow { index: Some(1), role: Some("char"), first_message: false };
+            let index = scripts.cbs().run(&Text::from_str("{{firstmsgindex}}", &budget).unwrap(), &row,
+                complete_history(&records.messages, &budget).unwrap(), &budget).unwrap();
+            let text = Text::from_str("Hi", &budget).unwrap();
+            let mut live = LiveDisplayScripts::new(records, &base_host(), &PLAIN, None, OsEntropy, &budget).unwrap();
+            let Step::Done(result) = live.start(DisplayScriptRow::Stored(1), &text, &budget).unwrap() else { panic!("host request") };
+            assert_eq!(format!("{}|{}", string(&index.text), string(&result.text)), expected, "{selected:?}");
+        }
+    });
+}
+
 /// A transient reply is a row only during its own pass: a stored row rendered after it reads the stored history, and a
 /// row past the stored ones is not a stored row.
 #[test]
@@ -309,5 +330,18 @@ fn a_transient_reply_is_a_row_only_for_its_pass() {
         let text = Text::from_str("Mark", &budget).unwrap();
         assert_eq!(string(&scripts.run(DisplayScriptRow::Stored(1), &text, &budget).unwrap().text), "Good to hear.");
         assert_eq!(scripts.run(DisplayScriptRow::Stored(5), &text, &budget).unwrap_err(), StageError::Invalid("display-row".into()));
+
+        let (_directory, records) = single(json!({"index": 1, "text": "Hi", "character": {
+            "triggerscript": [{"comment":"", "type":"display", "conditions":[
+                {"type":"exists", "value":"streaming", "type2":"strict", "depth":1}
+            ], "effect":[{"type":"v2SetDisplayState", "value":"pass secret", "valueType":"value", "indent":0}]}],
+            "customscript": [{"comment":"", "in":" secret", "out":"@@inject", "type":"editdisplay", "ableFlag":false}]
+        }}));
+        let mut pass = DisplayPass::new(records, &base_host(), &PLAIN, None, false, &budget).unwrap();
+        let message = parse_json(r#"{"role":"char","chatId":"live","data":"streaming reply"}"#, &budget).unwrap();
+        let text = Text::from_str("streaming reply", &budget).unwrap();
+        let Step::Done(output) = pass.start(DisplayScriptRow::Transient(&message), &text, &budget).unwrap() else { panic!("host request") };
+        assert_eq!(string(&output.text), "pass", "detached trigger reads the transient reply");
+        assert!(output.effects.is_empty());
     });
 }

@@ -18,6 +18,7 @@ pub(super) enum Family { Kobold(KoboldProjected), Ooba(OobaProjected), Horde(Hor
 pub(super) struct TextTemplateConfig {
     family: Family,
     template: ChatTemplate,
+    pub(super) clock: Box<dyn risunest_ir::clock::Clock + Send + Sync>,
     retry_count: u32,
     options: TextOptions,
     #[cfg(test)]
@@ -33,12 +34,12 @@ enum Read { Success(Text), Fail(Text, Option<ProviderFailure>) }
 
 impl TextTemplateConfig {
     pub(super) fn new(family: Family, template: ChatTemplate, options: TextOptions, retry_count: u32) -> Self {
-        Self { family, template, options, retry_count, #[cfg(test)] horde_loopback: None }
+        Self { family, template, options, clock: Box::new(risunest_ir::clock::System), retry_count, #[cfg(test)] horde_loopback: None }
     }
 
     pub(super) fn retained_name_bytes(&self) -> usize {
         let (character, user) = self.template.names();
-        character.len() + user.len()
+        character.len() + user.len() + self.template.retained_host_bytes()
     }
 
     pub(super) fn retry_count(&self) -> u32 { self.retry_count }
@@ -108,7 +109,7 @@ impl TextTemplateConfig {
             Family::Ooba(projected) => (&projected.descriptor.flags, projected.system_replacement()),
         };
         let formated = reformat(messages, flags, &replacement, budget).map_err(build_failure)?;
-        let prompt = self.template.render(&formated, budget)?;
+        let prompt = self.template.render(&formated, self.clock.as_ref(), budget)?;
         let request = self.request(&prompt, budget).map_err(build_failure)?;
         Ok(Built { request, formated })
     }

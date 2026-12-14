@@ -103,6 +103,7 @@ impl OwnerLimits {
 #[derive(Clone)]
 pub(crate) struct OwnerHost {
     pub(super) inlays: Option<super::inlay_read::Reader>,
+    pub(super) inlay_encoder: Option<super::gemini_images::Encoder>,
     user_agent: Arc<str>,
     request_listener_notice: Option<RequestListenerNoticeSink>,
     output_listener_notice: Option<RequestListenerNoticeSink>,
@@ -132,6 +133,11 @@ impl OwnerHost {
         self
     }
 
+    pub(super) fn with_inlay_writer<R: tauri::Runtime>(mut self, app: tauri::AppHandle<R>) -> Self {
+        self.inlay_encoder = super::gemini_images::encoder(app);
+        self
+    }
+
     pub(super) fn with_speech(mut self, speech: owner_response::SpeechSink) -> Self {
         self.speech = Some(speech);
         self
@@ -142,7 +148,7 @@ impl OwnerHost {
             return Err(invalid("user-agent"));
         }
         Ok(Self { user_agent: user_agent.into(), request_listener_notice: None, output_listener_notice: None, output_trigger_notice: None,
-            speech: None, regex_notice: None, inlays: None })
+            speech: None, regex_notice: None, inlays: None, inlay_encoder: None })
     }
 }
 
@@ -815,6 +821,14 @@ impl ReadyOllama {
     }
 
     #[cfg(test)]
+    pub(super) fn pin_template_clock(&mut self, now: f64) {
+        let ReadyConfig::Compatible { provider: CompatibleProvider::TextTemplate(config), .. } = &mut self.config else {
+            panic!("expected the stored preset to select a text template");
+        };
+        config.clock = Box::new(ir::clock::Fixed(now));
+    }
+
+    #[cfg(test)]
     pub(super) fn set_horde_test_origin(&mut self, origin: &str) -> Arc<tokio::sync::Notify> {
         let ReadyConfig::Compatible { provider: CompatibleProvider::TextTemplate(config), .. } = &mut self.config else {
             panic!("expected the stored preset to select a text template");
@@ -993,14 +1007,14 @@ enum OfferState {
 
 // One segment admits the checkpoint and resolves its exact receipt; the store gate is its linearization point.
 fn offer_segment(store: &mut PersistentStore, owner: &Owner, checkpoint: &Checkpoint, output_hash: &str,
-    effects: &PreparedVariablePlan, info: &OutputInfo, streaming: bool, rows: CheckpointRows) -> StoreResult<Offered> {
+    effects: &PreparedVariablePlan, info: &OutputInfo, streaming: bool, rows: CheckpointRows, inlays: &[String]) -> StoreResult<Offered> {
     let (resolution, closed) = if streaming {
         let Some(resolution) = store.generation_offer_stream_output(owner, checkpoint, output_hash, effects, info)? else {
             return Ok(Offered::Uncommitted { closed: true });
         };
         (resolution, false)
     } else {
-        let written = store.generation_output_commit_with_variants(owner, checkpoint, effects, info, rows);
+        let written = store.generation_output_commit_with_inlays(owner, checkpoint, effects, info, rows, inlays);
         let closed = matches!(&written, Err(error) if is_code(error, "execution-closed"));
         (store.generation_resolve_output(owner, checkpoint.sequence, output_hash)?, closed)
     };
@@ -1019,7 +1033,7 @@ fn offer_first_choice(access: &dyn OwnerStore, owner: &Owner, info: &OutputInfo,
     let rows = CheckpointRows::FirstChoice { role };
     let hash = rows.hash(text);
     let offered = run_segment(access, |store| offer_segment(store, owner, &checkpoint, &hash,
-        &PreparedVariablePlan::default(), info, false, rows));
+        &PreparedVariablePlan::default(), info, false, rows, &[]));
     match offered {
         Ok(Offered::Committed(receipt)) => Ok(receipt),
         Ok(Offered::Uncommitted { closed: true }) => Err(Refusal::Cancelled),
@@ -1060,6 +1074,7 @@ struct CheckpointSink {
     failure_message: Option<Vec<u16>>,
     // The send's tool-call records, which the output row writes.
     tool_calls: Option<Arc<ToolCallRecords>>,
+    images: Option<Arc<super::gemini_images::Writer>>,
 }
 
 struct StreamingOutput {
@@ -1428,15 +1443,16 @@ impl OutputSink for CheckpointSink {
             tool_calls: self.tool_calls.as_ref().map(|records| records.snapshot()).unwrap_or_default(), ..self.info.clone() };
         let sequence = checkpoint.sequence;
         let streaming = self.stream.is_some();
+        let inlays = self.images.take().map(|writer| writer.take_ids()).unwrap_or_default();
         #[cfg(not(all(test, target_os = "windows")))]
-        let handle = segment(&self.access, move |store| offer_segment(store, &owner, &checkpoint, &hash, &effects, &info, streaming, rows));
+        let handle = segment(&self.access, move |store| offer_segment(store, &owner, &checkpoint, &hash, &effects, &info, streaming, rows, &inlays));
         #[cfg(all(test, target_os = "windows"))]
         let handle = {
             use crate::ollama_ui_verification::{adapters, controller::{Kind, ResultKind}};
             let observation = adapters::current();
             let access = adapters::output_store(Arc::clone(&self.access), observation.as_ref());
             segment(&access, move |store| {
-                let result = offer_segment(store, &owner, &checkpoint, &hash, &effects, &info, streaming, rows);
+                let result = offer_segment(store, &owner, &checkpoint, &hash, &effects, &info, streaming, rows, &inlays);
                 if let Some(session) = observation {
                     session.record(Kind::OutputResolved, Some(match &result {
                         Ok(Offered::Committed(_)) => ResultKind::Committed,
@@ -1861,12 +1877,17 @@ async fn drive(ready: ReadyOllama, access: Arc<dyn OwnerStore>, limits: OwnerLim
         stream
     };
     let stream = live_output.map(|output| begin_stream(output, true));
+    let images = match &mut config {
+        ReadyConfig::Compatible { provider: CompatibleProvider::Gemini(gemini), .. } =>
+            gemini.bind_images(&access, &owner, &lifecycle.id, &dispatch, host_port.as_ref()),
+        _ => None,
+    };
     let mut sink = CheckpointSink { access: Arc::clone(&access), owner: owner.clone(), budget,
         cancel: lifecycle.cancel.clone(), response: Some(Arc::new(response)), igp: None, stream, max_output_bytes: limits.transport.max_output_bytes,
         state: OfferState::Idle, first_choice: None, live: lifecycle.live.as_ref().expect("live owner").clone(), worker_done: None,
         follow_up: None, resend_chat: false, refusal: None, after_request,
         host_port: host_port.clone(), transport: limits.transport, info, dispatched,
-        emotions: Vec::new(), failure_message: None, tool_calls: tool_session.as_ref().map(|_| records.clone()) };
+        emotions: Vec::new(), failure_message: None, tool_calls: tool_session.as_ref().map(|_| records.clone()), images };
     let outcome = match config {
         ReadyConfig::Ollama(config) => {
             let replaced = if let Some(messages) = prepared.before_request.take() {

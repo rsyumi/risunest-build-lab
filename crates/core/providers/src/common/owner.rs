@@ -77,6 +77,20 @@ pub fn resolve_target(source: &TargetSource<'_>, budget: &Budget) -> Result<Targ
 // ---------------------------------------------------------------------------------------------------------------
 // JSON.parse messages.
 
+const FULL_JSON_CONTEXT: usize = 20;
+
+// Only a complete echo can be redacted by the caller. Never send a truncated credential to a diagnostic.
+pub(crate) fn json_response_error(source: &Text, byte: usize, budget: &Budget) -> Result<Text, BuildError> {
+    if source.len_units() <= FULL_JSON_CONTEXT {
+        match json_parse_error(source, budget) {
+            Ok(rendered) => return Ok(error_message(&rendered, budget)?),
+            Err(BuildError::Unsupported(_)) => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(js::text(&format!("Invalid JSON response at byte {byte}"), budget)?)
+}
+
 /// `String(error)` of the `SyntaxError` V8 throws for `JSON.parse(source)`. Only the messages that depend on nothing
 /// but the first unexpected character are modelled; anything else is declined.
 pub fn json_parse_error(source: &Text, budget: &Budget) -> Result<Text, BuildError> {
@@ -113,7 +127,7 @@ pub fn json_parse_error(source: &Text, budget: &Budget) -> Result<Text, BuildErr
             if (0xd800..=0xdfff).contains(&unit) { return Err(BuildError::Unsupported("json-parse-message")); }
             let token = String::from_utf16(&[unit]).map_err(|_| BuildError::Unsupported("json-parse-message"))?;
             let slice = |from: usize, to: usize| String::from_utf16_lossy(&units[from..to]);
-            let context = if length < 21 { format!("\"{}\"", slice(0, length)) }
+            let context = if length <= FULL_JSON_CONTEXT { format!("\"{}\"", slice(0, length)) }
                 else if at < 10 { format!("\"{}\"...", slice(0, at + 10)) }
                 else if at < length - 10 { format!("...\"{}\"...", slice(at - 10, at + 10)) }
                 else { format!("...\"{}\"", slice(at - 10, length)) };

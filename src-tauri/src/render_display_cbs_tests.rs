@@ -79,16 +79,15 @@ fn style_payloads(encoded: &str) -> Vec<&str> {
     payloads
 }
 
-struct Passes { output: TextOutput, table: Vec<risunest_render::StyleEntry>, payloads: Vec<Text>, effects: Vec<Effect> }
+struct Passes { output: TextOutput, styles: Vec<StyleOutcome> }
 
-// The main pass over `text`, then the style pass of each `<risu-style>` element it leaves.
-fn passes(cbs: &mut DisplayCbs<Tape>, text: &Text, row: &DisplayRow<'_>, messages: &[Value], budget: &Budget) -> Result<Passes, StageError> {
+fn passes(cbs: &mut DisplayCbs<Tape>, text: &Text, row: &DisplayRow<'_>, messages: &[Value], return_css_error: bool,
+    budget: &Budget) -> Result<Passes, StageError> {
     let output = cbs.run(text, row, complete_history(messages, budget)?, budget)?;
     let encoded = string(&encode_style(&output.text, budget)?);
     let payloads = style_payloads(&encoded).into_iter().map(|payload| Text::from_str(payload, budget)).collect::<Result<Vec<_>, _>>()?;
-    let mut table = cbs.style_table(&payloads, budget)?;
-    let effects = cbs.fill_styles(&mut table, &payloads, row, || complete_history(messages, budget), budget)?;
-    Ok(Passes { output, table, payloads, effects })
+    let styles = cbs.styles(&payloads, row, return_css_error, || complete_history(messages, budget), budget)?;
+    Ok(Passes { output, styles })
 }
 
 // One bounded case against what TS recorded; each difference as a line.
@@ -118,8 +117,8 @@ fn replay(file: &Json, case: &Json, expected: &Json) -> Vec<String> {
     };
     if expected["projection"] != projection { found.push(format!("projection {} != {projection}", expected["projection"])); }
     let text = Text::from_str(case["text"].as_str().unwrap(), &budget).unwrap();
-    let result = passes(&mut cbs, &text, &row, &records.messages, &budget);
-    if let Some(decline) = case.get("rustDecline").and_then(Json::as_str) {
+    let result = passes(&mut cbs, &text, &row, &records.messages, database["returnCSSError"] == true, &budget);
+    if let Some(decline) = case.get("rustDecline").and_then(Json::as_str).filter(|name| !matches!(*name, "style-duplicate" | "model-info")) {
         match result {
             Err(StageError::Unsupported(name)) if name == decline => {}
             Err(error) => found.push(format!("expected the decline {decline}, got {error:?}")),
@@ -127,19 +126,16 @@ fn replay(file: &Json, case: &Json, expected: &Json) -> Vec<String> {
         }
         return found;
     }
-    let Passes { output, table, payloads, effects } = match result {
+    let Passes { output, styles } = match result {
         Ok(passes) => passes,
         Err(error) => { found.push(format!("{error:?}")); return found; }
     };
-    if !output.effects.is_empty() || !effects.is_empty() { found.push(format!("effects {:?} {effects:?}", output.effects)); }
+    if !output.effects.is_empty() { found.push(format!("effects {:?}", output.effects)); }
     let main = string(&output.text);
     if expected["main"].as_str() != Some(main.as_str()) { found.push(format!("main {main:?} != {}", expected["main"])); }
-    let styles: Vec<String> = payloads.iter().map(|payload| {
-        let entry = table.iter().find(|entry| entry.payload.units().eq(payload.units())).unwrap();
-        match entry.outcome.as_ref().unwrap() {
-            StyleOutcome::Style(css) => format!("<style>{}</style>", string(css)),
-            StyleOutcome::Fallback(text) => escape_text(&string(text)),
-        }
+    let styles: Vec<String> = styles.iter().map(|outcome| match outcome {
+        StyleOutcome::Style(css) => format!("<style>{}</style>", string(css)),
+        StyleOutcome::Fallback(text) => escape_text(&string(text)),
     }).collect();
     if expected["styles"] != json!(styles) { found.push(format!("styles {styles:?} != {}", expected["styles"])); }
     let draws = cbs.rng().consumed();
@@ -182,6 +178,39 @@ fn base_host() -> DisplayHost {
     serde_json::from_value(expected["cases"][0]["result"]["host"].clone()).unwrap()
 }
 
+#[test]
+fn display_model_metadata_tracks_live_custom_and_registered_plugin_models() {
+    on_stack(|| {
+        let budget = budget();
+        let file = cases();
+        let mut host = base_host();
+        host.plugin_model = Some(json!({
+            "id":"pluginmodel:::registered", "name":"Plugin", "internalID":"plugin-id", "flags":[],
+            "provider":4, "format":12, "tokenizer":1,
+        }));
+        let text = Text::from_str("{{metadata::modelname}}|{{metadata::modelinternalid}}|{{prefillsupported}}", &budget).unwrap();
+        let row = DisplayRow { index: Some(1), role: Some("char"), first_message: false };
+        for (model, live, expected) in [
+            ("xcustom:::one", true, "Custom|custom-id|1"),
+            ("xcustom:::one", false, "xcustom:::one|xcustom:::one|0"),
+            ("pluginmodel:::registered", false, "Plugin|plugin-id|0"),
+            ("pluginmodel:::removed", true, "pluginmodel:::removed|pluginmodel:::removed|0"),
+            ("hf:::local", false, "local|local|0"),
+        ] {
+            let case = json!({"index":1,"text":"Hello","preset":{"aiModel":model},"root":{"customModels":[{
+                "id":"xcustom:::one","name":"Custom","internalId":"custom-id","format":2,"flags":[4],"tokenizer":6,
+            }]}});
+            let (_dir, store, _) = stored(&database(&file, &case));
+            let records = base_records(&store, &budget);
+            let rng = Tape::new(Vec::new());
+            let mut cbs = if live { DisplayCbs::live(&records.input, &host, rng, None, &budget) }
+                else { DisplayCbs::new(&records, &host, rng, &budget) }.unwrap();
+            let output = cbs.run(&text, &row, complete_history(&records.messages, &budget).unwrap(), &budget).unwrap();
+            assert_eq!(string(&output.text), expected, "{model} live={live}");
+        }
+    });
+}
+
 /// A display parse writes nothing: the writing tags keep their text in both passes, no effect comes back, and a later
 /// call still reads the stored values.
 #[test]
@@ -201,9 +230,8 @@ fn display_writes_stay_text_and_return_no_effects() {
         assert_eq!(string(&output.text), "{{setvar::mood::changed}}|{{addvar::count::2}}|<style>.w::after{content:\"{{setvar::mood::styled}}{{getvar::mood}}\"}</style>");
         let encoded = string(&encode_style(&output.text, &budget).unwrap());
         let payloads: Vec<Text> = style_payloads(&encoded).into_iter().map(|payload| Text::from_str(payload, &budget).unwrap()).collect();
-        let mut table = cbs.style_table(&payloads, &budget).unwrap();
-        assert_eq!(cbs.fill_styles(&mut table, &payloads, &row, history, &budget).unwrap().len(), 0);
-        match table[0].outcome.as_ref().unwrap() {
+        let styles = cbs.styles(&payloads, &row, true, history, &budget).unwrap();
+        match &styles[0] {
             StyleOutcome::Style(css) => assert_eq!(string(css), ".chattext .x-risu-w::after{content:\"{{setvar::mood::styled}}scripted mood\";}"),
             StyleOutcome::Fallback(text) => panic!("fallback {:?}", string(text)),
         }
@@ -212,8 +240,7 @@ fn display_writes_stay_text_and_return_no_effects() {
     });
 }
 
-/// `{{messagetime}}` and `{{messagedate}}` on a stored row with a time format it in the WebView's locale, which the
-/// request does not carry: the pass declines and the caller runs TS.
+/// A dated row needs the page's local date and time. A missing capture must not invent a locale.
 #[test]
 fn row_message_times_decline_without_the_locale() {
     on_stack(|| {

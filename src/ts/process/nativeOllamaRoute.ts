@@ -19,7 +19,7 @@ import {
     type NativeGenerationPreview,
 } from '../storage/nativeGeneration'
 import { serveNativeMcpPage } from './mcp/nativeMcp'
-import { captureNativeHost } from './nativeHostCapture'
+import { captureNativeHost, templateMonthNames } from './nativeHostCapture'
 import type { startNativeEmbeddingHost, startNativePluginHost } from './nativePluginHost'
 import { noticeRegexTimeout, noticeScriptTimeout } from './scriptTimeoutNotice'
 
@@ -340,6 +340,7 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
             if (!options.isPreparationTargetCurrent()) throw new PersistentMutationFencedError()
             const host = {
                 ...captureNativeHost(undefined, 'send'),
+                monthNames: templateMonthNames(),
                 displayRecovery: isDisplayRecoveryMarked(target) || undefined,
                 hanuraiContextLimitError: language.errors.toomuchtoken,
                 httpErrorPrefix: language.errors.httpError,
@@ -618,6 +619,7 @@ export async function runNativeOllamaPreview(options: NativeOllamaPreviewOptions
                         intent: options.intent, kind: options.kind,
                         host: {
                             ...host,
+                            monthNames: templateMonthNames(),
                             displayRecovery: isDisplayRecoveryMarked(target) || undefined,
                             hanuraiContextLimitError: language.errors.toomuchtoken,
                             pageCalls: true,
