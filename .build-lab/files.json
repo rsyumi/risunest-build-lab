@@ -21711,8 +21711,8 @@
     {
       "path": "tests/release/nsis-data-location.node-test.mjs",
       "mode": "100644",
-      "bytes": 37940,
-      "sha256": "9e96b9bc848854b4fd7be178e6607ae8f9bd751b5016e58b2df6840eeb325f68"
+      "bytes": 38449,
+      "sha256": "02e148bdffd868b71e78d5567404d80ee14b3093ce4782ad9e160cc9cedf36d4"
     },
     {
       "path": "tests/release/nsis-progress.node-test.mjs",
@@ -22013,8 +22013,8 @@
     {
       "path": ".github/workflows/release.yml",
       "mode": "100644",
-      "bytes": 67559,
-      "sha256": "46acd29fa4cb732840a8f05694a979256883fb431b4139a1aee5348310eb9477",
+      "bytes": 67621,
+      "sha256": "e3ba2caba9e2662fc8122af9d08b83b2c701bb625c0b774782201158e2e58a9c",
       "reason": "private-control-or-generated"
     },
     {
