@@ -17,17 +17,12 @@ impl PersistentStore {
         ).optional()?;
         if let Some(body) = body {
             let page: StageReceive = serde_json::from_str(&body)?;
-            if !self.server_receive_media_is_local(&page)? { return Ok(Some(page.header.request_id)); }
+            let cas = PayloadCas::new(self.repository_root())?;
+            for change in &page.changes {
+                if !self.server_change_media_is_local(&cas, change)? { return Ok(Some(page.header.request_id)); }
+            }
         }
         Ok(None)
-    }
-
-    pub(crate) fn server_receive_media_is_local(&self, page: &StageReceive) -> StoreResult<bool> {
-        let cas = PayloadCas::new(self.repository_root())?;
-        for change in &page.changes {
-            if !self.server_change_media_is_local(&cas, change)? { return Ok(false); }
-        }
-        Ok(true)
     }
 
     fn server_change_media_is_local(&self, cas: &PayloadCas, change: &Change) -> StoreResult<bool> {

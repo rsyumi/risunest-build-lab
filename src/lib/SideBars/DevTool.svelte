@@ -6,7 +6,7 @@
     import NumberInput from "../UI/GUI/NumberInput.svelte";
     import Button from "../UI/GUI/Button.svelte";
     import { getRequestLog } from "src/ts/globalApi.svelte";
-    import { alertMd } from "src/ts/alert";
+    import { alertMd, alertWait } from "src/ts/alert";
     import Accordion from "../UI/Accordion.svelte";
     import { getCharToken, getChatToken } from "src/ts/tokenizer";
     import { tokenizePreset } from "src/ts/process/prompt";
@@ -15,8 +15,7 @@
     import TextAreaInput from "../UI/GUI/TextAreaInput.svelte";
     import { HardDriveUploadIcon, PlusIcon, TrashIcon } from "@lucide/svelte";
     import { selectSingleFile } from "src/ts/util";
-    import { doingChat, previewFormated, sendChat } from "src/ts/process/index.svelte";
-    import { showChatPreview } from "src/ts/process/chatPreview";
+    import { doingChat, previewFormated, previewBody, sendChat } from "src/ts/process/index.svelte";
     import { appendCurrentConversationMessage } from "src/ts/conversationMutations";
     import { setSelectedChatVariable } from "src/ts/process/selectedChatVariables";
     import {
@@ -37,18 +36,30 @@
     let instructType = $state('chatml')
     let instructCustom = $state('')
 
-    const preview = () => {
-        if ($doingChat) return
-        return showChatPreview(previewJoin === 'prompt' ? undefined : formatPrompt)
-    }
+    const preview = async () => {
+        if($doingChat){
+            return false
+        }
+        alertWait("Loading...")
+        await sendChat({
+            preview: previewJoin !== 'prompt',
+            previewPrompt: previewJoin === 'prompt'
+        })
 
-    const formatPrompt = () => {
         let md = ''
         const styledRole = {
             "function": "📐 Function",
             "user": "😐 User",
             "system": "⚙️ System",
             "assistant": "✨ Assistant",
+        }
+
+        if(previewJoin === 'prompt'){
+            md += '### Prompt\n'
+            md += '```json\n' + JSON.stringify(JSON.parse(previewBody), null, 2).replaceAll('```', '\\`\\`\\`') + '\n```\n'
+            $doingChat = false
+            alertMd(md)
+            return
         }
 
         let formated = safeStructuredClone(previewFormated)
@@ -77,7 +88,9 @@
 
             md += '### Instruction\n'
             md += '```\n' + instructed.replaceAll('```', '\\`\\`\\`') + '\n```\n'
-            return md
+            $doingChat = false
+            alertMd(md)
+            return
         }
 
         for(let i=0;i<formated.length;i++){
@@ -99,7 +112,8 @@
 
             md += '```\n' + formated[i].content.replaceAll('```', '\\`\\`\\`') + '\n```\n'
         }
-        return md
+        $doingChat = false
+        alertMd(md)
     }
     
     let autopilot = $state([])
@@ -262,7 +276,7 @@
             currentChar.chats[currentChar.chatPage] = currentChat
             db.characters[$selectedCharID] = currentChar
             doingChat.set(false)
-            await sendChat({ nativeIntent: 'ordinary' });
+            await sendChat();
             currentChar = db.characters[$selectedCharID]
             currentChat = currentChar.chats[currentChar.chatPage]
         }

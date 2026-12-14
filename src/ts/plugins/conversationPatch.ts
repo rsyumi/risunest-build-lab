@@ -325,14 +325,12 @@ export function livePatchSource(request: ConversationPatchRequest, messages: rea
 export async function planStoredConversationPatch(
     reader: PersistentRevisionReader,
     request: ConversationPatchRequest,
-    captureRows?: (message: (index: number) => Message) => void,
 ): Promise<ConversationPatchPlan> {
     const { characterId, conversationId } = request
     const metadata = await reader.readConversationMetadata(characterId, conversationId)
     if (!metadata) return { kind: 'conflict', conflict: { target: 'conversation', reason: 'not-found' } }
     assertPinnedRevision(reader.revision, metadata.revision, 'Patch conversation')
     const source = await loadPatchMessages(reader, request, metadata.value.totalMessages)
-    captureRows?.(source.message)
     return planConversationPatch(request, { ...source, scriptstate: metadata.value.conversation.scriptstate })
 }
 

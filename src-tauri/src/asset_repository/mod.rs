@@ -19,7 +19,7 @@ pub(crate) use payload_cas::{exact_file_identity, ExactFileIdentity};
 #[cfg(test)]
 pub(crate) use payload_cas::{reset_root_path_validations, root_path_validations};
 pub use payload_cas::PayloadCas;
-pub(crate) use payload_cas::{ObjectPart, PayloadCasReadScan, StagedPayload};
+pub(crate) use payload_cas::{PayloadCasReadScan, StagedPayload};
 #[allow(unused_imports)]
 pub use payload_cas::PreparedPayload;
 pub(crate) use payload_cas::{object_physical_key, ExactObjectUnlink};

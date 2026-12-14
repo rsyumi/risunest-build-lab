@@ -12,38 +12,11 @@ const remote = vi.hoisted(() => ({
     url: 'https://remote.example/mcp',
     methods: [] as string[],
     held: null as Promise<void> | null,
-    result(method: string, params?: { arguments?: unknown }) {
-        return method === 'initialize'
-            ? { protocolVersion: '2025-03-26', capabilities: { tools: {} }, serverInfo: { name: 'Remote', version: '1.0.0' } }
-            : method === 'tools/list'
-                ? { tools: [{ name: 'lookup', description: 'Lookup', inputSchema: {} }] }
-                : { content: [{ type: 'text', text: `found ${JSON.stringify(params?.arguments)}` }] }
-    },
 }))
-
-// The native MCP owner, whose client returns what `MCPClient` returns for the same server.
-const native = vi.hoisted(() => ({ on: false, commands: [] as string[] }))
 
 vi.mock(import('katex'), () => ({}))
 vi.mock(import('src/ts/lite'), () => ({}))
 vi.mock('src/ts/process/modules', () => ({ getModuleMcps: () => [...state.moduleMcps] }))
-vi.mock('src/ts/platform', async () => (await import('src/ts/platform.testSupport')).platformModule(() => ({ runtime: native.on ? 'tauri' : 'web', os: 'windows' })))
-vi.mock('@tauri-apps/api/core', async () => ({
-    ...(await import('src/ts/globalApi.testSupport')).tauriCoreModule(),
-    invoke: vi.fn(async (command: string, args: Record<string, unknown>) => {
-        native.commands.push(command)
-        const returned = (value: unknown) => ({ state: 'returned', value, serverInfo: remote.result('initialize') })
-        switch (command) {
-            case 'native_mcp_open': return { state: 'opened', instance: 1 }
-            case 'native_mcp_connect': return returned(remote.result('initialize'))
-            case 'native_mcp_list_tools': return returned(remote.result('tools/list').tools)
-            case 'native_mcp_call_tool': return returned(remote.result('tools/call', JSON.parse(args.call as string)).content)
-            case 'native_mcp_order': return args.selected
-            case 'native_mcp_page_next': return { state: 'closed' }
-            default: return undefined
-        }
-    }),
-}))
 vi.mock('src/ts/globalApi.svelte', () => ({
     openURL: vi.fn(),
     fetchNative: vi.fn(async (url: string, init: { body?: string }) => {
@@ -52,7 +25,11 @@ vi.mock('src/ts/globalApi.svelte', () => ({
         remote.methods.push(message.method)
         if (message.id === undefined) return new Response(null, { status: 202 })
         if (message.method === 'tools/call') await remote.held
-        const result = remote.result(message.method, message.params)
+        const result = message.method === 'initialize'
+            ? { protocolVersion: '2025-03-26', capabilities: { tools: {} }, serverInfo: { name: 'Remote', version: '1.0.0' } }
+            : message.method === 'tools/list'
+                ? { tools: [{ name: 'lookup', description: 'Lookup', inputSchema: {} }] }
+                : { content: [{ type: 'text', text: `found ${JSON.stringify(message.params.arguments)}` }] }
         return new Response(JSON.stringify({ jsonrpc: '2.0', id: message.id, result }), { headers: { 'Content-Type': 'application/json' } })
     }),
 }))
@@ -70,8 +47,7 @@ import { alertConfirm } from 'src/ts/alert'
 import { DBState } from 'src/ts/stores.svelte'
 import { hostToolBridge, registerOwnedPluginMCP } from './hostToolHost'
 import { registeredCustomPluginMCPs } from '../process/mcp/pluginmcp'
-import { callMCPTool, getMCPMeta, getMCPTools, initializeMCPs, MCPs } from '../process/mcp/mcp'
-import { NativeMCPClient } from '../process/mcp/nativeMcp'
+import { callMCPTool, initializeMCPs, MCPs } from '../process/mcp/mcp'
 
 const plugin = (identifier: string) => [
     { identifier, name: identifier, version: '1.0.0', description: '' },
@@ -122,9 +98,6 @@ describe('host tool bridge wiring', () => {
         remote.held = null
         // The registry drops every client the module set no longer names.
         await initializeMCPs()
-        native.on = false
-        native.commands.length = 0
-        localStorage.removeItem('risuNestNativeOllamaGeneration')
         remote.methods.length = 0
         vi.mocked(alertConfirm).mockReset().mockResolvedValue(false)
         DBState.db.modules[0].name = 'Module A'
@@ -147,32 +120,6 @@ describe('host tool bridge wiring', () => {
             .resolves.toEqual([{ type: 'text', text: 'plugin:a:{"x":1}' }])
         await expect(hostToolBridge.forPlugin('plugin-b').callTool({ scope: forB.scope, source: remote.url, name: 'lookup', arguments: { q: 'b' } }))
             .resolves.toEqual([{ type: 'text', text: 'found {"q":"b"}' }])
-    })
-
-    it('gives the Playground and the host tool calls the same values from the native client', async () => {
-        const values = async () => {
-            const meta = await getMCPMeta()
-            const tools = await getMCPTools()
-            const called = await callMCPTool('lookup', { q: 'playground' })
-            const access = hostToolBridge.forPlugin('caller')
-            const listed = await access.listTools()
-            const hosted = await access.callTool({ scope: listed.scope, source: remote.url, name: 'lookup', arguments: { q: 'host' } })
-            return { meta: meta[remote.url], tools, called, listed: listed.tools.filter((tool) => tool.source === remote.url), hosted }
-        }
-        state.moduleMcps = [remote.url]
-        const typescript = await values()
-        expect(native.commands).toEqual([])
-        state.moduleMcps = []
-        await initializeMCPs()
-        remote.methods.length = 0
-
-        native.on = true
-        localStorage.setItem('risuNestNativeOllamaGeneration', 'true')
-        state.moduleMcps = [remote.url]
-        expect(await values()).toEqual(typescript)
-        expect(MCPs[remote.url]).toBeInstanceOf(NativeMCPClient)
-        expect(remote.methods).toEqual([])
-        expect(native.commands).toContain('native_mcp_call_tool')
     })
 
     it('offers the file system source only where the folder picker exists', async () => {

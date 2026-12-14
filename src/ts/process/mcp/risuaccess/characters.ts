@@ -1,8 +1,7 @@
 import { language } from 'src/lang'
 import { alertConfirm } from 'src/ts/alert'
 import { type character, type loreBook } from 'src/ts/storage/database.svelte'
-import { mutateCharacterDetailFields } from 'src/ts/storage/persistentDataRuntime.svelte'
-import { isWorkingSetCharacterStub, patchCatalogCharacterField } from 'src/ts/storage/workingSetCatalog'
+import { mutatePersistentCharacterDetail } from 'src/ts/storage/persistentDataRuntime.svelte'
 import { DBState } from 'src/ts/stores.svelte'
 import { pickHashRand } from 'src/ts/util'
 import { type MCPTool, MCPToolHandler, type RPCToolCallContent } from '../mcplib'
@@ -33,7 +32,8 @@ export class CharacterHandler extends MCPToolHandler {
   ): Promise<RPCToolCallContent[]> {
     let response: RPCToolCallContent[] | undefined
     try {
-      const found = await mutateCharacterDetailFields(characterId, reason, ({ character }) => {
+      const found = await mutatePersistentCharacterDetail(characterId, reason, ({ character }) => {
+
         response = mutate(character)
       })
       if (!found) return characterNotFound(requestedId)
@@ -575,15 +575,12 @@ export class CharacterHandler extends MCPToolHandler {
       }
     }
 
-    let rename: { previous: string, detail: Omit<character, 'chats'> } | undefined
-    const response = await this.commitCharacterMutation(id, char.chaId, 'risu-set-character-info', (persisted) => {
-      const previous = persisted.name
+    return this.commitCharacterMutation(id, char.chaId, 'risu-set-character-info', (persisted) => {
       const persistedRecord = persisted as unknown as Record<string, unknown>
       for (const [field, value] of Object.entries(data)) {
         const realField = fieldRemap[field as keyof typeof fieldRemap]
         persistedRecord[realField] = value
       }
-      if (persisted.name !== previous) rename = { previous, detail: persisted }
       return [
         {
           type: 'text',
@@ -591,14 +588,6 @@ export class CharacterHandler extends MCPToolHandler {
         },
       ]
     })
-    // The field writer updates resident details. A catalog stub also exposes the name for lookup.
-    if (rename) {
-      const live = DBState.db.characters.find(candidate => candidate.chaId === char.chaId)
-      if (live && isWorkingSetCharacterStub(live) && live.name === rename.previous) {
-        patchCatalogCharacterField(live, rename.detail, 'name')
-      }
-    }
-    return response
   }
 
   async setCharacterLorebook(

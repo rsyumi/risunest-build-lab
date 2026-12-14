@@ -80,29 +80,6 @@ function commitSessionMetadata(
     return true
 }
 
-function replaceTrackedOutput(
-    chat: Chat,
-    message: Message,
-    operation: GenerationConversationOperation,
-    replace: () => boolean,
-): boolean {
-    const replacedId = operation.messageId
-    const recovery = chat.rerollRecovery
-    if (recovery?.phase === 'generating' && replacedId && recovery.firstOutput?.id === replacedId && replacedId !== message.chatId) {
-        const owned = recovery.outputs[replacedId]
-        if (!message.chatId || !owned || JSON.stringify(operation.snapshot()) !== JSON.stringify(owned)) return false
-    }
-    // The row mutation records the recovery metadata too, so stage the new anchor before writing it.
-    const restore = trackRerollOutput(chat, message, operation.absoluteIndex, replacedId)
-    let replaced = false
-    try {
-        replaced = replace()
-        return replaced
-    } finally {
-        if (!replaced) restore?.()
-    }
-}
-
 const windowedControllers = new WeakMap<Chat, WindowedConversationMutationController>()
 
 export function bindWindowedGenerationController(
@@ -213,18 +190,18 @@ function captureWindowedOperation(
         },
         commitMessage(message) {
             if (!operation.isOwned()) return false
-            return replaceTrackedOutput(chat, message, operation, () => {
-                if (stable) {
-                    if (!stable.replace(message)) return false
-                    currentMessageId = message.chatId
-                    localIndex = stable.absoluteIndex! - controller.absoluteStartIndex
-                } else {
-                    if (!controller.applyRange(localIndex, 1, [message], 'edit')) return false
-                    currentMessageId = chat.message[localIndex]?.chatId
-                }
+            trackRerollOutput(chat, message, operation.absoluteIndex, currentMessageId)
+            if (stable) {
+                if (!stable.replace(message)) return false
+                currentMessageId = message.chatId
+                localIndex = stable.absoluteIndex! - controller.absoluteStartIndex
                 target = chat.message[localIndex]
                 return true
-            })
+            }
+            if (!controller.applyRange(localIndex, 1, [message], 'edit')) return false
+            currentMessageId = chat.message[localIndex]?.chatId
+            target = chat.message[localIndex]
+            return true
         },
         refresh() {
             if (stable) return operation.isOwned()
@@ -364,11 +341,10 @@ function captureSessionOperation(
         },
         commitMessage(message) {
             if (!operation.isOwned()) return false
-            return replaceTrackedOutput(options.chat, message, operation, () => {
-                locator = session.edit(locator, message)
-                currentMessageId = message.chatId
-                return true
-            })
+            trackRerollOutput(options.chat, message, operation.absoluteIndex, currentMessageId)
+            locator = session.edit(locator, message)
+            currentMessageId = message.chatId
+            return true
         },
         refresh() {
             if (!ownerIsCurrent() || currentMessageId === undefined) return false
@@ -454,14 +430,12 @@ function captureFullArrayFallback(
         },
         commitMessage(message) {
             if (!operation.isOwned()) return false
-            const replaced = replaceTrackedOutput(chat, message, operation, () => {
-                chat.message[absoluteIndex] = safeStructuredClone(message)
-                target = chat.message[absoluteIndex]
-                currentMessageId = target.chatId
-                return true
-            })
-            if (replaced) options.onFallbackMutation?.()
-            return replaced
+            trackRerollOutput(chat, message, operation.absoluteIndex, currentMessageId)
+            chat.message[absoluteIndex] = safeStructuredClone(message)
+            target = chat.message[absoluteIndex]
+            currentMessageId = target.chatId
+            options.onFallbackMutation?.()
+            return true
         },
         refresh() {
             if (!ownerIsCurrent() || currentMessageId === undefined) return false

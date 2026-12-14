@@ -223,7 +223,6 @@ export const languageKorean = {
         "toomuchtoken": "에러: 요청에 필요한 최소 토큰이 최대 토큰보다 큽니다.",
         "unknownModel": "에러: 알수없는 모델 선택됨",
         "httpError": "요청 에러:",
-        unexpectedToolUse: '모델이 제공되지 않은 도구를 요청했습니다.',
         "noData": "올바른 파일이 아니거나 데이터가 손상됐습니다.",
         "onlyOneChat": "채팅이 하나 이상 필요합니다",
         "noUserIcon": "유저 아이콘이 없습니다.",
@@ -1803,6 +1802,10 @@ export const languageKorean = {
     nanoGPTManualInput: "수동 입력",
     nanoGPTManualModelSelect: "수동 모델 선택",
     risuNest: {
+        appMenu: {
+            refresh: '새로고침',
+            exit: '종료',
+        },
         contentUpdate: {
             updateAction: '새 버전으로 업데이트',
             title: '설치된 캐릭터를 업데이트하시겠습니까?',
@@ -2120,28 +2123,9 @@ export const languageKorean = {
 
         backgroundDataFailed: '일부 데이터 변경을 완료하지 못했습니다.',
         scriptTimeout: 'Lua 스크립트 실행 시간이 초과되어 중단되었습니다.',
-        luaRequestError: 'Lua editRequest 리스너 실행 중 오류가 발생했습니다.',
-        luaInputTriggerError: 'Lua onInput 트리거 실행 중 오류가 발생했습니다.',
-        luaInputError: 'Lua editInput 리스너 실행 중 오류가 발생했습니다.',
-        luaOutputError: 'Lua editOutput 리스너 실행 중 오류가 발생했습니다.',
-        luaOutputTriggerError: 'Lua onOutput 트리거 실행 중 오류가 발생했습니다.',
-        nativeGeneration: {
-            unsupported: "앱에서 응답을 생성할 수 없는 설정이나 내용이 있어 응답을 생성하지 못했습니다. RisuNest 설정의 성능에서 '응답을 앱에서 생성'을 끄고 다시 시도해주세요.",
-            requestHeader: '요청 헤더에 보낼 수 없는 이름이나 값이 있어 메시지를 보내지 못했습니다.',
-        },
         displayRecovery: {
             notice: '디스플레이 수정을 끄고 채팅을 열었습니다.',
             turnBackOn: '다시 켜기',
-        },
-        receiveConflict: {
-            title: '저장하지 못한 대화 변경 사항',
-            unsaved: '현재 대화의 변경 사항이 저장되지 않았습니다. 앱을 종료하기 전에 처리 방법을 선택해주세요.',
-            archived: '보관된 캐릭터입니다. 열려 있는 대화의 변경 사항이 저장되지 않았습니다. 앱을 종료하기 전에 처리 방법을 선택해주세요.',
-            copyHelp: '저장하지 못한 대화를 새 캐릭터와 대화로 저장합니다.',
-            saveCopy: '새 캐릭터로 저장',
-            discard: '변경 사항 버리기',
-            discardConfirm: '저장하지 못한 대화 변경 사항을 버리고 현재 데이터를 불러오시겠습니까?',
-            failed: '작업을 완료하지 못했습니다. 다시 시도할 작업을 선택해주세요.',
         },
         localSaveFailure: {
             failed: '변경 사항을 저장하지 못했습니다. 앱을 종료하기 전에 저장을 다시 시도해주세요.',
@@ -2180,8 +2164,8 @@ export const languageKorean = {
             confirmApplicationHelp: '작업이 진행 중이거나 일부 데이터만 적용되었을 수 있어 편집을 잠시 멈췄습니다. 다시 확인하면 같은 작업을 확인하거나 이어서 처리합니다.',
             confirmApplication: '같은 작업 다시 확인',
             confirmApplicationFailed: '아직 결과를 확인하지 못했습니다. 연결과 저장 공간을 확인한 뒤 다시 시도해주세요.',
-            refreshTitle: '편집이 일시 중단되었습니다',
-            refreshHelp: '편집이 일시 중단되었습니다. 계속하려면 저장된 데이터를 다시 불러오세요.',
+            refreshTitle: '저장은 완료되었지만 화면을 새로 고쳐야 합니다',
+            refreshHelp: '변경 사항은 저장되어 있습니다. 저장된 데이터를 화면에 다시 불러올 때까지 편집이 잠시 중단됩니다.',
             refresh: '화면 새로 고침',
             refreshFailed: '저장된 데이터를 화면에 표시하지 못했습니다. 새로 고침을 다시 시도하거나 앱을 재시작해주세요.',
         },
@@ -2322,10 +2306,6 @@ export const languageKorean = {
             "hypaClearFailed": '하이파 임베딩 캐시를 삭제하지 못했습니다.',
         },
         plugins: {
-            generationPromptResult: '플러그인이 반환한 프롬프트를 사용할 수 없습니다.',
-            generationTextResult: '플러그인이 반환한 텍스트를 사용할 수 없습니다.',
-            generationTooLarge: '플러그인 데이터가 크기 제한을 초과했습니다.',
-            generationFailure: '플러그인 오류로 메시지를 보내지 못했습니다.',
             unsupportedApiVersionInstall:
                 '플러그인 API {version} 버전은 지원하지 않습니다. API 3.0으로 업데이트된 버전을 설치하세요.',
             unsupportedApiVersionLoad:
@@ -2655,9 +2635,6 @@ export const languageKorean = {
             pluginOutputCurrentChatOnly: '플러그인에 현재 채팅 기록만 전달',
             pluginOutputCurrentChatOnlyHelp:
                 '응답이 생성될 때 플러그인에 이 캐릭터의 다른 채팅 기록을 빼고 현재 채팅만 전달해 메모리 사용량을 줄이며, 다른 채팅 기록을 읽는 플러그인이 제대로 동작하지 않을 수 있습니다.',
-            nativeOllamaGeneration: '응답을 앱에서 생성',
-            nativeOllamaGenerationHelp:
-                'Ollama, Claude 직접 연결, OpenAI 호환 또는 Anthropic Messages 형식의 Custom API에서 지원되는 설정으로 응답을 앱에서 생성합니다.',
         },
         ui: {
             title: 'UI',
@@ -2991,7 +2968,7 @@ export const languageKorean = {
             title: '백업·복원',
             groupFiles: '백업 파일',
             filesHelp:
-                'RisuAI와 호환되는 백업 파일입니다. 다른 기기로 옮기거나 보관할 때 씁니다.',
+                '가져오기는 백업 파일을 복원합니다. 내보내기는 DB만 .risudat 파일로 저장합니다. 에셋과 채팅 첨부 파일을 포함하려면 계정 & 파일 → RisuNest 전체 백업 (.risunest)을 선택하세요.',
             importFile: '가져오기',
             exportFile: '내보내기',
             groupRestore: '복원',
@@ -3261,6 +3238,10 @@ export const languageKorean = {
 
             iosNotificationsHelp: '디스플레이 설정에서 완료 알림을 켤 수 있습니다. 대화 내용 없이 완료 메시지만 표시합니다.',
             iosBackgroundHelp: '응답 생성, 백업, 복원, 동기화, 가져오기 및 내보내기 중 백그라운드 실행 시간을 요청합니다. 앱 전환 또는 화면 잠금 후 iOS가 작업을 중단할 수 있으며, 중단된 생성의 부분 응답은 앱이 실행될 수 있을 때 저장됩니다.',
+            iosPreventFocusZoom: '입력 포커스 자동 확대 방지',
+            iosPreventFocusZoomHelp: '입력란을 선택해도 현재 확대 배율을 유지합니다. 확대 설정을 적용하려면 앱을 완전히 종료한 뒤 다시 실행하세요.',
+            iosAllowPinchZoom: '핀치 줌 허용',
+            iosAllowPinchZoomHelp: '두 손가락을 벌리거나 오므려 화면을 확대하거나 축소할 수 있습니다.',
             title: '플랫폼',
             notifications: '알림',
             notificationsHelp: '응답 생성 진행 상황을 알림으로 보여줍니다.',
@@ -3282,6 +3263,16 @@ export const languageKorean = {
             refreshBusy: '진행 중인 작업을 마친 후 다시 시도해주세요.',
             refreshFailed: '화면을 새로고침하지 못했습니다. 다시 시도해주세요.',
             "iosBackgroundLabel": '백그라운드 작업',
+            iosKeepAlive: '백그라운드 작업 중 앱 유지',
+            iosKeepAliveHelp:
+                '응답 생성, 백업, 복원, 가져오기 및 내보내기가 진행되는 동안 앱을 전환하거나 화면을 잠가도 앱을 계속 실행합니다. 배터리를 더 사용할 수 있으며, iOS가 앱을 일시 중지하거나 종료할 수 있습니다.',
+            iosKeepRunningHelp:
+                '앱을 나간 뒤에도 백그라운드에서 계속 실행합니다. 배터리를 더 사용할 수 있으며, iOS가 앱을 일시 중지하거나 종료할 수 있습니다.',
+            liveActivity: '실시간 현황',
+            liveActivityHelp: '앱이 백그라운드에서 실행 중일 때 잠금 화면에 상태를 표시합니다.',
+            openLiveActivitySettings: '실시간 현황 설정 열기',
+            completionAlertsOff: '완료 알림 꺼짐',
+            openDisplaySettings: '디스플레이 설정 열기',
         },
         boot: {
             title: 'RisuNest를 시작하지 못했습니다',

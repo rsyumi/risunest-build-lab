@@ -1,20 +1,16 @@
 mod portrait_rendition;
 pub(crate) mod admission;
-mod card_mapping;
 mod character_charx_export;
 mod character_json_export;
-pub(crate) mod character_png_export;
+mod character_png_export;
 pub mod charx;
 mod content;
 mod available_payload;
-pub(crate) mod all_chats_import;
 mod dataset_export;
-mod editor_export;
 mod gallery_export;
 pub(crate) mod download_handoff;
 mod error;
 mod jpeg_asset;
-mod vits_model;
 pub mod screenshot_output;
 
 mod backup_source;
@@ -45,13 +41,9 @@ pub(crate) fn native_portable_source_cleanup_orphans(app:AppHandle)->Result<port
 pub(crate) mod raw_recovery;
 pub(crate) use backup_source::*;
 mod official_snapshot;
-mod prepared_legacy_candidate;
 pub(crate) mod official_assets;
 mod transfer_retry;
 mod risum_export;
-mod preset_codec;
-mod preset_import;
-mod preset_export;
 mod verified_read;
 #[cfg(windows)]
 mod windows_cloud_source;
@@ -65,7 +57,7 @@ use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::fs::{File, OpenOptions};
-use std::io::{self, Write};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
@@ -298,16 +290,6 @@ pub(crate) enum CharacterCharxContainer {
 pub(crate) enum CharacterCardExportFormat {
     JsonCard,
     PngCard,
-    PngCardV2,
-}
-
-fn limit_supplied_character_metadata(metadata: &impl Serialize) -> Result<(), NativeJobError> {
-    let bytes = serde_json::to_vec(metadata)
-        .map_err(|error| NativeJobError::new("invalid-input", error.to_string()))?;
-    if bytes.len() > content::JSON_CARD_MAX_METADATA_BYTES {
-        return Err(NativeJobError::too_large("card", "character export metadata exceeds the 128 MiB limit"));
-    }
-    Ok(())
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -367,9 +349,9 @@ pub(crate) enum NativeFileJobStartRequest {
         character_id: String,
         #[serde(default)]
         container: CharacterCharxContainer,
-        #[serde(default, deserialize_with = "character_json_export::supplied_metadata")]
+        #[serde(default)]
         card: Option<Value>,
-        #[serde(default, deserialize_with = "character_json_export::supplied_metadata")]
+        #[serde(default)]
         module: Option<Value>,
     },
     ExportCharacterCard {
@@ -379,64 +361,16 @@ pub(crate) enum NativeFileJobStartRequest {
         expected_revision: i64,
         character_id: String,
         format: CharacterCardExportFormat,
-        #[serde(default, deserialize_with = "character_json_export::supplied_metadata")]
-        metadata: Option<Value>,
-    },
-    PreparePresetImport { source: JobSource, display_name: String },
-    ExportPreset {
-        destination: Option<String>, expected_revision: i64,
-        preset_index: u64, preset_id: String, format: preset_export::PresetFormat,
-        #[serde(default)] compatibility_source_path: Option<String>,
+        metadata: Value,
     },
     ExportRisuModule {
         destination: Option<String>,
         expected_revision: i64,
         module_index: u64,
     },
-    ExportModuleCharx {
-        destination: Option<String>,
-        expected_revision: i64,
-        module_index: u64,
-        #[serde(default, deserialize_with = "character_json_export::supplied_metadata")]
-        card: Option<Value>,
-        #[serde(default, deserialize_with = "character_json_export::supplied_metadata")]
-        module: Option<Value>,
-    },
-    ExportEditorJson {
-        destination: Option<String>,
-        format: editor_export::EditorFormat,
-        source_path: String,
-    },
     ExportDataset {
         destination: Option<String>,
         expected_revision: i64,
-    },
-    ExportAllChats {
-        destination: Option<String>,
-        expected_revision: i64,
-        character_id: String,
-    },
-    ExportChat {
-        destination: Option<String>,
-        expected_revision: i64,
-        character_id: String,
-        conversation_id: String,
-    },
-    ExportChatTxt {
-        destination: Option<String>,
-        expected_revision: i64,
-        character_id: String,
-        conversation_id: String,
-        user_name: String,
-    },
-    ImportAllChats {
-        job_id: String,
-        source: JobSource,
-        #[serde(default)]
-        jsonl: Option<all_chats_import::TavernNames>,
-        expected_revision: i64,
-        expected_generation: String,
-        character_id: String,
     },
     ExportGalleryFile {
         destination: Option<String>,
@@ -451,16 +385,6 @@ pub(crate) enum NativeFileJobStartRequest {
     PrepareContentImport {
         source: JobSource,
         display_name: String,
-        #[serde(default)]
-        import_destination: card_mapping::ContentDestination,
-    },
-    ImportVitsModel {
-        job_id: String,
-        source: JobSource,
-        display_name: String,
-        expected_revision: i64,
-        expected_generation: String,
-        character_id: String,
     },
     ImportJpegAsset {
         source: JobSource,
@@ -539,10 +463,6 @@ pub(crate) enum PreparedContentFormat {
     CharxCard,
     AppendedCharxJpeg,
     RisuModule,
-    ModuleJson,
-    LorebookJson,
-    RegexJson,
-    TriggerJson,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -681,71 +601,6 @@ pub(crate) fn open_job_source(
         }
         JobSource::SavedConflict { .. } | JobSource::AndroidSeekable { .. } | JobSource::IosScoped { .. } => Err(invalid_source_error("Portable custody requires its bounded probe or exact job claim")),
     }
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(untagged)]
-enum IntakeFilesystemEntry {
-    Path(PathBuf),
-    Object { path: PathBuf },
-}
-
-impl IntakeFilesystemEntry {
-    fn path(&self) -> PathBuf {
-        match self {
-            Self::Path(path) | Self::Object { path } => path.clone(),
-        }
-    }
-}
-
-/// Uses the invoking WebView's file read authority before native intake opens a path.
-pub(crate) fn open_intake_path<R: tauri::Runtime>(
-    webview: &tauri::Webview<R>,
-    path: &str,
-) -> Result<OpenedJobSource, NativeJobError> {
-    use tauri::utils::config::FsScope;
-    use tauri_plugin_fs::FsExt;
-
-    let denied = || invalid_source_error("The file was not granted for import");
-    let path = Path::new(path);
-    if !path.is_absolute() || path.file_name().is_none() {
-        return Err(denied());
-    }
-    let canonical = path.canonicalize().map_err(|_| denied())?;
-    let runtime = webview.try_fs_scope().ok_or_else(denied)?;
-    let read = webview.resolve_command_scope::<IntakeFilesystemEntry>("fs", "read_file")
-        .map_err(|_| denied())?
-        .ok_or_else(denied)?;
-    let scope = tauri::fs::Scope::new(webview, &FsScope::Scope {
-        allow: read.global_scope().allows().iter().chain(read.command_scope().allows())
-            .map(|entry| entry.path()).collect(),
-        deny: read.global_scope().denies().iter().chain(read.command_scope().denies())
-            .map(|entry| entry.path()).collect(),
-        require_literal_leading_dot: None,
-    }).map_err(|_| denied())?;
-    let supplied: PathBuf = path.components().collect();
-    let forbidden = |scope: &tauri::fs::Scope| {
-        scope.is_forbidden(&canonical)
-            || scope.forbidden_patterns().iter().any(|pattern| pattern.matches_path(&supplied))
-    };
-    if forbidden(&runtime) || forbidden(&scope) {
-        return Err(denied());
-    }
-    if runtime.is_allowed(&canonical) || scope.is_allowed(&canonical) {
-        return open_source_file(&canonical, true);
-    }
-    #[cfg(any(target_os = "android", target_os = "ios"))]
-    if selection_staging_root(webview).and_then(|root| staged_selection_path(&root, &canonical)).is_some() {
-        return open_source_file(&canonical, true);
-    }
-    #[cfg(target_os = "android")]
-    if crate::app_paths::manifest(webview).ok()
-        .and_then(|paths| staged_selection_path(&paths.cache.join("opened_files"), &canonical))
-        .is_some()
-    {
-        return open_source_file(&canonical, true);
-    }
-    Err(denied())
 }
 
 fn validate_desktop_destination(path: &Path) -> Result<(), NativeJobError> {
@@ -902,36 +757,6 @@ fn claim_spool_source_with_display_name(
         path,
         opened,
     })
-}
-
-fn return_claimed_content_source(
-    job_root: &Path,
-    token: &str,
-    owned_directory: &Path,
-    display_name: &str,
-) -> Result<(), NativeJobError> {
-    let _ownership = ANDROID_SPOOL_OWNERSHIP_GATE
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    parse_android_spool_token(token)?;
-    let source_error = |error: io::Error| {
-        invalid_source_error(format!("Android spool cannot be returned for import: {error}"))
-    };
-    let sources_root = job_root.join("sources").canonicalize().map_err(source_error)?;
-    let pending = sources_root.join(token);
-    match fs::symlink_metadata(&pending) {
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-        Err(error) => return Err(source_error(error)),
-        Ok(_) => return Err(invalid_source_error("Android spool token is already available")),
-    }
-    let canonical_owned = owned_directory.canonicalize().map_err(source_error)?;
-    let claimed = canonical_owned.join("android-source");
-    let claimed_type = fs::symlink_metadata(&claimed).map_err(source_error)?;
-    if !claimed_type.is_dir() || claimed_type.file_type().is_symlink() {
-        return Err(invalid_source_error("claimed Android spool directory is invalid"));
-    }
-    validate_spool_source(&claimed, token, Some(display_name))?;
-    fs::rename(claimed, pending).map_err(source_error)
 }
 
 fn validate_spool_source(
@@ -1224,11 +1049,7 @@ fn is_owned_handoff_name(path: &Path) -> bool {
         || handoff_name(path, "risu-character-card-", ".json")
         || handoff_name(path, "risu-character-card-", ".png")
         || handoff_name(path, "risu-module-", ".risum")
-        || handoff_name(path, "preset-", ".json")
-        || handoff_name(path, "preset-", ".risup")
         || handoff_name(path, dataset_export::PREFIX, dataset_export::SUFFIX)
-        || handoff_name(path, dataset_export::ALL_CHATS_PREFIX, dataset_export::SUFFIX)
-        || handoff_name(path, dataset_export::ALL_CHATS_PREFIX, dataset_export::CHAT_TEXT_SUFFIX)
         || handoff_name(path, download_handoff::PREFIX, download_handoff::SUFFIX)
 }
 
@@ -1333,15 +1154,6 @@ fn cleanup_risu_module_handoff_path(root: &Path, path: &Path) -> Result<bool, Na
 
 fn cleanup_dataset_handoff_path(root: &Path, path: &Path) -> Result<bool, NativeJobError> {
     cleanup_handoff_path(root, path, dataset_export::PREFIX, dataset_export::SUFFIX, "dataset")
-}
-
-fn cleanup_all_chats_handoff_path(root: &Path, path: &Path) -> Result<bool, NativeJobError> {
-    let (suffix, label) = if handoff_name(path, dataset_export::ALL_CHATS_PREFIX, dataset_export::CHAT_TEXT_SUFFIX) {
-        (dataset_export::CHAT_TEXT_SUFFIX, "chat")
-    } else {
-        (dataset_export::SUFFIX, "all chats")
-    };
-    cleanup_handoff_path(root, path, dataset_export::ALL_CHATS_PREFIX, suffix, label)
 }
 
 fn cleanup_spool_directories_at(
@@ -1719,7 +1531,6 @@ impl NativeFileJobState {
         &self,
         request: NativeFileJobStartRequest,
         app: AppHandle,
-        webview: &tauri::Webview,
     ) -> Result<NativeFileJobStarted, NativeJobError> {
         let _cleanup_operation = self.admit_cleanup_operation()?;
         if let Some(error) = self.capability_error.lock().map_err(|_| NativeJobError::new("store-error", "Native capability state is unavailable"))?.as_ref() {
@@ -1933,7 +1744,18 @@ impl NativeFileJobState {
                 card,
                 module,
             } => {
-                let metadata = character_charx_export::supplied_metadata(card, module)?;
+                let card = card.ok_or_else(|| {
+                    NativeJobError::new(
+                        "invalid-input",
+                        "character CharX export requires card metadata",
+                    )
+                })?;
+                let module = module.ok_or_else(|| {
+                    NativeJobError::new(
+                        "invalid-input",
+                        "character CharX export requires module metadata",
+                    )
+                })?;
                 if portrait_rendition.is_some() && container != CharacterCharxContainer::AppendedCharxJpeg {
                     return Err(error::invalid_input("plain CharX does not use a portrait rendition"));
                 }
@@ -1948,8 +1770,13 @@ impl NativeFileJobState {
                         "character export requires a bounded character ID",
                     ));
                 }
-                if let Some(metadata) = &metadata {
-                    limit_supplied_character_metadata(metadata)?;
+                let metadata_bytes = serde_json::to_vec(&(&card, &module))
+                    .map_err(|error| NativeJobError::new("invalid-input", error.to_string()))?;
+                if metadata_bytes.len() > content::JSON_CARD_MAX_METADATA_BYTES {
+                    return Err(NativeJobError::too_large(
+                        "card",
+                        "character export metadata exceeds the 128 MiB limit",
+                    ));
                 }
                 let prepared =
                     crate::persistent_store::commands::with_store_mut(app.state(), |store| {
@@ -1960,7 +1787,8 @@ impl NativeFileJobState {
                     portrait_rendition,
                     destination,
                     character_id,
-                    metadata,
+                    card,
+                    module,
                     container,
                     prepared,
                 }
@@ -1973,7 +1801,7 @@ impl NativeFileJobState {
                 format,
                 metadata,
             } => {
-                if portrait_rendition.is_some() && format == CharacterCardExportFormat::JsonCard {
+                if portrait_rendition.is_some() && format != CharacterCardExportFormat::PngCard {
                     return Err(error::invalid_input("JSON cards do not use a portrait rendition"));
                 }
                 let portrait_rendition = portrait_rendition.map(|value| value.read(&self.root)).transpose()?;
@@ -1987,8 +1815,13 @@ impl NativeFileJobState {
                         "character export requires a bounded character ID",
                     ));
                 }
-                if let Some(metadata) = &metadata {
-                    limit_supplied_character_metadata(metadata)?;
+                let metadata_bytes = serde_json::to_vec(&metadata)
+                    .map_err(|error| NativeJobError::new("invalid-input", error.to_string()))?;
+                if metadata_bytes.len() > content::JSON_CARD_MAX_METADATA_BYTES {
+                    return Err(NativeJobError::too_large(
+                        "card",
+                        "character export metadata exceeds the 128 MiB limit",
+                    ));
                 }
                 let prepared =
                     crate::persistent_store::commands::with_store_mut(app.state(), |store| {
@@ -2003,28 +1836,6 @@ impl NativeFileJobState {
                     metadata,
                     prepared,
                 }
-            }
-            NativeFileJobStartRequest::PreparePresetImport { source, display_name } => {
-                if !is_bounded_content_display_name(&display_name) {
-                    return Err(NativeJobError::new("invalid-input", "preset display name is invalid"));
-                }
-                let opened_source = match &source {
-                    JobSource::DesktopPath { .. } => Some(open_job_source(&self.root, &source)?),
-                    JobSource::AndroidSpool { token } => { parse_android_spool_token(token)?; None },
-                    _ => return Err(invalid_source_error("Portable custody is not a preset source")),
-                };
-                NativeFileJobTask::PreparePresetImport { opened_source, source, display_name }
-            }
-            NativeFileJobStartRequest::ExportPreset { destination, expected_revision, preset_index, preset_id, format, compatibility_source_path } => {
-                if preset_id.is_empty() || preset_id.len() > 512 {
-                    return Err(NativeJobError::new("invalid-input", "preset export requires a bounded preset ID"));
-                }
-                let destination = destination.map(PathBuf::from);
-                if let Some(path) = destination.as_deref() { validate_desktop_destination(path)?; }
-                let prepared = crate::persistent_store::commands::with_store_mut(app.state(), |store| {
-                    store.prepare_risu_save_export(expected_revision)
-                }).map_err(native_store_error)?;
-                NativeFileJobTask::ExportPreset { destination, preset_index, preset_id, format, prepared, compatibility_source_path: compatibility_source_path.map(PathBuf::from) }
             }
             NativeFileJobStartRequest::ExportRisuModule {
                 destination,
@@ -2046,38 +1857,6 @@ impl NativeFileJobState {
                     prepared,
                 }
             }
-            NativeFileJobStartRequest::ExportModuleCharx {
-                destination,
-                expected_revision,
-                module_index,
-                card,
-                module,
-            } => {
-                let metadata = character_charx_export::supplied_metadata(card, module)?;
-                if let Some(metadata) = &metadata {
-                    limit_supplied_character_metadata(metadata)?;
-                }
-                let destination = destination.map(PathBuf::from);
-                if let Some(destination) = destination.as_deref() {
-                    validate_desktop_destination(destination)?;
-                }
-                let prepared =
-                    crate::persistent_store::commands::with_store_mut(app.state(), |store| {
-                        store.prepare_risu_save_export(expected_revision)
-                    })
-                    .map_err(native_store_error)?;
-                NativeFileJobTask::ExportModuleCharx {
-                    destination,
-                    module_index,
-                    metadata,
-                    prepared,
-                }
-            }
-            NativeFileJobStartRequest::ExportEditorJson { destination, format, source_path } => {
-                let destination = destination.map(PathBuf::from);
-                if let Some(path) = destination.as_deref() { validate_desktop_destination(path)?; }
-                NativeFileJobTask::ExportEditorJson { destination, format, source_path: PathBuf::from(source_path) }
-            }
             NativeFileJobStartRequest::ExportDataset {
                 destination,
                 expected_revision,
@@ -2095,25 +1874,6 @@ impl NativeFileJobState {
                     destination,
                     prepared,
                 }
-            }
-            request @ (NativeFileJobStartRequest::ExportAllChats { .. }
-                | NativeFileJobStartRequest::ExportChat { .. }
-                | NativeFileJobStartRequest::ExportChatTxt { .. }) => {
-                use dataset_export::ChatExport;
-                let (destination, expected_revision, character_id, kind) = match request {
-                    NativeFileJobStartRequest::ExportAllChats { destination, expected_revision, character_id } =>
-                        (destination, expected_revision, character_id, ChatExport::AllJson),
-                    NativeFileJobStartRequest::ExportChat { destination, expected_revision, character_id, conversation_id } =>
-                        (destination, expected_revision, character_id, ChatExport::Json { conversation_id }),
-                    NativeFileJobStartRequest::ExportChatTxt { destination, expected_revision, character_id, conversation_id, user_name } =>
-                        (destination, expected_revision, character_id, ChatExport::Text { conversation_id, user_name }),
-                    _ => unreachable!(),
-                };
-                let destination = destination.map(PathBuf::from);
-                if let Some(destination) = destination.as_deref() { validate_desktop_destination(destination)?; }
-                crate::persistent_store::commands::with_store_mut(app.state(), |store| {
-                    NativeFileJobTask::chats(store, destination, expected_revision, character_id, kind)
-                }).map_err(native_store_error)?
             }
             request @ (NativeFileJobStartRequest::ExportGalleryFile { .. }
                 | NativeFileJobStartRequest::ExportGalleryZip { .. }) => {
@@ -2136,43 +1896,7 @@ impl NativeFileJobState {
                 NativeFileJobTask::ExportGallery { destination, prepared, selection, archive }
             }
             request @ NativeFileJobStartRequest::PrepareContentImport { .. } => {
-                return self.start_content(request, |path| open_intake_path(webview, path));
-            }
-            NativeFileJobStartRequest::ImportAllChats {
-                job_id, source, jsonl, expected_revision, expected_generation, character_id,
-            } => {
-                if !Uuid::parse_str(&job_id).is_ok_and(|id| id.to_string() == job_id) {
-                    return Err(NativeJobError::new("invalid-input", "import job ID is invalid"));
-                }
-                let renderer_epoch = app.state::<crate::persistent_store::commands::PersistentStoreState>()
-                    .renderer_dispatch_epoch().map_err(native_store_error)?;
-                let JobSource::DesktopPath { path } = source else {
-                    return Err(invalid_source_error("all chats import requires a selected file path"));
-                };
-                NativeFileJobTask::ImportAllChats {
-                    job_id,
-                    source: open_intake_path(webview, &path)?,
-                    jsonl, expected_revision, expected_generation, character_id, renderer_epoch, app,
-                }
-            }
-            NativeFileJobStartRequest::ImportVitsModel {
-                job_id, source, display_name, expected_revision, expected_generation, character_id,
-            } => {
-                if webview.label() != "main" || display_name.is_empty()
-                    || display_name.len() > 1024 || display_name.contains('\0')
-                    || !Uuid::parse_str(&job_id).is_ok_and(|id| id.to_string() == job_id)
-                {
-                    return Err(NativeJobError::new("invalid-input", "Invalid VITS model import request"));
-                }
-                let JobSource::DesktopPath { path } = source else {
-                    return Err(invalid_source_error("VITS model import requires a selected file path"));
-                };
-                let renderer_epoch = app.state::<crate::persistent_store::commands::PersistentStoreState>()
-                    .renderer_dispatch_epoch().map_err(native_store_error)?;
-                NativeFileJobTask::ImportVitsModel {
-                    job_id, source: open_intake_path(webview, &path)?, display_name,
-                    expected_revision, expected_generation, character_id, renderer_epoch, app,
-                }
+                return self.start_content(request);
             }
             NativeFileJobStartRequest::ImportJpegAsset {
                 source,
@@ -2372,7 +2096,6 @@ impl NativeFileJobState {
     fn start_content(
         &self,
         request: NativeFileJobStartRequest,
-        open_selected: impl FnOnce(&str) -> Result<OpenedJobSource, NativeJobError>,
     ) -> Result<NativeFileJobStarted, NativeJobError> {
         let _cleanup_operation = self.admit_cleanup_operation()?;
         if let Some(error) = self.capability_error.lock().map_err(|_| NativeJobError::new("store-error", "Native capability state is unavailable"))?.as_ref() {
@@ -2381,7 +2104,6 @@ impl NativeFileJobState {
         let NativeFileJobStartRequest::PrepareContentImport {
             source,
             display_name,
-            import_destination,
         } = request
         else {
             return Err(NativeJobError::new(
@@ -2395,14 +2117,6 @@ impl NativeFileJobState {
                 "content import display name is invalid",
             ));
         }
-        let selected_json_source = match (&source, import_destination) {
-            (JobSource::DesktopPath { path },
-                card_mapping::ContentDestination::ModuleJson | card_mapping::ContentDestination::LorebookJson
-                | card_mapping::ContentDestination::RegexJson | card_mapping::ContentDestination::TriggerJson) => {
-                Some(open_selected(path)?)
-            }
-            _ => None,
-        };
         let repository_root = self
             .root
             .parent()
@@ -2434,11 +2148,6 @@ impl NativeFileJobState {
             )
             .map_err(|error| NativeJobError::new("store-error", error))?;
         let job_id = job.id();
-        if let Err(error) = job.set_content_destination(import_destination) {
-            let _ = job.finish_failure("store-error", &error);
-            let _ = self.registry.forget(&job_id);
-            return Err(NativeJobError::new("store-error", error));
-        }
         let owned_directory = match create_owned_directory(&self.root.join("jobs"), &job_id) {
             Ok(path) => path,
             Err(error) => {
@@ -2448,8 +2157,7 @@ impl NativeFileJobState {
             }
         };
         let opened_source = match &source {
-            JobSource::DesktopPath { .. } => selected_json_source
-                .map_or_else(|| open_job_source(&self.root, &source), Ok),
+            JobSource::DesktopPath { .. } => open_job_source(&self.root, &source),
             JobSource::AndroidSpool { token } => {
                 claim_spool_content_source(&self.root, token, &owned_directory, &display_name)
                     .map(|source| source.opened)
@@ -2476,12 +2184,11 @@ impl NativeFileJobState {
         let registry = Arc::clone(&self.registry);
         std::thread::spawn(move || {
             let _admission = admission;
-            let mut outcome = run_worker(
+            let outcome = run_worker(
                 || {
                     content::prepare_content(
                         opened_source,
                         &display_name,
-                        import_destination,
                         &owned_directory,
                         &repository_root,
                         &job,
@@ -2489,15 +2196,6 @@ impl NativeFileJobState {
                 },
                 "native content worker panicked",
             );
-            if !job.is_cancel_requested()
-                && outcome.as_ref().is_err_and(|error| error.code == card_mapping::MODULE_JSON_COMPATIBILITY)
-            {
-                if let JobSource::AndroidSpool { token } = &source {
-                    if let Err(error) = return_claimed_content_source(&root, token, &owned_directory, &display_name) {
-                        outcome = Err(error);
-                    }
-                }
-            }
             let cleanup =
                 cleanup_one_owned_directory(&root.join("jobs"), &owned_directory, &job.id());
             drop(worker_permit);
@@ -2515,7 +2213,7 @@ impl NativeFileJobState {
         &self,
         request: NativeFileJobStartRequest,
     ) -> Result<NativeFileJobStarted, NativeJobError> {
-        self.start_content(request, |path| open_source_file(Path::new(path), true))
+        self.start_content(request)
     }
 
     #[cfg(test)]
@@ -2605,12 +2303,7 @@ impl NativeFileJobState {
             .collect::<Vec<_>>();
         let job = self
             .registry
-            .create_with_id(
-                match &task {
-                    NativeFileJobTask::ImportAllChats { job_id, .. }
-                    | NativeFileJobTask::ImportVitsModel { job_id, .. } => job_id.clone(),
-                    _ => Uuid::new_v4().to_string(),
-                },
+            .create_internal(
                 kind,
                 task.expected_revision(),
                 warning_codes.clone(),
@@ -2664,8 +2357,7 @@ impl NativeFileJobState {
                     source,
                     ..
                 } => (opened_source, source, None),
-                NativeFileJobTask::PreparePresetImport { opened_source, source, display_name }
-                | NativeFileJobTask::ImportJpegAsset {
+                NativeFileJobTask::ImportJpegAsset {
                     opened_source,
                     source,
                     display_name,
@@ -2888,13 +2580,15 @@ impl NativeFileJobState {
                         portrait_rendition,
                         destination,
                         character_id,
-                        metadata,
+                        card,
+                        module,
                         container,
                         prepared,
-                    } => character_charx_export::export_character_charx_with_projection(
+                    } => character_charx_export::export_character_charx_container(
                         prepared,
                         &character_id,
-                        metadata,
+                        card,
+                        module,
                         container,
                         &owned_directory,
                         &root.join("handoffs"),
@@ -2921,12 +2615,7 @@ impl NativeFileJobState {
                                 &job,
                             )
                         }
-                        CharacterCardExportFormat::PngCard | CharacterCardExportFormat::PngCardV2 => {
-                            let metadata = if format == CharacterCardExportFormat::PngCardV2 {
-                                character_png_export::PngCardMetadata::V2(metadata)
-                            } else {
-                                character_png_export::PngCardMetadata::V3(metadata)
-                            };
+                        CharacterCardExportFormat::PngCard => {
                             character_png_export::export_character_png(
                                 prepared,
                                 &character_id,
@@ -2939,12 +2628,6 @@ impl NativeFileJobState {
                             )
                         }
                     },
-                    NativeFileJobTask::PreparePresetImport { opened_source, display_name, .. } => {
-                        preset_import::prepare(opened_source.ok_or_else(|| NativeJobError::new("store-error", "preset source was not prepared"))?, &display_name, &owned_directory, &job)
-                    }
-                    NativeFileJobTask::ExportPreset { destination, preset_index, preset_id, format, prepared, compatibility_source_path } => {
-                        preset_export::export(prepared, preset_index, &preset_id, format, compatibility_source_path.as_deref(), &owned_directory, &root.join("handoffs"), destination.as_deref(), &job)
-                    }
                     NativeFileJobTask::ExportRisuModule {
                         destination,
                         module_index,
@@ -2957,25 +2640,9 @@ impl NativeFileJobState {
                         destination.as_deref(),
                         &job,
                     ),
-                    NativeFileJobTask::ExportModuleCharx {
-                        destination,
-                        module_index,
-                        metadata,
-                        prepared,
-                    } => character_charx_export::export_module_charx(
-                        prepared,
-                        module_index,
-                        metadata,
-                        &owned_directory,
-                        &root.join("handoffs"),
-                        destination.as_deref(),
-                        &job,
-                    ),
                     NativeFileJobTask::ExportGallery { destination, prepared, selection, archive } =>
                         gallery_export::export_gallery(prepared, selection, archive, &owned_directory,
                             &root.join("handoffs"), destination.as_deref(), &job),
-                    NativeFileJobTask::ExportEditorJson { destination, format, source_path } =>
-                        editor_export::export(format, &source_path, &owned_directory, &root, destination.as_deref(), &job),
                     NativeFileJobTask::ExportDataset {
                         destination,
                         prepared,
@@ -2986,18 +2653,6 @@ impl NativeFileJobState {
                         destination.as_deref(),
                         &job,
                     ),
-                    NativeFileJobTask::ExportChats { destination, prepared, character_id, kind } =>
-                        dataset_export::export_chats(prepared, &character_id, &kind,
-                            &owned_directory, &root.join("handoffs"), destination.as_deref(), &job),
-                    NativeFileJobTask::ImportAllChats {
-                        source, jsonl, expected_revision, expected_generation, character_id, renderer_epoch, app, ..
-                    } => all_chats_import::run(source, jsonl.as_ref(), expected_revision, &expected_generation,
-                        &character_id, renderer_epoch, &app, &owned_directory, &job),
-                    NativeFileJobTask::ImportVitsModel {
-                        source, display_name, expected_revision, expected_generation,
-                        character_id, renderer_epoch, app, ..
-                    } => vits_model::run(source, &display_name, expected_revision, &expected_generation,
-                        &character_id, renderer_epoch, &app, &owned_directory, &job, 10_000_000),
                     NativeFileJobTask::ImportJpegAsset {
                         opened_source,
                         display_name,
@@ -3041,12 +2696,10 @@ impl NativeFileJobState {
                 "native file job worker panicked",
             );
             let mut cleanup_errors = Vec::new();
-            let retain_import_source = kind == JobKind::ImportAllChats && outcome.as_ref().is_ok_and(|result|
-                result.warning_codes.iter().any(|code| code == all_chats_import::COMPATIBILITY));
-            if !(retain_import_source || kind == JobKind::PreparePresetImport && outcome.is_ok()) {
-                if let Err(error) = cleanup_one_owned_directory(&root.join("jobs"), &owned_directory, &job.id()) {
-                    cleanup_errors.push(error);
-                }
+            if let Err(error) =
+                cleanup_one_owned_directory(&root.join("jobs"), &owned_directory, &job.id())
+            {
+                cleanup_errors.push(error);
             }
             release_worker_admission(&admission);
             finish_worker_outcome(&job, kind, outcome, cleanup_errors, Some(&root));
@@ -3117,14 +2770,6 @@ impl NativeFileJobState {
         &self,
         job_id: &str,
     ) -> Result<PreparedContent, NativeJobError> {
-        self.prepared_content_for_mapping(job_id).map(|(content, _)| content)
-    }
-
-    /// The prepared content and the destination its import request named.
-    pub(crate) fn prepared_content_for_mapping(
-        &self,
-        job_id: &str,
-    ) -> Result<(PreparedContent, card_mapping::ContentDestination), NativeJobError> {
         let job = self
             .registry
             .lookup(job_id)
@@ -3155,7 +2800,7 @@ impl NativeFileJobState {
                 "native content receipt CAS session does not match its job",
             ));
         }
-        Ok((prepared, status.content_destination))
+        Ok(prepared)
     }
 
     pub(crate) fn list(&self) -> Result<Vec<JobStatus>, NativeJobError> {
@@ -3185,13 +2830,6 @@ impl NativeFileJobState {
         self.registry
             .cancel(job_id)
             .map_err(|error| NativeJobError::new("store-error", error))
-    }
-
-    fn cancel_import_start(&self, job_id: &str) -> Result<CancelOutcome, NativeJobError> {
-        if !Uuid::parse_str(job_id).is_ok_and(|id| id.to_string() == job_id) {
-            return Err(NativeJobError::new("invalid-input", "import job ID is invalid"));
-        }
-        self.registry.cancel_import_start(job_id).map_err(|error| NativeJobError::new("store-error", error))
     }
 
     pub(crate) fn retry_official_publication(
@@ -3268,21 +2906,7 @@ impl NativeFileJobState {
             }
         }
         if let Some(job) = self.registry.lookup(job_id).map_err(|error| NativeJobError::new("store-error", error))? {
-            let status = job.status_summary();
-            if status.kind == JobKind::PreparePresetImport || status.kind.is_renderer_import() {
-                if !status.state.is_terminal() { return Err(NativeJobError::new("invalid-state", "native file import is still running")); }
-                if status.kind == JobKind::ImportAllChats {
-                    job.wait_state.lock().map_err(|_| NativeJobError::new("store-error", "native job mutex poisoned"))?
-                        .all_chats_source.take();
-                }
-                let directory = self.root.join("jobs").join(job_id);
-                match fs::symlink_metadata(&directory) {
-                    Ok(_) => cleanup_one_owned_directory(&self.root.join("jobs"), &directory, job_id)
-                        .map_err(|error| NativeJobError::new("cleanup-failed", error))?,
-                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {},
-                    Err(error) => return Err(NativeJobError::new("cleanup-failed", error.to_string())),
-                }
-            }
+            let status = job.status();
             if status.kind == JobKind::ExportPortableBackup && status.state == JobState::Succeeded
                 && status.result.as_ref().is_some_and(|result| result.handoff_path.is_some()) {
                 portable_export_receipts::forget(&self.root, job_id)
@@ -3414,7 +3038,8 @@ enum NativeFileJobTask {
         portrait_rendition: Option<portrait_rendition::PortraitRendition>,
         destination: Option<PathBuf>,
         character_id: String,
-        metadata: Option<(Value, Value)>,
+        card: Value,
+        module: Value,
         container: CharacterCharxContainer,
         prepared: crate::persistent_store::PreparedRisuSaveExport,
     },
@@ -3423,63 +3048,23 @@ enum NativeFileJobTask {
         destination: Option<PathBuf>,
         character_id: String,
         format: CharacterCardExportFormat,
-        metadata: Option<Value>,
+        metadata: Value,
         prepared: crate::persistent_store::PreparedRisuSaveExport,
     },
-    PreparePresetImport { opened_source: Option<OpenedJobSource>, source: JobSource, display_name: String },
-    ExportPreset { destination: Option<PathBuf>, preset_index: u64, preset_id: String,
-        format: preset_export::PresetFormat, prepared: crate::persistent_store::PreparedRisuSaveExport, compatibility_source_path: Option<PathBuf> },
     ExportRisuModule {
         destination: Option<PathBuf>,
         module_index: u64,
         prepared: crate::persistent_store::PreparedRisuSaveExport,
     },
-    ExportModuleCharx {
-        destination: Option<PathBuf>,
-        module_index: u64,
-        metadata: Option<(Value, Value)>,
-        prepared: crate::persistent_store::PreparedRisuSaveExport,
-    },
-    ExportEditorJson {
-        destination: Option<PathBuf>,
-        format: editor_export::EditorFormat,
-        source_path: PathBuf,
-    },
     ExportDataset {
         destination: Option<PathBuf>,
         prepared: crate::persistent_store::PreparedRisuSaveExport,
-    },
-    ExportChats {
-        destination: Option<PathBuf>,
-        prepared: crate::persistent_store::PreparedRisuSaveExport,
-        character_id: String,
-        kind: dataset_export::ChatExport,
-    },
-    ImportAllChats {
-        job_id: String,
-        source: OpenedJobSource,
-        jsonl: Option<all_chats_import::TavernNames>,
-        expected_revision: i64,
-        expected_generation: String,
-        character_id: String,
-        renderer_epoch: u64,
-        app: AppHandle,
     },
     ExportGallery {
         destination: Option<PathBuf>,
         prepared: crate::persistent_store::PreparedRisuSaveExport,
         selection: gallery_export::GallerySelection,
         archive: bool,
-    },
-    ImportVitsModel {
-        job_id: String,
-        source: OpenedJobSource,
-        display_name: String,
-        expected_revision: i64,
-        expected_generation: String,
-        character_id: String,
-        renderer_epoch: u64,
-        app: AppHandle,
     },
     ImportJpegAsset {
         opened_source: Option<OpenedJobSource>,
@@ -3507,17 +3092,6 @@ enum NativeFileJobTask {
 }
 
 impl NativeFileJobTask {
-    fn chats(
-        store: &mut crate::persistent_store::PersistentStore,
-        destination: Option<PathBuf>,
-        expected_revision: i64,
-        character_id: String,
-        kind: dataset_export::ChatExport,
-    ) -> crate::persistent_store::StoreResult<Self> {
-        let prepared = store.prepare_all_chats_export(expected_revision)?;
-        Ok(Self::ExportChats { destination, prepared, character_id, kind })
-    }
-
     fn kind(&self) -> JobKind {
         match self {
             Self::ExportPortable { .. } => JobKind::ExportPortableBackup,
@@ -3531,16 +3105,9 @@ impl NativeFileJobTask {
             Self::ExportCompatibleLocalBackup { .. } => JobKind::ExportCompatibleLocalBackup,
             Self::ExportCharacterCharx { .. } => JobKind::ExportCharacterCharx,
             Self::ExportCharacterCard { .. } => JobKind::ExportCharacterCard,
-            Self::PreparePresetImport { .. } => JobKind::PreparePresetImport,
-            Self::ExportPreset { .. } => JobKind::ExportPreset,
             Self::ExportRisuModule { .. } => JobKind::ExportRisuModule,
-            Self::ExportModuleCharx { .. } => JobKind::ExportModuleCharx,
-            Self::ExportEditorJson { .. } => JobKind::ExportEditorJson,
             Self::ExportDataset { .. } => JobKind::ExportDataset,
-            Self::ExportChats { .. } => JobKind::ExportAllChats,
-            Self::ImportAllChats { .. } => JobKind::ImportAllChats,
             Self::ExportGallery { archive, .. } => if *archive { JobKind::ExportGalleryZip } else { JobKind::ExportGalleryFile },
-            Self::ImportVitsModel { .. } => JobKind::ImportVitsModel,
             Self::ImportJpegAsset { .. } => JobKind::ImportJpegAsset,
             #[cfg(feature = "native-kei-upload-pilot")]
             Self::KeiBackup { .. } => JobKind::KeiBackupUpload,
@@ -3556,7 +3123,7 @@ impl NativeFileJobTask {
             Self::ExportPortable {
                 expected_revision, ..
             } => *expected_revision,
-            Self::ExportRawRecovery { .. } | Self::PreparePresetImport { .. } | Self::ExportEditorJson { .. } => None,
+            Self::ExportRawRecovery { .. } => None,
             Self::RestorePortable {
                 expected_revision, ..
             } => Some(*expected_revision),
@@ -3578,20 +3145,13 @@ impl NativeFileJobTask {
             | Self::ExportCompatibleLocalBackup {
                 expected_revision, ..
             }
-            | Self::ImportVitsModel { expected_revision, .. }
             | Self::ImportJpegAsset {
-                expected_revision, ..
-            }
-            | Self::ImportAllChats {
                 expected_revision, ..
             } => Some(*expected_revision),
             Self::ExportCharacterCharx { prepared, .. }
             | Self::ExportCharacterCard { prepared, .. }
-            | Self::ExportPreset { prepared, .. }
             | Self::ExportRisuModule { prepared, .. }
-            | Self::ExportModuleCharx { prepared, .. }
             | Self::ExportDataset { prepared, .. }
-            | Self::ExportChats { prepared, .. }
             | Self::ExportGallery { prepared, .. } => Some(prepared.revision),
             #[cfg(feature = "native-kei-upload-pilot")]
             Self::KeiBackup { prepared } => Some(prepared.revision()),
@@ -3608,7 +3168,7 @@ fn native_store_error(error: crate::persistent_store::StoreError) -> NativeJobEr
         crate::persistent_store::StoreError::AssetInventoryBusy => "library-operation-busy",
         crate::persistent_store::StoreError::CommitDecode { .. } | crate::persistent_store::StoreError::Validation { .. } => "invalid-input",
         crate::persistent_store::StoreError::Committed { .. } | crate::persistent_store::StoreError::RawBodyUnavailable | crate::persistent_store::StoreError::CommitBusy | crate::persistent_store::StoreError::SnapshotReleased
-        | crate::persistent_store::StoreError::SnapshotPinned { .. } | crate::persistent_store::StoreError::SchemaMismatch { .. } | crate::persistent_store::StoreError::Store { .. } => "store-error",
+        | crate::persistent_store::StoreError::SchemaMismatch { .. } | crate::persistent_store::StoreError::Store { .. } => "store-error",
     };
     NativeJobError::new(code, error.to_string())
 }
@@ -3818,13 +3378,6 @@ impl restore::ReplacementSink for PersistentReplacementSink {
         })
     }
 
-    fn put_prepared_metadata(&self, staging_id: &str, root: &Value, presets: &[Value]) -> crate::persistent_store::StoreResult<()> {
-        crate::persistent_store::commands::with_store_mut(self.app.state(), |store| {
-            store.replace_put_root(staging_id, root)?;
-            store.replace_put_presets(staging_id, presets)
-        })
-    }
-
     fn put_legacy_root(
         &self,
         staging_id: &str,
@@ -3967,11 +3520,10 @@ impl restore::ReplacementSink for PersistentReplacementSink {
 #[tauri::command(async)]
 pub(crate) fn native_file_job_start(
     app: AppHandle,
-    webview: tauri::Webview,
     state: State<'_, NativeFileJobState>,
     request: NativeFileJobStartRequest,
 ) -> Result<NativeFileJobStarted, NativeJobError> {
-    logged("native_file_job_start", state.start(request, app, &webview))
+    logged("native_file_job_start", state.start(request, app))
 }
 
 #[tauri::command(async)]
@@ -3990,38 +3542,17 @@ pub(crate) fn native_file_job_status(
 }
 
 #[tauri::command(async)]
-pub(crate) async fn native_file_job_prepared_preset(app: AppHandle, job_id: String) -> Result<preset_import::PreparedPreset, NativeJobError> {
-    tauri::async_runtime::spawn_blocking(move || preset_import::receipt(&app.state::<NativeFileJobState>(), &job_id))
-        .await.map_err(|error| NativeJobError::new("store-error", error.to_string()))?
-}
-
-#[tauri::command(async)]
-pub(crate) fn native_file_job_preset_source(state: State<'_, NativeFileJobState>, job_id: String, offset: u64, length: usize) -> Result<Vec<u8>, NativeJobError> {
-    preset_import::source_chunk(&state, &job_id, offset, length)
-}
-
-#[tauri::command(async)]
-pub(crate) fn native_preset_handoff_cleanup(state: State<'_, NativeFileJobState>, path: String) -> Result<bool, NativeJobError> {
-    let path = Path::new(&path);
-    let suffix = if handoff_name(path, "preset-", ".json") { ".json" } else { ".risup" };
-    cleanup_handoff_path(&state.root, path, "preset-", suffix, "preset")
-}
-
-#[tauri::command(async)]
 pub(crate) async fn native_file_job_prepared_content(
     app: AppHandle,
     job_id: String,
-) -> Result<card_mapping::PreparedContentReceipt, NativeJobError> {
+) -> Result<PreparedContent, NativeJobError> {
     logged("native_file_job_prepared_content", async move {
         tauri::async_runtime::spawn_blocking(move || {
-            let (content, destination) = {
-                let _operation = app.state::<crate::persistent_store::PersistentStoreState>()
-                    .admit_renderer_operation().map_err(|error| NativeJobError::new("store-error", error.to_string()))?;
-                crate::asset_repository::commands::with_content_session(&app, &job_id, |_| {
-                    app.state::<NativeFileJobState>().prepared_content_for_mapping(&job_id)
-                })?
-            };
-            Ok(card_mapping::receipt(content, destination))
+            let _operation = app.state::<crate::persistent_store::PersistentStoreState>()
+                .admit_renderer_operation().map_err(|error| NativeJobError::new("store-error", error.to_string()))?;
+            crate::asset_repository::commands::with_content_session(&app, &job_id, |_| {
+                app.state::<NativeFileJobState>().prepared_content_receipt(&job_id)
+            })
         }).await.map_err(|error| NativeJobError::new("store-error", error.to_string()))?
     }.await)
 }
@@ -4221,13 +3752,8 @@ pub(crate) fn native_file_job_finalize(
 pub(crate) fn native_file_job_cancel(
     state: State<'_, NativeFileJobState>,
     job_id: String,
-    prevent_late_start: Option<bool>,
 ) -> Result<CancelOutcome, NativeJobError> {
-    logged("native_file_job_cancel", if prevent_late_start == Some(true) {
-        state.cancel_import_start(&job_id)
-    } else {
-        state.cancel(&job_id)
-    })
+    logged("native_file_job_cancel", state.cancel(&job_id))
 }
 
 #[tauri::command(async)]
@@ -4362,14 +3888,6 @@ pub(crate) fn native_dataset_export_handoff_cleanup(
     logged("native_dataset_export_handoff_cleanup", cleanup_dataset_handoff_path(&state.root, Path::new(&path)))
 }
 
-#[tauri::command(async)]
-pub(crate) fn native_all_chats_export_handoff_cleanup(
-    state: State<'_, NativeFileJobState>,
-    path: String,
-) -> Result<bool, NativeJobError> {
-    logged("native_all_chats_export_handoff_cleanup", cleanup_all_chats_handoff_path(&state.root, Path::new(&path)))
-}
-
 #[derive(Debug, Clone, Copy, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "kebab-case")]
 pub(crate) enum JobKind {
@@ -4386,28 +3904,15 @@ pub(crate) enum JobKind {
     ExportCharacterCharx,
     ExportCharacterCard,
     ExportRisuModule,
-    ExportModuleCharx,
-    ExportPreset,
-    PreparePresetImport,
-    ExportEditorJson,
     ExportDataset,
-    ExportAllChats,
-    ImportAllChats,
     ExportGalleryFile,
     ExportGalleryZip,
     PrepareContentImport,
     ImportJpegAsset,
-    ImportVitsModel,
     KeiBackupUpload,
     OfficialPublicationUpload,
     RestoreOfficialAccountAssets,
     PublishOfficialAccountAssets,
-}
-
-impl JobKind {
-    fn is_renderer_import(self) -> bool {
-        matches!(self, Self::ImportAllChats | Self::ImportVitsModel)
-    }
 }
 
 #[allow(dead_code)]
@@ -4482,8 +3987,8 @@ pub(crate) enum JobStage {
 fn export_progress_stage(kind: JobKind, phase: JobPhase) -> Option<JobStage> {
     if !matches!(kind, JobKind::ExportPortableBackup | JobKind::ExportBlockRisuSave
         | JobKind::ExportCompatibleLocalBackup | JobKind::ExportCharacterCharx
-        | JobKind::ExportCharacterCard | JobKind::ExportRisuModule | JobKind::ExportModuleCharx | JobKind::ExportPreset
-        | JobKind::ExportEditorJson | JobKind::OfficialPublicationUpload) { return None; }
+        | JobKind::ExportCharacterCard | JobKind::ExportRisuModule
+        | JobKind::OfficialPublicationUpload) { return None; }
     match phase {
         JobPhase::WritingExport => Some(if kind == JobKind::ExportPortableBackup { JobStage::PreparingExport } else { JobStage::WritingExport }),
         JobPhase::PublishingDestination | JobPhase::UploadingDatabase => Some(JobStage::PublishingDestination),
@@ -4728,8 +4233,6 @@ pub(crate) struct JobStatus {
     pub(crate) error: Option<JobFailure>,
     #[serde(skip_serializing)]
     pub(crate) prepared_content: Option<PreparedContent>,
-    #[serde(skip_serializing)]
-    pub(crate) content_destination: card_mapping::ContentDestination,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) publication_attempt: Option<OfficialPublicationAttemptResult>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -4779,7 +4282,6 @@ impl JobStatus {
             result: self.result.clone(),
             error: self.error.clone(),
             prepared_content: None,
-            content_destination: self.content_destination,
             publication_attempt: self.publication_attempt.clone(),
             compatibility_report: self.compatibility_report.clone(),
             preservation_report: self.preservation_report.clone(),
@@ -4912,7 +4414,6 @@ pub(crate) struct JobRegistry {
     #[cfg(test)]
     content_preparation_gate: Mutex<Option<Arc<ContentPreparationGate>>>,
     jobs: Mutex<HashMap<String, Arc<JobControl>>>,
-    cancelled_import_starts: Mutex<HashMap<String, Instant>>,
     hidden_restore_receipts: Mutex<HashSet<String>>,
     max_terminal_jobs: usize,
     max_terminal_age: Duration,
@@ -4920,7 +4421,6 @@ pub(crate) struct JobRegistry {
 
 #[derive(Default)]
 struct JobWaitState {
-    all_chats_source: Option<File>,
     portable_adoption_confirmed: bool,
     portable_body_retry_requested:bool,
     portable_body_retired:bool,
@@ -4951,7 +4451,6 @@ impl JobRegistry {
             #[cfg(test)]
             content_preparation_gate: Mutex::new(None),
             jobs: Mutex::new(HashMap::new()),
-            cancelled_import_starts: Mutex::new(HashMap::new()),
             hidden_restore_receipts: Mutex::default(),
             max_terminal_jobs,
             max_terminal_age,
@@ -4992,20 +4491,9 @@ impl JobRegistry {
         warning_codes: Vec<String>,
         requires_restore_finalization: bool,
     ) -> Result<Arc<JobControl>, String> {
-        self.create_with_id(Uuid::new_v4().to_string(), kind, expected_revision,
-            warning_codes, requires_restore_finalization)
-    }
-
-    fn create_with_id(
-        &self,
-        id: String,
-        kind: JobKind,
-        expected_revision: Option<i64>,
-        warning_codes: Vec<String>,
-        requires_restore_finalization: bool,
-    ) -> Result<Arc<JobControl>, String> {
         self.prune()?;
         validate_warning_codes(&warning_codes)?;
+        let id = Uuid::new_v4().to_string();
         let job = Arc::new(JobControl {
             #[cfg(test)]
             content_preparation_gate: self.content_preparation_gate.lock().unwrap().clone(),
@@ -5034,7 +4522,6 @@ impl JobRegistry {
                 result: None,
                 error: None,
                 prepared_content: None,
-                content_destination: card_mapping::ContentDestination::Character,
                 publication_attempt: None,
                 compatibility_report: None,
                 preservation_report: None,
@@ -5049,21 +4536,10 @@ impl JobRegistry {
                 official_asset_publication_shared: None,
             }),
         });
-        let cancelled_starts = if kind.is_renderer_import() {
-            let cancelled = self.cancelled_import_starts.lock()
-                .map_err(|_| "native job cancellation registry mutex poisoned".to_owned())?;
-            if cancelled.contains_key(&id) {
-                return Err("import was cancelled before it could start".to_owned());
-            }
-            Some(cancelled)
-        } else { None };
-        let mut jobs = self.jobs.lock()
-            .map_err(|error| format!("native job registry mutex poisoned: {error}"))?;
-        match jobs.entry(id) {
-            std::collections::hash_map::Entry::Vacant(entry) => { entry.insert(Arc::clone(&job)); }
-            std::collections::hash_map::Entry::Occupied(_) => return Err("native job ID is already in use".to_owned()),
-        }
-        drop(cancelled_starts);
+        self.jobs
+            .lock()
+            .map_err(|error| format!("native job registry mutex poisoned: {error}"))?
+            .insert(id, Arc::clone(&job));
         Ok(job)
     }
 
@@ -5095,21 +4571,6 @@ impl JobRegistry {
             return Ok(CancelOutcome::Missing);
         };
         job.request_cancel()
-    }
-
-    fn cancel_import_start(&self, id: &str) -> Result<CancelOutcome, String> {
-        let mut cancelled = self.cancelled_import_starts.lock()
-            .map_err(|_| "native job cancellation registry mutex poisoned".to_owned())?;
-        if let Some(job) = self.lookup(id)? {
-            if !job.status_summary().kind.is_renderer_import() {
-                return Err("native job is not a renderer import".to_owned());
-            }
-            return job.request_cancel();
-        }
-        let now = Instant::now();
-        cancelled.retain(|_, at| now.saturating_duration_since(*at) < self.max_terminal_age);
-        cancelled.insert(id.to_owned(), now);
-        Ok(CancelOutcome::Missing)
     }
 
     pub(crate) fn finalize(
@@ -5473,11 +4934,6 @@ impl JobControl {
         Ok(())
     }
 
-    pub(crate) fn set_content_destination(&self, destination: card_mapping::ContentDestination) -> Result<(), String> {
-        self.status.lock().map_err(|_| "native job mutex poisoned".to_owned())?.content_destination = destination;
-        Ok(())
-    }
-
     pub(crate) fn set_replaces_library(&self, replaces_library: bool) -> Result<(), String> {
         let mut status = self.status.lock().map_err(|_| "native job mutex poisoned".to_owned())?;
         if status.state.is_terminal() {
@@ -5627,10 +5083,8 @@ impl JobControl {
             && status.prepared_content.is_some())
             || (status.kind == JobKind::ExportCharacterCharx && status.state.is_terminal())
             || (status.kind == JobKind::ExportCharacterCard && status.state.is_terminal())
-            || (matches!(status.kind, JobKind::ExportPreset | JobKind::PreparePresetImport) && status.state.is_terminal())
-            || (status.kind.is_renderer_import() && status.state.is_terminal())
-            || (matches!(status.kind, JobKind::ExportRisuModule | JobKind::ExportModuleCharx) && status.state.is_terminal())
-            || (matches!(status.kind, JobKind::ExportEditorJson | JobKind::ExportDataset | JobKind::ExportAllChats | JobKind::ExportGalleryFile | JobKind::ExportGalleryZip) && status.state.is_terminal())
+            || (status.kind == JobKind::ExportRisuModule && status.state.is_terminal())
+            || (matches!(status.kind, JobKind::ExportDataset | JobKind::ExportGalleryFile | JobKind::ExportGalleryZip) && status.state.is_terminal())
             || (status.kind == JobKind::ExportPortableBackup && status.state.is_terminal())
             || (status.kind == JobKind::SnapshotBodies && status.state.is_terminal())
             || (status.kind == JobKind::ExportCompatibleLocalBackup && status.state.is_terminal())
@@ -5704,8 +5158,6 @@ impl JobControl {
                 | JobKind::RestoreOfficialAccountSnapshot
                 | JobKind::RestoreLegacyLocalBackup
                 | JobKind::RestoreNativeSnapshot
-                | JobKind::ImportAllChats
-                | JobKind::ImportVitsModel
         ) {
             return Ok(FinalizeOutcome::TooEarly);
         }
@@ -5715,19 +5167,19 @@ impl JobControl {
         ) {
             return Ok(FinalizeOutcome::AlreadyRequested);
         }
+        if status.state != JobState::WaitingForInput || status.phase != JobPhase::AwaitingActivation
+        {
+            return Ok(FinalizeOutcome::TooEarly);
+        }
+        if self.cancel_requested.load(Ordering::Acquire) {
+            return Ok(FinalizeOutcome::TooEarly);
+        }
         let mut wait = self
             .wait_state
             .lock()
             .map_err(|error| format!("native restore finalization mutex poisoned: {error}"))?;
         if wait.restore_finalized {
             return Ok(FinalizeOutcome::AlreadyRequested);
-        }
-        if status.state != JobState::WaitingForInput || status.phase != JobPhase::AwaitingActivation
-            || self.cancel_requested.load(Ordering::Acquire) {
-            return Ok(FinalizeOutcome::TooEarly);
-        }
-        if status.kind.is_renderer_import() && expected_revision.is_none() {
-            return Ok(FinalizeOutcome::TooEarly);
         }
         if let Some(slot) = &wait.activation_permit {
             let slot = slot.upgrade().ok_or_else(|| "native activation worker exited".to_owned())?;
@@ -5740,13 +5192,11 @@ impl JobControl {
         }
         wait.restore_finalized = true;
         status.state = JobState::Running;
-        if !status.kind.is_renderer_import() {
-            status.phase = JobPhase::ActivatingDatabase;
-            status.detail = Some(activation_detail(
-                status.detail.as_ref(),
-                JobStage::Activating,
-            ));
-        }
+        status.phase = JobPhase::ActivatingDatabase;
+        status.detail = Some(activation_detail(
+            status.detail.as_ref(),
+            JobStage::Activating,
+        ));
         drop(wait);
         drop(status);
         self.wait_changed.notify_all();
@@ -5963,10 +5413,10 @@ impl JobControl {
             JobKind::ExportCompatibleLocalBackup => JobPhase::WritingExport,
             JobKind::ExportCharacterCharx => JobPhase::WritingExport,
             JobKind::ExportCharacterCard => JobPhase::WritingExport,
-            JobKind::ExportRisuModule | JobKind::ExportModuleCharx | JobKind::ExportPreset => JobPhase::WritingExport,
-            JobKind::ExportEditorJson | JobKind::ExportDataset | JobKind::ExportAllChats | JobKind::ExportGalleryFile | JobKind::ExportGalleryZip => JobPhase::WritingExport,
-            JobKind::PrepareContentImport | JobKind::PreparePresetImport => JobPhase::ReadingSource,
-            JobKind::ImportJpegAsset | JobKind::ImportAllChats | JobKind::ImportVitsModel => JobPhase::ReadingSource,
+            JobKind::ExportRisuModule => JobPhase::WritingExport,
+            JobKind::ExportDataset | JobKind::ExportGalleryFile | JobKind::ExportGalleryZip => JobPhase::WritingExport,
+            JobKind::PrepareContentImport => JobPhase::ReadingSource,
+            JobKind::ImportJpegAsset => JobPhase::ReadingSource,
             JobKind::KeiBackupUpload => JobPhase::WritingExport,
             JobKind::OfficialPublicationUpload => JobPhase::WritingExport,
             JobKind::RestoreOfficialAccountAssets => JobPhase::ReadingSource,
@@ -6049,12 +5499,11 @@ impl JobControl {
         if status.state != JobState::Running {
             return Err("native job phase requires a running job".to_owned());
         }
-        let direct_import_activation = phase == JobPhase::ActivatingDatabase
-            && matches!((status.kind, status.phase),
-                (JobKind::ImportJpegAsset, JobPhase::ReadingSource)
-                | (JobKind::ImportAllChats, JobPhase::StagingDatabase));
+        let direct_jpeg_activation = status.kind == JobKind::ImportJpegAsset
+            && status.phase == JobPhase::ReadingSource
+            && phase == JobPhase::ActivatingDatabase;
         if phase == JobPhase::Complete
-            || (!direct_import_activation && phase.rank() != status.phase.rank() + 1)
+            || (!direct_jpeg_activation && phase.rank() != status.phase.rank() + 1)
         {
             return Err("native job phase transition is invalid".to_owned());
         }
@@ -7024,313 +6473,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn all_chats_job_publishes_only_the_pinned_character_and_preserves_v2_format() {
-        use crate::persistent_store::{PersistentStore, RootMutation, StoreError, WorkingSetCommit};
-        use dataset_export::ChatExport;
-        use sha2::{Digest, Sha256};
-
-        let fixture: Value = serde_json::from_str(include_str!("../../../src/ts/storage/tests/fixtures/allChatsExportGolden.json")).unwrap();
-        let directory = TempDir::new().unwrap();
-        let root = directory.path().join("native-file-jobs");
-        let state = NativeFileJobState::initialize(root.clone());
-        let mut store = PersistentStore::open(directory.path()).unwrap();
-        let stage = store.replace_begin().unwrap().staging_id;
-        let mut database = fixture["database"].clone();
-        let mut characters = database.as_object_mut().unwrap().shift_remove("characters").unwrap().as_array().unwrap().clone();
-        characters.push(json!({"type":"character","chaId":"isolated-other","name":"Other","chatPage":0,"chats":[
-            {"id":"other-chat","name":"Other chat","message":[{"role":"user","data":"Outside selected target"}]}
-        ]}));
-        store.replace_put_root(&stage, &database).unwrap();
-        store.replace_add_characters(&stage, &characters).unwrap();
-        let revision = store.replace_commit(&stage, Some(0)).unwrap().revision;
-        let destination_file = directory.path().join("selected-all-chats.json");
-        fs::write(&destination_file, b"previous export").unwrap();
-        let request: NativeFileJobStartRequest = serde_json::from_value(json!({
-            "kind":"export-all-chats", "characterId":characters[0]["chaId"],
-            "expectedRevision":revision, "destination":destination_file,
-        })).unwrap();
-        let NativeFileJobStartRequest::ExportAllChats {destination, expected_revision, character_id} = request else { panic!() };
-        let destination = destination.map(PathBuf::from);
-        validate_desktop_destination(destination.as_deref().unwrap()).unwrap();
-        let pinned = NativeFileJobTask::chats(&mut store, destination, expected_revision, character_id.clone(), ChatExport::AllJson).unwrap();
-        let newer = store.commit(&WorkingSetCommit {
-            expected_revision: revision,
-            root_mutations: Some(vec![RootMutation::Set { key: "authorNotePresets".to_owned(),
-                value: json!([{"id":"notes","name":"Live revision","text":"Edited after capture"}]) }]),
-            ..Default::default()
-        }).unwrap().revision;
-        assert!(matches!(NativeFileJobTask::chats(&mut store, None, revision, character_id, ChatExport::AllJson),
-            Err(StoreError::RevisionConflict {expected, actual}) if expected == revision && actual == newer));
-
-        let started = state.spawn(pinned, true).unwrap();
-        let status = wait_for_content_job(&state, &started.job_id);
-        assert_eq!(status.state, JobState::Succeeded, "{status:?}");
-        assert_eq!(serde_json::to_value(status.kind).unwrap(), json!("export-all-chats"));
-        let receipt = status.result.unwrap();
-        let bytes = fs::read(&destination_file).unwrap();
-        assert_eq!(receipt.revision, revision);
-        assert_eq!(receipt.character_count, 1);
-        assert_eq!(receipt.source_bytes, bytes.len() as u64);
-        assert_eq!(receipt.source_sha256, hex::encode(Sha256::digest(&bytes)));
-        assert!(receipt.handoff_path.is_none());
-        assert_eq!(serde_json::from_slice::<Value>(&bytes).unwrap(), fixture["exported"]);
-        if let Some(path) = std::env::var_os("RISUNEST_ALL_CHATS_NATIVE_OUTPUT") {
-            fs::File::create_new(path).unwrap().write_all(&bytes).unwrap();
-        }
-        state.forget(&started.job_id).unwrap();
-
-        let task = NativeFileJobTask::chats(&mut store, None, newer, "isolated-other".to_owned(), ChatExport::AllJson).unwrap();
-        let started = state.spawn(task, true).unwrap();
-        let status = wait_for_content_job(&state, &started.job_id);
-        assert_eq!(status.state, JobState::Succeeded, "{status:?}");
-        let handoff = PathBuf::from(status.result.unwrap().handoff_path.unwrap());
-        assert!(handoff_name(&handoff, dataset_export::ALL_CHATS_PREFIX, dataset_export::SUFFIX));
-        let other: Value = serde_json::from_slice(&fs::read(&handoff).unwrap()).unwrap();
-        assert!(other.get("folders").is_none());
-        assert_eq!(other["data"][0]["note"], "");
-        assert_eq!(other["data"][0]["message"][0]["data"], "Outside selected target");
-        assert!(cleanup_all_chats_handoff_path(&root, &handoff).unwrap());
-        assert!(!handoff.exists());
-        state.forget(&started.job_id).unwrap();
-    }
-
-    #[test]
-    fn single_chat_json_exports_the_clicked_conversation_without_switching_selection() {
-        use crate::persistent_store::PersistentStore;
-
-        let mut fixture: Value = serde_json::from_str(include_str!(
-            "../../../src/ts/storage/tests/fixtures/allChatsExportGolden.json"
-        )).unwrap();
-        let mut characters = fixture["database"].as_object_mut().unwrap()
-            .shift_remove("characters").unwrap().as_array().unwrap().clone();
-        let character = &mut characters[0];
-        character["chatPage"] = json!(1);
-        let added_messages = (0..160).map(|index| json!({
-            "role": "user",
-            "data": format!("synthetic message {index}"),
-            "chatId": format!("single-export-message-{index}"),
-            "extraMessage": { "index": index },
-        })).collect::<Vec<_>>();
-        character["chats"][0]["message"].as_array_mut().unwrap().extend(added_messages.clone());
-        let mut expected_chat = fixture["exported"]["data"][0].clone();
-        expected_chat["message"].as_array_mut().unwrap().extend(added_messages);
-        let expected_folders = fixture["exported"]["folders"].as_array().unwrap().iter()
-            .filter(|folder| folder["id"] == expected_chat["folderId"])
-            .collect::<Vec<_>>();
-
-        let directory = TempDir::new().unwrap();
-        let state = NativeFileJobState::initialize(directory.path().join("native-file-jobs"));
-        let mut store = PersistentStore::open(directory.path()).unwrap();
-        let stage = store.replace_begin().unwrap().staging_id;
-        store.replace_put_root(&stage, &fixture["database"]).unwrap();
-        store.replace_add_characters(&stage, &characters).unwrap();
-        let revision = store.replace_commit(&stage, Some(0)).unwrap().revision;
-        let destination_file = directory.path().join("clicked-chat.json");
-        let missing_id = serde_json::from_value::<NativeFileJobStartRequest>(json!({
-            "kind": "export-chat", "characterId": characters[0]["chaId"], "expectedRevision": revision,
-        })).unwrap_err();
-        assert!(missing_id.to_string().contains("missing field `conversationId`"));
-        let mut export = |clicked_id: &str| {
-            let request: NativeFileJobStartRequest = serde_json::from_value(json!({
-                "kind": "export-chat",
-                "characterId": characters[0]["chaId"],
-                "conversationId": clicked_id,
-                "expectedRevision": revision,
-                "destination": destination_file,
-            })).unwrap();
-            let NativeFileJobStartRequest::ExportChat {
-                destination, expected_revision, character_id, conversation_id,
-            } = request else { panic!() };
-            let destination = destination.map(PathBuf::from);
-            validate_desktop_destination(destination.as_deref().unwrap()).unwrap();
-            let task = NativeFileJobTask::chats(
-                &mut store, destination, expected_revision, character_id, dataset_export::ChatExport::Json { conversation_id },
-            ).unwrap();
-            let started = state.spawn(task, true).unwrap();
-            let status = wait_for_content_job(&state, &started.job_id);
-            state.forget(&started.job_id).unwrap();
-            status
-        };
-
-        let status = export("chat-z");
-        assert_eq!(status.state, JobState::Succeeded, "{status:?}");
-        let bytes = fs::read(&destination_file).unwrap();
-        let result = status.result.unwrap();
-        assert_eq!(result.revision, revision);
-        assert_eq!(result.source_bytes, bytes.len() as u64);
-        assert_eq!(serde_json::from_slice::<Value>(&bytes).unwrap(), json!({
-            "type": "risuChat", "ver": 2, "data": expected_chat, "folders": expected_folders,
-        }));
-        if let Some(path) = std::env::var_os("RISUNEST_SINGLE_CHAT_NATIVE_OUTPUT") {
-            fs::File::create_new(path).unwrap().write_all(&bytes).unwrap();
-        }
-
-        let missing = export("absent-chat");
-        assert_eq!(missing.state, JobState::Failed, "{missing:?}");
-        assert_eq!(missing.error.unwrap().code, "invalid-input");
-        assert_eq!(fs::read(&destination_file).unwrap(), bytes);
-        let source = store.materialize(None).unwrap();
-        assert_eq!(source["characters"][0]["chatPage"], 1);
-        assert_eq!(source["characters"][0]["chats"][1]["id"], "chat-a");
-
-        // Import the actual row-export file back into its source character to exercise both ID collisions.
-        let scratch = TempDir::new_in(directory.path()).unwrap();
-        let mut staged = crate::persistent_store::all_chats_import::StagedChats::new(scratch.path()).unwrap();
-        let file = std::io::BufReader::new(fs::File::open(&destination_file).unwrap());
-        assert!(all_chats_import::stage_canonical_single_chat(file, &mut staged).unwrap());
-        let mut digest = [0u8; 32];
-        hex::decode_to_slice(&result.source_sha256, &mut digest).unwrap();
-        let generation = store.library_identity().unwrap();
-        let owner = source["characters"][0]["chaId"].as_str().unwrap();
-        let committed = store.import_all_chats(&staged, owner, revision, &generation, &digest, || Ok(()), || Ok(())).unwrap();
-        assert_eq!(committed.revision, revision + 1);
-        drop(staged);
-        drop(store);
-
-        let reopened = PersistentStore::open(directory.path()).unwrap().materialize(None).unwrap();
-        let before = &source["characters"][0];
-        let after = &reopened["characters"][0];
-        let chats = after["chats"].as_array().unwrap();
-        let folders = after["chatFolders"].as_array().unwrap();
-        assert_eq!(&chats[1..], before["chats"].as_array().unwrap());
-        assert_eq!(&folders[..folders.len() - 1], before["chatFolders"].as_array().unwrap());
-        assert_eq!(after["chatPage"], 2);
-        assert_eq!(chats[2]["id"], "chat-a");
-        let imported = &chats[0];
-        let folder = folders.last().unwrap();
-        assert!(Uuid::parse_str(imported["id"].as_str().unwrap()).is_ok());
-        assert_ne!(imported["id"], expected_chat["id"]);
-        assert!(Uuid::parse_str(folder["id"].as_str().unwrap()).is_ok());
-        assert_ne!(folder["id"], expected_folders[0]["id"]);
-        let mut expected_folder = expected_folders[0].clone();
-        expected_folder["id"] = folder["id"].clone();
-        assert_eq!(folder, &expected_folder);
-        expected_chat["id"] = imported["id"].clone();
-        expected_chat["folderId"] = folder["id"].clone();
-        assert_eq!(imported, &expected_chat);
-        if let Some(path) = std::env::var_os("RISUNEST_SINGLE_CHAT_NATIVE_REOPENED") {
-            serde_json::to_writer(fs::File::create_new(path).unwrap(), &json!({"chat":imported,"folder":folder})).unwrap();
-        }
-    }
-
-    #[test]
-    fn single_chat_txt_exports_pinned_nonselected_and_empty_conversations() {
-        use crate::persistent_store::{PersistentStore, RootMutation, StoreError, WorkingSetCommit};
-        use dataset_export::ChatExport;
-
-        let mut messages = vec![
-            json!({"role": "char", "data": "first reply\nraw <tag>"}),
-            json!({"role": "user", "data": "user reply\r\nline"}),
-            json!({"role": "user", "saying": "txt-speaker", "data": "known speaker"}),
-            json!({"role": "char", "saying": "txt-missing-speaker", "data": "missing speaker"}),
-        ];
-        messages.extend((0..160).map(|index| json!({
-            "role": "user", "data": format!("message {index}"),
-        })));
-        let characters = [
-            json!({"type": "character", "chaId": "txt-character", "name": "主役 🧭",
-                "firstMessage": "first\r\nline", "alternateGreetings": ["unused alternative"], "chatPage": 0, "chats": [
-                    {"id": "txt-selected", "name": "Selected", "message": [{"role": "user", "data": "selected only"}]},
-                    {"id": "txt-clicked", "name": "Clicked", "fmIndex": 0, "message": messages},
-                    {"id": "txt-empty", "name": "Empty", "message": []},
-                ]}),
-            json!({"type": "character", "chaId": "txt-speaker", "name": "別の話者", "chatPage": 0, "chats": []}),
-        ];
-        let directory = TempDir::new().unwrap();
-        let root = directory.path().join("native-file-jobs");
-        let state = NativeFileJobState::initialize(root.clone());
-        let mut store = PersistentStore::open(directory.path()).unwrap();
-        let stage = store.replace_begin().unwrap().staging_id;
-        store.replace_put_root(&stage, &json!({"username": "Profile name"})).unwrap();
-        store.replace_add_characters(&stage, &characters).unwrap();
-        let revision = store.replace_commit(&stage, Some(0)).unwrap().revision;
-        let destination_file = directory.path().join("clicked-chat.txt");
-        let request: NativeFileJobStartRequest = serde_json::from_value(json!({
-            "kind": "export-chat-txt", "characterId": "txt-character", "conversationId": "txt-clicked",
-            "userName": "Persona Ω", "expectedRevision": revision, "destination": destination_file,
-        })).unwrap();
-        let NativeFileJobStartRequest::ExportChatTxt {
-            destination, expected_revision, character_id, conversation_id, user_name,
-        } = request else { panic!() };
-        let destination = destination.map(PathBuf::from);
-        validate_desktop_destination(destination.as_deref().unwrap()).unwrap();
-        let task = NativeFileJobTask::chats(
-            &mut store, destination, expected_revision, character_id.clone(),
-            ChatExport::Text { conversation_id, user_name: user_name.clone() },
-        ).unwrap();
-        let newer = store.commit(&WorkingSetCommit {
-            expected_revision: revision,
-            root_mutations: Some(vec![RootMutation::Set {
-                key: "username".to_owned(), value: json!("Renamed after capture"),
-            }]),
-            ..Default::default()
-        }).unwrap().revision;
-        let text_kind = |id: &str| ChatExport::Text {
-            conversation_id: id.to_owned(), user_name: user_name.clone(),
-        };
-        assert!(matches!(NativeFileJobTask::chats(
-            &mut store, None, revision, character_id.clone(), text_kind("txt-empty"),
-        ), Err(StoreError::RevisionConflict { expected, actual }) if expected == revision && actual == newer));
-
-        let run = |task| {
-            let started = state.spawn(task, true).unwrap();
-            let status = wait_for_content_job(&state, &started.job_id);
-            state.forget(&started.job_id).unwrap();
-            status
-        };
-        let status = run(task);
-        assert_eq!(status.state, JobState::Succeeded, "{status:?}");
-        let bytes = fs::read(&destination_file).unwrap();
-        let result = status.result.unwrap();
-        assert_eq!(result.revision, revision);
-        assert_eq!(result.source_bytes, bytes.len() as u64);
-        let heading = "--主役 🧭\nfirst\r\nline\n\n";
-        let mut expected = format!("{heading}--主役 🧭\nfirst reply\nraw <tag>\n\n--Persona Ω\nuser reply\r\nline\n\n--別の話者\nknown speaker\n\n--Unknown Character\nmissing speaker");
-        for index in 0..160 { expected.push_str(&format!("\n\n--Persona Ω\nmessage {index}")); }
-        assert_eq!(String::from_utf8_lossy(&bytes), expected);
-
-        let empty = run(NativeFileJobTask::chats(
-            &mut store, None, newer, character_id.clone(), text_kind("txt-empty"),
-        ).unwrap());
-        assert_eq!(empty.state, JobState::Succeeded, "{empty:?}");
-        let handoff = PathBuf::from(empty.result.unwrap().handoff_path.unwrap());
-        assert!(handoff_name(&handoff, dataset_export::ALL_CHATS_PREFIX, dataset_export::CHAT_TEXT_SUFFIX));
-        let empty_bytes = fs::read(&handoff).unwrap();
-        assert_eq!(empty_bytes, heading.as_bytes());
-        assert!(cleanup_all_chats_handoff_path(&root, &handoff).unwrap());
-        assert!(!handoff.exists());
-
-        let missing = run(NativeFileJobTask::chats(
-            &mut store, Some(destination_file.clone()), newer, character_id.clone(), text_kind("absent"),
-        ).unwrap());
-        assert_eq!(missing.state, JobState::Failed, "{missing:?}");
-        assert_eq!(missing.error.unwrap().code, "invalid-input");
-
-        let prepared = store.prepare_all_chats_export(newer).unwrap();
-        let readers = prepared.reader().unwrap().active_readers();
-        let cancelled = JobRegistry::default().create(JobKind::ExportAllChats).unwrap();
-        cancelled.request_cancel().unwrap();
-        let error = dataset_export::export_chats(
-            prepared, &character_id, &text_kind("txt-clicked"),
-            &directory.path().join("cancelled"), &root.join("handoffs"),
-            Some(&destination_file), &cancelled,
-        ).unwrap_err();
-        assert_eq!(error.code, "cancelled");
-        assert_eq!(readers.active_count(), 0);
-        assert_eq!(fs::read(destination_file).unwrap(), bytes);
-        assert_eq!(store.materialize(None).unwrap()["characters"][0]["chatPage"], 0);
-
-        for (variable, artifact) in [
-            ("RISUNEST_SINGLE_CHAT_TXT_NATIVE_OUTPUT", &bytes),
-            ("RISUNEST_SINGLE_CHAT_TXT_EMPTY_NATIVE_OUTPUT", &empty_bytes),
-        ] {
-            if let Some(path) = std::env::var_os(variable) {
-                fs::File::create_new(path).unwrap().write_all(artifact).unwrap();
-            }
-        }
-    }
-
     fn start_test_content_job(
         state: &NativeFileJobState,
         source: &Path,
@@ -7342,483 +6484,8 @@ mod tests {
                     path: source.to_string_lossy().into_owned(),
                 },
                 display_name: display_name.to_owned(),
-                import_destination: Default::default(),
             })
             .expect("start content preparation")
-    }
-
-    #[test]
-    fn module_json_preparation_returns_one_stable_mapping_without_staging_assets() {
-        let directory = TempDir::new().unwrap();
-        let source = directory.path().join("selected.json");
-        let state = NativeFileJobState::initialize(directory.path().join("native-file-jobs"));
-        let direct = serde_json::json!({
-            "type": "risuModule",
-            "id": "source-id",
-            "name": "Synthetic module",
-            "lorebook": [{"content": "synthetic lore"}],
-            "regex": [{"in": "synthetic input", "out": "synthetic output"}],
-            "mcp": {"url": "https://invalid.example/mcp"},
-            "updateBase": "device-file",
-            "assets": [["synthetic", "assets/reference", "png"]],
-        });
-        for (input, kind) in [
-            (direct.clone(), "module"),
-            (serde_json::json!({"type": "risu", "data": [{"content": "native lore"}]}), "module-from-lorebook"),
-            (serde_json::json!({"type": "regex", "data": [1], "entries": {
-                "0": {"keys": ["one", "two"], "content": "external lore", "order": 5},
-            }}), "module-from-lorebook"),
-            (serde_json::json!({"type": "regex", "data": [{"in": "a", "out": "b"}]}), "module"),
-        ] {
-            fs::write(&source, serde_json::to_vec(&input).unwrap()).unwrap();
-            let started = state.start_content_for_test(NativeFileJobStartRequest::PrepareContentImport {
-                source: JobSource::DesktopPath { path: source.to_string_lossy().into_owned() },
-                display_name: "selected.json".to_owned(),
-                import_destination: card_mapping::ContentDestination::ModuleJson,
-            }).unwrap();
-            let status = wait_for_content_job(&state, &started.job_id);
-            assert_eq!(status.state, JobState::Succeeded, "{status:?}");
-            let receipt = || {
-                let (content, destination) = state.prepared_content_for_mapping(&started.job_id).unwrap();
-                serde_json::to_value(card_mapping::receipt(content, destination)).unwrap()
-            };
-            let prepared = receipt();
-            assert_eq!(prepared["format"], "module-json");
-            assert_eq!(prepared["metadata"], serde_json::json!({"location": {"kind": kind}}));
-            assert_eq!(prepared["casSessionId"], started.job_id);
-            assert_eq!(prepared["assets"], serde_json::json!([]));
-            assert_eq!(prepared["nativeMapping"]["outcome"], "mapped");
-            assert_eq!(prepared, receipt(), "reading the receipt must not reassign identity");
-            let module = &prepared["nativeMapping"]["module"];
-            let id = module["id"].as_str().unwrap();
-            assert!(Uuid::parse_str(id).is_ok());
-            match input["type"].as_str().unwrap() {
-                "risuModule" => {
-                    assert_ne!(id, input["id"].as_str().unwrap());
-                    assert_eq!(module["updateLineage"], "source-id");
-                    assert!(module.get("mcp").is_none());
-                    assert!(module.get("updateBase").is_none());
-                    for key in ["name", "lorebook", "regex", "assets"] {
-                        assert_eq!(module[key], input[key]);
-                    }
-                }
-                "risu" => assert_eq!(module["lorebook"], input["data"]),
-                "regex" if input.get("entries").is_some() => {
-                    assert!(module.get("regex").is_none());
-                    assert_eq!(module["lorebook"][0]["key"], "one, two");
-                    assert_eq!(module["lorebook"][0]["insertorder"], 5);
-                    assert_eq!(module["lorebook"][0]["content"], "external lore");
-                }
-                "regex" => assert_eq!(module["regex"], input["data"]),
-                _ => unreachable!(),
-            }
-            let session = crate::asset_repository::job_pins::DurableCasJob::open(
-                directory.path(), &started.job_id,
-            ).unwrap();
-            assert_eq!(session.pin_count(), 0);
-            assert!(!session.is_sealed());
-        }
-    }
-
-    fn prepare_editor_test_file(state: &NativeFileJobState, source: &Path, destination: &str, input: &[u8]) -> JobStatus {
-        fs::write(source, input).unwrap();
-        let request = serde_json::from_value(json!({
-            "kind": "prepare-content-import", "importDestination": destination,
-            "source": {"type": "desktopPath", "path": source}, "displayName": source.file_name().unwrap().to_str().unwrap(),
-        })).unwrap();
-        let started = state.start_content_for_test(request).unwrap();
-        let status = wait_for_content_job(state, &started.job_id);
-        assert_eq!(fs::read(source).unwrap(), input);
-        status
-    }
-
-    fn run_editor_export(
-        state: &NativeFileJobState, format: &str, source: &Path, output: Option<&Path>,
-    ) -> JobStatus {
-        let request: NativeFileJobStartRequest = serde_json::from_value(json!({
-            "kind": "export-editor-json", "format": format, "sourcePath": source, "destination": output,
-        })).unwrap();
-        let NativeFileJobStartRequest::ExportEditorJson { destination, format, source_path } = request else { panic!() };
-        let started = state.spawn(NativeFileJobTask::ExportEditorJson {
-            destination: destination.map(PathBuf::from), format, source_path: PathBuf::from(source_path),
-        }, true).unwrap();
-        let status = wait_for_content_job(state, &started.job_id);
-        assert!(state.forget(&started.job_id).unwrap());
-        status
-    }
-
-    #[test]
-    fn editor_json_exports_preserve_the_selected_draft_and_handoff() {
-        use sha2::{Digest, Sha256};
-
-        let directory = TempDir::new().unwrap();
-        let state = NativeFileJobState::initialize(directory.path().join("native-file-jobs"));
-        let handoffs = state.root.join("handoffs");
-        fs::create_dir_all(&handoffs).unwrap();
-        let output = directory.path().join("lorebook_export.json");
-        let lore = r#"[{"key":"둘","content":"new\ntext","future":{"on":false}},{"key":"one","content":"edited"}]"#;
-        let scripts = r#"[{"in":"\\w+","out":"$1","type":"editoutput","flag":"gi"},{"in":"x","out":"\ud800"}]"#;
-        let triggers = "[\n  {\n    \"comment\": \"\\ud800\"\n  }\n]";
-        for (format, input, destination, expected) in [
-            ("trigger", triggers, None, triggers.to_owned()),
-            ("lorebook", lore, Some(output.as_path()), format!(r#"{{"type":"risu","ver":1,"data":{lore}}}"#)),
-            ("regex", scripts, None, format!(r#"{{"type":"regex","data":{scripts}}}"#)),
-        ] {
-            let source = handoffs.join(format!("risu-download-{}.bin", Uuid::new_v4()));
-            fs::write(&source, input).unwrap();
-            let status = run_editor_export(&state, format, &source, destination);
-            assert_eq!(status.state, JobState::Succeeded, "{status:?}");
-            let result = status.result.unwrap();
-            assert_eq!(result.source_bytes, expected.len() as u64);
-            assert_eq!(result.source_sha256, hex::encode(Sha256::digest(expected.as_bytes())));
-            if let Some(path) = destination {
-                assert!(result.handoff_path.is_none());
-                assert_eq!(fs::read_to_string(path).unwrap(), expected);
-            } else {
-                let path = PathBuf::from(result.handoff_path.unwrap());
-                assert_ne!(source, path);
-                assert_eq!(fs::read_to_string(&path).unwrap(), expected);
-                assert!(cleanup_handoff_path(&state.root, &path, download_handoff::PREFIX, download_handoff::SUFFIX, "download").unwrap());
-                assert!(!path.exists());
-            }
-        }
-    }
-
-    #[test]
-    fn editor_json_exports_reject_foreign_or_invalid_drafts_before_publishing() {
-        let directory = TempDir::new().unwrap();
-        let state = NativeFileJobState::initialize(directory.path().join("native-file-jobs"));
-        let handoffs = state.root.join("handoffs");
-        fs::create_dir_all(&handoffs).unwrap();
-        let name = format!("risu-download-{}.bin", Uuid::new_v4());
-        let outside = directory.path().join(&name);
-        let source = handoffs.join(&name);
-        let output = directory.path().join("regexscript_export.json");
-        fs::write(&output, b"original").unwrap();
-        let reject = |input: &Path, code: &str| {
-            let status = run_editor_export(&state, "regex", input, Some(&output));
-            assert_eq!(status.state, JobState::Failed, "{status:?}");
-            assert_eq!(status.error.unwrap().code, code);
-            assert_eq!(fs::read(&output).unwrap(), b"original");
-        };
-        fs::write(&outside, b"[]").unwrap();
-        reject(&outside, "invalid-input");
-        for input in [b"[{}".as_slice(), b"{}", b"[]{}"] {
-            fs::write(&source, input).unwrap();
-            reject(&source, "invalid-input");
-        }
-    }
-
-    #[test]
-    fn editor_json_streams_split_text_and_rejects_a_changed_source_length() {
-        const CHUNK: usize = 3;
-        struct Draft<'a>(&'a [u8]);
-        impl Read for Draft<'_> {
-            fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
-                assert!(buffer.len() <= CHUNK);
-                self.0.read(buffer)
-            }
-        }
-
-        let draft = r#"[{"content":"한글 🧭\n\ud800","tags":["a","b"]},{"content":"last"}]"#;
-        let export = |length| {
-            let job = JobRegistry::default().create(JobKind::ExportEditorJson).unwrap();
-            job.start(JobPhase::WritingExport).unwrap();
-            let mut output = Vec::new();
-            editor_export::write_editor_json(
-                editor_export::EditorFormat::Lorebook, &mut Draft(draft.as_bytes()), length, &mut output, &job, CHUNK,
-            ).map(|()| output)
-        };
-        let size = draft.len() as u64;
-        let expected = format!(r#"{{"type":"risu","ver":1,"data":{draft}}}"#);
-        assert_eq!(export(size).unwrap(), expected.as_bytes());
-        for reported in [size - 1, size + 1] {
-            assert_eq!(export(reported).unwrap_err().code, "invalid-source");
-        }
-    }
-
-    #[test]
-    fn lorebook_editor_job_returns_only_entries_from_the_selected_file() {
-        let directory = TempDir::new().unwrap();
-        let source = directory.path().join("selected.lorebook");
-        let state = NativeFileJobState::initialize(directory.path().join("native-file-jobs"));
-        let prepare = |input: &[u8]| prepare_editor_test_file(&state, &source, "lorebookJson", input);
-        for (input, entries) in [
-            (b"{\"type\":\"risu\",\"data\":[{\"id\":\"kept\",\"content\":\"\xff\",\"future\":{\"preserve\":true}}],\"entries\":[null]}".as_slice(),
-                json!([{"id":"kept","content":"\u{fffd}","future":{"preserve":true}}])),
-            (br#"{"type":"risu","data":[],"entries":[null]}"#.as_slice(), json!([])),
-            (br#"{"type":"risuModule","id":"ignored","entries":{"10":{"keywords":["last","key"],"content":"last","constant":false},
-                "2":{"keys":["first"],"entry":"first","priority":7,"forceActivation":true}}}"#.as_slice(),
-                json!([
-                    {"key":"first","insertorder":7,"comment":"","content":"first","mode":"normal","alwaysActive":true,"secondkey":"","selective":false},
-                    {"key":"last, key","insertorder":0,"comment":"","content":"last","mode":"normal","alwaysActive":false,"secondkey":"","selective":false}
-                ])),
-            (br#"{"type":"regex","data":[{"in":"x","out":"y"}]}"#.as_slice(), json!([])),
-        ] {
-            let status = prepare(input);
-            assert_eq!(status.state, JobState::Succeeded, "{status:?}");
-            let read_receipt = || {
-                let (content, destination) = state.prepared_content_for_mapping(&status.job_id).unwrap();
-                serde_json::to_value(card_mapping::receipt(content, destination)).unwrap()
-            };
-            let expected = json!({
-                "format":"lorebook-json","metadata":{},"assets":[],"casSessionId":status.job_id,
-                "nativeMapping":{"outcome":"mapped","entries":entries}
-            });
-            assert_eq!(read_receipt(), expected);
-            assert_eq!(read_receipt(), expected);
-            let mut session = crate::asset_repository::job_pins::DurableCasJob::open(directory.path(), &status.job_id).unwrap();
-            assert_eq!(session.pin_count(), 0);
-            session.release(crate::asset_repository::job_pins::CasReleaseOutcome::Aborted).unwrap();
-            assert!(state.forget(&status.job_id).unwrap());
-        }
-        for input in [b"{".as_slice(), b"\xef\xbb\xbf{}", b"null", br#"{"entries":[null]}"#, br#"{"entries":[[]]}"#, br#"{"entries":[{"key":"invalid"}]}"#] {
-            let status = prepare(input);
-            assert_eq!(status.state, JobState::Failed, "{status:?}");
-            assert_eq!(status.error.unwrap().code, "invalid-input");
-            assert!(state.prepared_content_receipt(&status.job_id).is_err());
-            assert!(state.forget(&status.job_id).unwrap());
-        }
-        let depth = card_mapping::MAPPING_LIMITS.max_depth + 2;
-        let deep = format!(r#"{{"type":"risu","data":[],"unused":{}0{}}}"#, "[".repeat(depth), "]".repeat(depth));
-        let status = prepare(deep.as_bytes());
-        assert_eq!(status.state, JobState::Failed, "{status:?}");
-        assert_eq!(status.error.unwrap().code, "native-lorebook-import-limit");
-        assert!(state.prepared_content_receipt(&status.job_id).is_err());
-        assert!(state.forget(&status.job_id).unwrap());
-    }
-
-    #[test]
-    fn trigger_json_import_validates_all_rows_and_preserves_the_plain_array() {
-        let directory = TempDir::new().unwrap();
-        let source = directory.path().join("selected.json");
-        let state = NativeFileJobState::initialize(directory.path().join("native-file-jobs"));
-        let prepare = |input: &str| prepare_editor_test_file(&state, &source, "triggerJson", input.as_bytes());
-        let first = r#"{"comment":null,"type":false,"conditions":[],"effect":[{"future":1}],"extra":"\ud800"}"#;
-        let rows = format!(r#"[{first},{{"comment":"둘","type":"input","conditions":[null],"effect":[]}}]"#);
-        for expected in ["[]", rows.as_str()] {
-            let status = prepare(&format!("\u{feff}{expected}"));
-            assert_eq!(status.state, JobState::Succeeded, "{status:?}");
-            let (content, destination) = state.prepared_content_for_mapping(&status.job_id).unwrap();
-            let receipt = serde_json::to_string(&card_mapping::receipt(content, destination)).unwrap();
-            type Object = std::collections::BTreeMap<String, Box<serde_json::value::RawValue>>;
-            let receipt: Object = serde_json::from_str(&receipt).unwrap();
-            assert_eq!(receipt["format"].get(), r#""trigger-json""#);
-            assert_eq!(receipt["metadata"].get(), "{}");
-            let mapping: Object = serde_json::from_str(receipt["nativeMapping"].get()).unwrap();
-            assert_eq!(mapping["outcome"].get(), r#""mapped""#);
-            assert_eq!(mapping["triggers"].get(), expected);
-            let mut session = crate::asset_repository::job_pins::DurableCasJob::open(directory.path(), &status.job_id).unwrap();
-            session.release(crate::asset_repository::job_pins::CasReleaseOutcome::Aborted).unwrap();
-            assert!(state.forget(&status.job_id).unwrap());
-        }
-
-        let depth = card_mapping::MAPPING_LIMITS.max_depth + 2;
-        for (input, code) in [
-            (first.to_owned(), "invalid-input"),
-            (format!("[{first},null]"), "invalid-input"),
-            (format!(r#"[{first},{{"type":1,"conditions":[],"effect":[]}}]"#), "invalid-input"),
-            (format!(r#"[{first},{{"comment":"","conditions":[],"effect":[]}}]"#), "invalid-input"),
-            (format!(r#"[{first},{{"comment":"","type":1,"conditions":false,"effect":[]}}]"#), "invalid-input"),
-            (format!(r#"[{first},{{"comment":"","type":1,"conditions":[],"effect":null}}]"#), "invalid-input"),
-            (format!("{}0{}", "[".repeat(depth), "]".repeat(depth)), "native-trigger-import-limit"),
-        ] {
-            let status = prepare(&input);
-            assert_eq!(status.state, JobState::Failed, "{status:?}");
-            assert_eq!(status.error.unwrap().code, code);
-            assert!(state.prepared_content_receipt(&status.job_id).is_err());
-            assert!(state.forget(&status.job_id).unwrap());
-        }
-    }
-
-    #[test]
-    fn regex_editor_job_returns_only_ordered_scripts_from_the_selected_file() {
-        use serde_json::value::RawValue;
-        type Object = std::collections::BTreeMap<String, Box<RawValue>>;
-        let directory = TempDir::new().unwrap();
-        let source = directory.path().join("selected.json");
-        let state = NativeFileJobState::initialize(directory.path().join("native-file-jobs"));
-        let prepare = |input: &[u8]| prepare_editor_test_file(&state, &source, "regexJson", input);
-        let scripts = r#"[{"comment":"first","in":"a","out":"b","type":"editinput","ableFlag":false,"future":{"enabled":true}},{"comment":"second","flag":"gi","extra":[null,7]},null,false,"legacy"]"#;
-        let envelope = format!(r#"{{"type":"regex","name":"unused envelope","data":{scripts}}}"#);
-        for (input, expected) in [
-            (envelope.as_bytes(), scripts),
-            (br#"{"type":"regex","data":[]}"#, "[]"),
-            (br#"{"type":"regex","data":"A\ud83d\ude00\ud800B\udc00"}"#, r#"["A","😀","\ud800","B","\udc00"]"#),
-        ] {
-            let status = prepare(input);
-            assert_eq!(status.state, JobState::Succeeded, "{status:?}");
-            let (content, destination) = state.prepared_content_for_mapping(&status.job_id).unwrap();
-            let receipt = serde_json::to_string(&card_mapping::receipt(content, destination)).unwrap();
-            let receipt: Object = serde_json::from_str(&receipt).unwrap();
-            assert_eq!(receipt.len(), 5);
-            assert_eq!(receipt["format"].get(), r#""regex-json""#);
-            assert_eq!(receipt["metadata"].get(), "{}");
-            assert_eq!(receipt["assets"].get(), "[]");
-            assert_eq!(serde_json::from_str::<String>(receipt["casSessionId"].get()).unwrap(), status.job_id);
-            let mapping: Object = serde_json::from_str(receipt["nativeMapping"].get()).unwrap();
-            assert_eq!(mapping.len(), 2);
-            assert_eq!(mapping["outcome"].get(), r#""mapped""#);
-            assert_eq!(mapping["scripts"].get(), expected);
-            let mut session = crate::asset_repository::job_pins::DurableCasJob::open(directory.path(), &status.job_id).unwrap();
-            assert_eq!(session.pin_count(), 0);
-            session.release(crate::asset_repository::job_pins::CasReleaseOutcome::Aborted).unwrap();
-            assert!(state.forget(&status.job_id).unwrap());
-        }
-
-        let depth = card_mapping::MAPPING_LIMITS.max_depth + 2;
-        let deep = format!(r#"{{"type":"regex","data":[],"unused":{}0{}}}"#, "[".repeat(depth), "]".repeat(depth));
-        for (input, code) in [
-            (br#"{"type":"risu","data":[]}"#.as_slice(), "invalid-regex-file"),
-            (br#"{"type":"regex"}"#, "invalid-regex-file"),
-            (br#"{"type":"regex","data":""}"#, "invalid-regex-file"),
-            (br#"{"type":"regex","data":false}"#, "invalid-regex-file"),
-            (br#"{"type":"regex","data":{}}"#, "invalid-input"),
-            (br#"{"type":"regex","data":12}"#, "invalid-input"),
-            (b"{", "invalid-input"),
-            (b"\xef\xbb\xbf{}", "invalid-input"),
-            (b"null", "invalid-input"),
-            (deep.as_bytes(), "native-regex-import-limit"),
-        ] {
-            let status = prepare(input);
-            assert_eq!(status.state, JobState::Failed, "{status:?}");
-            let error = status.error.unwrap();
-            assert_eq!(error.code, code);
-            if code == "invalid-regex-file" { assert_eq!(error.message, "File invaid or corrupted"); }
-            assert!(state.prepared_content_receipt(&status.job_id).is_err());
-            assert!(state.forget(&status.job_id).unwrap());
-        }
-    }
-
-    #[test]
-    #[cfg(not(any(target_os = "android", target_os = "ios")))]
-    fn json_content_and_intake_require_selected_source_scope() {
-        use tauri::utils::acl::resolved::{Resolved, ResolvedCommand, ResolvedScope};
-        use tauri_plugin_fs::FsExt;
-
-        let directory = TempDir::new().unwrap();
-        let selected = directory.path().join("selected.json");
-        let unselected = directory.path().join("unselected.json");
-        let denied = directory.path().join("denied.json");
-        for path in [&selected, &unselected, &denied] {
-            fs::write(path, br#"{"type":"risuModule","id":"source","name":"Synthetic"}"#).unwrap();
-        }
-        let mut context = tauri::test::mock_context(tauri::test::noop_assets());
-        let mut scope = Resolved::default();
-        scope.allowed_commands.insert("plugin:fs|read_file".to_owned(), vec![ResolvedCommand {
-            windows: vec!["main".parse().unwrap()],
-            ..Default::default()
-        }]);
-        scope.global_scope.insert("fs".to_owned(), ResolvedScope {
-            deny: vec![serde_json::from_value(json!({"path": denied})).unwrap()],
-            ..Default::default()
-        });
-        *context.runtime_authority_mut() = tauri::runtime_authority!(Default::default(), scope);
-        let app = crate::test_app::MockApp::new(tauri::test::mock_builder()
-            .plugin(tauri_plugin_fs::init())
-            .build(context)
-            .unwrap());
-        app.manage(NativeFileJobState::initialize(directory.path().join("native-file-jobs")));
-        let window = tauri::WebviewWindowBuilder::new(app.handle(), "main", tauri::WebviewUrl::default())
-            .build().unwrap();
-        let webview: &tauri::Webview<_> = window.as_ref();
-        app.fs_scope().allow_file(&selected).unwrap();
-        app.fs_scope().allow_file(&denied).unwrap();
-
-        let sources = [&selected, &unselected, &denied].map(|path| {
-            json!({"source": {"type": "desktopPath", "path": path}, "displayName": "module.json"})
-        });
-        let classification = crate::import_export_jobs::intake_classifier::import_intake_classify(
-            webview.clone(), app.state(), serde_json::from_value(json!({"sources": sources})).unwrap(),
-        );
-        let result = serde_json::to_value(classification).unwrap();
-        assert_eq!(result[0]["kind"], "module");
-        for refusal in [&result[1], &result[2]] {
-            assert_eq!(refusal["refusal"], "read-failed");
-            assert!(refusal.get("bytes").is_none());
-        }
-
-        let state = app.state::<NativeFileJobState>();
-        let start = |path: &Path, destination: &str| {
-            let request = serde_json::from_value(json!({
-                "kind": "prepare-content-import",
-                "source": {"type": "desktopPath", "path": path},
-                "displayName": "module.json",
-                "importDestination": destination,
-            })).unwrap();
-            state.start_content(request, |path| open_intake_path(webview, path))
-        };
-        for destination in ["moduleJson", "lorebookJson", "regexJson", "triggerJson"] {
-            for path in [&unselected, &denied] {
-                assert_eq!(start(path, destination).unwrap_err().code, "invalid-source");
-            }
-        }
-        assert!(state.list().unwrap().is_empty());
-        let started = start(&selected, "moduleJson").unwrap();
-        let status = wait_for_content_job(&state, &started.job_id);
-        assert_eq!(status.state, JobState::Succeeded, "{status:?}");
-        let (content, destination) = state.prepared_content_for_mapping(&started.job_id).unwrap();
-        let receipt = serde_json::to_value(card_mapping::receipt(content, destination)).unwrap();
-        assert_eq!(receipt["nativeMapping"]["module"]["updateLineage"], "source");
-        let started = start(&selected, "lorebookJson").unwrap();
-        assert_eq!(wait_for_content_job(&state, &started.job_id).state, JobState::Succeeded);
-        let (content, destination) = state.prepared_content_for_mapping(&started.job_id).unwrap();
-        let receipt = serde_json::to_value(card_mapping::receipt(content, destination)).unwrap();
-        assert_eq!(receipt["nativeMapping"]["entries"], json!([]));
-        fs::write(&selected, br#"{"type":"regex","data":[{"in":"a","out":"b"}]}"#).unwrap();
-        let started = start(&selected, "regexJson").unwrap();
-        assert_eq!(wait_for_content_job(&state, &started.job_id).state, JobState::Succeeded);
-        let (content, destination) = state.prepared_content_for_mapping(&started.job_id).unwrap();
-        let receipt = serde_json::to_value(card_mapping::receipt(content, destination)).unwrap();
-        assert_eq!(receipt["nativeMapping"]["scripts"], json!([{"in":"a","out":"b"}]));
-    }
-
-    #[test]
-    fn module_json_android_compatibility_preserves_source_and_stdio_is_terminal() {
-        let directory = TempDir::new().unwrap();
-        let job_root = directory.path().join("native-file-jobs");
-        let state = NativeFileJobState::initialize(job_root.clone());
-        for (input, code) in [
-            (br#"{"type":"risuModule","id":"source","name":"synthetic","lowLevelAccess":true}"#.as_slice(),
-                card_mapping::MODULE_JSON_COMPATIBILITY),
-            (br#"{"spec":"chara_card_v3","data":{"name":"synthetic"}}"#.as_slice(),
-                card_mapping::MODULE_JSON_COMPATIBILITY),
-            (b"{\"type\": ".as_slice(), card_mapping::MODULE_JSON_COMPATIBILITY),
-            ("\u{feff}{\"type\":\"regex\",\"data\":[]}".as_bytes(), card_mapping::MODULE_JSON_COMPATIBILITY),
-            (br#"{"type":"risuModule","id":"source","name":"synthetic","lowLevelAccess":true,
-                "mcp":{"url":"stdio:synthetic"},"__proto__":{}}"#.as_slice(), "stdio-module-import-blocked"),
-        ] {
-            let token = Uuid::new_v4().to_string();
-            let display_name = "selected.json";
-            let bytes = input.len();
-            write_literal_spool(
-                &job_root, &token,
-                &format!(r#"{{"token":"{token}","state":"ready","displayName":"{display_name}","bytes":{bytes},"totalBytes":null}}"#),
-                1,
-            );
-            let spool = job_root.join("sources").join(&token).join("source.risudat");
-            fs::write(&spool, input).unwrap();
-            let started = state.start_content_for_test(NativeFileJobStartRequest::PrepareContentImport {
-                source: JobSource::AndroidSpool { token: token.clone() },
-                display_name: display_name.to_owned(),
-                import_destination: card_mapping::ContentDestination::ModuleJson,
-            }).unwrap();
-            let status = wait_for_content_job(&state, &started.job_id);
-            assert_eq!(status.state, JobState::Failed);
-            assert_eq!(status.error.unwrap().code, code);
-            assert!(state.prepared_content_receipt(&started.job_id).is_err());
-            assert!(crate::asset_repository::job_pins::DurableCasJob::open(
-                directory.path(), &started.job_id,
-            ).is_err());
-            assert!(!job_root.join("jobs").join(started.job_id).exists());
-            if code == card_mapping::MODULE_JSON_COMPATIBILITY {
-                let opened = open_job_source(&job_root, &JobSource::AndroidSpool { token }).unwrap();
-                assert_eq!(opened.total_bytes, bytes as u64);
-                assert_eq!(fs::read(spool).unwrap(), input);
-            } else {
-                assert!(!spool.exists());
-            }
-        }
     }
 
     #[test]
@@ -8421,38 +7088,6 @@ mod tests {
         assert!(waited.join().unwrap().is_err());
     }
 
-    // The destination the import request names reaches the receipt's mapping: a card imported as a module also carries
-    // the converted module, and a request that names none maps the card as a character only.
-    #[test]
-    fn content_receipt_maps_the_destination_its_request_names() {
-        for (destination, converted) in [(None, false), (Some("character"), false), (Some("module"), true)] {
-            let directory = TempDir::new().unwrap();
-            let source = directory.path().join("card.json");
-            fs::write(&source, br#"{"spec":"chara_card_v3","spec_version":"3.0","data":{"name":"Destination","extensions":{}}}"#)
-                .unwrap();
-            let state = NativeFileJobState::initialize(directory.path().join("native-file-jobs"));
-            let mut request = json!({
-                "kind": "prepare-content-import",
-                "source": {"type": "desktopPath", "path": source.to_string_lossy()},
-                "displayName": "card.json",
-            });
-            if let Some(destination) = destination {
-                request["importDestination"] = json!(destination);
-            }
-            let started = state.start_content_for_test(serde_json::from_value(request).unwrap()).unwrap();
-            assert_eq!(wait_for_content_job(&state, &started.job_id).state, JobState::Succeeded);
-            let (content, named) = state.prepared_content_for_mapping(&started.job_id).unwrap();
-            let receipt = card_mapping::receipt(content, named);
-            assert!(matches!(receipt.native_mapping, card_mapping::NativeMapping::Mapped(_)), "{:?}", receipt.native_mapping);
-            assert!(
-                matches!(receipt.native_module_mapping, Some(card_mapping::NativeMapping::Mapped(_))) == converted
-                    && receipt.native_module_mapping.is_some() == converted,
-                "{destination:?}: {:?}",
-                receipt.native_module_mapping
-            );
-        }
-    }
-
     #[test]
     fn content_prepare_promotes_assets_and_succeeds_with_logical_descriptors() {
         let directory = TempDir::new().unwrap();
@@ -8469,7 +7104,6 @@ mod tests {
                     path: source.to_string_lossy().into_owned(),
                 },
                 display_name: "card.json".to_owned(),
-                import_destination: Default::default(),
             })
             .expect("start content preparation");
 
@@ -9215,7 +7849,6 @@ mod tests {
                     token: token.clone(),
                 },
                 display_name: "android-card.json".to_owned(),
-                import_destination: Default::default(),
             })
             .expect("content job should claim the ready Android spool");
         assert!(state
@@ -9224,7 +7857,6 @@ mod tests {
                     token: token.clone(),
                 },
                 display_name: "android-card.json".to_owned(),
-                import_destination: Default::default(),
             })
             .is_err());
 
@@ -9296,7 +7928,6 @@ mod tests {
             .start_content_for_test(NativeFileJobStartRequest::PrepareContentImport {
                 source: JobSource::AndroidSpool { token },
                 display_name: "linked-card.json".to_owned(),
-                import_destination: Default::default(),
             })
             .expect_err("content preparation must not follow a claimed spool source link");
 
@@ -9334,7 +7965,6 @@ mod tests {
                     token: token.clone(),
                 },
                 display_name: "card.json".to_owned(),
-                import_destination: Default::default(),
             })
             .expect_err("content preparation must use the claimed spool display name");
 
@@ -9621,7 +8251,6 @@ mod tests {
                     path: source.to_string_lossy().into_owned(),
                 },
                 display_name: "large-card.json".to_owned(),
-                import_destination: Default::default(),
             })
             .expect("start content preparation");
 
@@ -9791,46 +8420,12 @@ mod tests {
                 "destination": "C:\\chosen\\dataset.json",
                 "expectedRevision": 12
             }),
-            json!({
-                "kind": "export-module-charx",
-                "destination": null,
-                "expectedRevision": 13,
-                "moduleIndex": 1
-            }),
-            json!({
-                "kind": "export-character-card",
-                "format": "png-card-v2",
-                "destination": null,
-                "expectedRevision": 14,
-                "characterId": "character-14"
-            }),
         ];
         for case in &cases {
             assert!(case.get("assets").is_none());
             assert!(case.get("payload").is_none());
             assert!(case.get("module").is_none());
             assert!(case.get("card").is_none());
-        }
-        // Omission selects Rust projection. An explicit null still exercises legacy input validation.
-        let mut json_request = cases[1].clone();
-        json_request.as_object_mut().unwrap().remove("metadata");
-        assert!(matches!(
-            serde_json::from_value::<NativeFileJobStartRequest>(json_request.clone()).unwrap(),
-            NativeFileJobStartRequest::ExportCharacterCard { metadata: None, .. }
-        ));
-        json_request["metadata"] = Value::Null;
-        assert!(matches!(
-            serde_json::from_value::<NativeFileJobStartRequest>(json_request).unwrap(),
-            NativeFileJobStartRequest::ExportCharacterCard { metadata: Some(Value::Null), .. }
-        ));
-        assert!(character_charx_export::supplied_metadata(None, None).unwrap().is_none());
-        for (card, module) in [
-            (Some(Value::Null), None),
-            (Some(json!({})), None),
-            (None, Some(json!({}))),
-            (Some(Value::Null), Some(Value::Null)),
-        ] {
-            assert_eq!(character_charx_export::supplied_metadata(card, module).unwrap_err().code, "invalid-input");
         }
         let appended: NativeFileJobStartRequest = serde_json::from_value(cases[0].clone()).unwrap();
         assert!(matches!(
@@ -9857,7 +8452,7 @@ mod tests {
                 format: CharacterCardExportFormat::JsonCard,
                 metadata,
             } if character_id == "character-9"
-                && metadata == Some(json!({"spec": "chara_card_v3", "spec_version": "3.0"}))
+                && metadata == json!({"spec": "chara_card_v3", "spec_version": "3.0"})
         ));
         let png_card: NativeFileJobStartRequest = serde_json::from_value(cases[2].clone()).unwrap();
         assert!(matches!(
@@ -9871,15 +8466,7 @@ mod tests {
                 metadata,
             } if destination == "C:\\chosen\\character.png"
                 && character_id == "character-10"
-                && metadata == Some(json!({"spec": "chara_card_v3", "spec_version": "3.0"}))
-        ));
-        let png_v2: NativeFileJobStartRequest = serde_json::from_value(cases[6].clone()).unwrap();
-        assert!(matches!(
-            png_v2,
-            NativeFileJobStartRequest::ExportCharacterCard {
-                portrait_rendition: None, destination: None, expected_revision: 14, character_id,
-                format: CharacterCardExportFormat::PngCardV2, metadata: None,
-            } if character_id == "character-14"
+                && metadata == json!({"spec": "chara_card_v3", "spec_version": "3.0"})
         ));
         let risum: NativeFileJobStartRequest = serde_json::from_value(cases[3].clone()).unwrap();
         assert!(matches!(
@@ -9898,21 +8485,6 @@ mod tests {
                 expected_revision: 12,
             } if destination == "C:\\chosen\\dataset.json"
         ));
-        let mut module_charx = cases[5].clone();
-        assert!(matches!(
-            serde_json::from_value::<NativeFileJobStartRequest>(module_charx.clone()).unwrap(),
-            NativeFileJobStartRequest::ExportModuleCharx {
-                expected_revision: 13, module_index: 1, card: None, module: None, ..
-            }
-        ));
-        module_charx["card"] = json!({"spec": "chara_card_v3"});
-        module_charx["module"] = json!({"assets": []});
-        assert!(matches!(
-            serde_json::from_value::<NativeFileJobStartRequest>(module_charx).unwrap(),
-            NativeFileJobStartRequest::ExportModuleCharx {
-                expected_revision: 13, module_index: 1, card: Some(card), module: Some(module), ..
-            } if card == json!({"spec": "chara_card_v3"}) && module == json!({"assets": []})
-        ));
 
         assert_eq!(
             serde_json::to_value(JobKind::ExportCharacterCharx).unwrap(),
@@ -9925,10 +8497,6 @@ mod tests {
         assert_eq!(
             serde_json::to_value(JobKind::ExportRisuModule).unwrap(),
             json!("export-risu-module")
-        );
-        assert_eq!(
-            serde_json::to_value(JobKind::ExportModuleCharx).unwrap(),
-            json!("export-module-charx")
         );
         assert_eq!(
             serde_json::to_value(JobKind::ExportDataset).unwrap(),
@@ -10464,11 +9032,7 @@ mod tests {
         for kind in [
             JobKind::ExportCharacterCard,
             JobKind::ExportRisuModule,
-            JobKind::ExportModuleCharx,
-            JobKind::ExportPreset,
             JobKind::ExportDataset,
-            JobKind::ExportEditorJson,
-            JobKind::ExportAllChats,
         ] {
             let job = registry.create(kind).unwrap();
             let id = job.id();
@@ -10938,12 +9502,7 @@ mod tests {
                 "character-charx" => cleanup_character_charx_handoff_path,
                 "character-card" => cleanup_character_card_handoff_path,
                 "risu-module" => cleanup_risu_module_handoff_path,
-                "preset" => |root, path| {
-                    let suffix = if handoff_name(path, "preset-", ".json") { ".json" } else { ".risup" };
-                    cleanup_handoff_path(root, path, "preset-", suffix, "preset")
-                },
                 "dataset-export" => cleanup_dataset_handoff_path,
-                "all-chats-export" => cleanup_all_chats_handoff_path,
                 "download" => |root, path| {
                     cleanup_handoff_path(
                         root,
@@ -10957,7 +9516,7 @@ mod tests {
             }
         };
         let grammars = fixture["managedHandoffs"].as_array().unwrap();
-        assert_eq!(grammars.len(), 10, "grammar count drifted from the fixture");
+        assert_eq!(grammars.len(), 8, "grammar count drifted from the fixture");
 
         for grammar in grammars {
             let kind = grammar["kind"].as_str().unwrap();
@@ -11044,7 +9603,6 @@ mod tests {
             format!("risu-module-{uuid}.risum"),
             format!("risu-download-{uuid}.bin"),
             format!("risu-dataset-{uuid}.json"),
-            format!("risu-all-chats-{uuid}.json"),
         ];
         for name in &owned {
             fs::write(handoffs.join(name), b"synthetic handoff").unwrap();
@@ -11412,13 +9970,13 @@ fn permitted_update_base_path(app: &AppHandle, path: &str) -> Result<String, Nat
 
 /// Where the Android file picker stages its copies, in the activity's cache directory.
 #[cfg(target_os = "android")]
-fn selection_staging_root<R: tauri::Runtime>(app: &impl Manager<R>) -> Option<PathBuf> {
+fn selection_staging_root(app: &AppHandle) -> Option<PathBuf> {
     crate::app_paths::manifest(app).ok().map(|paths| paths.cache.join("selected_documents"))
 }
 
 /// Where the iOS file picker stages its copies.
 #[cfg(target_os = "ios")]
-fn selection_staging_root<R: tauri::Runtime>(app: &impl Manager<R>) -> Option<PathBuf> {
+fn selection_staging_root(app: &AppHandle) -> Option<PathBuf> {
     crate::app_paths::data_root(app).ok().map(|data| data.join("ios-file-staging"))
 }
 

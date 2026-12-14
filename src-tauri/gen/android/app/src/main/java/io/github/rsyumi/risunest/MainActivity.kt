@@ -1555,9 +1555,7 @@ class MainActivity : TauriActivity(), RendererRecoveryHost {
           )
           launchSafSourcePicker(
             launch = {
-              if (content && importDestination != SafContentImportDestination.PRESET) {
-                contentSourcePicker.launch(arrayOf("*/*"))
-              }
+              if (content) contentSourcePicker.launch(arrayOf("*/*"))
               else legacyBackupSourcePicker.launch(arrayOf("*/*"))
             },
             onFailure = {
@@ -1961,7 +1959,7 @@ class MainActivity : TauriActivity(), RendererRecoveryHost {
             contentResolverSource(uri, displayName, totalBytes)
           }
         }
-        val (supported, unsupported) = partitionDocumentSources(sources, pending.content, pending.importDestination)
+        val (supported, unsupported) = partitionDocumentSources(sources, pending.content)
         if (supported.isEmpty()) {
           SafSpoolBatch(emptyList(), unsupported)
         } else {

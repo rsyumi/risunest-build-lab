@@ -1,23 +1,4 @@
 import type { Chat } from './database.svelte'
-import type { PersistentConversationMetadata } from './persistentDataStore'
-import { diffFields } from './persistentUnitCapture'
-import type { PreparedUnitIntent } from './saveCoordinator'
-
-/** Submitted answers include confirmed defaults. Reapply them to the pinned metadata on every retry. */
-export function prepareOnboardingBinding(
-    { characterId, conversationId, conversation }: PersistentConversationMetadata,
-    answers: ReadonlyMap<string, string>,
-): PreparedUnitIntent {
-    const previous = conversation.scriptstate
-    const scriptstate: NonNullable<Chat['scriptstate']> =
-        previous && typeof previous === 'object' && !Array.isArray(previous) ? { ...previous } : {}
-    for (const [key, value] of answers) scriptstate['$' + key] = value
-    return {
-        unitMutations: diffFields(['conversation', characterId, conversationId], conversation,
-            { ...conversation, scriptstate, onboardingDone: true }),
-        conversations: [],
-    }
-}
 
 /** Chat-level bindings that only touch conversation metadata. */
 export type ConversationBindingPatch = Partial<Pick<
