@@ -2866,8 +2866,7 @@
       ],
       "root": {
         "presetChain": "Bound preset"
-      },
-      "decline": "presetChain"
+      }
     },
     {
       "id": "preset-binding-with-chain",
@@ -2892,8 +2891,7 @@
       },
       "conversation": {
         "promptPresetId": "preset-b"
-      },
-      "decline": "presetChain"
+      }
     },
     {
       "id": "history-window-offset",

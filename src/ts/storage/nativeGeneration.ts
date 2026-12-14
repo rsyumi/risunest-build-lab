@@ -288,6 +288,13 @@ export async function retryNativeGenerationRead<T>(read: () => Promise<T>, signa
     }
 }
 
+export async function nativeGenerationPresetChain(
+    chain: string, presets: { id?: string; name?: string }[],
+): Promise<{ id: string | null; missing: string | null }> {
+    requireTauri()
+    return invoke('native_generation_preset_chain', { chain, presets })
+}
+
 export async function nativeGenerationReserveOllama(
     request: NativeGenerationReserveRequest,
 ): Promise<NativeGenerationReservation> {

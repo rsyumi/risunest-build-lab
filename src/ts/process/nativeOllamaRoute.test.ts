@@ -18,6 +18,7 @@ import type { OpenAIChat } from './index.svelte'
 import type { ChatOutputListener, ChatOutputListenerArg } from '../plugins/pluginChatOutputListeners'
 import { nativeTokenizeAnswer } from '../tokenizer.testSupport'
 import { LLMFlags, LLMFormat } from '../model/types'
+import { activatePresetChain } from './presetChain'
 
 vi.mock('@tauri-apps/plugin-fs', async () => (await import('../storage/tauriFs.testSupport')).pluginFsModule({
     readFile: vi.fn<typeof import('@tauri-apps/plugin-fs').readFile>(),
@@ -177,6 +178,7 @@ async function fixture(seed: Parameters<typeof bootChatInteractionApp>[0] = {}) 
         onReserve: undefined as undefined | (() => void | Promise<void>), onExecute: undefined as undefined | (() => void),
         onPreview: undefined as undefined | (() => Promise<void | NativeGenerationPreview>),
         onPreviewClose: undefined as undefined | (() => void),
+        chainRandom: undefined as undefined | (() => number | Promise<number>),
         onEmbeddingPreparation: undefined as undefined | (() => Promise<void>),
         // Runs while the native preparation is in progress, before its commit.
         onPreparation: undefined as undefined | (() => Promise<void>),
@@ -253,6 +255,15 @@ async function fixture(seed: Parameters<typeof bootChatInteractionApp>[0] = {}) 
                 const count = original.value.totalMessages
                 return { kind: 'mapped', originalCount: count, currentCount: count,
                     spans: count ? [{ originalStart: 0, currentStart: 0, count }] : [] } satisfies ConversationHistoryMapping
+            }
+            case 'native_generation_preset_chain': {
+                if (!options.chainRandom) throw new Error('Unexpected preset chain draw')
+                // Answer the command with the web implementation on the projected catalog and a synthetic draw.
+                const choice: { id: string | null; missing: string | null } = { id: null, missing: null }
+                const draw = await options.chainRandom()
+                await activatePresetChain({ presetChain: args.chain, botPresets: args.presets },
+                    async id => { choice.id = id }, () => draw, name => { choice.missing = name })
+                return choice
             }
             case 'native_generation_host_init': return
             case 'native_generation_active': return reportActive ? [status] : []
@@ -2978,6 +2989,112 @@ describe('ordinary native Send', () => {
         expect(h.runtime.getNativeGenerationGuards()).toEqual([])
     }, 30_000)
 
+    it('uses the preset chain for preview and redraws on Send and automatic Continue', async () => {
+        const h = await fixture({ messageCount: 2 })
+        const { addPresetFrom, getDatabase, getEffectivePresetId } = h.current.database
+        const selected = getDatabase().botPresets[getDatabase().botPresetsId]
+        const first = await addPresetFrom(selected.id, preset => {
+            preset.name = 'First'
+            preset.aiModel = 'ollama-hosted'
+            preset.mainPrompt = 'Synthetic first prompt'
+        })
+        const second = await addPresetFrom(selected.id, preset => {
+            preset.name = 'Second'
+            preset.aiModel = 'ollama-hosted'
+            preset.mainPrompt = 'Synthetic second prompt'
+        })
+        const db = getDatabase()
+        db.presetChain = ' First , Second , First '
+        const catalog = db.botPresets.map(({ id, name }) => ({ id, name }))
+        const draws = [0, 0.5, 0.9]
+        h.options.chainRandom = () => draws.shift()!
+        const { getNativeOllamaSendRoute } = await import('./index.svelte')
+        await getNativeOllamaSendRoute({ nativeIntent: 'ordinary' }, h.current.selected().chats[0])
+        await expect(h.sendChat({ preview: true })).resolves.toBe(true)
+        expect(boundary.invoke.mock.calls.filter(([command]) => command === 'native_generation_preset_chain'))
+            .toEqual([['native_generation_preset_chain', { chain: db.presetChain, presets: catalog }]])
+        expect(h.previewRequests[0].effectivePresetId).toBe(first)
+        expect(getEffectivePresetId()).toBe(first)
+        expect(getDatabase().mainPrompt).toBe('Synthetic first prompt')
+        expect(getDatabase().botPresets[getDatabase().botPresetsId].id).toBe(selected.id)
+
+        getDatabase().autoContinueChat = true
+        h.options.onIssued = () => h.reserveRequests.length === 1
+            ? h.finish(false, true, 'Partial', { kind: 'continue', usedContinueTokens: 5, unfinished: true })
+            : h.finish()
+        await expect(h.sendChat({ nativeIntent: 'ordinary' })).resolves.toBe(true)
+        expect(h.reserveRequests.map(request => request.effectivePresetId)).toEqual([second, first])
+        expect(getDatabase().botPresets[getDatabase().botPresetsId].id).toBe(selected.id)
+    }, 30_000)
+
+    it('retains a missing preset chain choice on refusal', async () => {
+        const h = await fixture({ messageCount: 2 })
+        const { activatePresetOverride, addPresetFrom, getDatabase } = h.current.database
+        const selected = getDatabase().botPresets[getDatabase().botPresetsId]
+        const other = await addPresetFrom(selected.id, preset => {
+            preset.name = 'Other'
+            preset.mainPrompt = 'Synthetic other prompt'
+        })
+        getDatabase().mainPrompt = 'Synthetic selected prompt'
+        await activatePresetOverride(other)
+        expect(getDatabase().mainPrompt).toBe('Synthetic other prompt')
+        getDatabase().presetChain = ' '
+        h.options.chainRandom = () => 0
+        h.options.unsupported = 'memory-cache'
+        const provider = h.stubProvider()
+        const notices: string[] = []
+        const stop = h.current.stores.alertStore.subscribe(alert => {
+            if (alert.type === 'toast') notices.push(alert.msg)
+        })
+        try {
+            await expect(h.sendChat({ nativeIntent: 'ordinary' })).resolves.toBe(true)
+            expect(h.reserveRequests[0].effectivePresetId).toBe(selected.id)
+            expect(provider).toHaveBeenCalledTimes(1)
+            expect(getDatabase().mainPrompt).toBe('Synthetic selected prompt')
+            expect(notices).toEqual(['Cannot find preset: '])
+        } finally { stop() }
+    }, 30_000)
+
+    it.each(['chain', 'selection', 'pagehide'])('drops a stale preset chain choice after a %s change', async change => {
+        const h = await fixture({ messageCount: 2 })
+        const { addPresetFrom, changeToPresetById, getDatabase, getEffectivePresetId } = h.current.database
+        const selected = getDatabase().botPresets[getDatabase().botPresetsId]
+        await addPresetFrom(selected.id, preset => { preset.name = 'Other' })
+        const manual = await addPresetFrom(selected.id, preset => { preset.name = 'Manual' })
+        getDatabase().presetChain = 'Other'
+        h.options.chainRandom = async () => {
+            if (change === 'selection') await changeToPresetById(manual)
+            else if (change === 'pagehide') window.dispatchEvent(new Event('pagehide'))
+            else getDatabase().presetChain = ''
+            return 0
+        }
+        await expect(h.sendChat({ preview: true })).resolves.toBe(false)
+        expect(getEffectivePresetId()).toBe(change === 'selection' ? manual : selected.id)
+        expect(h.previewRequests).toEqual([])
+    })
+
+    it('preserves a queued selection before preset chain admission', async () => {
+        const h = await fixture({ messageCount: 2 })
+        const { PersistentMutationFencedError } = await import('../storage/saveCoordinator')
+        const { addPresetFrom, changeToPresetById, getDatabase, getEffectivePresetId } = h.current.database
+        const selected = getDatabase().botPresets[getDatabase().botPresetsId]
+        const other = await addPresetFrom(selected.id, preset => { preset.name = 'Other' })
+        const manual = await addPresetFrom(selected.id, preset => { preset.name = 'Manual' })
+        getDatabase().presetChain = 'Other'
+        h.options.chainRandom = () => 0
+        const read = h.runtime.store.readPreset.bind(h.runtime.store)
+        let selecting: Promise<void> | undefined
+        vi.spyOn(h.runtime.store, 'readPreset').mockImplementationOnce(id => {
+            // The selection runs behind the body read and before the preview enters the same write queue.
+            if (id === other) selecting = changeToPresetById(manual)
+            return read(id)
+        })
+        await expect(h.sendChat({ preview: true })).rejects.toBeInstanceOf(PersistentMutationFencedError)
+        await selecting
+        expect(getEffectivePresetId()).toBe(manual)
+        expect(h.previewRequests).toEqual([])
+    })
+
     it('restores the selected preset before sending after the preset chain is cleared', async () => {
         const h = await fixture()
         const { activatePresetOverride, addPresetFrom, getDatabase, getEffectivePresetId } = h.current.database
@@ -3024,6 +3141,7 @@ describe('ordinary native Send', () => {
         h.database.customAPIFormat = selectedFormat
         h.database.usePlainFetch = true
         h.current.selected().chats[0].promptPresetId = bound
+        h.database.presetChain = 'Ignored for a bound conversation'
         const provider = vi.spyOn(globalThis, 'fetch').mockResolvedValue(Response.json({
             choices: [{ message: { role: 'assistant', content: 'Synthetic Custom API reply' } }],
         }))
@@ -5291,15 +5409,14 @@ describe('native Send from the plugin API and the DevTool autopilot', () => {
         }
     }, 30_000)
 
-    /** Starts the DevTool autopilot with two entries. */
-    async function runAutopilot(h: Harness) {
+    async function openDevToolAction(h: Harness, name: string) {
         const { default: DevTool } = await import('../../lib/SideBars/DevTool.svelte')
         const panel = document.createElement('div')
         document.body.append(panel)
         mounted = h.current.svelte.mount(DevTool, { target: panel })
         const button = (text: string) => [...panel.querySelectorAll('button')].find(candidate => candidate.textContent?.trim() === text)
         const toggle = await vi.waitFor(() => {
-            const found = button('Autopilot')
+            const found = button(name)
             expect(found).toBeDefined()
             return found!
         })
@@ -5309,6 +5426,64 @@ describe('native Send from the plugin API and the DevTool autopilot', () => {
             expect(found).toBeDefined()
             return found!
         })
+        return { panel, run }
+    }
+
+    it('shows the DevTool prompt only for a completed preset chain preview', async () => {
+        const h = await fixture({ messageCount: 2 })
+        const { alertStore } = h.current.stores
+        const { run } = await openDevToolAction(h, 'Preview Prompt')
+        run.click()
+        await vi.waitFor(() => expect(get(alertStore)).toMatchObject({
+            type: 'markdown', msg: expect.stringContaining('Synthetic native prompt'),
+        }))
+        alertStore.set({ type: 'none', msg: '' })
+        h.database.presetChain = 'Other'
+        h.options.chainRandom = () => {
+            h.database.presetChain = ''
+            return 0
+        }
+        run.click()
+        expect(get(alertStore).type).toBe('wait')
+        await vi.waitFor(() => expect(get(alertStore).type).toBe('none'))
+        expect(h.database.presetChain).toBe('')
+    })
+
+    it('clears only the hotkey preview wait on failed preset draws and shows the next request', async () => {
+        const h = await fixture({ messageCount: 2 })
+        const { alertStore } = h.current.stores
+        const { initHotkey } = await import('../hotkey')
+        let keydown!: (event: KeyboardEvent) => Promise<void>
+        const listener = vi.spyOn(document, 'addEventListener').mockImplementation((type, handler) => {
+            if (type === 'keydown') keydown = handler as unknown as typeof keydown
+        })
+        initHotkey()
+        listener.mockRestore()
+        const preview = () => keydown(new KeyboardEvent('keydown', { key: 'u', ctrlKey: true }))
+        h.database.hotkeys = [{ key: 'u', ctrl: true, action: 'previewRequest' }]
+        h.database.presetChain = 'Other'
+        h.options.chainRandom = () => { throw new Error('Synthetic draw failure') }
+        await preview()
+        expect(get(alertStore).type).toBe('none')
+
+        const replacement = { type: 'wait', msg: 'Loading...' } as const
+        h.options.chainRandom = () => {
+            alertStore.set(replacement)
+            h.database.presetChain = ''
+            return 0
+        }
+        await preview()
+        expect(get(alertStore)).toBe(replacement)
+        alertStore.clearStatus()
+
+        await preview()
+        expect(get(alertStore)).toMatchObject({ type: 'markdown', msg: expect.stringContaining('synthetic-native-url') })
+        alertStore.set({ type: 'none', msg: '' })
+    })
+
+    /** Starts the DevTool autopilot with two entries. */
+    async function runAutopilot(h: Harness) {
+        const { panel, run } = await openDevToolAction(h, 'Autopilot')
         const add = run.previousElementSibling!.querySelectorAll('button')[1]
         add.click()
         add.click()

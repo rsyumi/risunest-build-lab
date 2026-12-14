@@ -924,6 +924,7 @@ pub fn invoke_handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Sen
         native_log::native_log_error,
         generation_diagnostics::native_generation_diagnostic,
         native_generation::commands::native_generation_host_init,
+        native_generation::commands::native_generation_preset_chain,
         native_generation::commands::native_generation_reserve_ollama,
         native_generation::commands::native_generation_execute,
         native_generation::commands::native_generation_cancel,

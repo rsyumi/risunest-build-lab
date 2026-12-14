@@ -46,7 +46,7 @@ vi.mock(import('../../src/ts/process/request/request'), () => {
     } satisfies Partial<Request>
 })
 
-import { deriveEffectivePresetMirrors, normalizeDatabaseDefaults, setDatabase, getDatabase, presetMirrorMap, type Database } from '../../src/ts/storage/database.svelte'
+import { deriveEffectivePresetMirrors, normalizeDatabaseDefaults, setDatabase, getDatabase, getEffectivePresetId, presetMirrorMap, type Database } from '../../src/ts/storage/database.svelte'
 import { deriveEffectivePersonaMirrors, personaMirrorMap } from '../../src/ts/storage/effectiveIdentityState'
 import { selectedCharID } from '../../src/ts/stores.svelte'
 import { characterFormatUpdate } from '../../src/ts/characters'
@@ -56,7 +56,7 @@ import { createCatalogPresetWorkingSet, projectCatalogWorkingSet, projectComplet
 import { bootstrapPersistentDatabase } from '../../src/ts/storage/persistentBootstrap'
 import { prepareDatabaseForBootstrap, preparePersistentRootForWorkingSet } from '../../src/ts/storage/databasePreparation'
 import { pluginV2 } from '../../src/ts/plugins/plugins.svelte'
-import { activateNativeRoutePreset, sendChat, type OpenAIChat } from '../../src/ts/process/index.svelte'
+import { sendChat, type OpenAIChat } from '../../src/ts/process/index.svelte'
 import { getDeviceSettings, updateDeviceSettings, updateStartupExclusions } from '../../src/ts/storage/deviceSettings'
 import type { RecoveryExclusion } from '../../src/ts/storage/startupExclusions'
 import { captureNativeHost } from '../../src/ts/process/nativeHostCapture'
@@ -422,9 +422,6 @@ it('captures prompt preparation from real sendChat for the Rust prompt machine',
         const prefix = view.conversation.message.slice(0, historyStart)
         view.conversation.message = view.conversation.message.slice(historyStart)
         const { store, runtime } = await reload(`prompt-send-${entry.id}-reload`)
-        // The record holds the preset the native route sends with, as `sendChat` picks it for this conversation.
-        const routePreset = await activateNativeRoutePreset({ characterId: 'character', conversationId: 'conversation' })
-        if (routePreset && routePreset !== 'preset-a') view.preset = (await store.readPreset(routePreset))!.value
         const host: HostEntry[] = []
         let recording = false
         const provider = String(getDatabase().currentPluginProvider || 'synthetic-provider')
@@ -481,6 +478,9 @@ it('captures prompt preparation from real sendChat for the Rust prompt machine',
         }
         recording = false
         const tokens = encoder.stop()
+        // Observe the preset applied by this send without drawing from the chain again.
+        const routePreset = getEffectivePresetId()
+        if (routePreset && routePreset !== 'preset-a') view.preset = (await store.readPreset(routePreset))!.value
         if (entry.inlays) {
             expect(sent, entry.id + ' ' + alerts.errors.join(', ')).toBe(true)
             expect(host.some(read => read.kind === 'inlay'), entry.id).toBe(true)

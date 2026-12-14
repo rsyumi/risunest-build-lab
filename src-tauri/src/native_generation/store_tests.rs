@@ -1452,13 +1452,12 @@ fn preflight_checks_selected_ids_before_reservation_and_late_literals_fail_the_r
 
 #[test]
 fn projected_uuid_bytes_admit_exact_bound_and_reject_one_over_before_reserving() {
-    for (id, preset_chain) in [(None, ""), (Some(Value::Null), ""), (None, "other")] {
+    for (id, refuse) in [(None, false), (Some(Value::Null), false), (None, true)] {
         let mut row = json!({"role":"user","data":"é🦊"});
         if let Some(id) = id { row["chatId"] = id; }
-        let (_directory, mut store, intent) = super::preparation_tests::stored(&super::preparation_tests::database(&json!({
-            "messages": [row],
-            "root": { "presetChain": preset_chain },
-        })));
+        let mut case = json!({"messages":[row]});
+        if refuse { case["character"] = json!({"triggerscript":super::preparation_tests::unsupported_start_command()}); }
+        let (_directory, mut store, intent) = super::preparation_tests::stored(&super::preparation_tests::database(&case));
         let before = effects_conversation(&store);
         let mut expected = before["message"][0].clone();
         expected["chatId"] = json!("00000000-0000-4000-8000-000000000000");
@@ -1470,8 +1469,8 @@ fn projected_uuid_bytes_admit_exact_bound_and_reject_one_over_before_reserving()
         assert_eq!(store.revision().unwrap(), intent.target.expected_revision);
         assert_eq!(effects_conversation(&store), before);
         let reservation = store.generation_reserve_ollama_limited(&intent, None, 1, bound);
-        if !preset_chain.is_empty() {
-            assert!(matches!(reservation, Err(GenerationError::Preparation(PreparationError::Unsupported(name))) if name == "presetChain"));
+        if refuse {
+            assert!(matches!(reservation, Err(GenerationError::Preparation(PreparationError::Unsupported(name))) if name == "triggers"));
             assert!(read_journal(store.device_store().unwrap().connection()).unwrap().is_none());
             continue;
         }
@@ -5821,7 +5820,7 @@ fn preparing_failure_before_normalization_rolls_back_and_retries_without_effects
     let snapshot = store.generation_preparation_snapshot(&intent).unwrap();
     let nonempty = variables_from_snapshot(&snapshot, &["__internal_ka_a"]);
     // The owner reports a failure before the Interaction and ID normalization.
-    let error = PreparationError::Unsupported("presetChain".into());
+    let error = PreparationError::Unsupported("triggers".into());
     let (before, revision, receipts, conversation) = (journal_body(&store).unwrap(), store.revision().unwrap(),
         receipt_count(&store), effects_conversation(&store));
     for outcome in [PreparingOutcome::Ready, PreparingOutcome::UserStopped, PreparingOutcome::Stopped] {

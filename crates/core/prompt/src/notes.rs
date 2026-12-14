@@ -19,8 +19,6 @@ pub(crate) fn admit_records(db: &Settings<'_>, character: Character<'_>, convers
     modules: Option<&SelectedModules>, budget: &Budget) -> Result<bool, StageError> {
     // `sendChat` prepares a group chat through its members.
     if character.is_group(budget)? { return Err(unsupported("groupChat")); }
-    // `activatePresetChainForRequest` picks a preset at random before preparation; a falsy chain picks none.
-    if db.truthy("presetChain", budget)? { return Err(unsupported("presetChain")); }
     // The prompt text variant stores the prompt text on the response and runs the Lua `editRequest` listeners a second time.
     if db.truthy("promptInfoInsideChat", budget)? && db.truthy("promptTextInfoInsideChat", budget)? {
         return Err(unsupported("promptInfoInsideChat"));

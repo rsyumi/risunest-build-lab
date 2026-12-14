@@ -82,6 +82,10 @@ fn merge(base: &Value, patch: &Value) -> Value {
     result
 }
 
+pub(super) fn unsupported_start_command() -> Value {
+    json!([{"comment":"","type":"start","conditions":[],"effect":[{"type":"command","value":"/setvar key=ran yes"}]}])
+}
+
 pub(crate) fn database(case: &Value) -> Value {
     let fixture = cases();
     let mut root = merge(&fixture["root"], &case["root"]);
@@ -123,7 +127,6 @@ fn route_refusals() -> Vec<(Value, &'static str)> {
         (json!({"preset":{"aiModel":"ollama-cloud","modelTools":["search"]},"root":{"ollamaRequestFormat":18}}), "tools"),
         (json!({"preset":{"aiModel":"xcustom:::missing"}}), "model"),
         (json!({"preset":{"aiModel":"xcustom:::other"},"root":{"customModels":[{"id":"xcustom:::other","format":17}]}}), "model"),
-        (json!({"root":{"presetChain":"other"}}), "presetChain"),
         (json!({"preset":{"regex":[{"type":"editoutput","in":"x","out":"y"}]}}), "regex.host"),
         // The host records whether to include preset and module regex.
         (json!({"preset":{"regex":[{"type":"editprocess","in":"x","out":"y"}]}}), "regex.host"),
@@ -161,8 +164,6 @@ fn persona(id: &str, name: Value, prompt: Value) -> Value {
 // Refusals the admission makes from the stored records, with the refusal name.
 fn machine_refusals() -> Vec<(Value, &'static str)> {
     vec![
-        (json!({"root":{"presetChain":"other"}}), "presetChain"),
-        (json!({"root":{"presetChain":7}}), "presetChain"),
         (json!({"root":{"promptInfoInsideChat":true,"promptTextInfoInsideChat":true}}), "promptInfoInsideChat"),
         (json!({"character":{"additionalText":"embedding text"}}), "additionalText"),
         (json!({"character":{"postHistoryInstructions":"legacy note"}}), "postHistoryInstructions"),
@@ -812,16 +813,14 @@ fn stored_record_declines_refuse_the_reservation_without_a_run() {
         (directory, store, intent, snapshot)
     };
     let refusals = [
-        (json!({"root":{"presetChain":"other"}}), "presetChain"),
         (json!({"root":{"promptInfoInsideChat":true,"promptTextInfoInsideChat":true}}), "promptInfoInsideChat"),
         (json!({"character":{"additionalText":"embedding text"}}), "additionalText"),
         (json!({"character":{"postHistoryInstructions":"legacy note"}}), "postHistoryInstructions"),
         (json!({"character":{"globalLore":lore,"chaId":"character"},
             "messages":[{"role":"user","data":"Q.","chatId":"q","saying":"other-character"}]}), "historySpeakerLookup"),
-        (json!({"character":{"triggerscript":start(json!({"type":"command","value":"/setvar key=ran yes"}))}}), "triggers"),
-        // A trigger the run cannot compile declines as it builds its stages, before it reads the settings.
-        (json!({"root":{"presetChain":"other"},"character":{"triggerscript":start(json!({"type":"command","value":"/setvar key=ran yes"}))}}),
-            "triggers"),
+        (json!({"character":{"triggerscript":unsupported_start_command()}}), "triggers"),
+        // The start trigger declines before the unsupported editprocess pattern is compiled.
+        (json!({"character":{"triggerscript":unsupported_start_command(),"customscript":[script("[a]", "x", "gv")]}}), "triggers"),
         (json!({"character":{"lowLevelAccess":true,"triggerscript":start(json!({"type":"v2CheckSimilarity","sourceType":"value","source":"a",
             "valueType":"value","value":"a§b","outputVar":"sim","indent":0}))}}), "memory-local-embedding"),
         // An editprocess rule declines whether or not it matches.
@@ -1903,10 +1902,10 @@ fn stored_value_normalization_admits_and_prepares_the_equivalent_text() {
         (database(&json!({"conversation":{"scriptstate":{"$odd":{"toString":"x"}}}})), Some(database(&json!({})))),
         // `characterFormatUpdate` gives a character without `triggerscript` an empty list.
         (without(&json!({}), "character", "triggerscript"), Some(database(&json!({})))),
-        // Text fields convert primitives. The inactive preset chain and empty module selection stay dormant.
+        // Text fields convert primitives. The chain has already been resolved when preparation starts.
         (database(&json!({"conversation":{"note":0}})), Some(database(&json!({"conversation":{"note":"0"}})))),
         (database(&json!({"conversation":{"note":false}})), Some(database(&json!({"conversation":{"note":"false"}})))),
-        (database(&json!({"root":{"presetChain":0}})), Some(database(&json!({"root":{"presetChain":""}})))),
+        (database(&json!({"root":{"presetChain":7}})), Some(database(&json!({"root":{"presetChain":""}})))),
         (database(&json!({"preset":{"moduleIntergration":0}})), Some(database(&json!({"preset":{"moduleIntergration":""}})))),
         (database(&named(json!(0))), Some(database(&named(json!("0"))))),
         // Missing and null description read as empty. A numeric description stays visible in its string form.

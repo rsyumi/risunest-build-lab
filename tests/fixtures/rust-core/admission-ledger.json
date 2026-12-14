@@ -57,7 +57,6 @@
     "plugins.starting": { "lane": "route", "reason": "The plugin startup sample has not settled." },
     "outputImageModal": { "lane": "L18", "reason": "The preset requests image output on Vertex AI or on an auxiliary Gemini request without a destination for generated inlays." },
     "postHistoryInstructions": { "lane": "L02", "reason": "characterFormatUpdate moves these into the author note before a send." },
-    "presetChain": { "lane": "L29", "reason": "A preset chain picks a preset at random before preparation." },
     "promptInfoInsideChat": { "lane": "L11", "reason": "The prompt text variant stores the prompt text on the response and runs editRequest again." },
     "regex-alternation-depth": { "lane": "L04/L05", "reason": "A consumed lore regular expression exceeds the native alternation-depth compile limit." },
     "regex-compiled-bytes": { "lane": "L04/L05", "reason": "A consumed lore regular expression exceeds the native compiled-pattern byte limit." },

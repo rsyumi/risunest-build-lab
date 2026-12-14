@@ -1785,7 +1785,27 @@ pub(super) fn reserved(ticket: &Ticket) -> bool {
     registry().operations.iter().any(|operation| &operation.ticket == ticket && operation.run == Run::Reserved)
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ChainPreset { id: Option<String>, name: Option<String> }
+
+#[derive(Serialize)]
+pub(crate) struct ChainSelection { id: Option<String>, missing: Option<String> }
+
 // ---- Tauri commands ----
+
+#[tauri::command]
+pub(crate) async fn native_generation_preset_chain(chain: String, presets: Vec<ChainPreset>) -> Result<ChainSelection, StoreError> {
+    use risunest_records::preset::{choose_chain, ChainChoice};
+    let catalog = presets.iter().filter_map(|preset| Some((preset.name.as_deref()?, preset.id.as_deref())));
+    let choice = choose_chain(&chain, catalog, &mut risunest_ir::rng::OsEntropy)
+        .map_err(|_| invalid("preset-chain-draw"));
+    logged("native_generation_preset_chain", choice.map(|choice| match choice {
+        ChainChoice::Unset => ChainSelection { id: None, missing: None },
+        ChainChoice::Matched(id) => ChainSelection { id: Some(id.to_owned()), missing: None },
+        ChainChoice::Missing(name) => ChainSelection { id: None, missing: Some(name.to_owned()) },
+    }))
+}
 
 #[tauri::command]
 pub(crate) async fn native_generation_host_init(user_agent: String) -> Result<(), StoreError> {

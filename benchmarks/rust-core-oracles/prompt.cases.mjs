@@ -321,13 +321,13 @@ function writeSend() {
         random: [0.05, 0.95, 0.05, 0.05, 0.95, 0.95, 0.05, 0.95] })
 
     // A conversation bound to another library preset sends with it, ahead of the chain and the selection; a chain
-    // activates the preset it names by ID. The Rust machine declines any chain.
+    // activates the first preset with the chosen name.
     const boundPreset = { id: 'preset-b', name: 'Bound preset', mainPrompt: 'Bound main.', globalNote: 'Bound global note.', maxResponse: 48 }
     cases.push(
         { id: 'preset-binding', presets: [boundPreset], conversation: { promptPresetId: 'preset-b' } },
-        { id: 'preset-chain-by-id', presets: [boundPreset], root: { presetChain: 'Bound preset' }, decline: 'presetChain' },
+        { id: 'preset-chain-by-id', presets: [boundPreset], root: { presetChain: 'Bound preset' } },
         { id: 'preset-binding-with-chain', presets: [boundPreset, { ...boundPreset, id: 'preset-c', name: 'Chain preset', mainPrompt: 'Chain main.' }],
-            root: { presetChain: 'Chain preset' }, conversation: { promptPresetId: 'preset-b' }, decline: 'presetChain' },
+            root: { presetChain: 'Chain preset' }, conversation: { promptPresetId: 'preset-b' } },
     )
 
     cases.push(

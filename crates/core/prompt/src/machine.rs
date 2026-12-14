@@ -1442,8 +1442,8 @@ pub(crate) mod tests {
         let database = at(result, "database", budget);
         let root = case_root(base_root, database, budget);
         let preset = at(database, "preset", budget);
-        // The recorded preset is the only stored preset.
-        let found = risunest_records::preset::selected(Root::new(&root).unwrap(), std::slice::from_ref(preset), budget).unwrap().is_some();
+        // The Send oracle records the applied preset, which may differ from the GUI selection.
+        let found = !ollama || risunest_records::preset::selected(Root::new(&root).unwrap(), std::slice::from_ref(preset), budget).unwrap().is_some();
         let preset = found.then(|| copy(preset, budget).unwrap());
         let character = copy(at(database, "character", budget), budget).unwrap();
         let conversation = copy(at(database, "conversation", budget), budget).unwrap();
@@ -1786,7 +1786,7 @@ pub(crate) mod tests {
     #[test]
     fn prompt_preparation_matches_the_send_oracle() {
         let (cases, declined, mismatches) = replay(SEND_EXPECTED, SEND_CASES, false);
-        assert_eq!((cases, declined), (129, 10));
+        assert_eq!((cases, declined), (129, 8));
         assert!(mismatches.is_empty(), "{} mismatches:\n{}", mismatches.len(), mismatches.join("\n"));
     }
 

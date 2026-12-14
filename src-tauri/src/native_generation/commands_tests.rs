@@ -233,11 +233,15 @@ fn setup_character(origin: &str, root: Value, messages: Option<Value>, character
 }
 
 fn setup_database(database: Value, preset: Value, character: Value) -> Harness {
+    setup_presets(database, &[preset], character)
+}
+
+fn setup_presets(database: Value, presets: &[Value], character: Value) -> Harness {
     let directory = tempfile::tempdir().unwrap();
     let mut store = PersistentStore::open(directory.path()).unwrap();
     let stage = store.replace_begin().unwrap();
     store.replace_put_root(&stage.staging_id, &database).unwrap();
-    store.replace_put_presets(&stage.staging_id, &[preset]).unwrap();
+    store.replace_put_presets(&stage.staging_id, presets).unwrap();
     store.replace_add_characters(&stage.staging_id, &[character]).unwrap();
     store.replace_commit(&stage.staging_id, Some(0)).unwrap();
     let app = crate::test_app::mock_app();
@@ -787,6 +791,64 @@ async fn an_escaped_send_with_streaming_on_is_reserved_buffered_and_stores_the_e
     assert_eq!(bodies.len(), 1);
     assert_eq!(serde_json::from_slice::<Value>(&bodies[0]).unwrap()["stream"], false);
     assert_eq!(harness.messages().last().unwrap()["data"], "Hello \u{e9b8}\u{e9b8}user\u{e9b9}\u{e9b9}.");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn preset_chain_uses_applied_profile_for_preview_and_send() {
+    for supported in [false, true] {
+        let server = serve("200 OK", &reply(json!("Preset reply.")), false).await;
+        let seed = fixture();
+        let mut root = seed["root"].clone();
+        root["ollamaURL"] = json!(server.origin);
+        root["presetChain"] = json!(" Chosen ");
+        root["botPresetsId"] = json!("preset-a");
+        let mut character = seed["character"].clone();
+        character["chats"] = json!([seed["conversation"]]);
+        character["chats"][0]["message"] = seed["messages"].clone();
+        let mut presets = [seed["preset"].clone(), seed["preset"].clone()];
+        presets[1]["id"] = json!("preset-b");
+        presets[1]["name"] = json!("Chosen");
+        presets[1]["mainPrompt"] = json!("Chosen main.");
+        // Only one of the two profiles can send. Resolving against the GUI selection reverses both outcomes.
+        presets[if supported { 0 } else { 1 }]["aiModel"] = json!("xcustom:::missing");
+        let catalog = presets.iter().map(|preset| json!({"id":preset["id"],"name":preset["name"]})).collect::<Vec<_>>();
+        let choice = commands::native_generation_preset_chain(root["presetChain"].as_str().unwrap().into(),
+            serde_json::from_value(json!(catalog)).unwrap()).await.unwrap();
+        let choice = serde_json::to_value(choice).unwrap();
+        assert_eq!(choice, json!({"id":"preset-b","missing":null}));
+        let harness = setup_presets(root, &presets, character);
+        let revision = harness.revision();
+        let mut request = harness.reserve_request();
+        request["effectivePresetId"] = choice["id"].clone();
+        let mut preview = request.clone();
+        preview["kind"] = json!("body");
+        let preview = commands::preview(harness.handle(), serde_json::from_value(preview).unwrap()).await.unwrap();
+        assert_eq!(harness.revision(), revision);
+        assert!(harness.active().await.is_empty());
+        assert_eq!(server.requests(), 0);
+        let reservation = harness.reserve_request_value(request).await.unwrap();
+        if !supported {
+            assert_eq!(serde_json::to_value(preview).unwrap(), json!({"unsupported":"model"}));
+            assert_eq!(reservation, Reservation::Unsupported { unsupported: "model".into() });
+            assert_eq!(harness.revision(), revision);
+            assert!(harness.active().await.is_empty());
+            assert_eq!(server.requests(), 0);
+            continue;
+        }
+        let commands::Preview::Body { body } = preview else { panic!("chain did not preview") };
+        let shown: Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(shown["body"]["messages"][0]["content"], "Chosen main.");
+        let Reservation::Ticket { ticket, .. } = reservation else { panic!("{reservation:?}") };
+        bounded(harness.execute(&ticket)).await;
+        let status = harness.settled(&ticket).await;
+        assert_eq!(status.phase, Phase::Completed, "{:?}", status.failure);
+        assert_eq!(server.requests(), 1);
+        let sent: Value = serde_json::from_slice(&server.bodies()[0]).unwrap();
+        assert_eq!(sent["messages"], shown["body"]["messages"]);
+        assert_eq!(harness.messages().last().unwrap()["data"], "Preset reply.");
+        let saved = with_store(harness.state(), |store| store.read_root(None)).unwrap().value;
+        assert_eq!(saved["botPresetsId"], "preset-a");
+    }
 }
 
 #[tokio::test]

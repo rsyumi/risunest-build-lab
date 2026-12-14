@@ -116,7 +116,7 @@ import { isTauri, isTauriIOS, isTauriAndroid, isTauriDesktop } from "../platform
 import { notifyDesktop } from "../desktopNotifications";
 import { planChatParserHistory } from '../chatParserHistory'
 import { getDeviceSettings, getNativeOllamaGeneration } from '../storage/deviceSettings'
-import type { NativeGenerationStatus, NativeGenerationTicket } from '../storage/nativeGeneration'
+import { nativeGenerationPresetChain, type NativeGenerationStatus, type NativeGenerationTicket } from '../storage/nativeGeneration'
 import { nativeRequestModel, type NativeSendPreset } from './nativeHostCapture'
 import { runNativeOllamaPreview, runNativeOllamaRoute } from './nativeOllamaRoute'
 import { cloneConversationMetadata, isMetadataOnlySelectedConversation, isStoredMessageRow } from '../storage/selectedConversationLifecycle'
@@ -743,18 +743,46 @@ export function getSelectedBoundedGenerationFallbackReason(): string | null {
     })
 }
 
-/**
- * The preset the native route sends with, which the TS route would apply for `target`: the conversation's binding,
- * applied as a request applies it, replaces the chain and the selection. Without one the TS route runs the chain, which
- * the native route declines, or clears the chain's preset, so the selection is what it sends with.
- */
-export async function activateNativeRoutePreset(target: { characterId: string; conversationId: string } | undefined): Promise<string | undefined> {
-    if (await activateRequestPresetBinding(target)) return getEffectivePresetId(DBState.db)
-    if (!DBState.db.presetChain && getEffectivePresetOverride(DBState.db) !== null) {
-        await activatePresetOverride(null)
+function presetChainText(value: unknown): string | undefined {
+    return value == null ? undefined : typeof value === 'object' ? '' : String(value)
+}
+
+function missingPreset(name: string) {
+    alertToast(`Cannot find preset: ${name}`)
+}
+
+/** Resolve once after input, before choosing a provider. Only the visible catalog order and names cross the bridge. */
+async function activateNativeRoutePreset(
+    target: { characterId: string; conversationId: string }, isCurrent: () => boolean,
+): Promise<boolean> {
+    const db = DBState.db
+    const currentBinding = () => {
+        const owner = db.characters[get(selectedCharID)]
+        return resolveConversationPresetBinding(db, owner?.chats[owner.chatPage])
     }
-    const id = DBState.db.botPresets[DBState.db.botPresetsId]?.id
-    return typeof id === 'string' ? id : undefined
+    const binding = currentBinding()
+    const selectedId = db.botPresets[db.botPresetsId]?.id
+    const wanted = () => DBState.db === db && isCurrent() && currentBinding() === binding
+        && db.botPresets[db.botPresetsId]?.id === selectedId
+    if (await activateRequestPresetBinding(target, wanted)) return wanted()
+    if (!wanted() || binding) return false
+    const chain = presetChainText(db.presetChain)
+    if (!chain) {
+        if (getEffectivePresetOverride(db) !== null) await activatePresetOverride(null, wanted)
+        return wanted()
+    }
+    const presets = db.botPresets.map(preset => ({
+        id: typeof preset?.id === 'string' ? preset.id : undefined,
+        name: presetChainText(preset?.name),
+    }))
+    const { id, missing } = await nativeGenerationPresetChain(chain, presets)
+    const stillWanted = () => wanted() && presetChainText(db.presetChain) === chain
+        && (id === null || db.botPresets.some(preset => preset?.id === id))
+    if (!stillWanted()) return false
+    await activatePresetOverride(id, stillWanted)
+    if (!stillWanted() || getEffectivePresetOverride(db) !== id) return false
+    if (missing !== null) missingPreset(missing)
+    return true
 }
 
 type SendChatArgs = {
@@ -1020,22 +1048,31 @@ export async function sendChat(arg: SendChatArgs = {}, inheritedReservation?: Ge
     try {
         if (trackDocument) window.addEventListener('pagehide', documentHidden, { once: true })
         if (arg.followUpIsCurrent && (!isTargetCurrent() || arg.signal?.aborted)) return false
+        let preparedPreset: (() => boolean) | undefined
         if (nativeRoute === 'native' && lifecycle.generationTarget && initialConversation) {
-            // The target binding can change the model currently shown by the preset mirrors.
-            const presetId = await activateNativeRoutePreset(lifecycle.generationTarget)
-            if (arg.followUpIsCurrent && (!isTargetCurrent() || arg.signal?.aborted)) return false
+            const runtime = getPersistentDataRuntime()
+            const current = () => documentCurrent && reservation.isCurrent() && !arg.signal?.aborted
+                && !background?.signal.aborted && getPersistentDataRuntime() === runtime && isTargetCurrent()
+            if (!current() || !await activateNativeRoutePreset(lifecycle.generationTarget, current) || !current()) return false
+            const db = DBState.db
+            const presetId = peekEffectivePresetId(db)
+            preparedPreset = () => current() && DBState.db === db && peekEffectivePresetId(db) === presetId
+            // Check the preset on entry to the paused queue. Later edits cannot revoke an executing owner.
+            let entering = true
+            const isPreparationTargetCurrent = () => {
+                if (!entering) return arg.preview || arg.previewPrompt ? current() : isTargetCurrent()
+                entering = false
+                return preparedPreset()
+            }
             if (typeof presetId !== 'string') {
                 diagnostics.admission({ ...lifecycle.admission, fallback: 'native-preset-unavailable' })
             } else if ((arg.preview || arg.previewPrompt) && hasNativeSendProfile(DBState.db, DBState.db, arg.continue)) {
-                const runtime = getPersistentDataRuntime()
-                const previewCurrent = () => documentCurrent && reservation.isCurrent() && !arg.signal?.aborted
-                    && !background?.signal.aborted && getPersistentDataRuntime() === runtime && isTargetCurrent()
                 const preview = await runNativeOllamaPreview({
                     runtime, target: lifecycle.generationTarget, effectivePresetId: presetId, authorityEpoch,
                     intent: arg.continue ? { kind: 'continue', usedContinueTokens: arg.usedContinueTokens } : { kind: 'ordinary' },
-                    kind: arg.preview ? 'prompt' : 'body', isPreparationTargetCurrent: previewCurrent,
+                    kind: arg.preview ? 'prompt' : 'body', isPreparationTargetCurrent,
                 })
-                if (!previewCurrent()) throw new PersistentMutationFencedError()
+                if (!current()) throw new PersistentMutationFencedError()
                 // A refusal came before any native preparation, so the preview takes the TS route.
                 if (!('refused' in preview)) {
                     if ('prompt' in preview) previewFormated = preview.prompt
@@ -1045,7 +1082,6 @@ export async function sendChat(arg: SendChatArgs = {}, inheritedReservation?: Ge
                 }
             } else if (hasNativeSendProfile(DBState.db, DBState.db, arg.continue)) {
                 nativeRouteSelected = true
-                const runtime = getPersistentDataRuntime()
                 enteredGeneration = true
                 const restoreStarted = noteGenerationStarted(lifecycle.generationTarget)
                 lifecycle.releaseGeneration = releaseGeneration = registerGeneratingConversation(lifecycle.generationTarget)
@@ -1116,7 +1152,7 @@ export async function sendChat(arg: SendChatArgs = {}, inheritedReservation?: Ge
                     continuedMessageId: arg.autoContinueTarget?.messageId,
                     historyWindow: arg.historyLimit === true && deviceSettings.generationHistoryLimitEnabled
                         ? { multiplier: deviceSettings.generationHistoryLimitMultiplier } : undefined,
-                    signal: generationSignal.signal, isPreparationTargetCurrent: isTargetCurrent,
+                    signal: generationSignal.signal, isPreparationTargetCurrent,
                     residentNullishIndices: () => {
                         const needsHistoryId = (message: unknown) => isStoredMessageRow(message) && message.chatId == null
                         if (isMetadataOnlySelectedConversation(initialConversation)) {
@@ -1264,6 +1300,7 @@ export async function sendChat(arg: SendChatArgs = {}, inheritedReservation?: Ge
           lifecycle,
           reservation,
           conversationResources,
+          preparedPreset,
         );
         generationReturned = true
         lifecycle.diagnosticOutcome ??= result ? 'ok' : 'failed'
@@ -1339,7 +1376,7 @@ export async function sendChat(arg: SendChatArgs = {}, inheritedReservation?: Ge
 }
 
 async function sendChatInternal(arg: SendChatArgs, lifecycle: GenerationCompletionLifecycle, reservation: GenerationReservation,
-conversationResources: GenerationConversationResources):Promise<boolean> {
+conversationResources: GenerationConversationResources, preparedPreset?: () => boolean):Promise<boolean> {
 
     if (!lifecycle.isTargetCurrent()) return false
     chatProcessStage.set(0)
@@ -1475,15 +1512,18 @@ conversationResources: GenerationConversationResources):Promise<boolean> {
     const generationSetupSession = getActiveConversationSession()
     if (hasMismatchedActiveConversationSession()) return false
 
-    await activatePresetChainForRequest(
-        () => DBState.db,
-        activatePresetOverride,
-        Math.random,
-        (name) => alertToast(`Cannot find preset: ${name}`),
-        () => activateRequestPresetBinding(lifecycle.generationTarget),
-    )
-
-
+    // A native refusal still belongs to this invocation. A later resend starts with no prepared preset.
+    if (preparedPreset) {
+        if (!preparedPreset()) return false
+    } else {
+        await activatePresetChainForRequest(
+            () => DBState.db,
+            activatePresetOverride,
+            Math.random,
+            missingPreset,
+            () => activateRequestPresetBinding(lifecycle.generationTarget),
+        )
+    }
 
     if (
         !lifecycle.isTargetCurrent()

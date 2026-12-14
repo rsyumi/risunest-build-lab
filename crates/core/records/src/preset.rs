@@ -148,3 +148,40 @@ pub fn selected<'a>(root: Root<'_>, presets: &'a [Value], budget: &Budget) -> Re
         _ => Ok(None),
     }
 }
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum ChainChoice<'a> { Unset, Matched(&'a str), Missing(&'a str) }
+
+/// Draw a position, including repeated and empty entries, then look up the name in visible catalog order.
+pub fn choose_chain<'a>(chain: &'a str, mut presets: impl Iterator<Item = (&'a str, Option<&'a str>)>,
+    rng: &mut impl risunest_ir::rng::Rng) -> Result<ChainChoice<'a>, risunest_ir::Error> {
+    if chain.is_empty() { return Ok(ChainChoice::Unset); }
+    let mut names = chain.split(',');
+    let index = (rng.random()? * names.clone().count() as f64) as usize;
+    let chosen = names.nth(index).ok_or(risunest_ir::Error::Invariant("preset-chain-index"))?
+        .trim_matches(|c: char| c as u32 <= 0xffff && risunest_ir::text::is_whitespace(c as u16));
+    match presets.find(|(name, _)| *name == chosen) {
+        Some((_, Some(id))) if !id.is_empty() => Ok(ChainChoice::Matched(id)),
+        _ => Ok(ChainChoice::Missing(chosen)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{choose_chain, ChainChoice::*};
+    use risunest_ir::rng::Tape;
+
+    #[test]
+    fn preset_chain_draws_once_by_position_then_resolves_the_first_match() {
+        let presets = [("A", Some("first")), ("A", Some("second")), ("", Some("blank")),
+            ("B", None), ("B", Some("later"))];
+        let mut draws = Tape::new(vec![0.0, 0.25, 0.5, 0.75, 0.99]);
+        assert_eq!(choose_chain("", presets.into_iter(), &mut draws).unwrap(), Unset);
+        assert_eq!(draws.consumed(), 0);
+        for expected in [Matched("first"), Missing("unknown"), Matched("first"), Missing("B"), Matched("blank")] {
+            assert_eq!(choose_chain(" \u{feff}A\t, unknown ,A,B,", presets.into_iter(), &mut draws).unwrap(), expected);
+        }
+        assert_eq!(draws.consumed(), 5);
+        assert_eq!(choose_chain(" ", std::iter::empty(), &mut Tape::new(vec![0.0])).unwrap(), Missing(""));
+    }
+}

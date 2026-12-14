@@ -2166,9 +2166,10 @@ async function applyPresetBody(db: Database, id: string, apply: () => void, sour
     })
 }
 
-export async function activatePresetOverride(id: string | null): Promise<void> {
+export async function activatePresetOverride(id: string | null, wanted = () => true): Promise<void> {
     const runtime = await import('./persistentDataRuntime.svelte')
     await runtime.flushPendingData('preset-chain')
+    if (!wanted()) return
     const db = getDatabase()
     if (id === null) {
         setEffectivePresetOverride(null, db)
@@ -2176,7 +2177,9 @@ export async function activatePresetOverride(id: string | null): Promise<void> {
     }
     if (!db.botPresets.some(preset => preset?.id === id)) throw new Error('Preset was not found')
     // A replacement during or after the read applies the preset as the new library holds it.
-    if (!await applyPresetBody(db, id, () => setEffectivePresetOverride(id, db)) || getDatabase() !== db) return activatePresetOverride(id)
+    if (!await applyPresetBody(db, id, () => setEffectivePresetOverride(id, db), undefined, wanted) || getDatabase() !== db) {
+        if (wanted()) return activatePresetOverride(id, wanted)
+    }
 }
 
 /** The preset ID a conversation binds when it names a preset in the library; summary stubs carry no binding. */
@@ -2218,7 +2221,9 @@ export async function applyConversationPresetBinding(db: Database, chat: Chat | 
  * Applies the binding of the conversation a request generates for, before the request reads
  * the mirrors. Returns true when that conversation is bound, which replaces the preset chain.
  */
-export async function activateRequestPresetBinding(target: { characterId: string, conversationId: string } | undefined): Promise<boolean> {
+export async function activateRequestPresetBinding(
+    target: { characterId: string, conversationId: string } | undefined, wanted = () => true,
+): Promise<boolean> {
     ++presetBindingGeneration
     const db = getDatabase()
     const chat = target ? db.characters?.find(character => character.chaId === target.characterId)
@@ -2230,7 +2235,9 @@ export async function activateRequestPresetBinding(target: { characterId: string
     }
     // A replacement during or after the read applies the binding as the new library holds it.
     const apply = () => identity.setEffectivePresetBinding(db, id, applyEffectivePreset, { clearOverride: true })
-    if (!await applyPresetBody(db, id, apply) || getDatabase() !== db) return activateRequestPresetBinding(target)
+    if (!await applyPresetBody(db, id, apply, undefined, wanted) || getDatabase() !== db) {
+        return wanted() && activateRequestPresetBinding(target, wanted)
+    }
     return identity.getEffectivePresetBinding(db) === id
 }
 

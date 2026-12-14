@@ -235,6 +235,7 @@ async_commands![
     persistent_store::commands::pds_kei_backup_upload,
     regex_shadow::regex_execute_batch,
     native_generation::commands::native_generation_host_init,
+    native_generation::commands::native_generation_preset_chain,
     native_generation::commands::native_generation_reserve_ollama,
     native_generation::commands::native_generation_execute,
     native_generation::commands::native_generation_cancel,
