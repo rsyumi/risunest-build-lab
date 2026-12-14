@@ -4731,8 +4731,8 @@
     {
       "path": "server/manager/tests/macos_update.rs",
       "mode": "100644",
-      "bytes": 29844,
-      "sha256": "8146f0f872b36e7fe05bf8609b2102c45a71f2ef7b37e426b947498ebacfe295"
+      "bytes": 30022,
+      "sha256": "95a879597e44d0ce34a63b3b641cc68f14b0e68e863523e8c466787075d88f44"
     },
     {
       "path": "server/manager/tests/manual_start.rs",
