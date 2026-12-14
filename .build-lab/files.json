@@ -4647,8 +4647,8 @@
     {
       "path": "server/manager/src/removal.rs",
       "mode": "100644",
-      "bytes": 110655,
-      "sha256": "7c22c0ee9996e17dce91735e4de7b7651e49e91ce4b8aadab28a93f4b3335fa2"
+      "bytes": 112497,
+      "sha256": "c6b9dcd0e35dd59850453f59d666ac489c7f7e63c1fe29b5ec80b644d3793226"
     },
     {
       "path": "server/manager/src/terminal.rs",
@@ -21711,8 +21711,8 @@
     {
       "path": "tests/release/nsis-data-location.node-test.mjs",
       "mode": "100644",
-      "bytes": 41057,
-      "sha256": "27332a6c3f921a56dc51276b4f6813ccd97717090e3b4e295d95f1520307943b"
+      "bytes": 41189,
+      "sha256": "b72f4c897496e451ddc36627155975b41b489f904148eebf6dc625aa5a48c067"
     },
     {
       "path": "tests/release/nsis-progress.node-test.mjs",
