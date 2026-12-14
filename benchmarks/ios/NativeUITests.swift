@@ -853,6 +853,8 @@ final class NativeUITests: XCTestCase {
         continueAfterFailure = false
         let app = XCUIApplication(bundleIdentifier: "io.github.rsyumi.risunest.ios.bench")
         app.launchEnvironment["RISUNEST_IOS_PHASE"] = "sidebar-exit"
+        // The app records each background entry under this run, so an earlier run's record cannot count.
+        app.launchEnvironment["RISUNEST_IOS_EXIT_RUN"] = UUID().uuidString
         app.launch()
         let exit = app.webViews.buttons["Exit"]
         XCTAssertTrue(exit.waitForExistence(timeout: 90))
@@ -879,9 +881,6 @@ final class NativeUITests: XCTestCase {
             XCTFail("the app must end after it leaves")
             return
         }
-        // Without the Home Screen animation the app would wait about 2 seconds in the foreground before it ends.
-        let backgrounded = states.contains { $0.state == .runningBackground || $0.state == .runningBackgroundSuspended }
-        XCTAssertTrue(backgrounded || ended.seconds < 1.9, "the app must return to the Home Screen before it ends")
 
         app.launchEnvironment["RISUNEST_IOS_PHASE"] = "sidebar-exit-restart"
         app.launch()
@@ -894,6 +893,13 @@ final class NativeUITests: XCTestCase {
         let recovery = texts.containing(NSPredicate(format: "label BEGINSWITH %@", "sidebar-exit-display-recovery:")).firstMatch
         print("RISUNEST_SIDEBAR_EXIT_DISPLAY_RECOVERY " + (recovery.exists ? recovery.label : "missing"))
         XCTAssertTrue(result.exists, "the edit made as the exit was pressed must survive the exit")
+        // iOS reports the background entry of an exit that returns to the Home Screen. One that ends the app
+        // straight from the foreground reports none.
+        let prefix = "sidebar-exit-departures:"
+        let departures = texts.containing(NSPredicate(format: "label BEGINSWITH %@", prefix)).firstMatch
+        print("RISUNEST_SIDEBAR_EXIT_DEPARTURES " + (departures.exists ? departures.label : "missing"))
+        XCTAssertGreaterThanOrEqual(departures.exists ? Int(departures.label.dropFirst(prefix.count)) ?? 0 : 0, 1,
+                                    "the app must return to the Home Screen before it ends")
     }
 
     func testSidebarTouchGestures() throws {

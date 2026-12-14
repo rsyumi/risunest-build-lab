@@ -3149,7 +3149,7 @@ export const languageEnglish = {
             title: 'Backup & restore',
             groupFiles: 'Backup files',
             filesHelp:
-                'A backup file compatible with RisuAI. Use it to move data to another device or keep a copy.',
+                'Import restores a backup file. Export saves only the database (.risudat). To include assets and chat attachments, choose Account & Files → RisuNest full backup (.risunest).',
             importFile: 'Import',
             exportFile: 'Export',
             groupRestore: 'Restore',
@@ -3418,6 +3418,10 @@ export const languageEnglish = {
 
             iosNotificationsHelp: 'Enable completion alerts in Display settings. Only a completion message is shown, without conversation text.',
             iosBackgroundHelp: 'RisuNest requests background time for response generation, backup, restore, sync, import and export. iOS may stop work after switching apps or locking the screen. Interrupted generation preserves its partial response when the app can run.',
+            iosPreventFocusZoom: 'Prevent input focus zoom',
+            iosPreventFocusZoomHelp: 'Keep the current zoom level when focusing a text field. Fully quit and reopen the app to apply zoom settings.',
+            iosAllowPinchZoom: 'Allow pinch to zoom',
+            iosAllowPinchZoomHelp: 'Spread two fingers apart to zoom in or pinch them together to zoom out.',
             title: 'Platform',
             notifications: 'Notifications',
             notificationsHelp: 'Shows generation progress as notifications.',
@@ -3439,6 +3443,16 @@ export const languageEnglish = {
             refreshBusy: 'Finish any ongoing tasks and try again.',
             refreshFailed: 'Could not refresh the screen. Please try again.',
             "iosBackgroundLabel": 'Background tasks',
+            iosKeepAlive: 'Keep app running during tasks',
+            iosKeepAliveHelp:
+                'Keeps the app running after you switch apps or lock the screen while a response, backup, restore, import or export is in progress. It may use more battery, and iOS can still suspend or stop the app.',
+            iosKeepRunningHelp:
+                'Keeps running in the background after you leave the app. It may use more battery, and iOS can still suspend or stop the app.',
+            liveActivity: 'Live Activities',
+            liveActivityHelp: 'Shows the status on the Lock Screen while the app runs in the background.',
+            openLiveActivitySettings: 'Open Live Activities settings',
+            completionAlertsOff: 'Completion alerts off',
+            openDisplaySettings: 'Open Display settings',
         },
         boot: {
             title: 'RisuNest could not start',
