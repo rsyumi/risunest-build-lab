@@ -1660,6 +1660,37 @@ describe('SaveCoordinator', () => {
             expect(harness.coordinator.pendingWorkingSetRefreshRevision).toBeNull()
         })
 
+        it('keeps a bound sibling rename during creation and preserves a concurrent note on the next edit', async () => {
+            const { harness, other } = await makeDurableWindowedHarness([])
+            const { recorded, added } = recordAddedChat(harness)
+            expect(recorded).toBe(true)
+            added.name = 'First rename'
+            await harness.coordinator.flushPendingDataLocally('chat-list')
+            expect((await other.readConversation('char-a', 'added'))?.value, 'pending sibling name').toMatchObject({
+                name: 'First rename', note: 'added note', message: added.message,
+            })
+
+            added.name = 'Second rename'
+            harness.coordinator.markPersistentDataDirty(1)
+            await other.commit({
+                expectedRevision: harness.coordinator.revision,
+                unitMutations: [{ key: JSON.stringify(['conversation', 'char-a', 'added', 'note']), type: 'set', value: 'Peer note' }],
+            })
+            await harness.coordinator.flushPendingDataLocally('rename-after-peer-write')
+            expect((await other.readConversation('char-a', 'added'))?.value).toMatchObject({
+                name: 'Second rename', note: 'Peer note', message: added.message,
+            })
+        })
+
+        it('rejects an unrelated sibling edit alongside a bound rename', async () => {
+            const harness = makeWindowedHarness()
+            const { recorded, added } = recordAddedChat(harness)
+            expect(recorded).toBe(true)
+            added.name = 'Bound name'
+            added.note = 'Unrecorded sibling change'
+            await expect(harness.coordinator.flushPendingData('chat-list'), 'unrelated sibling edit').rejects.toThrow(/compatibility/i)
+        })
+
         it('still refuses a selected change the recorded chat-list edit does not explain', async () => {
             const harness = makeWindowedHarness()
             expect(recordAddedChat(harness).recorded).toBe(true)

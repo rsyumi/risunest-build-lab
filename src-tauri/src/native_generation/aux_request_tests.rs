@@ -718,6 +718,36 @@ async fn banned_echo_waits_for_stop_without_blocking_the_runtime() {
     assert_eq!(serde_json::to_value(response).unwrap(), json!({"type":"fail","result":"Aborted"}));
 }
 
+#[tokio::test(start_paused = true)]
+async fn preparation_echo_rechecks_live_bans() {
+    use super::{run_preparation, BannedScripts};
+    use tokio::time::timeout;
+    for stop in [false, true] {
+        let mut plan = plan(&json!({"subModel":"echo_model","echoMessage":"안녕","echoDelay":4,"banCharacterset":[]}), None).unwrap();
+        let budget = budget();
+        let user = Text::from_str("Synthetic user", &budget).unwrap();
+        let request = request(&fixture("openai"), &budget);
+        let context = AuxContext { limits: OwnerLimits::production().transport, budget: &budget, user_name: &user, character_name: None, plugin_port: None, hypa_v3: false };
+        let cancel = Cancellation::new();
+        let (changes, updates) = tokio::sync::watch::channel(None);
+        let pending = run_preparation(&mut plan, &request, context, &cancel, Some(updates));
+        tokio::pin!(pending);
+
+        // Change the setting during Echo's delay. Once its timer has fired, removal must not start another timer.
+        assert!(timeout(Duration::from_secs(1), &mut pending).await.is_err());
+        changes.send(Some(Arc::new(BannedScripts::from_names(&["Hangul".into()]).unwrap()))).unwrap();
+        assert!(timeout(Duration::from_secs(5), &mut pending).await.is_err(), "banned Echo must wait for an edit or cancellation");
+        if stop { cancel.cancel(); } else { changes.send(Some(Arc::new(BannedScripts::default()))).unwrap(); }
+        let result = timeout(Duration::from_secs(1), pending).await.expect("Echo must settle without repeating its delay");
+        if stop {
+            assert!(matches!(result, Ok(HostReply::Llm(Err(failure))) if failure.category == FailureCategory::Cancelled));
+        } else {
+            let Ok(HostReply::Llm(Ok(output))) = result else { panic!("removing the ban must release Echo") };
+            assert_eq!(output.texts.iter().map(text).collect::<Vec<_>>(), ["안녕"]);
+        }
+    }
+}
+
 #[tokio::test]
 async fn mancer_retries_an_unreadable_reply_then_uses_the_echo_fallback() {
     for fallback in [true, false] {

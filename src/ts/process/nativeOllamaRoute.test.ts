@@ -194,6 +194,7 @@ async function fixture(seed: Parameters<typeof bootChatInteractionApp>[0] = {}) 
         afterProof: undefined as undefined | (() => Promise<void>),
         onStream: undefined as undefined | ((have: string | undefined) => Promise<NativeGenerationStreamUpdate>),
         onHostExchange: undefined as undefined | ((request: { serve: boolean; preparation: boolean; releasePreparation: boolean;
+            ticket?: NativeGenerationTicket; banCharacterset?: string[]; releaseBanUpdates?: boolean
             answer: NativeHostAnswerPart | null }) => NativeHostExchange | Promise<NativeHostExchange>),
     }
     let reportActive = false
@@ -258,6 +259,7 @@ async function fixture(seed: Parameters<typeof bootChatInteractionApp>[0] = {}) 
             case 'native_generation_host_exchange':
                 if (!options.onHostExchange) throw new Error('Unexpected host exchange with no sampled hook')
                 return options.onHostExchange({ serve: args.serve, preparation: args.preparation === true,
+                    ticket: args.ticket, banCharacterset: args.banCharacterset, releaseBanUpdates: args.releaseBanUpdates,
                     releasePreparation: args.releasePreparation === true, answer: args.answer })
             case 'native_generation_reserve_ollama':
                 reserveRequests.push(args.request)
@@ -687,8 +689,9 @@ describe('ordinary native Send', () => {
             call: { kind: 'embed', model: 'MiniLM', texts: [texts[index]] } })
         const answers: NativeHostAnswerPart[] = []
         let scopedRelease = false
-        h.options.onHostExchange = ({ preparation, releasePreparation, serve, answer }) => {
+        h.options.onHostExchange = ({ preparation, releasePreparation, releaseBanUpdates, serve, answer }) => {
             expect(preparation).toBe(true)
+            if (releaseBanUpdates) return { state: 'closed' }
             if (releasePreparation) {
                 scopedRelease = true
                 prepared.resolve()
@@ -826,8 +829,9 @@ describe('ordinary native Send', () => {
         h.options.onEmbeddingPreparation = () => prepared.promise
         const answers: NativeHostAnswerPart[] = []
         let releaseAttempts = 0
-        h.options.onHostExchange = ({ preparation, releasePreparation, serve, answer }) => {
+        h.options.onHostExchange = ({ preparation, releasePreparation, releaseBanUpdates, serve, answer }) => {
             expect(preparation).toBe(true)
+            if (releaseBanUpdates) return { state: 'closed' }
             if (releasePreparation) {
                 expect(serve).toBe(false)
                 if (++releaseAttempts === 1) throw new Error('Synthetic release IPC lost before delivery')
@@ -2352,6 +2356,129 @@ describe('ordinary native Send', () => {
             h.options.proofFailure = false
             await h.runtime.retryCommittedWorkingSetRefresh()
         }
+    })
+
+    it('orders live script bans through Stop and stops publishing after preparation', async () => {
+        const h = await fixture({ messageCount: 2 })
+        const controller = new AbortController()
+        const prepared = deferred<void>()
+        const first = deferred<NativeHostExchange>()
+        const updates: string[][] = []
+        h.options.finishLocalEmbeddingOnStop = true
+        h.options.onPreparation = () => prepared.promise
+        h.options.onHostExchange = request => {
+            updates.push(request.banCharacterset!)
+            return updates.length === 1 ? first.promise : { state: 'idle' }
+        }
+        const sending = h.sendChat({ nativeIntent: 'ordinary', signal: controller.signal })
+        try {
+            await vi.waitFor(() => expect(h.status().phase).toBe('running'))
+            h.database.username = 'Synthetic unrelated edit'
+            h.database.banCharacterset = []
+            await h.current.svelte.tick()
+            expect(updates).toEqual([])
+            h.database.banCharacterset.push('Latn')
+            await vi.waitFor(() => expect(updates, 'first live ban update').toEqual([['Latn']]))
+            expect(boundary.invoke).toHaveBeenCalledWith('native_generation_host_exchange', expect.objectContaining({
+                ticket: h.ticket, preparation: true, serve: false, answer: null, holding: null, banCharacterset: ['Latn'],
+            }))
+            h.database.banCharacterset.push('Hani')
+            await h.current.svelte.tick()
+            controller.abort()
+            await vi.waitFor(() => expect(h.cancelReasons).toEqual(['user']))
+            h.database.banCharacterset = []
+            await h.current.svelte.tick()
+            expect(updates).toEqual([['Latn']])
+            first.resolve({ state: 'idle' })
+            await vi.waitFor(() => expect(updates).toEqual([['Latn'], []]))
+            prepared.resolve()
+            await expect(sending).resolves.toBe(false)
+            h.database.banCharacterset.push('Hang')
+            await h.current.svelte.tick()
+            expect(updates).toEqual([['Latn'], []])
+            expect(h.status().dispatch).toBe('none')
+        } finally {
+            first.resolve({ state: 'closed' })
+            controller.abort()
+            prepared.resolve()
+            await sending.catch(() => {})
+        }
+    })
+
+    it.each(['update failure', 'pagehide', 'pagehide before edits'] as const)('releases live script bans on %s after Stop', async reason => {
+        const h = await fixture({ messageCount: 2 })
+        const controller = new AbortController()
+        const prepared = deferred<void>()
+        const released: NativeGenerationTicket[] = []
+        h.options.finishLocalEmbeddingOnStop = true
+        h.options.onPreparation = () => prepared.promise
+        h.options.onHostExchange = request => {
+            if (request.releaseBanUpdates) {
+                released.push(request.ticket!)
+                return { state: 'closed' }
+            }
+            if (reason === 'update failure') throw new Error('Synthetic lost update')
+            return { state: 'idle' }
+        }
+        const sending = h.sendChat({ nativeIntent: 'ordinary', signal: controller.signal })
+        try {
+            await vi.waitFor(() => expect(h.status().phase).toBe('running'))
+            controller.abort()
+            await vi.waitFor(() => expect(h.cancelReasons).toEqual(['user']))
+            if (reason === 'pagehide before edits') {
+                expect(h.commands).not.toContain('native_generation_host_exchange')
+            } else {
+                h.database.banCharacterset.push('Hang')
+                await h.current.svelte.tick()
+            }
+            if (reason !== 'update failure') window.dispatchEvent(new Event('pagehide'))
+            await vi.waitFor(() => expect(released, 'release live ban updates').toEqual([h.ticket]))
+            expect(boundary.invoke).toHaveBeenCalledWith('native_generation_host_exchange', {
+                ticket: h.ticket, consumer: expect.any(String), preparation: true, releaseBanUpdates: true,
+                serve: false, answer: null, holding: null, waitMs: 0,
+            })
+            prepared.resolve()
+            await expect(sending).resolves.toBe(false)
+            expect(h.status().dispatch).toBe('none')
+        } finally {
+            controller.abort()
+            prepared.resolve()
+            await sending.catch(() => {})
+        }
+    })
+
+    it('keeps an issued stream when a live script ban update rejects late', async () => {
+        const h = await fixture({ messageCount: 2 })
+        h.database.useStreaming = true
+        h.options.onStream = async () => ({ sequence: '0', keep: 0, append: '', closed: true })
+        const update = deferred<NativeHostExchange>()
+        const releases: NativeGenerationTicket[] = []
+        h.options.onPreparation = async () => {
+            h.database.banCharacterset.push('Hani')
+            await h.current.svelte.tick()
+        }
+        h.options.onHostExchange = request => {
+            if (request.releaseBanUpdates) {
+                releases.push(request.ticket!)
+                return { state: 'closed' }
+            }
+            return update.promise
+        }
+        const sending = h.sendChat({ nativeIntent: 'ordinary' })
+        await h.pending()
+        try {
+            expect(h.status().streaming).toBe(true)
+            expect(boundary.invoke).toHaveBeenCalledWith('native_generation_host_exchange', expect.objectContaining({
+                ticket: h.ticket, banCharacterset: ['Hani'],
+            }))
+            update.reject(new Error('Synthetic late failure'))
+        } finally {
+            update.resolve({ state: 'closed' })
+            await h.finish()
+        }
+        await expect(sending).resolves.toBe(true)
+        expect(releases, 'closed preparation ignores late failure').toEqual([])
+        expect(h.cancelReasons).toEqual([])
     })
 
     it('stores an unrelated write flushed while the native preparation runs', async () => {

@@ -1,9 +1,10 @@
-import { get } from 'svelte/store'
+import { get, toStore } from 'svelte/store'
 import { Sha256 } from '@aws-crypto/sha256-js'
 import { language } from 'src/lang'
 import { alertError, alertStore, alertToast } from '../alert'
 import { CharEmotion } from '../stores.svelte'
 import { isDisplayRecoveryMarked } from '../displayRecovery.svelte'
+import { getDatabase } from '../storage/database.svelte'
 import type { PersistentDataRuntime } from '../storage/persistentDataRuntime'
 import type { PersistentRevisionLease } from '../storage/persistentDataStore'
 import { PersistentMutationFencedError } from '../storage/saveCoordinator'
@@ -13,7 +14,7 @@ import {
     nativeGenerationHostInit, nativeGenerationReserveOllama, nativeGenerationExecute,
     nativeGenerationStatus, nativeGenerationCancel, nativeGenerationCaptureWitness,
     nativeGenerationProof, nativeGenerationFailureMessage, retryNativeGenerationRead, observeNativeGenerationStatus,
-    nativeGenerationPreview,
+    nativeGenerationPreview, nativeGenerationHostExchange,
     type NativeGenerationTicket, type NativeGenerationStatus, type NativeGenerationLease, type NativeGenerationFailure,
     type NativeGenerationWitness, type NativeSendIntent, type NativeGenerationReserveRequest,
     type NativeGenerationPreview,
@@ -148,6 +149,52 @@ export interface NativeOllamaRouteOptions {
     speakBufferedOutput?(speech: NonNullable<NativeGenerationStatus['speech']>): Promise<void>
 }
 
+function scriptBans(): string[] {
+    const current = getDatabase().banCharacterset
+    return Array.isArray(current) ? [...current] : []
+}
+
+// A streaming Send can still prepare buffered requests. Stop leaves some of them running.
+function watchPreparationBans(ticket: NativeGenerationTicket, options: NativeOllamaRouteOptions, initial: string[]) {
+    const request = { ticket, consumer: crypto.randomUUID(), serve: false, waitMs: 0, preparation: true as const }
+    let sent = initial
+    let latest = initial
+    let publishing: Promise<void> | undefined
+    let live = true
+    let unsubscribe: (() => void) | undefined
+    const changed = () => sent.length !== latest.length || sent.some((set, i) => set !== latest[i])
+    const stop = () => {
+        live = false
+        unsubscribe?.()
+        unsubscribe = undefined
+    }
+    const release = () => {
+        if (!live) return
+        stop()
+        // Only native can tell whether the primary has already been issued before execute replies.
+        void retryNativeGenerationRead(() => nativeGenerationHostExchange({ ...request, releaseBanUpdates: true })).catch(() => {})
+    }
+    const publish = async () => {
+        try {
+            do {
+                if (!options.isPreparationTargetCurrent()) return release()
+                sent = latest
+                const result = await nativeGenerationHostExchange({ ...request, banCharacterset: sent })
+                if (result.state === 'closed') stop()
+            } while (live && changed())
+        } catch {
+            release()
+        } finally {
+            publishing = undefined
+        }
+    }
+    unsubscribe = toStore(scriptBans).subscribe(bans => {
+        latest = bans
+        if (live && !publishing && changed()) publishing = publish()
+    })
+    return { stop, release, ready: publishing, get live() { return live } }
+}
+
 /**
  * Runs the selected native route once. A reservation refusal comes before any native effect and returns `refused`, so
  * the send can take the JS route; any other failure never enters JS generation. `stopped` marks a send its start
@@ -190,6 +237,17 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
     let reportedRegexTimeout = false
     let pluginHost: ReturnType<typeof startNativePluginHost> | undefined
     let embeddingHost: ReturnType<typeof startNativeEmbeddingHost> | undefined
+    let bans: ReturnType<typeof watchPreparationBans> | undefined
+    let pageLost = false
+    const losePage = () => {
+        pageLost = true
+        bans?.release()
+    }
+    const stopBans = () => {
+        window.removeEventListener('pagehide', losePage)
+        bans?.stop()
+        bans = undefined
+    }
     const cancel = (reason: 'user' | 'authority') => {
         prepared?.releaseMessageEdit()
         if (!ticket) return undefined
@@ -213,6 +271,7 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
         void host?.release().catch(() => {})
     }
     signal?.addEventListener('abort', abort, { once: true })
+    window.addEventListener('pagehide', losePage, { once: true })
     const assertAuthority = () => runtime.assertPersistentMutationAllowed(options.authorityEpoch)
     const receiveStatus = (current: NativeGenerationStatus) => {
         if (runtime.getStorageAuthorityEpoch() !== options.authorityEpoch) return current
@@ -386,7 +445,13 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
             const startEmbedding = reservation.localEmbedding
                 ? (await import('./nativePluginHost')).startNativeEmbeddingHost : undefined
             runtime.assertNativeGenerationPreparationCurrent(token)
-            if (!options.isPreparationTargetCurrent()) throw new PersistentMutationFencedError()
+            if (pageLost || !options.isPreparationTargetCurrent()) throw new PersistentMutationFencedError()
+            bans = watchPreparationBans(ticket, options, reservation.banCharacterset ?? [])
+            if (bans.ready) {
+                await bans.ready
+                runtime.assertNativeGenerationPreparationCurrent(token)
+                if (!bans.live || !options.isPreparationTargetCurrent()) throw new PersistentMutationFencedError()
+            }
             if (signal?.aborted) {
                 status = await cancel('user')!
             } else {
@@ -443,6 +508,7 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
         }
         if (!status) status = await readStatus()
         while (status.dispatch !== 'issued' && !terminal(status)) status = await readStatus()
+        stopBans()
         // Native closes the embedding port after preparation unless output scripts can still use it.
         const initialProof = await proof()
         // A fast tool round may have already committed a reply since the dispatch status.
@@ -550,6 +616,7 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
         }
         throw error
     } finally {
+        stopBans()
         stopEmbedding()
         pluginHost?.stop()
         prepared?.releaseMessageEdit()

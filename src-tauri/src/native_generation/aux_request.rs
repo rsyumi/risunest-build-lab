@@ -40,7 +40,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
     borrow::Cow,
-    collections::{BTreeMap, HashMap, VecDeque},
+    collections::{BTreeMap, BTreeSet, HashMap, VecDeque},
     mem::{size_of, size_of_val},
     sync::{atomic::AtomicBool, Arc, LazyLock, Mutex},
     time::Duration,
@@ -132,6 +132,50 @@ impl Overrides {
     }
 }
 
+#[derive(Debug, Default)]
+pub(super) struct BannedScripts(Vec<risunest_regex::engine::CompiledPattern>);
+
+impl BannedScripts {
+    pub(super) fn compile(db: &Value) -> Result<Self, PreparationError> {
+        Self::from_scripts(array(&db["banCharacterset"]).iter().map(Value::as_str))
+    }
+
+    pub(super) fn from_names(names: &[String]) -> Result<Self, PreparationError> {
+        Self::from_scripts(names.iter().map(|name| Some(name.as_str())))
+    }
+
+    fn from_scripts<'a>(scripts: impl Iterator<Item = Option<&'a str>>) -> Result<Self, PreparationError> {
+        let mut patterns = Vec::new();
+        let mut seen = BTreeSet::new();
+        for entry in scripts {
+            let script = entry.filter(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphabetic() || b == b'_'))
+                .ok_or_else(|| unsupported("banCharacterset"))?;
+            if !seen.insert(script) { continue; }
+            let pattern = format!(r"\p{{Script={script}}}").encode_utf16().collect::<Vec<_>>();
+            patterns.push(risunest_regex::engine::CompiledPattern::compile(&pattern, "gu").map_err(|_| unsupported("banCharacterset"))?);
+        }
+        Ok(Self(patterns))
+    }
+
+    pub(super) fn is_empty(&self) -> bool { self.0.is_empty() }
+
+    pub(super) fn matches(&self, text: &Text, budget: &Budget) -> Result<bool, StageError> {
+        if self.is_empty() { return Ok(false); }
+        let value = text.units().collect::<Vec<_>>();
+        for pattern in &self.0 {
+            if pattern.test(&value, risunest_regex::engine::DEFAULT_MATCH_LIMITS, budget)? { return Ok(true); }
+        }
+        Ok(false)
+    }
+
+    fn retained_bytes(&self) -> usize {
+        self.0.iter().map(|pattern| size_of_val(pattern) + pattern.compiled_bytes()).sum()
+    }
+}
+
+// None keeps the snapshot until the first edit. An explicit empty list clears even a nonempty snapshot.
+pub(super) type BanUpdates = tokio::sync::watch::Receiver<Option<Arc<BannedScripts>>>;
+
 /// One sub-request's model and provider settings, read from the reserved records.
 pub(super) struct AuxPlan {
     mode: &'static str,
@@ -139,7 +183,7 @@ pub(super) struct AuxPlan {
     http_error_prefix: String,
     targets: Vec<Target>,
     blank_fallback: bool,
-    banned: Vec<risunest_regex::engine::CompiledPattern>,
+    banned: BannedScripts,
     before_request: bool,
     after_request: bool,
     body_intercepters: bool,
@@ -199,8 +243,7 @@ impl AuxPlan {
 
     /// The heap the plan holds outside any budget.
     pub(super) fn retained_bytes(&self) -> usize {
-        let scripts = self.banned.iter().map(|pattern| size_of_val(pattern) + pattern.compiled_bytes()).sum::<usize>();
-        self.http_error_prefix.len() + scripts + self.targets.iter().map(|target| {
+        self.http_error_prefix.len() + self.banned.retained_bytes() + self.targets.iter().map(|target| {
             let bytes = match &target.attempt {
                 Attempt::Ollama(target) => target.host.len() + target.model.len() + target.user_agent.len()
                     + target.cloud.as_ref().map_or(0, CloudRequest::retained_bytes)
@@ -228,7 +271,7 @@ impl AuxPlan {
         let attempt = Attempt::Ollama(OllamaTarget { host: host.into(), model: model.into(), streaming: false, think: None,
             user_agent: user_agent.into(), cloud: None, additional: None, format: None });
         Self { mode: "memory", direct: false, http_error_prefix: DEFAULT_HTTP_ERROR_PREFIX.into(), targets: vec![Target::new(attempt, false)],
-            blank_fallback: false, banned: Vec::new(), before_request: false, after_request: false, body_intercepters: false }
+            blank_fallback: false, banned: BannedScripts::default(), before_request: false, after_request: false, body_intercepters: false }
     }
 
     #[cfg(test)]
@@ -274,13 +317,7 @@ pub(super) fn resolve_script(mode: &'static str, overrides: Overrides, snapshot:
     host: Option<&HostCapture>, user_agent: &str) -> Result<AuxPlan, PreparationError> {
     if overrides.has_schema { return Err(unsupported("jsonSchema")); }
     if overrides.has_tools { return Err(unsupported("tools")); }
-    let mut banned = Vec::new();
-    for entry in array(&db["banCharacterset"]) {
-        let script = entry.as_str().filter(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphabetic() || b == b'_'))
-            .ok_or_else(|| unsupported("banCharacterset"))?;
-        let pattern = format!(r"\p{{Script={script}}}").encode_utf16().collect::<Vec<_>>();
-        banned.push(risunest_regex::engine::CompiledPattern::compile(&pattern, "gu").map_err(|_| unsupported("banCharacterset"))?);
-    }
+    let banned = BannedScripts::compile(db)?;
     // The empty sentinel appended by requestChatData selects the mode model only at index zero.
     let fallback = array(&db["fallbackModels"][mode]);
     let single = overrides.static_model.as_deref().filter(|id| !id.is_empty());
@@ -481,7 +518,12 @@ pub(super) struct AuxContext<'a> {
 /// `cancel`. A throw TS observes is [`HostReply::Failed`].
 pub(super) async fn run(plan: &mut AuxPlan, request: &SubRequest, context: AuxContext<'_>, cancel: &Cancellation)
     -> Result<HostReply, StageError> {
-    run_targets(plan, request, context, cancel).await.map(|answer| answer.reply)
+    run_preparation(plan, request, context, cancel, None).await
+}
+
+pub(super) async fn run_preparation(plan: &mut AuxPlan, request: &SubRequest, context: AuxContext<'_>, cancel: &Cancellation,
+    updates: Option<BanUpdates>) -> Result<HostReply, StageError> {
+    run_targets(plan, request, context, cancel, updates).await.map(|answer| answer.reply)
 }
 
 #[derive(Default)]
@@ -517,8 +559,8 @@ fn replacer_error(error: super::owner::ReplacerFailure, budget: &Budget) -> Resu
     }.map(Answer::terminal)
 }
 
-async fn run_targets(plan: &mut AuxPlan, request: &SubRequest, context: AuxContext<'_>, cancel: &Cancellation)
-    -> Result<Answer, StageError> {
+async fn run_targets(plan: &mut AuxPlan, request: &SubRequest, context: AuxContext<'_>, cancel: &Cancellation,
+    mut updates: Option<BanUpdates>) -> Result<Answer, StageError> {
     if !request.mode.equals_ascii(plan.mode.as_bytes()) { return Err(invalid("aux-request-mode")); }
     let budget = context.budget;
     if cancel.is_cancelled() { return Ok(Answer::terminal(aborted(budget)?)); }
@@ -547,8 +589,10 @@ async fn run_targets(plan: &mut AuxPlan, request: &SubRequest, context: AuxConte
         let mut previous = None;
         let mut first = true;
         loop {
+            if updates.as_ref().is_some_and(|rx| rx.has_changed().is_err()) { return Err(StageError::Cancelled); }
             if cancel.is_cancelled() { return Ok(Answer::terminal(aborted(budget)?)); }
-            let retain = !plan.direct && (attempts.may_retry() || !plan.banned.is_empty());
+            // Even an initially empty list can change while the request is in flight.
+            let retain = !plan.direct && (attempts.may_retry() || updates.is_some() || !plan.banned.is_empty());
             let wire_retry = matches!(&target.attempt, Attempt::Compatible(CompatibleProvider::Gemini(config)) if config.has_retry_request());
             let prompt = if wire_retry {
                 // A Google wire repeat is internal to one requestChatDataMain call.
@@ -626,25 +670,34 @@ async fn run_targets(plan: &mut AuxPlan, request: &SubRequest, context: AuxConte
                             Err(error) => return replacer_error(error, budget),
                         }
                     }
-                    if !plan.banned.is_empty() {
-                        let value = text.units().collect::<Vec<_>>();
-                        let mut banned = false;
-                        for pattern in &plan.banned {
-                            if pattern.test(&value, risunest_regex::engine::DEFAULT_MATCH_LIMITS, budget)? { banned = true; break; }
+                    let echo = !plan.before_request && !plan.after_request
+                        && matches!(target.attempt, Attempt::Compatible(CompatibleProvider::Echo(_)));
+                    let retry = loop {
+                        let current = updates.as_mut().and_then(|rx| rx.borrow_and_update().clone());
+                        let banned = current.as_deref().unwrap_or(&plan.banned).matches(text, budget)?;
+                        drop(current);
+                        // An edit during matching invalidates the verdict before a paid retry.
+                        if let Some(rx) = updates.as_ref() {
+                            if rx.has_changed().map_err(|_| StageError::Cancelled)? { continue; }
                         }
-                        if banned {
-                            // Without request hooks Echo repeats the same text until Stop.
-                            if !plan.before_request && !plan.after_request && matches!(target.attempt, Attempt::Compatible(CompatibleProvider::Echo(_))) {
-                                drop(value);
-                                drop(reply);
-                                cancel.cancelled().await;
-                                return Ok(Answer { reply: aborted(budget)?, model: None, flags });
+                        if !banned || !echo { break banned; }
+                        // Echo is deterministic. Hold its answer and retest only after a settings change.
+                        if let Some(updates) = updates.as_mut() {
+                            tokio::select! { biased;
+                                _ = cancel.cancelled() => return Ok(Answer { reply: aborted(budget)?, model: None, flags }),
+                                changed = updates.changed() => changed.map_err(|_| StageError::Cancelled)?,
                             }
-                            attempts.count_attempt();
-                            // This sequential request repeats without a retry limit, retaining only the prompt and plan.
-                            budget.clone().restart_interval()?;
-                            continue;
+                        } else {
+                            drop(reply);
+                            cancel.cancelled().await;
+                            return Ok(Answer { reply: aborted(budget)?, model: None, flags });
                         }
+                    };
+                    if retry {
+                        attempts.count_attempt();
+                        // This sequential request repeats without a retry limit, retaining only the prompt and plan.
+                        budget.clone().restart_interval()?;
+                        continue;
                     }
                     let blank = plan.blank_fallback && text.trim(budget)?.len_units() == 0;
                     if !blank && model.is_none() { model = target.explicit.clone(); }
@@ -1011,7 +1064,7 @@ fn direct_plan(mode: &'static str, options: &Overrides, snapshot: &PreparationSn
     let http_error_prefix = host.and_then(HostCapture::http_error_prefix).unwrap_or(DEFAULT_HTTP_ERROR_PREFIX).into();
     let body_intercepters = host.is_some_and(HostCapture::has_body_intercepters) && target.attempt.intercepts_body();
     Ok(AuxPlan { mode, direct: true, http_error_prefix, targets: vec![target],
-        blank_fallback: false, banned: Vec::new(), before_request: false, after_request: false, body_intercepters })
+        blank_fallback: false, banned: BannedScripts::default(), before_request: false, after_request: false, body_intercepters })
 }
 
 pub(super) struct Prepared {
@@ -1096,7 +1149,7 @@ impl Prepared {
     pub(super) async fn execute(mut self, cancel: &Cancellation, plugin_port: Option<Arc<HostPort>>) -> Response {
         let context = AuxContext { limits: OwnerLimits::production().transport, budget: &self.budget, user_name: &self.user_name,
             character_name: self.character_name.as_ref(), hypa_v3: false, plugin_port };
-        let answer = run_targets(&mut self.plan, &self.request, context, cancel).await;
+        let answer = run_targets(&mut self.plan, &self.request, context, cancel, None).await;
         if cancel.is_cancelled() { return Response::aborted(); }
         // No post-dispatch error can re-enter the WebView's request loop.
         match answer {

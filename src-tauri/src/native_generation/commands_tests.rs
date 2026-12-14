@@ -29,7 +29,7 @@ mod loopback {
     use std::{sync::{Arc, Mutex}, time::Duration};
     use tokio::{io::{AsyncReadExt, AsyncWriteExt}, net::{TcpListener, TcpStream}, sync::watch, task::JoinHandle};
 
-    enum Release { Hold, All, Except(usize) }
+    enum Release { Hold, All, Except(usize), Through(usize) }
 
     struct Shared {
         status: &'static str,
@@ -60,6 +60,7 @@ mod loopback {
         pub fn bodies(&self) -> Vec<Vec<u8>> { self.shared.bodies.lock().unwrap().clone() }
         pub fn release(&self) { self.shared.released.send_replace(Release::All); }
         pub fn release_except(&self, index: usize) { self.shared.released.send_replace(Release::Except(index)); }
+        pub fn release_through(&self, count: usize) { self.shared.released.send_replace(Release::Through(count)); }
         pub async fn requested(&self, count: usize) { reached(&self.shared.requests, count).await }
         pub async fn closed_by_client(&self, count: usize) { reached(&self.shared.dropped, count).await }
     }
@@ -98,6 +99,7 @@ mod loopback {
                 Release::Hold => false,
                 Release::All => true,
                 Release::Except(held) => *held != index,
+                Release::Through(count) => index < *count,
             });
             let mut probe = [0; 1];
             tokio::select! {
@@ -533,7 +535,17 @@ async fn compare_local_embedding(case_id: &str, no_documents: bool, selected: Op
             };
             let part = serde_json::from_value(json!({"id":id,"index":0,"last":true,"text":answer.to_string()})).unwrap();
             if (phase == Phase::Cancelled && !drains) || renderer_lost {
-                if renderer_lost { harness.state().reset_renderer_session().unwrap(); }
+                if renderer_lost {
+                    // The page can release settings before the held inference loses its own host.
+                    let settings = uuid::Uuid::new_v4().to_string();
+                    if hypa_v2 {
+                        let update = commands::update_preparation_bans(harness.handle(), ticket.clone(), settings.clone(), vec!["Hangul".into()]).await.unwrap();
+                        assert!(matches!(update, HostExchange::Idle));
+                    }
+                    let release = commands::release_ban_updates(harness.handle(), ticket.clone(), settings).await.unwrap();
+                    assert!(matches!(release, HostExchange::Closed));
+                    harness.state().reset_renderer_session().unwrap();
+                }
                 else { commands::cancel(harness.handle(), ticket.clone(), CancelReason::User).await.unwrap(); }
                 assert!(match exchange(Some(id), None, Some(25_000)).await.unwrap() {
                     HostExchange::Cancelled { id: cancelled } => cancelled == id,
@@ -2102,6 +2114,102 @@ async fn start_trigger_llm_stop_and_duplicate_execute_during_stream() {
             assert!(second["messages"].to_string().contains("First second."));
             assert_eq!(harness.conversation()["scriptstate"], json!({"preserve":"value","$answer":"First second.","$follow":"Follow-up."}));
         }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn start_trigger_llm_live_bans_after_stop() {
+    use super::host_port::HostExchange;
+    for lost in [false, true] {
+        let server = serve("200 OK", &reply(json!("안녕")), true).await;
+        let card = llm_trigger(json!([
+            {"type":"runLLM","value":"First","inputVar":"answer"},
+            {"type":"v2RunLLM","model":"model","value":"answer","valueType":"var","outputVar":"follow","indent":0}
+        ]));
+        let harness = setup_character(&server.origin, json!({"useStreaming":true,"banCharacterset":[]}), None, card);
+        let messages = harness.messages();
+        let ticket = harness.reserve().await;
+        let consumer = uuid::Uuid::new_v4().to_string();
+        let update = |bans| commands::update_preparation_bans(harness.handle(), ticket.clone(), consumer.clone(), bans);
+        let execution = spawn_execute(&harness, &ticket);
+        server.requested(1).await;
+        let first: Value = serde_json::from_slice(&server.bodies()[0]).unwrap();
+        assert_eq!(first["stream"], false);
+        commands::cancel(harness.handle(), ticket.clone(), CancelReason::User).await.unwrap();
+        assert!(matches!(update(vec!["Hangul".into()]).await.unwrap(), HostExchange::Idle));
+        if lost {
+            let unknown: Ticket = serde_json::from_value(json!({"epoch":ticket.epoch,"sequence":"999"})).unwrap();
+            assert!(commands::update_preparation_bans(harness.handle(), unknown, consumer.clone(), vec![]).await.is_err(),
+                "unknown ticket changed the running preparation");
+        } else {
+            let other = setup(&server.origin, json!({}), None);
+            assert!(commands::update_preparation_bans(other.handle(), ticket.clone(), consumer.clone(), vec![]).await.is_err(),
+                "another library changed the ticket");
+        }
+        server.release_through(1);
+        server.requested(2).await;
+        let retry: Value = serde_json::from_slice(&server.bodies()[1]).unwrap();
+        assert_eq!(retry["messages"], first["messages"], "live ban must retry the first buffered request");
+        if lost {
+            let result = commands::release_ban_updates(harness.handle(), ticket.clone(), consumer.clone()).await.unwrap();
+            assert!(matches!(result, HostExchange::Closed));
+            server.closed_by_client(1).await;
+        } else {
+            assert!(matches!(update(vec![]).await.unwrap(), HostExchange::Idle));
+            server.release_through(2);
+            server.requested(3).await;
+            let follow: Value = serde_json::from_slice(&server.bodies()[2]).unwrap();
+            assert_eq!(follow["messages"], json!([{"role":"user","content":"안녕"}]), "removal must allow the next trigger");
+            server.release();
+        }
+        bounded(execution).await.unwrap().unwrap();
+        let status = harness.settled(&ticket).await;
+        assert_eq!((status.phase, status.cancel_decision, status.dispatch), (Phase::Cancelled, Some(CancelReason::User), RouteDispatch::None));
+        assert_eq!(server.requests(), if lost { 2 } else { 3 });
+        assert_eq!(harness.messages(), messages);
+        let expected = if lost { json!({"preserve":"value"}) } else { json!({"preserve":"value","$answer":"안녕","$follow":"안녕"}) };
+        assert_eq!(harness.conversation()["scriptstate"], expected);
+        assert!(matches!(update(vec!["Hangul".into()]).await.unwrap(), HostExchange::Closed));
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn start_trigger_llm_renderer_reset_without_ban_edits() {
+    for stage in ["stopped", "running", "before-registration"] {
+        let early = stage == "before-registration";
+        let server = serve("200 OK", &reply(json!("")), !early).await;
+        let card = llm_trigger(json!([
+            {"type":"v2RunLLM","model":"submodel","value":"First","valueType":"value","outputVar":"answer","indent":0}
+        ]));
+        let harness = setup_character(&server.origin, json!({
+            "subModel":"ollama-hosted","doNotChangeFallbackModels":true,
+            "fallbackModels":{"submodel":["","ollama-hosted"]},"fallbackWhenBlankResponse":true
+        }), None, card);
+        let ticket = harness.reserve().await;
+        let gate = early.then(|| commands::hold_segment(&ticket, 0, false));
+        let execution = spawn_execute(&harness, &ticket);
+        if let Some(gate) = &gate { bounded(gate.reached.notified()).await; } else { server.requested(1).await; }
+        if stage == "stopped" { commands::cancel(harness.handle(), ticket.clone(), CancelReason::User).await.unwrap(); }
+        let control = (!early).then(|| preparation_control(&harness, &ticket));
+        harness.state().reset_renderer_session().unwrap();
+        // A poll wakes the supervisor and the next witnesses a full iteration after reset.
+        let checked = commands::maintenance_checks(&ticket);
+        bounded(async {
+            while !control.as_ref().is_some_and(Cancellation::is_cancelled) && commands::maintenance_checks(&ticket) < checked + 2 {
+                tokio::task::yield_now().await;
+            }
+        }).await;
+        if let Some(gate) = gate { gate.release(false); }
+        if let Some(control) = control {
+            assert!(control.is_cancelled(), "renderer reset must abort a held start request without a ban edit");
+            server.closed_by_client(1).await;
+        }
+        bounded(execution).await.unwrap().unwrap();
+        let status = harness.settled(&ticket).await;
+        let reason = if stage == "stopped" { CancelReason::User } else { CancelReason::Authority };
+        assert_eq!((status.phase, status.cancel_decision, status.dispatch), (Phase::Cancelled, Some(reason), RouteDispatch::None));
+        assert_eq!(server.requests(), usize::from(!early), "reset must prevent further requests, including fallback and primary, at {stage}");
+        assert_eq!(harness.conversation()["scriptstate"], json!({"preserve":"value"}));
     }
 }
 

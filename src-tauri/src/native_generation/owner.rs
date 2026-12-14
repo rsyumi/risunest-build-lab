@@ -104,6 +104,7 @@ impl OwnerLimits {
 pub(crate) struct OwnerHost {
     pub(super) inlays: Option<super::inlay_read::Reader>,
     pub(super) inlay_encoder: Option<super::gemini_images::Encoder>,
+    pub(super) ban_updates: Option<(super::aux_request::BanUpdates, Arc<AtomicBool>)>,
     user_agent: Arc<str>,
     request_listener_notice: Option<RequestListenerNoticeSink>,
     output_listener_notice: Option<RequestListenerNoticeSink>,
@@ -148,7 +149,7 @@ impl OwnerHost {
             return Err(invalid("user-agent"));
         }
         Ok(Self { user_agent: user_agent.into(), request_listener_notice: None, output_listener_notice: None, output_trigger_notice: None,
-            speech: None, regex_notice: None, inlays: None, inlay_encoder: None })
+            speech: None, regex_notice: None, inlays: None, inlay_encoder: None, ban_updates: None })
     }
 }
 
@@ -426,20 +427,28 @@ pub(crate) fn signal(scope: &str, ticket: &Ticket, reason: CancelReason) -> Pres
 }
 
 pub(super) fn signal_with_output(scope: &str, ticket: &Ticket, reason: CancelReason) -> (Presence, Option<(Owner, StreamClosing)>) {
-    signal_from(scope, ticket, reason, false)
+    signal_from(scope, ticket, reason, SignalTarget::Any)
 }
 
 // Signals only a lifecycle its driver still holds. A dropped one is left to its recovery, which a stop it never heard
 // does not decide.
 pub(crate) fn signal_live(scope: &str, ticket: &Ticket, reason: CancelReason) -> Presence {
-    signal_from(scope, ticket, reason, true).0
+    signal_from(scope, ticket, reason, SignalTarget::Live).0
 }
 
-fn signal_from(scope: &str, ticket: &Ticket, reason: CancelReason, live_only: bool) -> (Presence, Option<(Owner, StreamClosing)>) {
+// A delayed page release must never cancel a primary that has already taken ownership.
+pub(super) fn signal_preparing_page_loss(scope: &str, ticket: &Ticket) {
+    signal_from(scope, ticket, CancelReason::Authority, SignalTarget::Preparing);
+}
+
+enum SignalTarget { Any, Live, Preparing }
+
+fn signal_from(scope: &str, ticket: &Ticket, reason: CancelReason, target: SignalTarget) -> (Presence, Option<(Owner, StreamClosing)>) {
     let mut registry = registry();
     let Some(entry) = registry.entries.iter_mut().find(|entry| entry.scope == scope && &entry.owner.ticket == ticket) else { return (Presence::Absent, None) };
     let live = entry.live.strong_count() != 0;
-    if live_only && !live { return (Presence::Abandoned, None); }
+    if !matches!(target, SignalTarget::Any) && !live { return (Presence::Abandoned, None); }
+    if matches!(target, SignalTarget::Preparing) && matches!(entry.phase, LifecyclePhase::Ready) { return (Presence::Absent, None); }
     let closing = entry.stream.as_ref().map(|stream| StreamClosing { output: stream.freeze() })
         .or_else(|| entry.pending.as_ref().and_then(Pending::stream_closing).cloned())
         .map(|stream| (entry.owner.clone(), stream));

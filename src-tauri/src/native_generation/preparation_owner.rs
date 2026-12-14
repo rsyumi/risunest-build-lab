@@ -312,7 +312,8 @@ impl Completion {
 }
 
 async fn aux_call(request: &risunest_ir::stage::SubRequest, config: &mut AuxConfig, transport: TransportLimits,
-    operation: &Operation, stop: Option<&Cancellation>, hypa_v3: bool, plugin_port: Option<&HostPort>) -> Result<HostReply, OwnerError> {
+    operation: &Operation, stop: Option<&Cancellation>, hypa_v3: bool, plugin_port: Option<&HostPort>, host: Option<&OwnerHost>,
+    page_lost: Option<&(dyn Fn() + Send + Sync)>) -> Result<HostReply, OwnerError> {
     let port_bytes = if plugin_port.is_some() { http::arc_bytes::<HostPort>()? } else { 0 };
     let controls = http::arc_bytes::<AtomicBool>()?.checked_add(http::arc_bytes::<AtomicU8>()?)
         .and_then(|bytes| bytes.checked_add(http::arc_bytes::<tokio::sync::Notify>().ok()?))
@@ -322,16 +323,36 @@ async fn aux_call(request: &risunest_ir::stage::SubRequest, config: &mut AuxConf
     let io = Cancellation::new();
     let context = AuxContext { limits: transport, budget: operation.budget(), user_name: &config.user_name, character_name: None,
         hypa_v3, plugin_port: plugin_port.map(HostPort::preparing) };
-    let pending = aux_request::run(&mut config.plan, request, context, &io);
-    tokio::pin!(pending);
+    let page = host.and_then(|host| host.ban_updates.as_ref());
+    let reset = || page.is_some_and(|(_, reset)| reset.load(std::sync::atomic::Ordering::Acquire));
+    let updates = page.map(|(receiver, _)| receiver);
+    let pending = aux_request::run_preparation(&mut config.plan, request, context, &io, updates.cloned());
+    // A page can disappear before owner registration or while the provider has yet to answer.
+    let closed = async {
+        let Some(mut receiver) = updates.cloned() else { return std::future::pending::<()>().await };
+        while receiver.changed().await.is_ok() {}
+    };
+    tokio::pin!(pending, closed);
+    // The supervisor closes the channel to wake a stalled call. Check the flag before polling a faster retry.
+    let mut page_closed = std::future::poll_fn(|cx| {
+        if reset() { std::task::Poll::Ready(()) } else { std::future::Future::poll(closed.as_mut(), cx) }
+    });
     let (mut hard, mut soft) = (false, false);
     loop {
         tokio::select! { biased;
             _ = operation.cancel().cancelled(), if !hard => { hard = true; io.cancel_as(CancelOrigin::Owner); }
+            _ = &mut page_closed, if !hard => {
+                if let Some(lost) = page_lost { lost(); }
+                hard = true;
+                io.cancel_as(CancelOrigin::Owner);
+            }
             _ = async { match stop { Some(stop) => stop.cancelled().await, None => std::future::pending().await } }, if !soft => {
                 soft = true; io.cancel_as(CancelOrigin::Caller);
             }
             reply = &mut pending => {
+                if !hard && (reset() || updates.is_some_and(|receiver| receiver.has_changed().is_err())) {
+                    if let Some(lost) = page_lost { lost(); }
+                }
                 operation.check()?;
                 if hypa_v3 && stop.is_some_and(Cancellation::is_cancelled) { return Ok(HostReply::Cancelled); }
                 return reply.map_err(Into::into);
@@ -585,7 +606,7 @@ async fn drive(mut work: Work, mut resources: Resources) -> Completion {
                         let hypa_v3 = core.waiting_on_hypa_v3_summary();
                         let stop = resources.stop.as_ref().filter(|_| hypa_v3 || resources.host.is_none());
                         let reply = aux_call(&request, resources.memory.as_mut().unwrap(), resources.transport,
-                            &resources.operation, stop, hypa_v3, summary_port).await;
+                            &resources.operation, stop, hypa_v3, summary_port, resources.host.as_ref(), resources.page_lost.as_deref()).await;
                         match reply {
                             Ok(reply) => work = Work::Resume { core, reply },
                             Err(error) => return Completion::failed(error, FailureState::Core(core), resources),
@@ -595,7 +616,8 @@ async fn drive(mut work: Work, mut resources: Resources) -> Completion {
                         let (snapshot, names) = context.as_ref().unwrap();
                         // Start triggers pass no abort signal. A user Stop keeps their writes, a hard stop cancels the call.
                         let result = match resources.trigger_config(snapshot, names, &request) {
-                            Ok(mut config) => aux_call(&request, &mut config, resources.transport, &resources.operation, None, false, None).await,
+                            Ok(mut config) => aux_call(&request, &mut config, resources.transport, &resources.operation,
+                                None, false, None, resources.host.as_ref(), resources.page_lost.as_deref()).await,
                             Err(error) => Err(error.into()),
                         };
                         match result {

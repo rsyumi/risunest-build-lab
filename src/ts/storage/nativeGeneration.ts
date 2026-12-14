@@ -125,7 +125,7 @@ export type NativeHostExchange =
     | { state: 'more' | 'idle' | 'closed' }
 
 export type NativeGenerationReservation =
-    | { ticket: NativeGenerationTicket; localEmbedding?: true; finishLocalEmbeddingOnStop?: true; pageCalls?: true; remoteMcp?: true; recordKeys?: string[] }
+    | { ticket: NativeGenerationTicket; localEmbedding?: true; finishLocalEmbeddingOnStop?: true; pageCalls?: true; remoteMcp?: true; recordKeys?: string[]; banCharacterset?: string[] }
     | { unsupported: string }
 
 export type NativeGenerationFailureCategory =
@@ -264,13 +264,17 @@ export async function nativeGenerationHostExchange(request: {
     waitMs?: number
     preparation?: true
     releasePreparation?: true
+    banCharacterset?: string[]
+    releaseBanUpdates?: true
 }): Promise<NativeHostExchange> {
     requireTauri()
-    const { ticket, consumer, serve, holding, answer, waitMs, preparation, releasePreparation } = request
+    const { ticket, consumer, serve, holding, answer, waitMs, preparation, releasePreparation, banCharacterset, releaseBanUpdates } = request
     return invoke<NativeHostExchange>('native_generation_host_exchange', {
         ticket, consumer, serve, holding: holding ?? null, answer: answer ?? null, waitMs: waitMs ?? null,
         ...(preparation && { preparation }),
         ...(releasePreparation && { releasePreparation }),
+        ...(banCharacterset && { banCharacterset }),
+        ...(releaseBanUpdates && { releaseBanUpdates }),
     })
 }
 

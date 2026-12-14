@@ -335,7 +335,13 @@ struct ListenerNotices {
 
 struct Operation { scope: String, ticket: Ticket, target: Option<TargetIds>, run: Run, diagnostic: Option<LiveDiagnostic>, diagnostic_ready: bool, claim_id: u64, order: u64,
     host_port: Option<Arc<HostPort>>, preparation_host_port: Option<PreparationPort>, lua_notices: ListenerNotices, emotions: Vec<String>,
-    tool_alerts: Vec<String>, speech: Arc<Vec<RouteSpeech>> }
+    tool_alerts: Vec<String>, speech: Arc<Vec<RouteSpeech>>, ban_updates: Option<BanPublisher> }
+
+struct BanPublisher {
+    updates: Option<watch::Sender<Option<Arc<aux_request::BannedScripts>>>>,
+    receiver: aux_request::BanUpdates,
+    renderer_reset: Arc<AtomicBool>,
+}
 
 #[derive(Clone)]
 struct PreparationPort {
@@ -354,7 +360,8 @@ impl PreparationPort {
 }
 
 impl Operation {
-    fn close_host_ports(&self) {
+    fn close_host_ports(&mut self) {
+        self.ban_updates = None;
         if let Some(port) = &self.host_port { port.close(); }
         if let Some(preparation) = &self.preparation_host_port { preparation.port.close(); }
     }
@@ -368,7 +375,7 @@ impl Drop for Operation {
 struct Registry { operations: Vec<Operation>, order: u64 }
 
 pub(super) fn shutdown_host_ports() {
-    for operation in &registry().operations { operation.close_host_ports(); }
+    for operation in &mut registry().operations { operation.close_host_ports(); }
 }
 
 fn registry() -> MutexGuard<'static, Registry> {
@@ -393,7 +400,7 @@ impl Registry {
         let index = self.operations.len();
         self.operations.push(Operation { scope: scope.to_owned(), ticket: ticket.clone(), target, run, diagnostic: None, diagnostic_ready: false, claim_id: 0,
             order: self.order, host_port: None, preparation_host_port: None, lua_notices: ListenerNotices::default(), emotions: Vec::new(),
-            tool_alerts: Vec::new(), speech: Arc::default() });
+            tool_alerts: Vec::new(), speech: Arc::default(), ban_updates: None });
         Ok(&mut self.operations[index])
     }
 }
@@ -762,10 +769,8 @@ pub(crate) async fn reserve<R: Runtime>(app: AppHandle<R>, request: ReserveReque
     };
     let parent_ticket = request.intent.as_ref().and_then(|intent| intent.parent_ticket.clone());
     let renderer_reset = Arc::new(AtomicBool::new(false));
-    if request.host.as_ref().is_some_and(|host| host.local_mini_lm || host.page_calls) {
-        // The page and model callbacks belong to the reserving document, unlike already-owned provider work.
-        app.state::<PersistentStoreState>().cancel_on_renderer_maintenance(&renderer_reset)?;
-    }
+    // Preparation settings, page calls and local model callbacks belong to the reserving document.
+    app.state::<PersistentStoreState>().cancel_on_renderer_maintenance(&renderer_reset)?;
     blocking(&app, move |store| {
         let ReserveRequest { character_id, conversation_id, expected_revision, library_identity, binding_authority, effective_preset_id, host, history_window, .. } = request;
         let target = TargetIds { character_id: character_id.clone(), conversation_id: conversation_id.clone(), library_identity: library_identity.clone() };
@@ -777,6 +782,9 @@ pub(crate) async fn reserve<R: Runtime>(app: AppHandle<R>, request: ReserveReque
         let scope = owner::scope(store)?;
         let mut registry = registry();
         let operation = registry.insert(&scope, &ticket, Some(target), Run::Reserved)?;
+        // Keep the receiver even if the reserving page leaves before the owner subscribes.
+        let (updates, receiver) = watch::channel(None);
+        operation.ban_updates = Some(BanPublisher { updates: Some(updates), receiver, renderer_reset: renderer_reset.clone() });
         // A script can add an inlay to a message after reservation.
         let page_calls = page_calls || intent.host.as_ref().is_some_and(|host| host.page_calls);
         if page_calls {
@@ -864,12 +872,58 @@ pub(crate) async fn release_preparation_host<R: Runtime>(app: AppHandle<R>, tick
     exchange_port(app, ticket, consumer, false, None, None, None, ExchangeLane::ReleasePreparation).await
 }
 
+pub(crate) async fn update_preparation_bans<R: Runtime>(app: AppHandle<R>, ticket: Ticket, consumer: String, bans: Vec<String>) -> StoreResult<HostExchange> {
+    exchange_bans(app, ticket, consumer, Some(bans)).await
+}
+
+pub(crate) async fn release_ban_updates<R: Runtime>(app: AppHandle<R>, ticket: Ticket, consumer: String) -> StoreResult<HostExchange> {
+    exchange_bans(app, ticket, consumer, None).await
+}
+
+// This lane never claims a plugin or embedding call. Edits can arrive before execute subscribes.
+async fn exchange_bans<R: Runtime>(app: AppHandle<R>, ticket: Ticket, consumer: String, bans: Option<Vec<String>>) -> StoreResult<HostExchange> {
+    host_consumer(&consumer)?;
+    blocking(&app, move |store| {
+        let scope = owner::scope(store)?;
+        let library = store.library_identity()?;
+        let status = store.generation_status(&ticket)?;
+        if status.phase.terminal() || status.preparation_ready { return Ok(HostExchange::Closed); }
+        let compiled = bans.map(|names| aux_request::BannedScripts::from_names(&names))
+            .transpose().map_err(|_| invalid("banCharacterset"))?;
+        let mut registry = registry();
+        let operation = registry.find(&scope, &ticket).ok_or_else(|| invalid("expired-ticket"))?;
+        let Some(slot) = &mut operation.ban_updates else { return Ok(HostExchange::Closed) };
+        let Some(updates) = &slot.updates else { return Ok(HostExchange::Closed) };
+        if operation.target.as_ref().is_none_or(|target| target.library_identity != library) {
+            // The old library cannot receive another edit or wait for the new page to remove a ban.
+            owner::signal_preparing_page_loss(&scope, &ticket);
+            slot.updates = None;
+            return Ok(HostExchange::Closed);
+        }
+        if let Some(compiled) = compiled {
+            if slot.renderer_reset.load(Ordering::Acquire) { return Ok(HostExchange::Closed); }
+            updates.send_replace(Some(Arc::new(compiled)));
+            return Ok(HostExchange::Idle);
+        }
+        if status.phase == Phase::Reserved {
+            store.generation_cancel_for(&ticket, CancelReason::Authority)?;
+        }
+        // MiniLM has its own lost-host result. A settings release ends only an auxiliary call.
+        slot.updates = None;
+        Ok(HostExchange::Closed)
+    }).await
+}
+
+fn host_consumer(consumer: &str) -> StoreResult<uuid::Uuid> {
+    uuid::Uuid::parse_str(consumer).ok().filter(|_| consumer.len() == 36).ok_or_else(|| invalid("host-consumer"))
+}
+
 #[derive(Clone, Copy)]
 enum ExchangeLane { Plugin, Preparation, ReleasePreparation }
 
 async fn exchange_port<R: Runtime>(app: AppHandle<R>, ticket: Ticket, consumer: String, serve: bool,
     holding: Option<DecimalU64>, answer: Option<HostAnswerPart>, wait_ms: Option<u64>, lane: ExchangeLane) -> StoreResult<HostExchange> {
-    let consumer = uuid::Uuid::parse_str(&consumer).ok().filter(|_| consumer.len() == 36).ok_or_else(|| invalid("host-consumer"))?;
+    let consumer = host_consumer(&consumer)?;
     let port = blocking(&app, move |store| {
         let scope = owner::scope(store)?;
         let entry = registry().find(&scope, &ticket).map(|operation| {
@@ -1268,9 +1322,13 @@ async fn supervise<R: Runtime>(app: AppHandle<R>, ticket: Ticket, host: OwnerHos
             false
         }))
     };
-    let host = host.with_speech(speech).with_inlays(app.clone()).with_inlay_writer(app.clone());
-    let (embedding, plugins) = registry().find(&scope, &ticket).filter(|operation| operation.claim_id == claim.id)
-        .map(|operation| (operation.preparation_host_port.clone(), operation.host_port.clone())).unwrap_or_default();
+    let mut host = host.with_speech(speech).with_inlays(app.clone()).with_inlay_writer(app.clone());
+    let (embedding, plugins, mut renderer) = registry().find(&scope, &ticket).filter(|operation| operation.claim_id == claim.id)
+        .map(|operation| {
+            host.ban_updates = operation.ban_updates.as_ref().map(|slot| (slot.receiver.clone(), slot.renderer_reset.clone()));
+            (operation.preparation_host_port.clone(), operation.host_port.clone(),
+                operation.ban_updates.as_ref().map(|slot| slot.renderer_reset.clone()))
+        }).unwrap_or_default();
     let live_port = embedding.as_ref().filter(|slot| slot.renderer_live()).map(|slot| slot.port.clone());
     let mut preparing = tokio::spawn(service::prepare_ready_ollama_async(ticket.clone(), host, access.clone(), detached, live_port, plugins.clone()));
     let mut updates = handoff.subscribe();
@@ -1278,6 +1336,13 @@ async fn supervise<R: Runtime>(app: AppHandle<R>, ticket: Ticket, host: OwnerHos
     let joined = loop {
         if let Some(slot) = &embedding { slot.renderer_live(); }
         if let Some(port) = &plugins { port.observe_document(); }
+        if renderer.as_ref().is_some_and(|reset| reset.load(Ordering::Acquire)) {
+            renderer = None;
+            update_operation(&scope, &ticket, claim_id, |operation| {
+                operation.ban_updates = None;
+                false
+            });
+        }
         stop.observe(&maintenance, &handoff, &scope, &ticket);
         tokio::select! {
             joined = &mut preparing => break joined,
@@ -1296,6 +1361,7 @@ async fn supervise<R: Runtime>(app: AppHandle<R>, ticket: Ticket, host: OwnerHos
     stop.observe(&maintenance, &handoff, &scope, &ticket);
     let (source, joined, diagnostic) = match joined {
         Ok(Ok(ReadyPreparation::Ready(ready))) => {
+            update_operation(&scope, &ticket, claim_id, |operation| { operation.ban_updates = None; false });
             // Offered only to an attached caller; nothing dispatches before it accepts.
             let offered = handoff.send_if_modified(|state| {
                 if !matches!(state, Handoff::Attached) { return false; }
@@ -1757,12 +1823,20 @@ pub(crate) async fn native_generation_stream(webview: tauri::Webview, ticket: Ti
 #[tauri::command]
 pub(crate) async fn native_generation_host_exchange(webview: tauri::Webview, ticket: Ticket, consumer: String, serve: bool,
     holding: Option<DecimalU64>, answer: Option<HostAnswerPart>, wait_ms: Option<u64>, preparation: Option<bool>,
-    release_preparation: Option<bool>) -> Result<HostExchange, StoreError> {
+    release_preparation: Option<bool>, ban_characterset: Option<Vec<String>>, release_ban_updates: Option<bool>) -> Result<HostExchange, StoreError> {
     let app = webview.app_handle().clone();
     let preparation = preparation.unwrap_or(false);
     let release = release_preparation.unwrap_or(false);
     if preparation && webview.label() != "main" { return Err(invalid("preparation-host-access-denied")); }
-    let exchange = if release {
+    let exchange = if ban_characterset.is_some() || release_ban_updates == Some(true) {
+        if !preparation || release || serve || holding.is_some() || answer.is_some() || wait_ms.unwrap_or(0) != 0
+            || (ban_characterset.is_some() && release_ban_updates == Some(true)) { return Err(invalid("preparation-ban-update")); }
+        if let Some(bans) = ban_characterset {
+            Box::pin(update_preparation_bans(app, ticket, consumer, bans)).await
+        } else {
+            Box::pin(self::release_ban_updates(app, ticket, consumer)).await
+        }
+    } else if release {
         if !preparation || serve || holding.is_some() || answer.is_some() { return Err(invalid("preparation-host-release")); }
         Box::pin(release_preparation_host(app, ticket, consumer)).await
     } else if preparation {

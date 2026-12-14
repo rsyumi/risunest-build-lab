@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { IDBFactory, IDBKeyRange } from 'fake-indexeddb'
 import { get } from 'svelte/store'
+import { createPluginDatabaseAccess } from '../plugins/pluginDatabaseAccess'
 
 vi.mock('../parser/parser.svelte', async () => (await import('../parser/parser.testSupport')).parserStubModule())
 import { ReloadChatPointer, selectedCharID } from '../stores.svelte'
@@ -370,6 +371,23 @@ describe('native generation guard in the save path', () => {
         const key = JSON.stringify(['character', TARGET.characterId, 'globalLore'])
         const nativeEntry = { key: 'native', secondkey: '', insertorder: 100, comment: '', content: 'Native lore', mode: 'normal' as const, alwaysActive: false, selective: false }
         const pageEntry = { ...nativeEntry, key: 'page', content: 'Imported lore' }
+        await runtime.mutateCharacterDetailFields(TARGET.characterId, 'seed-creator-quote', ({ character }) => {
+            character.creatorNotes = 'Synthetic creator notes'
+            character.removedQuotes = false
+        }, resident)
+        const context = { pluginName: 'synthetic-plugin', signal: new AbortController().signal }
+        const access = createPluginDatabaseAccess({
+            ...runtime, owner: context.pluginName, getLiveRuntime: () => runtime,
+            getPersistentRevision: () => runtime.revision, flushPendingData: runtime.flushPendingDataLocally,
+            getCompatibilityDatabase: getDatabase,
+            getSelectedCharacterId: () => getDatabase().characters[get(selectedCharID)]?.chaId ?? null,
+            reportIdentityReplacementRejected: () => { throw new Error('Unexpected identity replacement') },
+            readPluginStorageSnapshot: async () => { throw new Error('Unexpected storage read') },
+            snapshot: value => structuredClone(value),
+        })
+        disposers.push(() => access.closeReadBaselines())
+        const draft = (await access.getCurrentCharacter(context))!
+        expect(draft.removedQuotes).toBe(false)
         const fullReads: { mock: { calls: unknown[][] } }[] = [vi.spyOn(store, 'readConversation'), vi.spyOn(store, 'materializeDatabase')]
         const acquire = store.acquireRevision.bind(store)
         vi.spyOn(store, 'acquireRevision').mockImplementation(async (revision) => {
@@ -378,6 +396,9 @@ describe('native generation guard in the save path', () => {
             return lease
         })
         runtime.installNativeGenerationGuard(ticket(), TARGET, [key])
+        await runtime.mutateCharacterDetailFields(TARGET.characterId, 'remove-creator-quote', ({ character }) => {
+            character.removedQuotes = true
+        }, resident)
         await runtime.mutateCharacterDetailFields(TARGET.characterId, 'unchanged-lore', ({ character }) => {
             character.globalLore = [...character.globalLore]
         }, resident)
@@ -401,15 +422,24 @@ describe('native generation guard in the save path', () => {
         await expect(append).resolves.toBe(true)
         expect(resident().globalLore, 'lore append after adoption').toEqual([nativeEntry, pageEntry])
 
+        const viewport = runtime.getActiveConversationViewportSource()
+        draft.chats[0].note = 'Plugin note'
+        await access.setCurrentCharacter(draft, context)
+        expect(runtime.getActiveConversationViewportSource(), 'V3 note after lore adoption').toBe(viewport)
+
         getDatabase().username = 'After import'
         runtime.markPersistentDataDirty(1)
         await runtime.flushPendingDataLocally('after-lore-import')
-        expect((await store.readCharacter(TARGET.characterId))!.value).toMatchObject({
+        expect((await store.readCharacter(TARGET.characterId))!.value, 'V3 preserves removedQuotes and adopted lore').toMatchObject({
             desc: 'Page description', globalLore: [nativeEntry, pageEntry],
+            creatorNotes: 'Synthetic creator notes', removedQuotes: true,
         })
         expect(runtime.getSelectedConversationMode()).toBe('windowed')
         expect(fullReads.flatMap(read => read.mock.calls)).toEqual([])
         expect(native.cancels).toEqual(['1:edit'])
+        const stored = (await store.readConversation(TARGET.characterId, TARGET.conversationId))!.value
+        expect(stored.note).toBe('Plugin note')
+        expect(stored.message).toEqual(draft.chats[0].message)
         expect(saveFailures).toEqual([])
         expect(backgroundErrors).toEqual([])
     })

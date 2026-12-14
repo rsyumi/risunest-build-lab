@@ -4818,6 +4818,22 @@ export class SaveCoordinator {
             unitMutations.push(...projected.units)
             if (projected.character) activationCharacter = projected.character
         }
+        // The popup binds names directly. Only the name of a matching sibling can
+        // change here. The selected chat is handled by saveWindowedPrefix.
+        for (const [index, sibling] of projectedShell.chats.entries()) {
+            const currentChat = current.shell.chats[index]
+            if (!sibling.id || sibling.id === authority.conversationId || currentChat?.id !== sibling.id ||
+                typeof currentChat.name !== 'string' || currentChat.name === sibling.name) continue
+            sibling.name = currentChat.name
+            // A pending insertion or metadata replacement would overwrite a separate field write.
+            const pendingChat = mutations.find((mutation) =>
+                mutation.type === 'replace-range' && mutation.conversationId === sibling.id)
+            if (pendingChat?.type === 'replace-range' && pendingChat.conversation) {
+                pendingChat.conversation.name = sibling.name
+            } else {
+                unitMutations.push({ key: JSON.stringify(['conversation', authority.characterId, sibling.id, 'name']), type: 'set', value: sibling.name })
+            }
+        }
         // A received removal or reorder can move the same selected conversation to a new page.
         const page = current.shell.chatPage
         if (page !== projectedShell.chatPage && projectedShell.chats[page]?.id === authority.conversationId) {
