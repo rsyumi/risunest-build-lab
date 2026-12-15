@@ -4461,8 +4461,8 @@
     {
       "path": "server/manager/gui/tests/App.test.ts",
       "mode": "100644",
-      "bytes": 36266,
-      "sha256": "f6b7995ea0b381115f979e900d269134144b11508e5de5b4b5467cef499d702b"
+      "bytes": 36489,
+      "sha256": "d28ed8be6a96e41830d631cb971ff9dcd9743fec011661f9f2cf8a3ab0bb0740"
     },
     {
       "path": "server/manager/gui/tests/preview/index.html",
@@ -4647,8 +4647,8 @@
     {
       "path": "server/manager/src/removal.rs",
       "mode": "100644",
-      "bytes": 118683,
-      "sha256": "3797d46adde2f633e4e2f14c20d198dee01aeed19562c7ea0f8eb26065fc5dff"
+      "bytes": 118565,
+      "sha256": "921fe06bbd907b2baeeaad086b37482510e04328eb0159f7380280e3256fda50"
     },
     {
       "path": "server/manager/src/terminal.rs",
