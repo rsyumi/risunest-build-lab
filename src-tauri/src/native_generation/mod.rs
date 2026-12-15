@@ -1,0 +1,73 @@
+pub(crate) mod operation;
+pub(crate) mod inputs;
+pub(crate) mod host_port;
+mod inlay_read;
+pub(crate) mod send_mode;
+pub(crate) mod prepare;
+mod profile;
+pub(crate) mod lua_admission;
+pub(crate) mod preparation_effects;
+pub(crate) mod preparation_owner;
+pub(crate) mod cbs;
+mod scripts;
+mod lore;
+mod modules;
+mod tool_driver;
+mod tool_entries;
+mod tools;
+mod rng;
+mod memory;
+mod triggers;
+pub(crate) mod service;
+pub(crate) mod owner;
+mod owner_response;
+mod output_count;
+mod live_output;
+#[cfg(test)]
+mod owner_tests;
+
+#[cfg(test)]
+mod ollama_transport_tests;
+#[cfg(test)]
+mod hypa_http_tests;
+pub(crate) mod ollama_decode;
+pub(crate) mod ollama_transport;
+mod provider_http;
+mod anthropic_transport;
+mod anthropic_batch;
+mod anthropic_keepalive;
+mod aux_request;
+mod igp;
+mod gemini_images;
+mod gemini_transport;
+mod mistral_transport;
+mod openai_transport;
+mod tool_records;
+mod chat_template;
+mod text_template_transport;
+mod horde_transport;
+mod novelai_transport;
+mod novellist_transport;
+mod legacy_instruct_transport;
+mod echo_transport;
+mod cohere_transport;
+mod plugin_transport;
+pub(crate) mod sub_request;
+pub(crate) mod memory_http;
+pub(crate) mod memory_retrieval;
+#[cfg(test)]
+mod sub_request_tests;
+
+pub(crate) mod commands;
+#[cfg(test)]
+mod commands_tests;
+mod trigger_similarity;
+mod preview;
+#[cfg(test)]
+mod preview_tests;
+
+/// The records a trigger run over `input` reads, as the start trigger reads them.
+pub(crate) fn trigger_input(input: &risunest_prompt::machine::PromptInput, modules: &risunest_records::modules::SelectedModules,
+    budget: &risunest_ir::Budget) -> Result<risunest_triggers::input::TriggerInput, risunest_ir::stage::StageError> {
+    triggers::input(input, modules, budget)
+}

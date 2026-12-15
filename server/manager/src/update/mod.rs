@@ -1,4 +1,4 @@
-use crate::{data_dir::DataDir, platform, Result};
+use crate::{platform, Result};
 use fs2::FileExt;
 use serde::{Deserialize, Serialize};
 use std::{
@@ -61,16 +61,15 @@ pub fn cancel_gui_relaunch(root: &Path) -> Result<()> {
     }
 }
 
-fn relaunch_gui(data: &DataDir, server: &Path) -> Result<()> {
-    relaunch_gui_with(data, server, platform::gui::relaunch)
+fn relaunch_gui(root: &Path, server: &Path) -> Result<()> {
+    relaunch_gui_with(root, server, platform::gui::relaunch)
 }
 
 fn relaunch_gui_with(
-    data: &DataDir,
+    root: &Path,
     server: &Path,
-    launch: impl FnOnce(&DataDir, &Path, bool) -> Result<()>,
+    launch: impl FnOnce(&Path, &Path, bool) -> Result<()>,
 ) -> Result<()> {
-    let root = data.storage();
     let path = directory(root).join("relaunch.json");
     if !path.exists() {
         return Ok(());
@@ -85,7 +84,7 @@ fn relaunch_gui_with(
         return Err("update-relaunch-path-invalid".into());
     }
     if std::env::current_exe().ok().as_ref() != Some(&expected) {
-        launch(data, &expected, intent.tray)?;
+        launch(root, &expected, intent.tray)?;
     }
     cancel_gui_relaunch(root)
 }
@@ -287,63 +286,59 @@ pub fn save_policy(root: &Path, policy: UpdatePolicy) -> Result<UpdateSettings> 
 }
 
 pub fn set_policy(
-    data: &DataDir,
+    root: &Path,
     manager: &Path,
     server: &Path,
     policy: UpdatePolicy,
 ) -> Result<UpdateSettings> {
-    let root = data.storage();
     let _lock = try_lock(root)?;
-    set_policy_while_locked(data, manager, server, policy)
+    set_policy_while_locked(root, manager, server, policy)
 }
 
 pub fn set_policy_while_locked(
-    data: &DataDir,
+    root: &Path,
     manager: &Path,
     server: &Path,
     policy: UpdatePolicy,
 ) -> Result<UpdateSettings> {
-    let root = data.storage();
     if directory(root).join("transaction.json").exists() {
         return Err("update-recovery-required".into());
     }
-    set_policy_locked(data, manager, server, policy)
+    set_policy_locked(root, manager, server, policy)
 }
 
 pub fn installer_set_policy_while_locked(
-    data: &DataDir,
+    root: &Path,
     manager: &Path,
     server: &Path,
     policy: UpdatePolicy,
 ) -> Result<UpdateSettings> {
-    let root = data.storage();
     validate_installer_configuration(root, server)?;
-    set_policy_locked(data, manager, server, policy)
+    set_policy_locked(root, manager, server, policy)
 }
 
 fn set_policy_locked(
-    data: &DataDir,
+    root: &Path,
     manager: &Path,
     server: &Path,
     policy: UpdatePolicy,
 ) -> Result<UpdateSettings> {
-    let root = data.storage();
     let previous = load_settings(root)?;
     let previous_schedule =
-        platform::update_schedule(data, manager, server, previous.policy, "status")?;
+        platform::update_schedule(root, manager, server, previous.policy, "status")?;
     let restore_schedule = || -> Result<()> {
         if previous_schedule.registered
             && previous_schedule.enabled
             && previous_schedule.action_matches
         {
-            platform::update_schedule(data, manager, server, previous.policy, "install").map(|_| ())
+            platform::update_schedule(root, manager, server, previous.policy, "install").map(|_| ())
         } else if !previous_schedule.registered {
-            platform::update_schedule(data, manager, server, previous.policy, "remove").map(|_| ())
+            platform::update_schedule(root, manager, server, previous.policy, "remove").map(|_| ())
         } else {
             Err("update-policy-rollback-failed".into())
         }
     };
-    if let Err(error) = platform::update_schedule(data, manager, server, policy, "install") {
+    if let Err(error) = platform::update_schedule(root, manager, server, policy, "install") {
         return if restore_schedule().is_ok() {
             Err(error)
         } else {
@@ -357,35 +352,27 @@ fn set_policy_locked(
     }
 }
 
-pub fn install_schedule(data: &DataDir, manager: &Path, server: &Path) -> Result<()> {
-    let root = data.storage();
+pub fn install_schedule(root: &Path, manager: &Path, server: &Path) -> Result<()> {
     let _lock = try_lock(root)?;
-    reconcile_schedule_while_locked(data, manager, server)
+    reconcile_schedule_while_locked(root, manager, server)
 }
 
-pub fn install_schedule_while_locked(data: &DataDir, manager: &Path, server: &Path) -> Result<()> {
-    let root = data.storage();
+pub fn install_schedule_while_locked(root: &Path, manager: &Path, server: &Path) -> Result<()> {
     let policy = load_settings(root)?.policy;
-    platform::update_schedule(data, manager, server, policy, "install").map(|_| ())
+    platform::update_schedule(root, manager, server, policy, "install").map(|_| ())
 }
 
-pub fn reconcile_schedule(data: &DataDir, manager: &Path, server: &Path) -> Result<()> {
-    let root = data.storage();
+pub fn reconcile_schedule(root: &Path, manager: &Path, server: &Path) -> Result<()> {
     let _lock = try_lock(root)?;
-    reconcile_schedule_while_locked(data, manager, server)
+    reconcile_schedule_while_locked(root, manager, server)
 }
 
-pub fn reconcile_schedule_while_locked(
-    data: &DataDir,
-    manager: &Path,
-    server: &Path,
-) -> Result<()> {
-    let root = data.storage();
+pub fn reconcile_schedule_while_locked(root: &Path, manager: &Path, server: &Path) -> Result<()> {
     if directory(root).join("transaction.json").exists() {
         return Err("update-recovery-required".into());
     }
     let policy = load_settings(root)?.policy;
-    let status = platform::update_schedule(data, manager, server, policy, "status")?;
+    let status = platform::update_schedule(root, manager, server, policy, "status")?;
     let matches_policy = if policy == UpdatePolicy::Off {
         !status.registered
     } else {
@@ -394,74 +381,69 @@ pub fn reconcile_schedule_while_locked(
     if matches_policy {
         Ok(())
     } else {
-        platform::update_schedule(data, manager, server, policy, "install").map(|_| ())
+        platform::update_schedule(root, manager, server, policy, "install").map(|_| ())
     }
 }
 
-pub fn remove_schedule(data: &DataDir, manager: &Path, server: &Path) -> Result<()> {
-    let root = data.storage();
+pub fn remove_schedule(root: &Path, manager: &Path, server: &Path) -> Result<()> {
     let _lock = try_lock(root)?;
-    remove_schedule_while_locked(data, manager, server)
+    remove_schedule_while_locked(root, manager, server)
 }
 
-pub fn remove_schedule_while_locked(data: &DataDir, manager: &Path, server: &Path) -> Result<()> {
-    let root = data.storage();
+pub fn remove_schedule_while_locked(root: &Path, manager: &Path, server: &Path) -> Result<()> {
     let policy = load_settings(root)?.policy;
-    platform::update_schedule(data, manager, server, policy, "remove").map(|_| ())
+    platform::update_schedule(root, manager, server, policy, "remove").map(|_| ())
 }
 
 pub fn set_autostart(
-    data: &DataDir,
+    root: &Path,
     manager: &Path,
     server: &Path,
     enabled: bool,
 ) -> Result<platform::StartupStatus> {
-    let root = data.storage();
     let _lock = try_lock(root)?;
-    set_autostart_while_locked(data, manager, server, enabled)
+    set_autostart_while_locked(root, manager, server, enabled)
 }
 
 pub fn set_autostart_while_locked(
-    data: &DataDir,
+    root: &Path,
     _manager: &Path,
     server: &Path,
     enabled: bool,
 ) -> Result<platform::StartupStatus> {
-    let root = data.storage();
     if directory(root).join("transaction.json").exists() {
         return Err("update-recovery-required".into());
     }
-    set_autostart_locked(data, server, enabled)
+    set_autostart_locked(root, server, enabled)
 }
 
 pub fn installer_set_autostart_while_locked(
-    data: &DataDir,
+    root: &Path,
     _manager: &Path,
     server: &Path,
     enabled: bool,
 ) -> Result<platform::StartupStatus> {
-    let root = data.storage();
     validate_installer_configuration(root, server)?;
-    set_autostart_locked(data, server, enabled)
+    set_autostart_locked(root, server, enabled)
 }
 
 fn set_autostart_locked(
-    data: &DataDir,
+    root: &Path,
     server: &Path,
     enabled: bool,
 ) -> Result<platform::StartupStatus> {
-    let prior = platform::startup(data, server, "status")?;
+    let prior = platform::startup(root, server, "status")?;
     let restore_startup = || -> Result<()> {
         if prior.registered && prior.enabled && prior.action_matches {
-            platform::startup(data, server, "install").map(|_| ())
+            platform::startup(root, server, "install").map(|_| ())
         } else if !prior.registered {
-            platform::startup(data, server, "remove").map(|_| ())
+            platform::startup(root, server, "remove").map(|_| ())
         } else {
             Err("autostart-rollback-failed".into())
         }
     };
     let startup_action = if enabled { "install" } else { "remove" };
-    match platform::startup(data, server, startup_action) {
+    match platform::startup(root, server, startup_action) {
         Ok(status) => Ok(status),
         Err(error) => {
             let startup_restored = restore_startup().is_ok();
@@ -491,8 +473,8 @@ fn validate_installer_configuration(root: &Path, server: &Path) -> Result<()> {
     }
 }
 
-fn installer_startup_snapshot(data: &DataDir, server: &Path) -> Result<bool> {
-    let status = platform::startup(data, server, "status")?;
+fn installer_startup_snapshot(root: &Path, server: &Path) -> Result<bool> {
+    let status = platform::startup(root, server, "status")?;
     if status.registered && status.enabled && status.action_matches {
         Ok(true)
     } else if !status.registered {
@@ -502,12 +484,12 @@ fn installer_startup_snapshot(data: &DataDir, server: &Path) -> Result<bool> {
     }
 }
 
-fn restore_installer_startup(data: &DataDir, server: &Path, enabled: bool) -> Result<()> {
+fn restore_installer_startup(root: &Path, server: &Path, enabled: bool) -> Result<()> {
     let action = if enabled { "install" } else { "remove" };
-    let attempted = platform::startup(data, server, action);
+    let attempted = platform::startup(root, server, action);
     let status = match attempted {
         Ok(status) => status,
-        Err(_) => platform::startup(data, server, "status")?,
+        Err(_) => platform::startup(root, server, "status")?,
     };
     let restored = if enabled {
         status.registered && status.enabled && status.action_matches
@@ -522,27 +504,27 @@ fn restore_installer_startup(data: &DataDir, server: &Path, enabled: bool) -> Re
 }
 
 pub(super) async fn restore_installer_state(
-    data: &DataDir,
+    root: &Path,
     server: &Path,
     was_running: bool,
     startup_enabled: bool,
     version: &str,
 ) -> Result<()> {
     if !was_running {
-        return restore_installer_startup(data, server, startup_enabled);
+        return restore_installer_startup(root, server, startup_enabled);
     }
 
-    if let Err(error) = restore_installer_startup(data, server, true) {
+    if let Err(error) = restore_installer_startup(root, server, true) {
         if !startup_enabled {
-            let _ = restore_installer_startup(data, server, false);
+            let _ = restore_installer_startup(root, server, false);
         }
         return Err(error);
     }
-    let health = engine::start_and_verify(data, server, version).await;
+    let health = engine::start_and_verify(root, server, version).await;
     let startup = if startup_enabled {
         Ok(())
     } else {
-        restore_installer_startup(data, server, false)
+        restore_installer_startup(root, server, false)
     };
     if health.is_err() || startup.is_err() {
         Err("installer-state-restore-failed".into())
@@ -552,12 +534,11 @@ pub(super) async fn restore_installer_state(
 }
 
 pub fn installer_swap_while_locked(
-    data: &DataDir,
+    root: &Path,
     server: &Path,
     staged: &Path,
     was_running: bool,
 ) -> Result<()> {
-    let root = data.storage();
     if !staged.is_absolute() {
         return Err("managed-install-path-invalid".into());
     }
@@ -567,7 +548,7 @@ pub fn installer_swap_while_locked(
     }
     let source_version = managed_bundle_version(&install)?;
     let target_version = managed_bundle_version(staged)?;
-    let prior_startup_enabled = installer_startup_snapshot(data, server)?;
+    let prior_startup_enabled = installer_startup_snapshot(root, server)?;
     archive::sync_bundle_tree(staged)?;
     let backup = install
         .parent()
@@ -615,16 +596,15 @@ pub fn installer_commit_swap_while_locked(root: &Path, server: &Path) -> Result<
 }
 
 pub async fn installer_rollback_swap_while_locked(
-    data: &DataDir,
+    root: &Path,
     server: &Path,
     fallback_was_running: bool,
 ) -> Result<()> {
-    let root = data.storage();
     let install = engine::install_path(server)?;
     let Some(mut transaction) = InstallTransaction::load(root, &install)? else {
         if fallback_was_running {
             let version = managed_bundle_version(&install)?;
-            engine::start_and_verify(data, server, &version).await?;
+            engine::start_and_verify(root, server, &version).await?;
         }
         return Ok(());
     };
@@ -636,7 +616,7 @@ pub async fn installer_rollback_swap_while_locked(
     transaction.rollback(root)?;
     if let Some(enabled) = transaction.prior_startup_enabled() {
         restore_installer_state(
-            data,
+            root,
             server,
             transaction.was_running,
             enabled,
@@ -644,13 +624,12 @@ pub async fn installer_rollback_swap_while_locked(
         )
         .await?;
     } else if transaction.was_running {
-        engine::start_and_verify(data, server, &transaction.source_version).await?;
+        engine::start_and_verify(root, server, &transaction.source_version).await?;
     }
     finish_rollback_recovery(root, &install)
 }
 
-pub async fn installer_start_and_verify_while_locked(data: &DataDir, server: &Path) -> Result<()> {
-    let root = data.storage();
+pub async fn installer_start_and_verify_while_locked(root: &Path, server: &Path) -> Result<()> {
     let install = engine::install_path(server)?;
     let version = match InstallTransaction::load(root, &install)? {
         Some(mut transaction)
@@ -667,7 +646,7 @@ pub async fn installer_start_and_verify_while_locked(data: &DataDir, server: &Pa
         Some(_) => return Err("update-recovery-required".into()),
         None => managed_bundle_version(&install)?,
     };
-    engine::start_and_verify(data, server, &version).await
+    engine::start_and_verify(root, server, &version).await
 }
 
 fn installer_guard_path(root: &Path, nonce: &str, suffix: &str) -> Result<PathBuf> {
@@ -706,7 +685,7 @@ where
 }
 
 async fn verified_installer_guard_failure(
-    data: &DataDir,
+    root: &Path,
     server: &Path,
     ready: &Path,
     error_path: &Path,
@@ -717,7 +696,7 @@ async fn verified_installer_guard_failure(
     let restore =
         match engine::install_path(server).and_then(|install| managed_bundle_version(&install)) {
             Ok(version) => {
-                restore_installer_state(data, server, was_running, prior_startup_enabled, &version)
+                restore_installer_state(root, server, was_running, prior_startup_enabled, &version)
                     .await
             }
             Err(error) => Err(error),
@@ -727,8 +706,7 @@ async fn verified_installer_guard_failure(
     })
 }
 
-pub fn begin_installer_guard(data: &DataDir, server: &Path, owner: Option<u32>) -> Result<String> {
-    let root = data.storage();
+pub fn begin_installer_guard(root: &Path, server: &Path, owner: Option<u32>) -> Result<String> {
     let nonce = risunest_sync_server::management::discovery::request_id()
         .map_err(|_| "installer-guard-unavailable".to_owned())?;
     let ready = installer_guard_path(root, &nonce, "ready")?;
@@ -744,7 +722,7 @@ pub fn begin_installer_guard(data: &DataDir, server: &Path, owner: Option<u32>) 
     let mut command = Command::new(helper);
     command
         .args(["--data-dir"])
-        .arg(data.entry())
+        .arg(root)
         .args(["--server"])
         .arg(server)
         .args(["installer", "guard", &nonce]);
@@ -755,7 +733,7 @@ pub fn begin_installer_guard(data: &DataDir, server: &Path, owner: Option<u32>) 
     }
     #[cfg(not(windows))]
     let _ = owner;
-    platform::spawn_installer_guard(data, &mut command)?;
+    platform::spawn_installer_guard(root, &mut command)?;
     let deadline = std::time::Instant::now() + INSTALLER_GUARD_PREPARE_TIMEOUT;
     while std::time::Instant::now() < deadline {
         if ready.is_file() {
@@ -786,12 +764,11 @@ pub fn begin_installer_guard(data: &DataDir, server: &Path, owner: Option<u32>) 
 }
 
 pub async fn run_installer_guard(
-    data: &DataDir,
+    root: &Path,
     server: &Path,
     nonce: &str,
     owner: Option<(u32, u64)>,
 ) -> Result<()> {
-    let root = data.storage();
     #[cfg(windows)]
     let owner = owner
         .map(|(pid, started)| {
@@ -812,7 +789,7 @@ pub async fn run_installer_guard(
         let _lock = try_lock(root)?;
         let mut was_running =
             crate::lifecycle::owner_active(root)? || crate::lifecycle::locator_exists(root)?;
-        let mut prior_startup_enabled = installer_startup_snapshot(data, server)?;
+        let mut prior_startup_enabled = installer_startup_snapshot(root, server)?;
         if cancel.is_file() {
             let _ = fs::remove_file(&cancel);
             return Err("installer-guard-cancelled".into());
@@ -832,7 +809,7 @@ pub async fn run_installer_guard(
                 if let Some(enabled) = recovered_startup_enabled {
                     prior_startup_enabled = enabled;
                     restore_installer_state(
-                        data,
+                        root,
                         server,
                         recovered_was_running,
                         enabled,
@@ -840,7 +817,7 @@ pub async fn run_installer_guard(
                     )
                     .await?;
                 } else if recovered_was_running {
-                    engine::start_and_verify(data, server, &source_version).await?;
+                    engine::start_and_verify(root, server, &source_version).await?;
                 }
                 if recovered_was_running {
                     crate::lifecycle::stop(root, &client).await?;
@@ -865,7 +842,7 @@ pub async fn run_installer_guard(
         .await;
         if let Err(error) = prepare_result {
             return Err(verified_installer_guard_failure(
-                data,
+                root,
                 server,
                 &ready,
                 &error_path,
@@ -880,7 +857,7 @@ pub async fn run_installer_guard(
             if cancel.is_file() {
                 let _ = fs::remove_file(&cancel);
                 return Err(verified_installer_guard_failure(
-                    data,
+                    root,
                     server,
                     &ready,
                     &error_path,
@@ -909,7 +886,7 @@ pub async fn run_installer_guard(
             tokio::time::sleep(Duration::from_secs(1)).await;
         }
         Err(verified_installer_guard_failure(
-            data,
+            root,
             server,
             &ready,
             &error_path,
@@ -930,28 +907,6 @@ pub async fn run_installer_guard(
         }
     }
     result
-}
-
-/// Asks the installer guard of `nonce` to restore the previous state and exit.
-/// Only a directory where that guard is ready is written to, so a data
-/// directory link that now leads elsewhere receives nothing; the guard still
-/// restores the previous state when its installer exits.
-pub fn cancel_installer_guard(root: &Path, nonce: &str) -> Result<()> {
-    let cancel = installer_guard_path(root, nonce, "cancel")?;
-    installer_guard_ready(root, nonce)?;
-    write_json(
-        &cancel,
-        &serde_json::json!({"cancel":true}),
-        "installer-guard-release-failed",
-    )
-}
-
-/// Whether the installer guard of `nonce` holds the data directory `root`.
-pub fn installer_guard_ready(root: &Path, nonce: &str) -> Result<()> {
-    if !installer_guard_path(root, nonce, "ready")?.is_file() {
-        return Err("installer-guard-not-active".into());
-    }
-    Ok(())
 }
 
 pub fn finish_installer_guard(root: &Path, nonce: &str) -> Result<()> {
@@ -1185,11 +1140,9 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            super::relaunch_gui_with(
-                &crate::data_dir::DataDir::plain(temp.path()),
-                &server,
-                |_, _, _| Err("synthetic-launch-failure".into())
-            )
+            super::relaunch_gui_with(temp.path(), &server, |_, _, _| Err(
+                "synthetic-launch-failure".into()
+            ))
             .unwrap_err(),
             "synthetic-launch-failure"
         );
@@ -1197,23 +1150,17 @@ mod tests {
         assert!(!super::directory(temp.path())
             .join("transaction.json")
             .exists());
-        super::relaunch_gui_with(
-            &crate::data_dir::DataDir::plain(temp.path()),
-            &server,
-            |root, target, tray| {
-                assert_eq!(root.entry(), temp.path());
-                assert_eq!(target, gui.as_path());
-                assert!(tray);
-                Ok(())
-            },
-        )
+        super::relaunch_gui_with(temp.path(), &server, |root, target, tray| {
+            assert_eq!(root, temp.path());
+            assert_eq!(target, gui.as_path());
+            assert!(tray);
+            Ok(())
+        })
         .unwrap();
         assert!(!path.exists());
-        super::relaunch_gui_with(
-            &crate::data_dir::DataDir::plain(temp.path()),
-            &server,
-            |_, _, _| panic!("intent already consumed"),
-        )
+        super::relaunch_gui_with(temp.path(), &server, |_, _, _| {
+            panic!("intent already consumed")
+        })
         .unwrap();
     }
 
@@ -1327,56 +1274,55 @@ mod tests {
     fn installer_finish_waits_for_the_guard_process_after_ready_is_removed() {
         use std::{io::Write, process::Stdio, sync::mpsc};
 
-        for (_temp, root) in guard_roots() {
-            let nonce = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
-            let ready = installer_guard_path(root.as_path(), nonce, "ready").unwrap();
-            let release = installer_guard_path(root.as_path(), nonce, "release").unwrap();
-            let mut child = platform::process("cmd.exe")
-                .args(["/D", "/Q", "/C", "set /p RISUNEST_TEST_WAIT="])
-                .stdin(Stdio::piped())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .spawn()
+        let root = tempfile::tempdir().unwrap();
+        let nonce = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+        let ready = installer_guard_path(root.path(), nonce, "ready").unwrap();
+        let release = installer_guard_path(root.path(), nonce, "release").unwrap();
+        let mut child = platform::process("cmd.exe")
+            .args(["/D", "/Q", "/C", "set /p RISUNEST_TEST_WAIT="])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let guard = platform::InstallerOwner::open(child.id()).unwrap();
+        let mut state = serde_json::json!({
+            "ready": true,
+            "wasRunning": false,
+            "processId": child.id(),
+            "processStarted": guard.started().unwrap() + 1,
+        });
+        write_json(&ready, &state, "test-write-failed").unwrap();
+        assert_eq!(
+            finish_installer_guard(root.path(), nonce).unwrap_err(),
+            "installer-guard-invalid"
+        );
+        assert!(!release.exists());
+        state["processStarted"] = serde_json::json!(guard.started().unwrap());
+        write_json(&ready, &state, "test-write-failed").unwrap();
+        let (sender, receiver) = mpsc::channel();
+        let guard_root = root.path().to_owned();
+        let finish = thread::spawn(move || {
+            sender
+                .send(finish_installer_guard(&guard_root, nonce))
                 .unwrap();
-            let guard = platform::InstallerOwner::open(child.id()).unwrap();
-            let mut state = serde_json::json!({
-                "ready": true,
-                "wasRunning": false,
-                "processId": child.id(),
-                "processStarted": guard.started().unwrap() + 1,
-            });
-            write_json(&ready, &state, "test-write-failed").unwrap();
-            assert_eq!(
-                finish_installer_guard(root.as_path(), nonce).unwrap_err(),
-                "installer-guard-invalid"
-            );
-            assert!(!release.exists());
-            state["processStarted"] = serde_json::json!(guard.started().unwrap());
-            write_json(&ready, &state, "test-write-failed").unwrap();
-            let (sender, receiver) = mpsc::channel();
-            let guard_root = root.clone();
-            let finish = thread::spawn(move || {
-                sender
-                    .send(finish_installer_guard(&guard_root, nonce))
-                    .unwrap();
-            });
-            let deadline = std::time::Instant::now() + Duration::from_secs(5);
-            while !release.exists() && std::time::Instant::now() < deadline {
-                thread::sleep(Duration::from_millis(10));
-            }
-            let released = release.exists();
-            fs::remove_file(&ready).unwrap();
-            let before_exit = receiver.recv_timeout(Duration::from_millis(200));
-            child.stdin.take().unwrap().write_all(b"\r\n").unwrap();
-            child.wait().unwrap();
-            finish.join().unwrap();
-            assert!(released);
-            assert!(matches!(before_exit, Err(mpsc::RecvTimeoutError::Timeout)));
-            assert_eq!(
-                receiver.recv_timeout(Duration::from_secs(5)).unwrap(),
-                Ok(())
-            );
+        });
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while !release.exists() && std::time::Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(10));
         }
+        let released = release.exists();
+        fs::remove_file(&ready).unwrap();
+        let before_exit = receiver.recv_timeout(Duration::from_millis(200));
+        child.stdin.take().unwrap().write_all(b"\r\n").unwrap();
+        child.wait().unwrap();
+        finish.join().unwrap();
+        assert!(released);
+        assert!(matches!(before_exit, Err(mpsc::RecvTimeoutError::Timeout)));
+        assert_eq!(
+            receiver.recv_timeout(Duration::from_secs(5)).unwrap(),
+            Ok(())
+        );
     }
 
     #[test]
@@ -1422,71 +1368,15 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            run_installer_guard(
-                &crate::data_dir::DataDir::plain(root.path()),
-                &root.path().join("server"),
-                &nonce,
-                None
-            )
-            .await
-            .unwrap_err(),
+            run_installer_guard(root.path(), &root.path().join("server"), &nonce, None)
+                .await
+                .unwrap_err(),
             "installer-guard-cancelled"
         );
         assert!(!cancel.exists());
         assert!(!installer_guard_path(root.path(), &nonce, "ready")
             .unwrap()
             .exists());
-    }
-
-    #[test]
-    fn a_guard_is_cancelled_only_where_it_is_ready() {
-        for (_temp, root) in guard_roots() {
-            let nonce = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
-            assert_eq!(
-                cancel_installer_guard(root.as_path(), nonce).unwrap_err(),
-                "installer-guard-not-active"
-            );
-            assert!(!directory(root.as_path()).exists());
-            assert_eq!(
-                cancel_installer_guard(root.as_path(), "not-a-nonce").unwrap_err(),
-                "installer-guard-invalid"
-            );
-            // An update directory alone may belong to another installation.
-            let cancel = installer_guard_path(root.as_path(), nonce, "cancel").unwrap();
-            fs::create_dir(directory(root.as_path())).unwrap();
-            assert_eq!(
-                cancel_installer_guard(root.as_path(), nonce).unwrap_err(),
-                "installer-guard-not-active"
-            );
-            assert!(!cancel.exists());
-            let ready = installer_guard_path(root.as_path(), nonce, "ready").unwrap();
-            fs::write(&ready, b"{}").unwrap();
-            cancel_installer_guard(root.as_path(), nonce).unwrap();
-            assert!(cancel.is_file());
-            if _temp.path() != root {
-                assert_eq!(crate::data_dir::tests::units(&root), 200);
-            }
-        }
-    }
-
-    /// A plain temporary data directory and the storage of a linked one whose
-    /// target has the longest resolved path the Sync installer accepts.
-    fn guard_roots() -> Vec<(tempfile::TempDir, PathBuf)> {
-        let plain = tempfile::tempdir().unwrap();
-        let plain_root = plain.path().to_owned();
-        let linked = tempfile::tempdir().unwrap();
-        let base = linked.path().canonicalize().unwrap();
-        let target = crate::data_dir::tests::padded_directory(&base, 200);
-        let entry = linked.path().join("data");
-        crate::data_dir::tests::link(&target, &entry);
-        let storage = crate::data_dir::locate(&entry)
-            .unwrap()
-            .into_usable()
-            .unwrap()
-            .storage()
-            .to_owned();
-        assert_eq!(storage, target);
-        vec![(plain, plain_root), (linked, storage)]
     }
 
     #[test]

@@ -1,6 +1,7 @@
 import type { PluginStorageWriteCheck } from '../plugins/pluginStorageProtection'
 import { generatingConversations } from './generatingConversationRegistry'
 import type { LwwStageReceive, LwwApplyResult } from './persistentDataStore'
+import type { NativeGenerationPort } from './nativeGenerationPort'
 import { flushPersistentIdentityEdits, derivePersistentIdentityMirrors } from './persistentIdentityHooks'
 import { applyReceivedDisplaySettings } from '../gui/receivedDisplaySettings'
 import { isConversationStreaming } from './streamingConversationRegistry'
@@ -9,7 +10,8 @@ import { isTauri } from '../platform'
 import { restoreStreamingConversationState } from './streamingConversationRegistry'
 import { fillLorebookText } from './lorebookText'
 import { derived, get, readonly, writable } from 'svelte/store'
-import { doingChat } from '../process/generationState'
+import { doingChat, isNativeGenerationNavigationAllowed } from '../process/generationState'
+import { startNativeLiveReply } from '../process/nativeLiveReply.svelte'
 import { requestScriptDisplayRefresh } from '../process/scriptDisplayRefresh'
 import { ReloadGUIPointer, selectedCharID, selIdState } from '../stores.svelte'
 import type { ActiveConversationSession } from './activeConversationSession'
@@ -24,7 +26,10 @@ import type {
 import type { ConversationViewportSource } from '../conversationViewportSource'
 import type { Chat, Database, character, loreBook } from './database.svelte'
 import { carryPresetBinding, carryPresetOverride, deriveEffectivePresetMirrors, fillRootFieldDefaults, getDatabase, restoreSelectedConversationPresetBinding, setDatabase, type PresetSource } from './database.svelte'
-import { getEffectivePresetBinding, getEffectivePresetOverride, isLoadedPresetRecord } from './effectiveIdentityState'
+import { getEffectivePresetBinding, getEffectivePresetOverride, isLoadedPresetRecord, peekEffectivePresetId } from './effectiveIdentityState'
+import { canonicalJson } from './saveCoordinatorHelpers'
+import { canonicalJsonDigest } from './persistenceDigest'
+import { untrack } from 'svelte'
 import { prepareDatabaseForPersistence, preparePersistentRootForWorkingSet } from './databasePreparation'
 import { getPersistentDataStore, getPersistentStorageAuthority } from './persistentDataStoreFactory'
 import { collectCharacterConversationAssetKeys, scheduleDeletedOwnerAssetCleanup, type AssetAliasCleanupTarget } from './deletedOwnerAssetCleanup'
@@ -62,6 +67,7 @@ import {
     publishPersistentConversationReplacementToWorkingSet,
     restoreStableWorkingSetSelection,
     type CommittedApplyOutcome,
+    type NativeGenerationSettledEvent,
     type PersistentDestructiveReplacementFence,
     type PersistentDataRuntime,
     type PersistentDataRuntimeStateAdapter,
@@ -121,6 +127,10 @@ export function createProductionStateAdapter(options: {
         const presets = getDatabase().botPresets ?? []
         return isCatalogPresetWorkingSet(presets) ? presets.filter((value) => isLoadedPresetRecord(presets, value)) : []
     })
+    const displayPresets = $derived.by(() => new Map(residentPresets.map(preset => {
+        const digest = $derived(canonicalJsonDigest(canonicalJson(preset)))
+        return [preset.id, () => digest] as const
+    })))
     const readSelectedCharacter = () => {
         const selected = getDatabase().characters[selIdState.selId]
         return selected && !isWorkingSetCharacterStub(selected) && !workingSetResidency.isCharacterReleased(selected.chaId) ? selected : null
@@ -155,6 +165,9 @@ export function createProductionStateAdapter(options: {
         afterDisplayedDataChange() {
             requestScriptDisplayRefresh({ data: true })
         },
+        afterChatVariablesChange(keys) {
+            requestScriptDisplayRefresh({ keys })
+        },
         captureCharacterIndex: () => characterIndex,
         captureCharacters() {
             return residentCharacters()
@@ -181,6 +194,11 @@ export function createProductionStateAdapter(options: {
             for (const mutation of mutations) {
                 notifyPluginStorageCompatibilityMutation(mutation)
             }
+        },
+        captureDisplayPreset() {
+            const id = peekEffectivePresetId(getDatabase())
+            const capture = id && displayPresets.get(id)
+            return id && capture ? { id, digest: capture() } : null
         },
         capturePresetRecords() {
             return residentPresets
@@ -421,7 +439,7 @@ export function createProductionStateAdapter(options: {
         },
         conversationViewportRowBudget: getRuntimePerformanceBudgets().chatMountedMessageBudget,
         canActivateWorkingSet() {
-            return !get(doingChat)
+            return !get(doingChat) || isNativeGenerationNavigationAllowed()
         },
         canDeactivateWorkingSet() {
             return !get(doingChat)
@@ -446,6 +464,8 @@ export interface ProductionRuntimeConfiguration {
     onLocalRevision?: (revision: DataRevision) => void
     onFlushPromise?: (promise: Promise<void> | null) => void
     onBackgroundError?: (error: unknown) => void
+    /** The native generation commands; absent where the build has none. */
+    nativeGeneration?: NativeGenerationPort | null
     projectWorkingSet?(
         database: Database,
         selectedCharacterId: string | null,
@@ -488,6 +508,11 @@ export function getPersistentDataRuntime(): PersistentDataRuntime {
             },
             onFlushPromise: (promise) => productionConfiguration.onFlushPromise?.(promise),
             onBackgroundError: (error) => productionConfiguration.onBackgroundError?.(error),
+            getNativeGenerationPort: () => productionConfiguration.nativeGeneration ?? null,
+            onNativeGenerationSettled: (event) => announceNativeGenerationSettlement(productionRuntime!, event,
+                (error) => productionConfiguration.onBackgroundError?.(error)),
+            startNativeLiveReply: (status, read) =>
+                startNativeLiveReply(status, getDatabase().streamingDisplayOptimizationMode ?? 'off', read),
             onLocalSaveFailure: (error) => localSaveFailure.set(error),
             onWorkingSetRefreshRequired: (revision) => workingSetRefreshRevision.set(revision),
             onDestructiveReplacementFenceChanged: (active) => destructiveReplacementActive.set(active),
@@ -543,6 +568,30 @@ export const acknowledgeGenerationCompletion = async (expectedAuthorityEpoch?: n
     runtime.assertPersistentMutationAllowed(authorityEpoch)
     notifyLocalPersistentRevision(runtime.revision, 'generation-complete')
 }
+/**
+ * Publishes what a native generation committed as a TypeScript send publishes its own commits: the
+ * Issued writes and a native script command's commit as an edit, and a settled ticket's writes once
+ * its conversation is no longer generating, after draining the receives deferred for it, as a
+ * completed generation when it kept a reply.
+ */
+export function announceNativeGenerationSettlement(
+    runtime: Pick<PersistentDataRuntime, 'drainLwwDeferred' | 'revision'>,
+    event: NativeGenerationSettledEvent,
+    onError?: (error: unknown) => void,
+): void {
+    if (event.at !== 'terminal') {
+        notifyLocalPersistentRevision(event.revision)
+        return
+    }
+    // A push withholds a generating conversation's rows, so the send's release comes first.
+    generatingConversations.afterRelease(event.target, () => {
+        // The drain takes the paused-writes queue itself, so the adoption never waits for it.
+        void runtime.drainLwwDeferred().catch((error) => {
+            // A refused drain leaves the rows for the next one, as after a TypeScript send.
+            if (!(error instanceof PersistentMutationFencedError)) onError?.(error)
+        }).then(() => notifyLocalPersistentRevision(runtime.revision, event.replyCommitted ? 'generation-complete' : 'edit'))
+    }, event.signal)
+}
 export const drainDeferredLwwReceives = async (expectedAuthorityEpoch?: number): Promise<void> => {
     const runtime = getPersistentDataRuntime()
     const authorityEpoch = expectedAuthorityEpoch ?? runtime.getStorageAuthorityEpoch()
@@ -577,6 +626,9 @@ export const subscribeActiveConversationViewportSource = (
 ): (() => void) => getPersistentDataRuntime().subscribeActiveConversationViewportSource(listener)
 export const captureSelectedConversationTarget = (): SelectedConversationTarget | null =>
     getPersistentDataRuntime().captureSelectedConversationTarget()
+
+export const waitForNativeGenerationTarget = (target: Parameters<PersistentDataRuntime['waitForNativeGenerationTarget']>[0]) =>
+    getPersistentDataRuntime().waitForNativeGenerationTarget(target)
 export const captureSelectedConversationAuthority = ():
     WindowedConversationPersistenceAuthority | null =>
     getPersistentDataRuntime().captureSelectedConversationAuthority()
@@ -618,6 +670,8 @@ export const refreshSelectedConversationAfterReplacement = (
 )
 export const invalidateActiveConversationSession = (): void =>
     getPersistentDataRuntime().invalidateActiveConversationSession()
+export const peekDisplayRecordRevision = (characterId: string, conversationId: string): DataRevision | null =>
+    untrack(() => productionRuntime?.peekDisplayRecordRevision(characterId, conversationId) ?? null)
 export const peekActiveConversationSession = (): ActiveConversationSession | null =>
     productionRuntime?.getActiveConversationSession() ?? null
 export const deactivateActiveWorkingSet = (): Promise<boolean> =>
@@ -822,6 +876,7 @@ export const hasPendingOfficialPublication = (): boolean =>
 export const getPersistentRevision = (): DataRevision => getPersistentDataRuntime().revision
 export const adoptObservedRevision = (revision: DataRevision) => getPersistentDataRuntime().adoptObservedRevision(revision)
 export const applyPersistentLwwReceive = (request: LwwStageReceive): Promise<LwwApplyResult> => getPersistentDataRuntime().applyLwwReceive(request)
+export const applyPersistentStoredLwwReceive: PersistentDataRuntime['applyStoredLwwReceive'] = (request, apply) => getPersistentDataRuntime().applyStoredLwwReceive(request, apply)
 export const commitPersistentUnitIntent: PersistentDataRuntime['commitPersistentUnitIntent'] = (reason, mutations, conversations, wholeMessages, projectionObserver, check) =>
     getPersistentDataRuntime().commitPersistentUnitIntent(reason, mutations, conversations, wholeMessages, projectionObserver, check)
 export const commitPreparedUnitIntent: PersistentDataRuntime['commitPreparedUnitIntent'] = (reason, prepare, applyToLive, lifecycle) =>

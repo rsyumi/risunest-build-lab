@@ -6,7 +6,7 @@
     import type { AssetSection } from "src/ts/gallery/assetGallery";
     let galleryOwner = $state<{ id: string; section: AssetSection } | null>(null)
     import { language } from "../../lang";
-    import { tokenizeAccurate } from "../../ts/tokenizer";
+    import { tokenizeAccurateList } from "../../ts/tokenizer";
     import { getCurrentCharacter, type character } from "../../ts/storage/database.svelte";
     import { DBState } from 'src/ts/stores.svelte';
     import { untrack } from 'svelte';
@@ -16,12 +16,12 @@
     import { addCharEmotion, addingEmotion, getCharImage, rmCharEmotion, selectCharImg, removeChar, changeCharImage } from "../../ts/characters";
     import { archiveCharacterWithConfirmation, archiveIsAvailable } from "../../ts/storage/characterArchive";
     import LoreBook from "./LoreBook/LoreBookSetting.svelte";
-    import { alertNormal, alertRisuServiceTOS, showHypaV2Alert } from "../../ts/alert";
+    import { alertError, alertNormal, alertRisuServiceTOS, showHypaV2Alert } from "../../ts/alert";
     import BarIcon from "./BarIcon.svelte";
     import { selectMultipleFile, selectSingleFile } from "../../ts/util";
     import Help from "../Others/Help.svelte";
     import { exportChar, importCharacter } from "src/ts/characterCards";
-    import { getElevenTTSVoices, getWebSpeechTTSVoices, getVOICEVOXVoices, oaiVoices, getNovelAIVoices } from "src/ts/process/tts";
+    import { getElevenTTSVoices, getWebSpeechTTSVoices, getVOICEVOXVoices, oaiVoices, getNovelAIVoices, getFishSpeechModels } from "src/ts/process/tts";
     import { getFileSrc, saveAsset } from "src/ts/globalApi.svelte";
 
     import TextInput from "../UI/GUI/TextInput.svelte";
@@ -36,6 +36,8 @@
     import CheckInput from "../UI/GUI/CheckInput.svelte";
     import { updateInlayScreen } from "src/ts/process/inlayScreen";
     import { registerOnnxModel } from "src/ts/process/transformers";
+    import { isTauri } from "src/ts/platform";
+    import { importNativeVitsModelFromPicker } from "src/ts/storage/nativeVitsModelImport";
     import MultiLangInput from "../UI/GUI/MultiLangInput.svelte";
     import { applyModule } from "src/ts/process/modules";
     import { exportRegex, importRegex } from "src/ts/process/scripts";
@@ -70,18 +72,26 @@
         firstMsg: string | null,
         localNote: string
     ) {
+        const fields: ('desc' | 'firstMsg' | 'localNote')[] = []
         if (desc !== null && lasttokens.desc !== desc) {
             lasttokens.desc = desc
-            tokens.desc = await tokenizeAccurate(desc)
+            fields.push('desc')
         }
         if (firstMsg !== null && lasttokens.firstMsg !== firstMsg) {
             lasttokens.firstMsg = firstMsg
-            tokens.firstMsg = await tokenizeAccurate(firstMsg)
+            fields.push('firstMsg')
         }
         if (lasttokens.localNote !== localNote) {
             lasttokens.localNote = localNote
-            tokens.localNote = await tokenizeAccurate(localNote)
+            fields.push('localNote')
         }
+        if (fields.length === 0) return
+        const texts = fields.map((field) => lasttokens[field])
+        const counts = await tokenizeAccurateList(texts)
+        // A count that resolves after a newer text for the same field is dropped.
+        fields.forEach((field, index) => {
+            if (lasttokens[field] === texts[index]) tokens[field] = counts[index]
+        })
     }
 
 
@@ -158,12 +168,6 @@
         }
     });
 
-    let fishSpeechModels:{
-        _id:string,
-        title:string,
-        description:string
-    }[] = $state([])
-
     $effect.pre(() => {
         if (DBState.db.characters[$selectedCharID].ttsMode === 'fishspeech' && (DBState.db.characters[$selectedCharID] as character).fishSpeechConfig === undefined) {
             (DBState.db.characters[$selectedCharID] as character).fishSpeechConfig = {
@@ -205,32 +209,6 @@
         }
     })
 
-    async function getFishSpeechModels() {
-        try {
-            const res = await fetch(`https://api.fish.audio/model?self=true`, {
-                headers: {
-                    'Authorization': `Bearer ${DBState.db.fishSpeechKey}`
-                }
-            });
-            const data = await res.json();
-            console.log(data.items);
-            console.log(DBState.db.characters[$selectedCharID])
-            
-            if (Array.isArray(data.items)) {
-                fishSpeechModels = data.items.map((item) => ({
-                    _id: item._id || '',
-                    title: item.title || '',
-                    description: item.description || ''
-                }));
-            } else {
-                console.error('Expected an array of items, but received:', data.items);
-                fishSpeechModels = [];
-            }
-        } catch (error) {
-            console.error('Error fetching fish speech models:', error);
-            fishSpeechModels = [];
-        }
-    }
 
     function moveAlternateGreetingUp(index: number) {
         if(index === 0) return
@@ -643,7 +621,7 @@
                 const characterId = DBState.db.characters[$selectedCharID].chaId
                 const scripts = await importRegex()
                 if (scripts.length) await mutatePersistentCharacterDetail(characterId, 'import-character-regex', ({ character }) => {
-                    character.customscript.push(...scripts)
+                    for (const script of scripts) character.customscript.push(script)
                 })
             }}><HardDriveUploadIcon /></button>
         </div>
@@ -864,6 +842,10 @@
             {/if}
             <Button onclick={async () => {
                 const characterId = DBState.db.characters[$selectedCharID].chaId
+                if (isTauri) {
+                    await importNativeVitsModelFromPicker(characterId).catch(alertError)
+                    return
+                }
                 const model = await registerOnnxModel()
                 if (model) await mutatePersistentCharacterDetail(characterId, 'select-character-voice-model', ({ character }) => {
                     character.vits = model
@@ -977,7 +959,7 @@
         {:else if DBState.db.characters[$selectedCharID].ttsMode === 'fishspeech' && ttsConfigReady}
             {#await getFishSpeechModels()}
                 <span class="text-textcolor">Loading...</span>
-            {:then}
+            {:then fishSpeechModels}
                 <span class="text-textcolor">Model</span>
                 <SelectInput className="mb-4 mt-2" bind:value={DBState.db.characters[$selectedCharID].fishSpeechConfig.model._id}>
                     <OptionInput value="">Not selected</OptionInput>

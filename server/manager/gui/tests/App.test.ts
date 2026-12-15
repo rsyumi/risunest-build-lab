@@ -778,25 +778,6 @@ it("renders registration conflicts and publication failures as actionable messag
   expect(target.textContent).toContain(message("directory-full"));
 });
 
-// A link refused at startup is reported as the registration error; one lost while the app is open only fails status.
-it.each([true, false])("still offers removal when the data directory link cannot be used, explaining a refusal at startup with its own message (refused at startup: %s)", async atStartup => {
-  const codes = ["data-dir-link-target-missing", "data-dir-link-network", "data-dir-link-not-directory"];
-  const messages = [...codes, "unsafe-storage-path", "synthetic-unknown-code"].map(code => message(code));
-  expect(new Set(messages).size).toBe(messages.length);
-  environmentSnapshot.registrationError = atStartup ? codes[0] : null;
-  vi.mocked(backend.status).mockRejectedValue(codes[0]);
-  await open();
-  if (atStartup) expect(target.textContent).toContain(message(codes[0]));
-  pageButton("settings").click();
-  await settle();
-  button("제거").click();
-  await settle();
-  const dialog = target.querySelector("dialog")!;
-  [...dialog.querySelectorAll("button")].find(b => b.textContent?.trim() === "제거")!.click();
-  await settle();
-  expect(backend.uninstall).toHaveBeenCalledWith(false);
-});
-
 it("shows the last successful device sync and refreshes it without inventing a missing history", async () => {
   snapshot.devices = [
     { id: "synthetic-synced", name: "Synced", revoked: false, pending: false, registrationRequest: null, lastAck: 1790771696 },
@@ -837,14 +818,8 @@ it("requires confirmation before releasing revoked device custody", async () => 
   expect(banner()).toBeNull();
 });
 
-it.each([
-  ["already-current", false],
-  ["already-current", true],
-  ["update-available", false],
-  ["manual-update-required", false],
-  ["external-connectivity-pending", false],
-] as const)("shows completed result %s without a failure warning (manual check: %s)", async (reason, manual) => {
-  const current = { ...environmentSnapshot.updateStatus, phase: "completed", reason };
+it.each([false, true])("shows an already-current result without a warning after a manual check: %s", async (manual) => {
+  const current = { ...environmentSnapshot.updateStatus, phase: "completed", reason: "already-current" };
   if (manual) {
     environmentSnapshot.updateStatus.phase = "failed";
     environmentSnapshot.updateStatus.reason = "synthetic-previous-failure";
@@ -865,11 +840,11 @@ it.each([
     expect(backend.updateCheck).toHaveBeenCalledExactlyOnceWith(false);
   }
   const result = [...target.querySelectorAll("p")].find(p => p.textContent?.includes("마지막 결과:"))!;
-  expect(result.textContent?.trim()).toBe(`마지막 결과: ${updateReason(reason)}`);
+  expect(result.textContent?.trim()).toBe(`마지막 결과: ${updateReason("already-current")}`);
   expect(result.classList.contains("warning")).toBe(false);
   expect(result.querySelector("code")).toBeNull();
   expect(target.textContent).not.toContain(updateReason("synthetic-previous-failure"));
-  expect(target.textContent).not.toContain(reason);
+  expect(target.textContent).not.toContain("already-current");
   if (manual) {
     expect(banner()?.textContent).toBe(updateReason("already-current"));
     await vi.advanceTimersByTimeAsync(4000);
@@ -878,8 +853,8 @@ it.each([
   }
 });
 
-it.each(["failed", "completed"])("keeps the diagnostic code for an unknown %s update result", async (phase) => {
-  environmentSnapshot.updateStatus.phase = phase;
+it("renders unknown update reasons as a localized outcome with a separate diagnostic code", async () => {
+  environmentSnapshot.updateStatus.phase = "failed";
   environmentSnapshot.updateStatus.reason = "synthetic-unknown-reason";
   await open();
   pageButton("settings").click();

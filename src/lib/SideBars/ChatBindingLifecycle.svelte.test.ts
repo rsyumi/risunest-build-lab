@@ -12,6 +12,7 @@ const mocks = vi.hoisted(() => ({
     acquireComplete: vi.fn(),
     openWindow: vi.fn(),
     flush: vi.fn(async () => {}),
+    waitForNativeGeneration: vi.fn<() => Promise<'released' | 'fenced'>>(),
     error: vi.fn(),
     // The preset binding the effect last applied, resolved as the database module does.
     bound: undefined as string | null | undefined,
@@ -40,6 +41,7 @@ vi.mock('src/ts/storage/persistentDataRuntime.svelte', () => ({
     captureSelectedConversationTarget: () => ({ characterId: 'character', conversationId: 'chat', navigationGeneration: 1 }),
     flushPendingData: mocks.flush,
     persistentWorkingSetInputBlocked: writable(false),
+    waitForNativeGenerationTarget: mocks.waitForNativeGeneration,
 }))
 vi.mock('src/ts/alert', () => ({ alertError: mocks.error }))
 
@@ -84,6 +86,7 @@ beforeEach(() => {
     mocks.acquireComplete.mockReset()
     mocks.openWindow.mockReset()
     mocks.flush.mockClear()
+    mocks.waitForNativeGeneration.mockReset().mockResolvedValue('released')
     mocks.error.mockReset()
     mocks.bound = undefined
 })
@@ -96,8 +99,12 @@ afterEach(() => {
     selectedCharID.set(0)
 })
 
-it('recovers an interrupted reroll over the tail without loading the conversation', async () => {
+it('recovers an interrupted reroll from the adopted native tail without loading the conversation', async () => {
     const { stored, shell } = interruptedConversation()
+    const recovery = structuredClone($state.snapshot(shell().rerollRecovery!))
+    shell().rerollRecovery = { ...recovery, startIndex: 100, outputs: {} }
+    let settle!: (result: 'released') => void
+    mocks.waitForNativeGeneration.mockReturnValueOnce(new Promise(resolve => { settle = resolve }))
     const starts: number[] = []
     let released!: () => void
     const done = new Promise<void>((resolve) => { released = resolve })
@@ -128,6 +135,10 @@ it('recovers an interrupted reroll over the tail without loading the conversatio
     })
 
     instance = mount(ChatBindingLifecycle, { target: document.body })
+    flushSync()
+    expect(mocks.openWindow).not.toHaveBeenCalled()
+    shell().rerollRecovery = recovery
+    settle('released')
     await done
 
     expect(mocks.acquireComplete).not.toHaveBeenCalled()

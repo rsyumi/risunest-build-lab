@@ -111,11 +111,16 @@ it('closes an editor when its module is removed instead of recreating it', async
 })
 
 it('keeps concurrent regex edits when an import finishes after publication', async () => {
+    const incoming = [
+        { comment: 'Imported first', in: '', out: '', type: 'editinput' as const },
+        { comment: 'Imported second', in: 's', out: 'S', type: 'editoutput' as const, flag: 'g', ableFlag: true, extra: 'kept' },
+    ]
+    const concurrent = { comment: 'Concurrent', in: '', out: '', type: 'editinput' as const }
     let finish!: () => void
     const selected = new Promise<void>(resolve => { finish = resolve })
     vi.mocked(importRegex).mockImplementationOnce(async (scripts = []) => {
         await selected
-        scripts.push({ comment: 'Imported', in: '', out: '', type: 'editinput' })
+        scripts.push(...incoming)
         return scripts
     })
     await editSecondModule()
@@ -123,12 +128,12 @@ it('keeps concurrent regex edits when an import finishes after publication', asy
     regexTab.click()
     await tick()
     Array.from(document.querySelectorAll<HTMLButtonElement>('button.font-medium')).at(-1)!.click()
-    DBState.db.modules = DBState.db.modules.map(module => ({ ...module, regex: [
-        { comment: 'Concurrent', in: '', out: '', type: 'editinput' },
-    ] }))
+    const [first, second, third] = DBState.db.modules.map(module => ({ ...module, regex: [concurrent] }))
+    DBState.db.modules = [second, third, first]
     await tick()
     finish()
-    await vi.waitFor(() => expect(DBState.db.modules[1].regex?.map(script => script.comment)).toEqual(['Concurrent', 'Imported']))
+    await vi.waitFor(() => expect(DBState.db.modules.find(module => module.id === 'Second')?.regex).toEqual([concurrent, ...incoming]))
+    expect(DBState.db.modules.filter(module => module.id !== 'Second').map(module => module.regex)).toEqual([[concurrent], [concurrent]])
 })
 
 it('does not remove the last module when a pending deletion target has already disappeared', async () => {

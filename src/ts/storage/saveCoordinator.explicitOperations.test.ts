@@ -572,6 +572,39 @@ describe('SaveCoordinator', () => {
         expect(publication.dispose).toHaveBeenCalledOnce()
     })
 
+    it('publishes a native commit that arrives while an older deferred revision is being staged', async () => {
+        const database = makeDatabase()
+        const disposal = deferred<void>()
+        const failed = {
+            publish: vi.fn(async () => { throw new Error('Synthetic publish failure') }),
+            dispose: vi.fn(() => disposal.promise),
+        }
+        const published = { publish: vi.fn(async () => undefined), dispose: vi.fn(async () => undefined) }
+        const pin = vi.fn(async (_revision: number) => pin.mock.calls.length === 1 ? failed : published)
+        const coordinator = new SaveCoordinator({
+            store: makeStore(),
+            captureRoot: () => captureRoot(database),
+            captureSelectedCharacter: () => database.characters[0],
+            replaceDatabase: () => undefined,
+            officialPublisher: { pin },
+            // Publication retries run only when the test publishes.
+            clock: { setTimeout: () => undefined, clearTimeout: () => undefined },
+        })
+        coordinator.initialize(7, database)
+        // Revision 7 fails to publish and keeps its pin for a retry, so native's revision 8 waits as deferred.
+        await expect(coordinator.publishCurrentOfficialRevision()).rejects.toThrow('Synthetic publish failure')
+        await coordinator.deferNativeCommitPublication(8)
+        // Staging 8 disposes the pin of 7 first, and native's revision 9 arrives during that disposal.
+        const publishing = coordinator.publishCurrentOfficialRevision()
+        await vi.waitFor(() => expect(failed.dispose).toHaveBeenCalledOnce())
+        const nine = coordinator.deferNativeCommitPublication(9)
+        disposal.resolve()
+        await publishing
+        await nine
+        await coordinator.publishCurrentOfficialRevision()
+        expect(pin.mock.calls.map(([revision]) => revision)).toEqual([7, 8, 9])
+    })
+
     it('retains a failed next flush after a successful exact conversation commit', async () => {
         const { coordinator, store, database } = makeConversationReplacementHarness()
         let revision = 7
@@ -2389,6 +2422,41 @@ describe('SaveCoordinator', () => {
         await coordinator.flushPendingDataLocally('after-frozen-character-detail')
         expect(store.commit).toHaveBeenCalledOnce()
         expect(store.readConversation).not.toHaveBeenCalled()
+    })
+
+    it('saves a local edit that restores a root field value an explicit operation replaced', async () => {
+        const database = makeDatabase()
+        const before = 'Main prompt before the explicit operation replaced it'
+        const replaced = 'Main prompt that the explicit operation committed in its place'
+        database.mainPrompt = before
+        const store = createStoreStub({
+            commit: vi.fn(async ({ expectedRevision }) => ({ revision: expectedRevision + 1 })),
+            readRoot: vi.fn(async () => ({ revision: 4, value: captureRoot(database) })),
+            readCharacter: vi.fn(async () => ({
+                revision: 4,
+                value: { type: 'character', chaId: 'char-a', name: 'Alpha' } as CharacterDetail,
+            })),
+        })
+        const coordinator = new SaveCoordinator({
+            store,
+            captureRoot: () => captureRoot(database),
+            captureSelectedCharacter: () => database.characters[0],
+            replaceDatabase: vi.fn(),
+            publishCharacterMutation: vi.fn((result) => { Object.assign(database, result.root) }),
+        })
+        coordinator.initialize(4)
+        await expect(coordinator.mutatePersistentCharacterDetail('char-a', 'replace-main-prompt', ({ root }) => {
+            root.mainPrompt = replaced
+        })).resolves.toBe(true)
+        expect(database.mainPrompt).toBe(replaced)
+
+        database.mainPrompt = before
+        await coordinator.flushPendingDataLocally('restore-main-prompt')
+        expect(store.commit).toHaveBeenCalledTimes(2)
+        expect(store.commit).toHaveBeenLastCalledWith({
+            expectedRevision: 5,
+            rootMutations: [{ key: 'mainPrompt', type: 'set', value: before }],
+        })
     })
 
     it('commits a stable-ID character detail mutation without replacing its conversations', async () => {

@@ -1806,7 +1806,22 @@ export class ActiveConversationSession {
         )
     }
 
+    /** Record the finished call without invalidating the request that made it. */
+    recordToolCall(record: NonNullable<Chat['toolCalls']>[string]): void {
+        const expectedMetadata = cloneConversationMetadata(this.conversation)
+        const toolCalls = { ...this.conversation.toolCalls, [record.call.id]: record }
+        this.commitOperation({
+            expectedVersion: this.sessionVersion,
+            expectedMetadata,
+            metadata: { ...expectedMetadata, toolCalls },
+        }, true)
+    }
+
     applyOperation(commit: ActiveConversationOperationCommit): void {
+        this.commitOperation(commit, false)
+    }
+
+    private commitOperation(commit: ActiveConversationOperationCommit, toolCall: boolean): void {
         this.assertActive()
         if (this.transactionActive) {
             throw new Error('Nested conversation session transactions are not supported')
@@ -1958,6 +1973,7 @@ export class ActiveConversationSession {
                               },
                           ],
                     variableOnly ? { display: commit.origin === 'display' } : undefined,
+                    toolCall,
                 )
 
                 if (!variableOnly) previousLocatorRegistry.clear()
@@ -2431,6 +2447,7 @@ export class ActiveConversationSession {
         commands: readonly ActiveConversationCommandName[],
         mutations: readonly ActiveConversationMutationRange[] = [],
         variableCommit?: VariableOnlyCommit,
+        toolCall = false,
     ): void {
         let detachedMutations = safeStructuredClone(mutations)
         if (!this.compatibilityFallback && !this.canApplyResidentMutations(detachedMutations)) {
@@ -2455,10 +2472,9 @@ export class ActiveConversationSession {
         if (commands.some((command) => command !== 'update-metadata')) {
             this.lastMessageChangeVersion = this.sessionVersion
         }
-        // Requests, prompts and locators read messages and non-variable metadata only.
         if (!variableCommit) {
             this.lastContentChangeVersion = this.sessionVersion
-            this.generationContinuationStart = this.sessionVersion
+            if (!toolCall) this.generationContinuationStart = this.sessionVersion
         }
         if (this.compatibilityFallback) {
             this.compatibilityBaselineMessageCount = this.conversation.message.length

@@ -27,6 +27,11 @@ export function canonicalJson(value: unknown): string {
     return serialized
 }
 
+/** The canonical JSON of a value held as an object field, or undefined when the field would be omitted. */
+export function canonicalFieldJson(value: unknown): string | undefined {
+    return JSON.stringify(canonicalize(value)) as string | undefined
+}
+
 export function canonicalClone<T>(value: T): T {
     return JSON.parse(canonicalJson(value)) as T
 }
@@ -37,18 +42,6 @@ export function requiresWholeObjectCapture(value: object, omit: ReadonlySet<stri
         const descriptor = Object.getOwnPropertyDescriptor(value, key)
         return Boolean(descriptor?.get) || (key === 'toJSON' && typeof descriptor?.value === 'function')
     })
-}
-
-export function clonePersistentRootFields(root: PersistentRoot): PersistentRoot {
-    const result: Record<string, unknown> = {}
-    for (const key of Object.keys(root)) {
-        const value = (root as unknown as Record<string, unknown>)[key]
-        if (value === undefined || typeof value === 'function' || typeof value === 'symbol') continue
-        defineOwnEnumerableProperty(result, key, value !== null && typeof value === 'object'
-            ? canonicalClone(value)
-            : typeof value === 'number' && !Number.isFinite(value) ? null : value)
-    }
-    return result as PersistentRoot
 }
 
 export function pluginStorageJson(storage: Database['pluginCustomStorage']): string {

@@ -1316,6 +1316,29 @@ fn order_sql(order: QueryOrder) -> &'static str {
     }
 }
 
+/// Visits a page newest first, decoding each body only if the caller still needs it.
+pub(super) fn visit_message_rows_reverse<E: From<StoreError>>(
+    connection: &Connection,
+    generation: &str,
+    character_id: &str,
+    conversation_id: &str,
+    range: std::ops::Range<i64>,
+    mut visit: impl FnMut(i64, Value) -> Result<bool, E>,
+) -> Result<(), E> {
+    let mut statement = connection.prepare_cached(
+        "SELECT message_index, value FROM messages WHERE generation = ?1 AND character_id = ?2 AND conversation_id = ?3
+         AND message_index >= ?4 AND message_index < ?5 ORDER BY message_index DESC",
+    ).map_err(StoreError::from)?;
+    let mut rows = statement.query(params![generation, character_id, conversation_id, range.start, range.end])
+        .map_err(StoreError::from)?;
+    while let Some(row) = rows.next().map_err(StoreError::from)? {
+        let index = row.get(0).map_err(StoreError::from)?;
+        let value = parsed_message(row.get(1).map_err(StoreError::from)?)?;
+        if !visit(index, value)? { break; }
+    }
+    Ok(())
+}
+
 fn parsed_message(row: String) -> StoreResult<Value> {
     Ok(serde_json::from_str(&row)?)
 }

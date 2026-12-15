@@ -16,7 +16,7 @@ codes!(Intent { Normal, Continue, Reroll });
 codes!(DisplayMode { Off, Normal, Strong });
 codes!(Profile { Normal, LowSpec });
 codes!(Route { Complete, Windowed, HistoryWindow, SummaryAware, Unknown });
-codes!(Fallback { None, Compatibility, MissingCapture, Unsupported, Unknown,
+codes!(Fallback { None, Compatibility, MissingCapture, Unsupported, Unknown, NativeSendMode, NativePresetUnavailable,
     SelectedConversationUnavailable, StandardHypaV3Disabled, SelectedConversationNotWindowed,
     CustomOrRemoteTokenizer, ExperimentalHypaV3, PluginEditprocess, PluginEditoutput,
     PluginChatOutput, GenerationTrigger, HistoryRegex, OldHistoryLorebookConsumer,
@@ -352,6 +352,7 @@ impl Diagnostics {
                 let code = match error {
                     StoreError::RevisionConflict { .. } => "revision-conflict",
                     StoreError::SnapshotReleased => "snapshot-released", StoreError::RawBodyUnavailable => "raw-body-unavailable",
+                    StoreError::SnapshotPinned { .. } => "snapshot-pinned",
                     StoreError::CommitBusy => "commit-busy", StoreError::AssetInventoryBusy => "library-operation-busy",
                     StoreError::CommitDecode { .. } => "commit-decode",
                     StoreError::Committed { .. } => "committed", StoreError::Validation { .. } => "validation",

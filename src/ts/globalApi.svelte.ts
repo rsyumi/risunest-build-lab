@@ -25,7 +25,7 @@ import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { MobileGUI, botMakerMode, selectedCharID, loadedStore, DBState, LoadingStatusState, selIdState, ReloadGUIPointer, bodyIntercepterStore } from "./stores.svelte";
 import { loadPlugins } from "./plugins/plugins.svelte";
 import { alertConfirm, alertError, alertMd, alertNormal, alertNormalWait, alertSelect, alertToast, alertTOS, waitAlert } from "./alert";
-import { doingChat } from "./process/generationState";
+import { doingChat, isNativeGenerationNavigationAllowed } from "./process/generationState";
 import { hasher } from "./parser/parser.svelte";
 import { characterURLImport, hubURL, realmHubURL } from "./characterCards";
 import { defaultJailbreak, defaultMainPrompt, oldJailbreak, oldMainPrompt } from "./storage/defaultPrompts";
@@ -116,7 +116,7 @@ let fetchLog: fetchLog[] = []
 import { normalizeDownloadFileName } from "./downloadFileName"
 
 export async function downloadFile(name: string, dat: Uint8Array | ArrayBuffer | string): Promise<boolean> {
-    name = normalizeDownloadFileName(name, isTauriIOS)
+    name = normalizeDownloadFileName(name)
     if (typeof (dat) === 'string') {
         dat = Buffer.from(dat, 'utf-8')
     }
@@ -1139,7 +1139,6 @@ export class LocalWriter {
      * @returns {Promise<boolean>} - A promise that resolves to a boolean indicating success.
      */
     async init(name = 'Binary', ext = ['bin'], defaultName?: string): Promise<boolean> {
-        const suggestedName = normalizeDownloadFileName(defaultName ?? `${name}.${ext[0] ?? 'bin'}`, isTauriIOS)
         if (isTauriIOS) {
             const folder = await iosStagingPath()
             const path = await join(folder, 'export.bin')
@@ -1147,7 +1146,7 @@ export class LocalWriter {
             try {
                 await writeFile(path, new Uint8Array())
                 this.writer = new TauriWriter(path)
-                this.iosExport = { folder, path, name: suggestedName }
+                this.iosExport = { folder, path, name: defaultName ?? `${name}.${ext[0] ?? 'bin'}` }
                 return true
             } catch (error) {
                 await remove(folder, { recursive: true })
@@ -1157,7 +1156,7 @@ export class LocalWriter {
         if (isTauri) {
             // Android never appends the filter extension, so the suggested name has to carry it.
             const filePath = await save({
-                defaultPath: suggestedName,
+                defaultPath: defaultName ?? `${name}.${ext[0] ?? 'bin'}`,
                 filters: [{
                     name: name,
                     extensions: ext
@@ -1857,8 +1856,8 @@ export async function changeChatTo(IdOrIndex: string | number): Promise<boolean>
         selected.conversationId === chatId &&
         chats[character.chatPage]?.id === chatId
     ) return true
-    // The navigation fence would orphan the running response, so refuse first.
-    if(get(doingChat)){
+    // JS response application still belongs to the selected conversation.
+    if(get(doingChat) && !isNativeGenerationNavigationAllowed()){
         alertToast(language.navigationBlockedWhileGenerating)
         return false
     }

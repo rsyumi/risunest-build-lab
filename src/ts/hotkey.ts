@@ -1,12 +1,13 @@
 import { get } from "svelte/store"
 import { isAppLockInputBlocked } from "./appLock/input"
-import { alertMd, alertSelect, alertToast, alertWait, doingAlert, alertRequestLogs } from "./alert"
+import { alertSelect, alertToast, doingAlert, alertRequestLogs } from "./alert"
 import { changeToPreset as changeToPreset2, getDatabase  } from "./storage/database.svelte"
 import { alertStore, DBState, loadoutModalStore, MobileGUIStack, MobileSideBar, openPersonaList, openPresetList, OpenRealmStore, PlaygroundStore, QuickSettings, SafeModeStore, selectedCharID, settingsOpen } from "./stores.svelte"
 import { language } from "src/lang"
 import { updateTextThemeAndCSS } from "./gui/colorscheme"
 import { defaultHotkeys } from "./defaulthotkeys"
-import { doingChat, previewBody, sendChat } from "./process/index.svelte"
+import { doingChat } from "./process/index.svelte"
+import { showChatPreview } from "./process/chatPreview"
 import { RISU_SIDEBAR_DRAG_TYPE } from "./dragTypes"
 import { changeChar } from "./characters"
 import { deactivateActiveWorkingSet } from "./storage/persistentDataRuntime.svelte"
@@ -19,11 +20,6 @@ function listedCharactersByName(characters: { name: string, chaId?: string, tras
     return characters.flatMap((v, i) => {
         return isPlaygroundCharacter(v) || v.trashTime ? [] : [{name: v.name, i}]
     }).sort((a, b) => a.name.localeCompare(b.name))
-}
-
-function consumeHotkey(ev: KeyboardEvent) {
-    ev.preventDefault()
-    ev.stopPropagation()
 }
 
 export function initHotkey(){
@@ -91,13 +87,12 @@ export function initHotkey(){
                     break
                 }
                 case 'home':{
-                    consumeHotkey(ev)
                     try {
                         if (await deactivateActiveWorkingSet()) selectedCharID.set(-1)
                     } catch {
                         // Keep the current selection when persistence cannot settle safely.
                     }
-                    return
+                    break
                 }
                 case 'presets':{
                     openPresetList.set(!get(openPresetList))
@@ -118,11 +113,12 @@ export function initHotkey(){
                     if(currentIndex <= 0){
                         return
                     }
-                    consumeHotkey(ev)
-                    if(!await changeChar(sorted[currentIndex - 1].i)) return
+                    if(!await changeChar(sorted[currentIndex - 1].i)){
+                        break
+                    }
                     PlaygroundStore.set(0)
                     OpenRealmStore.set(false)
-                    return
+                    break
                 }
                 case 'nextChar':{
                     const sorted = listedCharactersByName(database.characters)
@@ -132,11 +128,12 @@ export function initHotkey(){
                     if((currentIndex < 0 && selected !== -1) || currentIndex >= sorted.length - 1){
                         return
                     }
-                    consumeHotkey(ev)
-                    if(!await changeChar(sorted[currentIndex + 1].i)) return
+                    if(!await changeChar(sorted[currentIndex + 1].i)){
+                        break
+                    }
                     PlaygroundStore.set(0)
                     OpenRealmStore.set(false)
-                    return
+                    break
                 }
                 case 'quickMenu':{
                     quickMenu()
@@ -146,18 +143,9 @@ export function initHotkey(){
                     if(get(doingChat) && get(selectedCharID) !== -1){
                         return false
                     }
-                    alertWait("Loading...")
                     ev.preventDefault()
                     ev.stopPropagation()
-                    await sendChat({
-                        previewPrompt: true
-                    })
-
-                    let md = ''
-                    md += '### Prompt\n'
-                    md += '```json\n' + JSON.stringify(JSON.parse(previewBody), null, 2).replaceAll('```', '\\`\\`\\`') + '\n```\n'
-                    doingChat.set(false)
-                    alertMd(md)
+                    await showChatPreview()
                     return
                 }
                 case 'toggleLog':{
@@ -191,7 +179,8 @@ export function initHotkey(){
         }
 
         if(hotkeyRan){
-            consumeHotkey(ev)
+            ev.preventDefault()
+            ev.stopPropagation()
             return
         }
 

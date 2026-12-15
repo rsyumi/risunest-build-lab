@@ -9,9 +9,13 @@ import { markBootSuspect } from "../storage/bootAttempt";
 import type { BlobReadOptions } from "../storage/blobStore";
 import type { OpenAIChat } from "../process/index.svelte";
 import { fetchNative, globalFetch, readImage, saveAsset } from "../globalApi.svelte";
-import { DBState, hotReloading } from "../stores.svelte";
+import { bodyIntercepterStore, DBState, hotReloading } from "../stores.svelte";
+import type { NativePluginParticipation } from "../storage/nativeGeneration";
+import type { ModelModeExtended } from "../process/request/shared";
+import { prepareNativePersistenceValue } from "../storage/nativePersistenceValue";
+import { registeredCustomPluginMCPs } from "../process/mcp/pluginmcp";
 import type { ScriptMode } from "../process/scripts";
-import { areV3PluginsIdle, canInterruptV3Plugins, customV3ProviderMetaStore, loadV3Plugins, prepareV3PluginsForReload, subscribeV3PluginActivity } from "./apiV3/v3.svelte";
+import { areV3PluginScriptsSettled, areV3PluginsIdle, canInterruptV3Plugins, customV3ProviderMetaStore, loadV3Plugins, prepareV3PluginsForReload, subscribeV3PluginActivity } from "./apiV3/v3.svelte";
 import { pluginCodeTranspiler } from "./apiV3/transpiler";
 import {
     createPluginLoadOrchestrator,
@@ -363,6 +367,7 @@ async function reportUnsupportedPlugins(plugins: readonly RisuPlugin[]): Promise
 }
 
 let pluginsOffForThisStart = false
+let activePluginLoads = 0
 
 /** Startup left plugins off, so nothing loads them until the app starts again. */
 export function keepPluginsOffForThisStart() {
@@ -379,27 +384,32 @@ configurePluginStartup(() => getDatabase().plugins?.some(plugin => plugin.enable
 export async function loadPlugins(whenIdle = false, isCurrent: () => boolean = () => true, interrupt = false) {
     if (!whenIdle) cancelPluginReloadAfterSync()
     if (pluginsOffForThisStart) return
-    if (!await pluginStartupGate.ensure()) return
-    if (!isCurrent() || pluginsOffForThisStart) return
-    const startupVersion = pluginStartupGate.version
-    const allowed = () => isCurrent() && startupVersion === pluginStartupGate.version && !pluginsOffForThisStart
-    console.log('Loading plugins...')
-    let db = getDatabase()
+    activePluginLoads++
+    try {
+        if (!await pluginStartupGate.ensure()) return
+        if (!isCurrent() || pluginsOffForThisStart) return
+        const startupVersion = pluginStartupGate.version
+        const allowed = () => isCurrent() && startupVersion === pluginStartupGate.version && !pluginsOffForThisStart
+        console.log('Loading plugins...')
+        let db = getDatabase()
 
-    const plugins = safeStructuredClone(db.plugins)
-    const enabledPlugins = plugins.filter((p: RisuPlugin) => p.enabled)
-    await reportUnsupportedPlugins(
-        enabledPlugins.filter((plugin: RisuPlugin) => !isSupportedPluginVersion(plugin)),
-    )
-    try { await dropStaleColdPluginReferences(getPersistentDataStore(), pluginStorageStore) }
-    catch (error) { console.warn('Stale cold plugin storage references were not removed', error) }
+        const plugins = safeStructuredClone(db.plugins)
+        const enabledPlugins = plugins.filter((p: RisuPlugin) => p.enabled)
+        await reportUnsupportedPlugins(
+            enabledPlugins.filter((plugin: RisuPlugin) => !isSupportedPluginVersion(plugin)),
+        )
+        try { await dropStaleColdPluginReferences(getPersistentDataStore(), pluginStorageStore) }
+        catch (error) { console.warn('Stale cold plugin storage references were not removed', error) }
 
-    await applyPluginLoad(enabledPlugins.filter(isSupportedPluginVersion), () => {
-        if (!allowed()) return false
-        if (!whenIdle || prepareV3PluginsForReload(interrupt)) return true
-        requestPluginReloadAfterSync()
-        return false
-    }, allowed)
+        await applyPluginLoad(enabledPlugins.filter(isSupportedPluginVersion), () => {
+            if (!allowed()) return false
+            if (!whenIdle || prepareV3PluginsForReload(interrupt)) return true
+            requestPluginReloadAfterSync()
+            return false
+        }, allowed)
+    } finally {
+        activePluginLoads--
+    }
 }
 
 export async function loadPluginsAfterAuthoritativeRestore(alreadyRestarted = false) {
@@ -451,6 +461,96 @@ export const pluginV2 = {
     unload: new Set<() => void | Promise<void>>(),
     loaded: false
 }
+const pluginParticipationRegistries = {
+    providers: 'reported',
+    providerOptions: 'reported',
+    editdisplay: 'reported',
+    editoutput: 'reported',
+    editprocess: 'reported',
+    editinput: 'outside-route',
+    replacerbeforeRequest: 'reported',
+    replacerafterRequest: 'reported',
+    chatOutput: 'reported',
+    unload: 'outside-route',
+    loaded: 'outside-route',
+} satisfies Record<keyof typeof pluginV2, 'reported' | 'outside-route'>
+
+function selectedProvider(id: string) {
+    const custom = id === 'custom'
+    if (!custom && (typeof id !== 'string' || !id.startsWith('pluginmodel:::'))) return
+    const name = custom ? getDatabase().currentPluginProvider ?? '' : id.slice('pluginmodel:::'.length)
+    const registered = !pluginsOffForThisStart && pluginV2.providers.has(name)
+    const model = registered && !custom ? customV3ProviderMetaStore.find(model => model.id === id) : undefined
+    return { name, registered, model }
+}
+
+function captureProvider(id: string): NativePluginParticipation['requestProvider'] {
+    const selected = selectedProvider(id)
+    if (!selected) return
+    const { name, registered, model } = selected
+    return { name, registered, ...(model && { model: structuredClone(model) }) }
+}
+
+function captureBaseProvider(id: string): NativePluginParticipation['provider'] {
+    const provider = captureProvider(id)
+    if (!provider) return
+    const options = provider.registered ? pluginV2.providerOptions.get(provider.name) : undefined
+    const tokenizer: unknown = options?.tokenizer
+    return {
+        ...provider,
+        ...(tokenizer != null && { tokenizer: typeof tokenizer === 'string' ? tokenizer : tokenizer ? 'none' : '' }),
+        tokenizerFunction: typeof options?.tokenizerFunc === 'function',
+    }
+}
+
+// Only the selected auxiliary models need provider facts. Omit tokenizer options and unrelated metadata.
+function captureAuxProviders(mode: ModelModeExtended): NonNullable<NativePluginParticipation['auxProviders']> {
+    const db = getDatabase()
+    const separate = db?.seperateModelsForAxModels && db.seperateModels?.[mode]
+    const selected = separate || (mode === 'model' ? db?.aiModel : db?.subModel)
+    const configured = db?.fallbackModels?.[mode]
+    const fallback = Array.isArray(configured) ? configured : []
+    const ids = [fallback[0] || selected, ...fallback.slice(1)]
+    const providers: NonNullable<NativePluginParticipation['auxProviders']> = []
+    for (const id of new Set(ids)) {
+        const entry = selectedProvider(id)
+        if (!entry) continue
+        const { name, registered, model } = entry
+        const flags = Array.isArray(model?.flags) ? [...model.flags] : []
+        providers.push({ name, registered, ...(model && { model: { id: model.id, flags } }) })
+    }
+    return providers
+}
+
+export function capturePluginParticipation(auxMode?: ModelModeExtended, requestModel?: string): NativePluginParticipation {
+    const count = (registry: {
+        [Key in keyof typeof pluginParticipationRegistries]:
+            typeof pluginParticipationRegistries[Key] extends 'reported' ? Key : never
+    }[keyof typeof pluginParticipationRegistries]) => pluginsOffForThisStart ? 0 : pluginV2[registry].size
+    // Compared with the stored `mcp.url`, so in the form the store keeps text.
+    const mcpIds = prepareNativePersistenceValue([...registeredCustomPluginMCPs.keys()], 'plugin MCP ids')
+    const baseModel = getDatabase()?.aiModel
+    const provider = captureBaseProvider(baseModel)
+    const requestProvider = requestModel && requestModel !== baseModel && captureProvider(requestModel)
+    const auxProviders = auxMode && captureAuxProviders(auxMode)
+
+    return {
+        settled: pluginsOffForThisStart || (!pluginStartupGate.isWaiting() && activePluginLoads === 0
+            && !syncReload?.pending && areV3PluginScriptsSettled()),
+        editProcess: count('editprocess'),
+        editOutput: count('editoutput'),
+        editDisplay: count('editdisplay'),
+        replacerBeforeRequest: count('replacerbeforeRequest'),
+        replacerAfterRequest: count('replacerafterRequest'),
+        chatOutput: count('chatOutput'),
+        bodyIntercepters: pluginsOffForThisStart ? 0 : bodyIntercepterStore.length,
+        ...(mcpIds.length ? { mcpIds } : {}),
+        ...(provider && { provider }),
+        ...(requestProvider && { requestProvider }),
+        ...(auxProviders?.length && { auxProviders }),
+    }
+}
+
 export const allowedDbKeys = [
     'characters',
     'modules',

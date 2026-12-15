@@ -17,12 +17,72 @@ use uuid::Uuid;
 
 pub(crate) const PREFIX: &str = "risu-dataset-";
 pub(crate) const SUFFIX: &str = ".json";
+pub(super) const ALL_CHATS_PREFIX: &str = "risu-all-chats-";
+pub(super) const CHAT_TEXT_SUFFIX: &str = ".txt";
 const COPY_BUFFER_BYTES: usize = 64 * 1024;
 const CANCELLED_WHILE_WRITING: &str = "dataset export cancelled while writing";
+
+pub(super) enum ChatExport {
+    AllJson,
+    Json { conversation_id: String },
+    Text { conversation_id: String, user_name: String },
+}
+
+#[derive(Clone, Copy)]
+enum Export<'a> {
+    Dataset,
+    Chats {
+        character_id: &'a str,
+        kind: &'a ChatExport,
+    },
+}
+
+impl Export<'_> {
+    fn file(self) -> (&'static str, &'static str, &'static str, &'static str) {
+        match self {
+            Self::Dataset => ("dataset.json", PREFIX, SUFFIX, "dataset"),
+            Self::Chats { kind, .. } => match kind {
+                ChatExport::AllJson => ("all-chats.json", ALL_CHATS_PREFIX, SUFFIX, "all chats"),
+                ChatExport::Json { .. } => ("all-chats.json", ALL_CHATS_PREFIX, SUFFIX, "chat"),
+                ChatExport::Text { .. } => ("chat.txt", ALL_CHATS_PREFIX, CHAT_TEXT_SUFFIX, "chat"),
+            },
+        }
+    }
+}
 
 /// Writes the renderer's "Export Save as Dataset" file from a leased revision,
 /// reading one character and one conversation at a time.
 pub(crate) fn export_dataset(
+    prepared: PreparedRisuSaveExport,
+    owned_directory: &Path,
+    handoff_directory: &Path,
+    destination_path: Option<&Path>,
+    job: &JobControl,
+) -> Result<JobResultSummary, NativeJobError> {
+    export_file(Export::Dataset, prepared, owned_directory, handoff_directory, destination_path, job)
+}
+
+pub(super) fn export_chats(
+    prepared: PreparedRisuSaveExport,
+    character_id: &str,
+    kind: &ChatExport,
+    owned_directory: &Path,
+    handoff_directory: &Path,
+    destination_path: Option<&Path>,
+    job: &JobControl,
+) -> Result<JobResultSummary, NativeJobError> {
+    export_file(
+        Export::Chats { character_id, kind },
+        prepared,
+        owned_directory,
+        handoff_directory,
+        destination_path,
+        job,
+    )
+}
+
+fn export_file(
+    format: Export<'_>,
     mut prepared: PreparedRisuSaveExport,
     owned_directory: &Path,
     handoff_directory: &Path,
@@ -31,6 +91,7 @@ pub(crate) fn export_dataset(
 ) -> Result<JobResultSummary, NativeJobError> {
     let mut released = false;
     let outcome = export_with_reader(
+        format,
         &mut prepared,
         &mut released,
         owned_directory,
@@ -45,6 +106,7 @@ pub(crate) fn export_dataset(
 }
 
 fn export_with_reader(
+    format: Export<'_>,
     prepared: &mut PreparedRisuSaveExport,
     released: &mut bool,
     owned_directory: &Path,
@@ -52,22 +114,24 @@ fn export_with_reader(
     destination_path: Option<&Path>,
     job: &JobControl,
 ) -> Result<JobResultSummary, NativeJobError> {
+    let (file_name, prefix, suffix, label) = format.file();
     if job.is_cancel_requested() {
-        return Err(cancelled("dataset export cancelled before writing"));
+        return Err(cancelled(format!("{label} export cancelled before writing")));
     }
     job.start(JobPhase::WritingExport).map_err(job_error)?;
-    let source = owned_directory.join("dataset.json");
+    let source = owned_directory.join(file_name);
     let character_count = {
         let reader = prepared.reader().map_err(store_error)?;
         let connection = &reader.connection;
         let generation = reader.target.generation.as_str();
-        let character_count = connection
-            .query_row(
+        let character_count = match format {
+            Export::Dataset => connection.query_row(
                 "SELECT COUNT(*) FROM characters WHERE generation = ?1 AND archived_object IS NULL",
                 [generation],
                 |row| row.get::<_, i64>(0),
-            )
-            .map_err(|error| store_error(error.into()))?;
+            ).map_err(|error| store_error(error.into()))?,
+            Export::Chats { .. } => 1,
+        };
         let character_count = u64::try_from(character_count)
             .map_err(|_| NativeJobError::new("store-error", "character count is invalid"))?;
         job.set_progress(JobProgress {
@@ -83,17 +147,36 @@ fn export_with_reader(
             .open(&source)
             .map_err(io_error)?;
         let mut output = BufWriter::with_capacity(COPY_BUFFER_BYTES, CancellableWriter { inner: file, job });
-        write_dataset(connection, generation, character_count, &mut output, job)?;
+        match format {
+            Export::Dataset => write_dataset(connection, generation, character_count, &mut output, job)?,
+            Export::Chats { character_id, kind } => {
+                use crate::persistent_store::export::{write_chat_text, write_chats_json};
+                let is_cancelled = || job.is_cancel_requested();
+                let written = match kind {
+                    ChatExport::AllJson =>
+                        write_chats_json(connection, &reader.target, character_id, None, &mut output, &is_cancelled),
+                    ChatExport::Json { conversation_id } =>
+                        write_chats_json(connection, &reader.target, character_id, Some(conversation_id), &mut output, &is_cancelled),
+                    ChatExport::Text { conversation_id, user_name } =>
+                        write_chat_text(connection, &reader.target, character_id, conversation_id, user_name, &mut output, &is_cancelled),
+                };
+                written.map_err(|error| if job.is_cancel_requested() {
+                    cancelled(format!("{label} export cancelled while writing"))
+                } else {
+                    store_error(error)
+                })?
+            }
+        }
         let file = output
             .into_inner()
-            .map_err(|error| write_failure(job, error.into_error()))?
+            .map_err(|error| write_failure(job, error.into_error(), label))?
             .inner;
         file.sync_all().map_err(io_error)?;
         character_count
     };
     let source_bytes = fs::metadata(&source).map_err(io_error)?.len();
     if job.is_cancel_requested() {
-        return Err(cancelled("dataset export cancelled before destination publication"));
+        return Err(cancelled(format!("{label} export cancelled before destination publication")));
     }
     *released = true;
     prepared.release_reader().map_err(store_error)?;
@@ -103,7 +186,7 @@ fn export_with_reader(
             destination_path.parent().ok_or_else(|| {
                 NativeJobError::new(
                     "invalid-destination",
-                    "dataset destination directory is unavailable",
+                    format!("{label} destination directory is unavailable"),
                 )
             })?,
             destination_path.to_owned(),
@@ -111,7 +194,7 @@ fn export_with_reader(
         ),
         None => {
             fs::create_dir_all(handoff_directory).map_err(io_error)?;
-            let path = handoff_directory.join(format!("{PREFIX}{}{SUFFIX}", Uuid::new_v4()));
+            let path = handoff_directory.join(format!("{prefix}{}{suffix}", Uuid::new_v4()));
             (
                 handoff_directory,
                 path.clone(),
@@ -120,13 +203,8 @@ fn export_with_reader(
         }
     };
     let phase_failure = RefCell::new(None);
-    let published = destination::write_dataset_destination_controlled(
-        owned_directory,
-        &source,
-        destination_root,
-        &destination_path,
-        || job.is_cancel_requested() || phase_failure.borrow().is_some(),
-        |progress| {
+    let is_cancelled = || job.is_cancel_requested() || phase_failure.borrow().is_some();
+    let on_progress = |progress: destination::DestinationProgress| {
             if let Err(error) = job.set_progress(JobProgress {
                 completed_bytes: progress.copied_bytes,
                 total_bytes: Some(source_bytes),
@@ -135,8 +213,8 @@ fn export_with_reader(
             }) {
                 *phase_failure.borrow_mut() = Some(error);
             }
-        },
-        || {
+        };
+    let before_replace = || {
             if job.is_cancel_requested() || phase_failure.borrow().is_some() {
                 return Err(destination::DestinationWriteError::Cancelled);
             }
@@ -144,15 +222,22 @@ fn export_with_reader(
                 *phase_failure.borrow_mut() = Some(error);
                 destination::DestinationWriteError::Cancelled
             })
-        },
-    )
+        };
+    let published = match format {
+        Export::Dataset => destination::write_dataset_destination_controlled(
+            owned_directory, &source, destination_root, &destination_path, is_cancelled, on_progress, before_replace,
+        ),
+        Export::Chats { .. } => destination::write_all_chats_destination_controlled(
+            owned_directory, &source, destination_root, &destination_path, is_cancelled, on_progress, before_replace,
+        ),
+    }
     .map_err(|error| {
         phase_failure.into_inner().map(job_error).unwrap_or_else(|| {
             destination_error_with(
                 error,
-                "dataset source is invalid",
-                "dataset destination is invalid",
-                "dataset export cancelled before destination replacement",
+                &format!("{label} source is invalid"),
+                &format!("{label} destination is invalid"),
+                &format!("{label} export cancelled before destination replacement"),
             )
         })
     })?;
@@ -189,9 +274,9 @@ impl<W: Write> Write for CancellableWriter<'_, W> {
     }
 }
 
-fn write_failure(job: &JobControl, error: io::Error) -> NativeJobError {
+fn write_failure(job: &JobControl, error: io::Error, label: &str) -> NativeJobError {
     if job.is_cancel_requested() {
-        cancelled(CANCELLED_WHILE_WRITING)
+        cancelled(format!("{label} export cancelled while writing"))
     } else {
         io_error(error)
     }

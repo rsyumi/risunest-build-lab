@@ -1,6 +1,10 @@
 import { safeStructuredClone } from '../safeStructuredClone'
 import type { Chat } from './database.svelte'
 
+export function isStoredMessageRow(value: unknown): value is Record<string, unknown> {
+    return value !== null && typeof value === 'object' && !Array.isArray(value)
+}
+
 const metadataOnlySelectedConversation = Symbol('metadataOnlySelectedConversation')
 
 export type MetadataOnlySelectedConversation = Chat & {

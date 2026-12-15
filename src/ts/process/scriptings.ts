@@ -22,7 +22,7 @@ import type { requestDataResponse, StreamResponseChunk } from "./request/request
 import { v4 } from "uuid";
 import { getModuleLorebooks, getModuleTriggers } from "./modules";
 import { Mutex } from "../mutex";
-import { tokenize } from "../tokenizer";
+import { tokenCounter, tokenize } from "../tokenizer";
 import { fetchNative, readImage } from "../globalApi.svelte";
 import { loadLoreBookV3PromptFromCompatibilitySnapshot } from './lorebook.svelte';
 import { getPersonaPrompt, getUserName, getUserIcon } from '../util';
@@ -1214,16 +1214,24 @@ export async function runScripted(code:string, arg:{
 
                 let totalTokens = 0
                 const loreBooks = []
+                // An unbounded walk can batch native counts when its prompts use the same conversation view.
+                const parsedAhead = !frame && (Number.isNaN(maxContext) || maxContext === Infinity)
+                    ? fullLoreBooks.map((book) => parseBook(book.prompt))
+                    : null
+                const counter = tokenCounter()
+                if (parsedAhead) {
+                    await counter.prefetch(parsedAhead.filter((parsed) => parsed.length > 0))
+                }
 
-                for (const book of fullLoreBooks) {
+                for (const [index, book] of fullLoreBooks.entries()) {
                     const parsed = frame
                         ? await frame.withScriptView(() => parseBook(book.prompt, getScriptingDatabase()))
-                        : parseBook(book.prompt)
+                        : parsedAhead?.[index] ?? parseBook(book.prompt)
                     if (parsed.length === 0) {
                         continue
                     }
 
-                    const tokens = await tokenize(parsed)
+                    const tokens = await counter.count(parsed)
 
                     if (totalTokens + tokens > maxContext) {
                         break

@@ -6,7 +6,7 @@ import { bootChatInteractionApp, interactionCharacterId, interactionConversation
 let app: Awaited<ReturnType<typeof bootChatInteractionApp>> | undefined
 let mounted: Record<string, any> | undefined
 let target: HTMLDivElement
-let disposeToggleObserver: (() => void) | undefined
+let disposeSaveObserver: (() => void) | undefined
 let bindingLifecycle: Record<string, any> | undefined
 let releaseComplete: (() => void) | undefined
 
@@ -91,8 +91,8 @@ beforeEach(() => {
 })
 
 afterEach(async () => {
-    disposeToggleObserver?.()
-    disposeToggleObserver = undefined
+    disposeSaveObserver?.()
+    disposeSaveObserver = undefined
     if (bindingLifecycle && app) await app.svelte.unmount(bindingLifecycle)
     bindingLifecycle = undefined
     releaseComplete?.()
@@ -141,6 +141,28 @@ function changeInput(input: HTMLInputElement, value: string) {
     input.dispatchEvent(new Event('input', { bubbles: true }))
     input.dispatchEvent(new Event('change', { bubbles: true }))
 }
+
+it('dismisses the creator quote without loading the windowed history', async () => {
+    const current = await mountSurface('bookmark')
+    await waitForLatest()
+    const { mutateCharacterDetailFields } = await import('src/ts/storage/persistentDataRuntime.svelte')
+    await mutateCharacterDetailFields(interactionCharacterId, 'seed-creator-quote', ({ character }) => {
+        character.creatorNotes = 'Synthetic creator notes'
+        character.removedQuotes = false
+    })
+    target.querySelector<HTMLButtonElement>('[data-chat-scroll-nav] button')!.click()
+    const dismiss = () => target.querySelector<HTMLButtonElement>('[data-chat-conversation-start-content] h1 button')
+    await vi.waitFor(() => expect(dismiss()).not.toBeNull(), { timeout: 5000 })
+    dismiss()!.click()
+    await vi.waitFor(() => expect(current.selected().removedQuotes, 'creator quote dismissal').toBe(true), { timeout: 5000 })
+    await vi.waitFor(() => expect(dismiss()).toBeNull())
+    expect((await current.raw.readCharacter(interactionCharacterId))?.value).toMatchObject({
+        creatorNotes: 'Synthetic creator notes', removedQuotes: true,
+    })
+    expect(current.runtime.getSelectedConversationMode()).toBe('windowed')
+    expect(current.completeLeases).not.toHaveBeenCalled()
+    expect(current.fullReads).toEqual([])
+}, 60_000)
 
 it('navigates from a production persistent bookmark to its mounted distant viewport row', async () => {
     const current = await mountSurface('bookmark')
@@ -223,6 +245,111 @@ it.each(['desktop', 'mobile'] as const)('browses and edits the mounted %s chat l
     expect(savedConversation?.value.totalMessages).toBe(5000)
 }, 60_000)
 
+async function observeEdits(current: Awaited<ReturnType<typeof mountSurface>>) {
+    const { observePersistentSaveChanges } = await import('src/ts/storage/persistentSaveObserver.svelte')
+    return observePersistentSaveChanges({
+        readDatabase: () => current.database.getDatabase(),
+        readSelectedCharacter: current.selected,
+        markDirty: bytes => current.runtime.markPersistentDataDirty(bytes),
+    })
+}
+
+it('saves rapid popup chat list renames on close without loading either history', async () => {
+    const current = await mountSurface('mobile')
+    await waitForLatest()
+    current.database.getDatabase().showMenuChatList = true
+    const siblingId = 'synthetic-popup-sibling'
+    expect(await current.characters.editSelectedChatList(interactionCharacterId, 'import-chat', owner => {
+        owner.chats.push({
+            id: siblingId, name: 'Sibling', note: 'Unloaded note', localLore: [],
+            message: [{ role: 'user', data: 'Sibling history' }],
+        })
+        return null
+    })).toBe(true)
+    const { createPersistentDataStore } = await import('src/ts/storage/persistentDataStoreFactory')
+    const before = createPersistentDataStore()
+    await before.open()
+    const original = (await before.readConversation(interactionCharacterId, interactionConversationId))!.value
+    const sibling = (await before.readConversation(interactionCharacterId, siblingId))!.value
+    disposeSaveObserver = await observeEdits(current)
+    await current.svelte.tick()
+    await current.runtime.flushPendingDataLocally('popup-setup')
+
+    const openEditor = async () => {
+        target.querySelector('.default-chat-screen .lucide-menu')!.closest('button')!.click()
+        await current.svelte.tick()
+        target.querySelector('.lucide-database')!.parentElement!.click()
+        await current.svelte.tick()
+        expect(current.completeLeases, 'opening the popup promoted the selected chat').not.toHaveBeenCalled()
+        await vi.waitFor(() => expect(target.querySelector('.lucide-square-pen')).not.toBeNull())
+        const edit = target.querySelector('.lucide-square-pen')!.closest('button')!
+        const popup = edit.closest('.break-any')!
+        edit.click()
+        await current.svelte.tick()
+        const inputs = [...popup.querySelectorAll('input')]
+        expect(inputs).toHaveLength(2)
+        return { inputs, close: () => popup.querySelector('.lucide-x')!.closest('button')!.click() }
+    }
+    function typeName(input: HTMLInputElement, name: string) {
+        input.value = name
+        input.dispatchEvent(new Event('input', { bubbles: true }))
+    }
+    const first = await openEditor()
+    expect(first.inputs.map(input => input.value)).toEqual([original.name, sibling.name])
+    typeName(first.inputs[1], '')
+    await current.svelte.tick()
+    await current.runtime.flushPendingDataLocally('empty-popup-name')
+    expect((await current.raw.readConversationMetadata(interactionCharacterId, siblingId))?.value.conversation.name,
+        'clearing a sibling name in the popup').toBe('')
+    typeName(first.inputs[0], 'Selected')
+    typeName(first.inputs[1], 'Partial')
+    typeName(first.inputs[1], 'Final')
+    first.close()
+    await current.svelte.tick()
+    expect(target.querySelector('.lucide-square-pen')).toBeNull()
+    await current.runtime.flushPendingDataLocally('popup-closed')
+
+    const reopened = await openEditor()
+    expect(reopened.inputs.map(input => input.value)).toEqual(['Selected', 'Final'])
+    expect((await current.raw.readConversationMetadata(interactionCharacterId, siblingId))?.value.conversation.name).toBe('Final')
+
+    // A received order moves the focused sibling above the selected chat.
+    const focused = reopened.inputs[1]
+    focused.focus()
+    const { runtime } = current
+    const key = JSON.stringify(['order', 'conversations', interactionCharacterId])
+    const ids = [siblingId, interactionConversationId]
+    const folders = (await current.raw.readCharacter(interactionCharacterId))!.value.chatFolders
+    runtime.store.lwwStageReceive = async () => undefined
+    runtime.store.lwwFinishReceive = async () => undefined
+    runtime.store.lwwApplyReceive = async () => {
+        const result = await current.raw.commit({
+            expectedRevision: runtime.revision,
+            unitMutations: [{ type: 'set', key, value: { ids, folders } }],
+        })
+        return { ...result, affectedKeys: [key], heldKeys: [], deferredKeys: [] }
+    }
+    await runtime.applyLwwReceive({
+        bindingAuthority: '1', requestId: 'popup-order', changes: [],
+        progress: { kind: 'server', cursor: '1' }, admittedTimeUpperMs: '100',
+    })
+    await current.svelte.tick()
+    expect(current.selected().chats.map(chat => chat.id)).toEqual(ids)
+    expect(document.activeElement).toBe(focused)
+    typeName(focused, 'After reorder')
+    reopened.close()
+    await current.svelte.tick()
+    await runtime.flushPendingDataLocally('popup-reordered')
+    expect(current.fullReads).toEqual([])
+    expect(current.runtime.getSelectedConversationMode()).toBe('windowed')
+    const reader = createPersistentDataStore()
+    await reader.open()
+    expect((await reader.readConversation(interactionCharacterId, siblingId))?.value,
+        'typing after a received reorder renames the focused sibling').toEqual({ ...sibling, name: 'After reorder' })
+    expect((await reader.readConversation(interactionCharacterId, interactionConversationId))?.value)
+        .toEqual({ ...original, name: 'Selected' })
+}, 60_000)
+
 it.each([
     { surface: 'desktop', mode: 'windowed' },
     { surface: 'mobile', mode: 'windowed' },
@@ -296,12 +423,7 @@ it.each([
     expect(save().textContent).toContain('(1)')
     expect(db.globalChatVariables.toggle_probe).toBe('0')
 
-    const { observePersistentSaveChanges } = await import('src/ts/storage/persistentSaveObserver.svelte')
-    disposeToggleObserver = observePersistentSaveChanges({
-        readDatabase: () => current.database.getDatabase(),
-        readSelectedCharacter: current.selected,
-        markDirty: bytes => current.runtime.markPersistentDataDirty(bytes),
-    })
+    disposeSaveObserver = await observeEdits(current)
     const nextJailbreak = !db.jailbreakToggle
     db.jailbreakToggle = nextJailbreak
     await current.svelte.tick()
@@ -314,8 +436,8 @@ it.each([
     expect((await savedChat())?.savedToggleValues).toEqual({ toggle_probe: '1' })
     await vi.waitFor(() => expect(db.globalChatVariables.toggle_probe).toBe('1'))
     await vi.waitFor(() => expect(save().disabled).toBe(true))
-    disposeToggleObserver()
-    disposeToggleObserver = undefined
+    disposeSaveObserver()
+    disposeSaveObserver = undefined
 
     db.togglePresets = [{ name: 'Synthetic off', values: { toggle_probe: '0' }, promptPresetName: db.botPresets[db.botPresetsId]?.name }]
     const applyPreset = async () => {

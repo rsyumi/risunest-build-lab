@@ -54,6 +54,7 @@
     import type { SelectedConversationOperations } from 'src/ts/selectedConversationOperations'
     import { yieldToMainThread } from 'src/ts/ui/yieldToUi'
     import { nextDisplayListenerOrder } from 'src/ts/process/luaDisplayTimeouts'
+    import { acknowledgeNativeLiveReply, getNativeLiveReply, watchNativeLiveReplyTarget } from 'src/ts/process/nativeLiveReply.svelte'
     import LoadingIndicator from 'src/lib/UI/GUI/LoadingIndicator.svelte'
     import { language } from 'src/lang'
     import {
@@ -68,6 +69,7 @@
     import isEqual from 'lodash/isEqual'
     import { chatViewEvents } from 'src/ts/plugins/chatViewHost.svelte'
     import { reconcileChatViewportChildren } from 'src/ts/chatViewportDom'
+    import { ChatParserHistoryProjectionStaleError } from 'src/ts/chatParserHistoryProjection'
 
     let {
         messages,
@@ -290,6 +292,83 @@
         triggerscript: simpleChar.triggerscript,
     } : null)
     let parserCharacterStamp = $derived(createChatParserDependencyStamp(parserCharacter))
+    const currentChatId = $derived(currentCharacter?.chats?.[currentCharacter.chatPage]?.id)
+    const liveReply = $derived(getNativeLiveReply(currentCharacter?.chaId, currentChatId))
+    const liveReplyId = $derived(liveReply && liveReply.sequence !== '0' ? liveReply.messageId : undefined)
+    const liveSourceSnapshot = $derived.by(() => {
+        if (!liveReplyId) return null
+        void sourceUpdateRevision
+        return viewportSource?.snapshot() ?? null
+    })
+    const liveReplyIndex = $derived(liveSourceSnapshot?.totalMessages ?? messages?.length ?? 0)
+    const visibleLiveReplyId = $derived.by(() => {
+        if (!liveReplyId) return undefined
+        const stored = liveSourceSnapshot
+            ? liveSourceSnapshot.rowAt(liveReplyIndex - 1)?.message.chatId === liveReplyId ||
+                viewportSource?.captureResidentRows?.().some(({ message }) => message.chatId === liveReplyId)
+            : messages?.some((message) => message.chatId === liveReplyId)
+        return stored ? undefined : liveReplyId
+    })
+    const liveMessage = $derived<Message | undefined>(visibleLiveReplyId && liveReply ? {
+        role: 'char',
+        data: liveReply.text,
+        chatId: liveReply.messageId,
+        saying: liveReply.characterId,
+        time: liveReply.time,
+    } : undefined)
+    const livePerformanceMode = $derived(liveReply?.mode ?? 'off')
+    const liveDeferDisplay = $derived(liveReply?.deferDisplay ?? false)
+    let liveReplyElement: HTMLDivElement | undefined = $state()
+    let liveParserRetry = $state(0)
+    let liveDisplay = $state.raw<{
+        message: Message
+        index: number
+        projection?: BoundedLiveChatParserProjection
+        signal?: AbortSignal
+        settled: () => void
+    }>()
+
+    $effect(() => watchNativeLiveReplyTarget(currentCharacter?.chaId, currentChatId))
+
+    $effect(() => {
+        const reply = liveReply
+        const message = liveMessage
+        if (!reply || reply.sequence === '0') {
+            liveDisplay = undefined
+            return
+        }
+        const settled = () => acknowledgeNativeLiveReply(reply.characterId, reply.conversationId, reply.ticket, reply.sequence)
+        if (!message) {
+            liveDisplay = undefined
+            settled()
+            return
+        }
+        const index = liveReplyIndex
+        void $ReloadGUIPointer
+        void liveSourceSnapshot
+        void liveParserRetry
+        const resolver = parserProjectionResolver
+        if (liveDeferDisplay || !resolver?.resolveTransientTail) {
+            liveDisplay = { message, index, settled }
+            return
+        }
+        const controller = new AbortController()
+        void resolver.resolveTransientTail({
+            message,
+            storedTotalMessages: index,
+            signal: controller.signal,
+            onStale: () => { if (!controller.signal.aborted) liveParserRetry += 1 },
+        }).then((projection) => {
+            if (!controller.signal.aborted) liveDisplay = { message, index, projection, signal: controller.signal, settled }
+        }).catch((error) => {
+            if (controller.signal.aborted) return
+            if (!(error instanceof ChatParserHistoryProjectionStaleError)) {
+                console.warn('Unable to prepare native live reply display', error)
+            }
+            settled()
+        })
+        return () => controller.abort()
+    })
 
     $effect(() => {
         const characterImageSource = currentCharacter.image
@@ -1442,7 +1521,7 @@
                 }
             }
 
-            const latest = index === totalMessages - 1
+            const latest = visibleLiveReplyId === undefined && index === totalMessages - 1
             element.classList.toggle('is-latest-chat-row', latest)
             element.classList.toggle('is-reroll-chat-row', index === rerollIndex)
             orderedElements.push(element)
@@ -2683,6 +2762,9 @@
     }
 
     function checkIfAtBottom(): boolean {
+        if (scrollContainer && liveReplyElement) {
+            return liveReplyElement.getBoundingClientRect().top <= scrollContainer.getBoundingClientRect().bottom + 100
+        }
         const sourceSnapshot = currentSourceSnapshot()
         const totalMessages = currentMessageCount(sourceSnapshot)
         if (!scrollContainer || totalMessages === 0) return true
@@ -2873,6 +2955,10 @@
     }
 
     export async function jumpToLatestMessage(): Promise<void> {
+        if (liveReplyElement) {
+            await jumpToBottom()
+            return
+        }
         hasNewUnreadMessage = false
         const totalMessages = currentMessageCount()
         if (totalMessages > 0) {
@@ -2970,16 +3056,34 @@
             rows.push({ index, top: rect.top, bottom: rect.bottom })
         }
         const startOffset = hasConversationStart() ? 1 : 0
+        const storedRowCount = currentMessageCount() + startOffset
+        const liveElement = liveReplyElement
+        if (liveElement) {
+            const rect = liveElement.getBoundingClientRect()
+            rows.push({ index: storedRowCount, top: rect.top, bottom: rect.bottom })
+        }
         const target = resolveChatViewportStep(
             rows,
             containerRect.top,
             containerRect.bottom - bottomInset,
-            currentMessageCount() + startOffset,
+            storedRowCount + (liveElement ? 1 : 0),
             direction,
         )
         if (target.kind === 'top') return jumpToTop()
         if (target.kind === 'bottom') return jumpToBottom()
         const options = { align: target.align, bottomInset }
+        if (liveElement && target.index === storedRowCount) {
+            initialLatestFollow = false
+            if (currentPendingJump()) {
+                navigationGeneration += 1
+                pendingJump = null
+                cancelStaleRowMountWaiters()
+            }
+            scrollRowIntoView(liveElement, options)
+            lastScrollTop = scrollContainer.scrollTop
+            viewportAnchor = captureDomAnchor()
+            return Promise.resolve(true)
+        }
         return target.index < startOffset
             ? jumpToConversationStartRow(options)
             : jumpTo(target.index - startOffset, options)
@@ -2991,16 +3095,18 @@
     $effect(() => {
         void $ReloadChatPointer
         if (!imagesReady && !hasRenderedChat) return
+        const liveId = visibleLiveReplyId
         const wasAtBottom = pendingSourceWasAtBottom ?? checkIfAtBottom()
         pendingSourceWasAtBottom = null
         reconcileViewport()
         const conversationIdentity = currentConversationHandoffIdentity()
         const isSameChat = conversationIdentity === previousConversationIdentity
-        const totalMessages = currentMessageCount()
+        const storedTotalMessages = currentMessageCount()
+        const totalMessages = storedTotalMessages + (liveId ? 1 : 0)
         if (isSameChat && totalMessages > previousLength) {
             const snapshot = currentSourceSnapshot()
-            const lastMessage = snapshot
-                ? snapshot.rowAt(totalMessages - 1)?.message
+            const lastMessage = liveId ? { role: 'char' } : snapshot
+                ? snapshot.rowAt(storedTotalMessages - 1)?.message
                 : messages?.at(-1)
             if (snapshot && !lastMessage) {
                 pendingSourceWasAtBottom = wasAtBottom
@@ -3137,6 +3243,39 @@
             {language.hypaV3Modal.retry}
         </button>
     </div>
+{/if}
+{#if visibleLiveReplyId && liveDisplay?.message.chatId === visibleLiveReplyId}
+    {#key visibleLiveReplyId}
+        <div
+            class="chat-message-container is-latest-chat-row"
+            data-native-live-reply={visibleLiveReplyId}
+            data-chat-index={liveDisplay.index}
+            style:overflow-anchor="none"
+            bind:this={liveReplyElement}
+        >
+            <Chat
+                message={liveDisplay.message.data}
+                liveReplyMessage={liveDisplay.message}
+                liveReplyDeferDisplay={liveDeferDisplay}
+                idx={liveDisplay.index}
+                totalLength={liveDisplay.index + 1}
+                isLastMemory={false}
+                img={resolvedCharacterImage ?? ''}
+                character={simpleChar}
+                largePortrait={currentCharacter.largePortrait ?? false}
+                role="char"
+                name={currentCharacter.name}
+                isOptimizedStreamingMessage={livePerformanceMode !== 'off' ||
+                    (DBState.db.streamingThoughtMode ?? 'recent') !== 'off' ||
+                    liveDeferDisplay}
+                streamingOptimizationMode={livePerformanceMode}
+                rawStreamingText={liveDisplay.message.data}
+                parserProjection={liveDisplay.projection}
+                parserAbortSignal={liveDisplay.signal}
+                onDisplaySettled={liveDisplay.settled}
+            />
+        </div>
+    {/key}
 {/if}
 <div
     class="flex flex-col-reverse"

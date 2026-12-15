@@ -699,7 +699,6 @@ interface PluginPermissionContext {
     signal: AbortSignal
     epoch: number
     decisions: Map<PluginPermission, { granted: boolean; grantedAt: number }>
-    pending: Map<PluginPermission, { periodic: boolean; answer: Promise<boolean> }>
 }
 
 export async function resetAllPluginPermissions() {
@@ -717,30 +716,14 @@ const getPluginPermission = async (context: PluginPermissionContext, permissionD
     if (context.signal.aborted) return false
     if (context.epoch !== permissionEpoch) {
         context.decisions.clear()
-        context.pending.clear()
         context.epoch = permissionEpoch
     }
+    const epoch = permissionEpoch
     const periodic = reconfirm === 'periodically' || periodicPermissions.has(permissionDesc)
     const cached = context.decisions.get(permissionDesc)
     if (reconfirm !== true && cached && (!cached.granted || !periodic
         || Date.now() - cached.grantedAt < permissionReconfirmInterval)) return cached.granted
 
-    // Parallel calls from one plugin share the question until the answer is recorded.
-    const pending = context.pending.get(permissionDesc)
-    if (reconfirm !== true && pending?.periodic === periodic) return pending.answer
-    const answer = resolvePluginPermission(context, permissionDesc, periodic, reconfirm === true)
-    if (reconfirm === true) return answer
-    context.pending.set(permissionDesc, { periodic, answer })
-    try {
-        return await answer
-    } finally {
-        // A reset can start a fresh question while the previous one is open.
-        if (context.pending.get(permissionDesc)?.answer === answer) context.pending.delete(permissionDesc)
-    }
-}
-
-async function resolvePluginPermission(context: PluginPermissionContext, permissionDesc: PluginPermission, periodic: boolean, force: boolean) {
-    const epoch = permissionEpoch
     const pluginName = context.name
     const pluginHash = await context.hash
     const permissions = getPluginPermissionStore()
@@ -748,7 +731,7 @@ async function resolvePluginPermission(context: PluginPermissionContext, permiss
         lastGrantAt: periodic ? await permissions.lastGrantAt(pluginName, permissionDesc) : 0,
         persistedGrant: await permissions.isGranted(pluginHash, permissionDesc),
     }))
-    const requiresReconfirm = force || (periodic && (!lastGrantAt
+    const requiresReconfirm = reconfirm === true || (periodic && (!lastGrantAt
         || Date.now() - lastGrantAt >= permissionReconfirmInterval))
     if (!requiresReconfirm && persistedGrant) {
         if (context.signal.aborted || epoch !== permissionEpoch) return false
@@ -831,7 +814,6 @@ const makeRisuaiAPIV3 = (
         signal: pluginLifetime.signal,
         epoch: permissionEpoch,
         decisions: new Map(),
-        pending: new Map(),
     }
     // An unload waits for the write calls in flight, so they stop waiting for the answer when it starts.
     const writePermissionUntilUnload = (permissionDesc: PluginPermission) => new Promise<boolean>((resolve, reject) => {
@@ -1672,7 +1654,7 @@ const makeRisuaiAPIV3 = (
             staticModel?: string
             allowPlugins?: boolean
         }) => {
-            return holdModelCall(signal => requestChatDataMain({
+            const arg = {
                 formated: options.messages,
                 bias: {},
                 staticModel: options.staticModel,
@@ -1685,7 +1667,17 @@ const makeRisuaiAPIV3 = (
                 // explicitly with `allowPlugins: true`, accepting responsibility
                 // for avoiding provider-to-provider call loops.
                 blockPlugins: !options.allowPlugins,
-            }, options.mode, signal), pluginLifetime.signal)
+            }
+            return holdModelCall(async signal => {
+                if (isTauri) {
+                    if (pluginStartupGate.refuse()) return { type: 'fail', result: language.risuNest.pluginStartup.requestRefused } as const
+                    const { requestNativeAux } = await import('src/ts/process/request/nativeAuxRequest')
+                    const response = await requestNativeAux(arg, options.mode, signal ?? null, 'plugin')
+                    if (response) return response
+                    if (signal?.aborted) return { type: 'fail', result: 'Aborted' } as const
+                }
+                return requestChatDataMain(arg, options.mode, signal)
+            }, pluginLifetime.signal)
         },
         sendChat: async (message: string) => {
             const authorityEpoch = getPersistentStorageAuthorityEpoch();
@@ -1728,23 +1720,18 @@ const makeRisuaiAPIV3 = (
                 throw new Error("A chat is already in progress");
             }
             let appendedMessageId: string | null = null;
-            let appendedCharacter: (typeof DBState.db.characters)[number] | null = null;
-            let appendedChat: (typeof DBState.db.characters)[number]['chats'][number] | null = null;
             const rollbackAppendedMessage = () => {
-                if(!appendedMessageId || !appendedCharacter || !appendedChat) return;
+                if(!appendedMessageId) return;
                 try {
                     assertPersistentMutationAllowed(authorityEpoch);
                 } catch {
                     return;
                 }
+                // A native send publishes a new working copy, so the conversation is found again by its IDs.
+                if(!isCurrentTarget()) return;
                 const currentCharacter = DBState.db.characters[get(selectedCharID)];
-                if(currentCharacter !== appendedCharacter){
-                    return;
-                }
-                const currentChat = currentCharacter.chats[currentCharacter.chatPage];
-                if(currentChat !== appendedChat){
-                    return;
-                }
+                const currentChat = currentCharacter?.chats[currentCharacter.chatPage];
+                if(!currentChat) return;
                 const messageIndex = currentChat.message.findIndex(
                     (candidate) => candidate.chatId === appendedMessageId,
                 );
@@ -1780,8 +1767,6 @@ const makeRisuaiAPIV3 = (
                 }
                 if(message){
                     appendedMessageId = v4();
-                    appendedCharacter = char;
-                    appendedChat = chat;
                     appendCurrentConversationMessage(char, chat, activeSession, {
                         role: 'user',
                         data: message,
@@ -1791,7 +1776,7 @@ const makeRisuaiAPIV3 = (
                 }
 
                 endRun = target ? beginGenerationEndRun(target) : null;
-                const generate = () => processSendChat({}, reservation);
+                const generate = () => processSendChat({ nativeIntent: 'ordinary' }, reservation);
                 const sent = await (endRun ? endRun.capture(generate) : generate());
                 completed = sent;
                 assertPersistentMutationAllowed(authorityEpoch);
@@ -1862,6 +1847,8 @@ const makeRisuaiAPIV3 = (
     }
 }
 
+export type RisuaiAPIV3 = ReturnType<typeof makeRisuaiAPIV3>;
+
 type V3PluginInstance = {
     name: string;
     host: SandboxHost;
@@ -1891,6 +1878,11 @@ export function canInterruptV3Plugins(): boolean {
 export function areV3PluginsIdle(): boolean {
     return canInterruptV3Plugins()
         && v3PluginInstances.every(({ host }) => host.isIdle?.() ?? true);
+}
+
+export function areV3PluginScriptsSettled(): boolean {
+    return !authorityReplacementFenced && !pluginLoadMutex.isLocked
+        && v3PluginInstances.every(({ host }) => host.hasScriptSettled());
 }
 
 export function prepareV3PluginsForReload(interrupt = false): boolean {

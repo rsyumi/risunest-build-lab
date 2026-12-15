@@ -1,8 +1,5 @@
 pub mod cli;
 pub mod client;
-pub mod data_dir;
-#[cfg(windows)]
-pub mod data_location;
 pub mod lifecycle;
 pub mod platform;
 pub mod terminal;

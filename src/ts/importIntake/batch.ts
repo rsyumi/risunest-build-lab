@@ -153,7 +153,12 @@ async function importModuleBytes(
     item: ImportIntakeItem,
     context: SharedNativeFileOperationContext,
 ): Promise<string | null> {
-    const { importModuleData } = await import('../process/modules')
+    const { importModuleData, importNativeModuleJsonSource } = await import('../process/modules')
+    const source = nativeImportSource(item.source)
+    if (source) {
+        const result = await importNativeModuleJsonSource(source, item.name, context)
+        if (result !== undefined) return result
+    }
     const data = await readImportSourceBytes(item.source, context.signal)
     const location = await importModuleData({ name: jsonImportName(item.name), data, signal: context.signal })
     if (!location) return null
