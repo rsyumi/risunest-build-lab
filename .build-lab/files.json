@@ -4359,8 +4359,8 @@
     {
       "path": "server/manager/gui/src-tauri/src/lib.rs",
       "mode": "100644",
-      "bytes": 38378,
-      "sha256": "b9b63bef8fb61ed99f77191cb6cf442222fe9ac936856d099456430f4f453f5e"
+      "bytes": 38540,
+      "sha256": "afbbd240716d77472e7d10877347c44715b4952a1ab7a9711eabd4772c3d0ab0"
     },
     {
       "path": "server/manager/gui/src-tauri/src/main.rs",
@@ -4461,8 +4461,8 @@
     {
       "path": "server/manager/gui/tests/App.test.ts",
       "mode": "100644",
-      "bytes": 35864,
-      "sha256": "1ebde722747e7134bb0b4c3dd6a7470727dec9f49408a1a9133208adba47d296"
+      "bytes": 36266,
+      "sha256": "f6b7995ea0b381115f979e900d269134144b11508e5de5b4b5467cef499d702b"
     },
     {
       "path": "server/manager/gui/tests/preview/index.html",
@@ -4569,8 +4569,8 @@
     {
       "path": "server/manager/src/data_dir.rs",
       "mode": "100644",
-      "bytes": 11287,
-      "sha256": "40399d8da0bdfbf244a6845e7364987cb8046c5404413772c31229547e503689"
+      "bytes": 12475,
+      "sha256": "c0cdb5b55a2bbe1dcdae1bd9bc9d6b0fb70da619050bc6615e7fe44f24debca3"
     },
     {
       "path": "server/manager/src/data_location.rs",
@@ -4647,8 +4647,8 @@
     {
       "path": "server/manager/src/removal.rs",
       "mode": "100644",
-      "bytes": 112497,
-      "sha256": "c6b9dcd0e35dd59850453f59d666ac489c7f7e63c1fe29b5ec80b644d3793226"
+      "bytes": 117202,
+      "sha256": "fdf417a87e437c622ea4a42ef3f05f3dec038d9b02d0c3a3dd4036794dfb3678"
     },
     {
       "path": "server/manager/src/terminal.rs",
@@ -4659,8 +4659,8 @@
     {
       "path": "server/manager/src/tui.rs",
       "mode": "100644",
-      "bytes": 30444,
-      "sha256": "3afdf7652ea9539b62b9f9c2ea939fa13ef4133e666f49a1f75275e4275efa94"
+      "bytes": 30975,
+      "sha256": "9039cebcbba238dbd2552ce430afcdbfd766ba00a58e6ddf188761eeb8869419"
     },
     {
       "path": "server/manager/src/update/archive.rs",
@@ -4743,8 +4743,8 @@
     {
       "path": "server/manager/tests/removal.rs",
       "mode": "100644",
-      "bytes": 23784,
-      "sha256": "c86a21452584ef946d937773d666c871a5c31b7d6a4ace1bcbb4c968b73b350d"
+      "bytes": 25141,
+      "sha256": "c00109fa58507d89b8963cbbbe8994ab420af5c361d18c518200ed109d9a1f11"
     },
     {
       "path": "server/manager/tests/update_helper.rs",
@@ -4815,8 +4815,8 @@
     {
       "path": "server/sync/src/data_root.rs",
       "mode": "100644",
-      "bytes": 14970,
-      "sha256": "3f5d4874dc7d4df940d722dc5631325b03983ebf02573def1672c321c550a261"
+      "bytes": 15566,
+      "sha256": "8996abb47b12f0cd8cbe6018c9ba5079011143bbeb28469b5895dea3ecc87b4f"
     },
     {
       "path": "server/sync/src/http/admission_tests.rs",
