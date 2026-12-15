@@ -4359,8 +4359,8 @@
     {
       "path": "server/manager/gui/src-tauri/src/lib.rs",
       "mode": "100644",
-      "bytes": 38540,
-      "sha256": "afbbd240716d77472e7d10877347c44715b4952a1ab7a9711eabd4772c3d0ab0"
+      "bytes": 39160,
+      "sha256": "88ff3e5b5613271fb896a825b495c1f777e87a5c8098365c6c6d1c5a0f9eacf5"
     },
     {
       "path": "server/manager/gui/src-tauri/src/main.rs",
@@ -4431,8 +4431,8 @@
     {
       "path": "server/manager/gui/src/api.ts",
       "mode": "100644",
-      "bytes": 12997,
-      "sha256": "c9ba96fe7e1a94ce7d3b81370db6a2c359091e85243469b5dda258c634521dea"
+      "bytes": 13245,
+      "sha256": "55f608c5355b6b258e6a97bf0ba314a5a95b460d893f81118bef7cf6ee84fa21"
     },
     {
       "path": "server/manager/gui/src/env.d.ts",
@@ -4647,8 +4647,8 @@
     {
       "path": "server/manager/src/removal.rs",
       "mode": "100644",
-      "bytes": 117202,
-      "sha256": "fdf417a87e437c622ea4a42ef3f05f3dec038d9b02d0c3a3dd4036794dfb3678"
+      "bytes": 118683,
+      "sha256": "3797d46adde2f633e4e2f14c20d198dee01aeed19562c7ea0f8eb26065fc5dff"
     },
     {
       "path": "server/manager/src/terminal.rs",
