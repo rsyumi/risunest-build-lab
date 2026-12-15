@@ -25,6 +25,11 @@ export interface RisuNestDeviceSettings {
     snapshotKeepCount: number
     personaListView: PersonaListView
     androidKeepRunningInBackground: boolean
+    iosKeepAliveDuringTasks: boolean
+    iosKeepRunningInBackground: boolean
+    iosLiveActivity: boolean
+    iosPreventFocusZoom: boolean
+    iosAllowPinchZoom: boolean
 }
 
 /** The most snapshots this device keeps, matching the native rotation limit. */
@@ -32,8 +37,6 @@ export const MAX_SNAPSHOT_KEEP_COUNT = 8
 
 const storageKey = 'risuNestDeviceSettings'
 const exclusionsKey = 'risuNestStartupExclusions'
-const nativeOllamaGenerationKey = 'risuNestNativeOllamaGeneration'
-const nativeDisplayRenderKey = 'risuNestNativeDisplayRender'
 
 const defaults: RisuNestDeviceSettings = {
     schema: 'risunest.device-settings/v1',
@@ -48,9 +51,18 @@ const defaults: RisuNestDeviceSettings = {
     snapshotKeepCount: MAX_SNAPSHOT_KEEP_COUNT,
     personaListView: 'list',
     androidKeepRunningInBackground: false,
+    iosKeepAliveDuringTasks: true,
+    iosKeepRunningInBackground: false,
+    iosLiveActivity: true,
+    iosPreventFocusZoom: false,
+    iosAllowPinchZoom: true,
 }
 
-const addedFields = ['pluginOutputCurrentChatOnly', 'automaticSnapshotsEnabled', 'snapshotKeepCount', 'personaListView', 'androidKeepRunningInBackground'] as const
+const addedFields = [
+    'pluginOutputCurrentChatOnly', 'automaticSnapshotsEnabled', 'snapshotKeepCount', 'personaListView',
+    'androidKeepRunningInBackground', 'iosKeepAliveDuringTasks', 'iosKeepRunningInBackground', 'iosLiveActivity',
+    'iosPreventFocusZoom', 'iosAllowPinchZoom',
+] as const
 
 function snapshot(settings: RisuNestDeviceSettings): RisuNestDeviceSettings {
     return { ...settings }
@@ -69,7 +81,7 @@ function isValidSettings(value: unknown): value is RisuNestDeviceSettings {
     if (!value || typeof value !== 'object') return false
     const settings = value as Record<string, unknown>
     return (
-        Object.keys(settings).length === 12 &&
+        Object.keys(settings).length === Object.keys(defaults).length &&
         settings.schema === defaults.schema &&
         (settings.performanceProfile === 'normal' ||
             settings.performanceProfile === 'low-spec') &&
@@ -88,7 +100,12 @@ function isValidSettings(value: unknown): value is RisuNestDeviceSettings {
         (settings.snapshotKeepCount as number) >= 1 &&
         (settings.snapshotKeepCount as number) <= MAX_SNAPSHOT_KEEP_COUNT &&
         (settings.personaListView === 'list' || settings.personaListView === 'grid') &&
-        typeof settings.androidKeepRunningInBackground === 'boolean'
+        typeof settings.androidKeepRunningInBackground === 'boolean' &&
+        typeof settings.iosKeepAliveDuringTasks === 'boolean' &&
+        typeof settings.iosKeepRunningInBackground === 'boolean' &&
+        typeof settings.iosLiveActivity === 'boolean' &&
+        typeof settings.iosPreventFocusZoom === 'boolean' &&
+        typeof settings.iosAllowPinchZoom === 'boolean'
     )
 }
 
@@ -180,6 +197,25 @@ export function updateDeviceSettings(
     return snapshot(settings)
 }
 
+/** Only publish a restart setting after the next WebView can read it from disk. */
+export async function commitIOSZoomSetting(key: 'iosPreventFocusZoom' | 'iosAllowPinchZoom', checked: boolean): Promise<void> {
+    let current = initializeSettings()
+    const markers = storage
+    if (!markers?.commitItem) throw new Error('Zoom settings require durable device markers')
+    while (current[key] !== checked) {
+        const next = { ...current, [key]: checked }
+        await markers.commitItem(storageKey, JSON.stringify(next))
+        if (storage !== markers) return
+        if (settings === current) {
+            settings = next
+            for (const listener of listeners) listener(snapshot(next))
+            return
+        }
+        // Another setting queued a newer copy of the whole record during this write.
+        current = initializeSettings()
+    }
+}
+
 function reportStoreFailure(error: unknown): void {
     // The settings stay available in memory for this run.
     console.error('A device setting could not be stored', error)
@@ -212,54 +248,4 @@ export function updateStartupExclusions(exclusions: readonly RecoveryExclusion[]
     if (!isExclusionList(exclusions)) throw new Error('Invalid startup exclusions')
     storage?.setItem(exclusionsKey, JSON.stringify([...new Set(exclusions)]))
     void flushDeviceSettings().catch(reportStoreFailure)
-}
-
-/**
- * Whether ordinary Ollama Send runs in the app core. It stays on this installation
- * and defaults to off, so a missing or unreadable value reads false.
- */
-export function getNativeOllamaGeneration(): boolean {
-    initializeSettings()
-    try {
-        return storage?.getItem(nativeOllamaGenerationKey) === 'true'
-    } catch { return false }
-}
-
-/** Returns false when the value could not be stored, leaving the previous one in place. */
-export function updateNativeOllamaGeneration(enabled: boolean): boolean {
-    initializeSettings()
-    try {
-        storage?.setItem(nativeOllamaGenerationKey, enabled ? 'true' : 'false')
-        void flushDeviceSettings().catch(reportStoreFailure)
-        return true
-    } catch (error) {
-        reportStoreFailure(error)
-        return false
-    }
-}
-
-/**
- * Whether chat messages render in the app core (`true`) or in TS (`false`) on this installation,
- * whatever the routing rule says. A missing or unreadable value reads null, and the rule decides.
- */
-export function getNativeDisplayRender(): boolean | null {
-    initializeSettings()
-    try {
-        const value = storage?.getItem(nativeDisplayRenderKey)
-        return value === 'true' ? true : value === 'false' ? false : null
-    } catch { return null }
-}
-
-/** `null` leaves it to the routing rule. Returns false when the value could not be stored, leaving the previous one in place. */
-export function updateNativeDisplayRender(enabled: boolean | null): boolean {
-    initializeSettings()
-    try {
-        if (enabled === null) storage?.removeItem(nativeDisplayRenderKey)
-        else storage?.setItem(nativeDisplayRenderKey, enabled ? 'true' : 'false')
-        void flushDeviceSettings().catch(reportStoreFailure)
-        return true
-    } catch (error) {
-        reportStoreFailure(error)
-        return false
-    }
 }

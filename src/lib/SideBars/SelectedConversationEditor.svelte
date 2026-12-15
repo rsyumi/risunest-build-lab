@@ -19,9 +19,8 @@
     let {
         children,
         active = true,
-        allowWindowed = false,
         close,
-    }: { children: Snippet; active?: boolean; allowWindowed?: boolean; close?: () => void } = $props()
+    }: { children: Snippet; active?: boolean; close?: () => void } = $props()
     let sourceVersion = $state(0)
     let ready = $state(false)
     let failed = $state(false)
@@ -83,7 +82,8 @@
         }),
     )
 
-    // Most bound editors need complete ownership, including for mount-time defaults.
+    // Upstream editors bind directly to DBState, including mount-time defaults.
+    // Mount them only after complete ownership has been adopted by the coordinator.
     $effect(() => {
         sourceVersion
         selectionKey
@@ -128,10 +128,6 @@
                 target.conversationId !== conversationId
             ) {
                 settle(false)
-                return
-            }
-            if (allowWindowed && isMetadataOnlySelectedConversation(character.chats[character.chatPage])) {
-                settle(true)
                 return
             }
             const fail = (error: unknown) => {

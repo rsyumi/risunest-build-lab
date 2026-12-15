@@ -226,7 +226,6 @@ export const languageEnglish = {
         toomuchtoken: "Error: The minimum required token is greater than the Max Context Size.",
         unknownModel: "Error: Unknown model selected",
         httpError: "Error: error in request:",
-        unexpectedToolUse: 'The model requested a tool that was not provided.',
         noData: "The file is invalid, or it's data is corrupted.",
         onlyOneChat: "There must be least one chat",
         noUserIcon: "You must set your icon first.",
@@ -1981,6 +1980,10 @@ export const languageEnglish = {
     skipSavingAssetsOnWebSync: "Skip Saving Assets on Web Sync",
     applyAdditionalParamsToAll: "Apply Additional Parameters to All Models",
     risuNest: {
+        appMenu: {
+            refresh: 'Refresh',
+            exit: 'Exit',
+        },
         contentUpdate: {
             updateAction: 'Update from New Version',
             title: 'Update an Installed Character?',
@@ -2299,28 +2302,9 @@ export const languageEnglish = {
 
         backgroundDataFailed: 'Some changes to the data could not be completed.',
         scriptTimeout: 'A Lua script took too long and was stopped.',
-        luaRequestError: 'An error occurred while running the Lua editRequest listener.',
-        luaInputTriggerError: 'An error occurred while running the Lua onInput trigger.',
-        luaInputError: 'An error occurred while running the Lua editInput listener.',
-        luaOutputError: 'An error occurred while running the Lua editOutput listener.',
-        luaOutputTriggerError: 'An error occurred while running the Lua onOutput trigger.',
-        nativeGeneration: {
-            unsupported: "The reply could not be generated because this chat uses a setting or content that generating replies in the app does not support. Turn off 'Generate replies in the app' under Performance in RisuNest settings and try again.",
-            requestHeader: 'The message could not be sent because a request header has a name or value that cannot be sent.',
-        },
         displayRecovery: {
             notice: 'Opened this chat with Modify Display turned off.',
             turnBackOn: 'Turn back on',
-        },
-        receiveConflict: {
-            title: 'Unsaved chat changes',
-            unsaved: 'Changes to this chat have not been saved. Choose how to handle them before closing the app.',
-            archived: 'This character is archived. Changes to the open chat have not been saved. Choose how to handle them before closing the app.',
-            copyHelp: 'Save the unsaved chat as a new character and chat.',
-            saveCopy: 'Save as new character',
-            discard: 'Discard unsaved changes',
-            discardConfirm: 'Discard these unsaved chat changes and load the current data?',
-            failed: 'The action could not finish. Choose an action to try again.',
         },
         localSaveFailure: {
             failed: 'Changes could not be saved. Retry saving before closing the app.',
@@ -2359,8 +2343,8 @@ export const languageEnglish = {
             confirmApplicationHelp: 'The operation may still be running or may have applied only part of the data, so editing is paused. Checking again checks or resumes the same operation.',
             confirmApplication: 'Check the same operation again',
             confirmApplicationFailed: 'The result is still unconfirmed. Check your connection and available storage, then retry.',
-            refreshTitle: 'Editing is paused',
-            refreshHelp: 'Editing is paused. Reload the stored data to continue.',
+            refreshTitle: 'Saved changes need a screen refresh',
+            refreshHelp: 'Your changes are saved. Editing is paused until the saved data can be read back into the screen.',
             refresh: 'Refresh screen',
             refreshFailed: 'The saved data could not be displayed. You can retry refreshing or restart the app.',
         },
@@ -2501,10 +2485,6 @@ export const languageEnglish = {
             "hypaClearFailed": 'Could not delete the Hypa embedding cache.',
         },
         plugins: {
-            generationPromptResult: 'The prompt returned by a plugin could not be used.',
-            generationTextResult: 'The text returned by a plugin could not be used.',
-            generationTooLarge: 'The plugin data exceeds the size limit.',
-            generationFailure: 'The message could not be sent because of a plugin error.',
             unsupportedApiVersionInstall:
                 'Plugin API {version} is not supported. Install a version updated to API 3.0.',
             unsupportedApiVersionLoad:
@@ -2835,9 +2815,6 @@ export const languageEnglish = {
             pluginOutputCurrentChatOnly: 'Send only the current chat to plugins',
             pluginOutputCurrentChatOnlyHelp:
                 "When a response is generated, plugins receive only the current chat without this character's other chats, which reduces memory use. Plugins that read other chats may not work correctly.",
-            nativeOllamaGeneration: 'Generate replies in the app',
-            nativeOllamaGenerationHelp:
-                'Applies to supported settings for Ollama, direct Claude, and Custom API in OpenAI-compatible or Anthropic Messages format.',
         },
         ui: {
             title: 'UI',
@@ -3172,7 +3149,7 @@ export const languageEnglish = {
             title: 'Backup & restore',
             groupFiles: 'Backup files',
             filesHelp:
-                'A backup file compatible with RisuAI. Use it to move data to another device or keep a copy.',
+                'Import restores a backup file. Export saves only the database (.risudat). To include assets and chat attachments, choose Account & Files → RisuNest full backup (.risunest).',
             importFile: 'Import',
             exportFile: 'Export',
             groupRestore: 'Restore',
@@ -3441,6 +3418,10 @@ export const languageEnglish = {
 
             iosNotificationsHelp: 'Enable completion alerts in Display settings. Only a completion message is shown, without conversation text.',
             iosBackgroundHelp: 'RisuNest requests background time for response generation, backup, restore, sync, import and export. iOS may stop work after switching apps or locking the screen. Interrupted generation preserves its partial response when the app can run.',
+            iosPreventFocusZoom: 'Prevent input focus zoom',
+            iosPreventFocusZoomHelp: 'Keep the current zoom level when focusing a text field. Fully quit and reopen the app to apply zoom settings.',
+            iosAllowPinchZoom: 'Allow pinch to zoom',
+            iosAllowPinchZoomHelp: 'Spread two fingers apart to zoom in or pinch them together to zoom out.',
             title: 'Platform',
             notifications: 'Notifications',
             notificationsHelp: 'Shows generation progress as notifications.',
@@ -3462,6 +3443,16 @@ export const languageEnglish = {
             refreshBusy: 'Finish any ongoing tasks and try again.',
             refreshFailed: 'Could not refresh the screen. Please try again.',
             "iosBackgroundLabel": 'Background tasks',
+            iosKeepAlive: 'Keep app running during tasks',
+            iosKeepAliveHelp:
+                'Keeps the app running after you switch apps or lock the screen while a response, backup, restore, import or export is in progress. It may use more battery, and iOS can still suspend or stop the app.',
+            iosKeepRunningHelp:
+                'Keeps running in the background after you leave the app. It may use more battery, and iOS can still suspend or stop the app.',
+            liveActivity: 'Live Activities',
+            liveActivityHelp: 'Shows the status on the Lock Screen while the app runs in the background.',
+            openLiveActivitySettings: 'Open Live Activities settings',
+            completionAlertsOff: 'Completion alerts off',
+            openDisplaySettings: 'Open Display settings',
         },
         boot: {
             title: 'RisuNest could not start',

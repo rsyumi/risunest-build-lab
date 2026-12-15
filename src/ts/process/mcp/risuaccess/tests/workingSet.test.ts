@@ -1,5 +1,4 @@
 import type { character } from 'src/ts/storage/database.svelte'
-import { createCatalogCharacterStub } from 'src/ts/storage/workingSetCatalog'
 import { DBState } from 'src/ts/stores.svelte'
 import { beforeEach, expect, test, vi } from 'vitest'
 import type { RPCToolCallTextContent } from '../../mcplib'
@@ -34,7 +33,7 @@ vi.mock(import('src/ts/storage/persistentDataRuntime.svelte'), () => ({
   capturePersistentMutationToken: runtimeMocks.unexpectedNativeRuntimeAccess,
   getPersistentDataRuntime: runtimeMocks.unexpectedNativeRuntimeAccess,
   materializeMaximumCompatibilityWorkingSet: vi.fn(),
-  mutateCharacterDetailFields: runtimeMocks.mutateCharacter,
+  mutatePersistentCharacterDetail: runtimeMocks.mutateCharacter,
   readPersistentCharacterDetail: runtimeMocks.readCharacter,
   readPersistentConversationAt: runtimeMocks.readConversationAt,
   readPersistentSelectedConversation: runtimeMocks.readSelectedConversation,
@@ -244,18 +243,13 @@ test('preserves newest-first offset paging without requesting a complete convers
   expect(runtimeMocks.readConversationAt).not.toHaveBeenCalled()
 })
 
-test.each([false, true])('renames an inactive character by stable ID, with a newer catalog edit: %s', async (edited) => {
-  const stub = createCatalogCharacterStub({
-    id: 'char-1', name: 'Catalog name', type: 'character', configuredIndex: 0,
-    recentAt: 0, trashed: false, conversationCount: 1,
-  })
-  DBState.db.characters[0] = stub
+test('persists an inactive character write through a stable ID without mutating the catalog stub', async () => {
+  const stub = DBState.db.characters[0]
   let committed: character | undefined
   runtimeMocks.mutateCharacter.mockImplementation(
     async (_id: string, _reason: string, mutate: (state: { character: character }) => void) => {
       committed = makeCharacter()
       await mutate({ character: committed })
-      if (edited) stub.name = 'Newer name'
       return true
     },
   )
@@ -270,9 +264,7 @@ test.each([false, true])('renames an inactive character by stable ID, with a new
   )
   expect(committed?.name).toBe('Updated')
   expect(DBState.db.characters[0]).toBe(stub)
-  expect(stub.name).toBe(edited ? 'Newer name' : 'Updated')
-  expect(stub.chats).toEqual([])
-  expect(stub.desc).toBeUndefined()
+  expect(DBState.db.characters[0].name).toBe('Catalog name')
 })
 
 test('does not report success when a persistent character commit fails', async () => {

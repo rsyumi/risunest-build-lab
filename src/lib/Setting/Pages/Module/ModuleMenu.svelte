@@ -8,8 +8,9 @@
     import ListPager from "src/lib/UI/GUI/ListPager.svelte"
     import { language } from "src/lang";
     import TextInput from "src/lib/UI/GUI/TextInput.svelte";
+    import type { loreBook } from "src/ts/storage/database.svelte";
     import LoreBookList from "src/lib/SideBars/LoreBook/LoreBookList.svelte";
-    import { exportLorebookEntries, importModuleLorebook } from "src/ts/process/lorebook.svelte";
+    import { type CCLorebook, convertExternalLorebook } from "src/ts/process/lorebook.svelte";
     import type { RisuModule } from "src/ts/process/modules";
     import { DownloadIcon, FolderPlusIcon, HardDriveUploadIcon, PlusIcon, TrashIcon } from "@lucide/svelte";
     import RegexList from "src/lib/SideBars/Scripts/RegexList.svelte";
@@ -18,7 +19,8 @@
     import Help from "src/lib/Others/Help.svelte";
     import TextAreaInput from "src/lib/UI/GUI/TextAreaInput.svelte";
     import ToggleDefinitionEditor from "src/lib/UI/ToggleDefinitionEditor.svelte";
-    import { getFileSrc, saveAsset } from "src/ts/globalApi.svelte";
+    import { getFileSrc, saveAsset, downloadFile } from "src/ts/globalApi.svelte";
+    import { alertNormal, alertError } from "src/ts/alert";
     import { exportRegex, importRegex } from "src/ts/process/scripts";
     import { selectMultipleFile } from "src/ts/util";
     
@@ -84,6 +86,52 @@
             })
 
             currentModule.lorebook = currentModule.lorebook
+        }
+    }
+
+    async function exportLoreBook(){
+        try {
+            const lore = currentModule.lorebook        
+            const stringl = Buffer.from(JSON.stringify({
+                type: 'risu',
+                ver: 1,
+                data: lore
+            }), 'utf-8')
+
+            await downloadFile(`lorebook_export.json`, stringl)
+
+            alertNormal(language.successExport)
+        } catch (error) {
+            alertError(`${error}`)
+        }
+    }
+
+    async function importLoreBook(){
+        const moduleId = currentModule.id
+        const lorebook = (await selectMultipleFile(['json', 'lorebook']))
+        if(!lorebook){
+            return
+        }
+        try {
+            const module = DBState.db.modules.find(module => module.id === moduleId)
+            if (!module) return
+            module.lorebook ??= []
+            const lore = module.lorebook
+            for(const f of lorebook){
+                const importedlore = JSON.parse(Buffer.from(f.data).toString('utf-8'))
+                if(importedlore.type === 'risu' && importedlore.data){
+                    const datas:loreBook[] = importedlore.data
+                    for(const data of datas){
+                        lore.push(data)
+                    }
+                }
+                else if(importedlore.entries){
+                    const entries:{[key:string]:CCLorebook} = importedlore.entries
+                    lore.push(...convertExternalLorebook(entries))
+                }
+            }
+        } catch (error) {
+            alertError(`${error}`)
         }
     }
 
@@ -180,7 +228,7 @@
         <button onclick={() => {addLorebook()}} class="hover:text-textcolor cursor-pointer ml-1">
             <PlusIcon />
         </button>
-        <button onclick={() => {exportLorebookEntries(currentModule.lorebook)}} class="hover:text-textcolor cursor-pointer ml-2">
+        <button onclick={() => {exportLoreBook()}} class="hover:text-textcolor cursor-pointer ml-2">
             <DownloadIcon />
         </button>
         <button onclick={() => {
@@ -188,7 +236,7 @@
         }} class="hover:text-textcolor ml-2  cursor-pointer">
             <FolderPlusIcon />
         </button>
-        <button onclick={() => {importModuleLorebook(currentModule.id)}} class="hover:text-textcolor cursor-pointer ml-2">
+        <button onclick={() => {importLoreBook()}} class="hover:text-textcolor cursor-pointer ml-2">
             <HardDriveUploadIcon />
         </button>
     </div>
@@ -210,7 +258,7 @@
             const module = DBState.db.modules.find(module => module.id === moduleId)
             if (module && scripts.length) {
                 module.regex ??= []
-                for (const script of scripts) module.regex.push(script)
+                module.regex.push(...scripts)
             }
         }}><HardDriveUploadIcon /></button>
     </div>

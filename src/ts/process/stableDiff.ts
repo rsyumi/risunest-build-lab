@@ -8,7 +8,6 @@ import type { OpenAIChat } from "./index.svelte"
 import { processZip } from "./processzip"
 import { keiServerURL } from "../kei/kei"
 import random from "lodash/random"
-import { nativeImageRoute, nativeGenerateImage } from "./nativeImage"
 
 export async function stableDiff(currentChar:character,prompt:string){
     let db = getDatabase()
@@ -34,7 +33,6 @@ export async function stableDiff(currentChar:character,prompt:string){
     ]
 
     const rq = await requestChatData({
-        nativeAux: true,
         formated: promptbody,
         currentChar: currentChar,
         temperature: 0.2,
@@ -63,19 +61,8 @@ export async function stableDiff(currentChar:character,prompt:string){
     return await generateAIImage(genPrompt, currentChar, neg, '')
 }
 
-export async function generateAIImage(genPrompt:string, currentChar:Pick<character, 'chaId' | 'image'>, neg:string, returnSdData:string, options?:ImageGenerationOptions, signal?: AbortSignal):Promise<string|false>{
+export async function generateAIImage(genPrompt:string, currentChar:character, neg:string, returnSdData:string, options?:ImageGenerationOptions):Promise<string|false>{
     const db = getDatabase()
-    // Restore the account before either route sends. A later login must survive a slow generation.
-    let fallbackToken: string | null = null
-    if(db.sdProvider === 'kei' && !db.account?.token){
-        fallbackToken = localStorage.getItem("fallbackRisuToken")
-        db.account = JSON.parse(fallbackToken)
-    }
-    if(nativeImageRoute()){
-        const result = await nativeGenerateImage(db, genPrompt, currentChar, neg, returnSdData, options?.orientation, fallbackToken, signal)
-        signal?.throwIfAborted()
-        if(result !== undefined) return result
-    }
     console.log(db.sdProvider)
     if(db.sdProvider === 'webui'){
 
@@ -598,7 +585,12 @@ export async function generateAIImage(genPrompt:string, currentChar:Pick<charact
         }
     }
     if(db.sdProvider === 'kei'){
-        const auth = db.account?.token
+        const db = getDatabase()
+        let auth = db?.account?.token
+        if(!auth){
+            db.account = JSON.parse(localStorage.getItem("fallbackRisuToken"))
+            auth = db?.account?.token
+        }
         const da = await globalFetch(keiServerURL() + '/imaggen', {
             body: {
                 "prompt": genPrompt,
