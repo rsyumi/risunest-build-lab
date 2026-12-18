@@ -190,6 +190,7 @@ async fn connect_with(
     }
     super::connection::validate_sync_location(&connected.stored.config)?;
     session.cancel.check()?;
+    let requests = connected.dependencies.requests.clone();
     session.dependencies = Some(connected.dependencies);
     session.engine = Some(ExternalLwwEngine {
         provider: session.progress.wrap(connected.provider),
@@ -197,6 +198,7 @@ async fn connect_with(
         library: connected.stored.descriptor.repository_id.clone(),
         root_key: connected.root_key,
         admission: None,
+        clock_renewal: super::lww_engine::ClockRenewal::from_requests(requests),
         #[cfg(test)]
         test_lease_clock: None,
         connection_id: stored.id.clone(),
@@ -247,10 +249,11 @@ async fn retry_clock_failure(session: &mut Session, error: ProviderError) -> Res
     if error.kind != ErrorKind::ClockSkew {
         return Err(error);
     }
-    if session.clock_refresh_attempted {
+    let engine = session.engine.as_ref().ok_or_else(lww_segment::corrupt)?;
+    if session.clock_refresh_attempted || engine.clock_renewal.failed() {
         return Err(super::clock::after_refresh(error));
     }
-    if session.engine.as_ref().ok_or_else(lww_segment::corrupt)?.admitted_upper().is_ok() {
+    if engine.admitted_upper().is_ok() {
         return Err(error);
     }
     refresh_clock(session).await
@@ -306,14 +309,11 @@ fn check_store(
     {
         return Err(ProviderError::new(ErrorKind::PreconditionFailed));
     }
-    if selected
-        && store
-            .lww_binding_state()
-            .map_err(runtime::local_error)?
-            .target
-            != SyncTarget::External(request.connection_id.clone())
-    {
-        return Err(ProviderError::new(ErrorKind::Cancelled));
+    if selected {
+        let selection = store.external_selection().map_err(runtime::local_error)?;
+        if selection.paused || selection.target != SyncTarget::External(request.connection_id.clone()) {
+            return Err(ProviderError::new(ErrorKind::Cancelled));
+        }
     }
     Ok(())
 }
@@ -471,10 +471,10 @@ pub(crate) async fn external_lww_publish(
         let context = context(&request.connection_id)?;
         let mut session = context.session.lock().await;
         let _progress = session.progress.begin(progress.map(|channel| channel.channel_on(webview)));
-        open(&app, &request.connection_id, &mut session).await?;
-        require_format(session.engine.as_ref().ok_or_else(lww_segment::corrupt)?)?;
         let mut store = state.open_admitted_native_job_store(&_operation).map_err(runtime::local_error)?;
         check_store(&store, &request, true)?;
+        open(&app, &request.connection_id, &mut session).await?;
+        require_format(session.engine.as_ref().ok_or_else(lww_segment::corrupt)?)?;
         if let Some(target) = &request.exit_target {
             let identity = store.external_identity().map_err(runtime::local_error)?;
             if identity.library_epoch != target.library_epoch
@@ -527,9 +527,9 @@ pub(crate) async fn external_lww_receive(
         let context = context(&request.connection_id)?;
         let mut session = context.session.lock().await;
         let _progress = session.progress.begin(progress.map(|channel| channel.channel_on(webview)));
+        let mut store = check(&app, &request, true)?;
         open(&app, &request.connection_id, &mut session).await?;
         require_format(session.engine.as_ref().ok_or_else(lww_segment::corrupt)?)?;
-        let mut store = check(&app, &request, true)?;
         let (page, _) = receive_page(
             &mut store,
             &mut session,
@@ -633,7 +633,10 @@ async fn publish_round(
         let engine = session.engine.as_mut().ok_or_else(lww_segment::corrupt)?;
         match engine.publish_accumulating(store, authority, generating, turn_limit, &session.cancel, &mut result).await {
             Ok(()) => break,
-            Err(error) => retry_clock_failure(session, error).await?,
+            Err(error) => {
+                super::lww_engine::check_sync_active(store)?;
+                retry_clock_failure(session, error).await?;
+            }
         }
     }
     if result.segments.0 > 0 {
@@ -673,13 +676,17 @@ async fn receive_page(
                 record_sync_round(engine);
             }
             if let Some(page) = &page {
+                super::lww_engine::check_sync_active(store)?;
                 ExternalLwwEngine::prepare_archive_bodies(store, page, cancel).await?;
             }
             Ok((page, recorded))
         }.await;
         match result {
             Ok(value) => return Ok(value),
-            Err(error) => retry_clock_failure(session, error).await?,
+            Err(error) => {
+                super::lww_engine::check_sync_active(store)?;
+                retry_clock_failure(session, error).await?;
+            }
         }
     }
 }
@@ -720,12 +727,13 @@ pub(crate) async fn external_lww_maintenance(app:AppHandle,request:Request)->Res
 /// a changed connection or any failure connects again.
 async fn maintain(app:&AppHandle,request:&Request,context:&Context,session:&mut Session,cancel:&Cancellation)->Result<Option<serde_json::Value>> {
     session.use_cancellation(cancel);
+    check(app,request,true)?;
     open(app,&request.connection_id,session).await?;
     require_format(session.engine.as_ref().ok_or_else(lww_segment::corrupt)?)?;
     loop {
         match maintain_round(app,request,context,session,cancel).await {
             Ok(result)=>return Ok(result),
-            Err(error)=>retry_clock_failure(session,error).await?,
+            Err(error)=>{check(app,request,true)?;retry_clock_failure(session,error).await?;},
         }
     }
 }
@@ -744,11 +752,11 @@ async fn maintain_round(app:&AppHandle,request:&Request,context:&Context,session
             super::leases::Admission::Yield{..}=>return Ok(None),
             super::leases::Admission::UnsupportedProtection=>return Err(ProviderError::new(ErrorKind::Unsupported)),
         };
-        let directory=root.join("external-storage").join("maintenance").join(&job);
         let result=owner.run(&protection,cancel,async {
+            let directory=super::lww_compaction::maintenance_directory(&root)?;
             if let Some(reason)=owner.recheck(&protection,cancel).await? {return Err(super::leases::yield_error(reason));}
             check(app,request,true)?;
-            let completed=engine.compact_published(&mut store,&directory,&job,&writer,&engine.capabilities,cancel,Some((&owner,&protection))).await?;
+            let completed=engine.compact_published(&mut store,directory.path(),&job,&writer,&engine.capabilities,cancel,Some((&owner,&protection))).await?;
             check(app,request,true)?;
             Ok(completed)
         }).await?;
@@ -812,6 +820,15 @@ async fn fence(app: &AppHandle, id: &str, session: &mut Session, new_device: boo
         .ok_or_else(lww_segment::corrupt)?
         .fence_binding_change(&mut store, new_device, &session.cancel)
         .await
+}
+/// Stops the connection's running sync requests without fencing its binding. The pages the last listing stored
+/// stay queued, and new work waits for `external_lww_resume`.
+#[tauri::command]
+pub(crate) async fn external_lww_cancel(connection_id: String) -> Result<()> {
+    logged("external_lww_cancel", async move {
+        context(&connection_id)?.cancel.lock().map_err(runtime::local_error)?.cancel();
+        Ok(())
+    }.await)
 }
 #[tauri::command]
 pub(crate) async fn external_lww_resume(connection_id: String) -> Result<()> {
@@ -1032,13 +1049,21 @@ mod tests {
             let opens = std::cell::Cell::new(0);
             let mut session = Session::new();
             connect_with(root.path(), &stored, &mut session, open_fixture(&stored, &opens)).await.unwrap();
+            // An aged admission renews from a sample the connection's own traffic recorded.
+            let mut aged = super::super::lww_engine::Admission::synthetic(runtime::now_ms());
+            aged.age_for_test(std::time::Duration::from_secs(16 * 60));
+            session.engine.as_mut().unwrap().admission = Some(aged);
+            let account = session.engine.as_ref().unwrap().repository.account.clone();
+            session.dependencies.as_ref().unwrap().requests
+                .record_sample_for_test(&account, super::super::http::HttpClockSample::current_for_test());
+            session.engine.as_ref().unwrap().renewable_upper(&session.cancel.clone()).await.unwrap();
             session.engine.as_mut().unwrap().admission = Some(super::super::lww_engine::Admission::synthetic(runtime::now_ms()));
             let cancel = session.cancel.clone();
             session.use_cancellation(&cancel);
             assert!(session.engine.as_ref().unwrap().admitted_upper().is_ok());
             cancel.cancel();
             session.use_cancellation(&Cancellation::default());
-            assert!(session.engine.as_ref().unwrap().admitted_upper().is_err());
+            assert!(session.engine.as_ref().unwrap().admitted_upper().is_err(), "a new cancellation drops a renewed admission too");
             connect_with(root.path(), &stored, &mut session, open_fixture(&stored, &opens)).await.unwrap();
             let now = runtime::now_ms();
             let mut skewed = super::super::lww_engine::Admission::synthetic(now);

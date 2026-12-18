@@ -1980,6 +1980,10 @@ export const languageEnglish = {
     skipSavingAssetsOnWebSync: "Skip Saving Assets on Web Sync",
     applyAdditionalParamsToAll: "Apply Additional Parameters to All Models",
     risuNest: {
+        appMenu: {
+            refresh: 'Refresh',
+            exit: 'Exit',
+        },
         contentUpdate: {
             updateAction: 'Update from New Version',
             title: 'Update an Installed Character?',
@@ -2283,17 +2287,29 @@ export const languageEnglish = {
         },
         pluginStartup: {
             delayLabel: 'Load plugins after sync',
+            idleLabel: 'Pause plugin reloads while idle',
+            idleHelp: 'If sync requires a plugin reload after 10 minutes of inactivity, a screen saver appears and pauses the plugins. This prevents plugins from repeatedly triggering sync when two or more devices are on.',
+            idleTitle: 'Plugin data has changed.',
+            idleBody: 'Sync has updated your plugin data. Click the screen to reload plugins. You can turn this feature off in Sync settings.',
+            reloading: 'Reloading plugins…',
+            unloadFailed: 'Could not pause plugins.',
+            reloadTimedOut: 'Reloading plugins is taking too long. Plugins may not work correctly.',
+            reloadFailed: 'Could not reload plugins.',
             delayHelp: 'Plugins load after synchronization completes when the app starts. If the Sync server is unavailable, plugins load using data on this device. Turning this off may cause plugin data to be overwritten with older values.',
             waiting: 'Plugins will load after synchronization.',
             loadNow: 'Load plugins',
             syncUnfinished: 'Plugins have not loaded because synchronization did not finish.',
             requestRefused: 'Try again after plugins load.',
+            reloadOnInput: 'Click the screen to reload plugins.',
         },
         syncStatus: {
             menuLabel: 'Sync',
             saving: 'Saving',
             saved: 'Saved',
             saveFailed: 'Save failed',
+            pause: 'Pause',
+            resume: 'Resume',
+            pausing: 'Pausing',
         },
 
         backgroundDataFailed: 'Some changes to the data could not be completed.',
@@ -3096,6 +3112,8 @@ export const languageEnglish = {
             codeAliasObjectAbsent: 'Files that are gone',
             codeAliasObjectMismatch: 'Files whose contents changed',
             codeRecordInvalid: 'Records in the wrong shape',
+            codeOwnerManifestTooLarge: 'Asset lists over 64 MiB',
+            codeOwnerManifestTooLargeHelp: 'These character or module asset lists exceed the 64 MiB limit for a RisuNest backup.',
             codeRecordOrphan: 'Records with no owner',
             codeObjectUnreferenced: 'Files nothing uses',
             codeUnclassified: 'Problems that could not be sorted',
@@ -3140,10 +3158,11 @@ export const languageEnglish = {
                 'The synchronization outcome could not be confirmed. Resolve the pending operation before restoring.',
             syncUnavailable:
                 'Sync is not connected, so the backup cannot be restored. Connect sync and try again.',
+            syncPaused: 'Restoring is unavailable while sync is paused. Resume sync and try again.',
             title: 'Backup & restore',
             groupFiles: 'Backup files',
             filesHelp:
-                'A backup file compatible with RisuAI. Use it to move data to another device or keep a copy.',
+                'Import restores a backup file. Export saves only the database (.risudat). To include assets and chat attachments, choose Account & Files → RisuNest full backup (.risunest).',
             importFile: 'Import',
             exportFile: 'Export',
             groupRestore: 'Restore',
@@ -3412,6 +3431,10 @@ export const languageEnglish = {
 
             iosNotificationsHelp: 'Enable completion alerts in Display settings. Only a completion message is shown, without conversation text.',
             iosBackgroundHelp: 'RisuNest requests background time for response generation, backup, restore, sync, import and export. iOS may stop work after switching apps or locking the screen. Interrupted generation preserves its partial response when the app can run.',
+            iosPreventFocusZoom: 'Prevent input focus zoom',
+            iosPreventFocusZoomHelp: 'Keep the current zoom level when focusing a text field. Fully quit and reopen the app to apply zoom settings.',
+            iosAllowPinchZoom: 'Allow pinch to zoom',
+            iosAllowPinchZoomHelp: 'Spread two fingers apart to zoom in or pinch them together to zoom out.',
             title: 'Platform',
             notifications: 'Notifications',
             notificationsHelp: 'Shows generation progress as notifications.',
@@ -3424,12 +3447,25 @@ export const languageEnglish = {
                 "Uses a notification to help generation continue in the background. Android can still suspend or stop the app.",
             keepAliveWithoutNotification:
                 'While notifications are off, this works without showing a notification.',
+            keepRunning: 'Always keep app running',
+            keepRunningHelp:
+                'Keeps running in the background after you leave the app, showing a notification while it runs. It may use more battery. Android can still suspend or stop the app.',
             operatingSystem: 'Operating system',
             webView: 'WebView',
             refreshScreen: 'Refresh screen',
             refreshBusy: 'Finish any ongoing tasks and try again.',
             refreshFailed: 'Could not refresh the screen. Please try again.',
             "iosBackgroundLabel": 'Background tasks',
+            iosKeepAlive: 'Keep app running during tasks',
+            iosKeepAliveHelp:
+                'Keeps the app running after you switch apps or lock the screen while a response, backup, restore, import or export is in progress. It may use more battery, and iOS can still suspend or stop the app.',
+            iosKeepRunningHelp:
+                'Keeps running in the background after you leave the app. It may use more battery, and iOS can still suspend or stop the app.',
+            liveActivity: 'Live Activities',
+            liveActivityHelp: 'Shows the status on the Lock Screen while the app runs in the background.',
+            openLiveActivitySettings: 'Open Live Activities settings',
+            completionAlertsOff: 'Completion alerts off',
+            openDisplaySettings: 'Open Display settings',
         },
         boot: {
             title: 'RisuNest could not start',

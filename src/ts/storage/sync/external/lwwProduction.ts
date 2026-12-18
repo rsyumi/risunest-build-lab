@@ -9,19 +9,20 @@ import { generatingConversations } from '../../generatingConversationRegistry'
 import { flushPendingDataLocally, getPersistentDataRuntime } from '../../persistentDataRuntime.svelte'
 import { subscribeLocalPersistentRevision } from '../../persistentRevisionEvents'
 import type { LwwStageReceive } from '../../persistentDataStore'
-import type { SyncExitDrainAdapter } from '../../syncExitCoordinator'
-import type { BindingContext, SyncBindingState, SyncBindingTransport, InspectedSyncTarget, StagedSyncTarget, NewDeviceBindingPreparation } from '../bindingFlow'
+import { settleOrCancel, type SyncExitDrainAdapter } from '../../syncExitCoordinator'
+import { SyncPausedError, type BindingContext, type SyncBindingState, type SyncBindingTransport, type InspectedSyncTarget, type StagedSyncTarget, type NewDeviceBindingPreparation } from '../bindingFlow'
 import { createNativeSyncBindingBridge, replaceNativeSyncBinding, replaceNativeSyncBindingAsNewDevice } from '../bindingNative'
 import { registerSyncBindingTransport, resumeCurrentSyncBinding } from '../bindingRegistry'
 import { SERVER_SYNC_DEVICE_CHANGED_EVENT } from '../serverSyncNativeSignals'
 import { downloadRemoteAssets } from '../serverAssetResidency'
 import { isLibraryFileOperationReserved, registerLibraryFileOperationGate, subscribeLibraryFileOperationReleased } from '../../libraryFileOperation'
-import { createLwwScheduler, failureKind, formatKinds, type LwwCall, type LwwOperation, type LwwTurn } from './lwwScheduler'
+import { isPageHidden, subscribePageVisibility } from '../../../pageVisibility'
+import { blocksLwwOperation, createLwwScheduler, failureKind, formatKinds, type LwwCall, type LwwOperation, type LwwTurn } from './lwwScheduler'
 import type { ExternalStorageState } from './types'
 import { EXTERNAL_ASSET_KEY_CODE, EXTERNAL_ASSET_REAUTH_CODE, externalRemedyConnection } from './connection'
 import { beginExternalProgress, clearExternalProgress, clearExternalSyncProgress, externalProgressFailure, type ExternalProgressRun } from './progress'
 
-interface Adapter { transport: SyncBindingTransport; scheduler: ReturnType<typeof createLwwScheduler>; recover(renewed: ReadonlySet<string>): boolean; stopHydration(): Promise<void>; resumeHydration(pendingOnly?: boolean, continuation?: boolean): void; hide(publish: boolean): Promise<void>; dispose(): void; state?: SyncBindingState; generation: number; foreground?: Promise<void>; recoveries?: ReadonlyMap<string, string> }
+interface Adapter { transport: SyncBindingTransport; scheduler: ReturnType<typeof createLwwScheduler>; recover(renewed: ReadonlySet<string>): boolean; stopHydration(): Promise<void>; resumeHydration(pendingOnly?: boolean, continuation?: boolean): void; hide(publish: boolean): Promise<void>; dispose(): void; state?: SyncBindingState; generation: number; foreground?: Promise<void>; recoveries?: ReadonlyMap<string, string>; pausing?: boolean }
 const adapters = new Map<string, Adapter>()
 const failures = new Map<string, unknown>()
 const failureListeners = new Set<(failures: ReadonlyMap<string, unknown>) => void>()
@@ -55,7 +56,7 @@ const header = (connectionId: string, context: BindingContext, requestId: string
 const native = createNativeSyncBindingBridge()
 const networkAvailable = () => navigator.onLine && !isLibraryFileOperationReserved()
 /** Whether routine sync may run: on screen and online, and not away after sync's background time ran out. */
-const foregroundAvailable = () => document.visibilityState !== 'hidden' && networkAvailable() && !outOfTime
+const foregroundAvailable = () => !isPageHidden() && networkAvailable() && !outOfTime
 // A start that left sync off registers the transports, so settings can still change the sync target,
 // but leaves the bound target stopped until the user starts it.
 let resumeBoundTarget = true
@@ -65,7 +66,7 @@ let refreshGeneration = 0
 let outOfTime = false
 // Departures the page noticed, so a return pass that began before one runs again after the return that follows it.
 let departures = 0
-const ranOutOfTime = () => { if (isTauriAndroid || document.visibilityState === 'hidden') { outOfTime = true; departures++ } }
+const ranOutOfTime = () => { if (isTauriAndroid || isPageHidden()) { outOfTime = true; departures++ } }
 
 /**
  * Holds sync work outside the scheduler, such as waiting to start or resume it. If the app leaves the screen during
@@ -106,8 +107,10 @@ function createAdapter(connectionId: string): Adapter {
     const operationFailures = new Map<LwwOperation | 'assets', unknown>()
     const reportOperations = () => {
         const values = [...operationFailures.values()]
-        // A format level stop stays reported with its switch while another operation fails.
-        reportFailure(connectionId, values.find(value => formatKinds.includes(failureKind(value))) ?? values.at(-1))
+        // Keep the format switch and account remedies available. A transient error must not hide a stop.
+        const format = values.find(value => formatKinds.includes(failureKind(value)))
+        const remedy = values.find(value => externalRemedyConnection(value, connectionId))
+        reportFailure(connectionId, format ?? remedy ?? values.find(blocksLwwOperation) ?? values.at(-1))
     }
     const reportOperation = (operation: LwwOperation | 'assets', error?: unknown) => {
         if (error === undefined) operationFailures.delete(operation)
@@ -198,6 +201,8 @@ function createAdapter(connectionId: string): Adapter {
         try {
             for (;;) {
                 binding.signal.throwIfAborted()
+                // A pause lets the page in hand finish applying and asks for no other.
+                if (adapter.pausing) throw new SyncPausedError()
                 const request = await progress.invoke<LwwStageReceive | null>('external_lww_receive', { request: { ...header(connectionId, binding), ...(completeAvailable ? { completeAvailable } : {}) } }, binding.state.targetAuthority)
                 binding.signal.throwIfAborted()
                 if (!request) { progress.finish('complete', received > 0); ran(false, 'complete'); notifySyncReceiveCompleted(); return { count: received, more: false } }
@@ -307,6 +312,8 @@ function createAdapter(connectionId: string): Adapter {
             scheduler.stop()
             await Promise.all([scheduler.settled(), stopHydration()])
             binding.signal.throwIfAborted()
+            // A paused binding stays registered and stopped.
+            if (binding.state.paused) { active = undefined; adapter.state = undefined; return }
             await invoke('pds_lww_finish_initial_publication', { request: { bindingAuthority: binding.state.targetAuthority, requestId: crypto.randomUUID() } })
             if (generation !== adapter.generation) throw new DOMException('Binding changed', 'AbortError')
             binding.signal.throwIfAborted()
@@ -322,6 +329,24 @@ function createAdapter(connectionId: string): Adapter {
             scheduler.recovered()
             if (foregroundAvailable()) { scheduler.start(); resumeHydration() }
         }),
+        async pauseBinding() {
+            adapter.pausing = true
+            adapter.generation++
+            scheduler.stop()
+            const hydration = stopHydration()
+            try {
+                // Running requests finish with what they hold; ones still running later are cancelled, and native code
+                // keeps the pages it stored for the receive after the resume.
+                await settleOrCancel(Promise.allSettled([scheduler.settled(), hydration, receiving, adapter.foreground]), () => invoke('external_lww_cancel', { connectionId }))
+            } finally {
+                active = undefined
+                adapter.state = undefined
+                adapter.pausing = false
+                operationFailures.clear()
+                reportFailure(connectionId)
+                reportCatchingUp(connectionId, false)
+            }
+        },
         async fenceOldJobs(binding) {
             adapter.generation++
             scheduler.stop()
@@ -346,6 +371,7 @@ function createAdapter(connectionId: string): Adapter {
         async replaceAsNewDevice(staged, preparation, binding) { bindingProgress?.stage('applying', binding.state.targetAuthority); return replaceNativeSyncBindingAsNewDevice(staged, preparation, binding) },
         async resumeNewDeviceBinding(_preparation, _result, binding) { await transport.resumeBinding(binding) },
         async receiveAvailableChanges(binding) {
+            if (adapter.pausing || binding.state.paused) throw new SyncPausedError()
             if (!active || active.signal.aborted || active.state.targetAuthority !== binding.state.targetAuthority || active.state.selectionEpoch !== binding.state.selectionEpoch) throw new Error('Sync is stopped')
             const current = active
             // This receive runs beside the scheduler, which may not have started, so it holds its own time and stops
@@ -403,10 +429,11 @@ export async function refreshExternalLwwAdapters(state: ExternalStorageState): P
     if (generation !== refreshGeneration) return
     for (const [id, adapter] of adapters) if (binding.target.kind !== 'external' || binding.target.connectionId !== id) {
         adapter.generation++; adapter.scheduler.stop(); void adapter.stopHydration(); adapter.state = undefined
-    } else if (adapter.state?.targetAuthority === binding.targetAuthority && recovered.has(adapter)) {
+    } else if (adapter.state?.targetAuthority === binding.targetAuthority && recovered.has(adapter) && !binding.paused) {
         adapter.resumeHydration(true)
     }
-    if (binding.target.kind === 'external' && resumeBoundTarget) {
+    // A paused target stays stopped until the pause is cleared.
+    if (binding.target.kind === 'external' && resumeBoundTarget && !binding.paused) {
         const target = binding.target
         const adapter = adapters.get(target.connectionId)
         // A start resumes the bound target from here; the hold also covers the checks before the transport resumes.
@@ -420,18 +447,18 @@ export async function installExternalLwwAdapters(state: ExternalStorageState, re
     const dirty = (generation = false) => { for (const adapter of adapters.values()) if (adapter.state) adapter.scheduler.dirty(generation) }
     // Everything is heard before the start below, so an event the start overlaps is not lost.
     const disposeDevice = await listen(SERVER_SYNC_DEVICE_CHANGED_EVENT, () => dirty())
-    let hiddenFlushed = document.visibilityState === 'hidden'
+    let hiddenFlushed = isPageHidden()
     let wasOnline = navigator.onLine
     let disposed = false
     const foreground = () => {
         if (disposed || isLibraryFileOperationReserved()) return
         const wentOffline = !navigator.onLine && wasOnline
         wasOnline = navigator.onLine
-        const flushHidden = document.visibilityState === 'hidden' && !hiddenFlushed
-        hiddenFlushed = document.visibilityState === 'hidden'
+        const flushHidden = isPageHidden() && !hiddenFlushed
+        hiddenFlushed = isPageHidden()
         if (flushHidden) departures++
-        for (const adapter of adapters.values()) if (adapter.state) {
-            if (document.visibilityState === 'hidden' || !navigator.onLine) {
+        for (const adapter of adapters.values()) if (adapter.state && !adapter.pausing) {
+            if (isPageHidden() || !navigator.onLine) {
                 if (wentOffline) { adapter.generation++; adapter.scheduler.stop(); void adapter.stopHydration() }
                 // Running sends, receives and hydration continue hidden; the scheduler's hold covers the publication,
                 // which waits for the return once that time ran out.
@@ -446,7 +473,7 @@ export async function installExternalLwwAdapters(state: ExternalStorageState, re
                 adapter.foreground = holdThroughDeparture(async () => {
                     await adapter.scheduler.settled()
                     if (adapters.get(adapter.state?.target.kind === 'external' ? adapter.state.target.connectionId : '') !== adapter
-                        || generation !== adapter.generation || document.visibilityState === 'hidden' || !navigator.onLine) return
+                        || generation !== adapter.generation || isPageHidden() || !navigator.onLine) return
                     const current = await native.state()
                     if (generation !== adapter.generation || current.targetAuthority !== authority || current.target.kind !== 'external' || !foregroundAvailable()) return
                     await invoke('external_lww_resume', { connectionId: current.target.connectionId })
@@ -461,12 +488,13 @@ export async function installExternalLwwAdapters(state: ExternalStorageState, re
     }
     // A return clears a background time that ran out. A page Android keeps running off screen stays visible, so it
     // hears the return only from the app's own start.
-    const visibility = () => { if (document.visibilityState !== 'hidden') outOfTime = false; foreground() }
+    const visibility = () => { if (!isPageHidden()) outOfTime = false; foreground() }
     const lifecycle = (event: Event) => {
         if (!isTauriAndroid || (event as CustomEvent<{ reason?: unknown } | null>).detail?.reason !== 'start') return
         outOfTime = false; foreground()
     }
     let lastConversation = ''
+    let disposeVisibility = () => {}
     const disposers = [disposeDevice, subscribeLocalPersistentRevision((_revision, cause) => dirty(cause === 'generation-complete')),
         getPersistentDataRuntime().subscribeActiveConversationViewportSource(source => {
             if (!source) return
@@ -482,9 +510,9 @@ export async function installExternalLwwAdapters(state: ExternalStorageState, re
             if (resuming.length) void Promise.allSettled(resuming).then(foreground)
             else foreground()
         }),
-        () => { document.removeEventListener('visibilitychange', visibility); window.removeEventListener('risu-native-lifecycle', lifecycle) },
+        () => { disposeVisibility(); window.removeEventListener('risu-native-lifecycle', lifecycle) },
         () => { window.removeEventListener('online', foreground); window.removeEventListener('offline', foreground) }]
-    document.addEventListener('visibilitychange', visibility)
+    disposeVisibility = subscribePageVisibility(visibility)
     window.addEventListener('risu-native-lifecycle', lifecycle)
     window.addEventListener('online', foreground)
     window.addEventListener('offline', foreground)
@@ -508,11 +536,16 @@ export async function requestExternalLwwNow(connectionId: string): Promise<void>
     const adapter = adapters.get(connectionId)
     if (!adapter) throw new Error('Sync binding transport is unavailable')
     await runWithMobileBackgroundTask('sync', async task => {
-        // A binding the start left stopped resumes before it publishes.
+        // A binding the start left stopped resumes before it publishes; a paused one refuses.
         if (!adapter.state) await resumeCurrentSyncBinding({ kind: 'external', connectionId })
         task.signal?.throwIfAborted()
+        if (adapter.pausing) throw new SyncPausedError()
         if (adapters.get(connectionId) !== adapter || !adapter.state) throw new DOMException('Binding changed', 'AbortError')
-        await adapter.scheduler.manualNow(task.signal)
+        try { await adapter.scheduler.manualNow(task.signal) } catch (error) {
+            // A pause that lands meanwhile ends this request as paused rather than failed.
+            if (adapter.pausing || await native.state().then(state => state.paused === true, () => false)) throw new SyncPausedError()
+            throw error
+        }
         adapter.resumeHydration(true, true)
     }, undefined, true)
 }
@@ -521,6 +554,7 @@ export async function requestExternalLwwNow(connectionId: string): Promise<void>
 export async function switchExternalLwwLibraryFormat(connectionId: string): Promise<void> {
     const adapter = adapters.get(connectionId)
     if (!adapter) throw new Error('Sync binding transport is unavailable')
+    if (adapter.pausing) throw new SyncPausedError()
     // A connection whose first publication stopped at the format level resumes before it switches.
     if (!adapter.state) await resumeCurrentSyncBinding({ kind: 'external', connectionId })
     const state = adapter.state

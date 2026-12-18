@@ -24,6 +24,8 @@ mod boot_marker;
 mod windows_session;
 mod cold_payload_codec;
 mod data_health;
+#[cfg(windows)]
+mod data_location;
 #[cfg(any(windows, target_os = "linux"))]
 mod desktop_session;
 pub(crate) mod device_backup;
@@ -31,6 +33,8 @@ mod external_storage;
 pub mod import_export_jobs;
 #[cfg(target_os = "ios")]
 mod ios_lifecycle;
+#[cfg(any(target_os = "ios", test))]
+mod ios_viewport;
 #[cfg_attr(not(desktop), allow(dead_code))]
 mod launch_profile;
 #[cfg(target_os = "linux")]
@@ -481,6 +485,13 @@ fn builder_with_main_window(
                 ));
                 generation_diagnostics::reload_result("requested");
                 renderer_recovery::renderer_exited(webview.app_handle());
+                // Its tasks would otherwise keep the app running in the background until the new document starts.
+                #[cfg(target_os = "ios")]
+                {
+                    use tauri_plugin_ios_native::IosNativeExt;
+                    let native = webview.app_handle().ios_native().clone();
+                    tauri::async_runtime::spawn(async move { native.reset_background_tasks().await });
+                }
                 // A quit that arrives before the reloaded document is ready no longer waits for it.
                 #[cfg(target_os = "macos")]
                 macos_lifecycle::document_started(webview.app_handle());
@@ -600,6 +611,8 @@ fn builder_with_main_window(
                 }
                 #[cfg(any(target_os = "linux", target_os = "macos"))]
                 let window_builder = startup_appearance::configure(app.handle(), &main_window.config, window_builder);
+                #[cfg(target_os = "ios")]
+                let window_builder = ios_viewport::configure(&app_data_dir, window_builder);
                 window_builder.build()?;
             }
             let setup_result = (|| -> Result<(), String> {
@@ -635,6 +648,7 @@ fn builder_with_main_window(
                     .open_lease_ledger(&app.state::<app_paths::AppPaths>().cache)
                     .map_err(|error| format!("external lease ownership unavailable: {error}"))?;
                 external_storage::leftovers::remove_at_startup(&app_data_dir);
+                external_storage::leftovers::remove_legacy_maintenance_later(app_data_dir.clone());
                 let agent_build = app
                     .config()
                     .plugins
@@ -771,6 +785,7 @@ pub fn invoke_handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Sen
         external_storage::lww_commands::external_lww_receive,
         external_storage::lww_commands::external_lww_maintenance,
         external_storage::lww_commands::external_lww_fence,
+        external_storage::lww_commands::external_lww_cancel,
         external_storage::lww_commands::external_lww_resume,
         external_storage::lww_commands::external_lww_prepare_new_device,
         external_storage::connection_commands::external_storage_set_retention_policy,
@@ -1185,6 +1200,13 @@ fn cancel_incomplete_boot(app: &tauri::AppHandle) {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     native_log::install_panic_hook();
+    let mut context = tauri::generate_context!();
+    // The installer's data folder commands take no launch profile and run
+    // before any root is resolved or created.
+    #[cfg(windows)]
+    if let Some(code) = data_location::run_cli(std::env::args_os().skip(1), context.config()) {
+        std::process::exit(code);
+    }
     // The profile decides every root and identity, so it is settled before any
     // of them is resolved. A malformed option never falls back to the default.
     #[cfg(desktop)]
@@ -1195,7 +1217,6 @@ pub fn run() {
             std::process::exit(2);
         }
     };
-    let mut context = tauri::generate_context!();
     #[cfg(desktop)]
     let profiles = app_paths::DesktopProfiles::new(context.config());
     #[cfg(desktop)]
@@ -1232,9 +1253,12 @@ pub fn run() {
     #[cfg(all(desktop, not(target_os = "macos")))]
     let data_store = None;
     #[cfg(desktop)]
-    let main_window = app_paths::take_main_window(&mut context, &paths, data_store)
+    let main_window = app_paths::take_main_window(&mut context, paths.webview.clone(), data_store)
         .expect("desktop WebView data directory unavailable");
-    #[cfg(not(desktop))]
+    #[cfg(target_os = "ios")]
+    let main_window = app_paths::take_main_window(&mut context, None, None)
+        .expect("iOS main window unavailable");
+    #[cfg(target_os = "android")]
     let main_window = None;
     #[cfg(desktop)]
     let instance_id = launch_profile::instance_id(profiles.identifier(), profiles.agent(), profile.as_ref());

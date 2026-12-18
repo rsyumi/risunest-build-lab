@@ -1802,6 +1802,10 @@ export const languageKorean = {
     nanoGPTManualInput: "수동 입력",
     nanoGPTManualModelSelect: "수동 모델 선택",
     risuNest: {
+        appMenu: {
+            refresh: '새로고침',
+            exit: '종료',
+        },
         contentUpdate: {
             updateAction: '새 버전으로 업데이트',
             title: '설치된 캐릭터를 업데이트하시겠습니까?',
@@ -2104,17 +2108,29 @@ export const languageKorean = {
         },
         pluginStartup: {
             delayLabel: '동기화 후 플러그인 불러오기',
+            idleLabel: '유휴 상태일 때 플러그인 재로딩 일시 중지',
+            idleHelp: '10분 이상 동작이 없는 상태에서 동기화로 인해 플러그인을 다시 불러와야 하는 경우, 화면 보호기를 띄우고 플러그인 동작을 일시 중지합니다. 2개 이상의 기기가 동시에 켜져 있는 경우 플러그인으로 인해 동기화가 반복되는 현상을 방지합니다.',
+            idleTitle: '플러그인 데이터가 변경되었습니다.',
+            idleBody: '동기화로 인해 플러그인 데이터가 변경되었습니다. 화면을 클릭하여 플러그인을 다시 불러오세요. 이 기능은 동기화 설정에서 비활성화할 수 있습니다.',
+            reloading: '플러그인을 다시 불러오는 중입니다.',
+            unloadFailed: '플러그인을 일시 중지하지 못했습니다.',
+            reloadTimedOut: '플러그인을 다시 불러오는 데 시간이 오래 걸리고 있습니다. 플러그인이 정상적으로 동작하지 않을 수 있습니다.',
+            reloadFailed: '플러그인을 다시 불러오지 못했습니다.',
             delayHelp: '앱을 실행하면 동기화가 완료된 뒤 플러그인을 불러오며, Sync 서버를 사용할 수 없는 경우 이 기기의 데이터로 불러옵니다. 체크를 해제하는 경우 플러그인 데이터가 이전 값으로 덮어씌워질 수 있습니다.',
             waiting: '동기화가 완료되면 플러그인을 불러옵니다.',
             loadNow: '플러그인 불러오기',
             syncUnfinished: '동기화를 마치지 못해 플러그인을 불러오지 않았습니다.',
             requestRefused: '플러그인을 불러온 뒤 다시 시도해주세요.',
+            reloadOnInput: '플러그인을 다시 불러오려면 화면을 클릭하세요.',
         },
         syncStatus: {
             menuLabel: '동기화',
             saving: '저장 중',
             saved: '저장 완료',
             saveFailed: '저장 실패',
+            pause: '일시 중지',
+            resume: '재개',
+            pausing: '일시 중지 중',
         },
 
         backgroundDataFailed: '일부 데이터 변경을 완료하지 못했습니다.',
@@ -2915,6 +2931,8 @@ export const languageKorean = {
             codeAliasObjectAbsent: '사라진 파일',
             codeAliasObjectMismatch: '내용이 달라진 파일',
             codeRecordInvalid: '형식이 어긋난 기록',
+            codeOwnerManifestTooLarge: '64 MiB를 넘는 에셋 목록',
+            codeOwnerManifestTooLargeHelp: '캐릭터 또는 모듈의 에셋 목록이 RisuNest 백업의 64 MiB 제한을 초과했습니다.',
             codeRecordOrphan: '주인이 없는 기록',
             codeObjectUnreferenced: '아무 데서도 쓰지 않는 파일',
             codeUnclassified: '분류하지 못한 문제',
@@ -2959,10 +2977,11 @@ export const languageKorean = {
                 '동기화 결과를 확정하지 못했습니다. 미확정 작업을 해결한 뒤 복원해주세요.',
             syncUnavailable:
                 '동기화가 연결되지 않아 백업을 복원할 수 없습니다. 동기화를 연결한 후 다시 시도해주세요.',
+            syncPaused: '동기화를 일시 중지한 동안에는 복원할 수 없습니다. 동기화를 재개한 후 다시 시도해주세요.',
             title: '백업·복원',
             groupFiles: '백업 파일',
             filesHelp:
-                'RisuAI와 호환되는 백업 파일입니다. 다른 기기로 옮기거나 보관할 때 씁니다.',
+                '가져오기는 백업 파일을 복원합니다. 내보내기는 DB만 .risudat 파일로 저장합니다. 에셋과 채팅 첨부 파일을 포함하려면 계정 & 파일 → RisuNest 전체 백업 (.risunest)을 선택하세요.',
             importFile: '가져오기',
             exportFile: '내보내기',
             groupRestore: '복원',
@@ -3232,6 +3251,10 @@ export const languageKorean = {
 
             iosNotificationsHelp: '디스플레이 설정에서 완료 알림을 켤 수 있습니다. 대화 내용 없이 완료 메시지만 표시합니다.',
             iosBackgroundHelp: '응답 생성, 백업, 복원, 동기화, 가져오기 및 내보내기 중 백그라운드 실행 시간을 요청합니다. 앱 전환 또는 화면 잠금 후 iOS가 작업을 중단할 수 있으며, 중단된 생성의 부분 응답은 앱이 실행될 수 있을 때 저장됩니다.',
+            iosPreventFocusZoom: '입력 포커스 자동 확대 방지',
+            iosPreventFocusZoomHelp: '입력란을 선택해도 현재 확대 배율을 유지합니다. 확대 설정을 적용하려면 앱을 완전히 종료한 뒤 다시 실행하세요.',
+            iosAllowPinchZoom: '핀치 줌 허용',
+            iosAllowPinchZoomHelp: '두 손가락을 벌리거나 오므려 화면을 확대하거나 축소할 수 있습니다.',
             title: '플랫폼',
             notifications: '알림',
             notificationsHelp: '응답 생성 진행 상황을 알림으로 보여줍니다.',
@@ -3244,12 +3267,25 @@ export const languageKorean = {
                 '알림을 사용해 백그라운드에서도 생성을 이어가도록 돕습니다. Android가 앱을 일시 중지하거나 종료할 수 있습니다.',
             keepAliveWithoutNotification:
                 '알림이 꺼져 있는 경우 알림 없이 동작합니다.',
+            keepRunning: '항상 앱 유지',
+            keepRunningHelp:
+                '앱을 나간 뒤에도 백그라운드에서 계속 실행하며, 실행 중에는 알림이 표시됩니다. 배터리를 더 사용할 수 있습니다. Android가 앱을 일시 중지하거나 종료할 수 있습니다.',
             operatingSystem: '운영체제',
             webView: 'WebView',
             refreshScreen: '화면 새로고침',
             refreshBusy: '진행 중인 작업을 마친 후 다시 시도해주세요.',
             refreshFailed: '화면을 새로고침하지 못했습니다. 다시 시도해주세요.',
             "iosBackgroundLabel": '백그라운드 작업',
+            iosKeepAlive: '백그라운드 작업 중 앱 유지',
+            iosKeepAliveHelp:
+                '응답 생성, 백업, 복원, 가져오기 및 내보내기가 진행되는 동안 앱을 전환하거나 화면을 잠가도 앱을 계속 실행합니다. 배터리를 더 사용할 수 있으며, iOS가 앱을 일시 중지하거나 종료할 수 있습니다.',
+            iosKeepRunningHelp:
+                '앱을 나간 뒤에도 백그라운드에서 계속 실행합니다. 배터리를 더 사용할 수 있으며, iOS가 앱을 일시 중지하거나 종료할 수 있습니다.',
+            liveActivity: '실시간 현황',
+            liveActivityHelp: '앱이 백그라운드에서 실행 중일 때 잠금 화면에 상태를 표시합니다.',
+            openLiveActivitySettings: '실시간 현황 설정 열기',
+            completionAlertsOff: '완료 알림 꺼짐',
+            openDisplaySettings: '디스플레이 설정 열기',
         },
         boot: {
             title: 'RisuNest를 시작하지 못했습니다',

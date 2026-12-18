@@ -261,6 +261,9 @@ pub(crate) struct SetPausedRequest {
 pub(crate) fn external_storage_set_sync_paused(app: AppHandle, request: SetPausedRequest) -> Result<Value> {
     logged("external_storage_set_sync_paused", (|| {
         let selected = native_store(&app)?.external_set_paused(&request.expected_selection_epoch, request.paused).map_err(local_error)?;
+        if selected.paused && matches!(selected.target, SyncTarget::Server(_)) {
+            app.state::<crate::server_sync::commands::ServerSyncCommandState>().stop_transports();
+        }
         shown_selection(&app.state::<JobCommandState>(), selected)
     })())
 }
@@ -1364,7 +1367,8 @@ pub(crate) async fn run_connected_cleanup(
         let mut selected=super::lww_engine::ExternalLwwEngine {
             provider:selected_connection.provider,repository:selected_connection.handle,
             library:connected.stored.descriptor.repository_id.clone(),root_key:connected.root_key.clone(),
-            admission:None,connection_id:connection_id.into(),connection_root:root.clone(),
+            admission:None,clock_renewal:super::lww_engine::ClockRenewal::from_requests(selected_connection.dependencies.requests.clone()),
+            connection_id:connection_id.into(),connection_root:root.clone(),
             #[cfg(test)]
             test_lease_clock: None,
             capabilities:connected.stored.capabilities.clone(),descriptor:connected.stored.descriptor.clone(),

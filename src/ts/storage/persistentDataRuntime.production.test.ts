@@ -1,7 +1,7 @@
 import { assetGalleryItems, deleteGalleryAssets, replaceGalleryAsset, prepareGalleryModuleMutation, readPinnedAssetOwner } from '../gallery/assetGallery'
 import { UNOWNED_PLUGIN_OWNER } from '../plugins/pluginOwner'
-import { afterEach, describe, expect, it, vi } from 'vitest'
-import { get } from 'svelte/store'
+import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest'
+import { get, toStore } from 'svelte/store'
 import { flushSync } from 'svelte'
 import { IDBFactory, IDBKeyRange } from 'fake-indexeddb'
 
@@ -33,6 +33,7 @@ import {
 } from './persistentDataRuntime.svelte'
 import {
     createCatalogCharacterStub,
+    getCatalogConversationCount,
     isCatalogCharacterStub,
     isCatalogPresetWorkingSet,
     projectCompleteScalableWorkingSet,
@@ -1473,7 +1474,7 @@ describe('received removal of the selected character or conversation', () => {
 describe('detail mutations of a catalog character', () => {
     const character = (chaId: string, extra: Record<string, unknown> = {}) => ({ type: 'character', chaId, name: chaId, chatPage: 0, chatFolders: [], chats: [{ id: `${chaId}-chat`, name: 'Chat', note: '', localLore: [], message: [] }], ...extra })
 
-    async function catalogRuntime(eviction: boolean, resident: readonly string[] = ['live'], live: Record<string, unknown> = {}) {
+    async function catalogRuntime(eviction: boolean, resident: readonly string[] = ['live'], live: Record<string, unknown> = {}, pinnedSelection?: string) {
         workingSetResidency.setEvictionAllowed(eviction)
         const initial = normalizeDatabaseDefaults({} as Database)
         initial.botPresets[0].id = 'preset'
@@ -1487,10 +1488,13 @@ describe('detail mutations of a catalog character', () => {
         const store = new IndexedDbPersistentDataStore(`catalog-detail-${crypto.randomUUID()}`, new IDBFactory(), IDBKeyRange) as PersistentDataStore
         await store.open()
         const { revision } = await store.replaceFromDatabase(initial)
-        setDatabaseLite(projectCompleteScalableWorkingSet(initial, 'live', revision, new Set(resident)))
+        const activeCharacterIds = new Set(resident)
+        setDatabaseLite(pinnedSelection
+            ? await projectScalableWorkingSetAtRevision(store, revision, { selectedCharacterId: pinnedSelection, activeCharacterIds })
+            : projectCompleteScalableWorkingSet(initial, 'live', revision, activeCharacterIds))
         // Bootstrap marks every stub it installs as released.
         for (const value of getDatabase().characters) if (isCatalogCharacterStub(value)) workingSetResidency.markCharacterReleased(value.chaId)
-        selectedCharID.set(0)
+        selectedCharID.set(getDatabase().characters.findIndex(value => value.chaId === (pinnedSelection ?? 'live')))
         const saveFailures: unknown[] = []
         const runtime = createPersistentDataRuntime({
             store, state: createProductionStateAdapter(), prepareDatabase: async (value) => value,
@@ -1607,11 +1611,18 @@ describe('detail mutations of a catalog character', () => {
         expect(saveFailures).toEqual([])
     })
 
-    it('keeps received conversations and folders out of a character released to the catalog', async () => {
-        const { store, runtime, saveFailures } = await catalogRuntime(true, ['live'], { chatFolders: undefined })
-        expect(await runtime.activateCharacter('other')).toBe(true)
-        const released = () => getDatabase().characters.find((value) => value.chaId === 'live')!
-        expect(isCatalogCharacterStub(released())).toBe(true)
+    it.each(['catalog', 'detail'])('updates the received count without loading the conversation list for a %s character', async (residency) => {
+        const catalog = residency === 'catalog'
+        const { store, runtime, saveFailures } = catalog
+            ? await catalogRuntime(true, ['live'], { chatFolders: undefined })
+            : await catalogRuntime(true, ['live', 'other'], {}, 'other')
+        if (catalog) expect(await runtime.activateCharacter('other')).toBe(true)
+        const unselected = () => getDatabase().characters.find((value) => value.chaId === 'live')!
+        expect(isCatalogCharacterStub(unselected())).toBe(catalog)
+        expect(unselected().chats).toEqual([])
+        let displayedCount: number | undefined
+        onTestFinished(toStore(() => getCatalogConversationCount(unselected())).subscribe(count => { displayedCount = count }))
+        expect(displayedCount).toBe(1)
         const folders = [{ id: 'folder', name: 'Folder', folded: false }]
         await receive(store, runtime, {
             conversations: [{ type: 'replace-range', characterId: 'live', conversationId: 'live-chat-2', start: 0, deleteCount: 0, messages: [],
@@ -1621,11 +1632,18 @@ describe('detail mutations of a catalog character', () => {
 
         expect((await store.readCharacter('live'))!.value.chatFolders).toEqual(folders)
         expect(await store.readConversationMetadata('live', 'live-chat-2')).not.toBeNull()
-        expect(isCatalogCharacterStub(released())).toBe(true)
-        expect(released().chats).toEqual([])
-        expect(released()).not.toHaveProperty('chatFolders')
+        expect(isCatalogCharacterStub(unselected())).toBe(catalog)
+        if (catalog) expect(unselected()).not.toHaveProperty('chatFolders')
+        else expect(unselected().chatFolders).toEqual(folders)
+        flushSync()
+        expect(displayedCount).toBe(2)
+        expect(unselected().chats).toEqual([])
+        const key = '["exists","conversation","live","live-chat-2"]'
+        await receive(store, runtime, { unitMutations: [{ key, type: 'delete' }] }, [key])
+        flushSync()
+        expect(displayedCount).toBe(1)
         const commit = vi.spyOn(store, 'commit')
-        await runtime.flushPendingDataLocally('after-released-receive')
+        await runtime.flushPendingDataLocally('after-unselected-receive')
         expect(commit).not.toHaveBeenCalled()
         expect(saveFailures).toEqual([])
     })
@@ -1910,10 +1928,10 @@ describe('received record deletions', () => {
 
 describe('received persona replacement', () => {
     const persona = (id: string, name: string) => ({id, name, icon: '', personaPrompt: `${name} prompt`, note: '', largePortrait: false})
-    async function personaRuntime() {
+    async function personaRuntime(empty = false) {
         const initial = normalizeDatabaseDefaults({} as Database)
         initial.botPresets[0].id = 'preset'
-        initial.personas = [persona('persona-b-old', 'Old B'), persona('persona-d-old', 'Old D')]
+        initial.personas = empty ? [] : [persona('persona-b-old', 'Old B'), persona('persona-d-old', 'Old D')]
         initial.selectedPersona = 1
         const store = new IndexedDbPersistentDataStore(`received-persona-replacement-${crypto.randomUUID()}`, new IDBFactory(), IDBKeyRange) as PersistentDataStore
         await store.open()
@@ -1924,8 +1942,10 @@ describe('received persona replacement', () => {
         const runtime = createPersistentDataRuntime({store, state: createProductionStateAdapter(), prepareDatabase: async (value) => value,
             onLocalSaveFailure: (error) => { if (error !== null) saveFailures.push(error) }})
         await runtime.initializeActiveWorkingSet(getDatabase())
-        getDatabase().classicMaxWidth = true
-        await runtime.flushPendingDataLocally('received-persona-replacement-settle')
+        if (!empty) {
+            getDatabase().classicMaxWidth = true
+            await runtime.flushPendingDataLocally('received-persona-replacement-settle')
+        }
         return {store, runtime, saveFailures}
     }
     const selected = () => getDatabase().personas[getDatabase().selectedPersona]
@@ -1937,6 +1957,40 @@ describe('received persona replacement', () => {
         commit.mockRestore()
         return mutations
     }
+
+    it.each(['startup', 'replacement', 'activation'])('saves an editable new persona for an empty list on %s', async (path) => {
+        const {store, runtime, saveFailures} = await personaRuntime(path === 'startup')
+        if (path !== 'startup') {
+            const empty = normalizeDatabaseDefaults({} as Database)
+            empty.botPresets[0].id = 'preset'
+            empty.personas = []
+            if (path === 'replacement') {
+                await runtime.replacePersistentDatabase(empty, 'restore')
+            } else {
+                await runtime.withPausedPersistentWrites('activate', async token => {
+                    const guard = runtime.beginActivatedLibraryGuard(token)
+                    await store.replaceFromDatabase(empty, token.revision)
+                    await runtime.refreshActivatedLibraryUnderPause(token)
+                    guard.complete()
+                })
+            }
+        }
+        expect(getDatabase().personas).toHaveLength(1)
+        const id = selected().id
+        expect(id).toBeTruthy()
+        expect(getDatabase()).toMatchObject({selectedPersona: 0, username: 'New Persona', userIcon: '', userNote: '', personaPrompt: ''})
+        await vi.waitFor(async () => expect((await store.readRoot()).value.selectedPersona).toBe(id), {timeout: 3000})
+        getDatabase().username = 'Renamed'
+        await runtime.flushPendingDataLocally('edit-default-persona')
+        const saved = (await store.readRoot()).value
+        expect(saved.selectedPersona).toBe(id)
+        expect(saved.personas).toEqual([expect.objectContaining({id, name: 'Renamed'})])
+        const refreshed = await runtime.refreshActiveWorkingSetFromStore(runtime.revision)
+        expect(refreshed.projection).toBe('applied')
+        expect(getDatabase().personas).toEqual(saved.personas)
+        expect(selected()).toMatchObject({id, name: 'Renamed'})
+        expect(saveFailures).toEqual([])
+    })
 
     it('keeps a live persona selected and writes no selection while a replacement arrives in key-ordered receives', async () => {
         const {store, runtime, saveFailures} = await personaRuntime()
@@ -1983,12 +2037,29 @@ describe('received persona replacement', () => {
         const {store, runtime, saveFailures} = await personaRuntime()
         const membership = ['persona-b-old', 'persona-d-old'].map((id) => JSON.stringify(['exists', 'persona', id]))
         await receiveCommit(store, runtime, {unitMutations: membership.map((key) => ({key, type: 'delete' as const}))}, membership)
+        expect(getDatabase().personas).toHaveLength(1)
+        const replacement = selected()
+        expect(replacement.id).toBeTruthy()
+        expect(['persona-b-old', 'persona-d-old']).not.toContain(replacement.id)
+        expect(replacement).toMatchObject({name: 'New Persona', personaPrompt: '', icon: '', note: '', largePortrait: false})
         const selection = {key: JSON.stringify(['root', 'selectedPersona']), type: 'set' as const, value: 'persona-elsewhere'}
         await receiveCommit(store, runtime, {unitMutations: [selection]}, [selection.key])
-        expect(getDatabase().personas).toEqual([])
+        expect(selected()).toEqual(replacement)
+        expect((await store.readRoot()).value.personas).toEqual([replacement])
         const mutations = await savedMutations(store, runtime)
         expect(mutations.map((value) => value.key)).toEqual(['classicMaxWidth'])
         expect((await store.readRoot()).value.selectedPersona).toBe('persona-elsewhere')
+
+        const incoming = persona('persona-elsewhere', 'Arrived later')
+        const units = [
+            {key: JSON.stringify(['exists', 'persona', incoming.id]), type: 'set' as const, value: true},
+            ...Object.entries(incoming).filter(([key]) => key !== 'id').map(([key, value]) => ({
+                key: JSON.stringify(['persona', incoming.id, key]), type: 'set' as const, value,
+            })),
+        ]
+        await receiveCommit(store, runtime, {unitMutations: units}, units.map(unit => unit.key))
+        expect(getDatabase().personas).toContainEqual(incoming)
+        expect((await store.readRoot()).value.personas).toContainEqual(incoming)
         expect(saveFailures).toEqual([])
     })
 })
