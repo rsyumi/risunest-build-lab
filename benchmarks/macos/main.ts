@@ -9,7 +9,7 @@ import {
 } from "../../src/ts/tokenizer/nativeTokenizer";
 import corpus from "../tokenizer/native-tokenizer-corpus.json";
 import { createNativeTokenizerBenchmarkSeam } from "../tokenizer/nativeTokenizerBenchmark";
-import { persistence, reload, regex, guard, check, pause } from "./contracts";
+import { persistence, reload, regex, guard, check, pause, skipDefaultPlugins } from "./contracts";
 import { showNativeHarness } from "../nativeAppLock";
 import { failureRecord } from "../failureRecord";
 import { SyncStepError, syncFailureRecord } from "../sync-ui/driver";
@@ -282,6 +282,7 @@ async function startupAppearance(seed: boolean, theme: "light" | "dark") {
       darkBorderc: "#d1d5db", darkbutton: "#e5e7eb", type: "light",
     };
     const opened = await invoke<{ revision: number }>("pds_open");
+    await skipDefaultPlugins();
     const committed = await invoke<{ revision: number }>("pds_commit", {
       commit: { expectedRevision: opened.revision, rootMutations: [
         { type: "set", key: "didFirstSetup", value: true },
@@ -425,6 +426,7 @@ async function main() {
     document.getElementById("benchmark")!.remove();
     // This profile is entirely synthetic; preseed completed local onboarding.
     const opened = await invoke<{ revision: number }>("pds_open");
+    await skipDefaultPlugins();
     await invoke("pds_commit", {
       commit: {
         expectedRevision: opened.revision,
@@ -622,6 +624,7 @@ async function main() {
     document.getElementById("benchmark")!.remove();
     // This profile is entirely synthetic; preseed completed local onboarding.
     const opened = await invoke<{ revision: number }>("pds_open");
+    await skipDefaultPlugins();
     await invoke("pds_commit", {
       commit: {
         expectedRevision: opened.revision,

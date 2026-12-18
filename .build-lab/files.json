@@ -459,8 +459,8 @@
     {
       "path": "benchmarks/linux/main.ts",
       "mode": "100644",
-      "bytes": 18226,
-      "sha256": "7f554b08f2d70cbf3b0c6ed17b6b8844582026f45799ed2dce84f908374d33c7"
+      "bytes": 18326,
+      "sha256": "7a681858a2989a5eb5233d837b145da5e6e1b123324e450b1edcc642c2d629a1"
     },
     {
       "path": "benchmarks/linux/run.py",
@@ -639,8 +639,8 @@
     {
       "path": "benchmarks/macos/contracts.ts",
       "mode": "100644",
-      "bytes": 8117,
-      "sha256": "e45a62137fd429295c811f31f53cb1535d8e1f6bba8a599dbbcddd1b043805ff"
+      "bytes": 8205,
+      "sha256": "37493fdeaafc5d8b2c199695a5f9772aa47997a6afce99f9ad78c906b2316419"
     },
     {
       "path": "benchmarks/macos/externalStorage.ts",
@@ -663,8 +663,8 @@
     {
       "path": "benchmarks/macos/main.ts",
       "mode": "100644",
-      "bytes": 31882,
-      "sha256": "8e5c5b032953189873f66a2f759d4c28e3e6a65f927ace1746ad7f670110347b"
+      "bytes": 31998,
+      "sha256": "7dd5fe43b0cc5b7d3d0e8888f033ca1b61d10bc3cb5eb54f948b8271b4c1fae0"
     },
     {
       "path": "benchmarks/macos/native/Cargo.lock",
@@ -1269,8 +1269,8 @@
     {
       "path": "benchmarks/sync-ui/driver.ts",
       "mode": "100644",
-      "bytes": 27576,
-      "sha256": "c3aad68ab682de57765dfc1a8f07aa1b3a888147cea15e7e42a9235012dac2ef"
+      "bytes": 27821,
+      "sha256": "20f484e24158474dca7d1e890e0c94d4d4b440ab79d4007bdb9423032664ca60"
     },
     {
       "path": "benchmarks/sync-ui/externalStorage.ts",

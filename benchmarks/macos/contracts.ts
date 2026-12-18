@@ -24,14 +24,17 @@ async function guard() {
     "isolated benchmark identifier required",
   );
 }
-async function initialize() {
-  await guard();
-  const opened = await invoke<{ revision: number }>("pds_open");
-  // Keep the synthetic profile free of downloaded defaults and their permission dialogs.
+// Keep the synthetic profile free of downloaded defaults and their permission dialogs.
+async function skipDefaultPlugins() {
   await invoke("pds_set_device_setting", {
     key: "risuNestDefaultPluginsAttempted",
     value: JSON.stringify(["provider-manager", "yumi-translator"]),
   });
+}
+async function initialize() {
+  await guard();
+  const opened = await invoke<{ revision: number }>("pds_open");
+  await skipDefaultPlugins();
   const { stagingId } = await invoke<{ stagingId: string }>(
     "pds_replace_begin",
   );
@@ -230,4 +233,4 @@ async function regex() {
   return { passed: true, samples };
 }
 
-export { persistence, reload, regex, guard, check, pause, initialize };
+export { persistence, reload, regex, guard, check, pause, initialize, skipDefaultPlugins };
