@@ -39,8 +39,8 @@
     {
       "path": "benchmarks/appLock/frames.py",
       "mode": "100644",
-      "bytes": 21906,
-      "sha256": "31cec435e5753f1160cb827cccc58b08d221d605e70ff599096e4801b74affd7"
+      "bytes": 22050,
+      "sha256": "de9cadb3d005a37f8462118d129f6771795af6900a4991f26012ace9f9cf9330"
     },
     {
       "path": "benchmarks/appLock/mutationPlugin.ts",
@@ -459,8 +459,8 @@
     {
       "path": "benchmarks/linux/main.ts",
       "mode": "100644",
-      "bytes": 17975,
-      "sha256": "b30291a5805e05dca477f58504242d5630f14168e3faa134c1409b48d907bc5d"
+      "bytes": 18226,
+      "sha256": "7f554b08f2d70cbf3b0c6ed17b6b8844582026f45799ed2dce84f908374d33c7"
     },
     {
       "path": "benchmarks/linux/run.py",
@@ -711,8 +711,8 @@
     {
       "path": "benchmarks/macos/run.py",
       "mode": "100644",
-      "bytes": 37418,
-      "sha256": "21ffef361f1de0481c9fc2f3f9d4aa9a1ec102c30316646d1962a1a31f6ebf58"
+      "bytes": 37623,
+      "sha256": "b14c864d01731b10ee1feb79ed267ba75eeeaef3e10589dca70b08f56327b03e"
     },
     {
       "path": "benchmarks/macos/sync.ts",
