@@ -13,8 +13,8 @@ on:
         options: [full, harness, packages, appearance-light, appearance-dark, appearance-codec, app-lock]
       runner:
         type: choice
-        default: ubuntu-24.04
-        options: [ubuntu-24.04, ubuntu-22.04, ubuntu-24.04-arm, ubuntu-22.04-arm]
+        default: ubuntu-22.04
+        options: [ubuntu-22.04, ubuntu-24.04, ubuntu-22.04-arm, ubuntu-24.04-arm]
 permissions:
   contents: read
 concurrency:
