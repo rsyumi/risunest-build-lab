@@ -1,10 +1,10 @@
 //! The data folder commands the Windows installer runs: a check before it
 //! copies files and the link after. Both read their input from the
 //! environment, print one code word and exit with its code. A check creates
-//! nothing.
+//! nothing but the anchor file the installer names, which the link reads.
 
 use crate::app_paths::{self, DataRoot, DesktopProfiles};
-use risunest_data_location::{self as location, exit, Outcome, Request};
+use risunest_data_location::{self as location, installer::{self, Report}, Request};
 use std::ffi::OsString;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -14,9 +14,6 @@ use std::path::{Path, PathBuf};
 pub(crate) const DATA_LOCATION_LIMIT: usize = 96;
 const CHECK: &str = "--check-data-folder";
 const LINK: &str = "--link-data-folder";
-/// A failure no stable code describes.
-const FAILED: (i32, &str) = (1, "data-location-failed");
-const USAGE: (i32, &str) = (exit::USAGE, exit::USAGE_CODE);
 
 /// Runs a data folder command when the arguments name one, before anything
 /// resolves or creates a root, and returns its exit code.
@@ -27,8 +24,9 @@ pub(crate) fn run_cli(arguments: impl IntoIterator<Item = OsString>, config: &ta
     }
     let input = std::env::var_os(location::INPUT_VARIABLE);
     let install = std::env::var_os(location::INSTALL_DIR_VARIABLE);
+    let anchor = std::env::var_os(location::ANCHOR_VARIABLE).map(PathBuf::from);
     let profiles = DesktopProfiles::new(config);
-    Some(execute(&arguments, &profiles, input, install, &mut std::io::stdout(), &mut std::io::stderr()))
+    Some(execute(&arguments, &profiles, input, install, anchor.as_deref(), &mut std::io::stdout(), &mut std::io::stderr()))
 }
 
 fn names_command(arguments: &[OsString]) -> bool {
@@ -42,41 +40,20 @@ fn execute(
     profiles: &DesktopProfiles,
     input: Option<OsString>,
     install: Option<OsString>,
+    anchor: Option<&Path>,
     out: &mut dyn Write,
     diagnostics: &mut dyn Write,
 ) -> i32 {
-    let ((code, word), detail) = match (arguments, input, install.map(PathBuf::from)) {
+    let report = match (arguments, input, install.map(PathBuf::from)) {
         ([command], Some(input), Some(install)) if (command == CHECK || command == LINK) && install.is_absolute() => {
             match DefaultRoots::of(profiles) {
-                Ok(roots) => run(command == LINK, &input, &roots.request(&install)),
-                Err(error) => (FAILED, Some(error)),
+                Ok(roots) => installer::run(command == LINK, &input, &roots.request(&install), anchor, &verify),
+                Err(error) => Report::failed(error),
             }
         }
-        _ => (USAGE, None),
+        _ => Report::USAGE,
     };
-    if let Some(detail) = detail {
-        let _ = writeln!(diagnostics, "{detail}");
-    }
-    // Printing must not panic: the exit code is what the installer reads.
-    let _ = writeln!(out, "{word}").and_then(|()| out.flush());
-    code
-}
-
-fn run(link: bool, input: &std::ffi::OsStr, request: &Request<'_>) -> ((i32, &'static str), Option<String>) {
-    if !link {
-        return match location::check(input, request) {
-            Ok(outcome) => ((outcome.exit_code(), outcome.code()), None),
-            Err(refusal) => ((refusal.exit_code(), refusal.code()), None),
-        };
-    }
-    match location::link(input, request, &verify) {
-        Ok(Outcome::Custom { .. }) => ((exit::CUSTOM, exit::LINKED_CODE), None),
-        Ok(outcome) => ((outcome.exit_code(), outcome.code()), None),
-        Err(failure @ (location::LinkFailure::RolledBack(cause) | location::LinkFailure::Unrecoverable(cause))) => {
-            ((failure.exit_code(), failure.code()), Some(cause.to_owned()))
-        }
-        Err(failure) => ((failure.exit_code(), failure.code()), None),
-    }
+    report.write(out, diagnostics)
 }
 
 /// The default profile's data entry, before any link at it is followed, and

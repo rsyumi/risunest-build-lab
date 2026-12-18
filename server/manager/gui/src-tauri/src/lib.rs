@@ -41,6 +41,16 @@ struct Context {
     registration_error: Option<String>,
 }
 
+impl Context {
+    /// Fails when registration failed at startup or the data directory no
+    /// longer leads where it did then, so nothing is written to a link's
+    /// vanished target.
+    fn usable(&self) -> Result<()> {
+        if let Some(error) = &self.registration_error { return Err(error.clone()); }
+        data_dir::unchanged(&self.data)
+    }
+}
+
 struct UpdateCoordination {
     activity: Mutex<Option<update::ActivityGuard>>,
     handoff_lock: Mutex<Option<update::UpdateLock>>,
@@ -192,7 +202,7 @@ fn arm_exit_watchdog(delay: Duration, exit: impl FnOnce() + Send + 'static) -> s
 }
 #[tauri::command]
 async fn manager_status(app: tauri::AppHandle, ctx: State<'_, Context>) -> Result<Value> {
-    if let Some(error) = &ctx.registration_error { return Err(error.clone()); }
+    ctx.usable()?;
     let result = ctx.client.status().await;
     if let Some(tray) = app.tray_by_id("manager-tray") {
         let _ = tray.set_tooltip(Some(if result.is_ok() {
@@ -205,12 +215,12 @@ async fn manager_status(app: tauri::AppHandle, ctx: State<'_, Context>) -> Resul
 }
 #[tauri::command]
 async fn manager_mutate(ctx: State<'_, Context>, path: String, body: Value) -> Result<Value> {
-    if let Some(error) = &ctx.registration_error { return Err(error.clone()); }
+    ctx.usable()?;
     ctx.client.mutate(&path, body).await
 }
 #[tauri::command]
 async fn manager_start(ctx: State<'_, Context>) -> Result<()> {
-    if let Some(error) = &ctx.registration_error { return Err(error.clone()); }
+    ctx.usable()?;
     if ctx.client.status().await.is_ok() {
         return Ok(());
     }
@@ -245,7 +255,7 @@ async fn manager_environment(ctx: State<'_, Context>) -> Result<Value> {
 }
 #[tauri::command]
 async fn manager_platform_status(ctx: State<'_, Context>) -> Result<Value> {
-    if let Some(error) = &ctx.registration_error { return Err(error.clone()); }
+    ctx.usable()?;
     let data = ctx.data.clone();
     let executable = ctx.executable.clone();
     tauri::async_runtime::spawn_blocking(move || {
@@ -262,7 +272,7 @@ async fn manager_platform_status(ctx: State<'_, Context>) -> Result<Value> {
 
 #[tauri::command]
 async fn manager_network(ctx: State<'_, Context>, settings: Value) -> Result<()> {
-    if let Some(error) = &ctx.registration_error { return Err(error.clone()); }
+    ctx.usable()?;
     let settings: risunest_sync_server::config::NetworkSettings =
         serde_json::from_value(settings).map_err(|_| "invalid-network-settings")?;
     let root = ctx.data.storage().to_owned();
@@ -282,7 +292,7 @@ async fn manager_startup(
     ctx: State<'_, Context>,
     action: String,
 ) -> Result<platform::StartupStatus> {
-    if let Some(error) = &ctx.registration_error { return Err(error.clone()); }
+    ctx.usable()?;
     if !["install", "remove"].contains(&action.as_str()) {
         return Err("invalid-startup-action".into());
     }
@@ -302,7 +312,7 @@ async fn manager_startup(
 }
 #[tauri::command]
 async fn manager_update_policy(ctx: State<'_, Context>, policy: String) -> Result<Value> {
-    if let Some(error) = &ctx.registration_error { return Err(error.clone()); }
+    ctx.usable()?;
     let data = ctx.data.clone();
     let server = ctx.executable.clone();
     tauri::async_runtime::spawn_blocking(move || {
@@ -320,7 +330,7 @@ async fn manager_update_check(
     ctx: State<'_, Context>,
     automatic: bool,
 ) -> Result<Value> {
-    if let Some(error) = &ctx.registration_error { return Err(error.clone()); }
+    ctx.usable()?;
     let lock = ctx.updates.begin(ctx.data.storage())?;
     let mode = if automatic {
         let settings = match update::load_settings(ctx.data.storage()) {
@@ -378,7 +388,7 @@ async fn manager_update_check(
 }
 #[tauri::command]
 async fn manager_tray_startup(ctx: State<'_, Context>, enabled: bool) -> Result<()> {
-    if let Some(error) = &ctx.registration_error { return Err(error.clone()); }
+    ctx.usable()?;
     let data = ctx.data.clone();
     tauri::async_runtime::spawn_blocking(move || {
         gui_startup::setting(&data, Some(enabled)).map(|_| ())
@@ -411,11 +421,14 @@ fn manager_qr(uri: String) -> Result<String> {
 
 #[tauri::command]
 async fn manager_uninstall(app: tauri::AppHandle, ctx: State<'_, Context>, delete_data: bool) -> Result<()> {
-    if let Some(error) = &ctx.registration_error { return Err(error.clone()); }
-    let location = DataLocation::Usable(ctx.data.clone());
+    let location = uninstall_location(&ctx.data, ctx.readable, ctx.registration_error.as_deref())?;
     let preview = risunest_sync_manager::removal::plan(&location, &ctx.executable, delete_data)?;
     if !preview.blockers.is_empty() { return Err(preview.blockers.join(", ")); }
-    let lock = ctx.updates.begin(ctx.data.storage())?;
+    // A refused link is never written through, so its removal takes no update lock.
+    let lock = match location.usable() {
+        Some(data) => Some(ctx.updates.begin(data.storage())?),
+        None => None,
+    };
     let result: Result<()> = async {
         #[cfg(windows)]
         risunest_sync_manager::removal::execute(&location, &ctx.executable, delete_data).await?;
@@ -423,10 +436,28 @@ async fn manager_uninstall(app: tauri::AppHandle, ctx: State<'_, Context>, delet
         risunest_sync_manager::removal::spawn_after_exit(&location, &ctx.executable, delete_data)?;
         Ok(())
     }.await;
-    if let Err(error) = result { ctx.updates.restore(ctx.data.storage(), lock)?; return Err(error); }
-    ctx.updates.retain_until_exit(lock)?;
+    if let Err(error) = result {
+        if let Some(lock) = lock { ctx.updates.restore(ctx.data.storage(), lock)?; }
+        return Err(error);
+    }
+    if let Some(lock) = lock { ctx.updates.retain_until_exit(lock)?; }
     app.exit(0);
     Ok(())
+}
+
+/// The location an uninstall runs on. A link that cannot be followed, at
+/// startup or since, is removed without being read, as the uninstallers do;
+/// one that leads elsewhere than at startup is registered by restarting the
+/// app first.
+fn uninstall_location(data: &DataDir, readable: bool, registration_error: Option<&str>) -> Result<DataLocation> {
+    if let (true, Some(error)) = (readable, registration_error) {
+        return Err(error.to_owned());
+    }
+    match data_dir::locate(data.entry())? {
+        refused @ DataLocation::Refused { .. } => Ok(refused),
+        DataLocation::Usable(now) if readable && now.storage() == data.storage() => Ok(DataLocation::Usable(data.clone())),
+        DataLocation::Usable(_) => Err("manager-restart-required".into()),
+    }
 }
 
 pub fn run() {
@@ -664,6 +695,55 @@ mod tests {
         assert_eq!(error.as_deref(), Some("data-dir-link-target-missing"));
         assert!(!target.exists());
         assert!(!temp.path().join("moved/manager-update").exists());
+    }
+
+    #[test]
+    fn an_uninstall_runs_on_a_refused_link_without_reading_it() {
+        let temp = Scratch::new();
+        let target = temp.path().join("target");
+        let entry = temp.path().join("RisuNestSyncData");
+        std::fs::create_dir(&target).unwrap();
+        link(&target, &entry);
+        let (data, readable, error) = open_data(&entry, |_| Ok(()));
+        let usable = uninstall_location(&data, readable, error.as_deref()).unwrap();
+        assert_eq!(usable.usable(), Some(&data));
+        assert_eq!(
+            uninstall_location(&data, readable, Some("removal-registration-conflict")).unwrap_err(),
+            "removal-registration-conflict"
+        );
+        // One that leads to another directory since is registered by restarting first.
+        let unlink = |path: &Path| {
+            #[cfg(windows)]
+            std::fs::remove_dir(path).unwrap();
+            #[cfg(unix)]
+            std::fs::remove_file(path).unwrap();
+        };
+        let other = temp.path().join("other");
+        std::fs::create_dir(&other).unwrap();
+        unlink(&entry);
+        link(&other, &entry);
+        assert_eq!(
+            uninstall_location(&data, readable, error.as_deref()).unwrap_err(),
+            "manager-restart-required"
+        );
+        unlink(&entry);
+        link(&target, &entry);
+
+        std::fs::rename(&target, temp.path().join("moved")).unwrap();
+        // A link that went away while the app was open is removed without being read too.
+        let lost = uninstall_location(&data, readable, error.as_deref()).unwrap();
+        assert!(lost.usable().is_none());
+        assert_eq!(lost.entry(), data.entry());
+        let (data, readable, error) = open_data(&entry, |_| panic!("a refused link is never registered"));
+        let refused = uninstall_location(&data, readable, error.as_deref()).unwrap();
+        assert!(refused.usable().is_none());
+        assert_eq!(refused.entry(), data.entry());
+
+        std::fs::rename(temp.path().join("moved"), &target).unwrap();
+        assert_eq!(
+            uninstall_location(&data, readable, error.as_deref()).unwrap_err(),
+            "manager-restart-required"
+        );
     }
 
     #[test]

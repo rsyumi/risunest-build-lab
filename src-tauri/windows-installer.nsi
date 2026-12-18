@@ -929,11 +929,20 @@ Function .onInstSuccess
   ; GUI installer has a toggle for the user to (re)start the app
   ${If} $PassiveMode = 1
   ${OrIf} ${Silent}
-    ${GetOptions} $CMDLINE "/R" $R0
-    ${IfNot} ${Errors}
+    !ifdef DATA_LOCATION_LEAF
+      StrCpy $R1 $DataLocationRestart
+      StrCpy $R0 $DataLocationRestartArgs
+    !else
+      StrCpy $R1 ""
+    !endif
+    ${If} $R1 == ""
+      ${GetOptions} $CMDLINE "/R" $R0
+      ${IfThen} ${Errors} ${|} Return ${|}
       ${GetOptions} $CMDLINE "/ARGS" $R0
-      nsis_tauri_utils::RunAsUser "$INSTDIR\${MAINBINARYNAME}.exe" "$R0"
+    ${ElseIf} $R1 = 0
+      Return
     ${EndIf}
+    nsis_tauri_utils::RunAsUser "$INSTDIR\${MAINBINARYNAME}.exe" "$R0"
   ${EndIf}
 FunctionEnd
 

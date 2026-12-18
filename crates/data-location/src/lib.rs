@@ -5,7 +5,10 @@
 //! same code serves RisuNest and RisuNest Sync.
 
 use std::ffi::OsStr;
+use std::fmt;
+use std::io;
 use std::path::{Path, PathBuf};
+use std::str::FromStr;
 
 /// The installer's environment variable that carries the raw input. Passing
 /// the value outside the command line keeps a trailing backslash or a quote
@@ -13,6 +16,30 @@ use std::path::{Path, PathBuf};
 pub const INPUT_VARIABLE: &str = "RISUNEST_DATA_FOLDER";
 /// The installer's environment variable that carries the installation folder.
 pub const INSTALL_DIR_VARIABLE: &str = "RISUNEST_DATA_INSTALL_DIR";
+/// The installer's environment variable that names a private file: a check
+/// that accepts a new folder writes its [`Anchor`] there, and the link of the
+/// same choice reads it.
+pub const ANCHOR_VARIABLE: &str = "RISUNEST_DATA_ANCHOR";
+
+/// One directory however a path reaches it: the volume serial number and file
+/// ID on Windows, the device and inode elsewhere.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct DirectoryIdentity {
+    volume: u64,
+    file: [u8; 16],
+}
+
+/// Where a check found a new folder, so that linking the same choice later
+/// refuses a folder that a changed alias, drive or directory now puts
+/// elsewhere.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Anchor {
+    /// The deepest directory of the folder that existed, resolved.
+    existing: PathBuf,
+    identity: DirectoryIdentity,
+    /// The resolved folder.
+    destination: PathBuf,
+}
 
 /// What one check or link concerns.
 #[derive(Clone, Copy, Debug)]
@@ -81,6 +108,8 @@ pub mod exit {
     pub const USAGE_CODE: &str = "data-location-usage";
 }
 
+#[cfg(windows)]
+pub mod installer;
 #[cfg(windows)]
 mod windows;
 
@@ -170,6 +199,12 @@ pub fn utf16_len(path: &Path) -> usize {
 
 /// Checks the input without changing anything.
 pub fn check(input: &OsStr, request: &Request<'_>) -> Result<Outcome, Refusal> {
+    check_anchored(input, request).map(|(outcome, _)| outcome)
+}
+
+/// Checks the input without changing anything and, for a new folder, returns
+/// the anchor that [`link`] needs.
+pub fn check_anchored(input: &OsStr, request: &Request<'_>) -> Result<(Outcome, Option<Anchor>), Refusal> {
     #[cfg(windows)]
     return windows::check(input, request);
     #[cfg(not(windows))]
@@ -180,32 +215,94 @@ pub fn check(input: &OsStr, request: &Request<'_>) -> Result<Outcome, Refusal> {
 }
 
 /// Repeats every check, then creates the folder and links the default path to
-/// it. `verify` is the product's own resolver of its data path; it returns the
-/// folder the path resolves to.
+/// it. A new folder must still be the one the check anchored; without a
+/// matching anchor it is refused as unusable. `verify` is the product's own
+/// resolver of its data path; it returns the folder the path resolves to.
 pub fn link(
     input: &OsStr,
     request: &Request<'_>,
+    anchor: Option<&Anchor>,
     verify: &dyn Fn(&Path) -> Result<PathBuf, String>,
 ) -> Result<Outcome, LinkFailure> {
     #[cfg(windows)]
-    return windows::link(input, request, verify);
+    return windows::link(input, request, anchor, verify);
     #[cfg(not(windows))]
     {
-        let _ = (input, request, verify);
+        let _ = (input, request, anchor, verify);
         Err(LinkFailure::Refused(Refusal::Unusable))
     }
 }
 
-#[cfg(all(test, not(windows)))]
+/// The identity of the directory `path` leads to, following links.
+pub fn directory_identity(path: &Path) -> io::Result<DirectoryIdentity> {
+    #[cfg(windows)]
+    return windows::directory_identity(path);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let metadata = std::fs::metadata(path)?;
+        if !metadata.is_dir() {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "not a directory"));
+        }
+        let mut file = [0; 16];
+        file[..8].copy_from_slice(&metadata.ino().to_le_bytes());
+        Ok(DirectoryIdentity { volume: metadata.dev(), file })
+    }
+    #[cfg(not(any(windows, unix)))]
+    {
+        let _ = path;
+        Err(io::ErrorKind::Unsupported.into())
+    }
+}
+
+impl fmt::Display for DirectoryIdentity {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(formatter, "{:016x}-", self.volume)?;
+        self.file.iter().try_for_each(|byte| write!(formatter, "{byte:02x}"))
+    }
+}
+
+impl FromStr for DirectoryIdentity {
+    type Err = ();
+
+    fn from_str(text: &str) -> Result<Self, ()> {
+        let (volume, file_text) = text.split_once('-').ok_or(())?;
+        if !text.is_ascii() || volume.len() != 16 || file_text.len() != 32 {
+            return Err(());
+        }
+        let mut file = [0; 16];
+        for (index, byte) in file.iter_mut().enumerate() {
+            *byte = u8::from_str_radix(&file_text[index * 2..index * 2 + 2], 16).map_err(|_| ())?;
+        }
+        Ok(Self { volume: u64::from_str_radix(volume, 16).map_err(|_| ())?, file })
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
+    #[cfg(not(windows))]
     #[test]
     fn other_platforms_refuse_every_folder() {
         let entry = PathBuf::from("/synthetic/entry");
         let request = Request { default_entry: &entry, install_dir: &entry, owned_roots: &[], limit: 96 };
         assert_eq!(check(OsStr::new("/synthetic/data"), &request), Err(Refusal::Unusable));
-        assert_eq!(link(OsStr::new("/synthetic/data"), &request, &|_| Err(String::new())),
+        assert_eq!(link(OsStr::new("/synthetic/data"), &request, None, &|_| Err(String::new())),
             Err(LinkFailure::Refused(Refusal::Unusable)));
+    }
+
+    #[test]
+    fn a_directory_identity_follows_its_path_and_tells_directories_apart() {
+        let root = tempfile::tempdir().unwrap();
+        let (first, second) = (root.path().join("first"), root.path().join("second"));
+        std::fs::create_dir(&first).unwrap();
+        std::fs::create_dir(&second).unwrap();
+        let identity = directory_identity(&first).unwrap();
+        assert_eq!(directory_identity(&second.join("..").join("first")).unwrap(), identity);
+        assert_ne!(directory_identity(&second).unwrap(), identity);
+        std::fs::write(root.path().join("file"), b"synthetic").unwrap();
+        assert!(directory_identity(&root.path().join("file")).is_err());
+        assert!(directory_identity(&root.path().join("missing")).is_err());
     }
 }

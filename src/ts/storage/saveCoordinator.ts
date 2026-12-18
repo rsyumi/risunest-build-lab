@@ -126,6 +126,7 @@ export interface SaveCoordinatorDependencies {
     capturePresets?(): botPreset[] | null
     captureCharacters?(): readonly CompleteCharacter[]
     beforeCapture?(): void
+    ensureDefaultPersona?(): boolean
     captureSelectedCharacter(): CompleteCharacter | null
     captureSelectedConversationAuthority?(): WindowedConversationPersistenceAuthority | null
     captureCharacter(id: string): CompleteCharacter | null
@@ -272,6 +273,8 @@ interface CapturedState {
 export interface CharacterAdditionRequest {
     characterId: string
     estimatedBytes: number
+    /** Store the installed sidebar position and the new character in one transaction. */
+    commitSidebarOrder?: boolean
     install(): void
 }
 
@@ -282,6 +285,7 @@ interface ReservedCharacterAddition {
 
 interface PendingCharacterAddition {
     characterId: string
+    commitSidebarOrder: boolean
     token: object
     locallyAdded: boolean
     baseline: string | CompleteCharacter | null
@@ -1087,6 +1091,14 @@ export class SaveCoordinator {
             this.armOfficialPublishRetry(this.officialPublishDelayMs())
         }
         this.armPublicationCleanupRetryIfNeeded()
+        this.ensureDefaultPersona()
+    }
+
+    // Run after capturing the stored baseline so the next save creates the persona record.
+    ensureDefaultPersona(): void {
+        if (!this.dependencies.ensureDefaultPersona?.()) return
+        if (this.destructiveReplacementFence) this.flushAfterFenceRelease = true
+        else this.markPersistentDataDirty(0)
     }
 
     runStorageOnlyMutation(
@@ -3782,6 +3794,7 @@ export class SaveCoordinator {
             // Projection may select a different character when the old selection is absent.
             // Baseline the committed candidate for that selection, never the mutable live view.
             this.setCharacterBaseline(this.captureDatabase(candidate))
+            this.ensureDefaultPersona()
         } catch (error) {
             this.markCommittedWorkingSetRefreshRequired(replaced.revision, error)
         }
@@ -5983,7 +5996,16 @@ export class SaveCoordinator {
         let committed: { revision: DataRevision }
         try {
             addition = this.capturePendingAddition()!
-            committed = await this.commitFlush({ expectedRevision: this.revision, addCharacter: addition.character })
+            const commit = { expectedRevision: this.revision, addCharacter: addition.character }
+            if (pending.commitSidebarOrder) {
+                const characterOrder = canonicalClone(this.dependencies.captureRoot().characterOrder)
+                committed = await this.commitFlush({ ...commit,
+                    rootMutations: [{ key: 'characterOrder', type: 'set', value: characterOrder }],
+                })
+                this.rootBaseline = canonicalJson({ ...this.capturePersistentBaselineRoot(), characterOrder })
+            } else {
+                committed = await this.commitFlush(commit)
+            }
         } catch (error) {
             const refusal = error as { code?: string; name?: string }
             const permanent = refusal?.code === 'validation' || refusal?.code === 'unsaveable-value' || refusal?.code === 'payload-too-large'
@@ -6039,6 +6061,7 @@ export class SaveCoordinator {
         }
         this.pendingCharacterAddition = {
             characterId: request.characterId,
+            commitSidebarOrder: request.commitSidebarOrder === true,
             token: reserved.token,
             locallyAdded: false,
             baseline: null,

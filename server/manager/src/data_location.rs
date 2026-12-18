@@ -1,11 +1,16 @@
 //! The data folder commands the Windows installer runs: `installer check-data`
 //! before it copies files and `installer link-data` after. Both read their
 //! input from the environment, print one code word and exit with its code. A
-//! check creates nothing.
+//! check creates nothing but the anchor file the installer names, which the
+//! link reads.
 
 use crate::platform::paths::{self, SyncPaths};
-use risunest_data_location::{self as location, exit, Outcome, Request};
-use std::ffi::{OsStr, OsString};
+use risunest_data_location::{
+    self as location,
+    installer::{self, Report},
+    Request,
+};
+use std::ffi::OsString;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
@@ -14,9 +19,6 @@ use std::path::{Path, PathBuf};
 pub const DATA_LOCATION_LIMIT: usize = 200;
 const CHECK: &str = "check-data";
 const LINK: &str = "link-data";
-/// A failure no stable code describes.
-const FAILED: (i32, &str) = (1, "data-location-failed");
-const USAGE: (i32, &str) = (exit::USAGE, exit::USAGE_CODE);
 
 /// Runs a data folder command when the arguments name one, before the data
 /// directory is resolved or any client starts, and returns its exit code.
@@ -27,12 +29,14 @@ pub fn run_cli(arguments: impl IntoIterator<Item = OsString>) -> Option<i32> {
     }
     let input = std::env::var_os(location::INPUT_VARIABLE);
     let install = std::env::var_os(location::INSTALL_DIR_VARIABLE);
+    let anchor = std::env::var_os(location::ANCHOR_VARIABLE).map(PathBuf::from);
     let paths = paths::current().map_err(|error| error.to_string());
     Some(execute(
         &arguments,
         paths,
         input,
         install,
+        anchor.as_deref(),
         &mut std::io::stdout(),
         &mut std::io::stderr(),
     ))
@@ -51,50 +55,31 @@ fn execute(
     paths: std::result::Result<SyncPaths, String>,
     input: Option<OsString>,
     install: Option<OsString>,
+    anchor: Option<&Path>,
     out: &mut dyn Write,
     diagnostics: &mut dyn Write,
 ) -> i32 {
-    let ((code, word), detail) = match (arguments, input, install.map(PathBuf::from)) {
+    let report = match (arguments, input, install.map(PathBuf::from)) {
         ([installer, command], Some(input), Some(install))
             if installer == "installer"
                 && (command == CHECK || command == LINK)
                 && install.is_absolute() =>
         {
             match paths.map(|paths| Roots::of(&paths)) {
-                Ok(Some(roots)) => run(command == LINK, &input, &roots.request(&install)),
-                Ok(None) => (FAILED, Some("removal-registry-unavailable".to_owned())),
-                Err(error) => (FAILED, Some(error)),
+                Ok(Some(roots)) => installer::run(
+                    command == LINK,
+                    &input,
+                    &roots.request(&install),
+                    anchor,
+                    &crate::data_dir::verify_link,
+                ),
+                Ok(None) => Report::failed("removal-registry-unavailable".to_owned()),
+                Err(error) => Report::failed(error),
             }
         }
-        _ => (USAGE, None),
+        _ => Report::USAGE,
     };
-    if let Some(detail) = detail {
-        let _ = writeln!(diagnostics, "{detail}");
-    }
-    // Printing must not panic: the exit code is what the installer reads.
-    let _ = writeln!(out, "{word}").and_then(|()| out.flush());
-    code
-}
-
-fn run(link: bool, input: &OsStr, request: &Request<'_>) -> ((i32, &'static str), Option<String>) {
-    if !link {
-        return match location::check(input, request) {
-            Ok(outcome) => ((outcome.exit_code(), outcome.code()), None),
-            Err(refusal) => ((refusal.exit_code(), refusal.code()), None),
-        };
-    }
-    match location::link(input, request, &crate::data_dir::verify_link) {
-        Ok(Outcome::Custom { .. }) => ((exit::CUSTOM, exit::LINKED_CODE), None),
-        Ok(outcome) => ((outcome.exit_code(), outcome.code()), None),
-        Err(
-            failure @ (location::LinkFailure::RolledBack(cause)
-            | location::LinkFailure::Unrecoverable(cause)),
-        ) => (
-            (failure.exit_code(), failure.code()),
-            Some(cause.to_owned()),
-        ),
-        Err(failure) => ((failure.exit_code(), failure.code()), None),
-    }
+    report.write(out, diagnostics)
 }
 
 /// The default data entry, before any link at it is followed, and every
