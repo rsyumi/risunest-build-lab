@@ -14,7 +14,7 @@ assert.equal(base.mainBinaryName, "RisuNest");
 assert.equal(base.build.frontendDist, "../dist");
 assert.deepEqual(linux.bundle.targets, ["deb", "appimage"]);
 assert(
-  linux.bundle.linux.deb.depends.includes("libc6 (>= 2.39)"),
+  linux.bundle.linux.deb.depends.some((entry) => /^libc6 \(>= \d+\.\d+\)$/.test(entry)),
   "Debian glibc baseline absent",
 );
 assert.equal(agent.build.beforeBuildCommand, "pnpm tauribuild:agent");

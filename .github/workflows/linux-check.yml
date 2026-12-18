@@ -1,5 +1,5 @@
 name: Linux check
-run-name: Linux ${{ inputs.scope }} / ${{ inputs.source_sha }}
+run-name: Linux ${{ inputs.scope }} ${{ inputs.runner }} / ${{ inputs.source_sha }}
 on:
   workflow_dispatch:
     inputs:
@@ -11,14 +11,18 @@ on:
         type: choice
         default: full
         options: [full, harness, packages, appearance-light, appearance-dark, appearance-codec, app-lock]
+      runner:
+        type: choice
+        default: ubuntu-24.04
+        options: [ubuntu-24.04, ubuntu-22.04, ubuntu-24.04-arm, ubuntu-22.04-arm]
 permissions:
   contents: read
 concurrency:
-  group: linux-check-snapshots-linux-${{ inputs.scope }}
+  group: linux-check-snapshots-linux-${{ inputs.scope }}-${{ inputs.runner }}
   cancel-in-progress: true
 jobs:
   native:
-    runs-on: ubuntu-24.04
+    runs-on: ${{ inputs.runner }}
     timeout-minutes: 360
     defaults:
       run:
@@ -31,6 +35,7 @@ jobs:
       APPIMAGE_EXTRACT_AND_RUN: "1"
       SNAPSHOT_SHA: ${{ inputs.source_sha }}
       CHECK_SCOPE: ${{ inputs.scope }}
+      CHECK_RUNNER: ${{ inputs.runner }}
     steps:
       - name: Validate dispatch inputs
         working-directory: ${{ github.workspace }}
@@ -39,6 +44,7 @@ jobs:
           test "$GITHUB_REF" = refs/heads/main
           [[ "$SNAPSHOT_SHA" =~ ^[0-9a-f]{40}$ ]]
           case "$CHECK_SCOPE" in full|harness|packages|appearance-light|appearance-dark|appearance-codec|app-lock) ;; *) exit 1;; esac
+          case "$CHECK_RUNNER" in ubuntu-24.04|ubuntu-22.04|ubuntu-24.04-arm|ubuntu-22.04-arm) ;; *) exit 1;; esac
       - uses: actions/checkout@v6
         with:
           ref: ${{ github.sha }}
@@ -61,15 +67,15 @@ jobs:
         with:
           package_json_file: source/package.json
       - uses: dtolnay/rust-toolchain@4716b85f2fac3e324e64fa2810f6b5c3905760a5
-        with:
-          targets: x86_64-unknown-linux-gnu
       - name: Install Linux build and harness dependencies
         run: |
           set -euo pipefail
+          fuse=libfuse2t64
+          if [[ "$CHECK_RUNNER" == ubuntu-22.04* ]]; then fuse=libfuse2; fi
           sudo apt-get update
           sudo apt-get install -y build-essential pkg-config libwebkit2gtk-4.1-dev \
             libssl-dev libdbus-1-dev libayatana-appindicator3-dev librsvg2-dev patchelf \
-            desktop-file-utils shared-mime-info libfuse2t64 dbus-x11 gnome-keyring \
+            desktop-file-utils shared-mime-info "$fuse" dbus-x11 gnome-keyring \
             xdg-utils webkit2gtk-driver xvfb
           if [[ "$CHECK_SCOPE" == appearance-* || "$CHECK_SCOPE" == app-lock ]]; then
             sudo apt-get install -y ffmpeg openbox x11-utils gsettings-desktop-schemas
@@ -96,14 +102,16 @@ jobs:
           cat artifacts/environment.txt
           cp .build-lab/source.json artifacts/source.json
           cp .build-lab/files.json artifacts/files.json
-          printf 'target=%s\n' "$(rustc -Vv | sed -n 's/^host: //p')" >> "$GITHUB_OUTPUT"
+          target="$(rustc -Vv | sed -n 's/^host: //p')"
+          printf 'target=%s\n' "$target" >> "$GITHUB_OUTPUT"
+          printf 'TARGET=%s\n' "$target" >> "$GITHUB_ENV"
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: source/src-tauri -> target
           cache-workspace-crates: true
           cache-on-failure: true
           save-if: ${{ inputs.scope != 'harness' }}
-          key: linux-ubuntu-24.04-${{ runner.arch }}-${{ steps.environment.outputs.target }}
+          key: linux-${{ inputs.runner }}-${{ runner.arch }}-${{ steps.environment.outputs.target }}
       - name: Install locked frontend inputs
         run: pnpm install --frozen-lockfile
       - name: Build agent frontend once
@@ -114,30 +122,32 @@ jobs:
         if: inputs.scope == 'full'
         run: |
           set -euo pipefail
-          dbus-run-session -- bash scripts/linux-native-tests.sh --release --config profile.release.package.risunest.opt-level=0 --target x86_64-unknown-linux-gnu --lib -- --test-threads=1 2>&1 | tee artifacts/rust-contracts.log
-          dbus-run-session -- bash scripts/linux-native-tests.sh --release --config profile.release.package.risunest.opt-level=0 --target x86_64-unknown-linux-gnu --test ios_native_contracts -- --test-threads=1 2>&1 | tee artifacts/ios-native-contracts.log
-          dbus-run-session -- bash scripts/linux-native-tests.sh --package tauri-plugin-window-state --release --target x86_64-unknown-linux-gnu --lib -- --test-threads=1 2>&1 | tee artifacts/window-state-contracts.log
-          dbus-run-session -- cargo test --manifest-path crates/wry/Cargo.toml --package wry --release --locked --target x86_64-unknown-linux-gnu --lib -- --test-threads=1 2>&1 | tee artifacts/wry-contracts.log
-          dbus-run-session -- bash scripts/linux-native-tests.sh --package tauri-plugin-updater --release --target x86_64-unknown-linux-gnu --lib -- --test-threads=1 2>&1 | tee artifacts/updater-contracts.log
+          dbus-run-session -- bash scripts/linux-native-tests.sh --release --config profile.release.package.risunest.opt-level=0 --target "$TARGET" --lib -- --test-threads=1 2>&1 | tee artifacts/rust-contracts.log
+          dbus-run-session -- bash scripts/linux-native-tests.sh --release --config profile.release.package.risunest.opt-level=0 --target "$TARGET" --test ios_native_contracts -- --test-threads=1 2>&1 | tee artifacts/ios-native-contracts.log
+          dbus-run-session -- bash scripts/linux-native-tests.sh --package tauri-plugin-window-state --release --target "$TARGET" --lib -- --test-threads=1 2>&1 | tee artifacts/window-state-contracts.log
+          dbus-run-session -- cargo test --manifest-path crates/wry/Cargo.toml --package wry --release --locked --target "$TARGET" --lib -- --test-threads=1 2>&1 | tee artifacts/wry-contracts.log
+          dbus-run-session -- bash scripts/linux-native-tests.sh --package tauri-plugin-updater --release --target "$TARGET" --lib -- --test-threads=1 2>&1 | tee artifacts/updater-contracts.log
       - name: Build agent packages
         if: inputs.scope != 'harness' && inputs.scope != 'app-lock'
         run: |
           set -euo pipefail
           printf '%s\n' '{"build":{"beforeBuildCommand":"test -f dist/index.html"}}' > "$RUNNER_TEMP/linux-prebuilt.json"
-          pnpm tauri build --ci --target x86_64-unknown-linux-gnu --bundles deb,appimage \
+          pnpm tauri build --ci --target "$TARGET" --bundles deb,appimage \
             --config src-tauri/tauri.agent.conf.json \
             --config "$RUNNER_TEMP/linux-prebuilt.json" -- --locked 2>&1 | tee artifacts/native-build.log
       - name: Inspect and archive packages
         if: inputs.scope != 'harness' && inputs.scope != 'app-lock'
         run: |
           set -euo pipefail
-          bundle="$CARGO_TARGET_DIR/x86_64-unknown-linux-gnu/release/bundle"
+          bundle="$CARGO_TARGET_DIR/$TARGET/release/bundle"
           package="$(find "$bundle/deb" -maxdepth 1 -name '*.deb' -print -quit)"
           test -n "$package"
           image="$(find "$bundle/appimage" -maxdepth 1 -name '*.AppImage' -print -quit)"
           test -n "$image"
           dpkg-deb --info "$package" | tee artifacts/deb-info.txt
-          dpkg-deb --field "$package" Depends | grep -F 'libc6 (>= 2.39)'
+          libc="$(node -p 'require("./src-tauri/tauri.linux.conf.json").bundle.linux.deb.depends.find((entry) => entry.startsWith("libc6 ")) ?? ""')"
+          test -n "$libc"
+          dpkg-deb --field "$package" Depends | grep -F "$libc"
           dpkg-deb --extract "$package" "$RUNNER_TEMP/risunest-deb"
           find "$RUNNER_TEMP/risunest-deb/usr/share/applications" -name '*.desktop' -exec desktop-file-validate {} +
           grep -Fx 'Exec=RisuNest %U' "$RUNNER_TEMP/risunest-deb/usr/share/applications/RisuNest.desktop"
@@ -159,6 +169,58 @@ jobs:
           assert b'io.github.rsyumi.risunest.linux.bench' not in data, 'Harness entry packaged as the product'
           print('Packaged product carries the product identifier and no harness entry')
           PY
+      - name: Check packaged glibc requirement and AppImage launch
+        if: inputs.scope != 'harness' && inputs.scope != 'app-lock'
+        run: |
+          set -euo pipefail
+          bundle="$CARGO_TARGET_DIR/$TARGET/release/bundle"
+          package="$(find "$bundle/deb" -maxdepth 1 -name '*.deb' -print -quit)"
+          image="$(find "$bundle/appimage" -maxdepth 1 -name '*.AppImage' -print -quit)"
+          mkdir -p "$RUNNER_TEMP/risunest-appimage"
+          (cd "$RUNNER_TEMP/risunest-appimage" && "$image" --appimage-extract > /dev/null)
+          python3 - "$package" "$RUNNER_TEMP/risunest-deb" "$RUNNER_TEMP/risunest-appimage/squashfs-root" <<'PY' | tee artifacts/glibc.txt
+          import re, subprocess, sys
+          from pathlib import Path
+
+          def version(text):
+              return tuple(int(part) for part in text.split('.'))
+
+          def highest(root):
+              best, owner = '0', None
+              for path in sorted(Path(root).rglob('*')):
+                  if path.is_symlink() or not path.is_file():
+                      continue
+                  with path.open('rb') as handle:
+                      if handle.read(4) != b'\x7fELF':
+                          continue
+                  info = subprocess.run(['readelf', '--version-info', '--wide', str(path)], capture_output=True, text=True, check=True).stdout
+                  for found in re.findall(r'\bGLIBC_(\d+(?:\.\d+)+)\b', info):
+                      if version(found) > version(best):
+                          best, owner = found, path.relative_to(root)
+              return best, owner
+
+          package, deb_root, image_root = sys.argv[1:4]
+          depends = subprocess.run(['dpkg-deb', '--field', package, 'Depends'], capture_output=True, text=True, check=True).stdout
+          minimum = re.search(r'libc6 \(>= (\d+(?:\.\d+)+)\)', depends).group(1)
+          print('host:', subprocess.run(['ldd', '--version'], capture_output=True, text=True, check=True).stdout.splitlines()[0])
+          print('DEB libc6 minimum:', minimum)
+          failed = False
+          for label, root in (('DEB', deb_root), ('AppImage', image_root)):
+              best, owner = highest(root)
+              print(f'{label} highest GLIBC requirement: {best} ({owner})')
+              failed = failed or version(best) > version(minimum)
+          sys.exit(1 if failed else 0)
+          PY
+          home="$RUNNER_TEMP/appimage-home"
+          mkdir -p "$home"
+          status=0
+          HOME="$home" XDG_CONFIG_HOME="$home/.config" XDG_DATA_HOME="$home/.local/share" XDG_CACHE_HOME="$home/.cache" \
+            xvfb-run -a dbus-run-session -- timeout --kill-after=10 45 "$image" > artifacts/appimage-launch.log 2>&1 || status=$?
+          tail -n 40 artifacts/appimage-launch.log
+          if grep -E "GLIBC_[0-9.]+' not found|error while loading shared libraries" artifacts/appimage-launch.log; then exit 1; fi
+          test "$status" -eq 124
+          echo 'AppImage kept running for 45 seconds'
+          cp "$image" artifacts/
       - name: Build isolated WebKitGTK harness
         if: inputs.scope != 'packages'
         run: |
@@ -166,9 +228,9 @@ jobs:
           if [[ "$CHECK_SCOPE" == appearance-* ]]; then
             export RISUNEST_APPEARANCE_PROBE=1
           fi
-          pnpm tauri build --ci --target x86_64-unknown-linux-gnu --no-bundle \
+          pnpm tauri build --ci --target "$TARGET" --no-bundle \
             --config benchmarks/linux/tauri.conf.json -- --locked 2>&1 | tee artifacts/harness-native.log
-          release="$CARGO_TARGET_DIR/x86_64-unknown-linux-gnu/release"
+          release="$CARGO_TARGET_DIR/$TARGET/release"
           harness="$release/RisuNest"
           test -x "$harness" || harness="$release/risunest"
           test -x "$harness"
@@ -202,7 +264,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: linux-ubuntu-24.04-${{ inputs.source_sha }}-${{ github.run_attempt }}
+          name: linux-${{ inputs.runner }}-${{ inputs.source_sha }}-${{ github.run_attempt }}
           path: source/artifacts/
           retention-days: 3
           if-no-files-found: warn
