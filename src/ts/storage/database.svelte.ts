@@ -1,5 +1,6 @@
 import { importMessageNameSettings, exportMessageNameSettings } from './upstreamImport'
 import { get } from 'svelte/store';
+import isEqual from 'lodash/isEqual';
 import { checkNullish, decryptBuffer, encryptBuffer, selectSingleFile } from '../util';
 import { changeLanguage, language } from '../../lang';
 import type { RisuPlugin } from '../plugins/plugins.svelte';
@@ -779,7 +780,8 @@ export function fillRootFieldDefaults(data: Database, fields: readonly string[])
     const { characters: _characters, botPresets: _botPresets, pluginCustomStorage: _pluginCustomStorage, ...root } = data
     const loaded = normalizeDatabaseDefaults({ ...$state.snapshot(root), characters: [], botPresets: [] } as unknown as Database) as unknown as Record<string, unknown>
     for (const field of received) {
-        if (!checkNullish(loaded[field])) target[field] = loaded[field]
+        // An unchanged field keeps its live objects, which open editors still hold.
+        if (!checkNullish(loaded[field]) && !isEqual(target[field], loaded[field])) target[field] = loaded[field]
     }
 }
 
@@ -2352,8 +2354,8 @@ export function changeToPreset(id = 0, savecurrent = true, expectedNames?: Prese
     return presetWorkingSetController.changeToPreset(id, savecurrent, expectedNames)
 }
 
-export function addPreset(preset: botPreset, activate = false): Promise<number> {
-    return presetWorkingSetController.addPreset(preset, activate)
+export function addPreset(preset: botPreset, activate = false, reason?: 'add-preset' | 'import-preset'): Promise<number> {
+    return presetWorkingSetController.addPreset(preset, activate, reason)
 }
 
 export function removePreset(id: number, expectedNames?: PresetListExpectation): Promise<void> {
@@ -2644,7 +2646,7 @@ export async function importPreset(f:{
         pr.NAISettings.mirostat_lr = pre.parameters.mirostat_lr
         pr.NAISettings.mirostat_tau = pre.parameters.mirostat_tau
         pr.name = pre.name ?? "Imported"
-        return await addPreset(pr)
+        return await addPreset(pr, false, 'import-preset')
     }
 
     if(Array.isArray(pre?.prompt_order?.[0]?.order) && Array.isArray(pre?.prompts)){
@@ -2749,11 +2751,11 @@ export async function importPreset(f:{
         }
         pr.promptTemplate = normalizePromptTemplate(pr.promptTemplate)
         pr.name = "Imported ST Preset"
-        return await addPreset(pr)
+        return await addPreset(pr, false, 'import-preset')
     }
     importMessageNameSettings(pre)
     pre.name ??= "Imported"
-    return await addPreset(pre)
+    return await addPreset(pre, false, 'import-preset')
 }
 
 function normalizePromptRole(role: unknown): 'user'|'bot'|'system'|null {

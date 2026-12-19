@@ -25,17 +25,14 @@ async function guard() {
     "isolated benchmark identifier required",
   );
 }
-// Keep the synthetic profile free of downloaded defaults and their permission dialogs.
-async function skipDefaultPlugins() {
+async function initialize() {
+  await guard();
+  const opened = await invoke<{ revision: number }>("pds_open");
+  // Keep the synthetic profile free of downloaded defaults and their permission dialogs.
   await invoke("pds_set_device_setting", {
     key: "risuNestDefaultPluginsAttempted",
     value: JSON.stringify(["provider-manager", "yumi-translator"]),
   });
-}
-async function initialize() {
-  await guard();
-  const opened = await invoke<{ revision: number }>("pds_open");
-  await skipDefaultPlugins();
   const { stagingId } = await invoke<{ stagingId: string }>(
     "pds_replace_begin",
   );
@@ -247,7 +244,6 @@ async function startupAppearance(seed: boolean, theme: "light" | "dark") {
       darkBorderc: "#d1d5db", darkbutton: "#e5e7eb", type: "light",
     };
     const opened = await invoke<{ revision: number }>("pds_open");
-    await skipDefaultPlugins();
     await invoke("pds_commit", {
       commit: { expectedRevision: opened.revision, rootMutations: [
         { type: "set", key: "didFirstSetup", value: true },
