@@ -4,8 +4,12 @@ import {
     type SaveCoordinatorDependencies,
 } from './saveCoordinator'
 import type { Database } from './database.svelte'
-import type { PersistentDataStore, PersistentRoot, WorkingSetCommit } from './persistentDataStore'
+import type { PersistentDataStore, PersistentRoot, PersistentUnitMutation, RootMutation, WorkingSetCommit } from './persistentDataStore'
 import { createStoreStub } from './persistentDataStore.testSupport'
+import { canonicalJson } from './saveCoordinatorHelpers'
+import { diffRootMutations } from './rootMutation'
+import { diffFields, diffRecordCollection, recordCollections } from './persistentUnitCapture'
+import { createGenerationDiagnostics } from '../generationDiagnostics'
 
 export function makeDatabase(): Database {
     return {
@@ -20,6 +24,22 @@ export function makeDatabase(): Database {
             },
         ],
     } as unknown as Database
+}
+
+/** Diagnostics whose native boundary records each store operation event. */
+export function recordedDiagnostics() {
+    const events: Record<string, unknown>[] = []
+    const diagnostics = createGenerationDiagnostics({
+        enabled: true,
+        invoke: async (_command, args) => {
+            const event = args.event as Record<string, unknown>
+            if (event.kind !== 'document-start') events.push(event)
+            return 1
+        },
+    })
+    diagnostics.startDocument()
+    const phases = () => events.map(({ operation, phase, revision, error }) => ({ operation, phase, revision, error }))
+    return { diagnostics, events, phases }
 }
 
 export function deferred<T>() {
@@ -67,7 +87,57 @@ export function captureRoot(database: Database): PersistentRoot {
     return root
 }
 
-type TestCoordinatorDependencies = Omit<SaveCoordinatorDependencies, 'captureCharacter'> &
+export interface OracleRootChanges {
+    /** The whole canonical root string the capture compared. */
+    canonical: string
+    /** Set when the root differs from the baseline; empty when only split collections differ. */
+    rootMutations?: RootMutation[]
+    unitMutations: PersistentUnitMutation[]
+}
+
+/**
+ * The previous whole-root capture and dirty logic: one canonical string per captured root, compared
+ * with the acknowledged string, then field mutations split into units. Kept only as a test oracle.
+ */
+export function oracleRootChanges(baseline: string | null, root: object): OracleRootChanges {
+    const canonical = canonicalJson(root)
+    const unitMutations: PersistentUnitMutation[] = []
+    if (canonical === baseline || baseline === null) return { canonical, unitMutations }
+    const before = JSON.parse(baseline) as Record<string, unknown>
+    let rootMutations = diffRootMutations(before as PersistentRoot, JSON.parse(canonical))
+    rootMutations = rootMutations.filter((mutation) => {
+        if (!recordCollections.has(mutation.key)) return true
+        const after = mutation.type === 'set' ? mutation.value : []
+        unitMutations.push(...diffRecordCollection(mutation.key, (before[mutation.key] ?? []) as unknown[], after as unknown[]))
+        return false
+    })
+    rootMutations = rootMutations.filter((mutation) => {
+        if (!['explicitGlobalChatVariables', 'protectedPresetValues', 'personas'].includes(mutation.key)) return true
+        const after = mutation.type === 'set' ? mutation.value : mutation.key === 'personas' ? [] : {}
+        const prefix = mutation.key === 'protectedPresetValues' ? ['preset-protected'] : []
+        if (mutation.key === 'personas') {
+            const previous = new Map(((before.personas ?? []) as { id: string }[]).map((value) => [value.id, value]))
+            for (const value of after as { id: string }[]) {
+                if (!previous.has(value.id)) unitMutations.push({ key: JSON.stringify(['exists', 'persona', value.id]), type: 'set', value: true })
+                unitMutations.push(...diffFields(['persona', value.id], previous.get(value.id) as object ?? {}, value, new Set(['id'])))
+            }
+            const next = new Set((after as { id: string }[]).map((value) => value.id))
+            for (const id of previous.keys()) if (!next.has(id)) unitMutations.push({ key: JSON.stringify(['exists', 'persona', id]), type: 'delete' })
+            if (canonicalJson([...previous.keys()]) !== canonicalJson([...next])) unitMutations.push({ key: JSON.stringify(['order', 'personas']), type: 'set', value: [...next] })
+        } else {
+            const fields = diffFields(prefix, (before[mutation.key] ?? {}) as object, after as object)
+            if (mutation.key === 'explicitGlobalChatVariables') for (const value of fields) {
+                const name = JSON.parse(value.key)[0]
+                value.key = JSON.stringify([name.startsWith('toggle_') ? 'toggle' : 'variable', name])
+            }
+            unitMutations.push(...fields)
+        }
+        return false
+    })
+    return { canonical, rootMutations, unitMutations }
+}
+
+type TestCoordinatorDependencies =Omit<SaveCoordinatorDependencies, 'captureCharacter'> &
     Partial<Pick<SaveCoordinatorDependencies, 'captureCharacter'>>
 
 export class SaveCoordinator extends ProductionSaveCoordinator {

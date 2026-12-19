@@ -22,8 +22,10 @@
     import {
         createNativePersistentSnapshot,
         deleteNativePersistentSnapshot,
+        deleteNativePreservedSources,
         executeNativePersistentAssetGc,
         getNativePersistentStorageStats,
+        getNativePreservedSourceBytes,
         listNativePersistentSnapshots,
         previewNativePersistentAssetGc,
         restoreNativePersistentSnapshot,
@@ -38,6 +40,8 @@
     import type { NativeAssetGcCandidate } from 'src/ts/storage/nativePersistentMaintenance'
     import {
         createRisuNestStorageDashboard,
+        deleteDownloadedModels,
+        downloadedModelBytes,
         formatRisuNestStorageBytes,
         storageDashboardRollup,
         storageOffDeviceParts,
@@ -244,8 +248,9 @@
                 onEmpty: () => { listed = false },
             })
         } catch (error) {
-            const syncUnavailable = typeof error === 'object' && error !== null && 'code' in error && error.code === 'sync-unavailable'
-            showActionError(error, syncUnavailable ? language.risuNest.backup.syncUnavailable : strings.actionFailed)
+            const code = typeof error === 'object' && error !== null && 'code' in error ? error.code : undefined
+            showActionError(error, code === 'sync-unavailable' ? language.risuNest.backup.syncUnavailable
+                : code === 'sync-paused' ? language.risuNest.backup.syncPaused : strings.actionFailed)
         } finally {
             restoringSnapshot = null
         }
@@ -271,6 +276,34 @@
 
     async function createSnapshot(): Promise<void> {
         try { await dashboard.createSnapshot() } catch (error) { await showStorageFailure(error) }
+    }
+
+    // Never deleted automatically: a model download can be large and preserved sources may be the only copy.
+    type KeptKind = 'models' | 'translationModels' | 'preservedSources'
+    const translator = () => import('src/ts/translator/bergamotTranslator')
+    const keptKinds: { kind: KeptKind; label: string; confirm: string; measure(): Promise<number>; remove(): Promise<void> }[] = [
+        { kind: 'models', label: strings.downloadedModels, confirm: strings.deleteDownloadedModelsConfirm, measure: downloadedModelBytes, remove: deleteDownloadedModels },
+        { kind: 'translationModels', label: strings.translationModels, confirm: strings.deleteTranslationModelsConfirm, measure: async () => (await translator()).cacheSize(), remove: async () => (await translator()).clearCache() },
+        { kind: 'preservedSources', label: strings.preservedSources, confirm: strings.deletePreservedSourcesConfirm, measure: getNativePreservedSourceBytes, remove: deleteNativePreservedSources },
+    ]
+    let keptBytes = $state<Partial<Record<KeptKind, number>>>({})
+    let deletingKind = $state<KeptKind | null>(null)
+
+    async function measureKept(entry: (typeof keptKinds)[number]): Promise<void> {
+        try { keptBytes[entry.kind] = await entry.measure() } catch { keptBytes[entry.kind] = 0 }
+    }
+
+    function refresh(): void {
+        void dashboard.load()
+        for (const entry of keptKinds) void measureKept(entry)
+    }
+
+    async function deleteKept(entry: (typeof keptKinds)[number]): Promise<void> {
+        if (deletingKind || !await alertConfirm(entry.confirm)) return
+        deletingKind = entry.kind
+        try { await entry.remove() } catch (error) { showActionError(error) }
+        await measureKept(entry)
+        deletingKind = null
     }
 
     const initialSettings = getDeviceSettings()
@@ -303,7 +336,7 @@
     }
 
     const unsubscribe = dashboard.subscribe((next) => { view = next })
-    onMount(() => { void dashboard.load() })
+    onMount(refresh)
     onDestroy(() => {
         unsubscribe()
         unsubscribeSettings()
@@ -320,7 +353,7 @@
 
 <SettingGroup id="risunest-storage" title={strings.title}>
     {#snippet actions()}
-        <SettingButton variant="secondary" busy={view.loading} onclick={() => dashboard.load()}>{strings.refresh}</SettingButton>
+        <SettingButton variant="secondary" busy={view.loading} onclick={refresh}>{strings.refresh}</SettingButton>
     {/snippet}
     {#if view.loadFailed}
         <p class="px-4 py-3 text-sm text-subtext" role="alert" aria-live="assertive">{rollup ? strings.staleTotals : strings.loadFailed}</p>
@@ -528,4 +561,12 @@
             <SettingButton variant="secondary" busy={requestingCompaction} disabled={view.stats.databaseReclaimableBytes === 0} onclick={compactDatabase}>{strings.compact}</SettingButton>
         </SettingRow>
     {/if}
+    {#each keptKinds as entry (entry.kind)}
+        {#if (keptBytes[entry.kind] ?? 0) > 0}
+            <SettingRow data-storage-kept={entry.kind} label={entry.label}>
+                <span class="text-sm text-subtext tabular-nums">{formatRisuNestStorageBytes(keptBytes[entry.kind] ?? 0)}</span>
+                <SettingButton variant="secondary" busy={deletingKind === entry.kind} disabled={deletingKind !== null} onclick={() => deleteKept(entry)}>{language.remove}</SettingButton>
+            </SettingRow>
+        {/if}
+    {/each}
 </SettingGroup>

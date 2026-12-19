@@ -24,6 +24,8 @@ mod boot_marker;
 mod windows_session;
 mod cold_payload_codec;
 mod data_health;
+#[cfg(windows)]
+mod data_location;
 #[cfg(any(windows, target_os = "linux"))]
 mod desktop_session;
 pub(crate) mod device_backup;
@@ -783,6 +785,7 @@ pub fn invoke_handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Sen
         external_storage::lww_commands::external_lww_receive,
         external_storage::lww_commands::external_lww_maintenance,
         external_storage::lww_commands::external_lww_fence,
+        external_storage::lww_commands::external_lww_cancel,
         external_storage::lww_commands::external_lww_resume,
         external_storage::lww_commands::external_lww_prepare_new_device,
         external_storage::connection_commands::external_storage_set_retention_policy,
@@ -872,6 +875,8 @@ pub fn invoke_handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Sen
         #[cfg(desktop)]
         appimage_integration::appimage_integration_register,
         persistent_store::commands::pds_storage_stats,
+        persistent_store::commands::pds_preserved_sources_usage,
+        persistent_store::commands::pds_preserved_sources_delete,
         persistent_store::commands::pds_store_compaction_at_start,
         persistent_store::commands::pds_store_compaction_request,
         persistent_store::commands::pds_store_compaction_offer,
@@ -1197,6 +1202,13 @@ fn cancel_incomplete_boot(app: &tauri::AppHandle) {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     native_log::install_panic_hook();
+    let mut context = tauri::generate_context!();
+    // The installer's data folder commands take no launch profile and run
+    // before any root is resolved or created.
+    #[cfg(windows)]
+    if let Some(code) = data_location::run_cli(std::env::args_os().skip(1), context.config()) {
+        std::process::exit(code);
+    }
     // The profile decides every root and identity, so it is settled before any
     // of them is resolved. A malformed option never falls back to the default.
     #[cfg(desktop)]
@@ -1207,7 +1219,6 @@ pub fn run() {
             std::process::exit(2);
         }
     };
-    let mut context = tauri::generate_context!();
     #[cfg(desktop)]
     let profiles = app_paths::DesktopProfiles::new(context.config());
     #[cfg(desktop)]

@@ -1,6 +1,6 @@
 import type { Chat, character } from './database.svelte'
 import type { ConversationMutation, PersistentUnitMutation } from './persistentDataStore'
-import { canonicalJson, canonicalClone, messageReplaceRange, requiresWholeObjectCapture } from './saveCoordinatorHelpers'
+import { canonicalJson, canonicalClone, canonicalValuesEqual, messageReplaceRange, requiresWholeObjectCapture } from './saveCoordinatorHelpers'
 import { isConversationSummaryStub } from './conversationResidency'
 
 type CompleteCharacter = character
@@ -13,7 +13,7 @@ export function diffFields(
     const mutations: PersistentUnitMutation[] = []
     for (const field of new Set([...Object.keys(before), ...Object.keys(after)])) {
         if (excluded.has(field) || before[field] === after[field]) continue
-        if (canonicalJson({ value: before[field] }) === canonicalJson({ value: after[field] })) continue
+        if (canonicalValuesEqual(before[field], after[field])) continue
         const key = JSON.stringify([...components, field])
         mutations.push(!Object.hasOwn(after, field) || after[field] === undefined
             ? { key, type: 'delete' } : { key, type: 'set', value: canonicalClone(after[field]) })
@@ -89,6 +89,8 @@ export function diffRecordCollection(collection: string, before: unknown[], afte
     if (previous.size !== before.length || next.size !== after.length) throw new TypeError('Duplicate record ID')
     const mutations: PersistentUnitMutation[] = []
     for (const id of new Set([...previous.keys(), ...next.keys()])) {
+        // Captured records keep unchanged members as the same object.
+        if (previous.get(id) === next.get(id)) continue
         if (canonicalJson(previous.get(id) ?? null) === canonicalJson(next.get(id) ?? null)) continue
         if (collection !== 'plugins' && previous.has(id) !== next.has(id)) mutations.push(next.has(id)
             ? { key: JSON.stringify(['exists', collection, id]), type: 'set', value: true }

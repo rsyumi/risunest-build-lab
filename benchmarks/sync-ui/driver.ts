@@ -111,6 +111,11 @@ export class SyncDriver {
       commit: { expectedRevision: opened.revision, rootMutations: [{ type: "set", key: "didFirstSetup", value: true }] },
       assetAliases: [],
     });
+    // Downloaded default plugins would queue their own permission dialogs.
+    await invoke("pds_set_device_setting", {
+      key: "risuNestDefaultPluginsAttempted",
+      value: JSON.stringify(["provider-manager", "yumi-translator"]),
+    });
     const { createNativeDeviceSettings } = await import("../../src/ts/storage/nativeDeviceSettings");
     // A queued terms dialog would hold every later dialog, including the replacement confirmation.
     await createNativeDeviceSettings().set("risunest_tos_v1", "true");
@@ -414,7 +419,9 @@ export class SyncDriver {
     };
     const stop = controller.subscribe(collect);
     try {
-      const button = await until(() => this.buttons(section, language.risuNest.serverSync.syncNow).find((candidate) => !candidate.disabled),
+      // A stopped or held binding offers Resume in place of Sync now, and it syncs the same way.
+      const button = await until(() => [...this.buttons(section, language.risuNest.serverSync.syncNow), ...this.buttons(section, language.risuNest.syncStatus.resume)]
+        .find((candidate) => !candidate.disabled),
         30_000, step, "sync button unavailable");
       started = Date.now();
       button.click();
