@@ -4377,8 +4377,8 @@
     {
       "path": "server/manager/gui/src-tauri/src/lib.rs",
       "mode": "100644",
-      "bytes": 39160,
-      "sha256": "88ff3e5b5613271fb896a825b495c1f777e87a5c8098365c6c6d1c5a0f9eacf5"
+      "bytes": 39217,
+      "sha256": "4d806aeee9977851cf1c7b4b775770fac4446629ad3a00e036a58cccd16db332"
     },
     {
       "path": "server/manager/gui/src-tauri/src/main.rs",
@@ -4677,8 +4677,8 @@
     {
       "path": "server/manager/src/tui.rs",
       "mode": "100644",
-      "bytes": 30975,
-      "sha256": "9039cebcbba238dbd2552ce430afcdbfd766ba00a58e6ddf188761eeb8869419"
+      "bytes": 31033,
+      "sha256": "e3407746fa4ad1276f8ef744db3b859f622c871a86c1ebf2ddd73a9b367cdbf0"
     },
     {
       "path": "server/manager/src/update/archive.rs",
@@ -4689,14 +4689,14 @@
     {
       "path": "server/manager/src/update/engine.rs",
       "mode": "100644",
-      "bytes": 78119,
-      "sha256": "7570b7a6f0923549777e185a84b27639b9adfa1f798c837073442c19ca1c9781"
+      "bytes": 87352,
+      "sha256": "05bd28ac9ce80686a0c8476114a2291297b5cae30f646c8a71af03275f9ee52c"
     },
     {
       "path": "server/manager/src/update/mod.rs",
       "mode": "100644",
-      "bytes": 55275,
-      "sha256": "71a59caacdf12124043a5d78a976cf6ff6e222c104d4202dac3dd2b8d6493b8c"
+      "bytes": 58025,
+      "sha256": "3600560c519b51115bddfe71334f744e3c7bead6d24341a85e5d05a91228a0c4"
     },
     {
       "path": "server/manager/src/update/transaction.rs",
@@ -4947,8 +4947,8 @@
     {
       "path": "server/sync/src/store/backup.rs",
       "mode": "100644",
-      "bytes": 11326,
-      "sha256": "25f1d6cf568980e83674f937de9b6a9eff8b15df169e9728ee6fa33497fcbd26"
+      "bytes": 14726,
+      "sha256": "46792c4fb488418cb699f160837985346053fe47d0b62ad2c2e01546b1cde8d2"
     },
     {
       "path": "server/sync/src/store/connection.rs",
@@ -5007,8 +5007,8 @@
     {
       "path": "server/sync/src/store/mod.rs",
       "mode": "100644",
-      "bytes": 21066,
-      "sha256": "bb1874d12391c8b6b3f0fc73ab56eb33729a3937e2a2f3b1f94269104b1e7d3b"
+      "bytes": 21112,
+      "sha256": "e4a552073044a95b616291e4a9bc051f0b41a41c36dbe02c4aa105bd5ca83ce4"
     },
     {
       "path": "server/sync/src/store/objects.rs",
@@ -5091,8 +5091,8 @@
     {
       "path": "server/sync/tests/backup.rs",
       "mode": "100644",
-      "bytes": 8490,
-      "sha256": "a6ebfff95db2a2e45744fd02d91fe2d4c3df4073ed75a5ee88025478e55c677a"
+      "bytes": 11921,
+      "sha256": "f6e7b30e4a98d65f33194ec850c44b23483ede8d863cb704c56a0591d6637065"
     },
     {
       "path": "server/sync/tests/binary_runtime.rs",
