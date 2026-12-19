@@ -183,10 +183,11 @@ fn capture(store: &mut PersistentStore, job: &str) -> selection::CaptureIdentity
 
 
 #[test]
-fn set_paused_preserves_selection_epoch_and_rejects_stale_selection() {
+fn set_paused_holds_either_target_until_the_selection_changes_and_rejects_stale_or_no_selection() {
     let (_dir, mut store, _) = open_fixture();
-    let selected = store.external_selection().unwrap();
-    let selected = store.external_select(&selected.epoch, &selection::SyncTarget::External("repository".into())).unwrap();
+    let unselected = store.external_selection().unwrap();
+    assert!(store.external_set_paused(&unselected.epoch, true).is_err());
+    let selected = store.external_select(&unselected.epoch, &selection::SyncTarget::External("repository".into())).unwrap();
     let paused = store.external_set_paused(&selected.epoch, true).unwrap();
     assert_eq!(paused.epoch, selected.epoch);
     assert!(paused.paused);
@@ -195,6 +196,12 @@ fn set_paused_preserves_selection_epoch_and_rejects_stale_selection() {
     assert!(!resumed.paused);
     assert!(store.external_set_paused("stale-selection", true).is_err());
     assert!(!store.external_selection().unwrap().paused);
+    let server = store.external_select(&resumed.epoch, &selection::SyncTarget::Server("server".into())).unwrap();
+    let paused = store.external_set_paused(&server.epoch, true).unwrap();
+    assert_eq!(paused.epoch, server.epoch);
+    assert!(store.external_selection().unwrap().paused);
+    let switched = store.external_select(&paused.epoch, &selection::SyncTarget::External("repository".into())).unwrap();
+    assert!(!switched.paused);
 }
 
 
@@ -1289,4 +1296,39 @@ fn cancelling_recovery_validation_stops_at_the_next_object_or_chunk() {
     store.complete_external_capture(&capture.id, &never).unwrap();
     crate::external_storage::capture::validate_recovery_sources([&reference], root, &never)
         .unwrap();
+}
+
+#[test]
+fn startup_deletes_publication_files_that_no_segment_names() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = PersistentStore::open(directory.path()).unwrap();
+    let publications = directory.path().join("external-storage").join("lww-publications");
+    let (named, unnamed) = (uuid::Uuid::new_v4().to_string(), uuid::Uuid::new_v4().to_string());
+    let segment = |seq: &str, metadata: String| {
+        store.device_store().unwrap().connection().execute(
+            "INSERT INTO external_lww_segments VALUES('synthetic','synthetic',?1,'1',?2,X'',0)",
+            rusqlite::params![seq, metadata],
+        ).unwrap();
+    };
+    segment("1", json!({"assetJob": {"jobId": named}}).to_string());
+    for path in [
+        publications.join(&named).join("bodies").join("object"),
+        publications.join(&named).join(".tmpAb12Cd"),
+        publications.join(&unnamed).join("controls").join("control"),
+        publications.join("unrelated").join("kept"),
+    ] {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, b"synthetic").unwrap();
+    }
+    // A segment that cannot be read may name any directory.
+    segment("2", "{".into());
+    assert!(store.start_leftovers().is_empty());
+    store.device_store().unwrap().connection().execute("DELETE FROM external_lww_segments WHERE seq='2'", []).unwrap();
+    for entry in store.start_leftovers() {
+        assert!(entry.remove().unwrap());
+    }
+    assert!(publications.join(&named).join("bodies").join("object").is_file());
+    assert!(!publications.join(&named).join(".tmpAb12Cd").exists());
+    assert!(!publications.join(&unnamed).exists());
+    assert!(publications.join("unrelated").join("kept").is_file());
 }

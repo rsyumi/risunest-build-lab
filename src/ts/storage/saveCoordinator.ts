@@ -1,11 +1,24 @@
 import type { WindowedConversationOverlay } from './windowedConversationOverlay'
 import type { PluginStorageWriteCheck } from '../plugins/pluginStorageProtection'
 import type { ConversationRowsRewrite } from '../conversationViewportSource'
-import { captureMaterializedCharacter, diffMaterializedCharacter, diffRecordCollection, recordCollections, diffFields } from './persistentUnitCapture'
+import { captureMaterializedCharacter, diffMaterializedCharacter, diffFields } from './persistentUnitCapture'
 import { isTauri } from '../platform'
 import { Mutex } from '../mutex'
 import { diffRootMutations } from './rootMutation'
 import type { PersistenceCanonicalCapture } from './reactivePersistenceCapture.svelte'
+import {
+    acknowledgeRootEntries,
+    capturePresetEntries,
+    captureRootEntries,
+    rootAfterCommit,
+    rootEntryChanges,
+    rootFromEntries,
+    sameEntryValue,
+    sameRootEntries,
+    shareRootEntries,
+    withRootMutations,
+    type RootEntries,
+} from './entryBaselines'
 import type { Chat, Database, Message, botPreset, character } from './database.svelte'
 import type {
     AssetAlias,
@@ -21,11 +34,13 @@ import type {
     PluginStorageValue,
     PluginStorageValueCursor,
     PersistentRoot,
+    RootMutation,
     WorkingSetCommit,
     PersistentUnitMutation,
     WholeMessageIntent,
 } from './persistentDataStore'
 import type { RisuModule } from '../process/modules'
+import type { GenerationDiagnostics, StoreOperation, StoreOperationTrace } from '../generationDiagnostics'
 import type { CommittedApplyOutcome } from './persistentDataRuntime'
 import { CONTENT_CHANGE_PAGE_LIMIT, RevisionConflictError } from './persistentDataStore'
 import { replaceArrayRange } from '../arrayRange'
@@ -59,15 +74,15 @@ import {
     PluginStorageCaptureCache,
     type PluginStorageCapture,
     canonicalClone,
-    clonePersistentRootFields,
     canonicalDatabaseClone,
     canonicalJson,
-    diffPluginStorage,
+    canonicalValuesEqual,
     messageReplaceRange,
     pluginStorageJson,
     rebaseConcurrentLiveDelta,
     rebaseConcurrentPluginStorage,
     rebaseRootMutation,
+    samePluginStorageCapture,
     splitDatabase,
 } from './saveCoordinatorHelpers'
 
@@ -126,6 +141,7 @@ export interface SaveCoordinatorDependencies {
     capturePresets?(): botPreset[] | null
     captureCharacters?(): readonly CompleteCharacter[]
     beforeCapture?(): void
+    ensureDefaultPersona?(): boolean
     captureSelectedCharacter(): CompleteCharacter | null
     captureSelectedConversationAuthority?(): WindowedConversationPersistenceAuthority | null
     captureCharacter(id: string): CompleteCharacter | null
@@ -174,6 +190,8 @@ export interface SaveCoordinatorDependencies {
     onWorkingSetRefreshRequired?(revision: DataRevision | null): void
     onDestructiveReplacementFenceChanged?(active: boolean): void
     isConversationOperationActive?(): boolean
+    /** Reports which store operation each commit belongs to and the phase it reached. */
+    diagnostics?: Pick<GenerationDiagnostics, 'storeOperation'>
     deletedCharacterAssets?: {
         /** The asset keys the conversations of characters about to be deleted name; never rejects. */
         collectConversationKeys(characterIds: string[]): Promise<string[]>
@@ -256,12 +274,10 @@ interface WindowedSelectedCharacterCapture {
 interface CapturedState {
     characterId?: string | null
     root: RootDatabase
-    rootCanonical: string
-    pluginStorage: Database['pluginCustomStorage'] | null
-    pluginStorageCanonical: string | null
-    pluginStorageCapture?: PluginStorageCapture | null
-    presets: botPreset[] | null
-    presetsCanonical: string | null
+    rootEntries: RootEntries
+    pluginStorageCapture: PluginStorageCapture | null
+    /** The captured preset list, which callers must not mutate. */
+    presets: readonly botPreset[] | null
     character: CompleteCharacter | null
     characterCanonical: string | null
     characterSnapshot?: CompleteCharacter | null
@@ -272,6 +288,8 @@ interface CapturedState {
 export interface CharacterAdditionRequest {
     characterId: string
     estimatedBytes: number
+    /** Store the installed sidebar position and the new character in one transaction. */
+    commitSidebarOrder?: boolean
     install(): void
 }
 
@@ -282,6 +300,7 @@ interface ReservedCharacterAddition {
 
 interface PendingCharacterAddition {
     characterId: string
+    commitSidebarOrder: boolean
     token: object
     locallyAdded: boolean
     baseline: string | CompleteCharacter | null
@@ -805,11 +824,42 @@ function clonePresetBody(value: botPreset): botPreset {
     return isPresetSummaryStandIn(value) ? value : canonicalClone(value)
 }
 
+function pluginStorageBaselineOf(captured: CapturedState): PluginStorageBaseline | null {
+    return captured.pluginStorageCapture && new PluginStorageBaseline(captured.pluginStorageCapture)
+}
+
 function persistentRootModuleAppendRejected(error: unknown): PersistentRootModuleAppendRejectedError {
     if (error instanceof PersistentRootModuleAppendRejectedError) return error
     return new PersistentRootModuleAppendRejectedError(
         error instanceof Error ? error.message : String(error),
     )
+}
+
+const presetOperations: Partial<Record<string, StoreOperation>> = {
+    'add-preset': 'preset-add', 'copy-preset': 'preset-add', 'import-preset': 'preset-import',
+    'change-preset': 'preset-activation', 'remove-preset': 'preset-deletion',
+}
+const characterDetailOperations: Partial<Record<string, StoreOperation>> = {
+    'character-removal': 'character-trash', 'character-restore': 'character-restore',
+    'content-update-backup': 'character-update', 'content-update-restore': 'character-update',
+}
+
+type RootSaveUnits = { root?: unknown; rootMutations?: readonly { key: string }[]; unitMutations?: readonly { key: string }[] }
+/** The operation a save no caller named belongs to, from the root-level units it writes. */
+function rootSaveOperation(commit: RootSaveUnits): StoreOperation | null {
+    const scopes = new Set<string>()
+    if (commit.root) scopes.add('settings')
+    for (const { key } of commit.rootMutations ?? []) scopes.add(key === 'selectedPersona' ? 'personas' : 'settings')
+    for (const { key } of commit.unitMutations ?? []) {
+        const [kind, scope] = JSON.parse(key) as string[]
+        if (kind === 'persona' || ((kind === 'exists' || kind === 'order') && (scope === 'persona' || scope === 'personas'))) scopes.add('personas')
+        else if (kind === 'record' || kind === 'exists' || kind === 'order') {
+            if (scope === 'modules' || scope === 'plugins') scopes.add(scope)
+            else if (scope === 'loadouts' || scope === 'customModels') scopes.add('settings')
+        } else if (kind === 'toggle' || kind === 'variable' || kind === 'preset-protected') scopes.add('settings')
+    }
+    return scopes.has('modules') ? 'module-save' : scopes.has('plugins') ? 'plugin-save'
+        : scopes.has('personas') ? 'persona-save' : scopes.has('settings') ? 'settings-save' : null
 }
 
 function defaultClock(): SaveCoordinatorClock {
@@ -822,21 +872,18 @@ function defaultClock(): SaveCoordinatorClock {
 export class SaveCoordinator {
     private readonly clock: SaveCoordinatorClock
     private currentRevision: DataRevision | null = null
+    // The diagnostic trace of the queued operation; a named operation keeps it across its inner flushes.
+    private operationTrace: StoreOperationTrace | null = null
+    private operationNamed = false
     // A revision-only authority has no overlay to validate a skipped predecessor.
     private lastCommitExpectedRevision: DataRevision = -1
     private authorityEpoch = 0
     private committedRefreshRevision: DataRevision | null = null
-    private rootBaseline: string | null = null
-    private pluginStorageBaselineEntries: PluginStorageBaseline | null = null
+    private rootBaseline: RootEntries | null = null
+    private pluginStorageBaseline: PluginStorageBaseline | null = null
     private readonly pluginStorageCaptureCache = new PluginStorageCaptureCache()
-    private get pluginStorageBaseline(): string | null {
-        return this.pluginStorageBaselineEntries?.json ?? null
-    }
-    private set pluginStorageBaseline(value: string | null) {
-        this.pluginStorageBaselineEntries = value === null ? null : new PluginStorageBaseline(value)
-    }
     private readonly presetRecordBaselines = new Map<string, botPreset>()
-    private presetsBaseline: string | null = null
+    private presetsBaseline: readonly botPreset[] | null = null
     private readonly materializedCanonicalBaselines = new Map<string, string>()
     private readonly materializedBaselines = new Map<string, CompleteCharacter>()
     private characterBaseline: string | null = null
@@ -1023,13 +1070,9 @@ export class SaveCoordinator {
         this.authorityEpoch++
         this.currentRevision = revision
         this.lastCommitExpectedRevision = revision
-        this.rootBaseline = captured.rootCanonical
-        this.pluginStorageBaselineEntries = captured.pluginStorageCapture
-            ? new PluginStorageBaseline(captured.pluginStorageCapture)
-            : captured.pluginStorageCanonical === null
-              ? null
-              : new PluginStorageBaseline(captured.pluginStorageCanonical)
-        this.presetsBaseline = captured.presetsCanonical
+        this.rootBaseline = captured.rootEntries
+        this.pluginStorageBaseline = pluginStorageBaselineOf(captured)
+        this.presetsBaseline = captured.presets
         this.presetRecordBaselines.clear()
         for (const value of this.dependencies.capturePresetRecords?.() ?? []) if (typeof value['id'] === 'string') this.presetRecordBaselines.set(value['id'], canonicalClone(value))
         this.setCharacterBaseline(captured)
@@ -1087,6 +1130,14 @@ export class SaveCoordinator {
             this.armOfficialPublishRetry(this.officialPublishDelayMs())
         }
         this.armPublicationCleanupRetryIfNeeded()
+        this.ensureDefaultPersona()
+    }
+
+    // Run after capturing the stored baseline so the next save creates the persona record.
+    ensureDefaultPersona(): void {
+        if (!this.dependencies.ensureDefaultPersona?.()) return
+        if (this.destructiveReplacementFence) this.flushAfterFenceRelease = true
+        else this.markPersistentDataDirty(0)
     }
 
     runStorageOnlyMutation(
@@ -1300,9 +1351,9 @@ export class SaveCoordinator {
         )
             return false
         const captured = this.captureDatabase(database)
-        this.rootBaseline = captured.rootCanonical
-        this.pluginStorageBaseline = captured.pluginStorageCanonical
-        this.presetsBaseline = captured.presetsCanonical
+        this.rootBaseline = captured.rootEntries
+        this.pluginStorageBaseline = pluginStorageBaselineOf(captured)
+        this.presetsBaseline = captured.presets
         this.setCharacterBaseline(captured)
         return true
     }
@@ -1778,6 +1829,7 @@ export class SaveCoordinator {
         const scope = this.dependencies.onRoutineUnitsCommitted ? bodies : undefined
         return this.enqueue(async () => {
             await this.flushIterations(reason, true)
+            this.beginOperation(presetOperations[reason])
             try { await this.runPresetMutation(reason, mutate, scope) }
             catch (error) {
                 if (!scope || !(error instanceof PresetBodyNotLoadedError)) throw error
@@ -1788,7 +1840,7 @@ export class SaveCoordinator {
 
     private async runPresetMutation(reason: string, mutate: PersistentPresetMutation, scope: PresetBodyScope | undefined): Promise<void> {
         const operationStart = this.capture()
-        const livePresetsBefore = operationStart.presetsCanonical
+        const livePresetsBefore = operationStart.presets
         const { revision, rootValue, presets } = await this.readAtCurrentHead(async (revision) => {
             const [rootValue, catalog] = await Promise.all([
                 this.dependencies.store.readRoot(),
@@ -1823,6 +1875,7 @@ export class SaveCoordinator {
         const presetRootBaseline = canonicalClone(state.root)
         // Operations edit `state.presets` in place, so the stored list is diffed from a copy.
         const storedPresets = presets.map(clonePresetBody)
+        this.operationTrace?.phase('preparation', revision)
         await mutate(state)
 
         const liveBeforeCommit = this.capture()
@@ -1850,6 +1903,7 @@ export class SaveCoordinator {
         if (presetUnits && this.dependencies.onRoutineUnitsCommitted) {
             this.currentRevision = committed.revision
             const keys = [...presetUnits.map((value) => value.key), ...presetRootMutations.map((value) => JSON.stringify(['root', value.key]))]
+            this.operationTrace?.phase('projection', committed.revision)
             try { await this.dependencies.onRoutineUnitsCommitted(committed.revision, keys) }
             catch (error) { this.markCommittedWorkingSetRefreshRequired(committed.revision, error); throw error }
             if (this.windowedCharacterBaseline?.authority.overlay) await this.prepareWindowedRevision(committed.revision)
@@ -1860,11 +1914,11 @@ export class SaveCoordinator {
         const liveAfterCommit = this.capture()
         if (
             livePresetsBefore !== null &&
-            liveAfterCommit.presetsCanonical !== livePresetsBefore
+            !sameEntryValue(liveAfterCommit.presets, livePresetsBefore)
         ) {
             this.currentRevision = committed.revision
-            this.rootBaseline = canonicalJson(committedRoot)
-            this.presetsBaseline = canonicalJson(committedPresets)
+            this.advanceRootBaseline(presetRootMutations)
+            this.presetsBaseline = capturePresetEntries(committedPresets, this.presetsBaseline)
             if (this.windowedCharacterBaseline?.authority.overlay) await this.prepareWindowedRevision(committed.revision)
             this.dependencies.onLocalRevision?.(committed.revision, this.untouchedWindowedTotal())
             await this.flushIterations(`${reason}-concurrent-live-presets`, true)
@@ -1872,20 +1926,26 @@ export class SaveCoordinator {
         }
         this.currentRevision = committed.revision
         this.dirtyGeneration++
-        this.rootBaseline = canonicalJson(committedRoot)
+        this.advanceRootBaseline(presetRootMutations)
         this.presetsBaseline = null
-        const publishedRoot = rebaseRootMutation(
-            liveBeforeCommit.root,
-            liveAfterCommit.root,
-            committedRoot,
-        )
-        this.dependencies.publishPresetWorkingSet?.({
-            revision: committed.revision,
-            root: publishedRoot,
-            presets: committedPresets,
-        })
+        this.operationTrace?.phase('projection', committed.revision)
+        const publication = rootAfterCommit(liveBeforeCommit.rootEntries, liveAfterCommit.rootEntries, presetRootMutations)
+        if (this.dependencies.publishPresetWorkingSet) {
+            this.dependencies.publishPresetWorkingSet({
+                revision: committed.revision,
+                root: publication.root,
+                presets: committedPresets,
+            })
+        }
         const published = this.capture()
-        this.presetsBaseline = published.presetsCanonical
+        this.presetsBaseline = published.presets
+        // Mirrors the published presets derive are stored values, not edits to save again.
+        if (this.dependencies.publishPresetWorkingSet) {
+            const expected = withRootMutations(liveAfterCommit.rootEntries, publication.applied)
+            const derived = [...new Set([...expected.keys(), ...published.rootEntries.keys()])]
+                .filter((key) => !sameEntryValue(expected.get(key), published.rootEntries.get(key)))
+            if (derived.length) this.rootBaseline = acknowledgeRootEntries(this.rootBaseline!, published.rootEntries, derived)
+        }
         if (this.windowedCharacterBaseline?.authority.overlay) await this.prepareWindowedRevision(committed.revision)
         this.dependencies.onLocalRevision?.(committed.revision, this.untouchedWindowedTotal())
         this.pendingByteCount = 0
@@ -1911,6 +1971,7 @@ export class SaveCoordinator {
             this.cancelDebounce()
             await this.flushIterations(reason, true)
             signal?.throwIfAborted()
+            this.beginOperation('module-save')
             const revision = this.revision
             const lease = await this.dependencies.store.acquireRevision(revision)
             const snapshot = await withPersistentRevisionLease(lease, async (reader) => {
@@ -1962,13 +2023,13 @@ export class SaveCoordinator {
                 return { root, aliases }
             })
             signal?.throwIfAborted()
+            this.operationTrace?.phase('preparation', revision)
             const modules = Array.isArray(snapshot.root.modules) ? snapshot.root.modules : []
             snapshot.root.modules = [...modules, input.module]
             const ownerHead: AssetOwnerHead = {
                 owner: { kind: 'root-module-assets', moduleId: input.module.id },
                 ...input.ownerHead,
             } as AssetOwnerHead
-            const liveBeforeCommit = this.capture()
             signal?.throwIfAborted()
             commitStarted = true
             let committed: { revision: DataRevision }
@@ -1989,20 +2050,19 @@ export class SaveCoordinator {
                 }
                 throw error
             }
-            const liveAfterCommit = this.capture()
-            const publishedRoot = rebaseRootMutation(
-                liveBeforeCommit.root,
-                liveAfterCommit.root,
-                snapshot.root,
-            )
             this.currentRevision = committed.revision
             this.dirtyGeneration++
+            this.operationTrace?.phase('projection', committed.revision)
             if (this.dependencies.onRoutineUnitsCommitted) {
                 try { await this.dependencies.onRoutineUnitsCommitted(committed.revision, [JSON.stringify(['record', 'modules', input.module.id]), JSON.stringify(['order', 'modules'])]) }
                 catch (error) { this.markCommittedWorkingSetRefreshRequired(committed.revision, error); throw error }
             } else {
-                this.rootBaseline = canonicalJson(snapshot.root)
-                this.dependencies.publishRootWorkingSet?.(publishedRoot)
+                // The append stores one record and the order, so live keeps its other module edits and its order.
+                const acknowledged = (this.rootBaseline ? this.rootBaseline.get('modules') ?? [] : modules) as RisuModule[]
+                this.advanceRootBaseline([{ type: 'set', key: 'modules', value: [...acknowledged, input.module] }])
+                const published = this.capture().root
+                if (!published.modules?.some((value) => value.id === input.module.id)) published.modules = [...published.modules ?? [], canonicalClone(input.module)]
+                this.dependencies.publishRootWorkingSet?.(published)
             }
             if (this.windowedCharacterBaseline?.authority.overlay) await this.prepareWindowedRevision(committed.revision)
             this.dependencies.onLocalRevision?.(committed.revision, this.untouchedWindowedTotal())
@@ -2043,7 +2103,7 @@ export class SaveCoordinator {
             await this.flushIterations(reason, true)
             if (committedMutations.length === 0) return
             const revision = this.revision
-            const baseline = this.pluginStorageBaselineEntries
+            const baseline = this.pluginStorageBaseline
             const readLiveStorage = () =>
                 this.dependencies.capturePluginStorage
                     ? this.dependencies.capturePluginStorage()
@@ -2221,6 +2281,7 @@ export class SaveCoordinator {
         this.assertPersistentMutationAllowed()
         return this.enqueue(async () => {
             await this.flushIterations(reason, true)
+            this.beginOperation(reason === 'content-update' ? 'character-update' : undefined)
             const residentAtStart = readResident()
             const fieldsAtStart = residentAtStart ? captureCharacterDetailFields(residentAtStart) : null
             const revision = this.revision
@@ -2231,12 +2292,13 @@ export class SaveCoordinator {
                 throw new Error(`Character ${characterId} returned mismatched detail`)
             }
             const character = canonicalClone(stored.value)
+            this.operationTrace?.phase('preparation', revision)
             await mutate({ character })
             // Folders belong to the conversation order unit, which this write does not touch.
             const fixedFields = new Set(['chats', 'chaId', 'chatFolders'])
             for (const field of fixedFields) {
-                if (canonicalJson({ value: (character as unknown as Record<string, unknown>)[field] }) !==
-                    canonicalJson({ value: (stored.value as unknown as Record<string, unknown>)[field] })) {
+                if (!canonicalValuesEqual((character as unknown as Record<string, unknown>)[field],
+                    (stored.value as unknown as Record<string, unknown>)[field])) {
                     throw new TypeError('A character detail mutation cannot change its identity, chats or chat folders')
                 }
             }
@@ -2244,6 +2306,7 @@ export class SaveCoordinator {
             if (!changes.length) return true
             const committed = await this.commitRoutine({ expectedRevision: this.revision, unitMutations: changes })
             this.currentRevision = committed.revision
+            this.operationTrace?.phase('projection', committed.revision)
             const clonePatch = (): CharacterDetailPatch => Object.fromEntries(changes.map((change) => [
                 (JSON.parse(change.key) as string[])[2],
                 change.type === 'set' ? canonicalClone(change.value) : undefined,
@@ -2289,6 +2352,7 @@ export class SaveCoordinator {
         this.cancelDebounce()
         return this.enqueue(async () => {
             await this.flushIterations(reason, true)
+            this.beginOperation(characterDetailOperations[reason])
             const operationStart = this.capture()
             const residentBefore = this.captureResidentCharacter(characterId)
             const revision = this.revision
@@ -2307,6 +2371,7 @@ export class SaveCoordinator {
                 root: canonicalClone(rootValue.value),
                 character: canonicalClone(characterValue.value),
             }
+            this.operationTrace?.phase('preparation', revision)
             const outcome = await mutate(state)
             const deleting = typeof outcome === 'object' && outcome?.delete === true
             const liveBeforeCommit = this.capture()
@@ -2324,8 +2389,9 @@ export class SaveCoordinator {
             if (commit.root) { commit.rootMutations = diffRootMutations(rootValue.value, commit.root); delete commit.root }
             if (!commit.deleteCharacterIds?.length && !commit.unitMutations?.length && !commit.rootMutations?.length) return true
             const committed = await this.commitRoutine(commit)
+            this.operationTrace?.phase('projection', committed.revision)
             if (!deleting && (this.dependencies.onRoutineUnitsCommitted || !this.residentCharactersMatch(residentBefore, this.captureResidentCharacter(characterId)))) {
-                await this.finishRoutineCharacterIntent(committed.revision, commit, characterId, residentBefore)
+                await this.finishRoutineCharacterIntent(committed.revision, commit, characterId, residentBefore, liveBeforeCommit.rootEntries)
                 return true
             }
             const residentAfterCommit = this.captureResidentCharacter(characterId)
@@ -2344,7 +2410,7 @@ export class SaveCoordinator {
                         kind: deleting ? 'delete' : 'detail',
                         character: committedDetail,
                     },
-                    rebaseRootMutation(rootValue.value, committedRoot, operationStart.root),
+                    commit.rootMutations ?? [],
                     {
                         preservePendingWork: true,
                         publish: false,
@@ -2357,20 +2423,15 @@ export class SaveCoordinator {
                 await this.finishExplicitCommit(committed.revision)
                 return true
             }
-            const liveAfterCommit = this.capture()
             this.finishCharacterMutation(
                 {
                     revision: committed.revision,
-                    root: rebaseRootMutation(
-                        liveBeforeCommit.root,
-                        liveAfterCommit.root,
-                        committedRoot,
-                    ),
+                    root: rootAfterCommit(liveBeforeCommit.rootEntries, this.capture().rootEntries, commit.rootMutations ?? []).root,
                     characterId,
                     kind: deleting ? 'delete' : 'detail',
                     character: committedDetail,
                 },
-                rebaseRootMutation(rootValue.value, committedRoot, operationStart.root),
+                commit.rootMutations ?? [],
             )
             await this.finishExplicitCommit(committed.revision)
             return true
@@ -2428,6 +2489,7 @@ export class SaveCoordinator {
         let conversationAssetKeys: string[] = []
         return this.enqueue(async () => {
             await this.flushIterations(reason, true)
+            this.beginOperation('character-deletion')
             const residentsBefore = new Map([...deletedIds].map((id) => [id, this.captureResidentCharacter(id)]))
             const revision = this.revision
             const mutationGeneration = this.dirtyGeneration
@@ -2464,6 +2526,7 @@ export class SaveCoordinator {
             // A detail read leaves out conversations, and the delete removes them.
             conversationAssetKeys = await this.dependencies.deletedCharacterAssets?.collectConversationKeys([...deletedIds]) ?? []
             for (const id of deletedIds) this.assertResidentCharacterUnchanged(id, residentsBefore.get(id) ?? null)
+            this.operationTrace?.phase('preparation', revision)
             const mutatedRoot = canonicalClone(rootValue.value)
             for (const id of deletedIds) removeCharacterIdFromOrder(mutatedRoot, id)
             for (const loadout of mutatedRoot.loadouts ?? []) {
@@ -2489,33 +2552,33 @@ export class SaveCoordinator {
                     }).map((loadout): PersistentUnitMutation => ({type:'set',key:JSON.stringify(['record','loadouts',loadout.id]),value:loadout})),
                 ],
             }
-            const committedBaselineRoot = this.capturePersistentBaselineRoot()
-            if (orderChanged) {
-                if (committedRoot.characterOrder === undefined) delete committedBaselineRoot.characterOrder
-                else committedBaselineRoot.characterOrder = canonicalClone(committedRoot.characterOrder)
-            }
             const committedLoadouts = new Map((commit.unitMutations ?? [])
                 .filter((mutation): mutation is Extract<PersistentUnitMutation, {type:'set'}> => { const key = JSON.parse(mutation.key); return mutation.type === 'set' && key[0] === 'record' && key[1] === 'loadouts' })
                 .map((mutation) => [JSON.parse(mutation.key)[2], mutation.value]))
-            if (committedLoadouts.size) committedBaselineRoot.loadouts = committedBaselineRoot.loadouts!.map((value) =>
-                (committedLoadouts.get(value.id) ?? value) as typeof value)
+            const order: RootMutation[] = !orderChanged ? [] : [committedRoot.characterOrder === undefined
+                ? { type: 'delete', key: 'characterOrder' } : { type: 'set', key: 'characterOrder', value: committedRoot.characterOrder }]
             const committed = await this.commitAtRevision(commit)
+            this.operationTrace?.phase('projection', committed.revision)
+            const acknowledged = [...order]
+            if (committedLoadouts.size) acknowledged.push({ type: 'set', key: 'loadouts', value: ((this.rootBaseline ?? captureRootEntries(this.dependencies.captureRoot()))
+                .get('loadouts') as { id: string }[] ?? []).map((value) => committedLoadouts.get(value.id) ?? value) })
             const changedDuringCommit = this.dirtyGeneration !== mutationGeneration
-            const liveAfterCommit = this.capture()
+            const published = rootAfterCommit(liveBeforeCommit.rootEntries, this.capture().rootEntries, order).root
+            // An order or loadout edited during the write keeps its edit without the deleted characters.
+            if (published.characterOrder) for (const id of deletedIds) removeCharacterIdFromOrder(published, id)
+            for (const loadout of published.loadouts ?? []) {
+                if (Array.isArray(loadout.characterIds)) loadout.characterIds = loadout.characterIds.filter((id) => !deletedIds.has(id))
+            }
             const [characterId, ...additionalDeletedCharacterIds] = deletedIds
             this.finishCharacterMutation(
                 {
                     revision: committed.revision,
-                    root: rebaseRootMutation(
-                        liveBeforeCommit.root,
-                        liveAfterCommit.root,
-                        committedRoot,
-                    ),
+                    root: published,
                     characterId,
                     kind: 'delete',
                     character: null,
                 },
-                committedBaselineRoot,
+                acknowledged,
                 {
                     preservePendingWork: changedDuringCommit,
                     additionalDeletedCharacterIds,
@@ -2589,7 +2652,7 @@ export class SaveCoordinator {
                         kind: 'replace',
                         character: replacement,
                     },
-                    rootValue.value,
+                    [],
                     {
                         preservePendingWork: true,
                         publish: false,
@@ -2607,7 +2670,7 @@ export class SaveCoordinator {
                     kind: 'replace',
                     character: replacement,
                 },
-                rootValue.value,
+                [],
             )
             await this.finishExplicitCommit(committed.revision)
             return true
@@ -2739,6 +2802,7 @@ export class SaveCoordinator {
         this.cancelDebounce()
         return this.enqueue(async () => {
             await this.flushIterations(reason, true)
+            this.beginOperation(reason === 'native-content-import' ? 'character-import' : undefined)
             const operationStart = this.capture()
             const residentBefore = this.captureResidentCharacter(characterId)
             const revision = this.revision
@@ -2757,6 +2821,7 @@ export class SaveCoordinator {
                 ? await this.readCompleteCharacter(characterId, revision, characterValue.value)
                 : null
             const beforeCanonical = current ? canonicalJson(current) : null
+            this.operationTrace?.phase('preparation', revision)
             const replacement = canonicalClone(await createOrMutate(current))
             if (replacement.chaId !== characterId) {
                 throw new Error(`Upserted character ID must remain ${characterId}`)
@@ -2785,6 +2850,7 @@ export class SaveCoordinator {
                 }
                 commit.assetOwnerHeads = assetOwnerHeads
             }
+            const liveBeforeCommit = this.capture()
             let committedRoot = canonicalClone(rootValue.value)
             const mutatedRoot = canonicalClone(rootValue.value)
             if (current) {
@@ -2805,7 +2871,7 @@ export class SaveCoordinator {
                     committedRoot = rebaseRootMutation(
                         rootValue.value,
                         mutatedRoot,
-                        rebaseRootMutation(operationStart.root, this.capture().root, rootValue.value),
+                        rebaseRootMutation(operationStart.root, liveBeforeCommit.root, rootValue.value),
                     )
                     commit.root = committedRoot
                 }
@@ -2813,6 +2879,7 @@ export class SaveCoordinator {
             }
             if (commit.root) { commit.rootMutations = diffRootMutations(rootValue.value, commit.root); delete commit.root }
             const committed = await this.commitRoutine(commit)
+            this.operationTrace?.phase('projection', committed.revision)
             if (current && (this.dependencies.onRoutineUnitsCommitted || !this.residentCharactersMatch(residentBefore, this.captureResidentCharacter(characterId)))) {
                 await this.finishRoutineCharacterIntent(committed.revision, commit, characterId, residentBefore)
                 return true
@@ -2827,7 +2894,7 @@ export class SaveCoordinator {
                         kind: current ? 'replace' : 'add',
                         character: replacement,
                     },
-                    committedRoot,
+                    commit.rootMutations ?? [],
                     {
                         preservePendingWork: true,
                         publish: false,
@@ -2837,18 +2904,18 @@ export class SaveCoordinator {
                 await this.finishExplicitCommit(committed.revision)
                 return true
             }
+            const published = rootAfterCommit(liveBeforeCommit.rootEntries, this.capture().rootEntries, commit.rootMutations ?? []).root
+            // An order edited during the write keeps its edit and lists the added character.
+            if (!current && includeInCharacterOrder !== false) appendCharacterIdToOrder(published, characterId)
             this.finishCharacterMutation(
                 {
                     revision: committed.revision,
-                    root:
-                        current || includeInCharacterOrder === false
-                            ? this.capture().root
-                            : rebaseRootMutation(rootValue.value, mutatedRoot, this.capture().root),
+                    root: published,
                     characterId,
                     kind: current ? 'replace' : 'add',
                     character: replacement,
                 },
-                rebaseRootMutation(rootValue.value, committedRoot, operationStart.root),
+                commit.rootMutations ?? [],
             )
             await this.finishExplicitCommit(committed.revision)
             return true
@@ -3194,6 +3261,7 @@ export class SaveCoordinator {
         }
         this.reservedCharacterAddition = reserved
         const promise = this.enqueue(async () => {
+            this.beginOperation(reason === 'import-character-card' ? 'character-import' : undefined, 'preparation')
             if (this.reservedCharacterAddition === reserved) {
                 this.beginReservedAddition(reserved)
             }
@@ -3230,13 +3298,45 @@ export class SaveCoordinator {
                 if (expectedAuthorityEpoch !== null) {
                     this.assertQueuedMutationAllowed(expectedAuthorityEpoch)
                 }
-                return await operation()
+                const result = await operation()
+                this.settleOperation()
+                return result
+            } catch (error) {
+                this.operationTrace?.failed(error)
+                this.operationTrace = null
+                this.operationNamed = false
+                throw error
             } finally {
                 this.queuedOperationCount -= 1
                 if (storageOnly) this.queuedStorageOnlyOperationCount -= 1
                 this.notifyOperationStateChange()
             }
         })
+    }
+
+    /** Starts the queued operation's trace; `undefined` names an operation diagnostics leave out. */
+    private beginOperation(operation: StoreOperation | undefined, phase: 'read' | 'preparation' = 'read'): void {
+        this.settleOperation()
+        this.operationNamed = true
+        this.operationTrace = operation ? this.dependencies.diagnostics?.storeOperation(operation) ?? null : null
+        this.operationTrace?.phase(phase, this.currentRevision ?? undefined)
+    }
+
+    private settleOperation(revision = this.currentRevision ?? undefined): void {
+        this.operationTrace?.phase('settled', revision)
+        this.operationTrace = null
+        this.operationNamed = false
+    }
+
+    /** Traces one commit no caller named by the root-level units it writes, until `settleRootSave`. */
+    private traceRootSave(commit: RootSaveUnits): void {
+        if (this.operationNamed) return
+        const operation = rootSaveOperation(commit)
+        this.operationTrace = operation ? this.dependencies.diagnostics?.storeOperation(operation) ?? null : null
+    }
+
+    private settleRootSave(revision: DataRevision): void {
+        if (!this.operationNamed) this.settleOperation(revision)
     }
 
     private waitForOperationStateChange(): Promise<void> {
@@ -3341,72 +3441,31 @@ export class SaveCoordinator {
                 commit.unitMutations = [...(commit.unitMutations ?? []), ...diffFields(['preset', id], previous, next, new Set(['id']))]
                 presetRecords.set(id, next)
             }
-            if (captured.rootCanonical !== this.rootBaseline) {
-                if (this.rootBaseline === null) commit.root = captured.root
-                else
-                    commit.rootMutations = this.dependencies.canonicalCapture
-                        ? this.dependencies.canonicalCapture.diffRoot(
-                              this.rootBaseline,
-                              captured.rootCanonical,
-                          )
-                        : diffRootMutations(
-                              JSON.parse(this.rootBaseline) as RootDatabase,
-                              captured.root,
-                          )
-            }
-            const baselineFields = this.rootBaseline === null ? undefined : this.dependencies.canonicalCapture?.rootFields?.(this.rootBaseline)
-            let decodedBaselineRoot: Record<string, unknown> | undefined
-            const baselineField = (key: string): unknown => baselineFields
-                ? baselineFields.get(key)
-                : (decodedBaselineRoot ??= JSON.parse(this.rootBaseline!))[key]
-            const rootUnitStart = commit.unitMutations?.length ?? 0
-            if (commit.rootMutations && this.rootBaseline !== null) {
-                commit.rootMutations = commit.rootMutations.filter((mutation) => {
-                    if (!recordCollections.has(mutation.key)) return true
-                    const after = mutation.type === 'set' ? mutation.value : []
-                    commit.unitMutations = [...(commit.unitMutations ?? []), ...diffRecordCollection(
-                        mutation.key, (baselineField(mutation.key) ?? []) as unknown[], after as unknown[],
-                    )]
-                    return false
-                })
-            }
-            if (commit.rootMutations && this.rootBaseline !== null) {
-                commit.rootMutations = commit.rootMutations.filter((mutation) => {
-                    if (!['explicitGlobalChatVariables', 'protectedPresetValues', 'personas'].includes(mutation.key)) return true
-                    const after = mutation.type === 'set' ? mutation.value : mutation.key === 'personas' ? [] : {}
-                    const prefix = mutation.key === 'protectedPresetValues' ? ['preset-protected'] : []
-                    if (mutation.key === 'personas') {
-                        const previous = new Map(((baselineField('personas') ?? []) as {id:string}[]).map((value) => [value.id, value]))
-                        for (const value of after as {id:string}[]) { if (!previous.has(value.id)) commit.unitMutations = [...(commit.unitMutations ?? []), {key: JSON.stringify(['exists', 'persona', value.id]), type:'set', value:true}]; commit.unitMutations = [...(commit.unitMutations ?? []), ...diffFields(['persona', value.id], previous.get(value.id) as object ?? {}, value, new Set(['id']))] }
-                        const next = new Set((after as {id:string}[]).map((value) => value.id))
-                        for (const id of previous.keys()) if (!next.has(id as string)) commit.unitMutations = [...(commit.unitMutations ?? []), {key: JSON.stringify(['exists', 'persona', id]), type: 'delete'}]
-                        if (canonicalJson([...previous.keys()]) !== canonicalJson([...next])) commit.unitMutations = [...(commit.unitMutations ?? []), {key: JSON.stringify(['order', 'personas']), type: 'set', value: [...next]}]
-                    } else {
-                        const fields = diffFields(prefix, (baselineField(mutation.key) ?? {}) as object, after as object)
-                        if (mutation.key === 'explicitGlobalChatVariables') for (const value of fields) { const name = JSON.parse(value.key)[0]; value.key = JSON.stringify([name.startsWith('toggle_') ? 'toggle' : 'variable', name]) }
-                        commit.unitMutations = [...(commit.unitMutations ?? []), ...fields]
-                    }
-                    return false
-                })
-            }
-            // Empty split collections have no durable units, but their captured projection must converge.
-            if (commit.rootMutations?.length === 0 && (commit.unitMutations?.length ?? 0) === rootUnitStart) {
-                this.rootBaseline = captured.rootCanonical
+            // The root fields this commit stores, which alone advance when it succeeds.
+            let rootKeys: readonly string[] = []
+            if (this.rootBaseline === null) commit.root = captured.root
+            else {
+                this.rootBaseline = shareRootEntries(this.rootBaseline, captured.rootEntries)
+                const changes = rootEntryChanges(this.rootBaseline, captured.rootEntries)
+                if (changes) {
+                    commit.rootMutations = changes.rootMutations
+                    if (changes.unitMutations.length) commit.unitMutations = [...(commit.unitMutations ?? []), ...changes.unitMutations]
+                    // Empty split collections have no durable units, but their captured projection must converge.
+                    if (!changes.rootMutations.length && !changes.unitMutations.length) {
+                        this.rootBaseline = acknowledgeRootEntries(this.rootBaseline, captured.rootEntries, changes.keys)
+                    } else rootKeys = changes.keys
+                }
             }
             if (!this.pluginStorageMatchesBaseline(captured)) {
-                commit.pluginStorage = diffPluginStorage(
-                    this.pluginStorageBaseline,
-                    captured.pluginStorage!,
-                )
+                commit.pluginStorage = (this.pluginStorageBaseline ?? new PluginStorageBaseline())
+                    .diff(captured.pluginStorageCapture!)
             }
-            if (
-                captured.presetsCanonical !== null &&
-                captured.presetsCanonical !== this.presetsBaseline
-            ) {
-                const before = this.presetsBaseline === null ? [] : JSON.parse(this.presetsBaseline) as botPreset[]
-                if (before.every((value) => typeof value['id'] === 'string') && captured.presets!.every((value) => typeof value['id'] === 'string')) {
-                    commit.unitMutations = [...(commit.unitMutations ?? []), ...this.diffPresets(before, captured.presets!)]
-                } else commit.replacePresets = captured.presets
+            if (!this.presetsMatchBaseline(captured.presets)) {
+                const before = this.presetsBaseline ?? []
+                const after = captured.presets!
+                if (before.every((value) => typeof value['id'] === 'string') && after.every((value) => typeof value['id'] === 'string')) {
+                    commit.unitMutations = [...(commit.unitMutations ?? []), ...this.diffPresets(before, after)]
+                } else commit.replacePresets = canonicalClone([...after])
             }
             if (this.dependencies.captureCharacters && !windowedCapture) {
                 if (recordedConversations) {
@@ -3512,25 +3571,24 @@ export class SaveCoordinator {
                 }
                 try {
                     let committed: { revision: DataRevision }
+                    this.traceRootSave(commit)
                     try {
                         committed = await this.commitFlush(commit, true)
                     } catch (error) {
                         if (!(error instanceof WindowedFlushReplan) && !(await this.mergeConcurrentRecordChange(error))) throw error
                         continue
                     }
+                    this.settleRootSave(committed.revision)
                     for (const [id, value] of materialized) this.materializedBaselines.set(id, value)
                     if (this.dependencies.captureCharacters && !windowedCapture) this.setCharacterBaseline(captured)
                     this.currentRevision = committed.revision
                     this.dependencies.onLiveUnitsCommitted?.(committedUnitKeys(commit))
-                    if (commit.root || commit.rootMutations || commit.unitMutations?.some((value) => {
-                        const kind = JSON.parse(value.key)[0]
-                        return ['record', 'order', 'persona', 'toggle', 'variable', 'preset-protected'].includes(kind)
-                    }))
-                        this.rootBaseline = captured.rootCanonical
+                    if (commit.root) this.rootBaseline = captured.rootEntries
+                    else if (rootKeys.length) this.rootBaseline = acknowledgeRootEntries(this.rootBaseline!, captured.rootEntries, rootKeys)
                     if (commit.pluginStorage) {
-                        this.pluginStorageBaseline = captured.pluginStorageCanonical
+                        this.pluginStorageBaseline = pluginStorageBaselineOf(captured)
                     }
-                    if (commit.replacePresets || commit.unitMutations?.some((value) => { const [kind, scope] = JSON.parse(value.key); return kind === 'preset' || (kind === 'exists' && scope === 'preset') || (kind === 'order' && scope === 'presets') })) this.presetsBaseline = captured.presetsCanonical
+                    if (commit.replacePresets || commit.unitMutations?.some((value) => { const [kind, scope] = JSON.parse(value.key); return kind === 'preset' || (kind === 'exists' && scope === 'preset') || (kind === 'order' && scope === 'presets') })) this.presetsBaseline = captured.presets
                     if (commit.replaceCharacter && !replacementIsAddition) {
                         if (detached && captured.character) {
                             this.characterBaseline = detached.canonical
@@ -3655,13 +3713,12 @@ export class SaveCoordinator {
             const currentAddition = this.capturePendingAddition()
             if (
                 generation === this.dirtyGeneration &&
-                current.rootCanonical === this.rootBaseline &&
+                this.rootMatchesBaseline(current.rootEntries) &&
                 this.pluginStorageMatchesBaseline(current) &&
-                (current.presetsCanonical === null ||
-                    current.presetsCanonical === this.presetsBaseline) &&
+                this.presetsMatchBaseline(current.presets) &&
                 this.selectedCaptureMatchesBaseline(current) &&
                 this.materializedCaptureMatchesBaseline() &&
-                (this.dependencies.capturePresetRecords?.() ?? []).every((value) => canonicalJson(value) === canonicalJson(this.presetRecordBaselines.get(value['id'] as string) ?? null)) &&
+                (this.dependencies.capturePresetRecords?.() ?? []).every((value) => canonicalValuesEqual(value, this.presetRecordBaselines.get(value['id'] as string) ?? null)) &&
                 (!currentAddition ||
                     (currentAddition.pending.locallyAdded &&
                         currentAddition.canonical === currentAddition.pending.baseline))
@@ -3760,9 +3817,9 @@ export class SaveCoordinator {
         if (this.reservedCharacterAddition?.token === admission.supersededAdditionToken) {
             this.reservedCharacterAddition = null
         }
-        this.rootBaseline = candidateCapture.rootCanonical
-        this.pluginStorageBaseline = candidateCapture.pluginStorageCanonical
-        this.presetsBaseline = candidateCapture.presetsCanonical
+        this.rootBaseline = candidateCapture.rootEntries
+        this.pluginStorageBaseline = pluginStorageBaselineOf(candidateCapture)
+        this.presetsBaseline = candidateCapture.presets
         this.setCharacterBaseline(candidateCapture)
         this.pendingByteCount = 0
         this.cancelDebounce()
@@ -3778,10 +3835,11 @@ export class SaveCoordinator {
             this.dependencies.onLocalRevision?.(replaced.revision)
             this.dependencies.replaceDatabase(candidate)
             // The identity mirrors the installed working set derives belong to its baseline.
-            this.rootBaseline = this.capture().rootCanonical
+            this.rootBaseline = this.capture().rootEntries
             // Projection may select a different character when the old selection is absent.
             // Baseline the committed candidate for that selection, never the mutable live view.
             this.setCharacterBaseline(this.captureDatabase(candidate))
+            this.ensureDefaultPersona()
         } catch (error) {
             this.markCommittedWorkingSetRefreshRequired(replaced.revision, error)
         }
@@ -3980,7 +4038,7 @@ export class SaveCoordinator {
 
     private finishCharacterMutation(
         result: PersistentCharacterMutationResult,
-        committedRoot: RootDatabase,
+        rootMutations: readonly RootMutation[],
         options: {
             preservePendingWork?: boolean
             additionalDeletedCharacterIds?: readonly string[]
@@ -3990,7 +4048,7 @@ export class SaveCoordinator {
     ): void {
         this.currentRevision = result.revision
         this.dirtyGeneration++
-        this.rootBaseline = canonicalJson(committedRoot)
+        this.advanceRootBaseline(rootMutations)
         const previousMaterialized = this.materializedBaselines.get(result.characterId)
         if (result.kind === 'delete') { this.materializedBaselines.delete(result.characterId); this.materializedCanonicalBaselines.delete(result.characterId) }
         else if (result.character) this.materializedBaselines.set(result.characterId,
@@ -4211,7 +4269,7 @@ export class SaveCoordinator {
                 if (key !== 'message' && !Object.hasOwn(merged, key)) delete resident[key]
             }
             for (const key of Object.keys(merged)) {
-                if (canonicalJson({ value: resident[key] }) !== canonicalJson({ value: merged[key] })) resident[key] = safeStructuredClone(merged[key])
+                if (!canonicalValuesEqual(resident[key], merged[key])) resident[key] = safeStructuredClone(merged[key])
             }
         }
         baseline.shell = withSelectedMetadata(baseline.shell, stored)
@@ -4656,7 +4714,7 @@ export class SaveCoordinator {
         // the complete detail for owner validation and retained manifests.
         if (activationCharacter && !chatList && activationCharacter.chaId === baseline.shell.chaId &&
             activationCharacter.type === baseline.shell.type &&
-            canonicalJson({ value: activationCharacter.additionalAssets }) === canonicalJson({ value: baseline.shell.additionalAssets })) {
+            canonicalValuesEqual(activationCharacter.additionalAssets, baseline.shell.additionalAssets)) {
             unitMutations.push(...diffFields(['character', authority.characterId], baseline.shell, activationCharacter,
                 new Set(['chats', 'chaId', 'type'])))
             activationCharacter = undefined
@@ -5207,7 +5265,7 @@ export class SaveCoordinator {
             pluginStorageMeta: _pluginStorageMeta,
             ...rootValue
         } = capturedRoot
-        const rootCanonical = optimized ? optimized.root() : canonicalJson(rootValue)
+        const rootEntries = optimized ? optimized.rootEntries() : this.rootEntriesOf(rootValue)
         const pluginStorageValue = this.dependencies.capturePluginStorage
             ? this.dependencies.capturePluginStorage()
             : (legacyPluginStorage ?? null)
@@ -5217,23 +5275,11 @@ export class SaveCoordinator {
             : pluginStorageValue === null
               ? null
               : this.pluginStorageCaptureCache.capture(pluginStorageValue)
-        const presetsValue = this.dependencies.capturePresets
-            ? this.dependencies.capturePresets()
-            : (legacyPresets ?? [])
-        const presetsCanonical = optimized
+        const presets = optimized
             ? optimized.presets()
-            : presetsValue === null
-              ? null
-              : canonicalJson(presetsValue)
+            : capturePresetEntries(this.dependencies.capturePresets ? this.dependencies.capturePresets() : (legacyPresets ?? []), this.presetsBaseline)
         let detachedRoot: RootDatabase | undefined
-        let detachedPresets: botPreset[] | null | undefined
-        const readRoot = () => (detachedRoot ??= JSON.parse(rootCanonical) as RootDatabase)
-        const readPresets = () => {
-            if (detachedPresets === undefined)
-                detachedPresets =
-                    presetsCanonical === null ? null : (JSON.parse(presetsCanonical) as botPreset[])
-            return detachedPresets
-        }
+        const readRoot = () => (detachedRoot ??= rootFromEntries(rootEntries))
         const characterValue = this.dependencies.captureSelectedCharacter()
         const windowedAuthority = this.dependencies.captureSelectedConversationAuthority?.() ?? null
         if (windowedAuthority !== null) {
@@ -5252,18 +5298,9 @@ export class SaveCoordinator {
                 get root() {
                     return readRoot()
                 },
-                rootCanonical,
-                get pluginStorage() {
-                    return pluginStorageCapture?.value ?? null
-                },
-                get pluginStorageCanonical() {
-                    return pluginStorageCapture?.json ?? null
-                },
+                rootEntries,
                 pluginStorageCapture,
-                get presets() {
-                    return readPresets()
-                },
-                presetsCanonical,
+                presets,
                 character: null,
                 characterCanonical: null,
                 conversationStubIds: new Set(),
@@ -5291,18 +5328,9 @@ export class SaveCoordinator {
             get root() {
                 return readRoot()
             },
-            rootCanonical,
-            get pluginStorage() {
-                return pluginStorageCapture?.value ?? null
-            },
-            get pluginStorageCanonical() {
-                return pluginStorageCapture?.json ?? null
-            },
+            rootEntries,
             pluginStorageCapture,
-            get presets() {
-                return readPresets()
-            },
-            presetsCanonical,
+            presets,
             characterId: characterValue?.chaId ?? null,
             characterSnapshot,
             get character() {
@@ -5330,35 +5358,26 @@ export class SaveCoordinator {
         if (isTauri) delete rootValue.account
         if (typeof rootValue.botPresetsId === 'number' && typeof botPresets?.[rootValue.botPresetsId]?.['id'] === 'string') (rootValue as RootDatabase).botPresetsId = botPresets[rootValue.botPresetsId]['id'] as string
         if (typeof rootValue.selectedPersona === 'number' && typeof rootValue.personas?.[rootValue.selectedPersona]?.id === 'string') (rootValue as RootDatabase).selectedPersona = rootValue.personas[rootValue.selectedPersona].id
-        const rootCanonical = canonicalJson(rootValue)
-        const presetsCanonical = canonicalJson(botPresets ?? [])
+        const rootEntries = this.rootEntriesOf(rootValue)
         const pluginStorageUnavailable =
             !Object.prototype.hasOwnProperty.call(database, 'pluginCustomStorage') &&
             this.dependencies.isIncompleteWorkingSet?.(database) === true
         const pluginStorageCapture = pluginStorageUnavailable
             ? null
             : this.pluginStorageCaptureCache.capture(pluginCustomStorage ?? {})
-        let detachedPluginStorage: Database['pluginCustomStorage'] | null | undefined
         const selectedId = this.dependencies.captureSelectedCharacter()?.chaId
         const character = selectedId
             ? (characters.find((candidate) => candidate.chaId === selectedId) ?? null)
             : null
         const characterCanonical = character ? canonicalJson(character) : null
+        let detachedRoot: RootDatabase | undefined
         return {
-            root: JSON.parse(rootCanonical) as RootDatabase,
-            rootCanonical,
-            get pluginStorage() {
-                if (detachedPluginStorage === undefined) {
-                    detachedPluginStorage = pluginStorageCapture?.value ?? null
-                }
-                return detachedPluginStorage
+            get root() {
+                return (detachedRoot ??= rootFromEntries(rootEntries))
             },
-            get pluginStorageCanonical() {
-                return pluginStorageCapture?.json ?? null
-            },
+            rootEntries,
             pluginStorageCapture,
-            presets: JSON.parse(presetsCanonical) as botPreset[],
-            presetsCanonical,
+            presets: capturePresetEntries(botPresets ?? [], this.presetsBaseline),
             character: characterCanonical
                 ? (JSON.parse(characterCanonical) as CompleteCharacter)
                 : null,
@@ -5429,7 +5448,7 @@ export class SaveCoordinator {
         } as CompleteCharacter
     }
 
-    private diffPresets(before: botPreset[], after: botPreset[]): PersistentUnitMutation[] {
+    private diffPresets(before: readonly botPreset[], after: readonly botPreset[]): PersistentUnitMutation[] {
         const previous = new Map(before.map((value) => [value['id'] as string, value]))
         const next = new Map(after.map((value) => [value['id'] as string, value]))
         const mutations: PersistentUnitMutation[] = []
@@ -5485,14 +5504,29 @@ export class SaveCoordinator {
             canonicalJson(captureMaterializedCharacter(value)) === canonicalJson(this.materializedBaselines.get(value.chaId) ?? null))
     }
 
-    capturePersistentBaselineRoot(): RootDatabase {
-        const fields = this.rootBaseline === null ? undefined : this.dependencies.canonicalCapture?.rootFields?.(this.rootBaseline)
-        if (fields) return clonePersistentRootFields(Object.fromEntries(fields) as RootDatabase)
-        return JSON.parse(this.rootBaseline ?? canonicalJson(this.dependencies.captureRoot()))
+    /** The acknowledged root fields. A projection drafts over them and passes the fields it replaced to `adoptAppliedUnitState`. */
+    capturePersistentBaselineEntries(): RootEntries {
+        return this.rootBaseline ?? captureRootEntries(this.dependencies.captureRoot())
+    }
+
+    /** The entries of a detached persistent root, sharing values equal to the acknowledged baseline. */
+    private rootEntriesOf(root: object): RootEntries {
+        return captureRootEntries(root, this.rootBaseline)
+    }
+
+    /** Acknowledges the root fields a commit stored, leaving every other field as it was acknowledged. */
+    private advanceRootBaseline(mutations: readonly RootMutation[]): void {
+        this.rootBaseline = withRootMutations(this.rootBaseline ?? captureRootEntries(this.dependencies.captureRoot()), mutations)
+    }
+
+    private rootMatchesBaseline(entries: RootEntries): boolean {
+        if (this.rootBaseline === null) return false
+        this.rootBaseline = shareRootEntries(this.rootBaseline, entries)
+        return this.rootBaseline === entries
     }
 
     private async finishRoutineCharacterIntent(revision: DataRevision, commit: WorkingSetCommit, characterId: string,
-        before: { character: CompleteCharacter; canonical: string } | null): Promise<void> {
+        before: { character: CompleteCharacter; canonical: string } | null, observedRoot?: RootEntries): Promise<void> {
         this.currentRevision = revision
         const keys = (commit.unitMutations ?? []).map((value) => value.key)
         for (const value of commit.rootMutations ?? []) keys.push(JSON.stringify(['root', value.key]))
@@ -5513,20 +5547,16 @@ export class SaveCoordinator {
             for (const mutation of commit.unitMutations ?? []) {
                 const [kind, id, field] = JSON.parse(mutation.key)
                 if (kind !== 'character' || id !== characterId || !live || !baseline) continue
-                if (canonicalJson({value:(live as unknown as Record<string,unknown>)[field]}) === canonicalJson({value:(before?.character as unknown as Record<string,unknown>)?.[field]})) patch(live, mutation, field)
+                if (canonicalValuesEqual((live as unknown as Record<string,unknown>)[field], (before?.character as unknown as Record<string,unknown>)?.[field])) patch(live, mutation, field)
                 patch(baseline, mutation, field)
             }
             if (baseline) {
                 this.materializedBaselines.set(characterId, baseline)
                 if (this.characterBaselineId === characterId) this.characterBaseline = canonicalJson(baseline)
             }
-            const root = this.capturePersistentBaselineRoot()
-            for (const mutation of commit.rootMutations ?? []) {
-                const value = root as unknown as Record<string, unknown>
-                if (mutation.type === 'delete') delete value[mutation.key]
-                else value[mutation.key] = canonicalClone(mutation.value)
-            }
-            this.rootBaseline = canonicalJson(root)
+            this.advanceRootBaseline(commit.rootMutations ?? [])
+            if (observedRoot && commit.rootMutations?.length)
+                this.dependencies.publishRootWorkingSet?.(rootAfterCommit(observedRoot, this.capture().rootEntries, commit.rootMutations).root)
         }
         await this.prepareWindowedRevision(revision)
         this.dependencies.onLocalRevision?.(revision, this.untouchedWindowedTotal(keys))
@@ -5593,7 +5623,9 @@ export class SaveCoordinator {
     }
 
     private async commitAtRevision(input: WorkingSetCommit): Promise<{ revision: DataRevision }> {
+        this.operationTrace?.phase('write-entry', input.expectedRevision)
         const result = await this.dependencies.store.commit(input)
+        this.operationTrace?.phase('write-outcome', result.revision)
         this.lastCommitExpectedRevision = input.expectedRevision
         const authority = this.windowedCharacterBaseline?.authority
         const overlay = authority?.overlay
@@ -5825,12 +5857,13 @@ export class SaveCoordinator {
         })
     }
 
-    adoptAppliedUnitState(revision: DataRevision, root: RootDatabase | null, presets: botPreset[] | null, characters: readonly CompleteCharacter[], presetRecords: readonly botPreset[] = presets ?? [],
+    /** Acknowledges a projected revision: only the root fields in `rootMutations` advance. */
+    adoptAppliedUnitState(revision: DataRevision, rootMutations: readonly RootMutation[] | null, presets: botPreset[] | null, characters: readonly CompleteCharacter[], presetRecords: readonly botPreset[] = presets ?? [],
         windowedConversation?: { characterId: string; conversationId: string; totalMessages: number }, preserveSelectedRows = false,
         selectedMessagesUntouched = false): void {
         this.currentRevision = revision
-        if (root) this.rootBaseline = canonicalJson(root)
-        if (presets) this.presetsBaseline = canonicalJson(presets)
+        if (rootMutations?.length) this.advanceRootBaseline(rootMutations)
+        if (presets) this.presetsBaseline = capturePresetEntries(presets, this.presetsBaseline)
         for (const preset of presetRecords) {
             if (preset['id']) this.presetRecordBaselines.set(preset['id'] as string, canonicalClone(preset))
         }
@@ -5930,12 +5963,14 @@ export class SaveCoordinator {
                 }
                 check?.validate()
                 saving = true
+                this.traceRootSave(prepared)
                 const result = await this.commitAtRevision({ expectedRevision: revision, unitMutations: [...prepared.unitMutations], conversations: [...prepared.conversations] })
                 committedRevision = result.revision
                 this.currentRevision = result.revision
                 check?.committed()
                 const stored = this.storedWindowedRows(prepared.unitMutations.map((value) => value.key), prepared.conversations)
                 let published = false
+                this.operationTrace?.phase('projection', result.revision)
                 await this.projectCommittedUnits(result.revision, async (head) => {
                     if (!published) {
                         const known = head === result.revision ? stored : undefined
@@ -5948,6 +5983,7 @@ export class SaveCoordinator {
                     committed: (revision) => lifecycle.committed(revision),
                     retire: () => { if (!published) lifecycle.retire() },
                 })
+                this.settleRootSave(result.revision)
                 return result.revision
             } catch (error) {
                 if (committedRevision !== undefined || !(error instanceof RevisionConflictError) || error.actualRevision <= revision) {
@@ -5983,7 +6019,16 @@ export class SaveCoordinator {
         let committed: { revision: DataRevision }
         try {
             addition = this.capturePendingAddition()!
-            committed = await this.commitFlush({ expectedRevision: this.revision, addCharacter: addition.character })
+            const commit = { expectedRevision: this.revision, addCharacter: addition.character }
+            if (pending.commitSidebarOrder) {
+                const characterOrder = canonicalClone(this.dependencies.captureRoot().characterOrder)
+                committed = await this.commitFlush({ ...commit,
+                    rootMutations: [{ key: 'characterOrder', type: 'set', value: characterOrder }],
+                })
+                this.advanceRootBaseline([{ key: 'characterOrder', type: 'set', value: characterOrder }])
+            } else {
+                committed = await this.commitFlush(commit)
+            }
         } catch (error) {
             const refusal = error as { code?: string; name?: string }
             const permanent = refusal?.code === 'validation' || refusal?.code === 'unsaveable-value' || refusal?.code === 'payload-too-large'
@@ -6039,6 +6084,7 @@ export class SaveCoordinator {
         }
         this.pendingCharacterAddition = {
             characterId: request.characterId,
+            commitSidebarOrder: request.commitSidebarOrder === true,
             token: reserved.token,
             locallyAdded: false,
             baseline: null,
@@ -6317,32 +6363,32 @@ export class SaveCoordinator {
     private captureMatchesBaseline(): boolean {
         const captured = this.capture()
         return (
-            captured.rootCanonical === this.rootBaseline &&
+            this.rootMatchesBaseline(captured.rootEntries) &&
             this.pluginStorageMatchesBaseline(captured) &&
-            (captured.presetsCanonical === null ||
-                captured.presetsCanonical === this.presetsBaseline) &&
+            this.presetsMatchBaseline(captured.presets) &&
             this.selectedCaptureMatchesBaseline(captured)
         )
     }
 
+    /** Whether the captured presets equal the acknowledged ones, which then share the captured list. */
+    private presetsMatchBaseline(presets: readonly botPreset[] | null): boolean {
+        if (presets === null || presets === this.presetsBaseline) return true
+        if (this.presetsBaseline === null || !sameEntryValue(this.presetsBaseline, presets)) return false
+        this.presetsBaseline = presets
+        return true
+    }
+
     private pluginStorageMatchesBaseline(captured: CapturedState): boolean {
         const snapshot = captured.pluginStorageCapture
-        if (snapshot === null) return true
-        if (snapshot !== undefined) {
-            return this.pluginStorageBaselineEntries?.matches(snapshot) ?? false
-        }
-        return (
-            captured.pluginStorageCanonical === null ||
-            captured.pluginStorageCanonical === this.pluginStorageBaseline
-        )
+        return snapshot === null || (this.pluginStorageBaseline?.matches(snapshot) ?? false)
     }
 
     private captureMatchesCapturedState(expected: CapturedState): boolean {
         const captured = this.capture()
         if (
-            captured.rootCanonical !== expected.rootCanonical ||
-            captured.pluginStorageCanonical !== expected.pluginStorageCanonical ||
-            captured.presetsCanonical !== expected.presetsCanonical
+            !sameRootEntries(captured.rootEntries, expected.rootEntries) ||
+            !samePluginStorageCapture(captured.pluginStorageCapture, expected.pluginStorageCapture) ||
+            !sameEntryValue(captured.presets, expected.presets)
         )
             return false
         if (expected.windowedCharacter || captured.windowedCharacter) {

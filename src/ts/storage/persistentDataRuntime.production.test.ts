@@ -213,6 +213,7 @@ describe('production persistent working-set publication', () => {
         const initial = normalizeDatabaseDefaults({} as Database)
         initial.botPresets[0].id = 'existing-preset'
         initial.personas[0].id = 'existing-persona'
+        initial.modules = [{id: 'module-a', name: 'Module', description: 'Before'}, {id: 'module-b', name: 'Other', description: ''}] as Database['modules']
         const added = {...structuredClone(initial.botPresets[0]), id: 'added-preset', name: 'Added complete preset'}
         const store = new IndexedDbPersistentDataStore(`complete-added-preset-${catalog}`, new IDBFactory(), IDBKeyRange)
         await store.open()
@@ -221,6 +222,7 @@ describe('production persistent working-set publication', () => {
         selectedCharID.set(-1)
         const runtime = createPersistentDataRuntime({store, state: createProductionStateAdapter(), prepareDatabase: async (value) => value})
         await runtime.initializeActiveWorkingSet(getDatabase())
+        const storeCommit = store.commit.bind(store)
         const commit = vi.spyOn(store, 'commit')
         const projectionReads: string[] = []
         const acquire = store.acquireRevision.bind(store)
@@ -230,18 +232,33 @@ describe('production persistent working-set publication', () => {
             vi.spyOn(lease, 'readPreset').mockImplementation((id: string) => { projectionReads.push(id); return read(id) })
             return lease
         })
-        await runtime.mutatePersistentPresets('add-complete-preset', (state) => { state.presets = [...state.presets, added] })
+        // Module edits overlap the import: one while it reads, one while its commit is written.
+        const module = getDatabase().modules[0]
+        commit.mockImplementationOnce(async (input) => {
+            const result = await storeCommit(input)
+            module.description = 'Edited during the write'
+            return result
+        })
+        await runtime.mutatePersistentPresets('add-complete-preset', (state) => {
+            module.name = 'Edited during the read'
+            state.presets = [...state.presets, added]
+        })
         expect((await store.readPreset('added-preset'))!.value).toEqual(added)
         if (!catalog) expect(getDatabase().botPresets.find((value) => value.id === added.id)).toEqual(added)
+        expect(getDatabase().modules[0]).toBe(module)
+        expect(module).toMatchObject({name: 'Edited during the read', description: 'Edited during the write'})
         await runtime.flushPendingDataLocally('added-preset-no-echo')
-        expect(commit).toHaveBeenCalledOnce()
+        expect(commit).toHaveBeenCalledTimes(2)
+        expect(commit.mock.calls[1][0]).toMatchObject({rootMutations: [], unitMutations: [{key: '["record","modules","module-a"]', type: 'set', value: {...module}}]})
+        expect((await store.readRoot()).value.modules).toEqual([{...module}, initial.modules[1]])
+        commit.mockClear()
         expect(projectionReads).toEqual(catalog ? [] : ['added-preset'])
         expect(isCatalogPresetWorkingSet(getDatabase().botPresets)).toBe(catalog)
         const liveExisting = getDatabase().botPresets.find((value) => value.id === 'existing-preset')!
         liveExisting.mainPrompt = 'Retained loaded preset edit'
         await runtime.flushPendingDataLocally('loaded-preset-after-membership')
-        expect(commit).toHaveBeenCalledTimes(2)
-        expect(commit.mock.calls[1][0].unitMutations).toEqual([{key: '["preset","existing-preset","mainPrompt"]', type: 'set', value: 'Retained loaded preset edit'}])
+        expect(commit).toHaveBeenCalledOnce()
+        expect(commit.mock.calls[0][0].unitMutations).toEqual([{key: '["preset","existing-preset","mainPrompt"]', type: 'set', value: 'Retained loaded preset edit'}])
         expect((await store.readPreset('existing-preset'))!.value.mainPrompt).toBe('Retained loaded preset edit')
     })
 
@@ -522,17 +539,15 @@ describe('production persistent working-set publication', () => {
             const commit = vi.fn(async ({expectedRevision}) => ({revision: expectedRevision + 1}))
             const coordinator = new SaveCoordinator({store: createStoreStub({commit}), ...adapter})
             coordinator.initialize(1)
-            const accepted = adapter.captureRoot()
-            delete accepted[field]
-            coordinator.adoptAppliedUnitState(1, accepted, null, [])
+            coordinator.adoptAppliedUnitState(1, [{type: 'delete', key: field}], null, [])
             const current = getDatabase() as unknown as Record<string, unknown>
             current[field] = field.endsWith('Values') || field === 'explicitGlobalChatVariables' ? {} : []
             const capture = adapter.canonicalCapture!
-            const root = capture.root.bind(capture)
+            const rootEntries = capture.rootEntries.bind(capture)
             let captures = 0
-            vi.spyOn(capture, 'root').mockImplementation(() => {
+            vi.spyOn(capture, 'rootEntries').mockImplementation(() => {
                 if (++captures > 12) throw new Error('Non-converging empty split-root projection')
-                return root()
+                return rootEntries()
             })
             coordinator.markPersistentDataDirty(1)
             await coordinator.flushPendingDataLocally('empty-split-root-projection')
@@ -557,9 +572,7 @@ describe('production persistent working-set publication', () => {
             const commit = vi.fn(async ({expectedRevision}) => ({revision: expectedRevision + 1}))
             const coordinator = new SaveCoordinator({store: createStoreStub({commit}), ...adapter})
             coordinator.initialize(1)
-            const accepted = adapter.captureRoot()
-            delete accepted[field]
-            coordinator.adoptAppliedUnitState(1, accepted, null, [])
+            coordinator.adoptAppliedUnitState(1, [{type: 'delete', key: field}], null, [])
             coordinator.markPersistentDataDirty(1)
             await coordinator.flushPendingDataLocally('empty-map-projection')
             expect(commit).not.toHaveBeenCalled()
@@ -594,9 +607,7 @@ describe('production persistent working-set publication', () => {
             .mockImplementation(async ({expectedRevision}) => ({revision: expectedRevision + 1}))
         const coordinator = new SaveCoordinator({store: createStoreStub({commit}), ...adapter})
         coordinator.initialize(1)
-        const accepted = adapter.captureRoot()
-        delete accepted.explicitGlobalChatVariables
-        coordinator.adoptAppliedUnitState(1, accepted, null, [])
+        coordinator.adoptAppliedUnitState(1, [{type: 'delete', key: 'explicitGlobalChatVariables'}], null, [])
         getDatabase().modules[0].description = 'Real record edit'
         coordinator.markPersistentDataDirty(1)
         await expect(coordinator.flushPendingDataLocally('mixed-empty-real-unit')).rejects.toThrow('Synthetic failure')
@@ -690,9 +701,6 @@ describe('production persistent working-set publication', () => {
             finally { inBackendCommit = false }
         })
         try {
-            const baseline = coordinator.capturePersistentBaselineRoot()
-            baseline.modules[0].name = 'Detached baseline only'
-            expect(coordinator.capturePersistentBaselineRoot().modules[0].name).toBe('Before')
             getDatabase().modules[0].name = 'After'
             runtime.markPersistentDataDirty(1)
             await runtime.flushPendingData('cached-root-adoption')
@@ -1928,10 +1936,10 @@ describe('received record deletions', () => {
 
 describe('received persona replacement', () => {
     const persona = (id: string, name: string) => ({id, name, icon: '', personaPrompt: `${name} prompt`, note: '', largePortrait: false})
-    async function personaRuntime() {
+    async function personaRuntime(empty = false) {
         const initial = normalizeDatabaseDefaults({} as Database)
         initial.botPresets[0].id = 'preset'
-        initial.personas = [persona('persona-b-old', 'Old B'), persona('persona-d-old', 'Old D')]
+        initial.personas = empty ? [] : [persona('persona-b-old', 'Old B'), persona('persona-d-old', 'Old D')]
         initial.selectedPersona = 1
         const store = new IndexedDbPersistentDataStore(`received-persona-replacement-${crypto.randomUUID()}`, new IDBFactory(), IDBKeyRange) as PersistentDataStore
         await store.open()
@@ -1942,8 +1950,10 @@ describe('received persona replacement', () => {
         const runtime = createPersistentDataRuntime({store, state: createProductionStateAdapter(), prepareDatabase: async (value) => value,
             onLocalSaveFailure: (error) => { if (error !== null) saveFailures.push(error) }})
         await runtime.initializeActiveWorkingSet(getDatabase())
-        getDatabase().classicMaxWidth = true
-        await runtime.flushPendingDataLocally('received-persona-replacement-settle')
+        if (!empty) {
+            getDatabase().classicMaxWidth = true
+            await runtime.flushPendingDataLocally('received-persona-replacement-settle')
+        }
         return {store, runtime, saveFailures}
     }
     const selected = () => getDatabase().personas[getDatabase().selectedPersona]
@@ -1955,6 +1965,40 @@ describe('received persona replacement', () => {
         commit.mockRestore()
         return mutations
     }
+
+    it.each(['startup', 'replacement', 'activation'])('saves an editable new persona for an empty list on %s', async (path) => {
+        const {store, runtime, saveFailures} = await personaRuntime(path === 'startup')
+        if (path !== 'startup') {
+            const empty = normalizeDatabaseDefaults({} as Database)
+            empty.botPresets[0].id = 'preset'
+            empty.personas = []
+            if (path === 'replacement') {
+                await runtime.replacePersistentDatabase(empty, 'restore')
+            } else {
+                await runtime.withPausedPersistentWrites('activate', async token => {
+                    const guard = runtime.beginActivatedLibraryGuard(token)
+                    await store.replaceFromDatabase(empty, token.revision)
+                    await runtime.refreshActivatedLibraryUnderPause(token)
+                    guard.complete()
+                })
+            }
+        }
+        expect(getDatabase().personas).toHaveLength(1)
+        const id = selected().id
+        expect(id).toBeTruthy()
+        expect(getDatabase()).toMatchObject({selectedPersona: 0, username: 'New Persona', userIcon: '', userNote: '', personaPrompt: ''})
+        await vi.waitFor(async () => expect((await store.readRoot()).value.selectedPersona).toBe(id), {timeout: 3000})
+        getDatabase().username = 'Renamed'
+        await runtime.flushPendingDataLocally('edit-default-persona')
+        const saved = (await store.readRoot()).value
+        expect(saved.selectedPersona).toBe(id)
+        expect(saved.personas).toEqual([expect.objectContaining({id, name: 'Renamed'})])
+        const refreshed = await runtime.refreshActiveWorkingSetFromStore(runtime.revision)
+        expect(refreshed.projection).toBe('applied')
+        expect(getDatabase().personas).toEqual(saved.personas)
+        expect(selected()).toMatchObject({id, name: 'Renamed'})
+        expect(saveFailures).toEqual([])
+    })
 
     it('keeps a live persona selected and writes no selection while a replacement arrives in key-ordered receives', async () => {
         const {store, runtime, saveFailures} = await personaRuntime()
@@ -2001,12 +2045,29 @@ describe('received persona replacement', () => {
         const {store, runtime, saveFailures} = await personaRuntime()
         const membership = ['persona-b-old', 'persona-d-old'].map((id) => JSON.stringify(['exists', 'persona', id]))
         await receiveCommit(store, runtime, {unitMutations: membership.map((key) => ({key, type: 'delete' as const}))}, membership)
+        expect(getDatabase().personas).toHaveLength(1)
+        const replacement = selected()
+        expect(replacement.id).toBeTruthy()
+        expect(['persona-b-old', 'persona-d-old']).not.toContain(replacement.id)
+        expect(replacement).toMatchObject({name: 'New Persona', personaPrompt: '', icon: '', note: '', largePortrait: false})
         const selection = {key: JSON.stringify(['root', 'selectedPersona']), type: 'set' as const, value: 'persona-elsewhere'}
         await receiveCommit(store, runtime, {unitMutations: [selection]}, [selection.key])
-        expect(getDatabase().personas).toEqual([])
+        expect(selected()).toEqual(replacement)
+        expect((await store.readRoot()).value.personas).toEqual([replacement])
         const mutations = await savedMutations(store, runtime)
         expect(mutations.map((value) => value.key)).toEqual(['classicMaxWidth'])
         expect((await store.readRoot()).value.selectedPersona).toBe('persona-elsewhere')
+
+        const incoming = persona('persona-elsewhere', 'Arrived later')
+        const units = [
+            {key: JSON.stringify(['exists', 'persona', incoming.id]), type: 'set' as const, value: true},
+            ...Object.entries(incoming).filter(([key]) => key !== 'id').map(([key, value]) => ({
+                key: JSON.stringify(['persona', incoming.id, key]), type: 'set' as const, value,
+            })),
+        ]
+        await receiveCommit(store, runtime, {unitMutations: units}, units.map(unit => unit.key))
+        expect(getDatabase().personas).toContainEqual(incoming)
+        expect((await store.readRoot()).value.personas).toContainEqual(incoming)
         expect(saveFailures).toEqual([])
     })
 })

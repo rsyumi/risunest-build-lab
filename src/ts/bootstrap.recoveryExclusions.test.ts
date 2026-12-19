@@ -117,6 +117,7 @@ import { compactRequestedStoreAtStart, showStoreCompactionNotice } from './stora
 import { bootFailure, LoadingStatusState } from './stores.svelte'
 import { loadRisuAccountData } from './drive/accounter'
 import { initializeOfficialAccountBootstrap } from './storage/sync/officialAccountBootstrap'
+import { initializeActiveWorkingSet } from './storage/persistentDataRuntime.svelte'
 import { initializeNativeSyncBindings, installServerSyncProduction } from './storage/sync/serverSyncProduction'
 import { createSyncExitCoordinator } from './storage/syncExitCoordinator'
 import { getExternalStorageBridge } from './storage/sync/external/bridge'
@@ -212,6 +213,7 @@ describe('bootstrap recovery exclusions', () => {
             stage: 'ui-state', message: startup.stop.message,
         }))
         expect(initializeOfficialAccountBootstrap).not.toHaveBeenCalled()
+        expect(initializeActiveWorkingSet).toHaveBeenCalledOnce()
         expect(loadRisuAccountData).not.toHaveBeenCalled()
         expect(startup.reconcile).not.toHaveBeenCalled()
         expect(startup.external).not.toHaveBeenCalled()
@@ -363,6 +365,14 @@ describe('exit sync target', () => {
 
     it('leaves a paused server target alone after a start with sync on', async () => {
         const { target, drain } = await exitTarget(selection('server', 'server-1'), false, false)
+        expect(target.selectionId).toBe('none:2')
+        expect(drain).toBeNull()
+    })
+
+    it.each(['server', 'external'] as const)('leaves a %s target the user paused alone at exit, also while its work still stops', async kind => {
+        startup.serverPaused = false
+        startup.lwwRunning = true
+        const { target, drain } = await exitTarget({ ...selection(kind, 'target-1'), paused: true }, false, false)
         expect(target.selectionId).toBe('none:2')
         expect(drain).toBeNull()
     })

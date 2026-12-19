@@ -658,6 +658,16 @@ fn builder_with_main_window(
                     .and_then(serde_json::Value::as_bool)
                     .unwrap_or(false);
                 app.manage(app_update::AppUpdateState::initialize(agent_build));
+                // Listed before any command of this run can update or export.
+                #[cfg(desktop)]
+                trust_boundary::remove_owned_entries_later(
+                    app.state::<app_update::AppUpdateState>().leftovers(app.handle()),
+                    "Update",
+                );
+                #[cfg(desktop)]
+                persistent_store::export::destination::remove_abandoned_temporaries(
+                    app_data_dir.join("native-file-jobs").join("destination-temporaries"),
+                );
                 let device_backup = device_backup::DeviceBackupState::initialize(
                     app_data_dir.join("device-backup"),
                 );
@@ -692,6 +702,20 @@ fn builder_with_main_window(
                         app.handle(),
                         app_data_dir.join("external-storage"),
                     );
+                    // What a process that ended left mid-transfer or mid-import, listed
+                    // before any command of this run can create one.
+                    let mut leftovers = Vec::new();
+                    for listed in [
+                        asset_repository::abandoned_staging(&app_data_dir),
+                        server_sync::residency::abandoned_spools(&app_data_dir),
+                        native_file_jobs::abandoned_inbox_copies(&app_data_dir),
+                    ] {
+                        match listed {
+                            Ok(found) => leftovers.extend(found),
+                            Err(error) => crate::nlog!("warn", "Data folder leftovers were not listed: {error}"),
+                        }
+                    }
+                    trust_boundary::remove_owned_entries_later(leftovers, "Data folder");
                 }
                 app.state::<native_media::ipc::NativeMediaIpcState>()
                     .configure(app_data_dir.join("native-media-ipc"))?;
@@ -785,6 +809,7 @@ pub fn invoke_handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Sen
         external_storage::lww_commands::external_lww_receive,
         external_storage::lww_commands::external_lww_maintenance,
         external_storage::lww_commands::external_lww_fence,
+        external_storage::lww_commands::external_lww_cancel,
         external_storage::lww_commands::external_lww_resume,
         external_storage::lww_commands::external_lww_prepare_new_device,
         external_storage::connection_commands::external_storage_set_retention_policy,
@@ -874,6 +899,8 @@ pub fn invoke_handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Sen
         #[cfg(desktop)]
         appimage_integration::appimage_integration_register,
         persistent_store::commands::pds_storage_stats,
+        persistent_store::commands::pds_preserved_sources_usage,
+        persistent_store::commands::pds_preserved_sources_delete,
         persistent_store::commands::pds_store_compaction_at_start,
         persistent_store::commands::pds_store_compaction_request,
         persistent_store::commands::pds_store_compaction_offer,

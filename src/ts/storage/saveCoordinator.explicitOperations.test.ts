@@ -8,16 +8,18 @@ import {
     type PersistentRootModuleAppend,
 } from './saveCoordinator'
 import type { Chat, Database, character } from './database.svelte'
-import type { AssetOwnerHead, CharacterDetail, WorkingSetCommit } from './persistentDataStore'
+import type { AssetOwnerHead, CharacterDetail, PersistentRoot, WorkingSetCommit } from './persistentDataStore'
 import { RevisionConflictError } from './persistentDataStore'
 import { createLeaseStub, createStoreStub } from './persistentDataStore.testSupport'
 import { createPluginStorageStore } from '../plugins/pluginStorageStore'
 import { createConversationSummaryStubFromChat } from './conversationResidency'
+import { patchWorkingSetRoot } from './workingSetCatalog'
 import {
     captureRoot,
     deferred,
     makeDatabase,
     makeStore,
+    recordedDiagnostics,
     SaveCoordinator,
 } from './saveCoordinator.testSupport'
 
@@ -649,14 +651,22 @@ describe('SaveCoordinator', () => {
 
     it('fences complete character replacement with an expected revision', async () => {
         const database = makeDatabase()
+        // A default this device filled in, which the stored root does not hold.
+        ;(database as unknown as Record<string, unknown>).deviceDefault = 'Filled locally'
         const store = createStoreStub({
-            readRoot: vi.fn(async () => ({ revision: 7, value: captureRoot(database) })),
+            readRoot: vi.fn(async () => {
+                const { deviceDefault: _deviceDefault, ...root } = captureRoot(database) as Record<string, unknown>
+                return { revision: 7, value: root as PersistentRoot }
+            }),
             readCharacter: vi.fn(async () => ({
                 revision: 7,
                 value: { type: 'character', chaId: 'char-a', name: 'Alpha' } as CharacterDetail,
             })),
             queryConversations: vi.fn(async () => ({ revision: 7, items: [] })),
-            commit: vi.fn(async () => ({ revision: 8 })),
+            commit: vi.fn(async ({ expectedRevision }) => {
+                if (expectedRevision === 7) (database.characters[0] as character).desc = 'Edited during the write'
+                return { revision: expectedRevision + 1 }
+            }),
         })
         const coordinator = new SaveCoordinator({
             store,
@@ -686,6 +696,10 @@ describe('SaveCoordinator', () => {
             expectedRevision: 7,
             replaceCharacter: expect.objectContaining({chaId:'char-a',name:'Updated'}),
         })
+
+        await coordinator.flushPendingDataLocally('after-fenced-replacement')
+        expect(store.commit).toHaveBeenCalledTimes(2)
+        expect(vi.mocked(store.commit).mock.calls[1][0].rootMutations ?? []).toEqual([])
     })
 
     it('captures a root module and its asset identities before queueing and alias reads', async () => {
@@ -856,19 +870,26 @@ describe('SaveCoordinator', () => {
         expect(coordinator.revision).toBe(8)
     })
 
-    it('retains a concurrent live root mutation while the module commit awaits', async () => {
+    it('retains concurrent live and received root changes while the module commit awaits', async () => {
         const database = makeDatabase()
-        database.modules = []
+        // The stored module lacks a default this device filled in.
+        database.modules = [{ id: 'edited', name: 'Edited', description: '' }, { id: 'filled', name: 'Filled', description: '', lorebook: [] }]
         let resolveCommit!: (value: { revision: number }) => void
-        const commit = vi.fn(() => new Promise<{ revision: number }>((resolve) => {
-            resolveCommit = resolve
-        }))
-        const publishRootWorkingSet = vi.fn((root) => Object.assign(database, root))
+        const commit = vi.fn((_input: WorkingSetCommit) => commit.mock.calls.length > 1
+            ? Promise.resolve({ revision: 9 })
+            : new Promise<{ revision: number }>((resolve) => {
+                resolveCommit = resolve
+            }))
+        const publishRootWorkingSet = vi.fn((root) => patchWorkingSetRoot(database, root))
         const store = createStoreStub({
             commit,
             acquireRevision: vi.fn(async () => createLeaseStub({
                 revision: 7,
-                readRoot: vi.fn(async () => ({ revision: 7, value: captureRoot(database) })),
+                readRoot: vi.fn(async () => {
+                    const root = structuredClone(captureRoot(database))
+                    delete root.modules![1].lorebook
+                    return { revision: 7, value: root }
+                }),
                 readAssetOwnerHead: vi.fn(async () => null),
                 readAssetAlias: vi.fn(async () => null),
                 release: vi.fn(async () => undefined),
@@ -890,11 +911,24 @@ describe('SaveCoordinator', () => {
         })
         await vi.waitFor(() => expect(commit).toHaveBeenCalledOnce())
         database.username = 'Concurrent username'
+        database.modules[0].name = 'Edited during the write'
+        // A receive adopted while the append waits stores a field this device did not edit.
+        database.mainPrompt = 'Received during the write'
+        coordinator.adoptAppliedUnitState(7, [{ type: 'set', key: 'mainPrompt', value: 'Received during the write' }], null, [])
         resolveCommit({ revision: 8 })
         await append
 
         expect(database.username).toBe('Concurrent username')
-        expect(database.modules.at(-1)?.id).toBe('new-id')
+        expect(database.mainPrompt).toBe('Received during the write')
+        expect(database.modules.map((value) => [value.id, value.name])).toEqual([['edited', 'Edited during the write'], ['filled', 'Filled'], ['new-id', 'Imported']])
+
+        await coordinator.flushPendingDataLocally('after-module-append')
+        expect(commit).toHaveBeenCalledTimes(2)
+        expect(commit.mock.calls[1][0]).toEqual({
+            expectedRevision: 8,
+            rootMutations: [{ type: 'set', key: 'username', value: 'Concurrent username' }],
+            unitMutations: [{ key: '["record","modules","edited"]', type: 'set', value: { id: 'edited', name: 'Edited during the write', description: '' } }],
+        })
     })
 
     it('returns local module commit success before deferred official publication', async () => {
@@ -1858,6 +1892,7 @@ describe('SaveCoordinator', () => {
             })),
         })
         const publishPresetWorkingSet = vi.fn()
+        const { diagnostics, phases } = recordedDiagnostics()
         const coordinator = new SaveCoordinator({
             store,
             captureRoot: () => captureRoot(database),
@@ -1865,14 +1900,17 @@ describe('SaveCoordinator', () => {
             captureSelectedCharacter: () => database.characters[0],
             replaceDatabase: () => undefined,
             publishPresetWorkingSet,
+            diagnostics,
         })
         coordinator.initialize(3)
 
-        const mutation = coordinator.mutatePersistentPresets('rename', ({ root, presets }) => {
+        const mutation = coordinator.mutatePersistentPresets('change-preset', ({ root, presets }) => {
             root.botPresetsId = 1
             presets[1].name = 'Renamed'
         })
         await vi.waitFor(() => expect(store.commit).toHaveBeenCalledTimes(1))
+        // A renderer lost now leaves the write entry as the native report's last phase.
+        await vi.waitFor(() => expect(phases().at(-1)).toEqual({ operation: 'preset-activation', phase: 'write-entry', revision: 3 }))
 
         expect(store.commit).toHaveBeenCalledWith({
             expectedRevision: 3,
@@ -1896,6 +1934,8 @@ describe('SaveCoordinator', () => {
             ],
         })
         expect(coordinator.revision).toBe(4)
+        expect(phases()).toEqual(['read', 'preparation', 'write-entry', 'write-outcome', 'projection', 'settled']
+            .map((phase, index) => ({ operation: 'preset-activation', phase, revision: index < 3 ? 3 : 4 })))
     })
 
     it('does not publish an explicit preset mutation when the atomic commit fails', async () => {
@@ -1913,6 +1953,7 @@ describe('SaveCoordinator', () => {
             })),
         })
         const publishPresetWorkingSet = vi.fn()
+        const { diagnostics, events, phases } = recordedDiagnostics()
         const coordinator = new SaveCoordinator({
             store,
             captureRoot: () => captureRoot(database),
@@ -1920,15 +1961,18 @@ describe('SaveCoordinator', () => {
             captureSelectedCharacter: () => database.characters[0],
             replaceDatabase: () => undefined,
             publishPresetWorkingSet,
+            diagnostics,
         })
         coordinator.initialize(8)
 
-        await expect(coordinator.mutatePersistentPresets('rename', ({ presets }) => {
+        await expect(coordinator.mutatePersistentPresets('remove-preset', ({ presets }) => {
             presets[0].name = 'Never published'
         })).rejects.toThrow('preset commit failed')
 
         expect(publishPresetWorkingSet).not.toHaveBeenCalled()
         expect(coordinator.revision).toBe(8)
+        await vi.waitFor(() => expect(phases().at(-1)).toEqual({ operation: 'preset-deletion', phase: 'write-entry', error: 'error' }))
+        expect(JSON.stringify(events)).not.toMatch(/Never published|preset commit failed/)
     })
 
     it('preserves and flushes a maximum preset edit made while explicit commit is pending', async () => {
@@ -2391,28 +2435,32 @@ describe('SaveCoordinator', () => {
         expect(store.readConversation).not.toHaveBeenCalled()
     })
 
-    it('commits a stable-ID character detail mutation without replacing its conversations', async () => {
+    it.each([false, true])('commits a stable-ID character detail mutation without replacing its conversations (character edited during the write=%s)', async (editedDuringWrite) => {
         const database = makeDatabase()
         database.characterOrder = ['char-a', 'unrelated']
+        // A default this device filled in, which the stored root does not hold.
+        const local = database as unknown as Record<string, unknown>
+        local.deviceDefault = 'Filled locally'
         const committed = deferred<{ revision: number }>()
         const store = createStoreStub({
-            commit: vi.fn(() => committed.promise),
-            readRoot: vi.fn(async () => ({
-                revision: 4,
-                value: captureRoot(database),
-            })),
+            commit: vi.fn((input: WorkingSetCommit) => input.expectedRevision === 4 ? committed.promise : Promise.resolve({ revision: input.expectedRevision + 1 })),
+            readRoot: vi.fn(async () => {
+                const { deviceDefault: _deviceDefault, ...root } = captureRoot(database) as Record<string, unknown>
+                return { revision: 4, value: root as PersistentRoot }
+            }),
             readCharacter: vi.fn(async () => ({
                 revision: 4,
                 value: { type: 'character', chaId: 'char-a', name: 'Alpha' } as CharacterDetail,
             })),
         })
-        const publishCharacterMutation = vi.fn()
+        const publishCharacterMutation = vi.fn((result: { root: PersistentRoot }) => patchWorkingSetRoot(database, result.root))
         const coordinator = new SaveCoordinator({
             store,
             captureRoot: () => captureRoot(database),
             captureSelectedCharacter: () => database.characters[0],
             replaceDatabase: vi.fn(),
             publishCharacterMutation,
+            publishRootWorkingSet: (root) => patchWorkingSetRoot(database, root),
         })
         coordinator.initialize(4)
 
@@ -2434,19 +2482,25 @@ describe('SaveCoordinator', () => {
         expect(vi.mocked(store.commit).mock.calls[0][0]).not.toHaveProperty('replaceCharacter')
         expect(publishCharacterMutation).not.toHaveBeenCalled()
 
+        if (editedDuringWrite) database.characters[0].desc = 'Edited during the write'
         committed.resolve({ revision: 5 })
         await expect(mutation).resolves.toBe(true)
 
-        expect(publishCharacterMutation).toHaveBeenCalledWith(expect.objectContaining({
+        if (!editedDuringWrite) expect(publishCharacterMutation).toHaveBeenCalledWith(expect.objectContaining({
             revision: 5,
             characterId: 'char-a',
             kind: 'detail',
             character: expect.objectContaining({ trashTime: 123 }),
         }))
+        expect(database).toMatchObject({ characterOrder: ['unrelated'], deviceDefault: 'Filled locally' })
+        await coordinator.flushPendingDataLocally('after-detail-mutation')
+        expect(vi.mocked(store.commit).mock.calls.slice(1).flatMap(([input]) => input.rootMutations ?? [])).toEqual([])
     })
 
     it('replaces exactly one complete character from authoritative detail and conversations', async () => {
         const database = makeDatabase()
+        // A default this device filled in, which the stored root does not hold.
+        ;(database as unknown as Record<string, unknown>).deviceDefault = 'Filled locally'
         const storedChat: Chat = {
             id: 'chat-a',
             name: 'Stored chat',
@@ -2456,7 +2510,10 @@ describe('SaveCoordinator', () => {
         }
         const store = createStoreStub({
             commit: vi.fn(async ({ expectedRevision }) => ({ revision: expectedRevision + 1 })),
-            readRoot: vi.fn(async () => ({ revision: 7, value: captureRoot(database) })),
+            readRoot: vi.fn(async () => {
+                const { deviceDefault: _deviceDefault, ...root } = captureRoot(database) as Record<string, unknown>
+                return { revision: 7, value: root as PersistentRoot }
+            }),
             readCharacter: vi.fn(async () => ({
                 revision: 7,
                 value: { type: 'character', chaId: 'char-a', name: 'Cold stub' } as CharacterDetail,
@@ -2501,6 +2558,8 @@ describe('SaveCoordinator', () => {
             kind: 'replace',
             character: expect.objectContaining({ chats: [storedChat] }),
         }))
+        await coordinator.flushPendingDataLocally('after-replacement')
+        expect(vi.mocked(store.commit).mock.calls.slice(1).flatMap(([input]) => input.rootMutations ?? [])).toEqual([])
     })
 
     it('does not publish a stable-ID character mutation when its commit fails', async () => {
@@ -3610,11 +3669,15 @@ describe('SaveCoordinator', () => {
 
     it('captures character insertion and asset options before asynchronous creation', async () => {
         const database = makeDatabase()
-        database.characterOrder = ['char-a']
+        database.characterOrder = ['char-a', 'char-b']
         const store = createStoreStub({
             readRoot: vi.fn(async () => ({ revision: 7, value: captureRoot(database) })),
             readCharacter: vi.fn(async () => null),
-            commit: vi.fn(async (_input: WorkingSetCommit) => ({ revision: 8 })),
+            commit: vi.fn(async ({ expectedRevision }: WorkingSetCommit) => {
+                // The user reorders the list while the addition is written.
+                if (expectedRevision === 7) database.characterOrder = ['char-b', 'char-a']
+                return { revision: expectedRevision + 1 }
+            }),
         })
         const coordinator = new SaveCoordinator({
             store,
@@ -3661,14 +3724,18 @@ describe('SaveCoordinator', () => {
 
         expect(store.commit).toHaveBeenCalledExactlyOnceWith({
             expectedRevision: 7,
-            rootMutations: [{key:'characterOrder', type:'set', value:['char-a', 'captured-char']}],
+            rootMutations: [{key:'characterOrder', type:'set', value:['char-a', 'char-b', 'captured-char']}],
             addCharacter: expect.objectContaining({ chaId: 'captured-char' }),
             assetAliases: captured.assetAliases,
             assetOwnerHeads: captured.assetOwnerHeads,
         })
-        expect(database.characterOrder).toEqual(['char-a', 'captured-char'])
+        expect(database.characterOrder).toEqual(['char-b', 'char-a', 'captured-char'])
         await coordinator.flushPendingDataLocally('clean-captured-assets')
-        expect(store.commit).toHaveBeenCalledOnce()
+        expect(store.commit).toHaveBeenCalledTimes(2)
+        expect(vi.mocked(store.commit).mock.calls[1][0]).toEqual({
+            expectedRevision: 8,
+            rootMutations: [{key:'characterOrder', type:'set', value:['char-b', 'char-a', 'captured-char']}],
+        })
     })
 
     it('commits prepared character assets and their owner head before publishing the character', async () => {
@@ -3700,6 +3767,7 @@ describe('SaveCoordinator', () => {
             entryCount: 1,
         }]
         const events: string[] = []
+        const { diagnostics, phases } = recordedDiagnostics()
         const store = createStoreStub({
             readRoot: vi.fn(async () => ({ revision: 23, value: captureRoot(database) })),
             readCharacter: vi.fn(async () => null),
@@ -3721,12 +3789,13 @@ describe('SaveCoordinator', () => {
             captureCharacter: (id) => database.characters.find((item) => item.chaId === id) ?? null,
             replaceDatabase: vi.fn(),
             publishCharacterMutation,
+            diagnostics,
         })
         coordinator.initialize(23)
 
         await coordinator.upsertPersistentCompleteCharacter(
             'prepared-char',
-            'prepared-native-character',
+            'native-content-import',
             () => added,
             { assetAliases, assetOwnerHeads },
         )
@@ -3743,6 +3812,9 @@ describe('SaveCoordinator', () => {
             'char-a',
             'prepared-char',
         ])
+        expect(phases()).toEqual([
+            ['read', 23], ['preparation', 23], ['write-entry', 23], ['write-outcome', 24], ['projection', 24], ['settled', 24],
+        ].map(([phase, revision]) => ({ operation: 'character-import', phase, revision, error: undefined })))
     })
 
     it('uses replacement instead of adding a duplicate complete character ID', async () => {
@@ -4065,6 +4137,9 @@ describe('SaveCoordinator', () => {
     it('preserves and later flushes live root edits made while a preset commit is pending', async () => {
         const database = makeDatabase()
         database.botPresetsId = 0
+        // A default this device filled in, which the stored root does not hold.
+        const local = database as unknown as Record<string, unknown>
+        local.deviceDefault = 'Filled locally'
         const presetCommit = deferred<{ revision: number }>()
         const commit = vi.fn(({ expectedRevision }: { expectedRevision: number }) => {
             if (commit.mock.calls.length === 1) return presetCommit.promise
@@ -4072,7 +4147,10 @@ describe('SaveCoordinator', () => {
         })
         const store = createStoreStub({
             commit,
-            readRoot: vi.fn(async () => ({ revision: 6, value: captureRoot(database) })),
+            readRoot: vi.fn(async () => {
+                const { deviceDefault: _deviceDefault, ...root } = captureRoot(database) as Record<string, unknown>
+                return { revision: 6, value: root as PersistentRoot }
+            }),
             queryPresets: vi.fn(async () => ({
                 revision: 6,
                 items: [{ id: '0', configuredIndex: 0, name: 'First' }],
@@ -4088,7 +4166,11 @@ describe('SaveCoordinator', () => {
             capturePresets: () => null,
             captureSelectedCharacter: () => database.characters[0],
             replaceDatabase: () => undefined,
-            publishPresetWorkingSet: ({ root }) => Object.assign(database, root),
+            publishPresetWorkingSet: ({ root }) => {
+                patchWorkingSetRoot(database, root)
+                // A mirror the published selection derives.
+                local.selectionMirror = `Mirror of ${database.botPresetsId}`
+            },
         })
         coordinator.initialize(6)
 
@@ -4104,6 +4186,8 @@ describe('SaveCoordinator', () => {
         expect(database).toMatchObject({
             botPresetsId: 1,
             username: 'Edit during preset commit',
+            deviceDefault: 'Filled locally',
+            selectionMirror: 'Mirror of 1',
         })
         expect(commit.mock.calls[0][0]).toMatchObject({
             expectedRevision: 6,
