@@ -152,7 +152,7 @@ import {
     createNativeOfficialPublicationRecovery,
     type NativeOfficialPublicationRecovery,
 } from "./storage/sync/nativeOfficialPublicationRecovery";
-import { checkNativeStartupStatus } from './nativeStartup'
+import { checkNativeStartupStatus, storeUpgradeText, upgradeStoreAtStart } from './nativeStartup'
 import {
     createSyncExitCoordinator,
     type SyncExitDrainAdapter,
@@ -238,6 +238,9 @@ export async function loadData() {
         }
 
         await transition('persistent-storage', language.risuNest.startup.storage)
+        if (isTauri) await upgradeStoreAtStart((progress) => {
+            LoadingStatusState.text = storeUpgradeText(language.risuNest.startup, progress)
+        })
         const storeCompaction = isTauri
             ? await compactRequestedStoreAtStart((text) => { LoadingStatusState.text = text })
             : null
@@ -523,6 +526,8 @@ export async function loadData() {
         })
         let officialReconcilePublish = false
         if (!excluded('account')) await transition('account-bootstrap', language.risuNest.startup.account)
+        // Account startup initializes the working set, so a start without it must do so itself.
+        if (excluded('account')) await initializeActiveWorkingSet(local.database)
         const accountBootstrap = excluded('account') ? { officialEnabled: false } : await initializeOfficialAccountBootstrap({
             isTauri,
             local,

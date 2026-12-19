@@ -135,6 +135,15 @@ pub(crate) struct Session {
     pub(crate) failure_code: Option<String>,
 }
 
+impl Session {
+    /// Whether entry resumes this restore on the library, which opens the library before the
+    /// app starts.
+    pub(crate) fn resumes_library(&self) -> bool {
+        self.profile == "native-portable"
+            && matches!(self.phase.as_str(), "prepared" | "applying-device" | "committing-library")
+    }
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct BootstrapDecision {
@@ -351,6 +360,11 @@ impl DeviceBackupState {
 
     pub(crate) fn is_blocking(&self) -> Result<bool> {
         Ok(active_session(self.lock()?.connection.as_ref().unwrap())?.is_some())
+    }
+
+    pub(crate) fn resumes_library(&self) -> Result<bool> {
+        Ok(active_session(self.lock()?.connection.as_ref().unwrap())?
+            .is_some_and(|session| session.resumes_library()))
     }
 
     pub(crate) fn owns_native_restore_job(&self, job_id: &str) -> Result<bool> {
@@ -727,7 +741,7 @@ fn reclaim_free_pages(connection: &Connection) -> Result<()> {
         if before == 0 {
             return Ok(());
         }
-        connection.execute_batch("PRAGMA incremental_vacuum(4096)")?;
+        crate::sqlite_open::free_pages(connection, crate::sqlite_open::FREE_PAGES_PER_PASS)?;
         let after: i64 = connection.query_row("PRAGMA freelist_count", [], |row| row.get(0))?;
         require(
             after < before,
