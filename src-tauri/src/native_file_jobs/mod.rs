@@ -3191,7 +3191,8 @@ fn native_store_error(error: crate::persistent_store::StoreError) -> NativeJobEr
         crate::persistent_store::StoreError::AssetInventoryBusy => "library-operation-busy",
         crate::persistent_store::StoreError::CommitDecode { .. } | crate::persistent_store::StoreError::Validation { .. } => "invalid-input",
         crate::persistent_store::StoreError::Committed { .. } | crate::persistent_store::StoreError::RawBodyUnavailable | crate::persistent_store::StoreError::CommitBusy | crate::persistent_store::StoreError::SnapshotReleased
-        | crate::persistent_store::StoreError::SchemaMismatch { .. } | crate::persistent_store::StoreError::Store { .. } => "store-error",
+        | crate::persistent_store::StoreError::SchemaMismatch { .. } | crate::persistent_store::StoreError::UpgradePending
+        | crate::persistent_store::StoreError::Store { .. } => "store-error",
     };
     NativeJobError::new(code, error.to_string())
 }
@@ -3649,7 +3650,39 @@ pub(crate) fn native_snapshot_restore_bodies_start(
     binding_authority: String,
     previous_job_id: Option<String>,
 ) -> Result<NativeSnapshotBodiesStarted,NativeJobError> {
-    logged("native_snapshot_restore_bodies_start", (|| {
+    logged("native_snapshot_restore_bodies_start", start_snapshot_bodies(&app, &state, staging_id, activation_revision, binding_authority, previous_job_id))
+}
+
+/// Resume each unfinished body copy, including a copy that had already reserved its protection ID.
+pub(crate) fn resume_snapshot_bodies_later<R: tauri::Runtime>(app: &AppHandle<R>) {
+    if app.try_state::<NativeFileJobState>().is_none() { return; }
+    let app = app.clone();
+    let spawned = std::thread::Builder::new().name("snapshot-body-resume".into()).spawn(move || {
+        let state = app.state::<NativeFileJobState>();
+        let pending = match crate::persistent_store::commands::with_store_mut(app.state(), |store| store.snapshot_restores_awaiting_bodies()) {
+            Ok(pending) => pending,
+            Err(error) => { crate::nlog!("warn", "Snapshot bodies of an earlier restore were not listed: {error}"); return; }
+        };
+        for (stage, revision, authority) in pending {
+            if let Err(error) = start_snapshot_bodies(&app, &state, stage, revision.to_string(), authority, None) {
+                crate::nlog!("warn", "Snapshot bodies of an earlier restore did not start: {}", error.message);
+            }
+        }
+    });
+    if let Err(error) = spawned {
+        crate::nlog!("warn", "Snapshot bodies of an earlier restore did not start: {error}");
+    }
+}
+
+fn start_snapshot_bodies<R: tauri::Runtime>(
+    app: &AppHandle<R>,
+    state: &NativeFileJobState,
+    staging_id: String,
+    activation_revision: String,
+    binding_authority: String,
+    previous_job_id: Option<String>,
+) -> Result<NativeSnapshotBodiesStarted,NativeJobError> {
+    (|| {
         let _cleanup=state.admit_cleanup_operation()?;
         let _start=state.snapshot_body_start.lock().map_err(|_|NativeJobError::new("store-error","Snapshot body start is unavailable"))?;
         let revision:i64=activation_revision.parse().map_err(|_|NativeJobError::new("invalid-activation-receipt","Snapshot revision is invalid"))?;
@@ -3693,7 +3726,7 @@ pub(crate) fn native_snapshot_restore_bodies_start(
             #[cfg(not(test))] operation();
         });
         Ok(started)
-    })())
+    })()
 }
 
 #[tauri::command(async)]
@@ -7421,6 +7454,37 @@ mod tests {
                 assert_eq!(cas.read_object(alias.object_hash.as_ref().unwrap()).unwrap(), Some(payload));
             }
         }
+    }
+
+    #[test]
+    #[ignore = "ten-run storage measurement"]
+    fn ten_run_growth_import() {
+        use crate::asset_repository::job_pins::{CasReleaseOutcome, DurableCasJob};
+        let directory = TempDir::new().unwrap();
+        let input = TempDir::new().unwrap();
+        let source = input.path().join("module.risum");
+        let state = NativeFileJobState::initialize(directory.path().join("native-file-jobs"));
+        crate::persistent_store::tests::ten_run_growth(directory.path(), "import", &[], |mut store, iteration| {
+            let name = format!("Synthetic module {iteration:02}");
+            fs::write(&source, risum_fixture(json!({"id":"source", "name":name}), &[])).unwrap();
+            let started = start_test_content_job(&state, &source, "module.risum");
+            let prepared = wait_for_content_job(&state, &started.job_id);
+            let mut module = serde_json::to_value(prepared.prepared_content.unwrap()).unwrap()["metadata"].take();
+            module["id"] = json!("imported-module");
+            let mut session = DurableCasJob::open(directory.path(), &started.job_id).unwrap();
+            session.seal(&mut store, 2).unwrap();
+            let input = serde_json::from_value(json!({
+                "expectedRevision":store.revision().unwrap(),
+                "unitMutations":[
+                    {"key":"[\"exists\",\"modules\",\"imported-module\"]", "type":"set", "value":true},
+                    {"key":"[\"record\",\"modules\",\"imported-module\"]", "type":"set", "value":module}
+                ]
+            })).unwrap();
+            store.commit(&input).unwrap();
+            session.release(CasReleaseOutcome::Committed).unwrap();
+            assert!(state.forget(&started.job_id).unwrap());
+            assert_eq!(store.read_root(None).unwrap().value["modules"][0]["name"], name);
+        });
     }
 
     #[test]

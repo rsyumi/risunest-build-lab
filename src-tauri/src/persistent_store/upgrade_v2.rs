@@ -31,6 +31,8 @@ const GROUP_ROWS: usize = 256;
 const GROUP_BYTES: u64 = 32 * 1024 * 1024;
 /// Free space kept for finishing, rolling back and reopening.
 const SPACE_MARGIN: u64 = 32 * 1024 * 1024;
+/// Body bytes read per step, so that progress moves while one large body is read.
+const READ_STEP: usize = 1024 * 1024;
 
 /// The renames and appended columns that turn the released record tables into the split ones.
 const RECORD_COLUMNS_SQL: &str = "
@@ -100,14 +102,10 @@ pub(crate) fn upgrade_library(
     context: &UpgradeContext<'_>,
     report: &mut Report<'_>,
 ) -> StoreResult<Upgrade> {
-    if !database_path.try_exists()? || header_version(database_path) == Some(schema::V2_SCHEMA_VERSION) {
-        return Ok(Upgrade::NotNeeded);
-    }
-    let _upgrade = UPGRADE.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     // Only a released library takes the file exclusively.
-    if stored_version(&crate::sqlite_open::open(database_path)?)? != schema::SCHEMA_VERSION {
+    let Some(_upgrade) = released(database_path)? else {
         return Ok(Upgrade::NotNeeded);
-    }
+    };
     let (mut connection, version) = open_exclusive(database_path)?;
     if version != schema::SCHEMA_VERSION {
         return Ok(Upgrade::NotNeeded);
@@ -142,6 +140,23 @@ pub(crate) fn upgrade_library(
         crate::nlog!("warn", "checkpoint after the library upgrade failed: {error}");
     }
     Ok(Upgrade::Upgraded)
+}
+
+/// Whether the library at `database_path` is in the released layout, so that only the start may
+/// open it, which converts it with progress. Waits for an upgrade that runs in this process and
+/// changes nothing in the library.
+pub(crate) fn pending(database_path: &Path) -> StoreResult<bool> {
+    Ok(released(database_path)?.is_some())
+}
+
+/// Holds the upgrade lock when the library at `database_path` is in the released layout.
+fn released(database_path: &Path) -> StoreResult<Option<std::sync::MutexGuard<'static, ()>>> {
+    if !database_path.try_exists()? || header_version(database_path) == Some(schema::V2_SCHEMA_VERSION) {
+        return Ok(None);
+    }
+    let upgrade = UPGRADE.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let version = stored_version(&crate::sqlite_open::open(database_path)?)?;
+    Ok((version == schema::SCHEMA_VERSION).then_some(upgrade))
 }
 
 /// The schema version in the file header, read without a connection. It trails the log until a
@@ -203,6 +218,9 @@ fn cleanup(
     if let Err(error) = retire_abandoned_stages(connection, directory, retained_stage) {
         crate::nlog!("warn", "abandoned stages stay for the library upgrade: {error}");
     }
+    if let Err(error) = forget_unconnected_queue(connection, directory) {
+        crate::nlog!("warn", "the queue of a library that was never connected stays for the library upgrade: {error}");
+    }
     let total = match retired_rows(connection) {
         Ok(total) => total,
         Err(error) => {
@@ -226,30 +244,26 @@ fn cleanup(
     }
 }
 
-/// Generations that unfinished intents and new-device authorizations name, or `None` when the
-/// device database cannot tell.
-fn named_stages(directory: &Path) -> Option<Vec<String>> {
+/// What the device database names, or `None` when it cannot tell.
+fn named_stages(directory: &Path) -> Option<super::snapshot::Named> {
     let path = directory.join(super::device_store::DEVICE_DATABASE_FILE);
     if !path.try_exists().ok()? {
-        return Some(Vec::new());
+        return Some(super::snapshot::Named {
+            unfinished: Default::default(), authorized: Default::default(), authority: None, damaged: false,
+        });
     }
     let device = crate::sqlite_open::open(&path).ok()?;
-    let mut statement = device
-        .prepare(
-            "SELECT json_extract(body, '$.staging_id') FROM lww_intents WHERE complete = 0
-             UNION SELECT staging_id FROM lww_new_device_authorizations",
-        )
-        .ok()?;
-    let named = statement
-        .query_map([], |row| row.get::<_, Option<String>>(0))
-        .ok()?
-        .collect::<rusqlite::Result<Vec<_>>>()
-        .ok()?;
-    Some(named.into_iter().flatten().collect())
+    super::snapshot::Named::read(&device).ok()
 }
 
-/// Retires stages that were never activated and that nothing names, with the rules of the
-/// released start sweep, which this precedes.
+fn forget_unconnected_queue(connection: &Connection, directory: &Path) -> StoreResult<()> {
+    let path = directory.join(super::device_store::DEVICE_DATABASE_FILE);
+    let device = if path.try_exists()? { Some(crate::sqlite_open::open(&path)?) } else { None };
+    super::lww::forget_unconnected_queue(connection, device.as_ref())
+}
+
+/// Retires stages that were never activated and that nothing names, deletes their binding and
+/// restore rows, and deletes publications and initialized scopes of earlier authorities.
 fn retire_abandoned_stages(
     connection: &mut Connection,
     directory: &Path,
@@ -272,6 +286,10 @@ fn retire_abandoned_stages(
         .query_map([], |row| row.get::<_, String>(0))?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     transaction.execute("DELETE FROM snapshot_leases", [])?;
+    super::snapshot::abandon_stages(&transaction, active.as_deref(), retained_stage, &named)?;
+    if let Some(authority) = &named.authority {
+        super::lww::forget_other_authorities(&transaction, authority)?;
+    }
     for generation in stale {
         let kept: bool = transaction.query_row(
             "SELECT EXISTS(SELECT 1 FROM lww_binding_sources s JOIN lww_binding_stages b
@@ -285,6 +303,7 @@ fn retire_abandoned_stages(
             && active.as_deref() != Some(generation.as_str())
             && retained_stage != Some(generation.as_str())
             && !named.contains(&generation)
+            && !named.damaged
         {
             super::commit::retire_generation(&transaction, &generation)?;
         }
@@ -582,36 +601,50 @@ impl Progress<'_, '_> {
     }
 }
 
-/// Reads a released body through incremental I/O, hashing it and reporting progress. The handle
-/// closes at the end of the body, before the reader's caller writes anything.
+/// Only the first pass contributes to the released digest and progress. The split writers
+/// can then revisit individual spans and verify reconstruction before the caller closes the row.
 struct BodyReader<'c, 'p, 'r, 'a> {
-    blob: Option<rusqlite::blob::Blob<'c>>,
+    blob: rusqlite::blob::Blob<'c>,
+    remaining: u64,
     hasher: Sha256,
     progress: &'p mut Progress<'r, 'a>,
 }
 
 impl Read for BodyReader<'_, '_, '_, '_> {
     fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
-        let Some(blob) = self.blob.as_mut() else { return Ok(0) };
-        let read = blob.read(buffer)?;
-        if read == 0 {
-            if let Some(blob) = self.blob.take() {
-                blob.close().map_err(std::io::Error::other)?;
+        let step = buffer.len().min(READ_STEP);
+        let read = self.blob.read(&mut buffer[..step])?;
+        if self.remaining != 0 && step != 0 {
+            if read == 0 || read as u64 > self.remaining {
+                return Err(std::io::Error::other("Released body length changed"));
             }
-            return Ok(0);
+            self.remaining -= read as u64;
+            self.hasher.update(&buffer[..read]);
+            self.progress.advance(read as u64).map_err(std::io::Error::other)?;
         }
-        self.hasher.update(&buffer[..read]);
-        self.progress.advance(read as u64).map_err(std::io::Error::other)?;
         Ok(read)
     }
 }
 
-/// Hashes what the split readers stream.
-struct BodyWriter(Sha256);
+impl std::io::Seek for BodyReader<'_, '_, '_, '_> {
+    fn seek(&mut self, from: std::io::SeekFrom) -> std::io::Result<u64> {
+        if self.remaining != 0 {
+            return Err(std::io::Error::other("Released body was not read completely"));
+        }
+        self.blob.seek(from)
+    }
+}
 
-impl Write for BodyWriter {
+/// Hashes what the split readers stream, reporting progress as it goes.
+struct BodyWriter<'p, 'r, 'a> {
+    hasher: Sha256,
+    progress: &'p mut Progress<'r, 'a>,
+}
+
+impl Write for BodyWriter<'_, '_, '_> {
     fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-        self.0.update(bytes);
+        self.hasher.update(bytes);
+        self.progress.advance(bytes.len() as u64).map_err(std::io::Error::other)?;
         Ok(bytes.len())
     }
 
@@ -652,13 +685,14 @@ fn convert(
             let digest = walk_records(&tx, &generation, &table, |row| {
                 let owner = table.owner(&row.keys);
                 let mut body = BodyReader {
-                    blob: Some(tx.blob_open(rusqlite::MAIN_DB, table.table(), table.compact(), row.rowid, true)?),
+                    blob: tx.blob_open(rusqlite::MAIN_DB, table.table(), table.compact(), row.rowid, true)?,
+                    remaining: row.length,
                     hasher: row.hasher,
                     progress: &mut progress,
                 };
-                let compact = record_fields::write_record(&tx, &generation, owner, &mut body, row.length)?;
+                let compact = record_fields::upgrade_record(&tx, &generation, owner, &mut body, row.length)?;
                 let BodyReader { blob, hasher, .. } = body;
-                drop(blob);
+                blob.close()?;
                 // The field rows are stored; the parent still holds the released body.
                 progress.advance(0)?;
                 if compact.external_fields != "[]" || compact.compact.len() as u64 != row.length {
@@ -749,13 +783,14 @@ fn convert_root(
         return Ok(None);
     };
     let mut body = BodyReader {
-        blob: Some(tx.blob_open(rusqlite::MAIN_DB, "root", "value", rowid, true)?),
+        blob: tx.blob_open(rusqlite::MAIN_DB, "root", "value", rowid, true)?,
+        remaining: length,
         hasher: Sha256::new(),
         progress,
     };
-    root_store::write_root(tx, generation, &mut body, length)?;
-    let BodyReader { blob, mut hasher, progress } = body;
-    drop(blob);
+    root_store::write_stream(tx, generation, &mut body, length)?;
+    let BodyReader { blob, mut hasher, progress, .. } = body;
+    blob.close()?;
     absorb_body_end(&mut hasher, length);
     // The split root is stored and verified; the released row is still there.
     progress.advance(0)?;
@@ -859,13 +894,12 @@ fn prove(
     converted.extend(digests.keys().map(|(generation, _)| generation.clone()));
     for generation in converted {
         if let Some(expected) = digests.get(&(generation.clone(), "root")) {
-            let mut out = BodyWriter(Sha256::new());
+            let mut out = BodyWriter { hasher: Sha256::new(), progress: &mut *progress };
             let length = root_store::stream_root(tx, &generation, &mut out)?;
-            let BodyWriter(mut hasher) = out;
+            let mut hasher = out.hasher;
             absorb_body_end(&mut hasher, length);
             let mut family = FamilyHasher::default();
             family.add(hasher, length);
-            progress.advance(length)?;
             if family.finish() != *expected {
                 return Err(mismatch("root"));
             }
@@ -873,10 +907,9 @@ fn prove(
         }
         for table in record_tables() {
             let digest = walk_records(tx, &generation, &table, |row| {
-                let mut out = BodyWriter(row.hasher);
+                let mut out = BodyWriter { hasher: row.hasher, progress: &mut *progress };
                 let length = record_fields::stream_record(tx, &generation, table.owner(&row.keys), &mut out)?;
-                progress.advance(length)?;
-                Ok((out.0, length))
+                Ok((out.hasher, length))
             });
             let digest = match digest {
                 Ok(digest) => digest,
@@ -959,6 +992,9 @@ mod tests {
     const BINDING_STAGE: &str = "stage-binding";
     const RESTORE_STAGE: &str = "stage-restore";
     const AUTHORIZED_STAGE: &str = "stage-authorized";
+    /// A binding stage and a snapshot restore stage that nothing names or activated.
+    const ABANDONED_BINDING: &str = "stage-binding-abandoned";
+    const ABANDONED_RESTORE: &str = "stage-restore-abandoned";
     const RETIRED: &str = "revision-3";
     /// Rows of a generation that the generation table does not name.
     const ORPHAN: &str = "revision-orphan";
@@ -990,9 +1026,9 @@ mod tests {
 
     /// A library as the released schema code creates it, filled through raw SQL with synthetic
     /// rows in the active generation, stages that must stay (named by an unfinished intent or a
-    /// new-device authorization, retained by a portable restore, bound to a receive, or staged
-    /// for a snapshot restore), an abandoned stage, a leased one, rows of an unknown generation
-    /// and a retired generation. Returns the database path.
+    /// new-device authorization, or retained by a portable restore, among them a binding stage
+    /// and a snapshot restore stage), abandoned and leased stages, rows of an unknown generation,
+    /// a retired generation and publications of an earlier authority. Returns the database path.
     fn released_library(root: &Path) -> PathBuf {
         let persistent = root.join("persistent");
         std::fs::create_dir_all(&persistent).unwrap();
@@ -1005,15 +1041,25 @@ mod tests {
              INSERT INTO app_kv VALUES ('synthetic', '{{\"kept\":true}}');
              INSERT INTO generations VALUES ('{ACTIVE}', 'active'), ('{NAMED_STAGE}', 'staging'),
                  ('{PORTABLE_STAGE}', 'staging'), ('{ABANDONED_STAGE}', 'staging'), ('{RETIRED}', 'retired'),
-                 ('{BINDING_STAGE}', 'staging'), ('{RESTORE_STAGE}', 'staging'), ('{AUTHORIZED_STAGE}', 'staging');
-             INSERT INTO lww_binding_sources VALUES ('receive', '{BINDING_STAGE}', '1', 'inspection', 'd', '0', 'd', 'd');
-             INSERT INTO lww_binding_stages VALUES ('{BINDING_STAGE}', 'inspection', 'receive', '[]', NULL, 'd');
-             INSERT INTO snapshot_restore_stages VALUES ('{RESTORE_STAGE}', 'restore', 'snapshot', '1', 'staged', NULL);
+                 ('{BINDING_STAGE}', 'staging'), ('{RESTORE_STAGE}', 'staging'), ('{AUTHORIZED_STAGE}', 'staging'),
+                 ('{ABANDONED_BINDING}', 'staging'), ('{ABANDONED_RESTORE}', 'staging');
+             INSERT INTO lww_binding_inspections VALUES ('inspection', '\"server\"', 't', 'l', '1', 'e'),
+                 ('inspection-abandoned', '\"server\"', 't', 'l', '1', 'e'), ('inspection-orphan', '\"server\"', 't', 'l', '1', 'e');
+             INSERT INTO lww_binding_sources VALUES ('request', '{BINDING_STAGE}', '1', 'inspection', 'd', '0', 'd', 'd'),
+                 ('receive-abandoned', '{ABANDONED_BINDING}', '1', 'inspection-abandoned', 'd', '0', 'd', 'd');
+             INSERT INTO lww_binding_stages VALUES ('{BINDING_STAGE}', 'inspection', 'request', '[]', NULL, 'd'),
+                 ('{ABANDONED_BINDING}', 'inspection-abandoned', 'receive-abandoned', '[]', NULL, 'd');
+             INSERT INTO lww_binding_source_units VALUES ('{ABANDONED_BINDING}', 'k', 's', 'v', 'ready');
+             INSERT INTO snapshot_restore_stages VALUES ('{RESTORE_STAGE}', 'restore', 'snapshot', '1', 'staged', NULL),
+                 ('{ABANDONED_RESTORE}', 'restore-abandoned', 'snapshot', '1', 'staged', NULL);
+             INSERT INTO snapshot_restore_payloads VALUES ('{ABANDONED_RESTORE}', 'h', 1, 0, 0);
+             INSERT INTO lww_publications VALUES ('k', '0', 'v', 's', 'i', NULL), ('k', '1', 'v', 's', 'i', NULL);
+             INSERT INTO lww_initialization_scopes VALUES ('scope', '0'), ('scope', '1');
              INSERT INTO snapshot_leases VALUES ('lease-active', '{ACTIVE}', 7, 0), ('lease-abandoned', '{ABANDONED_STAGE}', 0, 0);
              INSERT INTO content_change_consumers VALUES ('ui-working-set', '{ACTIVE}', 7, 0);"
         ))
         .unwrap();
-        for generation in KEPT.into_iter().chain([ABANDONED_STAGE, RETIRED, ORPHAN]) {
+        for generation in KEPT.into_iter().chain([ABANDONED_STAGE, ABANDONED_BINDING, ABANDONED_RESTORE, RETIRED, ORPHAN]) {
             // Values past the inline and extraction sizes in the active generation only keep the
             // number of progress steps small.
             let large = |bytes: usize| if generation == ACTIVE { bytes } else { 100 };
@@ -1063,12 +1109,18 @@ mod tests {
         drop(db);
         let device = Connection::open(persistent.join(super::super::device_store::DEVICE_DATABASE_FILE)).unwrap();
         device.execute_batch(super::super::lww::DEVICE_SCHEMA).unwrap();
-        device
-            .execute(
-                "INSERT INTO lww_intents VALUES ('request', '1', '\"0\"', ?1, 'digest', 0)",
-                [format!(r#"{{"kind":"target","device_revision":1,"staging_id":"{NAMED_STAGE}","changes":[]}}"#)],
-            )
-            .unwrap();
+        device.execute_batch(super::super::lww::UNIT_SCHEMA).unwrap();
+        device.execute("INSERT INTO lww_clock VALUES (1, NULL, NULL, '1')", []).unwrap();
+        for (request, kind, stage, complete) in
+            [("request", "target", BINDING_STAGE, 0), ("named", "replacement", NAMED_STAGE, 0), ("restore", "replacement", RESTORE_STAGE, 0)]
+        {
+            device
+                .execute(
+                    "INSERT INTO lww_intents VALUES (?1, '1', '\"0\"', ?2, 'digest', ?3)",
+                    params![request, format!(r#"{{"kind":"{kind}","device_revision":1,"staging_id":"{stage}","changes":[]}}"#), complete],
+                )
+                .unwrap();
+        }
         device
             .execute(
                 "INSERT INTO lww_new_device_authorizations VALUES ('authorization', 'authorize', '1', ?1, 'old', 'new', '{}', 0)",
@@ -1219,6 +1271,10 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let path = released_library(directory.path());
         let original = released_projection(&path, &KEPT);
+        let device_path = path.parent().unwrap().join(super::super::device_store::DEVICE_DATABASE_FILE);
+        for database in [&path, &device_path] {
+            Connection::open(database).unwrap().execute("INSERT INTO lww_outbox VALUES ('k','s','v','version','identity','1')", []).unwrap();
+        }
         // Released tables the conversion does not write keep their bytes; the cleanup before it
         // already ran.
         let released_tables: Vec<String> = dump(&path)
@@ -1237,6 +1293,11 @@ mod tests {
             _ => Ok(()),
         });
         assert!(cleaned.is_err());
+        for database in [&path, &device_path] {
+            assert_eq!(Connection::open(database).unwrap().query_row(
+                "SELECT COUNT(*) FROM lww_outbox", [], |row| row.get::<_, i64>(0),
+            ).unwrap(), 0);
+        }
         let before = untouched(&path);
         assert!(before.iter().any(|line| line.starts_with("messages:")) && before.iter().any(|line| line.starts_with("meta:")));
         let mut phases = Vec::new();
@@ -1270,6 +1331,24 @@ mod tests {
         assert_eq!(listing("SELECT generation FROM library_roots ORDER BY generation"), KEPT);
         assert_eq!(listing("SELECT DISTINCT generation FROM messages ORDER BY generation"), KEPT);
         assert!(listing("SELECT lease FROM snapshot_leases").is_empty());
+        // The rows of the abandoned binding and restore stages, inspections that nothing refers
+        // to, and publications and scopes of the earlier authority went with them.
+        assert_eq!(
+            listing(
+                "SELECT staging_id FROM lww_binding_stages UNION ALL SELECT staging_id FROM lww_binding_sources
+                 UNION ALL SELECT staging_id FROM lww_binding_source_units"
+            ),
+            [BINDING_STAGE, BINDING_STAGE]
+        );
+        assert_eq!(listing("SELECT inspection_id FROM lww_binding_inspections"), ["inspection"]);
+        assert_eq!(
+            listing("SELECT stage_id FROM snapshot_restore_stages UNION ALL SELECT stage_id FROM snapshot_restore_payloads"),
+            [RESTORE_STAGE]
+        );
+        assert_eq!(
+            listing("SELECT authority FROM lww_publications UNION ALL SELECT authority FROM lww_initialization_scopes"),
+            ["1", "1"]
+        );
         for generation in KEPT {
             root_store::validate_root(&db, generation).unwrap();
             record_fields::validate_generation(&db, generation).unwrap();
@@ -1379,21 +1458,61 @@ mod tests {
         assert!(spilled > 0, "no image held uncommitted pages");
     }
 
-    /// An open that the renderer did not precede converts the library first.
     #[test]
-    fn opening_a_released_library_converts_it_first() {
+    fn process_kill_during_cleanup_or_conversion_resumes_the_released_library() {
+        let mut saw_released = false;
+        let mut saw_converted = false;
+        let path = |root: &Path| root.join("persistent").join(super::super::DATABASE_FILE);
+        crate::test_process::kill_after_each_commit(
+            concat!(module_path!(), "::process_kill_during_cleanup_or_conversion_resumes_the_released_library"),
+            |root| {
+                let library = released_library(root);
+                copy_library(&library, &root.join("uninterrupted").join("persistent"));
+            },
+            |root| assert_eq!(upgrade(&path(root), &mut |_| Ok(())).unwrap(), Upgrade::Upgraded),
+            |root, killed| {
+                let library = path(root);
+                let db = Connection::open(&library).unwrap();
+                if stored_version(&db).unwrap() == schema::SCHEMA_VERSION {
+                    schema::validate_schema(&db).unwrap();
+                    saw_released |= killed;
+                } else {
+                    schema::validate_v2_schema(&db).unwrap();
+                    saw_converted |= killed;
+                }
+                drop(db);
+                upgrade(&library, &mut |_| Ok(())).unwrap();
+                let reference = path(&root.join("uninterrupted"));
+                upgrade(&reference, &mut |_| Ok(())).unwrap();
+                assert_eq!(dump(&library), dump(&reference));
+                if !killed {
+                    assert!(saw_released && saw_converted);
+                }
+            },
+        );
+    }
+
+    /// Only the start converts a released library. An open before it, such as the recovery
+    /// screen's, refuses and leaves the library as it is; after the start converted it, the store
+    /// opens.
+    #[test]
+    fn opening_a_released_library_waits_for_the_start_to_convert_it() {
         let directory = tempfile::tempdir().unwrap();
         let path = released_library(directory.path());
         // The released device database of a real library holds more than this fixture's tables.
         std::fs::remove_file(path.with_file_name(super::super::device_store::DEVICE_DATABASE_FILE)).unwrap();
         let original = released_projection(&path, &[ACTIVE]);
+        let (released, bytes) = (dump(&path), std::fs::read(&path).unwrap());
+        let refused = super::super::PersistentStore::open(directory.path()).map(drop);
+        assert_eq!(refused, Err(StoreError::UpgradePending));
+        assert_eq!((dump(&path), std::fs::read(&path).unwrap()), (released, bytes));
+        assert_eq!(upgrade(&path, &mut |_| Ok(())).unwrap(), Upgrade::Upgraded);
         let store = super::super::PersistentStore::open(directory.path()).unwrap();
         assert_eq!(stored_version(&store.connection).unwrap(), schema::V2_SCHEMA_VERSION);
         assert_eq!(store.revision().unwrap(), 7);
         drop(store);
         let converted = split_projection(&path);
         assert!(original.iter().all(|row| converted.contains(row)));
-        assert_eq!(upgrade(&path, &mut |_| panic!("no progress")).unwrap(), Upgrade::NotNeeded);
     }
 
     #[test]
@@ -1463,6 +1582,12 @@ mod tests {
         ] {
             let directory = tempfile::tempdir().unwrap();
             let path = released_library(directory.path());
+            let device = path.with_file_name(super::super::device_store::DEVICE_DATABASE_FILE);
+            let body = r#"{"kind":"repair","entries":[]}"#;
+            let digest = risunest_sync_wire::hash(body.as_bytes());
+            Connection::open(&device).unwrap().execute(
+                "INSERT INTO lww_intents VALUES ('completed','1','0',?1,?2,1)", params![body, digest],
+            ).unwrap();
             Connection::open(&path).unwrap().execute_batch(tamper).unwrap();
             let cleaned = upgrade(&path, &mut |progress| match progress.phase {
                 UpgradePhase::Preflight => Err(StoreError::Store { message: "stop".to_owned() }),
@@ -1473,6 +1598,11 @@ mod tests {
             let error = upgrade(&path, &mut |_| Ok(())).unwrap_err();
             assert!(error.to_string().contains("does not match the original"), "{error}");
             assert_eq!(dump(&path), released);
+            let kept: (String, String) = Connection::open(&device).unwrap().query_row(
+                "SELECT body,digest FROM lww_intents WHERE request_id='completed' AND complete=1",
+                [], |row| Ok((row.get(0)?, row.get(1)?)),
+            ).unwrap();
+            assert_eq!(kept, (body.to_owned(), digest));
         }
     }
 
@@ -1491,7 +1621,15 @@ mod tests {
             .unwrap()
             .collect::<rusqlite::Result<_>>()
             .unwrap();
-        assert_eq!(stages, [ACTIVE, ORPHAN, ABANDONED_STAGE, AUTHORIZED_STAGE, BINDING_STAGE, NAMED_STAGE, PORTABLE_STAGE, RESTORE_STAGE]);
+        assert_eq!(
+            stages,
+            [
+                ACTIVE, ORPHAN, ABANDONED_STAGE, AUTHORIZED_STAGE, BINDING_STAGE, ABANDONED_BINDING, NAMED_STAGE,
+                PORTABLE_STAGE, RESTORE_STAGE, ABANDONED_RESTORE,
+            ]
+        );
+        let publications: i64 = db.query_row("SELECT COUNT(*) FROM lww_publications", [], |row| row.get(0)).unwrap();
+        assert_eq!(publications, 2);
         record_fields::validate_generation(&db, ABANDONED_STAGE).unwrap();
     }
 

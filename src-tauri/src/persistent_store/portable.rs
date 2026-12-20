@@ -485,11 +485,7 @@ impl PersistentStore {
                 let key: risunest_sync_wire::unit::UnitKey = row.get::<_,String>(0)?.try_into().map_err(|_|invalid("invalid original unit key"))?;
                 let value: risunest_sync_wire::unit::UnitValue = serde_json::from_str(&row.get::<_,String>(1)?)?;
                 value.validate().map_err(|e| invalid(&e.to_string()))?;
-                if super::lww::lww_known_unit_key(&key) {
-                    if let risunest_sync_wire::unit::UnitValue::Object { descriptor, .. } = &value {
-                        large.insert(descriptor.object_hash.clone());
-                    }
-                }
+                large.extend(super::external_capture::control_body_hash(&key,&value));
                 manifests.extend(super::external_capture::message_manifest_hash(&key,&value));
                 writer.put(&key,&value)?;
             }
@@ -504,8 +500,7 @@ impl PersistentStore {
             Ok(source.query_row("SELECT body FROM backup_controls WHERE hash=?1",[hash],|row|row.get(0)).optional()?)
         };
         let pages = super::external_capture::OriginalMessagePages::from_manifests(manifests,&read_manifest);
-        // A control above the bound is read only as a known unit body or as a
-        // page whose manifest declares that length.
+        // A control above the bound must be a unit body, part list or declared message page.
         let read = |hash: &str| -> StoreResult<Option<Vec<u8>>> {
             let row: Option<(i64,Option<Vec<u8>>)> = source.query_row("SELECT length(body),CASE WHEN length(body)<=?2 THEN body END FROM backup_controls WHERE hash=?1",
                 rusqlite::params![hash,risunest_sync_wire::MAX_METADATA_BYTES as i64],|row|Ok((row.get(0)?,row.get(1)?))).optional()?;
@@ -707,7 +702,7 @@ impl PersistentStore {
                         insert.raw_execute()?;
                     } else {
                         let root = values[0].as_bytes().map_err(|_| invalid("portable root is not text"))?;
-                        root_store::write_root(&transaction, staging, &mut &root[..], root.len() as u64)?;
+                        root_store::write_root(&transaction, staging, &root)?;
                     }
                     staged += 1;
                     if staged % 128 == 0 { probe.backup_items_examined(128); }
@@ -746,11 +741,17 @@ impl PersistentStore {
             }
             // A library saved before activation gave every embedded module an id may hold one
             // without it, and every later root save names that module's owner by its id.
-            if let Some(root) = super::query::root_text(&transaction, staging)? {
+            let header = root_store::read_header(&transaction, staging)?;
+            if header.is_some_and(|header| !header.exceptional) {
+                let mut fields = super::query::read_root_fields(&transaction, staging, &["personas"])?;
+                if super::record_projection::assign_embedded_module_ids(&mut fields) {
+                    root_store::set_field(&transaction, staging, "personas", &serde_json::to_vec(&fields["personas"])?)?;
+                }
+            } else if let Some(root) = super::query::root_text(&transaction, staging)? {
                 if let Ok(mut value) = serde_json::from_str::<serde_json::Value>(&root) {
                     if value.as_object_mut().is_some_and(super::record_projection::assign_embedded_module_ids) {
                         let root = serde_json::to_string(&value)?;
-                        root_store::write_root(&transaction, staging, &mut root.as_bytes(), root.len() as u64)?;
+                        root_store::write_root(&transaction, staging, root.as_bytes())?;
                     }
                 }
             }
@@ -940,7 +941,7 @@ mod tests {
 
     fn put_root(source: &mut Connection, generation: &str, root: &str) {
         let transaction = source.transaction().unwrap();
-        root_store::write_root(&transaction, generation, &mut root.as_bytes(), root.len() as u64).unwrap();
+        root_store::write_root(&transaction, generation, root.as_bytes()).unwrap();
         transaction.commit().unwrap();
     }
 
@@ -976,6 +977,21 @@ mod tests {
         assert_eq!(value, serde_json::json!({"username":"Synthetic"}));
         let original = super::super::query::root_text(&source, "chosen").unwrap().unwrap();
         assert!(original.contains("synthetic-secret"));
+    }
+
+    #[test]
+    fn portable_restore_assigns_a_persona_module_id_without_rewriting_other_fields() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut store = PersistentStore::open(directory.path()).unwrap();
+        let raw = Connection::open_in_memory().unwrap();
+        create_raw_tables(&raw).unwrap();
+        let root = r#"{"unrelated":{"x" : 1,"x":2},"personas":[{"id":"p","embeddedModule":{}}]}"#;
+        raw.execute("INSERT INTO root(value) VALUES(?1)", [root]).unwrap();
+        let staging = store.stage_portable_records(PortableSource::Raw(&raw), &Never).unwrap().staging_id;
+        let restored = super::super::query::root_text(&store.connection, &staging).unwrap().unwrap();
+        assert!(restored.contains(r#""unrelated":{"x" : 1,"x":2}"#));
+        let value: serde_json::Value = serde_json::from_str(&restored).unwrap();
+        assert_eq!(value["personas"][0]["embeddedModule"]["id"], super::super::record_projection::embedded_module_id("p"));
     }
 
     #[test]
@@ -1164,6 +1180,61 @@ mod tests {
             .execute_batch("ALTER TABLE characters ADD COLUMN new_data TEXT")
             .unwrap();
         assert!(validate_live_columns(&source).is_err());
+    }
+
+    #[test]
+    fn portable_units_restore_a_map_with_a_dependency_tree() {
+        use super::super::{lww, WorkingSetCommit};
+        use risunest_sync_wire::unit::UnitValue;
+        let directory = tempfile::tempdir().unwrap();
+        let mut store = PersistentStore::open(directory.path()).unwrap();
+        let map = serde_json::Value::Object((0..66).map(|i| {
+            (i.to_string(), serde_json::json!(format!("{i}{}", "x".repeat(32768))))
+        }).collect());
+        let key = lww::unit_key(&["conversation","synthetic","chat","scriptstate"]).unwrap();
+        store.commit(&WorkingSetCommit {
+            expected_revision: store.revision().unwrap(),
+            add_character: Some(serde_json::json!({
+                "chaId":"synthetic","type":"character","name":"Synthetic",
+                "chats":[{"id":"chat","name":"Synthetic","message":[],"scriptstate":map}]
+            })),
+            ..Default::default()
+        }).unwrap();
+        let (future_key, future_value) = store.seed_future_split_unit();
+        let lease = store.lww_acquire_library_backup_capture(store.revision().unwrap()).unwrap().lease;
+        let value = store.lww_backup_unit_values(&lease).unwrap().remove(&key).unwrap();
+        let UnitValue::Object { descriptor, .. } = &value else { panic!() };
+        assert!(descriptor.dependency_root.is_some());
+        let mut catalog = crate::portable_backup::Catalog::create(directory.path(), "synthetic", store.revision().unwrap()).unwrap();
+        store.capture_portable_records(&lease, &mut catalog.db, &Never).unwrap();
+        catalog.begin_inventory().unwrap();
+        let inventory = store.capture_portable_units(&lease, &catalog.db, &Never).unwrap();
+        assert!(inventory.payloads.is_empty());
+        store.release_revision(&lease).unwrap();
+
+        let target_dir = tempfile::tempdir().unwrap();
+        let mut target = PersistentStore::open(target_dir.path()).unwrap();
+        let stage = target.replace_begin().unwrap();
+        target.stage_portable_units(&stage.staging_id, &catalog.db, &Never).unwrap();
+        let future = target.replacement_source_units(&stage.staging_id).map(Result::unwrap)
+            .find(|(candidate, _)| *candidate == future_key).unwrap().1;
+        assert_eq!(future, future_value);
+        assert!(lww::json_value_resolved(&target.connection, &future).unwrap().unwrap()
+            == lww::json_value_resolved(&store.connection, &future_value).unwrap().unwrap());
+        let staged = target.replacement_source_units(&stage.staging_id).map(Result::unwrap)
+            .find(|(candidate, _)| *candidate == key).unwrap().1;
+        assert_eq!(staged, value);
+        assert!(lww::json_value_resolved(&target.connection, &staged).unwrap().unwrap() == map);
+        let list = super::super::value_parts::read_list(&target.connection, descriptor, true, &[]).unwrap().unwrap();
+        lww::validate_received(&target.connection, &key, &staged).unwrap();
+        let root = descriptor.dependency_root.as_ref().unwrap();
+        assert_eq!(target.connection.execute("DELETE FROM message_page_objects WHERE hash=?1", [root]).unwrap(), 1);
+        assert_eq!(lww::validate_received(&target.connection, &key, &staged).unwrap_err().to_string(), "unit-object-body-required");
+        catalog.db.execute("DELETE FROM backup_controls WHERE hash=?1", [&list.parts[0].hash]).unwrap();
+        let stage = target.replace_begin().unwrap();
+        let error = target.stage_portable_units(&stage.staging_id, &catalog.db, &Never).unwrap_err().to_string();
+        assert!(error.contains("Pinned backup large unit body is unavailable"), "{error}");
+        assert_eq!(target.revision().unwrap(), 0);
     }
 
     #[test]

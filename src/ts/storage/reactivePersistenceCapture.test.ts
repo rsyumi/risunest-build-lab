@@ -12,8 +12,9 @@ import { cloneConversationByMessage } from './conversationInsertPages'
 import { RevisionConflictError, type WorkingSetCommit } from './persistentDataStore'
 import { createLeaseStub, createStoreStub } from './persistentDataStore.testSupport'
 import { oracleRootChanges, SaveCoordinator } from './saveCoordinator.testSupport'
-import { changedRootKeys, rootDraftMutations, rootFromEntries } from './entryBaselines'
+import { changedRootKeys, rootDraftMutations } from './entryBaselines'
 import { applyLwwWorkingSetUnits, captureLwwWorkingSetBaseline } from './lwwWorkingSetApply'
+import { projectRootSelection } from './storeSelectors'
 
 function fixture() {
     return createPersistentSaveObserverHarness({
@@ -44,7 +45,7 @@ function root(state: ReturnType<typeof fixture>) {
     return value
 }
 function rootJson(cached: ReturnType<typeof createPersistenceCanonicalCapture>) {
-    return canonicalJson(rootFromEntries(cached.rootEntries()))
+    return canonicalJson(Object.fromEntries(cached.rootEntries()))
 }
 
 describe('production reactive persistence captures', () => {
@@ -148,12 +149,13 @@ describe('production reactive persistence captures', () => {
         const state = fixture()
         const owner = state.database.characters[0] as any
         owner.metadata = { nested: { value: 'x'.repeat(1024 * 1024) } }
-        const chat = { id: 'shell', note: '' }
+        const chat = { id: 'shell', note: '', scriptstate: { $state: { turns: [1] } } }
         Object.defineProperty(chat, 'message', { enumerable: false, get: () => { throw new Error('body must stay unread') } })
         owner.chats = [chat]
         const cached = createPersistenceCanonicalCapture({ root: () => state.database, pluginStorage: () => null,
             presets: () => [], character: () => owner, characters: () => state.database.characters })
-        const first = cached.characterShell!()!
+        const capture = state.derived(() => cached.characterShell!()!)
+        const first = capture()
         expect(cached.characterShell!()).toBe(first)
         owner.lastInteraction = 42
         const next = cached.characterShell!()!
@@ -163,6 +165,14 @@ describe('production reactive persistence captures', () => {
         expect((edited.value as typeof owner).metadata).not.toBe((first.value as typeof owner).metadata)
         expect((edited.value as any).metadata.nested.value).toBe('nested edit')
         expect((first.value as any).metadata.nested.value.length).toBe(1024 * 1024)
+        const retained = owner.chats[0].scriptstate.$state
+        retained.turns.push(2)
+        const appended = capture()
+        expect(appended.value.chats[0].scriptstate).toEqual({ $state: { turns: [1, 2] } })
+        retained.turns[0] = 3
+        expect(capture().value.chats[0].scriptstate).toEqual({ $state: { turns: [3, 2] } })
+        expect(appended.value.chats[0].scriptstate).toEqual({ $state: { turns: [1, 2] } })
+        expect(first.value.chats[0].scriptstate).toEqual({ $state: { turns: [1] } })
     })
 
     it('preserves message serialization hook indices and detects nonreactive hook changes', () => {
@@ -241,7 +251,7 @@ describe('production reactive persistence captures', () => {
             nested: { plugin: 'plugin-a', updatedAt: 1 },
         }
         const cached = capture(state)
-        expect(rootFromEntries(cached.rootEntries())).not.toHaveProperty('pluginStorageMeta')
+        expect(Object.fromEntries(cached.rootEntries())).not.toHaveProperty('pluginStorageMeta')
     })
 
     it('reuses initialized strings on first reactive capture and defers whole-object encoding', () => {
@@ -323,7 +333,7 @@ describe('production reactive persistence captures', () => {
         database.setting.nested.count++
         database.modules[0].lorebook[0].content = 'after'
         const after = cached.rootEntries()
-        expect(canonicalJson(rootFromEntries(after))).toBe(canonicalJson(root(state)))
+        expect(canonicalJson(Object.fromEntries(after))).toBe(canonicalJson(root(state)))
         expect(changedRootKeys(before, after)).toEqual(['modules', 'setting'])
         expect(after.get('modules')).toEqual([{ id: 'edited', lorebook: [{ content: 'after' }] }, { id: 'kept', lorebook: [{ content: 'same' }] }])
         expect(after.get('setting')).toEqual({ nested: { count: 1 } })
@@ -589,8 +599,8 @@ async function runEntryBaselineDifferential(seed: number, mode: DifferentialMode
     }
     const assertState = (step: string) => {
         expect(mismatches, `${step}: committed root changes`).toEqual([])
-        expect(rootFromEntries(coordinator.capturePersistentBaselineEntries()), `${step}: acknowledged baseline`).toEqual(JSON.parse(oracle!))
-        if (canonicalCapture) expect(canonicalJson(rootFromEntries(canonicalCapture.rootEntries())), `${step}: captured root`).toBe(canonicalJson(differentialRoot(state.database)))
+        expect(Object.fromEntries(coordinator.capturePersistentBaselineEntries()), `${step}: acknowledged baseline`).toEqual(JSON.parse(oracle!))
+        if (canonicalCapture) expect(canonicalJson(Object.fromEntries(canonicalCapture.rootEntries())), `${step}: captured root`).toBe(canonicalJson(differentialRoot(state.database)))
     }
     const settle = async (step: string, flush: Promise<void>) => {
         let failed = false
@@ -639,10 +649,11 @@ async function runEntryBaselineDifferential(seed: number, mode: DifferentialMode
             unit = ['order', 'characters']
         }
         const baseline = captureLwwWorkingSetBaseline(state.database, coordinator.capturePersistentBaselineEntries(), null, [])
-        const reader = createLeaseStub({ readRoot: async () => ({ revision: coordinator.revision + 1, value: accepted as never }) })
+        const readRevision = coordinator.revision + 1
+        const reader = createLeaseStub({ revision: readRevision, readRootSelection: async (selection) => projectRootSelection(accepted, readRevision, selection) })
         await applyLwwWorkingSetUnits(state.database, baseline, reader, [JSON.stringify(unit)], undefined, true)
         // The projection edits a draft, so the acknowledged fields change only when it is adopted.
-        expect(rootFromEntries(coordinator.capturePersistentBaselineEntries())).toEqual(JSON.parse(oracle!))
+        expect(Object.fromEntries(coordinator.capturePersistentBaselineEntries())).toEqual(JSON.parse(oracle!))
         adopt(() => {
             revision = coordinator.revision + 1
             coordinator.adoptAppliedUnitState(revision, rootDraftMutations(baseline.rootEntries, baseline.root), null, [])
@@ -717,4 +728,63 @@ describe('entry baselines against the whole-root oracle', () => {
             await runEntryBaselineDifferential(seed, mode)
         },
     )
+})
+
+describe('module saves at the store boundary', () => {
+    it('sends an edited module without its siblings, a move as the order alone and a variable without modules', async () => {
+        const database = differentialDatabase() as unknown as Record<string, any>
+        const lorebook = (id: string) => Array.from({ length: 200 }, (_, index) => ({ key: `${id}-${index}`, content: `${id} body ${'x'.repeat(200)}` }))
+        const siblingReads = vi.fn()
+        database.modules = ['m1', 'm2', 'm3'].map((id) => {
+            const entries = lorebook(id)
+            if (id === 'm2') entries[1].content = 'x'.repeat(12 * 1024 * 1024)
+            else entries[0] = new Proxy(entries[0], {
+                ownKeys(target) { siblingReads(id); return Reflect.ownKeys(target) },
+            })
+            return { id, name: `Module ${id}`, lorebook: entries }
+        })
+        const state = createPersistentSaveObserverHarness(database as unknown as Database)
+        const db = state.database as unknown as Record<string, any>
+        const canonicalCapture = createPersistenceCanonicalCapture({
+            root: () => state.database, pluginStorage: () => null, presets: () => null, character: () => null,
+        })
+        const commit = vi.fn(async (request: WorkingSetCommit) => ({ revision: request.expectedRevision + 1 }))
+        // The store offers only a commit, so any read across the boundary fails the save.
+        const coordinator = new SaveCoordinator({
+            store: createStoreStub({ commit }),
+            canonicalCapture,
+            captureRoot: () => differentialRoot(state.database) as never,
+            captureSelectedCharacter: () => null,
+            replaceDatabase: () => undefined,
+            clock: { setTimeout: () => ({}), clearTimeout: () => undefined },
+        })
+        coordinator.initialize(1)
+        const before = canonicalCapture.rootEntries().get('modules') as unknown[]
+
+        expect(siblingReads).toHaveBeenCalled()
+        siblingReads.mockClear()
+        db.modules[1].lorebook[0].content = 'Edited lore'
+        coordinator.markPersistentDataDirty(1)
+        await coordinator.flushPendingDataLocally('module-lore-edit')
+        expect(siblingReads).not.toHaveBeenCalled()
+        const edited = commit.mock.calls[0][0]
+        expect(edited.rootMutations ?? []).toEqual([])
+        expect(edited.unitMutations).toEqual([{ type: 'set', key: '["record","modules","m2"]', value: JSON.parse(JSON.stringify(db.modules[1])) }])
+        expect(JSON.stringify(edited)).not.toMatch(/m1 body|m3 body/)
+        // The siblings keep the copies captured before the edit.
+        const after = canonicalCapture.rootEntries().get('modules') as unknown[]
+        expect(after[0]).toBe(before[0])
+        expect(after[2]).toBe(before[2])
+
+        db.modules.push(db.modules.shift())
+        coordinator.markPersistentDataDirty(1)
+        await coordinator.flushPendingDataLocally('module-move')
+        expect(commit.mock.calls[1][0]).toEqual({ expectedRevision: 2, rootMutations: [], unitMutations: [{ type: 'set', key: '["order","modules"]', value: ['m2', 'm3', 'm1'] }] })
+
+        // A script that sets a global variable leaves the modules alone.
+        db.explicitGlobalChatVariables.hp = '2'
+        coordinator.markPersistentDataDirty(1)
+        await coordinator.flushPendingDataLocally('script-variable')
+        expect(commit.mock.calls[2][0]).toEqual({ expectedRevision: 3, rootMutations: [], unitMutations: [{ type: 'set', key: '["variable","hp"]', value: '2' }] })
+    })
 })

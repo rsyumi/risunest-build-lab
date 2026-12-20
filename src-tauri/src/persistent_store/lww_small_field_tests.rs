@@ -5,6 +5,7 @@ use serde_json::json;
 fn fixture() -> (tempfile::TempDir, PersistentStore) {
     let directory = tempfile::tempdir().unwrap();
     let mut store = PersistentStore::open(directory.path()).unwrap();
+    store.seed_previous_binding();
     store.commit(&WorkingSetCommit {
         expected_revision: 0,
         root: Some(json!({"language":"en", "opaque":{"keep":true},
@@ -160,6 +161,7 @@ fn patched_collections_capture_deletions_and_keep_unrelated_records_out() {
 
 #[test]
 fn character_field_batch_preserves_unedited_body_and_filters_local_statics() {
+    use crate::persistent_store::{AssetOwnerHead, AssetOwnerLocator};
     let (_directory, mut store) = fixture();
     store.connection.execute_batch("CREATE TEMP TABLE detail_writes (body TEXT);
         CREATE TEMP TRIGGER count_detail_writes AFTER UPDATE OF compact_detail ON characters
@@ -206,6 +208,92 @@ fn character_field_batch_preserves_unedited_body_and_filters_local_statics() {
         ..Default::default()
     }).unwrap();
     assert_eq!(count(&store), 7);
+    let id = "synthetic-character";
+    let owner = AssetOwnerLocator::CharacterAdditionalAssets { character_id: id.into() };
+    let head = AssetOwnerHead::present(owner.clone(), "ab".repeat(32), 1);
+    assert!(crate::persistent_store::tests::zero_overflow_pages(&store, &["record_fields"]) > 0);
+    store.commit(&WorkingSetCommit {
+        expected_revision: 3,
+        unit_mutations: Some(vec![
+            set(&["character", id, "name"], json!("")),
+            set(&["character", id, "image"], json!("synthetic.png")),
+            set(&["character", id, "creatorNotes"], json!("Notes")),
+            set(&["character", id, "trashTime"], json!(11)),
+            set(&["character", id, "additionalAssets"], json!([["synthetic", "assets/imported", "bin"]])),
+        ]),
+        asset_owner_heads: Some(vec![head.clone()]),
+        ..Default::default()
+    }).unwrap();
+    let summary = store.read_character_summary(id, None).unwrap().unwrap();
+    assert_eq!(summary.name, "");
+    assert_eq!(summary.image.as_deref(), Some("synthetic.png"));
+    assert_eq!(summary.creator_notes.as_deref(), Some("Notes"));
+    assert!(summary.trashed);
+    assert_eq!(summary.trash_time, Some(11));
+    assert_eq!(summary.recent_at, 3);
+    assert_eq!(summary.conversation_count, 0);
+    assert_eq!(store.read_asset_owner_head(&owner, None).unwrap().unwrap().value, head);
+    let rejected = store.commit(&WorkingSetCommit {
+        expected_revision: 4,
+        unit_mutations: Some(vec![
+            set(&["character", id, "additionalAssets"], json!([])),
+            UnitMutation::Delete { key: UnitKey::new(&["character", id, "name"]).unwrap() },
+        ]),
+        ..Default::default()
+    });
+    assert!(matches!(rejected, Err(StoreError::Validation { ref message }) if message == "Character detail requires name"), "{rejected:?}");
+    assert_eq!(store.read_character_summary(id, None).unwrap().unwrap(), summary);
+    assert_eq!(store.read_asset_owner_head(&owner, None).unwrap().unwrap().value, head);
+}
+
+#[test]
+fn preset_catalog_edits_do_not_read_the_prompt() {
+    let (_directory, mut store) = fixture();
+    store.commit(&WorkingSetCommit {
+        expected_revision: 1,
+        replace_presets: Some(vec![json!({"id":"one","name":"Before","image":"old.png","mainPrompt":"x".repeat(128 * 1024)})]),
+        ..Default::default()
+    }).unwrap();
+    assert!(crate::persistent_store::tests::zero_overflow_pages(&store, &["record_fields"]) > 0);
+    store.commit(&WorkingSetCommit {
+        expected_revision: 2,
+        unit_mutations: Some(vec![
+            set(&["preset", "one", "name"], json!("After")),
+            UnitMutation::Delete { key: UnitKey::new(&["preset", "one", "image"]).unwrap() },
+        ]),
+        ..Default::default()
+    }).unwrap();
+    let catalog = store.query_presets(None).unwrap();
+    assert_eq!(catalog.items[0].name, "After");
+    assert_eq!(catalog.items[0].image, None);
+    assert_eq!(shared(&store, &["preset", "one", "name"]), Some(json!("After")));
+    assert_eq!(shared(&store, &["preset", "one", "image"]), None);
+}
+
+#[test]
+fn deleting_the_selected_chat_resets_its_index_without_reading_the_character_description() {
+    use crate::persistent_store::{query::character_owner, record_fields};
+    let (_directory, mut store) = fixture();
+    let id = "synthetic-character";
+    store.commit(&WorkingSetCommit {
+        expected_revision: 1,
+        unit_mutations: Some(vec![
+            set(&["exists", "conversation", id, "first"], json!(true)),
+            set(&["exists", "conversation", id, "second"], json!(true)),
+            set(&["character", id, "chatPage"], json!(1)),
+        ]),
+        ..Default::default()
+    }).unwrap();
+    assert!(crate::persistent_store::tests::zero_overflow_pages(&store, &["record_fields"]) > 0);
+    store.commit(&WorkingSetCommit {
+        expected_revision: 2,
+        unit_mutations: Some(vec![UnitMutation::Delete { key: UnitKey::new(&["exists", "conversation", id, "second"]).unwrap() }]),
+        ..Default::default()
+    }).unwrap();
+    let generation = active_generation(&store.connection).unwrap();
+    let page = record_fields::read_fields(&store.connection, &generation, character_owner(id), &["chatPage"]).unwrap();
+    assert_eq!(page, [record_fields::FieldValue::Json(b"0".to_vec())]);
+    assert_eq!(store.read_character_summary(id, None).unwrap().unwrap().conversation_count, 1);
 }
 
 #[test]
@@ -233,6 +321,145 @@ fn compact_root_intent_recovers_before_and_after_library_commit_exactly_once() {
         assert_eq!(store.revision().unwrap(), 2);
         let pending: i64 = store.device_store().unwrap().connection().query_row("SELECT count(*) FROM lww_intents", [], |row| row.get(0)).unwrap();
         assert_eq!(pending, 0);
+    }
+}
+
+#[test]
+fn conversation_turn_saves_only_its_range_fields_and_variable_keys() {
+    for size in [16, 1024 * 1024] {
+        let (_directory, mut store) = fixture();
+        let character = "synthetic-character";
+        let conversation = "turn";
+        let commit = |revision: i64, edit: Value| -> WorkingSetCommit {
+            let mut range = json!({"type":"replace-range","characterId":character,"conversationId":conversation,
+                "start":0,"deleteCount":0,"messages":[]});
+            range.as_object_mut().unwrap().extend(edit.as_object().unwrap().clone());
+            serde_json::from_value(json!({"expectedRevision":revision,"conversations":[range]})).unwrap()
+        };
+        store.commit(&commit(1, json!({"conversation":{
+            "name":"Chat","note":"old","hypaV3Data":{"summary":"old"},"hypaV2Data":"h".repeat(512 * 1024),
+            "scriptstate":{"turn":1,"gone":true,"sibling":"s".repeat(size)}
+        }}))).unwrap();
+        let pinned = store.acquire_revision(2).unwrap();
+        let input = commit(2, json!({
+            "messages":[{"chatId":"synthetic-message","role":"char","data":"reply"}],
+            "patch":{"set":[["hypaV3Data",{"summary":"new"}],["name","After"],["lastDate",42]],"delete":["note"],
+                "scriptstate":{"set":[["turn",2],["translator",{"source":"reply"}],["__proto__",null]],"delete":["gone"]}}
+        }));
+        hash_work::reset_commit_intent_inputs();
+        store.commit(&input).unwrap();
+        let intents = hash_work::take_commit_intent_inputs();
+        let [body] = &intents[..] else { panic!("expected one turn intent") };
+        assert!(body.len() < 2048);
+        assert_eq!(serde_json::from_slice::<Value>(body).unwrap()["commit"], serde_json::to_value(&input).unwrap());
+        let read = |lease: Option<&str>| store.read_conversation_selection(
+            character, conversation, &["name".into(), "note".into(), "hypaV3Data".into()],
+            &["turn".into(), "gone".into(), "translator".into(), "__proto__".into()], lease,
+        ).unwrap().unwrap();
+        let old = read(Some(&pinned.lease));
+        assert_eq!(old.revision, 2);
+        assert_eq!(old.scriptstate["turn"], 1);
+        assert_eq!(old.fields["note"], "old");
+        assert_eq!(serde_json::to_value(read(None)).unwrap(), json!({
+            "revision":3,"totalMessages":1,"scriptstatePresent":true,"scriptstateIsMap":true,
+            "fields":{"name":"After","hypaV3Data":{"summary":"new"}},
+            "scriptstate":{"turn":2,"translator":{"source":"reply"},"__proto__":null}
+        }));
+        store.release_revision(&pinned.lease).unwrap();
+        let map = ["conversation", character, conversation, "scriptstate"];
+        let result = store.read_conversation(character, conversation, None).unwrap().unwrap().value;
+        assert_eq!(result["message"][0]["data"], "reply");
+        assert_eq!(result["scriptstate"]["sibling"].as_str().unwrap().len(), size);
+        assert_eq!(shared(&store, &map).unwrap(), result["scriptstate"]);
+        assert_eq!(shared(&store, &["conversation",character,conversation,"note"]), None);
+        assert_eq!(shared(&store, &["conversation",character,conversation,"hypaV3Data"]).unwrap()["summary"], "new");
+        let catalog: (String, i64, i64) = store.connection.query_row(
+            "SELECT name,recent_at,message_count FROM conversations WHERE character_id=?1 AND conversation_id=?2",
+            [character, conversation], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        ).unwrap();
+        assert_eq!(catalog, ("After".into(), 42, 1));
+        let key = unit_key(&map).unwrap();
+        let version = read_unit(&store.connection, &key).unwrap().unwrap();
+        assert!(crate::persistent_store::tests::zero_overflow_pages(&store, &["record_fields"]) > 0);
+        store.commit(&commit(3, json!({"patch":{"set":[],"delete":[],
+            "scriptstate":{"set":[["turn",2]],"delete":["gone"]}}}))).unwrap();
+        assert_eq!(read_unit(&store.connection, &key).unwrap().unwrap(), version);
+        if size > 65536 {
+            assert!(crate::persistent_store::tests::zero_overflow_pages(&store, &["record_entries"]) > 0);
+        }
+        store.commit(&commit(4, json!({"patch":{"set":[["note","again"]],"delete":[]}}))).unwrap();
+        let selected = store.read_conversation_selection(character, conversation, &["note".into()], &["turn".into()], None)
+            .unwrap().unwrap();
+        assert_eq!(selected.fields["note"], "again");
+        assert_eq!(selected.scriptstate["turn"], 2);
+        assert_eq!(read_unit(&store.connection, &key).unwrap().unwrap(), version);
+    }
+}
+
+#[test]
+fn conversation_patch_preserves_map_presence_and_rejects_ambiguous_turns_atomically() {
+    let (_directory, mut store) = fixture();
+    let save = |store: &mut PersistentStore, edit: Value| {
+        let mut range = json!({"type":"replace-range","characterId":"synthetic-character","conversationId":"c",
+            "start":0,"deleteCount":0,"messages":[{"data":"turn"}]});
+        range.as_object_mut().unwrap().extend(edit.as_object().unwrap().clone());
+        store.commit(&serde_json::from_value(json!({
+            "expectedRevision":store.revision().unwrap(),"conversations":[range]
+        })).unwrap())
+    };
+    let read = |store: &PersistentStore| store.read_conversation_selection(
+        "synthetic-character", "c", &["scriptstate".into()], &[], None,
+    ).unwrap().unwrap();
+    let empty = json!({"set":[],"delete":[],"scriptstate":{"set":[],"delete":[]}});
+    save(&mut store, json!({"conversation":{"name":"Chat"}})).unwrap();
+    assert!(!read(&store).scriptstate_present);
+    save(&mut store, json!({"patch":empty})).unwrap();
+    assert_eq!(read(&store).fields["scriptstate"], json!({}));
+    for edit in [
+        json!({"patch":empty,"conversation":{"name":"Other"}}),
+        json!({"patch":{"set":[["scriptstate",{}]],"delete":[],"scriptstate":{"set":[],"delete":[]}}}),
+        json!({"patch":{"set":[["name","Other"]],"delete":["name"]}}),
+        json!({"patch":{"set":[],"delete":[],"scriptstate":{"set":[["a",1]],"delete":["a"]}}}),
+        json!({"patch":{"set":[],"delete":[],"scriptstate":{"set":[],"delete":["b","b"]}}}),
+    ] {
+        assert!(matches!(save(&mut store, edit), Err(StoreError::Validation { .. })));
+    }
+    save(&mut store, json!({"patch":{"set":[["scriptstate",null]],"delete":[]}})).unwrap();
+    let invalid = json!({"patch":{"set":[["name","discarded"]],"delete":[],"scriptstate":{"set":[["x",1]],"delete":[]}}});
+    assert!(matches!(save(&mut store, invalid), Err(StoreError::Validation { .. })));
+    let current = read(&store);
+    assert!(current.scriptstate_present && !current.scriptstate_is_map);
+    assert_eq!(current.fields["scriptstate"], Value::Null);
+    assert_eq!(current.total_messages, 3);
+    assert_eq!(current.revision, 4);
+    assert_eq!(store.read_conversation("synthetic-character","c",None).unwrap().unwrap().value["name"], "Chat");
+    save(&mut store, json!({"patch":{"set":[],"delete":["scriptstate"]}})).unwrap();
+    assert!(!read(&store).scriptstate_present);
+}
+
+#[test]
+fn whole_and_keyed_conversation_intents_keep_their_request_digests_on_replay() {
+    let (directory, mut store) = fixture();
+    let bodies = [
+        r#"{"kind":"commit","commit":{"expectedRevision":1,"conversations":[{"type":"replace-range","characterId":"synthetic-character","conversationId":"c","start":0,"deleteCount":0,"messages":[],"conversation":{"name":"Chat","scriptstate":{"first":1,"other":2}}}]},"aliases":[]}"#,
+        r#"{"kind":"commit","commit":{"expectedRevision":2,"conversations":[{"type":"replace-range","characterId":"synthetic-character","conversationId":"c","start":0,"deleteCount":0,"messages":[{"data":"turn"}],"patch":{"set":[],"delete":[],"scriptstate":{"set":[["first",3]],"delete":[]}}}]},"aliases":[]}"#,
+        r#"{"kind":"commit","commit":{"expectedRevision":3,"conversations":[{"type":"replace-range","characterId":"synthetic-character","conversationId":"c","start":1,"deleteCount":0,"messages":[],"conversation":{"name":"Chat","scriptstate":{"first":4,"other":2}}}]},"aliases":[]}"#,
+    ];
+    for (i, body) in bodies.iter().enumerate() {
+        let header = Header { binding_authority: store.lww_binding_authority().unwrap(), request_id: format!("replay-{i}") };
+        let intent: Intent<'_> = serde_json::from_str(body).unwrap();
+        let (stamp, digest) = store.reserve_intent(&header, &intent).unwrap();
+        assert_eq!(digest, risunest_sync_wire::hash(body.as_bytes()));
+        let Intent::Commit { commit: input, .. } = intent else { unreachable!() };
+        if i == 1 {
+            commit::commit_lww(&mut store.connection, &input, &[], &header, &stamp, &digest).unwrap();
+        }
+        drop(store);
+        store = PersistentStore::open(directory.path()).unwrap();
+        let value = store.read_conversation("synthetic-character", "c", None).unwrap().unwrap();
+        assert_eq!(value.revision, i as i64 + 2);
+        assert_eq!(value.value["scriptstate"], json!({"first":([1,3,4][i]),"other":2}));
+        assert_eq!(value.value["message"].as_array().unwrap().len(), usize::from(i != 0));
     }
 }
 
@@ -294,6 +521,7 @@ fn root_member_units_write_only_their_member() {
             delete_count: 0,
             messages: vec![],
             conversation: Some(json!({"name":"Chat","scriptstate":{"turn":1}})),
+            patch: None,
             configured_index: None,
         }]),
         ..Default::default()
@@ -395,9 +623,28 @@ fn order_units_move_records_by_their_index_alone() {
 #[test]
 fn scoped_capture_queues_exactly_the_units_a_small_save_changed() {
     let (_directory, mut store) = fixture();
-    let delete = |parts: &[&str]| UnitMutation::Delete { key: UnitKey::new(parts).unwrap() };
+    let plugin = json!({"z": "한\n".repeat(64 * 1024), "10": [{"b":1e-7,"a":true}], "2": null});
     store.commit(&WorkingSetCommit {
         expected_revision: 1,
+        plugin_storage: Some(vec![crate::persistent_store::PluginStorageMutation::Set {
+            owner: "synthetic-plugin".into(), key: "data".into(), value: plugin.clone(),
+        }]),
+        ..Default::default()
+    }).unwrap();
+    for (parts, expected) in [
+        (["record", "plugins", "synthetic-plugin"], json!({"name":"synthetic-plugin","script":"x".repeat(512 * 1024)})),
+        (["character", "synthetic-character", "desc"], json!("y".repeat(512 * 1024))),
+        (["plugin", "synthetic-plugin", "data"], plugin),
+    ] {
+        let (_, value) = read_unit(&store.connection, &UnitKey::new(&parts).unwrap()).unwrap().unwrap();
+        assert!(matches!(&value, UnitValue::Object { descriptor, .. } if crate::persistent_store::value_parts::is_parts(descriptor)), "{parts:?}");
+        let mut joined = Vec::new();
+        crate::persistent_store::value_parts::stream_stored_db(&store.connection, &value, &mut joined).unwrap();
+        assert!(joined == risunest_sync_wire::payload_value::encode(&expected).unwrap(), "{parts:?}");
+    }
+    let delete = |parts: &[&str]| UnitMutation::Delete { key: UnitKey::new(parts).unwrap() };
+    store.commit(&WorkingSetCommit {
+        expected_revision: 2,
         request_id: Some("synthetic-scoped-save".into()),
         root_mutations: Some(vec![
             RootMutation::Set { key: "language".into(), value: json!("ko") },

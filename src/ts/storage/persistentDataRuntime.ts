@@ -28,12 +28,12 @@ import type {
     DataRevision,
     PersistentDataStore,
     PersistentRevisionLease,
-    PersistentRevisionReader,
     PersistentRoot,
     PersistentConversationMetadata,
     PluginStorageMutation,
 } from './persistentDataStore'
 import { readCurrentRevision, RevisionConflictError } from './persistentDataStore'
+import type { ScopedRevisionReader } from './storeSelectors'
 import type { PresetBodyScope } from './presetMutationScope'
 import {
     SaveCoordinator,
@@ -43,6 +43,7 @@ import {
     type PersistentPresetMutation,
     type PersistentPresetMutationResult,
     type PersistentCharacterDetailMutation,
+    type PersistentCharacterDetailOptions,
     type PersistentCharacterMutationResult,
     type PersistentDatabaseMaterializationOptions,
     type PersistentDatabaseSnapshot,
@@ -73,7 +74,6 @@ import {
     isCatalogPresetWorkingSet,
     lacksResidentPresetBody,
     patchWorkingSetCharacterDetail,
-    patchWorkingSetRoot,
     projectPinnedScalableWorkingSet,
     projectScalableWorkingSetAtRevision,
 } from './workingSetCatalog'
@@ -92,7 +92,7 @@ import {
     reconcileConversationSummaries,
 } from './conversationResidency'
 import { createMetadataOnlySelectedConversation, isMetadataOnlySelectedConversation } from './selectedConversationLifecycle'
-import { unitKeysChangeDisplayedData } from './displayedDataChanges'
+import { conversationPatchKeys, unitKeysChangeDisplayedData } from './displayedDataChanges'
 
 type CompleteCharacter = character
 type RootDatabase = PersistentRoot
@@ -221,7 +221,11 @@ export function publishPersistentCharacterMutationToWorkingSet(
     selectedIndex: number,
     selectCharacterIndex: (index: number) => void,
 ): void {
-    patchWorkingSetRoot(database, state.root)
+    const fields = database as unknown as Record<string, unknown>
+    for (const mutation of state.rootMutations) {
+        if (mutation.type === 'delete') delete fields[mutation.key]
+        else if (!canonicalValuesEqual(fields[mutation.key], mutation.value)) fields[mutation.key] = canonicalClone(mutation.value)
+    }
     const index = database.characters.findIndex(
         (candidate) => candidate.chaId === state.characterId,
     )
@@ -306,7 +310,6 @@ export interface PersistentDataRuntimeStateAdapter {
         forceScalableProjection?: boolean,
     ): void
     publishPresetWorkingSet?(state: PersistentPresetMutationResult): void
-    publishRootWorkingSet?(root: RootDatabase): void
     publishCharacterMutation?(state: PersistentCharacterMutationResult): void
     publishConversationReplacement?(result: PersistentConversationReplacementResult): void
     installCompleteDatabase?(database: Database): void
@@ -359,6 +362,7 @@ export interface PersistentDataRuntimeDependencies {
     /** Gives a stored root read by a refresh the same preparation boot applies. */
     prepareRoot?(root: PersistentRoot): Promise<PersistentRoot>
     deletedCharacterAssets?: SaveCoordinatorDependencies['deletedCharacterAssets']
+    forgetStrongBans?: SaveCoordinatorDependencies['forgetStrongBans']
     diagnostics?: SaveCoordinatorDependencies['diagnostics']
 }
 
@@ -397,7 +401,7 @@ export interface PersistentDataRuntime {
     drainLwwDeferred(expectedAuthorityEpoch?: number): Promise<void>
     commitPersistentUnitIntent(reason: string, mutations: readonly PersistentUnitMutation[], conversations?: readonly ConversationMutation[], wholeMessages?: readonly WholeMessageIntent[], projectionObserver?: PersistentUnitIntentProjectionObserver, check?: PluginStorageWriteCheck): Promise<void>
     /** Prepares at the revision the commit expects, through a reader pinned there; `null` commits nothing. */
-    commitPreparedUnitIntent(reason: string, prepare: (reader: PersistentRevisionReader) => Promise<PreparedUnitIntent | null>, applyToLive?: (revision: DataRevision) => Promise<void>, lifecycle?: PreparedUnitPublicationLifecycle): Promise<DataRevision | null>
+    commitPreparedUnitIntent(reason: string, prepare: (reader: ScopedRevisionReader) => Promise<PreparedUnitIntent | null>, applyToLive?: (revision: DataRevision) => Promise<void>, lifecycle?: PreparedUnitPublicationLifecycle): Promise<DataRevision | null>
 
     readonly store: PersistentDataStore
     readonly revision: DataRevision
@@ -505,10 +509,11 @@ export interface PersistentDataRuntime {
         mutate: import('./saveCoordinator').CharacterDetailFieldsMutation,
         readResident: import('./saveCoordinator').ResidentCharacterRecord,
     ): Promise<boolean>
-    mutatePersistentCharacterDetail(
+    mutatePersistentCharacterDetail<Order extends boolean = false>(
         characterId: string,
         reason: string,
-        mutate: PersistentCharacterDetailMutation,
+        mutate: PersistentCharacterDetailMutation<Order>,
+        options?: PersistentCharacterDetailOptions<Order>,
     ): Promise<boolean>
     deletePersistentCharacter(
         characterId: string,
@@ -597,8 +602,11 @@ function unitIntentAffectedKeys(mutations: readonly PersistentUnitMutation[], co
     for (const value of conversations) {
         if (value.type === 'delete') affectedKeys.push(JSON.stringify(['exists', 'conversation', value.characterId, value.conversationId]))
         else if (value.type === 'reorder') affectedKeys.push(JSON.stringify(['order', 'conversations', value.characterId]))
-        else affectedKeys.push(JSON.stringify(['messages', value.characterId, value.conversationId]))
+        else if (!value.patch || value.messages.length || value.deleteCount) {
+            affectedKeys.push(JSON.stringify(['messages', value.characterId, value.conversationId]))
+        }
     }
+    affectedKeys.push(...conversationPatchKeys(conversations))
     return affectedKeys
 }
 
@@ -703,10 +711,6 @@ export function createPersistentDataRuntime(
             ? (result) => publishCommittedProjection({ root: true, presets: true }, () =>
                 dependencies.state.publishPresetWorkingSet!(result))
             : undefined,
-        publishRootWorkingSet: dependencies.state.publishRootWorkingSet
-            ? (root) => publishCommittedProjection({ root: true }, () =>
-                dependencies.state.publishRootWorkingSet!(root))
-            : undefined,
         publishCharacterMutation: dependencies.state.publishCharacterMutation
             ? (result) => publishCommittedProjection({
                 root: true,
@@ -766,6 +770,7 @@ export function createPersistentDataRuntime(
         onFlushPromise: dependencies.onFlushPromise,
         onBackgroundError: dependencies.onBackgroundError,
         deletedCharacterAssets: dependencies.deletedCharacterAssets,
+        forgetStrongBans: dependencies.forgetStrongBans,
         onLocalSaveFailure: dependencies.onLocalSaveFailure,
         onWorkingSetRefreshRequired: (revision) => {
             if (revision === null) pendingRefreshChangeSet = null
@@ -887,10 +892,10 @@ export function createPersistentDataRuntime(
             const keepConversation = shell ? (id: string) => id === shell.id ? shell : null : undefined
             if (previous && isProjectedWorkingSet(previous)) {
                 try {
-                    const keys = changeSet
-                        ? (changeSet.wholeLibrary ? null : [])
+                    const window = changeSet
+                        ? (changeSet.wholeLibrary ? null : { keys: [], rootChanges: null })
                         : await readWorkingSetChangeWindow(lease)
-                    if (keys) {
+                    if (window) {
                         // Only the selected conversation can be held by a targeted pass.
                         const deferredConversation =
                             dependencies.state.isConversationOperationActive?.() === true
@@ -900,13 +905,14 @@ export function createPersistentDataRuntime(
                                 : null
                         const targeted = await applyTargetedWorkingSetInvalidation(
                             previous,
-                            keys,
+                            window.keys,
                             lease,
                             {
                                 ...pinned,
                                 keepConversation,
                                 prepareRoot: dependencies.prepareRoot,
                                 changeSet,
+                                rootChanges: window.rootChanges,
                                 deferredConversation,
                                 onPluginStorageChanged:
                                     dependencies.state.onPluginStorageChanged,
@@ -1249,7 +1255,13 @@ export function createPersistentDataRuntime(
         })
         let pinnedSelection: { characterId: string | null; conversationId: string | null } | null = null
         let reopenConversation: string | null = null
-        const applied = await applyLwwWorkingSetUnits(database, projectionBaseline, lease, result.affectedKeys, dependencies.state.captureCharacterIndex?.(), localIntent, () => {
+        // The window already installed its metadata from the same pinned head or local patch.
+        const window = workingSet.captureSelectedConversationAuthority()
+        const keys = localIntent && window?.overlay?.revision === lease.revision ? result.affectedKeys.filter(key => {
+            const [kind, owner, id] = JSON.parse(key)
+            return kind !== 'conversation' || owner !== window.characterId || id !== window.conversationId
+        }) : result.affectedKeys
+        const applied = await applyLwwWorkingSetUnits(database, projectionBaseline, lease, keys, dependencies.state.captureCharacterIndex?.(), localIntent, () => {
             coordinator.assertPersistentMutationAllowed(authorityEpoch)
             if (dependencies.state.captureWorkingSetDatabase?.() !== database) throw new Error('Persistent working set changed during unit projection')
             dependencies.state.beforeCapture?.()
@@ -1727,11 +1739,12 @@ export function createPersistentDataRuntime(
         // A windowed selection is not promoted: the mutation reads no conversation.
         mutateCharacterDetailFields: (characterId, reason, mutate, readResident) =>
             coordinator.mutateCharacterDetailFields(characterId, reason, mutate, readResident),
-        mutatePersistentCharacterDetail: (characterId, reason, mutate) =>
+        mutatePersistentCharacterDetail: (characterId, reason, mutate, options) =>
             withCompleteCharacter(characterId, () => coordinator.mutatePersistentCharacterDetail(
                 characterId,
                 reason,
                 mutate,
+                options,
             )),
         deletePersistentCharacter: (characterId, reason) =>
             withCompleteCharacter(characterId, () => coordinator.deletePersistentCharacter(

@@ -245,12 +245,11 @@ fn admission_failure_leaves_active_state_and_staging_tables_untouched() {
 }
 
 #[test]
-fn frozen_stage_reopens_retries_exactly_and_rejects_changed_source_or_projection() {
+fn frozen_stage_retries_exactly_and_rejects_changed_source_or_projection() {
     let dir=tempfile::tempdir().unwrap(); let mut store=PersistentStore::open(dir.path()).unwrap();
     let (header,inspection)=context(&store); let incoming=vec![change(&["future","opaque"],json!({"x":1})),change(&["root","language"],json!("remote"))];
     let stage=store.lww_stage_binding_units(&header,&inspection,&incoming,7.into()).unwrap();
     let before=store.connection.query_row("SELECT changes FROM lww_binding_stages WHERE staging_id=?1",[&stage.staging_id],|r|r.get::<_,String>(0)).unwrap();
-    drop(store); let mut store=PersistentStore::open(dir.path()).unwrap();
     let mut reordered=incoming.clone(); reordered.reverse();
     assert_eq!(store.lww_stage_binding_units(&header,&inspection,&reordered,7.into()).unwrap(),stage);
     assert!(store.lww_stage_binding_units(&header,&inspection,&incoming,8.into()).is_err());
@@ -285,9 +284,40 @@ fn crash_after_atomic_copy_retains_exact_receipt_before_caller_registration() {
     assert!(store.lww_stage_binding_units(&header,&inspection,&incoming,7.into()).is_err());
     let frozen:(String,String)=store.connection.query_row("SELECT staging_id,source_digest FROM lww_binding_sources WHERE request_id=?1",[&header.request_id],|r|Ok((r.get(0)?,r.get(1)?))).unwrap();
     assert_eq!(store.connection.query_row("SELECT count(*) FROM lww_binding_stages WHERE staging_id=?1 AND receive_id=?2",params![frozen.0,header.request_id],|r|r.get::<_,i64>(0)).unwrap(),1);
-    drop(store); let mut store=PersistentStore::open(dir.path()).unwrap();
     let stage: super::super::BindingUnitStage =store.lww_stage_binding_units(&header,&inspection,&incoming,7.into()).unwrap();
     assert_eq!((stage.staging_id,stage.source_digest),frozen); assert_eq!(store.revision().unwrap(),0);
+}
+
+#[test]
+#[ignore = "ten-run storage measurement"]
+fn ten_run_growth_connect_disconnect() {
+    let dir = tempfile::tempdir().unwrap();
+    crate::persistent_store::tests::ten_run_growth(dir.path(), "connect", &["library.lww_requests", "device.lww_intents"], |mut store, _| {
+        let (header, inspection) = context(&store);
+        let incoming = [change(&["root", "language"], json!("remote"))];
+        let stage = store.lww_stage_binding_units(&header, &inspection, &incoming, 7.into()).unwrap();
+        activate(&mut store, &header, &inspection, &stage);
+        let state = store.lww_binding_state().unwrap();
+        store.switch_lww_binding(&SwitchBindingRequest {
+            initial_publication: false,
+            header: Header { binding_authority: state.target_authority, request_id: uuid::Uuid::new_v4().to_string() },
+            expected_selection_epoch: state.selection_epoch, target: SyncTarget::None, inspection_id: None,
+        }).unwrap();
+        assert_eq!(store.read_root(None).unwrap().value["language"], "remote");
+    });
+}
+
+#[test]
+#[ignore = "ten-run storage measurement"]
+fn ten_run_growth_cancel_connection() {
+    let dir = tempfile::tempdir().unwrap();
+    crate::persistent_store::tests::ten_run_growth(dir.path(), "cancel connection", &[], |mut store, _| {
+        let (header, inspection) = context(&store);
+        let incoming = [change(&["root", "language"], json!("remote"))];
+        let stage = store.lww_stage_binding_units(&header, &inspection, &incoming, 7.into()).unwrap();
+        store.replace_abort(&stage.staging_id).unwrap();
+        assert_eq!(store.revision().unwrap(), 0);
+    });
 }
 
 #[test]
@@ -314,7 +344,7 @@ fn cancellation_after_the_stage_commits_returns_the_committed_stage() {
 }
 
 #[test]
-fn startup_sweeps_unattested_and_abandoned_stages_but_retains_frozen_binding_stage() {
+fn startup_retires_stages_no_unfinished_intent_names_and_keeps_the_latest_switch() {
     let dir=tempfile::tempdir().unwrap(); let mut store=PersistentStore::open(dir.path()).unwrap();
     let abandoned=store.replace_begin().unwrap().staging_id;
     let (header,inspection)=context(&store); let incoming=vec![change(&["root","language"],json!("remote"))];
@@ -322,16 +352,62 @@ fn startup_sweeps_unattested_and_abandoned_stages_but_retains_frozen_binding_sta
     let (other_header,other_inspection)=context(&store);
     let unattested=store.lww_stage_binding_units(&other_header,&other_inspection,&[],0.into()).unwrap();
     store.connection.execute("DELETE FROM lww_binding_stages WHERE staging_id=?1",[&unattested.staging_id]).unwrap();
+    let (bound_header,bound_inspection)=context(&store);
+    let bound=store.lww_stage_binding_units(&bound_header,&bound_inspection,&incoming,7.into()).unwrap();
+    // Maintenance can close the renderer store between staging and the switch command.
+    let state=crate::persistent_store::commands::PersistentStoreState::with_test_store(store);
+    let guard=state.acquire_device_maintenance().unwrap();
+    state.reopen_under_maintenance(&guard,dir.path()).unwrap();
+    drop(guard);
+    let mut store=state.take_test_store();
+    activate(&mut store,&bound_header,&bound_inspection,&bound);
+    let state=store.lww_binding_state().unwrap();
+    let unbind=SwitchBindingRequest {
+        initial_publication: false,
+        header: Header { binding_authority: state.target_authority, request_id: uuid::Uuid::new_v4().to_string() },
+        expected_selection_epoch: state.selection_epoch, target: SyncTarget::None, inspection_id: None,
+    };
+    let unbound=store.switch_lww_binding(&unbind).unwrap();
+    let rows=|store:&PersistentStore,sql:&str| store.connection.query_row(sql,[],|r|r.get::<_,i64>(0)).unwrap();
+    assert_eq!(rows(&store,"SELECT count(*) FROM lww_binding_switch_requests"),1);
+    assert_eq!(rows(&store,"SELECT count(*) FROM lww_requests WHERE activated_generation IS NULL"),1);
+    assert_eq!(store.device_store().unwrap().connection().query_row(
+        "SELECT count(*) FROM lww_intents WHERE json_extract(body,'$.kind')='switch'",[],|r|r.get::<_,i64>(0),
+    ).unwrap(),1);
     drop(store); let mut store=PersistentStore::open(dir.path()).unwrap();
-    for id in [&abandoned,&unattested.staging_id] {
+    for id in [&abandoned,&unattested.staging_id,&stage.staging_id] {
         assert_eq!(commit::generation_state(&store.connection,id).unwrap().as_deref(),Some("retired"));
     }
     while store.purge_retired_batch(256).unwrap() {}
-    for id in [&abandoned,&unattested.staging_id] {
+    for id in [&abandoned,&unattested.staging_id,&stage.staging_id] {
         assert_eq!(store.connection.query_row("SELECT count(*) FROM library_roots WHERE generation=?1",[id],|r|r.get::<_,i64>(0)).unwrap(),0);
     }
+    for table in ["lww_binding_stages","lww_binding_sources","lww_binding_source_units","lww_binding_inspections"] {
+        assert_eq!(rows(&store,&format!("SELECT count(*) FROM {table}")),0,"{table}");
+    }
+    assert_eq!(rows(&store,"SELECT count(*) FROM lww_binding_switch_requests"),1);
+    let retried=store.switch_lww_binding(&unbind).unwrap();
+    assert_eq!(serde_json::to_value(retried).unwrap(),serde_json::to_value(unbound).unwrap());
     assert!(store.lww_stage_binding_units(&other_header,&other_inspection,&[],0.into()).is_err());
-    assert_eq!(store.lww_stage_binding_units(&header,&inspection,&incoming,7.into()).unwrap(),stage);
+    assert!(store.lww_stage_binding_units(&header,&inspection,&incoming,7.into()).is_err());
+    // A set-aside intent that cannot be read may own any plain stage or inspection, so those
+    // stay, while binding stages are still tied to intents by their request IDs.
+    let held=store.replace_begin().unwrap().staging_id;
+    let (late_header,late_inspection)=context(&store);
+    let late=store.lww_stage_binding_units(&late_header,&late_inspection,&incoming,7.into()).unwrap();
+    let (owned_header,owned_inspection)=context(&store);
+    let owned=store.lww_stage_binding_units(&owned_header,&owned_inspection,&incoming,7.into()).unwrap();
+    store.connection.execute("UPDATE lww_binding_stages SET receive_id='damaged' WHERE staging_id=?1",[&owned.staging_id]).unwrap();
+    store.connection.execute("UPDATE lww_binding_sources SET request_id='damaged' WHERE staging_id=?1",[&owned.staging_id]).unwrap();
+    store.connection.execute("INSERT INTO lww_requests VALUES('damaged','d',1,?1)",[&owned.staging_id]).unwrap();
+    let device=store.device_store().unwrap().connection();
+    device.execute("INSERT INTO lww_intents VALUES('damaged','0','s','not json','d',0)",[]).unwrap();
+    device.execute("INSERT INTO lww_intent_failures VALUES('damaged',3,'synthetic',1)",[]).unwrap();
+    drop(store); let store=PersistentStore::open(dir.path()).unwrap();
+    assert_eq!(commit::generation_state(&store.connection,&held).unwrap().as_deref(),Some("staging"));
+    assert_eq!(commit::generation_state(&store.connection,&late.staging_id).unwrap().as_deref(),Some("retired"));
+    assert_eq!(store.connection.query_row("SELECT group_concat(staging_id) FROM lww_binding_stages",[],|r|r.get::<_,String>(0)).unwrap(),owned.staging_id);
+    assert_eq!(rows(&store,"SELECT count(*) FROM lww_binding_inspections"),2);
 }
 
 #[test]
@@ -357,7 +433,8 @@ fn uncertain_target_activation_replays_device_intent_without_replacing_later_edi
     save(&mut store,vec![UnitMutation::Set{key:unit_key(&["root","language"]).unwrap(),value:json!("later")}]);
     assert_eq!(store.lww_replace_target(&activation,&stage.staging_id,&source).unwrap().revision,result.revision);
     assert_eq!(store.read_root(None).unwrap().value["language"],"later");
-    assert_eq!(store.connection.query_row("SELECT source_digest FROM lww_binding_sources WHERE staging_id=?1",[&stage.staging_id],|r|r.get::<_,String>(0)).unwrap(),stage.source_digest);
+    // The activation deleted the stage rows, so the retry was answered from the intent.
+    assert_eq!(store.connection.query_row("SELECT count(*) FROM lww_binding_sources WHERE staging_id=?1",[&stage.staging_id],|r|r.get::<_,i64>(0)).unwrap(),0);
     assert!(store.lww_stage_binding_units(&header,&inspection,&incoming,7.into()).is_err());
 }
 
@@ -487,14 +564,14 @@ fn binding_stage_digest_covers_raw_root_plugin_owners_and_asset_metadata() {
     let staging = store.replace_begin().unwrap().staging_id;
     let root = json!({"futureRoot":{"nested":true},"hypaV3":{"memos":[{"chatId":"synthetic"}]},"plugins":[{"name":"synthetic"}]}).to_string();
     let tx = store.connection.transaction().unwrap();
-    crate::persistent_store::root_store::write_root(&tx, &staging, &mut root.as_bytes(), root.len() as u64).unwrap();
+    crate::persistent_store::root_store::write_root(&tx, &staging, root.as_bytes()).unwrap();
     tx.commit().unwrap();
     store.connection.execute("INSERT INTO plugin_storage(generation,owner,storage_key,byte_size,ordinal,value) VALUES(?1,'orphan','key',2,0,'{}')",[&staging]).unwrap();
     store.connection.execute("INSERT INTO asset_aliases(generation,logical_key,kind,size,mime,name,ext,metadata) VALUES(?1,'assets/synthetic','asset',0,'application/octet-stream','synthetic','bin','{}')",[&staging]).unwrap();
     store.connection.execute("INSERT INTO asset_owner_heads(generation,owner_kind,owner_locator,present,manifest_hash,entry_count) VALUES(?1,'root-module-assets','synthetic',1,?2,0)",params![staging,"ab".repeat(32)]).unwrap();
     let expected = binding_stage_digest(&store.connection, &staging).unwrap();
     let tx = store.connection.transaction().unwrap();
-    crate::persistent_store::root_store::write_root(&tx, &staging, &mut &b"{}"[..], 2).unwrap();
+    crate::persistent_store::root_store::write_root(&tx, &staging, b"{}").unwrap();
     assert_ne!(binding_stage_digest(&tx, &staging).unwrap(), expected);
     tx.rollback().unwrap();
     for sql in [
@@ -568,7 +645,7 @@ fn proof_library(released: bool, root: &str) -> Connection {
             tx.execute("INSERT INTO root VALUES(?1,?2)", params![generation, root]).unwrap();
             for (sql, _, _, _, body) in records { tx.execute(&sql.replace("{}", ""), params![generation, body]).unwrap(); }
         } else {
-            crate::persistent_store::root_store::write_root(&tx, generation, &mut root.as_bytes(), root.len() as u64).unwrap();
+            crate::persistent_store::root_store::write_root(&tx, generation, root.as_bytes()).unwrap();
             for (sql, family, key1, key2, body) in records {
                 let record = commit::write_record_text(&tx, generation, RecordOwner { family, key1, key2 }, body.as_bytes()).unwrap();
                 tx.execute(&sql.replace("{}", ",?3"), params![generation, record.compact, record.external_fields]).unwrap();
@@ -618,7 +695,7 @@ fn binding_copy_streams_large_multicolumn_catalog_without_changing_source_types(
         let tx = source.transaction().unwrap();
         // A root field above the inline copy size takes the incremental path.
         let root = json!({"large":"r".repeat(256 * 1024)}).to_string();
-        crate::persistent_store::root_store::write_root(&tx, "incoming", &mut root.as_bytes(), root.len() as u64).unwrap();
+        crate::persistent_store::root_store::write_root(&tx, "incoming", root.as_bytes()).unwrap();
         let mut insert = tx.prepare("INSERT INTO messages(generation,character_id,conversation_id,message_index,message_id,value,canonical_hash,canonical_size) VALUES('incoming','character','conversation',?1,NULL,?2,'synthetic-hash',?3)").unwrap();
         for index in 0..8192 { insert.execute(params![index,body,body.len() as i64]).unwrap(); }
         drop(insert);
@@ -700,14 +777,18 @@ fn binding_replacement_applies_large_shared_and_device_units_from_their_bodies()
     };
     let language = json!("l".repeat(limit + 1)); let plugin = "p".repeat(limit + 7);
     let mut root = change(&["root","language"], Value::Null); root.value = object(&store, &language);
+    let prompt = json!("p".repeat(limit + 5));
+    let mut split = change(&["root","additionalPrompt"], Value::Null);
+    split.value = super::super::unit_value(&store.connection, &prompt).unwrap();
     let mut local = change(&["plugin-local","synthetic-owner","string","large"], Value::Null); local.value = object(&store, &json!(plugin));
     let description = json!("d".repeat(limit + 3));
     let mut detail = change(&["character","synthetic","desc"], Value::Null); detail.value = object(&store, &description);
-    let incoming = vec![root.clone(), local.clone(), change(&["exists","character","synthetic"], json!(true)), detail,
+    let incoming = vec![root.clone(), split, local.clone(), change(&["exists","character","synthetic"], json!(true)), detail,
         change(&["character","synthetic","name"], json!("Synthetic")), change(&["character","synthetic","notes"], json!("retained notes"))];
     let (header, inspection) = context(&store);
     let stage = store.lww_stage_binding_units(&header, &inspection, &incoming, 7.into()).unwrap();
     assert_eq!(catalog(&store, &stage.staging_id)["language"], language);
+    assert_eq!(catalog(&store, &stage.staging_id)["additionalPrompt"], prompt);
     let character = catalog(&store, &stage.staging_id)["characters"][0].clone();
     assert_eq!(character["desc"], description);
     assert_eq!(character["name"], "Synthetic");

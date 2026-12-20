@@ -1127,6 +1127,7 @@ fn repair_targets(records: &[RecordChange]) -> StoreResult<RepairTargets> {
                 delete_count: 0,
                 messages: Vec::new(),
                 conversation: Some(json!({})),
+                patch: None,
                 configured_index: None,
             })
             .collect(),
@@ -1552,7 +1553,7 @@ fn write_row(
             .first()
             .and_then(Option::as_deref)
             .ok_or_else(|| validation("a repaired root has no value"))?;
-        return root_store::write_root(transaction, staging, &mut text.as_bytes(), text.len() as u64);
+        return root_store::write_root(transaction, staging, text.as_bytes());
     }
     let body = record_table(table.name);
     let mut columns = Vec::new();
