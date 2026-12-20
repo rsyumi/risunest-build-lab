@@ -136,6 +136,7 @@ pub(super) struct LocalCapture<'a> {
     asset_aliases: &'a [AssetAlias],
     conversation_orders: BTreeSet<String>,
     before: std::collections::BTreeMap<risunest_sync_wire::unit::UnitKey, risunest_sync_wire::unit::UnitValue>,
+    patched: HashMap<(&'a str, &'a str), BTreeSet<&'a str>>,
 }
 
 impl<'a> LocalCapture<'a> {
@@ -147,7 +148,7 @@ impl<'a> LocalCapture<'a> {
         conversation_orders: BTreeSet<String>,
     ) -> StoreResult<Self> {
         let before = super::lww::capture_targets(transaction, generation, targets, asset_aliases, true, &conversation_orders)?;
-        Ok(Self { targets, asset_aliases, conversation_orders, before })
+        Ok(Self { targets, asset_aliases, conversation_orders, before, patched: HashMap::new() })
     }
 
     pub(super) fn record(
@@ -157,7 +158,13 @@ impl<'a> LocalCapture<'a> {
         header: &super::lww::Header,
         stamp: &risunest_sync_wire::stamp::Stamp,
     ) -> StoreResult<()> {
-        let after = super::lww::capture_targets(transaction, generation, self.targets, self.asset_aliases, false, &self.conversation_orders)?;
+        let mut after = super::lww::capture_targets(transaction, generation, self.targets, self.asset_aliases, false, &self.conversation_orders)?;
+        for ((character, conversation), fields) in self.patched {
+            let names: Vec<_> = fields.into_iter().collect();
+            super::lww::capture_conversation_fields(
+                transaction, generation, character, conversation, &names, false, &mut after,
+            )?;
+        }
         let changed = super::lww::record_changes(transaction, self.before, after, stamp, header.binding_authority, &header.request_id)?;
         super::lww::refresh_orders(transaction, generation, &changed)
     }
@@ -211,6 +218,7 @@ fn commit_inner(
                     return Err(validation("Character deletion requires at most 128 unique nonempty IDs"));
                 }
             }
+            validate_conversation_patches(input)?;
             super::lww::validate_local_targets(transaction,input)?;
             if let Some(collections) = input.root_mutations.as_deref().and_then(mutated_collections) {
                 super::lww::validate_local_targets(transaction, &collections)?;
@@ -248,7 +256,7 @@ fn commit_inner(
             let capture = LocalCapture::begin(transaction, active, input, asset_aliases, conversation_orders)?;
             Ok((owner_input, retained, capture))
         },
-        |transaction, generation, (owner_input, retained, capture)| {
+        |transaction, generation, (owner_input, retained, mut capture)| {
             if let Some(root) = &input.root {
                 put_root(transaction, generation, root)?;
             }
@@ -280,6 +288,10 @@ fn commit_inner(
             super::lww::apply_mutations(transaction, generation, input.unit_mutations.as_deref().unwrap_or_default())?;
             for mutation in input.conversations.as_deref().unwrap_or_default() {
                 apply_conversation_mutation(transaction, generation, mutation)?;
+                if let ConversationMutation::ReplaceRange { character_id, conversation_id, patch: Some(patch), .. } = mutation {
+                    let fields = capture.patched.entry((character_id, conversation_id)).or_default();
+                    apply_conversation_patch(transaction, generation, conversation_owner(character_id, conversation_id), patch, fields)?;
+                }
             }
             for mutation in input.plugin_storage.as_deref().unwrap_or_default() {
                 apply_plugin_storage_mutation(transaction, generation, mutation)?;
@@ -1313,6 +1325,10 @@ pub(super) fn replace_preserve_repositories(
         [staging_id],
     )?;
     prune_proven_unreachable_forwarded_aliases(&transaction, staging_id, &staged_root)?;
+    transaction.execute(
+        "DELETE FROM asset_alias_replacement_candidates WHERE generation = ?1",
+        [staging_id],
+    )?;
 
     transaction.execute(
         "DELETE FROM asset_owner_heads WHERE generation = ?1",
@@ -1859,15 +1875,20 @@ pub(super) fn replace_commit_lww_rows(
             Ok(())
         })?;
         super::lww::seed_binding_holds(&transaction,staging_id,header)?;
+        // The stage is the library from here on, and a retry is answered from the receipt.
+        super::snapshot::finish_binding_stage(&transaction,staging_id)?;
     } else {
+        let publish = super::lww::queued(&transaction, header.binding_authority)?;
         changes.visit(false, |key, _, value, _| {
             if super::lww::parent_status(&transaction,&key)?=="retired"&&!(key.components()[0]=="exists"&&matches!(value,risunest_sync_wire::unit::UnitValue::Deleted)){return Ok(());}
-            super::lww::put_unit(&transaction,&key,stamp,&value,&header.request_id,Some(header.binding_authority))?;
+            super::lww::put_unit(&transaction,&key,stamp,&value,&header.request_id,publish)?;
             Ok(())
         })?;
         super::lww::project_replacement_units(&transaction,generation,header,stamp,changes)?;
         super::lww::project_replacement_listed_fields(&transaction,generation)?;
-        changes.visit(false, |key, _, _, _| super::lww::ensure_publishable_parents(&transaction,&key,header.binding_authority))?;
+        if let Some(binding) = publish {
+            changes.visit(false, |key, _, _, _| super::lww::ensure_publishable_parents(&transaction,&key,binding))?;
+        }
     }
     changes.refresh_orders(&transaction,generation)?;
     set_active(&transaction,revision,generation)?;
@@ -1906,6 +1927,7 @@ pub(super) fn replace_abort(connection: &mut Connection, staging_id: &str) -> St
         return Err(validation(STAGE_ACTIVATED));
     }
     delete_generation(&transaction, staging_id)?;
+    super::snapshot::finish_binding_stage(&transaction, staging_id)?;
     transaction.commit()?;
     Ok(())
 }
@@ -1914,7 +1936,7 @@ fn put_root(transaction: &Transaction<'_>, generation: &str, root: &Value) -> St
     let root = object(root, "Persistent root")?;
     let omitted = ["account", "characters", "botPresets", "pluginCustomStorage", "pluginStorageMeta"];
     let text = serde_json::to_vec(&WithoutField(root, &omitted, &HeldBinaries::default()))?;
-    root_store::write_root(transaction, generation, &mut text.as_slice(), text.len() as u64)
+    root_store::write_root(transaction, generation, text.as_slice())
 }
 
 /// Splits a complete record body; the caller writes the parent row with the returned columns.
@@ -1924,7 +1946,7 @@ pub(super) fn write_record_text(
     owner: RecordOwner<'_>,
     text: &[u8],
 ) -> StoreResult<CompactRecord> {
-    record_fields::write_record(transaction, generation, owner, &mut &text[..], text.len() as u64)
+    record_fields::write_record(transaction, generation, owner, text)
 }
 
 /// Upstream saves carry a flat object. Without an ownership sidecar every key
@@ -2293,6 +2315,53 @@ pub(super) fn put_character_detail(
     )
 }
 
+pub(super) fn catalog_fields(
+    tx: &Transaction<'_>,
+    generation: &str,
+    owner: RecordOwner<'_>,
+    fields: &[&str],
+) -> StoreResult<Value> {
+    let values = record_fields::read_fields(tx, generation, owner, fields)?;
+    let mut detail = Map::new();
+    for (&name, value) in fields.iter().zip(values) {
+        match value {
+            record_fields::FieldValue::Json(bytes) => { detail.insert(name.into(), serde_json::from_slice(&bytes)?); }
+            record_fields::FieldValue::Absent => {}
+            record_fields::FieldValue::Map { .. } => return Err(validation("Invalid catalog field")),
+        }
+    }
+    Ok(Value::Object(detail))
+}
+
+/// Refreshes the same summary as a full character write from the catalog fields alone.
+pub(super) fn refresh_character_catalog(
+    tx: &Transaction<'_>,
+    generation: &str,
+    id: &str,
+) -> StoreResult<()> {
+    let detail = catalog_fields(tx, generation, character_owner(id),
+        &["chaId", "name", "image", "lastInteraction", "trashTime", "type", "creatorNotes"])?;
+    if required_string(&detail, "chaId", "Character update")? != id {
+        return Err(validation("Character detail does not match its owner"));
+    }
+    let name = required_display_name(&detail, "Character detail")?;
+    let trash = detail.get("trashTime");
+    tx.execute(
+        "UPDATE characters SET name=?3, image=?4, recent_at=?5, trashed=?6, trash_time=?7,
+             type=?8, creator_notes=?9, conversation_count=(
+                 SELECT COUNT(*) FROM conversations WHERE generation=?1 AND character_id=?2
+             ) WHERE generation=?1 AND character_id=?2",
+        params![
+            generation, id, name, detail.get("image").and_then(Value::as_str),
+            detail.get("lastInteraction").and_then(Value::as_i64).unwrap_or_default(),
+            trash.is_some(), trash.and_then(Value::as_i64),
+            detail.get("type").and_then(Value::as_str).unwrap_or("character"),
+            detail.get("creatorNotes").and_then(Value::as_str),
+        ],
+    )?;
+    Ok(())
+}
+
 fn replace_character(
     transaction: &Transaction<'_>,
     generation: &str,
@@ -2541,6 +2610,129 @@ fn insert_messages(
     Ok(())
 }
 
+fn validate_conversation_patches(input: &WorkingSetCommit) -> StoreResult<()> {
+    let mut sparse = HashSet::new();
+    let mut whole = HashSet::new();
+    for mutation in input.conversations.iter().flatten() {
+        let ConversationMutation::ReplaceRange {
+            character_id, conversation_id, conversation, patch, configured_index, ..
+        } = mutation else { continue; };
+        let id = (character_id, conversation_id);
+        if conversation.is_some() {
+            whole.insert(id);
+        }
+        let Some(patch) = patch else { continue; };
+        if configured_index.is_some() {
+            return Err(validation("A conversation patch requires an existing conversation"));
+        }
+        sparse.insert(id);
+        let mut names = HashSet::new();
+        for name in patch.set.iter().map(|(name, _)| name).chain(&patch.delete) {
+            if !names.insert(name.as_str()) || matches!(name.as_str(), "id" | "message") {
+                return Err(validation("Invalid conversation patch field"));
+            }
+        }
+        if patch.delete.iter().any(|name| name == "name")
+            || patch.set.iter().any(|(name, value)| name == "name" && !value.is_string())
+        {
+            return Err(validation("Conversation requires name"));
+        }
+        if let Some(edits) = &patch.scriptstate {
+            if names.contains(record_fields::MAP_FIELD) {
+                return Err(validation("Cannot replace and patch scriptstate together"));
+            }
+            let mut keys = HashSet::new();
+            if edits.set.iter().map(|(key, _)| key).chain(&edits.delete).any(|key| !keys.insert(key)) {
+                return Err(validation("Duplicate scriptstate patch key"));
+            }
+        }
+    }
+    if !sparse.is_disjoint(&whole) {
+        return Err(validation("Cannot replace and patch a conversation together"));
+    }
+    Ok(())
+}
+
+fn apply_conversation_patch<'a>(
+    tx: &Transaction<'_>,
+    generation: &str,
+    owner: RecordOwner<'_>,
+    patch: &'a super::ConversationPatch,
+    changed: &mut BTreeSet<&'a str>,
+) -> StoreResult<()> {
+    for (name, value) in patch.set.iter().map(|(name, value)| (name, Some(value)))
+        .chain(patch.delete.iter().map(|name| (name, None)))
+    {
+        let encoded = value.map(serde_json::to_vec).transpose()?;
+        let result = record_fields::write_conversation_field(tx, generation, owner, name, encoded.as_deref())?;
+        if result == record_fields::FieldWrite::Changed {
+            changed.insert(name);
+        }
+        if name == "name" {
+            tx.execute(
+                "UPDATE conversations SET name=?4 WHERE generation=?1 AND character_id=?2 AND conversation_id=?3 AND name<>?4",
+                params![generation, owner.key1, owner.key2, value.and_then(Value::as_str)],
+            )?;
+        } else if name == "lastDate" {
+            // Like a full ReplaceRange, a missing or non-integer lastDate retains the previous recency.
+            if let Some(recent) = value.and_then(Value::as_i64) {
+                tx.execute(
+                    "UPDATE conversations SET recent_at=?4 WHERE generation=?1 AND character_id=?2 AND conversation_id=?3 AND recent_at<>?4",
+                    params![generation, owner.key1, owner.key2, recent],
+                )?;
+            }
+        }
+    }
+    if let Some(edit) = &patch.scriptstate {
+        if edit_scriptstate(tx, generation, owner, edit)? {
+            changed.insert(record_fields::MAP_FIELD);
+        }
+    }
+    Ok(())
+}
+
+fn edit_scriptstate(
+    tx: &Transaction<'_>,
+    generation: &str,
+    owner: RecordOwner<'_>,
+    edit: &super::ScriptstatePatch,
+) -> StoreResult<bool> {
+    use record_fields::{FieldValue, MapEdit, MapEditOutcome, MAP_FIELD};
+    // Check the parent and field together before addressing any entries by their local ID.
+    let mut created = false;
+    match record_fields::read_fields(tx, generation, owner, &[MAP_FIELD])?.pop() {
+        Some(FieldValue::Map { .. }) => {}
+        Some(FieldValue::Absent) => {
+            record_fields::write_field(tx, generation, owner, MAP_FIELD, Some(b"{}"))?;
+            created = true;
+        }
+        Some(FieldValue::Json(bytes)) => {
+            // Normalize an exceptional object on its first edit using the released decoder.
+            let Value::Object(mut map) = serde_json::from_slice(&bytes)? else {
+                return Err(validation("A scriptstate patch requires an object"));
+            };
+            for key in &edit.delete {
+                map.shift_remove(key);
+            }
+            for (key, value) in &edit.set {
+                map.insert(key.clone(), value.clone());
+            }
+            let result = record_fields::write_field(tx, generation, owner, MAP_FIELD, Some(&serde_json::to_vec(&map)?))?;
+            return Ok(result == record_fields::FieldWrite::Changed);
+        }
+        None => return Err(validation("Missing scriptstate selection")),
+    }
+    let encoded = edit.set.iter().map(|(_, value)| serde_json::to_vec(value)).collect::<Result<Vec<_>, _>>()?;
+    let set: Vec<_> = edit.set.iter().zip(&encoded)
+        .map(|((key, _), value)| (key.as_str(), value.as_slice())).collect();
+    let delete: Vec<_> = edit.delete.iter().map(String::as_str).collect();
+    match record_fields::edit_map(tx, generation, owner, MAP_FIELD, &MapEdit { set: &set, delete: &delete })? {
+        MapEditOutcome::Changed { .. } => Ok(true),
+        MapEditOutcome::Unchanged => Ok(created),
+        MapEditOutcome::NotAMap => Err(validation("Missing scriptstate map")),
+    }
+}
+
 pub(super) fn apply_conversation_mutation(
     transaction: &Transaction<'_>,
     generation: &str,
@@ -2608,6 +2800,7 @@ pub(super) fn apply_conversation_mutation(
             messages,
             conversation,
             configured_index: requested_configured_index,
+            patch,
         } => {
             let existing: Option<(i64, i64, i64)> = transaction
                 .query_row(
@@ -2752,8 +2945,9 @@ pub(super) fn apply_conversation_mutation(
                     params![generation, character_id, conversation_id, old_count + delta],
                 )?;
             }
-            refresh_character_summary(transaction, generation, character_id)?;
-
+            if patch.is_none() {
+                refresh_character_summary(transaction, generation, character_id)?;
+            }
             Ok(())
         }
     }
@@ -2802,17 +2996,7 @@ pub(super) fn reset_stale_chat_page(
     {
         return Ok(());
     }
-    let mut detail: Value = serde_json::from_str(&super::query::record_body(transaction, generation, owner)?)?;
-    detail
-        .as_object_mut()
-        .ok_or_else(|| validation("Character detail must be an object"))?
-        .insert("chatPage".to_owned(), Value::from(0));
-    let record = write_record_text(transaction, generation, owner, &serde_json::to_vec(&detail)?)?;
-    transaction.execute(
-        "UPDATE characters SET compact_detail = ?3, external_fields = ?4
-         WHERE generation = ?1 AND character_id = ?2",
-        params![generation, character_id, record.compact, record.external_fields],
-    )?;
+    record_fields::write_catalog_fields(transaction, generation, owner, [("chatPage", Some(b"0".as_slice()))])?;
     Ok(())
 }
 

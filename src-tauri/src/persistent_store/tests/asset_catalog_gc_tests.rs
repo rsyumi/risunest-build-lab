@@ -3,7 +3,7 @@ use super::*;
 /// Replaces the stored root of the active generation, below the commit checks.
 pub(super) fn replace_root(store: &mut PersistentStore, root: &str) {
     edit_root(store, |transaction, generation| {
-        crate::persistent_store::root_store::write_root(transaction, generation, &mut root.as_bytes(), root.len() as u64)
+        crate::persistent_store::root_store::write_root(transaction, generation, root.as_bytes())
             .expect("replace root")
     });
 }
@@ -788,7 +788,17 @@ fn asset_gc_delete_page_is_bounded_and_never_enumerates_untracked_cas_entries() 
     fs::create_dir_all(sentinel.parent().unwrap()).unwrap();
     fs::write(&sentinel, b"untracked sentinel").unwrap();
 
+    use crate::persistent_store::image_geometry;
+    let hashes = [first.content_hash.clone(), second.content_hash.clone(), "a".repeat(64)];
+    image_geometry::write(directory.path(), &hashes.clone().map(|content_hash| image_geometry::ImageGeometry {
+        content_hash, width: 4, height: 3,
+    })).unwrap();
+    store.cleanup_image_geometry().unwrap();
+    assert_eq!(image_geometry::read(directory.path(), &hashes).unwrap().len(), 2);
     let first_page = store.asset_gc_delete_page(1, None, 100, 10).unwrap();
+    let retained = image_geometry::read(directory.path(), &hashes).unwrap();
+    assert_eq!(retained.len(), 1);
+    assert_ne!(retained[0].content_hash, first_page.report.deleted_hashes[0]);
 
     assert!(first_page.report.deletion_enabled);
     assert_eq!(first_page.report.deleted_hashes.len(), 1);
@@ -830,7 +840,7 @@ fn asset_gc_product_maintenance_reports_a_blocker_free_empty_executor() {
     let mut store = PersistentStore::open(directory.path()).expect("open persistent store");
 
     let page = store
-        .asset_gc_product_maintenance_page(100)
+        .asset_gc_product_maintenance_page(100, false)
         .expect("run empty product maintenance page");
 
     assert!(page.report.deletion_enabled);
@@ -854,7 +864,7 @@ fn asset_gc_product_maintenance_is_bounded_and_repeatable() {
 
     let now_ms = super::ASSET_GC_PRODUCT_MINIMUM_GRACE_MS + 1;
     let first = store
-        .asset_gc_product_maintenance_page(now_ms)
+        .asset_gc_product_maintenance_page(now_ms, false)
         .expect("run first product maintenance page");
     assert!(first.report.deletion_enabled);
     assert_eq!(
@@ -867,7 +877,7 @@ fn asset_gc_product_maintenance_is_bounded_and_repeatable() {
 
     let mut store = PersistentStore::open(directory.path()).expect("reopen bounded maintenance");
     let second = store
-        .asset_gc_product_maintenance_page(now_ms)
+        .asset_gc_product_maintenance_page(now_ms, false)
         .expect("repeat product maintenance page");
     assert!(second.report.deletion_enabled);
     assert_eq!(second.report.deleted_hashes.len(), 1);
@@ -878,7 +888,7 @@ fn asset_gc_product_maintenance_is_bounded_and_repeatable() {
     );
 
     let third = store
-        .asset_gc_product_maintenance_page(now_ms)
+        .asset_gc_product_maintenance_page(now_ms, false)
         .expect("repeat completed product maintenance");
     assert!(third.report.deletion_enabled);
     assert!(third.report.deleted_hashes.is_empty());
@@ -924,7 +934,7 @@ fn asset_gc_product_maintenance_persists_progress_past_a_rooted_first_page() {
 
     let now_ms = super::ASSET_GC_PRODUCT_MINIMUM_GRACE_MS + 1;
     let first = store
-        .asset_gc_product_maintenance_page(now_ms)
+        .asset_gc_product_maintenance_page(now_ms, false)
         .expect("run rooted first page");
     assert!(first.report.deletion_enabled);
     assert!(first.report.deleted_hashes.is_empty());
@@ -942,7 +952,7 @@ fn asset_gc_product_maintenance_persists_progress_past_a_rooted_first_page() {
 
     let mut reopened = PersistentStore::open(directory.path()).expect("reopen persistent store");
     let second = reopened
-        .asset_gc_product_maintenance_page(now_ms)
+        .asset_gc_product_maintenance_page(now_ms, false)
         .expect("run eligible second page");
     assert!(second.report.deletion_enabled);
     assert_eq!(second.report.deleted_hashes.len(), 1);
@@ -960,7 +970,7 @@ fn asset_gc_product_maintenance_persists_progress_past_a_rooted_first_page() {
     );
 
     let wrapped = reopened
-        .asset_gc_product_maintenance_page(now_ms)
+        .asset_gc_product_maintenance_page(now_ms, false)
         .expect("wrap to rooted first page");
     assert!(wrapped.report.deletion_enabled);
     assert!(wrapped.report.deleted_hashes.is_empty());
@@ -984,7 +994,7 @@ fn asset_gc_product_maintenance_resets_a_malformed_cursor_fail_closed() {
         .expect("corrupt maintenance cursor");
 
     let reset = store
-        .asset_gc_product_maintenance_page(super::ASSET_GC_PRODUCT_MINIMUM_GRACE_MS + 1)
+        .asset_gc_product_maintenance_page(super::ASSET_GC_PRODUCT_MINIMUM_GRACE_MS + 1, false)
         .expect("reset malformed cursor");
     assert!(!reset.report.deletion_enabled);
     assert_eq!(reset.report.blockers, ["asset-gc-cursor-invalid"]);
@@ -1003,7 +1013,7 @@ fn asset_gc_product_maintenance_resets_a_malformed_cursor_fail_closed() {
     assert!(cas.stat_object(&prepared.content_hash).unwrap().is_some());
 
     let retried = store
-        .asset_gc_product_maintenance_page(super::ASSET_GC_PRODUCT_MINIMUM_GRACE_MS + 1)
+        .asset_gc_product_maintenance_page(super::ASSET_GC_PRODUCT_MINIMUM_GRACE_MS + 1, false)
         .expect("retry after cursor reset");
     assert_eq!(retried.report.deleted_hashes, [prepared.content_hash]);
 }
@@ -1057,7 +1067,7 @@ fn asset_gc_product_maintenance_resets_a_stale_ordering_cursor_fail_closed() {
         .unwrap();
 
     let reset = store
-        .asset_gc_product_maintenance_page(super::ASSET_GC_PRODUCT_MINIMUM_GRACE_MS + 1)
+        .asset_gc_product_maintenance_page(super::ASSET_GC_PRODUCT_MINIMUM_GRACE_MS + 1, false)
         .expect("reset stale cursor");
     assert!(!reset.report.deletion_enabled);
     assert_eq!(reset.report.blockers, ["asset-gc-cursor-stale"]);
@@ -1121,7 +1131,7 @@ fn asset_gc_product_maintenance_interruption_recovers_on_next_open() {
 
     let mut reopened = PersistentStore::open(directory.path()).expect("recover product tombstone");
     let page = reopened
-        .asset_gc_product_maintenance_page(now_ms)
+        .asset_gc_product_maintenance_page(now_ms, false)
         .expect("repeat recovered product maintenance");
     assert!(page.report.deletion_enabled);
     assert!(page.report.deleted_hashes.is_empty());
@@ -1129,7 +1139,7 @@ fn asset_gc_product_maintenance_interruption_recovers_on_next_open() {
 
     let mut reopened = PersistentStore::open(directory.path()).expect("confirm recovery absence");
     let page = reopened
-        .asset_gc_product_maintenance_page(now_ms)
+        .asset_gc_product_maintenance_page(now_ms, false)
         .expect("repeat idempotent product maintenance");
     assert!(page.report.deletion_enabled);
     assert!(page.report.deleted_hashes.is_empty());
@@ -1160,7 +1170,7 @@ fn asset_gc_product_maintenance_keeps_blockers_fail_closed() {
     .expect("begin unsealed blocker");
 
     let page = store
-        .asset_gc_product_maintenance_page(100)
+        .asset_gc_product_maintenance_page(100, false)
         .expect("run blocked product maintenance");
 
     assert!(!page.report.deletion_enabled);
@@ -1196,14 +1206,14 @@ fn asset_gc_product_maintenance_advances_blocked_pages_and_revisits_after_wrap()
     .expect("begin maintenance blocker");
 
     let first = store
-        .asset_gc_product_maintenance_page(super::ASSET_GC_PRODUCT_MINIMUM_GRACE_MS + 1)
+        .asset_gc_product_maintenance_page(super::ASSET_GC_PRODUCT_MINIMUM_GRACE_MS + 1, false)
         .expect("run blocked first page");
     assert!(!first.report.deletion_enabled);
     assert!(!first.report.blockers.is_empty());
     assert!(first.next_cursor.is_some());
 
     let second = store
-        .asset_gc_product_maintenance_page(super::ASSET_GC_PRODUCT_MINIMUM_GRACE_MS + 1)
+        .asset_gc_product_maintenance_page(super::ASSET_GC_PRODUCT_MINIMUM_GRACE_MS + 1, false)
         .expect("run blocked second page");
     assert!(!second.report.deletion_enabled);
     assert!(!second.report.blockers.is_empty());
@@ -1213,7 +1223,7 @@ fn asset_gc_product_maintenance_advances_blocked_pages_and_revisits_after_wrap()
         .expect("release maintenance blocker");
 
     let revisited = store
-        .asset_gc_product_maintenance_page(super::ASSET_GC_PRODUCT_MINIMUM_GRACE_MS + 1)
+        .asset_gc_product_maintenance_page(super::ASSET_GC_PRODUCT_MINIMUM_GRACE_MS + 1, false)
         .expect("revisit first page after wrap");
     assert!(revisited.report.deletion_enabled);
     assert_eq!(

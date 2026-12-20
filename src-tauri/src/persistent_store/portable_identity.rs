@@ -364,7 +364,7 @@ impl PersistentStore {
         }
         if let Some(text) = super::query::root_text(&tx, staging)? {
             let remapped = map.root_text(&text)?;
-            super::root_store::write_root(&tx, staging, &mut remapped.as_bytes(), remapped.len() as u64)?;
+            super::root_store::write_root(&tx, staging, remapped.as_bytes())?;
         }
         for id in presets {
             let raw = super::query::record_body(&tx, staging, super::query::preset_owner(&id))?;
@@ -629,6 +629,9 @@ fn remap_unit(db: &Connection, map: &IdentityRemap, key: &UnitKey, mut value: Un
         let mut archive = super::lww::archive_metadata(db, &value)?;
         archive.identity_remap.push(map.clone());
         value = super::lww::archive_value(db, &archive)?;
+    } else if super::value_parts::is_scriptstate(key) {
+        // The conversation ID belongs to the key. Its variables are opaque to remapping.
+        return Ok((map.key(key)?, value));
     } else if matches!(value, UnitValue::Inline { .. })
         || (matches!(value, UnitValue::Object { .. })
             && super::external_capture::is_large_unit(key))

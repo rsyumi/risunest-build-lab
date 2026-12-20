@@ -39,6 +39,7 @@ import type {
     CharacterAdditionRequest,
     CharacterDetailFieldsMutation,
     PersistentCharacterDetailMutation,
+    PersistentCharacterDetailOptions,
     PersistentCompleteCharacterMutation,
     PersistentCompleteCharacterUpsert,
     PersistentCompleteCharacterUpsertOptions,
@@ -73,7 +74,7 @@ import type { PersistentPresetMutation } from './saveCoordinator'
 import type { PresetBodyScope } from './presetMutationScope'
 import type { PersistentReplacementOptions } from './saveCoordinator'
 import { workingSetResidency } from './workingSetResidency'
-import { createPresetCatalogWorkingSetFromValues, carryCatalogCharacterMetadata, patchWorkingSetRoot, isArchivedCharacter, isWorkingSetCharacterStub, isCatalogPresetWorkingSet } from './workingSetCatalog'
+import { createPresetCatalogWorkingSetFromValues, carryCatalogCharacterMetadata, isArchivedCharacter, isWorkingSetCharacterStub, isCatalogPresetWorkingSet } from './workingSetCatalog'
 import {
     notifyPluginStorageAuthorityReplacement,
     notifyPluginStorageCompatibilityMutation,
@@ -252,20 +253,22 @@ export function createProductionStateAdapter(options: {
                 if (!(error instanceof PersistentMutationFencedError)) productionConfiguration.onBackgroundError?.(error)
             })
         },
-        publishPresetWorkingSet({ revision, root, presets }) {
+        publishPresetWorkingSet({ revision, rootMutations, presets }) {
             const database = getDatabase()
-            if (!isCatalogPresetWorkingSet(database.botPresets)) {
-                database.botPresets = presets
-                patchWorkingSetRoot(database, root)
-                derivePersistentIdentityMirrors()
-                return
+            const record = database as unknown as Record<string, unknown>
+            // The selection is kept by ID, so it names the same preset in the published list.
+            let selection: string | number | undefined = database.botPresets?.[database.botPresetsId]?.id ?? database.botPresetsId
+            for (const mutation of rootMutations) {
+                if (mutation.key === 'botPresetsId') selection = mutation.type === 'set' ? mutation.value as string | number : undefined
+                else if (mutation.type === 'delete') delete record[mutation.key]
+                else record[mutation.key] = mutation.value
             }
-            database.botPresets = createPresetCatalogWorkingSetFromValues(presets, revision, root.botPresetsId)
-            patchWorkingSetRoot(database, root)
+            database.botPresets = isCatalogPresetWorkingSet(database.botPresets)
+                ? createPresetCatalogWorkingSetFromValues(presets, revision, selection)
+                : presets
+            if (selection === undefined) delete record.botPresetsId
+            else database.botPresetsId = typeof selection === 'string' ? Math.max(0, database.botPresets.findIndex((preset) => preset?.['id'] === selection)) : selection
             derivePersistentIdentityMirrors()
-        },
-        publishRootWorkingSet(root) {
-            patchWorkingSetRoot(getDatabase(), root)
         },
         publishCharacterMutation(state) {
             const target = productionRuntime?.captureSelectedConversationTarget()
@@ -509,6 +512,10 @@ export function getPersistentDataRuntime(): PersistentDataRuntime {
                 cleanup: (keys, startedAtMs) =>
                     scheduleDeletedOwnerAssetCleanup(keys, startedAtMs, 'deleted-owner-assets', assetAliasCleanupTarget),
             },
+            // The tokenizer imports the request and plugin modules, which import this one.
+            forgetStrongBans: (texts) => void import('../tokenizer')
+                .then(({ forgetStrongBan }) => { for (const text of texts) forgetStrongBan(text) })
+                .catch((error) => console.error('Strong ban cleanup failed', error)),
         })
     }
     return productionRuntime
@@ -669,14 +676,16 @@ export const appendPersistentRootModule = (
     input,
     signal,
 )
-export const mutatePersistentCharacterDetail = (
+export const mutatePersistentCharacterDetail = <Order extends boolean = false>(
     characterId: string,
     reason: string,
-    mutate: PersistentCharacterDetailMutation,
+    mutate: PersistentCharacterDetailMutation<Order>,
+    options?: PersistentCharacterDetailOptions<Order>,
 ): Promise<boolean> => getPersistentDataRuntime().mutatePersistentCharacterDetail(
     characterId,
     reason,
     mutate,
+    options,
 )
 /**
  * Edits fields of a character's own record (outside its chats) without reading any of its

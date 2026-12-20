@@ -96,6 +96,7 @@ fn golden(store: &PersistentStore, name: &str) -> String {
 }
 
 fn seed_library(store: &mut PersistentStore) {
+    store.seed_previous_binding();
     let database = fixture();
     let staging = store.replace_begin().unwrap().staging_id;
     store.replace_put_root(&staging, &staged_root(&database)).unwrap();
@@ -663,6 +664,7 @@ fn active_manifests_equal_a_full_capture_after_every_mutation_kind() {
                     delete_count: 1,
                     messages: vec![chat_message("edited-5", "edited")],
                     conversation: None,
+                    patch: None,
                     configured_index: None,
                 },
                 ConversationMutation::ReplaceRange {
@@ -672,6 +674,7 @@ fn active_manifests_equal_a_full_capture_after_every_mutation_kind() {
                     delete_count: 0,
                     messages: vec![chat_message("appended", "appended")],
                     conversation: None,
+                    patch: None,
                     configured_index: None,
                 },
             ]),
@@ -941,7 +944,7 @@ fn a_replacement_intent_body_carries_row_digests_instead_of_units() {
     assert_eq!(body["changes"]["digest"].as_str().unwrap().len(), 64);
     // Every source unit is staged, the format level among them.
     assert_eq!(body["source_units"]["rows"], 4);
-    assert_eq!(body["device_changes"], json!([]));
+    assert_eq!(body["device_changes"], json!(risunest_sync_wire::hash(b"[]")));
     assert_eq!(intent_rows(&store, &header.request_id), 0);
     assert_eq!(golden(&store, "source-units-rows"), SOURCE_UNITS);
 }

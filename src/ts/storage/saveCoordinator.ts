@@ -1,7 +1,7 @@
 import type { WindowedConversationOverlay } from './windowedConversationOverlay'
 import type { PluginStorageWriteCheck } from '../plugins/pluginStorageProtection'
 import type { ConversationRowsRewrite } from '../conversationViewportSource'
-import { captureMaterializedCharacter, diffMaterializedCharacter, diffFields } from './persistentUnitCapture'
+import { conversationPatch, captureMaterializedCharacter, diffMaterializedCharacter, diffFields } from './persistentUnitCapture'
 import { isTauri } from '../platform'
 import { Mutex } from '../mutex'
 import { diffRootMutations } from './rootMutation'
@@ -10,9 +10,8 @@ import {
     acknowledgeRootEntries,
     capturePresetEntries,
     captureRootEntries,
-    rootAfterCommit,
+    liveHeldRootMutations,
     rootEntryChanges,
-    rootFromEntries,
     sameEntryValue,
     sameRootEntries,
     shareRootEntries,
@@ -26,6 +25,8 @@ import type {
     CharacterDetail,
     ContentChangeKey,
     ConversationMutation,
+    ConversationMetadataPatch,
+    ConversationEdits,
     ConversationSummary,
     DataRevision,
     PersistentDataStore,
@@ -52,7 +53,7 @@ import {
 } from './conversationResidency'
 import { readPinnedConversationSummaries } from './workingSetCatalog'
 import { defineOwnEnumerableProperty } from './ownEnumerableProperty'
-import { isMetadataOnlySelectedConversation } from './selectedConversationLifecycle'
+import { captureVariables, variableMap, variableEdits, draftVariables, writeVariables, isMetadataOnlySelectedConversation } from './selectedConversationLifecycle'
 import { applyConversationBindingPatch, conversationBindingHolds, type ConversationBindingPatch } from './conversationBinding'
 import {
     applyCharacterDetailPatch,
@@ -61,6 +62,7 @@ import {
     type CharacterDetailPatch,
 } from './characterDetailPatch'
 import { withPersistentRevisionLease } from './persistentRecordIterator'
+import { readRootSelection } from './storeSelectors'
 import type {
     ActiveConversationMutationEvent,
     ActiveConversationSession,
@@ -81,7 +83,6 @@ import {
     pluginStorageJson,
     rebaseConcurrentLiveDelta,
     rebaseConcurrentPluginStorage,
-    rebaseRootMutation,
     samePluginStorageCapture,
     splitDatabase,
 } from './saveCoordinatorHelpers'
@@ -94,8 +95,9 @@ import { PENDING_SAVE_BYTE_LIMIT as PENDING_BYTE_LIMIT } from './pendingDataSize
 import { jsonByteLength } from './nativePersistenceValue'
 import { collectOwnedAssetKeys } from './deletedOwnerAssetCleanup'
 import { captureMessagePages, cloneConversationByMessage, createsConversation, planConversationInsertPages, type ConversationInsertPlan } from './conversationInsertPages'
-import { committedUnitKeys } from './displayedDataChanges'
-import { PresetBodyNotLoadedError, createPresetSummaryStandIn, isPresetSummaryStandIn, type PresetBodyScope } from './presetMutationScope'
+import { committedUnitKeys, conversationPatchKeys } from './displayedDataChanges'
+import { PresetBodyNotLoadedError, createPresetRootView, createPresetSummaryStandIn, isPresetSummaryStandIn, type PresetBodyScope, type PresetRootView } from './presetMutationScope'
+import { presetRootFields } from './effectiveIdentityState'
 
 export { canonicalJson }
 
@@ -149,7 +151,6 @@ export interface SaveCoordinatorDependencies {
     replaceDatabase(database: Database): void
     /** Publishes the committed preset state synchronously and must not throw. */
     publishPresetWorkingSet?(state: PersistentPresetMutationResult): void
-    publishRootWorkingSet?(root: RootDatabase): void
     /** Publishes one committed character mutation synchronously and must not throw. */
     publishCharacterMutation?(state: PersistentCharacterMutationResult): void
     /** Publishes one committed conversation replacement synchronously and must not throw. */
@@ -198,6 +199,8 @@ export interface SaveCoordinatorDependencies {
         /** Deletes, in the background, the assets only permanently deleted characters used. */
         cleanup(keys: string[], startedAtMs: number): void
     }
+    /** Forgets the strong ban results kept for the -101 bias rows of permanently deleted characters. */
+    forgetStrongBans?(texts: string[]): void
 }
 
 export interface PersistedConversationMutationEvent {
@@ -273,7 +276,6 @@ interface WindowedSelectedCharacterCapture {
 
 interface CapturedState {
     characterId?: string | null
-    root: RootDatabase
     rootEntries: RootEntries
     pluginStorageCapture: PluginStorageCapture | null
     /** The captured preset list, which callers must not mutate. */
@@ -414,7 +416,7 @@ function cloneOwnPropertiesExcept(
     const result: Record<string, unknown> = {}
     for (const key of Object.keys(value)) {
         if (key === excludedKey) continue
-        defineOwnEnumerableProperty(result, key, safeStructuredClone(value[key]))
+        defineOwnEnumerableProperty(result, key, key === 'scriptstate' && excludedKey === 'message' ? captureVariables(value) : safeStructuredClone(value[key]))
     }
     return result
 }
@@ -435,6 +437,32 @@ function captureWindowedCharacterShell(character: CompleteCharacter): WindowedCh
 
 type WindowedMetadata = Omit<Chat, 'message'>
 
+function withConversationPatch(metadata: WindowedMetadata, patch: ConversationMetadataPatch): WindowedMetadata {
+    const updated = { ...metadata }
+    writeVariables(updated, patch)
+    if (patch.scriptstate) {
+        const variables = draftVariables(variableMap(metadata.scriptstate) ? metadata.scriptstate : {})
+        writeVariables(variables, patch.scriptstate)
+        updated.scriptstate = variables as Chat['scriptstate']
+    }
+    return updated
+}
+
+function shellCanonical(shell: WindowedCharacterShell): string {
+    return canonicalJson({ ...shell, chats: shell.chats.map(({ scriptstate, ...chat }) => chat) })
+}
+
+function shellVariablesEqual(before: WindowedCharacterShell, after: WindowedCharacterShell) {
+    return before.chats.length === after.chats.length && before.chats.every((chat, i) => sameVariables(chat.scriptstate, after.chats[i].scriptstate))
+}
+
+function sameVariables(left: unknown, right: unknown): boolean {
+    if (left === right) return true
+    if (!variableMap(left) || !variableMap(right)) return variableMap(left) === variableMap(right) && canonicalValuesEqual(left, right)
+    const edits = variableEdits(left, right)
+    return !edits.set.length && !edits.delete.length
+}
+
 function withSelectedMetadata(shell: WindowedCharacterShell, metadata: WindowedMetadata): WindowedCharacterShell {
     return { ...shell, chats: shell.chats.map((chat) => chat.id === metadata.id ? metadata : chat) }
 }
@@ -442,11 +470,21 @@ function withSelectedMetadata(shell: WindowedCharacterShell, metadata: WindowedM
 /** Applies only locally changed fields. Variable maps retain independent changes to other keys. */
 function mergeWindowedMetadata(before: WindowedMetadata, local: WindowedMetadata, stored: WindowedMetadata): WindowedMetadata {
     const merged: Record<string, unknown> = { ...stored }
-    for (const change of diffFields([], before, local, new Set(['id', 'message']))) {
+    if (before.scriptstate !== local.scriptstate) {
+        if (local.scriptstate === undefined) delete merged.scriptstate
+        else if (stored.scriptstate === before.scriptstate || !variableMap(local.scriptstate)) merged.scriptstate = local.scriptstate
+        else {
+            const edits = variableEdits(variableMap(before.scriptstate) ? before.scriptstate : {}, local.scriptstate)
+            const variables = draftVariables(variableMap(stored.scriptstate) ? stored.scriptstate : {})
+            writeVariables(variables, edits)
+            merged.scriptstate = variables
+        }
+    }
+    for (const change of diffFields([], before, local, new Set(['id', 'message', 'scriptstate']))) {
         const [field] = JSON.parse(change.key) as [string]
         if (change.type === 'delete') {
             delete merged[field]
-        } else if ((field === 'scriptstate' || field === 'GLGlobalVariables' || field === 'savedToggleValues') &&
+        } else if ((field === 'GLGlobalVariables' || field === 'savedToggleValues') &&
             typeof change.value === 'object' && change.value && !Array.isArray(change.value)) {
             const result = { ...(merged[field] as object ?? {}) } as Record<string, unknown>
             for (const member of diffFields([], before[field] ?? {}, change.value)) {
@@ -469,7 +507,7 @@ function prepareWindowedActivationChange(
     change: WindowedConversationActivationChange
 } | null {
     if (!change.character && !change.conversation) return null
-    let persistedShell = safeStructuredClone(currentShell)
+    let persistedShell = { ...currentShell, chats: [...currentShell.chats] }
     const detached: WindowedConversationActivationChange = {}
 
     if (change.character) {
@@ -532,7 +570,7 @@ function prepareWindowedActivationChange(
         ] = safeStructuredClone(before)
         detached.conversation = {
             before: safeStructuredClone(before),
-            after: safeStructuredClone(after),
+            after: currentMatches[0],
         }
     }
 
@@ -575,7 +613,6 @@ function validWindowedAuthority(
  */
 function replacedRecordChange(commit: WorkingSetCommit): ((key: ContentChangeKey) => boolean) | null {
     const checks: ((key: ContentChangeKey) => boolean)[] = []
-    if (commit.root) checks.push((key) => key.kind === 'root')
     if (commit.replacePresets) checks.push((key) => key.kind === 'preset')
     const characters = new Set([commit.replaceCharacter, commit.addCharacter].flatMap((value) => value ? [value.chaId] : []))
     if (characters.size) checks.push((key) => (key.kind === 'character' || key.kind === 'conversation') && characters.has(key.key1))
@@ -621,7 +658,7 @@ function conversationMatchesAfterIdNormalization(
     const { message: projectedMessages, ...projectedMetadata } = projected
     const { message: capturedMessages, ...capturedMetadata } = captured
     return (
-        canonicalJson(projectedMetadata) === canonicalJson(capturedMetadata) &&
+        !conversationPatch(projectedMetadata, capturedMetadata) && projectedMetadata.id === capturedMetadata.id &&
         (projectedMessages === capturedMessages || (
             projectedMessages.length === capturedMessages.length &&
             projectedMessages.every((message, index) =>
@@ -637,7 +674,7 @@ function conversationJsonEquals(left: Chat, right: Chat): boolean {
         return canonicalJson(left) === canonicalJson(right)
     const { message: leftMessages, ...leftMetadata } = left
     const { message: rightMessages, ...rightMetadata } = right
-    if (canonicalJson(leftMetadata) !== canonicalJson(rightMetadata)) return false
+    if (conversationPatch(leftMetadata, rightMetadata) || leftMetadata.id !== rightMetadata.id) return false
     if (leftMessages === rightMessages) return true
     if (leftMessages.length !== rightMessages.length) return false
     for (let index = 0; index < leftMessages.length; index++) {
@@ -650,7 +687,7 @@ function conversationJsonEquals(left: Chat, right: Chat): boolean {
 /** A copy whose metadata is owned and whose message array is shared. */
 function cloneConversationSharingMessages(conversation: Chat): Chat {
     const { message, ...metadata } = conversation
-    return { ...safeStructuredClone(metadata), message } as Chat
+    return { ...metadata, message } as Chat
 }
 
 /**
@@ -661,6 +698,7 @@ function replayConversationPrefix(
     baseline: Chat,
     recorded: readonly (readonly (ConversationMutation & { type: 'replace-range' })[])[],
     sharesMessages: boolean,
+    metadata: Record<string, unknown>,
 ): Chat {
     const message = sharesMessages ? baseline.message : baseline.message.slice()
     if (!sharesMessages) {
@@ -670,7 +708,6 @@ function replayConversationPrefix(
             }
         }
     }
-    const { message: _message, ...metadata } = recorded.at(-1)!.at(-1)!.conversation as Chat
     return { ...metadata, message } as Chat
 }
 
@@ -710,12 +747,13 @@ export interface PersistentReplacementOptions {
 }
 
 export interface PersistentPresetMutationState {
-    root: Omit<RootDatabase, 'botPresetsId' | 'selectedPersona'> & Pick<Database, 'botPresetsId' | 'selectedPersona'>
+    root: PresetRootView
     presets: botPreset[]
 }
 
 export interface PersistentPresetMutationResult {
-    root: RootDatabase
+    /** The stored root edits the working set still holds as the mutation observed them. */
+    rootMutations: RootMutation[]
     presets: botPreset[]
     revision: DataRevision
 }
@@ -724,14 +762,22 @@ export type PersistentPresetMutation = (
     state: PersistentPresetMutationState,
 ) => void | Promise<void>
 
-export interface PersistentCharacterMutationState {
-    root: RootDatabase
-    character: CharacterDetail
+/** The root fields a character detail mutation reads and edits: only the sidebar order, and only when declared. */
+export type CharacterOrderView = Pick<RootDatabase, 'characterOrder'>
+
+export interface PersistentCharacterDetailOptions<Order extends boolean = false> {
+    /** Reads the stored sidebar order into `state.root` so the mutation can move the character. */
+    characterOrder?: Order
 }
+
+export type PersistentCharacterMutationState<Order extends boolean = false> = {
+    character: CharacterDetail
+} & (Order extends true ? { root: CharacterOrderView } : unknown)
 
 export interface PersistentCharacterMutationResult {
     revision: DataRevision
-    root: RootDatabase
+    /** The root fields the working set takes from this mutation. */
+    rootMutations: readonly RootMutation[]
     characterId: string
     kind: 'detail' | 'replace' | 'add' | 'delete'
     character: CharacterDetail | CompleteCharacter | null
@@ -763,8 +809,8 @@ export interface PersistentSelectedConversation {
     conversation: Chat | null
 }
 
-export type PersistentCharacterDetailMutation = (
-    state: PersistentCharacterMutationState,
+export type PersistentCharacterDetailMutation<Order extends boolean = false> = (
+    state: PersistentCharacterMutationState<Order>,
 ) => void | { delete: true } | Promise<void | { delete: true }>
 
 /** Edits the stored record of a character, which holds no chats. Its chat folders stay as they are. */
@@ -844,11 +890,10 @@ const characterDetailOperations: Partial<Record<string, StoreOperation>> = {
     'content-update-backup': 'character-update', 'content-update-restore': 'character-update',
 }
 
-type RootSaveUnits = { root?: unknown; rootMutations?: readonly { key: string }[]; unitMutations?: readonly { key: string }[] }
+type RootSaveUnits = { rootMutations?: readonly { key: string }[]; unitMutations?: readonly { key: string }[] }
 /** The operation a save no caller named belongs to, from the root-level units it writes. */
 function rootSaveOperation(commit: RootSaveUnits): StoreOperation | null {
     const scopes = new Set<string>()
-    if (commit.root) scopes.add('settings')
     for (const { key } of commit.rootMutations ?? []) scopes.add(key === 'selectedPersona' ? 'personas' : 'settings')
     for (const { key } of commit.unitMutations ?? []) {
         const [kind, scope] = JSON.parse(key) as string[]
@@ -893,7 +938,7 @@ export class SaveCoordinator {
     private pendingWindowedChatListChange: PendingWindowedChatListChange | null = null
     private pendingCharacterRecency: PendingCharacterRecency | null = null
     private readonly pendingCommittedProjections: { revision: DataRevision; publish: (head: DataRevision) => Promise<void>; retire?: () => void }[] = []
-    private pendingWindowedMetadataRevision?: DataRevision
+    private pendingWindowedMetadata?: { revision: DataRevision; patches?: ConversationMetadataPatch[] }
     private pendingWindowedRewrites?: { revision: DataRevision; ranges: ConversationRowsRewrite[] }
     private windowedDirtySince: number | undefined
     private pendingWindowedNotification: PersistedConversationMutationEvent | null = null
@@ -1106,7 +1151,7 @@ export class SaveCoordinator {
         this.windowedDirtySince = undefined
         this.pendingWindowedNotification = null
         this.retireCommittedProjection()
-        this.pendingWindowedMetadataRevision = undefined
+        this.pendingWindowedMetadata = undefined
         this.pendingWindowedRewrites = undefined
         this.pendingWindowedActivationChange = null
         this.pendingWindowedChatListChange = null
@@ -1230,7 +1275,7 @@ export class SaveCoordinator {
         )
         if (
             matchingConversations.length !== 1 ||
-            canonicalJson(shell) !== canonicalJson(currentShell)
+            shellCanonical(shell) !== shellCanonical(currentShell) || !shellVariablesEqual(shell, currentShell)
         )
             return false
         let persistedShell = shell
@@ -1246,7 +1291,7 @@ export class SaveCoordinator {
         }
         this.windowedCharacterBaseline = {
             shell: persistedShell,
-            shellCanonical: canonicalJson(persistedShell),
+            shellCanonical: shellCanonical(persistedShell),
             authority: { ...authority },
         }
         this.characterBaseline = null
@@ -1477,7 +1522,8 @@ export class SaveCoordinator {
             return
         }
 
-        const detached = safeStructuredClone(event)
+        const { conversation, ...evidence } = event
+        const detached = { ...safeStructuredClone(evidence), conversation: cloneOwnPropertiesExcept(conversation, 'message') }
         this.markPersistentDataDirty(estimatedBytes)
         const newest = this.pendingConversationMutations.at(-1)
         if (newest && foldConversationMutation(newest, detached, [detached.sessionVersion])) return
@@ -1536,10 +1582,10 @@ export class SaveCoordinator {
         )
             return false
         const beforeShell = captureWindowedCharacterShell(before)
-        const beforeCanonical = canonicalJson(beforeShell)
-        if (beforeCanonical !== baseline.shellCanonical) return false
+        const beforeCanonical = shellCanonical(beforeShell)
+        if (beforeCanonical !== baseline.shellCanonical || !shellVariablesEqual(baseline.shell, beforeShell)) return false
         const afterShell = captureWindowedCharacterShell(after)
-        if (canonicalJson(afterShell) === beforeCanonical) return true
+        if (shellCanonical(afterShell) === beforeCanonical && shellVariablesEqual(beforeShell, afterShell)) return true
 
         const afterIds = new Set<string>()
         for (const conversation of afterShell.chats) {
@@ -1841,18 +1887,19 @@ export class SaveCoordinator {
     private async runPresetMutation(reason: string, mutate: PersistentPresetMutation, scope: PresetBodyScope | undefined): Promise<void> {
         const operationStart = this.capture()
         const livePresetsBefore = operationStart.presets
-        const { revision, rootValue, presets } = await this.readAtCurrentHead(async (revision) => {
-            const [rootValue, catalog] = await Promise.all([
-                this.dependencies.store.readRoot(),
+        const fields = presetRootFields as (keyof RootDatabase)[]
+        const { revision, stored, presets } = await this.readAtCurrentHead(async (revision) => {
+            const [selection, catalog] = await Promise.all([
+                this.dependencies.store.readRootSelection({ fields }),
                 this.dependencies.store.queryPresets(),
             ])
-            this.assertReadRevision(revision, rootValue.revision)
+            this.assertReadRevision(revision, selection.revision)
             this.assertReadRevision(revision, catalog.revision)
 
             const ordered = [...catalog.items].sort(
                 (left, right) => left.configuredIndex - right.configuredIndex,
             )
-            const selected = rootValue.value.botPresetsId
+            const selected = selection.fields.botPresetsId
             const wanted = scope && new Set(scope(ordered, typeof selected === 'string'
                 ? Math.max(0, ordered.findIndex((summary) => summary.id === selected)) : selected))
             const presets = await Promise.all(
@@ -1864,28 +1911,33 @@ export class SaveCoordinator {
                     return canonicalClone(value.value)
                 }),
             )
-            return { revision, rootValue, presets }
+            return { revision, stored: selection.fields as Record<string, unknown>, presets }
         })
-        const state: PersistentPresetMutationState = {
-            root: { ...canonicalClone(rootValue.value),
-                botPresetsId: typeof rootValue.value.botPresetsId === 'string' ? Math.max(0, presets.findIndex((value) => value['id'] === rootValue.value.botPresetsId)) : rootValue.value.botPresetsId,
-                selectedPersona: typeof rootValue.value.selectedPersona === 'string' ? Math.max(0, rootValue.value.personas?.findIndex((value) => value.id === rootValue.value.selectedPersona)) : rootValue.value.selectedPersona },
-            presets,
-        }
-        const presetRootBaseline = canonicalClone(state.root)
+        const values = canonicalClone(stored)
+        if (typeof stored.botPresetsId === 'string') values.botPresetsId = Math.max(0, presets.findIndex((value) => value['id'] === stored.botPresetsId))
+        const state: PersistentPresetMutationState = { root: createPresetRootView(fields, values), presets }
         // Operations edit `state.presets` in place, so the stored list is diffed from a copy.
         const storedPresets = presets.map(clonePresetBody)
         this.operationTrace?.phase('preparation', revision)
         await mutate(state)
 
         const liveBeforeCommit = this.capture()
-        const persistedMutation = { ...state.root,
-            botPresetsId: typeof state.presets[state.root.botPresetsId]?.['id'] === 'string' ? state.presets[state.root.botPresetsId]['id'] as string : state.root.botPresetsId,
-            selectedPersona: typeof state.root.personas?.[state.root.selectedPersona]?.id === 'string' ? state.root.personas![state.root.selectedPersona].id : state.root.selectedPersona }
-        const mutatedRoot = rebaseRootMutation({ ...presetRootBaseline, botPresetsId: rootValue.value.botPresetsId, selectedPersona: rootValue.value.selectedPersona }, persistedMutation, rootValue.value)
+        // The declared fields as the mutation left them, the selection by ID; an undefined field is removed.
+        const mutatedRoot: Record<string, unknown> = {}
+        for (const key of fields) {
+            const value = key === 'botPresetsId' && typeof state.presets[values.botPresetsId as number]?.['id'] === 'string'
+                ? state.presets[values.botPresetsId as number]['id'] : Object.hasOwn(values, key) ? values[key] : undefined
+            if (value !== undefined) defineOwnEnumerableProperty(mutatedRoot, key, value)
+        }
+        // A declared field edited live while the presets were read keeps that edit; other live edits stay pending.
+        const declared = (entries: RootEntries) => {
+            const result: Record<string, unknown> = {}
+            for (const key of fields) if (entries.has(key)) defineOwnEnumerableProperty(result, key, entries.get(key))
+            return result
+        }
         const committedRoot = rebaseConcurrentLiveDelta(
-            operationStart.root,
-            liveBeforeCommit.root,
+            declared(operationStart.rootEntries),
+            declared(liveBeforeCommit.rootEntries),
             mutatedRoot,
         )
         const committedPresets = state.presets.map(clonePresetBody)
@@ -1893,7 +1945,7 @@ export class SaveCoordinator {
             ? this.diffPresets(storedPresets, committedPresets) : null
         const unread = presetUnits ? undefined : committedPresets.find(isPresetSummaryStandIn)
         if (unread) throw new PresetBodyNotLoadedError(unread['id'] as string)
-        const presetRootMutations = diffRootMutations(rootValue.value, committedRoot)
+        const presetRootMutations = diffRootMutations(stored as RootDatabase, committedRoot as RootDatabase)
         if (!presetRootMutations.length && presetUnits?.length === 0) return
         const committed = await this.commitRoutine({
             expectedRevision: revision,
@@ -1929,11 +1981,11 @@ export class SaveCoordinator {
         this.advanceRootBaseline(presetRootMutations)
         this.presetsBaseline = null
         this.operationTrace?.phase('projection', committed.revision)
-        const publication = rootAfterCommit(liveBeforeCommit.rootEntries, liveAfterCommit.rootEntries, presetRootMutations)
+        const applied = liveHeldRootMutations(liveBeforeCommit.rootEntries, liveAfterCommit.rootEntries, presetRootMutations)
         if (this.dependencies.publishPresetWorkingSet) {
             this.dependencies.publishPresetWorkingSet({
                 revision: committed.revision,
-                root: publication.root,
+                rootMutations: canonicalClone(applied),
                 presets: committedPresets,
             })
         }
@@ -1941,7 +1993,7 @@ export class SaveCoordinator {
         this.presetsBaseline = published.presets
         // Mirrors the published presets derive are stored values, not edits to save again.
         if (this.dependencies.publishPresetWorkingSet) {
-            const expected = withRootMutations(liveAfterCommit.rootEntries, publication.applied)
+            const expected = withRootMutations(liveAfterCommit.rootEntries, applied)
             const derived = [...new Set([...expected.keys(), ...published.rootEntries.keys()])]
                 .filter((key) => !sameEntryValue(expected.get(key), published.rootEntries.get(key)))
             if (derived.length) this.rootBaseline = acknowledgeRootEntries(this.rootBaseline!, published.rootEntries, derived)
@@ -1977,10 +2029,10 @@ export class SaveCoordinator {
             const snapshot = await withPersistentRevisionLease(lease, async (reader) => {
                 signal?.throwIfAborted()
                 this.assertReadRevision(revision, reader.revision)
-                const rootValue = await reader.readRoot()
+                const selection = await reader.readRootSelection({ orders: ['modules'] })
                 signal?.throwIfAborted()
-                this.assertReadRevision(revision, rootValue.revision)
-                const root = canonicalClone(rootValue.value)
+                this.assertReadRevision(revision, selection.revision)
+                const order = selection.orders.modules ?? []
                 const aliases: Extract<AssetAlias, { kind: 'asset' }>[] = []
                 const uniqueAliases = new Map<string, Extract<AssetAlias, { kind: 'asset' }>>()
                 for (const alias of input.assetAliases) {
@@ -2019,13 +2071,11 @@ export class SaveCoordinator {
                         }
                     }
                 }
-                if (!input.module.id || root.modules?.some((value) => value.id === input.module.id)) throw new PersistentRootModuleAppendRejectedError('Imported module requires a new stable ID')
-                return { root, aliases }
+                if (!input.module.id || order.includes(input.module.id)) throw new PersistentRootModuleAppendRejectedError('Imported module requires a new stable ID')
+                return { order, aliases }
             })
             signal?.throwIfAborted()
             this.operationTrace?.phase('preparation', revision)
-            const modules = Array.isArray(snapshot.root.modules) ? snapshot.root.modules : []
-            snapshot.root.modules = [...modules, input.module]
             const ownerHead: AssetOwnerHead = {
                 owner: { kind: 'root-module-assets', moduleId: input.module.id },
                 ...input.ownerHead,
@@ -2039,7 +2089,7 @@ export class SaveCoordinator {
                     unitMutations: [
                         {key: JSON.stringify(['exists', 'modules', input.module.id]), type: 'set', value: true},
                         {key: JSON.stringify(['record', 'modules', input.module.id]), type: 'set', value: input.module},
-                        {key: JSON.stringify(['order', 'modules']), type: 'set', value: snapshot.root.modules!.map((value) => value.id)},
+                        {key: JSON.stringify(['order', 'modules']), type: 'set', value: [...snapshot.order, input.module.id]},
                     ],
                     assetAliases: snapshot.aliases,
                     assetOwnerHeads: [ownerHead],
@@ -2053,17 +2103,9 @@ export class SaveCoordinator {
             this.currentRevision = committed.revision
             this.dirtyGeneration++
             this.operationTrace?.phase('projection', committed.revision)
-            if (this.dependencies.onRoutineUnitsCommitted) {
-                try { await this.dependencies.onRoutineUnitsCommitted(committed.revision, [JSON.stringify(['record', 'modules', input.module.id]), JSON.stringify(['order', 'modules'])]) }
-                catch (error) { this.markCommittedWorkingSetRefreshRequired(committed.revision, error); throw error }
-            } else {
-                // The append stores one record and the order, so live keeps its other module edits and its order.
-                const acknowledged = (this.rootBaseline ? this.rootBaseline.get('modules') ?? [] : modules) as RisuModule[]
-                this.advanceRootBaseline([{ type: 'set', key: 'modules', value: [...acknowledged, input.module] }])
-                const published = this.capture().root
-                if (!published.modules?.some((value) => value.id === input.module.id)) published.modules = [...published.modules ?? [], canonicalClone(input.module)]
-                this.dependencies.publishRootWorkingSet?.(published)
-            }
+            // The projection reads the stored record and order, so live keeps its other module edits and its order.
+            try { await this.dependencies.onRoutineUnitsCommitted?.(committed.revision, [JSON.stringify(['record', 'modules', input.module.id]), JSON.stringify(['order', 'modules'])]) }
+            catch (error) { this.markCommittedWorkingSetRefreshRequired(committed.revision, error); throw error }
             if (this.windowedCharacterBaseline?.authority.overlay) await this.prepareWindowedRevision(committed.revision)
             this.dependencies.onLocalRevision?.(committed.revision, this.untouchedWindowedTotal())
             this.pendingByteCount = 0
@@ -2204,7 +2246,7 @@ export class SaveCoordinator {
                     const baseline = this.windowedCharacterBaseline
                     const conversation = baseline.shell.chats.find((chat) => chat.id === conversationId)
                     if (conversation) applyConversationBindingPatch(conversation, patch)
-                    baseline.shellCanonical = canonicalJson(baseline.shell)
+                    baseline.shellCanonical = shellCanonical(baseline.shell)
                 } else if (this.characterBaselineId === characterId && this.characterBaseline) {
                     const baseline = JSON.parse(this.characterBaseline) as CompleteCharacter
                     const conversation = baseline.chats.find((chat) => chat.id === conversationId)
@@ -2315,7 +2357,7 @@ export class SaveCoordinator {
             if (this.windowedCharacterBaseline?.authority.characterId === characterId) {
                 const baseline = this.windowedCharacterBaseline
                 applyCharacterDetailPatch(baseline.shell, clonePatch())
-                baseline.shellCanonical = canonicalJson(baseline.shell)
+                baseline.shellCanonical = shellCanonical(baseline.shell)
             } else if (this.characterBaselineId === characterId && this.characterBaseline) {
                 const baseline = JSON.parse(this.characterBaseline) as CompleteCharacter
                 applyCharacterDetailPatch(baseline, clonePatch())
@@ -2342,10 +2384,11 @@ export class SaveCoordinator {
         })
     }
 
-    mutatePersistentCharacterDetail(
+    mutatePersistentCharacterDetail<Order extends boolean = false>(
         characterId: string,
         reason: string,
-        mutate: PersistentCharacterDetailMutation,
+        mutate: PersistentCharacterDetailMutation<Order>,
+        options: PersistentCharacterDetailOptions<Order> = {},
     ): Promise<boolean> {
         this.assertInitialized()
         this.assertPersistentMutationAllowed()
@@ -2353,40 +2396,40 @@ export class SaveCoordinator {
         return this.enqueue(async () => {
             await this.flushIterations(reason, true)
             this.beginOperation(characterDetailOperations[reason])
-            const operationStart = this.capture()
             const residentBefore = this.captureResidentCharacter(characterId)
             const revision = this.revision
-            const [rootValue, characterValue] = await Promise.all([
-                this.dependencies.store.readRoot(),
+            const [orderValue, characterValue] = await Promise.all([
+                options.characterOrder ? this.dependencies.store.readRootSelection({ fields: ['characterOrder'] }) : null,
                 this.dependencies.store.readCharacter(characterId),
             ])
-            this.assertReadRevision(revision, rootValue.revision)
+            if (orderValue) this.assertReadRevision(revision, orderValue.revision)
             if (!characterValue) return false
             this.assertReadRevision(revision, characterValue.revision)
             if (characterValue.value.chaId !== characterId) {
                 throw new Error(`Character ${characterId} returned mismatched detail`)
             }
 
-            const state: PersistentCharacterMutationState = {
-                root: canonicalClone(rootValue.value),
+            const storedOrder = orderValue?.fields.characterOrder
+            const view: Partial<CharacterOrderView> = {}
+            if (storedOrder !== undefined) view.characterOrder = canonicalClone(storedOrder)
+            const state = {
                 character: canonicalClone(characterValue.value),
-            }
+                ...(orderValue ? { root: view } : {}),
+            } as PersistentCharacterMutationState<Order>
             this.operationTrace?.phase('preparation', revision)
             const outcome = await mutate(state)
             const deleting = typeof outcome === 'object' && outcome?.delete === true
             const liveBeforeCommit = this.capture()
-            const committedRoot = rebaseRootMutation(
-                rootValue.value,
-                state.root,
-                rebaseRootMutation(operationStart.root, liveBeforeCommit.root, rootValue.value),
-            )
-            const rootChanged = canonicalJson(committedRoot) !== canonicalJson(rootValue.value)
             const committedDetail = deleting ? null : canonicalClone(state.character)
             const commit: WorkingSetCommit = { expectedRevision: revision }
-            if (rootChanged) commit.root = committedRoot
+            // Only an order the mutation changed is written; other root edits stay pending for the next flush.
+            if (orderValue && !canonicalValuesEqual(storedOrder, view.characterOrder)) {
+                commit.rootMutations = [view.characterOrder === undefined
+                    ? { type: 'delete', key: 'characterOrder' }
+                    : { type: 'set', key: 'characterOrder', value: canonicalClone(view.characterOrder) }]
+            }
             if (deleting) commit.deleteCharacterIds = [characterId]
             else commit.unitMutations = diffMaterializedCharacter({ ...characterValue.value, chats:[] } as CompleteCharacter, { ...committedDetail!, chats:[] } as CompleteCharacter).unitMutations
-            if (commit.root) { commit.rootMutations = diffRootMutations(rootValue.value, commit.root); delete commit.root }
             if (!commit.deleteCharacterIds?.length && !commit.unitMutations?.length && !commit.rootMutations?.length) return true
             const committed = await this.commitRoutine(commit)
             this.operationTrace?.phase('projection', committed.revision)
@@ -2405,7 +2448,7 @@ export class SaveCoordinator {
                 this.finishCharacterMutation(
                     {
                         revision: committed.revision,
-                        root: committedRoot,
+                        rootMutations: commit.rootMutations ?? [],
                         characterId,
                         kind: deleting ? 'delete' : 'detail',
                         character: committedDetail,
@@ -2426,7 +2469,7 @@ export class SaveCoordinator {
             this.finishCharacterMutation(
                 {
                     revision: committed.revision,
-                    root: rootAfterCommit(liveBeforeCommit.rootEntries, this.capture().rootEntries, commit.rootMutations ?? []).root,
+                    rootMutations: liveHeldRootMutations(liveBeforeCommit.rootEntries, this.capture().rootEntries, commit.rootMutations ?? []),
                     characterId,
                     kind: deleting ? 'delete' : 'detail',
                     character: committedDetail,
@@ -2486,6 +2529,7 @@ export class SaveCoordinator {
         // The native store compares this against its own wall clock, so no injected time.
         const startedAtMs = Date.now()
         const ownedAssetKeys = new Map<string, string[]>()
+        const strongBanTexts: string[] = []
         let conversationAssetKeys: string[] = []
         return this.enqueue(async () => {
             await this.flushIterations(reason, true)
@@ -2494,11 +2538,10 @@ export class SaveCoordinator {
             const revision = this.revision
             const mutationGeneration = this.dirtyGeneration
             const lease = await this.dependencies.store.acquireRevision(revision)
-            let rootValue: { revision: DataRevision; value: RootDatabase } | undefined
+            let stored: Pick<RootDatabase, 'characterOrder' | 'loadouts'> | undefined
             const found = await withPersistentRevisionLease(lease, async (reader) => {
                 this.assertReadRevision(revision, reader.revision)
-                rootValue = await reader.readRoot()
-                this.assertReadRevision(revision, rootValue.revision)
+                stored = (await readRootSelection(reader, { fields: ['characterOrder', 'loadouts'] })).fields as typeof stored
                 for (const id of deletedIds) {
                     const summary = isTauri ? await reader.readCharacterSummary(id) : null
                     // The native store keeps an archived character's details in its archive and refuses to read them, so
@@ -2516,64 +2559,68 @@ export class SaveCoordinator {
                     this.assertReadRevision(revision, targetValue.revision)
                     if (targetValue.value.chaId !== id) throw new Error(`Character ${id} returned mismatched detail`)
                     ownedAssetKeys.set(id, collectOwnedAssetKeys(targetValue.value))
+                    const bias = targetValue.value.bias
+                    if (Array.isArray(bias)) {
+                        for (const row of bias) {
+                            if (Array.isArray(row) && row[1] === -101 && typeof row[0] === 'string') strongBanTexts.push(row[0])
+                        }
+                    }
                 }
                 if (deletedIds.size === 0) return false
 
                 return true
             })
             if (!found) return 0
-            if (!rootValue) return 0
+            if (!stored) return 0
             // A detail read leaves out conversations, and the delete removes them.
             conversationAssetKeys = await this.dependencies.deletedCharacterAssets?.collectConversationKeys([...deletedIds]) ?? []
             for (const id of deletedIds) this.assertResidentCharacterUnchanged(id, residentsBefore.get(id) ?? null)
             this.operationTrace?.phase('preparation', revision)
-            const mutatedRoot = canonicalClone(rootValue.value)
-            for (const id of deletedIds) removeCharacterIdFromOrder(mutatedRoot, id)
-            for (const loadout of mutatedRoot.loadouts ?? []) {
-                if (Array.isArray(loadout.characterIds)) loadout.characterIds = loadout.characterIds.filter((id) => !deletedIds.has(id))
+            const withoutDeleted = (fields: Partial<Pick<RootDatabase, 'characterOrder' | 'loadouts'>>) => {
+                if (fields.characterOrder) for (const id of deletedIds) removeCharacterIdFromOrder(fields, id)
+                for (const loadout of fields.loadouts ?? []) {
+                    if (Array.isArray(loadout.characterIds)) loadout.characterIds = loadout.characterIds.filter((id) => !deletedIds.has(id))
+                }
+                return fields
             }
+            const mutated = withoutDeleted(canonicalClone(stored))
+            // Removal writes an empty order where none was stored.
+            mutated.characterOrder ||= []
             const liveBeforeCommit = this.capture()
-            const committedRoot = rebaseRootMutation(
-                rootValue.value,
-                mutatedRoot,
-                liveBeforeCommit.root,
-            )
-            const previousLoadouts = new Map((rootValue.value.loadouts ?? []).map(value => [value.id, value]))
-            const orderChanged = (committedRoot.characterOrder === undefined ? null : canonicalJson(committedRoot.characterOrder)) !==
-                (rootValue.value.characterOrder === undefined ? null : canonicalJson(rootValue.value.characterOrder))
+            const orderChanged = !canonicalValuesEqual(stored.characterOrder, mutated.characterOrder)
+            const previousLoadouts = new Map((stored.loadouts ?? []).map(value => [value.id, value]))
+            const changedLoadouts = (mutated.loadouts ?? []).filter((loadout) => {
+                const previous = previousLoadouts.get(loadout.id)
+                return previous !== undefined && !canonicalValuesEqual(loadout, previous)
+            })
             const commit: WorkingSetCommit = {
                 expectedRevision: revision,
                 unitMutations: [
                     ...[...deletedIds].map((id): PersistentUnitMutation => ({type:'delete',key:JSON.stringify(['exists','character',id])})),
-                    ...(orderChanged ? [{type:'set' as const,key:JSON.stringify(['order','characters']),value:committedRoot.characterOrder}] : []),
-                    ...(committedRoot.loadouts ?? []).filter(loadout => {
-                        const previous = previousLoadouts.get(loadout.id)
-                        return previous !== undefined && canonicalJson(loadout) !== canonicalJson(previous)
-                    }).map((loadout): PersistentUnitMutation => ({type:'set',key:JSON.stringify(['record','loadouts',loadout.id]),value:loadout})),
+                    ...(orderChanged ? [{type:'set' as const,key:JSON.stringify(['order','characters']),value:mutated.characterOrder}] : []),
+                    ...changedLoadouts.map((loadout): PersistentUnitMutation => ({type:'set',key:JSON.stringify(['record','loadouts',loadout.id]),value:loadout})),
                 ],
             }
-            const committedLoadouts = new Map((commit.unitMutations ?? [])
-                .filter((mutation): mutation is Extract<PersistentUnitMutation, {type:'set'}> => { const key = JSON.parse(mutation.key); return mutation.type === 'set' && key[0] === 'record' && key[1] === 'loadouts' })
-                .map((mutation) => [JSON.parse(mutation.key)[2], mutation.value]))
-            const order: RootMutation[] = !orderChanged ? [] : [committedRoot.characterOrder === undefined
-                ? { type: 'delete', key: 'characterOrder' } : { type: 'set', key: 'characterOrder', value: committedRoot.characterOrder }]
+            const committedLoadouts = new Map(changedLoadouts.map((loadout) => [loadout.id, loadout]))
+            const order: RootMutation[] = !orderChanged ? [] : [{ type: 'set', key: 'characterOrder', value: mutated.characterOrder }]
             const committed = await this.commitAtRevision(commit)
             this.operationTrace?.phase('projection', committed.revision)
             const acknowledged = [...order]
-            if (committedLoadouts.size) acknowledged.push({ type: 'set', key: 'loadouts', value: ((this.rootBaseline ?? captureRootEntries(this.dependencies.captureRoot()))
+            if (committedLoadouts.size) acknowledged.push({ type: 'set', key: 'loadouts', value: (this.rootBaseline!
                 .get('loadouts') as { id: string }[] ?? []).map((value) => committedLoadouts.get(value.id) ?? value) })
             const changedDuringCommit = this.dirtyGeneration !== mutationGeneration
-            const published = rootAfterCommit(liveBeforeCommit.rootEntries, this.capture().rootEntries, order).root
             // An order or loadout edited during the write keeps its edit without the deleted characters.
-            if (published.characterOrder) for (const id of deletedIds) removeCharacterIdFromOrder(published, id)
-            for (const loadout of published.loadouts ?? []) {
-                if (Array.isArray(loadout.characterIds)) loadout.characterIds = loadout.characterIds.filter((id) => !deletedIds.has(id))
-            }
+            const live = this.capture().rootEntries
+            const published: RootMutation[] = []
+            const liveOrder = liveHeldRootMutations(liveBeforeCommit.rootEntries, live, order).length ? mutated.characterOrder : live.get('characterOrder')
+            if (liveOrder !== undefined) published.push({ type: 'set', key: 'characterOrder', value: withoutDeleted({ characterOrder: canonicalClone(liveOrder as RootDatabase['characterOrder']) }).characterOrder })
+            const liveLoadouts = live.get('loadouts')
+            if (liveLoadouts !== undefined) published.push({ type: 'set', key: 'loadouts', value: withoutDeleted({ loadouts: canonicalClone(liveLoadouts as RootDatabase['loadouts']) }).loadouts })
             const [characterId, ...additionalDeletedCharacterIds] = deletedIds
             this.finishCharacterMutation(
                 {
                     revision: committed.revision,
-                    root: published,
+                    rootMutations: published,
                     characterId,
                     kind: 'delete',
                     character: null,
@@ -2590,6 +2637,7 @@ export class SaveCoordinator {
             if (count > 0) {
                 const keys = new Set([...deletedIds].flatMap((id) => ownedAssetKeys.get(id) ?? []).concat(conversationAssetKeys))
                 this.dependencies.deletedCharacterAssets?.cleanup([...keys], startedAtMs)
+                if (strongBanTexts.length) this.dependencies.forgetStrongBans?.(strongBanTexts)
             }
             return count
         })
@@ -2611,11 +2659,7 @@ export class SaveCoordinator {
                 throw new RevisionConflictError(expectedRevision, this.revision)
             const residentBefore = this.captureResidentCharacter(characterId)
             const revision = this.revision
-            const [rootValue, characterValue] = await Promise.all([
-                this.dependencies.store.readRoot(),
-                this.dependencies.store.readCharacter(characterId),
-            ])
-            this.assertReadRevision(revision, rootValue.revision)
+            const characterValue = await this.dependencies.store.readCharacter(characterId)
             if (!characterValue) return false
             this.assertReadRevision(revision, characterValue.revision)
             if (characterValue.value.chaId !== characterId) {
@@ -2647,7 +2691,7 @@ export class SaveCoordinator {
                 this.finishCharacterMutation(
                     {
                         revision: committed.revision,
-                        root: rootValue.value,
+                        rootMutations: [],
                         characterId,
                         kind: 'replace',
                         character: replacement,
@@ -2665,7 +2709,7 @@ export class SaveCoordinator {
             this.finishCharacterMutation(
                 {
                     revision: committed.revision,
-                    root: this.capture().root,
+                    rootMutations: [],
                     characterId,
                     kind: 'replace',
                     character: replacement,
@@ -2803,14 +2847,9 @@ export class SaveCoordinator {
         return this.enqueue(async () => {
             await this.flushIterations(reason, true)
             this.beginOperation(reason === 'native-content-import' ? 'character-import' : undefined)
-            const operationStart = this.capture()
             const residentBefore = this.captureResidentCharacter(characterId)
             const revision = this.revision
-            const [rootValue, characterValue] = await Promise.all([
-                this.dependencies.store.readRoot(),
-                this.dependencies.store.readCharacter(characterId),
-            ])
-            this.assertReadRevision(revision, rootValue.revision)
+            const characterValue = await this.dependencies.store.readCharacter(characterId)
             if (characterValue) {
                 this.assertReadRevision(revision, characterValue.revision)
                 if (characterValue.value.chaId !== characterId) {
@@ -2850,9 +2889,11 @@ export class SaveCoordinator {
                 }
                 commit.assetOwnerHeads = assetOwnerHeads
             }
+            // Only a new listed character reads the order, which the same commit extends.
+            const listed = !current && includeInCharacterOrder !== false
+            const orderValue = listed ? await this.dependencies.store.readRootSelection({ fields: ['characterOrder'] }) : null
+            if (orderValue) this.assertReadRevision(revision, orderValue.revision)
             const liveBeforeCommit = this.capture()
-            let committedRoot = canonicalClone(rootValue.value)
-            const mutatedRoot = canonicalClone(rootValue.value)
             if (current) {
                 const changes = diffMaterializedCharacter(JSON.parse(beforeCanonical!) as CompleteCharacter, replacement)
                 commit.unitMutations = changes.unitMutations
@@ -2866,18 +2907,15 @@ export class SaveCoordinator {
                     }
                 }
             } else {
-                if (includeInCharacterOrder !== false) {
-                    appendCharacterIdToOrder(mutatedRoot, characterId)
-                    committedRoot = rebaseRootMutation(
-                        rootValue.value,
-                        mutatedRoot,
-                        rebaseRootMutation(operationStart.root, liveBeforeCommit.root, rootValue.value),
-                    )
-                    commit.root = committedRoot
+                if (orderValue) {
+                    const order: Partial<CharacterOrderView> = { ...orderValue.fields }
+                    appendCharacterIdToOrder(order, characterId)
+                    if (order.characterOrder !== orderValue.fields.characterOrder) {
+                        commit.rootMutations = [{ type: 'set', key: 'characterOrder', value: order.characterOrder }]
+                    }
                 }
                 commit.addCharacter = replacement
             }
-            if (commit.root) { commit.rootMutations = diffRootMutations(rootValue.value, commit.root); delete commit.root }
             const committed = await this.commitRoutine(commit)
             this.operationTrace?.phase('projection', committed.revision)
             if (current && (this.dependencies.onRoutineUnitsCommitted || !this.residentCharactersMatch(residentBefore, this.captureResidentCharacter(characterId)))) {
@@ -2889,7 +2927,7 @@ export class SaveCoordinator {
                 this.finishCharacterMutation(
                     {
                         revision: committed.revision,
-                        root: committedRoot,
+                        rootMutations: commit.rootMutations ?? [],
                         characterId,
                         kind: current ? 'replace' : 'add',
                         character: replacement,
@@ -2904,13 +2942,21 @@ export class SaveCoordinator {
                 await this.finishExplicitCommit(committed.revision)
                 return true
             }
-            const published = rootAfterCommit(liveBeforeCommit.rootEntries, this.capture().rootEntries, commit.rootMutations ?? []).root
-            // An order edited during the write keeps its edit and lists the added character.
-            if (!current && includeInCharacterOrder !== false) appendCharacterIdToOrder(published, characterId)
+            const published: RootMutation[] = []
+            if (listed) {
+                // An order edited during the write keeps its edit and lists the added character.
+                const live = this.capture().rootEntries
+                const applied = liveHeldRootMutations(liveBeforeCommit.rootEntries, live, commit.rootMutations ?? [])
+                const order: Partial<CharacterOrderView> = {}
+                const source = applied[0]?.type === 'set' ? applied[0].value : live.get('characterOrder')
+                if (source !== undefined) order.characterOrder = canonicalClone(source as RootDatabase['characterOrder'])
+                appendCharacterIdToOrder(order, characterId)
+                published.push({ type: 'set', key: 'characterOrder', value: order.characterOrder })
+            }
             this.finishCharacterMutation(
                 {
                     revision: committed.revision,
-                    root: published,
+                    rootMutations: published,
                     characterId,
                     kind: current ? 'replace' : 'add',
                     character: replacement,
@@ -3443,18 +3489,15 @@ export class SaveCoordinator {
             }
             // The root fields this commit stores, which alone advance when it succeeds.
             let rootKeys: readonly string[] = []
-            if (this.rootBaseline === null) commit.root = captured.root
-            else {
-                this.rootBaseline = shareRootEntries(this.rootBaseline, captured.rootEntries)
-                const changes = rootEntryChanges(this.rootBaseline, captured.rootEntries)
-                if (changes) {
-                    commit.rootMutations = changes.rootMutations
-                    if (changes.unitMutations.length) commit.unitMutations = [...(commit.unitMutations ?? []), ...changes.unitMutations]
-                    // Empty split collections have no durable units, but their captured projection must converge.
-                    if (!changes.rootMutations.length && !changes.unitMutations.length) {
-                        this.rootBaseline = acknowledgeRootEntries(this.rootBaseline, captured.rootEntries, changes.keys)
-                    } else rootKeys = changes.keys
-                }
+            this.rootBaseline = shareRootEntries(this.rootBaseline!, captured.rootEntries)
+            const changes = rootEntryChanges(this.rootBaseline, captured.rootEntries)
+            if (changes) {
+                commit.rootMutations = changes.rootMutations
+                if (changes.unitMutations.length) commit.unitMutations = [...(commit.unitMutations ?? []), ...changes.unitMutations]
+                // Empty split collections have no durable units, but their captured projection must converge.
+                if (!changes.rootMutations.length && !changes.unitMutations.length) {
+                    this.rootBaseline = acknowledgeRootEntries(this.rootBaseline, captured.rootEntries, changes.keys)
+                } else rootKeys = changes.keys
             }
             if (!this.pluginStorageMatchesBaseline(captured)) {
                 commit.pluginStorage = (this.pluginStorageBaseline ?? new PluginStorageBaseline())
@@ -3469,6 +3512,11 @@ export class SaveCoordinator {
             }
             if (this.dependencies.captureCharacters && !windowedCapture) {
                 if (recordedConversations) {
+                    if (commit.unitMutations?.length) {
+                        const covered = new Set(conversationPatchKeys(recordedConversations))
+                        commit.unitMutations = commit.unitMutations.filter(({ key }) => !covered.has(key))
+                        if (!commit.unitMutations.length) delete commit.unitMutations
+                    }
                     const recordedTargets = new Set(recordedConversations.flatMap((mutation) => mutation.type === 'reorder'
                         ? [] : [JSON.stringify([mutation.characterId, mutation.conversationId])]))
                     commit.conversations = [...(commit.conversations ?? []).filter((mutation) => mutation.type === 'reorder'
@@ -3521,7 +3569,6 @@ export class SaveCoordinator {
 
             if (
                 commit.unitMutations?.length ||
-                commit.root ||
                 commit.rootMutations?.length ||
                 commit.pluginStorage ||
                 commit.replacePresets ||
@@ -3583,8 +3630,7 @@ export class SaveCoordinator {
                     if (this.dependencies.captureCharacters && !windowedCapture) this.setCharacterBaseline(captured)
                     this.currentRevision = committed.revision
                     this.dependencies.onLiveUnitsCommitted?.(committedUnitKeys(commit))
-                    if (commit.root) this.rootBaseline = captured.rootEntries
-                    else if (rootKeys.length) this.rootBaseline = acknowledgeRootEntries(this.rootBaseline!, captured.rootEntries, rootKeys)
+                    if (rootKeys.length) this.rootBaseline = acknowledgeRootEntries(this.rootBaseline!, captured.rootEntries, rootKeys)
                     if (commit.pluginStorage) {
                         this.pluginStorageBaseline = pluginStorageBaselineOf(captured)
                     }
@@ -4128,7 +4174,7 @@ export class SaveCoordinator {
             )
             const { message: _message, ...shell } = summary
             baseline.shell.chats[matches[0].index] = shell
-            baseline.shellCanonical = canonicalJson(baseline.shell)
+            baseline.shellCanonical = shellCanonical(baseline.shell)
             return
         }
         if (this.characterBaselineId !== result.characterId || this.characterBaseline === null)
@@ -4206,14 +4252,24 @@ export class SaveCoordinator {
     }
 
     /** Installs a newly observed store head using the same snapshot as the caller's unit projection. */
-    async prepareWindowedRevision(revision: DataRevision, reader?: PersistentRevisionReader): Promise<void> {
+    async prepareWindowedRevision(revision: DataRevision, reader?: PersistentRevisionReader, queued?: ConversationEdits): Promise<void> {
         const baseline = this.windowedCharacterBaseline
         const authority = baseline?.authority
         const overlay = authority?.overlay
         if (!baseline || !authority || !overlay || revision < overlay.revision) return
-        if (overlay.revision < revision || this.pendingWindowedMetadataRevision === revision) {
+        if (overlay.revision < revision || this.pendingWindowedMetadata?.revision === revision) {
             const install = async (pinned: PersistentRevisionReader) => {
                 this.assertReadRevision(revision, pinned.revision)
+                const pending = this.pendingWindowedMetadata
+                if (pending?.revision === revision && pending.patches && overlay.revision === revision) {
+                    const selected = baseline.shell.chats.find(chat => chat.id === authority.conversationId)
+                    if (selected && baseline === this.windowedCharacterBaseline) {
+                        const stored = pending.patches.reduce(withConversationPatch, selected)
+                        this.installWindowedMetadata(baseline, stored, 'patch')
+                        this.pendingWindowedMetadata = undefined
+                        return
+                    }
+                }
                 const metadata = await pinned.readConversationMetadata(authority.characterId, authority.conversationId)
                 if (!metadata) {
                     const owner = await pinned.readCharacter(authority.characterId)
@@ -4228,8 +4284,8 @@ export class SaveCoordinator {
                 if (this.windowedCharacterBaseline !== baseline ||
                     !await overlay.rebase(pinned, metadata.value.totalMessages) ||
                     this.windowedCharacterBaseline !== baseline) return
-                this.installWindowedMetadata(baseline, metadata.value.conversation)
-                this.pendingWindowedMetadataRevision = undefined
+                this.installWindowedMetadata(baseline, metadata.value.conversation, 'remote', queued)
+                this.pendingWindowedMetadata = undefined
             }
             if (reader) await install(reader)
             else await withPersistentRevisionLease(await this.dependencies.store.acquireRevision(revision), install)
@@ -4258,22 +4314,41 @@ export class SaveCoordinator {
         }
     }
 
-    private installWindowedMetadata(baseline: WindowedSelectedCharacterCapture, stored: WindowedMetadata): void {
+    private installWindowedMetadata(baseline: WindowedSelectedCharacterCapture, stored: WindowedMetadata, origin: 'remote' | 'local' | 'patch' = 'remote', queued?: ConversationEdits): void {
+        const localCommit = origin === 'local'
         const old = baseline.shell.chats.find((chat) => chat.id === stored.id)
         if (!old) return
         const resident = this.dependencies.captureSelectedCharacter()?.chats.find((chat) => chat.id === stored.id)
         if (resident) {
             const local = cloneOwnPropertiesExcept(resident as unknown as Record<string, unknown>, 'message') as WindowedMetadata
-            const merged = mergeWindowedMetadata(old, local, stored)
+            // Reapply the in-flight keys first, then merge newer edits against that
+            // prefix. A newer delete or restoration can equal the old baseline.
+            const prefix = queued && { set: [], delete: [], scriptstate: queued }
+            const merged = prefix
+                ? mergeWindowedMetadata(withConversationPatch(old, prefix), local, withConversationPatch(stored, prefix))
+                : mergeWindowedMetadata(old, local, stored)
+            if (origin === 'patch' && variableMap(stored.scriptstate) && variableMap(merged.scriptstate)) {
+                const map = (resident.scriptstate ??= {})
+                writeVariables(map, variableEdits(variableMap(local.scriptstate) ? local.scriptstate : {}, merged.scriptstate))
+                if (merged.scriptstate === stored.scriptstate) stored = { ...stored, scriptstate: captureVariables(resident) as Chat['scriptstate'] }
+            } else if (!localCommit && variableMap(stored.scriptstate)) {
+                resident.scriptstate = stored.scriptstate
+                const snapshot = captureVariables(resident) as Chat['scriptstate']
+                if (variableMap(merged.scriptstate) && merged.scriptstate !== stored.scriptstate) {
+                    writeVariables(resident.scriptstate!, variableEdits(stored.scriptstate, merged.scriptstate))
+                }
+                stored = { ...stored, scriptstate: snapshot }
+            }
             for (const key of Object.keys(resident)) {
-                if (key !== 'message' && !Object.hasOwn(merged, key)) delete resident[key]
+                if (key !== 'message' && (!localCommit || key !== 'scriptstate') && !Object.hasOwn(merged, key)) delete resident[key]
             }
             for (const key of Object.keys(merged)) {
+                if (key === 'scriptstate' && (localCommit || (variableMap(stored.scriptstate) && variableMap(merged.scriptstate)))) continue
                 if (!canonicalValuesEqual(resident[key], merged[key])) resident[key] = safeStructuredClone(merged[key])
             }
         }
         baseline.shell = withSelectedMetadata(baseline.shell, stored)
-        baseline.shellCanonical = canonicalJson(baseline.shell)
+        baseline.shellCanonical = shellCanonical(baseline.shell)
         const activation = this.pendingWindowedActivationChange?.change.conversation
         if (activation) {
             activation.after = mergeWindowedMetadata(activation.before, activation.after, stored)
@@ -4286,7 +4361,7 @@ export class SaveCoordinator {
             if (previous && next) {
                 list.after = withSelectedMetadata(list.after, mergeWindowedMetadata(previous, next, stored))
                 list.before = withSelectedMetadata(list.before, stored)
-                list.beforeCanonical = canonicalJson(list.before)
+                list.beforeCanonical = shellCanonical(list.before)
             }
         }
     }
@@ -4300,7 +4375,7 @@ export class SaveCoordinator {
             ?? this.pendingWindowedActivationChange?.change.conversation?.after
             ?? baseline.shell.chats.find((chat) => chat.id === authority.conversationId)!
         const localMetadata = captured.shell.chats.find((chat) => chat.id === authority.conversationId)!
-        const metadataChanged = canonicalJson(expectedMetadata) !== canonicalJson(localMetadata)
+        const metadataChanged = conversationPatch(expectedMetadata, localMetadata)
         if (authority.sessionVersion === authority.persistedSessionVersion && !metadataChanged) return false
         const prefix = overlay.freeze()
         let acknowledged = false
@@ -4315,18 +4390,21 @@ export class SaveCoordinator {
                         if (overlay.revision !== revision) throw new Error('Selected conversation revision was not prepared')
                         const stored = baseline.shell.chats.find((chat) => chat.id === authority.conversationId)!
                         const metadata = mergeWindowedMetadata(expectedMetadata, localMetadata, stored)
-                        const units = diffFields(['conversation', authority.characterId, authority.conversationId], stored, metadata)
+                        const patch = conversationPatch(stored, metadata)
                         const plan = await overlay.plan(prefix, reader, overlay.storedCount)
-                        return { plan, metadata, units }
+                        return { plan, metadata, patch }
                     })
                     if (!prepared) return true
-                    const { plan, metadata, units } = prepared
-                    const changed = plan.mutations.length > 0 || units.length > 0
-                    const durable = changed
-                        ? (await this.dependencies.store.commit({ expectedRevision: revision,
-                            ...(plan.mutations.length ? { conversations: [...plan.mutations] } : {}),
-                            ...(units.length ? { unitMutations: units } : {}),
-                        })).revision : revision
+                    const { plan, metadata, patch } = prepared
+                    const conversations: ConversationMutation[] = [...plan.mutations]
+                    if (patch) {
+                        const last = conversations.at(-1)
+                        if (last?.type === 'replace-range') conversations[conversations.length - 1] = { ...last, patch }
+                        else conversations.push({ type: 'replace-range', characterId: authority.characterId,
+                            conversationId: authority.conversationId, start: 0, deleteCount: 0, messages: [], patch })
+                    }
+                    const changed = conversations.length > 0
+                    const durable = changed ? (await this.dependencies.store.commit({ expectedRevision: revision, conversations })).revision : revision
                     this.currentRevision = durable
                     overlay.acknowledge(plan, durable)
                     acknowledged = true
@@ -4344,15 +4422,15 @@ export class SaveCoordinator {
                             sessionToken: authority.sessionToken, sessionVersion: authority.sessionVersion, revision: durable } : null
                     if (overlay.persistedVersion === this.dependencies.captureSelectedConversationAuthority?.()?.sessionVersion) this.windowedDirtySince = undefined
                     if (changed && this.dependencies.officialPublisher) this.deferPublication(durable)
-                    this.installWindowedMetadata(baseline, metadata)
-                    if (units.length) this.dependencies.onLiveUnitsCommitted?.(units.map((unit) => unit.key))
+                    this.installWindowedMetadata(baseline, metadata, 'local')
+                    if (patch) this.dependencies.onLiveUnitsCommitted?.(conversationPatchKeys(conversations))
                     await this.prepareWindowedRevision(durable)
                     if (changed) this.dependencies.onLocalRevision?.(durable, overlay.storedCount)
                     if (changed && publishOfficial && this.dependencies.officialPublisher) await this.applyDeferredPublication()
                     return true
                 } catch (error) {
                     if (acknowledged || !(error instanceof RevisionConflictError) || error.actualRevision <= revision) throw error
-                    await this.observeNewHead(error.actualRevision)
+                    await this.observeNewHead(error.actualRevision, metadataChanged?.scriptstate)
                 }
             }
             return true
@@ -4473,11 +4551,12 @@ export class SaveCoordinator {
         const character = this.completeGenerationBaseline(session)
         const base = character?.chats.find(chat => chat.id === session.conversationId)
         if (!character || !Array.isArray(base?.message)) return
-        const stored: Chat = { ...base, message: base.message.slice() }
+        let stored: Chat = { ...base, message: base.message.slice() }
         for (const range of prepared.conversations) {
             if (range.type !== 'replace-range' || range.characterId !== session.characterId ||
                 range.conversationId !== session.conversationId) return
             replaceArrayRange(stored.message, range.start, range.deleteCount, range.messages)
+            if (range.patch) stored = { ...withConversationPatch(stored, range.patch), message: stored.message } as Chat
         }
         for (const mutation of prepared.unitMutations) {
             const [kind, characterId, conversationId, field] = JSON.parse(mutation.key)
@@ -4488,12 +4567,12 @@ export class SaveCoordinator {
         this.installCompleteGenerationHead(owner, character, base, stored, revision, true)
     }
 
-    private async observeNewHead(revision: DataRevision): Promise<void> {
+    private async observeNewHead(revision: DataRevision, queued?: ConversationEdits): Promise<void> {
         while (true) {
             try {
                 if (revision > this.revision) await this.prepareCompleteGenerationRevision(revision)
                 this.currentRevision = revision
-                await this.prepareWindowedRevision(revision)
+                await this.prepareWindowedRevision(revision, undefined, queued)
                 return
             } catch (error) {
                 if (!(error instanceof RevisionConflictError) || error.actualRevision <= revision) throw error
@@ -4657,18 +4736,15 @@ export class SaveCoordinator {
                     )
                 }
                 projectedShell.chats[projectedShell.chats.indexOf(matches[0])] =
-                    safeStructuredClone(conversationChange.after)
-                if (authority.overlay) {
-                    unitMutations.push(...diffFields(['conversation', authority.characterId, authority.conversationId],
-                        conversationChange.before, conversationChange.after))
-                } else mutations.push({
+                    conversationChange.after
+                mutations.push({
                     type: 'replace-range',
                     characterId: authority.characterId,
                     conversationId: authority.conversationId,
                     start: 0,
                     deleteCount: 0,
                     messages: [],
-                    conversation: safeStructuredClone(conversationChange.after),
+                    patch: conversationPatch(conversationChange.before, conversationChange.after),
                 })
             }
         }
@@ -4683,14 +4759,9 @@ export class SaveCoordinator {
                     'chat-list evidence belongs to another authority',
                 )
             }
-            const projected = await this.projectWindowedChatListChange(
-                chatList,
-                projectedShell,
-                authority.conversationId,
-            )
+            const projected = this.projectWindowedChatListChange(chatList, projectedShell)
             projectedShell = projected.shell
             mutations.push(...projected.mutations)
-            unitMutations.push(...projected.units)
             if (projected.character) activationCharacter = projected.character
         }
         // A received removal or reorder can move the same selected conversation to a new page.
@@ -4723,7 +4794,7 @@ export class SaveCoordinator {
             if (
                 authority.sessionVersion !== authority.persistedSessionVersion ||
                 authority.totalMessages !== baseline.authority.totalMessages ||
-                current.shellCanonical !== canonicalJson(projectedShell)
+                current.shellCanonical !== shellCanonical(projectedShell) || !shellVariablesEqual(projectedShell, current.shell)
             ) {
                 throw new WindowedConversationRequiresCompatibilityError(
                     'selected changes have no exact mutation evidence',
@@ -4784,10 +4855,7 @@ export class SaveCoordinator {
                     'mutation versions are not a contiguous prefix',
                 )
             }
-            const conversationMetadata = cloneOwnPropertiesExcept(
-                event.conversation as Record<string, unknown>,
-                'message',
-            ) as Omit<Chat, 'message'>
+            const patch = conversationPatch(projectedMatches[0], event.conversation)
             for (const range of event.mutations) {
                 if (range.completeOwner) {
                     throw new WindowedConversationRequiresCompatibilityError(
@@ -4809,7 +4877,7 @@ export class SaveCoordinator {
                     start: range.start,
                     deleteCount,
                     messages,
-                    conversation: safeStructuredClone(conversationMetadata),
+                    ...(patch && range === event.mutations.at(-1) && { patch }),
                 })
             }
             const target = projectedMatches[0] as Record<string, unknown>
@@ -4818,14 +4886,14 @@ export class SaveCoordinator {
                 if (!Object.hasOwn(metadata, key)) delete target[key]
             }
             for (const key of Object.keys(metadata)) {
-                if (key !== 'message') target[key] = safeStructuredClone(metadata[key])
+                if (key !== 'message') target[key] = metadata[key]
             }
             expectedVersion = event.sessionVersion
         }
         if (
             expectedVersion !== authority.sessionVersion ||
             messageCount !== authority.totalMessages ||
-            canonicalJson(projectedShell) !== current.shellCanonical
+            shellCanonical(projectedShell) !== current.shellCanonical || !shellVariablesEqual(projectedShell, current.shell)
         ) {
             throw new WindowedConversationRequiresCompatibilityError(
                 'mutation evidence does not explain the selected projection',
@@ -4846,17 +4914,15 @@ export class SaveCoordinator {
      * summary stubs with placeholder bodies, so their metadata changes are applied key
      * by key onto the persisted metadata instead of being written whole.
      */
-    private async projectWindowedChatListChange(
+    private projectWindowedChatListChange(
         change: PendingWindowedChatListChange,
         projectedShell: WindowedCharacterShell,
-        selectedConversationId: string,
-    ): Promise<{
+    ): {
         shell: WindowedCharacterShell
         mutations: ConversationMutation[]
-        units: PersistentUnitMutation[]
         character?: CharacterDetail
-    }> {
-        if (canonicalJson(projectedShell) !== change.beforeCanonical) {
+    } {
+        if (shellCanonical(projectedShell) !== change.beforeCanonical || !shellVariablesEqual(projectedShell, change.before)) {
             throw new WindowedConversationRequiresCompatibilityError(
                 'chat-list evidence does not match the persisted baseline',
             )
@@ -4868,7 +4934,6 @@ export class SaveCoordinator {
         const afterIds = change.after.chats.map((conversation) => conversation.id!)
         const surviving = new Set(afterIds)
         const mutations: ConversationMutation[] = []
-        const units: PersistentUnitMutation[] = []
         const order: string[] = []
         for (const conversation of change.before.chats) {
             if (surviving.has(conversation.id!)) {
@@ -4879,53 +4944,16 @@ export class SaveCoordinator {
         }
         for (const conversation of change.after.chats) {
             const previous = beforeById.get(conversation.id)
-            if (!previous || canonicalJson(previous) === canonicalJson(conversation)) continue
-            if (conversation.id === selectedConversationId && this.windowedCharacterBaseline?.authority.overlay) {
-                units.push(...diffFields(['conversation', characterId, conversation.id!], previous, conversation, new Set(['id'])))
-                continue
-            }
-            let metadata: Omit<Chat, 'message'>
-            if (conversation.id === selectedConversationId) {
-                metadata = safeStructuredClone(conversation)
-            } else {
-                const persisted = await this.dependencies.store.readConversationMetadata(
-                    characterId,
-                    conversation.id!,
-                )
-                if (persisted && this.windowedCharacterBaseline?.authority.overlay) this.assertReadRevision(this.revision, persisted.revision)
-                if (!persisted || persisted.revision !== this.revision) {
-                    throw new WindowedConversationRequiresCompatibilityError(
-                        'persistent conversation metadata changed',
-                    )
-                }
-                const patched = safeStructuredClone(persisted.value.conversation) as Record<
-                    string,
-                    unknown
-                >
-                const before = previous as Record<string, unknown>
-                const after = conversation as Record<string, unknown>
-                for (const key of Object.keys(before)) {
-                    if (!Object.hasOwn(after, key)) delete patched[key]
-                }
-                for (const key of Object.keys(after)) {
-                    const unchanged =
-                        Object.hasOwn(before, key) &&
-                        (before[key] === after[key] ||
-                            (before[key] !== undefined &&
-                                after[key] !== undefined &&
-                                canonicalJson(before[key]) === canonicalJson(after[key])))
-                    if (!unchanged) patched[key] = safeStructuredClone(after[key])
-                }
-                metadata = patched as Omit<Chat, 'message'>
-            }
-            mutations.push({
+            if (!previous) continue
+            const patch = conversationPatch(previous, conversation)
+            if (patch) mutations.push({
                 type: 'replace-range',
                 characterId,
                 conversationId: conversation.id!,
                 start: 0,
                 deleteCount: 0,
                 messages: [],
-                conversation: metadata,
+                patch,
             })
         }
         for (const conversation of change.after.chats) {
@@ -4964,7 +4992,6 @@ export class SaveCoordinator {
         return {
             shell: { ...change.after, chats: change.after.chats.map((conversation) => ({ ...conversation })) },
             mutations,
-            units,
             character:
                 canonicalJson(beforeDetail) === canonicalJson(afterDetail)
                     ? undefined
@@ -4979,6 +5006,7 @@ export class SaveCoordinator {
                 captured.windowedCharacter !== null &&
                 captured.windowedCharacter.shellCanonical ===
                     this.windowedCharacterBaseline.shellCanonical &&
+                shellVariablesEqual(this.windowedCharacterBaseline.shell, captured.windowedCharacter.shell) &&
                 sameWindowedAuthority(
                     captured.windowedCharacter.authority,
                     this.windowedCharacterBaseline.authority,
@@ -5058,10 +5086,6 @@ export class SaveCoordinator {
                 if (previous && !continuesSession && !startsReplacementSession) break
 
                 const eventMutations: (ConversationMutation & { type: 'replace-range' })[] = []
-                const conversationMetadata = safeStructuredClone(event.conversation) as Omit<
-                    Chat,
-                    'message'
-                >
                 let valid = true
                 for (const range of event.mutations) {
                     const deleteCount = range.completeOwner
@@ -5085,7 +5109,6 @@ export class SaveCoordinator {
                         start: range.start,
                         deleteCount,
                         messages,
-                        conversation: safeStructuredClone(conversationMetadata),
                     })
                 }
                 if (!valid) break
@@ -5095,7 +5118,7 @@ export class SaveCoordinator {
                     if (key !== 'message' && !Object.hasOwn(metadata, key)) delete target[key]
                 }
                 for (const [key, value] of Object.entries(metadata)) {
-                    if (key !== 'message') target[key] = safeStructuredClone(value)
+                    if (key !== 'message') target[key] = value
                 }
                 conversationMutations.push(eventMutations)
                 previousEvent = event
@@ -5107,7 +5130,7 @@ export class SaveCoordinator {
             for (let count = conversationMutations.length; count > 0; count--) {
                 const candidate = count === conversationMutations.length
                     ? conversation
-                    : replayConversationPrefix(baselineConversation, conversationMutations.slice(0, count), sharesMessages)
+                    : replayConversationPrefix(baselineConversation, conversationMutations.slice(0, count), sharesMessages, conversationPending[count - 1].event.conversation)
                 if (conversationMatchesAfterIdNormalization(candidate, capturedMatches[0])) {
                     coveredCount = count
                     coveredConversation = candidate
@@ -5116,10 +5139,14 @@ export class SaveCoordinator {
             }
             if (coveredCount === 0 || !coveredConversation) continue
             if (!conversationJsonEquals(coveredConversation, capturedMatches[0])) exactConversationValues = false
+            let before: { scriptstate?: unknown } = baselineConversation
             projected.chats[projectedIndex] = coveredConversation
             for (let index = 0; index < coveredCount; index++) {
                 const pendingMutation = conversationPending[index]
                 coveredSet.add(pendingMutation)
+                const patch = conversationPatch(before, pendingMutation.event.conversation)
+                if (patch) conversationMutations[index].at(-1)!.patch = patch
+                before = pendingMutation.event.conversation
                 mutationsByPending.set(pendingMutation, conversationMutations[index])
             }
         }
@@ -5221,14 +5248,15 @@ export class SaveCoordinator {
             if (!Array.isArray(capturedChat.message) || !Array.isArray(baselineChat.message)) {
                 return null
             }
-            const { message, ...conversation } = capturedChat
+            const { message } = capturedChat
+            const patch = conversationPatch(baselineChat, capturedChat)
             const range = messageReplaceRange(baselineChat.message, message)
             mutations.push({
                 type: 'replace-range',
                 characterId: character.chaId,
                 conversationId,
                 ...range,
-                conversation,
+                ...(patch && { patch }),
             })
         }
         return mutations.length > 0 ? mutations : capturedChatPage !== baselineChatPage ? [] : null
@@ -5278,8 +5306,6 @@ export class SaveCoordinator {
         const presets = optimized
             ? optimized.presets()
             : capturePresetEntries(this.dependencies.capturePresets ? this.dependencies.capturePresets() : (legacyPresets ?? []), this.presetsBaseline)
-        let detachedRoot: RootDatabase | undefined
-        const readRoot = () => (detachedRoot ??= rootFromEntries(rootEntries))
         const characterValue = this.dependencies.captureSelectedCharacter()
         const windowedAuthority = this.dependencies.captureSelectedConversationAuthority?.() ?? null
         if (windowedAuthority !== null) {
@@ -5295,9 +5321,6 @@ export class SaveCoordinator {
             const ownedShell = optimized?.characterShell?.()
             const shell = ownedShell?.value ?? captureWindowedCharacterShell(characterValue)
             return {
-                get root() {
-                    return readRoot()
-                },
                 rootEntries,
                 pluginStorageCapture,
                 presets,
@@ -5306,7 +5329,7 @@ export class SaveCoordinator {
                 conversationStubIds: new Set(),
                 windowedCharacter: {
                     shell,
-                    shellCanonical: ownedShell?.json ?? canonicalJson(shell),
+                    shellCanonical: shellCanonical(shell),
                     authority: { ...windowedAuthority },
                 },
             }
@@ -5325,9 +5348,6 @@ export class SaveCoordinator {
               : null
         let detachedCharacter: CompleteCharacter | null | undefined
         return {
-            get root() {
-                return readRoot()
-            },
             rootEntries,
             pluginStorageCapture,
             presets,
@@ -5370,11 +5390,7 @@ export class SaveCoordinator {
             ? (characters.find((candidate) => candidate.chaId === selectedId) ?? null)
             : null
         const characterCanonical = character ? canonicalJson(character) : null
-        let detachedRoot: RootDatabase | undefined
         return {
-            get root() {
-                return (detachedRoot ??= rootFromEntries(rootEntries))
-            },
             rootEntries,
             pluginStorageCapture,
             presets: capturePresetEntries(botPresets ?? [], this.presetsBaseline),
@@ -5555,8 +5571,9 @@ export class SaveCoordinator {
                 if (this.characterBaselineId === characterId) this.characterBaseline = canonicalJson(baseline)
             }
             this.advanceRootBaseline(commit.rootMutations ?? [])
-            if (observedRoot && commit.rootMutations?.length)
-                this.dependencies.publishRootWorkingSet?.(rootAfterCommit(observedRoot, this.capture().rootEntries, commit.rootMutations).root)
+            const applied = observedRoot ? liveHeldRootMutations(observedRoot, this.capture().rootEntries, commit.rootMutations ?? []) : []
+            // The character itself is already patched above, so the publication carries only the root fields.
+            if (applied.length) this.dependencies.publishCharacterMutation?.({ revision, rootMutations: applied, characterId, kind: 'detail', character: null })
         }
         await this.prepareWindowedRevision(revision)
         this.dependencies.onLocalRevision?.(revision, this.untouchedWindowedTotal(keys))
@@ -5646,7 +5663,11 @@ export class SaveCoordinator {
                     ({ ...range, deleteCount: range.messages.length })))
                 if (advanced) this.pendingWindowedRewrites = { revision: result.revision, ranges: storedRows.rewritten }
             } else overlay.advanceUntouched(input.expectedRevision, result.revision)
-            if (writesMetadata) this.pendingWindowedMetadataRevision = result.revision
+            const patches = input.conversations?.flatMap(range => range.type === 'replace-range' && range.patch &&
+                range.characterId === authority.characterId && range.conversationId === authority.conversationId ? [range.patch] : [])
+            if (writesMetadata || patches?.length) this.pendingWindowedMetadata = {
+                revision: result.revision, patches: writesMetadata ? undefined : patches,
+            }
         }
         return result
     }
@@ -5774,8 +5795,12 @@ export class SaveCoordinator {
             }
             if (ids.size > 0) return null
             const changes = diffMaterializedCharacter(before, { ...detail.value, chats } as CompleteCharacter)
-            keys.push(...changes.unitMutations.map((value) => value.key),
-                ...changes.conversations.flatMap((value) => value.type === 'reorder' ? [] : [JSON.stringify(['messages', value.characterId, value.conversationId])]))
+            keys.push(...changes.unitMutations.map((value) => value.key), ...conversationPatchKeys(changes.conversations))
+            for (const change of changes.conversations) {
+                if (change.type === 'reorder') continue
+                if (change.type === 'replace-range' && change.patch && !change.deleteCount && !change.messages.length) continue
+                keys.push(JSON.stringify(['messages', change.characterId, change.conversationId]))
+            }
         }
         return { keys, characterIds: [...conversationIds.keys()] }
     }
@@ -5886,7 +5911,7 @@ export class SaveCoordinator {
                     this.windowedCharacterBaseline.shell.chats.find(chat => chat.id === authority.conversationId)
                 const shell = selectedMetadata ? withSelectedMetadata(projected, selectedMetadata) : projected
                 this.windowedCharacterBaseline.shell = shell
-                this.windowedCharacterBaseline.shellCanonical = canonicalJson(shell)
+                this.windowedCharacterBaseline.shellCanonical = shellCanonical(shell)
             }
             if (authority.overlay?.revision === revision) return
             if (!authority.overlay && this.lastCommitExpectedRevision > authority.storeRevision) preserveSelectedRows = selectedMessagesUntouched = false
@@ -6021,7 +6046,8 @@ export class SaveCoordinator {
             addition = this.capturePendingAddition()!
             const commit = { expectedRevision: this.revision, addCharacter: addition.character }
             if (pending.commitSidebarOrder) {
-                const characterOrder = canonicalClone(this.dependencies.captureRoot().characterOrder)
+                // The captured entry is immutable, so the commit and the baseline share it.
+                const characterOrder = this.capture().rootEntries.get('characterOrder')
                 committed = await this.commitFlush({ ...commit,
                     rootMutations: [{ key: 'characterOrder', type: 'set', value: characterOrder }],
                 })
@@ -6041,9 +6067,12 @@ export class SaveCoordinator {
                     this.markCommittedWorkingSetRefreshRequired(stored.revision, error)
                     throw error
                 }
-                const root = canonicalClone(this.dependencies.captureRoot())
-                removeCharacterIdFromOrder(root, pending.characterId)
-                this.dependencies.publishCharacterMutation?.({ revision: this.revision, root,
+                const order: Partial<CharacterOrderView> = {}
+                const live = this.capture().rootEntries.get('characterOrder')
+                if (live !== undefined) order.characterOrder = canonicalClone(live as RootDatabase['characterOrder'])
+                removeCharacterIdFromOrder(order, pending.characterId)
+                this.dependencies.publishCharacterMutation?.({ revision: this.revision,
+                    rootMutations: [{ type: 'set', key: 'characterOrder', value: order.characterOrder }],
                     characterId: pending.characterId, kind: 'delete', character: null })
                 this.pendingCharacterAddition = null
                 this.materializedBaselines.delete(pending.characterId)
@@ -6397,6 +6426,7 @@ export class SaveCoordinator {
                 captured.windowedCharacter !== null &&
                 captured.windowedCharacter.shellCanonical ===
                     expected.windowedCharacter.shellCanonical &&
+                shellVariablesEqual(expected.windowedCharacter.shell, captured.windowedCharacter.shell) &&
                 sameWindowedAuthority(
                     captured.windowedCharacter.authority,
                     expected.windowedCharacter.authority,
