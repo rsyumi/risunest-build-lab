@@ -3,6 +3,6 @@
   "lane": "linux",
   "source_commit": "aa2a84eafe84d9a1bc62069087a738ac843fe96e",
   "source_tree": "e4d19dd5364846e222deb31ceec467646b3b6ead",
-  "file_list_sha256": "bb02fcc7e7f253b0d13110023ce8abe55002d53af3f27c24a398eacca500560b",
-  "exclusion_rules_version": "risunest-build-inputs-v2"
+  "file_list_sha256": "887051c7c977c97374766c0477fb81f720b4581abad9b2ae2f4d5a8ac02f667c",
+  "exclusion_rules_version": "risunest-build-inputs-v3"
 }
