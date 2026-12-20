@@ -6,7 +6,7 @@ use super::{
     ConversationMessageMetadata, ConversationMessageMetadataWindow, ConversationWindow,
     ConversationWindowQuery, PluginStorageCatalog, PluginStorageListItem, PluginStorageSummary,
     PluginStorageValue, PluginStorageValueCursor, PluginStorageValueQuery, PluginStorageValuePage,
-    PresetCatalog, PresetSummary, QueryOrder, ReadTarget, StoreError, StoreResult,
+    PresetCatalog, PresetSummary, QueryOrder, ReadTarget, RootSelection, RootSelectionResult, StoreError, StoreResult,
     StoredConversation, StoredJson, Versioned, CONVERSATION_RANGE_MAX_LIMIT,
     JAVASCRIPT_MAX_SAFE_INTEGER,
 };
@@ -48,12 +48,39 @@ pub(super) fn read_root_fields(
     generation: &str,
     names: &[&str],
 ) -> StoreResult<Map<String, Value>> {
-    one_snapshot(connection, || root_fields(connection, generation, names))
+    one_snapshot(connection, || {
+        let mut json = root_store::JsonFields::default();
+        let exceptional = if let Some(header) = root_store::read_header(connection, generation)?.filter(|header| header.exceptional) {
+            json = root_store::read_json_fields(connection, generation, &header, names, &Default::default(), &RootSelection::default())?
+                .ok_or_else(invalid_root)?;
+            true
+        } else {
+            false
+        };
+        root_fields(connection, generation, names, &mut json, exceptional)
+    })
 }
 
-fn root_fields(connection: &Connection, generation: &str, names: &[&str]) -> StoreResult<Map<String, Value>> {
+fn invalid_root() -> StoreError {
+    StoreError::Validation { message: "The stored root is not an object".to_owned() }
+}
+
+fn root_fields(
+    connection: &Connection,
+    generation: &str,
+    names: &[&str],
+    json: &mut root_store::JsonFields,
+    exceptional: bool,
+) -> StoreResult<Map<String, Value>> {
     let mut fields = Map::new();
     for name in names {
+        if let Some(bytes) = json.values.remove(*name) {
+            fields.insert((*name).to_owned(), serde_json::from_slice(&bytes)?);
+            continue;
+        }
+        if exceptional {
+            continue;
+        }
         let value = match root_store::read_field(connection, generation, name)? {
             RootFieldValue::Absent => continue,
             RootFieldValue::Json(bytes) => serde_json::from_slice(&bytes)?,
@@ -75,6 +102,103 @@ fn root_fields(connection: &Connection, generation: &str, names: &[&str]) -> Sto
     Ok(fields)
 }
 
+/// The fields, member orders, member sizes and members a selection names, from one state of the target
+/// generation. Split values read only the named rows. Opaque values are scanned for the requested
+/// parts. `account` is left out as `read_root` leaves it out.
+pub(super) fn read_root_selection(
+    connection: &Connection,
+    target: &ReadTarget,
+    selection: &RootSelection,
+) -> StoreResult<RootSelectionResult> {
+    let identities = selection_identities(selection)?;
+    one_snapshot(connection, || {
+        let generation = target.generation.as_str();
+        let mut result = RootSelectionResult {
+            revision: target.revision,
+            fields: Map::new(),
+            orders: Map::new(),
+            whole_fields: Vec::new(),
+            sizes: Map::new(),
+            members: selection.members.keys().map(|field| (field.clone(), Value::Object(Map::new()))).collect(),
+        };
+        let Some(header) = root_store::read_header(connection, generation)? else { return Ok(result) };
+        let names: Vec<&str> = selection.fields.iter().map(String::as_str).filter(|name| *name != "account").collect();
+        if names.is_empty() && identities.is_empty() {
+            return Ok(result);
+        }
+        let mut json = root_store::read_json_fields(connection, generation, &header, &names, &identities, selection)?
+            .ok_or_else(invalid_root)?;
+        result.fields = root_fields(connection, generation, &names, &mut json, header.exceptional)?;
+        for field in &selection.orders {
+            if json.whole.contains(field) {
+                result.whole_fields.push(field.clone());
+                if let Some(order) = json.orders.remove(field) {
+                    result.orders.insert(field.clone(), serde_json::to_value(order)?);
+                }
+            } else if json.split.contains(field) {
+                if let RootFieldValue::Members { order, .. } = root_store::read_field(connection, generation, field)? {
+                    result.orders.insert(field.clone(), Value::Array(order.into_iter().map(Value::String).collect()));
+                }
+            }
+        }
+        for field in &selection.sizes {
+            if !json.split.contains(field) {
+                continue;
+            }
+            if let Some(sizes) = root_store::member_sizes(connection, generation, field)? {
+                result.sizes.insert(field.clone(), Value::Array(sizes.into_iter().map(Value::from).collect()));
+            }
+        }
+        for (field, names) in &selection.members {
+            let bodies = if let Some(mut values) = json.members.remove(field) {
+                names.iter().map(|name| values.remove(name)).collect()
+            } else if json.split.contains(field) {
+                let wanted: Vec<&str> = names.iter().map(String::as_str).collect();
+                root_store::read_members(connection, generation, field, &wanted)?
+            } else {
+                continue;
+            };
+            let mut found = Map::new();
+            for (name, body) in names.iter().zip(bodies) {
+                if let Some(body) = body {
+                    found.insert(name.clone(), serde_json::from_slice(&body)?);
+                }
+            }
+            result.members.insert(field.clone(), Value::Object(found));
+        }
+        Ok(result)
+    })
+}
+
+/// The identity property of each collection or map a selection names (`None` for a map),
+/// after checking that nothing is named twice.
+fn selection_identities(selection: &RootSelection) -> StoreResult<std::collections::HashMap<&str, Option<&'static str>>> {
+    let invalid = |message: &str| StoreError::Validation { message: message.to_owned() };
+    let distinct = |names: &[String]| names.iter().collect::<HashSet<_>>().len() == names.len();
+    if !distinct(&selection.fields)
+        || !distinct(&selection.orders)
+        || !distinct(&selection.sizes)
+        || selection.members.values().any(|names| !distinct(names))
+    {
+        return Err(invalid("A root selection names an entry twice"));
+    }
+    if selection.sizes.iter().any(|field| !selection.orders.contains(field)) {
+        return Err(invalid("A root selection sizes a field it does not order"));
+    }
+    let mut identities = std::collections::HashMap::new();
+    for field in selection.orders.iter().chain(selection.members.keys()) {
+        let identity = if let Some((_, identity)) = root_store::ROOT_COLLECTIONS.iter().find(|(name, _)| name == field) {
+            Some(*identity)
+        } else if root_store::ROOT_MAPS.contains(&field.as_str()) {
+            None
+        } else {
+            return Err(invalid("A root selection names members of a field that has none"));
+        };
+        identities.insert(field.as_str(), identity);
+    }
+    Ok(identities)
+}
+
 pub(super) fn character_owner(id: &str) -> RecordOwner<'_> {
     RecordOwner { family: RecordFamily::Character, key1: id, key2: "" }
 }
@@ -90,11 +214,12 @@ pub(super) fn preset_owner(id: &str) -> RecordOwner<'_> {
 /// Whether the stored root is an object. Only an exceptional root, kept as one text, can be
 /// anything else.
 pub(super) fn root_is_object(connection: &Connection, generation: &str) -> StoreResult<bool> {
-    if root_store::read_header(connection, generation)?.is_none_or(|header| !header.exceptional) {
-        return Ok(true);
-    }
-    let text = root_text(connection, generation)?.unwrap_or_default();
-    Ok(super::stored_json::Document::parse(&text, super::stored_json::Depth::Limited)?.value().object()?.is_some())
+    one_snapshot(connection, || {
+        let Some(header) = root_store::read_header(connection, generation)?.filter(|header| header.exceptional) else {
+            return Ok(true);
+        };
+        Ok(root_store::read_json_fields(connection, generation, &header, &[], &Default::default(), &RootSelection::default())?.is_some())
+    })
 }
 
 /// The logical body of a record, or `None` when the record does not exist.
@@ -958,6 +1083,83 @@ pub(super) fn read_stored_conversation(
         revision: target.revision,
         value: StoredConversation { detail, messages },
     }))
+}
+
+/// Reads the fields and variable keys needed to rebase a pending save on one pinned revision.
+pub(super) fn read_conversation_selection(
+    connection: &Connection,
+    character_id: &str,
+    conversation_id: &str,
+    target: &ReadTarget,
+    fields: &[String],
+    keys: &[String],
+) -> StoreResult<Option<super::ConversationSelection>> {
+    use record_fields::{FieldValue, MAP_FIELD};
+    one_snapshot(connection, || {
+        let generation = &target.generation;
+        let Some(total_messages) = connection.query_row(
+            "SELECT message_count FROM conversations WHERE generation = ?1 AND character_id = ?2 AND conversation_id = ?3",
+            params![generation, character_id, conversation_id],
+            |row| row.get::<_, i64>(0),
+        ).optional()? else { return Ok(None); };
+        if !(0..=JAVASCRIPT_MAX_SAFE_INTEGER).contains(&total_messages) {
+            return Err(StoreError::Validation {
+                message: "conversation message count must be a nonnegative safe integer".to_owned(),
+            });
+        }
+        let owner = conversation_owner(character_id, conversation_id);
+        let mut result = super::ConversationSelection {
+            revision: target.revision,
+            total_messages,
+            fields: Map::new(),
+            scriptstate: Map::new(),
+            scriptstate_is_map: false,
+            scriptstate_present: false,
+        };
+        let whole_map = fields.iter().any(|name| name == MAP_FIELD);
+        let mut names: Vec<_> = fields.iter().map(String::as_str).collect();
+        if !whole_map {
+            names.push(MAP_FIELD);
+        }
+        let values = record_fields::read_fields(connection, generation, owner, &names)?;
+        for (name, value) in names.into_iter().zip(values) {
+            let value: Value = match value {
+                FieldValue::Absent => continue,
+                FieldValue::Json(bytes) => serde_json::from_slice(&bytes)?,
+                FieldValue::Map { id, .. } if !whole_map => {
+                    result.scriptstate_present = true;
+                    result.scriptstate_is_map = true;
+                    let names: Vec<_> = keys.iter().map(String::as_str).collect();
+                    let entries = record_fields::read_entries(connection, generation, id, &names)?;
+                    for (key, entry) in keys.iter().zip(entries) {
+                        if let Some(bytes) = entry {
+                            result.scriptstate.insert(key.clone(), serde_json::from_slice(&bytes)?);
+                        }
+                    }
+                    continue;
+                }
+                FieldValue::Map { .. } => {
+                    let mut bytes = Vec::new();
+                    record_fields::stream_field(connection, generation, owner, name, &mut bytes)?;
+                    serde_json::from_slice(&bytes)?
+                }
+            };
+            if name == MAP_FIELD {
+                result.scriptstate_present = true;
+                result.scriptstate_is_map = value.is_object();
+                for key in keys {
+                    if let Some(value) = value.get(key) {
+                        result.scriptstate.insert(key.clone(), value.clone());
+                    }
+                }
+                if !whole_map {
+                    continue;
+                }
+            }
+            result.fields.insert(name.to_owned(), value);
+        }
+        Ok(Some(result))
+    })
 }
 
 pub(super) fn read_conversation_metadata(

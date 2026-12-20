@@ -60,6 +60,7 @@ pub(super) fn whole_library_changes(
 fn store() -> (tempfile::TempDir, PersistentStore) {
     let dir = tempfile::tempdir().unwrap();
     let store = PersistentStore::open(dir.path()).unwrap();
+    store.seed_previous_binding();
     (dir, store)
 }
 fn mutation(key: &[&str], value: Value) -> UnitMutation {
@@ -472,6 +473,50 @@ fn commit_input_capture_conserves_actual_reserve_completed_and_rejected_retry_ha
     assert!(take_commit_intent_inputs().is_empty());
 }
 
+#[test]
+fn a_start_forgets_ordinary_receipts_and_publications_that_nothing_names() {
+    let (dir, store) = store();
+    let current = store.lww_binding_authority().unwrap().0.to_string();
+    for (request, generation) in [("ordinary", None), ("outbox", None), ("receive", None), ("intent", None),
+        ("external-stage", None), ("switch", None), ("replacement", Some("staging-synthetic")), ("unfinished-receive", None)] {
+        store.connection.execute("INSERT INTO lww_requests VALUES(?1,'d',1,?2)", params![request, generation]).unwrap();
+    }
+    store.connection.execute("INSERT INTO lww_outbox VALUES('[\"k\"]','s','v','outbox','i',?1)", [&current]).unwrap();
+    store.connection.execute("INSERT INTO lww_receive_rows VALUES('receive','[\"k\"]','s','v','held')", []).unwrap();
+    store.connection.execute("INSERT INTO lww_binding_switch_requests VALUES('switch','{}','{}')", []).unwrap();
+    store.connection.execute("INSERT INTO lww_publications VALUES('k','earlier','v','s','i',NULL)", []).unwrap();
+    let device = store.device_store().unwrap().connection();
+    device.execute("INSERT INTO lww_intents VALUES('intent',?1,'s','{\"kind\":\"repair\",\"entries\":[]}','d',1)", [&current]).unwrap();
+    device.execute("INSERT INTO lww_receive VALUES('unfinished-receive',?1,'d','{}',1,0,'server','w','c')", [&current]).unwrap();
+    for receive in ["external-stage", "abandoned-stage"] {
+        device.execute("INSERT INTO external_lww_objects VALUES('target',?1,x'00')", [format!("stage/{receive}")]).unwrap();
+    }
+    for authority in [current.as_str(), "earlier"] {
+        device.execute("INSERT INTO lww_publications VALUES('k',?1,'v','s','i',NULL)", [authority]).unwrap();
+        device.execute("INSERT INTO lww_initialization_scopes VALUES('scope',?1)", [authority]).unwrap();
+    }
+    drop(store);
+    let store = PersistentStore::open(dir.path()).unwrap();
+    let listed = |db: &Connection, sql: &str| -> Vec<String> {
+        db.prepare(sql).unwrap().query_map([], |row| row.get(0)).unwrap().collect::<rusqlite::Result<_>>().unwrap()
+    };
+    assert_eq!(listed(&store.connection, "SELECT request_id FROM lww_requests ORDER BY request_id"),
+        ["external-stage", "intent", "outbox", "receive", "replacement", "switch", "unfinished-receive"]);
+    assert!(listed(&store.connection, "SELECT authority FROM lww_publications").is_empty());
+    let device = store.device_store().unwrap().connection();
+    assert_eq!(listed(device, "SELECT authority FROM lww_publications UNION ALL SELECT authority FROM lww_initialization_scopes"),
+        [current.clone(), current.clone()]);
+    assert_eq!(listed(device, "SELECT hash FROM external_lww_objects"), ["stage/external-stage"]);
+    // A switch that has not settled may still carry the earlier authority's rows over.
+    device.execute("INSERT INTO lww_publications VALUES('k','earlier','v','s','i',NULL)", []).unwrap();
+    device.execute("INSERT INTO lww_intents VALUES('switching',?1,'s','{\"kind\":\"switch\"}','d',0)", [&current]).unwrap();
+    device.execute("INSERT INTO lww_intent_failures VALUES('switching',3,'synthetic',1)", []).unwrap();
+    drop(store);
+    let store = PersistentStore::open(dir.path()).unwrap();
+    assert_eq!(listed(store.device_store().unwrap().connection(), "SELECT authority FROM lww_publications ORDER BY authority"),
+        [current, "earlier".to_owned()]);
+}
+
 fn full_device_backup(label: Option<&str>) -> Vec<device_store::sections::PreparedSectionRows> {
     use risunest_external_storage_format::section::SectionKind;
     let (_dir, mut source) = store();
@@ -565,8 +610,9 @@ fn full_restore_library_hypa_and_enabled_plugin_changes_share_stamp_and_receipt(
     assert!(outbox.iter().all(|entry| entry.stamp==outbox[0].stamp&&entry.version==header.request_id));
     assert!(outbox.iter().all(|entry| !entry.key.as_str().contains("accountst")&&!entry.key.as_str().contains("synthetic")));
     let persisted: String=store.device_store().unwrap().connection().query_row("SELECT body FROM lww_intents WHERE request_id=?1",[&header.request_id],|row| row.get(0)).unwrap();
-    let Intent::Replacement{source_units,device_sections,..}=serde_json::from_str(&persisted).unwrap() else {panic!()};
-    assert_eq!(source_units,Some(super::intent_rows::source_digest(&original).unwrap())); assert!(device_sections.is_some());
+    let Receipt::ReplacementReceipt{source_units,device_sections,..}=serde_json::from_str(&persisted).unwrap() else {panic!()};
+    assert_eq!(source_units,Some(super::intent_rows::source_digest(&original).unwrap()));
+    assert_eq!(device_sections,Some(field_digest(&device_store::sections::freeze_backup_sections(&sections.iter().collect::<Vec<_>>()).unwrap()).unwrap()));
     let (_peer_dir,mut peer)=self::store();
     peer.device_store_mut().unwrap().set_section_participating(device_store::Section::LocalPlugins,true).unwrap();
     receive(&mut peer,"full-restored-peer",outbox.iter().map(|entry|Change{key:entry.key.clone(),stamp:entry.stamp.clone(),value:entry.value.clone()}).collect(),vec![]);
@@ -1013,7 +1059,7 @@ fn backup_unit_values_are_lease_fixed_and_include_opaque_held_and_permanent_dele
 
 fn incoming_message_value(target: &PersistentStore, character: &str, conversation: &str, text: &str) -> UnitValue {
     let (_dir,mut source)=store(); create_conversation(&mut source,character,conversation);
-    source.commit(&WorkingSetCommit{expected_revision:source.revision().unwrap(),conversations:Some(vec![super::super::ConversationMutation::ReplaceRange{character_id:character.into(),conversation_id:conversation.into(),start:0,delete_count:0,messages:vec![serde_json::json!({"data":text,"chatId":"synthetic-message"})],conversation:None,configured_index:None}]),..Default::default()}).unwrap();
+    source.commit(&WorkingSetCommit{expected_revision:source.revision().unwrap(),conversations:Some(vec![super::super::ConversationMutation::ReplaceRange{character_id:character.into(),conversation_id:conversation.into(),start:0,delete_count:0,messages:vec![serde_json::json!({"data":text,"chatId":"synthetic-message"})],conversation:None,patch:None,configured_index:None}]),..Default::default()}).unwrap();
     copy_objects(&source,target);
     read_unit(&source.connection,&unit_key(&["messages",character,conversation]).unwrap()).unwrap().unwrap().1
 }
@@ -1409,7 +1455,7 @@ fn incremental_message_receive_staging_and_generation_deferral_reuse_after_resta
             store.commit(&WorkingSetCommit { expected_revision:store.revision().unwrap(),
                 conversations:Some(vec![super::super::ConversationMutation::ReplaceRange {
                     character_id:"char".into(),conversation_id:"chat".into(),start,delete_count,messages,
-                    conversation:None,configured_index:None,
+                    conversation:None,patch:None,configured_index:None,
                 }]),..Default::default() }).unwrap();
         };
         replace(&mut sender,0,0,messages.clone()); replace(&mut target,0,0,messages);
@@ -1527,6 +1573,7 @@ fn every_generating_message_list_is_deferred_but_metadata_applies() {
                     delete_count: 99,
                     messages: vec![serde_json::json!({"data":conv,"chatId":"kept"})],
                     conversation: None,
+                    patch: None,
                     configured_index: None,
                 }]),
                 ..Default::default()
@@ -1839,18 +1886,28 @@ fn opening_projects_received_units_of_newly_shared_fields_once_without_publishin
         change(&["root", "blockedRealmCreators"], 10, blocked.clone()),
         change(&["character", "char", "onboarding"], 10, onboarding.clone()),
         change(&["conversation", "char", "conv", "authorNotePreset"], 10, serde_json::json!("note-preset")),
+        change(&["conversation", "char", "local", "authorNotePreset"], 10, serde_json::json!("second-preset")),
     ], vec![]);
     // That build kept no body for a large unit of a field it did not share.
     let absent = UnitValue::object(RecordDescriptor::content(risunest_sync_wire::hash(b"\"absent\""))).unwrap();
     store.connection.execute(
-        "UPDATE lww_units SET value=?1 WHERE json_extract(key,'$[3]')='authorNotePreset'",
+        "UPDATE lww_units SET value=?1 WHERE json_extract(key,'$[3]')='authorNotePreset' AND json_extract(key,'$[2]')='conv'",
         [serde_json::to_string(&absent).unwrap()],
+    ).unwrap();
+    // A retained list alone does not make a field readable.
+    let partial = crate::persistent_store::external_capture::split_reference(&store.connection);
+    let UnitValue::Object { descriptor, .. } = &partial else { panic!() };
+    store.connection.execute("DELETE FROM message_page_objects WHERE hash=?1", [&descriptor.dependencies[0]]).unwrap();
+    store.connection.execute(
+        "UPDATE lww_units SET value=?1 WHERE json_extract(key,'$[3]')='authorNotePreset' AND json_extract(key,'$[2]')='local'",
+        [serde_json::to_string(&partial).unwrap()],
     ).unwrap();
     edit_record_body(&mut store, query::conversation_owner("char", "conv"), |detail| {
         for field in ["promptPresetId", "note", "authorNotePreset"] { detail.shift_remove(field); }
     });
     edit_record_body(&mut store, query::conversation_owner("char", "local"), |detail| {
         detail.shift_remove("onboardingDone");
+        detail.shift_remove("authorNotePreset");
         detail.insert("promptPresetId".into(), serde_json::json!("preset-local"));
     });
     edit_record_body(&mut store, query::character_owner("char"), |detail| { detail.shift_remove("onboarding"); });
@@ -1869,6 +1926,7 @@ fn opening_projects_received_units_of_newly_shared_fields_once_without_publishin
     let local = store.read_conversation("char", "local", None).unwrap().unwrap().value;
     assert_eq!(local["promptPresetId"], "preset-local");
     assert_eq!(local["onboardingDone"], true);
+    assert!(local.get("authorNotePreset").is_none());
     assert_eq!(store.read_character("char", None).unwrap().unwrap().value["onboarding"], onboarding);
     assert_eq!(store.read_root(None).unwrap().value["blockedRealmCreators"], blocked);
     assert_eq!(store.revision().unwrap(), revision + 1);
@@ -2065,7 +2123,7 @@ fn plugin_local_participation_filters_and_one_batch_shares_stamp() {
 
 #[test]
 fn unpublished_future_clock_repair_requires_native_proof_and_preserves_accepted_clock() {
-    let (_, mut store) = store();
+    let (directory, mut store) = store();
     let future = stamp(device_store::now_ms().unwrap() as u64 + 1_000_000);
     let accepted = stamp(1);
     store
@@ -2093,37 +2151,49 @@ fn unpublished_future_clock_repair_requires_native_proof_and_preserves_accepted_
     assert!(store
         .lww_retry_unpublished(&header, "missing", corrected)
         .is_err());
-    store
-        .lww_record_unpublished_proof(
-            &header,
-            "proof",
-            &old.iter()
-                .map(|e| AckEntry {
-                    key: e.key.clone(),
-                    version: e.version.clone(),
-                    stamp: e.stamp.clone(),
-                    value_identity: e.value.identity().unwrap(),
-                })
-                .collect::<Vec<_>>(),
-        )
-        .unwrap();
+    let proof = old.iter()
+        .map(|e| AckEntry {
+            key: e.key.clone(),
+            version: e.version.clone(),
+            stamp: e.stamp.clone(),
+            value_identity: e.value.identity().unwrap(),
+        })
+        .collect::<Vec<_>>();
+    store.lww_record_unpublished_proof(&header, "proof", &proof).unwrap();
+    // The process can stop between recording the proof and submitting the retry.
+    drop(store);
+    let mut store = PersistentStore::open(directory.path()).unwrap();
+    assert!(store.lww_retry_unpublished(&header, "proof", corrected).is_err());
+    store.lww_record_unpublished_proof(&header, "proof", &proof).unwrap();
     let before = store.lww_clock_state().unwrap().accepted;
     assert_eq!(before, Some(accepted));
-    store
-        .lww_retry_unpublished(&header, "proof", corrected)
-        .unwrap();
+    let first = store.lww_retry_unpublished(&header, "proof", corrected).unwrap();
+    assert_eq!(stored_kind(&store, &header.request_id), "repairReceipt");
+    let proofs: i64 = store.device_store().unwrap().connection()
+        .query_row("SELECT COUNT(*) FROM lww_unpublished_proofs", [], |row| row.get(0)).unwrap();
+    assert_eq!(proofs, 0);
     let repaired = store.lww_read_outbox(0.into(), 100).unwrap().entries;
     assert_eq!(repaired.len(), 1);
     assert!(repaired[0].stamp.physical_ms < old[0].stamp.physical_ms);
     assert_eq!(repaired[0].value, old[0].value);
     assert_eq!(store.lww_clock_state().unwrap().accepted, before);
-    store
-        .lww_retry_unpublished(&header, "proof", corrected)
-        .unwrap();
+    // A repeated request records its proof again and is answered from the repair.
+    store.lww_record_unpublished_proof(&header, "proof", &proof).unwrap();
+    let retry = store.lww_retry_unpublished(&header, "proof", corrected).unwrap();
+    assert_eq!(serde_json::to_value(retry).unwrap(), serde_json::to_value(first).unwrap());
     assert_eq!(
         store.lww_read_outbox(0.into(), 100).unwrap().entries,
         repaired
     );
+    let proofs: i64 = store.device_store().unwrap().connection()
+        .query_row("SELECT COUNT(*) FROM lww_unpublished_proofs", [], |row| row.get(0)).unwrap();
+    assert_eq!(proofs, 0);
+}
+
+fn stored_kind(store: &PersistentStore, request_id: &str) -> String {
+    store.device_store().unwrap().connection()
+        .query_row("SELECT json_extract(body,'$.kind') FROM lww_intents WHERE request_id=?1", [request_id], |row| row.get(0))
+        .unwrap()
 }
 
 fn clear_outbox(store: &mut PersistentStore) {
@@ -2176,6 +2246,7 @@ fn same_batch_parent_creation_precedes_message_range_and_local_statics_never_pub
                 delete_count: 0,
                 messages: vec![serde_json::json!({"data":"synthetic","chatId":"kept"})],
                 conversation: None,
+                patch: None,
                 configured_index: None,
             }]),
             ..Default::default()
@@ -2562,16 +2633,16 @@ fn archive_record_restore_keeps_both_bodies_but_publishes_filtered_body_only() {
         .is_some());
 }
 
-fn detach_for_new_authority(store: &mut PersistentStore) -> DecimalU64 {
+fn connect_new_target(store: &mut PersistentStore) -> DecimalU64 {
     let selection = super::super::sync_selection::read(&store.connection).unwrap();
     let binding = store.lww_binding_authority().unwrap();
     let change = super::super::sync_selection::BindingSelectionChange {
         initial_publication: false,
         expected_epoch: selection.epoch,
         new_epoch: Uuid::new_v4().to_string(),
-        target: super::super::sync_selection::SyncTarget::None,
-        library_id: None,
-        target_id: None,
+        target: super::super::sync_selection::SyncTarget::Server("server".into()),
+        library_id: Some("library".into()),
+        target_id: Some(Uuid::new_v4().to_string()),
         inspection_id: None,
     };
     store
@@ -2623,7 +2694,7 @@ fn default_binding_sends_nothing_then_changed_child_initializes_only_its_owners(
     )
     .unwrap()
     .unwrap();
-    let binding = detach_for_new_authority(&mut source);
+    let binding = connect_new_target(&mut source);
     assert!(source
         .lww_read_outbox(binding, 100)
         .unwrap()
@@ -2696,6 +2767,19 @@ fn default_binding_sends_nothing_then_changed_child_initializes_only_its_owners(
         out[0].key.components(),
         ["conversation", "char", "chat", "name"]
     );
+    let device = source.device_store().unwrap().connection();
+    device.execute("INSERT INTO lww_publications VALUES('[\"root\",\"synthetic\"]',?1,'v','s','i',NULL)", [binding.0.to_string()]).unwrap();
+    device.execute("INSERT INTO lww_initialization_scopes VALUES('synthetic',?1)", [binding.0.to_string()]).unwrap();
+    let count = |db: &rusqlite::Connection, table: &str| -> i64 { db.query_row(&format!("SELECT count(*) FROM {table}"), [], |row| row.get(0)).unwrap() };
+    for table in ["lww_publications", "lww_initialization_scopes"] {
+        assert!(count(&source.connection, table) > 0, "{table}");
+    }
+    connect_new_target(&mut source);
+    for db in [&source.connection, source.device_store().unwrap().connection()] {
+        for table in ["lww_publications", "lww_initialization_scopes"] {
+            assert_eq!(count(db, table), 0, "{table}");
+        }
+    }
 }
 #[test]
 fn first_message_edit_initializes_default_parents_and_control_values_without_restamping() {
@@ -2715,7 +2799,7 @@ fn first_message_edit_initializes_default_parents_and_control_values_without_res
     )
     .unwrap()
     .unwrap();
-    let binding = detach_for_new_authority(&mut source);
+    let binding = connect_new_target(&mut source);
     source
         .commit(&WorkingSetCommit {
             expected_revision: source.revision().unwrap(),
@@ -2726,6 +2810,7 @@ fn first_message_edit_initializes_default_parents_and_control_values_without_res
                 delete_count: 0,
                 messages: vec![serde_json::json!({"data":"synthetic","chatId":"kept"})],
                 conversation: None,
+                patch: None,
                 configured_index: None,
             }]),
             ..Default::default()
@@ -2769,7 +2854,7 @@ fn explicit_nondefault_initialization_pages_existing_state_without_new_stamps() 
         &mut source,
         vec![mutation(&["root", "language"], serde_json::json!("ko"))],
     );
-    let binding = detach_for_new_authority(&mut source);
+    let binding = connect_new_target(&mut source);
     let issued = source.lww_clock_state().unwrap().issued;
     let header = Header {
         binding_authority: binding,
@@ -2837,6 +2922,7 @@ fn future_clock_admission_blocks_transport_but_local_messages_keep_committing() 
                     delete_count: 0,
                     messages: vec![serde_json::json!({"data":text})],
                     conversation: None,
+                    patch: None,
                     configured_index: None,
                 }]),
                 ..Default::default()
@@ -3094,6 +3180,11 @@ fn explicit_new_device_replaces_before_identity_reset_and_completed_retry_preser
     );
     let current = store.lww_clock_state().unwrap();
     let revision = store.revision().unwrap();
+    assert_eq!(stored_kind(&store, &header.request_id), "newDeviceReceipt");
+    assert_eq!(store.device_store().unwrap().connection().query_row(
+        "SELECT COUNT(*) FROM lww_new_device_authorizations", [], |row| row.get::<_, i64>(0),
+    ).unwrap(), 0);
+    assert_eq!(store.lww_new_device_authorization(&result.writer_id).unwrap().as_deref(), Some(preparation.authorization_id.as_str()));
     assert_eq!(
         store
             .lww_replace_target_as_new_device(&header, &staging, &preparation.authorization_id)
@@ -3359,7 +3450,7 @@ fn ranges_for_one_conversation_in_one_commit_capture_once_from_their_pages() {
     let message = |i: usize| serde_json::json!({"chatId":format!("m-{i}"),"data":format!("synthetic-{i}")});
     let range = |start: i64, delete_count: i64, messages: Vec<Value>| super::super::ConversationMutation::ReplaceRange {
         character_id: "char".into(), conversation_id: "chat".into(), start, delete_count, messages,
-        conversation: None, configured_index: None,
+        conversation: None, patch: None, configured_index: None,
     };
     let count = 1024usize;
     let end = count as i64;
@@ -3400,8 +3491,7 @@ fn ranges_for_one_conversation_in_one_commit_capture_once_from_their_pages() {
 
 #[test]
 fn superseded_message_pages_are_collected_after_the_short_grace() {
-    let (grace, short, limit) = (
-        super::super::ASSET_GC_PRODUCT_MINIMUM_GRACE_MS,
+    let (grace, limit) = (
         super::super::SUPERSEDED_OBJECT_GRACE_MS,
         super::super::MESSAGE_PAGE_SWEEP_LIMIT,
     );
@@ -3413,7 +3503,7 @@ fn superseded_message_pages_are_collected_after_the_short_grace() {
             expected_revision: store.revision().unwrap(),
             conversations: Some(vec![super::super::ConversationMutation::ReplaceRange {
                 character_id: "char".into(), conversation_id: "chat".into(), start: start as i64, delete_count: 0,
-                messages, conversation: None, configured_index: None,
+                messages, conversation: None, patch: None, configured_index: None,
             }]),
             ..Default::default()
         }).unwrap();
@@ -3443,16 +3533,16 @@ fn superseded_message_pages_are_collected_after_the_short_grace() {
         let before = clock();
         append(&mut store, count, vec![message(count)]);
         let after = clock();
-        store.sweep_message_page_objects(library, before + short - 60_000, limit).unwrap();
+        store.sweep_message_page_objects(library, before + grace - 60_000, limit).unwrap();
         assert!(held.is_subset(&objects(&store)), "{count}: a replaced object went before its grace");
-        store.sweep_message_page_objects(library, after + short, limit).unwrap();
+        store.sweep_message_page_objects(library, after + grace, limit).unwrap();
         let collected = objects(&store);
         assert!(!held.is_subset(&collected), "{count}: the write replaced nothing");
-        // The long path, which marks whatever no reference names, has nothing left to delete.
-        store.sweep_message_page_objects(library, after + short + grace, limit).unwrap();
-        store.sweep_message_page_objects(library, after + short + 2 * grace, limit).unwrap();
+        // The pass that discovers unmarked orphans has nothing left to delete.
+        store.sweep_message_page_objects(library, after + 2 * grace, limit).unwrap();
+        store.sweep_message_page_objects(library, after + 3 * grace, limit).unwrap();
         let lingering = collected.difference(&objects(&store)).cloned().collect::<Vec<_>>();
-        assert!(lingering.is_empty(), "{count}: replaced objects waited for the long grace: {lingering:?}");
+        assert!(lingering.is_empty(), "{count}: replaced objects were not marked at the write: {lingering:?}");
         if let Some(root) = replaced_root {
             assert!(!collected.contains(&root), "the replaced reference tree outlived the short grace");
         }
@@ -3469,7 +3559,7 @@ fn superseded_message_pages_are_collected_after_the_short_grace() {
 
 #[test]
 fn the_message_object_sweep_keeps_what_held_rows_archives_and_leases_need() {
-    let grace = super::super::ASSET_GC_PRODUCT_MINIMUM_GRACE_MS;
+    let grace = super::super::SUPERSEDED_OBJECT_GRACE_MS;
     let limit = super::super::MESSAGE_PAGE_SWEEP_LIMIT;
     let (_dir, mut store) = store();
     let message = |owner: &str, i: usize| serde_json::json!({"chatId":format!("{owner}-{i}"),"data":format!("synthetic-{owner}-{i}")});
@@ -3478,7 +3568,7 @@ fn the_message_object_sweep_keeps_what_held_rows_archives_and_leases_need() {
             expected_revision: store.revision().unwrap(),
             conversations: Some(vec![super::super::ConversationMutation::ReplaceRange {
                 character_id: character.into(), conversation_id: "chat".into(), start: start as i64, delete_count: 0,
-                messages, conversation: None, configured_index: None,
+                messages, conversation: None, patch: None, configured_index: None,
             }]),
             ..Default::default()
         }).unwrap();
@@ -3554,7 +3644,7 @@ fn the_message_object_sweep_keeps_what_held_rows_archives_and_leases_need() {
 #[test]
 fn an_unreadable_reference_node_stops_the_message_object_sweep() {
     use risunest_sync_wire::descriptor::RecordDescriptor;
-    let grace = super::super::ASSET_GC_PRODUCT_MINIMUM_GRACE_MS;
+    let grace = super::super::SUPERSEDED_OBJECT_GRACE_MS;
     let limit = super::super::MESSAGE_PAGE_SWEEP_LIMIT;
     let (_dir, mut store) = store();
     let put = |store: &PersistentStore, body: &[u8]| -> String {
@@ -3801,7 +3891,7 @@ fn root_rewrites_write_what_the_parsed_root_writes() {
     let transaction = store.connection.transaction().unwrap();
     let db = &transaction;
     let set = |generation: &str, text: &str| {
-        crate::persistent_store::root_store::write_root(db, generation, &mut text.as_bytes(), text.len() as u64).unwrap();
+        crate::persistent_store::root_store::write_root(db, generation, text.as_bytes()).unwrap();
     };
     let get = |generation: &str| -> String { query::root_text(db, generation).unwrap().unwrap() };
     let serde_form = |text: &str| serde_json::from_str::<Value>(text).is_ok_and(|value| value.to_string() == text);

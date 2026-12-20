@@ -13,11 +13,12 @@ use super::stored_json::{self, Depth, Document, RAW_VALUE_TOKEN};
 use super::{StoreError, StoreResult};
 use rusqlite::types::ValueRef;
 use rusqlite::{params, Connection, OptionalExtension, Transaction};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
-use std::io::{self, BufWriter, Read, Write};
+use std::io::{self, BufWriter, Read, Seek, SeekFrom, Write};
+use std::ops::Range;
 
 /// Root fields stored as collections, with the property whose string value names a member.
 pub(super) const ROOT_COLLECTIONS: &[(&str, &str)] = &[
@@ -164,14 +165,9 @@ pub(super) fn read_fields(db: &Connection, generation: &str) -> StoreResult<Vec<
 pub(super) fn read_field(db: &Connection, generation: &str, field: &str) -> StoreResult<RootFieldValue> {
     let header = read_header(db, generation)?.ok_or_else(no_root)?;
     if header.exceptional {
-        let raw = read_raw(db, generation, header.byte_size)?;
-        let text = std::str::from_utf8(&raw).map_err(|_| invalid("The stored root is not text"))?;
-        let document = Document::parse(text, Depth::Limited)?;
-        let object = document.value().object()?.ok_or_else(|| invalid("The stored root is not an object"))?;
-        let Some(value) = object.get(field) else {
-            return Ok(RootFieldValue::Absent);
-        };
-        return Ok(RootFieldValue::Json(value.as_text().as_bytes().to_vec()));
+        let mut selected = read_json_fields(db, generation, &header, &[field], &HashMap::new(), &super::RootSelection::default())?
+            .ok_or_else(|| invalid("The stored root is not an object"))?;
+        return Ok(selected.values.remove(field).map_or(RootFieldValue::Absent, RootFieldValue::Json));
     }
     Ok(match field_row(db, generation, field)? {
         None => RootFieldValue::Absent,
@@ -180,6 +176,249 @@ pub(super) fn read_field(db: &Connection, generation: &str, field: &str) -> Stor
         }
         Some(row) => RootFieldValue::Members { kind: row.kind, order: read_list(db, row.rowid)? },
     })
+}
+
+/// A field kept whole can have several members with the same identity. Keep only offsets
+/// while scanning, so that the last occurrence of a field replaces all its earlier members.
+#[derive(Default)]
+struct MemberSpans {
+    identity: Option<std::ops::Range<usize>>,
+    array: Vec<(Option<std::ops::Range<usize>>, std::ops::Range<usize>)>,
+    map: Vec<(String, std::ops::Range<usize>)>,
+}
+
+#[derive(Default)]
+pub(super) struct JsonFields {
+    pub(super) values: HashMap<String, Vec<u8>>,
+    pub(super) orders: HashMap<String, Vec<Option<String>>>,
+    pub(super) members: HashMap<String, HashMap<String, Vec<u8>>>,
+    pub(super) whole: HashSet<String>,
+    pub(super) split: HashSet<String>,
+}
+
+impl JsonFields {
+    /// A raw-value token can replace a collection, a member or its identity.
+    fn decoded_field(
+        &mut self,
+        name: &str,
+        value: serde_json::Value,
+        fields: &[&str],
+        identities: &HashMap<&str, Option<&str>>,
+        selection: &super::RootSelection,
+    ) -> StoreResult<()> {
+        use serde_json::Value;
+        if fields.contains(&name) {
+            self.values.insert(name.to_owned(), serde_json::to_vec(&value)?);
+        }
+        let Some(identity) = identities.get(name) else { return Ok(()) };
+        self.whole.insert(name.to_owned());
+        let ordered = selection.orders.iter().any(|field| field == name);
+        let wanted = selection.members.get(name);
+        let mut order = Vec::new();
+        let mut members = HashMap::new();
+        let mut take = |key: Option<&str>, body: &Value| -> StoreResult<()> {
+            if ordered {
+                order.push(key.map(str::to_owned));
+            }
+            if let Some(key) = key.filter(|key| wanted.is_some_and(|names| names.iter().any(|name| name == *key))) {
+                if !members.contains_key(key) {
+                    members.insert(key.to_owned(), serde_json::to_vec(body)?);
+                }
+            }
+            Ok(())
+        };
+        match (&value, identity) {
+            (Value::Null, _) => return Ok(()),
+            (Value::Object(map), None) => {
+                for (key, body) in map {
+                    take(Some(key), body)?;
+                }
+            }
+            (Value::Array(array), Some(id)) => {
+                for body in array {
+                    take(body.get(*id).and_then(Value::as_str), body)?;
+                }
+            }
+            _ => return Err(invalid("A root field does not hold members")),
+        }
+        if ordered {
+            self.orders.insert(name.to_owned(), order);
+        }
+        if wanted.is_some() {
+            self.members.insert(name.to_owned(), members);
+        }
+        Ok(())
+    }
+
+    /// Scans one exceptional root or one opaque field. An absent root object is distinct
+    /// from an empty object. The order of a map keeps the first position of a repeated key.
+    fn scan(
+        &mut self,
+        mut text: RawText<'_>,
+        single: Option<&str>,
+        fields: &[&str],
+        identities: &HashMap<&str, Option<&str>>,
+        selection: &super::RootSelection,
+    ) -> StoreResult<bool> {
+        let mut found = HashMap::new();
+        let mut object = false;
+        let mut pending = MemberSpans::default();
+        let mut visit = |path: &[Option<&str>], lead: u8, span: std::ops::Range<usize>, _: bool| {
+            let (field, tail) = match (single, path) {
+                (Some(name), _) => (name, path),
+                (None, []) => {
+                    object = lead == b'{';
+                    return;
+                }
+                (None, [Some(name), tail @ ..]) => (*name, tail),
+                _ => return,
+            };
+            let identity = identities.get(field);
+            match tail {
+                [] => {
+                    if fields.contains(&field) || identity.is_some() {
+                        found.insert(field.to_owned(), (lead, span, std::mem::take(&mut pending)));
+                    }
+                }
+                [Some(name)] if identity == Some(&None) => {
+                    if selection.orders.iter().any(|key| key == field)
+                        || selection.members.get(field).is_some_and(|keys| keys.iter().any(|key| key == *name))
+                    {
+                        pending.map.push(((*name).to_owned(), span));
+                    }
+                }
+                [None, Some(key)] if identity == Some(&Some(*key)) => {
+                    pending.identity = (lead == b'"').then_some(span);
+                }
+                [None] if matches!(identity, Some(Some(_))) => pending.array.push((pending.identity.take(), span)),
+                _ => {}
+            }
+        };
+        let mut decoded = None;
+        let mut token_fields = HashSet::new();
+        let raw = stored_json::scan_tokens(&mut text.blob, &mut visit, &mut |path, value| {
+            if path.is_empty() {
+                decoded = Some(value);
+            } else if let Some(field) = single.or(path[0]) {
+                let tail = if single.is_some() { path } else { &path[1..] };
+                let changes_shape = match (identities.get(field), tail) {
+                    (Some(_), []) | (Some(Some(_)), [None]) => true,
+                    (Some(Some(identity)), [None, Some(key)]) => identity == key,
+                    _ => false,
+                };
+                if changes_shape {
+                    token_fields.insert(field.to_owned());
+                }
+            }
+        })?;
+        if let Some(value) = decoded {
+            if let Some(name) = single {
+                self.decoded_field(name, value, fields, identities, selection)?;
+            } else if let serde_json::Value::Object(values) = value {
+                for (name, value) in values {
+                    self.decoded_field(&name, value, fields, identities, selection)?;
+                }
+            } else {
+                return Ok(false);
+            }
+            return Ok(true);
+        }
+        if single.is_none() && !object {
+            return Ok(false);
+        }
+        let bytes = |span: std::ops::Range<usize>| text.slice(span.start as u64, span.len());
+        for (field, (lead, range, spans)) in found {
+            if token_fields.contains(&field) {
+                let value = serde_json::from_slice(&bytes(range)?)?;
+                self.decoded_field(&field, value, fields, identities, selection)?;
+                continue;
+            }
+            if fields.contains(&field.as_str()) {
+                let mut value = bytes(range)?;
+                // A token anywhere makes the stored-JSON reader emit every field as serde writes it.
+                if raw {
+                    value = serde_json::to_vec(&serde_json::from_slice::<serde_json::Value>(&value)?)?;
+                }
+                self.values.insert(field.clone(), value);
+            }
+            let Some(identity) = identities.get(field.as_str()) else { continue };
+            self.whole.insert(field.clone());
+            if lead == b'n' {
+                continue;
+            }
+            let ordered = selection.orders.contains(&field);
+            let wanted = selection.members.get(&field);
+            let mut order = Vec::new();
+            let mut members = HashMap::new();
+            match (lead, identity) {
+                (b'{', None) => {
+                    let mut seen = HashSet::new();
+                    for (name, range) in spans.map {
+                        if ordered && seen.insert(name.clone()) {
+                            order.push(Some(name.clone()));
+                        }
+                        if wanted.is_some_and(|names| names.contains(&name)) {
+                            members.insert(name, range);
+                        }
+                    }
+                }
+                (b'[', Some(_)) => {
+                    for (name, range) in spans.array {
+                        let name = name.map(|span| -> StoreResult<String> { Ok(serde_json::from_slice(&bytes(span)?)?) }).transpose()?;
+                        if ordered {
+                            order.push(name.clone());
+                        }
+                        if let Some(name) = name.filter(|name| wanted.is_some_and(|names| names.contains(name))) {
+                            members.entry(name).or_insert(range);
+                        }
+                    }
+                }
+                _ => return Err(invalid("A root field does not hold members")),
+            }
+            if ordered {
+                self.orders.insert(field.clone(), order);
+            }
+            if wanted.is_some() {
+                let values = members.into_iter().map(|(name, span)| Ok((name, bytes(span)?))).collect::<StoreResult<_>>()?;
+                self.members.insert(field, values);
+            }
+        }
+        Ok(true)
+    }
+}
+
+/// Reads all requested parts of a root kept as text in a single scan. On a split root only
+/// collections and maps stored as opaque JSON need this scan.
+pub(super) fn read_json_fields(
+    db: &Connection,
+    generation: &str,
+    header: &RootHeader,
+    names: &[&str],
+    identities: &HashMap<&str, Option<&str>>,
+    selection: &super::RootSelection,
+) -> StoreResult<Option<JsonFields>> {
+    let mut result = JsonFields::default();
+    if header.exceptional {
+        let text = RawText::open(db, generation, header.byte_size)?;
+        if !result.scan(text, None, names, identities, selection)? {
+            return Ok(None);
+        }
+    } else {
+        for field in identities.keys() {
+            let Some(row) = field_row(db, generation, field)? else { continue };
+            if row.kind != RootFieldKind::Json {
+                result.split.insert((*field).to_owned());
+                continue;
+            }
+            let blob = db.blob_open(rusqlite::MAIN_DB, Stored::Field.table(), Stored::Field.column(), row.rowid, true)?;
+            if blob.len() as u64 != row.byte_size {
+                return Err(invalid("A stored root value does not match its recorded length"));
+            }
+            let text = RawText { blob, length: row.byte_size };
+            result.scan(text, Some(field), names, identities, selection)?;
+        }
+    }
+    Ok(Some(result))
 }
 
 /// Reads member bodies of a map or collection in the requested order; a name that is not a
@@ -191,12 +430,25 @@ pub(super) fn read_members(
     members: &[&str],
 ) -> StoreResult<Vec<Option<Vec<u8>>>> {
     list_field(db, generation, field)?;
-    let mut statement =
-        db.prepare_cached("SELECT value FROM root_members WHERE generation=?1 AND field=?2 AND member=?3")?;
-    members
-        .iter()
-        .map(|member| Ok(statement.query_row(params![generation, field, member], |row| row.get(0)).optional()?))
-        .collect()
+    // Drive the lookup from the requested names and keep their positions without sorting bodies.
+    let mut statement = db.prepare_cached(
+        "SELECT names.key, m.value FROM json_each(?3) names CROSS JOIN root_members m
+         WHERE m.generation=?1 AND m.field=?2 AND m.member=names.value",
+    )?;
+    let mut rows = statement.query(params![generation, field, serde_json::to_string(members)?])?;
+    let mut bodies = vec![None; members.len()];
+    while let Some(row) = rows.next()? {
+        bodies[row.get::<_, i64>(0)? as usize] = Some(row.get(1)?);
+    }
+    Ok(bodies)
+}
+
+/// The stored byte size of each member of a map or collection kept as member rows, in list order.
+/// `None` when the field is absent or kept as one value, as every field of a root kept as one text is.
+pub(super) fn member_sizes(db: &Connection, generation: &str, field: &str) -> StoreResult<Option<Vec<u64>>> {
+    Ok(field_layout(db, generation, field)?
+        .filter(|layout| layout.kind != RootFieldKind::Json)
+        .map(|layout| layout.members.into_iter().map(|member| member.byte_size).collect()))
 }
 
 /// Streams the logical root text, byte-identical to the released `root.value`, and returns its
@@ -220,28 +472,620 @@ pub(super) fn stream_root(db: &Connection, generation: &str, out: &mut dyn Write
     Ok(out.count)
 }
 
-/// Stores a complete root text of `byte_length` bytes. A generation without a root row gets
-/// one; an existing root is compared field by field and member by member and only the
-/// differences are written. Text the reconstruction does not reproduce becomes an exceptional
-/// root, or for one field a `Json` field. Verifies the stored rows against the source before
-/// returning and fails with `Validation` on a mismatch or a source of a different length.
-pub(super) fn write_root(
-    tx: &Transaction<'_>,
-    generation: &str,
-    root: &mut dyn Read,
-    byte_length: u64,
-) -> StoreResult<()> {
-    let source = read_source(root, byte_length)?;
-    atomically(tx, || {
-        match plan_root(&source)? {
-            None => store_exceptional(tx, generation, &source)?,
-            Some(fields) => store_regular(tx, generation, &fields, byte_length)?,
+/// The value bytes a root page carries at most, the size a plugin device part read returns.
+pub(super) const ROOT_PAGE_BYTES: usize = 1024 * 1024;
+
+/// What one part costs a page besides its name and value bytes.
+const PART_OVERHEAD: usize = 24;
+
+/// Where a paged root read resumes: the field's index in position order; for a map or
+/// collection, 0 before its start part and then one more than the members already read; and the
+/// byte offset reached in the value being read. On a root kept whole, the byte positions in its
+/// text of the member's name and of the end of its value, or of the value and its end when the
+/// root is not an object, and the offset reached in that value. Its text is `field.member.offset`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct RootCursor {
+    pub(super) field: u64,
+    pub(super) member: u64,
+    pub(super) offset: u64,
+}
+
+impl RootCursor {
+    pub(super) fn parse(text: &str) -> StoreResult<Self> {
+        let mut parts = text.split('.').map(|part| part.parse::<u64>().map_err(|_| out_of_range()));
+        let cursor = Self {
+            field: parts.next().ok_or_else(out_of_range)??,
+            member: parts.next().ok_or_else(out_of_range)??,
+            offset: parts.next().ok_or_else(out_of_range)??,
+        };
+        if parts.next().is_some() {
+            return Err(out_of_range());
         }
-        if !reproduces(&source, |out| stream_root(tx, generation, out).map(drop))? {
+        Ok(cursor)
+    }
+}
+
+impl std::fmt::Display for RootCursor {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}.{}.{}", self.field, self.member, self.offset)
+    }
+}
+
+fn out_of_range() -> StoreError {
+    invalid("The root page cursor is out of range")
+}
+
+/// The kind of a root page part.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum RootPartKind {
+    /// A field's encoded JSON value, or a fragment of it.
+    Field = 0,
+    /// The start of a map field; its members follow in list order.
+    Map = 1,
+    /// The start of a collection field; its member bodies follow in list order.
+    Collection = 2,
+    /// A member's encoded value, or a fragment of it, of the field the last start part named.
+    Member = 3,
+    /// A root kept whole that is not an object, or a fragment of it.
+    Value = 4,
+}
+
+/// One part of a root page, written as `[kind, name, length, done]`. A collection member has an
+/// empty name, as its body carries its identity. A value larger than the rest of a page comes in
+/// fragments cut on UTF-8 character boundaries, and `done` marks the last one.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct RootPart {
+    pub(super) kind: RootPartKind,
+    pub(super) name: String,
+    pub(super) length: u64,
+    pub(super) done: bool,
+}
+
+impl Serialize for RootPart {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        (self.kind as u8, &self.name, self.length, self.done).serialize(serializer)
+    }
+}
+
+/// A bounded run of root parts with their value bytes in order, and the cursor of the next page.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(super) struct RootPage {
+    pub(super) parts: Vec<RootPart>,
+    pub(super) body: Vec<u8>,
+    pub(super) next: Option<RootCursor>,
+}
+
+impl RootPage {
+    /// The page as one binary response: the byte length of a JSON header as a little-endian
+    /// `u32`, the header `{"revision","next","parts"}`, then the value bytes of every part.
+    pub(super) fn into_frame(self, revision: i64) -> StoreResult<Vec<u8>> {
+        #[derive(Serialize)]
+        struct Header<'a> {
+            revision: i64,
+            next: Option<String>,
+            parts: &'a [RootPart],
+        }
+        let header = serde_json::to_vec(&Header {
+            revision,
+            next: self.next.map(|cursor| cursor.to_string()),
+            parts: &self.parts,
+        })?;
+        let length = u32::try_from(header.len()).map_err(|_| invalid("A root page header is too large"))?;
+        let mut frame = Vec::with_capacity(4 + header.len() + self.body.len());
+        frame.extend_from_slice(&length.to_le_bytes());
+        frame.extend_from_slice(&header);
+        frame.extend_from_slice(&self.body);
+        Ok(frame)
+    }
+}
+
+/// Reads the logical root from `cursor` in parts that together carry at most about `budget`
+/// value bytes: each field in position order, a map or collection as its start and then one
+/// part per member in list order, never assembling the root text. Fields named in `skip` are
+/// left out. A page always takes at least one character, so a read ends. The first page checks
+/// every root row as `stream_root` does; later pages rely on the caller reading one snapshot.
+pub(super) fn read_root_page(
+    db: &Connection,
+    generation: &str,
+    skip: &[&str],
+    cursor: RootCursor,
+    budget: usize,
+) -> StoreResult<RootPage> {
+    let Some(header) = read_header(db, generation)? else {
+        // A generation without a root row reads as an empty root, as the whole read does.
+        return if cursor == RootCursor::default() { Ok(RootPage::default()) } else { Err(out_of_range()) };
+    };
+    if cursor == RootCursor::default() {
+        inspect(db, generation)?;
+    }
+    let mut page = PageWriter { page: RootPage::default(), used: 0, budget };
+    if header.exceptional {
+        return read_raw_page(db, generation, header.byte_size, skip, cursor, page);
+    }
+    let mut at = cursor;
+    let fields = field_rows(db, generation)?;
+    if let Some((name, row)) = fields.get(position(at.field)?) {
+        let valid = match row.kind {
+            _ if skip.contains(&name.as_str()) => at.member == 0 && at.offset == 0,
+            RootFieldKind::Json => at.member == 0,
+            _ => at.member != 0 || at.offset == 0,
+        };
+        if !valid {
+            return Err(out_of_range());
+        }
+    }
+    'fields: while let Some((name, row)) = fields.get(position(at.field)?) {
+        if !skip.contains(&name.as_str()) {
+            match row.kind {
+                RootFieldKind::Json => {
+                    let source = ValueSource::Row(Stored::Field, row.rowid, row.byte_size);
+                    match page.value(db, RootPartKind::Field, name, source, at.offset)? {
+                        Some(offset) if offset < row.byte_size => {
+                            at.offset = offset;
+                            break;
+                        }
+                        Some(_) => {}
+                        None => break,
+                    }
+                }
+                kind => {
+                    if at.member == 0 {
+                        let start = if kind == RootFieldKind::Map { RootPartKind::Map } else { RootPartKind::Collection };
+                        if !page.start(start, name) {
+                            break;
+                        }
+                        at.member = 1;
+                    }
+                    let order = read_list(db, row.rowid)?;
+                    let listed = order.len() as u64;
+                    if at.member - 1 > listed || (at.member - 1 == listed && at.offset != 0) {
+                        return Err(out_of_range());
+                    }
+                    while let Some(member) = order.get(position(at.member - 1)?) {
+                        let (rowid, byte_size) = member_row(db, generation, name, member)?
+                            .ok_or_else(|| invalid("The member list of a root field names a missing member"))?;
+                        let part_name = if kind == RootFieldKind::Map { member.as_str() } else { "" };
+                        let source = ValueSource::Row(Stored::Member, rowid, byte_size);
+                        match page.value(db, RootPartKind::Member, part_name, source, at.offset)? {
+                            Some(offset) if offset < byte_size => {
+                                at.offset = offset;
+                                break 'fields;
+                            }
+                            Some(_) => at = RootCursor { member: at.member + 1, offset: 0, ..at },
+                            None => break 'fields,
+                        }
+                    }
+                }
+            }
+        }
+        at = RootCursor { field: at.field + 1, member: 0, offset: 0 };
+    }
+    page.finish(at, fields.len())
+}
+
+/// Reads a page of a root kept whole from its text in bounded slices, so no page reads or
+/// decodes the whole text. Each top-level member, a repeated name included, is a field part in
+/// text order, and a root that is not an object is one value part. A value is stepped over once,
+/// where the read first reaches it, and the cursor carries where it ends.
+fn read_raw_page(
+    db: &Connection,
+    generation: &str,
+    byte_size: u64,
+    skip: &[&str],
+    cursor: RootCursor,
+    mut page: PageWriter,
+) -> StoreResult<RootPage> {
+    let mut text = RawText::open(db, generation, byte_size)?;
+    let first = cursor == RootCursor::default();
+    let (lead, start) = text.next_byte(0)?.ok_or_else(malformed_root)?;
+    if lead != b'{' {
+        let end = if first {
+            let end = text.step_over(start)?;
+            text.end(end)?;
+            end
+        } else if cursor.field == start && cursor.member > start && cursor.member <= byte_size {
+            cursor.member
+        } else {
+            return Err(out_of_range());
+        };
+        let length = end - start;
+        let source = ValueSource::Raw(&text, start, length);
+        let offset = page.value(db, RootPartKind::Value, "", source, cursor.offset)?.ok_or_else(out_of_range)?;
+        return Ok(page.close((offset < length).then_some(RootCursor { field: start, member: end, offset })));
+    }
+    let mut at = if first {
+        match text.next_byte(start + 1)?.ok_or_else(malformed_root)? {
+            (b'}', close) => return text.end(close + 1).map(|()| page.close(None)),
+            (b'"', name) => RootCursor { field: name, member: 0, offset: 0 },
+            _ => return Err(malformed_root()),
+        }
+    } else if cursor.field > start && cursor.member > cursor.field && cursor.member <= byte_size {
+        cursor
+    } else {
+        return Err(out_of_range());
+    };
+    loop {
+        let (name, after) = text.token::<String>(at.field)?;
+        let value_start = match text.next_byte(after)?.ok_or_else(malformed_root)? {
+            (b':', colon) => text.next_byte(colon + 1)?.ok_or_else(malformed_root)?.1,
+            _ => return Err(malformed_root()),
+        };
+        let end = if at.member == 0 { text.step_over(value_start)? } else { at.member };
+        if end <= value_start {
+            return Err(out_of_range());
+        }
+        let length = end - value_start;
+        if !skip.contains(&name.as_str()) {
+            let source = ValueSource::Raw(&text, value_start, length);
+            match page.value(db, RootPartKind::Field, &name, source, at.offset)? {
+                Some(offset) if offset == length => {}
+                reached => {
+                    let offset = reached.unwrap_or(at.offset);
+                    return Ok(page.close(Some(RootCursor { member: end, offset, ..at })));
+                }
+            }
+        } else if at.offset != 0 {
+            return Err(out_of_range());
+        }
+        at = match text.next_byte(end)?.ok_or_else(malformed_root)? {
+            (b',', comma) => match text.next_byte(comma + 1)?.ok_or_else(malformed_root)? {
+                (b'"', name) => RootCursor { field: name, member: 0, offset: 0 },
+                _ => return Err(malformed_root()),
+            },
+            (b'}', close) => return text.end(close + 1).map(|()| page.close(None)),
+            _ => return Err(malformed_root()),
+        };
+    }
+}
+
+fn malformed_root() -> StoreError {
+    invalid("The stored root is not valid JSON")
+}
+
+/// What one step through the text of a root kept whole reads at a time.
+const SCAN_BYTES: usize = 1024;
+
+/// The text of a root kept whole, read through incremental I/O.
+struct RawText<'c> {
+    blob: rusqlite::blob::Blob<'c>,
+    length: u64,
+}
+
+impl<'c> RawText<'c> {
+    fn open(db: &'c Connection, generation: &str, byte_size: u64) -> StoreResult<Self> {
+        let rowid = root_rowid(db, generation)?;
+        let blob = db.blob_open(rusqlite::MAIN_DB, Stored::Raw.table(), Stored::Raw.column(), rowid, true)?;
+        if blob.len() as u64 != byte_size {
+            return Err(invalid("A stored root value does not match its recorded length"));
+        }
+        Ok(Self { blob, length: byte_size })
+    }
+
+    fn slice(&self, start: u64, length: usize) -> StoreResult<Vec<u8>> {
+        let mut bytes = vec![0; length];
+        self.blob.read_at_exact(&mut bytes, position(start)?)?;
+        Ok(bytes)
+    }
+
+    /// The first byte from `at` on that is not JSON whitespace, and its position.
+    fn next_byte(&self, mut at: u64) -> StoreResult<Option<(u8, u64)>> {
+        while at < self.length {
+            let chunk = self.slice(at, (self.length - at).min(64) as usize)?;
+            if let Some(index) = chunk.iter().position(|byte| !matches!(byte, b' ' | b'\t' | b'\n' | b'\r')) {
+                return Ok(Some((chunk[index], at + index as u64)));
+            }
+            at += chunk.len() as u64;
+        }
+        Ok(None)
+    }
+
+    /// Fails unless only whitespace follows `at`.
+    fn end(&self, at: u64) -> StoreResult<()> {
+        self.next_byte(at)?.map_or(Ok(()), |_| Err(malformed_root()))
+    }
+
+    /// Decodes the JSON value at `at` and returns it with the position after it.
+    fn token<T: serde::de::DeserializeOwned>(&mut self, at: u64) -> StoreResult<(T, u64)> {
+        use std::io::{Seek, SeekFrom};
+        self.blob.seek(SeekFrom::Start(at))?;
+        let reader = io::BufReader::with_capacity(SCAN_BYTES, &mut self.blob);
+        let mut values = serde_json::Deserializer::from_reader(reader).into_iter::<T>();
+        let value = values.next().ok_or_else(malformed_root)?.map_err(|_| malformed_root())?;
+        Ok((value, at + values.byte_offset() as u64))
+    }
+
+    /// Steps over the value at `at` without keeping it, and returns the position after it.
+    fn step_over(&mut self, at: u64) -> StoreResult<u64> {
+        Ok(self.token::<serde::de::IgnoredAny>(at)?.1)
+    }
+}
+
+fn position(index: u64) -> StoreResult<usize> {
+    usize::try_from(index).map_err(|_| out_of_range())
+}
+
+/// Where a value's bytes are read from: a stored row, or `length` bytes of a root kept whole
+/// from `start`.
+#[derive(Clone, Copy)]
+enum ValueSource<'a> {
+    Row(Stored, i64, u64),
+    Raw(&'a RawText<'a>, u64, u64),
+}
+
+impl ValueSource<'_> {
+    fn length(self) -> u64 {
+        match self {
+            Self::Row(_, _, byte_size) => byte_size,
+            Self::Raw(_, _, length) => length,
+        }
+    }
+
+    /// `length` bytes from `start`, a large stored value through incremental I/O.
+    fn read(self, db: &Connection, start: u64, length: usize) -> StoreResult<Vec<u8>> {
+        match self {
+            Self::Raw(text, at, _) => text.slice(at + start, length),
+            Self::Row(stored, rowid, byte_size) if byte_size <= INLINE_BYTES as u64 => {
+                let value = read_value(db, stored, rowid)?;
+                if value.len() as u64 != byte_size {
+                    return Err(invalid("A stored root value does not match its recorded length"));
+                }
+                let start = position(start)?;
+                Ok(value[start..start + length].to_vec())
+            }
+            Self::Row(stored, rowid, byte_size) => {
+                let blob = db.blob_open(rusqlite::MAIN_DB, stored.table(), stored.column(), rowid, true)?;
+                if blob.len() as u64 != byte_size {
+                    return Err(invalid("A stored root value does not match its recorded length"));
+                }
+                let mut bytes = vec![0; length];
+                blob.read_at_exact(&mut bytes, position(start)?)?;
+                blob.close()?;
+                Ok(bytes)
+            }
+        }
+    }
+}
+
+struct PageWriter {
+    page: RootPage,
+    /// Value bytes plus each part's name and overhead.
+    used: usize,
+    budget: usize,
+}
+
+impl PageWriter {
+    fn start(&mut self, kind: RootPartKind, name: &str) -> bool {
+        let cost = PART_OVERHEAD + name.len();
+        if !self.page.parts.is_empty() && self.used + cost > self.budget {
+            return false;
+        }
+        self.page.parts.push(RootPart { kind, name: name.to_owned(), length: 0, done: true });
+        self.used += cost;
+        true
+    }
+
+    /// Adds the value from `offset`: the rest of it when that fits, nothing when it would fit a
+    /// page of its own, and otherwise as much as fits, cut back to a character boundary. Returns
+    /// the offset reached, or `None` when the page takes none of it.
+    fn value(
+        &mut self,
+        db: &Connection,
+        kind: RootPartKind,
+        name: &str,
+        source: ValueSource<'_>,
+        offset: u64,
+    ) -> StoreResult<Option<u64>> {
+        let length = source.length();
+        if offset >= length {
+            return Err(out_of_range());
+        }
+        let rest = usize::try_from(length - offset).map_err(|_| invalid("A stored root value is too large"))?;
+        let cost = PART_OVERHEAD + name.len();
+        let free = self.budget.saturating_sub(self.used);
+        let empty = self.page.parts.is_empty();
+        let take = if cost + rest <= free {
+            rest
+        } else if !empty && cost + rest <= self.budget {
+            return Ok(None);
+        } else {
+            // A character is at most four bytes, so an empty page always takes one.
+            let room = free.saturating_sub(cost).max(if empty { 4 } else { 0 });
+            if room < 4 {
+                return Ok(None);
+            }
+            room.min(rest)
+        };
+        let mut bytes = source.read(db, offset, (take + 1).min(rest))?;
+        let mut cut = take;
+        while cut > 0 && cut < bytes.len() && bytes[cut] & 0xC0 == 0x80 {
+            cut -= 1;
+        }
+        if cut == 0 && take > 0 {
+            return if empty { Err(invalid("A stored root value is not text")) } else { Ok(None) };
+        }
+        bytes.truncate(cut);
+        std::str::from_utf8(&bytes).map_err(|_| invalid("A stored root value is not text"))?;
+        let done = cut == rest;
+        self.page.parts.push(RootPart { kind, name: name.to_owned(), length: cut as u64, done });
+        self.page.body.extend_from_slice(&bytes);
+        self.used += cost + cut;
+        Ok(Some(offset + cut as u64))
+    }
+
+    fn close(self, next: Option<RootCursor>) -> RootPage {
+        RootPage { next, ..self.page }
+    }
+
+    fn finish(self, at: RootCursor, fields: usize) -> StoreResult<RootPage> {
+        let mut page = self.page;
+        if at.field > fields as u64 || (at.field == fields as u64 && (at.member != 0 || at.offset != 0)) {
+            return Err(out_of_range());
+        }
+        page.next = (at.field < fields as u64).then_some(at);
+        Ok(page)
+    }
+}
+
+/// Borrows the complete text the caller already holds. An existing root is compared
+/// field by field and member by member, and only the differences are written.
+pub(super) fn write_root(tx: &Transaction<'_>, generation: &str, source: &[u8]) -> StoreResult<()> {
+    atomically(tx, || {
+        match plan_root(source)? {
+            None => store_exceptional(tx, generation, source)?,
+            Some(fields) => store_regular(tx, generation, &fields, source.len() as u64)?,
+        }
+        if !reproduces(source, |out| stream_root(tx, generation, out).map(drop))? {
             return Err(invalid("The stored root does not match its source"));
         }
         Ok(())
     })
+}
+
+/// Split an intact released or staged root. Only the first pass feeds the upgrade digest.
+/// A subsequent pass copies individual values, then checks the stored rows against the source.
+pub(super) fn write_stream(
+    tx: &Transaction<'_>,
+    generation: &str,
+    root: &mut (impl Read + Seek),
+    byte_length: u64,
+) -> StoreResult<()> {
+    let length = usize::try_from(byte_length).map_err(|_| invalid("Invalid root length"))?;
+    let fields = scan_root(root, length)?;
+    atomically(tx, || {
+        // A staged full import may replace the initial root of its generation.
+        if read_header(tx, generation)?.is_some() {
+            inspect(tx, generation)?;
+            tx.execute("DELETE FROM root_members WHERE generation=?1", [generation])?;
+            tx.execute("DELETE FROM root_fields WHERE generation=?1", [generation])?;
+            tx.execute("DELETE FROM library_roots WHERE generation=?1", [generation])?;
+        }
+        match fields {
+            None => insert_raw(tx, generation, Input::range(root, 0..length)?)?,
+            Some(fields) => {
+                insert_header(tx, generation, byte_length)?;
+                for (position, field) in fields.into_iter().enumerate() {
+                    store_scanned_field(tx, generation, position as i64, root, field)?;
+                }
+            }
+        }
+        stored_json::verify_source(root, |out| stream_root(tx, generation, out).map(drop))
+    })
+}
+
+enum MemberName {
+    Key(String),
+    Identity(Range<usize>),
+}
+
+struct ScannedField {
+    name: String,
+    value: Range<usize>,
+    kind: RootFieldKind,
+    members: Vec<(MemberName, Range<usize>)>,
+}
+
+fn scan_root(root: &mut impl Read, length: usize) -> StoreResult<Option<Vec<ScannedField>>> {
+    let mut fields = Vec::new();
+    let mut members = Vec::new();
+    let mut identity = None;
+    let mut ambiguous = false;
+    let mut regular = false;
+    let mut source = root.take((length as u64).saturating_add(1));
+    let scanned = stored_json::scan_reader(&mut source, &mut |path, lead, value, compact| {
+        // A raw token object's string is not visited as a member. The only compact
+        // object with no member visits that can be split is the two-byte empty object.
+        let object = |empty: bool| lead == b'{' && compact && (!empty || value.len() == 2);
+        match path {
+            [] => regular = object(fields.is_empty()) && value == (0..length),
+            [Some(field)] => {
+                let kind = if ROOT_MAPS.contains(field) && object(members.is_empty()) {
+                    RootFieldKind::Map
+                } else if lead == b'[' && compact && !ambiguous && collection_identity(field).is_some() {
+                    RootFieldKind::Collection
+                } else {
+                    RootFieldKind::Json
+                };
+                fields.push(ScannedField {
+                    name: field.to_string(),
+                    value,
+                    kind,
+                    members: std::mem::take(&mut members),
+                });
+                ambiguous = false;
+            }
+            [Some(field), Some(key)] if ROOT_MAPS.contains(field) => {
+                members.push((MemberName::Key(key.to_string()), value));
+            }
+            [Some(field), None, Some(key)] if collection_identity(field) == Some(*key) => {
+                if lead != b'"' || identity.replace(value).is_some() {
+                    ambiguous = true;
+                }
+            }
+            [Some(field), None] if collection_identity(field).is_some() => {
+                match identity.take() {
+                    Some(name) if lead == b'{' => members.push((MemberName::Identity(name), value)),
+                    _ => ambiguous = true,
+                }
+            }
+            _ => {}
+        }
+    });
+    match scanned {
+        Err(StoreError::Validation { .. }) => regular = false,
+        Err(error) => return Err(error),
+        Ok(_) => {}
+    }
+    // A malformed root may have stopped the scanner early. Finish the digest before seeking.
+    io::copy(&mut source, &mut io::sink())?;
+    if source.limit() != 1 {
+        return Err(invalid("The root source has a different length than declared"));
+    }
+    let mut names = HashSet::new();
+    Ok((regular && fields.iter().all(|field| names.insert(&field.name))).then_some(fields))
+}
+
+fn collection_identity(field: &str) -> Option<&'static str> {
+    ROOT_COLLECTIONS.iter().find(|(name, _)| *name == field).map(|(_, identity)| *identity)
+}
+
+fn store_scanned_field(
+    tx: &Transaction<'_>,
+    generation: &str,
+    position: i64,
+    root: &mut (impl Read + Seek),
+    field: ScannedField,
+) -> StoreResult<()> {
+    let json = |root: &mut _| {
+        insert_field_row(tx, generation, &field.name, position, RootFieldKind::Json, Input::range(root, field.value.clone())?)
+    };
+    if field.kind == RootFieldKind::Json {
+        return json(root);
+    }
+    let mut members = Vec::with_capacity(field.members.len());
+    for (member, range) in field.members {
+        let key = match member {
+            MemberName::Key(key) => key,
+            MemberName::Identity(span) => {
+                root.seek(SeekFrom::Start(span.start as u64))?;
+                let name: String = serde_json::from_reader(io::BufReader::new(root.by_ref().take(span.len() as u64)))?;
+                if name.is_empty() {
+                    return json(root);
+                }
+                name
+            }
+        };
+        members.push((key, range));
+    }
+    let mut distinct = HashSet::with_capacity(members.len());
+    if !members.iter().all(|(key, _)| distinct.insert(key)) {
+        return json(root);
+    }
+    let names: Vec<&str> = members.iter().map(|(key, _)| key.as_str()).collect();
+    insert_field_row(tx, generation, &field.name, position, field.kind, Input::Bytes(&list_text(&names)?))?;
+    for (key, range) in members {
+        insert_member(tx, generation, &field.name, &key, Input::range(root, range)?)?;
+    }
+    Ok(())
 }
 
 /// Sets one field from its encoded value. A registered map or collection whose value
@@ -320,7 +1164,7 @@ pub(super) fn edit_members(
     edit: &MemberEdit<'_>,
 ) -> StoreResult<RootWrite> {
     let row = list_field(tx, generation, field)?;
-    let identity = ROOT_COLLECTIONS.iter().find(|(name, _)| *name == field).map(|(_, identity)| *identity);
+    let identity = collection_identity(field);
     let mut set = HashSet::with_capacity(edit.set.len());
     let mut bodies = Vec::with_capacity(edit.set.len());
     for (name, body) in edit.set {
@@ -377,7 +1221,7 @@ pub(super) fn edit_members(
                     }
                 }
                 None => {
-                    insert_member(tx, generation, field, name, body.as_bytes())?;
+                    insert_member(tx, generation, field, name, Input::Bytes(body.as_bytes()))?;
                     delta += member_length(*name, body.len() as u64)?;
                     changed = true;
                 }
@@ -423,7 +1267,6 @@ pub(super) fn validate_root(db: &Connection, generation: &str) -> StoreResult<()
 
 /// UI changes after `after`, ordered by revision and selector. Returns whole revisions only, at
 /// most `limit` rows unless one revision alone has more, which is then returned whole.
-#[allow(dead_code, reason = "unwired")]
 pub(super) fn read_changes(
     db: &Connection,
     generation: &str,
@@ -586,19 +1429,71 @@ fn fill(tx: &Transaction<'_>, stored: Stored, rowid: i64, bytes: &[u8]) -> Store
     fill_blob(tx, stored.table(), stored.column(), rowid, &mut &bytes[..], bytes.len() as u64)
 }
 
-fn insert_member(tx: &Transaction<'_>, generation: &str, field: &str, member: &str, body: &[u8]) -> StoreResult<()> {
-    let length = body.len() as i64;
-    if body.len() <= INLINE_BYTES {
-        tx.prepare_cached("INSERT INTO root_members(generation,field,member,byte_size,value) VALUES(?1,?2,?3,?4,?5)")?
-            .execute(params![generation, field, member, length, body])?;
-    } else {
-        tx.prepare_cached(
-            "INSERT INTO root_members(generation,field,member,byte_size,value) VALUES(?1,?2,?3,?4,zeroblob(?4))",
-        )?
-        .execute(params![generation, field, member, length])?;
-        fill(tx, Stored::Member, tx.last_insert_rowid(), body)?;
+/// A regular edit already has the bytes. During conversion only the source range is known.
+enum Input<'a> {
+    Bytes(&'a [u8]),
+    Reader(&'a mut dyn Read, usize),
+}
+
+impl<'a> Input<'a> {
+    fn range(root: &'a mut (impl Read + Seek), range: Range<usize>) -> StoreResult<Self> {
+        root.seek(SeekFrom::Start(range.start as u64))?;
+        Ok(Self::Reader(root, range.len()))
     }
+
+    fn insert(
+        self,
+        tx: &Transaction<'_>,
+        stored: Stored,
+        insert: impl FnOnce(i64, &dyn rusqlite::ToSql) -> rusqlite::Result<usize>,
+    ) -> StoreResult<()> {
+        let mut slice;
+        let (reader, len): (&mut dyn Read, usize) = match self {
+            Self::Bytes(bytes) if bytes.len() <= INLINE_BYTES => {
+                insert(bytes.len() as i64, &bytes)?;
+                return Ok(());
+            }
+            Self::Bytes(bytes) => {
+                slice = bytes;
+                (&mut slice, bytes.len())
+            }
+            Self::Reader(source, len) => (source, len),
+        };
+        if len <= INLINE_BYTES {
+            let mut bytes = vec![0; len];
+            reader.read_exact(&mut bytes)?;
+            insert(len as i64, &bytes)?;
+        } else {
+            let size = i32::try_from(len).map_err(|_| invalid("Invalid root value length"))?;
+            insert(len as i64, &rusqlite::blob::ZeroBlob(size))?;
+            fill_blob(tx, stored.table(), stored.column(), tx.last_insert_rowid(), &mut Read::take(reader, len as u64), len as u64)?;
+        }
+        Ok(())
+    }
+}
+
+fn insert_header(tx: &Transaction<'_>, generation: &str, length: u64) -> StoreResult<()> {
+    tx.execute(
+        "INSERT INTO library_roots(generation,byte_size,raw_value) VALUES(?1,?2,NULL)",
+        params![generation, length as i64],
+    )?;
     Ok(())
+}
+
+fn insert_raw(tx: &Transaction<'_>, generation: &str, source: Input<'_>) -> StoreResult<()> {
+    source.insert(tx, Stored::Raw, |length, value| {
+        tx.execute(
+            "INSERT INTO library_roots(generation,byte_size,raw_value) VALUES(?1,?2,?3)",
+            params![generation, length, value],
+        )
+    })
+}
+
+fn insert_member(tx: &Transaction<'_>, generation: &str, field: &str, member: &str, body: Input<'_>) -> StoreResult<()> {
+    body.insert(tx, Stored::Member, |length, value| {
+        tx.prepare_cached("INSERT INTO root_members(generation,field,member,byte_size,value) VALUES(?1,?2,?3,?4,?5)")?
+            .execute(params![generation, field, member, length, value])
+    })
 }
 
 fn update_member(tx: &Transaction<'_>, rowid: i64, body: &[u8]) -> StoreResult<()> {
@@ -620,23 +1515,14 @@ fn insert_field_row(
     field: &str,
     position: i64,
     kind: RootFieldKind,
-    value: &[u8],
+    source: Input<'_>,
 ) -> StoreResult<()> {
-    let length = value.len() as i64;
-    if value.len() <= INLINE_BYTES {
+    source.insert(tx, Stored::Field, |length, value| {
         tx.prepare_cached(
             "INSERT INTO root_fields(generation,field,position,kind,byte_size,value) VALUES(?1,?2,?3,?4,?5,?6)",
         )?
-        .execute(params![generation, field, position, kind.code(), length, value])?;
-    } else {
-        tx.prepare_cached(
-            "INSERT INTO root_fields(generation,field,position,kind,byte_size,value)
-             VALUES(?1,?2,?3,?4,?5,zeroblob(?5))",
-        )?
-        .execute(params![generation, field, position, kind.code(), length])?;
-        fill(tx, Stored::Field, tx.last_insert_rowid(), value)?;
-    }
-    Ok(())
+        .execute(params![generation, field, position, kind.code(), length, value])
+    })
 }
 
 fn update_field_row(tx: &Transaction<'_>, rowid: i64, position: i64, kind: RootFieldKind, value: &[u8]) -> StoreResult<()> {
@@ -951,19 +1837,6 @@ fn reproduces(expected: &[u8], emit: impl FnOnce(&mut dyn Write) -> StoreResult<
     }
 }
 
-fn read_source(root: &mut dyn Read, byte_length: u64) -> StoreResult<Vec<u8>> {
-    let other_length = || invalid("The root source has a different length than declared");
-    let mut source = Vec::new();
-    source
-        .try_reserve_exact(usize::try_from(byte_length).map_err(|_| other_length())?)
-        .map_err(|_| StoreError::Store { message: "The root does not fit in memory".to_owned() })?;
-    Read::take(root, byte_length.saturating_add(1)).read_to_end(&mut source)?;
-    if source.len() as u64 != byte_length {
-        return Err(other_length());
-    }
-    Ok(source)
-}
-
 /// A value checked as one JSON value without surrounding whitespace.
 fn one_value(value: &[u8]) -> StoreResult<&str> {
     let not_one = || invalid("The value is not one JSON value");
@@ -1009,8 +1882,8 @@ fn plan_root(source: &[u8]) -> StoreResult<Option<Vec<PlannedField<'_>>>> {
 }
 
 fn form_of<'a>(field: &str, value: &'a str) -> StoreResult<Form<'a>> {
-    let members = match ROOT_COLLECTIONS.iter().find(|(name, _)| *name == field) {
-        Some((_, identity)) => split_collection(value, identity)?.map(|members| (RootFieldKind::Collection, members)),
+    let members = match collection_identity(field) {
+        Some(identity) => split_collection(value, identity)?.map(|members| (RootFieldKind::Collection, members)),
         None if ROOT_MAPS.contains(&field) && value.starts_with('{') => {
             split_object(value)?.map(|members| (RootFieldKind::Map, members))
         }
@@ -1095,21 +1968,7 @@ fn store_exceptional(tx: &Transaction<'_>, generation: &str, source: &[u8]) -> S
     let length = source.len() as i64;
     let inline = source.len() <= INLINE_BYTES;
     match read_header(tx, generation)? {
-        None => {
-            if inline {
-                tx.execute(
-                    "INSERT INTO library_roots(generation,byte_size,raw_value) VALUES(?1,?2,?3)",
-                    params![generation, length, source],
-                )?;
-            } else {
-                tx.execute(
-                    "INSERT INTO library_roots(generation,byte_size,raw_value) VALUES(?1,?2,zeroblob(?2))",
-                    params![generation, length],
-                )?;
-                fill(tx, Stored::Raw, tx.last_insert_rowid(), source)?;
-            }
-            return Ok(());
-        }
+        None => return insert_raw(tx, generation, Input::Bytes(source)),
         Some(header) if header.exceptional => {
             if stored_equals(tx, Stored::Raw, root_rowid(tx, generation)?, header.byte_size, source)? {
                 return Ok(());
@@ -1144,10 +2003,7 @@ fn store_regular(tx: &Transaction<'_>, generation: &str, fields: &[PlannedField<
         Some(header) if !header.exceptional => header,
         header => {
             if header.is_none() {
-                tx.execute(
-                    "INSERT INTO library_roots(generation,byte_size,raw_value) VALUES(?1,?2,NULL)",
-                    params![generation, length],
-                )?;
+                insert_header(tx, generation, byte_length)?;
             } else {
                 inspect(tx, generation)?;
                 tx.execute(
@@ -1197,12 +2053,12 @@ fn store_regular(tx: &Transaction<'_>, generation: &str, fields: &[PlannedField<
 
 fn insert_field(tx: &Transaction<'_>, generation: &str, field: &PlannedField<'_>, position: i64) -> StoreResult<()> {
     match &field.form {
-        Form::Json => insert_field_row(tx, generation, &field.name, position, RootFieldKind::Json, field.value.as_bytes()),
+        Form::Json => insert_field_row(tx, generation, &field.name, position, RootFieldKind::Json, Input::Bytes(field.value.as_bytes())),
         Form::Members(kind, members) => {
             let names: Vec<&str> = members.iter().map(|(name, _)| name.as_ref()).collect();
-            insert_field_row(tx, generation, &field.name, position, *kind, &list_text(&names)?)?;
+            insert_field_row(tx, generation, &field.name, position, *kind, Input::Bytes(&list_text(&names)?))?;
             for (name, body) in members {
-                insert_member(tx, generation, &field.name, name, body.as_bytes())?;
+                insert_member(tx, generation, &field.name, name, Input::Bytes(body.as_bytes()))?;
             }
             Ok(())
         }
@@ -1248,7 +2104,7 @@ fn update_field(
                     let names: Vec<&str> = members.iter().map(|(name, _)| name.as_ref()).collect();
                     update_field_row(tx, old.rowid, position, *kind, &list_text(&names)?)?;
                     for (name, body) in members {
-                        insert_member(tx, generation, &old.name, name, body.as_bytes())?;
+                        insert_member(tx, generation, &old.name, name, Input::Bytes(body.as_bytes()))?;
                     }
                 }
             }
@@ -1271,7 +2127,7 @@ fn update_field(
                 }
             }
             None => {
-                insert_member(tx, generation, &old.name, name, body.as_bytes())?;
+                insert_member(tx, generation, &old.name, name, Input::Bytes(body.as_bytes()))?;
                 changed = true;
             }
         }
@@ -1309,8 +2165,8 @@ fn keep_raw_token_rule(tx: &Transaction<'_>, generation: &str, map: Option<&str>
             .optional()?;
         if first.as_deref() == Some(RAW_VALUE_TOKEN) {
             let mut text = Vec::new();
-            let length = stream_root(tx, generation, &mut text)?;
-            write_root(tx, generation, &mut text.as_slice(), length)?;
+            stream_root(tx, generation, &mut text)?;
+            write_root(tx, generation, &text)?;
         }
         return Ok(());
     };
@@ -1352,6 +2208,6 @@ fn rewrite_exceptional(
     if rewritten == raw {
         return Ok((existing.is_some(), false));
     }
-    write_root(tx, generation, &mut rewritten.as_slice(), rewritten.len() as u64)?;
+    write_root(tx, generation, &rewritten)?;
     Ok((existing.is_some(), true))
 }
