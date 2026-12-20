@@ -212,6 +212,7 @@ pub(super) fn full_replacement(
     revision: i64,
 ) -> StoreResult<()> {
     tx.execute("DELETE FROM content_changes", [])?;
+    super::root_store::clear_changes(tx, generation)?;
     tx.execute("UPDATE content_change_consumers SET rebuild_required=1", [])?;
     tx.execute(
         "UPDATE content_change_floor SET generation=?1,revision=?2 WHERE singleton=1",
@@ -258,20 +259,8 @@ pub(crate) fn page(
     after_key: Option<&ContentKey>,
     limit: usize,
 ) -> StoreResult<Vec<ContentKey>> {
-    if limit == 0 || limit > 1024 || after_revision < 0 {
-        return Err(invalid("Invalid content change page"));
-    }
     let db = &lease.connection;
-    let generation = active_generation(db)?;
-    let revision = current_revision(db)?;
-    let (floor_generation, floor): (String, i64) = db.query_row(
-        "SELECT generation,revision FROM content_change_floor WHERE singleton=1",
-        [],
-        |r| Ok((r.get(0)?, r.get(1)?)),
-    )?;
-    if floor_generation != generation || after_revision < floor || after_revision > revision {
-        return Err(invalid("Content index rebuild required"));
-    }
+    let (generation, revision) = page_bounds(db, after_revision, limit)?;
     let (kind, key1, key2) = after_key
         .map(|k| (k.kind.as_str(), k.key1.as_str(), k.key2.as_str()))
         .unwrap_or(("", "", ""));
@@ -297,6 +286,48 @@ pub(crate) fn page(
         )?
         .collect::<Result<Vec<_>, _>>()?;
     Ok(keys)
+}
+
+/// The root selectors changed after `after_revision`, or `None` when more than `limit` did.
+/// Read through the lease that projects them, with the floor of `page`.
+pub(super) fn root_page(
+    lease: &super::RevisionReadLease,
+    after_revision: i64,
+    limit: usize,
+) -> StoreResult<Option<Vec<super::root_store::RootSelector>>> {
+    let db = &lease.connection;
+    let (generation, _) = page_bounds(db, after_revision, limit)?;
+    let mut selectors = Vec::new();
+    let mut after = after_revision;
+    loop {
+        let rows = super::root_store::read_changes(db, &generation, after, limit + 1 - selectors.len())?;
+        let Some(&(_, last)) = rows.last() else {
+            return Ok(Some(selectors));
+        };
+        after = last;
+        selectors.extend(rows.into_iter().map(|(selector, _)| selector));
+        if selectors.len() > limit {
+            return Ok(None);
+        }
+    }
+}
+
+/// The generation and revision a page reads, once its cursor is known to be above the floor.
+fn page_bounds(db: &Connection, after_revision: i64, limit: usize) -> StoreResult<(String, i64)> {
+    if limit == 0 || limit > 1024 || after_revision < 0 {
+        return Err(invalid("Invalid content change page"));
+    }
+    let generation = active_generation(db)?;
+    let revision = current_revision(db)?;
+    let (floor_generation, floor): (String, i64) = db.query_row(
+        "SELECT generation,revision FROM content_change_floor WHERE singleton=1",
+        [],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )?;
+    if floor_generation != generation || after_revision < floor || after_revision > revision {
+        return Err(invalid("Content index rebuild required"));
+    }
+    Ok((generation, revision))
 }
 
 /// Called in the transaction that commits verified local capture references.
@@ -372,6 +403,7 @@ pub(crate) fn prune(tx: &Transaction<'_>) -> StoreResult<i64> {
         "DELETE FROM content_changes WHERE generation=?1 AND revision<=?2",
         params![generation, cutoff],
     )?;
+    super::root_store::prune_changes(tx, &generation, cutoff)?;
     tx.execute(
         "UPDATE content_change_floor SET revision=?2 WHERE singleton=1 AND generation=?1",
         params![generation, cutoff],
@@ -420,6 +452,28 @@ impl PersistentStore {
     ) -> StoreResult<Vec<ContentKey>> {
         let reader = self.working_set_reader(lease)?;
         page(reader, after_revision, after_key.as_ref(), limit)
+    }
+
+    /// The root selectors of the same window, as `["root"]`, `["field",name]` and
+    /// `["member",field,name]`, or `None` when more than `limit` changed.
+    pub(crate) fn working_set_root_changes(
+        &self,
+        lease: &str,
+        after_revision: i64,
+        limit: usize,
+    ) -> StoreResult<Option<Vec<Vec<String>>>> {
+        use super::root_store::RootSelector;
+        let reader = self.working_set_reader(lease)?;
+        Ok(root_page(reader, after_revision, limit)?.map(|selectors| {
+            selectors
+                .into_iter()
+                .map(|selector| match selector {
+                    RootSelector::Root => vec![String::from("root")],
+                    RootSelector::Field(field) => vec![String::from("field"), field],
+                    RootSelector::Member { field, member } => vec![String::from("member"), field, member],
+                })
+                .collect()
+        }))
     }
 
     /// Called only once the renderer has installed the projection for `revision`.

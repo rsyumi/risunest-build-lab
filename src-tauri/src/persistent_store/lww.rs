@@ -42,7 +42,7 @@ pub(super) use replacement_source::{clear as clear_replacement_source, insert as
 pub(super) use projection::validate_received;
 pub(super) use listed_fields::project_replacement_listed_fields;
 pub(super) use projection::{
-    apply_mutations, capture_device_changes, capture_targets, is_device, preserve_local_root,
+    apply_mutations, capture_conversation_fields, capture_device_changes, capture_targets, is_device, preserve_local_root,
     refresh_orders, archive_object_hashes, archive_value,
 };
 
@@ -137,59 +137,41 @@ fn wire<T>(result: risunest_sync_wire::Result<T>) -> StoreResult<T> {
 pub(super) fn inline(value: &Value) -> StoreResult<UnitValue> {
     wire(UnitValue::inline(&serde_json::to_vec(value)?))
 }
-/// A shared value whose canonical JSON exceeds the inline bound is stored as a
-/// content object. The choice depends only on the bytes, so equal values have
-/// equal units on every device.
 pub(super) fn unit_value(db: &Connection, value: &Value) -> StoreResult<UnitValue> {
-    canonical_unit_value(db, wire(risunest_sync_wire::payload_value::encode(value))?)
+    super::value_parts::encode_bytes(db, &[], |out| {
+        Ok(risunest_sync_wire::payload_value::encode_to(value, out)?)
+    })
 }
-/// `unit_value` of the value whose `payload_value` encoding is `canonical`.
-pub(super) fn canonical_unit_value(db: &Connection, canonical: Vec<u8>) -> StoreResult<UnitValue> {
-    use base64::Engine;
-    if canonical.len() <= MAX_INLINE_UNIT_BYTES {
-        return Ok(UnitValue::Inline {
-            bytes: base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(canonical),
-        });
-    }
-    let hash = {
-        #[cfg(test)]
-        crate::persistent_store::hash_work::observe("native_large_unit_identity", canonical.len());
-        risunest_sync_wire::hash(&canonical)
-    };
-    if !super::message_pages::retained_object_present(db, &hash)? {
-        super::message_pages::put_object(db, &hash, &canonical)?;
-    }
-    wire(UnitValue::object(RecordDescriptor::content(hash)))
+pub(super) fn scriptstate_unit_value(db: &Connection, value: &Value) -> StoreResult<UnitValue> {
+    super::value_parts::encode_map(db, value)
 }
-fn large_unit_body(db: &Connection, value: &UnitValue) -> StoreResult<Option<Vec<u8>>> {
-    let UnitValue::Object { descriptor, .. } = value else {
-        return Ok(None);
-    };
-    super::message_pages::object_body(db, &descriptor.object_hash)?
-        .map(Some)
-        .ok_or_else(|| error("unit-object-body-required"))
-}
-/// Reads a unit value, resolving a large unit from its stored body. Message
-/// and archive units have their own object forms and are not read here.
+/// Message and archive units have their own object forms.
 pub(super) fn json_value_resolved(db: &Connection, value: &UnitValue) -> StoreResult<Option<Value>> {
-    match large_unit_body(db, value)? {
-        Some(body) => Ok(Some(serde_json::from_slice(&body)?)),
-        None => json_value(value),
-    }
+    if !matches!(value, UnitValue::Object { .. }) { return json_value(value); }
+    let mut body = Vec::new();
+    super::value_parts::stream_stored_db(db, value, &mut body)?;
+    Ok(Some(serde_json::from_slice(&body)?))
 }
-/// A received large unit must be the content form of a body that could not
-/// have been inline, so equal values keep equal identities across devices.
 pub(super) fn validate_large_unit(db: &Connection, value: &UnitValue) -> StoreResult<Option<Value>> {
-    let UnitValue::Object { descriptor, .. } = value else {
-        return json_value(value);
-    };
-    if *descriptor != RecordDescriptor::content(descriptor.object_hash.clone()) {
+    validate_payload(db, value, false)
+}
+pub(super) fn validate_large_unit_for_key(
+    db: &Connection, key: &UnitKey, value: &UnitValue,
+) -> StoreResult<Option<Value>> {
+    validate_payload(db, value, super::value_parts::is_scriptstate(key))
+}
+fn validate_payload(db: &Connection, value: &UnitValue, scriptstate: bool) -> StoreResult<Option<Value>> {
+    let UnitValue::Object { descriptor, .. } = value else { return json_value(value) };
+    let mut body = Vec::new();
+    let split = super::value_parts::is_parts(descriptor);
+    if !split && *descriptor != RecordDescriptor::content(descriptor.object_hash.clone()) {
         return Err(error("invalid-large-unit"));
     }
-    let body = large_unit_body(db, value)?.ok_or_else(|| error("invalid-large-unit"))?;
-    if body.len() <= MAX_INLINE_UNIT_BYTES
-        || !risunest_sync_wire::payload_value::is_canonical(&body)
-    {
+    super::value_parts::stream(value, scriptstate, &[], |hash| {
+        super::message_pages::object_body(db, hash)?.ok_or_else(|| error("unit-object-body-required"))
+    }, &mut body)?;
+    let map = split && scriptstate && body.first() == Some(&b'{');
+    if !map && (body.len() <= MAX_INLINE_UNIT_BYTES || !risunest_sync_wire::payload_value::is_canonical(&body)) {
         return Err(error("invalid-large-unit"));
     }
     Ok(Some(serde_json::from_slice(&body)?))
@@ -243,6 +225,21 @@ pub(crate) struct Change {
     pub stamp: Stamp,
     pub value: UnitValue,
 }
+impl Change {
+    pub(crate) fn compare_to(&self, stamp: &Stamp, value: &UnitValue) -> risunest_sync_wire::Result<LwwDecision> {
+        use risunest_sync_wire::library_format;
+        let decision = compare_version(stamp, value, &self.stamp, &self.value)?;
+        // A late segment from a device that has not seen the switch cannot lower the level.
+        if library_format::is_key(&self.key) {
+            match library_format::level(&self.value).cmp(&library_format::level(value)) {
+                std::cmp::Ordering::Less => return Ok(LwwDecision::KeepLocal),
+                std::cmp::Ordering::Greater => return Ok(LwwDecision::ApplyRemote),
+                std::cmp::Ordering::Equal => {}
+            }
+        }
+        Ok(decision)
+    }
+}
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct OutboxEntry {
@@ -294,6 +291,7 @@ pub(crate) struct ApplyReceive {
 #[serde(rename_all = "camelCase")]
 pub(crate) struct ApplyResult {
     pub revision: i64,
+    pub has_body_references: bool,
     pub affected_keys: Vec<UnitKey>,
     pub plugin_storage_changed_keys: Vec<UnitKey>,
     pub held_keys: Vec<UnitKey>,
@@ -623,8 +621,7 @@ pub(super) fn put_unit(
 ) -> StoreResult<()> {
     let superseded = superseded_objects(db, key, value)?;
     if !superseded.is_empty() {
-        let since = super::commands::current_time_ms()?
-            .saturating_sub(super::ASSET_GC_PRODUCT_MINIMUM_GRACE_MS - super::SUPERSEDED_OBJECT_GRACE_MS);
+        let since = super::commands::current_time_ms()?;
         super::message_pages::mark_unreferenced(db, superseded.iter().map(String::as_str), since)?;
     }
     let identity = value_identity(value)?;
@@ -650,19 +647,14 @@ pub(super) fn put_unit(
     }
     Ok(())
 }
-/// Objects the stored value of a plugin or messages key names and `value` does
-/// not. Plugin values are rewritten in whole, and a conversation's last page,
-/// manifest and descriptor on every message, so these wait a short grace
-/// instead of the one for objects whose last reference is unknown. Nothing is
-/// marked when the stored value or a tree node of either value cannot be read,
-/// since a sweep finds those objects later.
+/// Skip unreadable trees here. The sweep will check every live reference.
 fn superseded_objects(db: &Connection, key: &UnitKey, value: &UnitValue) -> StoreResult<Vec<String>> {
-    if !matches!(key.components()[0].as_str(), "plugin" | "plugin-local" | "messages") {
-        return Ok(Vec::new());
-    }
     let Ok(Some((_, previous @ UnitValue::Object { .. }))) = read_unit(db, key) else {
         return Ok(Vec::new());
     };
+    if previous == *value {
+        return Ok(Vec::new());
+    }
     let named = |value| super::message_pages::named_objects(db, value);
     let (Some(previous), Some(current)) = (named(&previous)?, named(value)?) else {
         return Ok(Vec::new());
@@ -764,6 +756,20 @@ pub(super) fn project_replacement_units(
     }
     Ok(())
 }
+/// An owner deletion removes its child units directly, without a tombstone for each child.
+fn mark_removed_units(db: &Connection, condition: &str, parameters: impl rusqlite::Params) -> StoreResult<()> {
+    let since = super::commands::current_time_ms()?;
+    let mut statement = db.prepare(&format!("SELECT value FROM lww_units WHERE ({condition}) AND json_valid(value) AND json_extract(value,'$.kind')='object'"))?;
+    let mut rows = statement.query(parameters)?;
+    while let Some(row) = rows.next()? {
+        let Ok(value) = serde_json::from_str(&row.get::<_, String>(0)?) else { continue; };
+        if let Some(hashes) = super::message_pages::named_objects(db, &value)? {
+            super::message_pages::mark_unreferenced(db, hashes.iter().map(String::as_str), since)?;
+        }
+    }
+    Ok(())
+}
+
 fn suppress_retired(db: &Connection, parent: &UnitKey) -> StoreResult<()> {
     let p = parent.components();
     let (condition,first,second)=match p[1].as_str(){
@@ -772,15 +778,16 @@ fn suppress_retired(db: &Connection, parent: &UnitKey) -> StoreResult<()> {
         "preset"|"persona"=>("json_extract(key,'$[0]')=?2 AND json_extract(key,'$[1]')=?1",p[2].as_str(),Some(p[1].as_str())),
         other=>("json_extract(key,'$[0]')='record' AND json_extract(key,'$[1]')=?2 AND json_extract(key,'$[2]')=?1",p[2].as_str(),Some(other)),
     };
-    for (table, action) in [
-        ("lww_units", "DELETE FROM lww_units"),
-        ("lww_outbox", "DELETE FROM lww_outbox"),
-        (
-            "lww_receive_rows",
-            "UPDATE lww_receive_rows SET status='done'",
-        ),
+    if second.is_some() {
+        mark_removed_units(db, condition, params![first, second])?;
+    } else {
+        mark_removed_units(db, condition, [first])?;
+    }
+    for action in [
+        "DELETE FROM lww_units",
+        "DELETE FROM lww_outbox",
+        "UPDATE lww_receive_rows SET status='done'",
     ] {
-        let _ = table;
         let sql = format!("{action} WHERE {condition}");
         if second.is_some() {
             db.execute(&sql, params![first, second])?;
@@ -852,7 +859,7 @@ pub(super) fn record_changes(
             .map(|(_, v)| v)
             .or_else(|| before.get(&key).cloned())
             .unwrap_or(UnitValue::Deleted);
-        if value_identity(&prior)? == value_identity(&value)? {
+        if super::value_parts::same_content(tx, &prior, &value)? {
             continue;
         }
         put_unit(tx, &key, stamp, &value, version, Some(authority))?;
@@ -959,7 +966,7 @@ pub(super) fn visit_backup_units(reader: &super::snapshot::RevisionReadLease, re
             Some((stamp,value)) => wire({
                 let stamp: Stamp = serde_json::from_str(&stamp)?;
                 let value: UnitValue = serde_json::from_str(&value)?;
-                let result=compare_version(&stamp,&value,&change.stamp,&change.value);
+                let result=change.compare_to(&stamp, &value);
                 #[cfg(test)]
                 crate::persistent_store::hash_work::comparison(&value,&change.value,&result);
                 result
@@ -1163,7 +1170,7 @@ impl PersistentStore {
         Ok(rows.collect::<Result<_, _>>()?)
     }
     /// Device units are applied inside the device store, so their large bodies
-    /// and the parts a plugin value names are copied there from the library
+    /// and their parts and reference pages are copied there from the library
     /// store where receive placed them. Returns the keys of values whose parts
     /// are missing: those are left out, never applied without their parts,
     /// while the rest of the page applies.
@@ -1173,7 +1180,9 @@ impl PersistentStore {
         'changes: for change in changes {
             let UnitValue::Object { descriptor, .. } = &change.value else { continue };
             if !projection::is_device(&change.key) { continue; }
-            for part in &descriptor.dependencies {
+            let dependencies = super::message_pages::dependency_objects(&self.connection, descriptor)?
+                .ok_or_else(|| error("invalid-large-unit"))?;
+            for part in &dependencies {
                 if !super::message_pages::retained_object_present(device, part)? {
                     let Some(body) = super::message_pages::object_body(&self.connection, part)? else {
                         missing.insert(change.key.as_str().to_owned());
@@ -1202,51 +1211,8 @@ impl PersistentStore {
     pub(crate) fn lww_put_object(&self, hash: &str, body: &[u8]) -> StoreResult<()> {
         super::message_pages::put_object(&self.connection, hash, body)
     }
-    pub(crate) fn lww_put_object_reader(&self, hash: &str, mut input: impl std::io::Read, length: u64) -> StoreResult<()> {
-        use std::io::{Read, Write};
-        use sha2::{Digest, Sha256};
-        wire(risunest_sync_wire::validate_hash(hash))?;
-        let length = i32::try_from(length).map_err(|_| error("object-size-invalid"))?;
-        let db = &self.connection;
-        db.execute_batch("SAVEPOINT lww_object_stream")?;
-        let result = (|| -> StoreResult<()> {
-            let existing: Option<i64> = db.query_row("SELECT rowid FROM message_page_objects WHERE hash=?1", [hash], |row| row.get(0)).optional()?;
-            let rowid = match existing {
-                Some(rowid) => rowid,
-                None => {
-                    db.execute("INSERT INTO message_page_objects(hash,body) VALUES(?1,zeroblob(?2))", params![hash, length])?;
-                    db.last_insert_rowid()
-                }
-            };
-            let mut output = db.blob_open(rusqlite::MAIN_DB, "message_page_objects", "body", rowid, existing.is_some())?;
-            if output.len() != length as usize { return Err(error("message object identity collision")); }
-            let mut buffer = [0; 64 * 1024];
-            let mut digest = Sha256::new(); let mut copied = 0u64;
-            loop {
-                let count = input.read(&mut buffer)?;
-                if count == 0 { break; }
-                copied += count as u64;
-                if copied > length as u64 { return Err(error("message object length mismatch")); }
-                digest.update(&buffer[..count]);
-                if existing.is_none() { output.write_all(&buffer[..count])?; }
-            }
-            #[cfg(test)] super::hash_work::observe("native_page_object_verify", copied as usize);
-            if copied != length as u64 || hex::encode(digest.finalize()) != hash { return Err(error("message object hash mismatch")); }
-            output.close()?;
-            let mut stored = db.blob_open(rusqlite::MAIN_DB, "message_page_objects", "body", rowid, true)?;
-            let mut digest = Sha256::new();
-            loop { let count = stored.read(&mut buffer)?; if count == 0 { break; } digest.update(&buffer[..count]); }
-            #[cfg(test)] super::hash_work::observe("native_page_object_verify", length as usize);
-            if hex::encode(digest.finalize()) != hash { return Err(error("message object identity collision")); }
-            stored.close()?;
-            db.execute("INSERT INTO message_page_verified_objects(hash) SELECT ?1 WHERE NOT EXISTS(SELECT 1 FROM message_page_verified_objects WHERE hash=?1)", [hash])?;
-            db.execute("DELETE FROM message_page_object_marks WHERE hash=?1", [hash])?;
-            Ok(())
-        })();
-        match result {
-            Ok(()) => { db.execute_batch("RELEASE lww_object_stream")?; Ok(()) }
-            Err(failure) => { db.execute_batch("ROLLBACK TO lww_object_stream; RELEASE lww_object_stream")?; Err(failure) }
-        }
+    pub(crate) fn lww_put_object_reader(&self, hash: &str, input: impl std::io::Read, length: u64) -> StoreResult<()> {
+        super::message_pages::put_object_reader(&self.connection, hash, input, length)
     }
     pub(crate) fn lww_put_managed_object(&mut self, hash: &str, body: &[u8]) -> StoreResult<()> {
         if {
@@ -2234,12 +2200,7 @@ impl PersistentStore {
                 &change.key,
             )? {
                 wire({
-                    let result = compare_version(
-                        &stamp,
-                        &value,
-                        &change.stamp,
-                        &change.value,
-                    );
+                    let result = change.compare_to(&stamp, &value);
                     #[cfg(test)]
                     crate::persistent_store::hash_work::comparison(&value, &change.value, &result);
                     result
@@ -2331,9 +2292,11 @@ impl PersistentStore {
             |r| Ok((r.get(0)?, r.get(1)?)),
         )?;
         let staged: StageReceive = serde_json::from_str(&body)?;
+        let has_body_references = staged.changes.iter().any(Change::has_body_references);
         if finished {
             return Ok(ApplyResult {
                 revision: self.revision()?,
+                has_body_references,
                 ..Default::default()
             });
         }
@@ -2345,6 +2308,7 @@ impl PersistentStore {
             waiting.as_deref(),
         )?;
         let mut result = self.apply_receive_rows(&request.generating, false, waiting.as_deref())?;
+        result.has_body_references = has_body_references;
         result.affected_keys.extend(archived);
         let tx = self.device_store_mut()?.transaction()?;
         verify(&tx, request.header.binding_authority)?;
@@ -2356,9 +2320,6 @@ impl PersistentStore {
             [&request.header.request_id],
         )?;
         tx.commit()?;
-        if finished {
-            result.revision = self.revision()?;
-        }
         Ok(result)
     }
     /// Whether an incoming `archive` change restores (`Some(true)`) or archives (`Some(false)`)
@@ -2370,12 +2331,7 @@ impl PersistentStore {
         }
         if let Some((stamp, value)) = read_unit(&self.connection, &change.key)? {
             if wire({
-                let result = compare_version(
-                    &stamp,
-                    &value,
-                    &change.stamp,
-                    &change.value,
-                );
+                let result = change.compare_to(&stamp, &value);
                 #[cfg(test)]
                 crate::persistent_store::hash_work::comparison(&value, &change.value, &result);
                 result
@@ -2612,12 +2568,7 @@ impl PersistentStore {
                 if status == "done" && (!retired || hard_delete) {
                     let decision = if let Some((stamp, value)) = read_unit(&tx, &change.key)? {
                         wire({
-                            let result = compare_version(
-                                &stamp,
-                                &value,
-                                &change.stamp,
-                                &change.value,
-                            );
+                            let result = change.compare_to(&stamp, &value);
                             #[cfg(test)]
                             crate::persistent_store::hash_work::comparison(&value, &change.value, &result);
                             result
@@ -3423,7 +3374,7 @@ fn replacement_changes(
             .map(|(_, value)| value)
             .or_else(|| before.cloned())
             .unwrap_or(UnitValue::Deleted);
-        if prior != value {
+        if !super::value_parts::same_content(tx, &prior, &value)? {
             changes.insert(intent_rows::replacement_row(&key, &value, source_value.is_some() && staged != source_value.as_ref())?)?;
         }
         Ok(())
@@ -3600,6 +3551,7 @@ fn reset_target_device(
 fn reset_target_device_rows(tx: &Transaction<'_>, header: &Header, received: &FrozenRows, binding: DecimalU64, missing: &BTreeSet<String>) -> StoreResult<()> {
     tx.execute("DELETE FROM hypa_embeddings", [])?;
     tx.execute("DELETE FROM plugin_device_storage", [])?;
+    mark_removed_units(tx, "1", [])?;
     tx.execute("DELETE FROM lww_units", [])?;
     tx.execute("DELETE FROM lww_outbox", [])?;
     tx.execute("DELETE FROM lww_receive_rows", [])?;

@@ -175,14 +175,16 @@ function equalCanonicalCopies(left: unknown, right: unknown): boolean {
     return true
 }
 
+function sameCanonicalMembers(left: unknown, right: unknown): boolean {
+    if (left instanceof CanonicalMemberText || right instanceof CanonicalMemberText) {
+        return canonicalMemberText(left) === canonicalMemberText(right)
+    }
+    return equalCanonicalCopies(left, right)
+}
+
 /** `canonicalJson({ value: left }) === canonicalJson({ value: right })` without building either text. */
 export function canonicalValuesEqual(left: unknown, right: unknown): boolean {
-    const leftMember = canonicalMember(left)
-    const rightMember = canonicalMember(right)
-    if (leftMember instanceof CanonicalMemberText || rightMember instanceof CanonicalMemberText) {
-        return canonicalMemberText(leftMember) === canonicalMemberText(rightMember)
-    }
-    return equalCanonicalCopies(leftMember, rightMember)
+    return sameCanonicalMembers(canonicalMember(left), canonicalMember(right))
 }
 
 export function requiresWholeObjectCapture(value: object, omit: ReadonlySet<string> = new Set()): boolean {
@@ -368,25 +370,6 @@ function isPluginStorageArrayIndex(key: string): boolean {
     return Number.isSafeInteger(value) && value >= 0 && value < 4_294_967_295
 }
 
-export function rebaseRootMutation(
-    base: PersistentRoot,
-    mutated: PersistentRoot,
-    live: PersistentRoot,
-): PersistentRoot {
-    const rebased = canonicalClone(live) as PersistentRoot & Record<string, unknown>
-    const baseRecord = base as PersistentRoot & Record<string, unknown>
-    const mutatedRecord = mutated as PersistentRoot & Record<string, unknown>
-    for (const key of new Set([...Object.keys(baseRecord), ...Object.keys(mutatedRecord)])) {
-        if (canonicalValuesEqual(baseRecord[key], mutatedRecord[key])) continue
-        if (!Object.hasOwn(mutatedRecord, key) || mutatedRecord[key] === undefined) {
-            delete rebased[key]
-        } else {
-            rebased[key] = canonicalClone(mutatedRecord[key])
-        }
-    }
-    return rebased
-}
-
 /** Captures keep unchanged messages as the same object, so identity settles most comparisons. */
 function messagesEqual(left: unknown, right: unknown): boolean {
     return left === right || canonicalValuesEqual(left, right)
@@ -501,21 +484,66 @@ function rebaseIdentifiedArray(
     })
 }
 
+/** An array entry as `canonicalJson` reads it, which refuses an entry it cannot encode on its own. */
+function canonicalArrayEntry(value: unknown): unknown {
+    const member = canonicalMember(value)
+    if (member === omittedMember || (member instanceof CanonicalMemberText && member.json === '{}')) {
+        throw new TypeError('Canonical JSON value is not serializable')
+    }
+    return member
+}
+
+/** Groups equal canonical entries: a primitive by itself, a container by a hash that full comparison confirms. */
+function canonicalEntryBucket(entry: unknown): unknown {
+    if (entry === null || typeof entry !== 'object') return entry
+    let hash = 2166136261
+    const mix = (text: string) => {
+        for (let index = 0; index < text.length; index++) hash = Math.imul(hash ^ text.charCodeAt(index), 16777619)
+    }
+    const visit = (value: unknown): void => {
+        if (value instanceof CanonicalMemberText) mix(value.json)
+        else if (Array.isArray(value)) {
+            mix('[')
+            for (const item of value) visit(item)
+            mix(']')
+        } else if (value !== null && typeof value === 'object') {
+            mix('{')
+            for (const key of Object.keys(value)) {
+                mix(key)
+                visit((value as Record<string, unknown>)[key])
+            }
+            mix('}')
+        } else {
+            mix(typeof value)
+            mix(String(value))
+        }
+    }
+    visit(entry)
+    return hash
+}
+
 function exactArrayPermutation(
     base: readonly unknown[],
     values: readonly unknown[],
 ): number[] | null {
     if (base.length !== values.length) return null
-    const baseIndexes = new Map<string, number>()
-    for (let index = 0; index < base.length; index++) {
-        const canonical = canonicalJson(base[index])
-        if (baseIndexes.has(canonical)) return null
-        baseIndexes.set(canonical, index)
+    const baseEntries = base.map(canonicalArrayEntry)
+    const buckets = new Map<unknown, number[]>()
+    for (let index = 0; index < baseEntries.length; index++) {
+        const entry = baseEntries[index]
+        const key = canonicalEntryBucket(entry)
+        const bucket = buckets.get(key)
+        if (!bucket) buckets.set(key, [index])
+        else if (bucket.some((other) => sameCanonicalMembers(baseEntries[other], entry))) return null
+        else bucket.push(index)
     }
+    const used = new Set<number>()
     const permutation: number[] = []
     for (const value of values) {
-        const index = baseIndexes.get(canonicalJson(value))
-        if (index === undefined || permutation.includes(index)) return null
+        const entry = canonicalArrayEntry(value)
+        const index = buckets.get(canonicalEntryBucket(entry))?.find((candidate) => sameCanonicalMembers(baseEntries[candidate], entry))
+        if (index === undefined || used.has(index)) return null
+        used.add(index)
         permutation.push(index)
     }
     return permutation

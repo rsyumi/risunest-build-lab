@@ -902,6 +902,7 @@ pub fn invoke_handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Sen
         persistent_store::commands::pds_preserved_sources_usage,
         persistent_store::commands::pds_preserved_sources_delete,
         persistent_store::commands::pds_store_compaction_at_start,
+        persistent_store::commands::pds_store_upgrade_at_start,
         persistent_store::commands::pds_store_compaction_request,
         persistent_store::commands::pds_store_compaction_offer,
         persistent_store::commands::pds_snapshot_delete,
@@ -1008,7 +1009,8 @@ pub fn invoke_handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Sen
         persistent_store::commands::pds_open,
         persistent_store::commands::pds_asset_gc_maintenance,
         persistent_store::commands::pds_message_object_sweep,
-        persistent_store::commands::pds_read_root,
+        persistent_store::commands::pds_read_root_page,
+        persistent_store::commands::pds_read_root_selection,
         persistent_store::commands::pds_read_revision,
             persistent_store::commands::pds_read_library_identity,
         persistent_store::commands::pds_query_presets,
@@ -1018,6 +1020,7 @@ pub fn invoke_handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Sen
         persistent_store::commands::pds_query_conversations,
         persistent_store::commands::pds_query_author_note_preset_usage,
         persistent_store::commands::pds_read_conversation,
+        persistent_store::commands::pds_read_conversation_selection,
         persistent_store::commands::pds_read_conversation_metadata,
         persistent_store::commands::pds_read_conversation_window,
         persistent_store::commands::pds_read_conversation_message_metadata_window,
@@ -1173,6 +1176,7 @@ pub fn invoke_handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Sen
         persistent_store::commands::pds_read_character_summary,
         persistent_store::commands::pds_working_set_change_window,
         persistent_store::commands::pds_working_set_change_page,
+        persistent_store::commands::pds_working_set_root_changes,
         persistent_store::commands::pds_commit_working_set_change_cursor,
     ]);
     move |invoke: tauri::ipc::Invoke<tauri::Wry>| {

@@ -42,6 +42,7 @@ mod preservation;
 mod query;
 mod record_apply;
 mod record_fields;
+pub(crate) mod value_parts;
 mod record_projection;
 mod replacement_scan;
 mod root_store;
@@ -56,6 +57,7 @@ mod snapshot;
 mod snapshot_archive;
 mod storage_breakdown;
 pub(crate) mod sync_selection;
+mod upgrade_v2;
 
 pub(crate) use asset_object_catalog::{AssetObjectCatalog, AssetObjectCatalogPage};
 pub(crate) use commands::PersistentStoreState;
@@ -83,8 +85,7 @@ pub(super) const CONVERSATION_RANGE_MAX_LIMIT: i64 = 4_096;
 pub(super) const JAVASCRIPT_MAX_SAFE_INTEGER: i64 = 9_007_199_254_740_991;
 pub(crate) const ASSET_GC_PRODUCT_PAGE_LIMIT: i64 = 128;
 const ASSET_GC_PRODUCT_MINIMUM_GRACE_MS: i64 = 7 * 24 * 60 * 60 * 1_000;
-/// How long the objects of a superseded plugin value stay unreferenced before
-/// a sweep may delete them.
+/// A flow may have seen the body before its first mark and still be writing the owner.
 const SUPERSEDED_OBJECT_GRACE_MS: i64 = 10 * 60 * 1_000;
 pub(crate) const MESSAGE_PAGE_SWEEP_LIMIT: usize = 1_024;
 
@@ -96,47 +97,7 @@ pub(crate) enum MessageObjectStore {
     Device,
 }
 
-// Add every generation-scoped record family here so staged moves and cleanup cannot omit it.
-pub(super) const GENERATION_TABLES: &[(&str, &str)] = &[
-    ("root", "value"),
-    (
-        "bot_presets",
-        "preset_id, configured_index, name, image, value",
-    ),
-    (
-        "characters",
-        "character_id, configured_index, recent_at, trashed, name, image, conversation_count, type, creator_notes, trash_time, detail",
-    ),
-    (
-        "conversations",
-        "character_id, conversation_id, configured_index, recent_at, name, message_count, detail",
-    ),
-    (
-        "messages",
-        "character_id, conversation_id, message_index, message_id, value, canonical_hash, canonical_size",
-    ),
-    (
-        "plugin_storage",
-        "owner, storage_key, byte_size, ordinal, value, claimed_from, import_batch_id, assigned_at",
-    ),
-    (
-        "asset_aliases",
-        "logical_key, object_hash, kind, size, mime, name, ext, inlay_type, width, height, metadata",
-    ),
-    (
-        "asset_alias_replacement_candidates",
-        "kind, logical_key, object_hash, byte_size",
-    ),
-    (
-        "asset_owner_heads",
-        "owner_kind, owner_locator, present, manifest_hash, entry_count",
-    ),
-    ("message_page_indexes", "character_id, conversation_id, page_start, message_count, hash, byte_length"),
-    ("message_page_manifests", "character_id, conversation_id, body"),
-];
-
 /// How a generation-scoped table of the split layout follows its generation.
-#[cfg_attr(not(test), allow(dead_code))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum GenerationRows {
     /// Library rows, copied into the destination generation of a replacement or binding.
@@ -149,7 +110,6 @@ pub(super) enum GenerationRows {
 
 // The split layout's generation tables. Copies follow this order; cleanup walks it in reverse,
 // so entries and pages go before their field and members before the root fields and root row.
-#[cfg_attr(not(test), allow(dead_code))]
 pub(super) const GENERATION_STORAGE: &[(&str, GenerationRows)] = &[
     ("library_roots", GenerationRows::Library),
     ("root_fields", GenerationRows::Library),
@@ -272,7 +232,6 @@ pub(super) const LOGICAL_V1_TABLES: &[LogicalTable] = &[
 // Stored columns of each split-layout generation table that count toward active and retired
 // generation bytes, then the stored columns left out. Each stored byte counts once; a length
 // column counts as its stored digits like any other integer.
-#[cfg_attr(not(test), allow(dead_code))]
 pub(super) const GENERATION_BYTE_COLUMNS: &[(&str, &[&str], &[&str])] = &[
     ("library_roots", &["byte_size", "raw_value"], &[]),
     ("root_fields", &["field", "position", "kind", "byte_size", "value"], &[]),
@@ -363,6 +322,8 @@ pub(crate) enum StoreError {
     SchemaMismatch {
         message: String,
     },
+    /// The library is in the released layout. Only the start opens it, after converting it.
+    UpgradePending,
     #[serde(rename = "store-error")]
     Store {
         message: String,
@@ -384,6 +345,7 @@ impl std::fmt::Display for StoreError {
             Self::RawBodyUnavailable => formatter.write_str("raw commit body unavailable"),
             Self::CommitBusy => formatter.write_str("previous commit is still finishing"),
             Self::AssetInventoryBusy => formatter.write_str("asset inventory is held by another library operation"),
+            Self::UpgradePending => formatter.write_str("the library is converted by the next start"),
             Self::Committed { message, .. } | Self::CommitDecode { message } | Self::Validation { message } | Self::SchemaMismatch { message } | Self::Store { message } => formatter.write_str(message),
         }
     }
@@ -403,6 +365,7 @@ impl crate::native_log::CommandFailure for StoreError {
             Self::Committed { .. } => "committed",
             Self::Validation { .. } => "validation",
             Self::SchemaMismatch { .. } => "schema-mismatch",
+            Self::UpgradePending => "upgrade-pending",
             Self::Store { .. } => "store-error",
         }
         .into()
@@ -412,7 +375,8 @@ impl crate::native_log::CommandFailure for StoreError {
     }
     fn expected(&self) -> bool {
         match self {
-            Self::RevisionConflict { .. } | Self::CommitBusy | Self::AssetInventoryBusy | Self::SnapshotReleased => true,
+            Self::RevisionConflict { .. } | Self::CommitBusy | Self::AssetInventoryBusy | Self::SnapshotReleased
+            | Self::UpgradePending => true,
             Self::Validation { message } => {
                 message == crate::data_health::CANCELLED
                     || message == archive::ARCHIVE_CANCELLED_MESSAGE
@@ -558,6 +522,39 @@ pub(crate) struct PluginStorageValuePage {
     pub(crate) items: Vec<PluginStorageValue>,
     pub(crate) next_cursor: Option<PluginStorageValueCursor>,
     pub(crate) revision: i64,
+}
+
+/// Parts of the root one read names: whole fields, the member names of a collection or map,
+/// and members by name.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct RootSelection {
+    #[serde(default)]
+    pub(crate) fields: Vec<String>,
+    #[serde(default)]
+    pub(crate) orders: Vec<String>,
+    /// Ordered fields whose member sizes to return with the order.
+    #[serde(default)]
+    pub(crate) sizes: Vec<String>,
+    #[serde(default)]
+    pub(crate) members: std::collections::BTreeMap<String, Vec<String>>,
+}
+
+/// A root selection read from one revision. A field, order or member the root lacks is not a
+/// key; every requested member field is a key.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct RootSelectionResult {
+    pub(crate) revision: i64,
+    pub(crate) fields: serde_json::Map<String, Value>,
+    pub(crate) orders: serde_json::Map<String, Value>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub(crate) whole_fields: Vec<String>,
+    /// The stored byte size of each member, aligned with the field's order, for a sized field
+    /// whose members are kept as rows. Left out when no field has any.
+    #[serde(skip_serializing_if = "serde_json::Map::is_empty")]
+    pub(crate) sizes: serde_json::Map<String, Value>,
+    pub(crate) members: serde_json::Map<String, Value>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -1053,6 +1050,33 @@ pub(crate) struct ConversationMessageMetadataWindow {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ConversationPatch {
+    pub(crate) set: Vec<(String, Value)>,
+    pub(crate) delete: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) scriptstate: Option<ScriptstatePatch>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ScriptstatePatch {
+    pub(crate) set: Vec<(String, Value)>,
+    pub(crate) delete: Vec<String>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ConversationSelection {
+    pub(crate) revision: i64,
+    pub(crate) total_messages: i64,
+    pub(crate) fields: serde_json::Map<String, Value>,
+    pub(crate) scriptstate: serde_json::Map<String, Value>,
+    pub(crate) scriptstate_is_map: bool,
+    pub(crate) scriptstate_present: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(
     tag = "type",
     rename_all = "kebab-case",
@@ -1067,6 +1091,8 @@ pub(crate) enum ConversationMutation {
         messages: Vec<Value>,
         #[serde(skip_serializing_if = "Option::is_none")]
         conversation: Option<Value>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        patch: Option<ConversationPatch>,
         #[serde(skip_serializing_if = "Option::is_none")]
         configured_index: Option<i64>,
     },
@@ -1193,6 +1219,7 @@ pub(super) struct ReadTarget {
 }
 
 pub(crate) struct PersistentStore {
+    opened_at_ms: i64,
     gc_instance: String,
     gallery: gallery::GallerySession,
     revision_leases: HashMap<String, snapshot::RevisionReadLease>,
@@ -1326,7 +1353,7 @@ fn received_roots(
 /// One generation, held open for a diagnosis. It outlives the store mutex on purpose: a deep
 /// scan reads every stored object, and the library stays writable while it does.
 pub(crate) struct DataHealthReader {
-    connection: Connection,
+    connection: portable::GenerationReader,
     cas: crate::asset_repository::PayloadCas,
     revision: i64,
     quarantined: Vec<lww::QuarantinedIntent>,
@@ -1923,15 +1950,28 @@ impl PersistentStore {
     }
 
     pub(crate) fn open(app_data_dir: &Path) -> StoreResult<Self> {
+        static FIRST_OPEN: std::sync::OnceLock<i64> = std::sync::OnceLock::new();
+        let opened_at_ms = match FIRST_OPEN.get() {
+            Some(time) => *time,
+            None => {
+                let now = commands::current_time_ms()?;
+                *FIRST_OPEN.get_or_init(|| now)
+            }
+        };
+        let persistent_dir = app_data_dir.join("persistent");
+        let database_path = persistent_dir.join(DATABASE_FILE);
+        // A released library waits for the start, which converts it with progress. An opener
+        // before that, such as the recovery screen, is refused and changes nothing.
+        if upgrade_v2::pending(&database_path)? {
+            return Err(StoreError::UpgradePending);
+        }
         let retained_stage = crate::device_backup::active_native_portable_stage(app_data_dir)
             .map_err(|failure| StoreError::Validation {
                 message: failure.to_string(),
             })?;
-        let persistent_dir = app_data_dir.join("persistent");
         let snapshots_dir = persistent_dir.join("snapshots");
         std::fs::create_dir_all(&snapshots_dir)?;
 
-        let database_path = persistent_dir.join(DATABASE_FILE);
         let mut connection = crate::sqlite_open::open(&database_path)?;
         schema::initialize(&mut connection)?;
         plugin_claim_eligibility::close(&connection)?;
@@ -1957,10 +1997,9 @@ impl PersistentStore {
                 "INSERT INTO generations (id, state) VALUES (?1, 'active')",
                 [&active],
             )?;
-            transaction.execute(
-                "INSERT OR IGNORE INTO root (generation, value) VALUES (?1, ?2)",
-                params![active, "{}"],
-            )?;
+            if root_store::read_header(&transaction, &active)?.is_none() {
+                root_store::write_root(&transaction, &active, &mut &b"{}"[..], 2)?;
+            }
         }
         let active = active_generation(&transaction)?;
         message_pages::forget_orphaned_pages(&transaction, Some(&active))?;
@@ -1972,6 +2011,7 @@ impl PersistentStore {
         let active_readers = Arc::new(snapshot::ActiveReaderRegistry::default());
         let device_store = open_device_store(&persistent_dir);
         let mut store = Self {
+            opened_at_ms,
             gc_instance: uuid::Uuid::new_v4().to_string(),
             gallery: gallery::GallerySession::default(),
             revision_leases: HashMap::new(),
@@ -2044,6 +2084,7 @@ impl PersistentStore {
         schema::initialize(&mut connection)?;
         let device_store = open_device_store(&self.repository_root.join("persistent"));
         Ok(Self {
+            opened_at_ms: self.opened_at_ms,
             gc_instance: uuid::Uuid::new_v4().to_string(),
             gallery: gallery::GallerySession::default(),
             revision_leases: HashMap::new(),
@@ -2075,19 +2116,35 @@ impl PersistentStore {
         active_generation(&self.connection)
     }
 
-    /// The stored byte length of the active root, for diagnostics. `octet_length`
-    /// reads the length from the record header, so the value itself stays on disk.
+    /// The byte length of the active root's logical text, for diagnostics, read from the root
+    /// row so the value itself stays on disk.
     pub(crate) fn logical_root_bytes(&self) -> Option<u64> {
         let generation = active_generation(&self.connection).ok()?;
-        let bytes: i64 = self.connection
-            .query_row("SELECT octet_length(value) FROM root WHERE generation = ?1", [generation], |row| row.get(0))
-            .ok()?;
-        u64::try_from(bytes).ok()
+        Some(root_store::read_header(&self.connection, &generation).ok()??.byte_size)
     }
 
+    #[cfg(test)]
     pub(crate) fn read_root(&self, lease: Option<&str>) -> StoreResult<Versioned<Value>> {
         let (connection, target) = self.read_view(lease)?;
         query::read_root(connection, &target)
+    }
+
+    pub(crate) fn read_root_selection(
+        &self,
+        selection: &RootSelection,
+        lease: Option<&str>,
+    ) -> StoreResult<RootSelectionResult> {
+        let (connection, target) = self.read_view(lease)?;
+        query::read_root_selection(connection, &target, selection)
+    }
+
+    /// One page of the root that `lease` pins, from the cursor text of the page before, framed
+    /// for the renderer. The `account` field never leaves the store.
+    pub(crate) fn read_root_page(&self, lease: &str, cursor: Option<&str>, budget: usize) -> StoreResult<Vec<u8>> {
+        let (connection, target) = self.read_view(Some(lease))?;
+        let cursor = cursor.map(root_store::RootCursor::parse).transpose()?.unwrap_or_default();
+        root_store::read_root_page(connection, &target.generation, &["account"], cursor, budget)?
+            .into_frame(target.revision)
     }
 
     pub(crate) fn query_presets(&self, lease: Option<&str>) -> StoreResult<PresetCatalog> {
@@ -2167,6 +2224,18 @@ impl PersistentStore {
     ) -> StoreResult<Option<Versioned<StoredConversation>>> {
         let (connection, target) = self.read_view(lease)?;
         query::read_stored_conversation(connection, character_id, conversation_id, &target)
+    }
+
+    pub(crate) fn read_conversation_selection(
+        &self,
+        character_id: &str,
+        conversation_id: &str,
+        fields: &[String],
+        scriptstate_keys: &[String],
+        lease: Option<&str>,
+    ) -> StoreResult<Option<ConversationSelection>> {
+        let (connection, target) = self.read_view(lease)?;
+        query::read_conversation_selection(connection, character_id, conversation_id, &target, fields, scriptstate_keys)
     }
 
     pub(crate) fn read_conversation_metadata(
@@ -3232,12 +3301,8 @@ impl PersistentStore {
             "SELECT COUNT(*), COALESCE(SUM(byte_size), 0) FROM plugin_storage WHERE generation = ?1",
             [&active],
         )?;
-        let active_characters = query_count_bytes(
-            &transaction,
-            // octet_length reads each value's stored length instead of the value itself.
-            "SELECT COUNT(*), COALESCE(SUM(octet_length(detail)), 0) FROM characters WHERE generation = ?1 AND trashed = 0",
-            [&active],
-        )?;
+        let (count, bytes, _) = query::character_bytes(&transaction, &active, Some(false))?;
+        let active_characters = StorageCountBytes { count: nonnegative_u64(count)?, bytes: nonnegative_u64(bytes)? };
         let trashed_count: i64 = transaction.query_row(
             "SELECT COUNT(*) FROM characters WHERE generation = ?1 AND trashed = 1",
             [&active],
@@ -3494,11 +3559,22 @@ impl PersistentStore {
         self.asset_gc_delete_page_with_hook(limit, cursor, now_ms, minimum_grace_ms, |_| Ok(()))
     }
 
+    /// The catalog sweep includes the cutoff millisecond. An older file can
+    /// also be in use by an external receive without any catalog update.
+    fn asset_file_grace(&self, now_ms: i64, external_active: bool) -> StoreResult<i64> {
+        let waiting: bool = self.device_store()?.connection().query_row(
+            "SELECT EXISTS(SELECT 1 FROM external_lww_receives)", [], |row| row.get(0),
+        )?;
+        let keep_from = if external_active || waiting { 0 } else { self.opened_at_ms };
+        Ok(now_ms.saturating_sub(keep_from).saturating_add(1).max(0))
+    }
+
     pub(crate) fn asset_gc_product_maintenance_page(
         &mut self,
         now_ms: i64,
+        external_active: bool,
     ) -> StoreResult<crate::asset_repository::migration_gc::AssetGcDryRunPage> {
-        self.asset_gc_product_maintenance_page_with_hook_inner(now_ms, |_| Ok(()))
+        self.asset_gc_product_maintenance_page_with_hook_inner(now_ms, external_active, |_| Ok(()))
     }
 
     #[cfg(test)]
@@ -3509,12 +3585,13 @@ impl PersistentStore {
             crate::asset_repository::migration_gc::AssetGcDeleteHookPoint,
         ) -> StoreResult<()>,
     ) -> StoreResult<crate::asset_repository::migration_gc::AssetGcDryRunPage> {
-        self.asset_gc_product_maintenance_page_with_hook_inner(now_ms, hook)
+        self.asset_gc_product_maintenance_page_with_hook_inner(now_ms, false, hook)
     }
 
     fn asset_gc_product_maintenance_page_with_hook_inner(
         &mut self,
         now_ms: i64,
+        external_active: bool,
         hook: impl FnMut(
             crate::asset_repository::migration_gc::AssetGcDeleteHookPoint,
         ) -> StoreResult<()>,
@@ -3555,7 +3632,7 @@ impl PersistentStore {
             ASSET_GC_PRODUCT_PAGE_LIMIT,
             cursor.as_deref(),
             now_ms,
-            ASSET_GC_PRODUCT_MINIMUM_GRACE_MS,
+            self.asset_file_grace(now_ms, external_active)?,
             hook,
         )?;
         self.record_asset_gc_maintenance_cursor(page.next_cursor.as_deref())?;
@@ -3606,9 +3683,11 @@ impl PersistentStore {
         let leases = self.revision_leases.values().map(|lease| &lease.connection);
         let received = received_page_bodies(&self.repository_root)?;
         let mut deleted = Vec::new();
-        let early = now_ms.saturating_sub(ASSET_GC_PRODUCT_MINIMUM_GRACE_MS - SUPERSEDED_OBJECT_GRACE_MS);
+        let due_through = now_ms.saturating_sub(SUPERSEDED_OBJECT_GRACE_MS)
+            .max(self.opened_at_ms.saturating_sub(1));
         if target == MessageObjectStore::Device {
             let transaction = device.transaction()?;
+            if expired_marks { external_lww::expire_proofs(&transaction, now_ms)?; }
             let token = MessageObjectRootsToken::read(&self.connection, &transaction, lease_ids)?;
             let before = token.changes;
             let roots = self.message_object_roots.roots(target, token, &self.repository_root, |scratch| {
@@ -3619,12 +3698,12 @@ impl PersistentStore {
                 &transaction,
                 &[roots].into_iter().chain(received.as_ref().map(|(roots, _)| roots)).collect::<Vec<_>>(),
                 now_ms,
-                ASSET_GC_PRODUCT_MINIMUM_GRACE_MS,
+                due_through,
                 limit,
                 expired_marks,
                 &mut deleted,
             )?;
-            mark_other_copies(&self.connection, &deleted, early)?;
+            mark_other_copies(&self.connection, &deleted, now_ms)?;
             transaction.commit()?;
             self.message_object_roots.committed(before, &self.connection, device.connection());
             return Ok(sweep);
@@ -3642,12 +3721,12 @@ impl PersistentStore {
             &transaction,
             &[roots].into_iter().chain(received.as_ref().map(|(roots, _)| roots)).collect::<Vec<_>>(),
             now_ms,
-            ASSET_GC_PRODUCT_MINIMUM_GRACE_MS,
+            due_through,
             limit,
             expired_marks,
             &mut deleted,
         )?;
-        mark_other_copies(device.connection(), &deleted, early)?;
+        mark_other_copies(device.connection(), &deleted, now_ms)?;
         transaction.commit()?;
         self.message_object_roots.committed(before, &self.connection, device.connection());
         Ok(sweep)
@@ -3871,7 +3950,7 @@ impl PersistentStore {
             });
         }
 
-        for object_hash in report.potential_delete_hashes.clone() {
+        let deletion = report.potential_delete_hashes.clone().into_iter().try_for_each(|object_hash| -> StoreResult<()> {
             let candidate = final_candidates
                 .items
                 .iter()
@@ -3964,7 +4043,10 @@ impl PersistentStore {
                     message: "asset GC deleted byte count overflow".to_owned(),
                 })?;
             report.deleted_hashes.push(object_hash);
-        }
+            Ok(())
+        });
+        image_geometry::forget(&self.repository_root, &report.deleted_hashes);
+        deletion?;
         Ok(AssetGcDryRunPage {
             report,
             next_cursor: final_candidates.next_cursor,
@@ -4136,6 +4218,7 @@ impl PersistentStore {
         };
         roots.push(("job", jobs));
         roots.push(("job", self.external_lww_active_asset_roots()?));
+        roots.push(("library", snapshot::waiting_asset_roots(self)?));
         Ok(roots)
     }
 
@@ -4338,6 +4421,7 @@ fn recover_asset_object_deletions(
                             [&object_hash],
                         )?;
                         transaction.commit()?;
+                        image_geometry::forget(repository_root, std::slice::from_ref(&object_hash));
                     }
                 }
             }
