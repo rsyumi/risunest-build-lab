@@ -981,7 +981,15 @@ fn capture_key(
             add_order(db, out, &["order", "presets"], &ids)?;
         }
         "messages" => capture_conversation_messages(db, generation, &p[1], &p[2], None, true, out)?,
-        "preset" => capture_preset(db, generation, &p[1], out)?,
+        "preset" => {
+            let owner = preset_owner(&p[1]);
+            let mut text = Vec::new();
+            if query::record_exists(db, generation, owner)?
+                && record_fields::stream_field(db, generation, owner, &p[2], &mut text)?.is_some()
+            {
+                with_raw(&text, |value| add_stored(db, out, &["preset", &p[1], &p[2]], |out| value.write_canonical(out)))?;
+            }
+        }
         "exists" => match p[1].as_str() {
             "character" => capture_character(db, generation, &p[2], false, true, out)?,
             "conversation" => capture_conversation(db, generation, &p[2], &p[3], None, true, out)?,
@@ -1170,7 +1178,7 @@ pub(in crate::persistent_store) mod value_reference {
 
     fn write_root(tx: &Transaction<'_>, generation: &str, value: &Value) -> StoreResult<()> {
         let text = serde_json::to_vec(value)?;
-        root_store::write_root(tx, generation, &mut &text[..], text.len() as u64)
+        root_store::write_root(tx, generation, &text)
     }
 
     /// A root-held unit applied to the whole parsed root.
@@ -1471,22 +1479,25 @@ fn receive_map(
 }
 
 pub(in crate::persistent_store) fn validate_received(
-    _db: &Connection,
+    db: &Connection,
     key: &UnitKey,
     value: &UnitValue,
 ) -> StoreResult<()> {
-    value_parts::require_reference_pages(_db, value)?;
-    if !known(key) {
-        return Ok(());
+    if known(key) {
+        validate_received_payload(db, key, value)?;
     }
+    value_parts::require_reference_pages(db, value)
+}
+
+fn validate_received_payload(db: &Connection, key: &UnitKey, value: &UnitValue) -> StoreResult<()> {
     if key.components()[0] == "plugin-local" {
-        return validate_plugin_unit(_db, &key.components()[2], value).map(|_| ());
+        return validate_plugin_unit(db, &key.components()[2], value).map(|_| ());
     }
     if key.components()[0] == "messages" && !matches!(value, UnitValue::Deleted) {
-        return super::super::message_pages::validate_manifest(_db, value);
+        return super::super::message_pages::validate_manifest(db, value);
     }
     if key.components()[0] == "archive" && !matches!(value, UnitValue::Deleted) {
-        archive_metadata(_db, value)?;
+        archive_metadata(db, value)?;
         return Ok(());
     }
     if matches!(key.components()[0].as_str(), "asset" | "inlay")
@@ -1494,8 +1505,8 @@ pub(in crate::persistent_store) fn validate_received(
     {
         return Err(error("invalid-unit-payload"));
     }
-    if receive_map(_db, key, value, None)? { return Ok(()); }
-    if let Some(v) = validate_large_unit_for_key(_db, key, value)? {
+    if receive_map(db, key, value, None)? { return Ok(()); }
+    if let Some(v) = validate_large_unit_for_key(db, key, value)? {
         let p = key.components();
         match p[0].as_str() {
             "exists" => {
@@ -1659,7 +1670,7 @@ fn patch(value: &mut Value, field: &str, next: Option<Value>) -> StoreResult<()>
 /// Gives a generation without a root an empty one, as writing the parsed root did.
 fn ensure_root(tx: &Transaction<'_>, generation: &str) -> StoreResult<()> {
     if root_store::read_header(tx, generation)?.is_none() {
-        root_store::write_root(tx, generation, &mut &b"{}"[..], 2)?;
+        root_store::write_root(tx, generation, b"{}")?;
     }
     Ok(())
 }
@@ -1892,7 +1903,6 @@ pub(in crate::persistent_store) fn patch_character_detail(
 ) -> StoreResult<()> {
     patch_character(detail, &key.components(), json_value_resolved(tx, value)?, false)
 }
-/// Whether a record field stays in the compact body, so that it is written with its record.
 /// Writes one field of an existing record that is not kept in the compact body.
 fn write_record_field(
     tx: &Transaction<'_>,
@@ -1908,8 +1918,7 @@ fn write_record_field(
     record_fields::write_field(tx, generation, owner, field, value.as_deref())?;
     Ok(())
 }
-/// Writes a character's field units one field at a time, or as the whole record when one of
-/// them stays in the compact body.
+/// A batch touching catalog fields publishes one compact edit and refreshes the summary.
 fn patch_character_fields(
     tx: &Transaction<'_>,
     generation: &str,
@@ -1921,11 +1930,17 @@ fn patch_character_fields(
         return Ok(());
     }
     if edits.iter().any(|(p, _)| record_fields::compact_only(RecordFamily::Character, &p[2])) {
-        let mut detail = character_detail(tx, generation, id)?;
-        for (p, next) in edits {
-            patch_character(&mut detail, &p, next, local)?;
+        let owner = character_owner(id);
+        if !query::record_exists(tx, generation, owner)? { return Err(error("parent-missing")); }
+        let mut fields = Vec::with_capacity(edits.len());
+        for (mut p, next) in edits {
+            let field = p.swap_remove(2);
+            let next = if field == "statics" { Some(statics_value(tx, generation, id, next, local)?) } else { next };
+            fields.push((field, next.as_ref().map(serde_json::to_vec).transpose()?));
         }
-        return commit::put_character_detail(tx, generation, &detail);
+        record_fields::write_catalog_fields(tx, generation, owner,
+            fields.iter().map(|(name, bytes)| (name.as_str(), bytes.as_deref())))?;
+        return commit::refresh_character_catalog(tx, generation, id);
     }
     for (p, next) in edits {
         let next = if p[2] == "statics" { Some(statics_value(tx, generation, id, next, local)?) } else { next };
@@ -2067,10 +2082,14 @@ fn apply_value(
         "preset" => {
             let owner = preset_owner(&p[1]);
             if record_fields::compact_only(RecordFamily::Preset, &p[2]) {
-                let mut v = record_value(tx, generation, owner)?.ok_or_else(|| error("parent-missing"))?;
-                patch(&mut v, &p[2], next)?;
-                let record = commit::write_record_text(tx, generation, owner, &serde_json::to_vec(&v)?)?;
-                tx.execute("UPDATE bot_presets SET compact_value=?3,external_fields=?6,name=?4,image=?5 WHERE generation=?1 AND preset_id=?2",params![generation,p[1],record.compact,v.get("name").and_then(Value::as_str).unwrap_or_default(),v.get("image").and_then(Value::as_str),record.external_fields])?;
+                if !query::record_exists(tx, generation, owner)? { return Err(error("parent-missing")); }
+                let value = next.as_ref().map(serde_json::to_vec).transpose()?;
+                record_fields::write_catalog_fields(tx, generation, owner, [(p[2].as_str(), value.as_deref())])?;
+                let preset = commit::catalog_fields(tx, generation, owner, &["name", "image"])?;
+                tx.execute(
+                    "UPDATE bot_presets SET name=?3,image=?4 WHERE generation=?1 AND preset_id=?2",
+                    params![generation, p[1], preset.get("name").and_then(Value::as_str).unwrap_or_default(), preset.get("image").and_then(Value::as_str)],
+                )?;
             } else {
                 write_record_field(tx, generation, owner, &p[2], next.as_ref())?;
             }
@@ -2316,9 +2335,10 @@ pub(in crate::persistent_store) fn device_replacement_changes(
 pub(in crate::persistent_store) fn capture_device_changes(
     tx: &Transaction<'_>,
     stamp: &Stamp,
+    publishes: bool,
 ) -> StoreResult<()> {
     use base64::Engine;
-    let authority = authority(tx)?;
+    let publish = publishes.then_some(authority(tx)?);
     let revision: i64 = tx.query_row(
         "SELECT revision FROM device_change_context WHERE singleton=1",
         [],
@@ -2369,7 +2389,7 @@ pub(in crate::persistent_store) fn capture_device_changes(
             stamp,
             &value,
             &Uuid::new_v4().to_string(),
-            Some(authority),
+            publish,
         )?;
     }
     Ok(())

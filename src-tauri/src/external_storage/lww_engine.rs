@@ -324,7 +324,10 @@ enum Settlement {
     Conflict,
 }
 pub(crate) fn store_error(error: crate::persistent_store::StoreError) -> ProviderError {
-    segment::corrupt().caused(&error)
+    match error {
+        crate::persistent_store::StoreError::DiskFull { .. } => ProviderError::new(ErrorKind::LocalStorageFull),
+        _ => segment::corrupt(),
+    }.caused(&error)
 }
 // A pause leaves the binding authority intact. Check it between transfers, never while committing a receipt.
 pub(super) fn check_sync_active(store: &PersistentStore) -> Result<()> {
@@ -1795,11 +1798,12 @@ impl ExternalLwwEngine {
                 })
             })
             .collect::<Result<Vec<_>>>()?;
+        let corrected = DecimalU64(self.admitted_upper()?);
         store
             .lww_record_unpublished_proof(&header, &proof, &acks)
             .map_err(store_error)?;
         store
-            .lww_retry_unpublished(&header, &proof, DecimalU64(self.admitted_upper()?))
+            .lww_retry_unpublished(&header, &proof, corrected)
             .map_err(super::clock::repair_failure)?;
         Ok(())
     }

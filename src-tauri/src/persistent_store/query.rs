@@ -19,7 +19,7 @@ use std::collections::HashSet;
 /// Runs a read of several statements against one state of the database. A connection outside
 /// a transaction, such as a native job's own store, would otherwise see a commit land between
 /// two of them; a connection inside one keeps its own.
-fn one_snapshot<T>(connection: &Connection, read: impl FnOnce() -> StoreResult<T>) -> StoreResult<T> {
+pub(super) fn one_snapshot<T>(connection: &Connection, read: impl FnOnce() -> StoreResult<T>) -> StoreResult<T> {
     if !connection.is_autocommit() {
         return read();
     }
@@ -48,12 +48,39 @@ pub(super) fn read_root_fields(
     generation: &str,
     names: &[&str],
 ) -> StoreResult<Map<String, Value>> {
-    one_snapshot(connection, || root_fields(connection, generation, names))
+    one_snapshot(connection, || {
+        let mut json = root_store::JsonFields::default();
+        let exceptional = if let Some(header) = root_store::read_header(connection, generation)?.filter(|header| header.exceptional) {
+            json = root_store::read_json_fields(connection, generation, &header, names, &Default::default(), &RootSelection::default())?
+                .ok_or_else(invalid_root)?;
+            true
+        } else {
+            false
+        };
+        root_fields(connection, generation, names, &mut json, exceptional)
+    })
 }
 
-fn root_fields(connection: &Connection, generation: &str, names: &[&str]) -> StoreResult<Map<String, Value>> {
+fn invalid_root() -> StoreError {
+    StoreError::Validation { message: "The stored root is not an object".to_owned() }
+}
+
+fn root_fields(
+    connection: &Connection,
+    generation: &str,
+    names: &[&str],
+    json: &mut root_store::JsonFields,
+    exceptional: bool,
+) -> StoreResult<Map<String, Value>> {
     let mut fields = Map::new();
     for name in names {
+        if let Some(bytes) = json.values.remove(*name) {
+            fields.insert((*name).to_owned(), serde_json::from_slice(&bytes)?);
+            continue;
+        }
+        if exceptional {
+            continue;
+        }
         let value = match root_store::read_field(connection, generation, name)? {
             RootFieldValue::Absent => continue,
             RootFieldValue::Json(bytes) => serde_json::from_slice(&bytes)?,
@@ -76,8 +103,8 @@ fn root_fields(connection: &Connection, generation: &str, names: &[&str]) -> Sto
 }
 
 /// The fields, member orders, member sizes and members a selection names, from one state of the target
-/// generation. Reads only the named rows: no other field, no other member, and never the whole
-/// root. `account` is left out as `read_root` leaves it out.
+/// generation. Split values read only the named rows. Opaque values are scanned for the requested
+/// parts. `account` is left out as `read_root` leaves it out.
 pub(super) fn read_root_selection(
     connection: &Connection,
     target: &ReadTarget,
@@ -94,52 +121,47 @@ pub(super) fn read_root_selection(
             sizes: Map::new(),
             members: selection.members.keys().map(|field| (field.clone(), Value::Object(Map::new()))).collect(),
         };
-        if root_store::read_header(connection, generation)?.is_none() {
+        let Some(header) = root_store::read_header(connection, generation)? else { return Ok(result) };
+        let names: Vec<&str> = selection.fields.iter().map(String::as_str).filter(|name| *name != "account").collect();
+        if names.is_empty() && identities.is_empty() {
             return Ok(result);
         }
-        let names: Vec<&str> = selection.fields.iter().map(String::as_str).filter(|name| *name != "account").collect();
-        result.fields = root_fields(connection, generation, &names)?;
+        let mut json = root_store::read_json_fields(connection, generation, &header, &names, &identities, selection)?
+            .ok_or_else(invalid_root)?;
+        result.fields = root_fields(connection, generation, &names, &mut json, header.exceptional)?;
         for field in &selection.orders {
-            let identity = identities[field.as_str()];
-            let order = match root_store::read_field(connection, generation, field)? {
-                RootFieldValue::Absent => continue,
-                RootFieldValue::Members { order, .. } => order.into_iter().map(Value::String).collect(),
-                RootFieldValue::Json(bytes) => {
-                    // A whole field can change a member without publishing a member selector.
-                    result.whole_fields.push(field.clone());
-                    let Some(members) = whole_members(&bytes, identity)? else { continue };
-                    members.into_iter().map(|(name, _)| name.map_or(Value::Null, Value::String)).collect()
+            if json.whole.contains(field) {
+                result.whole_fields.push(field.clone());
+                if let Some(order) = json.orders.remove(field) {
+                    result.orders.insert(field.clone(), serde_json::to_value(order)?);
                 }
-            };
-            result.orders.insert(field.clone(), Value::Array(order));
+            } else if json.split.contains(field) {
+                if let RootFieldValue::Members { order, .. } = root_store::read_field(connection, generation, field)? {
+                    result.orders.insert(field.clone(), Value::Array(order.into_iter().map(Value::String).collect()));
+                }
+            }
         }
         for field in &selection.sizes {
+            if !json.split.contains(field) {
+                continue;
+            }
             if let Some(sizes) = root_store::member_sizes(connection, generation, field)? {
                 result.sizes.insert(field.clone(), Value::Array(sizes.into_iter().map(Value::from).collect()));
             }
         }
         for (field, names) in &selection.members {
-            let identity = identities[field.as_str()];
+            let bodies = if let Some(mut values) = json.members.remove(field) {
+                names.iter().map(|name| values.remove(name)).collect()
+            } else if json.split.contains(field) {
+                let wanted: Vec<&str> = names.iter().map(String::as_str).collect();
+                root_store::read_members(connection, generation, field, &wanted)?
+            } else {
+                continue;
+            };
             let mut found = Map::new();
-            match root_store::read_field(connection, generation, field)? {
-                RootFieldValue::Absent => {}
-                RootFieldValue::Members { .. } => {
-                    let wanted: Vec<&str> = names.iter().map(String::as_str).collect();
-                    let bodies = root_store::read_members(connection, generation, field, &wanted)?;
-                    for (name, body) in names.iter().zip(bodies) {
-                        if let Some(body) = body {
-                            found.insert(name.clone(), serde_json::from_slice(&body)?);
-                        }
-                    }
-                }
-                RootFieldValue::Json(bytes) => {
-                    let members = whole_members(&bytes, identity)?.unwrap_or_default();
-                    for name in names {
-                        // The first member with the name, as a search of the stored list finds it.
-                        if let Some((_, value)) = members.iter().find(|(member, _)| member.as_deref() == Some(name.as_str())) {
-                            found.insert(name.clone(), value.clone());
-                        }
-                    }
+            for (name, body) in names.iter().zip(bodies) {
+                if let Some(body) = body {
+                    found.insert(name.clone(), serde_json::from_slice(&body)?);
                 }
             }
             result.members.insert(field.clone(), Value::Object(found));
@@ -177,23 +199,6 @@ fn selection_identities(selection: &RootSelection) -> StoreResult<std::collectio
     Ok(identities)
 }
 
-/// The members of a collection or map kept as one value, each with its name: a collection
-/// member's string identity, or `None` when it has none. `None` for a `null` field.
-fn whole_members(bytes: &[u8], identity: Option<&str>) -> StoreResult<Option<Vec<(Option<String>, Value)>>> {
-    let invalid = || StoreError::Validation { message: "A root field does not hold members".to_owned() };
-    Ok(match (serde_json::from_slice::<Value>(bytes)?, identity) {
-        (Value::Null, _) => None,
-        (Value::Array(members), Some(identity)) => Some(
-            members
-                .into_iter()
-                .map(|member| (member.get(identity).and_then(Value::as_str).map(str::to_owned), member))
-                .collect(),
-        ),
-        (Value::Object(members), None) => Some(members.into_iter().map(|(name, value)| (Some(name), value)).collect()),
-        _ => return Err(invalid()),
-    })
-}
-
 pub(super) fn character_owner(id: &str) -> RecordOwner<'_> {
     RecordOwner { family: RecordFamily::Character, key1: id, key2: "" }
 }
@@ -209,11 +214,12 @@ pub(super) fn preset_owner(id: &str) -> RecordOwner<'_> {
 /// Whether the stored root is an object. Only an exceptional root, kept as one text, can be
 /// anything else.
 pub(super) fn root_is_object(connection: &Connection, generation: &str) -> StoreResult<bool> {
-    if root_store::read_header(connection, generation)?.is_none_or(|header| !header.exceptional) {
-        return Ok(true);
-    }
-    let text = root_text(connection, generation)?.unwrap_or_default();
-    Ok(super::stored_json::Document::parse(&text, super::stored_json::Depth::Limited)?.value().object()?.is_some())
+    one_snapshot(connection, || {
+        let Some(header) = root_store::read_header(connection, generation)?.filter(|header| header.exceptional) else {
+            return Ok(true);
+        };
+        Ok(root_store::read_json_fields(connection, generation, &header, &[], &Default::default(), &RootSelection::default())?.is_some())
+    })
 }
 
 /// The logical body of a record, or `None` when the record does not exist.
@@ -923,28 +929,30 @@ pub(super) fn read_character(
     id: &str,
     target: &ReadTarget,
 ) -> StoreResult<Option<Versioned<Value>>> {
-    let archived_object: Option<Option<String>> = connection
-        .query_row(
-            "SELECT archived_object FROM characters
-             WHERE generation = ?1 AND character_id = ?2",
-            params![target.generation, id],
-            |row| row.get(0),
-        )
-        .optional()?;
-    let Some(archived_object) = archived_object else {
-        return Ok(None);
-    };
-    // Failing is safer than handing back the marker that stands in for the
-    // archived detail.
-    if archived_object.is_some() {
-        return Err(super::archive::archived_error(id));
-    }
-    let detail = record_text(connection, &target.generation, character_owner(id))?
-        .ok_or_else(|| StoreError::Store { message: "The character record is missing".to_owned() })?;
-    Ok(Some(Versioned {
-        revision: target.revision,
-        value: serde_json::from_str(&detail)?,
-    }))
+    one_snapshot(connection, || {
+        let archived_object: Option<Option<String>> = connection
+            .query_row(
+                "SELECT archived_object FROM characters
+                 WHERE generation = ?1 AND character_id = ?2",
+                params![target.generation, id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let Some(archived_object) = archived_object else {
+            return Ok(None);
+        };
+        // Failing is safer than handing back the marker that stands in for the
+        // archived detail.
+        if archived_object.is_some() {
+            return Err(super::archive::archived_error(id));
+        }
+        let detail = record_text(connection, &target.generation, character_owner(id))?
+            .ok_or_else(|| StoreError::Store { message: "The character record is missing".to_owned() })?;
+        Ok(Some(Versioned {
+            revision: target.revision,
+            value: serde_json::from_str(&detail)?,
+        }))
+    })
 }
 
 pub(super) fn query_author_note_preset_usage(
@@ -1162,37 +1170,39 @@ pub(super) fn read_conversation_metadata(
     conversation_id: &str,
     target: &ReadTarget,
 ) -> StoreResult<Option<Versioned<super::PersistentConversationMetadata>>> {
-    let total_messages: Option<i64> = connection
-        .query_row(
-            "SELECT message_count FROM conversations WHERE generation = ?1 AND character_id = ?2 AND conversation_id = ?3",
-            params![target.generation, character_id, conversation_id],
-            |row| row.get(0),
-        )
-        .optional()?;
-    let Some(total_messages) = total_messages else {
-        return Ok(None);
-    };
-    let detail = record_text(connection, &target.generation, conversation_owner(character_id, conversation_id))?
-        .ok_or_else(|| StoreError::Store { message: "The conversation record is missing".to_owned() })?;
-    if !(0..=JAVASCRIPT_MAX_SAFE_INTEGER).contains(&total_messages) {
-        return Err(StoreError::Validation {
-            message: "conversation message count must be a nonnegative safe integer".to_owned(),
-        });
-    }
-    let mut conversation = into_object(
-        serde_json::from_str(&detail)?,
-        "Conversation detail must be an object",
-    )?;
-    conversation.remove("message");
-    Ok(Some(Versioned {
-        revision: target.revision,
-        value: super::PersistentConversationMetadata {
-            character_id: character_id.to_owned(),
-            conversation_id: conversation_id.to_owned(),
-            conversation: Value::Object(conversation),
-            total_messages,
-        },
-    }))
+    one_snapshot(connection, || {
+        let total_messages: Option<i64> = connection
+            .query_row(
+                "SELECT message_count FROM conversations WHERE generation = ?1 AND character_id = ?2 AND conversation_id = ?3",
+                params![target.generation, character_id, conversation_id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let Some(total_messages) = total_messages else {
+            return Ok(None);
+        };
+        let detail = record_text(connection, &target.generation, conversation_owner(character_id, conversation_id))?
+            .ok_or_else(|| StoreError::Store { message: "The conversation record is missing".to_owned() })?;
+        if !(0..=JAVASCRIPT_MAX_SAFE_INTEGER).contains(&total_messages) {
+            return Err(StoreError::Validation {
+                message: "conversation message count must be a nonnegative safe integer".to_owned(),
+            });
+        }
+        let mut conversation = into_object(
+            serde_json::from_str(&detail)?,
+            "Conversation detail must be an object",
+        )?;
+        conversation.remove("message");
+        Ok(Some(Versioned {
+            revision: target.revision,
+            value: super::PersistentConversationMetadata {
+                character_id: character_id.to_owned(),
+                conversation_id: conversation_id.to_owned(),
+                conversation: Value::Object(conversation),
+                total_messages,
+            },
+        }))
+    })
 }
 
 pub(super) fn read_conversation_window(

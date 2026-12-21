@@ -64,8 +64,11 @@ fn a_snapshot_stage_holds_its_source_units_in_the_store_until_activation_or_abor
     let snapshot=store.snapshot_create("manual").unwrap();
     let aborted=store.snapshot_restore_stage(&snapshot.id,"source-rows-abort").unwrap();
     assert!(store.replacement_source_rows(&aborted.staging_id).unwrap()>0);
+    store.connection.execute("INSERT INTO snapshot_restore_payloads VALUES(?1,?2,1,0,0)",params![aborted.staging_id,"a".repeat(64)]).unwrap();
     store.snapshot_restore_abort(&aborted.staging_id).unwrap();
     assert_eq!(store.replacement_source_rows(&aborted.staging_id).unwrap(),0);
+    let payloads:i64=store.connection.query_row("SELECT COUNT(*) FROM snapshot_restore_payloads",[],|row|row.get(0)).unwrap();
+    assert_eq!(payloads,0);
     let stage=store.snapshot_restore_stage(&snapshot.id,"source-rows-activate").unwrap();
     let staged=store.replacement_source_units(&stage.staging_id).collect::<crate::persistent_store::StoreResult<std::collections::BTreeMap<_,_>>>().unwrap();
     assert_eq!(staged,original);
@@ -76,18 +79,72 @@ fn a_snapshot_stage_holds_its_source_units_in_the_store_until_activation_or_abor
 }
 
 #[test]
-fn staged_snapshot_does_not_activate_on_reopen_and_explicit_retry_is_live() {
+fn a_start_aborts_a_snapshot_stage_never_activated_and_closes_an_activated_one() {
     let (directory, mut store, _) = open_fixture();
     let snapshot=store.snapshot_create("manual").unwrap();
     store.commit(&WorkingSetCommit {root:Some(json!({"username":"current"})),..empty_working_set_commit(1)}).unwrap();
     let stage=store.snapshot_restore_stage(&snapshot.id,"staged-reopen").unwrap();
+    store.connection.execute("INSERT INTO snapshot_restore_payloads VALUES(?1,?2,1,0,0)",params![stage.staging_id,"a".repeat(64)]).unwrap();
+    let activated=store.snapshot_restore_stage(&snapshot.id,"activated-reopen").unwrap();
+    let authority=store.lww_binding_authority().unwrap();
+    let header=crate::persistent_store::lww::Header {binding_authority:authority,request_id:"activated-reopen".into()};
+    let committed=store.lww_commit_staged_replacement(&header,&activated.staging_id).unwrap();
+    assert!(store.replacement_source_rows(&activated.staging_id).unwrap()>0);
+    store.connection.execute("INSERT INTO snapshot_restore_payloads VALUES(?1,?2,1,0,0)",params![activated.staging_id,"b".repeat(64)]).unwrap();
+    std::fs::write(store.snapshot_restore_source_path(&activated.staging_id).unwrap(),b"synthetic source").unwrap();
+    store.connection.execute_batch("CREATE TRIGGER fail_delete BEFORE DELETE ON snapshot_restore_payloads
+        BEGIN SELECT RAISE(ABORT,'synthetic cleanup failure'); END;").unwrap();
     drop(store);
+    // A failure rolls back the sweep, leaving the restored library available until the next start.
+    let reopened=PersistentStore::open(directory.path()).unwrap();
+    assert_eq!(reopened.revision().unwrap(),committed.revision);
+    assert!(reopened.snapshot_restore_leftovers().unwrap().0.contains(&format!("{}:staged",stage.staging_id)));
+    reopened.connection.execute_batch("DROP TRIGGER fail_delete").unwrap();
+    drop(reopened);
     let mut reopened=PersistentStore::open(directory.path()).unwrap();
-    assert_eq!(reopened.read_root(None).unwrap().value["username"],"current");
-    assert_eq!(reopened.snapshot_restore_stage(&snapshot.id,"staged-reopen").unwrap().staging_id,stage.staging_id);
+    let count=|store:&PersistentStore,sql:&str,stage:&str| store.connection.query_row::<i64,_,_>(sql,[stage],|row|row.get(0)).unwrap();
+    assert_eq!(count(&reopened,"SELECT COUNT(*) FROM snapshot_restore_stages WHERE stage_id=?1",&stage.staging_id),0);
+    assert_eq!(count(&reopened,"SELECT COUNT(*) FROM snapshot_restore_payloads WHERE stage_id=?1",&stage.staging_id),0);
+    assert_eq!(count(&reopened,"SELECT COUNT(*) FROM generations WHERE id=?1 AND state<>'retired'",&stage.staging_id),0);
+    let leftovers=reopened.start_leftovers().iter().map(|entry|entry.name().to_owned()).collect::<Vec<_>>();
+    assert!(leftovers.contains(&format!("restore-source-{}.sqlite",stage.staging_id)));
+    assert!(reopened.snapshot_restore_leftovers().unwrap().0.contains(&format!("{}:committed",activated.staging_id)));
+    assert_eq!(reopened.replacement_source_rows(&activated.staging_id).unwrap(),0);
+    // The first open starts its body copy from these rows, and keeps the source it reads.
+    let pending=vec![(activated.staging_id.clone(),committed.revision,authority.0.to_string())];
+    assert_eq!(reopened.snapshot_restores_awaiting_bodies().unwrap(),pending);
+    assert!(!leftovers.contains(&format!("restore-source-{}.sqlite",activated.staging_id)));
+    let plan=reopened.snapshot_restore_body_plan(&activated.staging_id,committed.revision,&authority.0.to_string()).unwrap();
+    assert_eq!(reopened.snapshot_restores_awaiting_bodies().unwrap(),pending);
+    // A completed job left by a released app no longer owns its inventory or source.
+    reopened.connection.execute("UPDATE snapshot_restore_body_jobs SET complete=1 WHERE stage_id=?1",[&activated.staging_id]).unwrap();
+    // A damaged replacement receipt still needs its own stage. It must not block other cleanup.
+    let damaged=reopened.snapshot_restore_stage(&snapshot.id,"damaged-receipt").unwrap();
+    let result=reopened.snapshot_restore_activate(&damaged.staging_id,reopened.revision().unwrap(),authority).unwrap();
+    reopened.snapshot_restore_body_plan(&damaged.staging_id,result.revision,&plan.authority).unwrap();
+    reopened.connection.execute("UPDATE snapshot_restore_body_jobs SET complete=1 WHERE stage_id=?1",[&damaged.staging_id]).unwrap();
+    reopened.device_store().unwrap().connection().execute(
+        "UPDATE lww_intents SET body=json_set(body,'$.digest','damaged') WHERE request_id='damaged-receipt'",[],
+    ).unwrap();
+    drop(reopened);
+    let mut reopened=PersistentStore::open(directory.path()).unwrap();
+    assert!(reopened.snapshot_restores_awaiting_bodies().unwrap().is_empty());
+    assert_eq!(count(&reopened,"SELECT COUNT(*) FROM snapshot_restore_payloads WHERE stage_id=?1",&activated.staging_id),0);
+    assert_eq!(count(&reopened,"SELECT COUNT(*) FROM snapshot_restore_body_jobs WHERE stage_id=?1",&activated.staging_id),0);
+    assert_eq!(count(&reopened,"SELECT COUNT(*) FROM snapshot_restore_stages WHERE stage_id=?1",&activated.staging_id),0);
+    assert_eq!(count(&reopened,"SELECT COUNT(*) FROM snapshot_restore_stages WHERE stage_id=?1",&damaged.staging_id),1);
+    assert_eq!(reopened.snapshot_restore_stage(&snapshot.id,"activated-reopen").unwrap().staging_id,activated.staging_id);
+    assert!(reopened.snapshot_restore_stage("different","activated-reopen").is_err());
+    assert!(reopened.snapshot_restore_body_plan(&activated.staging_id,committed.revision,&plan.authority).unwrap().objects.is_empty());
+    assert_eq!(count(&reopened,"SELECT COUNT(*) FROM snapshot_restore_body_jobs WHERE stage_id=?1",&activated.staging_id),0);
+    assert!(reopened.validate_snapshot_body_receipt(&activated.staging_id,committed.revision+1,&plan.authority).is_err());
+    assert!(reopened.validate_snapshot_body_receipt(&activated.staging_id,committed.revision,"wrong").is_err());
+    assert!(reopened.start_leftovers().iter().any(|entry|entry.name()==plan.source.file_name().unwrap().to_str().unwrap()));
+    assert_eq!(reopened.snapshot_restore_activate(&activated.staging_id,0,authority).unwrap().revision,committed.revision);
+    let restaged=reopened.snapshot_restore_stage(&snapshot.id,"staged-reopen").unwrap();
+    assert_ne!(restaged.staging_id,stage.staging_id);
     let revision=reopened.revision().unwrap();
-    let authority=reopened.lww_binding_authority().unwrap();
-    let receipt=reopened.snapshot_restore_activate(&stage.staging_id,revision,authority).unwrap();
+    let receipt=reopened.snapshot_restore_activate(&restaged.staging_id,revision,authority).unwrap();
     assert_eq!(receipt.revision,revision+1);
 }
 
@@ -444,7 +501,7 @@ fn source_preservation_snapshot_survives_damaged_storage_classes() {
     }
     let (_directory, mut store, _) = open_fixture();
     edit_root(&mut store, |transaction, generation| {
-        crate::persistent_store::root_store::write_root(transaction, generation, &mut &[0xff, 1][..], 2).unwrap()
+        crate::persistent_store::root_store::write_root(transaction, generation, &[0xff, 1]).unwrap()
     });
     let snapshot = store.snapshot_create("preserve-damaged-column").unwrap();
     let (_capture, connection) = reconstruct_snapshot(&store, &snapshot.id);

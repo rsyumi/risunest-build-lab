@@ -49,7 +49,7 @@ mod root_store;
 mod stored_json;
 mod schema;
 #[cfg(test)]
-mod schema_contract_tests;
+pub(crate) mod schema_contract_tests;
 pub(crate) mod server_sync_journal;
 pub(crate) mod server_sync_projection;
 mod repair;
@@ -80,6 +80,11 @@ use std::time::Instant;
 pub(super) type StoreResult<T> = Result<T, StoreError>;
 
 pub(crate) const DATABASE_FILE: &str = "persistent.sqlite";
+
+/// Where the snapshot archive of the library under `app_data_dir` lives.
+pub(crate) fn snapshots_directory(app_data_dir: &Path) -> PathBuf {
+    app_data_dir.join("persistent").join("snapshots")
+}
 
 pub(super) const CONVERSATION_RANGE_MAX_LIMIT: i64 = 4_096;
 pub(super) const JAVASCRIPT_MAX_SAFE_INTEGER: i64 = 9_007_199_254_740_991;
@@ -299,7 +304,7 @@ pub(super) const GENERATION_BYTE_COLUMNS: &[(&str, &[&str], &[&str])] = &[
     ("message_page_manifests", &["character_id", "conversation_id", "body"], &[]),
 ];
 
-#[derive(Debug, Serialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 #[serde(tag = "code", rename_all = "kebab-case")]
 pub(crate) enum StoreError {
     RevisionConflict {
@@ -325,6 +330,8 @@ pub(crate) enum StoreError {
     /// The library is in the released layout. Only the start opens it, after converting it.
     UpgradePending,
     #[serde(rename = "store-error")]
+    DiskFull { message: String, kind: &'static str },
+    #[serde(rename = "store-error")]
     Store {
         message: String,
     },
@@ -346,7 +353,7 @@ impl std::fmt::Display for StoreError {
             Self::CommitBusy => formatter.write_str("previous commit is still finishing"),
             Self::AssetInventoryBusy => formatter.write_str("asset inventory is held by another library operation"),
             Self::UpgradePending => formatter.write_str("the library is converted by the next start"),
-            Self::Committed { message, .. } | Self::CommitDecode { message } | Self::Validation { message } | Self::SchemaMismatch { message } | Self::Store { message } => formatter.write_str(message),
+            Self::Committed { message, .. } | Self::CommitDecode { message } | Self::Validation { message } | Self::SchemaMismatch { message } | Self::DiskFull { message, .. } | Self::Store { message } => formatter.write_str(message),
         }
     }
 }
@@ -366,7 +373,7 @@ impl crate::native_log::CommandFailure for StoreError {
             Self::Validation { .. } => "validation",
             Self::SchemaMismatch { .. } => "schema-mismatch",
             Self::UpgradePending => "upgrade-pending",
-            Self::Store { .. } => "store-error",
+            Self::DiskFull { .. } | Self::Store { .. } => "store-error",
         }
         .into()
     }
@@ -387,19 +394,25 @@ impl crate::native_log::CommandFailure for StoreError {
     }
 }
 
+impl StoreError {
+    fn disk_full(message: String) -> Self {
+        Self::DiskFull { message, kind: "localStorageFull" }
+    }
+}
+
 impl From<rusqlite::Error> for StoreError {
     fn from(error: rusqlite::Error) -> Self {
-        Self::Store {
-            message: crate::native_log::sqlite_failure(&error),
-        }
+        let message = crate::native_log::sqlite_failure(&error);
+        if error.sqlite_error_code() == Some(rusqlite::ErrorCode::DiskFull) { Self::disk_full(message) }
+        else { Self::Store { message } }
     }
 }
 
 impl From<std::io::Error> for StoreError {
     fn from(error: std::io::Error) -> Self {
-        Self::Store {
-            message: crate::native_log::io_failure(&error),
-        }
+        let message = crate::native_log::io_failure(&error);
+        if error.kind() == std::io::ErrorKind::StorageFull { Self::disk_full(message) }
+        else { Self::Store { message } }
     }
 }
 
@@ -1908,16 +1921,10 @@ fn open_device_store(persistent_dir: &Path) -> Result<device_store::DeviceStore,
         crate::nlog!("warn", "{message}");
         match error {
             StoreError::SchemaMismatch { .. } => StoreError::SchemaMismatch { message },
+            StoreError::DiskFull { .. } => StoreError::disk_full(message),
             _ => StoreError::Store { message },
         }
     })
-}
-
-fn unavailable_device_store(error: &StoreError) -> StoreError {
-    match error {
-        StoreError::SchemaMismatch { message } => StoreError::SchemaMismatch { message: message.clone() },
-        other => StoreError::Store { message: other.to_string() },
-    }
 }
 
 pub(crate) fn register_asset_objects_at_root(
@@ -1950,6 +1957,10 @@ impl PersistentStore {
     }
 
     pub(crate) fn open(app_data_dir: &Path) -> StoreResult<Self> {
+        Self::open_at_start_or_reopen(app_data_dir, true)
+    }
+
+    fn open_at_start_or_reopen(app_data_dir: &Path, startup: bool) -> StoreResult<Self> {
         static FIRST_OPEN: std::sync::OnceLock<i64> = std::sync::OnceLock::new();
         let opened_at_ms = match FIRST_OPEN.get() {
             Some(time) => *time,
@@ -1969,7 +1980,7 @@ impl PersistentStore {
             .map_err(|failure| StoreError::Validation {
                 message: failure.to_string(),
             })?;
-        let snapshots_dir = persistent_dir.join("snapshots");
+        let snapshots_dir = snapshots_directory(app_data_dir);
         std::fs::create_dir_all(&snapshots_dir)?;
 
         let mut connection = crate::sqlite_open::open(&database_path)?;
@@ -1998,7 +2009,7 @@ impl PersistentStore {
                 [&active],
             )?;
             if root_store::read_header(&transaction, &active)?.is_none() {
-                root_store::write_root(&transaction, &active, &mut &b"{}"[..], 2)?;
+                root_store::write_root(&transaction, &active, b"{}")?;
             }
         }
         let active = active_generation(&transaction)?;
@@ -2025,10 +2036,14 @@ impl PersistentStore {
             status_library_roots: Arc::default(),
             checked_representative_images: Arc::default(),
         };
+        store.note_lww_connection()?;
         // A pending intent may still need its staging generation, so the sweep waits until
         // every intent recovery still runs has settled.
         if store.device_store.is_ok() && store.lww_recover_intents_at_open()? {
-            snapshot::sweep_temporary_generations(&mut store.connection, retained_stage.as_deref())?;
+            // A renderer reopening after maintenance can still own a stage between two commands.
+            if startup {
+                store.sweep_temporary_rows(retained_stage.as_deref())?;
+            }
             // A pending intent replays against the revision it expected.
             if let Err(error) = store.lww_project_listed_fields() {
                 crate::nlog!("warn", "shared field projection pending: {}", error);
@@ -2041,6 +2056,38 @@ impl PersistentStore {
             }
         }
         Ok(store)
+    }
+
+    fn sweep_temporary_rows(&mut self, retained_stage: Option<&str>) -> StoreResult<()> {
+        let named = match snapshot::Named::read(self.device_store()?.connection()) {
+            Ok(named) => named,
+            Err(error) => {
+                crate::nlog!("warn", "temporary stages stay until unfinished intents can be read: {error}");
+                return Ok(());
+            }
+        };
+        if let Err(error) = snapshot::sweep_temporary_generations(&mut self.connection, retained_stage, &named) {
+            // A missing portable restore stage must still be reported to the opener.
+            if matches!(error, StoreError::Validation { .. }) {
+                return Err(error);
+            }
+            crate::nlog!("warn", "temporary stages stay until the next start: {error}");
+            return Ok(());
+        }
+        let device = self.device_store()?.connection();
+        if let Err(error) = self.release_copied_snapshot_stages() {
+            crate::nlog!("warn", "Completed snapshot stages stay until the next start: {error}");
+        }
+        // A repair records its proof immediately before retrying. No proof survives its process.
+        let forgotten = device.execute("DELETE FROM lww_unpublished_proofs", []).map_err(StoreError::from)
+            .and_then(|_| named.authority.as_deref().map_or(Ok(()), |authority| lww::forget_other_authorities(device, authority)))
+            .and_then(|()| lww::forget_unconnected_queue(&self.connection, Some(device)))
+            .and_then(|()| lww::forget_ordinary_requests(&self.connection, device))
+            .and_then(|()| external_lww::forget_abandoned_stage_coverage(&self.connection, device));
+        if let Err(error) = forgotten {
+            crate::nlog!("warn", "request receipts stay until the next start: {error}");
+        }
+        Ok(())
     }
 
     /// What processes that ended left beside the store: restore candidates, restore sources
@@ -2062,7 +2109,11 @@ impl PersistentStore {
         }
         let mut found = Vec::new();
         let base = self.repository_root.join("persistent");
-        let stages = self.connection.prepare("SELECT stage_id FROM snapshot_restore_stages").and_then(|mut statement| {
+        // A committed stage reads its source until its bodies are copied.
+        let stages = self.connection.prepare(
+            "SELECT stage_id FROM snapshot_restore_stages s WHERE state='staged'
+             OR EXISTS(SELECT 1 FROM snapshot_restore_payloads p WHERE p.stage_id=s.stage_id)",
+        ).and_then(|mut statement| {
             statement.query_map([], |row| row.get::<_, String>(0))?.collect::<Result<std::collections::HashSet<_>, _>>()
         });
         match stages.map_err(StoreError::from).and_then(|stages| {
@@ -2071,6 +2122,9 @@ impl PersistentStore {
         }) {
             Ok(entries) => found.extend(entries),
             Err(error) => crate::nlog!("warn", "snapshot leftovers were not listed: {error}"),
+        }
+        if let Err(error) = snapshot_archive::sweep_scratch(&base, &self.snapshots_dir) {
+            crate::nlog!("warn", "snapshot scratch cleanup skipped: {error}");
         }
         match self.external_lww_abandoned_publications() {
             Ok(entries) => found.extend(entries),
@@ -2082,7 +2136,14 @@ impl PersistentStore {
     pub(crate) fn open_native_job_store(&self) -> StoreResult<Self> {
         let mut connection = crate::sqlite_open::open(&self.database_path)?;
         schema::initialize(&mut connection)?;
-        let device_store = open_device_store(&self.repository_root.join("persistent"));
+        let mut device_store = open_device_store(&self.repository_root.join("persistent"));
+        if let Ok(device) = &mut device_store {
+            // The first connection may run on either store, so both read the same state.
+            match &self.device_store {
+                Ok(own) => device.ever_connected = Arc::clone(&own.ever_connected),
+                Err(_) => device.ever_connected.store(lww::ever_connected(&connection)?, std::sync::atomic::Ordering::Release),
+            }
+        }
         Ok(Self {
             opened_at_ms: self.opened_at_ms,
             gc_instance: uuid::Uuid::new_v4().to_string(),
@@ -2101,11 +2162,11 @@ impl PersistentStore {
     }
 
     pub(crate) fn device_store(&self) -> StoreResult<&device_store::DeviceStore> {
-        self.device_store.as_ref().map_err(unavailable_device_store)
+        self.device_store.as_ref().map_err(Clone::clone)
     }
 
     pub(crate) fn device_store_mut(&mut self) -> StoreResult<&mut device_store::DeviceStore> {
-        self.device_store.as_mut().map_err(|error| unavailable_device_store(error))
+        self.device_store.as_mut().map_err(|error| error.clone())
     }
 
     pub(crate) fn revision(&self) -> StoreResult<i64> {

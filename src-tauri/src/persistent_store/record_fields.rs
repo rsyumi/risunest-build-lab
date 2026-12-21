@@ -18,7 +18,7 @@ use risunest_sync_wire::{
 use rusqlite::types::{ToSqlOutput, ValueRef};
 use rusqlite::{params, Connection, OptionalExtension, ToSql, Transaction};
 use std::collections::HashSet;
-use std::io::{Read, Write};
+use std::io::{BufReader, Read, Seek, Write};
 
 /// Values above about this many encoded bytes are extracted when a record is written. A tuning
 /// input, not a size limit; changing it never converts stored records.
@@ -69,18 +69,6 @@ impl RecordFamily {
         }
     }
 
-    #[allow(dead_code)]
-    pub(super) fn parse(text: &str) -> StoreResult<Self> {
-        match text {
-            "character" => Ok(Self::Character),
-            "conversation" => Ok(Self::Conversation),
-            "preset" => Ok(Self::Preset),
-            _ => Err(StoreError::Validation {
-                message: "The stored record family is unknown".to_owned(),
-            }),
-        }
-    }
-
     /// The parent table and its compact body column.
     pub(super) fn parent(self) -> (&'static str, &'static str) {
         match self {
@@ -110,11 +98,6 @@ pub(super) enum RecordFieldKind {
 }
 
 impl RecordFieldKind {
-    #[allow(dead_code)]
-    pub(super) fn code(self) -> i64 {
-        self as i64
-    }
-
     pub(super) fn from_code(code: i64) -> StoreResult<Self> {
         match code {
             0 => Ok(Self::Json),
@@ -132,6 +115,7 @@ impl RecordFieldKind {
 pub(super) struct FieldId(pub(super) i64);
 
 /// One `record_fields` row without its payload.
+#[cfg(test)]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct RecordField {
     pub(super) id: FieldId,
@@ -149,11 +133,12 @@ pub(super) enum FieldValue {
     Absent,
     /// Encoded JSON value bytes, from the compact body or a JSON field row.
     Json(Vec<u8>),
-    /// A map field. Read entries with `read_entries` or `entries_after`.
+    /// A map field. Read entries with `read_entries`.
     Map { id: FieldId, entry_count: u64, byte_size: u64 },
 }
 
 /// One `record_entries` row.
+#[cfg(test)]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Entry {
     pub(super) key: String,
@@ -204,6 +189,35 @@ pub(super) fn stream_record(
     let (compact, listing) = read_parent(db, generation, owner)?.ok_or_else(missing_record)?;
     let plan = plan_record(db, generation, owner, &compact, &listing)?;
     emit(db, &compact, &plan, out)
+}
+
+/// Visit the compact body, then each value behind its null placeholders. Asset scans
+/// need the parent key of each value but never the whole reconstructed variable map.
+pub(super) fn visit_record_values(
+    db: &Connection, generation: &str, owner: RecordOwner<'_>,
+    mut visit: impl FnMut(Option<&str>, &[u8]) -> StoreResult<()>,
+) -> StoreResult<()> {
+    super::query::one_snapshot(db, || {
+        let (compact, listing) = read_parent(db, generation, owner)?.ok_or_else(missing_record)?;
+        let plan = plan_record(db, generation, owner, &compact, &listing)?;
+        visit(None, compact.as_bytes())?;
+        let mut bytes = Vec::new();
+        for (name, (_, field)) in parse_listing(&listing)?.iter().zip(plan.fields) {
+            match field {
+                Planned::Json { rowid, byte_size } => {
+                    bytes.clear();
+                    write_stored(db, Stored::Payload, rowid, byte_size, &mut bytes)?;
+                    visit(Some(name), &bytes)?;
+                }
+                Planned::Map(entries) => for entry in entries {
+                    bytes.clear();
+                    write_stored(db, Stored::Entry, entry.rowid, entry.byte_size, &mut bytes)?;
+                    visit(Some(&entry.key), &bytes)?;
+                },
+            }
+        }
+        Ok(())
+    })
 }
 
 /// Reads top-level fields by name in the requested order, from the compact body or field rows,
@@ -264,7 +278,7 @@ pub(super) fn stream_field(
 }
 
 /// Field rows of a record without payloads, in `external_fields` order.
-#[allow(dead_code)]
+#[cfg(test)]
 pub(super) fn record_fields(
     db: &Connection,
     generation: &str,
@@ -360,6 +374,16 @@ fn boundary_size(
 /// changed ranges in that same transaction. Only a changed adjacency needs the
 /// last and first entries on either side of a cut.
 pub(super) fn receive_map(
+    db: &Connection, generation: &str, owner: RecordOwner<'_>,
+    list: &PartList, apply: Option<&Transaction<'_>>,
+) -> StoreResult<bool> {
+    match apply {
+        Some(tx) => in_savepoint(tx, || receive_map_runs(tx, generation, owner, list, Some(tx))),
+        None => receive_map_runs(db, generation, owner, list, None),
+    }
+}
+
+fn receive_map_runs(
     db: &Connection, generation: &str, owner: RecordOwner<'_>,
     list: &PartList, apply: Option<&Transaction<'_>>,
 ) -> StoreResult<bool> {
@@ -481,7 +505,7 @@ pub(super) fn read_entries(
 
 /// Entries of a map field in key byte order after `after`, at most `limit`, for ordered batch
 /// reads and Sync parts. A caller that needs the map order sorts by position.
-#[allow(dead_code)]
+#[cfg(test)]
 pub(super) fn entries_after(
     db: &Connection,
     generation: &str,
@@ -510,22 +534,106 @@ pub(super) fn entries_after(
     Ok(entries)
 }
 
-/// Splits a complete record body of `byte_length` bytes into compact body, listing, field rows
+/// Splits a complete record body into compact body, listing, field rows
 /// and entries, and returns the parent columns. Existing field rows of the owner are compared:
 /// a map is compared entry by entry in one ordered pass and only differences are written, and
 /// rows of fields no longer extracted are removed. A body that cannot be reproduced from a
 /// split (duplicate names, a form the encoder does not reproduce) stays whole with an empty
 /// listing. Verifies the reconstruction against the source and fails with `Validation` on a
-/// mismatch or a source of a different length.
+/// mismatch.
 pub(super) fn write_record(
     tx: &Transaction<'_>,
     generation: &str,
     owner: RecordOwner<'_>,
-    body: &mut dyn Read,
+    body: &[u8],
+) -> StoreResult<CompactRecord> {
+    let text = std::str::from_utf8(body).map_err(|_| invalid("The record body is not UTF-8 text"))?;
+    in_savepoint(tx, || split_record(tx, generation, owner, text))
+}
+
+/// The released row is still available. Locate its tokens before any writes, then walk the
+/// selected ranges in source order. Only the compact text and member metadata are retained.
+pub(super) fn upgrade_record(
+    tx: &Transaction<'_>,
+    generation: &str,
+    owner: RecordOwner<'_>,
+    body: &mut (impl Read + Seek),
     byte_length: u64,
 ) -> StoreResult<CompactRecord> {
-    let text = read_source(body, byte_length)?;
-    in_savepoint(tx, || split_record(tx, generation, owner, &text))
+    let mut fields = Vec::new();
+    let mut entries = Vec::new();
+    let mut map = false;
+    let mut source = (&mut *body).take(byte_length.checked_add(1).ok_or_else(blob_length_mismatch)?);
+    let scanned = stored_json::scan_reader(&mut source, &mut |path, lead, value, compact| {
+        match path {
+            [Some(name)] => {
+                if owner.family == RecordFamily::Conversation && *name == MAP_FIELD {
+                    map = lead == b'{' && compact;
+                }
+                fields.push(MemberSpan { name: (*name).to_owned().into(), value });
+            }
+            [Some(MAP_FIELD), Some(key)] if owner.family == RecordFamily::Conversation => {
+                entries.push(MemberSpan { name: (*key).to_owned().into(), value });
+            }
+            _ => {}
+        }
+    });
+    // Even an invalid document must contribute its entire original body to the upgrade digest.
+    std::io::copy(&mut source, &mut std::io::sink())?;
+    if source.limit() != 1 {
+        return Err(blob_length_mismatch());
+    }
+    match scanned {
+        Ok(false) if distinct(&fields) => {
+            fields.retain(|span| extracted(owner.family, &span.name, span.value.len(), false));
+        }
+        Ok(_) | Err(StoreError::Validation { .. }) => fields.clear(),
+        Err(error) => return Err(error),
+    }
+    map = map && distinct(&entries);
+    let length = usize::try_from(byte_length).map_err(|_| blob_length_mismatch())?;
+    let retained = length - fields.iter().map(|field| field.value.len()).sum::<usize>();
+    let compact_len = retained.checked_add(fields.len() * 4).ok_or_else(blob_length_mismatch)?;
+    in_savepoint(tx, || {
+        body.rewind()?;
+        let mut source = BufReader::with_capacity(STREAM_BYTES, &mut *body);
+        let mut compact = Vec::new();
+        compact.try_reserve_exact(compact_len).map_err(|_| invalid("The record body is too large to read"))?;
+        let mut cursor = 0;
+        for field in &fields {
+            let start = compact.len();
+            compact.resize(start + (field.value.start - cursor), 0);
+            source.read_exact(&mut compact[start..])?;
+            compact.extend_from_slice(b"null");
+            let size = field.value.len();
+            if map && field.name == MAP_FIELD {
+                let id = insert_map(tx, generation, owner, &field.name, size, entries.len())?;
+                cursor = field.value.start;
+                for (position, entry) in entries.iter().enumerate() {
+                    source.seek_relative((entry.value.start - cursor) as i64)?;
+                    insert_range(tx, Stored::Entry, &mut source, entry.value.len(), |payload| {
+                        insert_entry_row(tx, generation, id, &entry.name, position as i64, payload)
+                    })?;
+                    cursor = entry.value.end;
+                }
+                source.seek_relative((field.value.end - cursor) as i64)?;
+            } else {
+                insert_range(tx, Stored::Payload, &mut source, size, |payload| {
+                    insert_json(tx, generation, owner, &field.name, payload)
+                })?;
+            }
+            cursor = field.value.end;
+        }
+        let start = compact.len();
+        compact.resize(compact_len, 0);
+        source.read_exact(&mut compact[start..])?;
+        drop(entries);
+        let compact = String::from_utf8(compact).map_err(|_| invalid("The record body is not UTF-8 text"))?;
+        let external_fields = serde_json::to_string(&fields.iter().map(|span| span.name.as_ref()).collect::<Vec<_>>())?;
+        let plan = plan_record(tx, generation, owner, &compact, &external_fields)?;
+        stored_json::verify_source(body, |out| emit(tx, &compact, &plan, out).map(drop))?;
+        Ok(CompactRecord { compact, external_fields })
+    })
 }
 
 /// Removes every field, entry and page row of a record, entries and pages first. The caller
@@ -653,7 +761,7 @@ pub(super) fn copy_record(
 /// `None`. The parent's compact body and listing change only when the field's storage changes:
 /// a first extraction, a removal or a change between JSON and map. A map value is compared
 /// entry by entry. Fails with `Validation` when the parent row is missing or the field must
-/// stay in the compact body and the caller has to write the whole record.
+/// stay in the compact body and the caller has to maintain the catalog.
 pub(super) fn write_field(
     tx: &Transaction<'_>,
     generation: &str,
@@ -664,7 +772,7 @@ pub(super) fn write_field(
     if compact_only(owner.family, field) {
         return Err(invalid("This field is written with its whole record"));
     }
-    write_one_field(tx, generation, owner, field, value)
+    write_catalog_fields(tx, generation, owner, [(field, value)])
 }
 
 /// Conversation edits maintain the catalog columns separately and may also change an inline field.
@@ -678,30 +786,49 @@ pub(super) fn write_conversation_field(
     if owner.family != RecordFamily::Conversation {
         return Err(invalid("Expected a conversation"));
     }
-    write_one_field(tx, generation, owner, field, value)
+    write_catalog_fields(tx, generation, owner, [(field, value)])
 }
 
-fn write_one_field(
+/// Edits for callers that maintain the catalog columns in this transaction. A batch
+/// changes the compact parent once, even when several fields move into or out of it.
+pub(super) fn write_catalog_fields<'a>(
     tx: &Transaction<'_>,
     generation: &str,
     owner: RecordOwner<'_>,
-    field: &str,
-    value: Option<&[u8]>,
+    edits: impl IntoIterator<Item = (&'a str, Option<&'a [u8]>)>,
 ) -> StoreResult<FieldWrite> {
-    let value = value.map(json_value).transpose()?;
-    // A value holding the raw value token keeps its record whole.
-    let token = match value {
-        Some(value) => stored_json::holds_raw_value_token(value, Depth::Unlimited).map_err(|_| not_json())?,
-        None => false,
-    };
     in_savepoint(tx, || {
-        let (compact, listing) = read_parent(tx, generation, owner)?.ok_or_else(missing_record)?;
-        if !token {
-            if let Some(written) = write_field_in_place(tx, generation, owner, field, value, &compact, &listing)? {
-                return Ok(written);
+        let parent = || -> StoreResult<CompactRecord> {
+            let (compact, external_fields) = read_parent(tx, generation, owner)?.ok_or_else(missing_record)?;
+            Ok(CompactRecord { compact, external_fields })
+        };
+        let mut record = parent()?;
+        let mut dirty = false;
+        let mut result = FieldWrite::Unchanged;
+        for (field, bytes) in edits {
+            let value = bytes.map(json_value).transpose()?;
+            let token = match value {
+                Some(value) => stored_json::holds_raw_value_token(value, Depth::Unlimited).map_err(|_| not_json())?,
+                None => false,
+            };
+            if !token {
+                if let Some(written) = write_field_in_place(tx, generation, owner, field, value, &mut record, &mut dirty)? {
+                    if written == FieldWrite::Changed { result = written; }
+                    continue;
+                }
+            }
+            // An exceptional rewrite reads the current parent and can change its extraction list.
+            if dirty {
+                update_parent(tx, generation, owner, &record)?;
+                dirty = false;
+            }
+            if rewrite_whole(tx, generation, owner, field, value)? == FieldWrite::Changed {
+                result = FieldWrite::Changed;
+                record = parent()?;
             }
         }
-        rewrite_whole(tx, generation, owner, field, value)
+        if dirty { update_parent(tx, generation, owner, &record)?; }
+        Ok(result)
     })
 }
 
@@ -1076,13 +1203,14 @@ pub(super) fn capture_map(
 }
 
 /// Validates one record with the rules of `stream_record`, reading every field and entry.
+#[cfg(test)]
 pub(super) fn validate_record(db: &Connection, generation: &str, owner: RecordOwner<'_>) -> StoreResult<()> {
     stream_record(db, generation, owner, &mut std::io::sink()).map(|_| ())
 }
 
 /// Validates every record of a generation and also fails on field, entry and page rows whose
 /// owner or field is missing.
-#[allow(dead_code)]
+#[cfg(test)]
 pub(super) fn validate_generation(db: &Connection, generation: &str) -> StoreResult<()> {
     let parents = [
         (RecordFamily::Character, "SELECT character_id, '' FROM characters WHERE generation = ?1"),
@@ -1199,7 +1327,7 @@ fn json_value(value: &[u8]) -> StoreResult<&str> {
     std::str::from_utf8(value).map_err(|_| not_json())
 }
 
-/// Whether a record field stays in the compact body, so it is written with its whole record.
+/// Whether a record field stays in the compact body.
 pub(crate) fn compact_only(family: RecordFamily, field: &str) -> bool {
     COMPACT_ONLY.iter().any(|(listed, name)| *listed == family && *name == field)
 }
@@ -1239,26 +1367,6 @@ fn in_savepoint<T>(tx: &Transaction<'_>, write: impl FnOnce() -> StoreResult<T>)
     }
 }
 
-fn read_source(source: &mut dyn Read, byte_length: u64) -> StoreResult<String> {
-    let mut bytes = Vec::new();
-    let capacity = usize::try_from(byte_length).map_err(|_| blob_length_mismatch())?;
-    bytes.try_reserve_exact(capacity).map_err(|_| invalid("The record body is too large to read"))?;
-    Read::take(&mut *source, byte_length).read_to_end(&mut bytes)?;
-    let mut probe = [0u8; 1];
-    loop {
-        match source.read(&mut probe) {
-            Ok(0) => break,
-            Ok(_) => return Err(blob_length_mismatch()),
-            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
-            Err(error) => return Err(error.into()),
-        }
-    }
-    if bytes.len() as u64 != byte_length {
-        return Err(blob_length_mismatch());
-    }
-    String::from_utf8(bytes).map_err(|_| invalid("The record body is not UTF-8 text"))
-}
-
 fn parent_query(family: RecordFamily, columns: &str) -> String {
     let (table, _) = family.parent();
     let key = match family {
@@ -1278,6 +1386,7 @@ fn read_parent(db: &Connection, generation: &str, owner: RecordOwner<'_>) -> Sto
         .optional()?)
 }
 
+#[cfg(test)]
 fn read_listing(db: &Connection, generation: &str, owner: RecordOwner<'_>) -> StoreResult<Option<String>> {
     Ok(db
         .prepare_cached(&parent_query(owner.family, "external_fields"))?
@@ -1543,8 +1652,18 @@ impl<'a> Payload<'a> {
         if value.len() <= STREAM_BYTES {
             return Ok(Self::Bound(value));
         }
-        let length = i32::try_from(value.len()).map_err(|_| invalid("The value is too large to store"))?;
-        Ok(Self::Sized(length))
+        Self::sized(value.len())
+    }
+
+    fn sized(size: usize) -> StoreResult<Self> {
+        Ok(Self::Sized(i32::try_from(size).map_err(|_| invalid("The value is too large to store"))?))
+    }
+
+    fn len(&self) -> i64 {
+        match self {
+            Self::Bound(value) => value.len() as i64,
+            Self::Sized(length) => i64::from(*length),
+        }
     }
 
     fn fill(&self, tx: &Transaction<'_>, stored: Stored, rowid: i64, value: &[u8]) -> StoreResult<()> {
@@ -1839,6 +1958,57 @@ fn split_record(
     Ok(CompactRecord { compact, external_fields })
 }
 
+/// Bind small ranges directly and fill the sized BLOB of a larger range before advancing.
+fn insert_range(
+    tx: &Transaction<'_>,
+    stored: Stored,
+    source: &mut dyn Read,
+    size: usize,
+    insert: impl FnOnce(&Payload<'_>) -> StoreResult<()>,
+) -> StoreResult<()> {
+    if size <= STREAM_BYTES {
+        let mut bytes = vec![0; size];
+        source.read_exact(&mut bytes)?;
+        return insert(&Payload::Bound(&bytes));
+    }
+    insert(&Payload::sized(size)?)?;
+    fill_blob(tx, stored.table(), stored.column(), tx.last_insert_rowid(), &mut source.take(size as u64), size as u64)
+}
+
+fn insert_json(
+    tx: &Transaction<'_>,
+    generation: &str,
+    owner: RecordOwner<'_>,
+    field: &str,
+    payload: &Payload<'_>,
+) -> StoreResult<()> {
+    let id = allocate_field_id(tx, generation)?;
+    tx.prepare_cached(
+        "INSERT INTO record_fields (generation, field_id, family, key1, key2, field, kind, byte_size, payload)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, 0, ?7, ?8)",
+    )?
+    .execute(params![generation, id.0, owner.family.as_str(), owner.key1, owner.key2, field, payload.len(), payload])?;
+    Ok(())
+}
+
+fn insert_map(
+    tx: &Transaction<'_>,
+    generation: &str,
+    owner: RecordOwner<'_>,
+    field: &str,
+    size: usize,
+    count: usize,
+) -> StoreResult<FieldId> {
+    let id = allocate_field_id(tx, generation)?;
+    tx.prepare_cached(
+        "INSERT INTO record_fields
+             (generation, field_id, family, key1, key2, field, kind, byte_size, payload, entry_count, next_position)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, 1, ?7, NULL, ?8, ?8)",
+    )?
+    .execute(params![generation, id.0, owner.family.as_str(), owner.key1, owner.key2, field, size as i64, count as i64])?;
+    Ok(id)
+}
+
 /// Stores an extracted field's value against its existing row and tells whether any row
 /// changed. The conversation map field becomes a map when its entries reproduce it.
 fn put_field(
@@ -1854,33 +2024,12 @@ fn put_field(
     let byte_size = value.len() as u64;
     match (existing, entries) {
         (None, None) => {
-            let id = allocate_field_id(tx, generation)?;
             let payload = Payload::of(value.as_bytes())?;
-            tx.prepare_cached(
-                "INSERT INTO record_fields (generation, field_id, family, key1, key2, field, kind, byte_size, payload)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, 0, ?7, ?8)",
-            )?
-            .execute(params![
-                generation,
-                id.0,
-                owner.family.as_str(),
-                owner.key1,
-                owner.key2,
-                field,
-                byte_size as i64,
-                payload
-            ])?;
+            insert_json(tx, generation, owner, field, &payload)?;
             payload.fill(tx, Stored::Payload, tx.last_insert_rowid(), value.as_bytes())?;
         }
         (None, Some(entries)) => {
-            let id = allocate_field_id(tx, generation)?;
-            let count = entries.len() as i64;
-            tx.prepare_cached(
-                "INSERT INTO record_fields
-                     (generation, field_id, family, key1, key2, field, kind, byte_size, payload, entry_count, next_position)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, 1, ?7, NULL, ?8, ?8)",
-            )?
-            .execute(params![generation, id.0, owner.family.as_str(), owner.key1, owner.key2, field, byte_size as i64, count])?;
+            let id = insert_map(tx, generation, owner, field, value.len(), entries.len())?;
             insert_entries(tx, generation, id, value, &entries)?;
         }
         (Some(row), None) => {
@@ -2016,12 +2165,24 @@ fn insert_entry(
     value: &[u8],
 ) -> StoreResult<()> {
     let payload = Payload::of(value)?;
+    insert_entry_row(tx, generation, field, key, position, &payload)?;
+    payload.fill(tx, Stored::Entry, tx.last_insert_rowid(), value)
+}
+
+fn insert_entry_row(
+    tx: &Transaction<'_>,
+    generation: &str,
+    field: FieldId,
+    key: &str,
+    position: i64,
+    payload: &Payload<'_>,
+) -> StoreResult<()> {
     tx.prepare_cached(
         "INSERT INTO record_entries (generation, field_id, entry_key, position, byte_size, value)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
     )?
-    .execute(params![generation, field.0, key, position, value.len() as i64, payload])?;
-    payload.fill(tx, Stored::Entry, tx.last_insert_rowid(), value)
+    .execute(params![generation, field.0, key, position, payload.len(), payload])?;
+    Ok(())
 }
 
 fn update_entry(tx: &Transaction<'_>, rowid: i64, position: i64, value: &[u8]) -> StoreResult<()> {
@@ -2061,10 +2222,11 @@ fn write_field_in_place(
     owner: RecordOwner<'_>,
     field: &str,
     value: Option<&str>,
-    compact: &str,
-    listing: &str,
+    record: &mut CompactRecord,
+    dirty: &mut bool,
 ) -> StoreResult<Option<FieldWrite>> {
-    let listed = parse_listing(listing)?;
+    let compact = record.compact.as_str();
+    let listed = parse_listing(&record.external_fields)?;
     let spans = if listed.is_empty() {
         match stored_json::member_spans(compact, SPLIT_DEPTH) {
             Ok(Some(spans)) if distinct(&spans) => spans,
@@ -2112,8 +2274,8 @@ fn write_field_in_place(
     if let (true, Some(value)) = (extract, value) {
         put_field(tx, generation, owner, field, None, value)?;
     }
-    let record = CompactRecord { compact: edited, external_fields: serde_json::to_string(&names)? };
-    update_parent(tx, generation, owner, &record)?;
+    *record = CompactRecord { compact: edited, external_fields: serde_json::to_string(&names)? };
+    *dirty = true;
     Ok(Some(FieldWrite::Changed))
 }
 

@@ -487,7 +487,7 @@ fn observe_units(store: &PersistentStore, matcher: &mut AssetKeyMatcher) -> Stor
                 None => return Ok(false),
             },
             UnitValue::Object { .. } if plugin => return Ok(observe_plugin_unit(db, &value, matcher).is_ok()),
-            UnitValue::Object { .. } if super::external_capture::is_large_unit(&key) => {
+            UnitValue::Object { .. } if super::external_capture::has_text_control(&key, &value) => {
                 return Ok(observe_stream(matcher, |mut out| super::value_parts::stream_stored_db(db, &value, &mut out)));
             }
             UnitValue::Object { descriptor, .. } if !projected && key.components()[0] == "messages" => {
@@ -818,7 +818,11 @@ impl PersistentStore {
                 .collect::<Result<Vec<_>, _>>()?;
             for conversation_id in conversation_ids {
                 let owner = query::conversation_owner(character_id, &conversation_id);
-                collect_text_owned_keys(&query::record_body(&self.connection, &generation, owner)?, &mut keys)?;
+                record_fields::visit_record_values(&self.connection, &generation, owner, |_, bytes| {
+                    collect_text_owned_keys(std::str::from_utf8(bytes).map_err(|_| StoreError::Validation {
+                        message: "Invalid conversation text".into(),
+                    })?, &mut keys)
+                })?;
                 if keys.len() >= limit {
                     return Ok(keys.into_iter().take(limit).collect());
                 }

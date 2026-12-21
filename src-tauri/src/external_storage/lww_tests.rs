@@ -153,6 +153,8 @@ impl CycleFixture {
         let directory_b = tempfile::tempdir().unwrap();
         let a = PersistentStore::open(directory_a.path()).unwrap();
         let b = PersistentStore::open(directory_b.path()).unwrap();
+        a.seed_previous_binding();
+        b.seed_previous_binding();
         let provider = Arc::new(FakeProvider::with_object_limit(true, 128 * 1024 * 1024));
         let config = ConnectionConfig { provider: "synthetic".into(), profile: None,
             endpoint: "https://synthetic.invalid".into(), account_id: "fixture".into(),
@@ -2528,6 +2530,7 @@ fn removing_a_connection_drops_its_settled_and_unsent_segments_and_keeps_a_sent_
         let db = f.a.device_store().unwrap().connection();
         db.execute("INSERT INTO external_lww_versions VALUES(?1,'key','stamp','identity','writer','1')", [&scope]).unwrap();
         db.execute("INSERT INTO external_lww_seen(target,writer,seq,sha256) VALUES(?1,'writer','1','digest')", [&scope]).unwrap();
+        db.execute("INSERT INTO external_lww_objects VALUES(?1,'synthetic',x'00')", [&scope]).unwrap();
         f.a.external_lww_forget_target(&scope).unwrap();
         for table in ["external_lww_versions", "external_lww_seen", "external_lww_objects"] {
             let count: i64 = f.a.device_store().unwrap().connection().query_row(

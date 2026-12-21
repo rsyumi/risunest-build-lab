@@ -1325,6 +1325,10 @@ pub(super) fn replace_preserve_repositories(
         [staging_id],
     )?;
     prune_proven_unreachable_forwarded_aliases(&transaction, staging_id, &staged_root)?;
+    transaction.execute(
+        "DELETE FROM asset_alias_replacement_candidates WHERE generation = ?1",
+        [staging_id],
+    )?;
 
     transaction.execute(
         "DELETE FROM asset_owner_heads WHERE generation = ?1",
@@ -1871,15 +1875,20 @@ pub(super) fn replace_commit_lww_rows(
             Ok(())
         })?;
         super::lww::seed_binding_holds(&transaction,staging_id,header)?;
+        // The stage is the library from here on, and a retry is answered from the receipt.
+        super::snapshot::finish_binding_stage(&transaction,staging_id)?;
     } else {
+        let publish = super::lww::queued(&transaction, header.binding_authority)?;
         changes.visit(false, |key, _, value, _| {
             if super::lww::parent_status(&transaction,&key)?=="retired"&&!(key.components()[0]=="exists"&&matches!(value,risunest_sync_wire::unit::UnitValue::Deleted)){return Ok(());}
-            super::lww::put_unit(&transaction,&key,stamp,&value,&header.request_id,Some(header.binding_authority))?;
+            super::lww::put_unit(&transaction,&key,stamp,&value,&header.request_id,publish)?;
             Ok(())
         })?;
         super::lww::project_replacement_units(&transaction,generation,header,stamp,changes)?;
         super::lww::project_replacement_listed_fields(&transaction,generation)?;
-        changes.visit(false, |key, _, _, _| super::lww::ensure_publishable_parents(&transaction,&key,header.binding_authority))?;
+        if let Some(binding) = publish {
+            changes.visit(false, |key, _, _, _| super::lww::ensure_publishable_parents(&transaction,&key,binding))?;
+        }
     }
     changes.refresh_orders(&transaction,generation)?;
     set_active(&transaction,revision,generation)?;
@@ -1918,6 +1927,7 @@ pub(super) fn replace_abort(connection: &mut Connection, staging_id: &str) -> St
         return Err(validation(STAGE_ACTIVATED));
     }
     delete_generation(&transaction, staging_id)?;
+    super::snapshot::finish_binding_stage(&transaction, staging_id)?;
     transaction.commit()?;
     Ok(())
 }
@@ -1926,7 +1936,7 @@ fn put_root(transaction: &Transaction<'_>, generation: &str, root: &Value) -> St
     let root = object(root, "Persistent root")?;
     let omitted = ["account", "characters", "botPresets", "pluginCustomStorage", "pluginStorageMeta"];
     let text = serde_json::to_vec(&WithoutField(root, &omitted, &HeldBinaries::default()))?;
-    root_store::write_root(transaction, generation, &mut text.as_slice(), text.len() as u64)
+    root_store::write_root(transaction, generation, text.as_slice())
 }
 
 /// Splits a complete record body; the caller writes the parent row with the returned columns.
@@ -1936,7 +1946,7 @@ pub(super) fn write_record_text(
     owner: RecordOwner<'_>,
     text: &[u8],
 ) -> StoreResult<CompactRecord> {
-    record_fields::write_record(transaction, generation, owner, &mut &text[..], text.len() as u64)
+    record_fields::write_record(transaction, generation, owner, text)
 }
 
 /// Upstream saves carry a flat object. Without an ownership sidecar every key
@@ -2303,6 +2313,53 @@ pub(super) fn put_character_detail(
         conversation_count,
         &HeldBinaries::default(),
     )
+}
+
+pub(super) fn catalog_fields(
+    tx: &Transaction<'_>,
+    generation: &str,
+    owner: RecordOwner<'_>,
+    fields: &[&str],
+) -> StoreResult<Value> {
+    let values = record_fields::read_fields(tx, generation, owner, fields)?;
+    let mut detail = Map::new();
+    for (&name, value) in fields.iter().zip(values) {
+        match value {
+            record_fields::FieldValue::Json(bytes) => { detail.insert(name.into(), serde_json::from_slice(&bytes)?); }
+            record_fields::FieldValue::Absent => {}
+            record_fields::FieldValue::Map { .. } => return Err(validation("Invalid catalog field")),
+        }
+    }
+    Ok(Value::Object(detail))
+}
+
+/// Refreshes the same summary as a full character write from the catalog fields alone.
+pub(super) fn refresh_character_catalog(
+    tx: &Transaction<'_>,
+    generation: &str,
+    id: &str,
+) -> StoreResult<()> {
+    let detail = catalog_fields(tx, generation, character_owner(id),
+        &["chaId", "name", "image", "lastInteraction", "trashTime", "type", "creatorNotes"])?;
+    if required_string(&detail, "chaId", "Character update")? != id {
+        return Err(validation("Character detail does not match its owner"));
+    }
+    let name = required_display_name(&detail, "Character detail")?;
+    let trash = detail.get("trashTime");
+    tx.execute(
+        "UPDATE characters SET name=?3, image=?4, recent_at=?5, trashed=?6, trash_time=?7,
+             type=?8, creator_notes=?9, conversation_count=(
+                 SELECT COUNT(*) FROM conversations WHERE generation=?1 AND character_id=?2
+             ) WHERE generation=?1 AND character_id=?2",
+        params![
+            generation, id, name, detail.get("image").and_then(Value::as_str),
+            detail.get("lastInteraction").and_then(Value::as_i64).unwrap_or_default(),
+            trash.is_some(), trash.and_then(Value::as_i64),
+            detail.get("type").and_then(Value::as_str).unwrap_or("character"),
+            detail.get("creatorNotes").and_then(Value::as_str),
+        ],
+    )?;
+    Ok(())
 }
 
 fn replace_character(
@@ -2939,17 +2996,7 @@ pub(super) fn reset_stale_chat_page(
     {
         return Ok(());
     }
-    let mut detail: Value = serde_json::from_str(&super::query::record_body(transaction, generation, owner)?)?;
-    detail
-        .as_object_mut()
-        .ok_or_else(|| validation("Character detail must be an object"))?
-        .insert("chatPage".to_owned(), Value::from(0));
-    let record = write_record_text(transaction, generation, owner, &serde_json::to_vec(&detail)?)?;
-    transaction.execute(
-        "UPDATE characters SET compact_detail = ?3, external_fields = ?4
-         WHERE generation = ?1 AND character_id = ?2",
-        params![generation, character_id, record.compact, record.external_fields],
-    )?;
+    record_fields::write_catalog_fields(transaction, generation, owner, [("chatPage", Some(b"0".as_slice()))])?;
     Ok(())
 }
 

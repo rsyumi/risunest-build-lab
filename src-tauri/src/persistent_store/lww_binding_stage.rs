@@ -93,6 +93,8 @@ impl<'c> ScratchBatches<'c> {
         let page_size: i64 = db.query_row("PRAGMA page_size", [], |row| row.get(0))?;
         // A commit checkpoints once the WAL holds a batch, so later batches reuse its start.
         db.pragma_update(None, "wal_autocheckpoint", (scratch_batch_limits().1 / page_size).max(1))?;
+        #[cfg(test)]
+        crate::test_process::watch_commits(db);
         let mut batches = Self { db, tx: None, page_size, pages: 0, rows: 0, rewritten_bytes: 0 };
         batches.open()?;
         Ok(batches)
@@ -380,7 +382,7 @@ impl PersistentStore {
             isolated.pragma_update(None, "synchronous", "OFF")?;
             isolated.execute_batch("INSERT INTO meta VALUES('activeGeneration','\"incoming\"'),('currentRevision','0');")?;
             let seed = isolated.transaction()?;
-            crate::persistent_store::root_store::write_root(&seed, "incoming", &mut &b"{}"[..], 2)?;
+            crate::persistent_store::root_store::write_root(&seed, "incoming", b"{}")?;
             seed.commit()?;
             let mut controls = ScratchBatches::begin(&isolated)?;
             changes.visit(false, |key, stamp, value, _| {
@@ -399,6 +401,8 @@ impl PersistentStore {
             let id = format!("staging-{}", uuid::Uuid::new_v4());
             let autocheckpoint: i64 = self.connection.query_row("PRAGMA wal_autocheckpoint", [], |row| row.get(0))?;
             self.connection.pragma_update(None, "wal_autocheckpoint", 0)?;
+            #[cfg(test)]
+            crate::test_process::watch_commits(&self.connection);
             let copied = (|| -> StoreResult<()> {
                 self.connection.execute("ATTACH DATABASE ?1 AS binding_incoming", [path.to_string_lossy().as_ref()])?;
                 let copied = (|| -> StoreResult<()> {
@@ -437,6 +441,8 @@ impl PersistentStore {
                 self.connection.execute_batch("PRAGMA wal_checkpoint(TRUNCATE)")
             } else { Ok(()) };
             let restored = self.connection.pragma_update(None, "wal_autocheckpoint", autocheckpoint);
+            #[cfg(test)]
+            crate::test_process::watch_commits(&self.connection);
             copied?;
             removed?;
             checkpoint?;

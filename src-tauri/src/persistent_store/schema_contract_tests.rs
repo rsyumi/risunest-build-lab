@@ -1,90 +1,65 @@
 //! Explicit ownership coverage for the current live PDS schema. This is not an archive whitelist.
 use std::collections::BTreeSet;
+// Each group has an owner, the end of its lifetime and the operation that cleans it.
+pub(crate) fn inventory(groups: &[(&[&str], &str, &str, &str)]) -> BTreeSet<String> {
+    let mut classified = BTreeSet::new();
+    for &(names, owner, end, cleanup) in groups {
+        assert!(!names.is_empty() && [owner, end, cleanup].iter().all(|s| !s.trim().is_empty()));
+        for &name in names {
+            assert!(classified.insert(name.to_owned()), "classified twice: {name}");
+        }
+    }
+    classified
+}
+
 #[test]
 fn all_live_tables_have_an_explicit_preservation_owner() {
     let portable = [
-        "library_roots",
-        "root_fields",
-        "root_members",
-        "bot_presets",
-        "characters",
-        "conversations",
-        "messages",
-        "plugin_storage",
-        "asset_aliases",
-        "asset_owner_heads",
-        "record_fields",
-        "record_entries",
+        "library_roots", "root_fields", "root_members", "bot_presets", "characters",
+        "conversations", "messages", "plugin_storage", "asset_aliases", "asset_owner_heads",
+        "record_fields", "record_entries",
     ];
-    let local_operations = [
-        "meta",
-        "app_kv",
-        "generations",
-        // Process-bound import claims are cleared on eligibility closure or store reopen.
-        "plugin_claim_eligibility",
-        "snapshot_leases",
-        "asset_objects",
-        "asset_gc_maintenance_state",
-        "asset_alias_replacement_candidates",
-        "asset_object_deletions",
-        "content_change_context",
-        "content_changes",
-        "content_change_consumers",
-        "content_change_floor",
-        "root_changes",
-        "library_sync_selection",
-        "local_library_identity",
-        "external_storage_jobs",
-        "external_storage_backup_points",
-        "external_storage_history_points",
-        "external_storage_captures",
-        "external_storage_capture_refs",
-        "external_storage_capture_files",
-        "lww_binding_identity",
-        "lww_binding_inspections",
-        "lww_binding_source_units",
-        "lww_binding_sources",
-        "lww_binding_stages",
-        "lww_binding_switch_requests",
-        "lww_binding_switch_retained",
-        "lww_initial_publication",
-        "lww_initialization_scopes",
-        "lww_outbox",
-        "lww_publications",
-        "lww_receive_rows",
-        "lww_requests",
-        "message_page_object_marks",
-        "message_page_sweep_cursor",
-        "plugin_gc_revision",
-        "snapshot_original_meta",
-        "snapshot_original_units",
-        "snapshot_restore_body_jobs",
-        "snapshot_restore_payloads",
-        "snapshot_restore_stages",
-        "replacement_source_units",
-    ];
-    let shared_unit_state = ["lww_units", "lww_retired", "message_page_objects"];
-    let derived_message_state = [
-        "message_page_indexes", "message_page_manifests",
-        "message_page_proofs", "message_page_verified_objects",
-    ];
-    let derived_record_state = ["record_entry_pages"];
-    let server_operations = [
-        "server_sync_state",
-    ];
-    let groups = [
-        &portable[..], &shared_unit_state[..], &derived_message_state[..],
-        &derived_record_state[..], &local_operations[..], &server_operations[..],
-    ];
-    let mut classified = BTreeSet::new();
-    for group in groups {
-        for name in group {
-            assert!(
-                classified.insert(name.to_string()),
-                "table classified twice: {name}"
-            );
-        }
-    }
+    let classified = inventory(&[
+        (&portable, "library content", "record removed or generation retired", "commit or generation purge"),
+        (&["record_entry_pages", "message_page_indexes", "message_page_manifests"],
+            "record projections", "record rewritten or retired", "projection rebuild or generation purge"),
+        (&["meta", "local_library_identity", "lww_binding_identity", "library_sync_selection", "plugin_gc_revision"],
+            "library", "library reset", "replace database"),
+        (&["generations"], "library and readers", "retired and unleased", "generation purge"),
+        (&["app_kv"], "restore job", "receipt consumed", "remove marker"),
+        (&["plugin_claim_eligibility"], "import", "claim window closes", "close claims or reopen"),
+        (&["snapshot_leases"], "snapshot reader", "reader ends", "release or reopen"),
+        (&["asset_objects", "asset_object_deletions"], "asset catalog", "last reference released",
+            "permanent delete or unused-file cleanup and deletion recovery"),
+        (&["asset_gc_maintenance_state"], "asset cleanup", "next pass", "replace cursor"),
+        (&["asset_alias_replacement_candidates"], "replacement", "replacement ends", "finish replacement"),
+        (&["content_change_context"], "content writer", "commit", "clear context"),
+        (&["content_changes", "root_changes"], "incremental readers", "progress or rebuild", "prune changes"),
+        (&["content_change_consumers", "content_change_floor"], "change tracking", "new baseline", "update progress"),
+        (&["external_storage_jobs"], "external job list", "job leaves list", "remove job"),
+        (&["external_storage_backup_points", "external_storage_history_points"],
+            "connection history", "point removed", "history pruning or disconnect"),
+        (&["external_storage_captures", "external_storage_capture_refs", "external_storage_capture_files"],
+            "incremental backup", "next successful capture or disconnect", "release old capture"),
+        (&["lww_binding_inspections", "lww_binding_source_units", "lww_binding_sources", "lww_binding_stages"],
+            "binding and its intent", "activation or abandonment", "finish, abort or recover stage"),
+        (&["lww_binding_switch_requests", "lww_binding_switch_retained"],
+            "switch retry", "next switch", "replace switch receipt"),
+        (&["lww_initial_publication", "lww_initialization_scopes", "lww_publications", "lww_outbox"],
+            "sync authority", "published or superseded", "acknowledge or switch target"),
+        (&["lww_receive_rows"], "incoming sync", "applied and superseded", "prune history or switch"),
+        (&["lww_requests"], "operation retry", "ordinary request no longer needed", "prune on open, retain replacements"),
+        (&["lww_units", "lww_retired"], "replicated library", "replacement or reset", "replace with library, retain tombstones"),
+        (&["message_page_object_marks", "message_page_objects", "message_page_verified_objects"],
+            "library object references", "unreferenced past grace", "idle object sweep"),
+        (&["message_page_sweep_cursor"], "maintenance", "next batch", "advance cursor"),
+        (&["message_page_proofs"], "object validation", "object deletion", "delete trigger"),
+        (&["snapshot_original_meta", "snapshot_original_units"], "snapshot", "snapshot removed", "archive pruning"),
+        (&["snapshot_restore_body_jobs", "snapshot_restore_payloads", "snapshot_restore_stages"],
+            "restore", "abort or body copy complete", "abort or finish on activation or restart"),
+        (&["replacement_source_units"], "staged replacement", "activation or abandonment", "clear replacement source"),
+        (&["server_sync_state"], "sync client", "target replaced", "reset sync state"),
+    ]);
     let mut db = rusqlite::Connection::open_in_memory().unwrap();
     super::schema::initialize(&mut db).unwrap();
     let actual = db
@@ -310,6 +285,7 @@ mod record_store {
     };
     use super::super::StoreError;
     use rusqlite::{params, Connection};
+    use std::io::Cursor;
     use std::sync::{Arc, Mutex};
 
     use serde_json::Value;
@@ -365,11 +341,18 @@ mod record_store {
 
     fn put(db: &mut Connection, generation: &str, owner: RecordOwner<'_>, body: &str) -> CompactRecord {
         let tx = db.transaction().unwrap();
-        let record =
-            record_fields::write_record(&tx, generation, owner, &mut body.as_bytes(), body.len() as u64).unwrap();
+        let record = record_fields::write_record(&tx, generation, owner, body.as_bytes()).unwrap();
         put_parent(&tx, generation, owner, &record);
         tx.commit().unwrap();
         record
+    }
+
+    fn upgrade(db: &mut Connection, owner: RecordOwner<'_>, body: &str) {
+        let tx = db.transaction().unwrap();
+        let mut source = Cursor::new(body.as_bytes());
+        let record = record_fields::upgrade_record(&tx, G, owner, &mut source, body.len() as u64).unwrap();
+        put_parent(&tx, G, owner, &record);
+        tx.commit().unwrap();
     }
 
     /// The streamed record, or the error and whatever was written before it.
@@ -521,6 +504,7 @@ mod record_store {
                 r#"{"scriptstate":{ "a" : 1 },"hypaV3Data":null}"#.to_owned(),
                 vec!["scriptstate", "hypaV3Data"],
             ),
+            (conversation("c", "empty-map"), r#"{"scriptstate":{}}"#.to_owned(), vec!["scriptstate"]),
             (conversation("c", "escaped-key"), r#"{"scriptstate":{"\u0061":1}}"#.to_owned(), vec!["scriptstate"]),
             (conversation("c", "upper-escape"), r#"{"scriptstate":{"\u001F":2}}"#.to_owned(), vec!["scriptstate"]),
             (conversation("c", "repeated-key"), r#"{"scriptstate":{"a":1,"a":2}}"#.to_owned(), vec!["scriptstate"]),
@@ -528,18 +512,22 @@ mod record_store {
             (conversation("c", "plain"), r#"{"name":"n","message":[],"note":"x"}"#.to_owned(), vec![]),
         ];
         let mut db = split_store();
+        let mut upgraded = split_store();
         for (owner, body, names) in &cases {
             put(&mut db, G, *owner, body);
+            upgrade(&mut upgraded, *owner, body);
+            assert_eq!(stream(&upgraded, G, *owner).unwrap(), *body, "{owner:?}");
             assert_eq!(stream(&db, G, *owner).unwrap(), *body, "{owner:?}");
             assert_eq!(listing(&db, *owner), *names, "{owner:?}");
             // Writing the same body again changes nothing.
             let changes = watch(&db);
             let tx = db.transaction().unwrap();
-            record_fields::write_record(&tx, G, *owner, &mut body.as_bytes(), body.len() as u64).unwrap();
+            record_fields::write_record(&tx, G, *owner, body.as_bytes()).unwrap();
             tx.commit().unwrap();
             assert_eq!(*changes.lock().unwrap(), [], "{owner:?}");
             db.update_hook(None::<fn(rusqlite::hooks::Action, &str, &str, i64)>).unwrap();
         }
+        assert!(dump(&upgraded) == dump(&db), "upgrading must reproduce the same storage as a fresh write");
         let kinds: Vec<(String, i64)> = db
             .prepare("SELECT key2, kind FROM record_fields WHERE field = 'scriptstate' ORDER BY key2")
             .unwrap()
@@ -551,6 +539,7 @@ mod record_store {
         assert_eq!(
             kinds,
             [
+                ("empty-map".to_owned(), 1),
                 ("escaped-key".to_owned(), 0),
                 ("null-map".to_owned(), 0),
                 ("repeated-key".to_owned(), 0),
@@ -725,9 +714,7 @@ mod record_store {
         let replacement =
             r#"{"name":"c","scriptstate":{"a":"10","c":"3","d":"4","e":"5"},"note":null,"hypaV3Data":{"s":[2]}}"#;
         let tx = db.transaction().unwrap();
-        assert!(
-            record_fields::write_record(&tx, G, owner, &mut replacement.as_bytes(), replacement.len() as u64).is_err()
-        );
+        assert!(record_fields::write_record(&tx, G, owner, replacement.as_bytes()).is_err());
         assert_eq!(stream(&tx, G, owner).unwrap(), body);
         tx.commit().unwrap();
         assert_eq!(dump(&db), before);
@@ -741,18 +728,25 @@ mod record_store {
         )
         .unwrap();
         let tx = db.transaction().unwrap();
-        let tampered =
-            record_fields::write_record(&tx, G, owner, &mut replacement.as_bytes(), replacement.len() as u64);
+        let tampered = record_fields::write_record(&tx, G, owner, replacement.as_bytes());
         assert!(is_validation(tampered));
         assert_eq!(stream(&tx, G, owner).unwrap(), body);
         tx.commit().unwrap();
         assert_eq!(dump(&db), before);
 
-        // A source of another length is refused before anything is written.
+        // A released record must be read completely and reproduce the original before replacement.
         let tx = db.transaction().unwrap();
-        let short =
-            record_fields::write_record(&tx, G, owner, &mut replacement.as_bytes(), replacement.len() as u64 + 1);
-        assert!(is_validation(short));
+        let fresh = conversation("c", "upgrade");
+        let len = replacement.len() as u64;
+        for length in [len + 1, len - 1] {
+            let mut source = Cursor::new(replacement.as_bytes());
+            assert!(is_validation(record_fields::upgrade_record(&tx, G, fresh, &mut source, length)));
+        }
+        let directory = tempfile::tempdir().unwrap();
+        let mut unreadable = std::fs::File::create(directory.path().join("write-only")).unwrap();
+        assert!(matches!(record_fields::upgrade_record(&tx, G, fresh, &mut unreadable, len), Err(StoreError::Store { .. })));
+        let mut source = Cursor::new(replacement.as_bytes());
+        assert!(record_fields::upgrade_record(&tx, G, fresh, &mut source, len).is_err());
         tx.commit().unwrap();
         assert_eq!(dump(&db), before);
     }
@@ -1031,7 +1025,7 @@ mod record_store {
         let huge = format!("\"{}\"", big("번역 원문과 translation. ", 3 << 20));
         let small: Vec<String> = (0..5_000).map(|index| format!(r#""$v{index}":{index}"#)).collect();
         let body = format!(r#"{{"scriptstate":{{"source":{huge},{}}},"hypaV3Data":null}}"#, small.join(","));
-        put(&mut db, G, owner, &body);
+        upgrade(&mut db, owner, &body);
         assert_eq!(stream(&db, G, owner).unwrap(), body);
         let Some(FieldValue::Map { id, entry_count, byte_size }) =
             record_fields::read_fields(&db, G, owner, &["scriptstate"]).unwrap().pop()
@@ -1337,7 +1331,7 @@ fn split_store() -> rusqlite::Connection {
 }
 
 fn store_root(tx: &rusqlite::Transaction<'_>, text: &[u8]) -> super::StoreResult<()> {
-    super::root_store::write_root(tx, "g", &mut &text[..], text.len() as u64)
+    super::root_store::write_root(tx, "g", text)
 }
 
 fn write_root(db: &mut rusqlite::Connection, text: &[u8]) -> super::StoreResult<()> {
@@ -1396,6 +1390,12 @@ fn root_store_keeps_the_exact_bytes_of_every_root_form() {
         (br#"{"x":{"$serde_json::private::RawValue":"1"},"modules":[{"$serde_json::private::RawValue":"{\"id\":\"m\"}"}],"protectedPresetValues":{"$serde_json::private::RawValue":"{}"}}"#.to_vec(), Some(vec![("x", Json), ("modules", Json), ("protectedPresetValues", Json)])),
         (br#"{"plugins":[{"name":"p1","script":"x","futureField":{"nested":[1,2]}},{"name":"p2","version":"3.0"}],"unknownRootSetting":{"v":1}}"#.to_vec(), Some(vec![("plugins", Collection), ("unknownRootSetting", Json)])),
         (br#"{"modules":[],"explicitGlobalChatVariables":{},"loadouts":[{"id":"l"}],"customModels":[{"id":"c"}],"personas":[{"id":"p"}]}"#.to_vec(), Some(vec![("modules", Collection), ("explicitGlobalChatVariables", Map), ("loadouts", Collection), ("customModels", Collection), ("personas", Collection)])),
+        (br#"{"plugins":[{"name":"p","name":"q"}],"modules":[{"id":"m"},{"id":"\u006d"}],"loadouts":[{"id":""}],"customModels":[{"id":1}],"personas":[{}]}"#.to_vec(), Some(vec![("plugins", Json), ("modules", Json), ("loadouts", Json), ("customModels", Json), ("personas", Json)])),
+        (br#"{"protectedPresetValues":{"s":true,"s":false},"explicitGlobalChatVariables":{"":"x"}}"#.to_vec(), Some(vec![("protectedPresetValues", Json), ("explicitGlobalChatVariables", Map)])),
+        (br#"{"modules":[{"id":"m","note":{"$serde_json::private::RawValue":"1"}}],"protectedPresetValues":{"a":1,"$serde_json::private::RawValue":null}}"#.to_vec(), Some(vec![("modules", Collection), ("protectedPresetValues", Map)])),
+        (br#"{"x":{"$serde_json::private::RawValue":"[1"}}"#.to_vec(), None),
+        (br#"{"x":{"$serde_json::private::RawValue":"1","other":2}}"#.to_vec(), None),
+        (format!(r#"{{ "note":"{}"}}"#, "한".repeat(24_000)).into_bytes(), None),
         (br#"{"a":1,"a":2}"#.to_vec(), None),
         (br#"{"\u00e9":1}"#.to_vec(), None),
         (br#"{ "a":1}"#.to_vec(), None),
@@ -1409,6 +1409,7 @@ fn root_store_keeps_the_exact_bytes_of_every_root_form() {
         (br#"{"a":"\ud800"}"#.to_vec(), None),
         (br#"{"a":1e400}"#.to_vec(), None),
     ];
+    let mut staged = split_store();
     for (text, forms) in &cases {
         let label = String::from_utf8_lossy(text);
         let mut db = split_store();
@@ -1420,6 +1421,14 @@ fn root_store_keeps_the_exact_bytes_of_every_root_form() {
         let stored: Vec<_> = read_fields(&db, "g").unwrap().into_iter().map(|field| (field.name, field.kind)).collect();
         let expected: Vec<_> = forms.iter().flatten().map(|(name, kind)| (name.to_string(), *kind)).collect();
         assert_eq!(stored, expected, "{label}");
+
+        // Compare both the initial conversion and staged full replacements with a fresh write.
+        let tx = staged.transaction().unwrap();
+        super::root_store::write_stream(&tx, "g", &mut std::io::Cursor::new(text), text.len() as u64).unwrap();
+        tx.commit().unwrap();
+        assert_eq!(streamed_root(&staged).unwrap(), *text, "{label}");
+        assert_eq!(root_rows(&staged), root_rows(&db), "{label}");
+
         assert!(published_root_changes(&mut db, 1, |tx| store_root(tx, text).unwrap()).is_empty(), "{label}");
         let content_changes: i64 = db.query_row("SELECT count(*) FROM content_changes", [], |row| row.get(0)).unwrap();
         assert_eq!(content_changes, 0, "{label}");
@@ -1593,6 +1602,21 @@ fn root_store_reads_a_root_in_bounded_pages() {
         assert_eq!(serde_json::to_string(&root).unwrap(), expected, "{budget}");
         assert!(sizes.iter().all(|size| *size <= budget.max(4)), "{budget}: {sizes:?}");
     }
+    // More field names still cost a single scan of the one stored text.
+    let steps = |names: &[&str]| {
+        use std::sync::{Arc, atomic::{AtomicUsize, Ordering}};
+        let count = Arc::new(AtomicUsize::new(0));
+        let observed = count.clone();
+        db.progress_handler(1, Some(move || { observed.fetch_add(1, Ordering::Relaxed); false })).unwrap();
+        let result = super::query::read_root_fields(&db, "g", names).unwrap();
+        db.progress_handler(0, None::<fn() -> bool>).unwrap();
+        assert_eq!(result["a"], "한😀");
+        assert_eq!(result.len(), names.len());
+        count.load(Ordering::Relaxed)
+    };
+    let one = steps(&["a"]);
+    assert!(steps(&["a", "b", "k1", "k2", "k3", "k4", "k5", "tail"]) < 2 * one);
+
     let mut pages = vec![(RootCursor::default(), read_root_page(&db, "g", &["account"], RootCursor::default(), 1_000).unwrap())];
     while let Some(next) = pages.last().unwrap().1.next {
         pages.push((next, read_root_page(&db, "g", &["account"], next, 1_000).unwrap()));
@@ -1694,6 +1718,8 @@ fn root_store_fails_closed_on_inconsistent_rows() {
         let tx = db.transaction().unwrap();
         for replacement in [&br#"{"theme":"light"}"#[..], br#"{"theme" :"light"}"#] {
             assert!(is_validation(store_root(&tx, replacement)), "{name}");
+            let mut source = std::io::Cursor::new(replacement);
+            assert!(is_validation(super::root_store::write_stream(&tx, "g", &mut source, replacement.len() as u64)), "{name}");
         }
         if narrow {
             let edit = MemberEdit { set: &[("m1", &br#"{"id":"m1","v":3}"#[..])], delete: &[], order: None };
@@ -1703,6 +1729,20 @@ fn root_store_fails_closed_on_inconsistent_rows() {
         tx.commit().unwrap();
         assert_eq!(root_rows(&db), before, "{name}");
     }
+    // A same-length substitution must fail the byte comparison before the source can be released.
+    let mut db = split_store();
+    write_root(&mut db, text).unwrap();
+    let before = root_rows(&db);
+    db.execute_batch(
+        "CREATE TRIGGER tamper AFTER INSERT ON root_fields WHEN NEW.field='theme'
+         BEGIN UPDATE root_fields SET value=CAST('false' AS BLOB) WHERE rowid=NEW.rowid; END",
+    ).unwrap();
+    let replacement = br#"{"theme":12345}"#;
+    let tx = db.transaction().unwrap();
+    let mut source = std::io::Cursor::new(replacement);
+    assert!(is_validation(super::root_store::write_stream(&tx, "g", &mut source, replacement.len() as u64)));
+    tx.commit().unwrap();
+    assert_eq!(root_rows(&db), before);
 }
 
 #[test]
