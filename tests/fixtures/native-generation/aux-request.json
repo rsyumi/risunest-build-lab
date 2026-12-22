@@ -6423,6 +6423,1522 @@
       "toolCalls": []
     },
     {
+      "id": "tools-declared-chat",
+      "mode": "submodel",
+      "settings": {
+        "applyAdditionalParamsToAll": true,
+        "additionalParams": [
+          [
+            "tools",
+            "json::[{\"type\":\"function\",\"function\":{\"name\":\"lookup\",\"parameters\":{\"type\":\"object\",\"properties\":{\"query\":{\"type\":\"string\"}}}}}]"
+          ]
+        ],
+        "subModel": "gpt4om"
+      },
+      "options": {
+        "bias": {},
+        "noMultiGen": true
+      },
+      "messages": [
+        {
+          "role": "user",
+          "content": "The tide rose."
+        }
+      ],
+      "replies": [
+        {
+          "status": 200,
+          "body": {
+            "choices": [
+              {
+                "message": {
+                  "role": "assistant",
+                  "content": "Looking.",
+                  "tool_calls": [
+                    {
+                      "id": "call_1",
+                      "type": "function",
+                      "function": {
+                        "name": "lookup",
+                        "arguments": "{\"query\":\"synthetic\"}"
+                      }
+                    }
+                  ]
+                }
+              }
+            ]
+          }
+        },
+        {
+          "status": 200,
+          "body": {
+            "choices": [
+              {
+                "message": {
+                  "role": "assistant",
+                  "content": "Low tide."
+                }
+              }
+            ]
+          }
+        }
+      ],
+      "requests": [
+        {
+          "method": "POST",
+          "path": "/v1/chat/completions",
+          "body": {
+            "model": "gpt-4o-mini",
+            "messages": [
+              {
+                "role": "user",
+                "content": "The tide rose."
+              }
+            ],
+            "max_tokens": 321,
+            "stream": false,
+            "temperature": 0.8,
+            "top_p": 0.9,
+            "frequency_penalty": 0.2,
+            "presence_penalty": 0.3,
+            "tools": [
+              {
+                "type": "function",
+                "function": {
+                  "name": "lookup",
+                  "parameters": {
+                    "type": "object",
+                    "properties": {
+                      "query": {
+                        "type": "string"
+                      }
+                    }
+                  }
+                }
+              }
+            ]
+          }
+        },
+        {
+          "method": "POST",
+          "path": "/v1/chat/completions",
+          "body": {
+            "model": "gpt-4o-mini",
+            "messages": [
+              {
+                "role": "user",
+                "content": "The tide rose."
+              },
+              {
+                "role": "assistant",
+                "content": "Looking.",
+                "tool_calls": [
+                  {
+                    "id": "call_1",
+                    "type": "function",
+                    "function": {
+                      "name": "lookup",
+                      "arguments": "{\"query\":\"synthetic\"}"
+                    }
+                  }
+                ]
+              }
+            ],
+            "max_tokens": 321,
+            "stream": false,
+            "temperature": 0.8,
+            "top_p": 0.9,
+            "frequency_penalty": 0.2,
+            "presence_penalty": 0.3,
+            "tools": [
+              {
+                "type": "function",
+                "function": {
+                  "name": "lookup",
+                  "parameters": {
+                    "type": "object",
+                    "properties": {
+                      "query": {
+                        "type": "string"
+                      }
+                    }
+                  }
+                }
+              }
+            ]
+          }
+        }
+      ],
+      "result": {
+        "type": "success",
+        "result": "Looking.\n\n\n\nLow tide."
+      }
+    },
+    {
+      "id": "tools-declared-chat-stream",
+      "mode": "submodel",
+      "settings": {
+        "applyAdditionalParamsToAll": true,
+        "additionalParams": [
+          [
+            "tools",
+            "json::[{\"type\":\"function\",\"function\":{\"name\":\"lookup\",\"parameters\":{\"type\":\"object\",\"properties\":{\"query\":{\"type\":\"string\"}}}}}]"
+          ]
+        ],
+        "subModel": "gpt4om"
+      },
+      "options": {
+        "bias": {},
+        "noMultiGen": true,
+        "useStreaming": true
+      },
+      "messages": [
+        {
+          "role": "user",
+          "content": "The tide rose."
+        }
+      ],
+      "replies": [
+        {
+          "status": 200,
+          "frames": [
+            {
+              "choices": [
+                {
+                  "index": 0,
+                  "delta": {
+                    "content": "Looking."
+                  }
+                }
+              ]
+            },
+            {
+              "choices": [
+                {
+                  "index": 0,
+                  "delta": {
+                    "tool_calls": [
+                      {
+                        "index": 0,
+                        "id": "call_1",
+                        "type": "function",
+                        "function": {
+                          "name": "lookup",
+                          "arguments": "{\"query\":\"synthetic\"}"
+                        }
+                      }
+                    ]
+                  }
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "status": 200,
+          "frames": [
+            {
+              "choices": [
+                {
+                  "index": 0,
+                  "delta": {
+                    "content": "Low tide."
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      ],
+      "acceptStream": true,
+      "requests": [
+        {
+          "method": "POST",
+          "path": "/v1/chat/completions",
+          "body": {
+            "model": "gpt-4o-mini",
+            "messages": [
+              {
+                "role": "user",
+                "content": "The tide rose."
+              }
+            ],
+            "max_tokens": 321,
+            "stream": true,
+            "temperature": 0.8,
+            "top_p": 0.9,
+            "frequency_penalty": 0.2,
+            "presence_penalty": 0.3,
+            "tools": [
+              {
+                "type": "function",
+                "function": {
+                  "name": "lookup",
+                  "parameters": {
+                    "type": "object",
+                    "properties": {
+                      "query": {
+                        "type": "string"
+                      }
+                    }
+                  }
+                }
+              }
+            ]
+          }
+        },
+        {
+          "method": "POST",
+          "path": "/v1/chat/completions",
+          "body": {
+            "model": "gpt-4o-mini",
+            "messages": [
+              {
+                "role": "user",
+                "content": "The tide rose."
+              },
+              {
+                "role": "assistant",
+                "content": "Looking.",
+                "tool_calls": [
+                  {
+                    "id": "call_1",
+                    "type": "function",
+                    "function": {
+                      "name": "lookup",
+                      "arguments": "{\"query\":\"synthetic\"}"
+                    }
+                  }
+                ]
+              }
+            ],
+            "max_tokens": 321,
+            "stream": true,
+            "temperature": 0.8,
+            "top_p": 0.9,
+            "frequency_penalty": 0.2,
+            "presence_penalty": 0.3,
+            "tools": [
+              {
+                "type": "function",
+                "function": {
+                  "name": "lookup",
+                  "parameters": {
+                    "type": "object",
+                    "properties": {
+                      "query": {
+                        "type": "string"
+                      }
+                    }
+                  }
+                }
+              }
+            ]
+          }
+        }
+      ],
+      "result": {
+        "type": "streaming",
+        "result": "Looking.\n\n\n\nLow tide."
+      }
+    },
+    {
+      "id": "tools-declared-direct",
+      "mode": "submodel",
+      "settings": {
+        "applyAdditionalParamsToAll": true,
+        "additionalParams": [
+          [
+            "tools",
+            "json::[{\"type\":\"function\",\"function\":{\"name\":\"lookup\",\"parameters\":{\"type\":\"object\",\"properties\":{\"query\":{\"type\":\"string\"}}}}}]"
+          ]
+        ]
+      },
+      "options": {
+        "bias": {},
+        "noMultiGen": true,
+        "blockPlugins": true,
+        "staticModel": "gpt4o"
+      },
+      "messages": [
+        {
+          "role": "user",
+          "content": "The tide rose."
+        }
+      ],
+      "replies": [
+        {
+          "status": 200,
+          "body": {
+            "choices": [
+              {
+                "message": {
+                  "role": "assistant",
+                  "content": "Looking.",
+                  "tool_calls": [
+                    {
+                      "id": "call_1",
+                      "type": "function",
+                      "function": {
+                        "name": "lookup",
+                        "arguments": "{\"query\":\"synthetic\"}"
+                      }
+                    }
+                  ]
+                }
+              }
+            ]
+          }
+        },
+        {
+          "status": 200,
+          "body": {
+            "choices": [
+              {
+                "message": {
+                  "role": "assistant",
+                  "content": "Low tide."
+                }
+              }
+            ]
+          }
+        }
+      ],
+      "direct": true,
+      "requests": [
+        {
+          "method": "POST",
+          "path": "/v1/chat/completions",
+          "body": {
+            "model": "gpt-4o",
+            "messages": [
+              {
+                "role": "user",
+                "content": "The tide rose."
+              }
+            ],
+            "max_tokens": 321,
+            "stream": false,
+            "temperature": 0.8,
+            "top_p": 0.9,
+            "frequency_penalty": 0.2,
+            "presence_penalty": 0.3,
+            "tools": [
+              {
+                "type": "function",
+                "function": {
+                  "name": "lookup",
+                  "parameters": {
+                    "type": "object",
+                    "properties": {
+                      "query": {
+                        "type": "string"
+                      }
+                    }
+                  }
+                }
+              }
+            ]
+          }
+        },
+        {
+          "method": "POST",
+          "path": "/v1/chat/completions",
+          "body": {
+            "model": "gpt-4o",
+            "messages": [
+              {
+                "role": "user",
+                "content": "The tide rose."
+              },
+              {
+                "role": "assistant",
+                "content": "Looking.",
+                "tool_calls": [
+                  {
+                    "id": "call_1",
+                    "type": "function",
+                    "function": {
+                      "name": "lookup",
+                      "arguments": "{\"query\":\"synthetic\"}"
+                    }
+                  }
+                ]
+              }
+            ],
+            "max_tokens": 321,
+            "stream": false,
+            "temperature": 0.8,
+            "top_p": 0.9,
+            "frequency_penalty": 0.2,
+            "presence_penalty": 0.3,
+            "tools": [
+              {
+                "type": "function",
+                "function": {
+                  "name": "lookup",
+                  "parameters": {
+                    "type": "object",
+                    "properties": {
+                      "query": {
+                        "type": "string"
+                      }
+                    }
+                  }
+                }
+              }
+            ]
+          }
+        }
+      ],
+      "result": {
+        "type": "success",
+        "result": "Looking.\n\n\n\nLow tide."
+      }
+    },
+    {
+      "id": "tools-undeclared-responses",
+      "mode": "submodel",
+      "settings": {
+        "applyAdditionalParamsToAll": true,
+        "additionalParams": [],
+        "subModel": "gpt4o-response-api"
+      },
+      "options": {
+        "bias": {},
+        "noMultiGen": true
+      },
+      "messages": [
+        {
+          "role": "user",
+          "content": "The tide rose."
+        }
+      ],
+      "replies": [
+        {
+          "status": 200,
+          "body": {
+            "output": [
+              {
+                "type": "message",
+                "role": "assistant",
+                "content": [
+                  {
+                    "type": "output_text",
+                    "text": "Looking."
+                  }
+                ]
+              },
+              {
+                "type": "function_call",
+                "id": "fc_1",
+                "call_id": "call_1",
+                "name": "lookup",
+                "arguments": "{\"query\":\"synthetic\"}"
+              }
+            ]
+          }
+        },
+        {
+          "status": 200,
+          "body": {
+            "output": [
+              {
+                "type": "message",
+                "role": "assistant",
+                "content": [
+                  {
+                    "type": "output_text",
+                    "text": "Low tide."
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "requests": [
+        {
+          "method": "POST",
+          "path": "/v1/responses",
+          "body": {
+            "model": "gpt-4o",
+            "input": [
+              {
+                "content": [
+                  {
+                    "type": "input_text",
+                    "text": "The tide rose."
+                  }
+                ],
+                "role": "user"
+              }
+            ],
+            "max_output_tokens": 321,
+            "store": false,
+            "temperature": 0.8,
+            "top_p": 0.9,
+            "stream": false
+          }
+        },
+        {
+          "method": "POST",
+          "path": "/v1/responses",
+          "body": {
+            "model": "gpt-4o",
+            "input": [
+              {
+                "content": [
+                  {
+                    "type": "input_text",
+                    "text": "The tide rose."
+                  }
+                ],
+                "role": "user"
+              },
+              {
+                "type": "message",
+                "role": "assistant",
+                "status": "completed",
+                "content": [
+                  {
+                    "type": "output_text",
+                    "text": "Looking.",
+                    "annotations": []
+                  }
+                ]
+              },
+              {
+                "type": "function_call",
+                "call_id": "call_1",
+                "name": "lookup",
+                "arguments": "{\"query\":\"synthetic\"}",
+                "status": "completed"
+              },
+              {
+                "type": "function_call_output",
+                "call_id": "call_1",
+                "output": "No tool found with name: lookup"
+              }
+            ],
+            "max_output_tokens": 321,
+            "store": false,
+            "temperature": 0.8,
+            "top_p": 0.9,
+            "stream": false
+          }
+        }
+      ],
+      "result": {
+        "type": "success",
+        "result": "Looking.\n\nLow tide."
+      }
+    },
+    {
+      "id": "tools-declared-gemini",
+      "mode": "submodel",
+      "settings": {
+        "applyAdditionalParamsToAll": true,
+        "additionalParams": [
+          [
+            "tools",
+            "json::[{\"functionDeclarations\":[{\"name\":\"lookup\",\"parameters\":{\"type\":\"object\",\"properties\":{\"query\":{\"type\":\"string\"}}}}]}]"
+          ]
+        ],
+        "google": {
+          "accessToken": "synthetic-google",
+          "projectId": ""
+        },
+        "subModel": "gemini-2.5-flash"
+      },
+      "options": {
+        "bias": {},
+        "noMultiGen": true
+      },
+      "messages": [
+        {
+          "role": "user",
+          "content": "The tide rose."
+        }
+      ],
+      "replies": [
+        {
+          "status": 200,
+          "body": {
+            "candidates": [
+              {
+                "finishReason": "STOP",
+                "content": {
+                  "role": "model",
+                  "parts": [
+                    {
+                      "text": "Looking."
+                    },
+                    {
+                      "functionCall": {
+                        "name": "lookup",
+                        "args": {
+                          "query": "synthetic"
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            ]
+          }
+        },
+        {
+          "status": 200,
+          "body": {
+            "candidates": [
+              {
+                "content": {
+                  "role": "model",
+                  "parts": [
+                    {
+                      "text": "Low tide."
+                    }
+                  ]
+                }
+              }
+            ]
+          }
+        }
+      ],
+      "requests": [
+        {
+          "method": "POST",
+          "path": "/v1beta/models/gemini-2.5-flash:generateContent?key=synthetic-google",
+          "body": {
+            "contents": [
+              {
+                "role": "user",
+                "parts": [
+                  {
+                    "text": "The tide rose."
+                  }
+                ]
+              }
+            ],
+            "generation_config": {
+              "maxOutputTokens": 321,
+              "temperature": 0.8,
+              "topP": 0.9,
+              "topK": 30,
+              "presencePenalty": 0.3,
+              "frequencyPenalty": 0.2,
+              "thinkingConfig": {
+                "thinkingBudget": 1024,
+                "includeThoughts": true
+              }
+            },
+            "safetySettings": [
+              {
+                "category": "HARM_CATEGORY_SEXUALLY_EXPLICIT",
+                "threshold": "BLOCK_NONE"
+              },
+              {
+                "category": "HARM_CATEGORY_HATE_SPEECH",
+                "threshold": "BLOCK_NONE"
+              },
+              {
+                "category": "HARM_CATEGORY_HARASSMENT",
+                "threshold": "BLOCK_NONE"
+              },
+              {
+                "category": "HARM_CATEGORY_DANGEROUS_CONTENT",
+                "threshold": "BLOCK_NONE"
+              },
+              {
+                "category": "HARM_CATEGORY_CIVIC_INTEGRITY",
+                "threshold": "BLOCK_NONE"
+              }
+            ],
+            "tools": [
+              {
+                "functionDeclarations": [
+                  {
+                    "name": "lookup",
+                    "parameters": {
+                      "type": "object",
+                      "properties": {
+                        "query": {
+                          "type": "string"
+                        }
+                      }
+                    }
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "method": "POST",
+          "path": "/v1beta/models/gemini-2.5-flash:generateContent?key=synthetic-google",
+          "body": {
+            "contents": [
+              {
+                "role": "user",
+                "parts": [
+                  {
+                    "text": "The tide rose."
+                  }
+                ]
+              },
+              {
+                "role": "model",
+                "parts": [
+                  {
+                    "text": "Looking."
+                  },
+                  {
+                    "functionCall": {
+                      "name": "lookup",
+                      "args": {
+                        "query": "synthetic"
+                      }
+                    }
+                  }
+                ]
+              },
+              {
+                "parts": [
+                  {
+                    "functionResponse": {
+                      "name": "lookup",
+                      "response": "Tool lookup not found."
+                    }
+                  }
+                ]
+              }
+            ],
+            "generation_config": {
+              "maxOutputTokens": 321,
+              "temperature": 0.8,
+              "topP": 0.9,
+              "topK": 30,
+              "presencePenalty": 0.3,
+              "frequencyPenalty": 0.2,
+              "thinkingConfig": {
+                "thinkingBudget": 1024,
+                "includeThoughts": true
+              }
+            },
+            "safetySettings": [
+              {
+                "category": "HARM_CATEGORY_SEXUALLY_EXPLICIT",
+                "threshold": "BLOCK_NONE"
+              },
+              {
+                "category": "HARM_CATEGORY_HATE_SPEECH",
+                "threshold": "BLOCK_NONE"
+              },
+              {
+                "category": "HARM_CATEGORY_HARASSMENT",
+                "threshold": "BLOCK_NONE"
+              },
+              {
+                "category": "HARM_CATEGORY_DANGEROUS_CONTENT",
+                "threshold": "BLOCK_NONE"
+              },
+              {
+                "category": "HARM_CATEGORY_CIVIC_INTEGRITY",
+                "threshold": "BLOCK_NONE"
+              }
+            ],
+            "tools": [
+              {
+                "functionDeclarations": [
+                  {
+                    "name": "lookup",
+                    "parameters": {
+                      "type": "object",
+                      "properties": {
+                        "query": {
+                          "type": "string"
+                        }
+                      }
+                    }
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "result": {
+        "type": "success",
+        "result": "Looking.\n\n\n\nLow tide."
+      }
+    },
+    {
+      "id": "tools-declared-claude",
+      "mode": "submodel",
+      "settings": {
+        "applyAdditionalParamsToAll": true,
+        "additionalParams": [
+          [
+            "tools",
+            "json::[{\"name\":\"lookup\",\"input_schema\":{\"type\":\"object\",\"properties\":{\"query\":{\"type\":\"string\"}}}}]"
+          ]
+        ],
+        "subModel": "claude-sonnet-4-6"
+      },
+      "options": {
+        "bias": {},
+        "noMultiGen": true
+      },
+      "messages": [
+        {
+          "role": "user",
+          "content": "The tide rose."
+        }
+      ],
+      "replies": [
+        {
+          "status": 200,
+          "body": {
+            "type": "message",
+            "role": "assistant",
+            "stop_reason": "tool_use",
+            "content": [
+              {
+                "type": "text",
+                "text": "Looking."
+              },
+              {
+                "type": "tool_use",
+                "id": "toolu_1",
+                "name": "lookup",
+                "input": {
+                  "query": "synthetic"
+                }
+              }
+            ]
+          }
+        },
+        {
+          "status": 200,
+          "body": {
+            "type": "message",
+            "role": "assistant",
+            "content": [
+              {
+                "type": "text",
+                "text": "Recovered"
+              }
+            ],
+            "stop_reason": "end_turn"
+          }
+        }
+      ],
+      "requests": [
+        {
+          "method": "POST",
+          "path": "/v1/messages",
+          "body": {
+            "model": "claude-sonnet-4-6",
+            "messages": [
+              {
+                "role": "user",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "The tide rose."
+                  }
+                ]
+              }
+            ],
+            "max_tokens": 321,
+            "stream": false,
+            "temperature": 0.8,
+            "top_k": 30,
+            "top_p": 0.9,
+            "tools": [
+              {
+                "name": "lookup",
+                "input_schema": {
+                  "type": "object",
+                  "properties": {
+                    "query": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            ]
+          }
+        },
+        {
+          "method": "POST",
+          "path": "/v1/messages",
+          "body": {
+            "model": "claude-sonnet-4-6",
+            "messages": [
+              {
+                "role": "user",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "The tide rose."
+                  }
+                ]
+              },
+              {
+                "role": "assistant",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Looking."
+                  },
+                  {
+                    "type": "tool_use",
+                    "id": "toolu_1",
+                    "name": "lookup",
+                    "input": {
+                      "query": "synthetic"
+                    }
+                  }
+                ]
+              },
+              {
+                "role": "user",
+                "content": [
+                  {
+                    "type": "tool_result",
+                    "tool_use_id": "toolu_1",
+                    "content": [
+                      {
+                        "type": "text",
+                        "text": "Tool lookup not found on any MCP"
+                      }
+                    ]
+                  }
+                ]
+              }
+            ],
+            "max_tokens": 321,
+            "stream": false,
+            "temperature": 0.8,
+            "top_k": 30,
+            "top_p": 0.9,
+            "tools": [
+              {
+                "name": "lookup",
+                "input_schema": {
+                  "type": "object",
+                  "properties": {
+                    "query": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            ]
+          }
+        }
+      ],
+      "result": {
+        "type": "success",
+        "result": "Recovered"
+      }
+    },
+    {
+      "id": "tools-undeclared-chat",
+      "mode": "submodel",
+      "settings": {
+        "applyAdditionalParamsToAll": true,
+        "additionalParams": [],
+        "subModel": "gpt4om"
+      },
+      "options": {
+        "bias": {},
+        "noMultiGen": true
+      },
+      "messages": [
+        {
+          "role": "user",
+          "content": "The tide rose."
+        }
+      ],
+      "replies": [
+        {
+          "status": 200,
+          "body": {
+            "choices": [
+              {
+                "message": {
+                  "role": "assistant",
+                  "content": "Looking.",
+                  "tool_calls": [
+                    {
+                      "id": "call_1",
+                      "type": "function",
+                      "function": {
+                        "name": "lookup",
+                        "arguments": "{\"query\":\"synthetic\"}"
+                      }
+                    }
+                  ]
+                }
+              }
+            ]
+          }
+        },
+        {
+          "status": 200,
+          "body": {
+            "choices": [
+              {
+                "message": {
+                  "role": "assistant",
+                  "content": "Low tide."
+                }
+              }
+            ]
+          }
+        }
+      ],
+      "requests": [
+        {
+          "method": "POST",
+          "path": "/v1/chat/completions",
+          "body": {
+            "model": "gpt-4o-mini",
+            "messages": [
+              {
+                "role": "user",
+                "content": "The tide rose."
+              }
+            ],
+            "max_tokens": 321,
+            "stream": false,
+            "temperature": 0.8,
+            "top_p": 0.9,
+            "frequency_penalty": 0.2,
+            "presence_penalty": 0.3
+          }
+        },
+        {
+          "method": "POST",
+          "path": "/v1/chat/completions",
+          "body": {
+            "model": "gpt-4o-mini",
+            "messages": [
+              {
+                "role": "user",
+                "content": "The tide rose."
+              },
+              {
+                "role": "assistant",
+                "content": "Looking.",
+                "tool_calls": [
+                  {
+                    "id": "call_1",
+                    "type": "function",
+                    "function": {
+                      "name": "lookup",
+                      "arguments": "{\"query\":\"synthetic\"}"
+                    }
+                  }
+                ]
+              }
+            ],
+            "max_tokens": 321,
+            "stream": false,
+            "temperature": 0.8,
+            "top_p": 0.9,
+            "frequency_penalty": 0.2,
+            "presence_penalty": 0.3
+          }
+        }
+      ],
+      "result": {
+        "type": "success",
+        "result": "Looking.\n\n\n\nLow tide."
+      }
+    },
+    {
+      "id": "tools-undeclared-claude",
+      "mode": "submodel",
+      "settings": {
+        "applyAdditionalParamsToAll": true,
+        "additionalParams": [],
+        "subModel": "claude-sonnet-4-6"
+      },
+      "options": {
+        "bias": {},
+        "noMultiGen": true
+      },
+      "messages": [
+        {
+          "role": "user",
+          "content": "The tide rose."
+        }
+      ],
+      "replies": [
+        {
+          "status": 200,
+          "body": {
+            "type": "message",
+            "role": "assistant",
+            "stop_reason": "tool_use",
+            "content": [
+              {
+                "type": "text",
+                "text": "Looking."
+              },
+              {
+                "type": "tool_use",
+                "id": "toolu_1",
+                "name": "lookup",
+                "input": {
+                  "query": "synthetic"
+                }
+              }
+            ]
+          }
+        },
+        {
+          "status": 200,
+          "body": {
+            "type": "message",
+            "role": "assistant",
+            "content": [
+              {
+                "type": "text",
+                "text": "Recovered"
+              }
+            ],
+            "stop_reason": "end_turn"
+          }
+        }
+      ],
+      "requests": [
+        {
+          "method": "POST",
+          "path": "/v1/messages",
+          "body": {
+            "model": "claude-sonnet-4-6",
+            "messages": [
+              {
+                "role": "user",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "The tide rose."
+                  }
+                ]
+              }
+            ],
+            "max_tokens": 321,
+            "stream": false,
+            "temperature": 0.8,
+            "top_k": 30,
+            "top_p": 0.9
+          }
+        },
+        {
+          "method": "POST",
+          "path": "/v1/messages",
+          "body": {
+            "model": "claude-sonnet-4-6",
+            "messages": [
+              {
+                "role": "user",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "The tide rose."
+                  }
+                ]
+              },
+              {
+                "role": "assistant",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Looking."
+                  },
+                  {
+                    "type": "tool_use",
+                    "id": "toolu_1",
+                    "name": "lookup",
+                    "input": {
+                      "query": "synthetic"
+                    }
+                  }
+                ]
+              },
+              {
+                "role": "user",
+                "content": [
+                  {
+                    "type": "tool_result",
+                    "tool_use_id": "toolu_1",
+                    "content": [
+                      {
+                        "type": "text",
+                        "text": "Tool lookup not found on any MCP"
+                      }
+                    ]
+                  }
+                ]
+              }
+            ],
+            "max_tokens": 321,
+            "stream": false,
+            "temperature": 0.8,
+            "top_k": 30,
+            "top_p": 0.9
+          }
+        }
+      ],
+      "result": {
+        "type": "success",
+        "result": "Recovered"
+      }
+    },
+    {
+      "id": "tools-undeclared-claude-retry",
+      "mode": "submodel",
+      "settings": {
+        "applyAdditionalParamsToAll": true,
+        "additionalParams": [],
+        "subModel": "claude-sonnet-4-6",
+        "requestRetrys": 1
+      },
+      "options": {
+        "bias": {},
+        "noMultiGen": true
+      },
+      "messages": [
+        {
+          "role": "user",
+          "content": "The tide rose."
+        }
+      ],
+      "replies": [
+        {
+          "status": 200,
+          "body": {
+            "type": "message",
+            "role": "assistant",
+            "stop_reason": "tool_use",
+            "content": [
+              {
+                "type": "text",
+                "text": "Looking."
+              },
+              {
+                "type": "tool_use",
+                "id": "toolu_1",
+                "name": "lookup",
+                "input": {
+                  "query": "synthetic"
+                }
+              }
+            ]
+          }
+        },
+        {
+          "status": 400,
+          "body": {
+            "error": {
+              "message": "First model failed"
+            }
+          }
+        },
+        {
+          "status": 200,
+          "body": {
+            "type": "message",
+            "role": "assistant",
+            "content": [
+              {
+                "type": "text",
+                "text": "Recovered"
+              }
+            ],
+            "stop_reason": "end_turn"
+          }
+        }
+      ],
+      "requests": [
+        {
+          "method": "POST",
+          "path": "/v1/messages",
+          "body": {
+            "model": "claude-sonnet-4-6",
+            "messages": [
+              {
+                "role": "user",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "The tide rose."
+                  }
+                ]
+              }
+            ],
+            "max_tokens": 321,
+            "stream": false,
+            "temperature": 0.8,
+            "top_k": 30,
+            "top_p": 0.9
+          }
+        },
+        {
+          "method": "POST",
+          "path": "/v1/messages",
+          "body": {
+            "model": "claude-sonnet-4-6",
+            "messages": [
+              {
+                "role": "user",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "The tide rose."
+                  }
+                ]
+              },
+              {
+                "role": "assistant",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Looking."
+                  },
+                  {
+                    "type": "tool_use",
+                    "id": "toolu_1",
+                    "name": "lookup",
+                    "input": {
+                      "query": "synthetic"
+                    }
+                  }
+                ]
+              },
+              {
+                "role": "user",
+                "content": [
+                  {
+                    "type": "tool_result",
+                    "tool_use_id": "toolu_1",
+                    "content": [
+                      {
+                        "type": "text",
+                        "text": "Tool lookup not found on any MCP"
+                      }
+                    ]
+                  }
+                ]
+              }
+            ],
+            "max_tokens": 321,
+            "stream": false,
+            "temperature": 0.8,
+            "top_k": 30,
+            "top_p": 0.9
+          }
+        },
+        {
+          "method": "POST",
+          "path": "/v1/messages",
+          "body": {
+            "model": "claude-sonnet-4-6",
+            "messages": [
+              {
+                "role": "user",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "The tide rose."
+                  }
+                ]
+              }
+            ],
+            "max_tokens": 321,
+            "stream": false,
+            "temperature": 0.8,
+            "top_k": 30,
+            "top_p": 0.9
+          }
+        }
+      ],
+      "result": {
+        "type": "success",
+        "result": "Recovered"
+      }
+    },
+    {
+      "id": "tools-responses-search",
+      "mode": "submodel",
+      "settings": {
+        "applyAdditionalParamsToAll": true,
+        "additionalParams": [],
+        "subModel": "gpt4o-response-api",
+        "modelTools": [
+          "search"
+        ]
+      },
+      "options": {
+        "bias": {},
+        "noMultiGen": true
+      },
+      "messages": [
+        {
+          "role": "user",
+          "content": "The tide rose."
+        }
+      ],
+      "replies": [
+        {
+          "status": 200,
+          "body": {
+            "output_text": "Low tide."
+          }
+        }
+      ],
+      "requests": [
+        {
+          "method": "POST",
+          "path": "/v1/responses",
+          "body": {
+            "model": "gpt-4o",
+            "input": [
+              {
+                "content": [
+                  {
+                    "type": "input_text",
+                    "text": "The tide rose."
+                  }
+                ],
+                "role": "user"
+              }
+            ],
+            "max_output_tokens": 321,
+            "tools": [
+              {
+                "type": "web_search_preview"
+              }
+            ],
+            "store": false,
+            "temperature": 0.8,
+            "top_p": 0.9,
+            "stream": false
+          }
+        }
+      ],
+      "result": {
+        "type": "success",
+        "result": "Low tide."
+      }
+    },
+    {
       "id": "profile-echo",
       "mode": "memory",
       "settings": {

@@ -370,7 +370,8 @@ async fn drive_steps<M: ToolLoop + Send + ?Sized>(machine: &mut M, mut step: Ste
                 }
             }
             Step::CallTool(invocation) => {
-                session.records.attempted.store(true, Ordering::Relaxed);
+                // Without a client every name is unknown, and the request can still be sent again.
+                if session.tools.has_entries() { session.records.attempted.store(true, Ordering::Relaxed); }
                 let settled: Settled = session.tools.call(&invocation.name, &invocation.arguments, budget).await.map_err(|error| {
                     if matches!(error, ToolsError::Budget(Error::Cancelled)) {
                         context.cancel.cancel_as(session.tools.cancel_origin().unwrap_or(CancelOrigin::Owner));

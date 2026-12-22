@@ -170,19 +170,16 @@ pub(super) fn admit(snapshot: &PreparationSnapshot, modules: &SelectedModules, t
             super::memory::graphmem_supported(&snapshot.root, page))?;
     }
     if !bedrock_only {
-        // Bedrock skips the offer. Every target that can receive the selected tools must support their loop.
-        let can_offer = |target: &SendTarget<'_>| match target.profile.transport(&snapshot.root) {
-            Profile::OpenAiCompatible | Profile::Gemini => true,
-            Profile::Anthropic => !target.streaming,
+        // The body a preview shows holds the listed tools.
+        if preview && !selection.entries.is_empty() { return Err(unsupported("tools.loop")); }
+        // The other transports list the tools and answer no call.
+        let answers_calls = |target: &SendTarget<'_>| match target.profile.transport(&snapshot.root) {
+            Profile::OpenAiCompatible | Profile::Gemini => !selection.entries.is_empty(),
+            // Claude can request an unadvertised name even when no module selected a client.
+            Profile::Anthropic => !target.streaming && !target.is_bedrock_claude(),
             _ => false,
         };
-        if !selection.entries.is_empty() && (preview || !targets.iter().filter(|target| !target.blocked_plugin).all(can_offer)) {
-            return Err(unsupported("tools.loop"));
-        }
-        // Claude can request an unadvertised name even when no module selected a client.
-        if !preview && page && !selection.call_only.is_empty() && (!selection.entries.is_empty()
-            || targets.iter().any(|target| !target.streaming && !target.is_bedrock_claude()
-                && target.profile.transport(&snapshot.root) == Profile::Anthropic)) {
+        if !preview && page && !selection.call_only.is_empty() && targets.iter().any(answers_calls) {
             selection.entries.push(Entry { key: RISU_ACCESS.to_owned(), kind: Kind::Internal(Internal::RisuAi) });
         }
     }
@@ -210,20 +207,6 @@ fn admit_entries(entries: &[Entry], mobile: bool, page: bool, reported: bool, gr
         };
         if let Some(refusal) = refusal { return Err(refusal); }
     }
-    Ok(())
-}
-
-/// Only Responses requests use the `search` setting from `modelTools`.
-pub(super) fn admit_model_tools(db: &serde_json::Value) -> Result<(), PreparationError> {
-    // `db.modelTools.includes('search')` after `newPres.modelTools ?? []`: text matches a substring, and a value without
-    // `includes` throws.
-    let search = match &db["modelTools"] {
-        serde_json::Value::Null => false,
-        serde_json::Value::Array(tools) => tools.iter().any(|tool| tool == "search"),
-        serde_json::Value::String(tools) => tools.contains("search"),
-        _ => true,
-    };
-    if search { return Err(unsupported("tools")); }
     Ok(())
 }
 
