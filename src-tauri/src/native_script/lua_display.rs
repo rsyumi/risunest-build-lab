@@ -8,7 +8,7 @@ use super::super::lua_variables::{RawOperation, ScopeKind, VariableFinish};
 use super::super::lua_view::{ir_value, Assigned, Conversation, Overlay, PersonaProcessor, RecordValues};
 use super::super::access::FullMessage;
 use super::{ConversationSnapshot, Deadlines, HostAnswer, HostCall, LuaFailure, LuaJob, LuaResponse, LuaThread, LuaThreadConfig, NestedCall,
-    RequestListenerNotice, RequestListenerNoticeSink, Turn, CALL_QUEUE};
+    RequestListenerNotice, RequestListenerNoticeSink, Turn, MAX_PENDING};
 use crate::native_generation::lua_lore::LoreRng;
 use crate::persistent_store::script_access::owned_value_bytes;
 use crate::render_display_cbs::history::History;
@@ -128,7 +128,7 @@ impl DisplayLua {
             let config = LuaThreadConfig { limits: Limits::default(), deadlines: self.deadlines, capacity: ENGINE_CACHE };
             *thread = LuaThread::spawn(config).ok();
         }
-        let (sender, calls) = mpsc::sync_channel(CALL_QUEUE);
+        let (sender, calls) = mpsc::sync_channel(MAX_PENDING);
         let report = Arc::new(Report::default());
         let job = LuaJob { request, owner, triggers, snapshot, processor: Some(processor), budget: budget.clone(),
             request_listener_notice: None, record_writes: false, interactions: true, output_waits: false, calls: Some(sender) };
