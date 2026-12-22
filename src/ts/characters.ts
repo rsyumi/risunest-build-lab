@@ -1128,8 +1128,6 @@ export async function removeConfirmedCharacter(
                 targetId,
                 'character-removal',
                 ({ root, character }) => {
-                    // A retried write runs this again.
-                    from = undefined
                     if (onTrash) {
                         if (character.trashTime !== undefined) return
                         from = trashCharacterFromOrder(root, targetId, DBState.db.characters)

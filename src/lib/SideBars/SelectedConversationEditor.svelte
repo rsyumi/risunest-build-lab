@@ -21,7 +21,7 @@
         active = true,
         allowWindowed = false,
         close,
-    }: { children?: Snippet; active?: boolean; allowWindowed?: boolean; close?: () => void } = $props()
+    }: { children: Snippet; active?: boolean; allowWindowed?: boolean; close?: () => void } = $props()
     let sourceVersion = $state(0)
     let ready = $state(false)
     let failed = $state(false)
@@ -75,7 +75,7 @@
     const editorMode = $derived(!metadataOnly ? 'complete' : allowWindowed ? 'windowed' : 'promote')
     let mountedMode = $state<typeof editorMode>()
     // A full editor stays mounted across promotion of another chat. A windowed
-    // editor can follow a preview into complete ownership while its tab still allows it.
+    // editor stays mounted when another feature promotes its chat.
     const sameEditor = $derived(mountedMode === editorMode ||
         (mountedMode === 'windowed' && editorMode === 'complete' && allowWindowed) ||
         (mountedMode === 'complete' && editorMode === 'promote') ||
@@ -94,7 +94,7 @@
         }),
     )
 
-    // Most bound editors need complete ownership, including for mount-time defaults.
+    // An editor that reads or replaces whole messages needs complete ownership, including for mount-time defaults.
     $effect(() => {
         sourceVersion
         selectionKey
@@ -204,13 +204,11 @@
 
 {#if active}
     {#if (ready || retained) && sameEditor}
-        {#if children}
-            <div class="contents" inert={!ready} aria-busy={!ready}>
-                {#key mountedCharacterId}
-                    {@render children()}
-                {/key}
-            </div>
-        {/if}
+        <div class="contents" inert={!ready} aria-busy={!ready}>
+            {#key mountedCharacterId}
+                {@render children()}
+            {/key}
+        </div>
     {:else}
         <!-- Overlay mounts pass `close` and get no backdrop from the parent. -->
         <div

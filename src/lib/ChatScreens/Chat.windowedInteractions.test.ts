@@ -154,6 +154,25 @@ function changeInput(input: HTMLInputElement | HTMLTextAreaElement, value: strin
     input.dispatchEvent(new Event('change', { bubbles: true }))
 }
 
+async function editMessage(current: NonNullable<typeof app>, index: number, data: string) {
+    await current.runtime.flushPendingData('before-message-edit')
+    const stored = (await current.raw.readConversationWindow({
+        characterId: interactionCharacterId, conversationId: interactionConversationId, startIndex: index, limit: 1,
+    }))!.value.messages[0]
+    const edit = await current.runtime.captureWindowedMessageMutation(
+        current.runtime.captureSelectedConversationTarget()!, index, stored,
+    )
+    try {
+        expect(edit?.applyRange(0, 1, [{ ...stored, data }], 'edit')).toBe(true)
+    } finally { edit?.release() }
+}
+
+function expectHistoryNotLoaded(current: NonNullable<typeof app>) {
+    expect(current.runtime.getSelectedConversationMode()).toBe('windowed')
+    expect(current.completeLeases).not.toHaveBeenCalled()
+    expect(current.fullReads).toEqual([])
+}
+
 async function reopenWindowedChat(current: NonNullable<typeof app>, lastText = 'Synthetic interaction row 4999') {
     await current.runtime.flushPendingData('windowed-chat-metadata')
     expect(current.runtime.getSelectedConversationMode()).toBe('windowed')
@@ -261,16 +280,7 @@ it.each(['rename', 'reorder', 'tail edit', 'navigation away and back'] as const)
                 expect(current.selected().chatPage).toBe(1)
                 expect(current.selected().chats[1].id).toBe(interactionConversationId)
             } else if (change === 'tail edit') {
-                const tail = await current.raw.readConversationWindow({
-                    characterId: interactionCharacterId, conversationId: interactionConversationId, startIndex: 4999, limit: 1,
-                })
-                const last = tail!.value.messages[0]
-                const edit = await current.runtime.captureWindowedMessageMutation(
-                    current.runtime.captureSelectedConversationTarget()!, 4999, last,
-                )
-                try {
-                    expect(edit?.applyRange(0, 1, [{ ...last, data: 'Edited during request' }], 'edit')).toBe(true)
-                } finally { edit?.release() }
+                await editMessage(current, 4999, 'Edited during request')
             } else {
                 const selectedOwner = () => current.database.getDatabase().characters[get(current.stores.selectedCharID)]?.chaId
                 expect(await current.characters.changeChar(1)).toBe(true)
@@ -486,7 +496,7 @@ function selectCharacterView(menu: HTMLElement, value: string) {
     select.dispatchEvent(new Event('change', { bubbles: true }))
 }
 
-it.each(['desktop', 'mobile'] as const)('saves basic, display and script edits in the %s window before promoting on the advanced tab', async (surface) => {
+it.each(['desktop', 'mobile'] as const)('saves edits on the character editor tabs of the %s window without loading the history', async (surface) => {
     const { current, menu, button, language } = await openBasicEditor(surface)
     const desc = 'Synthetic character description'
     changeInput(menu.querySelector('textarea')!, desc)
@@ -550,21 +560,36 @@ it.each(['desktop', 'mobile'] as const)('saves basic, display and script edits i
     ])
     importRegex.click()
     await vi.waitFor(() => expect(button(imported.comment)).toBeDefined(), { timeout: 5000 })
+
+    const advanced = surface === 'mobile' ? button(language.advanced) : menu.querySelector('.lucide-activity')!.closest('button')
+    advanced!.click()
+    await vi.waitFor(() => expect(menu.textContent).toContain(language.noBias), { timeout: 5000 })
+    const systemPrompt = 'Synthetic system prompt'
+    const label = [...menu.querySelectorAll('span')].find(node => node.textContent?.trim().startsWith(language.systemPrompt))!
+    changeInput([...menu.querySelectorAll('textarea')].find(node =>
+        label.compareDocumentPosition(node) & Node.DOCUMENT_POSITION_FOLLOWING)!, systemPrompt)
+    toggle(language.hideChatIcon)
+    await current.svelte.tick()
+
+    const speech = surface === 'mobile' ? button('TTS') : menu.querySelector('.lucide-volume-2')!.closest('button')
+    speech!.click()
+    await vi.waitFor(() => expect(menu.querySelector('option[value="openai"]')).not.toBeNull(), { timeout: 5000 })
+    await selectView('openai')
+    await vi.waitFor(() => expect(current.selected().oaiTTSConfig).toBeDefined(), { timeout: 5000 })
+
+    if (surface === 'desktop') {
+        menu.querySelector('.lucide-share-2')!.closest('button')!.click()
+        await vi.waitFor(() => expect(button(language.exportCharacter)).toBeDefined(), { timeout: 5000 })
+    }
     const { reopened } = await reopenWindowedChat(current)
     expect((await reopened.readCharacter(interactionCharacterId))?.value).toMatchObject({
         desc, viewScreen: 'emotion', inlayViewScreen: true, newGenData: { emotionInstructions },
         backgroundHTML, onboarding: { enabled: true },
         triggerscript: [{ type: 'start', effect: [] }],
         customscript: [{ comment: '', type: 'editinput', in: '', out: '' }, imported],
+        systemPrompt, hideChatIcon: true, ttsMode: 'openai', oaiTTSConfig: { enabled: false },
     })
-
-    const advanced = surface === 'mobile' ? button(language.advanced) : menu.querySelector('.lucide-activity')!.closest('button')
-    current.svelte.flushSync(() => advanced!.click())
-    expect(menu.textContent).not.toContain(language.noBias)
-    await vi.waitFor(() => expect(menu.textContent).toContain(language.noBias), { timeout: 5000 })
-    expect(current.runtime.getSelectedConversationMode()).toBe('complete')
-    expect(current.selected().chats[0].message).toHaveLength(5000)
-    expect(current.selected().desc).toBe(desc)
+    expectHistoryNotLoaded(current)
 }, 60_000)
 
 it('keeps portrait, emotion and gallery uploads with pending asset edits in a windowed chat', async () => {
@@ -673,12 +698,12 @@ it.each(['desktop', 'mobile'] as const)('saves character and chat lore independe
     expect(current.fullReads).toEqual([])
 }, 60_000)
 
-it('counts a lore prompt against the latest message only when its macro needs history', async () => {
+it('counts a lore prompt against the messages its macros need without loading the history', async () => {
     const { current, menu, language, chatTab, addEntry } = await openLoreEditor('desktop')
     chatTab.click()
     await current.svelte.tick()
     const { encodeCounts } = await import('src/ts/tokenizer')
-    const [plain, expanded] = await encodeCounts(['Latest:', 'Latest: Synthetic interaction row 4999'])
+    const [plain, expanded, rows] = await encodeCounts(['Latest:', 'Latest: Synthetic interaction row 4999', 'Rows: 5000'])
     const prompt = await addEntry()
     const count = () => menu.querySelector('[data-risu-idgroup] span.text-textcolor2.mt-2.mb-2')?.textContent?.trim()
     changeInput(prompt, 'Latest:')
@@ -694,9 +719,14 @@ it('counts a lore prompt against the latest message only when its macro needs hi
     const draft = 'Latest: {{lastmessage}}'
     changeInput(prompt, draft)
     await vi.waitFor(() => expect(count()).toBe(`${expanded} ${language.tokens}`), { timeout: 5000 })
-    expect(current.runtime.getSelectedConversationMode()).toBe('complete')
     expect(document.activeElement).toBe(prompt)
     expect(prompt.value).toBe(draft)
+
+    changeInput(prompt, 'Rows: {{arraylength::{{history::role}}}}')
+    await vi.waitFor(() => expect(count()).toBe(`${rows} ${language.tokens}`), { timeout: 10_000 })
+    changeInput(prompt, draft)
+    await vi.waitFor(() => expect(count()).toBe(`${expanded} ${language.tokens}`), { timeout: 5000 })
+    expectHistoryNotLoaded(current)
     await current.runtime.flushPendingData('lore-macro-edit')
     const chat = await current.raw.readConversationMetadata(interactionCharacterId, interactionConversationId)
     expect(chat?.value.conversation.localLore).toMatchObject([{ content: draft }])
@@ -721,17 +751,17 @@ it('recounts the previous character reply when edited behind a user message', as
 
     changeInput(description, '{{idleduration}} {{lastcharmessage}}')
     await vi.waitFor(() => expect(count()).toBe(`${original} ${language.tokens}`), { timeout: 5000 })
-    expect(current.runtime.getSelectedConversationMode()).toBe('complete')
-    current.selected().chats[0].message.at(-2)!.data = 'OK'
+    await editMessage(current, 4999, 'OK')
     await vi.waitFor(() => expect(count()).toBe(`${edited} ${language.tokens}`), { timeout: 5000 })
 
     changeInput(description, '{{previouschatlog::4999}}')
-    await vi.waitFor(() => expect(count()).toBe(`${indexed} ${language.tokens}`))
-    current.selected().chats[0].message[4999].data = 'Synthetic interaction row 4999'
-    await vi.waitFor(() => expect(count()).toBe(`${restored} ${language.tokens}`))
+    await vi.waitFor(() => expect(count()).toBe(`${indexed} ${language.tokens}`), { timeout: 5000 })
+    await editMessage(current, 4999, 'Synthetic interaction row 4999')
+    await vi.waitFor(() => expect(count()).toBe(`${restored} ${language.tokens}`), { timeout: 5000 })
+    expectHistoryNotLoaded(current)
 }, 60_000)
 
-it('keeps typing in the description while history loads and counts the expanded latest message', async () => {
+it('keeps typing in the description while its latest message is read and counts the expanded text', async () => {
     const { current, menu, language } = await openBasicEditor('desktop')
     const { encodeCounts } = await import('src/ts/tokenizer')
     const [plain, expanded] = await encodeCounts(['Latest:', 'Latest: Synthetic interaction row 4999!'])
@@ -751,16 +781,24 @@ it('keeps typing in the description while history loads and counts the expanded 
     expect(current.fullReads).toEqual([])
 
     const pending = new Promise<void>(resolve => { releaseComplete = resolve })
-    const read = vi.mocked(current.runtime.store.readConversation)
-    const load = read.getMockImplementation()!
-    read.mockImplementationOnce(async (...args) => {
-        const result = await load(...args)
-        await pending
-        return result
+    let waiting = false
+    const acquire = vi.mocked(current.runtime.store.acquireRevision)
+    const acquireLease = acquire.getMockImplementation()!
+    acquire.mockImplementation(async (revision) => {
+        const lease = await acquireLease(revision)
+        return Object.assign(Object.create(lease), {
+            readConversationWindow: async (query: Parameters<typeof lease.readConversationWindow>[0]) => {
+                if (query.startIndex === 4999 && query.limit === 1) {
+                    waiting = true
+                    await pending
+                }
+                return lease.readConversationWindow(query)
+            },
+        })
     })
     const macro = 'Latest: {{lastmessage}}'
     changeInput(description, macro)
-    await vi.waitFor(() => expect(current.fullReads).toContain(`${interactionCharacterId}/${interactionConversationId}`), { timeout: 5000 })
+    await vi.waitFor(() => expect(waiting).toBe(true), { timeout: 5000 })
     expect(count()).toBe('')
     expect(document.activeElement).toBe(description)
     const draft = macro + '!'
@@ -775,12 +813,13 @@ it('keeps typing in the description while history loads and counts the expanded 
     expect(current.selected().desc).toBe(draft)
     const replacement = 'OK'
     const [edited] = await encodeCounts([`Latest: ${replacement}!`])
-    current.selected().chats[0].message.at(-1)!.data = replacement
+    await editMessage(current, 4999, replacement)
     await vi.waitFor(() => expect(count()).toBe(`${edited} ${language.tokens}`), { timeout: 5000 })
     expect(document.activeElement).toBe(description)
     expect(description.value).toBe(draft)
     await current.runtime.flushPendingData('save-typed-description')
     expect((await current.raw.readCharacter(interactionCharacterId))?.value).toMatchObject({ desc: draft })
+    expectHistoryNotLoaded(current)
 }, 60_000)
 
 it.each([
@@ -816,7 +855,7 @@ it.each([
     expect(current.fullReads).toEqual([])
     action(language.preview).click()
     await vi.waitFor(() => expect(preview()).toBe(expected), { timeout: 5000 })
-    expect(current.runtime.getSelectedConversationMode()).toBe('complete')
+    expectHistoryNotLoaded(current)
     expect(current.selected().desc).toBe('')
     action(strings.save).click()
     await vi.waitFor(() => expect(target.querySelector('[data-text-editor-popup]')).toBeNull())

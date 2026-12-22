@@ -3819,11 +3819,13 @@ export function createPersistentDataRuntime(
         // A windowed selection is not promoted: the mutation reads no conversation.
         mutateCharacterDetailFields: (characterId, reason, mutate, readResident) =>
             coordinator.mutateCharacterDetailFields(characterId, reason, mutate, readResident),
-        async mutatePersistentCharacterDetail(characterId, reason, mutate, options) {
-            const commit = () => coordinator.mutatePersistentCharacterDetail(characterId, reason, mutate, options)
-            // The coordinator writes a windowed selection by unit where it can project the committed units.
-            return dependencies.state.captureWorkingSetDatabase ? commit() : withCompleteCharacter(characterId, commit)
-        },
+        mutatePersistentCharacterDetail: (characterId, reason, mutate, options) =>
+            withCompleteCharacter(characterId, () => coordinator.mutatePersistentCharacterDetail(
+                characterId,
+                reason,
+                mutate,
+                options,
+            )),
         deletePersistentCharacter: (characterId, reason) =>
             withCompleteCharacter(characterId, () => coordinator.deletePersistentCharacter(
                 characterId,
