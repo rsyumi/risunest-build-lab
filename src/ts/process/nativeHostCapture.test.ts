@@ -112,45 +112,18 @@ describe('native host capture', () => {
         }
     })
 
-    it('records each offset change of the local zone to the millisecond, from the Unix epoch through the next year', () => {
+    it('records each offset change of the local zone to the millisecond, from December two years back to a month ahead', () => {
         const now = Date.UTC(2026, 0, 2, 0, 4, 5, 678)
-        const last = (count: number) => {
-            const { transitions, end } = localTimeZone(now)
-            expect([transitions[0][0], end]).toEqual([Date.UTC(1969, 0, 1), Date.UTC(2028, 0, 1)])
-            return transitions.slice(-count)
-        }
+        const end = now + 720 * hour
         process.env.TZ = 'America/New_York'
-        expect(last(4)).toEqual([[Date.UTC(2026, 2, 8, 7), -4 * hour], [Date.UTC(2026, 10, 1, 6), -5 * hour],
-            [Date.UTC(2027, 2, 14, 7), -4 * hour], [Date.UTC(2027, 10, 7, 6), -5 * hour]])
+        expect(localTimeZone(now)).toEqual({ transitions: [[Date.UTC(2024, 11, 1), -5 * hour], [Date.UTC(2025, 2, 9, 7), -4 * hour],
+            [Date.UTC(2025, 10, 2, 6), -5 * hour]], end })
         process.env.TZ = 'Australia/Lord_Howe'
-        expect(last(2)).toEqual([[Date.UTC(2027, 3, 3, 15), 10.5 * hour], [Date.UTC(2027, 9, 2, 15, 30), 11 * hour]])
+        expect(localTimeZone(now)).toEqual({ transitions: [[Date.UTC(2024, 11, 1), 11 * hour], [Date.UTC(2025, 3, 5, 15), 10.5 * hour],
+            [Date.UTC(2025, 9, 4, 15, 30), 11 * hour]], end })
         process.env.TZ = 'Asia/Kathmandu'
-        expect(localTimeZone(now).transitions).toEqual([[Date.UTC(1969, 0, 1), 5.5 * hour], [Date.UTC(1985, 11, 31, 18, 30), 5.75 * hour]])
+        expect(localTimeZone(now)).toEqual({ transitions: [[Date.UTC(2024, 11, 1), 5.75 * hour]], end })
     })
-
-    it.each([['en-US', true], ['ko-KR', true], ['de-DE', true], ['ja-JP', true], ['zh-TW', true], ['th-TH', false], ['ar-EG', undefined]] as const)(
-        'captures the time and date formats of %s as parts the engine fills in', (locale, dated) => {
-            const Format = Intl.DateTimeFormat
-            vi.spyOn(Intl, 'DateTimeFormat').mockImplementation(function (_, options) { return new Format(locale, options) } as typeof Format)
-            const { time, date } = captureNativeHost().cbs!.localeFormats!
-            expect([time !== undefined, date !== undefined]).toEqual([dated !== undefined, dated === true])
-            for (const at of [Date.UTC(2026, 0, 2, 0, 5, 9), Date.UTC(2025, 10, 23, 13, 45, 30)]) {
-                const day = new Date(at)
-                const digits = (value: number, twoDigit: boolean) => String(value).padStart(twoDigit ? 2 : 1, '0')
-                const fill = (format: NonNullable<typeof time>) => format.parts.map(part => {
-                    if (part === 'year') return String(day.getUTCFullYear())
-                    if (part === 'hour') return format.hours![day.getUTCHours()]
-                    if (part === 'dayPeriod') return format.dayPeriods![day.getUTCHours()]
-                    if ('literal' in part) return part.literal
-                    if ('month' in part) return digits(day.getUTCMonth() + 1, part.month.twoDigit)
-                    if ('day' in part) return digits(day.getUTCDate(), part.day.twoDigit)
-                    if ('minute' in part) return digits(day.getUTCMinutes(), part.minute.twoDigit)
-                    return digits(day.getUTCSeconds(), part.second.twoDigit)
-                }).join('')
-                if (time) expect(fill(time)).toBe(day.toLocaleTimeString(locale, { timeZone: 'UTC' }))
-                if (date) expect(fill(date)).toBe(day.toLocaleDateString(locale, { timeZone: 'UTC' }))
-            }
-        })
 })
 
 
@@ -331,7 +304,7 @@ describe('native plugin participation capture', () => {
             expect(scripts()?.scriptProviders, 'script providers').toEqual([alpha, beta])
             db.fallbackModels = { ...fallbackModels, model: ['custom', 'pluginmodel:::missing'] }
             const selected = scripts()
-            expect(selected?.scriptProviders, 'script providers').toEqual([beta, { name: 'missing', registered: false }, alpha])
+            expect(selected?.scriptProviders, 'script providers').toEqual([beta, { name: 'missing', registered: false }])
             expect(selected?.auxProviders).toEqual([alpha])
             expect(selected?.provider).toEqual(capture())
             // An emotion or image request can use a plugin that neither the reply nor a summary selects.

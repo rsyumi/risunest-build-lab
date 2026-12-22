@@ -1166,12 +1166,12 @@ async fn remote_tool_reservation_starts_the_page_for_admitted_mcp_clients_that_n
         (vec![remote.as_str()], 18, false, false, None, true),
         (vec![remote.as_str()], 18, true, false, None, true),
         (vec![remote.as_str()], 5, true, false, None, true),
-        (vec![remote.as_str()], 4, false, false, None, true),
+        (vec![remote.as_str()], 4, false, false, Some("tools.loop"), false),
         (vec!["internal:dice", remote.as_str(), "internal:fs"], 0, false, false, Some("tools.fs"), false),
         (vec!["internal:dice", remote.as_str(), "internal:fs"], 0, false, true, None, true),
         (vec!["internal:fs", "internal:aiaccess", "internal:risuai"], 0, false, true, None, false),
         (vec!["internal:fs"], 18, false, true, None, false),
-        (vec!["internal:fs"], 4, false, true, None, false),
+        (vec!["internal:fs"], 4, false, true, Some("tools.loop"), false),
         (vec!["plugin:synthetic"], 0, false, true, Some("tools.plugin"), false),
     ] {
         let mut card = fixture();
@@ -3052,13 +3052,13 @@ async fn start_trigger_llm_chains_modes_and_commits_provider_results_once() {
             {"type":"v2RunLLM","model":"submodel","value":"first","valueType":"var","outputVar":"second","indent":0}
         ]))["triggerscript"].clone();
         let harness = setup_database(root, preset, card);
-        let mut request = harness.reserve_request();
-        // The schema reads a windowed conversation as it reads a complete one.
-        if structured { request["historyWindow"] = json!({"multiplier":1.0}); }
-        let ticket = match harness.reserve_request_value(request).await.unwrap() {
-            Reservation::Ticket { ticket, .. } => ticket,
-            other => panic!("not reserved: {other:?}"),
-        };
+        if structured {
+            let mut windowed = harness.reserve_request();
+            windowed["historyWindow"] = json!({"multiplier":1.0});
+            assert_eq!(harness.reserve_request_value(windowed).await.unwrap(),
+                Reservation::Unsupported { unsupported: "jsonSchema".into() });
+        }
+        let ticket = harness.reserve().await;
         bounded(harness.execute(&ticket)).await;
         let status = harness.settled(&ticket).await;
         assert_eq!((status.phase, status.dispatch), (Phase::Completed, RouteDispatch::Issued), "{:?}", status.failure);
@@ -3293,6 +3293,7 @@ async fn start_trigger_llm_screens_reachable_modes_and_hooks_before_reservation(
     let unsupported = json!({"subModel":"gpt4o","openAIKey":"synthetic","cipherChat":true});
     for (settings, host, reason) in [
         (unsupported.clone(), page_host(false), "cipherChat"),
+        (json!({"subModel":"ollama-hosted","modules":[listener],"enabledModules":["module"]}), page_host(false), "lua-edit-request"),
     ] {
         let harness = setup_character(&server.origin, settings, None, card.clone());
         let revision = harness.revision();
@@ -3300,9 +3301,6 @@ async fn start_trigger_llm_screens_reachable_modes_and_hooks_before_reservation(
         assert!(harness.active().await.is_empty());
         assert_eq!(harness.revision(), revision);
     }
-    // Only the main request runs an editRequest listener.
-    let harness = setup_character(&server.origin, json!({"subModel":"ollama-hosted","modules":[listener],"enabledModules":["module"]}), None, card.clone());
-    assert!(matches!(harness.reservation().await, Reservation::Ticket { .. }));
     let harness = setup_character(&server.origin, json!({"subModel":"ollama-hosted"}), None, card.clone());
     assert!(matches!(harness.reservation_with_host(plugins).await, Reservation::Ticket { page_calls: true, .. }));
     card["lowLevelAccess"] = json!(false);

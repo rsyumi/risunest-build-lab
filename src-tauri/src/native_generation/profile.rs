@@ -93,7 +93,6 @@ pub(super) fn targets_for<'a>(preset: &'a Value, root: &'a Value, host: Option<&
         let bedrock = is_bedrock(id, root);
         let batch = profile == Profile::Anthropic && !bedrock && truth(&root["claudeBatching"]);
         let (image, sound) = if profile == Profile::Gemini { gemini_output(id, preset, root, host) } else { (false, false) };
-        let image = image || profile == Profile::Gemini && truth(&preset["outputImageModal"]);
         let streaming = profile.check_streaming(mode, root, !bedrock && !image && !sound && (stream || batch))?;
         Ok(SendTarget { id, explicit: named.is_some(), blocked_plugin, profile, bedrock, streaming, batch, gemini_image_output: image,
             multi_gen: profile == Profile::OpenAiCompatible && !uses_responses(id, preset, root, host) && multi_gen(id, root, mode) })
@@ -119,7 +118,7 @@ pub(super) fn is_bedrock(id: &str, root: &Value) -> bool {
         || custom_model(id, root).is_some_and(|model| custom_format(&model["format"]) == Some(LlmFormat::AWSBedrockClaude))
 }
 
-/// Whether a Gemini model answers with images and whether it answers with sound. Neither reply streams.
+/// Whether a Gemini request asks for an image and whether it asks for sound. Neither reply streams.
 pub(super) fn gemini_output(id: &str, preset: &Value, root: &Value, host: Option<&HostCapture>) -> (bool, bool) {
     let stored = |flags: &Value| {
         let has = |flag: LlmFlag| array(flags).iter().any(|value| value.as_f64() == Some(f64::from(flag as u8)));
@@ -130,7 +129,7 @@ pub(super) fn gemini_output(id: &str, preset: &Value, root: &Value, host: Option
         else if let Some(Reported::Live(model)) = host.and_then(|host| host.reported_model(id)) {
             (model.flags.contains(&LlmFlag::HasImageOutput), model.flags.contains(&LlmFlag::HasAudioOutput))
         } else { (catalog::is_gemini_image_model(id), false) };
-    (image, sound)
+    (image || truth(&preset["outputImageModal"]), sound)
 }
 
 pub(super) fn uses_responses(id: &str, preset: &Value, root: &Value, host: Option<&HostCapture>) -> bool {
@@ -1285,16 +1284,18 @@ fn anthropic_projection(source: &dyn Source, mode: &'static str, budget: &Budget
 }
 
 /// The Messages request of a call in model mode `mode`, whose `aiModel` is the model the call targets.
-pub(super) fn anthropic_config_in_mode(source: &dyn Source, mode: &'static str, budget: &Budget, defer: &mut SchemaDeferral)
+pub(super) fn anthropic_config_in_mode(source: &dyn Source, mode: &'static str, budget: &Budget, defer_schema: Option<&mut SchemaDeferral<'_>>)
     -> Result<AnthropicConfig, BuildError> {
     let projected = anthropic_projection(source, mode, budget)?;
+    // Only preparation can lend a prompt processor to render a dynamic auxiliary extraction key.
     let format = if source.get("jsonSchemaEnabled").is_some_and(Ir::truthy)
         && source.get("extractJson").is_some_and(Ir::truthy) {
         let format = source.get("jsonSchema").unwrap_or(&Ir::Undefined).stored_text(budget)
             .and_then(|format| format.map_or_else(|| Text::from_str("", budget), Ok))?;
         let units: Vec<_> = format.units().collect();
         if risunest_cbs_experimental::cbs::parser::has_cbs_syntax(&units) {
-            defer.defer();
+            let Some(defer) = defer_schema else { return Err(BuildError::Unsupported("jsonSchema")); };
+            defer.render(&format)?;
             None
         } else { Some(format) }
     } else { None };

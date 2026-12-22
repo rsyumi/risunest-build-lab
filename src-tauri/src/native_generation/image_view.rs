@@ -62,17 +62,14 @@ pub(super) struct Claim {
     host: Option<HostCapture>,
     user_agent: String,
     settings: Option<String>,
-    page_calls: bool,
 }
 
 impl Claim {
     pub(super) fn capture(snapshot: &PreparationSnapshot, user_agent: &str, renamed: Option<&Text>) -> Self {
-        let page_calls = snapshot.host.as_ref().is_some_and(HostCapture::needs_view_exchange)
-            || effective_settings(snapshot).is_ok_and(|db| aux_request::answers_with_images("submodel", snapshot, &db));
-        Self { host: snapshot.host.clone(), user_agent: user_agent.into(), settings: expected_settings(snapshot, renamed).ok(), page_calls }
+        Self { host: snapshot.host.clone(), user_agent: user_agent.into(), settings: expected_settings(snapshot, renamed).ok() }
     }
 
-    pub(super) fn page_calls(&self) -> bool { self.page_calls }
+    pub(super) fn page_calls(&self) -> bool { self.host.as_ref().is_some_and(HostCapture::needs_view_exchange) }
 
     pub(super) fn prepare(&mut self, snapshot: &mut PreparationSnapshot, chat: String, settings: &str)
         -> Option<Result<Request, PreparationError>> {
@@ -132,8 +129,6 @@ impl std::fmt::Debug for Image {
 }
 
 impl Request {
-    pub(super) fn aux_mut(&mut self) -> Option<&mut AuxPlan> { self.0.as_mut().map(|prompt| &mut prompt.plan) }
-
     pub(super) fn set_guard(&mut self, check: aux_request::AttemptGuard) {
         if let Some(prompt) = self.0.as_mut() { prompt.plan.guard = Some(check); }
     }

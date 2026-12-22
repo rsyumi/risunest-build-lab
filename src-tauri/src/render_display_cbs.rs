@@ -11,7 +11,7 @@ use crate::persistent_store::{PersistentStore, StoreError};
 use risunest_cbs_experimental::cbs::processor::{text_units, Calculator, CallArgs, HistoryAccess, HistoryRead, LocalTime, Platform, Processor, Snapshot,
     Source};
 use risunest_cbs_experimental::cbs::{units, Units};
-use risunest_ir::clock::{Fixed, LocalDate};
+use risunest_ir::clock::Fixed;
 use risunest_ir::rng::Rng;
 use risunest_ir::stage::{CbsConditions, Effect, MessageEdit, ScopedTextProcessor, StageError, TextContext, TextOutput, TextProcessor, TextScope};
 use risunest_ir::{json::parse_json, Budget, Text, Value};
@@ -325,6 +325,8 @@ impl<R: Rng + Send> DisplayCbs<R> {
         let card = database.character.as_mut().ok_or(StageError::Invalid(Cow::Borrowed("character")))?;
         let character = &input.character;
         let conversation = &input.conversation;
+        card.global_lore = cbs_records::values(character.get(b"globalLore", budget)?, budget)?.unwrap_or_default();
+        card.chat.local_lore = cbs_records::values(conversation.get(b"localLore", budget)?, budget)?.unwrap_or_default();
         if capture {
             // `snapshotChatScreenshotCharacter` and the context's chat variables, which include the defaults.
             database.template_default_variables = Vec::new();
@@ -421,8 +423,6 @@ impl<R: Rng + Send> DisplayCbs<R> {
     pub(crate) fn run(&mut self, text: &Text, row: &DisplayRow<'_>, history: Option<HistoryAccess>, budget: &Budget) -> Result<TextOutput, StageError> {
         self.call(text, row, history, DisplayCall::Script, budget)
     }
-
-    pub(crate) fn local_date(&self) -> Option<&dyn LocalDate> { self.processor.local_date() }
 
     /// The page passes surviving elements in DOM order. Identical payloads can draw different CBS values.
     pub(crate) fn styles(&mut self, payloads: &[Text], row: &DisplayRow<'_>, return_css_error: bool,

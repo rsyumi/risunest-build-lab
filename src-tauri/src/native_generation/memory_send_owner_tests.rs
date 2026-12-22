@@ -1857,7 +1857,7 @@ async fn memory_send_legacy_hypa_keeps_documents_and_honors_stop_when_a_query_fa
 }
 
 #[tokio::test]
-async fn memory_send_hypav3_defers_the_summary_schema() {
+async fn memory_send_hypav3_defers_the_summary_schema_only_with_complete_history() {
     use crate::native_generation::inputs::{HistoryWindowRequest, SendMode};
 
     let (cases, expected) = buffered_oracle(CASES, CAPTURE);
@@ -1875,12 +1875,11 @@ async fn memory_send_hypav3_defers_the_summary_schema() {
     entry["preset"]["maxContext"] = json!(160);
     entry["preset"]["jsonSchema"] = json!("interface Summary {\n    answer: string; // {{char}}\n}");
     for mode in [SendMode::Ordinary, SendMode::Continue { used_continue_tokens: 0 }] {
-        for window in [None, Some(HistoryWindowRequest { multiplier: 1.0 })] {
-            let mut harness = setup_database(database(&cases["base"], &entry, &server.origin));
-            harness.intent.mode = mode;
-            harness.intent.history_window = window;
-            verify_admission(&mut harness, Ok(()), &format!("HypaV3 {mode:?}, {window:?}"));
-        }
+        let mut harness = setup_database(database(&cases["base"], &entry, &server.origin));
+        harness.intent.mode = mode;
+        verify_admission(&mut harness, Ok(()), &format!("HypaV3 complete history {mode:?}"));
+        harness.intent.history_window = Some(HistoryWindowRequest { multiplier: 1.0 });
+        verify_reservation_refusal(&server, harness, "jsonSchema", &format!("HypaV3 window {mode:?}"));
     }
 }
 
