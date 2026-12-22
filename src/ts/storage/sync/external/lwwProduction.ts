@@ -86,6 +86,16 @@ function holdThroughDeparture<T>(work: (expired: AbortSignal) => Promise<T>): Pr
     return work(expiry.signal).finally(() => { void Promise.resolve(hold).then(task => task.dispose()) })
 }
 
+const receivedBodyReferences = (request: LwwStageReceive) => request.changes.some(change => {
+    const [kind] = JSON.parse(change.key) as string[]
+    if (change.value.kind === 'inline') return kind === 'asset' || kind === 'inlay'
+    if (change.value.kind !== 'object' || kind === 'messages' || kind === 'plugin-local') return false
+    const descriptor = change.value.descriptor as { scopes?: string[]; dependencies?: unknown[]; dependencyRoot?: unknown; relationRoot?: unknown }
+    // The parts of a split value arrive with it, so they are not remote bodies.
+    if (descriptor.scopes?.length === 1 && descriptor.scopes[0] === 'value-parts') return false
+    return !!descriptor.dependencies?.length || !!descriptor.dependencyRoot || !!descriptor.relationRoot
+})
+
 function createAdapter(connectionId: string): Adapter {
     let active: BindingContext | undefined
     let bindingProgress: ExternalProgressRun | undefined
@@ -198,12 +208,15 @@ function createAdapter(connectionId: string): Adapter {
                 const request = await progress.invoke<LwwStageReceive | null>('external_lww_receive', { request: { ...header(connectionId, binding), ...(completeAvailable ? { completeAvailable } : {}) } }, binding.state.targetAuthority)
                 binding.signal.throwIfAborted()
                 if (!request) { progress.finish('complete', received > 0); ran(false, 'complete'); notifySyncReceiveCompleted(); return { count: received, more: false } }
-                binding.signal.throwIfAborted()
+                if (request.bindingAuthority !== binding.state.targetAuthority) throw new DOMException('Binding changed', 'AbortError')
                 progress.stage('applying')
-                const result = await getPersistentDataRuntime().applyLwwReceive(request)
-                received++
+                const completion = await getPersistentDataRuntime().applyLwwReceive(request, binding.signal)
                 binding.signal.throwIfAborted()
-                if (result.hasBodyReferences) hydrationPending = true
+                if (!('capability' in completion) || completion.capability.mode !== 'staged' || completion.outcome !== 'processed') {
+                    throw new DOMException('Receive superseded', 'AbortError')
+                }
+                received++
+                if (receivedBodyReferences(request)) hydrationPending = true
                 if (turnLimit !== undefined && received >= turnLimit) { progress.finish('complete', true); ran(true, 'complete'); return { count: received, more: true } }
             }
         } catch (error) {

@@ -1,0 +1,445 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import 'fake-indexeddb/auto'
+import { get } from 'svelte/store'
+
+const boundary = vi.hoisted(() => ({ native: false, invoke: vi.fn(), send: vi.fn() }))
+vi.mock('./index.svelte', async original => ({
+    ...await original<typeof import('./index.svelte')>(), sendChat: boundary.send,
+}))
+vi.mock('../platform', async () => (await import('../platform.testSupport')).platformModule(() => ({
+    runtime: boundary.native ? 'tauri' : 'web', os: 'windows',
+})))
+vi.mock('@tauri-apps/api/core', async original => ({
+    ...await original<typeof import('@tauri-apps/api/core')>(), invoke: boundary.invoke,
+}))
+import { language } from '../../lang'
+import { alertStore, CurrentTriggerIdStore, ReloadChatPointer, ScriptDisplayRebuildPointer, selectedCharID } from '../stores.svelte'
+import { createSelectedConversationOperations } from '../selectedConversationOperations'
+import { getDatabase, normalizeDatabaseDefaults, setDatabase, type Database, type Message } from '../storage/database.svelte'
+import { ConversationSessionInactiveError } from '../storage/activeConversationSession'
+import { updateNativeOllamaGeneration } from '../storage/deviceSettings'
+import type { NativeGenerationPort, NativeGenerationRouteStatus } from '../storage/nativeGenerationPort'
+import type { WorkingSetCommit } from '../storage/persistentDataStore'
+import { getPersistentDataStore } from '../storage/persistentDataStoreFactory'
+import { configurePersistentDataRuntime, getPersistentDataRuntime } from '../storage/persistentDataRuntime.svelte'
+import { deferred } from '../storage/saveCoordinator.testSupport'
+import { projectCompleteScalableWorkingSet } from '../storage/workingSetCatalog'
+import { processMultiCommand } from './command'
+import { generationCancellation, isGenerationReserved, reserveGeneration, type GenerationReservation } from './generationState'
+import { runChatInteraction, runInputInteraction, type NativeInteractionReply } from './nativeInteraction'
+
+// Module-level effects read the database, so they start once the store graph is initialized.
+vi.hoisted(() => vi.useFakeTimers({ toFake: ['queueMicrotask'] }))
+vi.runAllTicks()
+vi.useRealTimers()
+
+const TARGET = { characterId: 'char-b', conversationId: 'b-chat' }
+const MESSAGES = JSON.stringify(['messages', 'char-b', 'b-chat'])
+const VARIABLES = JSON.stringify(['conversation', 'char-b', 'b-chat', 'scriptstate'])
+const ticket = { epoch: '7', sequence: '1' }
+const sendEnded: NativeGenerationRouteStatus = { ticket, phase: 'cancelled', pendingCommit: false, streaming: false, output: 'none', ...TARGET, committedRevision: null }
+const NOTE = JSON.stringify(['conversation', 'char-b', 'b-chat', 'note'])
+const NOTE_PRESET = JSON.stringify(['conversation', 'char-b', 'b-chat', 'authorNotePreset'])
+const press = { kind: 'trigger', name: 'press', id: 'row-1' } as const
+const row = (chatId: string, data = `${chatId} row`): Message => ({ role: 'char', data, chatId })
+
+type End = NonNullable<Extract<NativeInteractionReply, { kind: 'done' }>['end']>
+/** What a synthetic run does next: wait, then hand over a part or end. */
+interface Part { readonly wait?: Promise<unknown>; readonly refused?: string; readonly variables?: Record<string, string>; readonly edit?: string; readonly note?: string; readonly end?: Partial<End> }
+interface Request { operation: string; expectedRevision: number; step: { kind: string; segment?: number; [field: string]: unknown }; [field: string]: unknown }
+
+const store = getPersistentDataStore()
+configurePersistentDataRuntime({ nativeGeneration: {
+    active: async () => [],
+    proof: async ticket => ({ ticket, revision: (await store.readRoot()).revision, at: 'cancelled', affectedUnitKeys: [] }),
+} as Partial<NativeGenerationPort> as NativeGenerationPort })
+const runtime = getPersistentDataRuntime()
+const live = () => getDatabase().characters[1].chats[0]
+const stored = async () => (await store.readConversation(TARGET.characterId, TARGET.conversationId))!.value
+/** Opens a character the way the character list does. */
+const open = async (id: string) => {
+    expect(await runtime.activateCharacter(id)).toBe(true)
+    selectedCharID.set(getDatabase().characters.findIndex(character => character.chaId === id))
+}
+const operations = () => createSelectedConversationOperations({
+    captureSelectedConversationTarget: () => runtime.captureSelectedConversationTarget(),
+    acquireCompleteConversation: (reason, target) => runtime.acquireCompleteConversation(reason, target),
+    captureCurrent: () => ({ character: getDatabase().characters[1], conversation: live() } as never),
+    getCurrentSession: () => runtime.getActiveConversationSession(),
+    getCurrentViewportSource: () => runtime.getActiveConversationViewportSource(),
+})
+
+/** Native's side of one run after another. `lose` drops the first reply of every call. */
+function native(runs: readonly (readonly Part[] | NativeInteractionReply)[], lose = false) {
+    const requests: Request[] = []
+    const halts: string[] = []
+    const next = [...runs]
+    const active = new Map<string, { parts: readonly Part[]; at: number; left: boolean; replies: Map<number, NativeInteractionReply> }>()
+    const lost = new Set<string>()
+    const refused = new Set<Part>()
+    const end = (part: Partial<End>): End => ({ ran: true, stopped: false, timedOut: false, ...part })
+    const answer = async (command: string, args: Record<string, unknown>): Promise<unknown> => {
+        if (command === 'native_script_input_host_exchange') return { state: 'closed' }
+        if (command === 'native_script_interaction_status') {
+            const run = active.get(args.operation as string)
+            if (!run) return { kind: 'stale', reason: 'operation' }
+            if (args.halt) halts.push(args.halt as string)
+            if (args.halt === 'leave') run.left = true
+            if (args.halt) return { kind: 'pending' }
+            const part = run.parts[run.at]
+            await part.wait
+            if (run.left) return { kind: 'done', end: end({ stopped: true }) }
+            return part.variables || part.edit !== undefined || part.note !== undefined ? { kind: 'ready', segment: run.at + 1 } : { kind: 'done', end: end(part.end!) }
+        }
+        expect(command).toBe('native_script_interaction')
+        const request = args.request as Request
+        requests.push(request)
+        if (request.step.kind === 'start') {
+            if (active.has(request.operation)) return { kind: 'pending' }
+            const run = next.shift()!
+            if ('kind' in run) return run
+            active.set(request.operation, { parts: run as readonly Part[], at: 0, left: false, replies: new Map() })
+            return { kind: 'pending' }
+        }
+        const run = active.get(request.operation)!
+        const segment = request.step.segment!
+        const before = run.replies.get(segment)
+        if (before) return before
+        if ((await store.readRoot()).revision !== request.expectedRevision) return { kind: 'ready', segment, reason: 'revision' }
+        const part = run.parts[segment - 1]
+        if (part.refused && !refused.has(part)) {
+            refused.add(part)
+            return { kind: 'ready', segment, reason: part.refused }
+        }
+        const units: NonNullable<WorkingSetCommit['unitMutations']>[number][] = [
+            ...(part.variables ? [{ type: 'set' as const, key: VARIABLES, value: { ...(await stored()).scriptstate, ...part.variables } }] : []),
+            ...(part.note === undefined ? [] : [{ type: 'set' as const, key: NOTE, value: part.note }, { type: 'delete' as const, key: NOTE_PRESET }]),
+        ]
+        const commit: WorkingSetCommit = {
+            expectedRevision: request.expectedRevision,
+            ...(units.length > 0 && { unitMutations: units }),
+            ...(part.edit !== undefined && { conversations: [{ type: 'replace-range', ...TARGET, start: 1, deleteCount: 1, messages: [row('m2', part.edit)] }] }),
+        }
+        const { revision } = await store.commit(commit)
+        run.at = segment
+        const reply = { kind: 'committed' as const, revision, affectedUnitKeys: [...part.edit === undefined ? [] : [MESSAGES], ...units.map(unit => unit.key)],
+            ...(part.end && { end: end(part.end) }) }
+        run.replies.set(segment, reply)
+        return reply
+    }
+    boundary.invoke.mockImplementation(async (command: string, args: Record<string, unknown>) => {
+        const reply = await answer(command, args)
+        const key = JSON.stringify([command, args])
+        if (lose && command !== 'native_script_input_host_exchange' && !lost.has(key)) {
+            lost.add(key)
+            throw new Error('Synthetic lost reply')
+        }
+        return reply
+    })
+    return { requests, halts, steps: () => requests.map(request => request.step.segment ?? request.step.kind) }
+}
+
+beforeEach(async () => {
+    boundary.native = false
+    const initial = normalizeDatabaseDefaults({} as Database)
+    initial.botPresets[0].id = 'preset'
+    const character = (id: string, chat: string, message: Message[]) => ({ type: 'character', chaId: id, name: id, chatPage: 0, chatFolders: [],
+        globalLore: [], defaultVariables: '', triggerscript: [{ comment: 'press', type: 'manual', conditions: [], effect: [
+            { type: 'setvar', operator: '=', var: 'typescript', value: '1' }] }],
+        chats: [{ id: chat, name: chat, note: 'Copy.', authorNotePreset: { id: 'shared', fingerprint: 'synthetic' }, localLore: [], message }] })
+    initial.characters = [character('char-a', 'a-chat', [row('a1')]), character('char-b', 'b-chat', [row('m1'), row('m2')])] as unknown as Database['characters']
+    await store.open()
+    const { revision } = await store.replaceFromDatabase(initial)
+    store.readLibraryIdentity ??= async () => 'synthetic-library'
+    store.lwwBindingState ??= async () => ({ targetAuthority: 'synthetic-target' }) as never
+    setDatabase(projectCompleteScalableWorkingSet(initial, 'char-b', revision, new Set(['char-b'])))
+    selectedCharID.set(1)
+    await runtime.initializeActiveWorkingSet(getDatabase())
+    await runtime.flushPendingDataLocally('native-interaction')
+    ReloadChatPointer.set({})
+    CurrentTriggerIdStore.set(null)
+    updateNativeOllamaGeneration(true)
+    boundary.native = true
+})
+
+afterEach(async () => {
+    boundary.native = false
+    await runtime.retryCommittedWorkingSetRefresh()
+    updateNativeOllamaGeneration(false)
+    boundary.invoke.mockReset()
+    boundary.send.mockReset()
+    alertStore.set({ type: 'none', msg: '' })
+    vi.restoreAllMocks()
+})
+
+describe('runChatInteraction', () => {
+    it.each([false, true])('adopts each part before the run goes on and redraws at the end (lost replies: %s)', async lose => {
+        const dialog = deferred<void>()
+        const run = native([[
+            { variables: { $a: '1' } },
+            { wait: dialog.promise, variables: { $b: '2' }, edit: 'Edited.', note: 'Own note.', end: { redraw: [null, '0'] } },
+        ]], lose)
+        const before = { revision: runtime.revision, all: get(ScriptDisplayRebuildPointer) }
+        let index = 0
+        const running = runChatInteraction(press, () => index, operations())
+        await vi.waitFor(() => expect(live().scriptstate).toEqual({ $a: '1' }))
+        expect((await stored()).message[1].data).toBe('m2 row')
+        // The page saves its own changes while the dialog is open.
+        getDatabase().username = 'Renamed meanwhile'
+        runtime.markPersistentDataDirty(1)
+        await runtime.flushPendingDataLocally('renamed')
+        // Its own message is another row by the end.
+        index = 1
+        dialog.resolve()
+        await running
+        expect(live()).toMatchObject({ scriptstate: { $a: '1', $b: '2' }, note: 'Own note.' })
+        expect(live()).not.toHaveProperty('authorNotePreset')
+        expect((await stored()).message[1].data).toBe('Edited.')
+        expect(runtime.getActiveConversationViewportSource()!.snapshot().storeRevision).toBe((await store.readRoot()).revision)
+        expect((await store.readRoot()).value.username).toBe('Renamed meanwhile')
+        // The run never loads the messages outside the window into the page.
+        expect(runtime.getSelectedConversationMode()).toBe('windowed')
+        expect(get(ReloadChatPointer)).toMatchObject({ 0: expect.any(Number), 1: expect.any(Number) })
+        await vi.waitFor(() => expect(get(ScriptDisplayRebuildPointer)).toBe(before.all + 1))
+        const starts = run.requests.filter(request => request.step.kind === 'start')
+        expect(starts[0]).toMatchObject({ ...TARGET, expectedRevision: before.revision, step: {
+            action: press, effectivePresetId: 'preset', host: { pageCalls: true, localMiniLM: true, cbs: { triggerId: 'row-1' } } } })
+        expect(run.steps()).toEqual(lose ? ['start', 'start', 1, 1, 2, 2] : ['start', 1, 2])
+    })
+
+    it('sends a Lua form its data as TypeScript hands it over', async () => {
+        const run = native([[{ end: {} }], [{ end: {} }]])
+        await runChatInteraction({ kind: 'form', data: 'order', meta: { data: Object.assign(Object.create(null), { item: 'tea', extra: ['milk', 'sugar'] }) } }, () => 0, operations())
+        await runChatInteraction({ kind: 'button', data: 'go' }, () => 0, operations())
+        expect(run.requests.map(request => request.step.action)).toEqual([
+            { kind: 'form', data: 'order', meta: '{"data":{"item":"tea","extra":["milk","sugar"]}}' }, { kind: 'button', data: 'go' }])
+    })
+
+    it('waits for a native send that holds the conversation, and for the press before it', async () => {
+        const dialog = deferred<void>()
+        const run = native([[{ wait: dialog.promise, end: {} }], [{ end: {} }]])
+        runtime.installNativeGenerationGuard(ticket, TARGET)
+        const first = runChatInteraction(press, () => 0, operations())
+        const second = runChatInteraction({ kind: 'button', data: 'second' }, () => 0, operations())
+        await new Promise(resolve => setTimeout(resolve, 20))
+        expect(run.steps()).toEqual([])
+        await expect(runtime.settleNativeGeneration(sendEnded)).resolves.toBe('released')
+        await vi.waitFor(() => expect(run.steps()).toEqual(['start']))
+        dialog.resolve()
+        await Promise.all([first, second])
+        expect(run.requests.map(request => (request.step.action as { kind: string }).kind)).toEqual(['trigger', 'button'])
+    })
+
+    it('tries a start and a part again that another writer kept from the store', async () => {
+        const run = native([{ kind: 'stale', reason: 'revision' }, [{ refused: 'protected-target', variables: { $a: '1' }, end: {} }]])
+        await runChatInteraction(press, () => 0, operations())
+        expect(run.steps()).toEqual(['start', 'start', 1, 1])
+        expect(run.requests[1].operation).not.toBe(run.requests[0].operation)
+        expect(live().scriptstate).toEqual({ $a: '1' })
+    })
+
+    it.each(['during a dialog', 'with a part to store'])('leaves a run without an error when another chat opens %s', async when => {
+        const dialog = deferred<void>()
+        const run = native([[{ wait: dialog.promise, variables: { $a: 'late' }, end: {} }], [{ variables: { $b: 'back' }, end: {} }]])
+        const running = runChatInteraction(press, () => 0, operations())
+        await vi.waitFor(() => expect(run.steps()).toEqual(['start']))
+        if (when === 'during a dialog') await open('char-a')
+        else {
+            const wait = runtime.waitForNativeGenerationTarget
+            vi.spyOn(runtime, 'waitForNativeGenerationTarget').mockImplementationOnce(async target => {
+                const outcome = await wait(target)
+                await open('char-a')
+                return outcome
+            })
+        }
+        dialog.resolve()
+        await running
+        expect(run.halts).toEqual(['leave'])
+        expect((await stored()).scriptstate ?? {}).toEqual({})
+        expect(get(ReloadChatPointer)).toEqual({})
+        await open('char-b')
+        await runChatInteraction(press, () => 0, operations())
+        expect(live().scriptstate).toEqual({ $b: 'back' })
+    })
+
+    it.each([
+        ['the text a script threw', { error: 'Synthetic boom' }, 'Synthetic boom'],
+        ['a failure of the native engine', { failed: 'lua-host:thread' }, language.risuNest.nativeGeneration.interaction],
+    ])('keeps what was stored and reports %s', async (_name, end, message) => {
+        vi.spyOn(console, 'error').mockImplementation(() => {})
+        native([[{ variables: { $a: '1' }, end }]])
+        await expect(runChatInteraction(press, () => 0, operations())).rejects.toThrow(message)
+        expect(live().scriptstate).toEqual({ $a: '1' })
+    })
+
+    it('shows a script that ran too long and ends a stopped one silently', async () => {
+        native([[{ end: { timedOut: true } }], [{ end: { stopped: true } }]])
+        await runChatInteraction(press, () => 0, operations())
+        expect(get(alertStore)).toMatchObject({ type: 'toast', msg: language.risuNest.scriptTimeout })
+        await expect(runChatInteraction(press, () => 1, operations())).resolves.toBeUndefined()
+        expect(get(ReloadChatPointer)).toEqual({ 0: 1 })
+    })
+
+    it('asks for a refresh and ends the run when it is unknown whether a part was stored', async () => {
+        vi.spyOn(console, 'error').mockImplementation(() => {})
+        const run = native([[{ variables: { $a: '1' }, end: {} }]])
+        const invoke = boundary.invoke.getMockImplementation()!
+        boundary.invoke.mockImplementation(async (command: string, args: { request?: Request }) => {
+            if (args.request?.step.segment) throw { code: 'store-error', message: 'native interaction worker stopped' }
+            return invoke(command, args)
+        })
+        const { revision } = runtime
+        await expect(runChatInteraction(press, () => 0, operations())).rejects.toThrow(language.risuNest.nativeGeneration.interaction)
+        expect(runtime.pendingWorkingSetRefreshRevision).toBe(revision)
+        expect(run.halts).toEqual(['leave'])
+    })
+
+    it.each([
+        ['the native engine declines it', () => native([{ kind: 'declined', name: 'command' }]), 1],
+        ['the native send is off', () => { updateNativeOllamaGeneration(false); return native([]) }, 0],
+        ['a TypeScript send runs', () => { const send = reserveGeneration()!; after = () => send.release(); return native([]) }, 0],
+        ['its name has a lone surrogate', () => native([]), 0],
+    ])('runs in TypeScript when %s', async (name, start, calls) => {
+        const run = start()
+        const trigger = name.includes('surrogate') ? { ...press, id: '\ud800' } : press
+        await runChatInteraction(trigger, () => 1, operations())
+        after()
+        after = () => {}
+        expect(live().scriptstate).toEqual({ $typescript: '1' })
+        expect(run.requests).toHaveLength(calls)
+        expect(get(ReloadChatPointer)).toMatchObject({ 1: expect.any(Number) })
+    })
+    let after = () => {}
+})
+
+describe('the /multisend of a native run', () => {
+    /** What the store holds at each request, which the native send reads. */
+    const requests = () => {
+        const sent: { rows: string[]; reserved: boolean }[] = []
+        boundary.send.mockImplementation(async ({ nativeIntent }: { nativeIntent?: string }, reservation: GenerationReservation) => {
+            expect(nativeIntent).toBe('ordinary')
+            sent.push({ rows: (await stored()).message.map(({ data }) => data), reserved: reservation.isCurrent() })
+            return true
+        })
+        return sent
+    }
+
+    it.each([
+        ['ended', {}, undefined],
+        ['failed after them', { error: 'Synthetic boom' }, 'Synthetic boom'],
+    ])('sends each part over the stored chat after a press that %s', async (_name, end, message) => {
+        const sent = requests()
+        native([[{ variables: { $a: '1' }, end: { ...end, sends: ['one|||two', 'clear|||three'] } }]])
+        const press = runChatInteraction({ kind: 'button', data: 'go' }, () => 0, operations())
+        await (message ? expect(press).rejects.toThrow(message) : expect(press).resolves.toBeUndefined())
+        expect(sent).toEqual([['m1 row', 'm2 row', 'one'], ['m1 row', 'm2 row', 'one', 'two'], ['three']].map(rows => ({ rows, reserved: true })))
+        expect(live().scriptstate).toEqual({ $a: '1' })
+        expect(isGenerationReserved()).toBe(false)
+    })
+
+    it('sends nothing when a message cannot be stored', async () => {
+        const sent = requests()
+        native([[{ end: { sends: ['one|||two', 'three'] } }]])
+        vi.spyOn(runtime, 'flushPendingDataLocally').mockRejectedValue(new Error('Synthetic full disk'))
+        await expect(runChatInteraction(press, () => 0, operations())).rejects.toThrow(language.chatConversationActionFailed)
+        expect(sent).toEqual([])
+        expect(isGenerationReserved()).toBe(false)
+    })
+
+    it('ends the rest on Stop', async () => {
+        native([[{ end: { sends: ['one|||two', 'three'] } }]])
+        boundary.send.mockImplementationOnce(async () => { get(generationCancellation)!(); return false })
+        await runChatInteraction(press, () => 0, operations())
+        expect(boundary.send).toHaveBeenCalledOnce()
+        expect((await stored()).message.map(({ data }) => data)).toEqual(['m1 row', 'm2 row', 'one'])
+    })
+
+    it('uses the reservation of a composer send and returns its text after the last reply', async () => {
+        const sent = requests()
+        native([[{ end: { text: 'Edited', sends: ['one'] } }]])
+        const reservation = reserveGeneration()!
+        const { signal } = new AbortController()
+        await expect(runInputInteraction('Hello', { signal, reservation })).resolves.toEqual({ kind: 'ended', text: 'Edited' })
+        expect(sent).toEqual([{ rows: ['m1 row', 'm2 row', 'one'], reserved: true }])
+        expect(boundary.send.mock.calls[0][1]).toBe(reservation)
+        expect(reservation.isCurrent()).toBe(true)
+        reservation.release()
+    })
+})
+
+describe('runInputInteraction', () => {
+    it('stores what the input scripts wrote, reports a failed listener and returns their text', async () => {
+        const run = native([[{ variables: { $a: '1' } }, { end: { text: 'Edited {{user}}', listenerFailed: true } }], [{ end: {} }]])
+        const reservation = reserveGeneration()!
+        const generation = { signal: new AbortController().signal, reservation }
+        await expect(runInputInteraction('Hello', generation)).resolves.toEqual({ kind: 'ended', text: 'Edited {{user}}' })
+        expect(live().scriptstate).toEqual({ $a: '1' })
+        expect(get(alertStore)).toMatchObject({ type: 'error', msg: language.risuNest.luaInputError })
+        expect(run.requests[0].step.action).toEqual({ kind: 'input', text: 'Hello' })
+        await expect(runInputInteraction('Hello', generation)).resolves.toEqual({ kind: 'ended', text: 'Hello' })
+        reservation.release()
+    })
+
+    it('starts nothing when Stop comes while an earlier run is open', async () => {
+        const dialog = deferred<void>()
+        const run = native([[{ wait: dialog.promise, end: {} }], [{ variables: { $a: '1' }, end: {} }]])
+        const reservation = reserveGeneration()!
+        const stop = new AbortController()
+        const first = runInputInteraction('First', { signal: new AbortController().signal, reservation })
+        await vi.waitFor(() => expect(run.steps()).toEqual(['start']))
+        const second = runInputInteraction('Second', { signal: stop.signal, reservation })
+        stop.abort()
+        dialog.resolve()
+        await first
+        await expect(second).rejects.toThrow(ConversationSessionInactiveError)
+        expect(run.steps()).toEqual(['start'])
+        reservation.release()
+    })
+
+    it('runs nothing in TypeScript when the native engine declines', async () => {
+        native([{ kind: 'declined', name: 'lua-std:collectgarbage' }])
+        await expect(runInputInteraction('Hello', undefined)).resolves.toEqual({ kind: 'declined', name: 'lua-std:collectgarbage' })
+        expect(live().scriptstate ?? {}).toEqual({})
+    })
+})
+
+describe('/trigger in the composer', () => {
+    it('ends after the running effect on Stop and keeps what the run did', async () => {
+        const dialog = deferred<void>()
+        const run = native([[{ wait: dialog.promise, variables: { $a: '1' }, end: {} }]])
+        const reservation = reserveGeneration()!
+        const stop = new AbortController()
+        const running = processMultiCommand('/trigger press', undefined, { signal: stop.signal, reservation }, undefined, 'composer')
+        await vi.waitFor(() => expect(run.steps()).toEqual(['start']))
+        stop.abort()
+        await vi.waitFor(() => expect(run.halts).toEqual(['stop']))
+        dialog.resolve()
+        await expect(running).resolves.toBe('')
+        reservation.release()
+        expect(live().scriptstate).toEqual({ $a: '1' })
+        expect(run.requests[0].step.action).toEqual({ kind: 'trigger', name: 'press' })
+    })
+
+    it('loads the complete conversation only for a run in TypeScript', async () => {
+        const run = native([[{ variables: { $a: '1' }, end: {} }], { kind: 'declined', name: 'command' }])
+        Object.assign(getDatabase().characters[1], { triggerscript: [{ comment: 'press', type: 'manual', conditions: [], effect: [
+            { type: 'setvar', operator: '=', var: 'last', value: '{{lastmessage}}' }, { type: 'command', value: '/send added' }] }] })
+        const reservation = reserveGeneration()!
+        const complete = vi.spyOn(runtime, 'acquireCompleteConversation')
+        const press = () => processMultiCommand('/trigger press', undefined, {
+            signal: new AbortController().signal, reservation,
+            withCompleteConversation: run => operations().withCompleteSelectedConversation('chat-command', run),
+        }, undefined, 'composer')
+        try {
+            await press()
+            expect(complete).not.toHaveBeenCalled()
+            await press()
+        } finally { reservation.release() }
+        expect(run.requests.filter(request => request.step.kind === 'start')).toHaveLength(2)
+        // The run's own command writes through the conversation the run already holds.
+        expect(complete).toHaveBeenCalledOnce()
+        expect(live().scriptstate).toEqual({ $a: '1', $last: 'm2 row' })
+        await runtime.flushPendingDataLocally('command')
+        expect((await stored()).message.map(({ data }) => data)).toEqual(['m1 row', 'm2 row', 'added'])
+    })
+})

@@ -97,18 +97,18 @@ it.each([
         }
     }
 
-    await clickConfig(languageEnglish.dialogs.addItem)
+    await clickConfig('Add Item')
     await clickConfig(languageEnglish.presets)
     expect(sidebar.textContent).toContain(database.botPresets[0].name)
     expectBindingOrder()
-    await clickConfig(languageEnglish.dialogs.addItem)
+    await clickConfig('Add Item')
     await clickConfig(languageEnglish.model)
     expectBindingOrder()
-    await clickConfig(languageEnglish.dialogs.addItem)
+    await clickConfig('Add Item')
     await clickConfig(languageEnglish.persona)
     expectBindingOrder()
     while (DBState.db.customSidebarItems.length > 0) {
-        await clickConfig(languageEnglish.remove)
+        await clickConfig('Delete')
         expectBindingOrder()
     }
 })
