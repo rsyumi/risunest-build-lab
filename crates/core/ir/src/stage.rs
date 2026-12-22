@@ -277,10 +277,6 @@ pub enum HostRequest {
     /// The plugin provider's `tokenizerFunc`.
     PluginTokenizer { text: Text },
     Llm(SubRequest),
-    /// Requests the host may run at the same time, started in this order within the limits of their setting. The reply is
-    /// the one to the first request, and [`Self::LlmNext`] asks for the reply to each following one.
-    LlmBatch(Vec<SubRequest>),
-    LlmNext,
     /// DistilBART's `runSummarizer(text)`. The host returns the unmodified summary as `HostReply::Value(Value::Text(_))`
     /// or the stringified inference error as `HostReply::Failed`.
     LocalSummary { text: Text },
@@ -361,7 +357,7 @@ impl HostRequest {
             Self::Lua { .. } => HostKind::Lua,
             Self::PluginHook { .. } => HostKind::PluginHook,
             Self::PluginTokenizer { .. } => HostKind::PluginTokenizer,
-            Self::Llm(_) | Self::LlmBatch(_) | Self::LlmNext => HostKind::Llm,
+            Self::Llm(_) => HostKind::Llm,
             Self::LocalSummary { .. } | Self::LocalChat { .. } => HostKind::LocalSummary,
             Self::Embed(_) => HostKind::Embed,
             Self::Conversation(_) => HostKind::Conversation,

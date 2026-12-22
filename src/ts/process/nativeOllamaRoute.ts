@@ -320,7 +320,7 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
     let openRequestPhase: (() => void) | undefined
     let serveBodyIntercepters = false
     let chatOutputSampled = false
-    const reportedLuaNotices = new Set<string>()
+    const reportedLuaNotices = new Set<'editRequest' | 'editOutput' | 'onOutput'>()
     let reportedRegexTimeout = false
     let preparingProviders: ReturnType<typeof capturePreparingProviders> | undefined
     let viewPlugins: typeof preparingProviders
@@ -456,12 +456,10 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
             ['onOutput', current.luaOutputTriggerNotice, language.risuNest.luaOutputTriggerError],
         ] as const
         for (const [phase, notice, message] of notices) {
-            // The error of a phase can follow its time limit.
-            const report = notice && `${phase}:${notice.kind}`
-            if (!report || reportedLuaNotices.has(report)) continue
-            reportedLuaNotices.add(report)
+            if (!notice || reportedLuaNotices.has(phase)) continue
+            reportedLuaNotices.add(phase)
             try {
-                if (notice.kind === 'error') alertStore.set({ type: 'error', msg: `${message}\n${notice.message}` })
+                if (notice.kind === 'error') alertStore.set({ type: 'error', msg: message })
                 else if (regexTimeout) combineTimeouts = true
                 else noticeScriptTimeout(false)
             } catch (error) { console.error(error) }
@@ -521,14 +519,6 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
         entry.ticket.epoch === ticket!.epoch && entry.ticket.sequence === ticket!.sequence
         && entry.characterId === target.characterId && entry.conversationId === target.conversationId
         && entry.state === 'holding' && !entry.cancelled)
-    let hostFailure: { error: unknown } | undefined
-    const endWithHost = (host: ReturnType<typeof startNativePluginHost>) => {
-        void host.finished.catch(error => {
-            // A closed page, an edit or a change of chat ends the host too, and the user already knows of those.
-            if (!pageLost && ownsOutput() && !(error instanceof PersistentMutationFencedError)) hostFailure = { error }
-            return cancel('authority')
-        }).catch(() => {})
-    }
     const avatarTarget = {
         characterId: target.characterId,
         assertCurrent(preparing: boolean) {
@@ -760,7 +750,7 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
                     requestPhase, requestPatch, outputTarget, avatarTarget, beforeNextChoice, igpPrimary,
                     providerPins, preparingProviders, onProviderStart, target, pageLost, callStop: signal,
                 })
-                endWithHost(pluginHost)
+                void pluginHost.finished.catch(() => cancel('authority')).catch(() => {})
             }
             // TS holds the conversation's compatibility pin while `editprocess` handlers build the prompt.
             const session = serveEditProcess ? runtime.getActiveConversationSession() : null
@@ -797,7 +787,7 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
                 requestPatch, outputTarget, avatarTarget, beforeNextChoice, igpPrimary, providerPins, onProviderStart, pageLost,
             })
             // A transport error must end the owner's wait as well.
-            endWithHost(pluginHost)
+            void pluginHost.finished.catch(() => cancel('authority')).catch(() => {})
         }
         releasePrepared = options.onPrepared?.(status)
         // TS holds the conversation's compatibility pin while `editoutput` handlers read the reply.
@@ -864,11 +854,6 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
             }
         }
         if (status.phase === 'failed' || status.phase === 'interrupted' || status.phase === 'stale') throw new Error(failureMessage(status))
-        if (hostFailure && status.phase === 'cancelled' && !signal?.aborted && !options.rerollDeparture?.aborted) {
-            const { error } = hostFailure
-            const detail = error && typeof error === 'object' && 'message' in error ? error.message : error
-            return { completed: false, error: `${failureMessage({ phase: 'interrupted', failure: null, preparationError: null })}: ${detail}` }
-        }
         if (status.phase !== 'completed' || signal?.aborted) return { completed: false, stopped: status.stopped === true }
         if (status.output === 'emptyChoices') {
             if (!status.resendChat && !status.emotionPending) return { completed: true, message: '', chatOutputSampled }
