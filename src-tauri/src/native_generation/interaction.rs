@@ -20,7 +20,7 @@ use super::{
     preparation_owner::{self, AuxConfig, EmbeddingCaller, OwnerError},
     prepare,
     rng::{Dependency, DependencyCut, RunEntropy},
-    trigger_similarity::{self, Model, Search},
+    trigger_similarity::Search,
     triggers,
 };
 use crate::native_script::input::failure_name;
@@ -613,17 +613,12 @@ fn admit(env: &Env, action: &Action, runtime: RunEntropy) -> Result<Program, Sta
     let modules = crate::script_records::selected_modules(&input, budget)?;
     let trigger = super::trigger_input(&input, &modules, budget)?;
     let host = snapshot.host.as_ref();
-    let search = |lua: bool| -> Result<Model, StageError> {
-        // Lua reads the root's embedding settings, a trigger the effective ones.
-        trigger_similarity::model(snapshot, if lua { &snapshot.root } else { &env.db })
-    };
     let mut records = LuaRecords::press();
     let mut screen = |sources: &[LuaSource], name: Option<&Text>| -> Result<(), StageError> {
         if !sources.iter().any(|source| matches!(source, LuaSource::Script { .. })) { return Ok(()); }
         let needs = lua_admission::screen_press(snapshot, sources, name).map_err(admission_error)?;
         if needs.page.is_some() && !host.is_some_and(|host| host.page_calls) { return Err(StageError::Unsupported("page-calls".into())); }
         if needs.request && env.host.lua_request.is_none() { return Err(StageError::Unsupported("lua-host:request".into())); }
-        if needs.similarity { search(true)?; }
         if needs.tokens { super::profile::script_tokenizer_provider(snapshot).map_err(admission_error)?; }
         records.set_seed(LuaSeed::capture(&input, &modules, runtime.rng.clone(), runtime.clock.clone(), host, budget)?);
         Ok(())
@@ -648,9 +643,9 @@ fn admit(env: &Env, action: &Action, runtime: RunEntropy) -> Result<Program, Sta
                 similarity, ..Dependencies::default() };
             runner::admit(&trigger, &first, wired(true), budget)?;
             // The same admission without a search refuses a run that reaches one.
-            let model = match runner::admit(&trigger, &first, wired(false), budget) {
-                Err(StageError::Unsupported(_)) => Some(search(false)?),
-                result => { result?; None }
+            let searches = match runner::admit(&trigger, &first, wired(false), budget) {
+                Err(StageError::Unsupported(_)) => true,
+                result => { result?; false }
             };
             let mut seen = Vec::new();
             runner::visit_llm_requests(&trigger, &first, budget, |mode, streaming| {
@@ -671,14 +666,11 @@ fn admit(env: &Env, action: &Action, runtime: RunEntropy) -> Result<Program, Sta
             let text = super::cbs::scoped_processor(&input, budget, runtime.rng.clone(), runtime.clock.clone(), host)?;
             let run = TriggerRun::new(trigger, text, counter, JsPatternEngine::default(), runtime.rng.clone(), RandomIds(OsEntropy))
                 .with_lua().with_records().with_llm().with_page_calls();
-            let run = match model {
-                Some(model) => {
-                    let search: Box<dyn SimilaritySearch + Send> = Box::new(Search::capture(&env.db, model, runtime.cut.clone(),
-                        env.cache.clone().map(|cache| (&env.operation, cache)), budget)?);
-                    run.with_similarity(search)
-                }
-                None => run,
-            };
+            let run = if searches {
+                let search: Box<dyn SimilaritySearch + Send> = Box::new(Search::capture(&env.db, runtime.cut.clone(),
+                    env.cache.clone().map(|cache| (&env.operation, cache)), budget)?);
+                run.with_similarity(search)
+            } else { run };
             return Ok(Program { work: Work::Trigger { request: first, run: Box::new(run), cut: runtime.cut.clone() }, records, ran });
         }
     };

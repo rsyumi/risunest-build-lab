@@ -3,7 +3,7 @@ use super::cbs::{Draws, HostCapture, LuaSeed};
 use super::inputs::{array, effective_settings, selected_persona, truth, unsupported, LocalEmbedding, PreparationError, PreparationSnapshot};
 use super::preparation_effects::{preparation_variables, saved_text, selected_persona_id, stored, PreparedVariablePlan, RecordUnit};
 use super::modules::Evaluation;
-use super::{memory_http::Operation, rng::Dependency};
+use super::{memory_http::Operation, paid_memory::PaidMemory, rng::Dependency};
 use crate::persistent_store::commands::hypa::native_cache::NativeCache;
 use super::profile::{self, Profile, SendTarget};
 use crate::native_tokenizer::{GenerationCountError, GenerationCounter};
@@ -160,7 +160,7 @@ fn page_calls(snapshot: &PreparationSnapshot) -> bool {
 
 pub(super) struct OwnedStart { pub(super) names: Names, #[cfg_attr(not(test), allow(dead_code))] pub(super) budget: Budget, pub(super) progress: CoreYield }
 
-fn start_owned_with(snapshot: &PreparationSnapshot, draws: &Draws, cache: Option<(&Operation, NativeCache)>, emotions: ProcessEmotions,
+fn start_owned_with(snapshot: &PreparationSnapshot, draws: &Draws, paid: Option<Arc<PaidMemory>>, cache: Option<(&Operation, NativeCache)>, emotions: ProcessEmotions,
     evaluation: impl FnOnce() -> Result<(Budget, Evaluation), PreparationError>) -> Result<OwnedStart, PreparationError> {
     let db = effective_settings(snapshot)?;
     let targets = profile::send_targets(snapshot)?;
@@ -174,7 +174,7 @@ fn start_owned_with(snapshot: &PreparationSnapshot, draws: &Draws, cache: Option
     let names = Names { prompt_info: prompt_info(&evaluation, &budget)?, tools, banned,
         request_triggers: super::request_triggers::active(snapshot, &evaluation),
         lua_edit_output: has_output_listener(snapshot, &evaluation), dynamic_assets: evaluation.dynamic_assets, ..names };
-    let progress = match build_machine(snapshot, &db, &scripts, evaluation, &budget, draws, None, cache, emotions) {
+    let progress = match build_machine(snapshot, &db, &scripts, evaluation, &budget, draws, None, paid, cache, emotions) {
         Ok(core) => core.start(&budget), Err(raw) => CoreYield::Done(raw),
     };
     Ok(OwnedStart { names, budget, progress })
@@ -183,7 +183,7 @@ fn start_owned_with(snapshot: &PreparationSnapshot, draws: &Draws, cache: Option
 pub(super) fn start_owned(snapshot: &PreparationSnapshot, operation: &Operation, cache: Option<NativeCache>, emotions: ProcessEmotions)
     -> Result<OwnedStart, PreparationError> {
     let budget = operation.budget();
-    start_owned_with(snapshot, &Draws::Fresh, cache.map(|cache| (operation, cache)), emotions, || {
+    start_owned_with(snapshot, &Draws::Fresh, Some(operation.paid_memory().clone()), cache.map(|cache| (operation, cache)), emotions, || {
         let evaluation = evaluation_with_budget(snapshot, budget).map_err(|error| preparation_error(error, &TokenizerFailure::default()))?;
         Ok((budget.clone(), evaluation))
     })
@@ -198,7 +198,7 @@ pub(crate) fn prepare_ollama_owned(snapshot: &PreparationSnapshot) -> Preparatio
 #[cfg(test)]
 pub(crate) fn prepare_ollama_with(snapshot: &PreparationSnapshot, draws: &Draws) -> PreparationAttempt {
     let emotions = ProcessEmotions::default();
-    match start_owned_with(snapshot, draws, None, emotions.clone(), || evaluation(snapshot)) {
+    match start_owned_with(snapshot, draws, None, None, emotions.clone(), || evaluation(snapshot)) {
         Ok(OwnedStart { names, budget, progress }) => {
             let mut attempt = serve_to_completion(progress, snapshot, &budget).finish(snapshot, names, &budget);
             attempt.process_emotions = emotions.take();

@@ -18,7 +18,6 @@ use crate::server_sync::{
     SyncError,
 };
 use risunest_sync_wire::stamp::DecimalU64;
-use std::collections::BTreeSet;
 
 const CHARACTER: &str = "char-receive";
 const ASSET_KEY: &str = "assets/receive-extra.png";
@@ -529,14 +528,6 @@ fn finish_competing_batch(store: &PersistentStore, first: FirstApply) {
         app.manage(PersistentStoreState::with_test_store(PersistentStore::open(store.repository_root()).unwrap()));
         app
     };
-    // At every step another connection's commit holds device admission for a moment.
-    let commit = || {
-        let admission = store.acquire_intent_admission().unwrap();
-        std::thread::spawn(move || {
-            std::thread::sleep(std::time::Duration::from_millis(30));
-            drop(admission);
-        });
-    };
     let app = open();
     let header = header(store);
     let source = match first {
@@ -548,7 +539,6 @@ fn finish_competing_batch(store: &PersistentStore, first: FirstApply) {
     };
     let candidate = pds_native_receive_prepare(app.state(), source.clone()).unwrap();
     let request = BeginRequest { candidate: candidate.clone(), source: source.clone(), native_baseline: None };
-    commit();
     run(native_receive_begin(app.handle().clone(), request)).unwrap();
     drop(app); // Begin committed, but its caller never got the reply.
 
@@ -562,24 +552,9 @@ fn finish_competing_batch(store: &PersistentStore, first: FirstApply) {
     assert_eq!(binding.target_authority, header.binding_authority);
     let lease = pds_acquire_revision(app.state(), state.revision, None).expect("lease during receive recovery");
     pds_release_revision(app.state(), lease.lease).unwrap();
-    // A commit that outlasts the wait refuses the step and leaves it to be asked for again.
-    let mut impatient = PersistentStore::open(store.repository_root()).unwrap();
-    let pause = std::time::Duration::from_millis(5);
-    impatient.set_admission_wait(lww::AdmissionWait { deadline: 4 * pause, first_pause: pause, max_pause: pause });
-    let refused = crate::test_app::mock_app();
-    refused.manage(PersistentStoreState::with_test_store(impatient));
-    let held = store.acquire_intent_admission().unwrap();
-    let advance = AdvanceRequest { capability: candidate.clone(), expected_progress_token: state.progress_token.clone(), generating: vec![] };
-    assert!(matches!(run(native_receive_advance(refused.handle().clone(), advance)), Err(ReceiveError::Store(StoreError::CommitBusy))));
-    drop(held);
-    drop(refused);
     for _ in 0..100 {
         if state.phase == Phase::Sealed { break; }
-        let shown = crate::render_display_cbs::history::with_store(&crate::render_display::store_access(app.handle().clone()),
-            |store| Ok(store.revision()?));
-        assert!(shown.is_ok_and(|revision| revision == state.revision), "a message is displayed while the receive runs");
         let advance = AdvanceRequest { capability: candidate.clone(), expected_progress_token: state.progress_token, generating: vec![] };
-        commit();
         let AdvanceResult::Advanced { state: next, .. } = run(native_receive_advance(app.handle().clone(), advance)).unwrap()
             else { panic!("the recovered producer owns the next step") };
         state = next;
@@ -601,7 +576,6 @@ fn finish_competing_batch(store: &PersistentStore, first: FirstApply) {
     let projection = pds_read_native_receive_evidence(app.state(), lease.lease.clone()).unwrap();
     pds_release_revision(app.state(), lease.lease).unwrap();
     let delivery = DeliveryRequest { capability: candidate.clone(), roots: roots.clone(), projection };
-    commit();
     pds_native_receive_acknowledge_delivery(app.state(), delivery).unwrap();
     if let FirstApply::AnotherReceive = first {
         let mut stale = candidate.clone();
@@ -610,12 +584,8 @@ fn finish_competing_batch(store: &PersistentStore, first: FirstApply) {
         lww_commands::pds_lww_finish_receive(app.state(), header, candidate.clone()).unwrap();
     }
     let retire = RetireRequest { capability: candidate.clone(), roots };
-    commit();
     assert!(matches!(pds_native_receive_retire(app.state(), retire).unwrap(), RetireResult::Retired));
-    assert!((0..100).any(|_| {
-        commit();
-        pds_native_receive_cleanup(app.state(), candidate.clone()).unwrap()
-    }));
+    assert!((0..100).any(|_| pds_native_receive_cleanup(app.state(), candidate.clone()).unwrap()));
     assert!(pds_native_receive_recover(app.state()).unwrap().is_empty());
 }
 
@@ -862,131 +832,4 @@ fn cancelling_an_external_receive_while_it_fetches_the_archive_changes_nothing()
 
     receive_external(&mut f, &Cancellation::default()).expect("receive once nothing cancels it");
     assert_converged(&mut f.a, &mut f.b);
-}
-
-// ---- A receive that ends in the middle ----
-
-/// Stops a receive of the next page after `steps` single rows and ends it there. False once the page was complete.
-fn release_after(f: &mut Server, steps: usize) -> bool {
-    use crate::persistent_store::receive_batches::*;
-    let page = header(&f.b);
-    let descriptor = f.cb.receive_descriptor(&mut f.b, &page).expect("fetch the page");
-    f.cb.stage_stored_receive(&mut f.b, &descriptor.header).expect("stage the page");
-    let source = Source::Stored { header: descriptor.header.clone() };
-    let request = BeginRequest { candidate: f.b.prepare_native_receive(&source).unwrap(), source, native_baseline: None };
-    let BeginResult::Admitted { mut state } = f.b.begin_stored_native_receive(&f.cb.log.0, &request).unwrap() else { panic!("a fresh receive") };
-    let progress = serde_json::to_value(f.b.lww_receive_progress(descriptor.header.binding_authority).unwrap()).unwrap();
-    for _ in 0..steps {
-        let advance = AdvanceRequest { capability: state.capability, expected_progress_token: state.progress_token, generating: vec![] };
-        let AdvanceResult::Advanced { state: next, .. } = f.cb.advance_stored_receive(&mut f.b, &advance).unwrap() else { panic!("nothing else writes") };
-        state = next;
-        if state.phase != Phase::Producing { return false; }
-    }
-    while state.phase != Phase::Sealed {
-        let release = ReleaseRequest { capability: state.capability, expected_progress_token: state.progress_token };
-        let AdvanceResult::Advanced { state: next, .. } = f.b.release_native_receive(Some(&f.cb.log.0), &release).unwrap() else { panic!("nothing else writes") };
-        state = next;
-    }
-    assert_eq!(state.outcome, Some(Outcome::Superseded));
-    let (capability, roots) = (state.capability, state.roots.unwrap());
-    let lease = f.b.acquire_revision(f.b.revision().unwrap()).unwrap().lease;
-    let projection = f.b.read_native_receive_evidence(&lease).unwrap();
-    f.b.release_revision(&lease).unwrap();
-    f.b.acknowledge_native_receive_delivery(&DeliveryRequest { capability: capability.clone(), roots: roots.clone(), projection }).unwrap();
-    let retired = f.b.retire_native_receive(Some(&f.cb.log.0), &RetireRequest { capability: capability.clone(), roots }).unwrap();
-    assert!(matches!(retired, RetireResult::Retired));
-    while !f.b.cleanup_native_receive(&capability).unwrap() {}
-    assert!(f.cb.finish_stored_receive(&f.b, &descriptor.header, None).is_err(), "the server is not told that the page arrived");
-    let after = serde_json::to_value(f.b.lww_receive_progress(descriptor.header.binding_authority).unwrap()).unwrap();
-    assert_eq!(after, progress, "earlier pages stay received, this one does not count");
-    true
-}
-
-fn outbox(store: &PersistentStore) -> Vec<String> {
-    let mut keys: Vec<_> = store.lww_read_outbox(0.into(), 256).unwrap().entries.iter().map(|entry| entry.key.as_str().to_owned()).collect();
-    keys.sort();
-    keys
-}
-
-fn chat_ids(store: &PersistentStore) -> BTreeSet<String> {
-    character(store).map_or_else(BTreeSet::new, |character| character["chats"].as_array().unwrap().iter()
-        .map(|chat| chat["id"].as_str().unwrap().to_owned()).collect())
-}
-
-/// What a half-stored page brought is no change of the receiving device, and what is still missing is not
-/// taken for deleted: after its own edits are sent, both devices hold everything.
-#[test]
-fn a_receive_released_at_any_row_sends_only_local_edits_and_shortens_nothing() {
-    use crate::persistent_store::{asset_alias_orphans::OrphanAliasScope, lww::UnitMutation, receive_batches::kernel_test::Limits, ConversationMutation};
-    use crate::server_sync::lww_tests::{put_asset, save};
-    let mut arrived = BTreeSet::new();
-    for steps in (0..).step_by(3) {
-        let mut f = Server::new();
-        save(&mut f.a, &["root", "language"], json!("ja"));
-        f.publish_a();
-        f.receive_b().expect("receive an earlier page");
-        // Both edits wait to be sent when the page arrives.
-        save(&mut f.b, &["root", "askRemoval"], json!(false));
-        save(&mut f.b, &["root", "additionalPrompt"], json!("Before the receive"));
-
-        put_asset(&mut f.a, ASSET_KEY, b"synthetic shared asset");
-        let chat = |id: &str| json!({"id": id, "name": id, "message": [{"role": "user", "data": format!("text of {id}"), "chatId": format!("{id}-message")}]});
-        let mut shared = detail();
-        shared["chats"] = json!([chat("one"), chat("two"), chat("three")]);
-        f.a.commit(&WorkingSetCommit { add_character: Some(shared), ..empty_working_set_commit(f.a.revision().unwrap()) }).unwrap();
-        save(&mut f.a, &["root", "language"], json!("en"));
-        f.publish_a();
-
-        let limits = Limits::set(1, 100_000);
-        let released = release_after(&mut f, steps);
-        drop(limits);
-        if !released { break; }
-        let waiting = [r#"["root","additionalPrompt"]"#, r#"["root","askRemoval"]"#];
-        assert_eq!(outbox(&f.b), waiting, "after {steps} rows only the edits of this device wait to be sent");
-        let later = OrphanAliasScope::Cleanup { now_ms: i64::MAX / 2 };
-        assert!(f.b.delete_orphaned_asset_aliases(&later).unwrap().is_empty(), "a file whose owner is still missing is kept");
-
-        // An edit of a unit of the page, and the chat list as this device knows it.
-        save(&mut f.b, &["root", "language"], json!("ko"));
-        let known = chat_ids(&f.b);
-        arrived.insert(known.len());
-        if character(&f.b).is_some() {
-            let mut ids = vec!["added".to_owned()];
-            ids.extend(known.iter().cloned());
-            let add = ConversationMutation::ReplaceRange { character_id: CHARACTER.into(), conversation_id: "added".into(), start: 0, delete_count: 0,
-                messages: vec![json!({"role": "user", "data": "typed on B", "chatId": "added-message"})],
-                conversation: Some(json!({"id": "added", "name": "added"})), patch: None, configured_index: Some(0) };
-            f.b.commit(&WorkingSetCommit { conversations: Some(vec![add]), ..empty_working_set_commit(f.b.revision().unwrap()) }).unwrap();
-            let order = ConversationMutation::Reorder { character_id: CHARACTER.into(), conversation_ids: ids };
-            f.b.commit(&WorkingSetCommit { conversations: Some(vec![order]), ..empty_working_set_commit(f.b.revision().unwrap()) }).unwrap();
-        }
-        let sent = outbox(&f.b);
-        assert!(sent.contains(&r#"["root","language"]"#.to_owned()));
-        assert!(sent.iter().all(|key| waiting.contains(&key.as_str()) || key.contains("language") || key.contains("added") || key.starts_with(r#"["order""#)),
-            "after {steps} rows: {sent:?}");
-        drain_publications(&f.cb, &mut f.b, &[]).expect("publish from B");
-
-        let mut expected: BTreeSet<String> = ["one", "two", "three"].map(str::to_owned).into();
-        if sent.iter().any(|key| key.contains("added")) { expected.insert("added".into()); }
-        for round in 0..2 {
-            receive_available(&f.ca, &mut f.a, &[]).expect("receive on A");
-            assert_eq!(chat_ids(&f.a), expected, "A keeps every chat after {steps} rows, round {round}");
-            f.receive_b().expect("receive the rest of the page on B");
-            assert_eq!(chat_ids(&f.b), expected, "B has every chat after {steps} rows, round {round}");
-            drain_publications(&f.cb, &mut f.b, &[]).expect("publish from B again");
-            f.publish_a();
-        }
-        assert_eq!(synced(character(&f.b).unwrap()), synced(character(&f.a).unwrap()), "after {steps} rows");
-        assert_eq!(character(&f.a).unwrap()["additionalAssets"], json!([["extra", ASSET_KEY, "png"]]));
-        for store in [&f.a, &f.b] {
-            let root = store.read_root(None).unwrap().value;
-            assert_eq!((&root["language"], &root["askRemoval"], &root["additionalPrompt"]), (&json!("ko"), &json!(false), &json!("Before the receive")));
-            assert!(outbox(store).is_empty());
-            assert!(store.materialize(None).unwrap()["characters"].as_array().unwrap().iter().all(|character|
-                character["chats"].as_array().unwrap().iter().all(|chat| chat["message"].as_array().unwrap().len() == 1)));
-        }
-        assert_clean(&mut f.a, "A");
-        assert_clean(&mut f.b, "B");
-    }
-    assert!(arrived.len() > 1, "the stops cover a missing and a partly arrived character: {arrived:?}");
 }

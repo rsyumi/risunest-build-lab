@@ -1389,7 +1389,9 @@ fn validate_protection_journal(journal: &Journal) -> StoreResult<()> {
                         SendEffect::Variables => matches!(preparation.normalization, Normalization::Settled { .. })
                             && effect_settled(record, SendEffect::Interaction) && !effect_settled(record, SendEffect::Memory)
                             && if preparation.ready { preparation.error.is_none() && record.execution.as_ref().is_some_and(|execution| execution.dispatch_id.is_none()) }
-                                else { (preparation.pinned_phase().is_some() || record.preparing.as_ref().is_some_and(|value| value.completion.is_some()))
+                                else { (preparation.pinned_phase().is_some() || record.preparing.as_ref().is_some_and(|value| value.completion.is_some()
+                                        // Memory that was paid for is stored before the preparation has an end.
+                                        || attempt.settles_memory && attempt.edited_count.is_none() && attempt.records_written.is_empty()))
                                     && record.execution.is_none() },
                         SendEffect::Memory => preparation.ready && matches!(preparation.normalization, Normalization::Settled { .. })
                             && effect_settled(record, SendEffect::Variables)
@@ -2736,7 +2738,7 @@ impl PersistentStore {
             let (target, count) = (previous.target.clone(), previous.fence.count);
             let selection = (!plan.is_empty()).then_some(plan.selected_preset_id.as_deref());
             self.generation_commit_effect(owner, previous, SendEffect::Variables, end, completion.as_ref(), selection, true, external_hard,
-                &plan.prepared_inlays, &GuardedFields::of(plan), &mut |history, root| variable_mutation(history, Some(root), plan, &keys, &target, count).map_err(Into::into)).map_err(effect_error)?
+                false, &plan.prepared_inlays, &GuardedFields::of(plan), &mut |history, root| variable_mutation(history, Some(root), plan, &keys, &target, count).map_err(Into::into)).map_err(effect_error)?
         };
         Ok(status(&owner.ticket, &self.generation_finish_preparing_record(&owner.ticket, &record, false)?))
     }
@@ -2787,6 +2789,28 @@ impl PersistentStore {
         next.execution = Some(Execution { lifecycle_id: lifecycle_id.into(), dispatch_id: None, dispatch_attempts: 0, cancel: None, terminal: None, output_receipt: None, igp_claimed: false });
         self.generation_replace_record_checked(&owner.ticket, &previous, &next, external_hard)?;
         Ok(status(&owner.ticket, &next))
+    }
+
+    /// Stores memory a run paid for whose preparation ends without its own Variables write. A hard cancel and a changed
+    /// history do not refuse this one; a stored record that is no longer the one the run read stays. Unless the
+    /// preparation is `ending`, only a changed history needs it.
+    pub(crate) fn generation_keep_paid_memory(&mut self, owner: &Owner, lifecycle_id: &str, plan: &PreparedVariablePlan, ending: bool) -> StoreResult<()> {
+        let gate = segment_gate(&owner.ticket)?;
+        let _segment = gate.lock().map_err(|_| invalid("segment-poisoned"))?;
+        let previous = self.generation_record(&owner.ticket)?;
+        require_preparing(&previous, owner, lifecycle_id)?;
+        let previous = self.generation_resolve_attempt(&owner.ticket, &previous)?;
+        if previous.phase != Phase::Running || !effect_settled(&previous, SendEffect::Interaction) || effect_settled(&previous, SendEffect::Variables)
+            || !previous.preparation.as_ref().is_some_and(|preparation| matches!(preparation.normalization, Normalization::Settled { .. })) {
+            return Ok(());
+        }
+        if !ending && matches!(self.generation_snapshot(&previous.target, false), Ok((_, fence)) if fence == previous.fence) { return Ok(()); }
+        if self.generation_blocking_receive()?.is_some() { return Err(StoreError::CommitBusy); }
+        let keys = send_effect_unit_keys(&previous.target)?;
+        let (target, count) = (previous.target.clone(), previous.fence.count);
+        self.generation_commit_effect(owner, previous, SendEffect::Variables, None, None, None, true, None, true,
+            &[], &GuardedFields::of(plan), &mut |history, root| variable_mutation(history, Some(root), plan, &keys, &target, count).map_err(Into::into)).map_err(effect_error)?;
+        Ok(())
     }
 
     pub(crate) fn generation_settle_preparing_hard(&mut self, owner: &Owner, lifecycle_id: &str) -> StoreResult<Status> {
@@ -3023,11 +3047,11 @@ impl PersistentStore {
     // its end in the same replacement as the attempt; only this live call may retry its retained plan.
     fn generation_commit_effect(&mut self, owner: &Owner, mut previous: Record, effect: SendEffect,
         end: Option<PreparationEnd>, completion: Option<&PreparingCompletion>, expected_selection: Option<Option<&str>>, settles_memory: bool, external_hard: Option<&AtomicBool>,
-        prepared_inlays: &[String], fields: &GuardedFields,
+        paid: bool, prepared_inlays: &[String], fields: &GuardedFields,
         plan: &mut dyn FnMut(&StoredHistory, &Value) -> Result<EffectPlan, GenerationError>) -> Result<Record, GenerationError> {
         let mut retries = 0;
         loop {
-            if previous.preparing.as_ref().is_some_and(|value| value.hard_cancel) {
+            if !paid && previous.preparing.as_ref().is_some_and(|value| value.hard_cancel) {
                 return Ok(self.generation_finish_preparing_record(&owner.ticket, &previous, false)?);
             }
             let preset = expected_selection.map(|_| previous.preparation.as_ref().ok_or_else(|| invalid("preparation-required")))
@@ -3036,14 +3060,17 @@ impl PersistentStore {
                 .filter(|_| effect == SendEffect::Variables);
             let (history, root, fence, selected) = match self.generation_effect_view(&previous.target, preset, hypa_v3_window, fields) {
                 Ok(view) => view,
+                // The settlement that follows answers for the target of a paid write.
+                Err(StoreError::Validation { .. }) if paid => return Ok(previous),
                 Err(StoreError::Validation { .. }) => return Ok(self.generation_stale_record(&owner.ticket, &previous)?),
                 Err(error) => return Err(error.into()),
             };
-            if fence != previous.fence || !reroll_matches(&previous, &history.conversation)
-                || expected_selection.is_some_and(|expected| selected.as_deref() != expected) {
+            if !paid && (fence != previous.fence || !reroll_matches(&previous, &history.conversation)
+                || expected_selection.is_some_and(|expected| selected.as_deref() != expected)) {
                 return Ok(self.generation_stale_record(&owner.ticket, &previous)?);
             }
             let mutations = match plan(&history, &root)? {
+                EffectPlan::Stale | EffectPlan::Settled if paid => return Ok(previous),
                 EffectPlan::Stale => return Ok(self.generation_stale_record(&owner.ticket, &previous)?),
                 EffectPlan::Settled => {
                     let mut next = previous.clone();
@@ -3099,7 +3126,7 @@ impl PersistentStore {
             issued.attempt = Some(attempt.clone());
             let entered = std::cell::Cell::new(false);
             let hold = |store: &Self| {
-                let barrier = store.generation_barrier(owner, &attempt)?;
+                let barrier = store.generation_barrier_for(owner, &attempt, paid)?;
                 entered.set(true);
                 Ok(barrier)
             };
@@ -3133,7 +3160,7 @@ impl PersistentStore {
         let now = now_millis()?;
         let keys = send_effect_unit_keys(&previous.target)?;
         let fields = GuardedFields { root: vec!["statics"], ..Default::default() };
-        self.generation_commit_effect(owner, previous, SendEffect::Interaction, None, None, None, false, external_hard, &[], &fields, &mut |_, root| {
+        self.generation_commit_effect(owner, previous, SendEffect::Interaction, None, None, None, false, external_hard, false, &[], &fields, &mut |_, root| {
             let value = next_statics(root)?;
             Ok(EffectPlan::Mutations(vec![UnitMutation::Set { key: keys.statics.clone(), value },
                 UnitMutation::Set { key: keys.interaction.clone(), value: json!(now) }]))
@@ -3160,7 +3187,7 @@ impl PersistentStore {
         let selection = (!plan.is_empty()).then_some(plan.selected_preset_id.as_deref());
         let (target, count) = (previous.target.clone(), previous.fence.count);
         let record = self.generation_commit_effect(owner, previous, SendEffect::Variables, None, None, selection, plan.last_memory.is_some(), None,
-            &plan.prepared_inlays, &GuardedFields::of(plan), &mut |history, root| variable_mutation(history, Some(root), plan, &keys, &target, count).map_err(Into::into)).map_err(effect_error)?;
+            false, &plan.prepared_inlays, &GuardedFields::of(plan), &mut |history, root| variable_mutation(history, Some(root), plan, &keys, &target, count).map_err(Into::into)).map_err(effect_error)?;
         Ok(status(&owner.ticket, &record))
     }
 
@@ -3195,7 +3222,7 @@ impl PersistentStore {
         let keys = send_effect_unit_keys(&previous.target)?;
         let (target, count) = (previous.target.clone(), previous.fence.count);
         let record = self.generation_commit_effect(owner, previous, SendEffect::Variables, Some(end), None, Some(plan.selected_preset_id.as_deref()), plan.last_memory.is_some(), None,
-            &plan.prepared_inlays, &GuardedFields::of(plan), &mut |history, root| variable_mutation(history, Some(root), plan, &keys, &target, count).map_err(Into::into)).map_err(effect_error)?;
+            false, &plan.prepared_inlays, &GuardedFields::of(plan), &mut |history, root| variable_mutation(history, Some(root), plan, &keys, &target, count).map_err(Into::into)).map_err(effect_error)?;
         Ok(status(&owner.ticket, &self.generation_finish_preparation_end(&owner.ticket, &record)?))
     }
 
@@ -3217,7 +3244,7 @@ impl PersistentStore {
         if !effect_settled(&previous, SendEffect::Variables) { return Err(invalid("effects-pending")); }
         let key = send_effect_unit_keys(&previous.target)?.memory;
         let fields = GuardedFields { conversation: vec!["lastMemory"], ..Default::default() };
-        let record = self.generation_commit_effect(owner, previous, SendEffect::Memory, None, None, None, false, None, &[], &fields, &mut |history, _| {
+        let record = self.generation_commit_effect(owner, previous, SendEffect::Memory, None, None, None, false, None, false, &[], &fields, &mut |history, _| {
             let mutation = last_memory.and_then(|value| memory_mutation(&key, history.conversation.get("lastMemory"), value));
             Ok(mutation.map_or(EffectPlan::Settled, |mutation| EffectPlan::Mutations(vec![mutation])))
         }).map_err(effect_error)?;
@@ -3621,12 +3648,16 @@ impl PersistentStore {
     }
 
     fn generation_barrier(&self, owner: &Owner, attempt: &Attempt) -> StoreResult<DeviceBarrier> {
+        self.generation_barrier_for(owner, attempt, false)
+    }
+
+    fn generation_barrier_for(&self, owner: &Owner, attempt: &Attempt, paid: bool) -> StoreResult<DeviceBarrier> {
         let db = self.generation_device_lock()?;
         let journal = read_journal(&db)?.ok_or_else(|| invalid("expired-ticket"))?;
         let record = journal.record(&owner.ticket)?;
         require_owner(record, owner)?;
         if record.phase != Phase::Running || record.attempt.as_ref() != Some(attempt) { return Err(invalid("stale-owner")); }
-        if record.preparing.as_ref().is_some_and(|value| value.hard_cancel) { return Err(invalid("preparing-invalidated")); }
+        if !paid && record.preparing.as_ref().is_some_and(|value| value.hard_cancel) { return Err(invalid("preparing-invalidated")); }
         if super::lww::authority(&db)? != record.target.binding_authority { return Err(invalid("stale-target")); }
         let digest: String = db.query_row("SELECT digest FROM lww_intents WHERE request_id=?1", [&attempt.request_id], |row| row.get(0))?;
         if digest != attempt.intent_digest { return Err(invalid("intent-integrity")); }

@@ -969,10 +969,11 @@ export async function runNativeOllamaPreview(options: NativeOllamaPreviewOptions
                             monthNames: templateMonthNames(),
                             hanuraiContextLimitError: language.errors.toomuchtoken,
                             localMiniLM: true,
+                            localDistilBart: true,
                             pageCalls: true,
                         },
                     }), {
-                        ...hooks, target, assertTarget, assertCurrent, afterHook, localMiniLM: true,
+                        ...hooks, target, assertTarget, assertCurrent, afterHook, localMiniLM: true, localSummary: true,
                         recordProcessEmotions: async (names, assertLive) => {
                             const images = await readEmotionImages(runtime, target.characterId)
                             assertLive()

@@ -361,7 +361,7 @@ pub(in crate::native_generation) fn provider_error(error: PreparationError) -> S
 }
 
 pub(super) fn build_machine(snapshot: &PreparationSnapshot, db: &Value, scripts: &[&Value], evaluation: Evaluation, budget: &Budget,
-    draws: &Draws, memory: Option<Box<dyn MemoryStage + Send>>, cache: Option<(&Operation, NativeCache)>, emotions: ProcessEmotions)
+    draws: &Draws, memory: Option<Box<dyn MemoryStage + Send>>, paid: Option<Arc<PaidMemory>>, cache: Option<(&Operation, NativeCache)>, emotions: ProcessEmotions)
     -> Result<MachineCore, RawMachineCompletion> {
     let mut trace = MachineTrace::default();
     let request_triggers = super::request_triggers::active(snapshot, &evaluation);
@@ -400,16 +400,15 @@ pub(super) fn build_machine(snapshot: &PreparationSnapshot, db: &Value, scripts:
         let tokens = || Tokens { accounting, counter: counter.clone(), screen, failure: trace.failure.clone(),
             google: google.clone().map(|cloud| GoogleCount { cloud, pending: None, waiting: trace.count_http.clone() }) };
         let lore = super::lore::stage(capture, text.clone(), tokens(), runtime.rng.clone());
-        let additional: Option<Box<dyn SimilaritySearch + Send>> = match additional_model(snapshot, db)? {
-            Some(model) => Some(Box::new(super::trigger_similarity::Search::capture(db, model, runtime.cut.clone(), cache.clone(), budget)?)),
-            None => None,
-        };
-        let search = super::trigger_similarity::stage(snapshot, db, &trigger, runtime.cut.clone(), cache.clone(), budget)?;
+        let additional: Option<Box<dyn SimilaritySearch + Send>> = if snapshot.has_additional_text() {
+            Some(Box::new(super::trigger_similarity::Search::capture(db, runtime.cut.clone(), cache.clone(), budget)?))
+        } else { None };
+        let search = super::trigger_similarity::stage(db, &trigger, runtime.cut.clone(), cache.clone(), budget)?;
         let triggers = super::triggers::stage(trigger, scoped, tokens(), runtime.rng.clone(), search, page_calls(snapshot));
         let prompt_tokens = tokens();
         let memory = match memory {
             Some(stage) => stage,
-            None => super::memory::stage(snapshot, db, tokens(), text.clone(), (runtime.cut, runtime.rng), cache, budget)?,
+            None => super::memory::stage(snapshot, db, tokens(), text.clone(), (runtime.cut, runtime.rng), paid, cache, budget)?,
         };
         // An override changes the request format, but bias still uses the prompt tokenizer.
         trace.bias_counter = Some(counter);
@@ -429,7 +428,7 @@ pub(in crate::native_generation) fn lower_machine(snapshot: &PreparationSnapshot
     let evaluation = evaluation_with_budget(snapshot, budget)?;
     let db = effective_settings(snapshot).map_err(|_| StageError::Invalid("lower-settings".into()))?;
     let scripts = edit_process_scripts(snapshot, &db).map_err(|_| StageError::Invalid("lower-scripts".into()))?;
-    build_machine(snapshot, &db, &scripts, evaluation, budget, &Draws::Fresh, Some(memory), None, ProcessEmotions::default())
+    build_machine(snapshot, &db, &scripts, evaluation, budget, &Draws::Fresh, Some(memory), None, None, ProcessEmotions::default())
         .map_err(|raw| raw.outcome.err().unwrap())
 }
 
