@@ -6,7 +6,7 @@ import { appVer } from '../appVersion'
 import type { BoundedLiveChatParserProjection } from '../selectedConversationLiveParserProjection'
 import { isMetadataOnlySelectedConversation } from '../storage/selectedConversationLifecycle'
 import { getHistoryMessage, resolveHistoryWindowChat } from '../process/historyWindowIndex'
-import { displayTimeZone } from '../process/localTimeZone'
+import { localTimeZone } from '../process/localTimeZone'
 import type { LLMModel } from '../model/types'
 import type { character, Message } from '../storage/database.svelte'
 import type { CapturedDisplayHistory, DisplayHistory, DisplayHistoryReads, DisplayHistorySource } from './displayHistory'
@@ -178,8 +178,6 @@ type ScriptResult<T> = {
     /** What the app core has no display support for and left out. */
     skipped?: string[]
     timedOut?: boolean
-    /** A regex script went past a limit and was left out. */
-    regexTimedOut?: boolean
 }
 
 export type NativeDisplayRunner = Pick<NativeDisplayContext, 'characterId' | 'conversationId' | 'index' | 'message' | 'history'> & ((input: {
@@ -221,7 +219,6 @@ export async function answerScriptSteps(
                 dynamicAssets: step.dynamicAssets,
                 skipped: step.skipped,
                 timedOut: step.timedOut,
-                regexTimedOut: step.regexTimedOut,
             }
         }
         let reply: Record<string, unknown>
@@ -327,22 +324,17 @@ async function renderCommand<T>(command: string, args: Record<string, unknown>, 
     }
 }
 
-let zone: { year: number, name: string, offsets: ReturnType<typeof displayTimeZone> } | undefined
-
 function pluginModelInfo(model?: LLMModel) {
-    if (!model?.id.startsWith('pluginmodel:::')) return
+    if (!model) return
     const { id, name, shortName, internalID, format, provider, tokenizer, flags } = model
     return { id, name, shortName, internalID, format, provider, tokenizer, flags }
 }
 
 export function displayHost(currentTime = Date.now(), timestamp?: number, pluginModel?: LLMModel) {
     const messageDate = timestamp && Number.isFinite(timestamp) ? new Date(timestamp) : undefined
-    const year = new Date(currentTime).getUTCFullYear()
-    const name = Intl.DateTimeFormat().resolvedOptions().timeZone
-    if (zone?.year !== year || zone.name !== name) zone = { year, name, offsets: displayTimeZone(year) }
     return {
         viewportWidth: window.innerWidth, viewportHeight: window.innerHeight, browserLanguage: navigator.language,
-        appVersion: appVer, tauri: true, currentTime, timeZone: zone.offsets,
+        appVersion: appVer, tauri: true, currentTime, timeZone: localTimeZone(currentTime),
         pluginModel: pluginModelInfo(pluginModel),
         messageTime: messageDate && { timestamp, date: messageDate.toLocaleDateString(), time: messageDate.toLocaleTimeString() },
     }

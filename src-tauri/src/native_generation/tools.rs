@@ -8,6 +8,7 @@
 
 mod google;
 mod graphmem;
+mod listing;
 
 pub(super) use graphmem::GraphMem;
 use super::host_port::{HostAnswer, HostCall, HostPort, McpAction};

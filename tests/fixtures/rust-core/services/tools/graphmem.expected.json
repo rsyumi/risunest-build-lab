@@ -1,10 +1,11 @@
 {
   "schema": 1,
   "generator": "benchmarks/rust-core-oracles/services-tools.oracle.test.ts",
-  "fixtureSha256": "227fe0a80366d8b0ae3c8ddf6e4eef195d82040e0590e7da7fd0adc4394c304d",
+  "fixtureSha256": "d997027989a4d9588e4ceb6290c2e88f0eb824384539f54eb0d25724ce042952",
   "tsSourceSha256": {
     "src/ts/process/mcp/graphmem.ts": "33b33ed7a38cb062b4577ee6a46ef913699bc725081bd7697d349be2ae771c63",
     "src/ts/process/mcp/internalmcp.ts": "7cac788fb7ef1517e632a018fdb611b32bf8a50e789ee03ba05306dc2a6e3262",
+    "src/ts/process/memory/hypamemory.ts": "f133bfd98587aa38a3fa91baa92e7077a21b8e9608dbd006191aa81d28726837",
     "src/ts/parser/chatVar.svelte.ts": "088681988e19bc278e0a0b28b44ae1e0ba6f1efdf63565242b8f442fb536fd3c",
     "src/ts/process/selectedChatVariables.ts": "1328fae6a114b12780f4042a9a12995c37e1edceb86e424c8652ac0b3addaded"
   },
@@ -2299,6 +2300,72 @@
             "written": null,
             "outcome": {
               "returned": "[{\"type\":\"text\",\"text\":\"Error: synthetic model failure\"}]"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "fail-unknown-model",
+      "result": {
+        "ops": [
+          {
+            "read": "[{\"name\":\"Alice\",\"summary\":\"Summary of Alice.\",\"connections\":[]},{\"name\":\"Bob\",\"summary\":\"Summary of Bob.\",\"connections\":[\"Alice\"]}]",
+            "documents": [
+              "Alice",
+              "Bob"
+            ],
+            "failed": {
+              "error": "Cannot read properties of null (reading 'data')"
+            },
+            "searches": [],
+            "written": null,
+            "outcome": {
+              "returned": "[{\"type\":\"text\",\"text\":\"Error: Cannot read properties of null (reading 'data')\"}]"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "fail-custom-no-url",
+      "result": {
+        "ops": [
+          {
+            "read": "[{\"name\":\"Alice\",\"summary\":\"Summary of Alice.\",\"connections\":[]},{\"name\":\"Bob\",\"summary\":\"Summary of Bob.\",\"connections\":[\"Alice\"]}]",
+            "documents": [
+              "Alice",
+              "Bob"
+            ],
+            "failed": {
+              "error": "Custom model requires a Custom Server URL"
+            },
+            "searches": [],
+            "written": null,
+            "outcome": {
+              "returned": "[{\"type\":\"text\",\"text\":\"Error: Custom model requires a Custom Server URL\"}]"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "fail-status",
+      "result": {
+        "ops": [
+          {
+            "read": "[{\"name\":\"Alice\",\"summary\":\"Summary of Alice.\",\"connections\":[]},{\"name\":\"Bob\",\"summary\":\"Summary of Bob.\",\"connections\":[\"Alice\"]}]",
+            "documents": [
+              "Alice",
+              "Bob"
+            ],
+            "failed": {
+              "nonError": "{\"error\":\"synthetic\"}"
+            },
+            "searches": [],
+            "written": null,
+            "outcome": {
+              "returned": "[{\"type\":\"text\",\"text\":\"Error: Unknown error occurred\"}]"
             }
           }
         ]

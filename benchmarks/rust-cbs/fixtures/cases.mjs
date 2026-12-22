@@ -2,9 +2,10 @@
 // case with the product risuChatParser and writes <set>.json beside this file; the crate tests and
 // `run.mjs verify` replay those files.
 //
-// A case is {id, text, patch?, seed?, visualize?, refusal?, hostlessRefusal?, powerRounding?, hash?, steps?, expand?}:
+// A case is {id, text, patch?, seed?, visualize?, refusal?, native?, hostlessRefusal?, powerRounding?, hash?, steps?, expand?}:
 // - patch overrides chat variables, seed overrides the LCG seed, visualize is risuChatParser's flag;
 // - refusal names the reason the native engine must refuse with (the case is a host-read control);
+// - native is the text the native engine returns where the product throws or shows a member of a JavaScript prototype;
 // - hostlessRefusal applies only without an arithmetic host. The product recording has an empty ambient store;
 // - powerRounding accepts one bit of difference in a finite native power result;
 // - hash stores the output as a SHA-256 of its UTF-16LE units instead of the text;
@@ -33,13 +34,20 @@ export const context = {
   clock: fixtureClock,
 };
 
+// The product throws outside the matcher on an element that is not a string.
+const elementTexts = new Map([
+  ['{{element::[1,2,3]::1}}', '2'], ['{{ele::[1,2,3]::1}}', '2'], ['{{element::{"a":1,"b":[2]}::a}}', '1'],
+  ['{{element::[[1],["a"],{"x":null}]::0}}', '[1]'], ['{{element::{"a":"{\\"b\\":2}"}::a::b}}', '2'],
+  ['{{element::[1,2]::0}}', '1'], ['{{element::[1,2]::1}}', '2'],
+]);
+
 const cases = () => {
   const list = [];
   const seen = new Set();
   const add = (id, text, options = {}) => {
     if (seen.has(id)) throw new Error('Duplicate fixture case ' + id);
     seen.add(id);
-    list.push({ id, text, ...options });
+    list.push({ id, text, ...options, ...(elementTexts.has(text) ? { native: elementTexts.get(text) } : {}) });
   };
   return { list, add };
 };
@@ -237,13 +245,13 @@ function families() {
   };
   for (const [family, values] of Object.entries(targeted)) values.forEach((text, i) => add(`${family}-targeted-${i}`, text));
   for (const [i, text] of ['{{getvar::constructor}}', '{{getvar::__proto__}}', '{{getglobalvar::toString}}', '{{#when::var::hasOwnProperty}}x{{/when}}']
-    .entries()) add('prototype-variable-' + i, text, { refusal: 'variable-prototype-key' });
+    .entries()) add('prototype-variable-' + i, text, i < 3 ? { native: 'null' } : {});
   for (const [i, text] of ['{{tempvar::constructor}}', '{{settempvar::__proto__::x}}', '{{gettempvar::toString}}'].entries())
-    add('prototype-temp-' + i, text, { refusal: 'temp-prototype-key' });
+    add('prototype-temp-' + i, text, i === 1 ? {} : { native: '' });
   for (const [i, text] of ['{{dictelement::{}::constructor}}', '{{dictelement::{"a":1}::__proto__}}', '{{element::{"a":1}::constructor}}',
     '{{dictelement::{"a":1}::hasOwnProperty}}', '{{dictelement::[1]::map}}', '{{dictelement::"s"::charAt}}', '{{dictelement::1::toFixed}}'].entries())
-    add('prototype-property-' + i, text, { refusal: 'prototype-property' });
-  // Own properties and prototype values that only decide truthiness need no refusal.
+    add('prototype-property-' + i, text, { native: 'null' });
+  // Own properties, and prototype members that only decide truthiness.
   for (const [i, text] of ['{{#when::toggle::valueOf}}x{{/when}}', '{{dictelement::[1]::length}}', '{{dictelement::"s"::length}}', '{{dictelement::"s"::0}}',
     '{{objectassert::{}::toString::x}}', '{{arrayelement::[1]::map}}', '{{objectassert::[1]::length::x}}'].entries()) add('own-property-' + i, text);
   for (const [i, text] of ['{{calc::$score+1}}', '{{? @demo}}', '{{calc::1+$x_1}}'].entries()) add('calc-variable-' + i, text, { hostlessRefusal: 'calc-variable' });

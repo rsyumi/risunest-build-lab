@@ -154,22 +154,39 @@ async fn graphmem_writes_and_reads_in_one_round() {
     assert_graph_follow_up(&server, &graph_read(None));
 }
 
+/// The text TypeScript returned for a read whose names it could not embed.
+fn graph_failure(id: &str) -> String {
+    // Another case holds an isolated surrogate, which only a raw value carries.
+    #[derive(serde::Deserialize)]
+    struct Oracle<'a> { #[serde(borrow)] cases: Vec<Case<'a>> }
+    #[derive(serde::Deserialize)]
+    struct Case<'a> { id: &'a str, #[serde(borrow)] result: &'a serde_json::value::RawValue }
+    let oracle: Oracle<'_> = serde_json::from_slice(include_bytes!("../../../tests/fixtures/rust-core/services/tools/graphmem.expected.json")).unwrap();
+    let case = oracle.cases.iter().find(|case| case.id == id).unwrap();
+    let result: Value = serde_json::from_str(case.result.get()).unwrap();
+    let returned: Value = serde_json::from_str(result["ops"][0]["outcome"]["returned"].as_str().unwrap()).unwrap();
+    returned[0]["text"].as_str().unwrap().to_owned()
+}
+
 #[tokio::test]
 async fn graphmem_embedding_errors_reach_follow_up() {
-    for (missing, error) in [(true, "Error: Custom model requires a Custom Server URL"), (false, "Error: Unknown error occurred")] {
+    for (asked, model, recorded) in [
+        (false, "custom", "fail-custom-no-url"), (false, "synthetic-unknown", "fail-unknown-model"), (true, "custom", "fail-status"),
+    ] {
         // The provider can also fail after the tool ran. Its partial response still commits the graph.
-        let follow = if missing { graphmem_done() } else { replies(&case("partial").1).pop().unwrap() };
+        let follow = if asked { replies(&case("partial").1).pop().unwrap() } else { graphmem_done() };
         let server = serve(vec![graphmem_calls(true), follow]).await;
         let embeddings = serve(vec![Reply::Respond { status:"400 Bad Request", body:br#"{"error":"synthetic"}"#.to_vec() }]).await;
         let mut db = graphmem_database(&server.origin);
-        if !missing { db["hypaCustomSettings"]["url"] = json!(embeddings.origin); }
+        db["hypaModel"] = json!(model);
+        if asked { db["hypaCustomSettings"]["url"] = json!(embeddings.origin); }
         let mut harness = setup_database(db);
         let ready = prepare(&mut harness, &server.origin).await;
         let execution = finish(harness.execute(ready)).await;
         assert_eq!(phase(&execution), Phase::Completed, "{execution:?}");
         assert_graph(&harness, None);
-        assert_eq!(embeddings.requests().len(), usize::from(!missing));
-        assert_graph_follow_up(&server, error);
+        assert_eq!(embeddings.requests().len(), usize::from(asked));
+        assert_graph_follow_up(&server, &graph_failure(recorded));
     }
 }
 

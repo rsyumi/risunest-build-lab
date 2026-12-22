@@ -347,9 +347,8 @@ fn chunk_bytes(chunk: &Jv) -> Vec<u8> {
 fn stringified(value: &Value, b: &Budget) -> String { s(&json::stringify(value, b).unwrap().expect("a value")) }
 
 const RESPONSE_CASES: usize = 61;
-const RESPONSE_DECLINED: [&str; 6] = [
+const RESPONSE_DECLINED: [&str; 5] = [
     "text-number-declines", "text-object-declines", "parts-object-declines", "function-call-declines", "signature-with-setting-declines",
-    "inline-audio-declines",
 ];
 
 #[test]

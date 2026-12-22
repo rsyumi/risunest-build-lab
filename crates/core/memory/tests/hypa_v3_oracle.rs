@@ -10,7 +10,7 @@ use risunest_ir::{json, parse_json, Budget, Error, Limits, OwnedVec, Text, Value
 use risunest_memory::hanurai::{Retrieval, RetrievalOutput, ScoredDocument};
 use risunest_memory::hypa_v1::{CacheError, CacheKey, CacheRow, CacheWrite, EmbeddingBatch, EmbeddingInput,
     EmbeddingPurpose, EmbeddingRequest, EmbeddingService, EmbeddingTarget, EmbeddingVector, HypaV1Retrieval, ImmediateCache};
-use risunest_memory::hypa_v3::{HypaV3, HypaV3Config, HypaV3PreparedHistory};
+use risunest_memory::hypa_v3::{HypaV3, HypaV3Config, HypaV3PreparedHistory, TaskLimits};
 use risunest_memory::summary::Summary;
 use serde_json::{json as j, Value as J};
 use sha2::{Digest, Sha256};
@@ -168,7 +168,21 @@ fn same_members(left: &J, right: &J) -> bool {
 /// Checks the adapter's request against the next recorded `requestChatData` call and answers it with what TS received:
 /// the returned result, the thrown error, or the cancellation of a request the case aborted.
 fn summary_reply(request: &HostRequest, tape: &Tape, b: &Budget) -> HostReply {
-    let HostRequest::Llm(sub) = request else { panic!("HypaV3 summarizes only through the auxiliary model") };
+    if let HostRequest::LocalChat { model, messages } = request {
+        let event = next(tape, "local-chat");
+        assert_eq!(model.as_unicode(), event["model"].as_str(), "{}: model", tape.context);
+        assert_eq!(event["config"], j!({"max_tokens": 8192, "temperature": 0, "extra_body": {"enable_thinking": false}}), "the page's options");
+        let messages = J::Array(messages.iter().map(|message| pack_message(message, b)).collect());
+        assert!(same_members(&messages, &event["messages"]), "{}: messages {messages} != {}", tape.context, event["messages"]);
+        if event.get("aborted").is_some() { return HostReply::Cancelled; }
+        let text = |value: &J| Text::from_str(value.as_str().unwrap(), b).unwrap();
+        // The page stringifies the error: `String(error)`.
+        return match event.get("failure") {
+            Some(failure) => HostReply::Failed { message: text(&j!(format!("{}: {}", failure["name"].as_str().unwrap(), failure["message"].as_str().unwrap()))) },
+            None => HostReply::Value(Ir::Text(text(&event["reply"]))),
+        };
+    }
+    let HostRequest::Llm(sub) = request else { panic!("not a summary request") };
     let event = next(tape, "summary");
     assert_eq!(sub.mode.as_unicode(), event["model"].as_str(), "mode");
     let messages = J::Array(sub.messages.iter().map(|message| pack_message(message, b)).collect());
@@ -291,7 +305,7 @@ fn complete(stage: &mut dyn MemoryStage, mut step: Result<Step<MemoryOutput>, St
             Step::NeedsHost(request) => stage.resume(match request {
                 HostRequest::PluginTokenizer { .. } => HostReply::Tokens(Vec::new()),
                 HostRequest::Embed(_) => HostReply::Embeddings(Vec::new()),
-                HostRequest::Llm(_) => summary_reply(&request, tape, b),
+                HostRequest::Llm(_) | HostRequest::LocalChat { .. } => summary_reply(&request, tape, b),
                 _ => panic!("unexpected replay host kind"),
             }, b),
         };
@@ -320,6 +334,7 @@ fn config(input: &Ir, b: &Budget) -> HypaV3Config {
             None => HypaV3PreparedHistory::Window { effective_memos },
         }
     });
+    let page_model = matches!(field(settings, "summarizationModel", b), Some(Ir::Text(model)) if !model.equals_ascii(b"subModel"));
     HypaV3Config {
         max_response: field(input, "maxResponse", b).map_or(0.0, number),
         memory_tokens_ratio: ratio("memoryTokensRatio", 0.2), extra_summarization_ratio: ratio("extraSummarizationRatio", 0.0),
@@ -327,12 +342,15 @@ fn config(input: &Ir, b: &Budget) -> HypaV3Config {
         similar_memory_ratio: ratio("similarMemoryRatio", 0.4), enable_similarity_correction: flag("enableSimilarityCorrection"),
         preserve_orphaned_memory: flag("preserveOrphanedMemory"), do_not_summarize_user_message: flag("doNotSummarizeUserMessage"),
         summary_chunk_separator: separator, query_chat_count: ratio("queryChatCount", 3.0), use_experimental_impl: flag("useExperimentalImpl"),
+        summary_limits: (!page_model).then(|| TaskLimits { per_minute: ratio("summarizationRequestsPerMinute", 20.0),
+            concurrent: ratio("summarizationMaxConcurrent", 1.0) }),
+        embedding_limits: Some(TaskLimits { per_minute: ratio("embeddingRequestsPerMinute", 100.0), concurrent: ratio("embeddingMaxConcurrent", 1.0) }),
         contextual_embedding: false, prepared,
     }
 }
 
-const STANDARD: &[&str] = &["tokenizeChat", "summary", "prepare", "query"];
-const EXPERIMENTAL: &[&str] = &["tokenizeChat", "summary", "cache-read", "cache-write", "local-embedding"];
+const STANDARD: &[&str] = &["tokenizeChat", "summary", "local-chat", "prepare", "query"];
+const EXPERIMENTAL: &[&str] = &["tokenizeChat", "summary", "local-chat", "cache-read", "cache-write", "local-embedding"];
 
 fn replay(case: &Ir, expected: &J, id: &str, yields: u8) {
     let b = budget();
@@ -370,7 +388,7 @@ fn replay(case: &Ir, expected: &J, id: &str, yields: u8) {
         let mut stage: Box<dyn MemoryStage + '_> = if config.use_experimental_impl {
             let empty = Text::from_str("", &b).unwrap();
             let model = Text::from_str("MiniLM", &b).unwrap();
-            let target = EmbeddingTarget::capture(&model, None, &empty, &empty, &b).unwrap().for_experimental_summary();
+            let target = EmbeddingTarget::capture(&model, None, &empty, &empty, &b).unwrap().for_experimental_summary(10);
             let store = Cache { tape: tape.clone(), rows: &mut cache };
             let local = LocalEmbeddings { tape: tape.clone(), held: Yielding::new(yields, "embedding") };
             let retrieval = HypaV1Retrieval::new(target, store, local, 1024).unwrap();
@@ -391,7 +409,13 @@ fn replay(case: &Ir, expected: &J, id: &str, yields: u8) {
             Ok(output) if outcome.get("thrown").is_some() => {
                 // An error TS throws is returned with its message and no stored change.
                 assert_eq!(output.error.as_ref().map(pack_text).as_ref(), Some(&outcome["thrown"]["message"]), "{context}");
-                assert!(output.effects.is_empty(), "{context}: a thrown error publishes no stored memory");
+                // TS then stores nothing. Native keeps the summaries this run was answered with.
+                let paid = observed["events"].as_array().unwrap().iter()
+                    .filter(|event| event["kind"] == "summary" && event["reply"]["type"] == "success" || event["kind"] == "local-chat" && event["reply"].is_string()).count();
+                assert_eq!(output.effects.len(), usize::from(paid > 0), "{context}: only paid summaries are kept");
+                if let [Effect::ChatField { value, .. }] = output.effects.as_slice() {
+                    assert_eq!(field(value, "summaries", &b).unwrap().array().unwrap().len(), paid, "{context}");
+                }
             }
             Ok(output) => {
                 let returned = &outcome["returned"];

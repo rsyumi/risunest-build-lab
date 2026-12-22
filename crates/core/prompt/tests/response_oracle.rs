@@ -29,7 +29,7 @@ fn lf(bytes: &[u8]) -> Vec<u8> {
 }
 
 #[derive(Default)]
-struct Tally { compared: usize, declined: usize, failed: usize, stale: usize, excluded: Vec<String>, hooks: usize, published: usize,
+struct Tally { compared: usize, failed: usize, stale: usize, excluded: Vec<String>, hooks: usize, published: usize,
     mismatches: Vec<String> }
 
 fn tape_reply(hook: &Value, budget: &Budget) -> HostReply {
@@ -41,8 +41,7 @@ fn tape_reply(hook: &Value, budget: &Budget) -> HostReply {
     panic!("unknown hook reply")
 }
 
-fn replay(id: &str, recorded: &Value, raw_escape_input: Option<&Text>, decline: Option<&str>, pass: PassPolicy,
-    drain: bool, tally: &mut Tally) {
+fn replay(id: &str, recorded: &Value, raw_escape_input: Option<&Text>, pass: PassPolicy, drain: bool, tally: &mut Tally) {
     let budget = budget();
     let mode = if drain { "drained" } else { "undrained" };
     let mut mismatches = Vec::new();
@@ -84,7 +83,7 @@ fn replay(id: &str, recorded: &Value, raw_escape_input: Option<&Text>, decline: 
         inputs.input.reply = Reply::Streamed { cumulative: last.copy(&budget).unwrap(), previous };
     }
     let conversation = copy(&inputs.input.conversation, &budget);
-    let mut stages = stages(&mut inputs, None, &budget);
+    let mut stages = stages(&mut inputs, Some(Box::new(CardTriggers::default())), &budget);
     stages.pass = pass;
     let mut stage = ResponseStage::new(inputs.input, stages);
     let hooks = values(field(recorded, "hooks", &budget).unwrap());
@@ -94,17 +93,6 @@ fn replay(id: &str, recorded: &Value, raw_escape_input: Option<&Text>, decline: 
         (request, _) => { unexpected.push(format!("{request:?}")); HostReply::Unsupported("unexpected".into()) }
     });
     for request in unexpected { differ("request", request); }
-
-    if let Some(name) = decline {
-        tally.declined += 1;
-        let declined = matches!(&result, Err(StageError::Unsupported(declined)) if declined == name);
-        if !declined { differ("decline", format!("{name} expected, got {result:?}")); }
-        if !owner.served.is_empty() || !owner.effects.is_empty() {
-            differ("decline", format!("after {} host requests and {} effects", owner.served.len(), owner.effects.len()));
-        }
-        tally.mismatches.extend(mismatches);
-        return;
-    }
 
     tally.hooks += hooks.len();
     let tape: Vec<String> = hooks.iter().map(|hook| match field(hook, "data", &budget) { Some(Value::Text(data)) => string(data), _ => panic!("hook data") }).collect();
@@ -189,7 +177,6 @@ fn replays_the_typescript_application_oracle() {
     for (recorded, definition) in values(field(&file, "cases", &budget).unwrap()).iter().zip(definitions) {
         let id = match field(recorded, "id", &budget) { Some(Value::Text(id)) => string(id), _ => panic!("id") };
         assert_eq!(Some(id.clone()), field(definition, "id", &budget).map(|id| match id { Value::Text(id) => string(id), _ => panic!() }));
-        let decline = field(definition, "decline", &budget).map(|name| match name { Value::Text(name) => string(name), _ => panic!() });
         let result = field(recorded, "result", &budget).unwrap();
         let escape = field(definition, "character", &budget).and_then(|character| field(character, "escapeOutput", &budget))
             .is_some_and(Value::truthy);
@@ -203,14 +190,13 @@ fn replays_the_typescript_application_oracle() {
             None
         };
         for pass in [PassPolicy::Strict, PassPolicy::Defer] {
-            for drain in [false, true] { replay(&id, result, raw_escape_input, decline.as_deref(), pass, drain, &mut tally); }
+            for drain in [false, true] { replay(&id, result, raw_escape_input, pass, drain, &mut tally); }
         }
     }
-    println!("application: {} cases, {} replays compared ({} failed, {} stale, {} declined), {} hook calls, {} stream snapshots",
-        count, tally.compared, tally.failed, tally.stale, tally.declined, tally.hooks, tally.published);
+    println!("application: {} cases, {} replays compared ({} failed, {} stale), {} hook calls, {} stream snapshots",
+        count, tally.compared, tally.failed, tally.stale, tally.hooks, tally.published);
     assert!(tally.mismatches.is_empty(), "{} mismatches:\n{}", tally.mismatches.len(), tally.mismatches.join("\n"));
-    assert_eq!(tally.compared + tally.declined, 4 * count);
-    assert_eq!(tally.declined, 4 * 2);
+    assert_eq!(tally.compared, 4 * count);
     assert!(tally.failed >= 4 * 3 && tally.compared >= 4 * 41 && tally.published >= 4 * 4);
 }
 
@@ -233,7 +219,7 @@ fn replays_the_typescript_ollama_oracle() {
             continue;
         }
         for pass in [PassPolicy::Strict, PassPolicy::Defer] {
-            for drain in [false, true] { replay(&id, result, None, None, pass, drain, &mut tally); }
+            for drain in [false, true] { replay(&id, result, None, pass, drain, &mut tally); }
         }
     }
     println!("ollama: {} cases, {} replays compared, {} excluded ({})", count, tally.compared, tally.excluded.len(), tally.excluded.join(", "));
