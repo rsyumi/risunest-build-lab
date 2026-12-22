@@ -67,7 +67,7 @@ export async function bootChatInteractionApp(options: {
         characters: seededCharacters, characterOrder: seededCharacters.map(value => value.chaId), streamingDisplayOptimizationMode: 'balanced',
         ...(options.hypaV3 ? { hypaV3: true } : {}),
     } as unknown as Database)
-    await raw.replaceFromDatabase(prepared, 0)
+    await raw.replaceFromDatabase(prepared.database, 0)
     const runtime = runtimeModule.getPersistentDataRuntime()
     const local = await bootstrapPersistentDatabase({
         store: runtime.store, prepareDatabase: preparation.prepareDatabaseForBootstrap,

@@ -17,7 +17,6 @@ pub mod unit;
 pub mod order;
 pub mod payload_value;
 pub mod lww;
-pub mod value_parts;
 
 pub use changes::*;
 pub use head::*;

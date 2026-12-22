@@ -356,7 +356,7 @@ test('SDK observer accepts successful guarded responses without retry, clone, or
     assertCompleteObservation(state, runtime.manifest)
 
     runtime.context.__startupRecord = () => { throw new Error('Synthetic observer failure') }
-    assert.equal(await runtime.invoke('pds_read_root_page'), response)
+    assert.equal(await runtime.invoke('pds_read_root'), response)
     await new Promise(resolve => setImmediate(resolve))
     assert.equal(state.observerFailure, 'recording-failed')
     assert.throws(() => assertCompleteObservation(state, runtime.manifest), /observer failed/)
@@ -389,7 +389,7 @@ test('SDK observer counts one final invocation across fallback and preserves rej
     assert.equal(state.calls[1].bytes, null)
     assert.throws(() => runtime.context.__startupObserveCall('pds_commit', () => { throw failure }), error => error === failure)
     runtime.context.__startupRecord = () => { throw new Error('Synthetic observer failure') }
-    const failedObservation = runtime.invoke('pds_read_root_page')
+    const failedObservation = runtime.invoke('pds_read_root')
     replies.shift()(failure, true)
     await assert.rejects(failedObservation, error => error === failure)
     await new Promise(resolve => setImmediate(resolve))
@@ -738,7 +738,6 @@ test('every measured source boundary exists in the current checkout', async () =
     for (const file of [
         'storage/databasePreparation.ts',
         'storage/saveCoordinatorHelpers.ts',
-        'storage/entryBaselines.ts',
         'storage/saveCoordinator.ts',
         'bootstrap.ts',
         'globalApi.svelte.ts',

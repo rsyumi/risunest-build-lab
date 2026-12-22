@@ -1,4 +1,4 @@
-pub mod backup;
+mod backup;
 mod connection;
 mod lww;
 #[cfg(test)]
@@ -44,7 +44,6 @@ pub struct Store {
     root: PathBuf,
     db: Mutex<Connection>,
     read_db: Mutex<Connection>,
-    backup_fence: std::sync::atomic::AtomicBool,
     objects_gate: Mutex<()>,
     upload_job_gate: Mutex<()>,
     download_job_gate: Mutex<()>,
@@ -60,21 +59,6 @@ pub struct Store {
 }
 
 struct OwnerLock(File);
-fn lock_root(root: &Path) -> Result<OwnerLock> {
-    objects::check_path(&root.join("owner.lock"))?;
-    let owner = OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .open(root.join("owner.lock"))?;
-    owner
-        .try_lock()
-        .map_err(|_| Error::new("data-dir-busy", 409))?;
-    let owner = OwnerLock(owner);
-    backup::recover(root)?;
-    Ok(owner)
-}
 
 impl Drop for OwnerLock {
     fn drop(&mut self) {
@@ -267,7 +251,6 @@ impl Store {
         if create {
             fs::create_dir_all(root.parent().ok_or(Error::new("invalid-data-dir", 400))?)?;
         }
-        backup::discard_restore_stages(root);
         let root = crate::resolve_data_root(root)?;
         if create {
             fs::create_dir_all(&root)?;
@@ -282,7 +265,16 @@ impl Store {
         ] {
             objects::check_path(&root.join(name))?;
         }
-        let owner = lock_root(&root)?;
+        let owner = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(root.join("owner.lock"))?;
+        owner
+            .try_lock()
+            .map_err(|_| Error::new("data-dir-busy", 409))?;
+        let owner = OwnerLock(owner);
         // No publisher from this daemon exists while the owner is opening.
         for directory in [&root, &root.join("staging")] {
             let entries = match fs::read_dir(directory) {
@@ -381,13 +373,12 @@ impl Store {
             root,
             db: Mutex::new(db),
             read_db: Mutex::new(read_db),
-            backup_fence: false.into(),
             objects_gate: Mutex::new(()),
             upload_job_gate: Mutex::new(()),
             download_job_gate: Mutex::new(()),
             connection_gate: Mutex::new(()),
             trash_cursors: Mutex::new((0, 0)),
-            orphan_cursor: Mutex::new(maintenance::OrphanScan::from_random_shard()),
+            orphan_cursor: Mutex::new(maintenance::OrphanScan::default()),
             temporary_paths: Mutex::new(BTreeSet::new()),
             media_signer,
             heads: tokio::sync::watch::Sender::new(0),

@@ -6,8 +6,6 @@ import {
     type BlobMetadata,
     type BlobStore,
     type BlobWriteMetadata,
-    type DescribeSelectedAsset,
-    type SelectedAssetSource,
     type InlayEncodeOptions,
     type InlayBlobMetadata,
     type NewInlayImageInput,
@@ -237,7 +235,7 @@ function createTypedAssetRepositoryReader(
 }
 
 export interface CompleteAssetAliasStore extends AssetAliasCatalog,
-    Pick<PersistentDataStore, 'readRevision' | 'commitAssetAlias'> {
+    Pick<PersistentDataStore, 'readRoot' | 'readRevision' | 'commitAssetAlias'> {
     readAssetAliasesByKeys?: PersistentDataStore['readAssetAliasesByKeys']
     readLibraryIdentity?: PersistentDataStore['readLibraryIdentity']
 }
@@ -267,7 +265,6 @@ export type DurableAssetWriteReleaseOutcome = 'committed' | 'aborted'
 export type DurableAssetWriteObjectRole = 'direct-object' | 'owner-manifest'
 
 export interface DurableAssetWriteSession {
-    prepareSelected?(source: SelectedAssetSource): Promise<{ prepared: PreparedImmutablePayload; imageExt: string | null }>
     prepare(
         data: Uint8Array,
         role?: DurableAssetWriteObjectRole,
@@ -306,7 +303,6 @@ export interface PreparedCompleteAssetWrite {
 
 export type CompleteAssetRepositoryBlobStore = BlobStore &
     Required<Pick<BlobStore, 'putNewInlayImage'>> & {
-        prepareSelectedAsset?: CompleteTypedAssetRepository['prepareSelectedAsset']
         prepareOwnedPut(
             key: string,
             ownedData: Uint8Array,
@@ -321,7 +317,6 @@ export type CompleteAssetRepositoryBlobStore = BlobStore &
     }
 
 export interface CompleteTypedAssetRepository {
-    prepareSelectedAsset(source: SelectedAssetSource, describe: DescribeSelectedAsset): Promise<PreparedCompleteAssetWrite & { key: string }>
     resolveImageSource(identity: AssetAliasIdentity): Promise<import('./blobStore').BlobImageSource | null>
     prepareOwnedPut(
         identity: AssetAliasIdentity,
@@ -405,7 +400,9 @@ export function createCompleteTypedAssetRepository(
             size: ownedData.byteLength,
         } as AssetAlias
         validateAssetAlias(pendingAlias)
-        return prepareAlias(identity.key, verifyContent, async session => {
+        const expectedLibrary = verifyContent ? await options.store.readLibraryIdentity?.() : undefined
+        const session = await options.writeSessions?.begin()
+        try {
             const prepared = session
                 ? await session.prepare(ownedData)
                 : await options.cas.prepare(ownedData)
@@ -415,22 +412,8 @@ export function createCompleteTypedAssetRepository(
             if (verifyContent && prepared.contentHash !== await hashPayloadBytes(ownedData)) {
                 throw new Error(`Prepared payload integrity mismatch for ${identity.key}`)
             }
-            return { ...pendingAlias, objectHash: prepared.contentHash } as AssetAlias
-        }, assertCurrent)
-    }
-
-    const prepareAlias = async (
-        label: string,
-        bindLibrary: boolean,
-        prepare: (session?: DurableAssetWriteSession) => Promise<AssetAlias>,
-        assertCurrent?: () => void,
-    ): Promise<PreparedCompleteAssetWrite & { key: string }> => {
-        const expectedLibrary = bindLibrary ? await options.store.readLibraryIdentity?.() : undefined
-        const session = await options.writeSessions?.begin()
-        try {
-            const alias = await prepare(session)
+            const alias = { ...pendingAlias, objectHash: prepared.contentHash } as AssetAlias
             validateAssetAlias(alias)
-            const identity = { kind: alias.kind, key: alias.key }
             const releaseSession = async (outcome: DurableAssetWriteReleaseOutcome) => {
                 try {
                     await session?.release(outcome)
@@ -440,7 +423,6 @@ export function createCompleteTypedAssetRepository(
             }
             let state: 'prepared' | 'activating' | 'activated' | 'aborted' | 'failed' = 'prepared'
             return {
-                key: identity.key,
                 async activate(expectedAlias?: AssetAlias) {
                     if (state !== 'prepared') {
                         throw new Error(`Prepared asset write is already ${state}`)
@@ -504,7 +486,7 @@ export function createCompleteTypedAssetRepository(
                 } catch (releaseError) {
                     throw new AggregateError(
                         [error, releaseError],
-                        `Asset write and durable CAS session cleanup failed for ${label}`,
+                        `Asset write and durable CAS session cleanup failed for ${identity.key}`,
                     )
                 }
             }
@@ -555,17 +537,6 @@ export function createCompleteTypedAssetRepository(
     }
 
     return {
-        prepareSelectedAsset(source, describe) {
-            return prepareAlias(source.name, true, async session => {
-                if (!session?.prepareSelected) throw new Error('Native selected file preparation is unavailable')
-                const { prepared, imageExt } = await session.prepareSelected(source)
-                return {
-                    ...describe(prepared.contentHash, imageExt),
-                    size: prepared.byteSize,
-                    objectHash: prepared.contentHash,
-                }
-            })
-        },
         prepareOwnedPut: preparePublish,
         prepareOwnedNewInlayImage: prepareNewInlayImage,
         put: publish,
@@ -691,7 +662,6 @@ export function createCompleteAssetRepositoryBlobStore(
 ): CompleteAssetRepositoryBlobStore {
     const repository = createCompleteTypedAssetRepository(options)
     return {
-        prepareSelectedAsset: options.writeSessions ? repository.prepareSelectedAsset : undefined,
         imageGeometry: options.imageGeometry,
         resolveImageSource: (key) => repository.resolveImageSource(requireNamespacedBlobIdentity(key)),
         prepareOwnedPut(key, ownedData, metadata, verifyContent) {

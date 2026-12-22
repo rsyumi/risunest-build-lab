@@ -1,7 +1,6 @@
 import { untrack } from 'svelte'
 import type { Database, character } from './database.svelte'
 import { isWorkingSetCharacterStub } from './workingSetCatalog'
-import { subscribeVariableWrites } from './selectedConversationLifecycle'
 import { PersistentMutationFencedError } from './saveCoordinator'
 
 interface PersistentSaveObserverDependencies {
@@ -78,8 +77,7 @@ export function observePersistentSaveChanges(
                         $effect(() => {
                             const chat = chats[index]
                             for (const key of enumerableKeys(chat)) {
-                                if (key === 'message' || (key === 'scriptstate' && subscribeVariableWrites(chat[key]))) continue
-                                subscribeDeep(chat[key])
+                                if (key !== 'message') subscribeDeep(chat[key])
                             }
                             untrack(markDirty)
                         })

@@ -56,7 +56,7 @@ fn edit(store: &Rc<RefCell<PersistentStore>>, data: &str) {
     let mut store = store.borrow_mut(); let expected_revision = store.revision().unwrap();
     store.commit(&WorkingSetCommit { expected_revision, conversations: Some(vec![ConversationMutation::ReplaceRange {
         character_id: "char-b".into(), conversation_id: "conv-beta".into(), start: 0, delete_count: 1,
-        messages: vec![json!({"role":"user","data":data})], conversation: None, configured_index: None, patch: None,
+        messages: vec![json!({"role":"user","data":data})], conversation: None, configured_index: None,
     }]), ..Default::default() }).unwrap();
 }
 fn commit(access: &ScriptStoreAccess, store: &Rc<RefCell<PersistentStore>>) -> super::access::SegmentOutcome {
