@@ -1024,7 +1024,7 @@ async fn prepare_started_ollama(session: PreparingSession, host: OwnerHost, acce
     let (_, bound) = super::inputs::selected_persona(&snapshot.root, &snapshot.history.conversation);
     let embedded = bound.and_then(|persona| persona.get("embeddedModule"));
     let card = &snapshot.history.character;
-    let card_search = super::lua_admission::interactions(card, Default::default(), &[]).similarity;
+    let card_search = super::lua_admission::interactions(card, &[], &[]).similarity;
     // A module's output batch visits the card's first-effect Lua scripts too.
     let output_search = (card_search && super::lua_admission::has_output_trigger(card))
         || super::inputs::array(&snapshot.root["modules"]).iter().chain(embedded).any(|module| {

@@ -65,9 +65,6 @@ function requestModule(id: string) {
         { type: 'request', comment: '', conditions: [], effect: [
             { type: 'v2SetRequestState', index: '0', indexType: 'value', value: id, valueType: 'value', indent: 0 },
         ] },
-        { type: 'start', comment: '', conditions: [], effect: [
-            { type: 'v2SystemPrompt', location: 'promptend', value: 'Start of ' + id, valueType: 'value', indent: 0 },
-        ] },
     ] }
 }
 
@@ -202,9 +199,7 @@ end)`),
 ]
 const outputModule = {
     id: 'continue-output', name: 'Continue', description: '', lorebook: [], trigger: [
-        listener(`listenEdit("editOutput", function(id, value) return value .. " M" end)
-listenEdit("editInput", function(id, value) setChatVar(id, "order", "edited input") return value end)
-function onInput(id) setChatVar(id, "order", "input") end`),
+        listener('listenEdit("editOutput", function(id, value) return value .. " M" end)'),
         { type: 'output', comment: '', conditions: [], effect: [
             mark('M'),
             { type: 'v2GetLastMessage', outputVar: 'shown', indent: 0 },
