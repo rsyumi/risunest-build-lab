@@ -19,7 +19,7 @@ import { tick } from 'svelte'
 import { language } from 'src/lang'
 import { LLMFormat, LLMTokenizer } from '../../model/types'
 import { getCurrentCharacter, getDatabase, setDatabaseLite, type Database } from '../../storage/database.svelte'
-import { loadDeviceSettings } from '../../storage/deviceSettings'
+import { loadDeviceSettings, updateNativeOllamaGeneration } from '../../storage/deviceSettings'
 import { pluginV2 } from '../../plugins/plugins.svelte'
 import type { NativeHostAnswerPart, NativeHostExchange } from '../../storage/nativeGeneration'
 import { deferred } from '../../storage/saveCoordinator.testSupport'
@@ -76,6 +76,7 @@ beforeEach(() => {
         getItem: key => markers.get(key) ?? null, setItem: (key, value) => { markers.set(key, value) },
         removeItem: key => { markers.delete(key) }, flush: async () => {},
     })
+    updateNativeOllamaGeneration(true)
     setDatabaseLite({
         aiModel: 'echo_model', subModel: 'echo_model', echoMessage: 'local reply', requestRetrys: 0,
         botPresets: [{ id: 'preset' }], botPresetsId: 0, sdProvider: 'stability', stabilityKey: 'secret',
@@ -94,7 +95,7 @@ afterEach(async () => {
 })
 
 it('fails what the native engine does not answer where the app has no other engine', async () => {
-    const refused = { type: 'fail', result: language.risuNest.nativeGeneration.unsupported.replace('{0}', language.risuNest.nativeGeneration.anyPart) }
+    const refused = { type: 'fail', result: language.risuNest.nativeGeneration.unsupported }
     const asked = () => vi.mocked(invoke).mock.calls.filter(([command]) => command === 'native_generation_aux_request').length
     await expect(requestWithoutEngine(input(), 'submodel')).resolves.toEqual(success)
     bridge(() => ({ unsupported: 'synthetic' }))
@@ -321,10 +322,11 @@ it('lets a plugin model stream to runLLMModel through the native request', async
     }
 })
 
-it.each(['default', 'web', 'isolated surrogate'])('keeps %s requests on the TypeScript loop', async route => {
+it.each(['default', 'web', 'disabled', 'isolated surrogate'])('keeps %s requests on the TypeScript loop', async route => {
     const arg = input()
     if (route === 'default') delete arg.nativeAux
     if (route === 'web') runtime.tauri = false
+    if (route === 'disabled') updateNativeOllamaGeneration(false)
     if (route === 'isolated surrogate') arg.formated[0].content = '\uD800'
     await expect(requestChatData(arg, 'submodel')).resolves.toMatchObject({ type: 'success', result: 'local reply' })
     expect(vi.mocked(invoke).mock.calls.map(([command]) => command)).not.toContain('native_generation_aux_request')

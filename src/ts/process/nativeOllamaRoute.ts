@@ -20,12 +20,11 @@ import {
     type NativeGenerationPreview, type NativeGenerationProof, type NativeStreamEmotions, type NativeHypaProgress,
 } from '../storage/nativeGeneration'
 import { releaseUnselectedFileMCP } from './mcp/mcp'
-import { serveNativeMcpPage } from './mcp/nativeMcp'
+import { pageStdio, releasePageStdio, serveNativeMcpPage } from './mcp/nativeMcp'
 import { captureNativeHost, capturePreparingProviders, pinNativeProviders, templateMonthNames } from './nativeHostCapture'
 import type { startNativeInferenceHost, startNativePluginHost } from './nativePluginHost'
 import { noticeRegexTimeout, noticeScriptTimeout } from './scriptTimeoutNotice'
 import { noteNativeSend } from './generationState'
-import { unsupportedReplyMessage } from './nativeRefusalMessage'
 
 let hostInitialization: Promise<void> | undefined
 function initializeHost(): Promise<void> {
@@ -51,7 +50,7 @@ function unsupportedMessage(category: string, field: string | null, stage: strin
         return language.risuNest.nativeGeneration.requestHeader
     }
     if (['unsupported', 'unsupported-output', 'invalid', 'tokenizer', 'limit'].includes(category)) {
-        return unsupportedReplyMessage(field)
+        return language.risuNest.nativeGeneration.unsupported
     }
     return null
 }
@@ -651,6 +650,11 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
             ticket = reservation.ticket
             options.onRerollOwner?.(undefined)
             servePageCalls = reservation.pageCalls === true
+            // Even a Send with no tools replaces the previous page selection.
+            if (pageStdio.size && !signal?.aborted) {
+                const stops = await Promise.allSettled(Array.from(pageStdio.keys(), releasePageStdio))
+                if (stops.some(stop => stop.status === 'rejected')) throw new Error('Failed to stop stdio MCP')
+            }
             runtime.assertNativeGenerationPreparationCurrent(token)
             if (!options.isPreparationTargetCurrent()) throw new PersistentMutationFencedError()
             runtime.installNativeGenerationGuard(ticket, target, nativeGenerationPreparationGuardKeys(target, reservation.recordKeys))

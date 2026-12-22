@@ -342,6 +342,21 @@ fn sources_fit<'a>(sources: impl Iterator<Item = Cow<'a, str>>, history: &Stored
     if fits { Ok(()) } else { Err(lua_host("history-limit")) }
 }
 
+/// The Lua of the selected modules, each with its module's low-level access.
+#[derive(Clone, Copy, Default)]
+pub(super) struct ModuleLua<'a> {
+    /// The scripts that lead a trigger, which the edit batches run too.
+    pub listeners: &'a [(Text, bool)],
+    /// The scripts beside other effects, which only their own trigger runs.
+    pub embedded: &'a [(Text, bool)],
+}
+
+impl<'a> ModuleLua<'a> {
+    pub(super) fn is_empty(self) -> bool { self.listeners.is_empty() && self.embedded.is_empty() }
+
+    fn iter(self) -> impl Iterator<Item = &'a (Text, bool)> { self.listeners.iter().chain(self.embedded) }
+}
+
 /// A manual entry can invoke a host global in any selected script. Only triggers with the low-level
 /// key can load active lore, generate an image, request a URL or search. Edit listeners can open dialogs and fetch avatar images.
 #[derive(Default)]
@@ -384,13 +399,13 @@ impl Interactions {
     }
 }
 
-pub(super) fn interactions(character: &Value, modules: &[(Text, bool)], targets: &[Text]) -> Interactions {
+pub(super) fn interactions(character: &Value, modules: ModuleLua<'_>, targets: &[Text]) -> Interactions {
     let mut needs = Interactions::default();
     let card = has_lua(character);
     if !card && modules.is_empty() { return needs; }
     let low_level = card && truth(&character["lowLevelAccess"]);
     for code in lua_sources(character) { needs.scan(&code, low_level, TokenScope::All); }
-    for (code, low) in modules { needs.scan(&source_text(code), *low, TokenScope::All); }
+    for (code, low) in modules.iter() { needs.scan(&source_text(code), *low, TokenScope::All); }
     let manual_low = low_level || modules.iter().any(|(_, low)| *low);
     for name in targets { needs.scan(&source_text(name), manual_low, TokenScope::All); }
     for effect in array(&character["triggerscript"]).iter().flat_map(|trigger| array(&trigger["effect"])) {
@@ -413,14 +428,14 @@ pub(super) fn edit_interactions(character: &Value, modules: &[(Text, bool)]) -> 
 }
 
 /// Recheck only the batches that run after a reply.
-pub(super) fn output_interactions(character: &Value, modules: &[(Text, bool)]) -> Interactions {
+pub(super) fn output_interactions(character: &Value, modules: ModuleLua<'_>) -> Interactions {
     let mut needs = Interactions::default();
     if !modules.is_empty() || has_output_trigger(character) {
         let low_level = truth(&character["lowLevelAccess"]);
         for code in output_effects(character).map(code_text) { needs.scan(&code, low_level, TokenScope::Response); }
-        for (code, low) in modules { needs.scan(&source_text(code), *low, TokenScope::Response); }
+        for (code, low) in modules.iter() { needs.scan(&source_text(code), *low, TokenScope::Response); }
     } else if has_output_listener(character) {
-        return edit_interactions(character, modules);
+        return edit_interactions(character, &[]);
     }
     needs
 }
@@ -494,6 +509,21 @@ pub(super) fn has_output_trigger(character: &Value) -> bool {
     output_effects(character).map(code_text).any(|code| identifiers(&code).any(|(_, word)| word == "onOutput"))
 }
 
+/// Whether an output run executes a script: a handler, or one beside other effects the run executes.
+pub(super) fn output_runs_lua(character: &Value) -> bool {
+    has_output_trigger(character) || output_triggers(character).any(|effects| effects.iter().any(|effect| effect["type"] == "triggerlua")
+        && !effects.iter().all(super::triggers::is_script))
+}
+
+/// The scripts of a card whose triggers the reply can call by name. Any of them may have changed since the reservation.
+pub(super) fn screen_called(history: &StoredHistory) -> Result<(), PreparationError> {
+    let character = &history.character;
+    if lua_sources(character).any(|code| structural(&code)) { return Err(unsupported("lua-output")); }
+    screen(character)?;
+    screen_history(history)?;
+    require_thread(character, false)
+}
+
 fn structural(code: &str) -> bool {
     static NAMES: OnceLock<Vec<&'static str>> = OnceLock::new();
     let names = NAMES.get_or_init(|| reaching(&["setChatRole", "cutChat", "addChat", "removeChat", "insertChat", "setFullChatMain"]));
@@ -550,43 +580,35 @@ pub(super) fn screen_press(snapshot: &PreparationSnapshot, sources: &[LuaSource]
     Ok(needs)
 }
 
-pub(super) fn screen_selected_modules(history: &StoredHistory, modules: &[(Text, bool)], ordinary: bool)
+/// A send never runs the input callbacks these may hold: a new message comes with its input already processed, and a
+/// Continue has none.
+pub(super) fn screen_selected_modules(history: &StoredHistory, modules: ModuleLua<'_>)
     -> Result<(), PreparationError> {
     if modules.is_empty() { return Ok(()); }
-    let mut codes = Vec::with_capacity(modules.len());
-    for (code, low_level) in modules {
+    let mut codes = Vec::with_capacity(modules.listeners.len() + modules.embedded.len());
+    for (code, low_level) in modules.iter() {
         let code = source_text(code);
         // The terminal runner can call onOutput with the module's permission. Edit batches still use the restricted key.
         screen_code(&code, *low_level, true, true)?;
-        for (at, name) in identifiers(&code) {
-            match name {
-                // Ordinary Send receives the already processed input. Only the input stage runs these callbacks.
-                "listenEdit" => match listener(&code[at + name.len()..]) {
-                    Some(("editInput", _)) if !ordinary => return Err(unsupported("modules")),
-                    _ => {}
-                },
-                "onInput" if !ordinary => return Err(unsupported("modules")),
-                "editDisplayFuncs" | "editInputFuncs" => return Err(unsupported("modules")),
-                _ => {}
-            }
-        }
         // Response Lua cannot change the structure of the history.
         if structural(&code) { return Err(unsupported("lua-output")); }
         codes.push(code);
     }
-    // With any Lua module, both edit batches visit the card's first-effect scripts too.
     let character = &history.character;
-    let output_trigger = has_output_trigger(character);
-    for code in edit_effects(character).map(code_text) {
-        if structural(&code) { return Err(unsupported("lua-output")); }
-        screen_code(&code, false, output_trigger, false)?;
+    // A leading script starts both edit batches, which visit the card's first-effect scripts too.
+    if !modules.listeners.is_empty() {
+        let output_trigger = has_output_trigger(character);
+        for code in edit_effects(character).map(code_text) {
+            if structural(&code) { return Err(unsupported("lua-output")); }
+            screen_code(&code, false, output_trigger, false)?;
+        }
     }
     screen_manual_targets(character, modules.iter().any(|(_, low_level)| *low_level))?;
     let codes: Vec<&str> = codes.iter().map(|code| code.as_ref()).collect();
     history_fits(character, &codes, history, Limits::default())
 }
 
-pub(super) fn screen_module_manual_targets(history: &StoredHistory, modules: &[(Text, bool)], targets: &[Text])
+pub(super) fn screen_module_manual_targets(history: &StoredHistory, modules: ModuleLua<'_>, targets: &[Text])
     -> Result<(), PreparationError> {
     if targets.is_empty() { return Ok(()); }
     let character = &history.character;
@@ -649,12 +671,13 @@ fn lua_sources(character: &Value) -> impl Iterator<Item = Cow<'_, str>> {
         .filter(|effect| effect["type"] == "triggerlua").map(code_text)
 }
 
+fn output_triggers(character: &Value) -> impl Iterator<Item = &[Value]> {
+    array(&character["triggerscript"]).iter().filter(|trigger| super::triggers::runs_in(trigger, "output"))
+        .map(|trigger| array(&trigger["effect"]))
+}
+
 fn output_effects(character: &Value) -> impl Iterator<Item = &Value> {
-    array(&character["triggerscript"]).iter().filter_map(|trigger| {
-        let effects = array(&trigger["effect"]);
-        (trigger["type"] == "output" || effects.first().is_some_and(|effect| effect["type"] == "triggerlua"))
-            .then_some(effects)
-    }).flatten().filter(|effect| effect["type"] == "triggerlua")
+    output_triggers(character).flatten().filter(|effect| effect["type"] == "triggerlua")
 }
 
 /// A `triggerlua` code as the route runs it, by the rule for a malformed stored value: a primitive in its string form,
@@ -1000,10 +1023,11 @@ pub(crate) fn answer_input(request: HostRequest, snapshot: &PreparationSnapshot,
     answer_on(registry(), request, snapshot, records, listeners, budget, Some(notice), false, &mut serve_timers).map(|(reply, _)| reply)
 }
 
-/// The call of a trigger, button or form the user started, whose timeout `notice` reports.
-pub(super) fn answer_press<'a>(request: HostRequest, snapshot: &PreparationSnapshot, records: &mut LuaRecords, budget: &Budget,
-    notice: RequestListenerNoticeSink, serve: &mut dyn FnMut(HostCall) -> Served<'a>) -> Result<HostReply, StageError> {
-    answer_on(registry(), request, snapshot, records, &[], budget, Some(notice), true, serve).map(|(reply, _)| reply)
+/// The call of a trigger, button or form the user started, or of the input `listeners` of a composer send. `notice`
+/// reports its timeout.
+pub(super) fn answer_press<'a>(request: HostRequest, snapshot: &PreparationSnapshot, records: &mut LuaRecords, listeners: &[(Text, bool)],
+    budget: &Budget, notice: RequestListenerNoticeSink, serve: &mut dyn FnMut(HostCall) -> Served<'a>) -> Result<HostReply, StageError> {
+    answer_on(registry(), request, snapshot, records, listeners, budget, Some(notice), true, serve).map(|(reply, _)| reply)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1035,7 +1059,12 @@ fn answer_on<'a>(thread: &Mutex<Option<LuaThread>>, request: HostRequest, snapsh
         Some(processor)
     } else { None };
     let listener_waits = records.record_writes && matches!(&request, HostRequest::Lua { mode: LuaMode::Script(ScriptMode::EditOutput), .. });
-    let output_waits = listener_waits || records.press || matches!(&request, HostRequest::Lua { mode: LuaMode::Trigger(TriggerMode::Output), .. });
+    let output_waits = listener_waits || records.press || match &request {
+        HostRequest::Lua { mode: LuaMode::Trigger(TriggerMode::Output), .. } => true,
+        // Called by an output trigger.
+        HostRequest::Lua { mode: LuaMode::Trigger(TriggerMode::Manual), .. } => records.failed_records.is_some(),
+        _ => false,
+    };
     let job = LuaJob { request, owner, triggers, snapshot: conversation, processor, budget: budget.clone(), request_listener_notice, output_waits,
         record_writes: records.record_writes, interactions, calls: Some(calls) };
     let submitted = thread.lock().unwrap_or_else(PoisonError::into_inner).as_ref().map(|thread| thread.submit(job));
@@ -1382,7 +1411,7 @@ mod tests {
         let budget = Budget::new(super::super::prepare::PREPARATION_LIMITS, Arc::new(AtomicBool::new(false))).unwrap();
         let module = Text::from_str("function onOutput(id) setDescription(id, 'd') end", &budget).unwrap();
         let history = StoredHistory { revision: 0, character: mixed, conversation: json!({}), messages: vec![], window: None };
-        assert_eq!(screen_selected_modules(&history, &[(module, false)], true), declined("lua-host:setDescription"));
+        assert_eq!(screen_selected_modules(&history, ModuleLua { listeners: &[(module, false)], embedded: &[] }), declined("lua-host:setDescription"));
         // A `runtrigger` name calls a Lua global only beside a Lua source.
         assert_eq!(record_writes(&card(json!([{"type": "runtrigger", "value": "setDescription"}]))), Vec::<&str>::new());
     }
@@ -1516,27 +1545,28 @@ mod tests {
     }
 
     #[test]
-    fn selected_module_input_callbacks_are_admitted_only_for_ordinary_send() {
+    fn selected_module_callbacks_of_other_stages_do_not_hold_back_a_send() {
         let budget = Budget::new(super::super::prepare::PREPARATION_LIMITS, Arc::new(AtomicBool::new(false))).unwrap();
         let history = StoredHistory { revision: 0, character: json!({}), conversation: json!({}), messages: vec![], window: None };
-        let check = |code: &str, ordinary| {
-            let modules = [(Text::from_str(code, &budget).unwrap(), false)];
-            screen_selected_modules(&history, &modules, ordinary)
+        let check = |code: &str, leads: bool| {
+            let module = [(Text::from_str(code, &budget).unwrap(), false)];
+            let (listeners, embedded): (&[_], &[_]) = if leads { (&module, &[]) } else { (&[], &module) };
+            screen_selected_modules(&history, ModuleLua { listeners, embedded })
         };
         for code in [
             "function onInput(id) setChatVar(id, 'input', 'seen') end function onOutput(id) end",
             "listenEdit('editInput', function(id, s) return s .. '!' end) listenEdit('editRequest', function(id, r) return r end)",
+            "editInputFuncs[1] = function(id, s) return s end",
+            "editDisplayFuncs[1] = function(id, s) return s end",
+            "listenEdit('editDisplay', function(id, s) return s end)",
         ] {
-            assert_eq!(check(code, true), Ok(()), "{code}");
-            assert_eq!(check(code, false), declined("modules"), "{code}");
+            for leads in [true, false] { assert_eq!(check(code, leads), Ok(()), "{code}"); }
         }
         for (code, refusal) in [
-            ("editDisplayFuncs[1] = function(id, s) return s end", "modules"),
-            ("editInputFuncs[1] = function(id, s) return s end", "modules"),
             ("listenEdit('edit' .. 'Input', function(id, s) return s end)", "lua-edit-request"),
             ("function onInput(id) removeChat(id, 0) end", "lua-output"),
         ] {
-            assert_eq!(check(code, true), declined(refusal), "{code}");
+            for leads in [true, false] { assert_eq!(check(code, leads), declined(refusal), "{code}"); }
         }
     }
 
