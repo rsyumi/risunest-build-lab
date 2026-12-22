@@ -436,17 +436,18 @@ async fn a_reply_outlives_a_process_that_ends_before_the_edits_after_it() {
 }
 
 #[tokio::test]
-async fn the_edits_of_an_output_trigger_follow_a_change_before_them() {
+async fn a_change_before_the_edits_of_an_output_trigger_never_moves_them() {
     let sent = Moved::new("append-then-cut");
     let (_, edits) = sent.writes().await;
+    let edited = |mut rows: Value| { rows[0]["data"] = json!("Edited in the race."); rows };
     for race in [true, false] {
         let (harness, ticket, execution) = sent.run(|harness, _| {
             let mut other = harness.store.open_native_job_store().unwrap();
             at(edits, vec![Some(if race { Fault::Race(Box::new(move || edit_first_message(&mut other, "Edited in the race."))) }
                 else { Fault::Before(Box::new(|store| edit_first_message(store, "Edited in the race."))) })])
         }).await;
-        // The trigger cuts the message that changed.
-        assert_eq!((phase(&execution), sent.rows(&harness)), (Phase::Completed, sent.moved.clone()), "{:?}", execution.diagnostic);
+        assert_eq!(phase(&execution), Phase::Stale, "{:?}", execution.diagnostic);
+        assert_eq!(sent.rows(&harness), edited(sent.replied.clone()));
         assert!(matches!(harness.evidence(&ticket).output, OutputState::Committed(_)));
     }
     // A write outside the conversation leaves the positions valid.

@@ -31,7 +31,7 @@ fn messages_after(rows: &[Value], plan: &crate::native_generation::preparation_e
     let mut rows = rows.to_vec();
     if let Some(edits) = &plan.messages {
         assert_eq!(edits.base_count, rows.len());
-        rows.splice(edits.start..edits.start + edits.base.len(), edits.rows.iter().cloned());
+        rows.splice(edits.start..edits.start + edits.delete_count, edits.rows.iter().cloned());
     }
     rows
 }
@@ -277,9 +277,10 @@ fn special_tokens_text_limits_and_insufficient_context_are_observable_errors() {
     for (data, expected) in [
         ("<|endoftext|>".to_owned(), tokenizer("disallowed_special_token")),
         (format!("<|endoftext|>{}x", " ".repeat(900_001)), tokenizer("disallowed_special_token")),
-        // Text of any length is counted, also a whitespace run its encoder takes only in pieces.
+        // Text of any length is counted, up to the longest whitespace run its encoder takes.
         ("x".repeat(1_048_577), PreparationError::ContextLimit),
-        (format!("a{}x", " ".repeat(900_001)), PreparationError::ContextLimit),
+        (format!("a{}x", " ".repeat(900_000)), PreparationError::ContextLimit),
+        (format!("a{}x", " ".repeat(900_001)), tokenizer("tokenizer_regex_limit")),
     ] {
         let case = json!({"messages":[{"role":"user","data":data,"chatId":"bounded"}]});
         let (_directory, mut store, intent) = stored(&database(&case));

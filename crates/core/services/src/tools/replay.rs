@@ -344,7 +344,7 @@ const GRAPH: (&[u8], &[u8]) = (
     include_bytes!("../../../../../tests/fixtures/rust-core/services/tools/graphmem.expected.json"),
 );
 
-const GRAPH_CASES: usize = 91;
+const GRAPH_CASES: usize = 94;
 
 /// A text TypeScript embedded, which `converts` marks as possibly another value. The run searches with its text, the way
 /// a stored value reads (empty for null, an array or an object).

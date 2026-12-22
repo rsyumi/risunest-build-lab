@@ -8,7 +8,7 @@ struct Segment {
     digest: String,
 }
 
-pub(super) fn output_position(db: &Connection, target: &Target, id: &str) -> StoreResult<Option<i64>> {
+fn output_position(db: &Connection, target: &Target, id: &str) -> StoreResult<Option<i64>> {
     let (first, last): (Option<i64>, Option<i64>) = db.query_row(
         "SELECT MIN(message_index), MAX(message_index) FROM messages
          WHERE generation=?1 AND character_id=?2 AND conversation_id=?3 AND message_id=?4",
@@ -23,15 +23,6 @@ fn reroll_anchor(db: &Connection, target: &Target, recovery: &Value) -> StoreRes
     let (Some(id), Some(offset)) = (first["id"].as_str(), first["offset"].as_i64()) else { return Ok(None) };
     if id.is_empty() || offset < 0 { return Ok(None); }
     Ok(output_position(db, target, id)?.map(|position| (position, position - offset)))
-}
-
-/// Where the attempt replaces from now, for the first reply at `index`. A recorded index can be older than the messages.
-pub(super) fn reroll_start(db: &Connection, record: &Record, recovery: &Value, index: i64) -> StoreResult<Option<i64>> {
-    if let Some(id) = recovery["anchorId"].as_str().filter(|id| !id.is_empty()) {
-        if let Some(anchor) = output_position(db, &record.target, id)? { return Ok(Some((anchor + 1).min(index))); }
-    }
-    // Without rows of its own before the reply, the attempt starts at the reply.
-    Ok(record.preparation.as_ref().is_some_and(|value| value.edited_count.is_none()).then_some(index))
 }
 
 // A plugin can move the entire range and edit the independent following rows.
@@ -67,8 +58,7 @@ impl PersistentStore {
     }
 
     fn reroll_segment(&self, target: &Target, lease: &str, revision: i64, recovery: &Value, end: i64) -> StoreResult<Segment> {
-        let db = self.read_view(Some(lease))?.0;
-        let start = reroll_anchor(db, target, recovery)?.map(|(_, start)| start).or_else(|| recovery["startIndex"].as_i64()).unwrap_or(end).clamp(0, end.max(0));
+        let start = recovery["startIndex"].as_i64().unwrap_or(end).min(end);
         let count = usize::try_from(end - start + 1).map_err(|_| invalid("reroll-anchor"))?;
         let index = usize::try_from(start).map_err(|_| invalid("reroll-anchor"))?;
         let lease = GenerationLease { token: lease.to_owned(), revision };
@@ -120,7 +110,7 @@ impl PersistentStore {
             let fence = capture_fence(db, target, metadata.value.total_messages)?;
             let anchor = reroll_anchor(db, target, &recovery)?;
             let range = match anchor {
-                Some((first, start)) if start >= 0
+                Some((first, start)) if recovery["startIndex"].as_i64() == Some(start)
                     && recovery["firstOutput"]["id"].as_str().is_some_and(|id| recovery["outputs"].get(id).is_some())
                     && fence.character == record.fence.character && fence.conversation == record.fence.conversation =>
                     store.reroll_range(record, claim, lease, metadata.revision, &recovery, first)?,
