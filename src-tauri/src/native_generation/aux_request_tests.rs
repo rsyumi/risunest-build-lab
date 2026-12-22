@@ -160,7 +160,10 @@ pub(crate) async fn replay_plugins(port: &HostPort, case: &Json, mode: &str) {
             }
             kind => panic!("unexpected event {kind}"),
         };
-        if mode == "memory" && event["mode"] != "model" { expected["preparing"] = json!(true); }
+        if mode == "memory" {
+            if event["mode"] != "model" { expected["preparing"] = json!(true); }
+            else if matches!(event["kind"].as_str(), Some("before" | "after")) { expected["mainRequest"] = json!(true); }
+        }
         assert_eq!(numbers_as_f64(call), numbers_as_f64(&expected), "{mode}: {event}");
         let reply = match event.get("error") {
             Some(error) => json!({"ok":false,"message":error}),
