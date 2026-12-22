@@ -357,6 +357,7 @@ function residentRowParserResolver(
         runtime: {
             store: { readConversationWindow: async () => { throw new Error('All test rows are resident') } } as any,
             captureSelectedConversationTarget: () => ({ ...selection, storeRevision: source.snapshot().storeRevision }) as any,
+            getActiveConversationSession: () => null, peekDisplayRecordRevision: () => null, flushPendingDataLocally: async () => {},
             captureSelectedConversationAuthority: () => ({ ...selection, storeRevision: source.snapshot().storeRevision, totalMessages: messages.length,
                 sessionToken: 'session', sessionVersion: 0, persistedSessionVersion: 0 }) as any,
             getActiveConversationViewportSource: () => source,
@@ -2350,30 +2351,6 @@ describe('Chats imperative mount lifecycle', () => {
         expect(target.querySelector('[data-chat-initial-loading]')).toBeNull()
         expect(chatMountProbe.mounts.filter((entry) => entry.index === 0)).toHaveLength(1)
         expect(chatMountProbe.unmounts).toEqual([])
-    })
-
-    test('prepares a row again when it turns out to have read a row edited meanwhile', async () => {
-        const messages = [makeMessage(0), makeMessage(1)]
-        const source = makePersistentViewportSource(messages)
-        const currentCharacter = makeMetadataOnlyCharacter()
-        const { resolve: prepare } = residentRowParserResolver(messages, source, currentCharacter)
-        let overtaken = false
-        const resolve = vi.fn(async (input: Parameters<LiveChatParserProjectionResolver['resolve']>[0]) => {
-            const projection = await prepare(input)
-            if (overtaken || input.row.absoluteIndex !== 1) return projection
-            overtaken = true
-            source.applyOptimisticRange(0, 1, [{ ...messages[0], data: 'edited row' }])
-            await vi.waitFor(() => expect(probeElements(target).map((row) => row.dataset.message)).toEqual(['edited row']))
-            await domSettled()
-            input.dependencies!.all = true
-            return projection
-        })
-        mounted = mount(ChatsHarness, { target, props: { initialCharacter: currentCharacter,
-            initialViewportSource: source, parserProjectionResolver: { resolve } } })
-        await vi.waitFor(() => expect(probeElements(target).map((row) => row.dataset.message).sort())
-            .toEqual(['edited row', 'message-1']))
-        expect(target.querySelector('[data-chat-load-error]')).toBeNull()
-        expect(resolve.mock.calls.filter(([input]) => input.row.absoluteIndex === 1)).toHaveLength(2)
     })
 
     test.each(['history edit', 'revision advance'])('prepares a row again when a later pass follows a %s after its projection', async (change) => {

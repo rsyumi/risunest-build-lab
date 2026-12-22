@@ -2730,8 +2730,6 @@
             if (projection.kind === 'complete') state.dependencies.all = true
             if (!isRowParserProjectionCurrent(key, state)) {
                 if (projection.kind === 'complete') projection.release()
-                finishRowPreparation(key, state)
-                queueReplacedRowParserProjection(key, state)
                 return
             }
             state.projection = projection
@@ -2756,11 +2754,6 @@
         })
     }
 
-    // The row changed under a preparation that the last reconcile still took for current.
-    function queueReplacedRowParserProjection(key: string, state: RowParserProjectionState): void {
-        if (rowParserProjections.get(key) === state && !state.controller.signal.aborted) queueProjectionReconcile()
-    }
-
     function handleRowParserProjectionFailure(
         key: string,
         state: RowParserProjectionState,
@@ -2768,7 +2761,7 @@
         finishRowPreparation(key, state)
         releaseResolvedRowParserProjection(state)
         if (!isRowParserProjectionCurrent(key, state)) {
-            queueReplacedRowParserProjection(key, state)
+            if (rowParserProjections.get(key) === state && !state.controller.signal.aborted) queueProjectionReconcile()
             return
         }
         if (
