@@ -66,9 +66,11 @@ test('a sibling cannot run the module it replaces, or outlive it', async () => {
   await assert.rejects(withModules({ 'main.ts': '', 'moved.native.ts': 'export {}\n' }, () => {}), /has no module to replace/)
 })
 
-test('the variable alone decides, and the web build and an unset variable stay without siblings', () => {
+test('the app build uses the siblings, the web build never does, and the variable decides over both', () => {
   const name = 'RISUNEST_NATIVE_SIBLINGS'
   assert.equal(usesNativeSiblings({}), false)
+  assert.equal(usesNativeSiblings({ TAURI_ENV_PLATFORM: 'windows' }), true)
+  assert.equal(usesNativeSiblings(appFrontendEnv({})), true)
   assert.equal(usesNativeSiblings({ [name]: '1' }), true)
   assert.equal(usesNativeSiblings({ [name]: '0', TAURI_ENV_PLATFORM: 'windows' }), false)
   assert.equal(usesNativeSiblings(appFrontendEnv({ [name]: '1' })), true)

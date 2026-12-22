@@ -726,6 +726,25 @@ async fn v3_base_image_reaches_the_overridden_openai_request() {
 }
 
 #[tokio::test]
+async fn a_send_holds_as_many_files_as_the_user_is_told() {
+    use super::{aux_request::tests::{parted_limits, PROMISED_FILES}, openai_transport::tests::completion};
+    let server = serve(vec![Reply::Respond { status: "200 OK", body: completion() }]).await;
+    let mut harness = output_harness(&server.origin, &json!({
+        "preset":{"aiModel":"reverse_proxy","customAPIFormat":0,"customProxyRequestModel":"synthetic-target","enableCustomFlags":true,
+            "customFlags":[0,6],"forceReplaceUrl":format!("{}/v1/chat/completions",server.origin)},
+        "messages":[{"role":"user","chatId":"ask","data":"Look {{inlay::photo}} {{inlay::photo}}"}]
+    }));
+    harness.host.inlays = Some(Arc::new(|_, _, _, _, _| Ok(crate::native_media::SendMedia::Stored { kind: "image".into(),
+        mime: "image/png".into(), bytes: vec![0; PROMISED_FILES / 2 / 3 * 3], width: Some(1), height: Some(1) })));
+    let ready = harness.ready().await;
+    let execution = finish(harness.execute_with(ready, parted_limits())).await;
+    let requests = server.requests();
+    assert_eq!(requests.len(), 1, "{execution:?}");
+    let files = requests[0].body.split(|byte| *byte != b'A').filter(|run| run.len() == PROMISED_FILES / 2 / 3 * 4).count();
+    assert_eq!(files, 2, "{} bytes", requests[0].body.len());
+}
+
+#[tokio::test]
 #[ignore = "requires the fresh model settings TypeScript Send capture"]
 async fn live_model_settings_send_matches_fresh_typescript_oracle() {
     use openai_send_oracle_support::{assert_reopened_send, assert_request, replay_reply};

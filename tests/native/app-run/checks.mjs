@@ -510,9 +510,6 @@ const display = [
         await until(async () => (await s.rows()).find(({ index }) => index === 1999)?.text.includes('aside') === false, 'the message without the hidden text')
         const stored = await s.stored('injecting', 'injecting-long', value => last(value).data.endsWith('[[aside:Injecting]]'), 'the injected text')
         assert.equal(stored.message.length, 2000)
-        // The text can be stored while the other rows still load. A page that writes again and again never rests.
-        const working = ({ command }) => command === 'render_display_start' || command === 'pds_commit'
-        await until(() => Date.now() - s.app.ipc.findLast(working).at > 1_000, 'the page at rest')
         const mark = s.mark()
         await delay(3_000)
         const idle = await s.evidence(mark)

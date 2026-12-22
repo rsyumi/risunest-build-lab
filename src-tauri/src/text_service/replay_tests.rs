@@ -4,8 +4,7 @@ use super::markdown::TextMarkdownRequest;
 use super::scripts::{TextScriptsReply, TextScriptsRequest};
 use super::tests::on_stack;
 use super::*;
-use crate::persistent_store::generation::preparation_tests::stored;
-use crate::render_display_cbs::history::{shared, StoreAccess};
+use crate::persistent_store::{generation::preparation_tests::stored, PersistentStore};
 use risunest_ir::rng::{Rng, Tape};
 use serde::de::DeserializeOwned;
 use serde_json::{json, Map, Value as Json};
@@ -58,20 +57,20 @@ fn same(a: &Json, b: &Json) -> bool {
     }
 }
 
-struct Replay<'a> { store: StoreAccess, case: &'a Json, expected: &'a Json, request: Json, draws: Arc<AtomicU64> }
+struct Replay<'a> { store: PersistentStore, case: &'a Json, expected: &'a Json, request: Json, draws: Arc<AtomicU64> }
 
 impl Replay<'_> {
-    fn call<Q: DeserializeOwned, T>(&mut self, run: impl Fn(&StoreAccess, &Q, Draw, &Budget) -> Result<T, DisplayReadError>)
+    fn call<Q: DeserializeOwned, T>(&mut self, run: impl Fn(&mut PersistentStore, &Q, Draw, &Budget) -> Result<T, DisplayReadError>)
         -> Result<T, String> {
         let request: Q = serde_json::from_value(self.request.clone()).map_err(|error| error.to_string())?;
         let values: Vec<f64> = self.case.get("random").and_then(Json::as_array).into_iter().flatten().filter_map(Json::as_f64).collect();
-        let (store, count) = (&self.store, &self.draws);
+        let (store, count) = (&mut self.store, &self.draws);
         attempt(true, |budget| run(store, &request, Draw { tape: Tape::new(values.clone()), count: count.clone() }, budget))
             .map_err(|error| format!("{error:?}"))
     }
 
     fn cbs(&mut self) -> Result<Json, String> {
-        let evaluate = |store: &StoreAccess, request: &TextCbsRequest, rng, budget: &Budget| cbs::evaluate(store, request, rng, budget);
+        let evaluate = |store: &mut PersistentStore, request: &TextCbsRequest, rng, budget: &Budget| cbs::evaluate(store, request, rng, budget);
         let mut reply = self.call(evaluate)?;
         if let Some(times) = self.expected.get("messageTimes") {
             let TextCbsReply::MessageTimes { message_times } = &reply else { return Err(format!("no message times: {reply:?}")) };
@@ -110,7 +109,7 @@ impl Replay<'_> {
     }
 
     fn lore(&mut self, scriptstate: &Json) -> Result<Json, String> {
-        let run = |store: &StoreAccess, request: &TextLoreRequest, rng, budget: &Budget| lore::run(store, request, rng, budget);
+        let run = |store: &mut PersistentStore, request: &TextLoreRequest, rng, budget: &Budget| lore::run(store, request, rng, budget);
         let mut reply = self.call(run)?;
         if let TextLoreReply::Count { revision, count, draws } = &reply {
             let tokens: Vec<usize> = count.iter().map(|text| match text {
@@ -173,7 +172,7 @@ fn replay(file: &Json, case: &Json, recorded: &Json, base: &Json, records: Recor
         request["target"]["unsaved"] = json!(Json::Object(unsaved).to_string());
     }
     let expected = &recorded["result"];
-    let mut replay = Replay { store: shared(store).1, case, expected, request, draws: Arc::default() };
+    let mut replay = Replay { store, case, expected, request, draws: Arc::default() };
     let conversation = &own["characters"][0]["chats"][0];
     let result = match case["kind"].as_str().unwrap() {
         "cbs" => replay.cbs(),

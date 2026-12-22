@@ -156,15 +156,9 @@ async fn graphmem_writes_and_reads_in_one_round() {
 
 /// The text TypeScript returned for a read whose names it could not embed.
 fn graph_failure(id: &str) -> String {
-    // Another case holds an isolated surrogate, which only a raw value carries.
-    #[derive(serde::Deserialize)]
-    struct Oracle<'a> { #[serde(borrow)] cases: Vec<Case<'a>> }
-    #[derive(serde::Deserialize)]
-    struct Case<'a> { id: &'a str, #[serde(borrow)] result: &'a serde_json::value::RawValue }
-    let oracle: Oracle<'_> = serde_json::from_slice(include_bytes!("../../../tests/fixtures/rust-core/services/tools/graphmem.expected.json")).unwrap();
-    let case = oracle.cases.iter().find(|case| case.id == id).unwrap();
-    let result: Value = serde_json::from_str(case.result.get()).unwrap();
-    let returned: Value = serde_json::from_str(result["ops"][0]["outcome"]["returned"].as_str().unwrap()).unwrap();
+    let oracle: Value = serde_json::from_slice(include_bytes!("../../../tests/fixtures/rust-core/services/tools/graphmem.expected.json")).unwrap();
+    let case = oracle["cases"].as_array().unwrap().iter().find(|case| case["id"] == id).unwrap();
+    let returned: Value = serde_json::from_str(case["result"]["ops"][0]["outcome"]["returned"].as_str().unwrap()).unwrap();
     returned[0]["text"].as_str().unwrap().to_owned()
 }
 

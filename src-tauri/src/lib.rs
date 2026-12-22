@@ -54,7 +54,6 @@ pub(crate) mod native_log;
 mod diagnostics;
 mod generation_diagnostics;
 mod native_generation;
-mod asset_lists;
 mod cbs_records;
 mod native_script;
 mod native_services;

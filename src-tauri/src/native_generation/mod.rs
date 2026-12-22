@@ -22,6 +22,7 @@ mod rng;
 mod memory;
 pub(crate) mod paid_memory;
 mod triggers;
+pub(crate) use lore::KeyPatterns;
 pub(crate) use triggers::Patterns;
 pub(crate) mod request_triggers;
 pub(crate) mod interaction;
