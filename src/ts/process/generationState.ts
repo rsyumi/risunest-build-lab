@@ -1,12 +1,17 @@
 import { get, writable, type Writable } from 'svelte/store'
 import { isLibraryFileOperationReserved } from '../storage/libraryFileOperation'
 import { createRegexTimeoutScope, type RegexTimeoutScope } from './regexTimeoutScope'
+import type { PersistentDataRuntime } from '../storage/persistentDataRuntime'
+import type { NativeGenerationStatus, NativeGenerationTicket } from '../storage/nativeGeneration'
 
 interface GenerationOwner {
     regexScope: RegexTimeoutScope
+    reservation?: GenerationReservation
     characterId?: string
     conversationId?: string
     nativeNavigationOwner?: symbol
+    nativeMessageEdit?: NativeGenerationMessageEdit
+    cancelled?: boolean
 }
 let activeReservation: GenerationOwner | null = null
 const doingChatState = writable(false)
@@ -57,6 +62,56 @@ export function allowNativeGenerationNavigation(reservation: GenerationReservati
     }
 }
 
+interface NativeGenerationMessageEditTarget {
+    characterId: string
+    conversationId: string
+}
+
+export interface NativeGenerationMessageEdit {
+    isCurrent(target: NativeGenerationMessageEditTarget): boolean
+}
+
+/** The original-message editor alone may enter the guarded edit cancellation path. */
+export function allowNativeGenerationMessageEdit(reservation: GenerationReservation, options: {
+    runtime: PersistentDataRuntime
+    ticket: NativeGenerationTicket
+    status: NativeGenerationStatus
+    target: NativeGenerationMessageEditTarget
+    authorityEpoch: number
+    signal?: AbortSignal
+}): () => void {
+    const owner = activeReservation
+    const { runtime, status, signal, authorityEpoch } = options
+    const ticket = { ...options.ticket }
+    const target = { ...options.target }
+    if (!owner || owner.reservation !== reservation || !reservation.isCurrent() || owner.cancelled || signal?.aborted
+        || status.phase !== 'running' || status.dispatch !== 'issued' || status.pendingCommit
+        || !status.preparationReady || status.cancelDecision !== null
+        || status.ticket.epoch !== ticket.epoch || status.ticket.sequence !== ticket.sequence
+        || status.characterId !== target.characterId || status.conversationId !== target.conversationId) return () => {}
+    const capability: NativeGenerationMessageEdit = {
+        isCurrent(current) {
+            if (activeReservation !== owner || owner.reservation !== reservation || owner.nativeMessageEdit !== capability
+                || !reservation.isCurrent() || owner.cancelled || signal?.aborted
+                || current.characterId !== target.characterId || current.conversationId !== target.conversationId) return false
+            try { runtime.assertPersistentMutationAllowed(authorityEpoch) } catch { return false }
+            return runtime.getNativeGenerationGuards().some(guard => guard.ticket.epoch === ticket.epoch
+                && guard.ticket.sequence === ticket.sequence && guard.characterId === target.characterId
+                && guard.conversationId === target.conversationId && guard.state === 'holding' && !guard.cancelled)
+        },
+    }
+    owner.nativeMessageEdit = capability
+    if (!capability.isCurrent(target)) delete owner.nativeMessageEdit
+    return () => {
+        if (activeReservation === owner && owner.nativeMessageEdit === capability) delete owner.nativeMessageEdit
+    }
+}
+
+export function captureNativeGenerationMessageEdit(target: NativeGenerationMessageEditTarget): NativeGenerationMessageEdit | null {
+    const capability = activeReservation?.nativeMessageEdit
+    return capability?.isCurrent(target) ? capability : null
+}
+
 export function bindGenerationRegexOwner(reservation: GenerationReservation, characterId: string, conversationId: string | undefined): void {
     if (!reservation.isCurrent() || !activeReservation) return
     activeReservation.characterId = characterId
@@ -103,10 +158,12 @@ export function reserveGeneration(cancel?: () => void, origin?: GenerationReserv
     generationCancellationState.set(cancel ? () => {
         if (released || cancelled || activeReservation !== token) return
         cancelled = true
+        token.cancelled = true
+        delete token.nativeMessageEdit
         cancel()
     } : null)
     doingChat.set(true)
-    return {
+    const reservation: GenerationReservation = {
         origin,
         background,
         regexScope: token.regexScope,
@@ -121,4 +178,6 @@ export function reserveGeneration(cancel?: () => void, origin?: GenerationReserv
             if (!options?.preserveBusy) doingChat.set(false)
         },
     }
+    token.reservation = reservation
+    return reservation
 }
