@@ -132,14 +132,7 @@ pub(in crate::native_generation) fn gate_service_admission(cancel: &Cancellation
 }
 pub(in crate::native_generation) fn observe_service_queued(cancel: &Cancellation)
     -> (GateRegistration, tokio::sync::oneshot::Receiver<Budget>) {
-    observe_service_phase(cancel, 2)
-}
-pub(in crate::native_generation) fn observe_service_aborted(cancel: &Cancellation)
-    -> (GateRegistration, tokio::sync::oneshot::Receiver<Budget>) {
-    observe_service_phase(cancel, 3)
-}
-fn observe_service_phase(cancel: &Cancellation, phase: u8) -> (GateRegistration, tokio::sync::oneshot::Receiver<Budget>) {
-    let (registration, ready, release) = register_service_gate(cancel, 0, false, phase);
+    let (registration, ready, release) = register_service_gate(cancel, 0, false, 2);
     release.send(()).unwrap();
     (registration, ready)
 }

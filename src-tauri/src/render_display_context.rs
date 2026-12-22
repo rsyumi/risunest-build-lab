@@ -228,7 +228,7 @@ impl DisplayContext {
         if self.prepared.is_some() || !self.searches.is_empty() { return Err(DisplayReadError::Missing("display-history")); }
         let revision = self.revision.ok_or(DisplayReadError::Missing("revision"))?;
         let (mut row, replacement) = with_store(store, |store| self.row(store, budget))?;
-        let stored = conversations.open(store, &self.target(), revision, unsaved.lease.as_deref())?;
+        let stored = conversations.open(store, &self.target(), revision)?;
         let mut history = History::new(stored.clone(), self.total_messages, &unsaved.edits)?;
         if let DisplayRow::Stored(index) = row {
             if !history.is_message(index, self.chat_id.as_deref())? { return Err(DisplayReadError::Missing("display-stale")); }

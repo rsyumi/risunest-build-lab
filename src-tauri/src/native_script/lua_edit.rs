@@ -1804,12 +1804,13 @@ impl LuaHost {
 
     #[cfg(test)]
     pub(super) fn call(&mut self, call: Call<'_>) -> Result<CallOutcome, EditFailure> {
-        self.call_with_notice(call, None, None)
+        self.call_with_notice(call, None, None, None)
     }
 
-    /// The `runScripted` call of one `triggerlua` effect.
-    fn call_with_notice(&mut self, call: Call<'_>, notice: Option<&RequestListenerNoticeSink>, prior: Option<Vec<Effect>>)
-        -> Result<CallOutcome, EditFailure> {
+    /// The `runScripted` call of one `triggerlua` effect. `press` holds the data and meta of a call the user started,
+    /// whose handler error is shown.
+    fn call_with_notice(&mut self, call: Call<'_>, notice: Option<&RequestListenerNoticeSink>, prior: Option<Vec<Effect>>,
+        press: Option<&[Vec<u16>]>) -> Result<CallOutcome, EditFailure> {
         let mut edits = Vec::new();
         let journal = Journal::new(call.budget);
         let mut stop = false;
@@ -1840,7 +1841,10 @@ impl LuaHost {
                 let access_key = utf16(access_key);
                 match entry {
                     Entry::Handler { name, extra } => {
-                        let extra = extra.iter().map(|value| utf16(value)).collect::<Vec<_>>();
+                        let extra = match press {
+                            Some(data) if !data.is_empty() => data.to_vec(),
+                            _ => extra.iter().map(|value| utf16(value)).collect::<Vec<_>>(),
+                        };
                         let arguments = [access_key.as_slice()].into_iter().chain(extra.iter().map(Vec::as_slice)).collect::<Vec<_>>();
                         runtime.start_handler(&utf16(name), &arguments, duration, cancellation)
                     }
@@ -1882,9 +1886,16 @@ impl LuaHost {
                 }
                 // `callListenMain` returns the data it was given, `''` as JSON text or as is.
                 Run::Listener(None) => Value::Text(Text::from_str("", budget).map_err(ir)?),
-                Run::Failed(_) => {
+                Run::Failed(message) => {
                     note("lua-handler-error", call.entry);
                     if let Some(notice) = notice { notice(RequestListenerNotice::Error); }
+                    // The owner shows the message before the next script runs. Nothing waits for the answer.
+                    if press.is_some() {
+                        let shown = Text::from_str(&format!("Lua ({})\n{message}", call.entry), budget).map_err(ir)?;
+                        if let Some(owner) = self::bridge(&self.calls, call.cancellation, budget) {
+                            drop(owner.send(HostCall::Page(PageCall::Error(Value::Text(shown)))));
+                        }
+                    }
                     Value::Undefined
                 }
                 // TS logs the timeout and keeps the engine; this host drops it, since its retired VM cannot run again.
@@ -1987,7 +1998,11 @@ fn answer_boundary(host: &mut LuaHost, request: HostRequest, context: Context<'_
         LuaTrigger::Edit { index } => index,
         LuaTrigger::Effect { call, .. } => {
             let notice = notice.filter(|_| matches!(mode, LuaMode::Trigger(TriggerMode::Output | TriggerMode::Input | TriggerMode::Manual)));
-            return trigger_reply(host, call, view, &context, finish, notice, output_waits);
+            let press = payload.array().map(|data| data.iter().filter_map(|value| match value {
+                Value::Text(text) => Some(units(text)),
+                _ => None,
+            }).collect::<Vec<_>>());
+            return trigger_reply(host, call, view, &context, finish, notice, output_waits, press.as_deref());
         }
     };
     // `runLuaEditTrigger` returns the content for `editprocess` without running Lua.
@@ -2046,8 +2061,9 @@ pub(super) fn edit_reply(result: Result<EditOutcome, EditFailure>, source: &dyn 
     Ok(HostReply::Lua(LuaReply { value: outcome.value, effects: outcome.saved.effects, stop_sending: false }))
 }
 
+#[allow(clippy::too_many_arguments)]
 fn trigger_reply(host: &mut LuaHost, call: LuaCall, mut view: LuaView, context: &Context<'_>, finish: Option<VariableFinish>,
-    notice: Option<&RequestListenerNoticeSink>, output_waits: bool) -> Result<HostReply, EditFailure> {
+    notice: Option<&RequestListenerNoticeSink>, output_waits: bool, press: Option<&[Vec<u16>]>) -> Result<HostReply, EditFailure> {
     let (Some(code), Some(entry)) = (call.code.as_unicode(), call.entry.as_unicode()) else {
         return Ok(unsupported(Cow::Borrowed("lua-call-text")));
     };
@@ -2061,7 +2077,7 @@ fn trigger_reply(host: &mut LuaHost, call: LuaCall, mut view: LuaView, context: 
         view.effects
     });
     let result = host.call_with_notice(Call { owner: context.owner, code, entry, low_level: call.low_level, deadline: call.deadline, source: &source,
-        cancellation: context.cancellation, budget: context.budget }, notice, prior);
+        cancellation: context.cancellation, budget: context.budget }, notice, prior, press);
     let mut outcome = match result {
         Ok(outcome) => outcome,
         Err(mut failure) => {

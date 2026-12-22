@@ -2209,9 +2209,6 @@ impl PersistentStore {
         Some(root_store::read_header(&self.connection, &generation).ok()??.byte_size)
     }
 
-    /// Names this opening of the store. A store opened again can hold another library at the same revision.
-    pub(crate) fn instance(&self) -> &str { &self.gc_instance }
-
     pub(crate) fn read_root(&self, lease: Option<&str>) -> StoreResult<Versioned<Value>> {
         let (connection, target) = self.read_view(lease)?;
         query::read_root(connection, &target)

@@ -526,6 +526,25 @@ pub(crate) fn screen_input(snapshot: &PreparationSnapshot, triggers: &TriggerInp
     }).collect()))
 }
 
+/// Screen the scripts a press can run and the global names it calls in them, before anything runs. `name` is the
+/// global a manual trigger's scripts call. The answer is what the scripts need of their owner.
+pub(super) fn screen_press(snapshot: &PreparationSnapshot, sources: &[LuaSource], name: Option<&Text>) -> Result<Interactions, PreparationError> {
+    let mut needs = Interactions::default();
+    if !sources.iter().any(|source| matches!(source, LuaSource::Script { .. })) { return Ok(needs); }
+    let privileged = sources.iter().any(|source| matches!(source, LuaSource::Script { low_level: true, .. }));
+    let codes = sources.iter().map(|source| match source {
+        LuaSource::Script { code, low_level, .. } => (source_text(code), *low_level),
+        LuaSource::Manual(entry) => (source_text(entry), privileged),
+    }).chain(name.map(|name| (source_text(name), privileged))).collect::<Vec<_>>();
+    for (code, low_level) in &codes {
+        screen_source(code, *low_level, Route::Send { output_trigger: true, restrict_records: false })?;
+        needs.scan(code, *low_level, TokenScope::All);
+    }
+    sources_fit(codes.into_iter().map(|(code, _)| code), &snapshot.history, Limits::default())?;
+    require_thread(&snapshot.history.character, true)?;
+    Ok(needs)
+}
+
 pub(super) fn screen_selected_modules(history: &StoredHistory, modules: &[(Text, bool)], ordinary: bool, live_display: bool)
     -> Result<(), PreparationError> {
     if modules.is_empty() { return Ok(()); }
@@ -678,12 +697,16 @@ pub(super) fn edit_triggers(character: &Value) -> Vec<String> {
 pub(crate) struct LuaRecords {
     cached: Option<(Arc<ConversationSnapshot>, Charge)>,
     record_writes: bool,
+    /// The user started the calls, so what they wrote is handed over before each wait.
+    press: bool,
     failed_records: Option<Vec<Effect>>,
     seed: Option<super::cbs::LuaSeed>,
 }
 
 impl LuaRecords {
     pub(crate) fn preparation() -> Self { Self { record_writes: true, ..Self::default() } }
+
+    pub(super) fn press() -> Self { Self { press: true, ..Self::preparation() } }
 
     pub(super) fn buffered_output() -> Self { Self { failed_records: Some(Vec::new()), ..Self::preparation() } }
 
@@ -826,6 +849,7 @@ pub(crate) fn shutdown() {
     let thread = registry().lock().unwrap_or_else(PoisonError::into_inner).take();
     // The owner may still be waiting for a page to acknowledge its first delivery.
     super::commands::shutdown_host_ports();
+    super::interaction::reset();
     if let Some(mut thread) = thread { thread.shutdown(); }
 }
 
@@ -982,6 +1006,12 @@ pub(crate) fn answer_input(request: HostRequest, snapshot: &PreparationSnapshot,
     answer_on(registry(), request, snapshot, records, listeners, budget, Some(notice), false, &mut serve_timers).map(|(reply, _)| reply)
 }
 
+/// The call of a trigger, button or form the user started, whose timeout `notice` reports.
+pub(super) fn answer_press<'a>(request: HostRequest, snapshot: &PreparationSnapshot, records: &mut LuaRecords, budget: &Budget,
+    notice: RequestListenerNoticeSink, serve: &mut dyn FnMut(HostCall) -> Served<'a>) -> Result<HostReply, StageError> {
+    answer_on(registry(), request, snapshot, records, &[], budget, Some(notice), true, serve).map(|(reply, _)| reply)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn answer_on<'a>(thread: &Mutex<Option<LuaThread>>, request: HostRequest, snapshot: &PreparationSnapshot, records: &mut LuaRecords,
     modules: &[(Text, bool)], budget: &Budget, request_listener_notice: Option<RequestListenerNoticeSink>,
@@ -1011,7 +1041,7 @@ fn answer_on<'a>(thread: &Mutex<Option<LuaThread>>, request: HostRequest, snapsh
         Some(processor)
     } else { None };
     let listener_waits = records.record_writes && matches!(&request, HostRequest::Lua { mode: LuaMode::Script(ScriptMode::EditOutput), .. });
-    let output_waits = listener_waits || matches!(&request, HostRequest::Lua { mode: LuaMode::Trigger(TriggerMode::Output), .. });
+    let output_waits = listener_waits || records.press || matches!(&request, HostRequest::Lua { mode: LuaMode::Trigger(TriggerMode::Output), .. });
     let job = LuaJob { request, owner, triggers, snapshot: conversation, processor, budget: budget.clone(), request_listener_notice, output_waits,
         record_writes: records.record_writes, interactions, calls: Some(calls) };
     let submitted = thread.lock().unwrap_or_else(PoisonError::into_inner).as_ref().map(|thread| thread.submit(job));

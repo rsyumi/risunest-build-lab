@@ -1328,7 +1328,7 @@ async function applyScriptRegex(
     }
 }
 
-export function recordScriptEmotion(characterId: string, emotion: [string, string, number]) {
+function recordScriptEmotion(characterId: string, emotion: [string, string, number]) {
     const emotions = get(CharEmotion)
     const history = emotions[characterId] ??= []
     if (history.length > 4) history.shift()

@@ -1,6 +1,6 @@
 //! Display rows whose history Rust reads and whose Lua listeners it runs, through the session the page drives.
 use super::*;
-use crate::persistent_store::{PersistentStore, RootMutation, WorkingSetCommit, DATABASE_FILE};
+use crate::persistent_store::{PersistentStore, RootMutation, WorkingSetCommit};
 use crate::render_display_cbs::history::shared;
 use sha2::{Digest, Sha256};
 use std::sync::Mutex;
@@ -55,9 +55,7 @@ struct Page {
     state: serde_json::Map<String, Value>,
     recovery: bool,
     plugins: u64,
-    /// The unsaved ranges it sends in place of its own.
-    ranges: Option<Value>,
-    directory: tempfile::TempDir,
+    _directory: tempfile::TempDir,
 }
 
 struct Shown { value: Value, plugins: Vec<Value>, variables: Vec<Value>, session: u32 }
@@ -71,21 +69,15 @@ impl Page {
         let (store, access) = shared(store);
         Self { sessions, store, access, revision, stored: stored_messages, messages, recovery: case["recovery"] == true,
             state: merge(&file["base"]["conversation"], &case["conversation"])["scriptstate"].as_object().cloned().unwrap_or_default(),
-            plugins: case["plugins"].as_u64().unwrap_or(0), ranges: None, directory }
+            plugins: case["plugins"].as_u64().unwrap_or(0), _directory: directory }
     }
 
     fn open(case: &Value) -> Self { Self::new(RenderDisplaySessions::default(), &listener_cases(), case) }
 
-    /// The ranges that turn the stored messages into the page's.
+    /// Every message the store does not hold as the page has it.
     fn edits(&self) -> Value {
-        if let Some(ranges) = &self.ranges { return ranges.clone(); }
-        let shared = self.messages.len().min(self.stored.len());
-        let mut ranges: Vec<_> = (0..shared).filter(|index| self.stored[*index] != self.messages[*index])
-            .map(|index| json!({"start":index, "deleteCount":1, "messages":[self.messages[index]]})).collect();
-        if self.messages.len() != self.stored.len() {
-            ranges.push(json!({"start":shared, "deleteCount":self.stored.len() - shared, "messages":self.messages[shared..]}));
-        }
-        json!(ranges)
+        json!(self.messages.iter().enumerate().filter(|(index, message)| self.stored.get(*index) != Some(message))
+            .map(|(index, message)| json!({"index":index, "message":message})).collect::<Vec<_>>())
     }
 
     fn request(&self, index: i64, text: &Value) -> RenderDisplayRequest {
@@ -275,68 +267,6 @@ fn a_row_does_not_read_the_fields_no_script_can_name() {
     });
 }
 
-/// The replays set none of these.
-#[test]
-fn a_row_reads_the_fields_only_some_cards_set() {
-    on_stack(|| {
-        let mut file = listener_cases();
-        file["base"]["preset"]["aiModel"] = json!("xcustom:::own");
-        let rules = json!([{"comment":"", "in":"$", "out":"|{{metadata::modelname}}", "type":"editdisplay", "ableFlag":false},
-            {"comment":"", "in":"greeting \\d", "out":"@@repeat_back end", "type":"editdisplay", "ableFlag":false}]);
-        let case = json!({"index":0, "text":"Hi.", "messages":[{"role":"char", "data":"Hi.", "chatId":"m0"}],
-            "root":{"authorNotePresets":[{"id":"note", "name":"Note", "text":"Preset note."}], "customModels":[{"id":"xcustom:::own", "name":"Own model"}]},
-            "conversation":{"fmIndex":null, "authorNotePreset":{"id":"note", "fingerprint":"12:72c2a400"}},
-            "character":{"firstMsgIndex":0, "alternateGreetings":["Alternate greeting 8."], "customscript":rules},
-            "lua":[listen("return value .. '|' .. getAuthorsNote(id)")]});
-        assert_eq!(Page::new(RenderDisplaySessions::default(), &file, &case).show(0, &case["text"]).value["text"],
-            "Hi.|Preset note.|Own modelgreeting 8");
-    });
-}
-
-#[test]
-fn a_row_does_not_read_a_module_the_conversation_does_not_select() {
-    on_stack(|| {
-        let mut file = listener_cases();
-        let modules = file["base"]["root"]["modules"].as_array_mut().unwrap();
-        // The case's module listener goes to the first one.
-        modules.push(json!({"id":"module-b", "name":"Beta", "namespace":"beta", "description":"x".repeat(6 << 20)}));
-        modules.push(json!({"id":"module-c", "name":"Gamma", "namespace":"gamma", "trigger":listeners(&json!([listen("return value .. '|gamma'")]))}));
-        let case = json!({"index":1, "text":"Hi.", "root":{"enabledModules":["alpha"]}, "character":{"modules":["module-c"]}, "lua":[],
-            "moduleLua":[listen("return value .. '|alpha'")]});
-        let mut page = Page::new(RenderDisplaySessions::with_caps(4 << 20, 16 << 20), &file, &case);
-        assert_eq!(page.show(1, &case["text"]).value["text"], "Hi.|alpha|gamma");
-    });
-}
-
-/// The records outlive the rows that read them, and no longer: a new revision and a store opened again are read anew.
-#[test]
-fn rows_of_one_revision_read_the_records_once() {
-    on_stack(|| {
-        let text = json!("Hi.");
-        let mut page = Page::open(&json!({"index":1, "text":text, "lua":[listen("return value .. getName(id) .. getPersonaName(id)")]}));
-        let row = |page: &mut Page| {
-            let shown = page.show(1, &text);
-            page.sessions.cancel(shown.session);
-            wait_until("the lease ends with its display", || page.lease().is_none());
-            shown.value["text"].as_str().unwrap().to_owned()
-        };
-        assert_eq!(row(&mut page), "Hi.AriaRin");
-        // No save writes a record without a new revision.
-        let database = rusqlite::Connection::open(page.directory.path().join("persistent").join(DATABASE_FILE)).unwrap();
-        assert_eq!(database.execute(r#"UPDATE characters SET compact_detail = replace(compact_detail, '"Aria"', '"Mira"')"#, []).unwrap(), 1);
-        drop(database);
-        assert_eq!(row(&mut page), "Hi.AriaRin");
-        let reopened = PersistentStore::open(page.directory.path()).unwrap();
-        *page.store.lock().unwrap() = reopened;
-        assert_eq!(row(&mut page), "Hi.MiraRin");
-        page.store.lock().unwrap().commit(&WorkingSetCommit { expected_revision: page.revision,
-            root_mutations: Some(vec![RootMutation::Set { key: "personas".into(), value: json!([{"id":"persona-a", "name":"Sol", "personaPrompt":""}]) }]),
-            ..Default::default() }).unwrap();
-        page.revision = page.store.lock().unwrap().revision().unwrap();
-        assert_eq!(row(&mut page), "Hi.MiraSol");
-    });
-}
-
 #[test]
 fn a_trigger_past_the_memory_of_the_display_leaves_the_rules_running() {
     on_stack(|| {
@@ -395,70 +325,9 @@ fn a_row_of_an_older_revision_or_another_message_is_captured_again() {
         page.messages.push(json!({"role":"char", "data":"New.", "chatId":"n3"}));
         let mut context = page.request(3, &json!("New."));
         context.context = Some(serde_json::from_value(json!({"characterId":"character", "conversationId":"conversation", "presetId":"preset-a",
-            "revision":page.revision, "totalMessages":4, "index":3, "chatId":"n3",
-            "nativeHistory":{"edits":[{"start":4, "deleteCount":1, "messages":[]}]}})).unwrap());
+            "revision":page.revision, "totalMessages":4, "index":3, "chatId":"n3", "nativeHistory":{"edits":[]}})).unwrap());
         let other = page.sessions.start_with(context, |context, budget| page.sessions.load(context, &page.access, budget));
         assert_eq!(wire(&other), stale, "the stored row is another message");
-    });
-}
-
-/// Each range counts the messages as the ranges before it left them.
-#[test]
-fn unsaved_ranges_apply_in_order() {
-    on_stack(|| {
-        let message = |id: &str| json!({"role":"char", "data":id, "chatId":id});
-        let all = listen("local out = '' for i = 0, getChatLength(id) - 1 do out = out .. '|' .. getChatData(id, i) end return out");
-        let mut page = Page::open(&json!({"index":1, "text":"m1", "messages":(0..5).map(|index| message(&format!("m{index}"))).collect::<Vec<_>>(), "lua":[all]}));
-        page.ranges = Some(json!([
-            {"start":1, "deleteCount":0, "messages":[message("a"), message("b")]},
-            {"start":0, "deleteCount":1, "messages":[]},
-            {"start":1, "deleteCount":2, "messages":[message("c")]},
-            {"start":5, "deleteCount":0, "messages":[message("d")]},
-        ]));
-        page.messages = ["a", "c", "m2", "m3", "m4", "d"].map(message).into();
-        assert_eq!(page.show(2, &json!("m2")).value["text"], "|a|c|m2|m3|m4|d");
-
-        let mut declined = |ranges: Value| { page.ranges = Some(ranges); page.start(2, &json!("m2")) };
-        assert_eq!(declined(json!([{"start":9, "deleteCount":0, "messages":[message("d")]}])), json!({"declined":"display-edits"}));
-        assert_eq!(declined(json!([{"start":4, "deleteCount":2, "messages":[]}])), json!({"declined":"display-edits"}));
-        assert_eq!(declined(json!([{"start":5, "deleteCount":0, "messages":["d"]}])), json!({"declined":"display-edits"}));
-        assert_eq!(declined(json!([])), json!({"declined":"display-stale"}), "the page has a message no range brings");
-    });
-}
-
-/// A screenshot reads the revision it began with, through a lease that ends when the page says so.
-#[test]
-fn a_lease_the_page_holds_outlives_the_revision_and_the_display() {
-    on_stack(|| {
-        let rules = json!([{"comment":"", "in":"$", "out":"|{{user}}|{{lastmessage}}", "type":"editdisplay", "ableFlag":false}]);
-        let page = Page::open(&json!({"index":1, "text":"Hi.", "character":{"customscript":rules}}));
-        let capture = |revision: i64, lease: Option<&str>| {
-            let mut request = page.request(1, &json!("Hi."));
-            let mut history = json!({"edits":page.edits()});
-            if let Some(lease) = lease { history["lease"] = json!(lease); }
-            request.context = Some(serde_json::from_value(json!({"characterId":"character", "conversationId":"conversation", "presetId":"preset-a",
-                "revision":revision, "totalMessages":page.messages.len(), "index":1, "chatId":page.messages[1]["chatId"], "nativeHistory":history})).unwrap());
-            let start = wire(&page.sessions.start_with(request, |context, budget| page.sessions.load(context, &page.access, budget)));
-            let Some(session) = start["session"].as_u64() else { return start };
-            let mut run = page.run_scripts();
-            run["live"] = json!(false);
-            run.as_object_mut().unwrap().remove("history");
-            let done = page.resume(session as u32, run);
-            page.sessions.cancel(session as u32);
-            done["step"]["value"]["text"].clone()
-        };
-        let lease = page.store.lock().unwrap().acquire_revision(page.revision).unwrap().lease;
-        let shown = capture(page.revision, Some(&lease));
-        page.store.lock().unwrap().commit(&WorkingSetCommit { expected_revision: page.revision,
-            root_mutations: Some(vec![RootMutation::Set { key: "personas".into(), value: json!([{"id":"persona-a", "name":"Sol", "personaPrompt":""}]) },
-                RootMutation::Set { key: "username".into(), value: json!("Sol") }]), ..Default::default() }).unwrap();
-        let current = page.store.lock().unwrap().revision().unwrap();
-        assert!(capture(current, None).as_str().is_some_and(|text| text.starts_with("Hi.|Sol|")));
-        assert_eq!(capture(page.revision, None), json!({"declined":"display-stale"}));
-        assert_eq!(capture(page.revision, Some(&lease)), shown, "the later save is not read");
-        assert!(shown.as_str().is_some_and(|text| text.starts_with("Hi.|") && !text.contains("Sol")), "{shown}");
-        assert!(page.store.lock().unwrap().read_root(Some(&lease)).is_ok(), "the display released a lease it does not own");
-        assert_eq!(capture(current, Some(&lease)), json!({"declined":"revision"}), "the lease is of another revision");
     });
 }
 

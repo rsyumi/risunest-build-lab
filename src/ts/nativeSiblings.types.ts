@@ -23,5 +23,4 @@ export type NativeSiblings = [
     Matching<Differing<typeof import('./process/memory/hypav2.native'), typeof import('./process/memory/hypav2')>>,
     Matching<Differing<typeof import('./process/memory/hypav3.native'), typeof import('./process/memory/hypav3')>>,
     Matching<Differing<typeof import('./process/memory/supaMemory.native'), typeof import('./process/memory/supaMemory')>>,
-    Matching<Differing<typeof import('./text/webEngine.native'), typeof import('./text/webEngine')>>,
 ]
