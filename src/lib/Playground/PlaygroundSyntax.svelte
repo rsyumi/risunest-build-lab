@@ -1,7 +1,6 @@
 <script lang="ts">
     import TextAreaInput from "../UI/GUI/TextAreaInput.svelte";
-    import { latestEvaluation } from 'src/ts/text/latestEvaluation';
-    import { evaluateText } from 'src/ts/text/textService';
+    import { evaluateText, latestEvaluation } from 'src/ts/text/textService';
     import { language } from 'src/lang';
     import { sleep } from 'src/ts/util';
     let input = $state("");

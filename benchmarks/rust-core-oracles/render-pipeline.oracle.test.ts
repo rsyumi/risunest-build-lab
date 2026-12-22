@@ -111,14 +111,13 @@ vi.mock('../../src/ts/process/files/inlayRenderSource', async (original) => {
     return { ...actual, getInlayRenderSources }
 })
 
-// First, so that it reads the replaced `globalApi.svelte`, which imports it as well.
-import { ParseMarkdown, parseMarkdownSafe, postTranslationParse, trimMarkdown, type simpleCharacterArgument } from '../../src/ts/parser/parser.svelte'
 import { normalizeDatabaseDefaults, setDatabase, getDatabase, getCurrentCharacter, type Database, type customscript } from '../../src/ts/storage/database.svelte'
 import { characterFormatUpdate } from '../../src/ts/characters'
 import { selectedCharID } from '../../src/ts/stores.svelte'
 import { createLocalDeviceMarkers } from '../../src/ts/storage/deviceMarkers'
 import { loadDeviceSettings, updateNativeDisplayRender } from '../../src/ts/storage/deviceSettings'
 import { getUserIcon } from '../../src/ts/util'
+import { ParseMarkdown, parseMarkdownSafe, postTranslationParse, trimMarkdown, type simpleCharacterArgument } from '../../src/ts/parser/parser.svelte'
 import { DeferredInlayMarkerRegistry, type InlayRenderSource } from '../../src/ts/process/files/inlayRenderSource'
 import type { ProcessScriptCaptureContext } from '../../src/ts/process/scripts'
 import { language } from '../../src/lang'

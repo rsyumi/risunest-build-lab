@@ -198,7 +198,7 @@ async fn a_receive_that_refuses_a_script_write_drops_its_effects_but_not_the_rep
         ("first choice", "Saw A", &["Saw A", "B", "C"], json!("A")),
         ("later choice", "Saw A", &["Saw A", "Saw B", "C!"], json!("B")),
     ] {
-        for end in ["stop", "restart", "killed", "outlives"] {
+        for end in ["stop", "restart", "outlives"] {
             let name = format!("{held}, {end}");
             let release = Arc::new(Notify::new());
             let multiple = !choices.is_empty();
@@ -255,18 +255,15 @@ async fn a_receive_that_refuses_a_script_write_drops_its_effects_but_not_the_rep
             }
             if let Some(waiting) = waiting {
                 waiting.await;
-                if end == "killed" { restart_during_receive(&mut harness.store, &ticket, &receive); }
-                else { service::cancel_generation(&mut harness.store, &ticket).unwrap(); }
+                service::cancel_generation(&mut harness.store, &ticket).unwrap();
             }
             let execution = finish(task).await;
             assert!(execution.result.is_err(), "{name}: {:?}", execution.result);
-            if end != "killed" {
-                assert!(service::resolve_owner(&mut harness.store, &ticket).is_err(), "{name}");
-                assert_eq!(harness.conversation(), before, "{name}");
-                finish_receive(&harness.store, &receive);
-            }
+            assert!(service::resolve_owner(&mut harness.store, &ticket).is_err(), "{name}");
+            assert_eq!(harness.conversation(), before, "{name}");
+            finish_receive(&harness.store, &receive);
             // The process that recorded the Stop did not live to record the end.
-            let expected = match end { "outlives" => Phase::Failed, "restart" | "killed" => Phase::Interrupted, _ => Phase::Cancelled };
+            let expected = match end { "outlives" => Phase::Failed, "restart" => Phase::Interrupted, _ => Phase::Cancelled };
             if end == "restart" {
                 restart_owner(&harness.store, &ticket);
                 assert_eq!(harness.store.generation_recover(&ticket).unwrap().phase, expected, "{name}");
@@ -286,55 +283,6 @@ async fn a_receive_that_refuses_a_script_write_drops_its_effects_but_not_the_rep
             assert_eq!(server.requests().len(), 1, "{name}");
         }
     }
-}
-
-// The reply saved during a receive's wait is older than what a listener stores after it.
-#[tokio::test]
-async fn a_reply_saved_during_a_receive_does_not_replace_a_later_edit_of_its_row() {
-    super::super::commands::host_init("Mozilla/5.0 (Synthetic) RisuNest-command-test").unwrap();
-    let code = r#"listenEdit("editOutput", function(id, value)
-        if value ~= "A" then setChat(id, -1, alertInput(id, value):await()) end
-        return value .. "-Lua"
-    end)"#;
-    let choices = ["A", "B", "C"].into_iter().enumerate().map(|(index, content)|
-        json!({"index":index,"message":{"role":"assistant","content":content}})).collect::<Vec<_>>();
-    let release = Arc::new(Notify::new());
-    let body = json!({"choices":choices}).to_string().into_bytes();
-    let server = serve(vec![gated(&release, Reply::Respond { status: "200 OK", body })]).await;
-    let mut harness = output_harness(&server.origin, &json!({
-        "root":{"genTime":3,"openAIKey":"synthetic-key"},"preset":{"aiModel":"gpt-5.5"},
-        "messages":[{"role":"user","data":"U","chatId":"message-a"}],
-        "character":{"triggerscript":[{"type":"manual","comment":"","conditions":[],"effect":[{"type":"triggerlua","code":code}]}]}
-    }));
-    harness.intent.host.as_mut().unwrap().page_calls = true;
-    let mut ready = harness.ready().await;
-    ready.set_openai_direct_test_url(format!("{}/v1/chat/completions", server.origin));
-    let ticket = ready.ticket().clone();
-    let port = Arc::<HostPort>::default();
-    ready.attach_host_port(|| Some(port.clone()));
-    let task = harness.execute(ready);
-    server.seen().await;
-    let receive = begin_receive(&mut harness.store);
-    let waiting = after_segment(&harness, 3);
-    release.notify_one();
-    waiting.await;
-    let saved = harness.store.generation_stream_partial(&ticket).unwrap().map(|(_, text)| text);
-    assert_eq!(saved.as_deref(), Some("A-Lua"));
-    finish_receive(&harness.store, &receive);
-    let consumer = uuid::Uuid::new_v4();
-    let id = open_choice_dialog(&port, consumer, "B").await;
-    assert_eq!(harness.messages()[1]["data"], "A-Lua");
-    assert!(answer(&port, consumer, id, r#"{"ok":true,"value":"Edited by B"}"#).await.is_none());
-    open_choice_dialog(&port, consumer, "C").await;
-    let stored = harness.messages();
-    assert_eq!(stored[1]["data"], "Edited by B");
-    restart_owner(&harness.store, &ticket);
-    assert_eq!(harness.store.generation_recover(&ticket).unwrap().phase, Phase::Interrupted);
-    assert_eq!(harness.messages(), stored);
-    port.exchange(uuid::Uuid::new_v4(), false, None, None, Duration::ZERO).await.unwrap();
-    let _ = finish(task).await;
-    assert_eq!(harness.messages(), stored);
-    assert_eq!(server.requests().len(), 1);
 }
 
 #[tokio::test]

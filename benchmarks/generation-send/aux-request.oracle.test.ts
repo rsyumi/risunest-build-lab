@@ -328,13 +328,6 @@ const cases: Case[] = [
     } }, { maxTokens: 70 }, []), plugin: 'provider' },
 ]
 
-cases.push(
-    row('gemini-image-output', 'submodel', { ...gemini, subModel: 'gemini-2.5-flash', outputImageModal: true }, {},
-        [{ status: 200, body: geminiFrame('Low tide.') }]),
-    { ...row('gemini-image-output-stream', 'submodel', { ...gemini, subModel: 'gemini-2.5-flash', outputImageModal: true },
-        { useStreaming: true, noMultiGen: true }, [stream(geminiFrame('Low '), geminiFrame('tide.'))]), acceptStream: true },
-)
-
 const endpoints = new Set([
     'https://api.tringpt.com//api',
     'https://api.openai.com/v1/chat/completions', 'https://api.openai.com/v1/responses',
@@ -547,7 +540,6 @@ for (const entry of cases) it('auxiliary request ' + entry.id, async () => {
             expect(alertType).toBe('error')
             expect(alert).toBe('Failed to fetch model response after tool execution')
         }
-        if (entry.id.startsWith('gemini-image-output')) expect(JSON.stringify(requests[0].body)).not.toContain('responseModalities')
         if (entry.plugin === 'hooks') expect(requests[1].body).toMatchObject({ synthetic: true })
         const captured = { ...entry, requests, ...outcome, ...(pluginTape && { pluginTape }),
             ...(tools && { tools, toolCalls, ...(alertType === 'error' && { alert }) }) }

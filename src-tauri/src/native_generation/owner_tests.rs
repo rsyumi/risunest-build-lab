@@ -834,7 +834,7 @@ async fn buffered_continue_matches_stock_send_chat() {
     assert_eq!(oracle["schema"], 1);
     let cases = oracle["cases"].as_array().unwrap();
     assert_eq!(cases.iter().map(|case| case["id"].as_str().unwrap()).collect::<Vec<_>>(), [
-        "gpt4o", "reverse-user", "reverse-blank", "reverse-empty", "reverse-cbs", "default", "responses", "openrouter", "nanogpt", "deepseek",
+        "gpt4o", "reverse-user", "reverse-blank", "reverse-empty", "default", "responses", "openrouter", "nanogpt", "deepseek",
         "deepinfra", "anthropic", "reverse-claude", "custom-claude", "bedrock", "gemini", "vertex", "detached", "mistral", "cohere",
         "ollama-cloud", "ollama-cloud-chat", "ollama-cloud-responses", "ollama-cloud-messages", "kobold", "ooba", "mancer", "horde",
         "novelai", "novellist", "instruct", "echo", "ollama-hosted",
@@ -937,7 +937,7 @@ async fn replay_continue(first: &Value, case: &Value, streamed: bool, stop: bool
     };
     match family {
         "ollama-hosted" => db["ollamaURL"] = json!(origin),
-        "reverse-user" | "reverse-blank" | "reverse-empty" | "reverse-cbs" | "reverse-claude" =>
+        "reverse-user" | "reverse-blank" | "reverse-empty" | "reverse-claude" =>
             db["botPresets"][0]["forceReplaceUrl"] = local(&db["botPresets"][0]["forceReplaceUrl"]),
         "custom-claude" => db["customModels"][0]["url"] = local(&db["customModels"][0]["url"]),
         "kobold" => db["botPresets"][0]["koboldURL"] = json!(origin),
@@ -1081,7 +1081,7 @@ fn set_continue_origin(ready: &mut ReadyOllama, id: &str, origin: &str) {
         "novelai" => ready.set_novelai_test_origin(origin),
         "novellist" => ready.set_novellist_test_origin(origin),
         "instruct" => ready.set_legacy_instruct_test_origin(origin),
-        "reverse-user" | "reverse-blank" | "reverse-empty" | "reverse-cbs" | "reverse-claude" | "custom-claude" | "kobold" | "ooba" | "mancer" | "echo" | "ollama-hosted" => {}
+        "reverse-user" | "reverse-blank" | "reverse-empty" | "reverse-claude" | "custom-claude" | "kobold" | "ooba" | "mancer" | "echo" | "ollama-hosted" => {}
         _ => panic!("unknown Continue case {id}"),
     }
 }
@@ -5707,13 +5707,6 @@ fn restart_owner(store: &PersistentStore, ticket: &Ticket) {
     store.device_store().unwrap().connection().execute("UPDATE device_settings SET value=?1 WHERE key=?2", [stored.to_string().as_str(), JOURNAL_KEY]).unwrap();
 }
 
-// The process ends while its write still waits for the receive, which the next process finishes.
-fn restart_during_receive(store: &mut PersistentStore, ticket: &Ticket, receive: &receive_batches::Capability) {
-    restart_owner(store, ticket);
-    finish_receive(store, receive);
-    assert_eq!(store.generation_recover(ticket).unwrap().phase, Phase::Interrupted);
-}
-
 #[tokio::test]
 async fn a_send_waits_for_a_receive_before_its_request_and_sends_nothing_when_it_cannot() {
     for case in ["preparation", "ends", "outlives", "stop"] {
@@ -5763,10 +5756,10 @@ async fn a_send_waits_for_a_receive_before_its_request_and_sends_nothing_when_it
 
 #[tokio::test]
 async fn a_reply_that_arrives_during_a_receive_is_stored_once_the_receive_ends() {
-    // The receive ends within the wait, outlives it, or outlives the process that sent the request, which can also end
-    // during the wait. Stop and a lost connection to the provider end the turn meanwhile.
-    for (streaming, case) in [(false, "ends"), (false, "outlives"), (false, "restart"), (false, "killed"), (false, "stop"),
-        (true, "ends"), (true, "outlives"), (true, "restart"), (true, "killed"), (true, "stop"), (true, "error"), (true, "error-restart")] {
+    // The receive ends within the wait, outlives it, or outlives the process that sent the request. Stop and a lost
+    // connection to the provider end the turn meanwhile.
+    for (streaming, case) in [(false, "ends"), (false, "outlives"), (false, "restart"), (false, "stop"),
+        (true, "ends"), (true, "outlives"), (true, "restart"), (true, "stop"), (true, "error"), (true, "error-restart")] {
         let name = format!("{case}, streaming={streaming}");
         let release = Arc::new(Notify::new());
         let part = |content: &str, done: bool| stream_line(&json!({"model":"synthetic-model","created_at":"2026-10-25T00:00:00Z",
@@ -5791,19 +5784,17 @@ async fn a_reply_that_arrives_during_a_receive_is_stored_once_the_receive_ends()
         }
         let receive = begin_receive(&mut harness.store);
         // The response context is read first, then the reply is offered.
-        let waiting = after_segment(&harness, match case { "ends" | "killed" | "stop" => 3, "error" | "error-restart" => 0, _ => 1 });
+        let waiting = after_segment(&harness, match case { "ends" | "stop" => 3, "error" | "error-restart" => 0, _ => 1 });
         release.notify_one();
         waiting.await;
         assert_eq!(harness.messages().len(), harness.message_count, "{name}");
         if case == "stop" { service::cancel_generation(&mut harness.store, &ticket).unwrap(); }
         if case == "ends" { finish_receive(&harness.store, &receive); }
-        let expected = match case { "stop" => Phase::Cancelled, "error" | "error-restart" => Phase::Failed,
-            "restart" | "killed" => Phase::Interrupted, _ => Phase::Completed };
-        if case == "killed" { restart_during_receive(&mut harness.store, &ticket, &receive); }
         let execution = finish(task).await;
+        let expected = match case { "stop" => Phase::Cancelled, "error" | "error-restart" => Phase::Failed, "restart" => Phase::Interrupted, _ => Phase::Completed };
         if case == "ends" {
             assert_eq!(phase(&execution), expected, "{name}");
-        } else if case != "killed" {
+        } else {
             assert!(execution.result.is_err(), "{name}: {:?}", execution.result);
             assert!(service::resolve_owner(&mut harness.store, &ticket).is_err(), "{name}");
             assert_eq!((harness.store.generation_status(&ticket).unwrap().phase, harness.messages().len()),
@@ -5819,7 +5810,7 @@ async fn a_reply_that_arrives_during_a_receive_is_stored_once_the_receive_ends()
         assert_eq!(messages.len(), harness.message_count + 1, "{name}");
         assert_eq!(messages.last().unwrap()["data"], "Paid reply.", "{name}");
         // Only the saved text survives the process, and a stream carries no variable command here.
-        let counter = if streaming || matches!(case, "restart" | "killed") { "0" } else { "1" };
+        let counter = if streaming || case == "restart" { "0" } else { "1" };
         assert_eq!(harness.conversation()["scriptstate"]["$counter"], counter, "{name}");
         assert_eq!(server.requests().len(), 1, "{name}");
     }
@@ -6378,7 +6369,7 @@ async fn editoutput_scripts_store_the_real_typescript_fixture_text_and_receipt()
         (definition.oracle_scope == "owner-output").then(|| serde_json::from_str(raw.get()).unwrap())
     }).filter(|case: &Value| case["route"] == "success" && case.get("nativeUnsupported").is_none()
         && case.get("midflightVariables").is_none() && case.get("output").is_some()).collect();
-    assert_eq!(cases.len(), 29);
+    assert_eq!(cases.len(), 26);
     let mut module_only = cases.iter().find(|case| case["id"] == "output-lua-module-trigger-selected").unwrap().clone();
     module_only["id"] = json!("output-lua-module-trigger-only");
     module_only["character"]["triggerscript"] = json!([]);
@@ -6644,7 +6635,21 @@ fn response_admission_checks_both_stream_modes_for_automatic_continue() {
 }
 
 #[tokio::test]
-async fn editoutput_commits_a_write_assembled_by_the_reply() {
+async fn editoutput_refuses_static_effects_but_commits_a_write_assembled_by_the_reply() {
+    for replacement in ["{{screenwidth}}", "{{getvar::unsafe}}", "{{setvar::mood::$1}}bright",
+        "{{#if 0}}{{settempvar::x::1}}{{/if}}", "{{#if_pure 0}}{{getvar::unsafe}}{{/if}}"] {
+        let server = serve(vec![reply(r#""seed""#, None)]).await;
+        let mut harness = output_harness(&server.origin, &json!({"character":{"customscript":[output_rule("(absent)", replacement)]},
+            "conversation":{"scriptstate":{"$unsafe":"{{screenwidth}}"}}}));
+        let revision = harness.store.revision().unwrap();
+        let before = harness.conversation();
+        let result = service::reserve_ollama(&mut harness.store, &harness.intent);
+        assert!(matches!(result, Err(GenerationError::Preparation(PreparationError::Unsupported(ref name))) if name == "regex.replacementCbs"), "{replacement}: {result:?}");
+        assert_eq!(harness.store.revision().unwrap(), revision);
+        assert_eq!(harness.conversation(), before);
+        assert!(service::active_generations(&harness.store).unwrap().is_empty());
+        assert!(server.requests().is_empty());
+    }
     // Only the response supplies the remainder of this CBS write. The configured replacement is a literal brace.
     let server = serve(vec![reply(r#""{setvar::mood::bright}}bright""#, None)]).await;
     let mut harness = output_harness(&server.origin, &json!({"character":{"customscript":[output_rule("^", "{")]}}));
@@ -6734,7 +6739,7 @@ async fn editoutput_owner_matches_fresh_typescript_response_oracle() {
     raw_definitions.push(serde_json::from_str(include_str!("../../../tests/fixtures/native-generation/ollama-owner-presend-window.json")).unwrap());
     let definitions: Vec<ResponseCase> = raw_definitions.into_iter().map(|raw| serde_json::from_str(raw.get()).unwrap()).collect();
     let scoped: Vec<_> = definitions.iter().filter(|case| case.oracle_scope == "owner-output").map(|case| case.id.as_str()).collect();
-    assert_eq!(scoped.len(), 40);
+    assert_eq!(scoped.len(), 37);
     let recorded: Vec<Box<RawValue>> = serde_json::from_str(oracle["cases"].get()).unwrap();
     assert_eq!(recorded.len(), definitions.len());
     let mut ids = Vec::new();
@@ -6771,7 +6776,7 @@ async fn editoutput_owner_matches_fresh_typescript_response_oracle() {
             harness.intent.history_window = Some(super::inputs::HistoryWindowRequest { multiplier: 1.0 });
         }
         let before = harness.conversation();
-        if case.native_unsupported.as_deref() == Some("triggers") {
+        if matches!(case.native_unsupported.as_deref(), Some("regex.replacementCbs" | "triggers")) {
             let revision = harness.store.revision().unwrap();
             assert!(matches!(service::reserve_ollama(&mut harness.store, &harness.intent),
                 Err(GenerationError::Preparation(PreparationError::Unsupported(ref name))) if Some(name) == case.native_unsupported.as_ref()), "{}", case.id);
@@ -6876,7 +6881,7 @@ async fn editoutput_owner_matches_fresh_typescript_response_oracle() {
         compared += 1;
     }
     assert_eq!(ids, definitions.iter().map(|case| case.id.clone()).collect::<Vec<_>>());
-    assert_eq!(compared, 40);
+    assert_eq!(compared, 37);
 }
 
 #[test]
@@ -6936,8 +6941,8 @@ async fn editoutput_draws_are_fresh_and_unicode_named_captures_keep_their_values
 }
 
 #[tokio::test]
-async fn editoutput_reads_response_time_variables() {
-    for (value, expected) in [("new", "new"), ("{{char}}", "Synthetic character")] {
+async fn editoutput_reads_response_time_variables_and_rechecks_new_unsafe_values() {
+    for (value, completed) in [("new", true), ("{{screenwidth}}", false)] {
         let release = Arc::new(Notify::new());
         let server = serve(vec![gated(&release, reply(r#""seed""#, None))]).await;
         let mut harness = output_harness(&server.origin, &json!({"conversation":{"scriptstate":{"$mood":"old","preserve":"value"}},
@@ -6952,8 +6957,14 @@ async fn editoutput_reads_response_time_variables() {
         release.notify_one();
         let execution = finish(task).await;
         assert_eq!(harness.conversation()["scriptstate"], variables);
-        assert_eq!(phase(&execution), Phase::Completed, "{:?}", execution.diagnostic);
-        assert_output_row(&harness, &ticket, &execution, expected);
+        if completed {
+            assert_eq!(phase(&execution), Phase::Completed, "{:?}", execution.diagnostic);
+            assert_output_row(&harness, &ticket, &execution, "new");
+        } else {
+            assert_eq!(phase(&execution), Phase::Failed);
+            assert_eq!(harness.evidence(&ticket).failure, failure("unsupported-output", Some("regex.replacementCbs"), Some("output")));
+            assert_output_row(&harness, &ticket, &execution, "seed");
+        }
         assert_eq!(server.requests().len(), 1);
     }
 }
@@ -7500,29 +7511,47 @@ async fn plugin_records_changed_after_reservation_do_not_reject_the_captured_sen
 }
 
 #[tokio::test]
-async fn editoutput_keeps_the_reply_when_dynamic_assets_lost_their_search() {
-    let release = Arc::new(Notify::new());
-    let server = serve(vec![gated(&release, reply(r#""seed""#, None))]).await;
-    // The first script is enabled during dispatch, so the send retained no search adapter.
-    let mut harness = output_harness(&server.origin, &json!({"conversation":{"scriptstate":{"$mood":"old"}},
-        "root":{"dynamicAssets":true,"hypaModel":"custom","hypaCustomSettings":{"url":server.origin,"model":"synthetic-embedding","key":""}},
-        "character":{"additionalAssets":[["Night","assets/night.png","png"]]}}));
-    let ready = harness.ready().await;
-    let ticket = ready.ticket().clone();
-    let task = harness.execute(ready);
-    server.seen().await;
-    let mut preset = harness.store.read_preset("preset-a", None).unwrap().unwrap().value;
-    preset["regex"] = json!([output_rule("absent", "safe")]);
-    harness.commit(WorkingSetCommit { replace_presets: Some(vec![preset]), ..Default::default() });
-    release.notify_one();
-    let execution = finish(task).await;
-    assert_eq!(phase(&execution), Phase::Failed);
-    let rows = harness.messages();
-    assert_eq!(rows.len(), harness.message_count + 1, "missing paid reply for regex.dynamicAssets");
-    assert_eq!(rows[harness.message_count]["data"], "seed");
-    assert_eq!(harness.evidence(&ticket).failure, failure("unsupported-output", Some("regex.dynamicAssets"), Some("output")));
-    assert_eq!(harness.conversation()["scriptstate"]["$mood"], "old");
-    assert_eq!(server.requests().len(), 1);
+async fn editoutput_revalidates_new_unsafe_unmatched_rules_before_append() {
+    for dynamic_assets in [false, true] {
+        let release = Arc::new(Notify::new());
+        let server = serve(vec![gated(&release, reply(r#""seed""#, None))]).await;
+        let mut case = json!({"conversation":{"scriptstate":{"$mood":"old"}}});
+        if dynamic_assets {
+            // The first script is enabled during dispatch, so the send retained no search adapter.
+            case["root"] = json!({"dynamicAssets":true,"hypaModel":"custom",
+                "hypaCustomSettings":{"url":server.origin,"model":"synthetic-embedding","key":""}});
+            case["character"] = json!({"additionalAssets":[["Night","assets/night.png","png"]]});
+        } else {
+            case["preset"] = json!({"regex":[output_rule("absent", "safe")]});
+        }
+        let mut harness = output_harness(&server.origin, &case);
+        let ready = harness.ready().await;
+        let ticket = ready.ticket().clone();
+        let task = harness.execute(ready);
+        server.seen().await;
+        let mut preset = harness.store.read_preset("preset-a", None).unwrap().unwrap().value;
+        let reason = if dynamic_assets {
+            preset["regex"] = json!([output_rule("absent", "safe")]);
+            "regex.dynamicAssets"
+        } else {
+            preset["regex"] = json!([output_rule("(absent)", "{{setvar::mood::$1}}")]);
+            "regex.replacementCbs"
+        };
+        harness.commit(WorkingSetCommit { replace_presets: Some(vec![preset]), ..Default::default() });
+        release.notify_one();
+        let execution = finish(task).await;
+        assert_eq!(phase(&execution), Phase::Failed);
+        if dynamic_assets {
+            let rows = harness.messages();
+            assert_eq!(rows.len(), harness.message_count + 1, "missing paid reply for regex.dynamicAssets");
+            assert_eq!(rows[harness.message_count]["data"], "seed");
+        } else {
+            assert_output_row(&harness, &ticket, &execution, "seed");
+        }
+        assert_eq!(harness.evidence(&ticket).failure, failure("unsupported-output", Some(reason), Some("output")));
+        assert_eq!(harness.conversation()["scriptstate"]["$mood"], "old");
+        assert_eq!(server.requests().len(), 1);
+    }
 }
 
 #[tokio::test]

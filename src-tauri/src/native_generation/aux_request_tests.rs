@@ -927,6 +927,8 @@ fn memory_summary_plans_refuse_what_the_native_requests_do_not_reproduce() {
         ("unregistered plugin", &openai, json!({"subModel":"pluginmodel:::unknown"}), Some(host(plugin_capture("provider"))), "memory-model"),
         ("image model without writer", &openai, json!({"subModel":"gemini-2.5-flash-image"}), None, "memory-model"),
         ("Vertex image model without writer", &openai, json!({"subModel":"gemini-2.5-flash-image-vertex"}), None, "memory-model"),
+        ("Vertex image preset without writer", &openai, json!({"subModel":"gemini-flash-latest-vertex","outputImageModal":true}), None, "outputImageModal"),
+        ("image preset without writer", &openai, json!({"subModel":"gemini-flash-lite-latest","outputImageModal":true}), None, "outputImageModal"),
         ("cipher chat", &openai, json!({"cipherChat":true}), None, "cipherChat"),
         ("dynamic fallback schema", &openai, json!({"fallbackModels":{"memory":["gpt-5.4-pro","gpt4om"]},
             "jsonSchemaEnabled":true,"jsonSchema":"interface Summary {\n    answer: string; // {{char}}\n}"}), None, "jsonSchema"),

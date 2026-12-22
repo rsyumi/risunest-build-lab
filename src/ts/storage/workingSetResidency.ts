@@ -1,6 +1,7 @@
 import { isConversationStreaming } from './streamingConversationRegistry'
-import type { Database, character } from './database.svelte'
+import type { Chat, Database, character } from './database.svelte'
 import { isConversationSummaryStub } from './conversationResidency'
+import { isMetadataOnlySelectedConversation } from './selectedConversationLifecycle'
 import {
     createCatalogCharacterStub,
     getCatalogCharacterMetadata,
@@ -11,6 +12,15 @@ import {
 type CompleteCharacter = character
 
 export { createConversationSummaryStub, isConversationSummaryStub } from './conversationResidency'
+
+/**
+ * True while a streamed reply is written into the loaded messages, which must then stay loaded.
+ * A saved streaming flag can also reach a conversation that is open without its messages, which has none to keep.
+ */
+export function holdsStreamingMessages(conversation: Chat): boolean {
+    return !isMetadataOnlySelectedConversation(conversation) &&
+        (conversation.isStreaming === true || isConversationStreaming(conversation.id))
+}
 
 export class WorkingSetResidencyRegistry {
     private readonly releasedCharacterIds = new Set<string>()
@@ -35,7 +45,7 @@ export class WorkingSetResidencyRegistry {
         const pinnedId = nextConversationId ?? this.selectedConversationIds.get(character.chaId)
         if (pinnedId === conversationId) return false
         const conversation = character.chats.find((candidate) => candidate.id === conversationId)
-        return Boolean(conversation && !conversation.isStreaming && !isConversationStreaming(conversation.id))
+        return Boolean(conversation && !holdsStreamingMessages(conversation))
     }
 
     pinSelectedConversation(characterId: string, conversationId: string): void {
@@ -81,7 +91,7 @@ export class WorkingSetResidencyRegistry {
             character &&
             (isCatalogCharacterStub(character) || (
                 this.evictionAllowed &&
-                !character.chats.some((chat) => chat.isStreaming || isConversationStreaming(chat.id))
+                !character.chats.some(holdsStreamingMessages)
             )),
         )
     }

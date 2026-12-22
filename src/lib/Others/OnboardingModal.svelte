@@ -19,8 +19,6 @@
         type OnboardingVarReader,
     } from "src/ts/onboarding";
     import { parseOnboardingHTML } from "src/ts/parser/parser.svelte";
-    import { isTauri } from "src/ts/platform";
-    import { evaluateText, selectedTextTarget } from "src/ts/text/textService";
     import { getChatVarFromConversation } from "src/ts/parser/chatVar.svelte";
     import { captureOnboardingTarget, finishOnboarding } from "src/ts/chatBindings.svelte";
     import { DeferredInlayMarkerRegistry, mountDeferredInlaySources } from "src/ts/process/files/inlayRenderSource";
@@ -100,8 +98,7 @@
         const registry = new DeferredInlayMarkerRegistry()
         let rendered: string
         try {
-            rendered = await parseOnboardingHTML(html, owner, registry, isTauri
-                ? (text) => evaluateText(text, { target: { ...selectedTextTarget(), characterId: owner.chaId } }) : undefined)
+            rendered = await parseOnboardingHTML(html, owner, registry)
         } catch (error) {
             registry.clear()
             if(!destroyed && generation === renderGeneration){
