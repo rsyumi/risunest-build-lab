@@ -1770,8 +1770,7 @@ mod tests {
         let fail = vec![(1, unsupported("cbs")), (2, unsupported("cbs"))];
         let mut runner = Runner::new(config, FailingCbs { calls: 0, fail }, ResultLimits::NORMAL);
         assert_eq!(lossy(&finish(runner.run(request(ScriptMode::EditDisplay, "{{y}}ab", &budget), &budget)).text), "{{y}}aB");
-        let skipped: Vec<_> = runner.report().skipped.iter().map(|skipped| (skipped.rule, skipped.error.clone())).collect();
-        assert_eq!(skipped, [(0, unsupported("regex-pattern-units")), (1, unsupported("cbs"))]);
+        assert_eq!(skipped(&runner), [(0, unsupported("regex-pattern-units")), (1, unsupported("cbs"))]);
         assert!(runner.report().declined);
         // What a rule does wrong by itself is no decline.
         let mut config = ScriptRunnerConfig::new(vec![plain("(", "X", ScriptMode::EditDisplay, "", &budget)]);

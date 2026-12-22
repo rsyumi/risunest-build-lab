@@ -8,7 +8,7 @@
 use crate::cbs_records;
 use crate::native_generation::cbs::{OLLAMA_CLOUD, OLLAMA_HOSTED};
 use crate::persistent_store::{PersistentStore, StoreError};
-use risunest_cbs_experimental::cbs::processor::{text_units, Calculator, CallArgs, HistoryAccess, HistoryRead, LocalTime, Platform, Processor, Snapshot,
+use risunest_cbs_experimental::cbs::processor::{text_units, Calculator, CallArgs, HistoryAccess, LocalTime, Platform, Processor, Snapshot,
     Source};
 use risunest_cbs_experimental::cbs::{units, Units};
 use risunest_ir::clock::Fixed;
@@ -219,7 +219,7 @@ pub(crate) struct DisplayRow<'a> {
 }
 
 /// The live database supplies custom flags and models to getModelInfo. A bounded capture omits both.
-fn model_info(model: Option<&Value>, live: Option<&Settings<'_>>, plugin: Option<&serde_json::Value>, budget: &Budget)
+pub(crate) fn model_info(model: Option<&Value>, live: Option<&Settings<'_>>, plugin: Option<&serde_json::Value>, budget: &Budget)
     -> Result<Option<Value>, StageError> {
     struct Flags<'a> {
         settings: Option<&'a risunest_records::settings::EffectiveSettings>,
@@ -399,8 +399,6 @@ impl<R: Rng + Send> DisplayCbs<R> {
     pub(crate) fn observe_variables(&mut self, observe: impl Fn(Option<&[u16]>) + Send + Sync + 'static) {
         self.processor.observe_variables(observe);
     }
-
-    pub(crate) fn observe_history(&mut self, observe: impl Fn(HistoryRead) + Send + Sync + 'static) { self.processor.observe_history(observe); }
 
     // One `risuChatParser` call with the row's arguments; the style pass passes no `role`.
     fn call(&mut self, text: &Text, row: &DisplayRow<'_>, history: Option<HistoryAccess>, pass: DisplayCall, budget: &Budget)
