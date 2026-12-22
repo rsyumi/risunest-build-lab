@@ -93,7 +93,7 @@ fn point(provider: &mut CompatibleProvider, origin: &str) {
 }
 
 // The request bodies keep JavaScript numbers as f64, so fixture integers compare in that form.
-fn numbers_as_f64(value: &Json) -> Json {
+pub(crate) fn numbers_as_f64(value: &Json) -> Json {
     match value {
         Json::Number(number) => serde_json::Number::from_f64(number.as_f64().unwrap()).map_or(Json::Null, Json::Number),
         Json::Array(values) => values.iter().map(numbers_as_f64).collect(),

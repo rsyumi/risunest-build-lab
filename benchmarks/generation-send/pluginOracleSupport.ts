@@ -27,7 +27,7 @@ export async function unloadSyntheticPlugin() {
     installPluginPermissionStore(null)
 }
 
-export type SubrequestPlugin = 'replacers' | 'hooks' | 'provider' | 'throw'
+export type SubrequestPlugin = 'replacers' | 'hooks' | 'provider' | 'stream' | 'throw'
 
 export async function recordSubrequestPlugin(plugin: SubrequestPlugin, retryProvider = false) {
     const api = await loadSyntheticPlugin()
@@ -38,7 +38,7 @@ export async function recordSubrequestPlugin(plugin: SubrequestPlugin, retryProv
         return output
     }
     await api.addRisuReplacer('beforeRequest', (input: OpenAIChat[], mode: string) => {
-        if (plugin === 'throw') {
+        if (plugin === 'throw' && mode !== 'model') {
             const error = 'Synthetic before failure'
             tape.push({ kind: 'before', mode, input, error })
             throw new Error(error)
@@ -57,6 +57,16 @@ export async function recordSubrequestPlugin(plugin: SubrequestPlugin, retryProv
             retryProvider = false
             const content = success ? 'Synthetic summary A.' : 'Temporary failure'
             return record('provider', input.mode, input, { success, content })
+        })
+    }
+    if (plugin === 'stream') {
+        await api.addProvider('synthetic', async input => {
+            const chunks = ['Synthetic ', 'summary A.']
+            record('provider', input.mode, input, { success: true, chunks })
+            return { success: true, content: new ReadableStream<string>({ start(controller) {
+                for (const chunk of chunks) controller.enqueue(chunk)
+                controller.close()
+            } }) }
         })
     }
     return tape

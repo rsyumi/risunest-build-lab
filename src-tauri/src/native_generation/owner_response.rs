@@ -166,7 +166,7 @@ async fn automatic_continue_counts_with_the_base_plugin_even_when_ollama_answers
     assert_eq!(follow_up, Some(FollowUp::Continue { used_continue_tokens: 1, unfinished: false }));
 }
 
-/// A reply as far as its scripts got, for a write that a receive holds up or refuses.
+/// A buffered reply as far as its scripts got, for a write that a receive refuses. Only this run holds it.
 pub(super) struct ReplyProgress { pub(super) text: String, pub(super) variants: Vec<String> }
 
 impl ReplyProgress {
@@ -176,12 +176,6 @@ impl ReplyProgress {
         let (text, variants) = stage.buffered_progress(input, &budget).ok()??;
         let saved = |text: &Text| bounded_text(text, &budget, max_bytes, "output").ok();
         Some(Self { text: saved(&text)?, variants: variants.iter().map(saved).collect::<Option<_>>()? })
-    }
-
-    // A listener sees all of a streamed reply, which its previews may not have shown yet.
-    fn streamed(input: &Text, limits: Limits, max_bytes: usize) -> Option<Self> {
-        let budget = Budget::new(limits, Arc::default()).ok()?;
-        Some(Self { text: bounded_text(input, &budget, max_bytes, "output").ok()?, variants: Vec::new() })
     }
 }
 
@@ -553,7 +547,7 @@ impl Response {
     /// `shown` receives what the route shows for a failed plugin call of the run.
     pub(super) fn apply_stream(&self, mut snapshot: PreparationSnapshot, message_time: u64, value: &Value, previous: Option<&str>,
         budget: &Budget, max_bytes: usize, cancel: &Cancellation, port: Option<&HostPort>, inlays: &RefCell<Vec<String>>,
-        shown: &mut Option<Vec<u16>>, progress: &RefCell<Option<ReplyProgress>>,
+        shown: &mut Option<Vec<u16>>,
         replay: Option<StreamReplay>, mut commit_listener: impl FnMut(&PreparedVariablePlan, Option<&str>) -> Result<(), Refusal>,
         mut save_first: impl FnMut(&str, &PreparedVariablePlan, Vec<String>) -> Result<(), Refusal>,
         latest: &LiveOutput, terminal_repeat: bool) -> Result<StorageText, Refusal> {
@@ -581,7 +575,7 @@ impl Response {
             .and_then(|row| row["data"].as_str())).unwrap_or_default();
         let stream = StreamPass { previous, replay, latest, terminal_repeat };
         self.run(&snapshot, evaluation, message_time, reply, Some(stream), budget, max_bytes, Some((port, cancel)), shown,
-            Some(&mut commit_listener), &mut FirstChoice { save: &mut save_first, stored: false, inlays, progress }, None)
+            Some(&mut commit_listener), &mut FirstChoice { save: &mut save_first, stored: false, inlays, progress: &RefCell::default() }, None)
     }
 
     /// `hosts` carries the output scripts' page and cancellation, even without a plugin. A streamed run that fails at
@@ -707,14 +701,12 @@ impl Response {
             let edit_output = matches!(&request,
                 HostRequest::Lua { mode: LuaMode::Script(ScriptMode::EditOutput), .. }
                 | HostRequest::PluginHook { kind: PluginHookKind::Script(ScriptMode::EditOutput), .. });
-            let input = match &request {
-                HostRequest::Lua { payload: Value::Text(input), .. } | HostRequest::PluginHook { payload: Value::Text(input), .. } => Some(input),
-                _ => None,
-            };
             if stream.is_none() {
+                let input = match &request {
+                    HostRequest::Lua { payload: Value::Text(input), .. } | HostRequest::PluginHook { payload: Value::Text(input), .. } => Some(input),
+                    _ => None,
+                };
                 first.progress.replace(ReplyProgress::read(&stage, input, *budget.limits(), max_bytes));
-            } else if edit_output {
-                first.progress.replace(input.and_then(|input| ReplyProgress::streamed(input, *budget.limits(), max_bytes)));
             }
             // Publish the completed batch before another listener sees the first reply or the page reads the chat.
             if let Some(commit) = commit_listener.as_deref_mut().filter(|_| edit_output) {

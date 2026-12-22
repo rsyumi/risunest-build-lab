@@ -184,7 +184,8 @@ async function pumpHost(send: HostSend, controller: AbortController, preparation
             const hook = options.preview && previewHook(options.preview, reply.call) ? options.preview : undefined
             const inferenceHost = options.preview?.localMiniLM && reply.call.kind === 'embed' ? options.preview : preparation
             if (options.preview && !media && !hook && !inferenceHost) throw new Error('Unexpected native preview call')
-            if (!preparation && !options.preview && reply.call.kind === 'provider' && !reply.call.preparing && !options.bufferedProviders) {
+            if (!preparation && !options.preview && reply.call.kind === 'provider' && !reply.call.preparing && !reply.call.followUp
+                && !options.bufferedProviders) {
                 // An idle end acknowledgement can precede a slow preview. Observe until the next foreground call.
                 holdingProvider = holding
             }
@@ -254,8 +255,9 @@ async function pumpHost(send: HostSend, controller: AbortController, preparation
                 } else if (hook && reply.call.kind === 'provider') {
                     json = await waitWhileLive(previewProviderAnswer(reply.call, signal, hook), signal, hook.assertTarget)
                 } else if (reply.call.kind === 'provider') {
-                    const buffered = reply.call.preparing ? !reply.call.collectStream : !!options.bufferedProviders
-                    const providerOptions = reply.call.preparing || (!buffered && reply.call.argument?.mode === 'model') ? options : undefined
+                    const { preparing, followUp, collectStream, argument } = reply.call
+                    const buffered = preparing ? !collectStream : !!followUp || !!options.bufferedProviders
+                    const providerOptions = preparing || followUp || (!buffered && argument?.mode === 'model') ? options : undefined
                     reply = await waitWhileLive(serveProvider(holding, reply.call, signal, exchange, buffered, providerOptions), signal)
                     holdingPreparationPlugin = false
                     holding = undefined
