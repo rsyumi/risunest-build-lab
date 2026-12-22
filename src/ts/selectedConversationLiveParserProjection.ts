@@ -14,13 +14,12 @@ import {
 import { captureResidentCbsHistory, prepareCbsHistory, type CbsHistoryReader } from './prepareCbsHistory'
 import { CbsHistoryDependencies, hasCbsHistoryChanges } from './cbsHistoryAccess'
 import { forkChatParserContext } from './chatParserContextSeed.svelte'
-import { hasCbsSyntax } from './parser/cbsSyntax'
 import { openDisplayHistory, type DisplayHistoryStore } from './parser/displayHistory'
 import { routesDisplayNatively } from './parser/nativeDisplayRouting'
 import type { ConversationViewportRow } from './conversationViewportSource'
 import type { CurrentChatMessageTarget } from './chatMessageUi'
 import type { ProcessScriptCaptureContext } from './process/scripts'
-import { runsRegexAction } from './process/regexActions'
+import { getRegexExecutionPlan } from './process/regexExecutionPlan'
 import type { DisplayReadRecord } from './process/scriptVariableReads'
 import type {
     CompleteConversationLease,
@@ -44,8 +43,11 @@ export function collectLiveChatParserUnsafeDependencies(input: {
         dependencies.push('display-trigger')
     }
     if (input.pluginV2EditDisplay) dependencies.push('plugin-v2')
-    if (input.regexScripts.some((script) => runsRegexAction(script, 'editdisplay', 'inject'))) dependencies.push('inject')
-    if (input.regexScripts.some((script) => runsRegexAction(script, 'editdisplay', 'repeat_back'))) dependencies.push('repeat-back')
+    const plan = getRegexExecutionPlan([...input.regexScripts], 'editdisplay')
+    if (plan.entries.some((entry) => (
+        entry.actions.includes('inject') || entry.replacement.startsWith('@@inject')
+    ))) dependencies.push('inject')
+    if (plan.entries.some((entry) => entry.actions.includes('repeat_back') || entry.replacement.startsWith('@@repeat_back'))) dependencies.push('repeat-back')
     return dependencies
 }
 
@@ -158,18 +160,29 @@ export function bindCompleteLiveParserContextAuthority(
     }
 }
 
+/**
+ * Whether the app core displays this conversation and reads its messages itself.
+ * Translating line by line still runs the display scripts in the page, which then hold the whole conversation.
+ */
+export function readsDisplayHistoryNatively(
+    database: () => Pick<Database, 'combineTranslation'>, unsafeDependencies: readonly ChatParserUnsafeHistoryDependency[],
+): boolean {
+    return routesDisplayNatively('') && !(unsafeDependencies.length && database().combineTranslation)
+}
+
 function lazily<T>(create: () => T): () => T {
     let created: { value: T } | undefined
     return () => (created ??= { value: create() }).value
 }
 
-/** Runs the CBS of the row's text and of the custom HTML around it, so that the row shows both from its first frame. */
+/** Runs the CBS that needs more messages than `projection` holds, in the row's text and in the custom HTML around it. */
 export async function prepareNativeSources(
-    projection: BoundedLiveChatParserProjection, text: string | undefined, signal?: AbortSignal,
+    projection: BoundedLiveChatParserProjection, text: string | undefined,
+    indirections: Readonly<Record<string, unknown>> | undefined, signal?: AbortSignal,
 ): Promise<BoundedLiveChatParserProjection> {
     const { theme, guiHTML } = projection.context.parserContext.database
     const prepare = async (source: string | undefined, markup: boolean) => {
-        if (!source || !hasCbsSyntax(source)) return
+        if (!source || !planChatParserHistory({ source, indirections }).requiresFullHistory) return
         const { prepareNativeDisplaySource } = await import('./parser/parser.svelte')
         return prepareNativeDisplaySource(projection, source, markup, signal)
     }
@@ -225,7 +238,7 @@ export function createSelectedConversationLiveParserProjectionResolver(
             const parserIndirections = dependencies.parserIndirections?.(current)
             const unsafeDependencies = dependencies.unsafeDependencies(current)
             const context = forkChatParserContext(dependencies.createBoundedContextSeed(current))
-            const native = routesDisplayNatively('')
+            const native = readsDisplayHistoryNatively(() => context.parserContext.database, unsafeDependencies)
             const needed = planChatParserHistory({
                 source: [projectedMessage, dependencies.parserSource(current)],
                 indirections: parserIndirections,
@@ -276,7 +289,7 @@ export function createSelectedConversationLiveParserProjectionResolver(
             parser.displayHistory = openDisplayHistory(dependencies.runtime, target.characterId, target.conversationId, {
                 pass: 'detached', dependencies: historyDependencies, snapshot: () => source?.snapshot(), onStale,
             })
-            const prepared = await prepareNativeSources(projection, undefined, signal)
+            const prepared = await prepareNativeSources(projection, undefined, parserIndirections, signal)
             checkCurrent()
             return prepared
         },
@@ -292,7 +305,7 @@ export function createSelectedConversationLiveParserProjectionResolver(
                 unsafeDependencies,
             })
             const contextSeed = lazily(() => dependencies.createBoundedContextSeed(current))
-            const native = routesDisplayNatively('')
+            const native = readsDisplayHistoryNatively(() => contextSeed().parserContext.database, unsafeDependencies)
             const classification = native ? { ...needed, requiresFullHistory: false } : needed
             if (!classification.requiresFullHistory) {
                 const context = forkChatParserContext(contextSeed())
@@ -362,7 +375,7 @@ export function createSelectedConversationLiveParserProjectionResolver(
                     pass: unsafeDependencies.length ? 'ordered' : 'live', dependencies: historyDependencies,
                     snapshot: () => source?.snapshot(), onStale: input.onStale,
                 })
-                const prepared = await prepareNativeSources(projection, input.greeting, input.signal)
+                const prepared = await prepareNativeSources(projection, input.greeting, dependencies.parserIndirections?.(current), input.signal)
                 assertConversationStartCurrent(input)
                 return { projection: prepared, release() {} }
             }
@@ -405,7 +418,7 @@ export function createSelectedConversationLiveParserProjectionResolver(
             const authority = dependencies.runtime.captureSelectedConversationAuthority()
             const unsafeDependencies = dependencies.unsafeDependencies(current)
             const contextSeed = lazily(() => dependencies.createBoundedContextSeed(current))
-            const native = routesDisplayNatively('')
+            const native = readsDisplayHistoryNatively(() => contextSeed().parserContext.database, unsafeDependencies)
 
             if (!authority && !native) {
                 const lease = await acquireExactCompleteLease(dependencies, target, input)
@@ -504,7 +517,7 @@ export function createSelectedConversationLiveParserProjectionResolver(
                     pass: unsafeDependencies.length ? 'ordered' : 'live', dependencies: input.dependencies,
                     snapshot: () => source?.snapshot(), onStale: input.onStale,
                 })
-                const prepared = await prepareNativeSources(projection, input.row.message.data, input.signal)
+                const prepared = await prepareNativeSources(projection, input.row.message.data, dependencies.parserIndirections?.(current), input.signal)
                 assertRequestCurrent(input)
                 return prepared
             } catch (error) {

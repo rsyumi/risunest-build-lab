@@ -2501,7 +2501,6 @@ describe('chat list operations', () => {
                 progress: { completedBytes: 0, completedItems: 0 },
                 result: complete ? { warningCodes: [], sourceBytes: 500 } : undefined,
             }
-            if (command === 'text_markdown') return (args!.request as { texts: { text: string }[] }).texts.map(({ text }) => ({ kind: 'html', html: text }))
             if (command !== 'native_file_job_chat_html_page') throw new Error(`Unexpected command: ${command}`)
             if (args?.reply) {
                 exchanges.push('reply')
