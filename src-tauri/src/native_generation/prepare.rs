@@ -1,9 +1,9 @@
 use super::aux_request::BannedScripts;
 use super::cbs::{Draws, HostCapture, LuaSeed};
-use super::inputs::{array, effective_settings, selected_persona, truth, unsupported, LocalEmbedding, PreparationError, PreparationSnapshot};
+use super::inputs::{array, effective_settings, selected_persona, truth, LocalEmbedding, PreparationError, PreparationSnapshot};
 use super::preparation_effects::{preparation_variables, saved_text, selected_persona_id, stored, PreparedVariablePlan, RecordUnit};
 use super::modules::Evaluation;
-use super::{memory_http::Operation, rng::Dependency};
+use super::{memory_http::Operation, paid_memory::PaidMemory, rng::Dependency};
 use crate::persistent_store::commands::hypa::native_cache::NativeCache;
 use super::profile::{self, Profile, SendTarget};
 use crate::native_tokenizer::{GenerationCountError, GenerationCounter};
@@ -23,7 +23,7 @@ use serde_json::{json, Number, Value};
 use std::borrow::Cow;
 use std::collections::VecDeque;
 use std::sync::{atomic::{AtomicBool, Ordering}, Arc, Mutex, PoisonError};
-use super::{cbs, emotion, igp, lore, lua_admission, memory, request_triggers, rng, scripts, send_mode, service, tool_entries, trigger_similarity, triggers};
+use super::{cbs, emotion, igp, lore, lua_admission, lua_models, memory, request_triggers, rng, scripts, tool_entries, trigger_similarity, triggers};
 #[cfg(test)]
 use super::{commands, ollama_decode, owner_response};
 
@@ -33,15 +33,17 @@ mod lowering;
 mod tokens;
 mod schema;
 mod machine;
+mod older_rows;
 
 pub(crate) use admission::*;
 pub(crate) use response_admission::*;
+pub(crate) use older_rows::{cbs_rows, older_rows};
 pub(super) use lowering::*;
 pub(super) use tokens::*;
 pub(super) use schema::*;
 pub(super) use machine::*;
 
-// One send's stored records; the store already bounds the history to 4096 messages and 8 MiB.
+// One send's stored records; the store already bounds the bytes of the history.
 pub(crate) const PREPARATION_LIMITS: Limits = Limits { max_owned_bytes: 1 << 30, max_json_bytes: 1 << 26, max_text_units: 1 << 26,
     max_values: 1 << 26, max_depth: 128, max_work: usize::MAX / 4 };
 
@@ -147,10 +149,7 @@ pub(crate) struct PreparationAttempt {
 }
 
 pub(crate) fn admit_preview(snapshot: &PreparationSnapshot, body: bool) -> Result<Admission, PreparationError> {
-    let admission = admit_route(snapshot, AdmissionStage::Preview)?;
-    // A prompt preview ends before the request renders its schema.
-    if body { super::service::admit_schema(snapshot, true)?; }
-    Ok(admission)
+    admit_route(snapshot, AdmissionStage::Preview { body })
 }
 
 /// Whether the page that captured the host state answers page calls.
@@ -160,30 +159,28 @@ fn page_calls(snapshot: &PreparationSnapshot) -> bool {
 
 pub(super) struct OwnedStart { pub(super) names: Names, #[cfg_attr(not(test), allow(dead_code))] pub(super) budget: Budget, pub(super) progress: CoreYield }
 
-fn start_owned_with(snapshot: &PreparationSnapshot, draws: &Draws, cache: Option<(&Operation, NativeCache)>, emotions: ProcessEmotions,
+fn start_owned_with(snapshot: &PreparationSnapshot, stage: AdmissionStage, draws: &Draws, paid: Option<Arc<PaidMemory>>, cache: Option<(&Operation, NativeCache)>, emotions: ProcessEmotions,
     evaluation: impl FnOnce() -> Result<(Budget, Evaluation), PreparationError>) -> Result<OwnedStart, PreparationError> {
     let db = effective_settings(snapshot)?;
     let targets = profile::send_targets(snapshot)?;
-    let (scripts, streaming, banned) = admit(snapshot, &db, &targets, AdmissionStage::Owned)?;
+    let (scripts, _, banned) = admit(snapshot, &db, &targets, stage)?;
     let (budget, mut evaluation) = evaluation()?;
-    // Previews share this preparation path without a reservation.
-    let tools = super::tool_entries::admit(snapshot, &evaluation.modules, &targets, snapshot.record_units.is_none(), &budget)?;
-    admit_module_start(snapshot, &db, &evaluation, streaming)?;
+    let tools = super::tool_entries::admit(snapshot, &evaluation.modules, &targets, stage, &budget)?;
     let names = names(snapshot, &db, &budget)?;
-    admit_output_scripts(snapshot, &db, &mut evaluation, &budget, OutputScope::Preflight)?;
+    if stage.has_reply() { admit_output_scripts(snapshot, &db, &mut evaluation, &budget, OutputScope::Preflight)?; }
     let names = Names { prompt_info: prompt_info(&evaluation, &budget)?, tools, banned,
         request_triggers: super::request_triggers::active(snapshot, &evaluation),
         lua_edit_output: has_output_listener(snapshot, &evaluation), dynamic_assets: evaluation.dynamic_assets, ..names };
-    let progress = match build_machine(snapshot, &db, &scripts, evaluation, &budget, draws, None, cache, emotions) {
+    let progress = match build_machine(snapshot, &db, &scripts, evaluation, &budget, draws, None, paid, cache, emotions) {
         Ok(core) => core.start(&budget), Err(raw) => CoreYield::Done(raw),
     };
     Ok(OwnedStart { names, budget, progress })
 }
 
-pub(super) fn start_owned(snapshot: &PreparationSnapshot, operation: &Operation, cache: Option<NativeCache>, emotions: ProcessEmotions)
+pub(super) fn start_owned(snapshot: &PreparationSnapshot, stage: AdmissionStage, operation: &Operation, cache: Option<NativeCache>, emotions: ProcessEmotions)
     -> Result<OwnedStart, PreparationError> {
     let budget = operation.budget();
-    start_owned_with(snapshot, &Draws::Fresh, cache.map(|cache| (operation, cache)), emotions, || {
+    start_owned_with(snapshot, stage, &Draws::Fresh, Some(operation.paid_memory().clone()), cache.map(|cache| (operation, cache)), emotions, || {
         let evaluation = evaluation_with_budget(snapshot, budget).map_err(|error| preparation_error(error, &TokenizerFailure::default()))?;
         Ok((budget.clone(), evaluation))
     })
@@ -198,7 +195,7 @@ pub(crate) fn prepare_ollama_owned(snapshot: &PreparationSnapshot) -> Preparatio
 #[cfg(test)]
 pub(crate) fn prepare_ollama_with(snapshot: &PreparationSnapshot, draws: &Draws) -> PreparationAttempt {
     let emotions = ProcessEmotions::default();
-    match start_owned_with(snapshot, draws, None, emotions.clone(), || evaluation(snapshot)) {
+    match start_owned_with(snapshot, AdmissionStage::Owned, draws, None, None, emotions.clone(), || evaluation(snapshot)) {
         Ok(OwnedStart { names, budget, progress }) => {
             let mut attempt = serve_to_completion(progress, snapshot, &budget).finish(snapshot, names, &budget);
             attempt.process_emotions = emotions.take();
@@ -244,7 +241,8 @@ fn prepare_bias<T: Default>(result: Result<T, GenerationCountError>, defer: bool
 fn finish_preparation(snapshot: &PreparationSnapshot, machine: Machine, names: Names, variables: &mut PreparedVariablePlan,
     budget: &Budget) -> Result<PreparedSend, PreparationError>
 {
-    let (plan, conversion) = preparation_variables(snapshot, &machine.effects);
+    let (mut plan, conversion) = preparation_variables(snapshot, &machine.effects);
+    plan.note_times(&machine.effects, &machine.made);
     *variables = plan;
     // Preserve the original failure even when a later effect cannot be represented.
     match refused(machine.outcome?)? {
@@ -309,7 +307,7 @@ pub(crate) fn preparation_from_outcome(snapshot: &PreparationSnapshot, mut outco
     let mut variables = PreparedVariablePlan::default();
     let budget = Budget::new(PREPARATION_LIMITS, Arc::new(AtomicBool::new(false))).unwrap();
     let names = names(snapshot, &effective_settings(snapshot).unwrap(), &budget).unwrap();
-    let result = finish_preparation(snapshot, Machine { outcome, effects, text: None, bias_counter: None, schema: None },
+    let result = finish_preparation(snapshot, Machine { outcome, effects, made: Vec::new(), text: None, bias_counter: None, schema: None },
         names, &mut variables, &budget);
     PreparationAttempt { result, variables, process_emotions: Vec::new(), stoppable_embedding_failure: false, dynamic_assets: false }
 }

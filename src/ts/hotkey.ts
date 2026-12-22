@@ -95,7 +95,6 @@ export function initHotkey(){
                     consumeHotkey(ev)
                     try {
                         if (await deactivateActiveWorkingSet()) selectedCharID.set(-1)
-                        else if (get(doingChat)) alertToast(language.navigationBlockedWhileGenerating)
                     } catch {
                         // Keep the current selection when persistence cannot settle safely.
                     }

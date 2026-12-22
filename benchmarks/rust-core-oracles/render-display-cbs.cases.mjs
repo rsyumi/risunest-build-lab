@@ -147,8 +147,8 @@ c('clock-seoul', 1, clock, { timeZone: 'Asia/Seoul' })
 c('clock-new-york', 1, clock, { timeZone: 'America/New_York' })
 c('clock-new-year-seoul', 1, clock, { timeZone: 'Asia/Seoul', now: Date.UTC(2025, 11, 31, 15, 30, 0, 0) })
 c('clock-formats', 1, '{{date::YYYY-MM-DD HH:mm:ss}}|{{time::hh:mm A}}|{{date::dddd MMMM Do}}', { timeZone: 'Asia/Seoul' })
-// An instant outside the zone the request captures around `now` declines; one inside it formats.
-c('clock-format-argument', 1, '{{date::YYYY/MM/DD HH:mm::1700000000000}}', { timeZone: 'America/New_York', rustDecline: 'time-zone-range' })
+// An instant outside the zone the request captures around `now` and one inside it.
+c('clock-format-argument', 1, '{{date::YYYY/MM/DD HH:mm::1700000000000}}', { timeZone: 'America/New_York' })
 c('clock-format-argument-in-zone', 1, '{{date::YYYY/MM/DD HH:mm::1768000000000000}}', { timeZone: 'America/New_York' })
 
 // --- WebView state ---

@@ -7,10 +7,10 @@ use super::super::{
     ollama_decode::Cancellation,
     operation::Owner,
     owner::{segment, OwnerStore},
-    preparation_effects::{preparation_variables, PreparedVariablePlan},
+    preparation_effects::{now_ms, preparation_variables, PreparedVariablePlan},
     preparation_owner::admit_tool,
     tool_driver::ToolCallRecords,
-    trigger_similarity::{self, Model},
+    trigger_similarity,
 };
 use risunest_ir::{stage::{Effect, StageError}, Budget, Error, Text, Value};
 use risunest_services::exchange::{Need, Reply};
@@ -63,8 +63,9 @@ impl GraphMem {
             Need::WriteChatVariable { key, value } => {
                 let snapshot = read.take().ok_or(ToolsError::Protocol("graphmem-read"))?;
                 let effect = Effect::ChatVariable { name: Text::from_str(key, budget)?, value: Value::Text(value) };
-                let (plan, result) = preparation_variables(&snapshot, &[effect]);
+                let (mut plan, result) = preparation_variables(&snapshot, &[effect]);
                 result.map_err(|_| ToolsError::Protocol("graphmem-write"))?;
+                plan.written_at.insert(key.to_owned(), now_ms());
                 check_cancel(&self.hard_cancel)?;
                 self.records.write_graph(plan);
                 Ok(Reply::Written)
@@ -81,16 +82,16 @@ impl GraphMem {
 
     // The user's Stop lets a started search finish. Only hard cancellation ends it.
     async fn search(&self, db: &Stored, documents: Vec<Text>, query: Text, budget: &Budget) -> Result<Reply, ToolsError> {
-        if !memory::graphmem_supported(db, true) {
-            return Ok(Reply::SearchFailed(Some(Text::from_str("Unsupported embedding model.", budget)?)));
+        if memory::remote_embedding(db).is_none() && memory::local_model(db).is_none() {
+            // A stored model that the app does not have asks nothing, and reading its missing answer throws.
+            return Ok(Reply::SearchFailed(Some(Text::from_str("Cannot read properties of null (reading 'data')", budget)?)));
         }
-        let model = if memory::remote_embedding(db).is_some() { Model::Remote } else { Model::Local };
         let settings = trigger_similarity::settings(db);
         let cache = self.access.memory_cache().map_err(|_| ToolsError::Protocol("graphmem-cache"))?;
         let operation = admit_tool(budget).map_err(|_| ToolsError::Protocol("graphmem-admission"))?;
         let mut requested = false;
         let ranked = {
-            let work = embedding_search::search(&settings, model, documents, query, &operation, cache, self.port.as_deref(), &mut requested);
+            let work = embedding_search::search(&settings, documents, query, &operation, cache, self.port.as_deref(), &mut requested);
             tokio::pin!(work);
             tokio::select! { biased;
                 _ = self.hard_cancel.cancelled() => {

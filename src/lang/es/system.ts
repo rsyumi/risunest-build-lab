@@ -140,6 +140,7 @@ export const system = {
         waiting: "Los plugins se cargarán cuando termine la sincronización.",
         loadNow: "Cargar plugins",
         syncUnfinished: "Los plugins no se cargaron porque la sincronización no terminó.",
+        notReady: "Algunos plugins aún no están listos y se han omitido.",
         requestRefused: "Vuelve a intentarlo cuando se carguen los plugins.",
         reloadOnInput: "Haz clic en la pantalla para recargar los plugins.",
     },
@@ -153,7 +154,6 @@ export const system = {
         pausing: "Pausando",
     },
     backgroundDataFailed: "No se pudieron completar algunos cambios en los datos.",
-    savingDelayed: "El guardado se está retrasando porque otra operación está usando los datos.",
     scriptTimeout: "Se detuvo un script de Lua porque superó el tiempo límite de ejecución.",
     textServiceFailed: "No se pudo procesar el texto.",
     luaRequestError: "Se produjo un error al ejecutar el listener editRequest de Lua.",
@@ -165,6 +165,7 @@ export const system = {
         unsupported: "No se pudo generar la respuesta porque este chat usa ajustes o contenido no compatibles con la generación en la aplicación. En los ajustes de RisuNest, desactiva «Generar respuestas en la aplicación» en «Rendimiento» y vuelve a intentarlo.",
         requestHeader: "No se pudo enviar el mensaje porque un encabezado de la solicitud tiene un nombre o un valor que no se puede enviar.",
         interaction: "No se pudo ejecutar el activador o el botón porque usa ajustes o contenido no compatibles con la ejecución en la aplicación. En los ajustes de RisuNest, desactiva «Generar respuestas en la aplicación» en «Rendimiento» y vuelve a intentarlo.",
+        continueReroll: "No se pudo continuar la respuesta porque su regeneración no terminó. Vuelve a abrir el chat e inténtalo de nuevo.",
         receiveInterrupted: "No se pudo enviar el mensaje porque la sincronización no terminó. Vuelve a conectar la sincronización o desconéctala e inténtalo de nuevo.",
     },
     displayRecovery: {
