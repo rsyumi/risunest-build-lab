@@ -365,9 +365,6 @@ function foldConversationMutation(
         event.conversationId !== next.conversationId ||
         event.sessionToken !== next.sessionToken ||
         next.previousVersion !== event.sessionVersion ||
-        // Variable writes that share no marker keep their own entries, which still say so.
-        (recordedConversationWrite(event).variablesOnly && recordedConversationWrite(next).variablesOnly &&
-            !(event.variableUpdate && next.variableUpdate) && !(event.displayVariableUpdate && next.displayVariableUpdate)) ||
         range.completeOwner ||
         event.mutations.some((mutation) => mutation.completeOwner) ||
         range.deleteCount !== range.messages.length ||
@@ -396,19 +393,6 @@ function foldConversationMutation(
     }
     for (const version of versions) target.versions.push(version)
     return true
-}
-
-/** Whether a recorded edit leaves the conversation's messages as they are. */
-function sharesMessages(event: ActiveConversationMutationEvent): boolean {
-    return event.mutations.every((range) => !range.completeOwner && range.deleteCount === 0 && range.messages.length === 0)
-}
-
-/** The native generation guard's view of a recorded edit. */
-export function recordedConversationWrite(event: ActiveConversationMutationEvent) {
-    return {
-        type: 'replace-range', characterId: event.characterId, conversationId: event.conversationId,
-        variablesOnly: (event.displayVariableUpdate || event.variableUpdate !== undefined) && sharesMessages(event),
-    }
 }
 
 function releaseConversationMutationCaptures(held: PendingConversationMutation[]): void {
@@ -3516,7 +3500,8 @@ export class SaveCoordinator {
             const pendingConversationMutations = [...this.pendingConversationMutations]
             // A guarded target's journal edits wait before their window is read again.
             if (pendingConversationMutations.length > 0) {
-                this.holdNativeGenerationWrite({ conversations: pendingConversationMutations.map(({ event }) => recordedConversationWrite(event)) }, 'edit')
+                this.holdNativeGenerationWrite({ conversations: pendingConversationMutations.map(({ event }) =>
+                    ({ type: 'replace-range', characterId: event.characterId, conversationId: event.conversationId })) }, 'edit')
             }
             for (const pending of pendingConversationMutations) {
                 pending.captures += 1
@@ -3683,13 +3668,7 @@ export class SaveCoordinator {
                 commit.conversations
             ) {
                 // A held flush keeps its dirty state and is captured again after the ticket settles.
-                const recorded = conversationProjection?.coveredActivation || conversationProjection?.coveredChatList
-                    ? null : recordedConversations
-                const edited = new Set(conversationProjection?.coveredPending.filter(({ event }) => !recordedConversationWrite(event).variablesOnly)
-                    .map(({ event }) => event.conversationId))
-                this.holdNativeGenerationWrite({ ...commit, conversations: commit.conversations?.map((mutation) => ({ ...mutation,
-                    variablesOnly: mutation.type === 'replace-range' && !!recorded?.includes(mutation) && !edited.has(mutation.conversationId),
-                })) }, 'edit')
+                this.holdNativeGenerationWrite(commit, 'edit')
                 yieldedAfterCapture = true
                 const committedConversationKeys = new Set(
                     (commit.conversations ?? []).flatMap((mutation) =>
@@ -4488,10 +4467,7 @@ export class SaveCoordinator {
         const localMetadata = journalMetadata ? selected : withBoundChatFields(selected, expectedMetadata)
         const metadataChanged = canonicalJson(expectedMetadata) !== canonicalJson(localMetadata)
         if (authority.sessionVersion === authority.persistedSessionVersion && !metadataChanged) return false
-        this.holdNativeGenerationWrite({
-            unitMutations: diffFields(['conversation', authority.characterId, authority.conversationId], expectedMetadata, localMetadata),
-            conversations: overlay.dirty ? [{ type: 'replace-range', characterId: authority.characterId, conversationId: authority.conversationId }] : [],
-        }, 'edit')
+        this.holdNativeGenerationWrite({ conversations: [{ type: 'replace-range', characterId: authority.characterId, conversationId: authority.conversationId }] }, 'edit')
         const prefix = overlay.freeze()
         let acknowledged = false
         try {
@@ -5306,11 +5282,12 @@ export class SaveCoordinator {
             if (!Array.isArray(baselineConversation.message)) continue
             // Metadata-only events leave the baseline's messages as they are, so the projection
             // shares that array; when the capture holds the same array, only metadata is compared.
-            const metadataOnly = conversationPending.every(({ event }) => sharesMessages(event))
+            const sharesMessages = conversationPending.every(({ event }) => event.mutations.every((range) =>
+                !range.completeOwner && range.deleteCount === 0 && range.messages.length === 0))
             // The projection owns its array and metadata; unchanged messages stay the baseline's
             // values, so comparing them with a capture that shares them is a reference check.
             const conversation = cloneConversationSharingMessages(baselineConversation)
-            if (!metadataOnly) conversation.message = conversation.message.slice()
+            if (!sharesMessages) conversation.message = conversation.message.slice()
 
             let previousEvent: ActiveConversationMutationEvent | undefined
             const conversationMutations: (ConversationMutation & { type: 'replace-range' })[][] = []
@@ -5345,7 +5322,7 @@ export class SaveCoordinator {
                         break
                     }
                     const messages = safeStructuredClone(range.messages)
-                    if (!metadataOnly) {
+                    if (!sharesMessages) {
                         replaceArrayRange(conversation.message, range.start, deleteCount, messages)
                     }
                     eventMutations.push({
@@ -5377,7 +5354,7 @@ export class SaveCoordinator {
             for (let count = conversationMutations.length; count > 0; count--) {
                 const candidate = count === conversationMutations.length
                     ? conversation
-                    : replayConversationPrefix(baselineConversation, conversationMutations.slice(0, count), metadataOnly)
+                    : replayConversationPrefix(baselineConversation, conversationMutations.slice(0, count), sharesMessages)
                 if (conversationMatchesAfterIdNormalization(candidate, capturedMatches[0])) {
                     coveredCount = count
                     coveredConversation = candidate
@@ -6489,17 +6466,6 @@ export class SaveCoordinator {
                 this.pendingWindowedActivationChange = rebasedActivation
                 this.pendingCharacterRecency = rebasedRecency
             },
-        }
-    }
-
-    /** Recorded edits carry the conversation's metadata, which adopted native changes were just merged into. */
-    refreshPendingConversationMetadata(characterId: string, conversationId: string): void {
-        const pending = this.pendingConversationMutations.filter(({ event }) =>
-            event.characterId === characterId && event.conversationId === conversationId)
-        const live = pending.length ? this.dependencies.captureCharacter(characterId)?.chats.find((chat) => chat.id === conversationId) : undefined
-        if (!live || isConversationSummaryStub(live)) return
-        for (const entry of pending) {
-            entry.event = { ...entry.event, conversation: cloneOwnPropertiesExcept(live as unknown as Record<string, unknown>, 'message') as ActiveConversationMutationEvent['conversation'] }
         }
     }
 

@@ -6,14 +6,11 @@ import { generateResponseCandidate, recoverInterruptedReroll } from '../durableR
 import { trackRerollOutput } from '../responseVariants'
 import { createPluginDatabaseAccess } from '../plugins/pluginDatabaseAccess'
 
-const notifyGenerationCompletion = vi.hoisted(() => vi.fn(async (_result: string) => {}))
-vi.mock('../process/index.svelte', () => ({ notifyGenerationCompletion }))
 vi.mock('../parser/parser.svelte', async () => (await import('../parser/parser.testSupport')).parserStubModule())
 import { ReloadChatPointer, selectedCharID } from '../stores.svelte'
 import { DisplayReadRecord, registerDisplayRow } from '../process/scriptVariableReads'
-import { doingChat, generationCancellation, reserveGeneration } from '../process/generationState'
+import { captureNativeGenerationMessageEdit, doingChat, reserveGeneration } from '../process/generationState'
 import { getNativeLiveReply, startNativeLiveReply } from '../process/nativeLiveReply.svelte'
-import { restoreGeneration } from '../process/restoredGeneration'
 import type { Chat, Database, Message } from './database.svelte'
 import { getDatabase, normalizeDatabaseDefaults, setDatabaseLite } from './database.svelte'
 import { registerCommittedWorkingSetContinuation, retryCommittedWorkingSetRefreshWithContinuation } from './committedWorkingSetContinuation'
@@ -179,8 +176,6 @@ async function nativeRuntime(options: {
     boundBeforeLoad?: { deferredRows: Message[]; protects(): boolean }
     /** Announces each saved revision to sync as the app runtime does. */
     announceSaves?: boolean
-    /** Shows tickets native still runs after the reload in the page's busy state, as the app runtime does. */
-    page?: boolean
     officialPublisher?: OfficialRevisionPublisher
 } = {}) {
     const windowed = options.windowed ?? false
@@ -224,7 +219,6 @@ async function nativeRuntime(options: {
         onReceiveConflictChanged: value => { conflict = value },
         getNativeGenerationPort: () => native.port,
         startNativeLiveReply: (status, read) => startNativeLiveReply(status, 'off', read),
-        restoreGeneration: options.page ? (stop) => restoreGeneration(runtime.store, stop) : undefined,
         nativeGenerationRetry: { attempts: 2, delayMs: 0 },
         officialPublisher: options.officialPublisher,
         onLocalRevision: options.announceSaves ? (revision) => notifyLocalPersistentRevision(revision) : undefined,
@@ -758,68 +752,6 @@ describe('native generation guard in the save path', () => {
         await plugin
         expect(await storedRows(store)).toEqual([['p1', 'plugin row']])
         expect(native.cancels).toEqual(['1:plugin'])
-    })
-
-    it.each([
-        { windowed: false, save: true }, { windowed: false, save: false },
-        { windowed: true, save: true }, { windowed: true, save: false },
-    ])('keeps variables that scripts and plugins write during a send without stopping it (windowed=$windowed, saved before each adoption=$save)', async ({ windowed, save }) => {
-        const { store, runtime, native, saveFailures, backgroundErrors } = await nativeRuntime({ windowed })
-        const stored = async () => (await store.readConversation(TARGET.characterId, TARGET.conversationId))!.value
-        // Scripts write through the session, or on the conversation itself while only a window of it is loaded.
-        const set = (key: string, origin?: 'display') => {
-            const session = runtime.getActiveConversationSession()
-            expect(session === null).toBe(windowed)
-            if (session) session.updateChatVariables(new Map([[key, 'page']]), { origin })
-            else {
-                (liveConversation().scriptstate ??= {})[`$${key}`] = 'page'
-                runtime.markPersistentDataDirty(1)
-            }
-        }
-        const commitNative = async (variables: Record<string, string>, more: Partial<WorkingSetCommit> = {}) => (await store.commit({
-            expectedRevision: (await store.readRoot()).revision, ...more,
-            unitMutations: [{ type: 'set', key: VARIABLES_KEY, value: { ...(await stored()).scriptstate, ...variables } }, ...more.unitMutations ?? []],
-        })).revision
-        await runtime.withPausedPersistentWrites('native-send', async (token) => {
-            runtime.installNativeGenerationGuard(ticket(), TARGET, EFFECT_KEYS)
-            const revision = await commitNative({ $prepared: 'native' }, { unitMutations: [{ type: 'set', key: EFFECT_KEYS[2], value: 'native memory' }] })
-            set('whilePreparing', 'display')
-            await runtime.adoptNativeGenerationCommitInQueue(token, proofAt(revision, 'issued', [VARIABLES_KEY, EFFECT_KEYS[2]]))
-        })
-        set('shown', 'display')
-        if (save) await runtime.flushPendingDataLocally('variable-during-send')
-        set('clicked')
-        const session = runtime.getActiveConversationSession()
-        if (session) {
-            // A display listener commits its variables as an operation.
-            const { message: _message, ...metadata } = JSON.parse(JSON.stringify(liveConversation()))
-            session.applyOperation({ origin: 'display', expectedVersion: session.version, expectedMetadata: metadata,
-                metadata: { ...metadata, scriptstate: { ...metadata.scriptstate, $listened: 'page' } } })
-        }
-        if (save) {
-            await runtime.flushPendingDataLocally('variables-during-send')
-            expect((await stored()).scriptstate).toMatchObject({ $shown: 'page', $clicked: 'page' })
-            await runtime.commitPreparedUnitIntent('plugin-conversation-patch', async () => ({ conversations: [],
-                unitMutations: [{ type: 'set', key: VARIABLES_KEY, value: { ...(await stored()).scriptstate, $plugin: 'page' } }] }))
-        }
-        expect(runtime.getNativeGenerationGuards()).toMatchObject([{ ...TARGET, state: 'holding', cancelled: false }])
-
-        const revision = await commitNative({ $replied: 'native' }, { conversations: [{ type: 'replace-range', ...TARGET, start: 2, deleteCount: 0, messages: [NATIVE_ROW] }] })
-        native.proofs.set('1', proofAt(revision, 'completed', [MESSAGES_KEY, VARIABLES_KEY]))
-        // An unsaved write loses the race to the reply and is saved once that is adopted.
-        const flush = runtime.flushPendingDataLocally('variable-after-reply')
-        await expect(runtime.settleNativeGeneration(routeStatus('completed', 'committed', revision))).resolves.toBe('released')
-        await flush
-        const expected = { lastMemory: 'native memory', scriptstate: { $whilePreparing: 'page', $prepared: 'native', $shown: 'page', $clicked: 'page', $replied: 'native',
-            ...session && { $listened: 'page' }, ...save && { $plugin: 'page' } } }
-        expect(await stored()).toMatchObject(expected)
-        expect(liveConversation()).toMatchObject(expected)
-        expect(await storedRows(store)).toEqual(OUTPUT_ROWS)
-        expect(await selectedRows(runtime)).toEqual(OUTPUT_ROWS)
-        expect(native.cancels).toEqual([])
-        expect(runtime.pendingWorkingSetRefreshRevision).toBeNull()
-        expect(saveFailures).toEqual([])
-        expect(backgroundErrors).toEqual([])
     })
 
     it('adopts the cancellation native settles on an earlier User stop after the held edit stopped the preparation', async () => {
@@ -1542,6 +1474,12 @@ describe('native generation guard in the save path', () => {
             const running = routeStatus('running', 'none')
             const { store, runtime, native, saveFailures, backgroundErrors } = await nativeRuntime({ store: first.store, active: [running] })
             expect(runtime.getNativeGenerationGuards()).toMatchObject([{ ...TARGET, state: 'holding' }])
+            expect(captureNativeGenerationMessageEdit(TARGET)).toBeNull()
+            const unrelatedSend = reserveGeneration()!
+            try {
+                // Recovering a native ticket never grants an unrelated local send permission to edit it.
+                expect(captureNativeGenerationMessageEdit(TARGET)).toBeNull()
+            } finally { unrelatedSend.release() }
             editFirstRow()
             runtime.markPersistentDataDirty(1)
             const flush = runtime.flushPendingDataLocally('reloaded-edit')
@@ -1554,44 +1492,6 @@ describe('native generation guard in the save path', () => {
             expect(await storedRows(store)).toEqual([['m1', 'edited m1'], ['m2', 'm2 row'], ['native-out', 'native reply']])
             expect(runtime.getNativeGenerationGuards()).toEqual([])
             expect(saveFailures).toEqual([])
-            expect(backgroundErrors).toEqual([])
-        })
-
-        it.each([
-            { end: 'completed', reroll: false }, { end: 'completed', reroll: true }, { end: 'cancelled', reroll: false },
-        ] as const)('shows a send that outlived its page as running until it settles ($end, reroll=$reroll)', async ({ end, reroll }) => {
-            notifyGenerationCompletion.mockClear()
-            const play = vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue()
-            const { store } = await nativeRuntime()
-            const { runtime, native, backgroundErrors } = await nativeRuntime({
-                store, active: [routeStatus('running', 'none')], initialSelection: false, page: true,
-            })
-            // The busy state refuses another send and message edits, and shows Stop.
-            expect(get(doingChat)).toBe(true)
-            expect(reserveGeneration()).toBeNull()
-            getDatabase().playMessage = true
-            // The reloaded page has no selection, so the conversation can still be opened.
-            selectedCharID.set(1)
-            expect(await runtime.activateCharacter(TARGET.characterId)).toBe(true)
-
-            if (end === 'cancelled') {
-                get(generationCancellation)!()
-                expect(native.cancels).toEqual(['1:user'])
-                expect(get(doingChat)).toBe(true)
-            }
-            const revision = await commitNativeRow(store)
-            native.proofs.set('1', proofAt(revision, end))
-            if (reroll) native.port.finishReroll = async () => ({ kind: 'released', revision } as never)
-            native.publish({ ...routeStatus(end, 'committed', revision), messageId: NATIVE_ROW.chatId, ...(reroll && { rerollPending: true as const }) })
-            await vi.waitFor(() => expect(get(doingChat)).toBe(false))
-            expect(await storedRows(store)).toEqual(OUTPUT_ROWS)
-            if (end === 'completed' && !reroll) {
-                await vi.waitFor(() => expect(play).toHaveBeenCalledOnce())
-                expect(notifyGenerationCompletion.mock.calls).toEqual([['native reply']])
-            } else {
-                await tick()
-                expect(notifyGenerationCompletion).not.toHaveBeenCalled()
-            }
             expect(backgroundErrors).toEqual([])
         })
 

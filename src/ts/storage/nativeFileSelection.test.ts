@@ -9,7 +9,7 @@ vi.mock('../platform', async () => (await import('../platform.testSupport')).pla
 vi.mock('@tauri-apps/api/core', async original => ({ ...(await original<typeof import('@tauri-apps/api/core')>()), invoke: mocks.invoke }))
 vi.mock('@tauri-apps/plugin-fs', async () => (await import('./tauriFs.testSupport')).pluginFsModule({ open: mocks.open }))
 import { language } from 'src/lang'
-import { selectNativeFileData, selectNativeFiles, withNativeSelectedFile, withNativeSelectedPath, withNativeSelectedPaths, type NativeSelectedFile } from './nativeFileSelection'
+import { selectNativeFileData, selectNativeFiles, withNativeSelectedFile, withNativeSelectedPath, type NativeSelectedFile } from './nativeFileSelection'
 import { selectDomFiles } from './fileSelection'
 import { isLibraryFileOperationReserved } from './libraryFileOperation'
 import { readableFile } from './tauriFs.testSupport'
@@ -38,22 +38,6 @@ beforeEach(() => {
 afterEach(() => { delete window.RisuNativeFileSelection })
 
 describe('native mobile file selection', () => {
-    it('keeps ordered selected paths alive for native asset preparation and discards all copies', async () => {
-        const files = ['first.png', 'ignored.txt', 'last.gif'].map(name => ({ ...metadata(name), path: '/owned/' + name }))
-        mocks.pick.mockResolvedValue({ cancelled: false, files })
-        const rejected: string[] = []
-        const paths = await withNativeSelectedPaths({
-            multiple: true, accept: '.png,.gif', onRejected: file => rejected.push(file.name),
-        }, async selected => {
-            expect(mocks.discard).not.toHaveBeenCalled()
-            return selected.map(file => file.path)
-        })
-        expect(paths).toEqual(['/owned/first.png', '/owned/last.gif'])
-        expect(rejected).toEqual(['ignored.txt'])
-        expect(mocks.discard.mock.calls.map(([path]) => path)).toEqual(files.map(file => file.path))
-        expect(mocks.open).not.toHaveBeenCalled()
-    })
-
     it('reads exact binary bytes across chunks with short native reads and releases the handle and source', async () => {
         const bytes = Uint8Array.from({ length: 600_000 }, (_, index) => index % 256)
         mocks.pick.mockResolvedValue({ cancelled: false, files: [metadata('synthetic.risup', bytes.length)] })
