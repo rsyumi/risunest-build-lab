@@ -249,11 +249,8 @@ async function commitImport<T extends object>(commit: (value: T) => Promise<unkn
  */
 async function confirmLowLevelAccess(decision: Decision, triggerField: string): Promise<boolean> {
     if (decision.kind !== 'update') return true
-    const taken = (item: UpdateItem) => (decision.choices[item.id] ?? item.choice) !== 'mine'
     const access = decision.plan.items.find((item) => item.field === 'lowLevelAccess')
-    // Only a trigger the import brings in runs new code; a removal or a new order does not.
-    const brought = (item: UpdateItem) => item.field === triggerField && item.key && item.theirs !== undefined && taken(item)
-    if (!access?.mine || taken(access) || !decision.plan.items.some(brought)) return true
+    if (!access?.mine || takesUpdateItem(decision, access) || !takesNewTrigger(decision, triggerField)) return true
     return await alertConfirm(language.lowLevelAccessConfirm)
 }
 
@@ -490,6 +487,14 @@ async function underLoading<T>(notice: alertData | null, run: () => Promise<T>):
     }
 }
 
+function takesUpdateItem(decision: Extract<Decision, { kind: 'update' }>, item: UpdateItem): boolean {
+    return (decision.choices[item.id] ?? item.choice) !== 'mine'
+}
+
+function takesNewTrigger(decision: Extract<Decision, { kind: 'update' }>, field: string): boolean {
+    return decision.plan.items.some((item) => item.field === field && item.key && item.theirs !== undefined && takesUpdateItem(decision, item))
+}
+
 let forcedTarget: { kind: UpdateKind, id: string } | null = null
 
 /**
@@ -617,20 +622,25 @@ export async function commitImportedCharacter(incoming: character, commit: (valu
 
 /**
  * Replaces the installed module with the merged one and removes the just-imported module.
- * A module the user removed meanwhile leaves the import installed as new.
  */
-async function foldModuleUpdate(decision: Extract<Decision, { kind: 'update' }>, incoming: RisuModule, baseKey: string): Promise<string> {
+async function foldModuleUpdate(decision: Extract<Decision, { kind: 'update' }>, incoming: RisuModule, baseKey: string, workingSet?: { signal?: AbortSignal }): Promise<string | null> {
     const startedAtMs = Date.now()
-    // Read once the import is stored, so the merge starts from the module as it is now.
+    // Use the current module so independent edits made during import can survive the merge.
     const stored = await modules.read(decision.id)
-    if (!stored) return incoming.id
+    if (!stored) return null
     const merged = applyUpdate(MODULE_UPDATE, await modules.normalize(stored), incoming, decision.plan, decision.choices)
     if (baseKey) merged.updateBase = baseKey
     else delete merged.updateBase
     // The list as it is after the waits above: a received module order puts a new list in its place.
+    workingSet?.signal?.throwIfAborted()
     const list = DBState.db.modules
     const index = list.findIndex((module) => module?.id === decision.id)
-    if (index < 0) throw new Error(language.errors.noData)
+    if (index < 0) return null
+    if (workingSet && takesNewTrigger(decision, 'trigger')) {
+        const access = decision.plan.items.find((item) => item.field === 'lowLevelAccess')
+        const reviewedAccess = access ? !!access.mine : !!incoming.lowLevelAccess
+        if (!!stored.lowLevelAccess !== reviewedAccess || !!list[index].lowLevelAccess !== reviewedAccess) return null
+    }
     list[index] = merged
     const imported = list.findIndex((module) => module?.id === incoming.id)
     if (imported >= 0) list.splice(imported, 1)
@@ -644,10 +654,21 @@ async function foldModuleUpdate(decision: Extract<Decision, { kind: 'update' }>,
  * enabled list that point to it keep working. `commit` adds the import as a
  * new module. Returns the id the import ended as, or null when cancelled.
  */
-export async function commitImportedModule(incoming: RisuModule, commit: (value: RisuModule) => Promise<unknown>, signal?: AbortSignal): Promise<string | null> {
+export function commitImportedWorkingSetModule(incoming: RisuModule, signal?: AbortSignal, prepare?: () => Promise<void>): Promise<string | null> {
+    return commitImportedModule(incoming, async (value) => {
+        DBState.db.modules.push(value)
+    }, signal, { prepare })
+}
+
+export async function commitImportedModule(
+    incoming: RisuModule, commit: (value: RisuModule) => Promise<unknown>, signal?: AbortSignal,
+    workingSet?: { prepare?: () => Promise<void> },
+): Promise<string | null> {
     const forcedId = takeForcedTarget('module')
     const installed = (DBState.db.modules ?? []).filter((module) => isInstalledModule(module) && module.id !== incoming.id)
     const forced = forcedId ? installed.find((module) => module.id === forcedId) : undefined
+    if (forcedId && !forced) return cancelImport(incoming, signal)
+    const targetPresent = (id: string) => DBState.db.modules.some((module) => module?.id === id)
     const candidates = forced ? [] : findModuleUpdateCandidates(installed, incoming)
     delete incoming.updateBase
     const baseData = updateBaseData(MODULE_UPDATE, incoming)
@@ -655,6 +676,7 @@ export async function commitImportedModule(incoming: RisuModule, commit: (value:
     let loading: alertData | null = null
     if (forced || candidates.length) {
         await modules.normalize(incoming)
+        if (forced && !targetPresent(forced.id)) return cancelImport(incoming, signal)
         const listed: ContentUpdateCandidate[] = forced
             ? [{ id: forced.id, name: forced.name ?? '', reason: 'name', count: forced.lorebook?.length ?? 0 }]
             : candidates
@@ -663,16 +685,29 @@ export async function commitImportedModule(incoming: RisuModule, commit: (value:
         if (decision.kind === 'cancel' || !await confirmLowLevelAccess(decision, 'trigger')) return cancelImport(incoming, signal)
     }
     const update = decision.kind === 'update' ? decision : null
+    const staleUpdate = () => update !== null && (forced || workingSet) && !targetPresent(update.id)
     return underLoading(loading, async () => {
-        if (signal?.aborted) return cancelImport(incoming, signal)
+        if (signal?.aborted || staleUpdate()) return cancelImport(incoming, signal)
         const baseKey = await saveUpdateBase(baseData)
         if (baseKey) incoming.updateBase = baseKey
         // An operation that ended while the base was saved stores nothing, and the base goes with the import's assets.
-        if (signal?.aborted) return cancelImport(incoming, signal)
+        if (signal?.aborted || staleUpdate()) return cancelImport(incoming, signal)
+        if (workingSet?.prepare) {
+            await commitImport(workingSet.prepare, incoming)
+            if (signal?.aborted || staleUpdate()) return cancelImport(incoming, signal)
+        }
+        if (update && workingSet) {
+            try {
+                return await foldModuleUpdate(update, incoming, baseKey, { signal }) ?? cancelImport(incoming, signal)
+            } catch (error) {
+                releaseUnusedAssets(Date.now(), incoming)
+                throw error
+            }
+        }
         await commitImport(commit, incoming)
         if (!update) return incoming.id
         try {
-            return await foldModuleUpdate(update, incoming, baseKey)
+            return await foldModuleUpdate(update, incoming, baseKey) ?? incoming.id
         } catch (error) {
             console.error(error)
             alertError(`${language.risuNest.contentUpdate.failed}\n${error instanceof Error ? error.message : String(error)}`)

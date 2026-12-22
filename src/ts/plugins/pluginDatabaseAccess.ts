@@ -11,9 +11,10 @@ import { captureGenerationPublicWrite } from '../process/generationRequestPhase'
 import type { RisuPlugin } from "./plugins.svelte"
 import type { Chat, Database } from '../storage/database.svelte'
 import type { ConversationViewportSource, PersistentConversationWindowReader } from '../conversationViewportSource'
-import type {
-    CompleteConversationLease,
-    SelectedConversationTarget,
+import {
+    isSameSelectedConversationTarget,
+    type CompleteConversationLease,
+    type SelectedConversationTarget,
 } from '../storage/activeWorkingSet.svelte'
 import type { ActiveConversationSession } from '../storage/activeConversationSession'
 import type { PersistentDataRuntime, PersistentUnitIntentProjectionObserver } from '../storage/persistentDataRuntime'
@@ -1055,6 +1056,20 @@ export function createPluginDatabaseAccess(
             selectedTarget,
         )
     }
+    const canWriteWindowedFields = (target: SelectedConversationTarget, changes: Changes): boolean => {
+        if (changes.wholeMessages.length || !dependencies.getLiveRuntime) return false
+        const runtime = dependencies.getLiveRuntime()
+        const current = runtime.captureSelectedConversationTarget()
+        const authority = runtime.captureSelectedConversationAuthority()
+        if (runtime.store !== dependencies.store || !current || !isSameSelectedConversationTarget(target, current) ||
+            !authority?.overlay || authority.characterId !== target.characterId || authority.conversationId !== target.conversationId ||
+            authority.storeRevision !== runtime.revision || authority.overlay.revision !== target.storeRevision) return false
+        // Unit projection patches these fields in place. Membership, ordering and selection changes still need a lease.
+        return changes.units.every(unit => {
+            const [kind, owner, field] = JSON.parse(unit.key) as string[]
+            return owner === target.characterId && (kind === 'conversation' || (kind === 'character' && field !== 'chatPage'))
+        })
+    }
     const captureSelectedCallBoundary = () => {
         const authorityEpoch = dependencies.getStorageAuthorityEpoch()
         dependencies.assertPersistentMutationAllowed(authorityEpoch)
@@ -1133,8 +1148,11 @@ export function createPluginDatabaseAccess(
             let redirected = false
             try {
                 assertOrdinary()
-                lease = await acquireSelectedLease(selected, target.characterId, conversationId,
-                    scoped && dependencies.getLiveRuntime ? assertOrdinary : undefined)
+                const windowedFields = selected && scoped && canWriteWindowedFields(selected, changes)
+                if (!windowedFields) {
+                    lease = await acquireSelectedLease(selected, target.characterId, conversationId,
+                        scoped && dependencies.getLiveRuntime ? assertOrdinary : undefined)
+                }
                 assertOrdinary()
                 if (publicWrite && 'conversationId' in target) publicWrite.prepare(target)
                 if (scoped && dependencies.getLiveRuntime) {
@@ -1143,7 +1161,7 @@ export function createPluginDatabaseAccess(
                 } else if (publicWrite) {
                     await dependencies.commitPersistentUnitIntent(reason, changes.units, [], changes.wholeMessages, publicWrite)
                 } else await dependencies.commitPersistentUnitIntent(reason, changes.units, [], changes.wholeMessages)
-                if (!lease) invalidateLeaselessSelectedWrite(target.characterId, conversationId)
+                if (!lease && !windowedFields) invalidateLeaselessSelectedWrite(target.characterId, conversationId)
                 return true
             } catch (error) {
                 if (!(error instanceof PluginOutputPhaseStarted)) throw error
