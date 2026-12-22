@@ -197,7 +197,6 @@ export function createDeferredPluginReload(dependencies: {
 
     dependencies.subscribe(schedule)
     return {
-        get pending() { return !!waiting || !!loading || unloading },
         request(allowUnload = true) {
             const since = now()
             waiting ??= { since, released: false, overdue: false }

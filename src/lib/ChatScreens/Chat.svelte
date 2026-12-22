@@ -11,9 +11,13 @@
     import { closeTextEditorPopup, openTextEditorPopup } from "src/ts/gui/textEditorPopup.svelte"
     import { forgetEditorPopup, type ChatEditorDraft, type ChatEditorPopup, type ChatEditorPopupHandlers } from "src/ts/chatEditorDrafts"
     import { getModelInfo } from "src/ts/model/modellist"
-    import { runChatInteraction } from 'src/ts/process/nativeInteraction'
+    import { runLuaInteractionTrigger } from 'src/ts/process/scriptings'
+    import { isConversationStop } from 'src/ts/process/conversationStop'
     import { risuChatParser } from "src/ts/process/scripts"
     import { DisplayReadRecord, recordChatVariableReads, registerDisplayRow } from 'src/ts/process/scriptVariableReads'
+    import { rebuildScriptDisplayRow } from 'src/ts/process/scriptDisplayRefresh'
+    import { holdScriptRun } from 'src/ts/process/generationBackground'
+    import { runTrigger } from 'src/ts/process/triggers'
     import { sayTTS } from "src/ts/process/tts"
     import { DBState, ReloadChatPointer, CurrentTriggerIdStore, popupStore } from 'src/ts/stores.svelte'
 
@@ -22,11 +26,11 @@
     import { onDestroy, onMount, settled as domSettled, untrack } from "svelte"
     import { type Unsubscriber } from "svelte/store"
     import { v4 as uuidv4 } from 'uuid'
-    import { language } from "../../lang"
+    import { currentLocale, language } from "../../lang"
     import { alertCheckboxConfirm, alertClear, alertConfirm, alertError, alertInput, alertNormal, alertRequestData, alertWait, alertToast } from "../../ts/alert"
     import { conversationMutationBlockedByGeneration } from 'src/ts/chatBindings.svelte'
     import { ParseMarkdown, type CbsConditions, type simpleCharacterArgument } from "../../ts/parser/parser.svelte"
-    import { getCurrentCharacter, type character as CharacterRecord, type Message, type MessageGenerationInfo, type StreamingDisplayOptimizationMode } from "../../ts/storage/database.svelte"
+    import { getCurrentCharacter, getCurrentChat, setCurrentChat, type character as CharacterRecord, type Message, type MessageGenerationInfo, type StreamingDisplayOptimizationMode } from "../../ts/storage/database.svelte"
     import { selectedCharID } from "../../ts/stores.svelte"
     import { HideIconStore, ReloadGUIPointer, selIdState } from "../../ts/stores.svelte"
     import AutoresizeArea from "../UI/GUI/TextAreaResizable.svelte"
@@ -122,8 +126,6 @@
         onCaptureError?: (generation: number, error: unknown) => void
         captureContext?: FrozenChatScreenshotRenderContext
         captureMessage?: DeepReadonly<Message>
-        liveReplyMessage?: Message
-        liveReplyDeferDisplay?: boolean
         captureParserIndex?: number
         viewportRow?: ConversationViewportRow
         viewportSourceToken?: string
@@ -169,8 +171,6 @@
         onCaptureError,
         captureContext,
         captureMessage,
-        liveReplyMessage,
-        liveReplyDeferDisplay = false,
         captureParserIndex = idx,
         viewportRow,
         viewportSourceToken,
@@ -208,33 +208,39 @@
     let captureZoomSize = $derived(captureSettings?.zoomSize ?? DBState.db.zoomsize)
     let captureLineHeight = $derived(captureSettings?.lineHeight ?? DBState.db.lineHeight ?? 1.25)
     let hideCaptureIcon = $derived(captureSettings?.hideIcons ?? $HideIconStore)
-    let presentedMessage = $derived(captureMessage ?? liveReplyMessage ?? viewportRow?.message)
+    let presentedMessage = $derived(captureMessage ?? viewportRow?.message)
     let presentedChatId = $derived(
-        presentedMessage || captureContext
-            ? (presentedMessage?.chatId ?? '')
-            : idx < 0
-              ? ''
-              : (DBState.db.characters?.[selIdState.selId]?.chats?.[
-                    DBState.db.characters?.[selIdState.selId]?.chatPage
-                ]?.message?.[idx]?.chatId ?? ''),
+        captureContext
+            ? (captureMessage?.chatId ?? '')
+            : viewportRow
+              ? (viewportRow.message.chatId ?? '')
+              : idx < 0
+                ? ''
+                : (DBState.db.characters?.[selIdState.selId]?.chats?.[
+                      DBState.db.characters?.[selIdState.selId]?.chatPage
+                  ]?.message?.[idx]?.chatId ?? ''),
     )
     let presentedTime = $derived(
-        presentedMessage || captureContext
-            ? presentedMessage?.time
-            : idx < 0
-              ? undefined
-              : DBState.db.characters?.[selIdState.selId]?.chats?.[
-                    DBState.db.characters?.[selIdState.selId]?.chatPage
-                ]?.message?.[idx]?.time,
+        captureContext
+            ? captureMessage?.time
+            : viewportRow
+              ? viewportRow.message.time
+              : idx < 0
+                ? undefined
+                : DBState.db.characters?.[selIdState.selId]?.chats?.[
+                      DBState.db.characters?.[selIdState.selId]?.chatPage
+                  ]?.message?.[idx]?.time,
     )
     let presentedRole = $derived(
-        presentedMessage || captureContext
-            ? (presentedMessage?.role ?? role)
-            : idx < 0
-              ? role
-              : (DBState.db.characters?.[selIdState.selId]?.chats?.[
-                    DBState.db.characters?.[selIdState.selId]?.chatPage
-                ]?.message?.[idx]?.role ?? role),
+        captureContext
+            ? (captureMessage?.role ?? role)
+            : viewportRow
+              ? viewportRow.message.role
+              : idx < 0
+                ? role
+                : (DBState.db.characters?.[selIdState.selId]?.chats?.[
+                      DBState.db.characters?.[selIdState.selId]?.chatPage
+                  ]?.message?.[idx]?.role ?? role),
     )
 
     function parserContext() {
@@ -272,7 +278,7 @@
     }
 
     // Script variable changes refresh this row only when its display read a changed variable.
-    const displayRow = untrack(() => captureContext || liveReplyMessage) ? null : registerDisplayRow(() => idx)
+    const displayRow = untrack(() => captureContext) ? null : registerDisplayRow(() => idx)
     let msgDisplay = $state('')
     let translated = $state(false)
     let partialEditEnabled = $state(true)
@@ -448,7 +454,6 @@
     }
 
     function captureCurrentMessage() {
-        if (liveReplyMessage) return null
         if (captureViewportTarget) return captureViewportTarget()
         return captureChatMessageTarget({
             ...chatMessageContext,
@@ -572,8 +577,6 @@
         if (mutationBlocked()) return false
         const retainedIntent = editIntent
         const retainedTarget = editTarget
-        const retainedEvidence = editEvidence
-        const retainedDraft = editDraft
         const acquired = await acquireEditMessage(
             retainedIntent,
             retainedTarget,
@@ -582,9 +585,8 @@
         if (!acquired) return reportRowActionRefused()
         try {
             if (mutationBlocked()) return false
-            if (!editMode || editIntent !== retainedIntent || editTarget !== retainedTarget || editDraft !== retainedDraft) return reportRowActionRefused()
-            if (retainedTarget && !isEqual(resolveChatMessageTarget(retainedTarget, chatMessageContext)?.message, retainedEvidence)) return reportRowActionRefused()
-            const result = saveCapturedChatMessage(acquired.target, chatMessageContext, retainedDraft)
+            if (retainedTarget && !isEqual(resolveChatMessageTarget(retainedTarget, chatMessageContext)?.message, editEvidence)) return reportRowActionRefused()
+            const result = saveCapturedChatMessage(acquired.target, chatMessageContext, editDraft)
             if (result.saved) {
                 editIntent?.windowedEditor?.release()
                 editIntent = null
@@ -789,7 +791,7 @@
     }
 
     async function loadTranslationForEdit() {
-        if (liveReplyMessage || translationViewControlsDisabled) return
+        if (translationViewControlsDisabled) return
 
         loadingTranslationEdit = true
         try {
@@ -825,20 +827,9 @@
     }
 
     function displaya(message:string){
-        const liveDisplayText = liveReplyMessage ? parserProjection?.parsedSource : undefined
-        if (liveDisplayText !== undefined) {
-            msgDisplay = liveDisplayText
-            return
-        }
         const prepared = captureContext?.preparedDisplayText?.[idx]
         if (prepared?.source === message) {
             msgDisplay = prepared.text
-            return
-        }
-        const native = parserProjection?.preparedText
-        if (native?.source === message) {
-            msgDisplay = native.text
-            displayRow?.track('message', native.reads)
             return
         }
         const reads = new DisplayReadRecord()
@@ -864,7 +855,7 @@
 
     let blankMessage = $derived((message === '{{none}}' || message === '{{blank}}' || message === '') && idx === -1 || isComment)
     let messageButtons = $derived.by(() => {
-        if (liveReplyMessage || idx < 0 || blankMessage) return []
+        if (idx < 0 || blankMessage) return []
         const character = DBState.db.characters[selIdState.selId]
         if (character?.chats?.[character.chatPage]?.isStreaming && idx === totalLength - 1) return []
         return messageButtonsForRole(presentedRole)
@@ -889,7 +880,7 @@
     let renderRawStreaming = $derived(
         !captureContext &&
             isOptimizedStreamingMessage &&
-            (liveReplyMessage ? liveReplyDeferDisplay : DBState.db.streamingDeferDisplayProcessing ?? false),
+            (DBState.db.streamingDeferDisplayProcessing ?? false),
     )
     let thoughtPreview = $derived(
         renderRawStreaming && streamingThoughtMode !== 'off'
@@ -916,7 +907,7 @@
     const unsubscribers:Unsubscriber[] = []
 
     onMount(()=>{
-        if (!captureContext && !viewportRow && !liveReplyMessage) {
+        if (!captureContext && !viewportRow) {
             unsubscribers.push(ReloadGUIPointer.subscribe(() => {
                 updateDisplayedMessage()
             }))
@@ -957,8 +948,7 @@
     function RenderGUIHtml(html:string){
         try {
             const parser = new DOMParser()
-            const prepared = captureContext?.preparedLayout?.[idx] ?? parserProjection?.preparedLayout
-            const doc = parser.parseFromString(prepared && prepared.source === html ? prepared.text : risuChatParser(html ?? '', {
+            const doc = parser.parseFromString(risuChatParser(html ?? '', {
                 cbsConditions: getCbsCondition(),
                 ...parserArgs(),
             }), 'text/html')
@@ -976,20 +966,20 @@
         if (!origin) {
             return
         }
-        if (liveReplyMessage) {
-            event.preventDefault()
-            return
-        }
 
         const triggerName = origin.getAttribute('risu-trigger')
         const triggerId = origin.getAttribute('risu-id')
         const btnEvent = origin.getAttribute('risu-btn')
 
-        if (triggerName) {
-            await runChatInteraction({ kind: 'trigger', name: triggerName, id: triggerId || undefined }, () => idx, selectedConversationOperations)
-        } else if (btnEvent) {
-            await runChatInteraction({ kind: 'button', data: btnEvent }, () => idx, selectedConversationOperations)
-        }
+        await runMessageTrigger(async (currentChar, currentChat) => triggerName
+            ? runTrigger(currentChar, 'manual', {
+                chat: currentChat,
+                manualName: triggerName,
+                triggerId: triggerId || undefined,
+            })
+            : btnEvent
+                ? runLuaInteractionTrigger('button', currentChar, btnEvent)
+                : null)
 
         if(triggerName && triggerId) {
             setTimeout(() => {
@@ -1001,7 +991,6 @@
     async function handleFormTriggerWithin(event: SubmitEvent) {
         // Regardless of attribute presence, prevent undesirable site exits via form submission
         event.preventDefault()
-        if (liveReplyMessage) return
 
         const target = event.target as HTMLFormElement
         const formEvent = target.getAttribute('risu-form')
@@ -1023,11 +1012,52 @@
             }
         }
 
-        await runChatInteraction({ kind: 'form', data: formEvent, meta: { data } }, () => idx, selectedConversationOperations)
+        await runMessageTrigger((currentChar) =>
+            runLuaInteractionTrigger('form', currentChar, formEvent, { data }))
+    }
+
+    async function runMessageTrigger(
+        runManualTrigger: (
+            currentChar: CharacterRecord,
+            currentChat: ReturnType<typeof getCurrentChat>,
+        ) => Promise<{ chat: ReturnType<typeof getCurrentChat> } | null | undefined>,
+    ) {
+        await holdScriptRun(async () => {
+            if (selectedConversationOperations) {
+                try {
+                    await selectedConversationOperations.withCompleteSelectedConversation(
+                        'manual-chat-trigger',
+                        async (context) => {
+                            const authority = context.requireCurrent()
+
+                            const triggerResult = await runManualTrigger(
+                                authority.character,
+                                authority.conversation,
+                            )
+                            context.requireCurrent()
+                            if (triggerResult) setCurrentChat(triggerResult.chat)
+                            if (triggerResult) rebuildScriptDisplayRow(idx)
+                        },
+                    )
+                } catch (error) {
+                    if (!(error instanceof SelectedConversationPromotionStaleError)) throw error
+                }
+            } else {
+                const currentChar = getCurrentCharacter()
+                if(!currentChar) return
+                const triggerResult = await runManualTrigger(currentChar, getCurrentChat())
+                if(triggerResult) {
+                    setCurrentChat(triggerResult.chat)
+                    rebuildScriptDisplayRow(idx)
+                }
+            }
+        }).catch((error: unknown) => {
+            // Leaving or changing the conversation ends the script; that is not a failure to show.
+            if (!isConversationStop(error)) throw error
+        })
     }
 
     let isBookmarked = $derived.by(() => {
-        if (liveReplyMessage) return false
         if (captureContext) return captureChat?.bookmarks?.includes(captureMessage?.chatId ?? '') ?? false
         if (viewportRow) return bookmarked ?? false
         if (bookmarked !== undefined) return bookmarked
@@ -1094,13 +1124,15 @@
                     hover:ring-darkbutton hover:ring-3 rounded-md hover:text-textcolor transition-all flex justify-center items-center" 
                     onclick={() => {
                         const selectedCharacter = DBState.db.characters[$selectedCharID]
-                        const currentMessage = presentedMessage || captureContext
-                            ? presentedMessage
-                            : idx >= 0
-                                ? selectedCharacter
-                                    ?.chats?.[selectedCharacter.chatPage]
-                                    ?.message?.[idx]
-                                : undefined
+                        const currentMessage = captureContext
+                            ? captureMessage
+                            : viewportRow
+                                ? viewportRow.message
+                                : idx >= 0
+                                    ? selectedCharacter
+                                        ?.chats?.[selectedCharacter.chatPage]
+                                        ?.message?.[idx]
+                                    : undefined
                         const currentGenerationInfo = currentMessage?.generationInfo
                             ?? messageGenerationInfo
                         if (!currentMessage || !currentGenerationInfo) return
@@ -1118,7 +1150,7 @@
                 </span>
             </button>
         {/if}
-        {#if !liveReplyMessage && (captureSettings?.translatorType ?? DBState.db.translatorType) === 'llm' && translated}
+        {#if (captureSettings?.translatorType ?? DBState.db.translatorType) === 'llm' && translated}
             <button class={"text-sm p-1 text-textcolor2 border-darkborderc float-end mr-2 my-1 rounded-md transition-all flex justify-center items-center " + (translationViewControlsDisabled ? 'opacity-50 cursor-not-allowed' : 'hover:ring-darkbutton hover:ring-3 hover:text-textcolor')}
                     disabled={translationViewControlsDisabled}
                     onclick={requestRetranslation}
@@ -1182,7 +1214,7 @@
             {language.noMessage}
         </div>
     {:else}
-        {@const chatReloadPointer = captureContext || viewportRow || liveReplyMessage ? 0 : $ReloadGUIPointer + ($ReloadChatPointer[idx] ?? 0)}
+        {@const chatReloadPointer = captureContext || viewportRow ? 0 : $ReloadGUIPointer + ($ReloadChatPointer[idx] ?? 0)}
         {@const totalLengthPointer = (idx > totalLength - 6) ? totalLength : 0}
         <!-- svelte-ignore a11y_click_events_have_key_events -->
         <!-- svelte-ignore a11y_no_static_element_interactions -->
@@ -1191,7 +1223,7 @@
             class:prose-invert={captureSettings?.proseInvert ?? $ColorSchemeTypeStore}
             bind:this={bodyRoot}
             onclick={() => {
-            if(!captureContext && !liveReplyMessage && !originalEditControlDisabled && DBState.db.clickToEdit && idx > -1 && !isOptimizedStreamingMessage){
+            if(!captureContext && !originalEditControlDisabled && DBState.db.clickToEdit && idx > -1 && !isOptimizedStreamingMessage){
                 beginEdit()
             }
         }}
@@ -1229,7 +1261,7 @@
                     displayRow={displayRow ?? undefined}
                     {parserProjection} />
         </span>
-        {#if !captureContext && !liveReplyMessage && idx >= 0 && !editMode && !editTranslationMode && !isOptimizedStreamingMessage && partialEditEnabled && (DBState.db.enableBlockPartialEdit || DBState.db.enableDragPartialEdit)}
+        {#if !captureContext && idx >= 0 && !editMode && !editTranslationMode && !isOptimizedStreamingMessage && partialEditEnabled && (DBState.db.enableBlockPartialEdit || DBState.db.enableDragPartialEdit)}
             <PartialEditController
                 bind:this={partialEditController}
                 messageData={message}
@@ -1248,7 +1280,7 @@
 {/snippet}
 
 {#snippet iconButtons(options:{applyTextColors?:boolean} = {})}
-    {#if captureContext || liveReplyMessage}
+    {#if captureContext}
         <div class="grow"></div>
     {:else}
     <div class="grow flex items-center justify-end" class:text-textcolor2={options?.applyTextColors !== false}>
@@ -1418,10 +1450,32 @@
                             iconDataUrl = iconImage
                             hasValidImage = true
                         } else {
-                            const dataUrl = await copyImageSourceToDataUrl(iconImage, 0.9)
-                            if (dataUrl) {
-                                iconDataUrl = dataUrl
-                                hasValidImage = true
+                            const data = await fetch(iconImage)
+                            if (data.ok) {
+                                const canvas = document.createElement('canvas')
+                                const ctx = canvas.getContext('2d')
+                                const img = new Image()
+                                img.crossOrigin = 'anonymous'
+                                img.src = await data.blob().then((b) => new Promise((resolve, reject) => {
+                                    const reader = new FileReader()
+                                    reader.onload = () => resolve(reader.result as string)
+                                    reader.onerror = reject
+                                    reader.readAsDataURL(b)
+                                }))
+                                await new Promise((resolve, reject) => {
+                                    img.onload = () => {
+                                        canvas.width = img.width
+                                        canvas.height = img.height
+                                        ctx.drawImage(img, 0, 0)
+                                        iconDataUrl = canvas.toDataURL('image/jpeg', 0.9)
+                                        hasValidImage = true
+                                        resolve(true)
+                                    }
+                                    img.onerror = () => {
+                                        hasValidImage = false
+                                        resolve(false)
+                                    }
+                                })
                             }
                         }
                     }
@@ -1448,10 +1502,32 @@
                                     finalIconDataUrl = userIconSrc
                                     finalHasValidImage = true
                                 } else {
-                                    const dataUrl = await copyImageSourceToDataUrl(userIconSrc, 0.9)
-                                    if (dataUrl) {
-                                        finalIconDataUrl = dataUrl
-                                        finalHasValidImage = true
+                                    const data = await fetch(userIconSrc)
+                                    if (data.ok) {
+                                        const canvas = document.createElement('canvas')
+                                        const ctx = canvas.getContext('2d')
+                                        const img = new Image()
+                                        img.crossOrigin = 'anonymous'
+                                        img.src = await data.blob().then((b) => new Promise((resolve, reject) => {
+                                            const reader = new FileReader()
+                                            reader.onload = () => resolve(reader.result as string)
+                                            reader.onerror = reject
+                                            reader.readAsDataURL(b)
+                                        }))
+                                        await new Promise((resolve, reject) => {
+                                            img.onload = () => {
+                                                canvas.width = img.width
+                                                canvas.height = img.height
+                                                ctx.drawImage(img, 0, 0)
+                                                finalIconDataUrl = canvas.toDataURL('image/jpeg', 0.9)
+                                                finalHasValidImage = true
+                                                resolve(true)
+                                            }
+                                            img.onerror = () => {
+                                                finalHasValidImage = false
+                                                resolve(false)
+                                            }
+                                        })
                                     }
                                 }
                             }
@@ -1473,7 +1549,7 @@
     ${doc.body.innerHTML}
 </div>
 <div style="text-align: center; margin-top: 1rem; padding-top: 0.75rem; border-top: 1px solid ${root.style.getPropertyValue('--risu-theme-darkborderc')};">
-    <span style="font-size: 0.75rem; color: ${root.style.getPropertyValue('--risu-theme-textcolor2')}; opacity: 0.7;">From RisuNest</span>
+    <span style="font-size: 0.75rem; color: ${root.style.getPropertyValue('--risu-theme-textcolor2')}; opacity: 0.7;">${language.dialogs.from}</span>
 </div>
 </div>
 </div>`
@@ -1860,7 +1936,7 @@
                     <p class="text-gray-800">{@render textBox()}</p>
                     {#if presentedTime}
                         <span class="text-xs text-textcolor2 mt-1 block">
-                            {new Intl.DateTimeFormat(undefined, {
+                            {new Intl.DateTimeFormat(currentLocale(), {
                                 hour: '2-digit',
                                 minute: '2-digit',
                                 second: '2-digit',
@@ -1905,7 +1981,7 @@
             {@render senderIcon({rounded: captureSettings?.roundIcons ?? DBState.db.roundIcons})}
             <span class="flex flex-col ml-4 w-full max-w-full min-w-0 text-black">
                 <div class="flexium items-center chat-width">
-                    {#if !liveReplyMessage && (captureCharacter?.chaId ?? DBState.db.characters[selIdState.selId]?.chaId) === "§playground" && !blankMessage && (
+                    {#if (captureCharacter?.chaId ?? DBState.db.characters[selIdState.selId]?.chaId) === "§playground" && !blankMessage && (
                         captureContext
                             ? captureMessage
                             : viewportRow

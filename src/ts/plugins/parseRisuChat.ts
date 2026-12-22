@@ -10,8 +10,6 @@ import { createLiveChatParserIndirections } from '../liveDisplayParserLease'
 import { captureResidentCbsHistory, prepareCbsHistory } from '../prepareCbsHistory'
 import { getModuleLorebooks, getModuleRegexScripts, getModules } from '../process/modules'
 import type { ConversationMutation, ConversationWindowQuery, PersistentRevisionReader } from '../storage/persistentDataStore'
-import type { NativeGenerationPatchScope } from '../storage/nativeGeneration'
-import { captureNativeOutputRow, withNativeOutputVariables } from '../process/generationRequestPhase'
 import { findActiveHistoryWindow } from '../process/historyWindowIndex'
 import { writeHistoryWindowMessage } from '../process/historyWindowWrite'
 import { setConversationChatVariable } from '../process/selectedChatVariables'
@@ -20,7 +18,7 @@ import { getPersonaPrompt, getUserName } from '../util'
 import { cloneConversationMetadata, isMetadataOnlySelectedConversation } from '../storage/selectedConversationLifecycle'
 import { assertPersistentMutationAllowed, getPersistentStorageAuthorityEpoch, getPersistentDataRuntime, peekActiveConversationSession } from '../storage/persistentDataRuntime.svelte'
 import { RevisionConflictError } from '../storage/persistentDataStore'
-import type { character as Character, Chat, Message } from '../storage/database.svelte'
+import type { Chat, Message } from '../storage/database.svelte'
 
 const clone = rfdc()
 const variablePhases = new Map<string, Promise<void>>()
@@ -45,27 +43,14 @@ export class PluginParserTargetChangedError extends Error {
 export async function parseRisuChat(text: string, options?: ParseRisuChatOptions, signal?: AbortSignal): Promise<string> {
     signal?.throwIfAborted()
     // Capture before the first await. A navigation never retargets this invocation.
-    const sourceCharacter = DBState.db.characters[get(selectedCharID)]
+    const sourceDatabase = DBState.db
+    const sourceCharacter = sourceDatabase.characters[get(selectedCharID)]
     if (!sourceCharacter) throw new Error('No character selected')
     const sourceChat = sourceCharacter.chats?.[sourceCharacter.chatPage]
     if (!sourceChat) throw new Error('No active chat found')
-    const run = (scope?: NativeGenerationPatchScope) => parseAtTarget(sourceCharacter, sourceChat, text, options, signal, scope)
-    return options?.runVar ? withNativeOutputVariables(sourceCharacter.chaId, sourceChat.id ?? '', signal, run) : run()
-}
-
-async function parseAtTarget(
-    sourceCharacter: Character, sourceChat: Chat, text: string, options?: ParseRisuChatOptions,
-    signal?: AbortSignal, scope?: NativeGenerationPatchScope,
-): Promise<string> {
-    const sourceDatabase = DBState.db
     const epoch = getPersistentStorageAuthorityEpoch()
     const characterId = sourceCharacter.chaId
     const conversationId = sourceChat.id
-    const captureOutput = () => conversationId ? captureNativeOutputRow(characterId, conversationId, signal) : undefined
-    const output = captureOutput()
-    const assertOutputCurrent = () => {
-        if (output && captureOutput() !== output) throw new PluginParserTargetChangedError()
-    }
     const chat = { ...cloneConversationMetadata(sourceChat), message: [] } as Chat
     const character = clone({ ...sourceCharacter, chats: [chat], chatPage: 0 })
     const database = clone({ ...sourceDatabase, characters: [character] })
@@ -92,38 +77,14 @@ async function parseAtTarget(
     const windowed = isMetadataOnlySelectedConversation(sourceChat)
     const runtime = windowed ? getPersistentDataRuntime() : null
     const authority = runtime?.captureSelectedConversationAuthority()
-    const outputSession = scope && !windowed ? peekActiveConversationSession() : null
-    const assertWritable = () => {
-        if (!scope) return
-        signal?.throwIfAborted()
-        scope.assertCurrent()
-        assertOutputCurrent()
-        if (!output) throw new PluginParserTargetChangedError()
-        if (outputSession) {
-            if (outputSession !== peekActiveConversationSession() || !outputSession.canAdoptPersistedMetadata
-                || !outputSession.matchesConversation(characterId, sourceChat)) throw new PluginParserTargetChangedError()
-        } else {
-            const current = runtime?.captureSelectedConversationAuthority()
-            if (!current || current.sessionToken !== authority?.sessionToken || current.characterId !== characterId
-                || current.conversationId !== conversationId || current.sessionVersion !== current.persistedSessionVersion)
-                throw new PluginParserTargetChangedError()
-        }
-    }
     const viewport = runtime?.getActiveConversationViewportSource()
     const projection = authority?.overlay?.captureProjection()
-    const injectSlot = chatID >= 0 && chatID !== output?.index && regexPlan?.entries.some(entry =>
+    const injectSlot = chatID >= 0 && regexPlan?.entries.some(entry =>
         entry.actions.includes('inject') || entry.replacement.startsWith('@@inject')) ? projection?.row(chatID) : null
-    const committedMessages = windowed
+    const totalMessages = windowed
         ? authority?.totalMessages
         : sourceChat.message.length
-    if (committedMessages === undefined) throw new PluginParserTargetChangedError()
-    const totalMessages = committedMessages + (output && !output.replaceTail ? 1 : 0)
-    if (output && (!totalMessages || output.index !== totalMessages - 1)) throw new PluginParserTargetChangedError()
-    const continuedMessage = (stored: Message | undefined) => {
-        if (!output?.replaceTail || !stored?.chatId || stored.chatId !== output.message.chatId)
-            throw new PluginParserTargetChangedError()
-        return { ...stored, data: output.message.data }
-    }
+    if (totalMessages === undefined) throw new PluginParserTargetChangedError()
     if (!Number.isInteger(chatID) || chatID < -1 || chatID >= totalMessages) {
         throw new Error(`Invalid messageIndex: ${chatID}`)
     }
@@ -141,8 +102,7 @@ async function parseAtTarget(
     const setVariable = (key: string, value: string) => {
         try {
             signal?.throwIfAborted()
-            if (output && !scope) throw new PluginParserTargetChangedError()
-            const current = scope ? undefined : residentChat()
+            const current = residentChat()
             const session = peekActiveConversationSession()
             const selected = DBState.db.characters[get(selectedCharID)]
             if (current && !isMetadataOnlySelectedConversation(current)
@@ -171,15 +131,10 @@ async function parseAtTarget(
         const messages = new Map(pendingMessages)
         pendingVariables.clear()
         pendingMessages.clear()
-        const revision = await getPersistentDataRuntime().commitPreparedUnitIntent('plugin-parse-risu-chat', async (reader) => {
+        await getPersistentDataRuntime().commitPreparedUnitIntent('plugin-parse-risu-chat', async (reader) => {
             assertPersistentMutationAllowed(epoch)
-            assertWritable()
-            // Only a native output patch compares the stored values.
-            const metadata = await reader.readConversationSelection(characterId, conversationId, [],
-                scope ? [...variables.keys()].map(key => '$' + key) : [])
+            const metadata = await reader.readConversationSelection(characterId, conversationId, [], [])
             if (!metadata) throw new PluginParserTargetChangedError()
-            assertWritable()
-            if (scope && [...variables].every(([key, value]) => metadata.scriptstate['$' + key] === value)) return null
             const conversations: Extract<ConversationMutation, { type: 'replace-range' }>[] = []
             for (const [index, { expected, data }] of messages) {
                 let storedIndex = injectSlot && 'storedIndex' in injectSlot ? injectSlot.storedIndex : index
@@ -207,12 +162,7 @@ async function parseAtTarget(
                     : { set: [], delete: [], scriptstate: { set, delete: [] } }
             }
             return { unitMutations: [], conversations }
-        }, undefined, scope ? {
-            nativeGenerationPatch: { ...scope, assertCurrent: assertWritable, mergePendingMessage: (_before, _after, current) => current },
-            committed() {},
-            retire() {},
-        } : undefined)
-        if (revision === null) return
+        })
         const selected = DBState.db.characters[get(selectedCharID)]
         if (selected?.chaId === characterId && selected.chats[selected.chatPage]?.id === conversationId) {
             requestScriptDisplayRefresh({ keys: [...variables.keys()] })
@@ -220,23 +170,15 @@ async function parseAtTarget(
     }
     const initialPlan = planFor(text ?? '')
     const residentMessages = !windowed && options?.processRegex ? clone(sourceChat.message) : undefined
-    const residentOutput = !windowed && output?.replaceTail
-        ? { ...output, message: continuedMessage(sourceChat.message[output.index]) } : output
-    const captureHistory = (plan: ReturnType<typeof planFor>, index: number) =>
-        captureResidentCbsHistory(residentMessages ?? sourceChat.message, plan, index, undefined, residentOutput)
-    const initialResidentHistory = !windowed ? captureHistory(initialPlan, chatID) : undefined
+    const initialResidentHistory = !windowed ? captureResidentCbsHistory(residentMessages ?? sourceChat.message, initialPlan, chatID) : undefined
     const resident = new Map<number, Message>()
     const needsRows = options?.processRegex || initialPlan.requiresFullHistory || initialPlan.absoluteMessageIndices.length > 0
         || initialPlan.requirements.some((requirement) => requirement !== 'count')
-    if (windowed && (needsRows || output?.replaceTail)) {
-        for (const row of viewport?.captureResidentRows?.() ?? []) {
-            if (needsRows || row.absoluteIndex === output?.index) resident.set(row.absoluteIndex, clone(row.message))
-        }
-        if (output && !output.replaceTail) resident.set(output.index, output.message)
+    if (windowed && needsRows) {
+        for (const row of viewport?.captureResidentRows?.() ?? []) resident.set(row.absoluteIndex, clone(row.message))
     }
     let historyAccess: CbsHistoryAccess
-    const missingTail = output?.replaceTail && !resident.has(output.index)
-    const leasePromise = windowed && (needsRows || missingTail) ? runtime!.store.acquireRevision(authority!.storeRevision) : undefined
+    const leasePromise = windowed && needsRows ? runtime!.store.acquireRevision(authority!.storeRevision) : undefined
     const storedReader = {
         readConversationWindow: async (query: ConversationWindowQuery) => (await leasePromise)!.readConversationWindow(query),
         readConversationMessageMetadataWindow: async (query: ConversationWindowQuery) => (await leasePromise)!.readConversationMessageMetadataWindow!(query),
@@ -245,37 +187,16 @@ async function parseAtTarget(
     // Keep a rejected acquisition observed while a preceding variable commit finishes.
     void leasePromise?.catch(() => {})
     const prepareHistory = async (source: string, index: number) => {
-        assertOutputCurrent()
         const plan = planFor(source)
-        if (!windowed) return captureHistory(plan, index)
+        if (!windowed) return captureResidentCbsHistory(residentMessages ?? sourceChat.message, plan, index)
         try {
             const lease = await leasePromise
-            if (output?.replaceTail) {
-                let tail = resident.get(output.index)
-                if (!tail) {
-                    const result = await lease!.readConversationWindow({ characterId, conversationId, startIndex: output.index, limit: 1 })
-                    assertOutputCurrent()
-                    if (!result || result.revision !== authority!.storeRevision || result.value.characterId !== characterId
-                        || result.value.conversationId !== conversationId || result.value.totalMessages !== committedMessages
-                        || result.value.startIndex !== output.index || result.value.endIndex !== committedMessages
-                        || result.value.messages.length !== 1)
-                        throw new PluginParserTargetChangedError()
-                    tail = result.value.messages[0]
-                }
-                resident.set(output.index, continuedMessage(tail))
-            }
             const access = await prepareCbsHistory({ characterId, conversationId, totalMessages, chatID: index, plan, signal,
-                assertCurrent: output ? assertOutputCurrent : undefined,
                 reader: {
                     revision: authority!.storeRevision,
                     readResidentMessage: (row) => resident.get(row),
                     readRoleWindow: lease?.messageMetadataReadMode === 'projected' && authority!.sessionVersion === authority!.persistedSessionVersion
-                        ? async (query) => {
-                            const result = await windowReader.readConversationMessageMetadataWindow!(query)
-                            if (!output || !result) return result
-                            if (result.value.totalMessages !== committedMessages) throw new PluginParserTargetChangedError()
-                            return { ...result, value: { ...result.value, totalMessages } }
-                        } : undefined,
+                        ? (query) => windowReader.readConversationMessageMetadataWindow!(query) : undefined,
                     readConversationWindow: async (query) => {
                         const result = await windowReader.readConversationWindow(query)
                         return result ? { ...result, value: { ...result.value, totalMessages } } : null
@@ -295,7 +216,7 @@ async function parseAtTarget(
     const variableKey = JSON.stringify([epoch, characterId, conversationId])
     const precedingVariables = variablePhases.get(variableKey)
     let releaseVariables: (() => void) | undefined
-    if (windowed || scope || precedingVariables) {
+    if (windowed || precedingVariables) {
         const ownPhase = new Promise<void>((resolve) => { releaseVariables = resolve })
         const phase = precedingVariables ? precedingVariables.then(() => ownPhase) : ownPhase
         variablePhases.set(variableKey, phase)
@@ -332,7 +253,6 @@ async function parseAtTarget(
             }
         }
         historyAccess = initialResidentHistory ?? await prepareHistory(text ?? '', chatID)
-        assertOutputCurrent()
         if (initialPlan.requiresFullHistory) invocationChat.message = historyAccess.all() as Message[]
         const role = options?.role
         const globalChatVariables = { ...database.globalChatVariables }
@@ -359,7 +279,6 @@ async function parseAtTarget(
             releaseVariables?.()
             releaseVariables = undefined
             const { processScriptFull } = await import('../process/scripts')
-            assertOutputCurrent()
             const result = await processScriptFull(character, parsed, 'editprocess', chatID, cbsConditions, {
                 signal,
                 cache: 'bypass',
@@ -368,8 +287,6 @@ async function parseAtTarget(
                     inject(index, data) {
                         try {
                             signal?.throwIfAborted()
-                            assertOutputCurrent()
-                            if (output) throw new PluginParserTargetChangedError()
                             const expected = historyAccess.row(index)
                             if (!expected) throw new PluginParserTargetChangedError()
                             const current = residentChat()
@@ -433,6 +350,5 @@ async function parseAtTarget(
                 try { await cleanup } catch (error) { if (!failed) throw error }
             }
         }
-        if (!failed) assertOutputCurrent()
     }
 }

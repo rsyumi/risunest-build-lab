@@ -98,10 +98,10 @@
                                     e.stopPropagation()
                                     const sel = parseInt(await alertSelect([`CharX (${language.recommended})`, `RisuM (Legacy)`]))
                                     if(sel === 0){
-                                        await exportModule(rmodule)
+                                        exportModule(rmodule)
                                     }
-                                    else if(sel === 1){
-                                        await exportModuleLegacy(rmodule)
+                                    else{
+                                        exportModuleLegacy(rmodule)
                                     }
                                 }}>
                                     <Share2Icon size={18}/>
