@@ -16,14 +16,17 @@ interface ReceiveDriverOptions {
     source: NativeReceiveSource
     staged?: LwwStageReceive
     prepared?: LwwReceiveHeader
-    deferStored(capability: NativeReceiveCapability): void
+    unresumable?: UnresumableReceive
     baseline(): NativeReceiveEvidence
     database?: Database | null
     generating(): GeneratingConversation[]
     plugins: PluginState
 }
+interface UnresumableReceive { capability: NativeReceiveCapability; error: unknown }
 interface ReceiveAttempt {
     assertCurrent(): void
+    /** A cancelled sync no longer stops this attempt, which now ends the operation that the sync left open. */
+    ending(): void
     assertRetryState?(state: NativeReceiveState): void
     verifyBaseline(): Promise<void>
     project(state: NativeReceiveState, scope: ReceiveProjectionScope): Promise<NativeReceiveEvidence>
@@ -41,6 +44,19 @@ function receiveError(error: unknown, ...reasons: string[]): boolean {
 }
 function rejectedCandidate(error: unknown): boolean {
     return receiveError(error, 'native-receive-candidate-consumed', 'native-receive-candidate-conflict', 'native-receive-candidate-source-changed')
+}
+/** Another connection was committing for longer than the app core waits. The refused call changed nothing. */
+export function storeBusy(error: unknown): boolean {
+    return receiveError(error, 'commit-busy', 'library-operation-busy')
+}
+/** Asks again until the store is free. Giving up between two steps would leave an operation that blocks every save. */
+async function whenFree<T>(attempt: ReceiveAttempt, invoke: () => Promise<T>): Promise<T> {
+    for (;;) {
+        try { return await invoke() }
+        catch (error) { if (!storeBusy(error)) throw error }
+        await new Promise(resolve => setTimeout(resolve, 50))
+        attempt.assertCurrent()
+    }
 }
 function competingReceive(): Error {
     return Object.assign(new Error('Native receive producer changed'), { code: 'commit-busy' })
@@ -72,7 +88,7 @@ function blockedTransport(error: unknown): boolean {
 /** Fetch missing bodies before taking the save queue. This stages the source only. */
 export async function prepareStoredReceive(
     native: NativeReceiveStore, requested: LwwReceiveHeader | undefined, assertCurrent: () => void,
-    deferred?: (capability: NativeReceiveCapability) => void,
+    unresumable: (receive: UnresumableReceive) => void,
 ): Promise<LwwReceiveHeader | undefined> {
     const prior = (await native.recover()).find(entry => entry.state.capability.mode === 'stored')
     assertCurrent()
@@ -83,10 +99,9 @@ export async function prepareStoredReceive(
         try { await native.stageStored(header) }
         catch (error) {
             assertCurrent()
-            if (prior && producing(prior.state) && samePage(prior.source, header) && blockedTransport(error)) {
-                deferred?.(prior.state.capability)
-            }
-            throw error
+            if (storeBusy(error) || !prior || !producing(prior.state) || !samePage(prior.source, header)) throw error
+            unresumable({ capability: prior.state.capability, error })
+            return
         }
         assertCurrent()
     }
@@ -146,9 +161,8 @@ async function projectionScope(options: ReceiveDriverOptions, state: NativeRecei
         let previousDigest = '0'.repeat(64)
         const pages = BigInt(root.pages)
         for (let ordinal = 0n; ordinal < pages; ordinal++) {
-            const page = await options.native.readPage({
-                capability: state.capability, partition, kind: 'effects', ordinal: String(ordinal), previousDigest,
-            })
+            const request = { capability: state.capability, partition, kind: 'effects' as const, ordinal: String(ordinal), previousDigest }
+            const page = await whenFree(attempt, () => options.native.readPage(request))
             attempt.assertCurrent()
             if (page.kind !== 'effects' || page.page.partition !== partition || page.page.ordinal !== String(ordinal) ||
                 page.page.previousDigest !== previousDigest) throw new Error('Native receive history changed')
@@ -171,27 +185,29 @@ interface Operation {
 export function createNativeReceiveDriver(options: ReceiveDriverOptions) {
     const { native, source, store, plugins, staged } = options
     let pending: Operation | undefined
-    let prepared = options.prepared
-    let blockedRetry: NativeReceiveCapability | undefined
+    let { prepared, unresumable } = options
+    let ended: NativeReceiveCapability['mode'] | undefined
     const produce = async (operation: Operation, attempt: ReceiveAttempt): Promise<NativeReceiveRecovery> => {
         const fences = beginReceivePluginFences(plugins)
         const replay = async <T>(invoke: () => Promise<T>): Promise<T> => {
-            try { return await invoke() }
+            const started = !!operation.owner || !!operation.uncertainBegin
+            try { return await (started ? whenFree(attempt, invoke) : invoke()) }
             catch (error) {
                 if (rejectedCandidate(error) || blockedTransport(error)) throw error
                 if (!operation.owner) {
-                    if (receiveError(error, 'commit-busy', 'library-operation-busy')) {
-                        const candidate = operation.request!.candidate
-                        if (!operation.uncertainBegin && !(await native.recover()).some(entry => sameReceiveCapability(entry.state.capability, candidate))) {
+                    if (storeBusy(error)) {
+                        const { candidate } = operation.request!
+                        const admitted = (await whenFree(attempt, () => native.recover())).some(entry => sameReceiveCapability(entry.state.capability, candidate))
+                        if (!admitted) {
                             pending = undefined
+                            throw error
                         }
-                        throw error
                     }
                     operation.uncertainBegin = true
                 }
                 fences.unknown()
                 attempt.assertCurrent()
-                return invoke()
+                return whenFree(attempt, invoke)
             }
         }
         try {
@@ -200,7 +216,7 @@ export function createNativeReceiveDriver(options: ReceiveDriverOptions) {
                 const reply = await replay(() => native.begin(request))
                 if (reply.status === 'recovery') {
                     fences.unknown()
-                    const prior = (await native.recover()).find(entry => sameReceiveCapability(entry.state.capability, reply.state.capability))
+                    const prior = (await whenFree(attempt, () => native.recover())).find(entry => sameReceiveCapability(entry.state.capability, reply.state.capability))
                     if (!prior) throw competingReceive()
                     operation.owner = prior
                 } else {
@@ -239,36 +255,53 @@ export function createNativeReceiveDriver(options: ReceiveDriverOptions) {
         } finally { fences.release() }
     }
 
-    // Leave the producer intact for reconnection. No delivery or source finish is
-    // possible until the same capability seals, even when earlier steps changed rows.
-    const deferStored = async (capability: NativeReceiveCapability, attempt: ReceiveAttempt) => {
-        const exact = (await native.recover()).find(entry => sameReceiveCapability(entry.state.capability, capability))
-        if (!exact || exact.source?.mode !== 'stored' || !producing(exact.state)) throw competingReceive()
-        await attempt.project(exact.state, emptyScope())
-        options.deferStored(capability)
-        pending = undefined
+    // An open producer blocks every other commit. One that cannot go on is ended with the rows it already
+    // stored. Its source is neither applied nor finished, so a later receive takes the whole page again.
+    const end = async (operation: Operation, attempt: ReceiveAttempt): Promise<NativeReceiveCompletion | undefined> => {
+        attempt.ending()
+        attempt.assertCurrent()
+        const capability = operation.owner?.state.capability ?? operation.request!.candidate
+        const owner = (await whenFree(attempt, () => native.recover())).find(entry => sameReceiveCapability(entry.state.capability, capability))
+        if (!owner) {
+            if (operation.owner) throw new Error('Native receive operation is unavailable')
+            pending = undefined
+            return
+        }
+        operation.owner = owner
+        while (producing(owner.state)) {
+            const { progressToken } = owner.state
+            const reply = await whenFree(attempt, () => native.release({ capability, expectedProgressToken: progressToken }))
+            if (!sameReceiveCapability(reply.state.capability, capability)) throw new Error('Native receive owner changed')
+            owner.state = reply.state
+        }
+        const completion = await settle(operation, owner, attempt)
+        if (completion?.outcome === 'processed') return completion
+        ended = capability.mode
     }
-    const complete = async (operation: Operation, attempt: ReceiveAttempt): Promise<NativeReceiveCompletion | undefined> => {
+    const complete = async (operation: Operation, attempt: ReceiveAttempt, refused?: UnresumableReceive): Promise<NativeReceiveCompletion | undefined> => {
         pending = operation
         const previous = operation.owner
         let owner: NativeReceiveRecovery
         try {
+            if (refused) throw refused.error
             owner = previous && ['delivered', 'settled', 'cleanup'].includes(previous.state.phase)
                 ? previous : await produce(operation, attempt)
         } catch (error) {
-            const capability = operation.owner?.state.capability ?? operation.request?.candidate
-            if (capability?.mode === 'stored' && blockedTransport(error)) {
-                if (operation.owner) await deferStored(capability, attempt)
-                else if (!operation.uncertainBegin && !(await native.recover()).some(entry => sameReceiveCapability(entry.state.capability, capability))) {
-                    pending = undefined
-                }
-            }
+            if (!pending || storeBusy(error)) throw error
+            let completion: NativeReceiveCompletion | undefined
+            try { completion = await end(operation, attempt) }
+            catch (failure) { console.warn('A native receive could not be ended', failure) }
+            // The producer had sealed everything before the failure.
+            if (completion) return completion
             throw error
         }
+        return settle(operation, owner, attempt)
+    }
+    const settle = async (operation: Operation, owner: NativeReceiveRecovery, attempt: ReceiveAttempt): Promise<NativeReceiveCompletion | undefined> => {
         const { capability, roots, outcome, revision } = owner.state
         if (owner.state.phase === 'cleanup') {
             operation.cleaning = true
-            do { attempt.assertCurrent() } while (!await native.cleanup(capability))
+            do { attempt.assertCurrent() } while (!await whenFree(attempt, () => native.cleanup(capability)))
             pending = undefined
             return
         }
@@ -277,53 +310,55 @@ export function createNativeReceiveDriver(options: ReceiveDriverOptions) {
         attempt.assertCurrent()
         if (owner.state.phase === 'sealed') {
             const scope = await projectionScope(options, owner.state, attempt)
-            const projection = await attempt.project(owner.state, scope)
+            const sealed = owner.state
+            const projection = await whenFree(attempt, () => attempt.project(sealed, scope))
             attempt.assertCurrent()
-            owner.state = await native.acknowledgeDelivery({ capability, roots, projection })
+            owner.state = await whenFree(attempt, () => native.acknowledgeDelivery({ capability, roots, projection }))
             if (!sameReceiveCapability(owner.state.capability, capability) || owner.state.outcome !== outcome ||
                 !['delivered', 'settled'].includes(owner.state.phase)) throw new Error('Native receive delivery changed')
         }
         if (owner.state.phase === 'delivered' && outcome === 'processed' && !owner.finished && owner.source && owner.source.mode !== 'drain') {
             attempt.assertCurrent()
-            await native.finish(owner.source.header, capability)
+            const { header } = owner.source
+            await whenFree(attempt, () => native.finish(header, capability))
             owner.finished = true
         }
         attempt.assertCurrent()
-        const retirement = await native.retire({ capability, roots })
+        const retirement = await whenFree(attempt, () => native.retire({ capability, roots }))
         if (retirement.status === 'pending') {
             if (capability.mode !== 'stored') throw new Error('Native receive retirement is pending')
             pending = undefined
             return completion
         }
         operation.cleaning = true
-        do { attempt.assertCurrent() } while (!await native.cleanup(capability))
+        do { attempt.assertCurrent() } while (!await whenFree(attempt, () => native.cleanup(capability)))
         pending = undefined
         return completion
     }
 
     return {
         get pending() { return pending !== undefined },
+        /** The kind of the receive that was ended because it could not go on. */
+        get ended() { return ended },
         get helpingPrior() { return pending !== undefined && (!pending.request || !!pending.owner &&
             !sameReceiveCapability(pending.request.candidate, pending.owner.state.capability)) },
         async prepareRetry(assertCurrent: () => void) {
             if (!pending || pending.owner && !producing(pending.owner.state)) return
             const target = pending.owner ? pending.owner.source : pending.request?.source
-            blockedRetry = undefined
+            unresumable = undefined
             if (target?.mode === 'stored') {
                 const capability = pending.owner?.state.capability ?? pending.request!.candidate
-                try {
-                    prepared = await prepareStoredReceive(native, target.header, assertCurrent, exact => {
-                        if (sameReceiveCapability(capability, exact)) blockedRetry = exact
-                    })
-                } catch (error) { if (!blockedRetry) throw error }
+                prepared = await prepareStoredReceive(native, target.header, assertCurrent, receive => {
+                    if (!sameReceiveCapability(capability, receive.capability)) throw receive.error
+                    unresumable = receive
+                })
             }
         },
         async retry(attempt: ReceiveAttempt): Promise<void> {
             if (!pending) return
-            if (blockedRetry) return deferStored(blockedRetry, attempt)
             if (pending.owner) {
                 const capability = pending.owner.state.capability
-                const exact = (await native.recover()).find(entry => sameReceiveCapability(entry.state.capability, capability))
+                const exact = (await whenFree(attempt, () => native.recover())).find(entry => sameReceiveCapability(entry.state.capability, capability))
                 if (!exact) {
                     if (!pending.cleaning) throw new Error('Native receive operation is unavailable')
                     pending = undefined
@@ -332,8 +367,8 @@ export function createNativeReceiveDriver(options: ReceiveDriverOptions) {
                 attempt.assertRetryState?.(exact.state)
                 pending.owner = exact
             }
-            try { await complete(pending, attempt) }
-            catch (error) { if (pending || !blockedTransport(error)) throw error }
+            try { await complete(pending, attempt, unresumable) }
+            catch (error) { if (pending) throw error }
         },
         async run(attempt: ReceiveAttempt): Promise<NativeReceiveCompletion | null> {
             attempt.assertCurrent()
@@ -342,7 +377,9 @@ export function createNativeReceiveDriver(options: ReceiveDriverOptions) {
             for (const owner of prior) {
                 attempt.assertCurrent()
                 const operation: Operation = { owner }
-                const completion = await complete(operation, attempt)
+                const refused = unresumable && producing(owner.state) && sameReceiveCapability(owner.state.capability, unresumable.capability)
+                    ? unresumable : undefined
+                const completion = await complete(operation, attempt, refused)
                 // A retained transport page owns the only reusable completion. Even an
                 // identical header after cleanup must acquire a fresh capability.
                 if (source.mode === 'stored' && owner.state.capability.mode === 'stored' && !operation.cleaning) {

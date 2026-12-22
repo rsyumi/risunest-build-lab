@@ -10,12 +10,6 @@ export const languageSpanish = {
             upgradePending: 'Podrás verificar los datos después de cambiar el formato de la base de datos. Al iniciar, se cambia el formato.',
         },
         serverSync: { localStorageFull: 'No hay suficiente espacio en este dispositivo. Libera espacio y vuelve a intentarlo.' },
-        nativeGeneration: {
-            unsupported: 'No se pudo generar la respuesta porque hay un ajuste o contenido que RisuNest no admite ({0}). Cambia o elimina esa parte y vuelve a intentarlo.',
-            anyPart: 'personaje, módulo o preset',
-            newerData: 'Este dispositivo tiene datos de una versión más reciente de RisuNest. Actualiza la aplicación y vuelve a intentarlo.',
-            interaction: 'No se pudo ejecutar el trigger o el botón porque hay contenido que RisuNest no admite ({0}). Cambia o elimina esa parte y vuelve a intentarlo.',
-        },
         boot: {
             title: 'No se pudo iniciar RisuNest',
             upgradeNoSpace: 'Al iniciar RisuNest, faltaban unos {0} de espacio para cambiar el formato de la base de datos. Libera espacio y vuelve a iniciar RisuNest.',

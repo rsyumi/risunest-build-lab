@@ -18,7 +18,7 @@ pub(super) struct Config {
 }
 
 impl Config {
-    /// The tools a local server may start with. No paths or shell parsing.
+    /// The exact shell:allow-spawn names in capabilities/migrated.json. No paths or shell parsing.
     pub(super) fn allowed(&self) -> bool {
         matches!(self.command.as_str(), "node" | "npm" | "npx" | "docker" | "uvx")
             && self.args.iter().all(|arg| !arg.contains('\0'))

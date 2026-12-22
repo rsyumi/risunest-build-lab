@@ -5,10 +5,10 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createHash } from 'node:crypto'
 import { runInNewContext } from 'node:vm'
-import { verifyColdModuleImport, verifyRecoveryWitness, verifyRestart, verifyTerminalWitness, cancelHeldBody, verifyWireFailure, verifyWireProof, UiDriver, startScenario, verifyUnheldCompletion, qualifyLoreOracle, verifyLoreRequest, verifyLoreState, verifyLoreReceipts, verifyLoreModuleRows,
-    captureOpenAiWire, qualifyResponseOracle, verifyHypaWindowBodyReads, qualifyTriggerOracle, verifyTriggerState, verifyTriggerReceipts, verifyTriggerRows, verifyTriggerStopOutcome, verifyTriggerStopMemory, verifyTriggerStopWitness, verifyTriggerStopRows, verifyHistorySuffix, runScenario } from './driver.mjs'
+import { verifyColdModuleImport, verifyRecoveryWitness, verifyRestart, verifyTerminalWitness, cancelHeldBody, verifyWireFailure, verifyWireProof, UiDriver, startScenario, verifyJsControl, verifyJsRestart, verifyUnsupportedReservation, verifyUnheldCompletion, qualifyLoreOracle, verifyLoreRequest, verifyLoreState, verifyLoreReceipts, verifyLoreModuleRows,
+    captureOpenAiWire, qualifyResponseOracle, verifyHypaWindowBodyReads, qualifyTriggerOracle, verifyTriggerState, verifyTriggerReceipts, verifyTriggerRows, verifyJsStartTrigger, verifyTriggerStopOutcome, verifyTriggerStopMemory, verifyTriggerStopWitness, verifyTriggerStopRows, verifyHistorySuffix, runScenario } from './driver.mjs'
 import { installCommandWitness } from './commandWitness.mjs'
-import { installExecutionProfile } from '../execution-profile/profile.mjs'
+import { installExecutionProfile, assertNoJsProcessing } from '../execution-profile/profile.mjs'
 import { startOllamaFixture } from '../ollamaFixture.mjs'
 import { startOpenAiFixture, CHAT_COMPLETIONS_PATH } from '../openaiFixture.mjs'
 
@@ -59,17 +59,22 @@ test('Custom API scenarios seed owned streaming profiles and OpenAI wire evidenc
     const fixture = await startOpenAiFixture()
     try {
         const stored = {}
+        let nativeRouteSetting
         const driver = new UiDriver({ evaluate(expression) {
             const capture = expression.match(/^globalThis.__risunestOllamaUi.witness.inspect\("([^"]+)", (.*)\)$/)
             assert.ok(capture, expression)
             const [, command, args] = capture
             stored[command] = JSON.parse(args)
+            if (command === 'pds_set_device_setting' && stored[command].key === 'risuNestNativeOllamaGeneration') {
+                nativeRouteSetting = stored[command].value
+            }
             return command === 'pds_open' ? { revision: 0 } : { stagingId: 'synthetic-stage' }
         } }, {})
         driver.startApp = async () => {}
-        for (const name of ['OPENAI-STREAM-STOP', 'OPENAI-STREAM']) {
+        for (const [name, native] of [['OPENAI-STREAM-JS', false], ['OPENAI-STREAM-STOP', true], ['OPENAI-STREAM', true]]) {
             await startScenario(driver, name, fixture.origin)
             assert.equal(stored.pds_replace_put_root.root.useStreaming, true, name)
+            assert.equal(nativeRouteSetting, String(native), name)
         }
         const preset = stored.pds_replace_put_presets.presets[0]
         assert.equal(preset.aiModel, 'reverse_proxy')
@@ -104,8 +109,8 @@ test('Custom API scenarios seed owned streaming profiles and OpenAI wire evidenc
         }
         await startScenario(driver, 'OPENAI-HTTP', fixture.origin)
         assert.equal(stored.pds_replace_put_root.root.requestRetrys, 2)
-        await assert.rejects(startScenario(driver, 'OPENAI-NATIVE', 'https://example.invalid'), /http:/)
-        for (const name of ['ANTHROPIC-STREAM', 'ANTHROPIC-STREAM-STOP']) {
+        await assert.rejects(startScenario(driver, 'OPENAI-JS', 'https://example.invalid'), /http:/)
+        for (const [name, native] of [['ANTHROPIC-STREAM-JS', false], ['ANTHROPIC-STREAM', true], ['ANTHROPIC-STREAM-STOP', true]]) {
             await startScenario(driver, name, fixture.origin)
             const preset = stored.pds_replace_put_presets.presets[0]
             const root = stored.pds_replace_put_root.root
@@ -113,10 +118,11 @@ test('Custom API scenarios seed owned streaming profiles and OpenAI wire evidenc
             assert.equal(preset.forceReplaceUrl, fixture.origin + '/fixture/v1', name)
             assert.equal(root.useStreaming, true, name)
             assert.equal(root.streamingThoughtMode, 'recent', name)
+            assert.equal(nativeRouteSetting, String(native), name)
             assert.deepEqual(root.additionalParams.find(([key]) => key === 'thinking'),
                 ['thinking', 'json::{"type":"enabled","budget_tokens":2048}'], name)
         }
-        for (const name of ['CONTINUE-CUSTOM-NATIVE', 'CONTINUE-CUSTOM-STOP']) {
+        for (const [name, native] of [['CONTINUE-CUSTOM-JS', false], ['CONTINUE-CUSTOM-NATIVE', true], ['CONTINUE-CUSTOM-STOP', true]]) {
             await startScenario(driver, name, fixture.origin)
             const preset = stored.pds_replace_put_presets.presets[0]
             const seededRows = stored.pds_replace_add_characters.characters[0].chats[0].message
@@ -125,6 +131,7 @@ test('Custom API scenarios seed owned streaming profiles and OpenAI wire evidenc
             assert.deepEqual([seededRows.at(-1).role, seededRows.at(-1).chatId], ['char', 'continue-original'], name)
             assert.equal(stored.pds_replace_put_root.root.useStreaming, false, name)
             assert.equal(stored.pds_replace_put_root.root.autoContinueChat, false, name)
+            assert.equal(nativeRouteSetting, String(native), name)
         }
     } finally { await fixture.close() }
 })
@@ -167,7 +174,8 @@ for (const [name, model] of [
         messages: () => [{ role: 'user', data: 'Synthetic earlier message.' }],
         conversation: () => stagedConversation,
         profile: () => ({ counts: { 'send.entry': { 'must-be-native': 0, 'allowed-webview': 0, 'web-only': 0 } } }),
-        seed(_origin, _historyLimit, _lore, _triggerscript, _historyRows, _plugin, _historyCharacters, _variables, seed) {
+        seed(_origin, enabled, _unsupported, _historyLimit, _lore, _triggerscript, _historyRows, _plugin, _historyCharacters, _variables, seed) {
+            assert.equal(enabled, true)
             assert.equal(seed.preset.aiModel, model)
             assert.equal(seed.root.useStreaming, name !== 'REROLL-DIRECT-RESERVE')
             assert.equal(seed.preset.forceReplaceUrl, undefined)
@@ -409,9 +417,22 @@ test('wire outcomes preserve effects and forbid checkpoints and output for body 
 })
 
 
-test('scenario startup seeds the history option before the real product entry can start', async () => {
-    for (const name of ['NATIVE-HISTORY', 'SUCC', 'SUCC-UNHELD', 'NATIVE-NO-PROMOTION', 'CONTINUE-STREAM-NATIVE']) {
-        const driver = new UiDriver(null, manifest)
+const jsManifest = { ...manifest, entries: JSON.parse(readFileSync(
+    new URL('../execution-profile/js-processing-ledger.json', import.meta.url), 'utf8')).entries }
+function jsSnapshot(historyLimit = true) {
+    const profile = installExecutionProfile(jsManifest, {})
+    profile.begin(jsManifest.identity)
+    for (const id of ['send.entry', 'send.preparation', 'request.wrapper', 'request.main', 'request.ollama',
+        'response.application', 'tokenizer.explicit', ...(historyLimit ? ['send.history-window'] : [])]) {
+        profile.enter(jsManifest.identity, id)
+    }
+    return profile.end(jsManifest.identity)
+}
+
+test('scenario startup seeds the history option, native opt-in and refusal trigger before the real product entry can start', async () => {
+    for (const name of ['JS-HISTORY', 'NATIVE-HISTORY', 'JS', 'SUCC', 'SUCC-UNHELD', 'NATIVE-NO-PROMOTION', 'UNSUPPORTED',
+        'CONTINUE-STREAM-JS', 'CONTINUE-STREAM-NATIVE', 'UNSUPPORTED-CONTINUE']) {
+        const driver = new UiDriver(null, jsManifest)
         const stored = { settings: {}, root: null, presets: null, characters: null, committed: false, started: false }
         driver.invoke = async (command, args = {}) => {
             if (command === 'pds_open') return { revision: 0 }
@@ -425,6 +446,7 @@ test('scenario startup seeds the history option before the real product entry ca
         }
         driver.startApp = async () => {
             assert.equal(stored.committed, true, 'Synthetic data is committed before product startup')
+            assert.equal(stored.settings.risuNestNativeOllamaGeneration, !['JS', 'JS-HISTORY', 'CONTINUE-STREAM-JS'].includes(name))
             assert.equal(stored.root.language, 'en')
             assert.equal(stored.root.maxContext, 4000)
             assert.equal(stored.root.requestRetrys, 0)
@@ -435,6 +457,8 @@ test('scenario startup seeds the history option before the real product entry ca
             else assert.equal(seeded.length, name.endsWith('-HISTORY') ? 80 : name === 'NATIVE-NO-PROMOTION' ? 96 : 2)
             assert.equal(stored.root.aiModel, 'ollama-hosted', name)
             assert.deepEqual(stored.presets.map(preset => preset.aiModel), ['ollama-hosted'], name)
+            const outputRules = stored.characters[0].customscript.filter(rule => rule.type === 'editoutput')
+            assert.deepEqual(outputRules.map(rule => rule.out), name.startsWith('UNSUPPORTED') ? ['@@inject'] : [], name)
             if (name.endsWith('-HISTORY')) {
                 assert.deepEqual(stored.settings.risuNestDeviceSettings, {
                     schema: 'risunest.device-settings/v1', performanceProfile: 'normal',
@@ -451,9 +475,11 @@ test('scenario startup seeds the history option before the real product entry ca
 })
 
 test('the MiniLM unavailable case uses the real local model with the ordinary V3 memory seed', async () => {
-    const driver = new UiDriver(null, manifest)
+    const driver = new UiDriver(null, jsManifest)
     let seed
-    driver.seed = async (_origin, historyLimit, _lore, _trigger, _rows, _plugin, _bytes, _response, source) => {
+    driver.seed = async (_origin, native, unsupported, historyLimit, _lore, _trigger, _rows, _plugin, _bytes, _response, source) => {
+        assert.equal(native, true)
+        assert.equal(unsupported, false)
         assert.equal(historyLimit, false)
         seed = source
     }
@@ -466,56 +492,63 @@ test('the MiniLM unavailable case uses the real local model with the ordinary V3
     assert.equal(driver.memory.composer, seed.messages.at(-1).data)
 })
 
-test('the windowed HypaV3 scenario seeds a stored boundary outside the viewport', async () => {
-    const driver = new UiDriver(null, manifest)
-    let seeded = false
-    driver.seed = async (_origin, historyLimit, _lore, _trigger, _rows, _plugin, _bytes, _response, seed) => {
-        assert.equal(historyLimit, true)
-        assert.equal(seed.root.hypaV3, true)
-        const window = driver.memory.window
-        assert.equal(seed.messages[window.boundaryIndex].chatId, window.boundaryMemo)
-        assert.equal(window.boundaryIndex, 1535)
-        assert.equal(seed.messages.length, 1536 + 8 + 1)
-        const stagedConversation = { ...seed.conversation, message: seed.messages.slice(0, -1) }
-        assert.ok(Buffer.byteLength(JSON.stringify({ ...seed.character, chats: [stagedConversation] })) < 1024 * 1024)
-        const [older, boundary, orphan] = seed.conversation.hypaV3Data.summaries
-        assert.equal(older.chatMemos[0], seed.messages[0].chatId)
-        assert.equal(boundary.chatMemos.at(-1), window.boundaryMemo)
-        assert.ok(seed.messages.length - window.boundaryIndex < 64 && seed.messages.length > 64)
-        assert.ok(!seed.messages.some(row => row.chatId === orphan.chatMemos[0]))
-        const expected = driver.memory.observation.afterReloadStored.hypaV3Data.value
-        assert.deepEqual(expected.summaries, [older, boundary])
-        assert.deepEqual(window.prompt.slice(1, -1).map(row => row.content),
-            seed.messages.slice(window.boundaryIndex + 1, -1).map(row => row.data.split(':')[0] + '.'))
-        seeded = true
-    }
-    driver.startApp = async () => assert.ok(seeded)
-    const reads = { complete: 0, windowed: 1, maxWindowRows: 64, earliestWindowStart: 0 }
-    let observed = false
-    driver.evaluate = async expression => {
-        if (!expression.endsWith('end()')) return
-        assert.ok(observed, 'Opening must wait for a completed body window, even after a request is issued')
-        return { conversationReads: reads }
-    }
-    let pending = true
-    driver.witness = async () => {
-        if (pending) {
-            pending = false
-            return { conversationReads: { ...reads, maxWindowRows: 0, earliestWindowStart: null } }
+test('the two HypaV3 history controls seed the same stored boundary outside the viewport', async () => {
+    for (const native of [false, true]) {
+        const driver = new UiDriver(null, jsManifest)
+        let seeded = false
+        driver.seed = async (_origin, selectedNative, _unsupported, historyLimit, _lore, _trigger, _rows, _plugin, _bytes, _response, seed) => {
+            assert.equal(selectedNative, native)
+            assert.equal(historyLimit, true)
+            assert.equal(seed.root.hypaV3, true)
+            const window = driver.memory.window
+            assert.equal(seed.messages[window.boundaryIndex].chatId, window.boundaryMemo)
+            assert.equal(window.boundaryIndex, 1535)
+            assert.equal(seed.messages.length, 1536 + 8 + 1)
+            const stagedConversation = { ...seed.conversation, message: seed.messages.slice(0, -1) }
+            assert.ok(Buffer.byteLength(JSON.stringify({ ...seed.character, chats: [stagedConversation] })) < 1024 * 1024)
+            const [older, boundary, orphan] = seed.conversation.hypaV3Data.summaries
+            assert.equal(older.chatMemos[0], seed.messages[0].chatId)
+            assert.equal(boundary.chatMemos.at(-1), window.boundaryMemo)
+            assert.ok(seed.messages.length - window.boundaryIndex < 64 && seed.messages.length > 64)
+            assert.ok(!seed.messages.some(row => row.chatId === orphan.chatMemos[0]))
+            const expected = driver.memory.observation.afterReloadStored.hypaV3Data.value
+            assert.deepEqual(expected.summaries, [older, boundary])
+            assert.deepEqual(window.prompt.slice(1, -1).map(row => row.content),
+                seed.messages.slice(window.boundaryIndex + 1, -1).map(row => row.data.split(':')[0] + '.'))
+            seeded = true
         }
-        observed = true
-        return { conversationReads: reads }
+        driver.startApp = async () => assert.ok(seeded)
+        const reads = { complete: 0, windowed: 1, maxWindowRows: 64, earliestWindowStart: 0 }
+        let observed = false
+        driver.evaluate = async expression => {
+            if (!expression.endsWith('end()')) return
+            assert.ok(observed, 'Opening must wait for a completed body window, even after a request is issued')
+            return { conversationReads: reads }
+        }
+        let pending = true
+        driver.witness = async () => {
+            if (pending) {
+                pending = false
+                return { conversationReads: { ...reads, maxWindowRows: 0, earliestWindowStart: null } }
+            }
+            observed = true
+            return { conversationReads: reads }
+        }
+        await startScenario(driver, native ? 'HYPA-V3-WINDOW-NATIVE' : 'HYPA-V3-WINDOW-JS', 'http://127.0.0.1:1')
+        assert.deepEqual(driver.memory.openingReads, reads)
     }
-    await startScenario(driver, 'HYPA-V3-WINDOW-NATIVE', 'http://127.0.0.1:1')
-    assert.deepEqual(driver.memory.openingReads, reads)
 })
 
 test('the HypaV3 body-read witness allows the row-zero save probe and bounds native delivery', () => {
     const reads = { complete: 0, windowed: 15, maxWindowRows: 64, earliestWindowStart: 0 }
-    assert.deepEqual(verifyHypaWindowBodyReads(reads, 1544), { historicalRows: 1544, bodyRowsUpperBound: 960 })
-    assert.throws(() => verifyHypaWindowBodyReads({ ...reads, windowed: 25 }, 1544), /could receive 1600 body rows/)
-    assert.throws(() => verifyHypaWindowBodyReads({ ...reads, complete: 1 }, 1544), /complete conversation/)
-    assert.throws(() => verifyHypaWindowBodyReads({ ...reads, maxWindowRows: 65 }, 1544), /one viewport page/)
+    assert.deepEqual(verifyHypaWindowBodyReads(reads, 1544, true), { historicalRows: 1544, bodyRowsUpperBound: 960 })
+    const enoughToCoverHistory = { ...reads, windowed: 25 }
+    assert.throws(() => verifyHypaWindowBodyReads(enoughToCoverHistory, 1544, true), /could receive 1600 body rows/)
+    assert.equal(verifyHypaWindowBodyReads(enoughToCoverHistory, 1544, false).bodyRowsUpperBound, 1600)
+    for (const native of [false, true]) {
+        assert.throws(() => verifyHypaWindowBodyReads({ ...reads, complete: 1 }, 1544, native), /complete conversation/)
+        assert.throws(() => verifyHypaWindowBodyReads({ ...reads, maxWindowRows: 65 }, 1544, native), /one viewport page/)
+    }
 })
 
 test('the history witness rejects a complete request, gaps and the wrong endpoint of the suffix', () => {
@@ -527,6 +560,18 @@ test('the history witness rejects a complete request, gaps and the wrong endpoin
     }
 })
 
+test('UNSUPPORTED requires its seeded refusal and names a lifted refusal as a stale trigger', () => {
+    const reservation = (result, state = 'resolved') => ({ events: [event('native_generation_host_init', null),
+        event('native_generation_reserve_ollama', result, state)] })
+    verifyUnsupportedReservation(reservation({ unsupported: 'regex.inject' }))
+    for (const [witness, observed] of [[reservation({ ticket }), 'a reserved ticket'],
+        [reservation({ unsupported: 'requestRetrys' }), 'refusal requestRetrys'],
+        [reservation(null, 'rejected'), 'a rejected reservation'], [{ events: [] }, 'a missing reservation']]) {
+        assert.throws(() => verifyUnsupportedReservation(witness),
+            new RegExp(`Stale UNSUPPORTED trigger: expected refusal regex\\.inject, observed ${observed}`))
+    }
+})
+
 test('an unheld native completion fails on a renderer cancellation or a non-completed phase', () => {
     verifyUnheldCompletion(before(), status)
     const cancelled = before()
@@ -535,6 +580,71 @@ test('an unheld native completion fails on a renderer cancellation or a non-comp
         /cancelled an unheld native completion \(resolved cancelled\/authority\)/)
     assert.throws(() => verifyUnheldCompletion(before(), { ...status, phase: 'failed' }), /unheld native reply completes/)
 })
+
+test('the history positive requires a measured history entry while existing JS-zero and native-zero controls stay strict', () => {
+    const enabled = jsSnapshot()
+    const disabled = jsSnapshot(false)
+    verifyJsControl(enabled, jsManifest, { historyLimit: true })
+    verifyJsControl(disabled, jsManifest)
+    assert.throws(() => verifyJsControl(disabled, jsManifest, { historyLimit: true }), /history-window positive control/)
+    assert.throws(() => verifyJsControl(enabled, jsManifest), /history limit disabled/)
+    const missing = structuredClone(enabled)
+    delete missing.counts['send.history-window']
+    assert.throws(() => verifyJsControl(missing, jsManifest), /entry-counts/)
+    assert.throws(() => assertNoJsProcessing(enabled, jsManifest), /js-processing/)
+    const native = installExecutionProfile(jsManifest, {})
+    native.begin(jsManifest.identity)
+    native.enter(jsManifest.identity, 'send.entry')
+    assertNoJsProcessing(native.end(jsManifest.identity), jsManifest)
+})
+
+function jsRestartBoundary({ changedRows = false, native = false, processing = false, scan = true, scanPending = false, active = [], identity = jsManifest.identity } = {}) {
+    const rows = [{ chatId: 'earlier', role: 'user', data: 'Earlier question', metadata: { time: 1 } },
+        { chatId: 'reply', role: 'char', data: 'Synthetic JS history reply.' }]
+    const profile = installExecutionProfile(jsManifest, {})
+    const witness = installCommandWitness({ invoke: async command => command === 'native_generation_active'
+        ? scanPending ? new Promise(() => {}) : active : status })
+    const state = { visible: null }
+    return { rows, output: rows[1], state, driver: {
+        async begin() { profile.begin(jsManifest.identity); witness.begin() },
+        async startApp() {
+            if (scan) {
+                const activeScan = witness.invoke('native_generation_active', {})
+                if (!scanPending) await activeScan
+            }
+            if (native) await witness.invoke('native_generation_execute', { ticket })
+            if (processing) profile.enter(jsManifest.identity, 'send.preparation')
+        },
+        async messages() { const value = structuredClone(rows); if (changedRows) value[0].metadata.time = 2; return value },
+        async shown(chatId, data) { state.visible = { chatId, data } },
+        async profile(end) { assert.equal(end, true); return { ...profile.end(jsManifest.identity), identity } },
+        async witness() { return witness.snapshot() },
+    } }
+}
+
+test('JS history restart retains full ordered rows, visible reply, raw zero-processing profile and empty native active scan', async () => {
+    const boundary = jsRestartBoundary()
+    const evidence = await verifyJsRestart(boundary.driver, jsManifest, jsSnapshot(), boundary.rows, boundary.output)
+    assert.deepEqual(boundary.state.visible, { chatId: boundary.output.chatId, data: boundary.output.data })
+    assert.equal(evidence.rowsVerified, true)
+    assert.equal(evidence.snapshot.counts['send.entry']['allowed-webview'], 0)
+    assert.equal(evidence.witness.events.length, 1)
+    assert.equal(evidence.witness.events[0].command, 'native_generation_active')
+    assert.deepEqual(evidence.witness.events[0].result, [])
+})
+
+test('JS history restart rejects earlier-row changes, native execution, generation processing and foreign observers', async () => {
+    for (const [options, expected] of [[{ changedRows: true }, /rows survive actual app restart/],
+        [{ native: true }, /permits only empty native active scans/],
+        [{ scan: false }, /observes an empty native active scan/], [{ active: [status] }, /permits only empty native active scans/],
+        [{ scanPending: true }, /permits only empty native active scans/], [{ active: null }, /permits only empty native active scans/],
+        [{ processing: true }, /performs no generation processing/],
+        [{ identity: 'other-profile' }, /observation-identity/]]) {
+        const boundary = jsRestartBoundary(options)
+        await assert.rejects(verifyJsRestart(boundary.driver, jsManifest, jsSnapshot(), boundary.rows, boundary.output), expected)
+    }
+})
+
 
 const loreFixtureSource = readFileSync(new URL('../../fixtures/native-generation/ollama-text.json', import.meta.url), 'utf8')
 function loreOracleBoundary(caseId = 'lore-global-local-state') {
@@ -572,12 +682,17 @@ test('lore oracle qualification rejects stale input, incomplete identities and m
     }
 })
 
-test('lore request verifier requires the actual TS request bytes and one request', () => {
+test('lore request verifier requires the actual TS request bytes and one request, while module fallback requires module content', () => {
     const { lore } = loreOracleBoundary()
     const request = { method: 'POST', url: '/api/chat', text: lore.expected.body, json: JSON.parse(lore.expected.body) }
     verifyLoreRequest([request], lore)
     assert.throws(() => verifyLoreRequest([request, request], lore), /exactly one fixture request/)
     assert.throws(() => verifyLoreRequest([{ ...request, text: request.text.replace('true', 'false') }], lore), /request bytes match real TS Send/)
+    assert.throws(() => verifyLoreRequest([request], lore, 'Selected module lore.'), /Selected module reaches the JS request/)
+    const moduleRequest = { ...request, json: { ...request.json,
+        messages: [...request.json.messages, { role: 'system', content: 'Selected module lore.' }] } }
+    verifyLoreRequest([moduleRequest], lore, 'Selected module lore.')
+    assert.throws(() => verifyLoreRequest([{ ...moduleRequest, json: { ...moduleRequest.json, stream: true } }], lore, 'Selected module lore.'))
 })
 
 test('lore stored-map evidence rejects lost, wrongly typed or unrelated changed state at Issued, completion and restart', () => {
@@ -608,7 +723,7 @@ test('lore proof requires the scriptstate unit and preserves real generic receip
 
 function loreSeedBoundary() {
     const stored = {}
-    const driver = new UiDriver(null, manifest)
+    const driver = new UiDriver(null, jsManifest)
     driver.invoke = async (command, args = {}) => {
         if (command === 'pds_open') return { revision: 0 }
         if (command === 'pds_replace_begin') return { stagingId: 'synthetic' }
@@ -622,18 +737,22 @@ function loreSeedBoundary() {
 }
 
 test('lore seed preserves captured root-owned budget and lore before a real composer submission', async () => {
-    const { lore } = loreOracleBoundary()
-    const { stored, driver } = loreSeedBoundary()
-    await driver.seed('http://127.0.0.1:1', false, lore)
-    assert.equal(stored.root.loreBookToken, 200)
-    assert.equal(stored.presets[0].loreBookToken, 0)
-    assert.deepEqual(stored.characters[0].globalLore, lore.expected.database.characters[0].globalLore)
-    assert.deepEqual(stored.characters[0].chats[0].localLore, lore.expected.database.characters[0].chats[0].localLore)
-    assert.deepEqual(stored.characters[0].chats[0].message, lore.expected.database.characters[0].chats[0].message.slice(0, -1))
-    assert.equal(stored.characters[0].chats[0].message.some(message => message.data === lore.input), false)
+    for (const selected of [false, true]) {
+        const { lore } = loreOracleBoundary()
+        if (selected) lore.module = { id: 'unselected-lore-module', lorebook: [{ content: 'Selected module lore.' }] }
+        const { stored, driver } = loreSeedBoundary()
+        await driver.seed('http://127.0.0.1:1', true, false, false, lore)
+        assert.equal(stored.root.loreBookToken, 200)
+        assert.equal(stored.presets[0].loreBookToken, 0)
+        assert.deepEqual(stored.characters[0].globalLore, lore.expected.database.characters[0].globalLore)
+        assert.deepEqual(stored.characters[0].chats[0].localLore, lore.expected.database.characters[0].chats[0].localLore)
+        assert.deepEqual(stored.characters[0].chats[0].message, lore.expected.database.characters[0].chats[0].message.slice(0, -1))
+        assert.equal(stored.characters[0].chats[0].message.some(message => message.data === lore.input), false)
+        assert.deepEqual(stored.root.enabledModules, selected ? ['unselected-lore-module'] : [])
+    }
 })
 
-test('a Send with modules preserves ordered history and rejects extra output, changed prior rows or extra composer submissions', () => {
+test('module fallback preserves ordered history and rejects extra output, changed prior rows or extra composer submissions', () => {
     const { lore } = loreOracleBoundary()
     const beforeRows = structuredClone(lore.expected.database.characters[0].chats[0].message.slice(0, -1))
     const composer = { role: 'user', data: lore.input, chatId: 'composer-generated', time: 123 }
@@ -648,6 +767,17 @@ test('a Send with modules preserves ordered history and rejects extra output, ch
     assert.throws(() => verifyLoreModuleRows([...beforeRows, composer, { ...composer, chatId: 'duplicate-composer' }, output], beforeRows, lore),
         /one composer row and one output/)
 })
+
+test('selected-module refusal rejects a ticket or another refusal instead of accepting a stale control', () => {
+    const witness = unsupported => ({ events: [event('native_generation_reserve_ollama', { unsupported })] })
+    verifyUnsupportedReservation(witness('modules'), 'modules', 'LORE-MODULE')
+    assert.throws(() => verifyUnsupportedReservation({ events: [event('native_generation_reserve_ollama', { unsupported: 'modules', ticket })] },
+        'modules', 'LORE-MODULE'), /a reserved ticket/)
+    assert.throws(() => verifyUnsupportedReservation(witness('fallbackModels'), 'modules', 'LORE-MODULE'), /Stale LORE-MODULE trigger/)
+    assert.throws(() => verifyUnsupportedReservation({ events: [event('native_generation_reserve_ollama', { ticket })] },
+        'modules', 'LORE-MODULE'), /a reserved ticket/)
+})
+
 
 async function withLoreOracleBoundary(oracle, run) {
     const source = JSON.stringify(oracle)
@@ -670,6 +800,22 @@ async function withLoreOracleBoundary(oracle, run) {
     }
 }
 
+test('module fallback startup selects a genuine unsupported caption before the real product starts', async () => {
+    const { oracle } = loreOracleBoundary()
+    await withLoreOracleBoundary(oracle, async () => {
+        const { stored, driver } = loreSeedBoundary()
+        driver.startApp = async () => {
+            assert.equal(stored.committed, true)
+            assert.deepEqual(stored.root.enabledModules, ['unselected-lore-module'])
+            assert.equal(stored.root.modules[0].customModuleToggle, 'synthetic=Synthetic module caption=caption')
+            assert.equal(stored.root.modules[0].lorebook[0].content, 'Unselected module lore.')
+            stored.started = true
+        }
+        await startScenario(driver, 'LORE-MODULE', 'http://127.0.0.1:1')
+        assert.equal(stored.started, true)
+    })
+})
+
 test('MODULE oracle keeps its own exact write order and map while the LORE default rejects that row', () => {
     const { oracle, expected } = loreOracleBoundary('module-selected-order')
     assert.equal(qualifyLoreOracle(oracle, loreFixtureSource, 'module-selected-order').caseId, 'module-selected-order')
@@ -689,7 +835,7 @@ test('MODULE oracle keeps its own exact write order and map while the LORE defau
     assert.throws(() => qualifyLoreOracle(misplaced), /Lore oracle/)
 })
 
-test('MODULE startup preserves captured library order and all selection sources', async () => {
+test('MODULE startup preserves captured library order and all selection sources instead of the one-module fallback overlay', async () => {
     const { oracle, lore } = loreOracleBoundary('module-selected-order')
     const captured = lore.expected.database
     await withLoreOracleBoundary(oracle, async () => {
@@ -754,28 +900,28 @@ function triggerOracleBoundary() {
         effects: fixture.effects.map(entry => entry.id === 'trigger-stop' ? stop : { id: entry.id }) }
     return { oracle, fixture, trigger: name => qualifyTriggerOracle(oracle, loreFixtureSource, name) }
 }
-const triggerNames = ['TRIGGER-VAR', 'TRIGGER-NOTE', 'TRIGGER-STOP', 'LUA-REQUEST',
+const triggerNames = ['TRIGGER-VAR', 'TRIGGER-NOTE', 'TRIGGER-DECLINE', 'TRIGGER-STOP', 'LUA-REQUEST',
     'LUA-MODULE-START', 'LUA-MODULE-REQUEST', 'LUA-MODULE-DESELECTED', 'TRIGGER-MODULE-START', 'TRIGGER-MODULE-DESELECTED']
 
 test('trigger oracle qualification takes each refusal from its fixture row and rejects stale or incomplete oracle rows', () => {
     const { oracle, fixture, trigger } = triggerOracleBoundary()
     const qualified = Object.fromEntries(triggerNames.map(name => [name, trigger(name)]))
     assert.deepEqual(Object.values(qualified).map(value => [value.caseId, value.decline]), [['trigger-setvar-string', null],
-        ['trigger-author-note', null], ['trigger-stop', null], ['lua-edit-request-listener', null],
+        ['trigger-author-note', null], ['trigger-decline-command', 'triggers'], ['trigger-stop', null], ['lua-edit-request-listener', null],
         ['lua-module-trigger', null], ['lua-module-edit-request', null], ['lua-module-edit-request-deselected', null],
         ['trigger-decline-module-trigger', null], ['trigger-module-deselected', null]])
     assert.deepEqual(qualified['TRIGGER-VAR'].units, ['scriptstate'])
     assert.deepEqual(qualified['TRIGGER-MODULE-START'].units, ['scriptstate'])
     assert.deepEqual(qualified['TRIGGER-STOP'].units, ['scriptstate'])
     assert.deepEqual(qualified['TRIGGER-NOTE'].units, ['scriptstate', 'note'])
-    assert.equal(qualified['TRIGGER-VAR'].input, fixture.messages.at(-1).data)
+    assert.equal(qualified['TRIGGER-DECLINE'].input, fixture.messages.at(-1).data)
     assert.deepEqual(qualified['TRIGGER-STOP'].triggerscript, fixture.effects.find(entry => entry.id === 'trigger-stop').character.triggerscript)
     const row = (value, id) => value.cases.find(entry => entry.id === id) ?? value.effects.find(entry => entry.id === id)
     for (const [name, change, expected = /Trigger oracle/] of [['TRIGGER-VAR', value => { value.fixtureSha256 = 'stale' }],
         ['TRIGGER-STOP', value => { value.effects.shift() }],
         ['TRIGGER-VAR', value => { delete row(value, 'trigger-setvar-string').triggerObservation.storedScriptstate }],
         ['TRIGGER-NOTE', value => { row(value, 'trigger-author-note').triggerObservation.storedNote = 'Old author note.' }],
-        ['TRIGGER-VAR', value => { row(value, 'trigger-setvar-string').output.text = 'no|no' }],
+        ['TRIGGER-DECLINE', value => { row(value, 'trigger-decline-command').output.text = 'no|no' }],
         ['TRIGGER-STOP', value => { row(value, 'trigger-stop').requests = 1 }],
         ['LUA-REQUEST', value => { delete row(value, 'lua-edit-request-listener').triggerObservation.requestScriptstate.$requestLength }, /writes its request length before dispatch/],
         ['LUA-MODULE-START', value => { row(value, 'lua-module-trigger').triggerObservation.storedScriptstate.$moduleLua += '>duplicate' }, /expected stored variables/],
@@ -789,6 +935,12 @@ test('trigger oracle qualification takes each refusal from its fixture row and r
         change(changed)
         assert.throws(() => qualifyTriggerOracle(changed, loreFixtureSource, name), expected)
     }
+    // A refused row whose fixture stops naming a refusal no longer qualifies as the refusal scenario.
+    const lifted = JSON.parse(loreFixtureSource)
+    delete lifted.cases.find(entry => entry.id === 'trigger-decline-command').decline
+    const liftedSource = JSON.stringify(lifted)
+    const relabeled = { ...structuredClone(oracle), fixtureSha256: createHash('sha256').update(liftedSource).digest('hex') }
+    assert.throws(() => qualifyTriggerOracle(relabeled, liftedSource, 'TRIGGER-DECLINE'), /runs natively or names its refusal/)
     // A stop row whose fixture names a refusal again no longer qualifies as the native stop scenario.
     const declined = JSON.parse(loreFixtureSource)
     declined.effects.find(entry => entry.id === 'trigger-stop').decline = 'trigger-stop-sending'
@@ -842,15 +994,15 @@ test('trigger receipts require the scriptstate unit, the note unit for an author
 test('trigger requests carry the real TS bytes once under the trigger labels', () => {
     const qualified = triggerOracleBoundary().trigger('TRIGGER-VAR')
     const request = { method: 'POST', url: '/api/chat', text: qualified.expected.body, json: JSON.parse(qualified.expected.body) }
-    verifyLoreRequest([request], qualified, 'Trigger')
-    assert.throws(() => verifyLoreRequest([request, request], qualified, 'Trigger'), /Trigger sends exactly one fixture request/)
-    assert.throws(() => verifyLoreRequest([{ ...request, text: request.text.replace('trigger', 'other') }], qualified, 'Trigger fallback'),
+    verifyLoreRequest([request], qualified, null, 'Trigger')
+    assert.throws(() => verifyLoreRequest([request, request], qualified, null, 'Trigger'), /Trigger sends exactly one fixture request/)
+    assert.throws(() => verifyLoreRequest([{ ...request, text: request.text.replace('trigger', 'other') }], qualified, null, 'Trigger fallback'),
         /Trigger fallback request bytes match real TS Send/)
 })
 
 test('trigger rows keep the earlier rows TS stored, one composer row and the TS output', () => {
     const { trigger } = triggerOracleBoundary()
-    for (const name of ['TRIGGER-VAR', 'TRIGGER-NOTE']) {
+    for (const name of ['TRIGGER-VAR', 'TRIGGER-DECLINE']) {
         const qualified = trigger(name)
         const earlier = structuredClone(qualified.expected.triggerObservation.storedMessages.slice(0, -1))
         const composer = { role: 'user', data: qualified.input, chatId: 'composer-generated', time: 1 }
@@ -865,7 +1017,7 @@ test('trigger rows keep the earlier rows TS stored, one composer row and the TS 
         }
     }
     // The earlier rows are the ones TS stored, so seeded rows a TS trigger edited do not satisfy it.
-    const decline = trigger('TRIGGER-VAR')
+    const decline = trigger('TRIGGER-DECLINE')
     const seeded = decline.expected.database.characters[0].chats[0].message.slice(0, -1)
     decline.expected.triggerObservation.storedMessages[0] = { ...seeded[0], data: 'Edited by the TS trigger.' }
     assert.throws(() => verifyTriggerRows([...seeded, { role: 'user', data: decline.input }, { role: 'char', data: decline.expected.output.text }],
@@ -880,13 +1032,25 @@ test('a Lua trigger request compares every member and keeps message order when J
         model: captured.model }
     const request = json => ({ method: 'POST', url: '/api/chat', json, text: JSON.stringify(json) })
     const options = { compareMembers: true }
-    verifyLoreRequest([request(reordered)], lua, 'Trigger', options)
-    assert.throws(() => verifyLoreRequest([request(reordered)], lua, 'Trigger'), /request bytes match/)
+    verifyLoreRequest([request(reordered)], lua, null, 'Trigger', options)
+    assert.throws(() => verifyLoreRequest([request(reordered)], lua, null, 'Trigger'), /request bytes match/)
     assert.throws(() => verifyLoreRequest([request({ ...reordered, messages: reordered.messages.toReversed() })],
-        lua, 'Trigger', options), /request members match/)
+        lua, null, 'Trigger', options), /request members match/)
     const messages = reordered.messages.map((row, index) => index === reordered.messages.length - 1
         ? { ...row, content: 'Synthetic author note.' } : row)
-    assert.throws(() => verifyLoreRequest([request({ ...reordered, messages })], lua, 'Trigger', options), /request members match/)
+    assert.throws(() => verifyLoreRequest([request({ ...reordered, messages })], lua, null, 'Trigger', options), /request members match/)
+})
+
+function startTriggerSnapshot(entries) {
+    const profile = installExecutionProfile(jsManifest, {})
+    profile.begin(jsManifest.identity)
+    for (const [id, mode] of entries) profile.enter(jsManifest.identity, id, mode)
+    return profile.end(jsManifest.identity)
+}
+
+test('the refused-effect fallback shows the JS start trigger beside the ordinary JS control', () => {
+    verifyJsStartTrigger(startTriggerSnapshot([['send.entry'], ['triggers.mode', 'start']]))
+    assert.throws(() => verifyJsStartTrigger(jsSnapshot(false)), /ran the start trigger/)
 })
 
 test('a stopped native Send ends Cancelled without dispatch, output or error, with trigger receipts and unchanged stored Memory', () => {
@@ -967,7 +1131,7 @@ test('trigger startup seeds the oracle row, or the stop trigger over the ordinar
     await withLoreOracleBoundary(oracle, async () => {
         for (const name of triggerNames) {
             const stored = { settings: {} }
-            const driver = new UiDriver(null, manifest)
+            const driver = new UiDriver(null, jsManifest)
             driver.invoke = async (command, args = {}) => {
                 if (command === 'pds_open') return { revision: 0 }
                 if (command === 'pds_replace_begin') return { stagingId: 'synthetic' }
@@ -979,6 +1143,7 @@ test('trigger startup seeds the oracle row, or the stop trigger over the ordinar
             }
             driver.startApp = async () => {
                 assert.equal(stored.committed, true, 'Synthetic data is committed before product startup')
+                assert.equal(stored.settings.risuNestNativeOllamaGeneration, true)
                 assert.equal(driver.trigger.scenario, name)
                 const [character] = stored.characters
                 if (name === 'TRIGGER-STOP') {
