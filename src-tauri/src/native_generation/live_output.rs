@@ -55,13 +55,7 @@ impl From<Read> for StreamUpdate {
 
 #[derive(Default)]
 pub(super) struct LiveState {
-    /// What Stop and recovery store.
     pub(super) text: Option<Arc<str>>,
-    /// Replaces `text` on the page while a tag in it still waits for its image.
-    shown: Option<Arc<str>>,
-    /// The received text of a stream whose scripts cannot run yet: stored if the send ends here, never shown.
-    withheld: Option<Arc<str>>,
-    withheld_passes: u64,
     prepared_inlays: Option<Arc<[String]>>,
     frozen: bool,
     sequence: u64,
@@ -74,11 +68,6 @@ pub(super) struct LiveState {
 }
 
 impl LiveState {
-    fn received(&self) -> Option<Arc<str>> { self.withheld.clone().or_else(|| self.text.clone()) }
-
-    /// Counts withheld text too, which moves no reader.
-    fn received_sequence(&self) -> u64 { self.sequence + self.withheld_passes }
-
     fn record_emotions(&mut self, names: Vec<String>, terminal_repeat: bool) -> bool {
         // Each pass fits in the history. Only an identical replay of the last pass at EOF is redundant.
         let previous_len = std::mem::replace(&mut self.last_pass_len, names.len());
@@ -96,7 +85,7 @@ impl LiveState {
         let stream_emotions = self.stream_emotions.as_ref().filter(|events| seen_emotions.is_some_and(|seen| seen < events.count));
         if matches && self.sequence == self.delivered.0 && stream_emotions.is_none() && !self.frozen && !expired { return None; }
         let previous = if matches { self.delivered.1.clone() } else { None };
-        let text = self.shown.clone().or_else(|| self.text.clone());
+        let text = self.text.clone();
         self.delivered = (self.sequence, text.clone());
         Some(Read { sequence: self.sequence, previous, text, closed: self.frozen, stream_emotions: stream_emotions.cloned() })
     }
@@ -137,26 +126,6 @@ impl LiveOutput {
 
     // A later listener can reuse an earlier avatar, even when EOF replays the last pass.
     pub(super) fn publish_pass(&self, next: String, names: Vec<String>, inlays: &[String]) -> bool {
-        self.publish_frame(next, None, names, inlays)
-    }
-
-    pub(super) fn publish_image_wait(&self, next: String, shown: String, inlays: &[String]) -> bool {
-        self.publish_frame(next, Some(shown), Vec::new(), inlays)
-    }
-
-    pub(super) fn withhold(&self, next: String) -> bool {
-        let mut open = true;
-        self.state.send_if_modified(|state| {
-            open = !state.frozen;
-            if !open { return false; }
-            state.withheld = Some(next.into());
-            state.withheld_passes += 1;
-            true
-        });
-        open
-    }
-
-    fn publish_frame(&self, next: String, shown: Option<String>, names: Vec<String>, inlays: &[String]) -> bool {
         let mut open = true;
         self.state.send_if_modified(|state| {
             if state.frozen {
@@ -173,10 +142,8 @@ impl LiveOutput {
                 }
                 state.prepared_inlays = Some(keys.into());
             }
-            if !changed && state.text.as_deref() == Some(next.as_str()) && state.shown.as_deref() == shown.as_deref() { return added; }
+            if !changed && state.text.as_deref() == Some(next.as_str()) { return added; }
             state.text = Some(next.into());
-            state.shown = shown.map(Into::into);
-            state.withheld = None;
             state.sequence += 1;
             true
         });
@@ -216,14 +183,14 @@ impl LiveOutput {
     pub(super) fn checkpoint_snapshot(&self) -> Option<(u64, ClosingOutput, Option<Arc<PreparedVariablePlan>>)> {
         let state = self.state.borrow();
         if state.frozen { return None; }
-        let (sequence, text, inlays) = (state.received_sequence(), state.received()?, state.prepared_inlays.clone());
+        let (sequence, text, inlays) = (state.sequence, state.text.clone()?, state.prepared_inlays.clone());
         drop(state);
         let (calls, variables) = self.tool_calls.as_ref().map(|records| records.effects()).unwrap_or_default();
         Some((sequence, self.closing_output(text, inlays, calls), variables))
     }
 
     pub(super) async fn wait_for_publication(&self, after: u64) -> bool {
-        self.state.subscribe().wait_for(|state| state.frozen || state.received_sequence() > after)
+        self.state.subscribe().wait_for(|state| state.frozen || state.sequence > after)
             .await.is_ok_and(|state| !state.frozen)
     }
 
@@ -304,7 +271,7 @@ impl LiveOutput {
 
     pub(super) fn freeze(&self) -> StreamClosing {
         self.close();
-        let text = self.state.borrow().received();
+        let text = self.newest();
         let (tool_calls, variables) = self.tool_calls.as_ref().map(|records| records.effects()).unwrap_or_default();
         match text {
             Some(text) => StreamClosing {

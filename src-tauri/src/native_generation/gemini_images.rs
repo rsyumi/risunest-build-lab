@@ -2,7 +2,7 @@ use super::{
     host_port::HostPort,
     ollama_transport::{self as transport, Failure, Stage, TransportContext},
     operation::Owner,
-    owner::{joined, segment, OwnerStore, ReceiveWait},
+    owner::{joined, segment, OwnerStore},
     provider_http::diagnostic,
 };
 use crate::{
@@ -27,7 +27,6 @@ pub(super) struct Writer {
     pub(super) encode: Encoder,
     pub(super) options: InlayEncodeOptions,
     pub(super) access: Arc<dyn OwnerStore>,
-    pub(super) receive: Arc<ReceiveWait>,
     pub(super) owner: Owner,
     pub(super) lifecycle: String,
     pub(super) dispatch: Arc<Mutex<Option<String>>>,
@@ -90,7 +89,7 @@ impl Writer {
             Ok::<_, Failure>((id, prepared))
         }).await.map_err(|_| failed())??;
         let (writer, cancel) = (self.clone(), context.cancel.flag());
-        let revision = joined(self.receive.segment(&self.access, move |store, _| {
+        let revision = joined(segment(&self.access, move |store| {
             store.generation_publish_inlay(&writer.owner, &writer.lifecycle, &dispatch, &cancel, prepared)
         })).await.map_err(|_| failed())?;
         self.ids.lock().unwrap_or_else(PoisonError::into_inner).push(id);

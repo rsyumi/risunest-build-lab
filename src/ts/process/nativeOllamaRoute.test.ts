@@ -240,6 +240,7 @@ async function fixture(seed: Parameters<typeof bootChatInteractionApp>[0] = {}) 
     }
     let reportActive = false
     const mcpAnswers: { id: number; answer: string }[] = []
+    const mcpAnswered = deferred<void>()
     const closeMcp = deferred<void>()
     let mcpPromptSent = false
     let observedToolAlerts: number | undefined
@@ -267,6 +268,7 @@ async function fixture(seed: Parameters<typeof bootChatInteractionApp>[0] = {}) 
             case 'native_mcp_page_answer':
                 mcpAnswers.push({ id: args.id, answer: args.answer })
                 if (mcpAnswers.length <= 3) throw new Error('Synthetic lost MCP answer acknowledgement')
+                mcpAnswered.resolve()
                 return
             case 'pds_rebase_conversation_history': {
                 const request = args.request
@@ -498,7 +500,7 @@ async function fixture(seed: Parameters<typeof bootChatInteractionApp>[0] = {}) 
         current, runtime, database, sendChat, commands, cancelReasons, reserveRequests, previewRequests, previewPorts, options, ticket,
         executionFinished: () => executionFinished,
         status: () => status, refreshStatus: publish,
-        mcpAnswers, closeMcp,
+        mcpAnswers, mcpAnswered: mcpAnswered.promise, closeMcp,
         observedToolAlerts: () => observedToolAlerts,
         setStreamEmotions(streamEmotions: NativeGenerationStatus['streamEmotions']) {
             status = { ...status, streamEmotions }
@@ -4525,7 +4527,7 @@ describe('ordinary native Send', () => {
     })
 
     it.each<{ name: string; failure?: Pick<NativeGenerationFailure, 'category' | 'stage' | 'field'>; reservation?: string
-        ran?: boolean; interrupted?: boolean; message?: 'toomuchtoken' | 'requestHeader' | 'receiveInterrupted' }>([
+        ran?: boolean; message?: 'toomuchtoken' | 'requestHeader' }>([
         { name: 'an unsupported preparation', failure: { category: 'unsupported', stage: 'preparation', field: 'lua-host:synthetic' } },
         { name: 'an invalid preparation', failure: { category: 'invalid', stage: 'preparation', field: 'effect' } },
         { name: 'a tokenizer preparation', failure: { category: 'tokenizer', stage: 'preparation', field: 'tokenizer' } },
@@ -4535,22 +4537,18 @@ describe('ordinary native Send', () => {
         { name: 'a request header name', failure: { category: 'type', stage: 'request', field: 'header-name' }, ran: true, message: 'requestHeader' },
         { name: 'an unsupported output', failure: { category: 'unsupported-output', stage: 'output', field: 'modules-changed' }, ran: true },
         { name: 'an invalid output', failure: { category: 'invalid', stage: 'output', field: 'output-effects' }, ran: true },
-        { name: 'a receive that outlasts the wait', failure: { category: 'interrupted', stage: 'dispatch', field: 'receive-pending' }, ran: true, message: 'receiveInterrupted' },
         { name: 'an invalid reservation', reservation: 'invalid:effect' },
         { name: 'a tokenizer reservation', reservation: 'tokenizer:tokenizer' },
         { name: 'a context limit at reservation', reservation: 'context-limit', message: 'toomuchtoken' },
-        { name: 'an interrupted receive at reservation', reservation: 'receive-pending', message: 'receiveInterrupted' },
-        { name: 'an interrupted receive', interrupted: true, message: 'receiveInterrupted' },
-    ])('presents $name in the app language without sending again', async ({ failure, reservation, ran, interrupted, message }) => {
+    ])('presents $name in the app language without sending again', async ({ failure, reservation, ran, message }) => {
         const h = await fixture({ messageCount: 2 })
         const { language } = await import('../../lang')
         const expected = message === 'toomuchtoken' ? language.errors.toomuchtoken
-            : message ? language.risuNest.nativeGeneration[message]
+            : message === 'requestHeader' ? language.risuNest.nativeGeneration.requestHeader
             : language.risuNest.nativeGeneration.unsupported
         if (reservation) h.options.onReserve = () => { throw { code: 'validation', message: `native-generation:${reservation}` } }
         if (failure) h.options.failure = { ...failure, httpStatus: null, sdkMessage: null }
         h.options.preparationFailure = !!failure && !ran
-        if (interrupted) vi.spyOn(h.runtime, 'receiveInterrupted').mockResolvedValue(true)
         const provider = h.stubProvider()
 
         const alerts = h.current.stores.alertStore
@@ -4565,12 +4563,12 @@ describe('ordinary native Send', () => {
             expect(await sending).toBe(false)
             expect(get(alerts)).toMatchObject({ type: 'error', msg: expected })
         } else expect(await sending).toMatchObject({ message: expected })
-        expect(h.commands.filter(command => command === 'native_generation_execute')).toHaveLength(failure ? 1 : 0)
+        expect(h.commands.filter(command => command === 'native_generation_execute')).toHaveLength(reservation ? 0 : 1)
         expect(provider).not.toHaveBeenCalled()
         expect(await h.storedReply()).toBeUndefined()
         // The send reports the failure after the failed attempt is adopted and settled.
         expect(h.runtime.getNativeGenerationGuards()).toEqual([])
-        if (failure) expect(h.current.database.getDatabase().statics.messages).toBe(73)
+        if (!reservation) expect(h.current.database.getDatabase().statics.messages).toBe(73)
     })
 
     it.each([false, true])('distinguishes the MultiGen tool conflict from a thrown listing error (conflict=%s)', async conflict => {
@@ -4926,7 +4924,8 @@ describe('ordinary native Send', () => {
             alertStore.set({ type: 'none', msg: 'Synthetic code' })
             expect(h.commands.indexOf('native_mcp_page_next')).toBeLessThan(h.commands.indexOf('native_generation_execute'))
             const answer = { id: 1, answer: JSON.stringify('Synthetic code') }
-            await vi.waitFor(() => expect(h.mcpAnswers).toEqual([answer, answer, answer, answer]))
+            await h.mcpAnswered
+            expect(h.mcpAnswers).toEqual([answer, answer, answer, answer])
             await h.finish()
             await expect(sending).resolves.toBe(true)
             expect(h.commands.filter(command => command === 'native_generation_execute')).toHaveLength(1)

@@ -2075,35 +2075,3 @@ async fn memory_send_stores_numeric_last_memory_and_reloads_its_header_as_text()
     assert_eq!(server.requests().len(), 2, "second send made no request");
     assert_eq!(harness.conversation(), reopened);
 }
-
-#[tokio::test]
-async fn a_script_added_during_http_keeps_a_summary_window_reply_as_received() {
-    let release = Arc::new(Notify::new());
-    let server = serve(vec![gated(&release, reply(r#""seed""#, None))]).await;
-    let mut harness = output_harness(&server.origin, &json!({
-        "root":{"hypaV3":true,"supaModelType":"subModel","hypaV3Settings":{"summarizationModel":"subModel","memoryTokensRatio":0.2,
-            "recentMemoryRatio":1,"similarMemoryRatio":0,"queryChatCount":2,"preserveOrphanedMemory":false}},
-        "preset":{"subModel":"ollama-hosted"},
-        "character":{"supaMemory":true},
-        "conversation":{"hypaV3Data":{"summaries":[{"text":"Summary.","chatMemos":["first","older"],"isImportant":false}]}},
-        "messages":[{"role":"user","data":"First","chatId":"first"},{"role":"char","data":"Earlier reply","chatId":"older"},
-            {"role":"user","data":"Next","chatId":"next"},{"role":"char","data":"Recent","chatId":"recent"},
-            {"role":"user","data":"Question","chatId":"question"}],
-    }));
-    harness.intent.host.as_mut().unwrap().summary_aware_total = Some(harness.message_count);
-    let ready = harness.ready().await;
-    let ticket = ready.ticket().clone();
-    let body: Value = serde_json::from_str(&journal(&harness.store)).unwrap();
-    assert_eq!(body["journal"]["records"][ticket.sequence.0.to_string()]["preparation"]["window"]["start"], 2);
-    let task = harness.execute(ready);
-    server.seen().await;
-    let mut preset = harness.store.read_preset("preset-a", None).unwrap().unwrap().value;
-    preset["regex"] = json!([output_rule("seed", "late")]);
-    harness.commit(WorkingSetCommit { replace_presets: Some(vec![preset]), ..Default::default() });
-    release.notify_one();
-    let execution = finish(task).await;
-    assert_eq!(phase(&execution), Phase::Failed);
-    assert_eq!(harness.evidence(&ticket).failure, failure("unsupported-output", Some("memory"), Some("output")));
-    assert_output_row(&harness, &ticket, &execution, "seed");
-    assert_eq!(server.requests().len(), 1);
-}
