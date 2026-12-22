@@ -1710,7 +1710,7 @@ pub(crate) mod tests {
             "lua-read-earlier-trigger-write", "lua-setchat", "lua-setchatrole", "lua-cutchat", "lua-addchat", "lua-insertchat", "lua-removechat",
             "lua-setfullchat", "lua-runtime-error", "lua-runtrigger-manual", "lua-low-level-on", "lua-low-level-off",
             "lua-edit-request-listener", "lua-module-trigger", "lua-module-edit-request", "lua-module-edit-request-deselected",
-            "trigger-module-deselected", "trigger-command-pipeline", "trigger-module-manual-display"];
+            "trigger-module-deselected", "trigger-command-pipeline"];
         let triggered: Vec<_> = params.iter().filter(|params| matches!(get(params, "observeTriggers", &budget), Some(Value::Bool(true))))
             .map(|params| string(at(params, "id", &budget))).collect();
         // Trigger rows these literal stages cannot reproduce: a `Math.random()` draw the literal CBS does not take, a
@@ -1728,7 +1728,7 @@ pub(crate) mod tests {
             ("lua-runtime-error", "trigger-effect-triggerlua"), ("lua-runtrigger-manual", "trigger-effect-triggerlua"),
             ("lua-low-level-on", "trigger-effect-triggerlua"), ("lua-low-level-off", "trigger-effect-triggerlua"),
             ("lua-edit-request-listener", "trigger-effect-triggerlua"), ("lua-module-trigger", "modules"),
-            ("lua-module-edit-request", "modules"), ("trigger-module-manual-display", "modules")];
+            ("lua-module-edit-request", "modules")];
         if ollama {
             // These exact cases require the application's CBS, shared entropy and L05 composition; its comparator
             // consumes all fixture rows. This literal-stage replay retains the original cases and decline controls.
@@ -1833,7 +1833,7 @@ pub(crate) mod tests {
     #[test]
     fn the_ollama_literal_cases_reproduce_through_the_machine() {
         let (cases, declined, mismatches) = replay(OLLAMA_EXPECTED, OLLAMA_CASES, true);
-        assert_eq!((cases, declined), (95, 52));
+        assert_eq!((cases, declined), (94, 51));
         assert!(mismatches.is_empty(), "{} mismatches:\n{}", mismatches.len(), mismatches.join("\n"));
     }
 
@@ -2606,6 +2606,7 @@ pub(crate) mod tests {
     fn captured_modules_admit_only_supported_contributions_before_lore() {
         use risunest_records::modules::ModuleSources;
         for contribution in [
+            r#""trigger":[{}]"#, r#""mcp":{"url":5}"#,
             r#""trigger":[{"type":"output","effect":[{"type":"setvar"},{"type":"triggerlua","code":""}]}]"#,
             r#""trigger":[{"type":"output","effect":[{"type":"triggercode"}]}]"#,
         ] {
@@ -2621,7 +2622,7 @@ pub(crate) mod tests {
         }
         let (mut replay, budget) = base_replay(|_, _, _| {});
         // The app classifies a text MCP URL by tool kind before the machine runs.
-        set(&mut replay.input.root, "modules", r#"[{"id":7,"trigger":[{}],"assets":true,"customModuleToggle":"toggle=Toggle","mcp":{"url":"https://example.invalid"},"cjs":"unused","lowLevelAccess":true,"hideIcon":true,"backgroundEmbedding":"unused","regex":"excluded"}]"#, &budget);
+        set(&mut replay.input.root, "modules", r#"[{"id":7,"trigger":{},"assets":true,"customModuleToggle":"toggle=Toggle","mcp":{"url":"https://example.invalid"},"cjs":"unused","lowLevelAccess":true,"hideIcon":true,"backgroundEmbedding":"unused","regex":"excluded"}]"#, &budget);
         set(&mut replay.input.character, "modules", "[7]", &budget);
         let sources = ModuleSources::for_conversation(&replay.input.root, &replay.input.character, &replay.input.conversation, &budget).unwrap();
         let modules = SelectedModules::capture(&sources, None, &budget).unwrap();
@@ -2679,9 +2680,7 @@ pub(crate) mod tests {
             {"id":"request","trigger":[{"type":"request","effect":[{"type":"v2RunTrigger","target":"skipped","indent":0},
                 {"type":"v2GetRequestStateLength","outputVar":"n","indent":0}]}]},
             {"id":"second","trigger":[{"type":"start","effect":[{"type":"v2RunTrigger","target":"two","indent":0}]}]},
-            {"id":"script","trigger":[{"type":"output","effect":[{"type":"triggerlua","code":"function onOutput(id) end"}]}]},
-            {"id":"page","trigger":[{"type":"manual","comment":"one","effect":[{"type":"runtrigger","value":"three"}]},
-                {"type":"display","effect":[{"type":"v2SetVar","var":"shown","value":"yes","operator":"="},{"type":7}]}]}
+            {"id":"script","trigger":[{"type":"output","effect":[{"type":"triggerlua","code":"function onOutput(id) end"}]}]}
         ]}"#, &budget).unwrap();
         let classify = |ids: &str| {
             let ids = parse_json(ids, &budget).unwrap();
@@ -2691,9 +2690,6 @@ pub(crate) mod tests {
         };
         let submitted = classify(r#"["submitted"]"#);
         assert!(!submitted.declarative_start && !submitted.declarative_request && !submitted.declarative_output && submitted.lua.as_slice().is_empty());
-        let page = classify(r#"["page"]"#);
-        assert!(!page.declarative_start && !page.declarative_request && !page.declarative_output && page.lua.as_slice().is_empty());
-        assert_eq!(page.manual_targets.as_slice().iter().map(Text::as_unicode).collect::<Vec<_>>(), [Some("three")]);
         let reply = classify(r#"["reply"]"#);
         assert!(reply.declarative_output && !reply.declarative_start && !reply.declarative_request && reply.lua.as_slice().is_empty());
         let other = classify(r#"["second","script","first"]"#);

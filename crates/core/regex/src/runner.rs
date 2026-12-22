@@ -222,6 +222,15 @@ fn skips_rule(error: &StageError) -> bool {
     }
 }
 
+/// A failure of the processor for one text, which leaves the run's own budget usable.
+fn unserved(error: &StageError) -> bool {
+    match error {
+        StageError::Unsupported(_) => true,
+        StageError::Limit(name) => matches!(name.as_ref(), "text-units" | "work" | "owned-bytes"),
+        _ => false,
+    }
+}
+
 /// `ToIntegerOrInfinity` of a relative `slice` or `splice` index, clamped into `0..=length`.
 fn relative_index(value: f64, length: usize) -> usize {
     if value.is_nan() { return 0; }
@@ -405,14 +414,6 @@ impl<P: TextProcessor> Runner<P> {
         Ok(())
     }
 
-    /// After static admission, include patterns parsed only for the cache key. The stored flag
-    /// applies even when Custom Flag is off or the static regex has a syntax error.
-    pub fn static_output_cache_patterns(&self) -> impl Iterator<Item = &[u16]> {
-        self.plans[mode_slot(ScriptMode::EditOutput)].iter().flat_map(|plan| &plan.entries)
-            .filter(move |entry| !entry.dynamic_pattern && parses_cache_pattern(&self.config.scripts[entry.source_index]))
-            .map(|entry| entry.pattern.as_slice())
-    }
-
     fn admit(&mut self, mode: ScriptMode, chat_index: i64, budget: &Budget) -> Result<(), StageError> {
         if (mode == ScriptMode::EditDisplay && self.config.display_recovery) || self.config.scripts.is_empty() { return Ok(()); }
         let assets = mode == ScriptMode::EditOutput || (mode == ScriptMode::EditDisplay && self.config.dynamic_assets_edit_display);
@@ -455,7 +456,7 @@ impl<P: TextProcessor> Runner<P> {
         let mut data = if config.skip_declined { run.parse_cbs(Data::from_text(data), true)? } else { run.parse_output_data(Data::from_text(data))? };
         let key = if config.result_cache { Some(run.cache_key(plan, mode, &mut data)?) } else {
             for pattern in plan.key.iter().filter_map(|part| part.cbs_pattern.as_ref()) {
-                run.parse_cbs(Data::from_units(pattern.clone(), budget)?, config.skip_declined)?;
+                run.parse_key_pattern(pattern)?;
             }
             None
         };
@@ -718,8 +719,29 @@ impl<P: TextProcessor> Run<'_, P> {
         self.parse_cbs(data, false)
     }
 
+    fn preserves_unserved(&self) -> bool { self.mode == ScriptMode::EditOutput && self.config.preserve_unserved_output }
+
     fn parse_output_data(&mut self, data: Data) -> Result<Data, StageError> {
-        self.parse_cbs(data, self.mode == ScriptMode::EditOutput && self.config.preserve_unserved_output)
+        self.parse_cbs(data, self.preserves_unserved())
+    }
+
+    /// The pattern of a `<cbs>` rule as the cache key takes it.
+    fn parse_key_pattern(&mut self, pattern: &[u16]) -> Result<Data, StageError> {
+        self.parse_cbs(Data::from_units(pattern.to_vec(), self.budget)?, self.config.skip_declined || self.preserves_unserved())
+    }
+
+    /// The pattern of a `<cbs>` rule as the search takes it. A reply goes on without a rule whose pattern the
+    /// processor cannot evaluate, as without a rule past a search limit.
+    fn parse_pattern(&mut self, pattern: &[u16]) -> Result<Data, StageError> {
+        let pattern = Data::from_units(pattern.to_vec(), self.budget)?;
+        let skips = self.preserves_unserved() && self.state.stale.is_none();
+        match self.parse(pattern) {
+            Err(error) if skips && unserved(&error) => {
+                self.budget.work(1)?;
+                Err(StageError::Limit(Cow::Borrowed("regex-pattern-cbs")))
+            }
+            parsed => parsed,
+        }
     }
 
     fn parse_cbs(&mut self, mut data: Data, preserve_unserved: bool) -> Result<Data, StageError> {
@@ -728,11 +750,7 @@ impl<P: TextProcessor> Run<'_, P> {
         let input = data.text(self.budget)?;
         let output = match self.processor.process(input, &self.state.context, self.budget) {
             Ok(output) => output,
-            Err(error) if preserve_unserved && match &error {
-                StageError::Unsupported(_) => true,
-                StageError::Limit(name) => matches!(name.as_ref(), "text-units" | "work" | "owned-bytes"),
-                _ => false,
-            } => {
+            Err(error) if preserve_unserved && unserved(&error) => {
                 self.budget.work(1)?;
                 self.report.declined |= self.config.skip_declined;
                 return Ok(data);
@@ -756,7 +774,7 @@ impl<P: TextProcessor> Run<'_, P> {
         key.extend(&separator, budget)?;
         for part in &plan.key {
             if let Some(pattern) = &part.cbs_pattern {
-                let mut pattern = self.parse_cbs(Data::from_units(pattern.clone(), budget)?, self.config.skip_declined)?;
+                let mut pattern = self.parse_key_pattern(pattern)?;
                 key.extend(pattern.units(budget)?, budget)?;
             }
             key.extend(&part.before_chat, budget)?;
@@ -842,7 +860,7 @@ impl<P: TextProcessor> Run<'_, P> {
         }
         let budget = self.budget;
         let pattern = if entry.dynamic_pattern {
-            let mut pattern = self.parse(Data::from_units(entry.pattern.clone(), budget)?)?;
+            let mut pattern = self.parse_pattern(&entry.pattern)?;
             let pattern = pattern.units(budget)?.to_vec();
             Cow::Owned(pattern)
         } else { Cow::Borrowed(&entry.pattern[..]) };
@@ -1717,6 +1735,24 @@ mod tests {
         let fail = vec![(1, unsupported("cbs"))];
         let mut runner = Runner::new(ScriptRunnerConfig::new(scripts), FailingCbs { calls: 0, fail }, ResultLimits::NORMAL);
         assert_eq!(runner.run(request(ScriptMode::EditOutput, "ab", &budget), &budget).unwrap_err(), unsupported("cbs"));
+    }
+
+    #[test]
+    fn a_reply_goes_on_without_a_rule_whose_pattern_cbs_cannot_run() {
+        let budget = budget();
+        for error in [unsupported("cbs"), StageError::Limit(Cow::Borrowed("work"))] {
+            // The first call parses the pattern for the cache key, or for a preview without one; the second for the search.
+            for cache in [true, false] {
+                let mut config = ScriptRunnerConfig::new(vec![plain("{{x}}", "Y", ScriptMode::EditOutput, "g<cbs>", &budget),
+                    plain("b", "B", ScriptMode::EditOutput, "", &budget)]);
+                config.preserve_unserved_output = true;
+                config.result_cache = cache;
+                let fail = vec![(1, error.clone()), (2, error.clone())];
+                let mut runner = Runner::new(config, FailingCbs { calls: 0, fail }, ResultLimits::NORMAL);
+                assert_eq!(lossy(&finish(runner.run(request(ScriptMode::EditOutput, "ab", &budget), &budget)).text), "aB", "{error:?}");
+                assert_eq!(skipped(&runner), [(0, StageError::Limit(Cow::Borrowed("regex-pattern-cbs")))]);
+            }
+        }
     }
 
     #[test]
