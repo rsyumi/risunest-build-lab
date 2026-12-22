@@ -187,9 +187,6 @@ impl OpenAiConfig {
     pub(super) fn retry_count(&self) -> u32 { self.retry_count }
 
     #[cfg(test)]
-    pub(super) fn has_fixed_url(&self) -> bool { self.projected.provider_is_openai || self.projected.custom_url.is_none() }
-
-    #[cfg(test)]
     pub(super) fn set_direct_test_url(&mut self, url: String) {
         let (_, path) = self.direct_test_destination();
         let parsed = reqwest::Url::parse(&url).expect("direct test loopback URL");
@@ -230,7 +227,7 @@ impl OpenAiConfig {
             ("api.deepinfra.com", "/v1/openai/chat/completions")
         } else {
             // A model that no list has also goes to OpenAI.
-            assert!(self.has_fixed_url());
+            assert!(self.projected.provider_is_openai || self.projected.custom_url.is_none());
             ("api.openai.com", if self.is_responses() { "/v1/responses" } else { "/v1/chat/completions" })
         }
     }
@@ -319,8 +316,7 @@ fn wire_request(spec: HttpRequestSpec, _config: &OpenAiConfig) -> HttpRequestSpe
         return request;
     }
     #[cfg(test)]
-    assert!(!["https://ollama.com/", "https://api.openai.com/"].iter().any(|origin| spec.url.starts_with(origin)),
-        "a test sends its requests to a loopback origin");
+    assert!(!spec.url.starts_with("https://ollama.com/"), "a test sends Ollama Cloud requests to its loopback origin");
     spec
 }
 

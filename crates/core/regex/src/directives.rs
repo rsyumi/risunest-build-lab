@@ -39,12 +39,6 @@ pub fn repeats_back(entry: &PlanEntry, chat_index: i64) -> bool {
     (starts_with(&entry.replacement, "@@repeat_back") || entry.has_action("repeat_back")) && chat_index != -1
 }
 
-/// Whether an entry reads or writes the conversation, so that its result is not kept for the same text.
-pub fn uses_conversation(entry: &PlanEntry) -> bool {
-    ["inject", "repeat_back"].iter().any(|action| entry.has_action(action)
-        || entry.replacement.strip_prefix(&[64, 64]).is_some_and(|rest| starts_with(rest, action)))
-}
-
 /// `script.out.substring(6).trim()`.
 pub fn emotion_name(entry: &PlanEntry, budget: &Budget) -> Result<Text, StageError> {
     Ok(Text::from_units(entry.out.get(6..).unwrap_or(&[]), budget)?.trim(budget)?)

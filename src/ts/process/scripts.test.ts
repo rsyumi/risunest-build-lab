@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Chat, Message, character, customscript } from '../storage/database.svelte'
 import { selectSingleFile } from '../util'
-import { exportRegex, importRegex } from './scripts'
+import { importRegex } from './scripts'
 import { invoke } from '@tauri-apps/api/core'
 import { nativeDisplayContext, renderDisplayNatively, type NativeDisplayContext, type NativeDisplayRunner } from '../parser/nativeDisplayRender'
 import { openDisplayHistory } from '../parser/displayHistory'
@@ -28,8 +28,7 @@ import { InMemoryWorker, StallingWorker } from '../../../tests/support/regexWork
 import { RegexWorkerClient } from './regexWorkerClient'
 import { executeRegexPlanSync, getRegexExecutionPlan } from './regexExecutionPlan'
 import { language } from '../../lang'
-import { alertNormal, alertToast } from '../alert'
-import { downloadFile } from '../globalApi.svelte'
+import { alertToast } from '../alert'
 import { bindGenerationRegexOwner, reserveGeneration } from './generationState'
 import {
     ActiveConversationSession,
@@ -289,13 +288,6 @@ const emptyResultWithAction = [
     makeScript('x', ''),
     makeScript('^$', '@@emo happy'),
 ]
-
-it.each([false, true])('reports a regex export only when the file is saved (%s)', async saved => {
-    vi.mocked(alertNormal).mockClear()
-    vi.mocked(downloadFile).mockResolvedValueOnce(saved)
-    await exportRegex([])
-    expect(vi.mocked(alertNormal).mock.calls).toEqual(saved ? [[language.successExport]] : [])
-})
 
 describe('processScriptFull result caching', () => {
     beforeEach(() => {
@@ -2025,23 +2017,6 @@ describe('live display script ordering', () => {
         }
     })
 
-    it('hides what a display @@inject rule matched when its write fails', async () => {
-        const f = fixture()
-        f.char.customscript = [{ ...makeScript(' secret$', '@@inject'), type: 'editdisplay' }]
-        scriptingsMocks.runLuaEditTrigger.mockImplementation(async (_char, _mode, value) => value)
-        const write = vi.spyOn(f.session, 'applyOperation').mockImplementation(() => { throw new Error('Not written') })
-        const logged = vi.spyOn(console, 'error').mockImplementation(() => {})
-        try {
-            expect((await f.run('shown secret')).data).toBe('shown')
-            expect(write).toHaveBeenCalledOnce()
-            expect(logged).toHaveBeenCalledWith(new Error('Not written'))
-            expect(f.session.activePinReasons).toEqual([])
-        } finally {
-            logged.mockRestore()
-            f.cleanup()
-        }
-    })
-
     it('rejects waiting work after an external edit and releases the queue for a fresh render', async () => {
         const f = fixture()
         try {
@@ -2242,36 +2217,6 @@ describe('regex history actions over a history window', () => {
         expect(result.data).toBe('')
         expect(store[950].data).toBe('x')
         expect(store.slice(0, 900)).toEqual(historyMessages(900))
-    })
-
-    it('stops writing a message through the window once ten displays in a row changed it', async () => {
-        const { store, char, controller } = windowedCharacter([
-            { ...makeScript('^m950\\+*$', '$&+'), type: 'editdisplay' }, { ...makeScript('\\+$', '@@inject'), type: 'editdisplay' },
-        ])
-        const display = async (times: number) => {
-            for (let pass = 0; pass < times; pass++) {
-                await processScriptFull(char, store[950].data, 'editdisplay', 950, {}, { cache: 'bypass', regexWorker: false })
-            }
-        }
-        await display(12)
-        expect(store[950].data).toBe('m950++++++++++')
-        expect(controller.applyRange(50, 1, [{ ...store[950], data: 'm950' }], 'edit')).toBe(true)
-        await display(1)
-        expect(store[950].data).toBe('m950+')
-    })
-
-    it('hides what a display @@inject rule matched when the window refuses the write, and writes it with the next display', async () => {
-        const { store, char, controller } = windowedCharacter([{ ...makeScript(' secret$', '@@inject'), type: 'editdisplay' }])
-        vi.spyOn(controller, 'applyRange').mockReturnValueOnce(false)
-        const logged = vi.spyOn(console, 'error').mockImplementation(() => {})
-        try {
-            const display = () => processScriptFull(char, 'shown secret', 'editdisplay', 950, {}, { regexWorker: false })
-            expect((await display()).data).toBe('shown')
-            expect(logged).toHaveBeenCalledOnce()
-            expect(store).toEqual(historyMessages(1000))
-            expect((await display()).data).toBe('shown')
-            expect(store[950].data).toBe('shown secret')
-        } finally { logged.mockRestore() }
     })
 
     it('keeps the text of an @@inject whose message is not in the window yet', async () => {

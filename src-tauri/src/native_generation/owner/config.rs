@@ -31,6 +31,25 @@ pub(in crate::native_generation) enum CompatibleProvider {
     Cohere(Box<CohereConfig>),
     Plugin(Box<PluginConfig>),
     BlockedPlugin(u32),
+    Unbuilt(Unbuilt),
+}
+
+/// A target with settings no request can be built from. TypeScript throws there, so the send ends when it gets to the target.
+pub(in crate::native_generation) enum Unbuilt {
+    /// The thrown message, where it tells the user what to change.
+    Thrown(Vec<u16>),
+    /// The settings that TypeScript reads into a `TypeError`.
+    Setting(&'static str),
+}
+
+impl Unbuilt {
+    pub(in crate::native_generation) fn failure(&self) -> Failure {
+        let (category, detail, message) = match self {
+            Self::Thrown(message) => ("type", "thrown", Some(message.clone())),
+            Self::Setting(name) => ("unsupported", *name, None),
+        };
+        super::provider_http::diagnostic(category, Stage::Request, Some(detail), None, message)
+    }
 }
 
 impl CompatibleProvider {
@@ -46,7 +65,7 @@ impl CompatibleProvider {
         match self {
             Self::OpenAiCompatible(config) => schema.uses_variables(config.sends_schema(), preview),
             Self::Gemini(config) if !config.has_retry_request() => schema.uses_variables(true, preview),
-            Self::Anthropic(config) if !preview && !config.is_streaming() => schema.uses_variables(false, false),
+            Self::Anthropic(config) if !preview && !config.is_streaming() => schema.uses_anthropic_variables(),
             _ => false,
         }
     }
@@ -56,7 +75,10 @@ impl CompatibleProvider {
         let send_schema = match self {
             Self::OpenAiCompatible(config) => config.sends_schema(),
             Self::Gemini(config) if !config.has_retry_request() => true,
-            Self::Anthropic(config) if !preview && !config.is_streaming() => false,
+            Self::Anthropic(config) if !preview && !config.is_streaming() => {
+                config.set_extract_json(schema.resolve_anthropic(budget).map_err(schema_failure)?);
+                return Ok(());
+            }
             Self::TextTemplate(config) => return config.render_stop_strings(schema, budget).map_err(schema_failure),
             _ => return Ok(()),
         };
@@ -64,7 +86,6 @@ impl CompatibleProvider {
         match self {
             Self::OpenAiCompatible(config) => config.set_schema(schema, extract),
             Self::Gemini(config) => config.set_schema(schema, extract),
-            Self::Anthropic(config) => config.set_extract_json(extract),
             _ => unreachable!(),
         }
         Ok(())
@@ -84,6 +105,7 @@ impl CompatibleProvider {
             Self::Gemini(config) => BufferedAttempts::Gemini { rule: config.attempt_rule(), tries: 0.0 },
             Self::Plugin(config) => BufferedAttempts::OpenAi { remaining: config.retry_count() },
             Self::BlockedPlugin(retries) => BufferedAttempts::OpenAi { remaining: *retries },
+            Self::Unbuilt(_) => BufferedAttempts::OpenAi { remaining: 0 },
             Self::Cohere(config) => BufferedAttempts::OpenAi { remaining: config.retry_count() },
         }
     }
@@ -167,6 +189,7 @@ impl CompatibleProvider {
                     Some(super::aux_request::BLOCKED_PLUGIN_MESSAGE.encode_utf16().collect()));
                 (transport::Delivery::new(context, sink).settle(Err(failure)), false, true)
             }
+            Self::Unbuilt(target) => (transport::Delivery::new(context, sink).settle(Err(target.failure())), false, false),
             Self::Cohere(config) => (Box::pin(cohere_transport::generate(prompt, config, limits, context, sink)).await, false, true),
         }
     }
@@ -215,7 +238,7 @@ impl ReadyConfig {
                 | CompatibleProvider::LegacyInstruct(_) | CompatibleProvider::Echo(_), .. } =>
                 false,
             Self::Compatible { provider: CompatibleProvider::Cohere(_) | CompatibleProvider::Plugin(_)
-                | CompatibleProvider::BlockedPlugin(_), .. } => false,
+                | CompatibleProvider::BlockedPlugin(_) | CompatibleProvider::Unbuilt(_), .. } => false,
         }
     }
 
@@ -223,7 +246,8 @@ impl ReadyConfig {
     pub(super) fn checks_bans(&self) -> bool {
         if self.is_streaming() { return false; }
         match self {
-            Self::Compatible { provider: CompatibleProvider::NovelList(_) | CompatibleProvider::BlockedPlugin(_), .. } => false,
+            Self::Compatible { provider: CompatibleProvider::NovelList(_) | CompatibleProvider::BlockedPlugin(_)
+                | CompatibleProvider::Unbuilt(_), .. } => false,
             Self::Compatible { provider: CompatibleProvider::OpenAiCompatible(config), .. } => !config.multi_gen(),
             _ => true,
         }
@@ -252,7 +276,7 @@ impl ReadyConfig {
                 CompatibleProvider::Echo(config) => config.model_label(),
                 CompatibleProvider::Cohere(config) => config.model_label(),
                 CompatibleProvider::Plugin(config) => config.model_label(),
-                CompatibleProvider::BlockedPlugin(_) => String::new(),
+                CompatibleProvider::BlockedPlugin(_) | CompatibleProvider::Unbuilt(_) => String::new(),
             },
         }
     }

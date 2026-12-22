@@ -252,42 +252,6 @@ async fn streamed_anthropic_retry_requires_the_entire_rejected_response() {
     }
 }
 
-fn stream_texts(sink: &Sink) -> Vec<&str> {
-    sink.0.iter().map(|shown| {
-        let Value::Text(text) = &shown.value else { panic!("expected a text snapshot") };
-        text.as_unicode().unwrap()
-    }).collect()
-}
-
-#[tokio::test]
-async fn streamed_anthropic_overload_is_requested_again_or_shown() {
-    let delta = |text: &str| event(json!({"type":"content_block_delta","delta":{"type":"text_delta","text":text}}));
-    let overload = event(json!({"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}));
-    // One chunk for each reply, since a read can join chunks that arrive together.
-    let stream = |part: Vec<u8>| respond("200 OK", &[], vec![part], End::Finish);
-    let on = json!({"antiServerOverloads":true,"requestRetrys":0.5});
-    let first = || stream([delta("Dropped."), overload.clone(), delta(" Late.")].concat());
-    for (settings, replies, requests, shown) in [
-        (on.clone(), vec![first(), stream(delta("Second."))], 2,
-            vec!["Overload detected, retrying...", "", "Second.", "Second."]),
-        (on.clone(), vec![first(), stream(overload.clone())], 2,
-            vec!["Overload detected, retrying...", "", "Error:Overloaded", "Error:Overloaded"]),
-        (on, vec![first(), reply("529 Overloaded", format!("Busy {KEY}"))], 2,
-            vec!["Overload detected, retrying...", "Busy [redacted]"]),
-        (json!({"antiServerOverloads":false}), vec![first()], 1,
-            vec!["Dropped.Error:Overloaded Late.", "Dropped.Error:Overloaded Late."]),
-    ] {
-        let server = serve(|_, _| replies).await;
-        let (outcome, overloaded, allow_retry, sink) = run_streamed(&server, settings).await;
-        assert!(matches!(outcome.settlement, Settlement::Normal) && !overloaded && !allow_retry, "{outcome:?}");
-        assert_eq!(stream_texts(&sink), shown);
-        assert!(sink.0.last().unwrap().terminal);
-        let sent = server.requests();
-        assert_eq!(sent.len(), requests);
-        assert!(sent.iter().all(|request| request.body == sent[0].body && request.header("x-api-key") == Some(KEY)));
-    }
-}
-
 #[tokio::test]
 async fn streamed_anthropic_flushes_only_prior_partial_text_on_parse_limit() {
     let first = event(json!({"type":"content_block_delta","delta":{"type":"text_delta","text":"Synthetic valid partial"}}));

@@ -1,4 +1,4 @@
-use super::{has_cbs, prepare, profile, unsupported, Budget, Draws, Effect, Ir, PersistentStore, PreparationError, PreparationSnapshot,
+use super::{has_cbs, prepare, profile, Budget, Draws, Effect, Ir, PersistentStore, PreparationError, PreparationSnapshot,
     Request, Response, StageError, StoreError, StoreResult, Text};
 use crate::native_generation::{cbs, inputs::{budget_error, truth}, request_triggers::RequestView, scripts::SharedText, service::GenerationError};
 use risunest_ir::stage::{TextContext, TextOutput, TextProcessor};
@@ -15,7 +15,7 @@ impl Request {
                 snapshot.history.messages = messages;
                 Ok(Ok(()))
             }
-            Err(GenerationError::Store(StoreError::RevisionConflict { .. })) => Ok(Err(unsupported("requestBuild").into())),
+            Err(GenerationError::Store(StoreError::RevisionConflict { .. })) => Ok(Err(Response::STALE)),
             Err(GenerationError::Store(error)) => Err(error),
             Err(GenerationError::Preparation(error)) => Ok(Err(error.into())),
         }
@@ -42,7 +42,7 @@ pub(super) fn schema(snapshot: &PreparationSnapshot, draws: &Draws, view: &Reque
 fn with_text(text: Box<dyn TextProcessor + Send>, snapshot: &PreparationSnapshot, budget: &Budget) -> Result<prepare::RequestSchema, PreparationError> {
     let records = profile::ProviderRecords::capture(snapshot, &FIELDS, budget)?;
     prepare::RequestSchema::capture(&records.settings(budget)?, &SharedText::new(text), budget).map_err(refusal)?
-        .ok_or_else(|| unsupported("requestBuild"))
+        .ok_or_else(|| PreparationError::Invalid("jsonSchema".into()))
 }
 
 /// The stored schema and stop strings that a request renders with the conversation, as that request reads them.
@@ -84,6 +84,6 @@ pub(super) fn refusal(error: StageError) -> PreparationError {
     match error {
         StageError::Unsupported(name) => PreparationError::Unsupported(name.into_owned()),
         error @ StageError::Limit(_) => budget_error(error),
-        _ => unsupported("requestBuild"),
+        _ => PreparationError::Invalid("jsonSchema".into()),
     }
 }

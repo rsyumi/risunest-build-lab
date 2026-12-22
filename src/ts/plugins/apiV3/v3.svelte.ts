@@ -8,7 +8,6 @@ import { Mutex } from "src/ts/mutex";
 import { allowedDbKeys, customProviderStore, getV2PluginAPIs, handlePluginInstallViaPlugin, pluginStorageStore, pluginV2, type PluginV2ProviderArgument, type PluginV2ProviderOptions, type RisuPlugin } from "../plugins.svelte";
 import { SandboxHost } from "./factory";
 import { createPluginDownloadHandler } from './pluginDownload';
-import { findPluginPermissionUses, pluginPermissions, type PluginPermission } from './pluginPermissionUses';
 import versionData from "../../../../version.json";
 import { getDatabase } from "src/ts/storage/database.svelte";
 import { isArchivedCharacter } from "src/ts/storage/workingSetCatalog";
@@ -17,7 +16,7 @@ import { beginPluginClaimSession, type PluginClaimSession } from "../pluginClaim
 import DOMPurify from 'dompurify';
 import { additionalChatMenu, additionalFloatingActionButtons, additionalHamburgerMenu, additionalSettingsMenu, bodyIntercepterStore, chatPanelStore, DBState, selectedCharID, type MenuDef } from "src/ts/stores.svelte";
 import { v4 } from "uuid";
-import { alertConfirm, alertError, alertNormal, alertPluginPermissions } from "src/ts/alert";
+import { alertConfirm, alertError, alertNormal } from "src/ts/alert";
 import { language } from "src/lang";
 import { checkCharOrder, downloadFile, forageStorage, getFetchLogs } from "src/ts/globalApi.svelte";
 import { changeColorScheme, updateColorScheme, updateTextThemeAndCSS, type ColorScheme } from "src/ts/gui/colorscheme";
@@ -691,20 +690,19 @@ const unloadV3Plugin = async (pluginName: string) => {
     }
 }
 
+type PluginPermission = 'fetchLogs' | 'db' | 'dbWrite' | 'mainDom' | 'replacer' | 'provider' | 'sendChat' | 'inlay' | 'hostTools' | 'screenCapture'
+
 const permissionWrites = new Mutex()
 let permissionEpoch = 0
 const periodicPermissions = new Set<PluginPermission>(['db', 'dbWrite', 'replacer', 'provider', 'inlay', 'hostTools', 'screenCapture'])
 const permissionReconfirmInterval = 7 * 24 * 60 * 60 * 1000
 interface PluginPermissionContext {
     name: string
-    script: string
     hash: Promise<string>
     signal: AbortSignal
     epoch: number
     decisions: Map<PluginPermission, { granted: boolean; grantedAt: number }>
-    pending: Map<PluginPermission, Promise<boolean>>
-    /** Keeps one permission dialog open per plugin, so a question waits for the one that may answer it. */
-    prompts: Mutex
+    pending: Map<PluginPermission, { periodic: boolean; answer: Promise<boolean> }>
 }
 
 export async function resetAllPluginPermissions() {
@@ -718,134 +716,74 @@ type PluginV3ProviderOptions = PluginV2ProviderOptions & {
 
 export const customV3ProviderMetaStore:LLMModel[] = []
 
-const getPluginPermission = async (context: PluginPermissionContext, permissionDesc: PluginPermission) => {
+const getPluginPermission = async (context: PluginPermissionContext, permissionDesc: PluginPermission, reconfirm: boolean|'periodically' = false) => {
     if (context.signal.aborted) return false
     if (context.epoch !== permissionEpoch) {
         context.decisions.clear()
         context.pending.clear()
-        context.prompts = new Mutex()
         context.epoch = permissionEpoch
     }
-    const decided = currentPermissionDecision(context, permissionDesc)
-    if (decided !== undefined) return decided
+    const periodic = reconfirm === 'periodically' || periodicPermissions.has(permissionDesc)
+    const cached = context.decisions.get(permissionDesc)
+    if (reconfirm !== true && cached && (!cached.granted || !periodic
+        || Date.now() - cached.grantedAt < permissionReconfirmInterval)) return cached.granted
 
     // Parallel calls from one plugin share the question until the answer is recorded.
     const pending = context.pending.get(permissionDesc)
-    if (pending) return pending
-    const answer = resolvePluginPermission(context, permissionDesc)
-    context.pending.set(permissionDesc, answer)
+    if (reconfirm !== true && pending?.periodic === periodic) return pending.answer
+    const answer = resolvePluginPermission(context, permissionDesc, periodic, reconfirm === true)
+    if (reconfirm === true) return answer
+    context.pending.set(permissionDesc, { periodic, answer })
     try {
         return await answer
     } finally {
         // A reset can start a fresh question while the previous one is open.
-        if (context.pending.get(permissionDesc) === answer) context.pending.delete(permissionDesc)
+        if (context.pending.get(permissionDesc)?.answer === answer) context.pending.delete(permissionDesc)
     }
 }
 
-/** The answer that still applies in this run, or `undefined` when the stored grant or the user decides. */
-function currentPermissionDecision(context: PluginPermissionContext, permission: PluginPermission): boolean | undefined {
-    const cached = context.decisions.get(permission)
-    if (!cached) return undefined
-    const expired = cached.granted && periodicPermissions.has(permission)
-        && Date.now() - cached.grantedAt >= permissionReconfirmInterval
-    return expired ? undefined : cached.granted
-}
-
-/** When each permission that needs no question was granted; 0 for one that never expires. */
-async function readSavedGrants(context: PluginPermissionContext, requested: PluginPermission[]) {
+async function resolvePluginPermission(context: PluginPermissionContext, permissionDesc: PluginPermission, periodic: boolean, force: boolean) {
+    const epoch = permissionEpoch
+    const pluginName = context.name
     const pluginHash = await context.hash
     const permissions = getPluginPermissionStore()
-    return permissionWrites.runExclusive(async () => {
-        const saved = new Map<PluginPermission, number>()
-        for (const permission of requested) {
-            const periodic = periodicPermissions.has(permission)
-            const grantedAt = periodic ? await permissions.lastGrantAt(context.name, permission) : 0
-            if (periodic && (!grantedAt || Date.now() - grantedAt >= permissionReconfirmInterval)) continue
-            if (await permissions.isGranted(pluginHash, permission)) saved.set(permission, grantedAt ?? 0)
-        }
-        return saved
-    })
-}
-
-async function resolvePluginPermission(context: PluginPermissionContext, permissionDesc: PluginPermission) {
-    const epoch = permissionEpoch
-    const isCurrent = () => !context.signal.aborted && epoch === permissionEpoch
-    // `requestPluginPermission` passes on any string the plugin sends.
-    if (!pluginPermissions.includes(permissionDesc)) return false
-    const grantedAt = (await readSavedGrants(context, [permissionDesc])).get(permissionDesc)
-    if (!isCurrent()) return false
-    if (grantedAt !== undefined) {
-        context.decisions.set(permissionDesc, { granted: true, grantedAt })
+    const { lastGrantAt, persistedGrant } = await permissionWrites.runExclusive(async () => ({
+        lastGrantAt: periodic ? await permissions.lastGrantAt(pluginName, permissionDesc) : 0,
+        persistedGrant: await permissions.isGranted(pluginHash, permissionDesc),
+    }))
+    const requiresReconfirm = force || (periodic && (!lastGrantAt
+        || Date.now() - lastGrantAt >= permissionReconfirmInterval))
+    if (!requiresReconfirm && persistedGrant) {
+        if (context.signal.aborted || epoch !== permissionEpoch) return false
+        context.decisions.set(permissionDesc, { granted: true, grantedAt: lastGrantAt ?? 0 })
         return true
     }
-    return context.prompts.runExclusive(async () => {
-        // The dialog this question waited for can have listed and answered it.
-        if (!isCurrent()) return false
-        const decided = currentPermissionDecision(context, permissionDesc)
-        if (decided !== undefined) return decided
-        const permissions = await listPromptPermissions(context, permissionDesc)
-        if (!isCurrent()) return false
-        return askPluginPermissions(context, epoch, permissions, permissionDesc)
-    })
-}
-
-/** The requested permission and the undecided ones the plugin's code refers to. */
-async function listPromptPermissions(context: PluginPermissionContext, requested: PluginPermission) {
-    const later = [...findPluginPermissionUses(context.script)].filter(permission =>
-        permission !== requested && currentPermissionDecision(context, permission) === undefined)
-    const saved = await readSavedGrants(context, later)
-    return pluginPermissions.filter(permission =>
-        permission === requested || (later.includes(permission) && !saved.has(permission)))
-}
-
-/** The question for a prompt that asks one thing. */
-const pluginPermissionConsent: Record<PluginPermission, () => string> = {
-    fetchLogs: () => language.fetchLogConsent,
-    db: () => language.getFullDatabaseConsent,
-    dbWrite: () => language.dbWriteConsent,
-    mainDom: () => language.mainDomAccessConsent,
-    replacer: () => language.replacerPermissionConsent,
-    provider: () => language.providerPermissionConsent,
-    sendChat: () => language.sendChatConsent,
-    inlay: () => language.inlayPermissionConsent,
-    hostTools: () => language.hostToolPermissionConsent,
-    screenCapture: () => language.screenCaptureConsent,
-}
-
-/** Asks about every listed permission in one dialog and returns the answer for `requested` once it is stored. */
-async function askPluginPermissions(context: PluginPermissionContext, epoch: number, permissions: PluginPermission[], requested: PluginPermission) {
-    const isCurrent = () => !context.signal.aborted && epoch === permissionEpoch
-    const answers = permissions.length === 1
-        ? [await alertConfirm(pluginPermissionConsent[permissions[0]]().replace('{}', context.name))]
-        : await alertPluginPermissions({
-            pluginName: context.name,
-            permissions: permissions.map(permission => language.risuNest.pluginPermissions.items[permission]),
-        })
-    const granted = permissions.filter((_, index) => answers[index])
+    const alertTitle =
+        permissionDesc === 'fetchLogs' ? language.fetchLogConsent.replace("{}", pluginName)
+        : permissionDesc === 'db' ? language.getFullDatabaseConsent.replace("{}", pluginName)
+        : permissionDesc === 'dbWrite' ? language.dbWriteConsent.replace("{}", pluginName)
+        : permissionDesc === 'mainDom' ? language.mainDomAccessConsent.replace("{}", pluginName)
+        : permissionDesc === 'replacer' ? language.replacerPermissionConsent.replace("{}", pluginName)
+        : permissionDesc === 'provider' ? language.providerPermissionConsent.replace("{}", pluginName)
+        : permissionDesc === 'sendChat' ? language.sendChatConsent.replace("{}", pluginName)
+        : permissionDesc === 'inlay' ? language.inlayPermissionConsent.replace("{}", pluginName)
+        : permissionDesc === 'hostTools' ? language.hostToolPermissionConsent.replace("{}", pluginName)
+        : permissionDesc === 'screenCapture' ? language.screenCaptureConsent.replace("{}", pluginName)
+        : null
+    if (!alertTitle || context.signal.aborted || epoch !== permissionEpoch) return false
+    const granted = await alertConfirm(alertTitle)
+    if (context.signal.aborted || epoch !== permissionEpoch) return false
     const grantedAt = Date.now()
-    const pluginHash = await context.hash
-    const store = getPluginPermissionStore()
-    // A grant that cannot be stored stays undecided and leaves the other answers standing.
-    const failures = new Map<PluginPermission, unknown>()
-    await permissionWrites.runExclusive(async () => {
-        for (const permission of granted) {
-            if (!isCurrent()) return
-            try {
-                // The grant goes last, so changed code never holds one beside the time its earlier version was approved.
-                if (periodicPermissions.has(permission)) await store.recordGrant(context.name, permission, grantedAt)
-                await store.grant(pluginHash, permission)
-            } catch (error) {
-                failures.set(permission, error)
-                if (permission !== requested) console.error(`Could not store the ${permission} permission of ${context.name}`, error)
-            }
-        }
-    })
-    if (!isCurrent()) return false
-    for (const permission of permissions) {
-        if (!failures.has(permission)) context.decisions.set(permission, { granted: granted.includes(permission), grantedAt })
+    if (granted) {
+        await permissionWrites.runExclusive(async () => {
+            if (context.signal.aborted || epoch !== permissionEpoch) return
+            await permissions.grant(pluginHash, permissionDesc)
+            if (periodic) await permissions.recordGrant(pluginName, permissionDesc, grantedAt)
+        })
     }
-    if (failures.has(requested)) throw failures.get(requested)
-    return granted.includes(requested)
+    if (context.signal.aborted || epoch !== permissionEpoch) return false
+    context.decisions.set(permissionDesc, { granted, grantedAt })
+    return granted
 }
 
 const urlBlacklist = ['risuai.xyz', 'risuai.net', 'sionyw.com']
@@ -892,19 +830,17 @@ const makeRisuaiAPIV3 = (
     const databaseAccess = getPluginDatabaseAccess(plugin.name, ownedPluginStorage)
     const permissionContext: PluginPermissionContext = {
         name: plugin.name,
-        script: plugin.script,
         hash: hasher(new TextEncoder().encode(plugin.script)),
         signal: pluginLifetime.signal,
         epoch: permissionEpoch,
         decisions: new Map(),
         pending: new Map(),
-        prompts: new Mutex(),
     }
     // An unload waits for the write calls in flight, so they stop waiting for the answer when it starts.
     const writePermissionUntilUnload = (permissionDesc: PluginPermission) => new Promise<boolean>((resolve, reject) => {
         const unloaded = () => resolve(false)
         pluginLifetime.signal.addEventListener('abort', unloaded, { once: true })
-        getPluginPermission(permissionContext, permissionDesc)
+        getPluginPermission(permissionContext, permissionDesc, 'periodically')
             .then(resolve, reject)
             .finally(() => pluginLifetime.signal.removeEventListener('abort', unloaded))
     })
@@ -922,21 +858,21 @@ const makeRisuaiAPIV3 = (
         hostTools: hostToolBridge.forPlugin(plugin.name),
         chatView: chatViewEvents.forOwner(plugin.name),
         generationEnd: generationEndEvents.forOwner(plugin.name),
-        hasDatabasePermission: () => getPluginPermission(permissionContext, 'db'),
+        hasDatabasePermission: () => getPluginPermission(permissionContext, 'db', 'periodically'),
         hasDatabaseWritePermission,
-        hasHostToolPermission: () => getPluginPermission(permissionContext, 'hostTools'),
+        hasHostToolPermission: () => getPluginPermission(permissionContext, 'hostTools', 'periodically'),
         lifetimeSignal: pluginLifetime.signal,
     })
     const risunestHost = createRisunestHostMethods({
         pluginName: plugin.name,
         databaseAccess,
-        hasDatabasePermission: () => getPluginPermission(permissionContext, 'db'),
+        hasDatabasePermission: () => getPluginPermission(permissionContext, 'db', 'periodically'),
         hasDatabaseWritePermission,
         lifetimeSignal: pluginLifetime.signal,
         iframe,
         resolveElement: (value) => SafeElement.unwrap(value),
         hasMainDomPermission: () => getPluginPermission(permissionContext, 'mainDom'),
-        hasScreenCapturePermission: () => getPluginPermission(permissionContext, 'screenCapture'),
+        hasScreenCapturePermission: () => getPluginPermission(permissionContext, 'screenCapture', 'periodically'),
         hasFetchLogsPermission: () => getPluginPermission(permissionContext, 'fetchLogs'),
     })
     const fullObjectContext = (): PluginFullObjectCallContext => ({
@@ -995,7 +931,7 @@ const makeRisuaiAPIV3 = (
             if (pluginLifetime.signal.aborted) return
             const provider: (typeof pluginV2.providers extends Map<string, infer V> ? V : never) = async (arg, abortSignal, admit) => {
                const epoch = permissionEpoch
-               const allowed = await getPluginPermission(permissionContext, 'provider');
+               const allowed = await getPluginPermission(permissionContext, 'provider', 'periodically');
                if(!allowed || pluginLifetime.signal.aborted){
                    return { success: false, content: language.pluginProviderPermissionDenied };
                }
@@ -1060,7 +996,7 @@ const makeRisuaiAPIV3 = (
         removeRisuScriptHandler: oldApis.removeRisuScriptHandler,
         addRisuReplacer: async (name:string,func:Function) => {
             //permission check for replacer
-            const conf = await getPluginPermission(permissionContext, 'replacer');
+            const conf = await getPluginPermission(permissionContext, 'replacer', 'periodically');
             if(!conf){
                 return;
             }
@@ -1072,7 +1008,7 @@ const makeRisuaiAPIV3 = (
         addRisuChatListener: async (mode:'output', func:Function, options?: ChatOutputListenerOptions) => {
             if (mode !== 'output') throw (`chat listener mode ${mode} not found`)
             //permission check, lets use same as replacer
-            const conf = await getPluginPermission(permissionContext, 'replacer');
+            const conf = await getPluginPermission(permissionContext, 'replacer', 'periodically');
             if(!conf){
                 return;
             }
@@ -1095,7 +1031,7 @@ const makeRisuaiAPIV3 = (
         loadPlugins: oldApis.loadPlugins,
         readImage: (path: string) => oldApis.readImage(path, { background: true }),
         readInlay: async (id: string) => {
-            const conf = await getPluginPermission(permissionContext, 'inlay');
+            const conf = await getPluginPermission(permissionContext, 'inlay', 'periodically');
             if(!conf){
                 return null;
             }
@@ -1104,7 +1040,7 @@ const makeRisuaiAPIV3 = (
         saveAsset: oldApis.saveAsset,
         //Same functionality, but new implementation
         getDatabase: async (includeOnly:string[]|'all' = 'all') => {
-            const conf = await getPluginPermission(permissionContext, 'db');
+            const conf = await getPluginPermission(permissionContext, 'db', 'periodically');
             if(!conf){
                 return null;
             }
@@ -1117,18 +1053,18 @@ const makeRisuaiAPIV3 = (
             }
         },
         queryCharacters: async (input?: PluginCharacterQuery) => {
-            const allowed = await getPluginPermission(permissionContext, 'db')
+            const allowed = await getPluginPermission(permissionContext, 'db', 'periodically')
             return allowed ? databaseAccess.queryCharacters(input) : null
         },
         queryConversations: async (input: PluginConversationQuery) => {
-            const allowed = await getPluginPermission(permissionContext, 'db')
+            const allowed = await getPluginPermission(permissionContext, 'db', 'periodically')
             return allowed ? databaseAccess.queryConversations(input) : null
         },
         queryConversationMessages: async (input: PluginConversationMessageQuery) => {
             const linked = linkPluginQueryAbortSignals(input.signal, pluginLifetime.signal)
             try {
                 throwIfPluginReadAborted(linked.signal)
-                const allowed = await getPluginPermission(permissionContext, 'db')
+                const allowed = await getPluginPermission(permissionContext, 'db', 'periodically')
                 throwIfPluginReadAborted(linked.signal)
                 if (!allowed) return null
                 const result = await databaseAccess.queryConversationMessages({

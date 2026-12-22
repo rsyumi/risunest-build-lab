@@ -8,9 +8,11 @@ pub(super) const DEFAULT_HTTP_ERROR_PREFIX: &str = "Error: error in request:";
 pub(in crate::native_generation) fn model_id<'a>(mode: &str, snapshot: &'a PreparationSnapshot, db: &'a Value) -> &'a Value {
     if let Some(id) = super::inputs::separate_model(mode, &db["seperateModelsForAxModels"], &db["seperateModels"]) { return id; }
     if mode == "model" { return &db["aiModel"]; }
-    // Applying a preset gives a model it lacks the default, whatever the root holds.
+    // setPreset keeps the root's subModel when the selected preset omits it, and loading the database gives a nullish
+    // root subModel the default.
     static DEFAULT_SUB_MODEL: std::sync::LazyLock<Value> = std::sync::LazyLock::new(|| Value::from("gemini-3-flash-preview"));
-    snapshot.preset.get("subModel").filter(|model| !model.is_null()).unwrap_or(&*DEFAULT_SUB_MODEL)
+    [snapshot.preset.get("subModel"), snapshot.root.get("subModel")].into_iter().flatten()
+        .find(|model| !model.is_null()).unwrap_or(&*DEFAULT_SUB_MODEL)
 }
 
 /// Whether a request in `mode` can reach a Gemini model that answers with images.
@@ -81,7 +83,7 @@ pub(super) fn resolve_attempt(mode: &'static str, id: &str, overrides: &Override
         let retries = snapshot.root["requestRetrys"].as_f64().unwrap_or(2.0) as u32;
         return Ok(Target::new(Attempt::BlockedPlugin(retries), false));
     }
-    let profile = if providers.iter().any(|provider| provider.matches_model(id, &snapshot.preset)) {
+    let profile = if providers.iter().any(|provider| provider.matches_model(id, &snapshot.preset, &snapshot.root)) {
         Profile::Plugin
     } else {
         Profile::select_model(id, &snapshot.preset, &snapshot.root, snapshot.host.as_ref())
@@ -150,9 +152,9 @@ fn compatible(profile: Profile, id: &str, mode: &'static str, overrides: &Overri
     let fields = match profile {
         Profile::Anthropic => {
             let fields = if id == "ollama-cloud" { anthropic::OLLAMA_CLOUD_FIELDS } else { anthropic::FIELDS };
-            // Claude extracts only buffered replies.
+            // Claude extracts only buffered replies, by the stored schema.
             if overrides.schema.is_some() || streaming { fields } else {
-                provider_fields = [fields, &["jsonSchemaEnabled", "extractJson"]].concat();
+                provider_fields = [fields, &["jsonSchemaEnabled", "extractJson", "jsonSchema"]].concat();
                 &provider_fields
             }
         }
@@ -194,7 +196,7 @@ fn compatible(profile: Profile, id: &str, mode: &'static str, overrides: &Overri
         .with_defaults(&budget).map_err(budget_error)?
         .for_target(profile, id, max_tokens, &budget).map_err(budget_error)?;
     if profile == Profile::Plugin {
-        let provider = providers.iter().find(|provider| provider.matches_model(id, &snapshot.preset));
+        let provider = providers.iter().find(|provider| provider.matches_model(id, &snapshot.preset, &snapshot.root));
         let config = PluginConfig::capture(&target, &budget, id, mode, provider)?;
         let first_system = profile::first_system_only(id, &target, Some(&config), &budget)?;
         return Ok(Target::new(Attempt::Compatible(CompatibleProvider::Plugin(Box::new(config))), first_system));
@@ -266,9 +268,9 @@ fn compatible(profile: Profile, id: &str, mode: &'static str, overrides: &Overri
             let provider = provider.with_tool_loop(ToolLoopSettings { remember_tool_usage: false, ..profile::tool_loop_settings(&snapshot.root) });
             Ok(Target { deferred_schema: defer.used, ..Target::new(Attempt::Compatible(provider), first_system) })
         }
-        Err(BuildError::Thrown(message)) => Ok(Target::new(Attempt::Thrown(message.units().collect()), first_system)),
+        Err(BuildError::Fail(message) | BuildError::Thrown(message)) =>
+            Ok(Target::new(Attempt::Thrown(message.units().collect()), first_system)),
         Err(BuildError::Unsupported(name)) => Err(unsupported(name)),
-        Err(BuildError::Fail(_)) => Err(unsupported("requestBuild")),
         Err(BuildError::Budget(error)) => Err(budget_error(error)),
     }
 }

@@ -9,7 +9,7 @@ use super::{
     gemini_transport::GeminiConfig,
     mistral_transport::MistralConfig,
     openai_transport::OpenAiConfig,
-    owner::CompatibleProvider,
+    owner::{CompatibleProvider, Unbuilt},
     prepare::{ir_value, PREPARATION_LIMITS},
     tool_driver::ToolLoopSettings,
     tool_records::ToolRecords,
@@ -51,6 +51,17 @@ pub(super) struct CapturedProvider {
     pub(super) provider: CompatibleProvider,
     pub(super) base_label: Option<String>,
     pub(super) first_system: bool,
+}
+
+/// What ends the capture of a target: the request build of its provider, or anything else.
+enum Uncaptured { Build(BuildError), Preparation(PreparationError) }
+
+impl From<BuildError> for Uncaptured {
+    fn from(error: BuildError) -> Self { Self::Build(error) }
+}
+
+impl From<PreparationError> for Uncaptured {
+    fn from(error: PreparationError) -> Self { Self::Preparation(error) }
 }
 
 #[derive(Clone, Copy)]
@@ -156,7 +167,7 @@ impl Profile {
     }
 
     fn select_target(id: &str, preset: &Value, root: &Value, host: Option<&HostCapture>) -> Self {
-        if is_plugin_model(id) && host.is_some_and(|host| host.provider_for(id, preset).is_some()) { return Self::Plugin; }
+        if is_plugin_model(id) && host.is_some_and(|host| host.provider_for(id, preset, root).is_some()) { return Self::Plugin; }
         Self::select_model(id, preset, root, host)
     }
 
@@ -321,7 +332,7 @@ impl SendTarget<'_> {
         let source = source.for_target(self.profile.transport(&snapshot.root), id, None, &budget).map_err(budget_error)?;
         let streaming = self.streaming;
         let mut records = || shared.get_or_insert_with(|| ToolRecords::capture(&snapshot.history.conversation)).clone();
-        let provider = match self.profile {
+        let captured = (|| -> Result<CompatibleProvider, Uncaptured> { Ok(match self.profile {
             Profile::Ollama => unreachable!("Ollama has its own transport"),
             Profile::OllamaCloud if cloud_format(&snapshot.root) == CloudFormat::Anthropic => {
                 // `requestClaude` registers the Cloud request for retrieval caching as it does a direct one.
@@ -338,7 +349,7 @@ impl SendTarget<'_> {
                 let mut config = openai_config(id, &source, &snapshot.root, &budget)?
                     .with_tool_records(records()).with_continue(snapshot.mode.is_continue());
                 if instruct {
-                    config.instruct_template = Some(ChatTemplate::capture(&source, snapshot.host.as_ref(), &budget).map_err(build_error)?);
+                    config.instruct_template = Some(ChatTemplate::capture(&source, snapshot.host.as_ref(), &budget)?);
                 }
                 let idle_timeout = openai_stream_timeout(id, &source);
                 CompatibleProvider::OpenAiCompatible(Box::new(config.with_streaming(streaming, idle_timeout)))
@@ -352,25 +363,30 @@ impl SendTarget<'_> {
                     .with_tool_loop(tool_loop_settings(&snapshot.root))))
             }
             Profile::Gemini => {
-                let projected = gemini::project(&source, &budget).map_err(build_error)?;
+                let projected = gemini::project(&source, &budget)?;
                 CompatibleProvider::Gemini(Box::new(GeminiConfig::new(projected, streaming).with_tool_records(records())
                     .with_tool_loop(tool_loop_settings(&snapshot.root))))
             }
             Profile::Mistral => {
-                let projected = mistral::project(&source, &budget).map_err(build_error)?;
+                let projected = mistral::project(&source, &budget)?;
                 let retry_count = snapshot.root["requestRetrys"].as_f64().unwrap_or(2.0) as u32;
                 CompatibleProvider::Mistral(Box::new(MistralConfig::new(projected, retry_count).with_tool_records(records())))
             }
             Profile::TextTemplate(_) | Profile::NovelAi | Profile::LegacyInstruct | Profile::Echo | Profile::Cohere => {
                 let names = if self.profile == Profile::NovelAi { Some(text_names(snapshot, &budget)?) } else { None };
                 let options = TextOptions { mode: "model", max_tokens: None, temperature: None, continuing: snapshot.mode.is_continue(), streaming };
-                text_config(self.profile, &source, snapshot, options, names, &budget).map_err(build_error)?
+                text_config(self.profile, &source, snapshot, options, names, &budget)?
             }
             Profile::NovelList => novellist_config_for(&source, snapshot, snapshot.mode.is_continue(), &budget)?,
             Profile::Plugin => {
-                let provider = snapshot.host.as_ref().and_then(|host| host.provider_for(id, &snapshot.preset));
+                let provider = snapshot.host.as_ref().and_then(|host| host.provider_for(id, &snapshot.preset, &snapshot.root));
                 CompatibleProvider::Plugin(Box::new(PluginConfig::capture(&source, &budget, id, "model", provider)?))
             }
+        }) })();
+        let provider = match captured {
+            Ok(provider) => provider,
+            Err(Uncaptured::Build(error)) => CompatibleProvider::Unbuilt(unbuilt(self.profile, error)?),
+            Err(Uncaptured::Preparation(error)) => return Err(error),
         };
         let plugin = match &provider {
             CompatibleProvider::Plugin(config) => Some(config.as_ref()),
@@ -535,7 +551,7 @@ fn select_tokenizer(id: &str, root: &Value, provider: Option<&PluginProvider>, h
 }
 
 pub(super) fn snapshot_tokenizer(snapshot: &PreparationSnapshot, budget: &Budget) -> Result<SelectedTokenizer, PreparationError> {
-    let provider = snapshot.host.as_ref().and_then(|host| host.tokenizer_provider(&snapshot.preset));
+    let provider = snapshot.host.as_ref().and_then(|host| host.tokenizer_provider(&snapshot.preset, &snapshot.root));
     select_tokenizer(super::inputs::base_model(&snapshot.preset), &snapshot.root, provider, snapshot.host.as_ref(), budget)
 }
 
@@ -1150,9 +1166,21 @@ const DEFAULTS: &str = r#"{"autofillRequestUrl":true,"generationSeed":-1,"newOAI
 pub(super) fn build_error(error: BuildError) -> PreparationError {
     match error {
         BuildError::Unsupported(name) => unsupported(name),
-        BuildError::Fail(_) | BuildError::Thrown(_) => unsupported("requestBuild"),
+        BuildError::Fail(_) | BuildError::Thrown(_) => PreparationError::Invalid("providerSettings".into()),
         BuildError::Budget(error) => budget_error(error),
     }
+}
+
+fn unbuilt(profile: Profile, error: BuildError) -> Result<Unbuilt, PreparationError> {
+    let message = match error {
+        BuildError::Fail(message) | BuildError::Thrown(message) => message,
+        error => return Err(build_error(error)),
+    };
+    Ok(match profile {
+        Profile::NovelAi => Unbuilt::Setting("novelAiFormat"),
+        Profile::TextTemplate(TextModel::Ooba | TextModel::Mancer) => Unbuilt::Setting("oobaFormat"),
+        _ => Unbuilt::Thrown(message.units().collect()),
+    })
 }
 
 pub(super) fn first_system_only(id: &str, source: &dyn Source, plugin: Option<&PluginConfig>, budget: &Budget)
@@ -1166,8 +1194,8 @@ pub(super) fn uses_instruct(model: Option<&str>, preset: &Value) -> bool {
     model == Some("openrouter") && truth(&preset["useInstructPrompt"])
 }
 
-fn openai_config(id: &str, source: &ProviderSource<'_>, raw_root: &Value, budget: &Budget) -> Result<OpenAiConfig, PreparationError> {
-    Ok(openai_config_in_mode(id, source, raw_root, "model", false, budget).map_err(build_error)?.with_tool_loop(tool_loop_settings(raw_root)))
+fn openai_config(id: &str, source: &ProviderSource<'_>, raw_root: &Value, budget: &Budget) -> Result<OpenAiConfig, BuildError> {
+    Ok(openai_config_in_mode(id, source, raw_root, "model", false, budget)?.with_tool_loop(tool_loop_settings(raw_root)))
 }
 
 /// The send reads these settings after database loading applies the nullish defaults.
@@ -1257,8 +1285,8 @@ pub(super) fn openai_stream_timeout(id: &str, source: &ProviderSource<'_>) -> Op
     Some(Duration::from_millis(((timeout * 1_000.0).floor() as u64).max(1)))
 }
 
-fn anthropic_config(source: &ProviderSource<'_>, budget: &Budget) -> Result<AnthropicConfig, PreparationError> {
-    Ok(AnthropicConfig::new(anthropic_projection(source, "model", budget).map_err(build_error)?, None))
+fn anthropic_config(source: &ProviderSource<'_>, budget: &Budget) -> Result<AnthropicConfig, BuildError> {
+    Ok(AnthropicConfig::new(anthropic_projection(source, "model", budget)?, None))
 }
 
 fn anthropic_projection(source: &dyn Source, mode: &'static str, budget: &Budget) -> Result<anthropic::Projected, BuildError> {
@@ -1274,17 +1302,17 @@ fn anthropic_projection(source: &dyn Source, mode: &'static str, budget: &Budget
 pub(super) fn anthropic_config_in_mode(source: &dyn Source, mode: &'static str, budget: &Budget, defer: &mut SchemaDeferral)
     -> Result<AnthropicConfig, BuildError> {
     let projected = anthropic_projection(source, mode, budget)?;
-    let extract = if source.get("jsonSchemaEnabled").is_some_and(Ir::truthy) {
-        source.get("extractJson").unwrap_or(&Ir::Undefined).stored_text(budget)?.filter(|key| key.len_units() != 0)
-    } else { None };
-    let extract = match extract {
-        Some(key) if risunest_cbs_experimental::cbs::parser::has_cbs_syntax(&key.units().collect::<Vec<_>>()) => {
+    let format = if source.get("jsonSchemaEnabled").is_some_and(Ir::truthy)
+        && source.get("extractJson").is_some_and(Ir::truthy) {
+        let format = source.get("jsonSchema").unwrap_or(&Ir::Undefined).stored_text(budget)
+            .and_then(|format| format.map_or_else(|| Text::from_str("", budget), Ok))?;
+        let units: Vec<_> = format.units().collect();
+        if risunest_cbs_experimental::cbs::parser::has_cbs_syntax(&units) {
             defer.defer();
             None
-        }
-        extract => extract,
-    };
-    Ok(AnthropicConfig::new(projected, extract).with_mode(mode))
+        } else { Some(format) }
+    } else { None };
+    Ok(AnthropicConfig::new(projected, format).with_mode(mode))
 }
 
 /// `db.localStopStrings` as a send reads it, each entry with its `\n` unescaped; `None` when the list is falsy. A truthy
