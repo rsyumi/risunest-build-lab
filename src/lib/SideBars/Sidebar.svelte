@@ -3,6 +3,7 @@
     CharEmotion,
     DynamicGUI,
     botMakerMode,
+    CharConfigSubMenu,
     selectedCharID,
     settingsOpen,
     sideBarClosing,
@@ -39,6 +40,7 @@
     getCharImage,
   } from "../../ts/characters";
     import CharConfig from "./CharConfig.svelte";
+    import { canUseWindowedCharacterEditor } from "./characterEditor";
     import SelectedConversationEditor from "./SelectedConversationEditor.svelte";
     import { language } from "../../lang";
     import isEqual from "lodash/isEqual";
@@ -669,7 +671,7 @@
       {:else if $botMakerMode}
         <SelectedConversationEditor
           active={!hidden}
-          allowWindowed
+          allowWindowed={canUseWindowedCharacterEditor(DBState.db.characters[$selectedCharID], $CharConfigSubMenu)}
         >
           <CharConfig />
         </SelectedConversationEditor>

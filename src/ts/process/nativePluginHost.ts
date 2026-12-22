@@ -678,6 +678,10 @@ interface NativePluginHostOptions {
     avatarTarget?: { characterId: string; assertCurrent(preparing: boolean): void }
     preparingProviders?: typeof pluginV2.providers
     bufferedProviders?: true
+    /** Serves the tools of `internal:risuai` to a request that no conversation owns. */
+    risuAccess?: boolean
+    /** Runs before each call into plugin code. A rejection ends the host. */
+    beforePlugin?(): Promise<void>
     /** Adopt buffered Lua edits or a preceding choice and return a live ownership check for the handler. */
     beforeNextChoice?(text: string | undefined, signal: AbortSignal, listenerCommitted: boolean): Promise<() => boolean>
     /** Stop cancellable embeddings, initial tool discovery and output images while a tool round or Start can finish. */
@@ -862,7 +866,8 @@ async function pumpHost(send: HostSend, controller: AbortController, preparation
                 holdingProvider = holding
             }
             void watchCancellation()
-            if (holdingTool && (!options.target || reply.call.preparing)) {
+            const ownTool = options.risuAccess && reply.call.kind === 'mcp' && reply.call.entry === 'internal:risuai'
+            if (holdingTool && !ownTool && (!options.target || reply.call.preparing)) {
                 throw new Error('Unexpected native MCP call')
             }
             // Even the initial tool listing can read the preparation's committed variables.
@@ -881,6 +886,10 @@ async function pumpHost(send: HostSend, controller: AbortController, preparation
             try {
                 if (options.requestPhase && !preparing) await waitWhileLive(options.requestPhase, signal)
                 signal.throwIfAborted()
+                if (options.beforePlugin) {
+                    await waitWhileLive(options.beforePlugin(), signal)
+                    signal.throwIfAborted()
+                }
                 if (hook && (reply.call.preparing || reply.call.kind === 'replacerBeforeRequest')) {
                     closeRequestPhase = openGenerationRequestPhase(hook.target)
                 }
@@ -1177,11 +1186,14 @@ export async function serveNativePreview(operation: string, reply: Promise<Nativ
 }
 
 /** A standalone request owns its own pump, even when a running Send is waiting on the same plugin. */
-export function startNativeAuxHost(requestId: string): NativePluginHost {
+export function startNativeAuxHost(requestId: string, { streams, ...options }: Pick<NativePluginHostOptions, 'beforePlugin' | 'risuAccess'> & {
+    /** The caller takes a provider's stream. Otherwise only its shape is reported. */
+    streams?: boolean
+} = {}): NativePluginHost {
     return startPump(JSON.stringify(['aux', requestId]), ({ consumer, serve, holding, answer, waitMs }) =>
         invoke<NativeHostExchange>('native_generation_aux_host_exchange', {
             requestId, consumer, serve, holding: holding ?? null, answer: answer ?? null, waitMs,
-        }), undefined, undefined, { bufferedProviders: true })
+        }), undefined, undefined, { ...(!streams && { bufferedProviders: true }), ...options })
 }
 
 function inputHostExchange(operation: string, request: Parameters<HostSend>[0], end?: 'withdraw' | 'close'): Promise<NativeHostExchange> {

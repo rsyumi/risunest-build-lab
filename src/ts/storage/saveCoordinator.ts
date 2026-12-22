@@ -526,13 +526,17 @@ function activeSpeechFields(mode: string | undefined): readonly (keyof Character
     }
 }
 
-/**
- * Fields of a windowed character that a field edit cannot explain: its identity, the chat list and
- * folders of the order unit, and the open page and recency, which carry their own evidence.
- */
-const separatelyProjectedFields: ReadonlySet<string> = new Set([
-    'chats', 'chaId', 'type', 'chatFolders', 'chatPage', 'lastInteraction',
-])
+/** Character fields that the lore, display and script editors bind directly. */
+const boundCharacterFields = [
+    'globalLore', 'loreSettings', 'lorePlus',
+    'image', 'ccAssets', 'largePortrait', 'viewScreen', 'emotionImages', 'inlayViewScreen', 'newGenData',
+    'additionalAssets', 'prebuiltAssetCommand', 'prebuiltAssetStyle', 'prebuiltAssetExclude',
+    'backgroundHTML', 'customscript', 'triggerscript', 'onboarding', 'virtualscript',
+] as const satisfies readonly (keyof CharacterDetail)[]
+
+function boundCharacterDetail(detail: CharacterDetail): CharacterDetailPatch {
+    return Object.fromEntries(boundCharacterFields.map(field => [field, detail[field]]))
+}
 
 function withBoundChatFields(metadata: WindowedMetadata, source: WindowedMetadata): WindowedMetadata {
     return {
@@ -5017,28 +5021,39 @@ export class SaveCoordinator {
             if (projected.character) activationCharacter = projected.character
         }
         if (authority.overlay) {
+            // Merge bindings into a pending detail replacement before deriving field units.
+            for (const field of ['name', 'desc', 'firstMessage'] as const) {
+                const value = current.shell[field]
+                if (typeof value !== 'string' || value === projectedShell[field]) continue
+                projectedShell[field] = value
+                if (activationCharacter) activationCharacter[field] = value
+                else unitMutations.push({ key: JSON.stringify(['character', authority.characterId, field]), type: 'set', value })
+            }
+            const bound = boundCharacterDetail(current.shell)
+            if (activationCharacter) Object.assign(activationCharacter, bound)
+            else unitMutations.push(...diffFields(['character', authority.characterId], boundCharacterDetail(projectedShell), bound))
+            Object.assign(projectedShell, bound)
             const config = windowedTtsDefault(projectedShell, current.shell)
             if (config) {
-                // A revision retry advances only the conversation window. Check for a competing speech edit
-                // before the default is saved like any other field.
-                const { field } = config
+                // A revision retry advances only the conversation window. Check for a competing speech edit.
+                const { field, value } = config
                 const stored = await this.dependencies.store.readCharacter(authority.characterId)
                 if (!stored || stored.value.chaId !== authority.characterId) {
                     throw new WindowedConversationRequiresCompatibilityError('speech settings owner changed')
                 }
                 this.assertReadRevision(this.revision, stored.revision)
-                const storedMode = current.shell.ttsMode === projectedShell.ttsMode && stored.value.ttsMode !== baseline.shell.ttsMode
-                if (stored.value[field] !== undefined || storedMode) {
+                if (stored.value[field] !== undefined || stored.value.ttsMode !== baseline.shell.ttsMode) {
                     const resident = this.dependencies.captureSelectedCharacter()
                     if (this.windowedCharacterBaseline !== baseline || resident?.chaId !== authority.characterId ||
                         this.dependencies.captureSelectedConversationAuthority?.()?.sessionToken !== authority.sessionToken ||
                         windowedTtsDefault(projectedShell, resident)?.field !== field) throw new WindowedFlushReplan()
                     const patch: CharacterDetailPatch = { [field]: stored.value[field] }
-                    if (storedMode) patch.ttsMode = stored.value.ttsMode
-                    for (const key of activeSpeechFields(storedMode ? stored.value.ttsMode : resident.ttsMode)) {
-                        // A setting edited here stays and is saved over the stored one.
-                        if (key === field ||
-                            characterDetailFieldJson(resident, key) !== characterDetailFieldJson(baseline.shell, key)) continue
+                    if (stored.value.ttsMode !== baseline.shell.ttsMode) patch.ttsMode = stored.value.ttsMode
+                    for (const key of activeSpeechFields(stored.value.ttsMode)) {
+                        if (key === field) continue
+                        if (characterDetailFieldJson(resident, key) !== characterDetailFieldJson(baseline.shell, key)) {
+                            throw new WindowedConversationRequiresCompatibilityError('speech provider settings changed locally')
+                        }
                         Object.assign(patch, { [key]: stored.value[key] })
                     }
                     applyCharacterDetailPatch(resident, safeStructuredClone(patch))
@@ -5052,15 +5067,9 @@ export class SaveCoordinator {
                     }
                     throw new WindowedFlushReplan()
                 }
-            }
-            const edits = diffFields(['character', authority.characterId], projectedShell, current.shell, separatelyProjectedFields)
-            for (const edit of edits) {
-                const [, , field] = JSON.parse(edit.key) as string[]
-                const patch = { [field]: edit.type === 'set' ? edit.value : undefined } as CharacterDetailPatch
-                applyCharacterDetailPatch(projectedShell, patch)
-                // Merge into a pending detail replacement, which derives its field units below.
-                if (activationCharacter) applyCharacterDetailPatch(activationCharacter, patch)
-                else unitMutations.push(edit)
+                Object.assign(projectedShell, { [field]: value })
+                if (activationCharacter) Object.assign(activationCharacter, { [field]: value })
+                else unitMutations.push({ key: JSON.stringify(['character', authority.characterId, field]), type: 'set', value })
             }
             const id = authority.conversationId
             const index = projectedShell.chats.findIndex(chat => chat.id === id)
