@@ -395,7 +395,6 @@ fn novellist_config_for(source: &dyn Source, snapshot: &PreparationSnapshot, con
     // requestNovelList uses the selected character and persona even when the caller supplies no currentChar.
     let names = text_names(snapshot, budget)?;
     let config = NovelListConfig::new(projected, retry_count, names.character_name, names.user_name, continuing);
-    config.check(budget).map_err(build_error)?;
     Ok(CompatibleProvider::NovelList(Box::new(config)))
 }
 
@@ -424,19 +423,16 @@ fn text_config(profile: Profile, source: &dyn Source, snapshot: &PreparationSnap
                 template.set_names(character, names.user_name);
             }
             let config = TextTemplateConfig::new(family, template, options, retry_count);
-            config.check(budget)?;
             CompatibleProvider::TextTemplate(Box::new(config))
         }
         Profile::NovelAi => {
             let projected = novelai::project(source, budget)?;
             let names = names.expect("NovelAI captures the names used for reply cleanup");
             let config = NovelAiConfig::new(projected, options, retry_count, names.character_name, names.user_name);
-            config.check(budget)?;
             CompatibleProvider::NovelAi(Box::new(config))
         }
         Profile::LegacyInstruct => {
             let config = LegacyInstructConfig::new(legacy_instruct::project(source, budget)?, options, retry_count);
-            config.check(budget)?;
             CompatibleProvider::LegacyInstruct(Box::new(config))
         }
         Profile::Echo => CompatibleProvider::Echo(Box::new(EchoConfig::capture(source, budget)?)),

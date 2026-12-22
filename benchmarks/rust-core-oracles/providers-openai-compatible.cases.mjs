@@ -302,6 +302,13 @@ function writeRequests() {
   params('proxy-params-header-missing-removed', [['header::X-Absent', '{{none}}'], ['header::X-Kept', 'k']])
   params('proxy-params-body-none-deletes', [['temperature', '{{none}}'], ['max_tokens', '{{none}}'], ['absent', '{{none}}']])
   params('proxy-params-empty-skipped', [['', 'x'], ['k', ''], ['header::', 'v']])
+  params('proxy-params-inherited-keys', [['__proto__', 'json::{"x":1}'], ['constructor.synthetic', '1'], ['meta.valueOf.synthetic', '2'], ['constructor', 'own'], ['after', '3']])
+  params('proxy-params-list-holes', [['stop', 'json::["a"]'], ['stop.3', '"d"'], ['groups', 'json::[{}]'], ['groups.2.id', '7']])
+  params('proxy-params-list-named-keys', [['stop', 'json::["a","b"]'], ['stop.name', '1'], ['stop.01', 'x'], ['stop.extra.inner', '2'], ['stop.4294967295', 'y'], ['stop.__proto__', 'z']])
+  params('proxy-params-list-length', [['stop', 'json::["a","b","c"]'], ['stop.length', '1'], ['groups', 'json::[1]'], ['groups.length', '3']])
+  add('proxy-ooba-proto-argument', {
+      model: 'reverse_proxy', db: { ...proxy, reverseProxyOobaMode: true, reverseProxyOobaArgs: JSON.parse('{"__proto__":{"x":1},"mode":"chat"}') }, messages: chat,
+  })
 
   const file = { schema: 1, baseDb, cases }
   writeFileSync(`${out}/requests.cases.json`, JSON.stringify(file, (k, v) => (v === undefined ? undefined : v), 2) + '\n')

@@ -139,7 +139,7 @@ fn sign(headers: &mut Vec<(String, String)>, path: &str, body: &[u8], credential
     sorted.sort_by(|left, right| left.0.cmp(&right.0));
     let mut canonical: std::collections::BTreeMap<String, String> = std::collections::BTreeMap::new();
     for (name, value) in sorted {
-        let lower = name.to_ascii_lowercase();
+        let lower = name.to_lowercase();
         if ALWAYS_UNSIGNABLE.contains(&lower.as_str()) || lower.starts_with("proxy-") || lower.starts_with("sec-") { continue; }
         canonical.insert(lower, canonical_value(value));
     }
@@ -209,9 +209,7 @@ pub(crate) fn build(
     let mut flat: Vec<(String, String)> = Vec::new();
     for (name, value) in entries {
         let J::Str(value) = value else { return Err(BuildError::Unsupported("header-value-not-text")) };
-        let name = utf8(name)?;
-        if !name.is_ascii() { return Err(BuildError::Unsupported("header-name-non-ascii")); }
-        flat.push((name, utf8(value)?));
+        flat.push((utf8(name)?, utf8(value)?));
     }
     sign(&mut flat, &path, &body, &Credentials { access_key_id: &access_key_id, secret_access_key: &secret_access_key, region: &region }, now_ms)?;
 

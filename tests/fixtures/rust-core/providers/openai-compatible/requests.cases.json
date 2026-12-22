@@ -4079,6 +4079,192 @@
           "content": "Hello"
         }
       ]
+    },
+    {
+      "id": "proxy-params-inherited-keys",
+      "model": "reverse_proxy",
+      "db": {
+        "forceReplaceUrl": "https://proxy.example.test/v1/chat/completions",
+        "customProxyRequestModel": "proxy-model",
+        "proxyRequestModel": "custom",
+        "additionalParams": [
+          [
+            "__proto__",
+            "json::{\"x\":1}"
+          ],
+          [
+            "constructor.synthetic",
+            "1"
+          ],
+          [
+            "meta.valueOf.synthetic",
+            "2"
+          ],
+          [
+            "constructor",
+            "own"
+          ],
+          [
+            "after",
+            "3"
+          ]
+        ]
+      },
+      "messages": [
+        {
+          "role": "system",
+          "content": "Be brief."
+        },
+        {
+          "role": "user",
+          "content": "Hello"
+        }
+      ]
+    },
+    {
+      "id": "proxy-params-list-holes",
+      "model": "reverse_proxy",
+      "db": {
+        "forceReplaceUrl": "https://proxy.example.test/v1/chat/completions",
+        "customProxyRequestModel": "proxy-model",
+        "proxyRequestModel": "custom",
+        "additionalParams": [
+          [
+            "stop",
+            "json::[\"a\"]"
+          ],
+          [
+            "stop.3",
+            "\"d\""
+          ],
+          [
+            "groups",
+            "json::[{}]"
+          ],
+          [
+            "groups.2.id",
+            "7"
+          ]
+        ]
+      },
+      "messages": [
+        {
+          "role": "system",
+          "content": "Be brief."
+        },
+        {
+          "role": "user",
+          "content": "Hello"
+        }
+      ]
+    },
+    {
+      "id": "proxy-params-list-named-keys",
+      "model": "reverse_proxy",
+      "db": {
+        "forceReplaceUrl": "https://proxy.example.test/v1/chat/completions",
+        "customProxyRequestModel": "proxy-model",
+        "proxyRequestModel": "custom",
+        "additionalParams": [
+          [
+            "stop",
+            "json::[\"a\",\"b\"]"
+          ],
+          [
+            "stop.name",
+            "1"
+          ],
+          [
+            "stop.01",
+            "x"
+          ],
+          [
+            "stop.extra.inner",
+            "2"
+          ],
+          [
+            "stop.4294967295",
+            "y"
+          ],
+          [
+            "stop.__proto__",
+            "z"
+          ]
+        ]
+      },
+      "messages": [
+        {
+          "role": "system",
+          "content": "Be brief."
+        },
+        {
+          "role": "user",
+          "content": "Hello"
+        }
+      ]
+    },
+    {
+      "id": "proxy-params-list-length",
+      "model": "reverse_proxy",
+      "db": {
+        "forceReplaceUrl": "https://proxy.example.test/v1/chat/completions",
+        "customProxyRequestModel": "proxy-model",
+        "proxyRequestModel": "custom",
+        "additionalParams": [
+          [
+            "stop",
+            "json::[\"a\",\"b\",\"c\"]"
+          ],
+          [
+            "stop.length",
+            "1"
+          ],
+          [
+            "groups",
+            "json::[1]"
+          ],
+          [
+            "groups.length",
+            "3"
+          ]
+        ]
+      },
+      "messages": [
+        {
+          "role": "system",
+          "content": "Be brief."
+        },
+        {
+          "role": "user",
+          "content": "Hello"
+        }
+      ]
+    },
+    {
+      "id": "proxy-ooba-proto-argument",
+      "model": "reverse_proxy",
+      "db": {
+        "forceReplaceUrl": "https://proxy.example.test/v1/chat/completions",
+        "customProxyRequestModel": "proxy-model",
+        "proxyRequestModel": "custom",
+        "reverseProxyOobaMode": true,
+        "reverseProxyOobaArgs": {
+          "__proto__": {
+            "x": 1
+          },
+          "mode": "chat"
+        }
+      },
+      "messages": [
+        {
+          "role": "system",
+          "content": "Be brief."
+        },
+        {
+          "role": "user",
+          "content": "Hello"
+        }
+      ]
     }
   ]
 }

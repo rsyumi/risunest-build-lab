@@ -23,7 +23,7 @@ use serde_json::{json, Number, Value};
 use std::borrow::Cow;
 use std::collections::VecDeque;
 use std::sync::{atomic::{AtomicBool, Ordering}, Arc, Mutex, PoisonError};
-use super::{cbs, emotion, igp, lore, lua_admission, lua_models, memory, request_triggers, rng, scripts, send_mode, service, tool_entries, trigger_similarity, triggers};
+use super::{cbs, emotion, igp, lore, lua_admission, memory, request_triggers, rng, scripts, send_mode, service, tool_entries, trigger_similarity, triggers};
 #[cfg(test)]
 use super::{commands, ollama_decode, owner_response};
 
@@ -164,11 +164,11 @@ fn start_owned_with(snapshot: &PreparationSnapshot, draws: &Draws, cache: Option
     evaluation: impl FnOnce() -> Result<(Budget, Evaluation), PreparationError>) -> Result<OwnedStart, PreparationError> {
     let db = effective_settings(snapshot)?;
     let targets = profile::send_targets(snapshot)?;
-    let (scripts, _, banned) = admit(snapshot, &db, &targets, AdmissionStage::Owned)?;
+    let (scripts, streaming, banned) = admit(snapshot, &db, &targets, AdmissionStage::Owned)?;
     let (budget, mut evaluation) = evaluation()?;
     // Previews share this preparation path without a reservation.
     let tools = super::tool_entries::admit(snapshot, &evaluation.modules, &targets, snapshot.record_units.is_none(), &budget)?;
-    admit_module_start(snapshot, &db, &evaluation)?;
+    admit_module_start(snapshot, &db, &evaluation, streaming)?;
     let names = names(snapshot, &db, &budget)?;
     admit_output_scripts(snapshot, &db, &mut evaluation, &budget, OutputScope::Preflight)?;
     let names = Names { prompt_info: prompt_info(&evaluation, &budget)?, tools, banned,

@@ -42,7 +42,7 @@ const CLOUD_HOST: &str = "https://ollama.com";
 const CLOUD_IDLE_TIMEOUT: Duration = Duration::from_secs(600);
 
 pub(super) struct CloudRequest {
-    authorization: Option<HeaderValue>,
+    authorization: Option<String>,
     #[cfg(test)]
     loopback: Option<Url>,
     #[cfg(test)]
@@ -50,23 +50,14 @@ pub(super) struct CloudRequest {
 }
 
 impl CloudRequest {
-    pub(super) fn new(key: &str) -> Result<Self, Failure> {
-        let authorization = if key.is_empty() {
-            None
-        } else {
-            let invalid = || Failure::Type { stage: Stage::Request, operation: "header-value" };
-            let mut value = HeaderValue::from_str(&format!("Bearer {key}")).map_err(|_| invalid())?;
-            value.to_str().map_err(|_| invalid())?;
-            value.set_sensitive(true);
-            Some(value)
-        };
-        Ok(Self {
-            authorization,
+    pub(super) fn new(key: &str) -> Self {
+        Self {
+            authorization: (!key.is_empty()).then(|| format!("Bearer {key}")),
             #[cfg(test)]
             loopback: None,
             #[cfg(test)]
             timeout: None,
-        })
+        }
     }
 
     fn endpoint(&self, limits: TransportLimits, budget: &Budget) -> Result<(Url, Charge), Failure> {
@@ -86,12 +77,10 @@ impl CloudRequest {
     }
 
     pub(super) fn retained_bytes(&self) -> usize {
-        self.authorization.as_ref().map_or(0, |header| header.as_bytes().len())
+        self.authorization.as_ref().map_or(0, String::len)
     }
 
-    fn authorization(&self) -> Option<&str> {
-        self.authorization.as_ref().map(|header| header.to_str().expect("validated Cloud Authorization"))
-    }
+    fn authorization(&self) -> Option<&str> { self.authorization.as_deref() }
 
     #[cfg(test)]
     pub(super) fn use_loopback(&mut self, origin: &str, timeout: Option<Duration>) {
