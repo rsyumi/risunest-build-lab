@@ -1,0 +1,23 @@
+{
+  "schema": 1,
+  "cases": [
+    { "id": "no-handler", "handlers": [] },
+    { "id": "observe", "handlers": ["observe"] },
+    { "id": "edit", "handlers": ["edit"] },
+    { "id": "chain", "handlers": ["first", "second"] },
+    { "id": "null", "handlers": ["null"] },
+    { "id": "order", "handlers": ["mark"], "afterRequest": "append", "outputRule": true },
+    { "id": "non-text", "handlers": ["number"] },
+    { "id": "throw", "handlers": ["throw"] },
+    { "id": "continue", "handlers": ["edit"], "continue": true },
+    { "id": "continue-throw", "handlers": ["throw-second"], "continue": true },
+    { "id": "after-non-text", "handlers": ["edit"], "afterRequest": "number" },
+    { "id": "stop", "handlers": ["stop"] },
+    { "id": "deferred-cbs", "handlers": ["screen"] },
+    { "id": "stream", "handlers": ["edit"], "stream": ["Synthetic", " streamed", " reply."] },
+    { "id": "stream-stop", "handlers": ["stop-second"], "stream": ["Synthetic", " streamed", " reply."] },
+    { "id": "stream-throw", "handlers": ["throw-second-snapshot"], "stream": ["Synthetic", " streamed", " reply."] },
+    { "id": "stream-throw-last", "handlers": ["throw-last-snapshot"], "stream": ["Synthetic", " streamed", " reply."] },
+    { "id": "stream-cut", "handlers": ["edit"], "stream": ["Synthetic", " streamed"], "cut": true }
+  ]
+}

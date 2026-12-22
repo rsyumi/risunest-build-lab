@@ -22,8 +22,9 @@ import type {
     CompleteConversationLease,
     SelectedConversationTarget,
 } from './storage/activeWorkingSet.svelte'
+import type { NativeGenerationTicket } from './storage/nativeGeneration'
 import type { PersistentDataRuntime } from './storage/persistentDataRuntime'
-import type { customscript, triggerscript } from './storage/database.svelte'
+import type { customscript, Message, triggerscript } from './storage/database.svelte'
 
 export function collectLiveChatParserUnsafeDependencies(input: {
     readonly triggers: readonly triggerscript[]
@@ -64,7 +65,30 @@ export interface LiveChatParserConversationStartRequest {
     readonly onStale?: () => void
 }
 
-export type BoundedLiveChatParserProjection = BoundedChatParserHistoryProjection
+export interface LiveChatParserTransientTailRequest {
+    readonly message: Message
+    readonly storedTotalMessages: number
+    readonly replaceTail?: boolean
+    readonly signal: AbortSignal
+    readonly onStale: () => void
+}
+
+export type BoundedLiveChatParserProjection = BoundedChatParserHistoryProjection & {
+    /** The projection includes edits not yet visible at its stored revision. */
+    readonly pendingHistory?: boolean
+    readonly liveDelivery?: {
+        readonly ticket: NativeGenerationTicket
+        readonly sequence: string
+        readonly replaceTail?: true
+    }
+}
+
+function hasPendingHistory(runtime: LiveParserRuntime, authority = runtime.captureSelectedConversationAuthority()) {
+    if (authority) return authority.sessionVersion !== authority.persistedSessionVersion
+    // A greeting or streaming row can use a bounded projection even after promotion.
+    const session = runtime.getActiveConversationSession?.()
+    return !!session && session.contentVersion > session.persistedVersion
+}
 
 export interface CompleteLiveChatParserProjection {
     readonly kind: 'complete'
@@ -85,6 +109,7 @@ export type LiveChatParserProjection =
 
 export interface LiveChatParserProjectionResolver {
     resolve(input: LiveChatParserProjectionRequest): Promise<LiveChatParserProjection>
+    resolveTransientTail?(input: LiveChatParserTransientTailRequest): Promise<BoundedLiveChatParserProjection>
     acquireConversationStart?(
         input: LiveChatParserConversationStartRequest,
     ): Promise<{ projection?: BoundedLiveChatParserProjection; release(): void } | null>
@@ -96,7 +121,7 @@ type LiveParserRuntime = Pick<
     | 'captureSelectedConversationTarget'
     | 'captureSelectedConversationAuthority'
     | 'acquireCompleteConversation'
-> & Partial<Pick<PersistentDataRuntime, 'getActiveConversationViewportSource'>>
+> & Partial<Pick<PersistentDataRuntime, 'getActiveConversationViewportSource' | 'getActiveConversationSession'>>
 
 export interface SelectedConversationLiveParserProjectionDependencies {
     readonly runtime: LiveParserRuntime
@@ -134,6 +159,95 @@ export function createSelectedConversationLiveParserProjectionResolver(
     dependencies: SelectedConversationLiveParserProjectionDependencies,
 ): LiveChatParserProjectionResolver {
     return {
+        async resolveTransientTail({ message, storedTotalMessages, replaceTail, signal, onStale }) {
+            signal.throwIfAborted()
+            const target = dependencies.runtime.captureSelectedConversationTarget()
+            if (!target) throw new ChatParserHistoryProjectionStaleError()
+            const current = captureExactCurrent(dependencies, target)
+            const source = dependencies.runtime.getActiveConversationViewportSource?.()
+            const snapshot = source?.snapshot()
+            const totalMessages = replaceTail ? storedTotalMessages : storedTotalMessages + 1
+            const chatID = totalMessages - 1
+            const pendingHistory = hasPendingHistory(dependencies.runtime)
+            const storedTail = (latest: typeof snapshot) => {
+                const tail = latest ? latest.rowAt(chatID)?.message : current.conversation.message[chatID]
+                if (!message.chatId || tail?.chatId !== message.chatId) throw new ChatParserHistoryProjectionStaleError()
+                return tail
+            }
+            const projectedMessage = replaceTail ? { ...storedTail(snapshot), data: message.data } : { ...message }
+            const historyDependencies = new CbsHistoryDependencies()
+            const checkCurrent = () => {
+                signal.throwIfAborted()
+                const latest = source?.snapshot()
+                if (replaceTail) storedTail(latest)
+                if (
+                    (latest?.totalMessages ?? current.conversation.message.length) !== storedTotalMessages ||
+                    dependencies.runtime.getActiveConversationViewportSource?.() !== source ||
+                    latest?.version !== snapshot?.version ||
+                    (latest && hasCbsHistoryChanges(latest, snapshot?.historyVersion, historyDependencies))
+                ) throw new ChatParserHistoryProjectionStaleError()
+                captureExactCurrent(dependencies, target)
+            }
+            const windowReader = source?.captureProjectedReader?.(dependencies.runtime.store) ?? dependencies.runtime.store
+            const reader: CbsHistoryReader = {
+                revision: target.storeRevision,
+                readResidentMessage: (index) => index === chatID ? projectedMessage
+                    : snapshot ? snapshot.rowAt(index)?.message : current.conversation.message[index],
+                readConversationWindow: async (query) => {
+                    const result = await windowReader.readConversationWindow(query)
+                    return result ? { ...result, value: { ...result.value, totalMessages,
+                        hasMoreAfter: result.value.endIndex < totalMessages } } : null
+                },
+            }
+            const parserIndirections = dependencies.parserIndirections?.(current)
+            const plan = planChatParserHistory({
+                source: [projectedMessage, dependencies.parserSource(current)],
+                indirections: parserIndirections,
+                unsafeDependencies: dependencies.unsafeDependencies(current),
+            })
+            const prepare = (plan: ReturnType<typeof planChatParserHistory>, index: number) => prepareCbsHistory({
+                dependencies: historyDependencies,
+                characterId: target.characterId,
+                conversationId: target.conversationId,
+                totalMessages,
+                chatID: index,
+                plan,
+                reader,
+                signal,
+                assertCurrent: checkCurrent,
+            })
+            checkCurrent()
+            const context = forkChatParserContext(dependencies.createBoundedContextSeed(current))
+            context.transientReply = true
+            const history = await prepare(plan, chatID)
+            checkCurrent()
+            const historyOffset = plan.requiresFullHistory ? 0 : chatID
+            const messages = plan.requiresFullHistory ? [...history.all().slice(0, -1), projectedMessage] : [projectedMessage]
+            const parser = context.parserContext
+            const character = parser.character
+            character.chats[character.chatPage].message = messages
+            parser.database.characters[parser.selectedCharID] = character
+            parser.historyOffset = historyOffset
+            parser.historyAccess = history
+            parser.prepareHistory = async (value, index, complete) => {
+                try {
+                    return await prepare(planChatParserHistory({
+                        source: value,
+                        indirections: parserIndirections,
+                        unsafeDependencies: complete ? ['regex-reparse'] : [],
+                    }), index)
+                } catch (error) {
+                    if (!signal.aborted && error instanceof ChatParserHistoryProjectionStaleError) queueMicrotask(onStale)
+                    throw error
+                }
+            }
+            return {
+                kind: 'bounded', characterId: target.characterId, conversationId: target.conversationId,
+                revision: target.storeRevision, totalMessages, chatID, projectedChatID: chatID - historyOffset,
+                pendingHistory,
+                historyOffset, messages, context,
+            }
+        },
         async acquireConversationStart(input) {
             assertConversationStartCurrent(input)
             const target = dependencies.runtime.captureSelectedConversationTarget()
@@ -147,6 +261,7 @@ export function createSelectedConversationLiveParserProjectionResolver(
             if (!classification.requiresFullHistory) {
                 const context = forkChatParserContext(dependencies.createBoundedContextSeed(current))
                 const authority = dependencies.runtime.captureSelectedConversationAuthority()
+                const pendingHistory = hasPendingHistory(dependencies.runtime, authority)
                 const source = dependencies.runtime.getActiveConversationViewportSource?.()
                 const version = source?.snapshot().version
                 const historyVersion = source?.snapshot().historyVersion
@@ -206,6 +321,7 @@ export function createSelectedConversationLiveParserProjectionResolver(
                     kind: 'bounded', characterId: target.characterId, conversationId: target.conversationId,
                     revision: target.storeRevision, totalMessages: input.totalMessages,
                     chatID: -1, projectedChatID: -1, historyOffset: 0, messages: [], context,
+                    pendingHistory,
                 }, release() {} }
             }
 
@@ -334,7 +450,7 @@ export function createSelectedConversationLiveParserProjectionResolver(
                         throw error
                     }
                 }
-                return projection
+                return hasPendingHistory(dependencies.runtime, authority) ? { ...projection, pendingHistory: true } : projection
             } catch (error) {
                 if (!input.signal?.aborted && revisionAdvanced()) {
                     input.onStale?.()

@@ -9,7 +9,7 @@ mod tests {
         AssetAlias, AssetOwnerHead, AssetOwnerLocator,
         PersistentStore, StoreError,
     };
-    use serde_json::{json, Value};
+    use serde_json::{json, value::RawValue, Value};
     use sha2::{Digest, Sha256};
     use std::cell::Cell;
     use std::fs;
@@ -64,6 +64,10 @@ mod tests {
     }
 
     fn fixture_with(cc_mime: &str, portrait_state: Portrait) -> Fixture {
+        fixture_with_character(cc_mime, portrait_state, |_| {})
+    }
+
+    fn fixture_with_character(cc_mime: &str, portrait_state: Portrait, edit: impl FnOnce(&mut Value)) -> Fixture {
         let directory = TempDir::new().unwrap();
         let mut store = PersistentStore::open(directory.path()).unwrap();
         let cas = PayloadCas::new(directory.path()).unwrap();
@@ -105,10 +109,12 @@ mod tests {
         ])
         .unwrap();
         let manifest = cas.prepare_bytes(&manifest_bytes).unwrap();
-        let character = json!({
+        let mut character = json!({
             "type": "character",
             "chaId": "json-character",
             "name": "JSON Character",
+            "desc": "Pinned description",
+            "globalLore": [],
             "image": portrait.key.clone(),
             "ccAssets": [{
                 "type": "x-custom",
@@ -125,6 +131,7 @@ mod tests {
             "customscript": [{"comment": "regex"}],
             "chats": []
         });
+        edit(&mut character);
         let staging = store.replace_begin().unwrap().staging_id;
         store.replace_put_root(&staging, &json!({})).unwrap();
         store.replace_put_presets(&staging, &[]).unwrap();
@@ -193,68 +200,153 @@ mod tests {
         }
     }
 
+    fn frozen_case(source: &str) -> Value {
+        type RawObject = std::collections::BTreeMap<String, Box<RawValue>>;
+        let source: RawObject = serde_json::from_str(source).unwrap();
+        let cases: Vec<Box<RawValue>> = serde_json::from_str(source["cases"].get()).unwrap();
+        let raw = cases.iter().find(|raw| {
+            let fields: RawObject = serde_json::from_str(raw.get()).unwrap();
+            serde_json::from_str::<&str>(fields["id"].get()).unwrap() == "export-minimal"
+        }).unwrap();
+        serde_json::from_str(raw.get()).unwrap()
+    }
+
     #[test]
     fn native_json_export_streams_compact_exact_leased_payloads_and_roundtrips_the_importer() {
-        let mut fixture = fixture();
-        let prepared = fixture
-            .store
-            .prepare_risu_save_export(fixture.revision)
+        for supplied in [false, true] {
+            let mut fixture = fixture();
+            let prepared = fixture
+                .store
+                .prepare_risu_save_export(fixture.revision)
+                .unwrap();
+            let owned = fixture.directory.path().join("owned");
+            let chosen = fixture.directory.path().join("chosen");
+            fs::create_dir(&owned).unwrap();
+            fs::create_dir(&chosen).unwrap();
+            let destination = chosen.join("character.json");
+            let job = JobRegistry::default()
+                .create(JobKind::ExportCharacterCard)
+                .unwrap();
+
+            let result = export_character_json(
+                prepared,
+                "json-character",
+                supplied.then_some(fixture.metadata),
+                &owned,
+                &fixture.directory.path().join("handoffs"),
+                Some(&destination),
+                &job,
+            )
             .unwrap();
-        let owned = fixture.directory.path().join("owned");
-        let chosen = fixture.directory.path().join("chosen");
+
+            assert_eq!(result.revision, fixture.revision);
+            let bytes = fs::read(&destination).unwrap();
+            assert!(bytes.len() <= IMPORTER_JSON_LIMIT);
+            assert!(!bytes.contains(&b'\n'));
+            assert!(String::from_utf8_lossy(&bytes).contains("data:image/jpeg;base64,"));
+            let parse_root = fixture.directory.path().join("json-parse");
+            fs::create_dir(&parse_root).unwrap();
+            let staging = JobStaging::open(&parse_root).unwrap();
+            let parsed = parse_json_card(
+                &mut bytes.as_slice(),
+                &staging,
+                &content_classification_limits(),
+                &|| false,
+            )
+            .unwrap();
+            assert_eq!(
+                parsed
+                    .payloads
+                    .iter()
+                    .map(|payload| payload.payload.sha256.clone())
+                    .collect::<Vec<_>>(),
+                fixture.payload_hashes
+            );
+            assert_eq!(
+                parsed
+                    .metadata
+                    .pointer("/data/extensions/risuai/triggerscript"),
+                Some(&json!([{"comment": "trigger"}]))
+            );
+            assert_eq!(
+                parsed
+                    .metadata
+                    .pointer("/data/extensions/risuai/customScripts"),
+                Some(&json!([{"comment": "regex"}]))
+            );
+            if !supplied {
+                assert_eq!(parsed.metadata.pointer("/data/description"), Some(&json!("Pinned description")));
+            }
+        }
+
+        let input = frozen_case(include_str!("../../../tests/fixtures/rust-core/formats/cards.cases.json"));
+        let expected = frozen_case(include_str!("../../../tests/fixtures/rust-core/formats/cards.expected.json"));
+        let mut character = input["character"].clone();
+        character["type"] = json!("character");
+        character["chaId"] = json!("frozen-card");
+        character["chats"] = json!([]);
+        let directory = TempDir::new().unwrap();
+        let mut store = PersistentStore::open(directory.path()).unwrap();
+        let staging = store.replace_begin().unwrap().staging_id;
+        store.replace_put_root(&staging, &json!({})).unwrap();
+        store.replace_put_presets(&staging, &[]).unwrap();
+        store.replace_add_characters(&staging, &[character]).unwrap();
+        let revision = store.replace_commit(&staging, Some(0)).unwrap().revision;
+        let owned = directory.path().join("owned");
         fs::create_dir(&owned).unwrap();
-        fs::create_dir(&chosen).unwrap();
-        let destination = chosen.join("character.json");
-        let job = JobRegistry::default()
-            .create(JobKind::ExportCharacterCard)
-            .unwrap();
-
+        let destination = directory.path().join("frozen-card.json");
+        let seconds = || std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+        let before = seconds();
         let result = export_character_json(
-            prepared,
-            "json-character",
-            fixture.metadata,
-            &owned,
-            &fixture.directory.path().join("handoffs"),
-            Some(&destination),
-            &job,
-        )
-        .unwrap();
+            store.prepare_risu_save_export(revision).unwrap(), "frozen-card", None,
+            &owned, &directory.path().join("handoffs"), Some(&destination),
+            &JobRegistry::default().create(JobKind::ExportCharacterCard).unwrap(),
+        ).unwrap();
+        assert_eq!(result.revision, revision);
+        let actual = fs::read_to_string(destination).unwrap();
+        let card: Value = serde_json::from_str(&actual).unwrap();
+        let actual_seconds = card["data"]["modification_date"].as_u64().unwrap();
+        assert!((before..=seconds()).contains(&actual_seconds));
+        let actual_field = format!("\"modification_date\":{actual_seconds}");
+        let expected_field = format!("\"modification_date\":{}", input["now"].as_u64().unwrap() / 1000);
+        assert_eq!(actual.matches(&actual_field).count(), 1);
+        assert_eq!(actual.replacen(&actual_field, &expected_field, 1), expected["result"]["ok"].as_str().unwrap());
+    }
 
-        assert_eq!(result.revision, fixture.revision);
-        let bytes = fs::read(&destination).unwrap();
-        assert!(bytes.len() <= IMPORTER_JSON_LIMIT);
-        assert!(!bytes.contains(&b'\n'));
-        assert!(String::from_utf8_lossy(&bytes).contains("data:image/jpeg;base64,"));
-        let parse_root = fixture.directory.path().join("json-parse");
-        fs::create_dir(&parse_root).unwrap();
-        let staging = JobStaging::open(&parse_root).unwrap();
-        let parsed = parse_json_card(
-            &mut bytes.as_slice(),
-            &staging,
-            &content_classification_limits(),
-            &|| false,
-        )
-        .unwrap();
-        assert_eq!(
-            parsed
-                .payloads
-                .iter()
-                .map(|payload| payload.payload.sha256.clone())
-                .collect::<Vec<_>>(),
-            fixture.payload_hashes
-        );
-        assert_eq!(
-            parsed
-                .metadata
-                .pointer("/data/extensions/risuai/triggerscript"),
-            Some(&json!([{"comment": "trigger"}]))
-        );
-        assert_eq!(
-            parsed
-                .metadata
-                .pointer("/data/extensions/risuai/customScripts"),
-            Some(&json!([{"comment": "regex"}]))
-        );
+    #[test]
+    fn omitted_incompatible_metadata_declines_before_publication_and_supplied_metadata_exports() {
+        let mut fixture = fixture_with_character("application/octet-stream", Portrait::Present, |character| {
+            character["extentions"] = json!("xy");
+        });
+        let owned = fixture.directory.path().join("owned");
+        let handoffs = fixture.directory.path().join("handoffs");
+        fs::create_dir(&owned).unwrap();
+        let destination = fixture.directory.path().join("character.json");
+        fs::write(&destination, b"previous card").unwrap();
+        let registry = JobRegistry::default();
+
+        for metadata in [None, Some(Value::Null)] {
+            let expected = if metadata.is_none() { "native-character-export-declined" } else { "invalid-input" };
+            let error = export_character_json(
+                fixture.store.prepare_risu_save_export(fixture.revision).unwrap(), "json-character", metadata,
+                &owned, &handoffs, Some(&destination), &registry.create(JobKind::ExportCharacterCard).unwrap(),
+            ).unwrap_err();
+            assert_eq!(error.code, expected);
+            assert_eq!(fs::read(&destination).unwrap(), b"previous card");
+            assert_eq!(fs::read_dir(&owned).unwrap().count(), 0);
+            assert!(!handoffs.exists());
+        }
+
+        // The renderer's compatibility projection treats a string's indices as enumerable extension keys.
+        fixture.metadata["data"]["extensions"]["0"] = json!("x");
+        fixture.metadata["data"]["extensions"]["1"] = json!("y");
+        export_character_json(
+            fixture.store.prepare_risu_save_export(fixture.revision).unwrap(), "json-character", fixture.metadata,
+            &owned, &handoffs, Some(&destination), &registry.create(JobKind::ExportCharacterCard).unwrap(),
+        ).unwrap();
+        let output: Value = serde_json::from_slice(&fs::read(destination).unwrap()).unwrap();
+        assert_eq!(output.pointer("/data/extensions/0"), Some(&json!("x")));
+        assert_eq!(output.pointer("/data/extensions/1"), Some(&json!("y")));
     }
 
     #[test]
@@ -606,6 +698,10 @@ use std::io::{self, BufWriter, Cursor, Read, Write};
 use std::path::Path;
 use uuid::Uuid;
 
+use super::card_mapping::{MAPPING_LIMITS, MAPPING_STACK_BYTES, MAX_MAPPED_CARD_BYTES};
+use risunest_ir::{clock::System, json as ir_json, stage::StageError, Budget, Value as IrValue};
+use serde::{Deserialize, Deserializer};
+
 const COPY_BUFFER_BYTES: usize = 64 * 1024;
 const JSON_LIMIT_MESSAGE: &str = "native JSON character card exceeds the 128 MiB importer limit";
 pub(super) const FALLBACK_PORTRAIT: &[u8] = include_bytes!("../../../public/none.webp");
@@ -620,10 +716,96 @@ pub(super) enum JsonAssetSource {
     FallbackPortrait,
 }
 
+/// Missing input selects projection. A present null is still supplied metadata and fails validation.
+pub(super) fn supplied_metadata<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<Value>, D::Error> {
+    Value::deserialize(deserializer).map(Some)
+}
+
+fn projection_declined() -> NativeJobError {
+    NativeJobError::new("native-character-export-declined", "Character export requires compatibility metadata")
+}
+
+pub(super) fn project_metadata<T: Send>(
+    character: &Value,
+    job: &JobControl,
+    project: impl FnOnce(&IrValue, &mut usize, &Budget) -> Result<T, StageError> + Send,
+) -> Result<T, NativeJobError> {
+    project_metadata_with_refusal(character, job, |_| projection_declined(), project)
+}
+
+pub(super) enum ProjectionRefusal {
+    Limit,
+    Unsupported,
+}
+
+pub(super) fn project_metadata_with_refusal<T: Send>(
+    source_value: &Value,
+    job: &JobControl,
+    refuse: impl Fn(ProjectionRefusal) -> NativeJobError,
+    project: impl FnOnce(&IrValue, &mut usize, &Budget) -> Result<T, StageError> + Send,
+) -> Result<T, NativeJobError> {
+    let mut source = LimitedWriter::new(Vec::new(), MAX_MAPPED_CARD_BYTES);
+    serde_json::to_writer(&mut source, source_value).map_err(|error| {
+        if job.is_cancel_requested() {
+            cancelled("character export cancelled before encoding")
+        } else if error.is_io() {
+            // The in-memory writer only refuses input that exceeds its byte limit.
+            refuse(ProjectionRefusal::Limit)
+        } else {
+            invalid_input("pinned character metadata could not be encoded")
+        }
+    })?;
+    let source = String::from_utf8(source.inner)
+        .map_err(|_| invalid_input("pinned character metadata is invalid"))?;
+    let result = std::thread::scope(|scope| {
+        std::thread::Builder::new().name("character-export-metadata".into()).stack_size(MAPPING_STACK_BYTES)
+            .spawn_scoped(scope, move || {
+                let budget = Budget::new(MAPPING_LIMITS, job.cancellation_flag())?;
+                let character = ir_json::parse_json(&source, &budget)?;
+                let mut remaining = MAX_MAPPED_CARD_BYTES;
+                let projected = project(&character, &mut remaining, &budget)?;
+                budget.check()?;
+                Ok(projected)
+            })
+            .map_err(io_error)?
+            .join()
+            .map_err(|_| NativeJobError::new("job-error", "Character export metadata worker failed"))
+    })?;
+    match result {
+        Ok(metadata) => Ok(metadata),
+        Err(_) if job.is_cancel_requested() => Err(cancelled("character export cancelled before encoding")),
+        Err(StageError::Cancelled) => Err(cancelled("character export cancelled before encoding")),
+        Err(StageError::Unsupported(_)) => Err(refuse(ProjectionRefusal::Unsupported)),
+        Err(StageError::Limit(_)) => Err(refuse(ProjectionRefusal::Limit)),
+        Err(_) => Err(invalid_input("character metadata projection failed")),
+    }
+}
+
+pub(super) fn lower_metadata(value: &IrValue, remaining: &mut usize, budget: &Budget) -> Result<Value, StageError> {
+    let text = ir_json::stringify(value, budget)?.ok_or_else(|| StageError::Invalid("character-metadata".into()))?;
+    let text = text.as_unicode().ok_or_else(|| StageError::Invalid("character-metadata".into()))?;
+    *remaining = remaining.checked_sub(text.len()).ok_or_else(|| StageError::Limit("character-metadata-bytes".into()))?;
+    serde_json::from_str(text).map_err(|_| StageError::Invalid("character-metadata".into()))
+}
+
+pub(super) fn resolve_metadata(
+    character: &Value, character_id: &str, metadata: Option<Value>, job: &JobControl,
+) -> Result<Value, NativeJobError> {
+    let metadata = match metadata {
+        Some(metadata) => metadata,
+        None => project_metadata(character, job, |character, remaining, budget| {
+            let card = risunest_formats::card_export::create_base_v3(character, &System, budget)?;
+            lower_metadata(&card, remaining, budget)
+        })?,
+    };
+    validate_metadata(character, character_id, &metadata)?;
+    Ok(metadata)
+}
+
 pub(crate) fn export_character_json(
     prepared: PreparedRisuSaveExport,
     character_id: &str,
-    metadata: Value,
+    metadata: impl Into<Option<Value>>,
     owned_directory: &Path,
     handoff_directory: &Path,
     destination_path: Option<&Path>,
@@ -646,7 +828,7 @@ pub(crate) fn export_character_json(
 fn export_character_json_with_release<F>(
     mut prepared: PreparedRisuSaveExport,
     character_id: &str,
-    metadata: Value,
+    metadata: impl Into<Option<Value>>,
     owned_directory: &Path,
     handoff_directory: &Path,
     destination_path: Option<&Path>,
@@ -661,7 +843,7 @@ where
     let outcome = export_character_json_with_reader(
         &mut prepared,
         character_id,
-        metadata,
+        metadata.into(),
         owned_directory,
         handoff_directory,
         destination_path,
@@ -683,7 +865,7 @@ where
 fn export_character_json_with_reader<F>(
     prepared: &mut PreparedRisuSaveExport,
     character_id: &str,
-    metadata: Value,
+    metadata: Option<Value>,
     owned_directory: &Path,
     handoff_directory: &Path,
     destination_path: Option<&Path>,
@@ -700,7 +882,7 @@ where
     job.start(JobPhase::WritingExport).map_err(job_error)?;
     let repository =
         PayloadCas::new(prepared.repository_root().map_err(store_error)?).map_err(io_error)?;
-    let sources = {
+    let (metadata, sources) = {
         let reader = prepared.reader().map_err(store_error)?;
         let projected = export::projected_character(
             &reader.connection,
@@ -709,15 +891,16 @@ where
             character_id,
         )
         .map_err(store_error)?;
-        validate_metadata(&projected.value, character_id, &metadata)?;
-        json_asset_sources(
+        let metadata = resolve_metadata(&projected.value, character_id, metadata, job)?;
+        let sources = json_asset_sources(
             &projected.value,
             projected.additional_asset_entries.as_deref(),
             &metadata,
             reader,
             &repository,
             job,
-        )?
+        )?;
+        (metadata, sources)
     };
     validate_asset_source_sizes(
         &sources,
@@ -896,25 +1079,32 @@ pub(super) fn validate_metadata(
         .pointer("/data/extensions/risuai")
         .and_then(Value::as_object)
         .ok_or_else(|| invalid_input("CCv3 risuai extensions must be an object"))?;
+    validate_character_card_scripts(character, risuai, "CCv3")
+}
+
+pub(super) fn validate_character_card_scripts(
+    character: &Map<String, Value>,
+    risuai: &Map<String, Value>,
+    spec: &str,
+) -> Result<(), NativeJobError> {
     // An absent or null list is an empty one, in the card and in the character.
-    let list = |value: Option<&Value>| match value {
-        None | Some(Value::Null) => Value::Array(Vec::new()),
-        Some(value) => value.clone(),
-    };
+    fn list(value: Option<&Value>) -> Option<&Value> {
+        value.filter(|value| !value.is_null() && !value.as_array().is_some_and(Vec::is_empty))
+    }
     for (card_key, character_key) in [
         ("triggerscript", "triggerscript"),
         ("customScripts", "customscript"),
     ] {
         if list(risuai.get(card_key)) != list(character.get(character_key)) {
-            return Err(invalid_input(
-                "CCv3 script metadata does not match the pinned character",
-            ));
+            return Err(invalid_input(format!(
+                "{spec} script metadata does not match the pinned character"
+            )));
         }
     }
     Ok(())
 }
 
-fn expected_card_assets(character: &Map<String, Value>) -> Result<Vec<Value>, NativeJobError> {
+pub(super) fn expected_card_assets(character: &Map<String, Value>) -> Result<Vec<Value>, NativeJobError> {
     let mut assets = character
         .get("ccAssets")
         .map(|value| {
@@ -1047,7 +1237,7 @@ pub(super) fn json_asset_sources(
         .collect()
 }
 
-fn cas_source(
+pub(super) fn cas_source(
     key: &str,
     occurrence: Option<&OwnerManifestEntry>,
     reader: &RevisionReadLease,
