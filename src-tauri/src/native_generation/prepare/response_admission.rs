@@ -53,7 +53,7 @@ fn admit_response_for(snapshot: &PreparationSnapshot, issued: &PreparationSnapsh
             super::lua_admission::screen_history(&snapshot.history)?;
             super::lua_admission::require_thread(chara, false)?;
         }
-        plugin_participation(&db, snapshot.host.as_ref(), false, false)?;
+        plugin_participation(&db, snapshot.host.as_ref(), false)?;
         admit_view_screen(snapshot)?;
         admit_response_prompts(snapshot, Some(issued))?;
         let (budget, mut evaluation) = evaluation(snapshot)?;

@@ -32,13 +32,13 @@ pub(super) fn active_triggers(value: &Value, block_output: bool) -> bool {
     })
 }
 
-pub(in crate::native_generation) fn plugin_participation(db: &Value, host: Option<&HostCapture>, uses_body_interceptors: bool, live_display: bool) -> Result<(), PreparationError> {
+pub(in crate::native_generation) fn plugin_participation(db: &Value, host: Option<&HostCapture>, live_display: bool) -> Result<(), PreparationError> {
     match host.and_then(|host| host.plugins.as_ref()) {
         Some(report) if !report.settled => Err(unsupported("plugins.starting")),
         Some(report) if live_display && report.edit_display != 0 => Err(unsupported("plugins.editDisplay")),
-        Some(report) if uses_body_interceptors && report.body_intercepters != 0 => Err(unsupported("plugins")),
+        // The page always samples its plugins. Without a report their hooks would be skipped silently.
         None if array(&db["plugins"]).iter().any(|plugin| truth(&plugin["enabled"]) && plugin["version"] == "3.0") =>
-            Err(unsupported("plugins")),
+            Err(PreparationError::Invalid("plugins".into())),
         _ => Ok(()),
     }
 }
@@ -109,8 +109,7 @@ pub(super) fn admit<'a>(snapshot: &'a PreparationSnapshot, db: &'a Value, target
     super::lua_admission::screen(chara)?;
     super::lua_admission::screen_output(chara, streaming)?;
     super::lua_admission::screen_history(&snapshot.history)?;
-    let interceptors = targets.iter().any(|target| target.profile.uses_body_interceptors());
-    plugin_participation(db, snapshot.host.as_ref(), interceptors, live_display)?;
+    plugin_participation(db, snapshot.host.as_ref(), live_display)?;
     if live_display { super::lua_admission::screen_live_display(chara)?; }
     super::memory::eligibility(snapshot, db)?;
     admit_view_screen(snapshot)?;

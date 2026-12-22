@@ -41,7 +41,7 @@
     "native-http-scheme": { "lane": "route", "reason": "An embeddings URL whose parsed scheme is neither HTTP nor HTTPS." },
     "ollamaApiKey": { "lane": "route", "reason": "The stored Cloud credential cannot form a Bearer authorization header." },
     "page-calls": { "lane": "route", "reason": "A button or form script needs a page operation and the page that pressed it serves none." },
-    "plugins": { "lane": "L25", "reason": "An enabled v3 plugin without a participation sample, or an unserved plugin host request." },
+    "plugins": { "lane": "L25", "reason": "A prompt or body preview whose start trigger calls a model that needs a plugin hook." },
     "plugins.beforeRequest": { "lane": "BR43", "reason": "A body preview needs a document port for its registered beforeRequest hooks." },
     "plugins.editProcess": { "lane": "BR43", "reason": "A prompt or body preview needs a document port for its registered editprocess hooks." },
     "plugins.editDisplay": { "lane": "L25", "reason": "A registered display edit hook for a non-deferred streaming preview." },

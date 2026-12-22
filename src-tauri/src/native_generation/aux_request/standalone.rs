@@ -131,7 +131,7 @@ fn direct_plan(mode: &'static str, options: &Overrides, snapshot: &PreparationSn
     -> Result<AuxPlan, Response> {
     if options.has_schema || options.schema.is_some() { return Err(unsupported("jsonSchema").into()); }
     let host = snapshot.host.as_ref();
-    prepare::plugin_participation(db, host, false, false)?;
+    prepare::plugin_participation(db, host, false)?;
     let id = match options.static_model.as_deref().filter(|id| !id.is_empty()) {
         Some(id) => id,
         None => {

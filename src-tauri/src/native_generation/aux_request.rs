@@ -55,13 +55,11 @@ use std::{
 use super::{inputs, lua_admission, novellist_transport, provider_http, request_triggers, service, tool_entries};
 
 mod resolve;
-mod view;
 mod screen;
 mod run;
 mod standalone;
 
 pub(super) use resolve::*;
-pub(super) use view::*;
 pub(super) use screen::*;
 pub(super) use run::*;
 pub(crate) use standalone::*;

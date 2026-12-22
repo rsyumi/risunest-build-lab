@@ -50,7 +50,7 @@ pub(in crate::native_generation) fn screen_request(snapshot: &PreparationSnapsho
 }
 
 pub(super) fn screen_selected(snapshot: &PreparationSnapshot, db: &Value, budget: &Budget, standalone: bool) -> Result<bool, PreparationError> {
-    prepare::plugin_participation(db, snapshot.host.as_ref(), false, false)?;
+    prepare::plugin_participation(db, snapshot.host.as_ref(), false)?;
     // A page request states its tools itself and is never offered those of the conversation's MCP modules.
     if !standalone && snapshot.host.as_ref().and_then(|host| host.plugins.as_ref()).is_some_and(|p| !p.mcp_ids.is_empty()) {
         return Err(unsupported("tools"));

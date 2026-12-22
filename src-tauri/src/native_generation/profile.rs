@@ -191,16 +191,6 @@ impl Profile {
         }
     }
 
-    // A family whose TS request passes through the plugin body interceptors without a native call to them. Hosted
-    // Ollama, the text-template requests, NovelAI, NovelList, legacy instruct, Echo and Cohere name no label; every other family calls
-    // them from its transport.
-    pub(super) fn uses_body_interceptors(self) -> bool {
-        match self {
-            Self::Ollama | Self::OllamaCloud | Self::OpenAiCompatible | Self::Anthropic | Self::Gemini | Self::Mistral
-            | Self::TextTemplate(_) | Self::NovelAi | Self::NovelList | Self::LegacyInstruct | Self::Echo | Self::Cohere | Self::Plugin => false,
-        }
-    }
-
     /// Check the delivery mode for a single request target.
     pub(super) fn check_streaming(self, _mode: SendMode, _root: &Value, requested: bool) -> Result<bool, PreparationError> {
         match self {
@@ -644,7 +634,6 @@ fn plugin_profile_uses_the_effective_provider_for_metadata_and_counts() {
     let host = snapshot.host.as_ref().unwrap();
     let profile = Profile::select_for(&snapshot.preset, &snapshot.root, Some(host)).unwrap();
     assert!(profile == Profile::Plugin);
-    assert!(!profile.uses_body_interceptors());
     assert_eq!(profile.check_streaming(SendMode::Ordinary, &snapshot.root, true), Ok(false));
     assert_eq!(select_tokenizer(&json!(id), &snapshot.root, host.provider(), &budget), Ok(TokenizerId::Gemma));
     let google = google_count(&snapshot, &json!({"googleClaudeTokenizing":true}), &budget).unwrap().unwrap();
