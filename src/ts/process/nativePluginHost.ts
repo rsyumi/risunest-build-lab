@@ -267,7 +267,7 @@ type AvatarCall = Extract<NativeHostCall, { kind: 'luaAvatar' }>
 
 async function runLuaAvatar(call: AvatarCall, signal: AbortSignal, options: NativePluginHostOptions): Promise<string> {
     const target = options.avatarTarget
-    if (!options.ticket || !target || target.characterId !== call.characterId
+    if ((!options.ticket && !call.preparing) || !target || target.characterId !== call.characterId
         || (call.avatar !== 'character' && call.avatar !== 'persona')) throw new Error('Invalid native avatar request')
     const preparing = !!call.preparing
     let ownsOutput: (() => boolean) | undefined
@@ -1196,33 +1196,6 @@ export function startNativeAuxHost(requestId: string, { streams, ...options }: P
         }), undefined, undefined, { ...(!streams && { bufferedProviders: true }), ...options })
 }
 
-/**
- * Runs the local models of the embedding call `operation` in this page. Aborting `signal`, or a page that can no longer
- * serve the call, ends it cancelled.
- */
-export function startNativeEmbeddingHost(operation: string, signal?: AbortSignal): { stop(): void, failure(): unknown } {
-    const exchange = ({ consumer, serve, holding, answer, waitMs }: Parameters<HostSend>[0], close = false) =>
-        invoke<NativeHostExchange>('native_embedding_host_exchange', {
-            operation, consumer, serve, holding: holding ?? null, answer: answer ?? null, waitMs, close,
-        })
-    const end = () => { void exchange({ consumer: documentConsumer(), serve: false, waitMs: 0 }, true).catch(() => {}) }
-    const host = startPump(JSON.stringify(['embedding', operation]), request => exchange(request), undefined,
-        { localEmbedding: true, localSummary: undefined, assertCurrent() {} })
-    let failure: unknown
-    void host.finished.catch(error => {
-        failure = error
-        end()
-    })
-    signal?.addEventListener('abort', end, { once: true })
-    return {
-        stop() {
-            signal?.removeEventListener('abort', end)
-            host.stop()
-        },
-        failure: () => failure,
-    }
-}
-
 function inputHostExchange(operation: string, request: Parameters<HostSend>[0], end?: 'withdraw' | 'close'): Promise<NativeHostExchange> {
     const { consumer, serve, holding, answer, waitMs } = request
     return invoke<NativeHostExchange>('native_script_input_host_exchange', {
@@ -1233,6 +1206,13 @@ function inputHostExchange(operation: string, request: Parameters<HostSend>[0], 
 /** Serves the `editinput` plugin handlers for the native input submit `operation`. */
 export function startNativeInputHost(operation: string, inputStopped?: () => boolean): NativePluginHost {
     return startPump(JSON.stringify(['input', operation]), request => inputHostExchange(operation, request), undefined, undefined, { inputStopped })
+}
+
+/** Serves what the scripts of the chat interaction `operation` show, ask and request, until the run ends. */
+export function startNativeInteractionHost(operation: string,
+    options: Required<Pick<NativePluginHostOptions, 'target' | 'avatarTarget' | 'preparingProviders'>>): NativePluginHost {
+    return startPump(JSON.stringify(['interaction', operation]), request => inputHostExchange(operation, request), undefined, undefined,
+        { ...options, bufferedProviders: true })
 }
 
 /**
