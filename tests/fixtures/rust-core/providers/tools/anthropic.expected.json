@@ -1,15 +1,15 @@
 {
   "schema": 1,
   "generator": "benchmarks/rust-core-oracles/providers-tools.oracle.test.ts",
-  "fixtureSha256": "8088d27f1a4ba2698152b5dcca232d8aca697358a93a7658181665e3006ba106",
+  "fixtureSha256": "7d3a1338762ca678623321eb81d75dea7904bdfd0fb63080fbfb25e9a7a06e82",
   "tsSourceSha256": {
-    "src/ts/process/request/request.ts": "c157138c5ebce72fb618e0ce4fd1471baa2ccbbe25d81a044612cef20afb82a7",
+    "src/ts/process/request/request.ts": "de1d56249df3118379ddcfc9f12eb62eec64ad5d87f7f5c33cf0f7795703030f",
     "src/ts/process/request/shared.ts": "ed8ce4bdf53c8fed7d96c636b090a0fe57d21e2905476b7433d380561f46d88c",
-    "src/ts/process/mcp/mcp.ts": "ba95491ee60205d7e8a8574339caa9d3c2de819721a442a7cd19997627ea9d01",
+    "src/ts/process/mcp/mcp.ts": "033add8228c6b80b7e21938f634dc8d5b124c8e0a2debe77272b23c636e6f268",
     "src/ts/process/mcp/pluginmcp.ts": "a02510a459221c40031e8ec5979834c9df0ef83ce65b01304757414eaf0e709e",
     "src/ts/alert.ts": "acd9d9c8472a249ecef9a2b0b1d3fac23696abb6ecadf197ec095336242d625a",
-    "src/ts/globalApi.svelte.ts": "782e2a593661eb4d09622648b1db0a5d11a91b178055fcfa740fb4ded1680f64",
-    "src/ts/process/request/anthropic.ts": "89fd1a7ab400eb885a231f139ccebb00a0a5448b7c1a0719f09dc564e2468b8e"
+    "src/ts/globalApi.svelte.ts": "035a378fac987ad12c9907b57b2f97a11551e0d14b604c42943212813a23437d",
+    "src/ts/process/request/anthropic.ts": "033ec8b0680438abed71430678f371954376ab9220ce66498dd02d843f04903f"
   },
   "node": "v24.12.0",
   "unicode": "16.0",
@@ -1894,7 +1894,7 @@
                   "true"
                 ]
               ],
-              "body": "{\"model\":\"claude-opus-4-6\",\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"Find it.\"}]},{\"role\":\"assistant\",\"content\":[{\"type\":\"tool_use\",\"id\":\"hist_2\",\"name\":\"synthetic_lookup\",\"input\":{\"query\":\"old\"}}]},{\"role\":\"user\",\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"hist_2\",\"content\":[{\"type\":\"text\",\"text\":\"Old fact.\"}]}]},{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"Found it.\"}]},{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"Again.\"}]}],\"system\":\"Be brief.\",\"max_tokens\":300,\"stream\":false,\"temperature\":0.8,\"top_k\":40,\"top_p\":0.9,\"thinking\":{\"budget_tokens\":1024,\"type\":\"enabled\",\"display\":\"summarized\"},\"tools\":[{\"name\":\"synthetic_lookup\",\"description\":\"Looks up a synthetic fact.\",\"input_schema\":{\"type\":\"object\",\"properties\":{\"query\":{\"type\":\"string\"}},\"required\":[\"query\"]}},{\"name\":\"synthetic_clock\",\"description\":\"Reads the synthetic clock.\",\"input_schema\":{\"type\":\"object\",\"properties\":{}}}]}"
+              "body": "{\"model\":\"claude-opus-4-6\",\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"Find it.\"}]},{\"role\":\"assistant\",\"content\":[{\"type\":\"tool_use\",\"id\":\"hist_2\",\"name\":\"synthetic_lookup\",\"input\":\"{\\\"query\\\":\\\"old\\\"}\"}]},{\"role\":\"user\",\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"hist_2\",\"content\":[{\"type\":\"text\",\"text\":\"Old fact.\"}]}]},{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"Found it.\"}]},{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"Again.\"}]}],\"system\":\"Be brief.\",\"max_tokens\":300,\"stream\":false,\"temperature\":0.8,\"top_k\":40,\"top_p\":0.9,\"thinking\":{\"budget_tokens\":1024,\"type\":\"enabled\",\"display\":\"summarized\"},\"tools\":[{\"name\":\"synthetic_lookup\",\"description\":\"Looks up a synthetic fact.\",\"input_schema\":{\"type\":\"object\",\"properties\":{\"query\":{\"type\":\"string\"}},\"required\":[\"query\"]}},{\"name\":\"synthetic_clock\",\"description\":\"Reads the synthetic clock.\",\"input_schema\":{\"type\":\"object\",\"properties\":{}}}]}"
             }
           }
         ],
@@ -1908,151 +1908,6 @@
               "id": "hist_2",
               "name": "synthetic_lookup",
               "arg": "{\"query\":\"old\"}"
-            },
-            "response": [
-              {
-                "type": "text",
-                "text": "Old fact."
-              }
-            ]
-          }
-        }
-      }
-    },
-    {
-      "id": "history-odd-arguments",
-      "result": {
-        "model": {
-          "id": "claude-opus-4-6",
-          "internalID": "claude-opus-4-6",
-          "format": 2,
-          "flags": [
-            "hasImageInput",
-            "hasFirstSystemPrompt",
-            "hasStreaming",
-            "claudeThinking",
-            "claudeAdaptiveThinking"
-          ],
-          "parameters": [
-            "temperature",
-            "top_k",
-            "top_p",
-            "thinking_tokens"
-          ],
-          "endpoint": null,
-          "keyIdentifier": null,
-          "provider": 1,
-          "mainImageInput": true
-        },
-        "trace": [
-          {
-            "send": {
-              "url": "https://api.anthropic.com/v1/messages",
-              "method": "POST",
-              "headers": [
-                [
-                  "Content-Type",
-                  "application/json"
-                ],
-                [
-                  "x-api-key",
-                  "sk-ant-synthetic"
-                ],
-                [
-                  "anthropic-version",
-                  "2023-06-01"
-                ],
-                [
-                  "accept",
-                  "application/json"
-                ],
-                [
-                  "anthropic-dangerous-direct-browser-access",
-                  "true"
-                ]
-              ],
-              "body": "{\"model\":\"claude-opus-4-6\",\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"Find it.\"}]},{\"role\":\"assistant\",\"content\":[{\"type\":\"tool_use\",\"id\":\"none\",\"name\":\"synthetic_lookup\",\"input\":{}}]},{\"role\":\"user\",\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"none\",\"content\":[{\"type\":\"text\",\"text\":\"Old fact.\"}]}]},{\"role\":\"assistant\",\"content\":[{\"type\":\"tool_use\",\"id\":\"null\",\"name\":\"synthetic_lookup\",\"input\":{}}]},{\"role\":\"user\",\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"null\",\"content\":[{\"type\":\"text\",\"text\":\"Old fact.\"}]}]},{\"role\":\"assistant\",\"content\":[{\"type\":\"tool_use\",\"id\":\"text\",\"name\":\"synthetic_lookup\",\"input\":{}}]},{\"role\":\"user\",\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"text\",\"content\":[{\"type\":\"text\",\"text\":\"Old fact.\"}]}]},{\"role\":\"assistant\",\"content\":[{\"type\":\"tool_use\",\"id\":\"number\",\"name\":\"synthetic_lookup\",\"input\":{}}]},{\"role\":\"user\",\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"number\",\"content\":[{\"type\":\"text\",\"text\":\"Old fact.\"}]}]},{\"role\":\"assistant\",\"content\":[{\"type\":\"tool_use\",\"id\":\"list\",\"name\":\"synthetic_lookup\",\"input\":[\"a\"]}]},{\"role\":\"user\",\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"list\",\"content\":[{\"type\":\"text\",\"text\":\"Old fact.\"}]}]},{\"role\":\"assistant\",\"content\":[{\"type\":\"tool_use\",\"id\":\"object\",\"name\":\"synthetic_lookup\",\"input\":{\"query\":[\"old\"]}}]},{\"role\":\"user\",\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"object\",\"content\":[{\"type\":\"text\",\"text\":\"Old fact.\"}]}]},{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"Found it.\"}]},{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"Again.\"}]}],\"max_tokens\":300,\"stream\":false,\"temperature\":0.8,\"top_k\":40,\"top_p\":0.9,\"thinking\":{\"budget_tokens\":1024,\"type\":\"enabled\",\"display\":\"summarized\"},\"tools\":[{\"name\":\"synthetic_lookup\",\"description\":\"Looks up a synthetic fact.\",\"input_schema\":{\"type\":\"object\",\"properties\":{\"query\":{\"type\":\"string\"}},\"required\":[\"query\"]}},{\"name\":\"synthetic_clock\",\"description\":\"Reads the synthetic clock.\",\"input_schema\":{\"type\":\"object\",\"properties\":{}}}]}"
-            }
-          }
-        ],
-        "outcome": {
-          "type": "success",
-          "result": "From history."
-        },
-        "stored": {
-          "none": {
-            "call": {
-              "id": "none",
-              "name": "synthetic_lookup"
-            },
-            "response": [
-              {
-                "type": "text",
-                "text": "Old fact."
-              }
-            ]
-          },
-          "null": {
-            "call": {
-              "id": "null",
-              "name": "synthetic_lookup",
-              "arg": null
-            },
-            "response": [
-              {
-                "type": "text",
-                "text": "Old fact."
-              }
-            ]
-          },
-          "text": {
-            "call": {
-              "id": "text",
-              "name": "synthetic_lookup",
-              "arg": "not json"
-            },
-            "response": [
-              {
-                "type": "text",
-                "text": "Old fact."
-              }
-            ]
-          },
-          "number": {
-            "call": {
-              "id": "number",
-              "name": "synthetic_lookup",
-              "arg": "5"
-            },
-            "response": [
-              {
-                "type": "text",
-                "text": "Old fact."
-              }
-            ]
-          },
-          "list": {
-            "call": {
-              "id": "list",
-              "name": "synthetic_lookup",
-              "arg": "[\"a\"]"
-            },
-            "response": [
-              {
-                "type": "text",
-                "text": "Old fact."
-              }
-            ]
-          },
-          "object": {
-            "call": {
-              "id": "object",
-              "name": "synthetic_lookup",
-              "arg": {
-                "query": [
-                  "old"
-                ]
-              }
             },
             "response": [
               {

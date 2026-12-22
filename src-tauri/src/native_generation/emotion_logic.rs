@@ -155,13 +155,9 @@ fn request(prompt: &str, names: &[String], result: &Text, rng: &mut dyn Rng, bud
 
 fn select(names: &[String], answer: &str) -> Option<String> {
     let whitespace = |c: char| u16::try_from(c as u32).is_ok_and(risunest_ir::text::is_whitespace);
-    let comparable = |text: &str| text.replace([' ', '\n'], "").trim_matches(whitespace).to_lowercase();
-    let answer = comparable(answer);
-    names.iter().find(|name| comparable(name) == answer)
-        .or_else(|| names.iter().find(|name| {
-            let name = comparable(name);
-            !name.is_empty() && answer.contains(&name)
-        }))
+    let answer = answer.replace([' ', '\n'], "").trim_matches(whitespace).to_lowercase();
+    names.iter().find(|name| *name == &answer)
+        .or_else(|| names.iter().find(|name| answer.contains(name.as_str())))
         .or_else(|| names.iter().find(|name| *name == "neutral")).cloned()
 }
 
@@ -197,17 +193,4 @@ async fn emotion_bias_uses_google_token_ids_and_repeated_penalties() {
     let body: Value = serde_json::from_slice(&model.requests()[0].body).unwrap();
     assert_eq!(body["logit_bias"], json!({"0":-50}), "Google counts supply one zero ID per token");
     assert_eq!(selected, None, "no matching emotion or neutral image");
-}
-
-#[cfg(test)]
-#[test]
-fn emotion_names_match_without_spaces_and_case() {
-    let names = ["Very Happy", "Sad", " ", "neutral"].map(String::from);
-    let chosen = |answer: &str| select(&names, answer);
-    assert_eq!(chosen("very happy\n").as_deref(), Some("Very Happy"));
-    assert_eq!(chosen("The emotion is SAD.").as_deref(), Some("Sad"));
-    assert_eq!(chosen("unknown").as_deref(), Some("neutral"), "a blank name matches no answer");
-    // An equal name wins over an earlier name that the answer only contains.
-    let names = ["Sad", "Very Sad"].map(String::from);
-    assert_eq!(select(&names, "Very Sad").as_deref(), Some("Very Sad"));
 }

@@ -2,7 +2,7 @@ import { untrack } from 'svelte'
 import { getModelInfo } from '../model/modellist'
 import { getCurrentCharacter, getEffectivePresetId, type character } from '../storage/database.svelte'
 import {
-    flushPendingDataLocally, peekActiveConversationSession, peekDisplayRecordRevision, peekSelectedConversationAuthority,
+    flushPendingDataLocallyForCheckpoint, peekActiveConversationSession, peekDisplayRecordRevision, peekSelectedConversationAuthority,
 } from '../storage/persistentDataRuntime.svelte'
 import { DBState } from '../stores.svelte'
 import { openDisplayHistory } from './displayHistory'
@@ -16,7 +16,7 @@ export function displayContextFor(
     return untrack(() => nativeDisplayContext(char, chatID, renderContext, conditions, getCurrentCharacter(),
         () => getEffectivePresetId(), (characterId, conversationId) => openDisplayHistory({
             captureSelectedConversationAuthority: peekSelectedConversationAuthority, getActiveConversationSession: peekActiveConversationSession,
-            peekDisplayRecordRevision, flushPendingDataLocally,
+            peekDisplayRecordRevision, flushPendingDataLocallyForCheckpoint,
         }, characterId, conversationId)))
 }
 

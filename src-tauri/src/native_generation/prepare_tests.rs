@@ -472,7 +472,7 @@ fn response_features_decline_before_the_reservation() {
         (json!({"root":{"openAIKey":"synthetic"},"preset":{"aiModel":"gpt4o","jsonSchemaEnabled":true,
             "jsonSchema":"interface Reply {\n    {{previouschatlog::0}}: string;\n}"}}), "cbs"),
         (json!({"root":{"claudeAPIKey":"synthetic","useStreaming":false},"preset":{"aiModel":"claude-sonnet-4-6","jsonSchemaEnabled":true,
-            "extractJson":"{{axmodel}}"}}), "cbs"),
+            "jsonSchema":"{{axmodel}}","extractJson":"answer"}}), "cbs"),
         (json!({"root":{"igpPrompt":"<|im_start|>user Mood","genTime":2},"preset":{"subModel":"gpt-5.5"}}), "multiGen"),
         (json!({"root":{"igpPrompt":"<|im_start|>user Mood","genTime":2,"openAIKey":"synthetic"},
             "preset":{"fallbackModels":{"emotion":["gpt4o-response-api","gpt4o"]}}}), "multiGen"),
@@ -518,8 +518,6 @@ fn response_features_decline_before_the_reservation() {
         json!({"root":{"openAIKey":"synthetic"},"preset":{"aiModel":"gpt4o","extractJson":"{{axmodel}}"}}),
         json!({"root":{"openAIKey":"synthetic"},"preset":{"aiModel":"gpt4o","jsonSchemaEnabled":true,"jsonSchema":"{\"description\":\"{{axmodel}}\"}"}}),
         json!({"preset":{"jsonSchemaEnabled":true,"extractJson":"{{axmodel}}"}}),
-        json!({"root":{"claudeAPIKey":"synthetic","useStreaming":false},"preset":{"aiModel":"claude-sonnet-4-6","jsonSchemaEnabled":true,
-            "jsonSchema":"{{axmodel}}","extractJson":"answer"}}),
     ] {
         let (_directory, mut store, intent) = stored(&database(&patch));
         assert!(service::reserve_ollama(&mut store, &intent).is_ok(), "{patch}");
@@ -4023,7 +4021,8 @@ fn each_selected_tool_entry_kind_refuses_under_its_name_before_reservation() {
     for (url, plugins, refusal) in [
         (json!("https://mcp.example.invalid/mcp"), None, Some("tools.loop")),
         (json!("stdio:{\"url\":\"http://127.0.0.1:9/mcp\"}"), None, Some("tools.loop")),
-        (json!("stdio:{\"command\":\"node\",\"args\":[\"server.js\"]}"), None, Some("tools.loop")),
+        (json!("stdio:{\"command\":\"node\",\"args\":[\"server.js\"]}"), None, Some(if cfg!(mobile) { "tools.stdio" } else { "tools.loop" })),
+        (json!("stdio:not json"), None, Some(if cfg!(mobile) { "tools.stdio" } else { "tools.loop" })),
         (json!("plugin:synthetic"), report("plugin:synthetic"), Some("tools.plugin")),
         (json!("plugin:synthetic"), None, Some("tools.plugin")),
         (json!("internal:fs"), None, Some("tools.fs")),
@@ -4032,9 +4031,8 @@ fn each_selected_tool_entry_kind_refuses_under_its_name_before_reservation() {
         (json!("internal:googlesearch"), None, Some("tools.loop")),
         (json!("internal:graphmem"), None, Some("tools.graphmem")),
         (json!("internal:dice"), None, Some("tools.loop")),
-        // Entries `connectMCPs` skips or leaves out.
-        (json!("internal:synthetic"), None, None),
-        (json!("stdio:not json"), None, None),
+        (json!("internal:synthetic"), None, Some("tools.internal")),
+        // Entries `initializeMCPs` skips without an effect.
         (json!("plugin:synthetic"), report("plugin:other"), None),
         (json!("synthetic"), None, None),
         (json!("stdio:{\"url\":\"ws://mcp.example.invalid\"}"), None, None),

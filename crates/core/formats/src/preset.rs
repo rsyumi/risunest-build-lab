@@ -64,7 +64,7 @@ pub fn import_preset(parsed: &Value, ids: &mut dyn Ids, budget: &Budget) -> Resu
     let mut preset = if novelai(field(&pre, "presetVersion", budget)?)? {
         novelai_preset(&pre, budget)?
     } else if let Some(order) = sillytavern_order(&pre, budget)? {
-        sillytavern_preset(parsed, &pre, order, budget)?
+        sillytavern_preset(&pre, order, budget)?
     } else {
         import_message_names(&mut pre, budget)?;
         if nullish(field(&pre, "name", budget)?) { set(&mut pre, "name", text("Imported", budget)?, budget)?; }
@@ -238,21 +238,21 @@ fn typed(kind: &str, budget: &Budget) -> Result<Value, StageError> {
     Ok(item)
 }
 
-/// The template filled from a SillyTavern preset's enabled prompts. `pre` holds the temperature of the template where
-/// the file has none, so the temperature comes from the file itself.
-fn sillytavern_preset(file: &Value, pre: &Value, order: &[Value], budget: &Budget) -> Result<Value, StageError> {
+/// The template filled from a SillyTavern preset's enabled prompts.
+fn sillytavern_preset(pre: &Value, order: &[Value], budget: &Budget) -> Result<Value, StageError> {
     let Some(Value::Array(prompts)) = field(pre, "prompts", budget)? else { unreachable!("checked by sillytavern_order") };
     let mut preset = constant("template", budget)?;
     set(&mut preset, "promptTemplate", empty_array(budget)?, budget)?;
-    let sampling = |source: &Value, key: &'static str, fallback: f64| -> Result<f64, StageError> {
-        match field(source, key, budget)? {
+    let sampling = |key: &'static str, fallback: f64| -> Result<f64, StageError> {
+        match field(pre, key, budget)? {
             Some(Value::Null) | None => Ok(fallback * 100.0),
             value => times(value, 100.0, key),
         }
     };
-    set(&mut preset, "temperature", Value::Number(sampling(file, "temperature", 0.8)?), budget)?;
-    set(&mut preset, "frequencyPenalty", Value::Number(sampling(pre, "frequency_penalty", 0.7)?), budget)?;
-    set(&mut preset, "PresensePenalty", Value::Number(sampling(pre, "presence_penalty", 0.7)?), budget)?;
+    set(&mut preset, "temperature", Value::Number(sampling("temperature", 0.8)?), budget)?;
+    set(&mut preset, "frequencyPenalty", Value::Number(sampling("frequency_penalty", 0.7)?), budget)?;
+    let presence = times(field(pre, "presence_penalty", budget)?, 0.7, "presence_penalty")? * 100.0;
+    set(&mut preset, "PresensePenalty", Value::Number(presence), budget)?;
     set(&mut preset, "top_p", coalesce(field(pre, "top_p", budget)?, || Ok(Value::Number(1.0)), budget)?, budget)?;
     let mut template = empty_array(budget)?;
     for entry in order {

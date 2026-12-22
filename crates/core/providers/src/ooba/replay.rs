@@ -78,7 +78,7 @@ fn assert_stream(id: &str, socket: &legacy::StreamRequest, entry: &Jv, outcome: 
         }
     }
     assert!(ended, "{id}: stream end");
-    let expected: Vec<Vec<u16>> = outcome.need("snapshots").list().iter().map(|item| item.need("0").text(b).units().collect()).collect();
+    let expected: Vec<Vec<u16>> = outcome.need("snapshots").list().iter().map(|item| item.text(b).units().collect()).collect();
     assert_eq!(snapshots, expected, "{id}: snapshots");
 }
 

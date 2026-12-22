@@ -16,7 +16,7 @@ import { alertSelect, alertError, alertInput, alertNormal, alertConfirm, type al
 import { alertStore } from '../alertQueue';
 import { HypaProcesser } from "./memory/hypamemory";
 import { generateAIImage, type ImageGenerationOptions } from "./stableDiff";
-import { newInlayMetadata, writeInlayImage, getInlayAsset } from "./files/inlays";
+import { writeInlayImage, getInlayAsset } from "./files/inlays";
 import type { OpenAIChat, MultiModal } from "./index.svelte";
 import type { requestDataResponse, StreamResponseChunk } from "./request/request";
 import { v4 } from "uuid";
@@ -463,10 +463,6 @@ export async function runScripted(code:string, arg:{
                     >
                     projectedRecord[field] = value
                 }
-                // A trigger passes its own copy of the character, which `cbs` reads.
-                const operationCharacter = ScriptingEngineState.operationCharacter
-                if (operationCharacter?.type === 'character' && operationCharacter !== liveCharacter &&
-                    operationCharacter.chaId === owner.character.chaId) operationCharacter[field] = value
                 return true
             }
             declareChatAPI('getChatVar', (id:string,key:string) => {
@@ -759,7 +755,6 @@ export async function runScripted(code:string, arg:{
                     return 'Error: Image orientation must be landscape or portrait, received ' + orientation
                 }
 
-                const metadata = newInlayMetadata()
                 const gen = await generateAIImage(
                     value,
                     ScriptingEngineState.operationCharacter as character,
@@ -772,7 +767,7 @@ export async function runScripted(code:string, arg:{
                 }
                 const imgHTML = new Image()
                 imgHTML.src = gen
-                const inlay = await writeInlayImage(imgHTML, { metadata })
+                const inlay = await writeInlayImage(imgHTML)
                 return `{{inlay::${inlay}}}`
             })
 

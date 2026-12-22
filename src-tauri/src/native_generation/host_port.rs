@@ -1270,10 +1270,18 @@ mod tests {
                 tokio::time::advance(PARK * 4).await;
                 if after_reply {
                     assert!(matches!(timeout(TEST_DEADLINE, owner).await, Ok(HostAnswer::Lost)), "provider={provider}: silent page");
-                    // The hook belonged to that page, so a new document cannot run the next one.
-                    assert!(matches!(step(&port, RELOAD, true, None, None).await, HostExchange::Idle));
-                    let next = port.call(HostCall::ReplacerAfter { mode: text(), text: text() }, &cancel, &budget).await;
-                    assert!(matches!(next, HostAnswer::Lost), "provider={provider}: another document");
+                    // The hooks belong to that page. A new document gets none of them, before or after it arrives.
+                    let next = || port.call(HostCall::ReplacerAfter { mode: text(), text: text() }, &cancel, &budget);
+                    let waiting = next();
+                    tokio::pin!(waiting);
+                    started(waiting.as_mut());
+                    assert!(matches!(step(&port, RELOAD, true, None, None).await, HostExchange::Idle), "provider={provider}: took a waiting call");
+                    assert!(matches!(waiting.await, HostAnswer::Lost), "provider={provider}: waiting call");
+                    let later = next();
+                    tokio::pin!(later);
+                    let refused = later.as_mut().poll(&mut Context::from_waker(Waker::noop()));
+                    assert!(matches!(step(&port, RELOAD, true, None, None).await, HostExchange::Idle), "provider={provider}: took a later call");
+                    assert!(matches!(refused, std::task::Poll::Ready(HostAnswer::Lost)), "provider={provider}: later call");
                 } else { started(owner.as_mut()); }
             }
         }

@@ -1267,12 +1267,6 @@ addLua('lua-command-character', {
     chat: { scriptstate: { $title: title } },
     triggers: [S([renameLua('onStart'), command('/getvar key=title | /setvar key=seen'), set('after', title)])],
 }, [{ character: rename }])
-// A called trigger's Lua writes the live character and that run's copy, not the copy of the run that called it.
-addLua('lua-nested-character', {
-    chat: { scriptstate: { $title: title } },
-    triggers: [S([run('sub'), command('/getvar key=title | /setvar key=seen'), set('after', title), out('v2GetCharacterDesc', { outputVar: 'own' })]),
-        T('sub', 'manual', [set('before', title), renameLua('sub'), set('inner', title)])],
-}, [{ character: rename }])
 for (const nickname of ['', 'Skipper']) {
     addLua(`lua-output-character-${nickname ? 'nickname' : 'name'}`, {
         mode: 'output', bufferedOutput: true, character: { nickname },

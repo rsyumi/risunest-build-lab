@@ -59,7 +59,7 @@
         resolveNames,
     }: Props = $props()
 
-    const strings = $derived(language.risuNest.dataHealth)
+    const strings = language.risuNest.dataHealth
     const model = createDataHealthModel({
         getResult: getNativeDataHealthResult,
         scan: scanNativeDataHealth,
@@ -97,17 +97,17 @@
     let keepSnapshot = $state(false)
     let namesGeneration = 0
 
-    const severityLabels: Record<DataHealthSeverity, string> = $derived({
+    const severityLabels: Record<DataHealthSeverity, string> = {
         blocking: strings.severityBlocking,
         degraded: strings.severityDegraded,
         informational: strings.severityInformational,
-    })
-    const severityHelp: Record<DataHealthSeverity, string> = $derived({
+    }
+    const severityHelp: Record<DataHealthSeverity, string> = {
         blocking: strings.severityBlockingHelp,
         degraded: strings.severityDegradedHelp,
         informational: strings.severityInformationalHelp,
-    })
-    const codeLabels: Record<string, string> = $derived({
+    }
+    const codeLabels: Record<string, string> = {
         'reference-missing': strings.codeReferenceMissing,
         'reference-invalid': strings.codeReferenceInvalid,
         'alias-object-absent': strings.codeAliasObjectAbsent,
@@ -118,11 +118,11 @@
         'object-unreferenced': strings.codeObjectUnreferenced,
         unclassified: strings.codeUnclassified,
         'intent-quarantined': strings.codeIntentQuarantined,
-    })
-    const codeHelp: Record<string, string> = $derived({
+    }
+    const codeHelp: Record<string, string> = {
         'intent-quarantined': strings.codeIntentQuarantinedHelp,
         'owner-manifest-too-large': strings.codeOwnerManifestTooLargeHelp,
-    })
+    }
     const severityColors: Record<DataHealthSeverity, string> = {
         blocking: 'bg-danger-400',
         degraded: 'bg-primary-300',
@@ -262,7 +262,7 @@
         }
     }
 
-    const actionLabels: Record<RepairCandidate['action']['action'], string> = $derived({
+    const actionLabels: Record<RepairCandidate['action']['action'], string> = {
         'drop-reference': strings.actionDropReference,
         'drop-alias': strings.actionDropAlias,
         'adopt-stored-payload': strings.actionAdoptStoredPayload,
@@ -273,7 +273,7 @@
         'assign-embedded-module-id': strings.actionAssignEmbeddedModuleId,
         'keep-single-record': strings.actionKeepSingleRecord,
         'recover-orphans': strings.actionRecoverOrphans,
-    })
+    }
     let choices = $derived(repairChoicesByFinding(view.candidates))
     // Select all is checked once every finding has an answer chosen.
     let answeredFindings = $derived(
@@ -356,12 +356,12 @@
             preparation = code === storeUpgradePendingCode ? 'upgrade-pending' : 'failed'
         }
     }
-    const failureMessages = $derived({
+    const failureMessages = {
         discard: strings.discardIntentFailed,
         complete: strings.completeIntentFailed,
         load: strings.loadFailed, scan: strings.scanFailed, repair: strings.repairFailed,
         undo: strings.undoFailed, refresh: strings.refreshFailed, preview: strings.previewFailed,
-    })
+    }
     onMount(() => { void initialize() })
     onDestroy(() => {
         namesGeneration++
