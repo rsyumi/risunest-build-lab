@@ -15,7 +15,7 @@ use crate::persistent_store::{commands::with_store_mut, PersistentStoreState, St
 use crate::render_display_cbs::history::{Conversations, CurrentHistory, StoreAccess};
 use crate::render_display_cbs::{DisplayHost, DisplayPrepared, DisplayReadError, DisplayRecords};
 use crate::render_display_context::{DisplayAssets, DisplayAssetSettings, DisplayContext, DisplayRow, StyleTarget};
-use crate::render_display_regex::{prepare_live_display, DisplayListeners, DisplayPass, DisplayScriptHost, WireScriptReply, WireScriptStep};
+use crate::render_display_regex::{prepare_display, DisplayListeners, DisplayPass, DisplayScriptHost, WireReads, WireScriptReply, WireScriptStep};
 use risunest_ir::budget::{Budget, Limits};
 use risunest_ir::stage::{HostRequest, StageError, Step};
 use risunest_ir::Text;
@@ -94,7 +94,7 @@ pub enum WireStyle {
 #[serde(untagged)]
 pub enum WireStyleBatch {
     Plain(Vec<WireStyle>),
-    Row { styles: Vec<WireStyle>, reads: Vec<WireText>, untracked: bool },
+    Row { styles: Vec<WireStyle>, #[serde(flatten)] reads: WireReads },
 }
 
 fn wire_style(outcome: &StyleOutcome) -> WireStyle {
@@ -179,6 +179,11 @@ pub struct RenderDisplayPrepareRequest {
     epoch: u32,
     context: Box<DisplayContext>,
     host: DisplayHost,
+    /// The text of a row whose history Rust reads. A native delivery brings its own.
+    text: Option<WireText>,
+    /// `text` is the custom HTML around the row.
+    #[serde(default)]
+    markup: bool,
 }
 
 /// A `DisplayRequest`.
@@ -426,7 +431,7 @@ fn wire_step(step: &DisplayStep) -> WireStep {
 #[derive(Debug, Serialize, PartialEq)]
 #[serde(untagged)]
 pub enum RenderDisplayResponse {
-    Prepared { text: WireText, reads: Vec<WireText>, untracked: bool },
+    Prepared { text: WireText, #[serde(flatten)] reads: WireReads },
     Step { session: Option<u32>, step: WireStep },
     Declined { declined: &'static str },
     Failed { failed: &'static str },
@@ -582,9 +587,9 @@ impl Entry {
         let payloads = texts(payloads, &self.budget).ok()?;
         let outcomes = pass.styles(&payloads, return_css_error, &self.budget).ok()?;
         let styles = outcomes.iter().map(wire_style).collect();
-        let (reads, untracked) = pass.take_reads();
+        let reads = pass.take_reads();
         self.budget.check().ok()?;
-        Some(WireStyleBatch::Row { styles, reads, untracked })
+        Some(WireStyleBatch::Row { styles, reads })
     }
 }
 
@@ -733,12 +738,15 @@ impl RenderDisplaySessions {
         };
         let prepare = || -> Result<RenderDisplayResponse, StageError> {
             let (records, row) = read(&request.context, &budget).map_err(read_error)?;
-            let (Some(text), DisplayRow::Delivered(message)) = (row.delivery_text(&budget)?, row)
-                else { return Err(StageError::Unsupported("display-live".into())) };
-            let (text, reads, untracked) = prepare_live_display(records, &request.host, message, &text, &budget)?;
+            let text = match &request.text {
+                Some(text) if records.history.is_some() => text.text(&budget)?,
+                Some(_) => return Err(StageError::Unsupported("display-history".into())),
+                None => row.delivery_text(&budget)?.ok_or(StageError::Unsupported("display-live".into()))?,
+            };
+            let (text, reads) = prepare_display(records, &request.host, row.row(), &text, request.markup, &budget)?;
             let text = WireText::of(&text);
             budget.check()?;
-            Ok(RenderDisplayResponse::Prepared { text, reads, untracked })
+            Ok(RenderDisplayResponse::Prepared { text, reads })
         };
         prepare().unwrap_or_else(stopped)
     }
@@ -793,7 +801,7 @@ impl RenderDisplaySessions {
                     });
                 }
                 entry.budget.check().ok()?;
-                return Some(WireStyleBatch::Row { styles, reads: Vec::new(), untracked: false });
+                return Some(WireStyleBatch::Row { styles, reads: WireReads::default() });
             }
             Err(_) => return None,
         }

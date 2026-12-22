@@ -5,7 +5,7 @@
 use super::families::{self, Call, ChatVar, Out};
 use super::local_time::{self, time_clip};
 use super::parser;
-use super::processor::{CallArgs, Database, LocalTime, MetadataScope, Platform};
+use super::processor::{CallArgs, Database, HistoryRead, LocalTime, MetadataScope, Platform};
 use super::{array_ops, json_string, number_string, pick_hash_rand, scalar, split, to_string, units, Context, Json, Units};
 use risunest_ir::clock::Clock;
 use risunest_ir::chat::MessageRole;
@@ -93,8 +93,16 @@ struct Access {
     rows: HashMap<usize, Arc<Row>>,
     complete: Option<Vec<Arc<Row>>>,
     searches: HashMap<(Units, i64, i64), Vec<Arc<Row>>>,
+    observer: Option<HistoryObserver>,
     _held: Option<Charge>,
 }
+impl Access {
+    fn note(&self, read: HistoryRead) {
+        if let Some(observe) = &self.observer { observe(read); }
+    }
+}
+
+pub(super) type HistoryObserver = Arc<dyn Fn(HistoryRead) + Send + Sync>;
 
 // The CallArgs of the current call.
 #[derive(Default)]
@@ -158,6 +166,7 @@ pub struct Host {
     note: Option<Arc<Note>>,
     written: Written,
     pub(super) variable_observer: Option<Arc<dyn Fn(Option<&[u16]>) + Send + Sync>>,
+    pub(super) history_observer: Option<HistoryObserver>,
     pub(super) message_locale: Option<(f64, Units, Units)>,
 }
 impl Host {
@@ -305,6 +314,7 @@ pub(super) fn context(database: Database, user: Units, consistant_char: bool, cl
         note: None,
         written: Written::default(),
         variable_observer: None,
+        history_observer: None,
         message_locale: None,
     };
     Context { variables, unreadable, defaults, globals: global_variables, user, host: Some(Box::new(host)), ..Context::default() }
@@ -318,7 +328,7 @@ pub(super) fn set_call(host: &mut Host, call: CallArgs) {
         let complete = h.complete.as_deref().map(rows);
         let searches = h.searches.iter().map(|s| ((s.role.clone(), s.before, s.count), rows(&s.rows))).collect();
         let prepared = h.rows.iter().map(|(i, v)| (*i, row(v))).collect();
-        Arc::new(Access { length: h.length, absolute: true, rows: prepared, complete, searches, _held: None })
+        Arc::new(Access { length: h.length, absolute: true, rows: prepared, complete, searches, observer: host.history_observer.clone(), _held: None })
     });
     if access.is_some() { host.history = None; }
     let access = access.or_else(|| host.history.clone());
@@ -581,7 +591,7 @@ pub(super) fn apply_message(host: &mut Host, edit: &MessageEdit, budget: &StageB
     if let Some((index, row)) = replacement { complete[index] = row; }
     if let Some((_, row)) = inserted { complete.push(row); }
     let access = Arc::new(Access { length: count, absolute: access.is_some_and(|access| access.absolute),
-        rows: HashMap::new(), complete: Some(complete), searches: HashMap::new(), _held: Some(held) });
+        rows: HashMap::new(), complete: Some(complete), searches: HashMap::new(), observer: host.history_observer.clone(), _held: Some(held) });
     let call = Arc::new(Invocation { projected_chat_id: host.call.projected_chat_id, history_offset: host.call.history_offset,
         access: Some(access.clone()), current_time: host.call.current_time, trigger_id: host.call.trigger_id.clone(), _held: Some(call_held) });
     host.history = Some(access);
@@ -749,10 +759,14 @@ fn written_first_message(c: &mut Call) -> Result<Option<Arc<(Units, Charge)>>, S
 fn history_row<'a>(access: Option<&'a Access>, character: Option<&'a Character>, index: f64) -> Result<Option<&'a Row>, String> {
     let integral = index.fract() == 0.0 && index >= 0.0;
     if let Some(access) = access {
-        if !integral || index >= access.length as f64 {
+        if !integral {
             return Ok(None);
         }
         let i = index as usize;
+        access.note(HistoryRead::Rows(i..i.saturating_add(1)));
+        if index >= access.length as f64 {
+            return Ok(None);
+        }
         return match access.rows.get(&i).or_else(|| access.complete.as_ref().and_then(|c| c.get(i))) {
             Some(row) => Ok(Some(row)),
             None => Err("history-unprepared".into()),
@@ -765,6 +779,7 @@ fn history_row<'a>(access: Option<&'a Access>, character: Option<&'a Character>,
 }
 // historyRows(chat): all() of the access, else chat.message, which throws without a chat.
 fn history_rows<'a>(access: Option<&'a Access>, character: Option<&'a Character>) -> Result<Option<&'a [Arc<Row>]>, String> {
+    if let Some(access) = access { access.note(HistoryRead::All); }
     match (access, character) {
         (Some(access), _) => access.complete.as_deref().map(Some).ok_or_else(|| "history-unprepared".into()),
         (None, Some(character)) => Ok(Some(&character.rows)),
@@ -773,6 +788,7 @@ fn history_rows<'a>(access: Option<&'a Access>, character: Option<&'a Character>
 }
 // historyCount: the access length, else the window start plus the loaded length; None throws.
 fn history_count(access: Option<&Access>, character: Option<&Character>) -> Option<f64> {
+    if let Some(access) = access { access.note(HistoryRead::Count); }
     match (access, character) {
         (Some(access), _) if access.absolute => Some(access.length as f64),
         (Some(access), _) => Some(access.length as f64 + window_start(character) as f64),
@@ -782,6 +798,7 @@ fn history_count(access: Option<&Access>, character: Option<&Character>) -> Opti
 }
 // loadedHistoryCount: the access length, else the loaded length; None throws.
 fn loaded_count(access: Option<&Access>, character: Option<&Character>) -> Option<usize> {
+    if let Some(access) = access { access.note(HistoryRead::Count); }
     match (access, character) {
         (Some(access), _) => Some(access.length),
         (None, c) => c.map(|c| c.count),
@@ -817,6 +834,7 @@ fn previous_rows<'a>(
             if before <= 0 {
                 return Ok(Some(found));
             }
+            access.note(HistoryRead::Rows(0..before as usize));
             if let Some(prepared) = access.searches.get(&(role.clone(), before, count)) {
                 return Ok(Some(prepared.iter().map(AsRef::as_ref).collect()));
             }
