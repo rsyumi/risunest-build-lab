@@ -12,6 +12,7 @@ use super::{
     preparation_effects::saved_text,
     prepare,
 };
+use super::request_triggers::RequestView;
 use risunest_ir::{
     chat::PromptMessage,
     chat_ml::parse_chat_ml,
@@ -29,13 +30,13 @@ pub(super) fn enabled(root: &Value) -> bool {
     }
 }
 
-fn resolve(snapshot: &PreparationSnapshot, db: &Value, budget: &Budget, user_agent: &str) -> Result<AuxPlan, PreparationError> {
-    emotion::request_plan("emotion", Overrides::default(), snapshot, db, user_agent, budget)
+fn resolve(snapshot: &PreparationSnapshot, db: &Value, user_agent: &str) -> Result<AuxPlan, PreparationError> {
+    emotion::request_plan("emotion", Overrides::default(), snapshot, db, user_agent)
 }
 
-pub(super) fn admit(snapshot: &PreparationSnapshot, db: &Value, budget: &Budget) -> Result<(), PreparationError> {
+pub(super) fn admit(snapshot: &PreparationSnapshot, db: &Value) -> Result<(), PreparationError> {
     if !enabled(db) { return Ok(()); }
-    resolve(snapshot, db, budget, "")?;
+    resolve(snapshot, db, "")?;
     Ok(())
 }
 
@@ -73,8 +74,8 @@ pub(super) fn prepare(snapshot: &PreparationSnapshot, budget: &Budget, draws: &D
         Ok(Some(SubRequest { mode: Text::from_str("emotion", budget)?, messages, options: Ir::Undefined, collect_plugin_stream: false }))
     };
     let Some(request) = build().map_err(stage_error)? else { return Ok(None); };
-    let mut plan = resolve(snapshot, &db, budget, user_agent).map_err(failure)?;
-    plan.capture_schema(snapshot, draws, &[], budget).map_err(failure)?;
+    let mut plan = resolve(snapshot, &db, user_agent).map_err(failure)?;
+    plan.capture_conversation(snapshot, draws, RequestView::default(), budget).map_err(failure)?;
     let names = prepare::names(snapshot, &db, budget).map_err(failure)?;
     let user_name = Text::from_str(&names.user_name, budget).map_err(|error| stage_error(error.into()))?;
     Ok(Some(Request { plan, request, user_name }))

@@ -20,7 +20,7 @@ pub(in crate::native_generation) async fn run(plan: &mut AuxPlan, request: &SubR
 
 pub(in crate::native_generation) async fn run_preparation(plan: &mut AuxPlan, request: &SubRequest, context: AuxContext<'_>, cancel: &Cancellation,
     updates: Option<BanUpdates>, schema: Option<&mut prepare::RequestSchema>) -> Result<HostReply, StageError> {
-    run_targets(plan, request, context, cancel, updates, schema, None).await.map(|answer| answer.reply)
+    run_targets(plan, request, context, cancel, updates, schema).await.map(|answer| answer.reply)
 }
 
 #[derive(Default)]
@@ -81,14 +81,18 @@ async fn tool_session(risu_access: bool, port: Option<Arc<HostPort>>, context: &
 }
 
 pub(super) async fn run_targets(plan: &mut AuxPlan, request: &SubRequest, context: AuxContext<'_>, cancel: &Cancellation,
-    mut updates: Option<BanUpdates>, schema: Option<&mut prepare::RequestSchema>, mut edits: Option<Box<PreparationSnapshot>>)
-    -> Result<Answer, StageError> {
+    mut updates: Option<BanUpdates>, schema: Option<&mut prepare::RequestSchema>) -> Result<Answer, StageError> {
     if request_mode(&request.mode) != plan.mode { return Err(invalid("aux-request-mode")); }
     let budget = context.budget;
     if cancel.is_cancelled() { return Ok(Answer::terminal(aborted(budget)?)); }
     if schema.is_none() && plan.schema.is_none() && plan.defers_schema() {
         return Err(invalid(if plan.mode == "memory" { "memory-config" } else { "trigger-llm-config" }));
     }
+    let mut rules = match std::mem::replace(&mut plan.rules, RequestRules::Pending) {
+        RequestRules::None => { plan.rules = RequestRules::None; None }
+        RequestRules::Captured(rules) => Some(rules),
+        RequestRules::Pending => return Err(invalid("aux-request-rules")),
+    };
     let port = context.plugin_port.as_deref();
     let interceptors = if plan.body_intercepters { context.plugin_port.clone() } else { None };
     if port.is_none() && plan.needs_plugin_port() {
@@ -99,13 +103,13 @@ pub(super) async fn run_targets(plan: &mut AuxPlan, request: &SubRequest, contex
         Ok(session) => session,
         Err(failure) => return failed(failure, &plan.http_error_prefix, budget).map(Answer::terminal),
     };
-    let edit_request = plan.before_request || edits.is_some();
+    let edit_request = plan.before_request || rules.is_some();
     let count = plan.targets.len();
     let mut schema = schema.or(plan.schema.as_mut());
     for (index, target) in plan.targets.iter_mut().enumerate() {
         let mut attempts = match &mut target.attempt {
             Attempt::Compatible(provider) => {
-                provider.offer_tools(&mut session);
+                provider.offer_tools(&mut session.offered);
                 if let CompatibleProvider::Gemini(config) = provider {
                     config.clear_retry_request();
                     config.store_images_on_page(context.plugin_port.as_ref());
@@ -138,8 +142,8 @@ pub(super) async fn run_targets(plan: &mut AuxPlan, request: &SubRequest, contex
                     Ok(edit) => edit,
                     Err(error) => return replacer_error(error, budget),
                 };
-                match edit.finish(edits.take(), retain).await {
-                    Ok((prompt, snapshot)) => { edits = snapshot; prompt }
+                match edit.finish(rules.take(), retain).await {
+                    Ok((prompt, kept)) => { rules = kept; prompt }
                     Err(EditFailure::Replacer(error)) => return replacer_error(error, budget),
                     Err(EditFailure::Trigger(error)) => return Err(error),
                 }
@@ -266,7 +270,7 @@ pub(super) async fn run_targets(plan: &mut AuxPlan, request: &SubRequest, contex
             };
             // A tool can have changed the library. Its request never moves on to another model.
             if advance && index + 1 < count && !session.tools_ran() {
-                if let Attempt::Compatible(provider) = &mut target.attempt { provider.return_tools(&mut session); }
+                if let Attempt::Compatible(provider) = &mut target.attempt { provider.return_tools(&mut session.offered); }
                 let delay = attempts.fallback_wait_ms(flags.server_error == Some(true));
                 if delay != 0 && wait(cancel, delay).await.is_err() {
                     return Ok(Answer { reply: aborted(budget)?, model: None, flags: FailureFlags::default() });
@@ -422,7 +426,7 @@ async fn send(provider: &mut CompatibleProvider, prompt: Vec<PromptMessage>, ses
         }
     } else {
         flags.server_error = if overloaded { Some(true) }
-            else if matches!(provider, CompatibleProvider::Anthropic(config) if !config.is_streaming())
+            else if matches!(provider, CompatibleProvider::Anthropic(_))
                 && matches!(outcome.settlement, Settlement::Failed(Failure::Provider { category: "http", .. })) { Some(false) }
             else { None };
         // Direct calls skip the outer retry policy. Google can repeat its own wire request.

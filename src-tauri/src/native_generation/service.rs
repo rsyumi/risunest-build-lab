@@ -185,12 +185,13 @@ impl CapturedPlan {
     }
 }
 
-// A preview captures each later provider only if the preceding body was blank.
+// A preview captures each later provider only if the preceding body was blank or its model rejected the tools.
 pub(super) fn preview_config<'a>(prepared: &mut super::prepare::PreparedOllamaTurn, snapshot: &'a PreparationSnapshot,
     host: &OwnerHost, renamed: Option<&str>)
     -> Result<(ReadyConfig, std::vec::IntoIter<SendTarget<'a>>), PreparationError> {
     let mut targets = super::profile::send_targets(snapshot)?;
-    if !super::inputs::fallback_when_blank(&snapshot.preset, &snapshot.root) { targets.truncate(1); }
+    let rejects_tools = !prepared.tools.entries.is_empty() && targets.iter().any(|target| target.multi_gen);
+    if !rejects_tools && !super::inputs::fallback_when_blank(&snapshot.preset, &snapshot.root) { targets.truncate(1); }
     let mut targets = targets.into_iter();
     let first = CapturedSettings::for_target(snapshot, targets.next().expect("send target"), &mut None)?;
     let single = targets.len() == 0;
@@ -650,11 +651,12 @@ pub(crate) fn run_request_triggers(snapshot: PreparationSnapshot, prepared: &mut
     let mut previous = None;
     let edited = futures::executor::block_on(async {
         let edit = owner::begin_request_edit(&mut messages, &mut previous, None, &context, true, "model", false).await.ok()?;
-        edit.finish(Some(Box::new(snapshot)), false).await.ok()
+        let rules = super::request_triggers::Rules::capture(&snapshot, Default::default(), &context.budget).ok()?;
+        edit.finish(rules, false).await.ok()
     });
-    let Some((messages, Some(snapshot))) = edited else { panic!("the request triggers failed") };
+    let Some((messages, _)) = edited else { panic!("the request triggers failed") };
     super::ollama_transport::format_messages(prepared, Some(messages), &context.budget).unwrap();
-    *snapshot
+    snapshot
 }
 
 // Runs preparation under its gate; `ready` publishes the result while the gate is still held. Its send-effect and
@@ -1039,9 +1041,10 @@ async fn prepare_started_ollama(session: PreparingSession, host: OwnerHost, acce
                 .flat_map(|trigger| super::inputs::array(&trigger["effect"])).any(|effect| effect["type"] == "triggerlua"
                     && effect["code"].as_str().is_some_and(super::lua_admission::may_search))
         });
+    let trigger_search = super::trigger_similarity::may_search(&snapshot, embedded);
     let cache = if super::memory::hanurai_active(&snapshot) || super::memory::hypa_v2_active(&snapshot)
         || super::memory::hypa_v3_similarity_active(&snapshot) || super::memory::legacy_hypa_retrieval_active(&snapshot)
-        || snapshot.has_additional_text() || output_search || super::trigger_similarity::may_search(&snapshot, embedded) {
+        || snapshot.has_additional_text() || output_search || trigger_search {
         Some(access.memory_cache()?)
     } else { None };
     let resources = match super::preparation_owner::Resources::for_snapshot(session.operation.clone(), owner::OwnerLimits::production().transport,
@@ -1065,7 +1068,7 @@ async fn prepare_started_ollama(session: PreparingSession, host: OwnerHost, acce
             // Preparation already selected the effective scripts. Keep the embedding port for output when either stage
             // also runs a similarity search. A script enabled during the request can still bring one, so the reply
             // always has the cache, which opens nothing before a search.
-            let output_search = output_search || retained_attempt(&payload.value).is_some_and(|(_, attempt)| attempt.dynamic_assets);
+            let output_search = output_search || trigger_search || retained_attempt(&payload.value).is_some_and(|(_, attempt)| attempt.dynamic_assets);
             let cache = match cache { Some(cache) => cache, None => access.memory_cache()? };
             let mut result = preparing_segment(&access, &receive, completion_diagnostic(&payload.value), move |store, _|
                 store.waiting_for_admission(|store| promote_completion(store, session, payload, captured, &host))).await?;

@@ -15,6 +15,7 @@ use crate::native_generation::lua_admission::{self, LuaRecords};
 use crate::native_generation::preparation_effects::{preparation_variables, PreparedRecord, RecordUnit};
 use super::lua_thread::{RequestListenerNotice, RequestListenerNoticeSink};
 use crate::native_generation::prepare::PREPARATION_LIMITS;
+use crate::native_generation::Patterns;
 use crate::native_generation::redraw::{trigger_row, RedrawSink, Redraws};
 use crate::native_generation::service::{history_window_row, history_window_selector};
 use crate::persistent_store::lww::UnitMutation;
@@ -29,9 +30,9 @@ use risunest_ir::{json::parse_json, Budget, Text, Value as Ir};
 use risunest_prompt::machine::PromptInput;
 use risunest_records::history_window::{token_budget, Selector, PAGE_SIZE};
 use risunest_records::modules::SelectedModules;
-use risunest_regex::{cache::ResultLimits, engine::JsPatternEngine, runner::{Runner, ScriptRunnerConfig}, script::CustomScript};
+use risunest_regex::{cache::ResultLimits, runner::{Runner, ScriptRunnerConfig}, script::CustomScript};
 use risunest_triggers::input::MessageIds;
-use risunest_triggers::runner::{admit, reaches_tokenize, Dependencies, TriggerRun};
+use risunest_triggers::runner::{admit, reaches_sends, reaches_tokenize, Dependencies, TriggerRun};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::borrow::Cow;
@@ -223,6 +224,9 @@ pub(crate) struct Records {
 /// the stage does not load.
 const TOKENIZE: &str = "trigger-effect-v2Tokenize";
 
+/// The name of an `input` trigger that can reach `/multisend`, whose requests the page makes after an interaction.
+const SENDS: &str = "trigger-sends";
+
 /// The records and host state `risuChatParser` reads during the stage, as the Send route captures them.
 fn snapshot(input: &PromptInput, host: &InputHost, budget: &Budget) -> Result<Snapshot, StageError> {
     let cbs_records::Records { user, mut database } = cbs_records::read(input, true, budget,
@@ -244,6 +248,7 @@ fn admit_input(records: &Records, budget: &Budget) -> Result<Option<Vec<(Text, b
     let request = input_request();
     admit(&triggers, &request, Dependencies { lua: true, records: true, ..Dependencies::default() }, budget)?;
     if reaches_tokenize(&triggers, &request, budget)? { return Err(StageError::Unsupported(Cow::Borrowed(TOKENIZE))); }
+    if reaches_sends(&triggers, &request, budget)? { return Err(StageError::Unsupported(Cow::Borrowed(SENDS))); }
     lua_admission::screen_input(&triggers, &request, budget)
 }
 
@@ -332,7 +337,7 @@ fn run_trigger<R: Rng + Send + 'static>(records: &mut Records, request: &InputRe
     }
     let listeners = listeners.unwrap_or_default();
     let text = Processor::with_clock(cbs, rng.clone(), clock);
-    let mut run = TriggerRun::new(input, text, SkippedCounts, JsPatternEngine::default(), rng, Ids(new_id)).with_lua().with_records();
+    let mut run = TriggerRun::new(input, text, SkippedCounts, Patterns::new(None), rng, Ids(new_id)).with_lua().with_records();
     let mut step = run.run(input_request(), budget)?;
     let mut effects = Vec::new();
     loop {

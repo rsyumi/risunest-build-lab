@@ -99,7 +99,7 @@ pub(super) fn screen(snapshot: &PreparationSnapshot, db: &Value, user_agent: &st
     let budget = Budget::new(prepare::PREPARATION_LIMITS, Default::default()).map_err(budget_error)?;
     let options = Overrides { no_multi_gen: true, max_tokens: Some(300.0), temperature: Some(0.2),
         has_current_char: true, ..Default::default() };
-    let plan = emotion::request_plan("submodel", options, snapshot, db, user_agent, &budget)?;
+    let plan = emotion::request_plan("submodel", options, snapshot, db, user_agent)?;
     let names = prepare::names(snapshot, db, &budget)?;
     let data = &snapshot.history.character["newGenData"];
     // characterFormatUpdate supplies updateInlayScreen's defaults only when the entire object is missing.

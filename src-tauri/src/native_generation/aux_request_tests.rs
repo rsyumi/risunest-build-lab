@@ -668,20 +668,16 @@ async fn web_requests_block_plugin_models_without_offering_the_call() {
 #[test]
 fn web_requests_refuse_unserved_options_and_only_selected_request_hooks() {
     let lua = json!({"type":"start","effect":[{"type":"triggerlua","code":"listenEdit('editRequest', function(id, data) return data end)"}]});
-    let split = |delimiter: &str| json!({"comment":"","type":"request","conditions":[],"effect":[
-        {"type":"v2SplitString","source":"one,two","sourceType":"value","delimiter":delimiter,"delimiterType":"regex",
+    let request = json!({"comment":"","type":"request","conditions":[],"effect":[
+        {"type":"v2SplitString","source":"{{axmodel}}","sourceType":"value","delimiter":"/,/","delimiterType":"regex",
             "outputVar":"parts","indent":0}
     ]});
-    // Nested deeper than the engine reads.
-    let request = split(&format!("/{}a{}/", "(".repeat(300), ")".repeat(300)));
     let cases = [
         ("dynamic extraction", json!({"jsonSchemaEnabled":true,"jsonSchema":"{}","extractJson":"{{char}}"}),
             json!({}), json!({}), json!({}), ""),
         ("custom flags", json!({"enableCustomFlags":true}), json!({}), json!({}), json!({}), ""),
         ("V3 flags", json!({"subModel":"pluginmodel:::synthetic","enableCustomFlags":true,"customFlags":[]}),
             json!({}), json!(plugin_capture("provider")), json!({}), ""),
-        ("stale ban", json!({"banCharacterset":["Latin"]}), json!({}), json!({}), json!({}), "banCharacterset"),
-        ("unknown script", json!({"banCharacterset":["NotAScript"]}), json!({"banCharacterset":["NotAScript"]}), json!({}), json!({}), "banCharacterset"),
         ("page model", json!({"subModel":"hf:::synthetic/page-model"}), json!({}), json!({}), json!({}), ""),
         ("NovelList", json!({"subModel":"novellist"}), json!({}), json!({}), json!({}), ""),
         ("before", json!({}), json!({}), json!({"replacerBeforeRequest":1}), json!({}), ""),
@@ -697,14 +693,13 @@ fn web_requests_refuse_unserved_options_and_only_selected_request_hooks() {
         ("direct interceptor", json!({}), json!({"direct":true,"expectedModel":"gpt4o"}), json!({"bodyIntercepters":1}), json!({}), ""),
         ("direct skips outer hooks", json!({}), json!({"direct":true,"expectedModel":"gpt4o"}),
             json!({"mcpIds":["plugin:aux"],"replacerBeforeRequest":1,"replacerAfterRequest":1}), json!({"triggerscript":[request,lua]}), ""),
-        ("card trigger", json!({}), json!({}), json!({}), json!({"triggerscript":[request]}), "triggers"),
-        ("served card trigger", json!({}), json!({}), json!({}), json!({"triggerscript":[split("/,/")]}), ""),
+        ("card trigger", json!({}), json!({}), json!({}), json!({"triggerscript":[request]}), ""),
         ("card Lua", json!({}), json!({}), json!({}), json!({"triggerscript":[lua]}), ""),
         ("module MCP", json!({"modules":[{"id":"m","mcp":{"url":"internal:dice"}}],"enabledModules":["m"]}),
             json!({}), json!({}), json!({}), ""),
         ("module Lua", json!({"modules":[{"id":"m","trigger":[lua]}]}), json!({}), json!({}), json!({"modules":["m"]}), ""),
         ("module trigger", json!({"modules":[{"id":"m","trigger":[request]}],"moduleIntergration":"m"}),
-            json!({}), json!({}), json!({}), "triggers"),
+            json!({}), json!({}), json!({}), ""),
         ("inactive module", json!({"modules":[{"id":"m","trigger":[request,lua]}]}), json!({}), json!({}), json!({}), ""),
     ];
     for (label, patch, options, plugins, card, expected) in cases {
@@ -971,10 +966,14 @@ async fn direct_ollama_preserves_literal_text_and_reports_the_selected_model() {
 async fn banned_echo_waits_for_stop_without_blocking_the_runtime() {
     let id = "banned-echo";
     let settings = json!({"subModel":"echo_model","echoMessage":"안녕","echoDelay":0,
-        "banCharacterset":["Hangul"],"requestRetrys":0});
+        "banCharacterset":["NotAScript"],"requestRetrys":0});
     let (_directory, mut store, intent) = stored(&database(&records(&settings)));
-    let request = page_request(id, intent.target.expected_revision, "memory",
-        &json!([{"role":"user","content":"Summarize."}]), &json!({"banCharacterset":["Hangul"]}));
+    // The page's own list counts. An unknown script in it ends the request before it is sent.
+    let messages = json!([{"role":"user","content":"Summarize."}]);
+    let unknown = page_request("unknown-script", intent.target.expected_revision, "memory", &messages, &json!({"banCharacterset":["Hangul","NotAScript"]}));
+    assert_eq!(unknown.capture(&mut store, AGENT).unwrap().err().map(|failure| json!(failure)), Some(json!({"type":"fail","thrown":true,
+        "result":r"Invalid regular expression: /\p{Script=NotAScript}/gu: Invalid property name"})));
+    let request = page_request(id, intent.target.expected_revision, "memory", &messages, &json!({"banCharacterset":["Hangul"]}));
     let registration = super::Registration::start(id, request.needs_host()).unwrap();
     let prepared = request.capture(&mut store, AGENT).unwrap()
         .unwrap_or_else(|refusal| panic!("{}", serde_json::to_value(refusal).unwrap()));

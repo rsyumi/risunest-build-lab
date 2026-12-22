@@ -14,7 +14,7 @@ use super::{
     operation::StoredHistory,
     owner::{self, CompatibleProvider, OwnerLimits},
     plugin_transport::{self, PluginConfig},
-    preparation_effects::{saved_text, stored},
+    preparation_effects::saved_text,
     prepare::{self, PREPARATION_LIMITS},
     profile::{self, Profile, ProviderSource, TextModel},
     sub_request::{self, MemoryRequestConfig},
@@ -40,7 +40,6 @@ use risunest_providers::{
     openai_compatible::{project as openai, BuildError},
 };
 use risunest_prompt::templates::json_schema::{convert_interface_to_schema, is_interface};
-use risunest_records::modules::{select_conversation_modules, ModuleSources};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
@@ -52,7 +51,7 @@ use std::{
     sync::{atomic::AtomicBool, Arc, LazyLock, Mutex},
     time::Duration,
 };
-use super::{inputs, novellist_transport, provider_http, request_triggers, service};
+use super::{inputs, novellist_transport, provider_http, request_triggers::{self, RequestView}, service};
 
 mod resolve;
 mod screen;
@@ -170,22 +169,22 @@ pub(super) struct BannedScripts(Vec<risunest_regex::engine::CompiledPattern>);
 
 impl BannedScripts {
     pub(super) fn compile(db: &Value) -> Result<Self, PreparationError> {
-        Self::from_scripts(array(&db["banCharacterset"]).iter().map(Value::as_str))
+        Self::from_scripts(array(&db["banCharacterset"]).iter().map(|name| name.as_str().unwrap_or_default()))
+            .map_err(|_| PreparationError::Invalid("banCharacterset".into()))
     }
 
-    pub(super) fn from_names(names: &[String]) -> Result<Self, PreparationError> {
-        Self::from_scripts(names.iter().map(|name| Some(name.as_str())))
-    }
+    /// Fails with the message TypeScript throws. It does so only after the reply.
+    pub(super) fn from_names(names: &[String]) -> Result<Self, String> { Self::from_scripts(names.iter().map(String::as_str)) }
 
-    fn from_scripts<'a>(scripts: impl Iterator<Item = Option<&'a str>>) -> Result<Self, PreparationError> {
+    fn from_scripts<'a>(scripts: impl Iterator<Item = &'a str>) -> Result<Self, String> {
         let mut patterns = Vec::new();
         let mut seen = BTreeSet::new();
-        for entry in scripts {
-            let script = entry.filter(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphabetic() || b == b'_'))
-                .ok_or_else(|| unsupported("banCharacterset"))?;
+        for script in scripts {
             if !seen.insert(script) { continue; }
+            let unknown = || format!(r"Invalid regular expression: /\p{{Script={script}}}/gu: Invalid property name");
+            if script.is_empty() || !script.bytes().all(|byte| byte.is_ascii_alphabetic() || byte == b'_') { return Err(unknown()); }
             let pattern = format!(r"\p{{Script={script}}}").encode_utf16().collect::<Vec<_>>();
-            patterns.push(risunest_regex::engine::CompiledPattern::compile(&pattern, "gu").map_err(|_| unsupported("banCharacterset"))?);
+            patterns.push(risunest_regex::engine::CompiledPattern::compile(&pattern, "gu").map_err(|_| unknown())?);
         }
         Ok(Self(patterns))
     }
@@ -238,7 +237,11 @@ pub(super) struct AuxPlan {
     body_intercepters: bool,
     /// What renders a deferred schema, for a caller without a prompt in progress to lend it.
     schema: Option<prepare::RequestSchema>,
+    rules: RequestRules,
 }
+
+/// The request triggers of the attempts. A caller captures them with the conversation as it stands at each request.
+enum RequestRules { None, Pending, Captured(Box<request_triggers::Rules>) }
 
 struct Target {
     explicit: Option<String>,
@@ -307,11 +310,22 @@ impl AuxPlan {
     /// A target renders the stored schema with the conversation only when it is sent.
     pub(super) fn defers_schema(&self) -> bool { self.targets.iter().any(|target| target.deferred_schema) }
 
-    /// Renders a deferred schema with the conversation of `snapshot`, whose history is complete, and the `writes` its
-    /// caller made since.
-    pub(super) fn capture_schema(&mut self, snapshot: &PreparationSnapshot, draws: &Draws, writes: &[&Effect], budget: &Budget)
+    /// Whether the request reads the conversation it is made in, which [`Self::capture_conversation`] takes.
+    pub(super) fn reads_conversation(&self) -> bool { self.defers_schema() || matches!(self.rules, RequestRules::Pending) }
+
+    /// Renders a deferred schema and takes the request triggers with the conversation of `snapshot`, whose history is
+    /// complete, as `view` changes it.
+    pub(super) fn capture_conversation(&mut self, snapshot: &PreparationSnapshot, draws: &Draws, view: RequestView, budget: &Budget)
         -> Result<(), PreparationError> {
-        if self.defers_schema() { self.schema = Some(aux_context::schema(snapshot, draws, writes, budget)?); }
+        if self.defers_schema() { self.schema = Some(aux_context::schema(snapshot, draws, &view, budget)?); }
+        self.capture_rules(snapshot, view, budget)
+    }
+
+    /// Takes the request triggers for the next request alone.
+    pub(super) fn capture_rules(&mut self, snapshot: &PreparationSnapshot, view: RequestView, budget: &Budget) -> Result<(), PreparationError> {
+        if matches!(self.rules, RequestRules::None) { return Ok(()); }
+        self.rules = request_triggers::Rules::capture(snapshot, view, budget).map_err(aux_context::refusal)?
+            .map_or(RequestRules::None, RequestRules::Captured);
         Ok(())
     }
 
@@ -392,7 +406,8 @@ impl AuxPlan {
         let attempt = Attempt::Ollama(OllamaTarget { host: host.into(), model: model.into(), streaming: false, think: None,
             user_agent: user_agent.into(), cloud: None, additional: None, format: None });
         Self { guard: None, progress: None, risu_access: false, mode: "memory", direct: false, http_error_prefix: DEFAULT_HTTP_ERROR_PREFIX.into(), targets: vec![Target::new(attempt, false)], schema: None,
-            blank_fallback: false, banned: BannedScripts::default(), before_request: false, after_request: false, body_intercepters: false }
+            blank_fallback: false, banned: BannedScripts::default(), before_request: false, after_request: false, body_intercepters: false,
+            rules: RequestRules::None }
     }
 
     #[cfg(test)]

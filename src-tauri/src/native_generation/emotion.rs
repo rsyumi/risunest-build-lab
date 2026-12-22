@@ -7,6 +7,7 @@ use super::{
     inputs::{array, effective_settings, truth, PreparationError, PreparationSnapshot},
     memory_http::Operation, preparation_effects::saved_text, prepare,
 };
+use super::request_triggers::RequestView;
 use crate::persistent_store::commands::hypa::native_cache::NativeCache;
 use risunest_ir::{provider::{OutputShape, ProviderOutput}, rng::OsEntropy, stage::StageError, Budget, Text};
 use serde::Serialize;
@@ -40,9 +41,9 @@ impl From<risunest_ir::Error> for Failure {
 }
 
 /// The request of an emotion or image view, or of IGP. Each selects among the models its page reported for it.
-pub(super) fn request_plan(mode: &'static str, overrides: Overrides, snapshot: &PreparationSnapshot, db: &Value, user_agent: &str,
-    budget: &Budget) -> Result<AuxPlan, PreparationError> {
-    aux_request::screen_request(snapshot, db, budget)?;
+pub(super) fn request_plan(mode: &'static str, overrides: Overrides, snapshot: &PreparationSnapshot, db: &Value, user_agent: &str)
+    -> Result<AuxPlan, PreparationError> {
+    aux_request::screen_request(snapshot, db)?;
     let host = snapshot.host.as_ref().map(HostCapture::for_views);
     aux_request::resolve(mode, overrides, snapshot, db, host.as_ref(), user_agent)
 }
@@ -113,7 +114,7 @@ impl Pending {
             Ok(plan)
         });
         let mut pending = Box::new(Self { plan, names, result: result.units().collect(), host: None });
-        if pending.defers_schema() { pending.host = snapshot.host.clone(); }
+        if pending.reads_conversation() { pending.host = snapshot.host.clone(); }
         Some(pending)
     }
 
@@ -125,15 +126,15 @@ impl Pending {
         }
     }
 
-    /// Whether the request renders a stored schema with the conversation its reply ended.
-    pub(super) fn defers_schema(&mut self) -> bool { self.request().is_some_and(|request| request.defers_schema()) }
+    /// Whether the request reads the conversation its reply ended.
+    pub(super) fn reads_conversation(&mut self) -> bool { self.request().is_some_and(|request| request.reads_conversation()) }
 
-    /// Renders that schema with `snapshot`, which holds the complete conversation as it now stands.
-    pub(super) fn capture_schema(&mut self, snapshot: Result<PreparationSnapshot, PreparationError>, budget: &Budget) {
+    /// Reads it from `snapshot`, which holds the complete conversation as it now stands.
+    pub(super) fn capture_conversation(&mut self, snapshot: Result<PreparationSnapshot, PreparationError>, budget: &Budget) {
         let host = self.host.take();
         let captured = snapshot.and_then(|mut snapshot| {
             snapshot.host = host;
-            self.request().map_or(Ok(()), |request| request.capture_schema(&snapshot, &Draws::Fresh, &[], budget))
+            self.request().map_or(Ok(()), |request| request.capture_conversation(&snapshot, &Draws::Fresh, RequestView::default(), budget))
         });
         if let Err(error) = captured {
             self.plan = if self.image() { Ok(Plan::Image(Err(error))) } else { Err(error) };
@@ -146,7 +147,7 @@ impl Pending {
         let Ok(Plan::AwaitImage(claim)) = &mut self.plan else { return false; };
         let Some(request) = claim.prepare(snapshot, chat, settings) else { return false; };
         self.plan = Ok(Plan::Image(request));
-        if self.defers_schema() { self.host = snapshot.host.clone(); }
+        if self.reads_conversation() { self.host = snapshot.host.clone(); }
         true
     }
 

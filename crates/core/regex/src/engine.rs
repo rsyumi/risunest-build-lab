@@ -164,10 +164,11 @@ impl CompiledPattern {
     /// All UTF-16 inputs are supported by the general engine.
     pub fn admit(&self, _input: &[u16]) -> Result<(), StageError> { Ok(()) }
 
-    /// `RegExpBuiltinExec` with `lastIndex` = `last_index`, which is ignored unless the pattern is global or sticky.
+    /// `RegExpBuiltinExec` with `lastIndex` = `last_index`. JavaScript ignores it unless the pattern is global or sticky,
+    /// so a caller that steps through the input with another pattern would never end: that is an error here.
     pub fn exec(&self, input: &[u16], last_index: usize, limits: MatchLimits, budget: &Budget) -> Result<Option<Groups>, StageError> {
-        let start = if self.global || self.sticky { last_index } else { 0 };
-        if start > input.len() { return Ok(None); }
+        if last_index > 0 && !self.global && !self.sticky { return Err(StageError::Invalid(Cow::Borrowed("regex-last-index"))); }
+        if last_index > input.len() { return Ok(None); }
         budget.check()?;
         // The search charges the run's budget as it goes, so cancellation and the run's work limit stop it within
         // one pulse rather than at the per-search limit.
@@ -182,7 +183,7 @@ impl CompiledPattern {
         };
         let mut control = MatchBudget::new(limits, None, None).with_pulse(&pulse);
         // A sticky search tries `lastIndex` only.
-        let found = if self.sticky { self.regex.find_at(input, start, &mut control) } else { self.regex.find_from(input, start, &mut control) };
+        let found = if self.sticky { self.regex.find_at(input, last_index, &mut control) } else { self.regex.find_from(input, last_index, &mut control) };
         let found = match (found, failure.take()) {
             (Ok(found), _) => found,
             (Err(MatchAbort::Cancelled), Some(error)) => return Err(error.into()),
@@ -190,7 +191,7 @@ impl CompiledPattern {
         };
         let rest = control.usage().work_units - charged.get();
         budget.work(usize::try_from(rest).unwrap_or(usize::MAX).max(1))?;
-        Ok(found.filter(|groups| !self.sticky || groups[0].as_ref().is_some_and(|whole| whole.start == start)))
+        Ok(found.filter(|groups| !self.sticky || groups[0].as_ref().is_some_and(|whole| whole.start == last_index)))
     }
 
     /// The results `replace`, `match` and `matchAll` collect: one search unless the pattern is global, then every
@@ -380,7 +381,8 @@ pub(crate) mod tests {
         assert_eq!(global.exec(&input, 1, &budget).unwrap().unwrap().groups, [Some(1..3), Some(1..2), Some(2..3)]);
         assert_eq!(global.exec(&input, 4, &budget).unwrap(), None);
         let plain = engine.compile(&text("a"), &text(""), &budget).unwrap();
-        assert_eq!(plain.exec(&input, 1, &budget).unwrap().unwrap().groups, [Some(0..1)]);
+        assert_eq!(plain.exec(&input, 0, &budget).unwrap().unwrap().groups, [Some(0..1)]);
+        assert_eq!(plain.exec(&input, 1, &budget).unwrap_err(), StageError::Invalid(Cow::Borrowed("regex-last-index")));
         let sticky = engine.compile(&text("b"), &text("y"), &budget).unwrap();
         assert_eq!(sticky.exec(&input, 1, &budget).unwrap(), None);
         assert_eq!(sticky.exec(&input, 2, &budget).unwrap().unwrap().groups, [Some(2..3)]);

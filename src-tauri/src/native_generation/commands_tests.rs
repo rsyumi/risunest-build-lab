@@ -1137,7 +1137,6 @@ async fn charset_reservation_exposes_initial_bans_and_main_retry_scope() {
 async fn reservation_refusal_names_the_unsupported_setting() {
     let server = serve("200 OK", &reply(json!("Synthetic response.")), false).await;
     for (root, messages, character, name) in [
-        (json!({ "banCharacterset": ["NotAScript"] }), None, json!({}), "banCharacterset"),
         (json!({"hypaModel":"MiniLMGPU","emotionProcesser":"embedding"}), None,
             json!({"viewScreen":"emotion","emotionImages":[["happy","assets/happy.png"]]}), "memory-local-embedding"),
     ] {
@@ -1170,12 +1169,11 @@ async fn remote_tool_reservation_starts_the_page_for_admitted_mcp_clients_that_n
         (vec![remote.as_str()], 18, true, false, None, true),
         (vec![remote.as_str()], 5, true, false, None, true),
         (vec![remote.as_str()], 4, false, false, None, true),
-        (vec!["internal:dice", remote.as_str(), "internal:fs"], 0, false, false, Some("tools.fs"), false),
         (vec!["internal:dice", remote.as_str(), "internal:fs"], 0, false, true, None, true),
         (vec!["internal:fs", "internal:aiaccess", "internal:risuai"], 0, false, true, None, false),
         (vec!["internal:fs"], 18, false, true, None, false),
         (vec!["internal:fs"], 4, false, true, None, false),
-        (vec!["plugin:synthetic"], 0, false, true, Some("tools.plugin"), false),
+        (vec!["plugin:synthetic"], 0, false, true, None, false),
     ] {
         let mut card = fixture();
         let ids: Vec<_> = (0..entries.len()).map(|index| format!("m{index}")).collect();
@@ -2411,10 +2409,10 @@ async fn a_skipped_output_regex_reports_a_timeout_on_the_completed_ticket() {
     let mut card = fixture();
     card["root"]["ollamaURL"] = json!(server.origin);
     card["conversation"]["message"] = card["messages"].clone();
-    card["conversation"]["scriptstate"]["$alts"] = json!("a|".repeat(514) + "seed");
+    card["conversation"]["scriptstate"]["$nested"] = json!(format!("{}seed{}", "(?:".repeat(300), ")".repeat(300)));
     card["character"]["chats"] = json!([card["conversation"]]);
     card["character"]["customscript"] = json!([
-        {"type":"editoutput","in":"{{getvar::alts}}","out":"bad","ableFlag":true,"flag":"gi<cbs>"},
+        {"type":"editoutput","in":"{{getvar::nested}}","out":"bad","ableFlag":true,"flag":"gi<cbs>"},
         {"type":"editoutput","in":"seed","out":"grown","ableFlag":true,"flag":"g"}
     ]);
     let harness = setup_database(card["root"].take(), card["preset"].take(), card["character"].take());
@@ -2429,6 +2427,33 @@ async fn a_skipped_output_regex_reports_a_timeout_on_the_completed_ticket() {
     assert_eq!(harness.messages().last().unwrap()["data"], "grown");
     assert_eq!(serde_json::to_value(&settled).unwrap()["regexTimeoutNotice"], true);
     assert_eq!(server.requests(), 1);
+}
+
+/// A trigger's pattern past what the engine compiles acts as one JavaScript rejects, and the user learns of it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_trigger_pattern_past_the_engine_limits_is_invalid_and_reported() {
+    let nested = format!("{}a{}", "(?:".repeat(300), ")".repeat(300));
+    for (pattern, notice) in [("(", None), (nested.as_str(), Some(&json!(true)))] {
+        for phase in ["start", "request", "output"] {
+            let server = serve("200 OK", &reply(json!("Answer.")), false).await;
+            let mut effects = vec![json!({"type":"v2RegexTest","value":"a","valueType":"value","regex":pattern,"regexType":"value",
+                "flags":"","flagsType":"value","outputVar":"matched","indent":0})];
+            if phase == "request" {
+                effects.push(json!({"type":"v2SetRequestState","index":"0","indexType":"value","value":"matched","valueType":"var","indent":0}));
+            }
+            let harness = setup_character(&server.origin, json!({}), None,
+                json!({"triggerscript":[{"comment":"","type":phase,"conditions":[],"effect":effects}]}));
+            let ticket = harness.reserve().await;
+            harness.execute(&ticket).await;
+            let settled = harness.settled(&ticket).await;
+            assert_eq!(settled.phase, Phase::Completed, "{phase}: {:?}", settled.failure);
+            assert_eq!(serde_json::to_value(&settled).unwrap().get("regexTimeoutNotice"), notice, "{phase}");
+            let matched = if phase == "request" {
+                serde_json::from_slice::<Value>(&server.bodies()[0]).unwrap()["messages"][0]["content"].clone()
+            } else { harness.conversation()["scriptstate"]["$matched"].clone() };
+            assert_eq!(matched, "0", "{phase}");
+        }
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -3330,7 +3355,7 @@ async fn a_reachable_dialog_reserves_only_with_a_page_that_answers_it() {
         let reservation = match host { Some(host) => harness.reservation_with_host(host).await, None => harness.reservation().await };
         match (reservation, expected) {
             (Reservation::Ticket { page_calls, .. }, Some(expected)) => assert_eq!(page_calls, expected),
-            (Reservation::Unsupported { unsupported }, None) => assert_eq!(unsupported, "triggers"),
+            (Reservation::Unsupported { unsupported }, None) => assert_eq!(unsupported, "page-calls"),
             (reservation, expected) => panic!("expected {expected:?}: {reservation:?}"),
         }
     }
@@ -4943,7 +4968,7 @@ async fn assert_dialog_outcome(outcome: &str, trigger: DialogTrigger) {
     }
     let harness = setup_character(&server.origin, root, dialog_messages(windowed), character);
     if module {
-        assert_eq!(harness.reservation_with_host(page_host(false)).await, Reservation::Unsupported { unsupported: "triggers".into() });
+        assert_eq!(harness.reservation_with_host(page_host(false)).await, Reservation::Unsupported { unsupported: "page-calls".into() });
         assert!(harness.active().await.is_empty());
     }
     let before = harness.messages();

@@ -5,6 +5,7 @@ import { alertStore } from '../alert'
 import { isTauri } from '../platform'
 import { capturePluginParticipation, pluginV2 } from '../plugins/plugins.svelte'
 import { isConversationStop } from '../process/conversationStop'
+import type { GenerationReservation } from '../process/generationState'
 import { captureNativeEnvironment } from '../process/nativeHostCapture'
 import { runInputInteraction } from '../process/nativeInteraction'
 import { endNativeInputHost, startNativeInputHost } from '../process/nativePluginHost'
@@ -61,6 +62,8 @@ export interface NativeInputSubmit {
     readonly host: NativeInputHost
     /** The send's Stop, which withdraws a plugin handler call no handler has received yet. */
     readonly signal?: AbortSignal
+    /** The send's reservation, under which the page sends what a script asks for. */
+    readonly reservation?: GenerationReservation
     /** Whether the send stopped or left the conversation during the input stage. */
     readonly stopped?: () => boolean
 }
@@ -213,7 +216,8 @@ async function runInteractively(runtime: PersistentDataRuntime, submit: NativeIn
     if (stopped(submit)) return ended(null)
     let scripts
     try {
-        scripts = await runInputInteraction(text, submit.signal)
+        const { signal, reservation } = submit
+        scripts = await runInputInteraction(text, signal && reservation && { signal, reservation })
     } catch (error) {
         return ended(isConversationStop(error) ? null : errorName(error))
     }
@@ -315,7 +319,7 @@ export function nativeInputAvailable(): boolean {
  * and for a slash command, it is `declined` and the TypeScript stage runs.
  */
 export async function submitNativeInput(runtime: PersistentDataRuntime,
-    submit: Pick<NativeInputSubmit, 'target' | 'character' | 'text' | 'signal' | 'stopped'> & { readonly historyWindow: boolean }): Promise<NativeInputOutcome> {
+    submit: Pick<NativeInputSubmit, 'target' | 'character' | 'text' | 'signal' | 'reservation' | 'stopped'> & { readonly historyWindow: boolean }): Promise<NativeInputOutcome> {
     if (!nativeInputAvailable()) return { kind: 'declined', name: 'unavailable' }
     if (submit.text.startsWith('/')) return { kind: 'declined', name: 'command' }
     const effectivePresetId = getEffectivePresetId(DBState.db)

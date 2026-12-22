@@ -152,6 +152,11 @@ impl PromptMachine {
     /// Later calls return none.
     pub fn take_effects(&mut self) -> Vec<Effect> { std::mem::take(&mut self.stored) }
 
+    /// The changes this send has made before the [`HostRequest::Llm`] it waits for. A later call returns none.
+    pub fn take_changes(&mut self) -> Vec<Effect> {
+        match &self.state { State::Running { shared, .. } => std::mem::take(&mut lock(shared).changes), _ => Vec::new() }
+    }
+
     /// Starts the preparation. `Err(StageError::Unsupported(name))`, from `start` or `resume`, leaves the send to TS:
     /// it comes only while every host request so far is one TS can make again without a visible change, a plugin
     /// tokenizer count or a conversation read, and the changes collected by then are dropped, as TS makes them again.
@@ -228,7 +233,11 @@ pub(crate) fn invalid(name: &'static str) -> StageError { StageError::Invalid(Co
 // `HostCall` until `resume` stores the reply.
 
 #[derive(Default)]
-struct Exchange { request: Option<HostRequest>, reply: Option<HostReply>, budget: Option<Budget>, stored: Vec<Effect> }
+struct Exchange {
+    request: Option<HostRequest>, reply: Option<HostReply>, budget: Option<Budget>, stored: Vec<Effect>,
+    /// Copies of the changes made before a pending [`HostRequest::Llm`].
+    changes: Vec<Effect>,
+}
 type Shared = Arc<Mutex<Exchange>>;
 
 fn lock(shared: &Shared) -> std::sync::MutexGuard<'_, Exchange> { shared.lock().unwrap_or_else(|error| error.into_inner()) }
@@ -290,6 +299,11 @@ impl Ctx {
             for effect in &self.effects { effects.push(effect.copy(&budget)?); }
             effects.append(&mut view.effects);
             view.effects = effects;
+        }
+        if let HostRequest::Llm(_) = &request {
+            let budget = self.budget();
+            let changes = self.effects.iter().map(|effect| effect.copy(&budget)).collect::<Result<Vec<_>, risunest_ir::Error>>()?;
+            lock(&self.shared).changes = changes;
         }
         self.committed |= request.kind().commits();
         Ok(HostCall { shared: self.shared.clone(), request: Some(request) })
@@ -1757,7 +1771,7 @@ pub(crate) mod tests {
                 // `start` itself refuses: no host request goes out before the decline.
                 declined += 1;
                 match PromptMachine::new(replay.input, replay.stages).start(&budget) {
-                    Err(StageError::Unsupported(name)) if name == decline => {}
+                    Err(StageError::Unsupported(name) | StageError::Invalid(name)) if name == decline => {}
                     other => problems.push(format!("want a decline of {decline:?} at start, got {other:?}")),
                 }
                 if !problems.is_empty() { mismatches.push(format!("{id}:\n    {}", problems.join("\n    "))); }
@@ -2240,7 +2254,7 @@ pub(crate) mod tests {
     // `start` itself refuses, so no host request went out before the decline.
     fn declined_at_start(replay: Replay, budget: &Budget) -> String {
         match PromptMachine::new(replay.input, replay.stages).start(budget) {
-            Err(StageError::Unsupported(name)) => name.into_owned(),
+            Err(StageError::Unsupported(name) | StageError::Invalid(name)) => name.into_owned(),
             Ok(Step::NeedsHost(request)) => panic!("{request:?} before a decline"),
             other => panic!("{other:?}"),
         }
@@ -2585,10 +2599,7 @@ pub(crate) mod tests {
         set(&mut replay.input.root, "modules", r#"[{"id":"selected"}]"#, &budget);
         set(&mut replay.input.character, "modules", r#"["selected"]"#, &budget);
         let mut machine = PromptMachine::with_policy(replay.input, replay.stages, PromptPolicy::Owned);
-        let step = machine.start(&budget).unwrap();
-        let Step::Done(PromptOutcome::Failed { reason: PromptFailure::Unsupported(name), effects }) = step else { panic!("{step:?}") };
-        assert_eq!(name, "modules");
-        assert!(effects.is_empty());
+        assert_eq!(machine.start(&budget).unwrap_err(), StageError::Invalid("modules".into()));
         assert!(machine.take_effects().is_empty());
     }
 

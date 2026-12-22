@@ -829,7 +829,7 @@ fn hypa_v3_summary_reopens_the_uncovered_tail_with_the_original_memos() {
         let (directory, mut store, intent) = hypa_v3_summary_store(&case);
         let rows = case["messages"].as_array().unwrap();
         let before = raw_window_prefix(&store, &intent.target, rows.len());
-        let preview = store.generation_preview_snapshot(&intent).unwrap();
+        let preview = store.generation_preview_snapshot(&intent, false).unwrap();
         assert!(preview.history.window.is_none() && preview.hypa_v3_window.is_none());
         assert_eq!(preview.history.messages, *rows);
         let (ticket, ..) = store.generation_reserve_ollama_limited(&intent, None, stored_bytes(&rows[start..])).unwrap();
@@ -1009,10 +1009,10 @@ fn hypa_v3_unproven_summary_reads_the_complete_history() {
     }
 }
 
-// Past the byte limit a send reads its newest rows, but never leaves out a row its memory has not summarized.
+// Past the byte limit a send reads its newest rows, back to the last one its memory has summarized.
 #[test]
 fn a_history_past_the_byte_limit_keeps_every_row_its_memory_needs() {
-    for (memory, max_context, start) in [("none", 4000.0, Some(3)), ("none", 0.5, Some(5)), ("none", 0.0, None), ("summarized", 0.5, Some(4)),
+    for (memory, max_context, start) in [("none", 4000.0, Some(3)), ("none", 0.5, Some(5)), ("none", 0.0, None), ("summarized", 0.5, Some(3)),
         ("unsummarized", 0.5, None), ("hypaV2", 0.5, None), ("hanurai", 0.5, None), ("supa", 0.5, None)] {
         let mut case = hypa_v3_summary_case();
         case["preset"]["maxContext"] = json!(max_context);
