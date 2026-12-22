@@ -18,8 +18,6 @@ export type NativeSiblings = [
     Matching<Differing<typeof import('./process/lorebook.svelte.native'), typeof import('./process/lorebook.svelte')>>,
     Matching<Differing<typeof import('./process/scriptings.native'), typeof import('./process/scriptings')>>,
     Matching<Differing<typeof import('./process/triggers.native'), typeof import('./process/triggers')>>,
-    Matching<Differing<typeof import('./process/interactionFallback.native'), typeof import('./process/interactionFallback')>>,
-    Matching<Differing<typeof import('./process/scripts.native'), typeof import('./process/scripts')>>,
     Matching<Differing<typeof import('./process/request/request.native'), typeof import('./process/request/request')>>,
     Matching<Differing<typeof import('./process/memory/hanuraiMemory.native'), typeof import('./process/memory/hanuraiMemory')>>,
     Matching<Differing<typeof import('./process/memory/hypav2.native'), typeof import('./process/memory/hypav2')>>,

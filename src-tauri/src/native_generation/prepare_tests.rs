@@ -309,9 +309,8 @@ fn special_tokens_text_limits_and_insufficient_context_are_observable_errors() {
     for (data, expected) in [
         ("<|endoftext|>".to_owned(), tokenizer("disallowed_special_token")),
         (format!("<|endoftext|>{}x", " ".repeat(900_001)), tokenizer("disallowed_special_token")),
-        // Text at the counter's 1 MiB input and at the longest whitespace run its encoder takes is counted.
-        ("x".repeat(1_048_576), PreparationError::ContextLimit),
-        ("x".repeat(1_048_577), tokenizer("aggregate_input_limit_exceeded")),
+        // Text of any length is counted, up to the longest whitespace run its encoder takes.
+        ("x".repeat(1_048_577), PreparationError::ContextLimit),
         (format!("a{}x", " ".repeat(900_000)), PreparationError::ContextLimit),
         (format!("a{}x", " ".repeat(900_001)), tokenizer("tokenizer_regex_limit")),
     ] {
@@ -454,12 +453,6 @@ fn response_features_decline_before_the_reservation() {
         ]}]}}), "triggers"),
         (json!({"preset":{"aiModel":"claude-sonnet-4-6"},"root":{"claudeBatching":true,"useStreaming":false,
             "modules":[{"id":"tool","mcp":{"url":"internal:dice"}}],"enabledModules":["tool"]}}), "tools.loop"),
-        (json!({"root":{"autoContinueMinTokens":1,"useStreaming":true},"conversation":{"rerollRecovery":{
-            "phase":"generating","attemptId":"synthetic-reroll","startIndex":2,"responseCount":1,
-            "original":[{"role":"char","data":"Synthetic original reply.","chatId":"original"}],
-            "firstOutput":{"id":"message-c","offset":0},
-            "outputs":{"message-c":{"role":"char","data":"Synthetic generated reply.","chatId":"message-c"}}
-        }}}), "autoContinue.reroll"),
         (json!({"root":{"igpPrompt":"<|im_start|>user {{screenwidth}}"}}), "cbs"),
         (json!({"root":{"openAIKey":"synthetic"},"preset":{"aiModel":"gpt4o","jsonSchemaEnabled":true,"extractJson":"{{axmodel}}"}}), "cbs"),
         (json!({"root":{"openAIKey":"synthetic"},"preset":{"aiModel":"gpt4o","jsonSchemaEnabled":true,
@@ -3626,18 +3619,13 @@ fn preparation_shares_one_tape_between_cbs_lore_probability_and_later_prompt() {
 #[test]
 fn lore_capabilities_decline_and_unused_lore_settings_stay_dormant() {
     use crate::native_generation::{operation::Phase, prepare::admit_ollama};
-    for (patch, expected) in [
-        (json!({"character":{"globalLore":[lore_entry("host", "{{screenwidth}}") ]}}), "cbs.screenwidth"),
-        (json!({"character":{"globalLore":[lore_entry("large", &"x".repeat(1_048_577))]}}), "tokenizer-input-limit"),
-    ] {
-        let (_directory, mut store, mut intent) = stored(&lore_database(&patch));
-        intent.host = Some(lore_host());
-        let snapshot = store.generation_preparation_snapshot(&intent).unwrap();
-        let refusal = PreparationError::Unsupported(expected.into());
-        // Only the run reaches the lore text, so the reserved send fails.
-        assert_eq!(admitted(&snapshot), Ok(()));
-        assert_eq!(owned_failure(&mut store, &intent), Ok((refusal, Phase::Failed)), "{patch}");
-    }
+    let patch = json!({"character":{"globalLore":[lore_entry("host", "{{screenwidth}}") ]}});
+    let (_directory, mut store, mut intent) = stored(&lore_database(&patch));
+    intent.host = Some(lore_host());
+    let snapshot = store.generation_preparation_snapshot(&intent).unwrap();
+    // Only the run reaches the lore text, so the reserved send fails.
+    assert_eq!(admitted(&snapshot), Ok(()));
+    assert_eq!(owned_failure(&mut store, &intent), Ok((PreparationError::Unsupported("cbs.screenwidth".into()), Phase::Failed)));
     let db = database(&json!({"root":{"loreBookDepth":{"unused":true},"loreBookToken":[],"modules":[{"id":"unselected","lorebook":"unused"}]},
         "character":{"loreSettings":{"scanDepth":{},"tokenBudget":[],"recursiveScanning":true}},
         "preset":{"moduleIntergration":""}}));

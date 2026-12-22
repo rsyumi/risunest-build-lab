@@ -2186,8 +2186,6 @@ describe('Chat frozen capture presentation', () => {
 
     async function mountWindowedTriggerRow() {
         const harness = makeWindowedEditHarness()
-        // The web app has no native engine, so a press runs in TypeScript.
-        runtime.persistent = { captureSelectedConversationTarget: () => null }
         live.db = {
             ...live.db,
             theme: 'cardboard',
@@ -2272,8 +2270,8 @@ describe('Chat frozen capture presentation', () => {
         actionMocks.runTrigger.mockResolvedValue({ chat: harness.completeConversation })
         trigger.click()
         await vi.waitFor(() => expect(requireCurrent).toHaveBeenCalledTimes(4))
-        await vi.waitFor(() => expect(get(ReloadChatPointer)[1]).toBe(pointer + 1))
         expect(row.rebuildRevision).not.toBe(revision)
+        expect(get(ReloadChatPointer)[1]).toBe(pointer + 1)
     })
 
     test('passes a failing message button script to the app error handler but not one whose conversation was left', async () => {
