@@ -471,6 +471,8 @@ export interface PersistentDataRuntime {
     withLiveConversationWrite<T>(reason: string, operation: () => Promise<T>, saveFailed?: (error: unknown) => void): Promise<T>
     withPausedPersistentWrites<T>(reason: string, operation: (token: PersistentMutationToken) => Promise<T>): Promise<T>
     withPausedSyncBindingWrites?<T>(mode: 'resume' | 'unbind', operation: () => Promise<T>): Promise<T>
+    /** Whether a receive lost its connection midway. Nothing else can commit until sync reconnects or disconnects. */
+    receiveInterrupted(): Promise<boolean>
     beginActivatedLibraryGuard(token: PersistentMutationToken): PersistentActivatedLibraryGuard
     setActivatedLibraryRecoveryLifecycle(token: PersistentMutationToken, lifecycle: ActivatedLibraryRecoveryLifecycle): void
     refreshActivatedLibraryUnderPause(token: PersistentMutationToken): Promise<CommittedApplyOutcome>
@@ -3199,6 +3201,7 @@ export function createPersistentDataRuntime(
         adoptObservedRevision: (revision) => coordinator.adoptObservedRevision(revision),
         withLiveConversationWrite: (reason, operation, saveFailed) => coordinator.withLiveConversationWrite(reason, operation, saveFailed),
         withPausedPersistentWrites: (reason, operation) => coordinator.withPausedPersistentWrites(reason, operation),
+        receiveInterrupted: async () => await deferredProducer() !== null,
         async withPausedSyncBindingWrites(mode, operation) {
             const authorityEpoch = coordinator.storageAuthorityEpoch
             coordinator.assertPersistentMutationAllowed(authorityEpoch)

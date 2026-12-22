@@ -4355,6 +4355,11 @@ async fn ollama_charset_retry_picks_up_a_new_request_trigger_without_a_replacer(
     let task = harness.execute(ready);
     server.seen().await;
     install_request_trigger(&mut harness);
+    // A module enabled between the attempts takes part from the next send.
+    let module = json!([{"id":"late","trigger":[{"type":"request","comment":"","conditions":[],"effect":[
+        {"type":"v2SetRequestState","index":"0","indexType":"value","value":"module","valueType":"value","indent":0}]}]}]);
+    harness.commit(WorkingSetCommit { root_mutations: Some(vec![RootMutation::Set { key: "modules".into(), value: module },
+        RootMutation::Set { key: "enabledModules".into(), value: json!(["late"]) }]), ..Default::default() });
     release.notify_one();
     let execution = finish(task).await;
     assert_eq!(phase(&execution), Phase::Completed, "{execution:?}");
@@ -7372,13 +7377,13 @@ async fn editoutput_revalidates_new_unsafe_unmatched_rules_before_append() {
 }
 
 #[tokio::test]
-async fn editoutput_rejects_a_module_activated_by_the_captured_preset_during_http() {
+async fn editoutput_uses_the_modules_of_the_response() {
     for change in ["activate", "selected-config", "unselected-config"] {
         let release = Arc::new(Notify::new());
         let server = serve(vec![gated(&release, reply(r#""seed""#, None))]).await;
         let selected = change != "activate";
         let mut harness = output_harness(&server.origin, &json!({
-            "root":{"modules":[{"id":"late-module","regex":[output_rule("seed", "module result")],
+            "root":{"modules":[{"id":"late-module","regex":[output_rule("result", "module")],
                 "lorebook":[{"id":"late-module","key":"","alwaysActive":true,"content":"@@keep_activate_after_match\nMODULE_ACTIVE","insertorder":100}]},
                 {"id":"unselected","name":"Unselected"}],"enabledModules":if selected {json!(["late-module"])}else{json!([])}},
             "preset":{"moduleIntergration":""},"character":{"loreSettings":{"tokenBudget":1000,"scanDepth":10,"recursiveScanning":false},
@@ -7395,29 +7400,29 @@ async fn editoutput_rejects_a_module_activated_by_the_captured_preset_during_htt
             harness.commit(WorkingSetCommit { replace_presets: Some(vec![preset]), ..Default::default() });
         } else {
             let mut modules = harness.store.read_root(None).unwrap().value["modules"].clone();
-            if change == "selected-config" { modules[0]["regex"][0]["out"] = json!("changed module result"); }
+            if change == "selected-config" { modules[0]["regex"][0]["out"] = json!("changed module"); }
             else { modules[1]["name"] = json!("Changed unrelated module"); }
             harness.commit(WorkingSetCommit { root_mutations: Some(vec![RootMutation::Set { key:"modules".into(), value:modules }]), ..Default::default() });
         }
         release.notify_one();
         let execution = finish(task).await;
-        assert_eq!(phase(&execution), Phase::Failed, "{change}");
-        assert_eq!(harness.evidence(&ticket).failure, failure("unsupported-output", Some("modules-changed"), Some("output")));
-        assert_eq!(harness.messages().len(), harness.message_count);
-        assert!(execution.output.is_none());
+        assert_eq!(phase(&execution), Phase::Completed, "{change}: {:?}", execution.diagnostic);
+        assert_output_row(&harness, &ticket, &execution,
+            if change == "selected-config" { "character changed module" } else { "character module" });
         assert_eq!(harness.store.generation_effects_evidence(&ticket).unwrap().unwrap(), effects);
         assert_eq!(server.requests().len(), 1);
     }
 }
 #[tokio::test]
-async fn response_does_not_retarget_a_preset_switched_during_http_or_after_request() {
+async fn response_follows_a_preset_switched_during_http_or_after_request() {
     use super::{cbs::PluginCapture, host_port::{HostExchange, HostPort}};
     use std::time::Duration;
 
-    for after_request in [false, true] {
+    for (after_request, bound) in [(false, false), (true, false), (false, true)] {
         let release = Arc::new(Notify::new());
         let server = serve(vec![gated(&release, reply(r#""seed""#, None))]).await;
-        let mut harness = output_harness(&server.origin, &json!({"preset":{"regex":[output_rule("seed", "original")]}}));
+        let mut harness = output_harness(&server.origin, &json!({"preset":{"regex":[output_rule("seed", "original")]},
+            "conversation":if bound { json!({"promptPresetId":"preset-a"}) } else { json!({}) }}));
         let original = harness.store.read_preset("preset-a", None).unwrap().unwrap().value;
         let mut other = original.clone();
         other["id"] = json!("preset-b");
@@ -7448,10 +7453,11 @@ async fn response_does_not_retarget_a_preset_switched_during_http_or_after_reque
             assert!(matches!(port.exchange(consumer, true, Some(id), Some(answer), Duration::ZERO).await.unwrap(), HostExchange::Idle));
         } else { release.notify_one(); }
         let execution = finish(task).await;
-        assert_eq!(phase(&execution), Phase::Failed);
-        assert_eq!(harness.evidence(&ticket).failure, failure("unsupported-output", Some("preset-selection-changed"), Some("output")));
-        assert_eq!(harness.messages().len(), harness.message_count);
-        assert!(execution.output.is_none());
+        assert_eq!(phase(&execution), if after_request { Phase::Failed } else { Phase::Completed }, "{:?}", execution.diagnostic);
+        if after_request {
+            assert_eq!(harness.evidence(&ticket).failure, failure("plugin", Some("result"), Some("replacer-after")));
+        }
+        assert_output_row(&harness, &ticket, &execution, if after_request { "42" } else if bound { "original" } else { "other" });
         assert_eq!(server.requests().len(), 1);
     }
 }
@@ -7508,27 +7514,33 @@ async fn editoutput_retains_a_captured_override_independent_of_gui_selection() {
 }
 
 #[tokio::test]
-async fn editoutput_detects_numeric_gui_selection_changed_by_catalog_reorder() {
-    let release = Arc::new(Notify::new());
-    let server = serve(vec![gated(&release, reply(r#""seed""#, None))]).await;
-    let mut harness = output_harness(&server.origin, &json!({"preset":{"regex":[output_rule("seed", "original")]}}));
-    let original = harness.store.read_preset("preset-a", None).unwrap().unwrap().value;
-    let mut other = original.clone();
-    other["id"] = json!("preset-b");
-    other["regex"] = json!([output_rule("seed", "other")]);
-    harness.commit(WorkingSetCommit { replace_presets: Some(vec![original.clone(), other.clone()]), ..Default::default() });
-    let ready = harness.ready().await;
-    let ticket = ready.ticket().clone();
-    let task = harness.execute(ready);
-    server.seen().await;
-    harness.commit(WorkingSetCommit { replace_presets: Some(vec![other, original]), ..Default::default() });
-    release.notify_one();
-    let execution = finish(task).await;
-    assert_eq!(phase(&execution), Phase::Failed);
-    assert_eq!(harness.evidence(&ticket).failure, failure("unsupported-output", Some("preset-selection-changed"), Some("output")));
-    assert_eq!(harness.messages().len(), harness.message_count);
-    assert!(execution.output.is_none());
-    assert_eq!(server.requests().len(), 1);
+async fn editoutput_follows_the_gui_selection_after_a_catalog_reorder_or_deletion() {
+    for change in ["reorder", "delete", "delete-override"] {
+        let release = Arc::new(Notify::new());
+        let server = serve(vec![gated(&release, reply(r#""seed""#, None))]).await;
+        let mut harness = output_harness(&server.origin, &json!({"preset":{"regex":[output_rule("seed", "original")]}}));
+        let original = harness.store.read_preset("preset-a", None).unwrap().unwrap().value;
+        let mut other = original.clone();
+        other["id"] = json!("preset-b");
+        other["regex"] = json!([output_rule("seed", "other")]);
+        let mut catalog = vec![original.clone(), other.clone()];
+        if change == "delete-override" {
+            catalog.reverse();
+            harness.intent.effective_preset_id = "preset-a".into();
+        }
+        harness.commit(WorkingSetCommit { replace_presets: Some(catalog), ..Default::default() });
+        let ready = harness.ready().await;
+        let ticket = ready.ticket().clone();
+        let task = harness.execute(ready);
+        server.seen().await;
+        let catalog = if change == "reorder" { vec![other, original] } else { vec![other] };
+        harness.commit(WorkingSetCommit { replace_presets: Some(catalog), ..Default::default() });
+        release.notify_one();
+        let execution = finish(task).await;
+        assert_eq!(phase(&execution), Phase::Completed, "{change}: {:?}", execution.diagnostic);
+        assert_output_row(&harness, &ticket, &execution, "other");
+        assert_eq!(server.requests().len(), 1);
+    }
 }
 
 #[tokio::test]
