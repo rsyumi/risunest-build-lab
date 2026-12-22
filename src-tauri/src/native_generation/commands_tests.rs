@@ -177,7 +177,7 @@ async fn auxiliary_requests_cancel_independently_and_use_the_named_revision() {
     let aborted = bounded(call(&request_id, revision, true)).await.unwrap();
     assert_eq!(json!(aborted), json!({"type":"fail","result":"Aborted"}));
     let stale = bounded(call("aux-stale", revision - 1, true)).await.unwrap();
-    assert_eq!(json!(stale), json!({"stale":true}));
+    assert_eq!(json!(stale), json!({"unsupported":"requestBuild"}));
     let answer = bounded(call("aux-current", revision, true)).await.unwrap();
     assert_eq!(json!(answer), json!({"type":"success","result":"Accepted","model":"ollama-hosted"}));
     let without_character = bounded(call("aux-no-character", revision, false)).await.unwrap();
@@ -3380,6 +3380,49 @@ async fn a_reachable_dialog_reserves_only_with_a_page_that_answers_it() {
     assert_eq!((status.phase, failure.category.as_str(), failure.field.as_deref(), failure.stage.as_deref(), server.requests()),
         (Phase::Failed, "invalid", Some("lua-host:alertInput"), Some("preparation"), 0));
     assert_eq!(harness.conversation()["scriptstate"]["$before"], "yes");
+}
+
+fn set_before(effect: Value) -> Value {
+    json!([{"type":"v2SetVar","var":"before","value":"yes","valueType":"value","operator":"=","indent":0}, effect])
+}
+
+async fn assert_ended_by_name(harness: &Harness, ticket: &Ticket, name: &str) {
+    let status = harness.settled(ticket).await;
+    let failure = status.failure.unwrap();
+    assert_eq!((status.phase, status.dispatch, failure.category.as_str(), failure.field.as_deref(), failure.stage.as_deref()),
+        (Phase::Failed, RouteDispatch::None, "invalid", Some(name), Some("preparation")));
+    assert_eq!(harness.conversation()["scriptstate"]["$before"], "yes");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_start_trigger_model_call_that_fails_by_name_ends_the_send_and_keeps_the_earlier_changes() {
+    // The reply holds a list where the server sends text.
+    let server = serve("200 OK", &reply(json!(["Synthetic"])), false).await;
+    let card = llm_trigger(set_before(
+        json!({"type":"v2RunLLM","model":"model","value":"Hello","valueType":"value","outputVar":"answer","indent":0})));
+    let harness = setup_character(&server.origin, json!({}), None, card);
+    let ticket = harness.reserve().await;
+    bounded(harness.execute(&ticket)).await;
+    assert_ended_by_name(&harness, &ticket, "memory-output").await;
+    assert_eq!(server.requests(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_start_trigger_dialog_that_fails_by_name_ends_the_send_and_keeps_the_earlier_changes() {
+    use super::host_port::HostExchange;
+    let server = serve("200 OK", &reply(json!("Unused.")), false).await;
+    let harness = setup_character(&server.origin, json!({}), None, start_trigger(set_before(ask_name())));
+    let reservation = harness.reservation_with_host(page_host(true)).await;
+    let Reservation::Ticket { ticket, page_calls: true, .. } = reservation else { panic!("{reservation:?}"); };
+    let consumer = uuid::Uuid::new_v4().to_string();
+    let execute = spawn_execute(&harness, &ticket);
+    let call = commands::host_exchange(harness.handle(), ticket.clone(), consumer.clone(), true, None, None, Some(25_000)).await.unwrap();
+    let HostExchange::Call { id, .. } = call else { panic!("{call:?}"); };
+    // An answer that does not say whether the dialog succeeded.
+    lua_dialog_part(&harness, &ticket, &consumer, id, Some(json!({"value":"Ada"}))).await;
+    bounded(execute).await.unwrap().unwrap();
+    assert_ended_by_name(&harness, &ticket, "page-call-result").await;
+    assert_eq!(server.requests(), 0);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

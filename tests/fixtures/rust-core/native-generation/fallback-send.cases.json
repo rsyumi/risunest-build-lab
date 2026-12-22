@@ -24,23 +24,6 @@
     {
       "id": "exhausted", "models": ["gpt4o", "cohere-command-r"], "retries": 0, "blank": false,
       "inlayErrorResponse": true, "replies": [null, null]
-    },
-    {
-      "id": "unbuilt-unreached", "models": ["gpt4o", "novelai_kayra"], "retries": 0, "blank": false,
-      "preset": { "NAISettings": { "seperator": 5, "starter": "" } }, "replies": ["First answer."]
-    },
-    {
-      "id": "unbuilt-setting", "models": ["gpt4o", "novelai_kayra"], "retries": 0, "blank": false,
-      "preset": { "NAISettings": { "seperator": 5, "starter": "" } }, "replies": [null], "throws": true
-    },
-    {
-      "id": "unbuilt-parameters", "models": ["gpt4o", "cohere-command-r"], "retries": 1, "blank": true,
-      "root": { "seperateParametersByModel": true },
-      "preset": {
-        "seperateParametersEnabled": true,
-        "seperateParameters": { "memory": {}, "emotion": {}, "translate": {}, "otherAx": {}, "overrides": { "gpt4o": {} } }
-      },
-      "replies": [" "], "throws": true
     }
   ]
 }

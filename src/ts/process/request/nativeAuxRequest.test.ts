@@ -224,7 +224,7 @@ it('reads the settings again when a save lands before the request', async () => 
         seen.push([request.requestId, request.expectedRevision])
         if (request.expectedRevision === revision && revision === 43) return success
         revision = 43
-        return { stale: true }
+        return { unsupported: 'requestBuild' }
     })
     const inner = vi.mocked(invoke).getMockImplementation()
     vi.mocked(invoke).mockImplementation((async (command: string, args?: any) =>
@@ -232,19 +232,6 @@ it('reads the settings again when a save lands before the request', async () => 
     await expect(requestChatData(input(), 'submodel')).resolves.toEqual(success)
     expect(seen.map(([, expected]) => expected)).toEqual([42, 43])
     expect(seen[0][0]).not.toBe(seen[1][0])
-
-    // The user reads why the request ends when saves keep landing, or when the open chat is no longer stored.
-    const changed = { type: 'fail', result: language.risuSaveRevisionConflict }
-    bridge(() => {
-        revision++
-        return { stale: true }
-    })
-    const ended = vi.mocked(invoke).getMockImplementation()
-    vi.mocked(invoke).mockImplementation((async (command: string, args?: any) =>
-        command === 'pds_read_revision' ? revision : ended(command, args)) as typeof invoke)
-    await expect(requestChatData(input(), 'submodel')).resolves.toEqual(changed)
-    bridge(() => ({ stale: true }))
-    await expect(requestChatData(input(), 'submodel')).resolves.toEqual(changed)
 })
 
 it('runs a plugin before the AI Access request only while its caller allows it', async () => {

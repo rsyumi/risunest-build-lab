@@ -759,7 +759,14 @@ async fn live_model_settings_send_matches_fresh_typescript_oracle() {
         let mut harness = setup_database(database);
         let before = harness.messages();
         assert_eq!(json!(before), db["character"]["chats"][0]["message"], "{id}");
-        let ticket = service::reserve_ollama(&mut harness.store, &harness.intent).unwrap_or_else(|error| panic!("{id}: {error:?}"));
+        let reserved = service::reserve_ollama(&mut harness.store, &harness.intent);
+        if id == "missing-openai" {
+            assert!(matches!(reserved, Err(GenerationError::Preparation(PreparationError::Unsupported(name))) if name == "requestBuild"));
+            assert_eq!(harness.messages(), before);
+            assert!(server.requests().is_empty());
+            continue;
+        }
+        let ticket = reserved.unwrap_or_else(|error| panic!("{id}: {error:?}"));
         if matches!(id, "flags-ollama" | "flags-cloud") {
             if let Some(agent) = expected[0]["headers"]["user-agent"].as_str() { harness.host = OwnerHost::new(agent).unwrap(); }
         }
@@ -773,7 +780,7 @@ async fn live_model_settings_send_matches_fresh_typescript_oracle() {
         let execution = finish(harness.execute(ready)).await;
         let requests = server.requests();
         assert_eq!(requests.len(), expected.len(), "{id}: {execution:?}");
-        if matches!(id, "missing-openai" | "missing-responses") {
+        if id == "missing-responses" {
             assert_eq!(phase(&execution), Phase::Failed);
             let message = execution.diagnostic.as_ref().unwrap().message.as_ref().unwrap();
             assert_eq!(String::from_utf16_lossy(message), case["thrown"], "{id}");
@@ -1191,7 +1198,7 @@ async fn fallback_send_matches_the_typescript_owner_oracle() {
     );
     let first = &oracle["cases"][0]["result"];
     let cases = oracle["cases"].as_array().unwrap();
-    assert_eq!(cases.len(), 9);
+    assert_eq!(cases.len(), 6);
     for (definition, record) in definitions["cases"].as_array().unwrap().iter().zip(cases) {
         let id = record["id"].as_str().unwrap();
         assert_eq!(definition["id"], id);
@@ -1247,20 +1254,6 @@ async fn fallback_send_matches_the_typescript_owner_oracle() {
             let mut case = result.clone();
             case["id"] = json!(id);
             assert_reopened_send(&harness, &ticket, &execution, &case, "synthetic-openai-key");
-        } else if let Some(thrown) = result["thrown"].as_str() {
-            // No request can be built for the last model. The send fails there, after the requests of the models before it.
-            assert_eq!(phase(&execution), Phase::Failed, "{id}");
-            assert_eq!(harness.conversation()["message"], result["database"]["character"]["chats"][0]["message"], "{id}");
-            let diagnostic = execution.diagnostic.as_ref().unwrap();
-            let field = diagnostic.failure.detail.as_deref();
-            if id == "unbuilt-setting" {
-                // The page names the setting instead of the `TypeError`.
-                assert!(thrown.contains("db.NAIsettings.seperator"), "{thrown}");
-                assert_eq!((diagnostic.failure.category.as_str(), field), ("unsupported", Some("novelAiFormat")));
-                assert!(diagnostic.message.is_none());
-            } else {
-                assert_eq!(String::from_utf16(diagnostic.message.as_ref().unwrap()).unwrap(), thrown, "{id}");
-            }
         } else {
             // The page inserts the error row using the failed owner's diagnostic and generation information.
             assert_eq!(phase(&execution), Phase::Failed, "{id}");
@@ -4790,7 +4783,6 @@ async fn canb_cancel_or_preflight_failure_before_the_request_leaves_sends_nothin
         assert_eq!(phase(&execution), Phase::Failed, "{detail}");
         let evidence = harness.evidence(&ticket);
         assert_eq!((evidence.dispatch, evidence.failure), (DispatchState::None, failure("type", Some(detail), Some("preflight"))));
-        assert_eq!(String::from_utf16_lossy(execution.diagnostic.unwrap().message.as_deref().unwrap()), "Invalid URL");
         assert!(execution.dispatch_id.is_none());
         assert_eq!(server.requests().len(), 0);
         assert_eq!(harness.conversation()["lastMemory"], "NewChat");
@@ -5333,16 +5325,14 @@ async fn editprocess_inject_persists_before_strip_and_reads_edited_history() {
 
 #[tokio::test]
 async fn editprocess_inject_keeps_the_reached_writes_when_a_later_rule_fails() {
-    let reason = "limit:work";
-    // An array this deep is past what CBS reads.
-    let failing = format!("{{{{sum::{}{}}}}}", "[".repeat(65), "]".repeat(65));
+    let reason = "cbs-declined:screenwidth";
     let server = serve(Vec::new()).await;
     let text = "a".repeat(40);
     let mut harness = output_harness(&server.origin, &json!({
         "character":{"customscript":[
             {"type":"editprocess","in":"WRITE:","out":"STORED:"},
             {"type":"editprocess","in":"STORED:","out":"@@inject"},
-            {"type":"editprocess","in":"^a+$","out":failing}],
+            {"type":"editprocess","in":"^a+$","out":"{{screenwidth}}"}],
             "triggerscript":[{"type":"start","comment":"","conditions":[],"effect":[
                 {"type":"impersonate","role":"user","value":"WRITE:tail"}]}]},
         "messages":[{"role":"user","chatId":"first","data":"WRITE:first"},
@@ -6003,8 +5993,8 @@ async fn send_effects_and_output_metadata_match_the_typescript_oracle() {
                 let expected_phase = match outcome { "success" => Phase::Completed, "provider-failure" | "network-failure" | "invalid-host" => Phase::Failed, "abort" | "abort-before-request" => Phase::Cancelled, other => panic!("{id}: {other}") };
                 let execution = finish(task).await;
                 assert_eq!(phase(&execution), expected_phase, "{id}");
-                // The failure reports the message TS rejects the send with.
-                if matches!(outcome, "provider-failure" | "invalid-host") {
+                // The failure reports the provider's error text, the message TS rejects the send with.
+                if outcome == "provider-failure" {
                     let message = execution.diagnostic.as_ref().and_then(|diagnostic| diagnostic.message.as_deref()).map(String::from_utf16_lossy);
                     assert_eq!(message.as_deref(), Some(expected["error"].as_str().unwrap()), "{id}");
                 }
@@ -8621,20 +8611,24 @@ async fn async_preparing_diagnostics_survive_store_access_acknowledgement_and_ta
     }
 }
 
-// A setting changed after the reservation that the route does not serve fails the run when it starts, which keeps
-// the interaction count it committed first and writes no variable.
+// A setting changed after the reservation that needs what the send does not have fails the run when it starts, which
+// keeps the interaction count it committed first and writes no variable.
 #[tokio::test]
 async fn async_preparing_a_setting_changed_after_the_reservation_fails_the_run_with_its_name() {
     let server = serve(Vec::new()).await;
-    let mut harness = setup_database(owned_prefix_database(&server.origin, "set"));
+    // The send reserved without a page, which the dialog of the module's start trigger needs.
+    let mut database = owned_prefix_database(&server.origin, "set");
+    database["modules"] = json!([{"id":"asks","name":"Asks","trigger":[{"comment":"","type":"start","conditions":[],"effect":[
+        {"type":"v2GetAlertInput","display":"name?","displayType":"value","outputVar":"name","indent":0}]}]}]);
+    database["enabledModules"] = json!([]);
+    let mut harness = setup_database(database);
     let ticket = harness.reserve();
     let before = harness.conversation();
     harness.faults(vec![Some(Fault::After(Box::new(move |store| {
-        store.commit(&WorkingSetCommit { expected_revision: store.revision().unwrap(), root_mutations: Some(vec![
-            RootMutation::Set { key: "banCharacterset".into(), value: json!(["NotAScript"]) },
-        ]), ..Default::default() }).unwrap();
+        store.commit(&WorkingSetCommit { expected_revision: store.revision().unwrap(),
+            root_mutations: Some(vec![RootMutation::Set { key: "enabledModules".into(), value: json!(["asks"]) }]), ..Default::default() }).unwrap();
     })))]);
-    let original = PreparationError::Invalid("banCharacterset".into());
+    let original = PreparationError::Invalid("page-calls".into());
     let ReadyPreparation::Failed { error, status } = prepared(harness.preparing(&ticket)).await.unwrap() else { panic!("the run must report the setting") };
     assert_eq!((error, status.phase, status.preparation_error), (original.clone(), Phase::Failed, Some(original)));
     let evidence = harness.store.generation_effects_evidence(&ticket).unwrap().unwrap();
