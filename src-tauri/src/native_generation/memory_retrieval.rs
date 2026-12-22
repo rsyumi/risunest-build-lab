@@ -257,7 +257,51 @@ fn embedding_error(error: StageError) -> ToolsError {
     }
 }
 
-fn http_error(error: Failure) -> ToolsError { embedding_error(terminal_failure(error)) }
+pub(super) struct EmbedFailure {
+    pub(super) error: StageError,
+    /// How the provider's request failed. A failure of the page's model or before a request has none.
+    pub(super) provider: Option<Failure>,
+}
+impl From<StageError> for EmbedFailure { fn from(error: StageError) -> Self { Self { error, provider: None } } }
+impl From<Failure> for EmbedFailure { fn from(error: Failure) -> Self { terminal_failure(error).into() } }
+
+/// One `getEmbeds` call, which does not use the retrieval cache.
+#[allow(clippy::too_many_arguments)]
+pub(super) async fn embed(db: &serde_json::Value, local: bool, purpose: EmbeddingPurpose, input: EmbeddingInput, operation: &Operation,
+    port: Option<&HostPort>, transport: TransportLimits, stop: Option<&Cancellation>) -> Result<EmbeddingBatch, EmbedFailure> {
+    let budget = operation.budget();
+    let (target, capture, credential) = memory::embedding_config(db, local, budget)?;
+    let mut service = if local { PolicyEmbedding::Local(LocalService::default()) }
+        else { PolicyEmbedding::Remote(Adapter::new(capture, CandidateCount::new(operation)?)) };
+    let result = match service.embed(EmbeddingRequest { target, purpose, input }, budget) {
+        Ok(Step::NeedsHost(HostRequest::Http(request))) => {
+            let mut executor = Executor::new(operation.clone(), http_limits(transport))?;
+            let reply = executor.execute(request, stop).await?;
+            executor.resume(reply, |answer| service.resume(answer, budget))?
+        }
+        Ok(Step::NeedsHost(HostRequest::Embed(request))) => {
+            let reply = embedding_call(request, port, operation, stop, EmbeddingCaller::Tool).await.map_err(|error| match error {
+                OwnerError::Http(error) => terminal_failure(error),
+                OwnerError::Stage(error) => error,
+                OwnerError::Join => StageError::Invalid("embedding-task".into()),
+            })?;
+            service.resume(reply, budget)
+        }
+        other => other,
+    };
+    match result {
+        Ok(Step::Done(rows)) => Ok(rows),
+        Ok(Step::NeedsHost(_)) => Err(StageError::Invalid("embedding-host".into()).into()),
+        Err(StageError::Host(message)) => {
+            let provider = match &mut service {
+                PolicyEmbedding::Remote(remote) => remote.take_failure().filter(|failure| !matches!(failure, Failure::Invalid(_))),
+                PolicyEmbedding::Local(_) => None,
+            };
+            Err(EmbedFailure { error: memory::shown_failure(credential.as_ref(), &message, budget), provider })
+        }
+        Err(error) => Err(error.into()),
+    }
+}
 
 /// Graphmem calls getEmbeds directly, without the retrieval cache or a user Stop signal.
 pub(super) async fn graphmem_embed(db: &serde_json::Value, purpose: EmbedPurpose, input: EmbedInput, port: Option<&HostPort>,
@@ -267,7 +311,6 @@ pub(super) async fn graphmem_embed(db: &serde_json::Value, purpose: EmbedPurpose
         return Ok(Reply::EmbedFailed(Some(Text::from_str("Unsupported embedding model.", budget)?)));
     }
     let local = memory::remote_embedding(db).is_none();
-    let (target, capture, _) = memory::embedding_config(db, local, budget).map_err(embedding_error)?;
     let purpose = match purpose {
         EmbedPurpose::Document => EmbeddingPurpose::Document,
         EmbedPurpose::Query => EmbeddingPurpose::Query,
@@ -280,40 +323,19 @@ pub(super) async fn graphmem_embed(db: &serde_json::Value, purpose: EmbedPurpose
             EmbeddingInput::Batch(batch)
         }
     };
-    let operation = admit_tool(budget).map_err(http_error)?;
-    let mut service = if local { PolicyEmbedding::Local(LocalService::default()) }
-        else { PolicyEmbedding::Remote(Adapter::new(capture, CandidateCount::new(&operation).map_err(http_error)?)) };
-    let result = match service.embed(EmbeddingRequest { target, purpose, input }, budget) {
-        Ok(Step::NeedsHost(HostRequest::Http(request))) => {
-            let mut executor = Executor::new(operation, http_limits(transport)).map_err(http_error)?;
-            let reply = executor.execute(request, Some(hard_cancel)).await.map_err(http_error)?;
-            executor.resume(reply, |answer| service.resume(answer, budget)).map_err(http_error)?
-        }
-        Ok(Step::NeedsHost(HostRequest::Embed(request))) => {
-            let reply = embedding_call(request, port, &operation, Some(hard_cancel), EmbeddingCaller::Tool).await.map_err(|error| match error {
-                OwnerError::Http(error) => http_error(error),
-                OwnerError::Stage(error) => embedding_error(error),
-                OwnerError::Join => ToolsError::Protocol("graphmem-embedding"),
-            })?;
-            service.resume(reply, budget)
-        }
-        other => other,
-    };
+    let operation = admit_tool(budget).map_err(|error| embedding_error(terminal_failure(error)))?;
+    let result = embed(db, local, purpose, input, &operation, port, transport, Some(hard_cancel)).await;
     if hard_cancel.is_cancelled() { return Err(embedding_error(StageError::Cancelled)); }
     match result {
         // The graphmem search discards the decoded vectors. Avoid copying them into a second uncharged buffer.
-        Ok(Step::Done(_)) => Ok(Reply::Embedded(Vec::new())),
-        Ok(Step::NeedsHost(_)) => Err(ToolsError::Protocol("graphmem-embedding")),
-        Err(StageError::Host(message)) => {
-            let failure = match &mut service { PolicyEmbedding::Remote(remote) => remote.take_failure(), _ => None };
-            match failure {
-                Some(Failure::Remote { .. } | Failure::Transport { .. }) => Ok(Reply::EmbedFailed(None)),
-                Some(Failure::Decode { diagnostic }) if diagnostic.equals_ascii(b"embedding-response-json") => Ok(Reply::EmbedFailed(None)),
-                Some(Failure::Decode { .. }) => Ok(Reply::EmbedFailed(Some(Text::from_str("Invalid embedding response.", budget)?))),
-                _ => Ok(Reply::EmbedFailed(Some(Text::from_units(&message, budget)?))),
-            }
-        }
-        Err(error) => Err(embedding_error(error)),
+        Ok(_) => Ok(Reply::Embedded(Vec::new())),
+        Err(EmbedFailure { error: StageError::Host(message), provider }) => match provider {
+            Some(Failure::Remote { .. } | Failure::Transport { .. }) => Ok(Reply::EmbedFailed(None)),
+            Some(Failure::Decode { diagnostic }) if diagnostic.equals_ascii(b"embedding-response-json") => Ok(Reply::EmbedFailed(None)),
+            Some(Failure::Decode { .. }) => Ok(Reply::EmbedFailed(Some(Text::from_str("Invalid embedding response.", budget)?))),
+            _ => Ok(Reply::EmbedFailed(Some(Text::from_units(&message, budget)?))),
+        },
+        Err(EmbedFailure { error, .. }) => Err(embedding_error(error)),
     }
 }
 

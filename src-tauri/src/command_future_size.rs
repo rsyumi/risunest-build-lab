@@ -157,6 +157,7 @@ async_commands![
     text_service::text_display,
     text_service::text_display_resume,
     text_service::text_lore,
+    text_service::text_chat_template,
     text_service::text_markdown,
     native_services::translation::translation_start,
     native_services::translation::translation_resume,
@@ -277,12 +278,15 @@ async_commands![
     native_generation::commands::native_generation_aux_host_exchange,
     native_generation::commands::native_generation_aux_cancel,
     native_generation::commands::native_generation_preview_host_exchange,
+    native_generation::embedding_search::native_embedding_search,
+    native_generation::embedding_search::native_embedding_host_exchange,
     native_media::copy_rendition::native_media_copy_rendition,
     native_media::ipc::native_media_reencode_png,
     native_media::ipc::native_media_reencode_png_finish,
     native_media::ipc::native_media_persona_png,
     native_media::ipc::native_media_persona_png_finish,
     native_script::input_host::native_script_input_host_exchange,
+    native_script::lua_syntax::native_script_check_syntax,
 ];
 
 fn compact(path: &str) -> String {

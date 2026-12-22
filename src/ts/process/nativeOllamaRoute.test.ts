@@ -2007,6 +2007,49 @@ describe('ordinary native Send', () => {
         }
     }, 30_000)
 
+    it('stores the @@inject text of the message it sends only after the native Send', async () => {
+        const rule = (input: string, out: string) => ({ comment: '', in: input, out, type: 'editdisplay', ableFlag: false })
+        const h = await fixture({ realChat: true, messageCount: 2, customscript: [rule(' RAW$', ' DONE'), rule(' DONE$', '@@inject')] })
+        // No app core displays rows here.
+        ;(await import('../storage/deviceSettings')).updateNativeDisplayRender(false)
+        const { default: DefaultChatScreen } = await import('../../lib/ChatScreens/DefaultChatScreen.svelte')
+        const generation = await import('./generationState')
+        const target = document.createElement('div')
+        document.body.append(target)
+        mounted = h.current.svelte.mount(DefaultChatScreen, { target })
+        const sent = async () => (await h.current.raw.readConversationWindow({ characterId, conversationId, startIndex: 2, limit: 1 }))!.value.messages[0].data
+        // A display must hold its write from here on, before a ticket guards the chat.
+        let reserved = false
+        h.options.onReserve = () => { reserved = generation.isNativeSendReserved(characterId, conversationId) }
+        try {
+            const input = await vi.waitFor(() => {
+                const element = target.querySelector<HTMLTextAreaElement>('textarea.input-text')
+                expect(element).not.toBeNull()
+                return element!
+            })
+            input.value = 'Synthetic question RAW'
+            input.dispatchEvent(new Event('input', { bubbles: true }))
+            await h.current.svelte.tick()
+            target.querySelector<HTMLButtonElement>('.button-icon-send')!.click()
+            await vi.waitFor(() => expect(h.executionFinished()).toBe(true), { timeout: 10_000 })
+            await h.pending()
+            expect(reserved).toBe(true)
+            await vi.waitFor(() => expect([...target.querySelectorAll('.chattext')].map(row => row.textContent!.trim())).toContain('Synthetic question'))
+            expect(await sent()).toBe('Synthetic question RAW')
+            await h.finish()
+            await vi.waitFor(() => expect(get(generation.doingChat)).toBe(false), { timeout: 10_000 })
+            await vi.waitFor(async () => {
+                await h.runtime.flushPendingDataLocally('display-inject')
+                expect(await sent()).toBe('Synthetic question DONE')
+            })
+            expect(await h.storedReply()).toBe('Synthetic native reply')
+            expect(h.cancelReasons).toEqual([])
+        } finally {
+            if (h.status().phase === 'running') await h.finish(true, false)
+            await vi.waitFor(() => expect(get(generation.doingChat)).toBe(false))
+        }
+    }, 30_000)
+
     it.each([false, true])('refuses to save an older message while a native Send runs, then saves the kept draft (popup=%s)', async popup => {
         const h = await fixture({ realChat: true })
         h.database.risunestChatEditPopup = popup
@@ -3624,7 +3667,7 @@ describe('ordinary native Send', () => {
             imageView: true,
             pageCalls: true,
             plugins: {
-                settled: true, editProcess: 0, editOutput: 0, editDisplay: 0, replacerBeforeRequest: 0,
+                settled: true, editProcess: 0, editOutput: 0, replacerBeforeRequest: 0,
                 replacerAfterRequest: 0, chatOutput: 0, bodyIntercepters: 0,
             },
         })
