@@ -851,11 +851,8 @@ fn hypa_v3_summary_reopens_the_uncovered_tail_with_the_original_memos() {
         preset["regex"] = json!([{"type":"editoutput","in":"x","out":"y"}]);
         store.commit(&WorkingSetCommit { expected_revision: store.revision().unwrap(), replace_presets: Some(vec![preset]),
             ..Default::default() }).unwrap();
-        // The owner stores the reply unprocessed: the new rule may need the rows this send skipped.
-        let response = store.generation_owned_response_snapshot(&owner).unwrap().unwrap().0;
-        assert_eq!(response.history.offset(), start);
-        assert!(!service::hypa_v3_boundary_response_allowed(&response).unwrap());
-        assert_eq!(store.generation_status(&owner.ticket).unwrap().phase, Phase::Running);
+        assert!(store.generation_owned_response_snapshot(&owner).unwrap().is_none());
+        assert_eq!(store.generation_status(&owner.ticket).unwrap().phase, Phase::Stale);
     }
 }
 
@@ -2382,18 +2379,6 @@ fn bounded_reservations_and_terminal_records_never_restart_expired_tickets() {
 }
 
 #[test]
-fn a_send_that_outlasts_a_full_terminal_history_still_reports_its_end() {
-    let (_directory, mut store) = fixture();
-    let (slow, _) = start(&mut store);
-    for _ in 0..MAX_TERMINAL {
-        let later = store.generation_reserve(target(&store)).unwrap();
-        store.generation_cancel(&later).unwrap();
-    }
-    store.generation_finish(&slow, false).unwrap();
-    assert_eq!(store.generation_status(&slow.ticket).unwrap().phase, Phase::Completed);
-}
-
-#[test]
 fn reservation_overflow_is_rejected_without_reusing_a_ticket() {
     let (_directory, mut store) = fixture();
     let ticket = store.generation_reserve(target(&store)).unwrap();
@@ -2911,13 +2896,11 @@ fn reroll_projection_survives_a_lost_acknowledgement_and_preserves_independent_e
     let proof = with_lagging_journal(&mut store, &owner, |store|
         store.generation_finish_reroll(ticket, RerollAction::Commit, "page").unwrap());
     assert!(matches!(&proof, RerollDisposition::Projected(effect) if effect.revision == revision + 1));
-    assert_eq!(receipt_count(&store), receipts + 1);
     drop(store);
     let mut store = PersistentStore::open(directory.path()).unwrap();
-    // The start forgets the receipts of the two edits and keeps the ones the record names.
     for _ in 0..2 {
         assert_eq!(store.generation_finish_reroll(ticket, RerollAction::Recover, "replacement").unwrap(), proof);
-        assert_eq!((store.revision().unwrap(), receipt_count(&store)), (revision + 1, receipts - 1));
+        assert_eq!((store.revision().unwrap(), receipt_count(&store)), (revision + 1, receipts + 1));
     }
     assert_eq!(execution(&store, ticket).output_receipt.unwrap(), receipt);
     assert!(store.generation_active().unwrap().is_empty());
@@ -2994,12 +2977,10 @@ fn reroll_recovery_keeps_the_original_and_paid_reply_after_conflicting_edits() {
         let proof = with_lagging_journal(&mut store, &owner, |store|
             store.generation_finish_reroll(ticket, RerollAction::Recover, "replacement").unwrap());
         assert!(matches!(&proof, RerollDisposition::Retained(effect) if effect.revision == revision + 1), "{edit}: {proof:?}");
-        assert_eq!(receipt_count(&store), receipts + 1, "{edit}");
         drop(store);
         let mut store = PersistentStore::open(directory.path()).unwrap();
-        // The start forgets the receipt of the edit and keeps the ones the record names.
         assert_eq!(store.generation_finish_reroll(ticket, RerollAction::Recover, "replacement").unwrap(), proof, "{edit}");
-        assert_eq!((store.revision().unwrap(), receipt_count(&store)), (revision + 1, receipts), "{edit}");
+        assert_eq!((store.revision().unwrap(), receipt_count(&store)), (revision + 1, receipts + 1), "{edit}");
         assert!(!store.generation_reroll_pending(ticket).unwrap());
         let after = effects_conversation(&store);
         assert_eq!(after["message"], before["message"], "{edit}");
@@ -3060,12 +3041,6 @@ fn automatic_continue_replaces_the_tracked_reroll_candidate_through_stop_and_los
             Err(GenerationError::Store(StoreError::Validation { ref message })) if message == "native-generation:auto-continue-parent"));
         assert_eq!(journal_body(&store), prior_journal);
         intent.mode = SendMode::Continue { used_continue_tokens };
-
-        // A reservation that never reached the page leaves the parent as it was.
-        let (lost, ..) = store.generation_reserve_ollama(&intent, Some(&parent)).unwrap();
-        store.generation_withdraw_reservation(&lost, Some(&parent)).unwrap();
-        assert_error(store.generation_status(&lost), "expired-ticket");
-        assert!(store.generation_reroll_pending(&parent).unwrap());
 
         let (ticket, ..) = store.generation_reserve_ollama(&intent, Some(&parent)).unwrap();
         store.generation_bind_reroll(&ticket, "page").unwrap();
@@ -3222,9 +3197,9 @@ fn multigen_checkpoint_replaces_the_reroll_with_its_variants_and_history_edits()
     assert_error(store.generation_append_igp(&owner, &checkpoint(3, "A![extra]"), &[]), "checkpoint-sequence");
     assert_eq!(commit(&mut store, first).unwrap(), committed);
     assert_eq!(store.generation_settle_owned(&owner, normal(2, "A!")).unwrap().phase, Phase::Completed);
-    assert_eq!(receipt_count(&store), before + 2);
     drop(store);
     let reopened = PersistentStore::open(directory.path()).unwrap();
+    assert_eq!(receipt_count(&reopened), before + 2);
     let receipt = execution(&reopened, &owner.ticket).output_receipt.unwrap();
     assert_eq!((receipt.source_sequence, Some(receipt.receipt_revision)), (2, committed.committed_revision));
     let saved = effects_conversation(&reopened);
@@ -3942,7 +3917,7 @@ fn generated_inlay_settles_once_and_fences_a_deleted_marker() {
     for marker in ["inlayeddata", "inlayed", "inlay"] {
         let output = checkpoint(1, &format!("{{{{{marker}::{second}}}}}"));
         let result = store.generation_output_commit_with_inlays(&owner, &output, &PreparedVariablePlan::default(), &info,
-            CheckpointRows::Reply { role: MessageRole::Char, variants: Vec::new() }, &[first.clone(), second.clone()], false);
+            CheckpointRows::Reply { role: MessageRole::Char, variants: Vec::new() }, &[first.clone(), second.clone()]);
         assert!(matches!(result, Err(ref error) if *error == invalid("missing-inlay")),
             "a deleted generated image cannot leave a {marker} marker in the reply: {result:?}");
     }
@@ -3956,7 +3931,7 @@ fn generated_inlay_settles_once_and_fences_a_deleted_marker() {
     let plan = PreparedVariablePlan::default();
     let rows = CheckpointRows::FirstChoice { first: None, role: MessageRole::Char, variants };
     let keys = [first.clone(), second];
-    store.generation_output_commit_with_inlays(&owner, &checkpoint(1, "Primary"), &plan, &info, rows, &keys, false).unwrap();
+    store.generation_output_commit_with_inlays(&owner, &checkpoint(1, "Primary"), &plan, &info, rows, &keys).unwrap();
     let receipt = execution(&store, &owner.ticket).output_receipt.unwrap();
     store.delete_asset_alias("inlay", &first, store.revision().unwrap()).unwrap();
     assert_error(store.generation_commit_listener(&owner, &plan, Some((&receipt, "Edited")), &[], &keys), "missing-inlay");
@@ -5030,8 +5005,14 @@ fn streamed_graph_stop_keeps_late_writes_without_replaying_or_overwriting_edits(
             closing.output.as_ref(), late.records(), late.variables.as_deref()).unwrap();
         let after = effects_conversation(&store);
         assert_eq!(after["message"], before["message"]);
+        if edit {
+            assert_eq!((status.phase, store.revision().unwrap()), (Phase::Stale, revision));
+            assert_eq!(after["scriptstate"]["$graphmem_graph"], "[]");
+            assert_eq!(after["toolCalls"], before["toolCalls"]);
+            continue;
+        }
         assert_eq!(status.phase, Phase::Cancelled);
-        assert_eq!(after["scriptstate"]["$graphmem_graph"], if edit { "[]" } else if second { SECOND_GRAPH } else { FIRST_GRAPH }, "late graph");
+        assert_eq!(after["scriptstate"]["$graphmem_graph"], if second { SECOND_GRAPH } else { FIRST_GRAPH }, "late graph");
         if remember && second {
             assert_eq!(after["toolCalls"]["write_b"], late.records()[1].1);
         } else {
@@ -5261,7 +5242,7 @@ fn stream_partial_recovers_only_the_fenced_foreign_output() {
     const TEST: &str = "stream_partial_recovers_only_the_fenced_foreign_output";
     const LATEST: &str = "Latest processed reply ✨\n안녕하세요\n<tool_call>roll\u{f100}dice</tool_call>";
     #[derive(Clone, Copy, Debug, PartialEq)]
-    enum GraphCase { Remember, Forget, Edited, Sibling, Delete, Replay }
+    enum GraphCase { Remember, Forget, Sibling, Delete, Replay }
     use GraphCase::*;
     let cases = [
         (Phase::Interrupted, Some(LATEST), None),
@@ -5269,16 +5250,14 @@ fn stream_partial_recovers_only_the_fenced_foreign_output() {
         (Phase::Interrupted, None, None),
         (Phase::Stale, None, None),
         (Phase::Interrupted, Some("already committed"), None),
-        // The Stop kept no text of its own, so the last saved one stays.
-        (Phase::Cancelled, Some("earlier preview"), None),
+        (Phase::Cancelled, None, None),
         (Phase::Interrupted, Some("Parsed reply."), None),
         (Phase::Interrupted, Some("Saved before restart."), Some(Remember)),
         (Phase::Interrupted, Some("Saved before restart."), Some(Forget)),
-        (Phase::Interrupted, Some("Saved before restart."), Some(Edited)),
+        (Phase::Stale, None, Some(Remember)),
         (Phase::Interrupted, Some("Saved before restart."), Some(Sibling)),
         (Phase::Interrupted, Some("Saved before restart."), Some(Delete)),
         (Phase::Interrupted, Some("Saved before restart."), Some(Replay)),
-        (Phase::Cancelled, None, None),
     ];
     let long_model = "x".repeat(64 * 1024 + 1);
     if let Some(root) = restart_root(TEST) {
@@ -5319,14 +5298,14 @@ fn stream_partial_recovers_only_the_fenced_foreign_output() {
                 if matches!(case, Sibling | Delete | Replay) {
                     assert_eq!(rows["scriptstate"]["$plugin"], true);
                 }
-                if case == Edited {
+                if text.is_none() {
                     assert_eq!(graph, "[]", "concurrent edit survives restart");
                 } else if case == Delete {
                     assert!(rows["scriptstate"].get("$graphmem_graph").is_none(), "plugin deletion survives restart");
                 } else {
                     assert_eq!(graph, SECOND_GRAPH, "recovered stream graph, case={case:?}");
                 }
-                if remember {
+                if remember && text.is_some() {
                     for (key, call) in graph_stream_closing(false, true, true).records() {
                         assert_eq!(&rows["toolCalls"][key.as_str()], call, "recovered {key}");
                     }
@@ -5352,13 +5331,13 @@ fn stream_partial_recovers_only_the_fenced_foreign_output() {
             }
             recovered.push((ticket, status));
         }
-        assert_eq!(store.revision().unwrap(), revision + 9);
+        assert_eq!(store.revision().unwrap(), revision + 7);
         drop(store);
         let mut reopened = PersistentStore::open(&root).unwrap();
         for (ticket, status) in recovered {
             assert_eq!(reopened.generation_recover(&ticket).unwrap(), status);
         }
-        assert_eq!(reopened.revision().unwrap(), revision + 9);
+        assert_eq!(reopened.revision().unwrap(), revision + 7);
         return;
     }
 
@@ -5380,7 +5359,7 @@ fn stream_partial_recovers_only_the_fenced_foreign_output() {
             let before_outbox = store.lww_read_outbox(store.lww_binding_authority().unwrap(), 1000).unwrap().entries;
             let before_device = store.device_store_mut().unwrap().read_local_setting_rows().unwrap();
             let before_chat = store.read_conversation(&intent.target.character_id, &intent.target.conversation_id, None).unwrap().unwrap().value;
-            let partial = partial_output(if matches!(index, 1 | 13) { "" } else { "earlier preview" });
+            let partial = partial_output(if index == 1 { "" } else { "earlier preview" });
             let wrong_owner = Owner { token: uuid::Uuid::new_v4().to_string(), ..owner.clone() };
             assert!(!store.generation_save_stream_partial(&wrong_owner, &lifecycle, 1, &partial, None).unwrap());
             assert!(!store.generation_save_stream_partial(&owner, &uuid::Uuid::new_v4().to_string(), 1, &partial, None).unwrap());
@@ -5420,7 +5399,7 @@ fn stream_partial_recovers_only_the_fenced_foreign_output() {
             assert_eq!((in_progress.phase, in_progress.checkpoint.0, peer.revision().unwrap()), (Phase::Running, 0, revision));
             assert_eq!(peer.read_conversation(&intent.target.character_id, &intent.target.conversation_id, None).unwrap().unwrap().value, before_chat);
         }
-        if case == Some(Edited) {
+        if remember.is_some() && text.is_none() {
             set_graph(&mut store, json!("[]"));
         } else if let Some(edit @ (Sibling | Delete | Replay)) = case {
             let mut value = json!({"$plugin":true});
@@ -5459,7 +5438,7 @@ fn stream_partial_recovers_only_the_fenced_foreign_output() {
             let plan = PreparedVariablePlan::default();
             assert_error(store.generation_commit_listener(&owner, &plan, None, &[], &[]), "checkpoint-sequence");
             assert_error(store.generation_commit_listener(&owner, &plan, Some((&receipt, "late")), &[], &[]), "checkpoint-sequence");
-        } else if matches!(index, 5 | 13) {
+        } else if index == 5 {
             store.generation_cancel_with_output(&owner.ticket, CancelReason::User, Some(&(owner.clone(), StreamClosing { variables: None, output: None, tool_calls: Vec::new() }))).unwrap();
             assert!(!store.generation_save_stream_partial(&owner, &lifecycle, 2, &partial_output("after stop"), None).unwrap());
             assert!(matches!(store.generation_commit_listener(&owner, &PreparedVariablePlan::default(), None, &[], &[]).unwrap(),
@@ -6682,7 +6661,7 @@ fn variables_merge_the_fresh_map_once_and_preserve_arbitrary_unwritten_keys() {
 }
 
 #[test]
-fn variables_distinguish_missing_null_noop_and_edited_written_keys() {
+fn variables_distinguish_missing_null_noop_and_stale_written_keys() {
     for initial in [None, Some(Value::Null), Some(json!({"$__internal_ka_a":"true","keep":7}))] {
         let (_directory, mut store, mut intent) = effects_fixture(json!({}));
         match initial.clone() {
@@ -6705,7 +6684,7 @@ fn variables_distinguish_missing_null_noop_and_edited_written_keys() {
         let (owner, lifecycle, plan) = variables_ready(&mut store, &intent, &["__internal_ka_a"]);
         variable_map(&mut store, edited.clone());
         let revision = store.revision().unwrap();
-        assert_eq!(store.generation_send_variables(&owner, &lifecycle, &plan).unwrap().phase, Phase::Running);
+        assert_eq!(store.generation_send_variables(&owner, &lifecycle, &plan).unwrap().phase, Phase::Stale);
         assert_eq!((store.revision().unwrap(), effects_conversation(&store)["scriptstate"].clone()), (revision, edited));
     }
 }
@@ -6717,7 +6696,7 @@ fn replacing_malformed_scriptstate_obeys_the_snapshot_fence() {
     // The plan read an array. A later whole-field clear must not be replaced by the prepared write.
     variable_map(&mut store, Value::Null);
     let revision = store.revision().unwrap();
-    assert_eq!(store.generation_send_variables(&owner, &lifecycle, &plan).unwrap().phase, Phase::Running);
+    assert_eq!(store.generation_send_variables(&owner, &lifecycle, &plan).unwrap().phase, Phase::Stale);
     assert_eq!(effects_conversation(&store).get("scriptstate"), Some(&Value::Null));
     assert_eq!(store.revision().unwrap(), revision);
 }
@@ -6760,7 +6739,7 @@ fn variable_conflict_retry_uses_original_key_expectations_and_fresh_unrelated_va
             *captured.lock().unwrap() = concurrent.generation_record(&ticket).unwrap().attempt;
             let mutation = UnitMutation::Set {
                 key: UnitKey::new(&["conversation", "character", "conversation", "scriptstate"]).unwrap(),
-                value: if same_key { json!({"$__internal_ka_a":"later","foreign":1}) } else { json!({"foreign":1}) },
+                value: if same_key { json!({"$__internal_ka_a":"true","foreign":1}) } else { json!({"foreign":1}) },
             };
             let revision = concurrent.revision().unwrap();
             // A competing library transaction changes the map after the first view and frozen attempt.
@@ -6773,12 +6752,12 @@ fn variable_conflict_retry_uses_original_key_expectations_and_fresh_unrelated_va
         lww::BEFORE_HELD_COMMIT.with(|hook| hook.borrow_mut().take());
         let first_attempt = first_attempt.lock().unwrap().take().expect("the first variable attempt reached the competing transaction");
         assert_eq!(first_attempt.kind, AttemptKind::Effect { effect: SendEffect::Variables });
-        assert_eq!(status.phase, Phase::Running);
+        assert_eq!(status.phase, if same_key { Phase::Stale } else { Phase::Running });
         assert_eq!(store.revision().unwrap(), revision + if same_key { 1 } else { 2 });
         assert_eq!(receipt_count(&store), receipts + i64::from(!same_key));
-        assert_eq!(effects_conversation(&store)["scriptstate"], json!({"$__internal_ka_a": if same_key { "later" } else { "true" },"foreign":1}));
+        assert_eq!(effects_conversation(&store)["scriptstate"], json!({"$__internal_ka_a":"true","foreign":1}));
         let variables = store.generation_record(&owner.ticket).unwrap().preparation.unwrap().effects.variables;
-        if same_key { assert_eq!(variables, EffectState::Settled { receipt: None }); }
+        if same_key { assert_eq!(variables, EffectState::Pending); }
         else {
             let EffectState::Settled { receipt: Some((request_id, _, settled_at)) } = variables else { panic!("missing retry receipt") };
             assert_ne!(request_id, first_attempt.request_id);
@@ -7746,12 +7725,6 @@ fn preparing_conflicts_retry_only_the_live_plan_and_stale_target_or_original_val
             assert_eq!(status.phase, Phase::Running);
             assert_eq!(effects_conversation(&store)["scriptstate"]["$__internal_ka_a"], "true");
             assert_eq!(store.revision().unwrap(), revision + 3);
-        } else if matches!(change, "variable" | "note") {
-            let after = effects_conversation(&store);
-            assert_eq!((status.phase, store.revision().unwrap()), (Phase::Running, revision + 1), "{change}");
-            assert_eq!(after["scriptstate"]["$__internal_ka_a"], if change == "variable" { "foreign" } else { "true" });
-            assert_eq!(after["note"], if change == "note" { "Changed note." } else { "Prepared note." });
-            assert_eq!((&after["lastMemory"], &after["supaMemoryData"]), (&json!("prepared marker"), &json!("prepared summary")));
         } else {
             assert_eq!(status.phase, Phase::Stale, "{change}");
             assert_eq!(effects_conversation(&store), before, "{change}");
@@ -8153,7 +8126,7 @@ fn note_map(store: &mut PersistentStore, value: Value) {
 const NOTE_KEY: &str = r#"["conversation","character","conversation","note"]"#;
 
 // Lore keep variables, then trigger writes: any name and scalar value in effect order, one scriptstate write in which
-// the last write of a name wins, and a key edited since the preparation read it keeps the edit.
+// the last write of a name wins, and no write over a key edited since the preparation read it.
 #[test]
 fn variables_store_any_name_and_scalar_value_in_effect_order() {
     use risunest_ir::Value as Ir;
@@ -8179,10 +8152,8 @@ fn variables_store_any_name_and_scalar_value_in_effect_order() {
             state[key] = json!("concurrent");
             variable_map(&mut store, state.clone());
             let revision = store.revision().unwrap();
-            assert_eq!(store.generation_send_variables(&owner, &lifecycle, &plan).unwrap().phase, Phase::Running, "{key}");
-            let after = effects_conversation(&store)["scriptstate"].clone();
-            assert_eq!((store.revision().unwrap(), &after[key], &after["$ratio"]), (revision + 1, &json!("concurrent"), &json!(0.1)));
-            assert_eq!(after["$mood"], if key == "$mood" { "concurrent" } else { "bright" });
+            assert_eq!(store.generation_send_variables(&owner, &lifecycle, &plan).unwrap().phase, Phase::Stale, "{key}");
+            assert_eq!((store.revision().unwrap(), effects_conversation(&store)["scriptstate"].clone()), (revision, state));
             continue;
         }
         let revision = store.revision().unwrap();
@@ -8200,8 +8171,8 @@ fn variables_store_any_name_and_scalar_value_in_effect_order() {
     }
 }
 
-// The trigger's chat variables and author note are one effect: one revision and receipt. A value changed since the
-// preparation read it stays, and the other one is still written.
+// The trigger's chat variables and author note are one effect: one revision and receipt, or no write at all when a value
+// the preparation read has changed since.
 #[test]
 fn the_author_note_commits_with_the_variables_in_one_revision() {
     for case in ["both", "note-only", "unchanged", "edited-note", "edited-variable"] {
@@ -8222,14 +8193,11 @@ fn the_author_note_commits_with_the_variables_in_one_revision() {
             "edited-variable" => variable_map(&mut store, json!({"$mood":"edited","keep":1})),
             _ => {}
         }
-        let (revision, receipts) = (store.revision().unwrap(), receipt_count(&store));
+        let (revision, receipts, before) = (store.revision().unwrap(), receipt_count(&store), effects_conversation(&store));
         assert_error(store.generation_send_memory(&owner, &lifecycle, None), "effects-pending");
         let status = store.generation_send_variables(&owner, &lifecycle, &plan).unwrap();
         if case.starts_with("edited") {
-            let (mood, note) = if case == "edited-note" { ("bright", "Edited during preparation.") } else { ("edited", "Trigger note.") };
-            assert_eq!((status.phase, store.revision().unwrap(), receipt_count(&store)), (Phase::Running, revision + 1, receipts + 1), "{case}");
-            let after = effects_conversation(&store);
-            assert_eq!((&after["scriptstate"], &after["note"]), (&json!({"$mood":mood,"keep":1}), &json!(note)), "{case}");
+            assert_eq!((status.phase, store.revision().unwrap(), effects_conversation(&store)), (Phase::Stale, revision, before), "{case}");
             continue;
         }
         let written = i64::from(case != "unchanged");
@@ -8540,20 +8508,27 @@ fn buffered_output_rewrites_older_rows_and_variables_under_one_receipt() {
         let checkpoint = checkpoint(1, "Visible reply.");
         let revision = store.revision().unwrap();
         let status = store.generation_output_commit(&owner, &checkpoint, &plan, &info).unwrap();
-        assert_eq!(status.phase, Phase::Running);
-        assert_eq!(store.revision().unwrap(), revision + 2);
-        assert_eq!(store.generation_output_commit(&owner, &checkpoint, &plan, &info).unwrap(), status);
-        assert_eq!(store.generation_settle_owned(&owner, normal(1, "Visible reply.")).unwrap().phase, Phase::Completed);
-        let reopened = PersistentStore::open(directory.path()).unwrap();
-        assert_eq!(reopened.revision().unwrap(), revision + 2);
-        assert_eq!(effects_conversation(&reopened)["scriptstate"],
-            json!({"$mood": if conflict { "foreign" } else { "bright" }, "$unrelated":"concurrent"}));
-        let rows = stored_rows(&reopened);
-        assert_eq!(&rows[..start], &before[..start]);
-        let retained = edited.len() - usize::from(continuing);
-        assert_eq!(&rows[start..start + retained], &edited[..retained]);
-        assert_eq!(rows.len(), before.len() + usize::from(!continuing));
-        assert_eq!(rows.last().unwrap()["data"], "Visible reply.");
+        if conflict {
+            assert_eq!(status.phase, Phase::Stale);
+            assert_eq!(store.revision().unwrap(), revision + 1);
+            assert_eq!(stored_rows(&store), before);
+            assert_eq!(effects_conversation(&store)["scriptstate"], json!({"$mood":"foreign", "$unrelated":"concurrent"}));
+            assert!(matches!(store.generation_resolve_output(&owner, 1, &text_hash("Visible reply.")).unwrap(), OutputResolution::Uncommitted));
+        } else {
+            assert_eq!(status.phase, Phase::Running);
+            assert_eq!(store.revision().unwrap(), revision + 2);
+            assert_eq!(store.generation_output_commit(&owner, &checkpoint, &plan, &info).unwrap(), status);
+            assert_eq!(store.generation_settle_owned(&owner, normal(1, "Visible reply.")).unwrap().phase, Phase::Completed);
+            let reopened = PersistentStore::open(directory.path()).unwrap();
+            assert_eq!(reopened.revision().unwrap(), revision + 2);
+            assert_eq!(effects_conversation(&reopened)["scriptstate"], json!({"$mood":"bright", "$unrelated":"concurrent"}));
+            let rows = stored_rows(&reopened);
+            assert_eq!(&rows[..start], &before[..start]);
+            let retained = edited.len() - usize::from(continuing);
+            assert_eq!(&rows[start..start + retained], &edited[..retained]);
+            assert_eq!(rows.len(), before.len() + usize::from(!continuing));
+            assert_eq!(rows.last().unwrap()["data"], "Visible reply.");
+        }
     }
 }
 
@@ -8812,7 +8787,7 @@ fn a_stopped_send_interrupted_after_its_write_recovers_cancelled_after_process_r
 // A history edit, even one that restores the same content, or a write to a variable the trigger wrote, since the
 // preparation read them, fences the stopped send: it ends Stale and writes nothing.
 #[test]
-fn a_history_edit_since_the_preparation_makes_a_stopped_send_stale() {
+fn an_edit_since_the_preparation_makes_a_stopped_send_stale() {
     for foreign in ["edit", "aba", "variable"] {
         let (_directory, mut store, intent) = stopping_fixture();
         let appended = uuid::Uuid::new_v4().to_string();
@@ -8825,21 +8800,14 @@ fn a_history_edit_since_the_preparation_makes_a_stopped_send_stale() {
             if foreign == "aba" { edit_effect_history(&mut store, 7, 1, vec![read[7].clone()]); }
         }
         let (revision, receipts, before) = (store.revision().unwrap(), receipt_count(&store), effects_conversation(&store));
-        let phase = store.generation_stop_preparation_with_variables(&owner, &plan).unwrap().phase;
-        if foreign == "variable" {
-            assert_eq!((phase, store.revision().unwrap(), receipt_count(&store)), (Phase::Cancelled, revision + 1, receipts + 1));
-            assert_eq!(effects_conversation(&store)["scriptstate"]["$mood"], "elsewhere");
-            assert_eq!(stored_rows(&store), edited_rows(&read, &appended));
-            continue;
-        }
-        assert_eq!(phase, Phase::Stale, "{foreign}");
+        assert_eq!(store.generation_stop_preparation_with_variables(&owner, &plan).unwrap().phase, Phase::Stale, "{foreign}");
         assert_eq!((store.revision().unwrap(), receipt_count(&store), effects_conversation(&store)), (revision, receipts, before), "{foreign}");
     }
 }
 
 
 #[test]
-fn author_note_preset_trigger_writes_keep_raw_guards_and_settled_retry() {
+fn author_note_preset_trigger_writes_keep_raw_stale_guards_and_settled_retry() {
     use crate::native_generation::prepare::prepare_ollama_owned;
     for concurrent in [false, true] {
         let (_directory, mut store, intent) = effects_fixture(json!({
@@ -8859,14 +8827,20 @@ fn author_note_preset_trigger_writes_keep_raw_guards_and_settled_retry() {
         let lifecycle = uuid::Uuid::new_v4().to_string();
         store.generation_mark_ready_owned(&owner, &lifecycle).unwrap();
         if concurrent { note_map(&mut store, json!("Concurrent note.")); }
+        let before = effects_conversation(&store);
         let status = store.generation_send_variables(&owner, &lifecycle, &plan).unwrap();
-        assert_eq!(status.phase, Phase::Running);
-        let saved = effects_conversation(&store);
-        assert_eq!(saved["note"], if concurrent { "Concurrent note." } else { "Manual note." });
-        assert_eq!(saved["scriptstate"]["$read"], "Current note.");
-        note_map(&mut store, json!("Later edit."));
-        let revision = store.revision().unwrap();
-        assert_eq!(store.generation_send_variables(&owner, &lifecycle, &plan).unwrap(), status);
-        assert_eq!((store.revision().unwrap(), effects_conversation(&store)["note"].clone()), (revision, json!("Later edit.")));
+        if concurrent {
+            assert_eq!(status.phase, Phase::Stale);
+            assert_eq!(effects_conversation(&store), before);
+        } else {
+            assert_eq!(status.phase, Phase::Running);
+            let saved = effects_conversation(&store);
+            assert_eq!(saved["note"], "Manual note.");
+            assert_eq!(saved["scriptstate"]["$read"], "Current note.");
+            note_map(&mut store, json!("Later edit."));
+            let revision = store.revision().unwrap();
+            assert_eq!(store.generation_send_variables(&owner, &lifecycle, &plan).unwrap(), status);
+            assert_eq!((store.revision().unwrap(), effects_conversation(&store)["note"].clone()), (revision, json!("Later edit.")));
+        }
     }
 }

@@ -52,9 +52,8 @@
     import { mutateCharacterDetailFields } from "src/ts/storage/persistentDataRuntime.svelte";
     import { captureStorageAuthority } from "src/ts/storage/storageAuthorityCheck";
     import { missingCharacterTtsConfig } from "src/ts/storage/characterTtsConfig";
-    import { characterTtsConfigReady, windowedEditorHistory } from "./characterEditor";
-    import { createEditorHistory } from "./editorHistory.svelte";
-    import type { CbsHistoryAccess } from "src/ts/cbsHistoryAccess";
+    import { characterTtsConfigReady, windowedEditorNeedsHistory } from "./characterEditor";
+    import SelectedConversationEditor from "./SelectedConversationEditor.svelte";
 
     let iconRemoveMode = $state(false)
     let viewSubMenu = $state(0)
@@ -65,7 +64,7 @@
     let tokens = $state<Partial<Record<typeof tokenFields[number], TokenCount>>>({})
     let tokenChatId: string | undefined
 
-    async function loadTokenize(chatId: string | undefined, texts: readonly string[], history: CbsHistoryAccess | undefined) {
+    async function loadTokenize(chatId: string | undefined, texts: readonly string[]) {
         const pending: TokenCount[] = []
         const inputs: string[] = []
         untrack(() => {
@@ -87,7 +86,7 @@
         })
         if (!pending.length) return
         // CBS expands synchronously, so the effect tracks the fields and messages it reads.
-        const counts = await tokenizeAccurateList(inputs, undefined, undefined, history)
+        const counts = await tokenizeAccurateList(inputs)
         // Each result belongs to its original entry, even if an edit or promotion replaced it.
         pending.forEach((entry, index) => entry.count = counts[index])
     }
@@ -107,19 +106,16 @@
         const localNote = effectiveAuthorNote(DBState.db.authorNotePresets, chara.chats[chara.chatPage])
         return [desc, firstMsg, localNote] as const
     })
-    const tokenHistory = createEditorHistory(
-        () => windowedEditorHistory(DBState.db, $selectedCharID, tokenTexts, getPersonaPrompt, 'editor-count'),
-        () => $CharConfigSubMenu === 0,
-    )
+    const waitingForTokenHistory = $derived(windowedEditorNeedsHistory(DBState.db, $selectedCharID, tokenTexts, getPersonaPrompt, 'editor-count'))
 
     $effect.pre(() => {
-        if (tokenHistory.pending) {
+        if (waitingForTokenHistory) {
             tokens = {}
             return
         }
         const chara = DBState.db.characters[$selectedCharID]
         const chat = chara.chats[chara.chatPage]
-        void loadTokenize(chat?.id, tokenTexts, tokenHistory.access)
+        void loadTokenize(chat?.id, tokenTexts)
     });
 
     $effect(() => {
@@ -205,6 +201,9 @@
 
 
 {#if $CharConfigSubMenu === 0}
+    {#if waitingForTokenHistory}
+        <SelectedConversationEditor />
+    {/if}
     {#if licensed !== 'private'}
         <TextInput size="xl" marginBottom placeholder="Character Name" bind:value={DBState.db.characters[$selectedCharID].name} />
         <span class="text-textcolor">{language.description} <Help key="charDesc"/></span>

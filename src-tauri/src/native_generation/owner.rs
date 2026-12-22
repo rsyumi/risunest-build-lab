@@ -17,16 +17,16 @@ use super::{
     novelai_transport::{self, NovelAiConfig},
     novellist_transport::{self, NovelListConfig},
     operation::{Checkpoint, FollowUp, Owner, Phase, Status, Ticket},
-    owner_response::{self, descriptor, Previewed, Refusal, StreamPreview},
+    owner_response::{self, descriptor, Refusal, StreamPreview},
     preparation_effects::PreparedVariablePlan,
     prepare::{unescape_messages, PreparedOllamaTurn, RequestSchema},
-    tool_driver::{FollowUps, ToolCallRecords, ToolSession},
+    tool_driver::{FollowUps, ToolCallRecords, ToolLoopSettings, ToolSession},
     tools::{self, Tools},
 };
 use crate::native_mcp::McpOwner;
 use crate::persistent_store::{
     commands::hypa::native_cache::NativeCache,
-    generation::{CancelReason, CheckpointRows, ClosingOutput, DispatchClaim, FailureDescriptor, ListenerCommit, OutputInfo, OutputReceipt, OutputResolution, StreamClosing, TerminalDecision},
+    generation::{CancelReason, CheckpointRows, DispatchClaim, FailureDescriptor, ListenerCommit, OutputInfo, OutputReceipt, OutputResolution, StreamClosing, TerminalDecision},
     PersistentStore, StoreError, StoreResult,
 };
 use crate::native_script::lua_thread::RequestListenerNoticeSink;
@@ -62,9 +62,6 @@ const MAX_DIAGNOSTIC_UNITS: usize = 4096;
 const STREAM_IDLE_INTERVAL: Duration = Duration::from_secs(2);
 const STREAM_CHECKPOINT_INTERVAL: Duration = Duration::from_secs(2);
 const STREAM_DISPLAY_INTERVAL: Duration = Duration::from_millis(125);
-// A receive usually ends within seconds. One that lost its connection lasts until the next one.
-pub(super) const RECEIVE_WAIT: Duration = Duration::from_secs(30);
-const RECEIVE_PAUSE: Duration = Duration::from_millis(100);
 
 fn invalid(code: &str) -> StoreError {
     StoreError::Validation { message: format!("native-generation:{code}") }
@@ -81,7 +78,6 @@ pub(crate) struct OwnerLimits {
     // Response application work and the storage copy, separate from the transport's operation budget.
     pub(super) response: ir::Limits,
     pub(super) stream_checkpoint_interval: Duration,
-    pub(super) receive_wait: Duration,
 }
 
 impl OwnerLimits {
@@ -100,7 +96,6 @@ impl OwnerLimits {
             response: ir::Limits { max_owned_bytes: MAX_RESPONSE_OWNED_BYTES, max_json_bytes: MAX_BODY_BYTES, max_text_units: MAX_TEXT_UNITS,
                 max_values: MAX_VALUES, max_depth: 128, max_work: MAX_WORK },
             stream_checkpoint_interval: STREAM_CHECKPOINT_INTERVAL,
-            receive_wait: RECEIVE_WAIT,
         }
     }
 }
@@ -236,65 +231,13 @@ pub(super) async fn joined<T>(handle: JoinHandle<StoreResult<T>>) -> StoreResult
     handle.await.unwrap_or_else(|_| Err(invalid("segment-failed")))
 }
 
-/// Another device's changes arrive in steps, and the store refuses every other commit until the last one. A commit
-/// waits for it outside its segment, because renderer maintenance waits for admitted segments to end.
-pub(super) struct ReceiveWait { stops: Vec<Cancellation>, limit: Duration, state: Mutex<ReceiveState> }
-
-#[derive(Default)]
-struct ReceiveState { waited: bool, outlived: Option<String> }
-
-impl ReceiveWait {
-    pub(super) fn new(stops: Vec<Cancellation>, limit: Duration) -> Arc<Self> {
-        Arc::new(Self { stops, limit, state: Mutex::default() })
-    }
-
-    // The commit answers for itself once a Stop, the limit or a failed read ends the wait.
-    fn blocks(&self, store: &PersistentStore, started: Instant) -> bool {
-        let Ok(Some(receive)) = store.generation_blocking_receive() else { return false };
-        if self.stops.iter().any(Cancellation::is_cancelled) { return false; }
-        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-        if state.outlived.as_ref() == Some(&receive) { return false; }
-        if started.elapsed() >= self.limit {
-            state.outlived = Some(receive);
-            return false;
-        }
-        state.waited = true;
-        true
-    }
-
-    /// `work` runs once, and hears whether a commit of this wait has been held up.
-    pub(super) fn run<T>(&self, access: &dyn OwnerStore, work: impl FnOnce(&mut PersistentStore, bool) -> StoreResult<T>) -> StoreResult<T> {
-        let started = Instant::now();
-        let mut work = Some(work);
-        loop {
-            let (mut output, mut blocked) = (None, false);
-            access.segment(&mut |store| {
-                if work.is_none() { return; }
-                blocked = self.blocks(store, started);
-                if blocked { return; }
-                let waited = self.state.lock().unwrap_or_else(PoisonError::into_inner).waited;
-                output = work.take().map(|work| work(store, waited));
-            })?;
-            if !blocked { return output.unwrap_or_else(|| Err(invalid("segment-skipped"))); }
-            std::thread::sleep(RECEIVE_PAUSE.min(self.limit));
-        }
-    }
-
-    pub(super) fn segment<T: Send + 'static>(self: &Arc<Self>, access: &Arc<dyn OwnerStore>,
-        work: impl FnOnce(&mut PersistentStore, bool) -> StoreResult<T> + Send + 'static) -> JoinHandle<StoreResult<T>> {
-        let (receive, access) = (Arc::clone(self), Arc::clone(access));
-        tokio::task::spawn_blocking(move || receive.run(&*access, work))
-    }
-}
-
 #[derive(Clone)]
 enum Pending {
     PreparingHard,
     Decision(TerminalDecision),
     StreamDecision { decision: TerminalDecision, closing: StreamClosing },
-    // An offered output whose commit is unknown or was refused as busy. Recovery resolves it, writing it again when
-    // nothing landed, before choosing the decision.
-    Offer { offer: Arc<OfferWrite>, committed: TerminalDecision, uncommitted: TerminalDecision, stream: Option<StreamClosing> },
+    // An offered output whose commit is unknown; recovery resolves it before choosing the decision.
+    Offer { sequence: u64, output_hash: String, committed: TerminalDecision, uncommitted: TerminalDecision, stream: Option<StreamClosing> },
 }
 
 impl Pending {
@@ -796,12 +739,45 @@ impl CompatibleProvider {
         }
     }
 
-    pub(super) async fn generate(&mut self, prompt: Vec<PromptMessage>, schema: Option<&mut RequestSchema>, limits: TransportLimits,
-        context: &TransportContext, sink: &mut dyn OutputSink) -> (transport::Outcome, bool, bool) {
-        self.generate_with_tools(prompt, None, schema, limits, context, sink).await
+    pub(super) fn with_tool_loop(self, settings: ToolLoopSettings) -> Self {
+        match self {
+            Self::OpenAiCompatible(config) => Self::OpenAiCompatible(Box::new(config.with_tool_loop(settings))),
+            Self::Gemini(config) => Self::Gemini(Box::new(config.with_tool_loop(settings))),
+            Self::Anthropic(config) => Self::Anthropic(Box::new(config.with_tool_loop(settings))),
+            provider => provider,
+        }
     }
 
-    async fn generate_with_tools(&mut self, prompt: Vec<PromptMessage>, tools: Option<&mut ToolSession>, schema: Option<&mut RequestSchema>,
+    // Lend the single listing to the active model for all retries and follow-ups.
+    pub(super) fn offer_tools(&mut self, session: &mut ToolSession) {
+        match self {
+            Self::OpenAiCompatible(config) => config.offer(std::mem::take(&mut session.offered)),
+            Self::Gemini(config) => config.offer(std::mem::take(&mut session.offered)),
+            Self::Anthropic(config) if config.serves_tool_loop() => config.offer(std::mem::take(&mut session.offered)),
+            _ => {}
+        }
+    }
+
+    pub(super) fn return_tools(&mut self, session: &mut ToolSession) {
+        session.offered = match self {
+            Self::OpenAiCompatible(config) => config.take_offered(),
+            Self::Gemini(config) => config.take_offered(),
+            Self::Anthropic(config) if config.serves_tool_loop() => config.take_offered(),
+            _ => return,
+        };
+    }
+
+    // Buffered Chat, Responses and Claude validate the original tool offer on a charset
+    // retry, then skip execution when the session has already run tools.
+    pub(super) fn attempt_tools<'a>(&self, session: Option<&'a mut ToolSession>) -> Option<&'a mut ToolSession> {
+        session.filter(|session| !session.tools_ran() || match self {
+            Self::OpenAiCompatible(config) => !config.is_streaming(),
+            Self::Anthropic(config) => !config.is_streaming(),
+            _ => false,
+        })
+    }
+
+    pub(super) async fn generate_with_tools(&mut self, prompt: Vec<PromptMessage>, tools: Option<&mut ToolSession>, schema: Option<&mut RequestSchema>,
         limits: TransportLimits, context: &TransportContext, sink: &mut dyn OutputSink) -> (transport::Outcome, bool, bool) {
         if let Self::OpenAiCompatible(config) = self {
             // The catalog runs on each attempt. A failed lookup throws before a provider reply or fallback.
@@ -852,25 +828,12 @@ impl ReadyConfig {
         matches!(self, Self::Compatible { provider: CompatibleProvider::Gemini(config), .. } if config.has_retry_request())
     }
 
-    // Lend the single listing to the active model for all retries and follow-ups.
     fn offer_tools(&mut self, session: &mut ToolSession) {
-        let Self::Compatible { provider, .. } = self else { return };
-        match provider {
-            CompatibleProvider::OpenAiCompatible(config) => config.offer(std::mem::take(&mut session.offered)),
-            CompatibleProvider::Gemini(config) => config.offer(std::mem::take(&mut session.offered)),
-            CompatibleProvider::Anthropic(config) if config.serves_tool_loop() => config.offer(std::mem::take(&mut session.offered)),
-            _ => {}
-        }
+        if let Self::Compatible { provider, .. } = self { provider.offer_tools(session); }
     }
 
     fn return_tools(&mut self, session: &mut ToolSession) {
-        let Self::Compatible { provider, .. } = self else { return };
-        session.offered = match provider {
-            CompatibleProvider::OpenAiCompatible(config) => config.take_offered(),
-            CompatibleProvider::Gemini(config) => config.take_offered(),
-            CompatibleProvider::Anthropic(config) if config.serves_tool_loop() => config.take_offered(),
-            _ => return,
-        };
+        if let Self::Compatible { provider, .. } = self { provider.return_tools(session); }
     }
 
     fn is_batch(&self) -> bool {
@@ -1068,9 +1031,9 @@ pub(crate) struct ReadyOllama {
 
 /// What a send lists and calls its tools with: the MCP owner and the `Math.random` of `internal:dice`.
 pub(super) struct SendTools {
-    registry: McpOwner,
-    rng: Box<dyn ir::rng::Rng + Send>,
-    alerts: Option<Arc<dyn Fn(String) + Send + Sync>>,
+    pub(super) registry: McpOwner,
+    pub(super) rng: Box<dyn ir::rng::Rng + Send>,
+    pub(super) alerts: Option<Arc<dyn Fn(String) + Send + Sync>>,
 }
 
 impl std::fmt::Debug for ReadyOllama {
@@ -1470,104 +1433,45 @@ pub(super) fn transport_failure(failure: &Failure) -> Diagnostic {
 
 enum Offered { Committed(OutputReceipt), Uncommitted { closed: bool }, Unresolved }
 
-// Everything an offered output needs to be written again once its first write is known not to have landed.
-struct OfferWrite { checkpoint: Checkpoint, output_hash: String, inlays: Vec<String>, streaming: bool, reply: Option<OfferReply> }
-
-// An IGP append only extends the stored message, so it carries none.
-struct OfferReply { effects: PreparedVariablePlan, info: OutputInfo, rows: CheckpointRows }
-
-impl OfferWrite {
-    fn run(&self, store: &mut PersistentStore, owner: &Owner, late: bool) -> StoreResult<Offered> {
-        let Some(reply) = &self.reply else {
-            // Update the same message, retaining its metadata, without repeating output effects or tool records.
-            let written = store.generation_append_igp(owner, &self.checkpoint, &self.inlays);
-            return offered(store, owner, self.checkpoint.sequence, &self.output_hash, &written);
-        };
-        offer_segment(store, owner, &self.checkpoint, &self.output_hash, &reply.effects, &reply.info, self.streaming,
-            reply.rows.clone(), &self.inlays, late)
-    }
-
-    // The exact receipt decides first, so an output that landed without its acknowledgement is never written twice.
-    fn resolve(&self, store: &mut PersistentStore, owner: &Owner) -> StoreResult<Offered> {
-        match self.landed(store, owner)? {
-            Offered::Uncommitted { closed: false } => {}
-            resolved => return Ok(resolved),
-        }
-        // A write the store refuses for good, as for a deleted image, ends the offer.
-        match self.run(store, owner, true) {
-            Err(StoreError::Validation { .. }) => self.landed(store, owner),
-            written => written,
-        }
-    }
-
-    fn landed(&self, store: &mut PersistentStore, owner: &Owner) -> StoreResult<Offered> {
-        let (sequence, hash) = (self.checkpoint.sequence, &self.output_hash);
-        let resolution = if self.streaming { store.generation_resolve_stream_output(owner, sequence, hash, false)? }
-            else { Some(store.generation_resolve_output(owner, sequence, hash)?) };
-        Ok(match resolution {
-            Some(OutputResolution::Committed(receipt)) => Offered::Committed(receipt),
-            Some(OutputResolution::Uncommitted) => Offered::Uncommitted { closed: false },
-            Some(OutputResolution::Unresolved) => Offered::Unresolved,
-            // Stop closed the stream, and its closing text settles it.
-            None => Offered::Uncommitted { closed: true },
-        })
-    }
-
-    fn unsaved_reply(&self) -> Option<ClosingOutput> {
-        let reply = self.reply.as_ref().filter(|reply| matches!(reply.rows, CheckpointRows::Reply { .. }))?;
-        Some(ClosingOutput { text: self.checkpoint.text.as_str().into(), info: reply.info.clone(),
-            prepared_inlays: Some(self.inlays.as_slice().into()) })
-    }
-}
-
-struct PendingOffer { offer: Arc<OfferWrite>, failure: Option<FailureDescriptor>, handle: JoinHandle<StoreResult<Offered>> }
+struct PendingOffer { sequence: u64, output_hash: String, failure: Option<FailureDescriptor>, handle: JoinHandle<StoreResult<Offered>> }
 
 enum OfferState {
     Idle,
     Pending(PendingOffer),
     Committed { sequence: u64, output_hash: String, receipt: OutputReceipt, failure: Option<FailureDescriptor> },
     Uncommitted,
-    Unresolved { offer: Arc<OfferWrite>, failure: Option<FailureDescriptor> },
+    Unresolved { sequence: u64, output_hash: String, failure: Option<FailureDescriptor> },
 }
 
-fn offered(store: &mut PersistentStore, owner: &Owner, sequence: u64, output_hash: &str, written: &StoreResult<Status>) -> StoreResult<Offered> {
-    // Nothing refused the output itself, so its owner keeps it for another write.
-    if matches!(written, Err(StoreError::CommitBusy)) { return Ok(Offered::Unresolved); }
-    let closed = matches!(written, Err(error) if is_code(error, "execution-closed"));
-    Ok(match store.generation_resolve_output(owner, sequence, output_hash)? {
+// One segment admits the checkpoint and resolves its exact receipt; the store gate is its linearization point.
+fn offer_segment(store: &mut PersistentStore, owner: &Owner, checkpoint: &Checkpoint, output_hash: &str,
+    effects: &PreparedVariablePlan, info: &OutputInfo, streaming: bool, rows: CheckpointRows, inlays: &[String]) -> StoreResult<Offered> {
+    let (resolution, closed) = if streaming {
+        let Some(resolution) = store.generation_offer_stream_output(owner, checkpoint, output_hash, effects, info, rows, inlays)? else {
+            return Ok(Offered::Uncommitted { closed: true });
+        };
+        (resolution, false)
+    } else {
+        let written = store.generation_output_commit_with_inlays(owner, checkpoint, effects, info, rows, inlays);
+        let closed = matches!(&written, Err(error) if is_code(error, "execution-closed"));
+        (store.generation_resolve_output(owner, checkpoint.sequence, output_hash)?, closed)
+    };
+    Ok(match resolution {
         OutputResolution::Committed(receipt) => Offered::Committed(receipt),
         OutputResolution::Uncommitted => Offered::Uncommitted { closed },
         OutputResolution::Unresolved => Offered::Unresolved,
     })
 }
 
-// One segment admits the checkpoint and resolves its exact receipt; the store gate is its linearization point.
-// A `late` buffered reply had arrived before a Stop that came while its write was held up, so Stop does not drop it.
-#[allow(clippy::too_many_arguments)]
-fn offer_segment(store: &mut PersistentStore, owner: &Owner, checkpoint: &Checkpoint, output_hash: &str,
-    effects: &PreparedVariablePlan, info: &OutputInfo, streaming: bool, rows: CheckpointRows, inlays: &[String], late: bool) -> StoreResult<Offered> {
-    if !streaming {
-        let written = store.generation_output_commit_with_inlays(owner, checkpoint, effects, info, rows, inlays, late);
-        return offered(store, owner, checkpoint.sequence, output_hash, &written);
-    }
-    Ok(match store.generation_offer_stream_output(owner, checkpoint, output_hash, effects, info, rows, inlays)? {
-        Some(OutputResolution::Committed(receipt)) => Offered::Committed(receipt),
-        Some(OutputResolution::Uncommitted) => Offered::Uncommitted { closed: false },
-        Some(OutputResolution::Unresolved) => Offered::Unresolved,
-        None => Offered::Uncommitted { closed: true },
-    })
-}
-
 // The first choice must be durable before the next host call. Resolve a lost acknowledgement by
 // its exact receipt without replaying the write. Neither outcome decides terminal delivery.
-#[allow(clippy::too_many_arguments)]
-fn offer_first_choice(access: &dyn OwnerStore, receive: &ReceiveWait, owner: &Owner, cancel: &Cancellation, text: &str, effects: &PreparedVariablePlan,
+fn offer_first_choice(access: &dyn OwnerStore, owner: &Owner, cancel: &Cancellation, text: &str, effects: &PreparedVariablePlan,
     info: &OutputInfo, streaming: bool, rows: CheckpointRows, inlays: &[String]) -> Result<OutputReceipt, Refusal> {
     let checkpoint = Checkpoint { sequence: 1, text: text.to_owned() };
     let hash = rows.hash(text);
-    let offered = receive.run(access, |store, late| {
-        if cancel.is_cancelled() && !late { return Ok(Offered::Uncommitted { closed: true }); }
-        offer_segment(store, owner, &checkpoint, &hash, effects, info, streaming, rows, inlays, late)
+    let offered = run_segment(access, |store| {
+        if cancel.is_cancelled() { return Ok(Offered::Uncommitted { closed: true }); }
+        offer_segment(store, owner, &checkpoint, &hash, effects, info, streaming, rows, inlays)
     });
     match offered {
         Ok(Offered::Committed(receipt)) => Ok(receipt),
@@ -1602,14 +1506,13 @@ fn record_first(first: &FirstChoice, receipt: OutputReceipt) -> Result<(), Refus
     Ok(())
 }
 
-#[allow(clippy::too_many_arguments)]
-fn commit_listener(access: &dyn OwnerStore, receive: &ReceiveWait, owner: &Owner, cancel: &Cancellation, first: &FirstChoice,
+fn commit_listener(access: &dyn OwnerStore, owner: &Owner, cancel: &Cancellation, first: &FirstChoice,
     effects: &PreparedVariablePlan, text: Option<&str>, records: &[(String, serde_json::Value)], inlays: &[String]) -> Result<(), Refusal> {
     let previous = first_receipt(first);
     let evidence = || Refusal::Failed(descriptor("store", Some("output-evidence-unavailable"), Some("output")));
     if previous.is_some() != text.is_some() { return Err(evidence()); }
     let choice = previous.as_ref().zip(text);
-    let result = receive.run(access, |store, _| {
+    let result = run_segment(access, |store| {
         if cancel.is_cancelled() { return Ok(ListenerCommit::Closed); }
         store.generation_commit_listener(owner, effects, choice, records, inlays)
     });
@@ -1638,7 +1541,6 @@ enum RejectedReply { Banned, Blank }
 // The store segment handle lives here, not in the offer future, so a dropped offer is still joined.
 struct CheckpointSink {
     access: Arc<dyn OwnerStore>,
-    receive: Arc<ReceiveWait>,
     owner: Owner,
     lifecycle_id: String,
     budget: Budget,
@@ -1864,40 +1766,32 @@ impl CheckpointSink {
         let processed = self.response_worker(move || {
             let preview = match setup {
                 Some((response, access, owner, port, records)) => {
-                    let followed = response.followed_preset();
-                    let (mut current, time) = response_context(run_segment(&*access, move |store|
-                        store.generation_live_response_snapshot(&owner, followed.as_deref())))?;
+                    let (mut current, time) = response_context(run_segment(&*access, move |store| store.generation_owned_response_snapshot(&owner)))?;
                     if let Some((graph, records)) = graph.take().zip(records) {
                         if !records.retired_graph(&graph) { tools::GraphMem::overlay(&graph, &mut current); }
                     }
-                    match response.preview(current, time, limits, &cancel, port, lua_edit_output)? {
-                        Previewed::Ready(preview) => Some(preview),
-                        Previewed::Withheld(prefix) => return owner_response::withheld_text(prefix, &snapshot.value, limits, &cancel, maximum).map(Err),
-                    }
+                    response.preview(current, time, limits, &cancel, port, lua_edit_output)?
                 }
                 None => preview,
             };
-            let mut preview = preview.expect("a stream observes through a ready preview");
+            let Some(mut preview) = preview else { return Ok(None); };
             let result = preview.process(&snapshot.value, maximum, previous.as_deref(), graph.as_deref());
-            Ok(Ok((preview, result)))
+            Ok(Some((preview, result)))
         }).await?;
         let pass = match processed {
-            Ok((preview, Ok((text, names)))) => Ok((preview, text, names)),
-            Ok((mut preview, Err(error))) => {
+            Some((preview, Ok((text, names)))) => Some((preview, text, names)),
+            Some((mut preview, Err(error))) => {
                 self.failure_message = preview.take_message();
                 return Err(error);
             }
-            Err(withheld) => Err(withheld),
+            None => None,
         };
         if self.cancel.is_cancelled() { return Err(Refusal::Cancelled); }
         let stream = self.stream.as_mut().expect("stream remained live during its preview");
-        match pass {
-            Ok((preview, text, names)) => {
-                let inlays = self.host_port.as_deref().map(HostPort::take_prepared_inlays).unwrap_or_default();
-                if !stream.latest.publish_pass(text, names, &inlays) { return Err(Refusal::Cancelled); }
-                stream.preview = Some(preview);
-            }
-            Err(withheld) => if !stream.latest.withhold(withheld) { return Err(Refusal::Cancelled); }
+        if let Some((preview, text, names)) = pass {
+            let inlays = self.host_port.as_deref().map(HostPort::take_prepared_inlays).unwrap_or_default();
+            if !stream.latest.publish_pass(text, names, &inlays) { return Err(Refusal::Cancelled); }
+            stream.preview = Some(preview);
         }
         let cost = start.elapsed().saturating_mul(2);
         stream.ready_at = start + STREAM_DISPLAY_INTERVAL.max(cost);
@@ -1908,20 +1802,20 @@ impl CheckpointSink {
     async fn resolve_pending(&mut self) -> OfferResult {
         let OfferState::Pending(pending) = &mut self.state else { return OfferResult::Unknown };
         let joined = joined_ref(&mut pending.handle).await;
-        let OfferState::Pending(PendingOffer { offer, failure, .. }) = std::mem::replace(&mut self.state, OfferState::Idle) else {
+        let OfferState::Pending(PendingOffer { sequence, output_hash, failure, .. }) = std::mem::replace(&mut self.state, OfferState::Idle) else {
             return OfferResult::Unknown;
         };
         match joined {
             Ok(Offered::Committed(receipt)) => {
-                self.state = OfferState::Committed { sequence: offer.checkpoint.sequence, output_hash: offer.output_hash.clone(), receipt, failure };
+                self.state = OfferState::Committed { sequence, output_hash, receipt, failure };
                 OfferResult::Accepted
             }
             Ok(Offered::Uncommitted { closed }) => {
-                self.uncommitted(failure);
+                self.state = OfferState::Uncommitted;
                 OfferResult::Rejected(if closed { ConsumerStop::Cancelled } else { ConsumerStop::Failed })
             }
             Ok(Offered::Unresolved) | Err(_) => {
-                self.state = OfferState::Unresolved { offer, failure };
+                self.state = OfferState::Unresolved { sequence, output_hash, failure };
                 OfferResult::Unknown
             }
         }
@@ -1964,13 +1858,8 @@ impl CheckpointSink {
         }
         let (access, owner, budget) = (self.access.clone(), self.owner.clone(), self.budget.clone());
         let prepared = self.response_worker(move || {
-            let followed = response.followed_preset();
-            let (mut current, _) = response_context(run_segment(&*access, |store|
-                store.generation_live_response_snapshot(&owner, followed.as_deref())))?;
-            response.refresh_host(&mut current);
-            if response.history_withheld(&current) {
-                return Err(Refusal::Failed(descriptor("unsupported-output", Some("memory"), Some("igp"))));
-            }
+            let (mut current, _) = response_context(run_segment(&*access, |store| store.generation_owned_response_snapshot(&owner)))?;
+            response.refresh_host(&mut current)?;
             let Some(request) = super::igp::prepare(&current, &budget, &response.draws(), &response.user_agent)?
                 else { return Ok(None); };
             let primary = current.history.messages.last_mut().and_then(|row| row.get_mut("data")).map(serde_json::Value::take);
@@ -1992,13 +1881,19 @@ impl CheckpointSink {
         primary.push_str(&suffix);
         let checkpoint = Checkpoint { sequence, text: primary };
         let output_hash = risunest_sync_wire::hash(checkpoint.text.as_bytes());
-        let offer = Arc::new(OfferWrite { checkpoint, output_hash, inlays, streaming: self.stream.is_some(), reply: None });
-        let (owner, write, cancel) = (self.owner.clone(), offer.clone(), self.cancel.clone());
-        let handle = self.receive.segment(&self.access, move |store, late| {
+        let (owner, hash, cancel) = (self.owner.clone(), output_hash.clone(), self.cancel.clone());
+        let handle = segment(&self.access, move |store| {
             if cancel.is_cancelled() { return Ok(Offered::Uncommitted { closed: true }); }
-            write.run(store, &owner, late)
+            // Update the same message, retaining its metadata, without repeating output effects or tool records.
+            let written = store.generation_append_igp(&owner, &checkpoint, &inlays);
+            let closed = matches!(&written, Err(error) if is_code(error, "execution-closed"));
+            Ok(match store.generation_resolve_output(&owner, checkpoint.sequence, &hash)? {
+                OutputResolution::Committed(receipt) => Offered::Committed(receipt),
+                OutputResolution::Uncommitted => Offered::Uncommitted { closed },
+                OutputResolution::Unresolved => Offered::Unresolved,
+            })
         });
-        let original = std::mem::replace(&mut self.state, OfferState::Pending(PendingOffer { offer, failure: None, handle }));
+        let original = std::mem::replace(&mut self.state, OfferState::Pending(PendingOffer { sequence, output_hash, failure: None, handle }));
         self.join().await;
         if matches!(self.state, OfferState::Uncommitted) {
             self.state = original;
@@ -2009,32 +1904,22 @@ impl CheckpointSink {
         Ok(())
     }
 
-    // Joins a segment left by a dropped offer, then settles an unknown outcome once by exact resolution. An output
-    // that did not land is written again.
+    // Joins a segment left by a dropped offer, then retries an unknown outcome once by exact resolution.
     async fn join(&mut self) {
         if let Some(done) = self.worker_done.take() {
             let _ = done.await;
         }
         if matches!(self.state, OfferState::Pending(_)) { self.resolve_pending().await; }
-        let OfferState::Unresolved { offer, .. } = &self.state else { return };
-        let (owner, offer) = (self.owner.clone(), offer.clone());
-        let resolved = joined(self.receive.segment(&self.access, move |store, _| offer.resolve(store, &owner))).await;
-        let OfferState::Unresolved { offer, failure } = std::mem::replace(&mut self.state, OfferState::Idle) else { return };
+        let OfferState::Unresolved { sequence, output_hash, .. } = &self.state else { return };
+        let (owner, sequence, hash) = (self.owner.clone(), *sequence, output_hash.clone());
+        let streaming = self.stream.is_some();
+        let resolved = joined(segment(&self.access, move |store| resolve_offer(store, &owner, sequence, &hash, streaming))).await;
+        let OfferState::Unresolved { sequence, output_hash, failure } = std::mem::replace(&mut self.state, OfferState::Idle) else { return };
         self.state = match resolved {
-            Ok(Offered::Committed(receipt)) => OfferState::Committed {
-                sequence: offer.checkpoint.sequence, output_hash: offer.output_hash.clone(), receipt, failure },
-            Ok(Offered::Uncommitted { .. }) => return self.uncommitted(failure),
-            Ok(Offered::Unresolved) | Err(_) => OfferState::Unresolved { offer, failure },
+            Ok(Some(OutputResolution::Committed(receipt))) => OfferState::Committed { sequence, output_hash, receipt, failure },
+            Ok(Some(OutputResolution::Uncommitted) | None) => OfferState::Uncommitted,
+            Ok(Some(OutputResolution::Unresolved)) | Err(_) => OfferState::Unresolved { sequence, output_hash, failure },
         };
-    }
-
-    // A reply that failed its scripts and could not be stored either ends with the first reason.
-    fn uncommitted(&mut self, failure: Option<FailureDescriptor>) {
-        self.state = OfferState::Uncommitted;
-        if let Some(failure) = failure {
-            let message = self.failure_message.take();
-            self.refusal.get_or_insert(Diagnostic { failure, message, prefix: None });
-        }
     }
 }
 
@@ -2132,7 +2017,7 @@ impl OutputSink for CheckpointSink {
             let replay = stream.preview.take().filter(|_| stream.terminal_repeat).and_then(|preview| preview.into_replay(graph.as_deref()));
             (stream.latest.clone(), stream.latest.newest(), replay, stream.terminal_repeat)
         });
-        let (access, receive, owner, port) = (self.access.clone(), self.receive.clone(), self.owner.clone(), self.host_port.clone());
+        let (access, owner, port) = (self.access.clone(), self.owner.clone(), self.host_port.clone());
         let streaming = stream_context.is_some();
         let role = multiline_role.unwrap_or(ir::chat::MessageRole::Char);
         let (first, mut info) = (self.first_choice.clone(), self.info.clone());
@@ -2144,9 +2029,7 @@ impl OutputSink for CheckpointSink {
         let storage = self.response_worker(move || {
             // Inline image replies add IDs between checkpoints on this worker.
             let inlays = std::cell::RefCell::new(inlays);
-            let followed = response.followed_preset();
-            let (mut current, time) = response_context(run_segment(&*access, |store|
-                store.generation_live_response_snapshot(&owner, followed.as_deref())))?;
+            let (mut current, time) = response_context(run_segment(&*access, |store| store.generation_owned_response_snapshot(&owner)))?;
             let (records, graph) = tool_calls.as_ref().map(|records| records.effects()).unwrap_or_default();
             info.tool_calls = records;
             if let Some(graph) = &graph { tools::GraphMem::overlay(graph, &mut current); }
@@ -2160,12 +2043,12 @@ impl OutputSink for CheckpointSink {
             });
             let listener = |effects: &PreparedVariablePlan, text: Option<&str>| {
                 let plan = with_graph(effects);
-                commit_listener(&*access, &receive, &owner, &cancel, &first, plan.as_ref().unwrap_or(effects), text, &info.tool_calls, &inlays.borrow())
+                commit_listener(&*access, &owner, &cancel, &first, plan.as_ref().unwrap_or(effects), text, &info.tool_calls, &inlays.borrow())
             };
             let checkpoint = |text: &str, effects: &PreparedVariablePlan, variants: Vec<String>| {
                 let rows = CheckpointRows::FirstChoice { first: first_receipt(&first), role, variants };
                 let plan = with_graph(effects);
-                let receipt = offer_first_choice(&*access, &receive, &owner, &cancel, text, plan.as_ref().unwrap_or(effects), &info, streaming, rows, &inlays.borrow())?;
+                let receipt = offer_first_choice(&*access, &owner, &cancel, text, plan.as_ref().unwrap_or(effects), &info, streaming, rows, &inlays.borrow())?;
                 record_first(&first, receipt)
             };
             let mut shown = None;
@@ -2218,20 +2101,20 @@ impl OutputSink for CheckpointSink {
         let checkpoint = Checkpoint { sequence, text: storage.text.unwrap_or_default() };
         let output_hash = rows.hash(&checkpoint.text);
         let effects = storage.effects;
+        let (owner, hash) = (self.owner.clone(), output_hash.clone());
         // A fallback-error row never reaches TS completion timing updates.
         let info = OutputInfo { stage3: if storage.failure.is_none() { u64::try_from(self.dispatched.elapsed().as_millis()).unwrap_or(u64::MAX) } else { 0 },
             stage4_started: storage.failure.is_none().then(Instant::now), ..info };
-        let offer = Arc::new(OfferWrite { checkpoint, output_hash, inlays, streaming, reply: Some(OfferReply { effects, info, rows }) });
-        let (owner, write) = (self.owner.clone(), offer.clone());
+        let sequence = checkpoint.sequence;
         #[cfg(not(all(test, target_os = "windows")))]
-        let handle = self.receive.segment(&self.access, move |store, late| write.run(store, &owner, late));
+        let handle = segment(&self.access, move |store| offer_segment(store, &owner, &checkpoint, &hash, &effects, &info, streaming, rows, &inlays));
         #[cfg(all(test, target_os = "windows"))]
         let handle = {
             use crate::ollama_ui_verification::{adapters, controller::{Kind, ResultKind}};
             let observation = adapters::current();
             let access = adapters::output_store(Arc::clone(&self.access), observation.as_ref());
-            self.receive.segment(&access, move |store, late| {
-                let result = write.run(store, &owner, late);
+            segment(&access, move |store| {
+                let result = offer_segment(store, &owner, &checkpoint, &hash, &effects, &info, streaming, rows, &inlays);
                 if let Some(session) = observation {
                     session.record(Kind::OutputResolved, Some(match &result {
                         Ok(Offered::Committed(_)) => ResultKind::Committed,
@@ -2243,12 +2126,18 @@ impl OutputSink for CheckpointSink {
                 result
             })
         };
-        self.state = OfferState::Pending(PendingOffer { offer, failure: storage.failure, handle });
+        self.state = OfferState::Pending(PendingOffer { sequence, output_hash, failure: storage.failure, handle });
         self.resolve_pending().await
     }
 }
 
 // The persisted caller reason names a cancellation over the provisional one.
+fn resolve_offer(store: &mut PersistentStore, owner: &Owner, sequence: u64, output_hash: &str, streaming: bool)
+    -> StoreResult<Option<OutputResolution>> {
+    if streaming { store.generation_resolve_stream_output(owner, sequence, output_hash, false) }
+    else { store.generation_resolve_output(owner, sequence, output_hash).map(Some) }
+}
+
 fn settle(store: &mut PersistentStore, owner: &Owner, decision: TerminalDecision, records: Option<&ToolCallRecords>) -> StoreResult<Status> {
     let decision = match decision {
         TerminalDecision::Cancelled { reason } => TerminalDecision::Cancelled {
@@ -2289,20 +2178,9 @@ impl StreamClosing {
     }
 }
 
-// The registry holds an unwritten reply for this process only. One that quits first recovers the saved text.
-async fn save_reply(access: &Arc<dyn OwnerStore>, owner: &Owner, lifecycle_id: &str, output: ClosingOutput, variables: Option<Arc<PreparedVariablePlan>>) {
-    let (owner, id) = (owner.clone(), lifecycle_id.to_owned());
-    let _ = joined(segment(access, move |store| store.generation_save_reply(&owner, &id, &output, variables.as_deref()))).await;
-}
-
-// The periodic save can be behind the last received text.
-async fn save_closing(access: &Arc<dyn OwnerStore>, owner: &Owner, lifecycle_id: &str, closing: &StreamClosing) {
-    if let Some(output) = &closing.output { save_reply(access, owner, lifecycle_id, output.clone(), closing.variables.clone()).await; }
-}
-
 async fn settle_stream_now(access: &Arc<dyn OwnerStore>, owner: &Owner, lifecycle: Lifecycle, decision: TerminalDecision,
     closing: StreamClosing) -> StoreResult<(Status, Option<OutputReceipt>)> {
-    let (saved, owner, proposed, candidate) = (owner.clone(), owner.clone(), decision.clone(), closing.clone());
+    let (owner, proposed, candidate) = (owner.clone(), decision.clone(), closing.clone());
     let records = lifecycle.retained_tool_calls();
     let result = joined(segment(access, move |store| {
         let status = candidate.settle(store, &owner, proposed, records.as_deref())?;
@@ -2312,10 +2190,7 @@ async fn settle_stream_now(access: &Arc<dyn OwnerStore>, owner: &Owner, lifecycl
     })).await;
     match &result {
         Ok(_) => lifecycle.release(),
-        Err(_) => {
-            save_closing(access, &saved, &lifecycle.id, &closing).await;
-            lifecycle.defer(Pending::StreamDecision { decision, closing });
-        }
+        Err(_) => lifecycle.defer(Pending::StreamDecision { decision, closing }),
     }
     result
 }
@@ -2378,12 +2253,17 @@ impl PreparedData {
 }
 
 // Every access outcome returns the same owned data. A detached task/output destroys data before its lease.
-async fn retained_segment<T: Send + 'static>(access: &Arc<dyn OwnerStore>, receive: &Arc<ReceiveWait>, data: PreparedData,
+async fn retained_segment<T: Send + 'static>(access: &Arc<dyn OwnerStore>, data: PreparedData,
     work: impl FnOnce(&mut PersistentStore, &PreparedData) -> StoreResult<T> + Send + 'static)
     -> (Option<PreparedData>, StoreResult<T>) {
-    let (access, receive) = (access.clone(), receive.clone());
+    let access = access.clone();
     let handle = tokio::task::spawn_blocking(move || {
-        let result = receive.run(&*access, |store, _| work(store, &data));
+        let mut work = Some(work);
+        let mut output = None;
+        let access_result = access.segment(&mut |store| {
+            if let Some(work) = work.take() { output = Some(work(store, &data)); }
+        });
+        let result = access_result.and_then(|()| output.unwrap_or_else(|| Err(invalid("segment-skipped"))));
         (data, result)
     });
     match handle.await {
@@ -2640,12 +2520,11 @@ impl CheckpointSink {
         let owner = self.owner.clone();
         let snapshot = joined(segment(&self.access, move |store| {
             let filter: Option<fn(&serde_json::Value) -> bool> = if request_triggers { None } else { Some(super::triggers::has_card_request) };
-            store.generation_owned_response_snapshot_with_history(&owner, filter, None)
+            store.generation_owned_response_snapshot_with_history(&owner, filter)
         })).await;
         let (mut current, _) = response_context(snapshot).map_err(BeforeFailure::Trigger)?;
         budget.check().map_err(input_error)?;
-        response.refresh_host(&mut current);
-        response.keep_issued_modules(&mut current);
+        response.refresh_host(&mut current).map_err(BeforeFailure::Trigger)?;
         let refresh = |mut conversation: serde_json::Value| -> Result<(), BeforeFailure> {
             if let Some((schema, previous)) = schema {
                 let current = &conversation["scriptstate"];
@@ -2655,8 +2534,7 @@ impl CheckpointSink {
             }
             Ok(())
         };
-        // A trigger added to the card may read the history this send never loaded. It starts with the next send.
-        if !request_triggers && (!super::triggers::has_card_request(&current.history.character) || response.history_withheld(&current)) {
+        if !request_triggers && !super::triggers::has_card_request(&current.history.character) {
             refresh(current.history.conversation)?;
             return edit.without_trigger(retry_available).map_err(BeforeFailure::Replacer);
         }
@@ -2694,10 +2572,9 @@ async fn drive(ready: ReadyOllama, access: Arc<dyn OwnerStore>, limits: OwnerLim
     // Validation has no send effects. Consume its result after the prepared variable and memory effects.
     let checked = data.preflight(&limits, &lifecycle.cancel);
     let can_dispatch = checked.is_ok();
-    let receive = ReceiveWait::new(vec![lifecycle.cancel.clone()], limits.receive_wait);
     let (data, variables_result) = {
         let (owner, id) = (owner.clone(), lifecycle.id.clone());
-        retained_segment(&access, &receive, data, move |store, data| store.waiting_for_admission(|store|
+        retained_segment(&access, data, move |store, data| store.waiting_for_admission(|store|
             store.generation_send_variables(&owner, &id, &data.variables))).await
     };
     match variables_result {
@@ -2731,9 +2608,7 @@ async fn drive(ready: ReadyOllama, access: Arc<dyn OwnerStore>, limits: OwnerLim
     let (data, claim) = {
         let (owner, id, cancel) = (owner.clone(), lifecycle.id.clone(), lifecycle.cancel.clone());
         // A renderer command may hold device admission for a moment; one try would end the send as interrupted.
-        retained_segment(&access, &receive, data, move |store, data| store.waiting_for_admission(|store| {
-            // The claim itself commits nothing. Its reply could not be stored before sync connects again.
-            if !cancel.is_cancelled() && store.generation_blocking_receive()?.is_some() { return Err(invalid("receive-pending")); }
+        retained_segment(&access, data, move |store, data| store.waiting_for_admission(|store| {
             let status = store.generation_send_memory(&owner, &id, data.prepared.last_memory.as_ref().map(Option::as_ref))?;
             if !can_dispatch || cancel.is_cancelled() { return Ok((DispatchClaim::Refused(status), false)); }
             store.generation_claim_target_with_card(&owner, &id, None, streaming, batch, super::triggers::has_card_request)
@@ -2766,9 +2641,8 @@ async fn drive(ready: ReadyOllama, access: Arc<dyn OwnerStore>, limits: OwnerLim
             return execution;
         }
         // No HTTP follows a failed or unacknowledged claim.
-        Err(error) => {
-            let detail = if is_code(&error, "receive-pending") { "receive-pending" } else { "dispatch-claim" };
-            let failure = descriptor("interrupted", Some(detail), Some("dispatch"));
+        Err(_) => {
+            let failure = descriptor("interrupted", Some("dispatch-claim"), Some("dispatch"));
             execution.diagnostic = Some(Diagnostic { failure: failure.clone(), message: None, prefix: None });
             execution.result = settle_now(&access, &owner, lifecycle, TerminalDecision::Failed { failure }).await;
             return execution;
@@ -2791,7 +2665,7 @@ async fn drive(ready: ReadyOllama, access: Arc<dyn OwnerStore>, limits: OwnerLim
         Some(mut send_tools) => {
             let alerts = send_tools.alerts.take();
             let follow_ups = JournalFollowUps { access: access.clone(), owner: owner.clone(), lifecycle_id: lifecycle.id.clone(),
-                cancel: lifecycle.cancel.clone(), dispatch: dispatch.clone(), receive: receive.clone() };
+                cancel: lifecycle.cancel.clone(), dispatch: dispatch.clone() };
             let graph = prepared.tools.has_graphmem().then(|| tools::GraphMem {
                 access: access.clone(), owner: owner.clone(), port: host_port.clone(), transport: limits.transport,
                 records: records.clone(), hard_cancel: lifecycle.hard_cancel.clone(),
@@ -2839,8 +2713,7 @@ async fn drive(ready: ReadyOllama, access: Arc<dyn OwnerStore>, limits: OwnerLim
         stream
     };
     let stream = live_output.map(|output| begin_stream(output, true));
-    let mut sink = CheckpointSink { access: Arc::clone(&access), receive: ReceiveWait::new(vec![lifecycle.cancel.clone()], limits.receive_wait),
-        owner: owner.clone(), lifecycle_id: lifecycle.id.clone(), budget,
+    let mut sink = CheckpointSink { access: Arc::clone(&access), owner: owner.clone(), lifecycle_id: lifecycle.id.clone(), budget,
         cancel: lifecycle.cancel.clone(), response: Some(Arc::new(response)), igp: None, stream, max_output_bytes: limits.transport.max_output_bytes,
         state: OfferState::Idle, first_choice: Arc::new(FirstChoice::default()), live: lifecycle.live.as_ref().expect("live owner").clone(), worker_done: None,
         continued_message_id, pending_count: None, follow_up: None, resend_chat: false, refusal: None, after_request,
@@ -2864,7 +2737,7 @@ async fn drive(ready: ReadyOllama, access: Arc<dyn OwnerStore>, limits: OwnerLim
             if let Some(session) = &mut tool_session { config.offer_tools(session); }
             sink.images = match &mut config {
                 ReadyConfig::Compatible { provider: CompatibleProvider::Gemini(gemini), .. } =>
-                    gemini.bind_images(&access, &receive, &owner, &lifecycle.id, &dispatch, host_port.as_ref()),
+                    gemini.bind_images(&access, &owner, &lifecycle.id, &dispatch, host_port.as_ref()),
                 _ => None,
             };
             sink.fallback_blank = fallbacks.when_blank && fallbacks.has_next();
@@ -2960,7 +2833,7 @@ async fn drive(ready: ReadyOllama, access: Arc<dyn OwnerStore>, limits: OwnerLim
                             Ok(plugin_transport::Reply::Stream { mut reply }) => {
                                 let current = execution.dispatch_id.clone().expect("plugin followed a dispatch claim");
                                 let (claim_owner, id, cancel) = (owner.clone(), lifecycle.id.clone(), lifecycle.cancel.clone());
-                                let marked = joined(receive.segment(&access, move |store, _| store.waiting_for_admission(|store| {
+                                let marked = joined(segment(&access, move |store| store.waiting_for_admission(|store| {
                                     if cancel.is_cancelled() { return Ok(false); }
                                     store.generation_mark_stream(&claim_owner, &id, &current)
                                 }))).await;
@@ -2996,13 +2869,7 @@ async fn drive(ready: ReadyOllama, access: Arc<dyn OwnerStore>, limits: OwnerLim
                             }
                         }
                     } else {
-                        // Buffered Chat, Responses and Claude validate the original tool offer on a charset
-                        // retry, then skip execution when the session has already run tools.
-                        let tools = tool_session.as_mut().filter(|session| !session.tools_ran() || match &*provider {
-                            CompatibleProvider::OpenAiCompatible(config) => !config.is_streaming(),
-                            CompatibleProvider::Anthropic(config) => !config.is_streaming(),
-                            _ => false,
-                        });
+                        let tools = provider.attempt_tools(tool_session.as_mut());
                         provider.generate_with_tools(prompt, tools, prepared.schema.as_mut(),
                             limits.transport, &context, &mut sink).await
                     },
@@ -3069,7 +2936,7 @@ async fn drive(ready: ReadyOllama, access: Arc<dyn OwnerStore>, limits: OwnerLim
         }
         let failed_dispatch = execution.dispatch_id.clone().expect("request followed a dispatch claim");
         let (claim_owner, id, cancel) = (owner.clone(), lifecycle.id.clone(), lifecycle.cancel.clone());
-        let claim = joined(receive.segment(&access, move |store, _| store.waiting_for_admission(|store| {
+        let claim = joined(segment(&access, move |store| store.waiting_for_admission(|store| {
             if cancel.is_cancelled() { return Ok(None); }
             match target {
                 Some((streaming, batch)) => store.generation_claim_target_with_card(&claim_owner, &id, Some(&failed_dispatch),
@@ -3174,23 +3041,18 @@ async fn drive(ready: ReadyOllama, access: Arc<dyn OwnerStore>, limits: OwnerLim
             }
         }
         OfferState::Unresolved { .. } if stream.is_some() && interrupted => cancelled,
-        OfferState::Unresolved { offer, failure } => {
+        OfferState::Unresolved { sequence, output_hash, failure } => {
             let uncommitted = if interrupted { cancelled } else { fail(transport_failure(&Failure::DeliveryUnknown)) };
             let committed = match failure {
                 Some(failure) => TerminalDecision::Failed { failure },
                 // Recovery cannot run a pending count or authorize a child without its result.
                 None if interrupted || sink.pending_count.is_some() => uncommitted.clone(),
-                None => TerminalDecision::Normal { sequence: offer.checkpoint.sequence, output_hash: offer.output_hash.clone(),
-                    follow_up: sink.follow_up, resend_chat: sink.resend_chat },
+                None => TerminalDecision::Normal { sequence, output_hash: output_hash.clone(), follow_up: sink.follow_up, resend_chat: sink.resend_chat },
             };
             if matches!(&committed, TerminalDecision::Normal { .. }) && !lifecycle.cancel.is_cancelled() {
                 execution.emotion_view = sink.emotion_view.take();
             }
-            match &stream {
-                Some(closing) => save_closing(&access, &owner, &lifecycle.id, closing).await,
-                None => if let Some(output) = offer.unsaved_reply() { save_reply(&access, &owner, &lifecycle.id, output, None).await; }
-            }
-            lifecycle.defer(Pending::Offer { offer, committed, uncommitted, stream });
+            lifecycle.defer(Pending::Offer { sequence, output_hash, committed, uncommitted, stream });
             execution.diagnostic = diagnostic;
             execution.result = Err(invalid("output-unresolved"));
             return execution;
@@ -3219,7 +3081,7 @@ async fn drive(ready: ReadyOllama, access: Arc<dyn OwnerStore>, limits: OwnerLim
 }
 
 /// `getTools()` runs once before the model loop, even when only a later target offers tools.
-async fn list_tools(send_tools: SendTools, selection: super::tool_entries::ToolSelection, port: Option<Arc<HostPort>>,
+pub(super) async fn list_tools(send_tools: SendTools, selection: super::tool_entries::ToolSelection, port: Option<Arc<HostPort>>,
     graph: Option<tools::GraphMem>, context: &TransportContext) -> Result<(Tools, Vec<ir::provider::ToolSpec>), Failure> {
     let SendTools { registry, rng, .. } = send_tools;
     // Stop during discovery prevents starting another client, even after a shared handshake returns.
@@ -3246,7 +3108,6 @@ struct JournalFollowUps {
     cancel: Cancellation,
     /// The dispatch the next follow-up replaces, shared with the attempt loop.
     dispatch: Arc<Mutex<Option<String>>>,
-    receive: Arc<ReceiveWait>,
 }
 
 impl FollowUps for JournalFollowUps {
@@ -3255,7 +3116,7 @@ impl FollowUps for JournalFollowUps {
             let interrupted = || super::provider_http::diagnostic("interrupted", Stage::Request, Some("follow-up-claim"), None, None);
             let current = self.dispatch.lock().unwrap_or_else(PoisonError::into_inner).clone().ok_or_else(interrupted)?;
             let (owner, id, cancel) = (self.owner.clone(), self.lifecycle_id.clone(), self.cancel.clone());
-            let claim = joined(self.receive.segment(&self.access, move |store, _| store.waiting_for_admission(|store| {
+            let claim = joined(segment(&self.access, move |store| store.waiting_for_admission(|store| {
                 if cancel.is_cancelled() { return Ok(None); }
                 store.generation_claim_follow_up(&owner, &id, &current).map(Some)
             }))).await;
@@ -3285,13 +3146,11 @@ fn settle_abandoned(store: &mut PersistentStore, owner: &Owner, reason: Option<C
         Some(Pending::PreparingHard) => TerminalDecision::Cancelled { reason: reason.unwrap_or(CancelReason::Lifecycle) },
         Some(Pending::Decision(decision)) => decision,
         Some(Pending::StreamDecision { decision, closing }) => return closing.settle(store, owner, decision, records.as_deref()),
-        Some(Pending::Offer { offer, committed, uncommitted, stream }) => {
-            // Each step of a receive takes admission without waiting, so leave it free until the last one.
-            let resolved = if store.generation_blocking_receive()?.is_some() { Offered::Unresolved } else { offer.resolve(store, owner)? };
-            let decision = match resolved {
-                Offered::Committed(_) => { records = None; committed }
-                Offered::Uncommitted { .. } => uncommitted,
-                Offered::Unresolved => {
+        Some(Pending::Offer { sequence, output_hash, committed, uncommitted, stream }) => {
+            let decision = match resolve_offer(store, owner, sequence, &output_hash, stream.is_some())? {
+                Some(OutputResolution::Committed(_)) => { records = None; committed }
+                Some(OutputResolution::Uncommitted) | None => uncommitted,
+                Some(OutputResolution::Unresolved) => {
                     let status = store.generation_status(&owner.ticket)?;
                     if status.phase.terminal() { return Ok(status); }
                     return Err(StoreError::CommitBusy);
