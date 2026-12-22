@@ -13,7 +13,6 @@ type Differing<Sibling, Module> = {
 type Matching<Difference extends never> = Difference
 
 export type NativeSiblings = [
-    Matching<Differing<typeof import('./plugins/risunestLuaSyntaxCheck.native'), typeof import('./plugins/risunestLuaSyntaxCheck')>>,
     Matching<Differing<typeof import('./tokenizer.native'), typeof import('./tokenizer')>>,
     Matching<Differing<typeof import('./process/index.svelte.native'), typeof import('./process/index.svelte')>>,
     Matching<Differing<typeof import('./process/lorebook.svelte.native'), typeof import('./process/lorebook.svelte')>>,
@@ -24,4 +23,5 @@ export type NativeSiblings = [
     Matching<Differing<typeof import('./process/memory/hypav2.native'), typeof import('./process/memory/hypav2')>>,
     Matching<Differing<typeof import('./process/memory/hypav3.native'), typeof import('./process/memory/hypav3')>>,
     Matching<Differing<typeof import('./process/memory/supaMemory.native'), typeof import('./process/memory/supaMemory')>>,
+    Matching<Differing<typeof import('./text/webEngine.native'), typeof import('./text/webEngine')>>,
 ]
