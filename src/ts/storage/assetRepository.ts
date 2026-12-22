@@ -416,13 +416,14 @@ export function createCompleteTypedAssetRepository(
                 throw new Error(`Prepared payload integrity mismatch for ${identity.key}`)
             }
             return { ...pendingAlias, objectHash: prepared.contentHash } as AssetAlias
-        })
+        }, assertCurrent)
     }
 
     const prepareAlias = async (
         label: string,
         bindLibrary: boolean,
         prepare: (session?: DurableAssetWriteSession) => Promise<AssetAlias>,
+        assertCurrent?: () => void,
     ): Promise<PreparedCompleteAssetWrite & { key: string }> => {
         const expectedLibrary = bindLibrary ? await options.store.readLibraryIdentity?.() : undefined
         const session = await options.writeSessions?.begin()

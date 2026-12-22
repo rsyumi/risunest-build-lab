@@ -2,7 +2,7 @@ use risunest_ir::{Budget, OwnedVec, Text, Value, stage::StageError};
 use risunest_prompt::machine::{admit_selected_modules, PromptInput};
 use risunest_records::{modules::{ModuleSources, SelectedModules}, preset::Preset, root::Root, settings::Settings};
 
-pub(super) struct Evaluation {
+pub(crate) struct Evaluation {
     pub(super) input: PromptInput,
     pub(super) modules: SelectedModules,
     pub(super) module_lua: OwnedVec<(Text, bool)>,

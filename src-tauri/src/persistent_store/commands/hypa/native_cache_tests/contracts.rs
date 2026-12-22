@@ -337,9 +337,9 @@ fn voyage_cache_records_producer_and_enforces_group_frame_length() {
         cache_ok(cache.write_batch(&target, &entries, &b));
         let stored = fixture.store(|store| store.device_store().unwrap().connection().query_row(
             "SELECT COUNT(*) FROM hypa_embeddings WHERE producer=?1 AND model=?2 AND endpoint IS NULL AND preprocess_version=1",
-            [producer, model], |row| row.get::<_, usize>(0),
+            [producer, model], |row| row.get::<_, i64>(0),
         ).unwrap());
-        assert_eq!(stored, entries.len());
+        assert_eq!(stored, entries.len() as i64);
     }
 }
 

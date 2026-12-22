@@ -2531,7 +2531,7 @@ async fn preview_assigns_history_ids_without_writing() {
     };
     let mut request = harness.reserve_request();
     request["kind"] = json!("prompt");
-    let commands::Preview::Prompt { prompt } = commands::preview(harness.handle(), serde_json::from_value(request).unwrap()).await.unwrap()
+    let commands::Preview::Prompt { prompt, .. } = commands::preview(harness.handle(), serde_json::from_value(request).unwrap()).await.unwrap()
         else { panic!("expected prompt preview") };
     let prompt: Vec<Value> = serde_json::from_str(prompt.get()).unwrap();
     let rows: Vec<_> = prompt.iter().filter(|row| row["role"] != "system" && row["memo"].is_string()).collect();

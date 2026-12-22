@@ -559,7 +559,7 @@ fn admit_module_start(snapshot: &PreparationSnapshot, db: &Value, evaluation: &E
 enum OutputScope { Preflight, EditOnly, Response }
 
 /// Returns the current selection and whether its declarative output triggers need the page.
-pub(super) fn admit_response(snapshot: &PreparationSnapshot, issued: &PreparationSnapshot) -> Result<(Evaluation, bool), StageError> {
+pub(crate) fn admit_response(snapshot: &PreparationSnapshot, issued: &PreparationSnapshot) -> Result<(Evaluation, bool), StageError> {
     admit_response_for(snapshot, issued, OutputScope::Response)
 }
 
@@ -609,7 +609,7 @@ fn admit_lua_hosts(snapshot: &PreparationSnapshot, db: &Value, lua: &super::lua_
 }
 
 // A script adopted after the request may require a port the original send did not retain.
-pub(super) fn admit_output_hosts(snapshot: &PreparationSnapshot, evaluation: &Evaluation, trigger_page: bool,
+pub(crate) fn admit_output_hosts(snapshot: &PreparationSnapshot, evaluation: &Evaluation, trigger_page: bool,
     page: bool, embedding: bool, cache: bool) -> Result<(), StageError> {
     let lua = super::lua_admission::output_interactions(&snapshot.history.character, evaluation.module_lua.as_slice());
     check_output_hosts(snapshot, evaluation, trigger_page, lua, page, embedding, cache)

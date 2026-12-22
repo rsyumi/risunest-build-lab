@@ -14,6 +14,7 @@ use crate::persistent_store::commands::hypa::native_cache::NativeCache;
 use risunest_ir::{chat::PromptMessage, json, Budget, OwnedVec, Value as Ir};
 use serde::Deserialize;
 use serde_json::Value;
+use std::future::Future;
 use std::sync::{Arc, Mutex};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -62,7 +63,7 @@ struct PreviewVariables<F> {
     after_request: bool,
 }
 
-impl<F: AsyncFn(i64) -> VariableRead> PreviewVariables<F> {
+impl<F: Fn(i64) -> R, R: Future<Output = VariableRead>> PreviewVariables<F> {
     // Request rules see the effects of Start and editprocess. This snapshot is never committed.
     fn stage(&mut self, snapshot: &mut PreparationSnapshot, plan: PreparedVariablePlan) {
         let history = &mut snapshot.history;
@@ -120,8 +121,8 @@ impl<F: AsyncFn(i64) -> VariableRead> PreviewVariables<F> {
 }
 
 /// Prepare with fresh draws and a read-only cache for memory, Additional Text and trigger searches. Drop variable and memory plans.
-pub(super) async fn prepare(snapshot: PreparationSnapshot, kind: PreviewKind, host: &OwnerHost, port: Option<Arc<HostPort>>,
-    cache: NativeCache, max_bytes: usize, emotions: &Mutex<Vec<String>>, read_variables: impl AsyncFn(i64) -> VariableRead) -> Outcome {
+pub(super) async fn prepare<R: Future<Output = VariableRead>>(snapshot: PreparationSnapshot, kind: PreviewKind, host: &OwnerHost, port: Option<Arc<HostPort>>,
+    cache: NativeCache, max_bytes: usize, emotions: &Mutex<Vec<String>>, read_variables: impl Fn(i64) -> R) -> Outcome {
     let operation = match preparation_owner::admit(Arc::new(())) {
         Ok(operation) => operation,
         Err(error) => return Outcome::Preparation(service::owner_error(&OwnerError::Http(error))),
@@ -216,8 +217,8 @@ pub(super) async fn prepare(snapshot: PreparationSnapshot, kind: PreviewKind, ho
     result.unwrap_or_else(Outcome::Request)
 }
 
-async fn render_body(mut snapshot: Box<PreparationSnapshot>, prepared: &mut PreparedOllamaTurn, config: &mut ReadyConfig,
-    port: Option<&HostPort>, context: &TransportContext, variables: &mut PreviewVariables<impl AsyncFn(i64) -> VariableRead>)
+async fn render_body<R: Future<Output = VariableRead>>(mut snapshot: Box<PreparationSnapshot>, prepared: &mut PreparedOllamaTurn, config: &mut ReadyConfig,
+    port: Option<&HostPort>, context: &TransportContext, variables: &mut PreviewVariables<impl Fn(i64) -> R>)
     -> Result<(String, Box<PreparationSnapshot>), Diagnostic> {
     let budget = &context.budget;
     let before = snapshot.host.as_ref().is_some_and(HostCapture::has_before_request);

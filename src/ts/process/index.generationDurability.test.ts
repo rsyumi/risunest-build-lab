@@ -134,6 +134,7 @@ vi.mock('../util', async () => (await import('./tests/sendChatTestHarness')).uti
     isLastCharPunctuation: harness.isLastCharPunctuation,
 }))
 vi.mock('./request/request', async () => (await import('./tests/sendChatTestHarness')).requestModule(harness.requestChatData))
+vi.mock('./nativeImage', async () => (await import('./tests/sendChatTestHarness')).nativeImageModule())
 vi.mock('./stableDiff', async () => (await import('./tests/sendChatTestHarness')).stableDiffModule({
     stableDiff: harness.stableDiff,
 }))
