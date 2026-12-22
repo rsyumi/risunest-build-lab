@@ -246,7 +246,7 @@ async function captureSet(stream: boolean) {
     for (const entry of set.cases) results.push(await capture(entry, stream))
     expect(settleOracle(set, compactRoots(results), { generator: import.meta.url, tsSources: [
         ...tsSources, 'src/ts/process/request/google.ts', ...(stream ? [] : ['src/ts/process/request/anthropic.ts']), 'src/ts/process/request/openAI/responses.ts',
-        'src/ts/process/mcp/mcp.ts', 'src/ts/process/mcp/dice.ts', 'src/ts/process/nativePluginHost.ts', 'src/ts/process/nativePluginHostCalls.ts', 'src/ts/process/nativePluginHostWire.ts', 'src/ts/storage/activeConversationSession.ts',
+        'src/ts/process/mcp/mcp.ts', 'src/ts/process/mcp/dice.ts', 'src/ts/process/nativePluginHost.ts', 'src/ts/storage/activeConversationSession.ts',
     ] })).toMatch(/^(written|matched)$/)
 }
 

@@ -2,7 +2,6 @@
 import { readFile } from 'node:fs/promises'
 import { afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest'
 import { get } from 'svelte/store'
-import type { CompleteConversationLease } from 'src/ts/storage/activeWorkingSet.svelte'
 import { imageFixture } from '../../../tests/support/imageFixtures'
 import { bootChatInteractionApp, interactionCharacterId, interactionConversationId } from './chatInteractionApp.testSupport'
 
@@ -470,11 +469,9 @@ async function observeEdits(current: Awaited<ReturnType<typeof mountSurface>>) {
     })
 }
 
-type Surface = Awaited<ReturnType<typeof mountSurface>>
-async function openBasicEditor(surface: 'desktop' | 'mobile', messageCount = 5000, beforeOpen?: (current: Surface) => Promise<void>) {
+async function openBasicEditor(surface: 'desktop' | 'mobile', messageCount = 5000) {
     const current = await mountSurface(surface, { messageCount })
     await waitForLatest(messageCount - 1)
-    await beforeOpen?.(current)
     const { language } = await import('src/lang')
     disposeSaveObserver = await observeEdits(current)
     if (surface === 'mobile') {
@@ -768,35 +765,6 @@ it('recounts the previous character reply when edited behind a user message', as
     await editMessage(current, 4999, 'Synthetic interaction row 4999')
     await vi.waitFor(() => expect(count()).toBe(`${restored} ${language.tokens}`), { timeout: 5000 })
     expectHistoryNotLoaded(current)
-}, 60_000)
-
-// The mobile editor replaces the message list, whose rows keep a loaded chat whole while they are on screen.
-it.each(['before', 'after'] as const)('returns the chat to windowed under an editor opened %s another feature loaded the history', async (opened) => {
-    let lease: CompleteConversationLease | undefined
-    const load = async ({ runtime, svelte }: Surface) => {
-        lease = await runtime.acquireCompleteConversation('synthetic-feature', runtime.captureSelectedConversationTarget()!)
-        await svelte.tick()
-        expect(runtime.getSelectedConversationMode()).toBe('complete')
-    }
-    const { current, menu } = await openBasicEditor('mobile', 200, opened === 'after' ? load : undefined)
-    const { runtime } = current
-    const description = menu.querySelector('textarea')!
-    description.focus()
-    if (opened === 'before') await load(current)
-    changeInput(description, 'Typed while loaded')
-    await current.svelte.tick()
-    lease!.release()
-    await vi.waitFor(() => expect(runtime.getSelectedConversationMode()).toBe('windowed'), { timeout: 5000 })
-    await current.svelte.tick()
-
-    expect(menu.querySelector('textarea')).toBe(description)
-    expect(description.closest('[inert]')).toBeNull()
-    expect(document.activeElement).toBe(description)
-    changeInput(description, 'Typed after release')
-    await current.svelte.tick()
-    await runtime.flushPendingData('editor-after-other-feature')
-    expect((await current.raw.readCharacter(interactionCharacterId))?.value).toMatchObject({ desc: 'Typed after release' })
-    expect(runtime.getSelectedConversationMode()).toBe('windowed')
 }, 60_000)
 
 it('keeps typing in the description while its latest message is read and counts the expanded text', async () => {

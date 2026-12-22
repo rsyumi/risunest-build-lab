@@ -5779,8 +5779,7 @@ fn send_effect_unit_keys_are_the_exact_root_character_and_conversation_units() {
     let names = |effect| keys.for_effect(effect).into_iter().map(|key| key.as_str().to_owned()).collect::<Vec<_>>();
     assert_eq!(names(SendEffect::Interaction), [r#"["root","statics"]"#, r#"["character","character","lastInteraction"]"#]);
     assert_eq!(names(SendEffect::Variables), [r#"["conversation","character","conversation","scriptstate"]"#,
-        r#"["conversation","character","conversation","note"]"#, r#"["conversation","character","conversation","authorNotePreset"]"#,
-        r#"["conversation","character","conversation","lastMemory"]"#]);
+        r#"["conversation","character","conversation","note"]"#, r#"["conversation","character","conversation","lastMemory"]"#]);
     assert_eq!(names(SendEffect::Memory), [r#"["conversation","character","conversation","lastMemory"]"#]);
 }
 
@@ -8221,19 +8220,12 @@ fn variables_store_any_name_and_scalar_value_in_effect_order() {
 }
 
 // The trigger's chat variables and author note are one effect: one revision and receipt. A value changed since the
-// preparation read it stays, and the other one is still written. A chat linked to a note preset keeps the link only with
-// a note the trigger did not write.
+// preparation read it stays, and the other one is still written.
 #[test]
 fn the_author_note_commits_with_the_variables_in_one_revision() {
-    let link = json!({"id":"preset","fingerprint":crate::persistent_store::author_note::fingerprint("Synthetic author note.")});
-    for (case, linked) in ["both", "note-only", "unchanged", "edited-note", "edited-variable"].into_iter().flat_map(|case| [(case, false), (case, true)]) {
+    for case in ["both", "note-only", "unchanged", "edited-note", "edited-variable"] {
         let (_directory, mut store, mut intent) = effects_fixture(json!({}));
         variable_map(&mut store, json!({"$mood":"calm","keep":1}));
-        if linked {
-            store.commit(&WorkingSetCommit { expected_revision: store.revision().unwrap(), unit_mutations: Some(vec![UnitMutation::Set {
-                key: UnitKey::new(&["conversation", "character", "conversation", "authorNotePreset"]).unwrap(), value: link.clone(),
-            }]), ..Default::default() }).unwrap();
-        }
         intent.target.expected_revision = store.revision().unwrap();
         let (mood, note) = if case == "unchanged" { ("calm", "Synthetic author note.") } else { ("bright", "Trigger note.") };
         let (owner, plan) = trigger_plan(&mut store, &intent, &|budget| {
@@ -8257,13 +8249,12 @@ fn the_author_note_commits_with_the_variables_in_one_revision() {
             assert_eq!((status.phase, store.revision().unwrap(), receipt_count(&store)), (Phase::Running, revision + 1, receipts + 1), "{case}");
             let after = effects_conversation(&store);
             assert_eq!((&after["scriptstate"], &after["note"]), (&json!({"$mood":mood,"keep":1}), &json!(note)), "{case}");
-            assert_eq!(after.get("authorNotePreset"), (linked && case == "edited-note").then_some(&link), "{case}");
             continue;
         }
-        let written = i64::from(case != "unchanged" || linked);
+        let written = i64::from(case != "unchanged");
         assert_eq!((status.phase.clone(), store.revision().unwrap(), receipt_count(&store)), (Phase::Running, revision + written, receipts + written), "{case}");
         let conversation = effects_conversation(&store);
-        assert_eq!((&conversation["note"], conversation.get("authorNotePreset")), (&json!(note), None), "{case}");
+        assert_eq!(conversation["note"], note);
         assert_eq!(conversation["scriptstate"], json!({"$mood": if case == "both" { "bright" } else { "calm" }, "keep":1}));
         let effects = store.generation_record(&owner.ticket).unwrap().preparation.unwrap().effects;
         assert!(matches!(&effects.variables, EffectState::Settled { receipt } if receipt.is_some() == (written == 1)));

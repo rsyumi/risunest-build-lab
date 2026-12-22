@@ -61,7 +61,7 @@ impl Operations {
 
 fn lock(operations: &Mutex<Operations>) -> MutexGuard<'_, Operations> { operations.lock().unwrap_or_else(PoisonError::into_inner) }
 
-pub(crate) fn shared() -> &'static Mutex<Operations> {
+fn shared() -> &'static Mutex<Operations> {
     static OPERATIONS: OnceLock<Mutex<Operations>> = OnceLock::new();
     OPERATIONS.get_or_init(Default::default)
 }
@@ -106,9 +106,6 @@ pub(crate) fn begin(operations: &Mutex<Operations>, id: &str) -> StoreResult<Fin
     if operation.started.swap(true, Ordering::AcqRel) { return Err(error("request-id-integrity")); }
     Ok(Finish(operation))
 }
-
-/// The port of another operation of the WebView, which serves it as it serves a `handlers` call.
-pub(crate) fn open(id: &str) -> StoreResult<Finish> { begin(shared(), id) }
 
 /// The `handlers` call over `operations`: `admit` checks the current target, then the handlers run once.
 pub(super) async fn handlers<A: Future<Output = StoreResult<InputReply>>>(operations: &Mutex<Operations>, id: &str, admit: impl FnOnce() -> A)

@@ -1447,7 +1447,7 @@ impl Request {
     }
 
     fn read(&self, store: &PersistentStore, lease: &str) -> StoreResult<Option<PreparationSnapshot>> {
-        let root = store.generation_root_at_lease(self.host.plugins.is_none(), lease)?;
+        let root = store.read_root(Some(lease))?.value;
         let selected = match &self.effective_preset_id {
             Some(id) => Some(id.clone()),
             None => store.generation_selected_preset_at_lease(&root, lease)?,
