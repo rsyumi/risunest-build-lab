@@ -31,9 +31,14 @@ pub const EXPECTED: &[u8] = include_bytes!("../../../../../tests/fixtures/rust-c
 pub const ROUTE_CASES: &[u8] = include_bytes!("../../../../../tests/fixtures/rust-core/triggers/route-declines.cases.json");
 pub const ROUTE_EXPECTED: &[u8] = include_bytes!("../../../../../tests/fixtures/rust-core/triggers/route-declines.expected.json");
 
-pub fn budget() -> Budget {
+pub fn budget() -> Budget { budget_with(1 << 40) }
+
+/// The budget of one oracle case. Its work limit is far above what a case needs, so a run that never ends fails there.
+pub fn case_budget() -> Budget { budget_with(1 << 24) }
+
+fn budget_with(max_work: usize) -> Budget {
     Budget::new(Limits { max_owned_bytes: 1 << 30, max_json_bytes: 1 << 24, max_text_units: 1 << 22, max_values: 1 << 22,
-        max_depth: 64, max_work: 1 << 40 }, Arc::new(AtomicBool::new(false))).unwrap()
+        max_depth: 64, max_work }, Arc::new(AtomicBool::new(false))).unwrap()
 }
 
 pub fn units(text: &str) -> Vec<u16> { text.encode_utf16().collect() }

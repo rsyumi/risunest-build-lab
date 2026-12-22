@@ -113,9 +113,11 @@ async fn replay_case(id: &str, case: &Value, expected: &Value, window: Option<us
     let server = serve(tape(case)).await;
     let mut harness = case_harness(&server.origin, case);
     harness.intent.history_window = window.map(|_| crate::native_generation::inputs::HistoryWindowRequest { multiplier: 1.0 });
-    let selected = harness.store.generation_preparation_snapshot(&harness.intent).unwrap().history.window;
-    assert_eq!(selected.map(|window| window.start), window, "{id}");
     let mut next = ready(&mut harness, &server).await;
+    let journal: Value = serde_json::from_str(&harness.store.device_store().unwrap().connection().query_row(
+        "SELECT value FROM device_settings WHERE key='native-generation-journal-v1'", [], |row| row.get::<_, String>(0)).unwrap()).unwrap();
+    let record = &journal["journal"]["records"][next.ticket().sequence.0.to_string()];
+    assert_eq!(record["preparation"]["window"]["start"].as_u64(), window.map(|start| start as u64), "{id}");
     let (ticket, execution) = loop {
         let ticket = next.ticket().clone();
         let execution = finish(harness.execute(next)).await;
@@ -332,7 +334,8 @@ async fn a_waiting_output_listener_keeps_the_messages_an_earlier_choice_moved() 
     case["lua"] = json!(case["lua"].as_str().unwrap().replace("return value ..",
         "if value == 'Second choice.' then alertInput(id, value):await() end\nreturn value .."));
     let mut waiting = expected["messages"].as_array().unwrap()[..5].to_vec();
-    waiting[4].as_object_mut().unwrap().remove("variants");
+    // The choice the listener has not finished is kept as the provider sent it.
+    waiting[4]["variants"] = json!([[{"role":"char","data":"First choice. Heard."}], [{"role":"char","data":"Second choice."}]]);
     for answered in [true, false] {
         let server = serve(tape(&case)).await;
         let mut harness = case_harness(&server.origin, &case);

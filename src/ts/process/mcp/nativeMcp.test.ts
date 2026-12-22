@@ -8,24 +8,28 @@ vi.mock('@tauri-apps/api/core', async () => (await import('src/ts/globalApi.test
 const opened = vi.hoisted(() => [] as string[])
 vi.mock(import('src/ts/globalApi.svelte'), () => ({ openURL: (url: string) => { opened.push(url) } }))
 
+const local = vi.hoisted(() => ({ load: vi.fn(), pipeline: vi.fn() }))
+vi.mock('@huggingface/transformers', () => ({ AutoTokenizer: { from_pretrained: local.load }, pipeline: local.pipeline, env: {} }))
+
 const initialize = { protocolVersion: '2025-03-26', capabilities: { tools: {} }, serverInfo: { name: 'Remote', version: '1.0.0' } }
 const tools = [{ name: 'lookup', description: 'Lookup', inputSchema: { type: 'object' } }]
 const content = [{ type: 'text', text: 'found' }, { type: 'image', data: 'iVBORw0KGgo=', mimeType: 'image/png' }]
 // What `MCPClient.callTool` returns for a JSON-RPC error.
 const toolError = [{ type: 'text', text: 'Error calling broken: {"code":-32601,"message":"Method not found"}' }]
 
-/** The page as the app starts it: in the WebView or not. */
-async function load({ tauri }: { tauri: boolean }) {
+/** The page as the app starts it: in the WebView or not, with remote entries on the native client or not. */
+async function load({ tauri, gate }: { tauri: boolean, gate: boolean }) {
     vi.resetModules()
     if (tauri) Object.defineProperty(window, '__TAURI_INTERNALS__', {
         configurable: true,
         value: { metadata: { currentWindow: { label: 'main' }, currentWebview: { label: 'main' } } },
     })
+    localStorage.setItem('risuNestNativeOllamaGeneration', gate ? 'true' : 'false')
     const markers = await import('src/ts/storage/deviceMarkers')
     markers.installDeviceMarkers(markers.createLocalDeviceMarkers(localStorage))
     const { invoke } = await import('@tauri-apps/api/core')
     vi.mocked(invoke).mockReset()
-    return { invoke: vi.mocked(invoke), native: { ...await import('./nativeMcp'), ...await import('./remoteClient.native') } }
+    return { invoke: vi.mocked(invoke), native: await import('./nativeMcp') }
 }
 
 type Command = { command: string, args: Record<string, unknown> }
@@ -76,8 +80,8 @@ async function loadGooglePageStores() {
     }
 }
 
-async function googlePage() {
-    const { invoke, native } = await load({ tauri: true })
+async function servedPage() {
+    const { invoke, native } = await load({ tauri: true, gate: true })
     const { DBState, alertStore } = await loadGooglePageStores()
     let deliver!: (batch: unknown) => void
     const answers = new Map<number, unknown>()
@@ -100,10 +104,10 @@ async function googlePage() {
 }
 
 describe('native MCP Google Search', () => {
-    let page: Awaited<ReturnType<typeof googlePage>>
+    let page: Awaited<ReturnType<typeof servedPage>>
 
     beforeEach(async () => {
-        page = await googlePage()
+        page = await servedPage()
         return page.close
     }, 30_000) // The first page imports the full app store graph through Vite.
 
@@ -147,9 +151,43 @@ describe('native MCP Google Search', () => {
     })
 })
 
+describe('native Hugging Face models', () => {
+    it('answers with the token ids and the reply of the model, or with what it threw', async () => {
+        vi.stubGlobal('caches', { open: vi.fn().mockResolvedValue({}) })
+        const logged = vi.spyOn(console, 'error').mockImplementation(() => {})
+        const page = await servedPage()
+        const ask = async (id: number, kind: string, fields: Record<string, unknown>) =>
+            JSON.parse(await page.request(id, kind, { model: 'synthetic/model', ...fields }) as string)
+        try {
+            const encode = vi.fn().mockReturnValue([1, 42, 2])
+            local.load.mockResolvedValue({ encode })
+            expect(await ask(1, 'tokenizeLocal', { text: 'Hi \ud800' })).toEqual({ value: [1, 42, 2] })
+            expect(local.load).toHaveBeenCalledExactlyOnceWith('synthetic/model')
+            expect(encode).toHaveBeenCalledExactlyOnceWith('Hi \ud800')
+
+            const generate = vi.fn().mockResolvedValue([{ generated_text: 'Prompt and reply' }])
+            local.pipeline.mockResolvedValue(Object.assign(generate, { dispose: vi.fn() }))
+            const config = { temperature: 0.8, max_new_tokens: 300 }
+            expect(await ask(2, 'generateLocal', { prompt: 'Prompt', config })).toEqual({ value: 'Prompt and reply' })
+            expect(local.pipeline).toHaveBeenCalledExactlyOnceWith('text-generation', 'synthetic/model', { device: 'wasm' })
+            expect(generate).toHaveBeenCalledExactlyOnceWith('Prompt', config)
+            generate.mockResolvedValue([{}])
+            expect(await ask(3, 'generateLocal', { prompt: 'Prompt', config })).toEqual({ value: '' })
+
+            local.pipeline.mockRejectedValue(new Error('Could not locate file'))
+            expect(await ask(4, 'generateLocal', { prompt: 'Prompt', config })).toEqual({ error: 'Could not locate file' })
+            expect(logged).toHaveBeenCalledOnce()
+        } finally {
+            page.close()
+            logged.mockRestore()
+            vi.unstubAllGlobals()
+        }
+    }, 30_000) // Imports the full app store graph through Vite when it runs first.
+})
+
 describe('native MCP forwarding', () => {
     it('resumes an interrupted page poll from the last received batch', async () => {
-        const { invoke, native } = await load({ tauri: true })
+        const { invoke, native } = await load({ tauri: true, gate: true })
         const url = 'https://auth.test/authorize'
         let close!: () => void
         const closed = new Promise<void>(resolve => { close = resolve })
@@ -179,9 +217,9 @@ describe('native MCP forwarding', () => {
     })
 
     it('returns what the client returned and throws what it threw', async () => {
-        const { invoke, native } = await load({ tauri: true })
+        const { invoke, native } = await load({ tauri: true, gate: true })
         const sent = owner(invoke, standard)
-        const client = await native.openRemoteMCP('entry-a', 'https://remote.test/mcp')
+        const client = await native.openRemoteMCP('entry-a', 'https://remote.test/mcp', () => { throw new Error('TypeScript client') })
         expect(client).toBeInstanceOf(native.NativeMCPClient)
         expect(client.serverInfo).toBeUndefined()
 
@@ -207,12 +245,12 @@ describe('native MCP forwarding', () => {
     })
 
     it('rethrows what TypeScript threw as it was', async () => {
-        const { invoke, native } = await load({ tauri: true })
+        const { invoke, native } = await load({ tauri: true, gate: true })
         const thrown = ['MCP Handshake Failed', 'TypeError: Failed to fetch', 'AbortError: The operation was aborted.']
         owner(invoke, ({ command }) => command === 'native_mcp_open'
             ? { state: 'opened', instance: 1 }
             : { state: 'threw', error: thrown.shift() })
-        const client = await native.openRemoteMCP('entry-b', 'https://remote.test/mcp')
+        const client = await native.openRemoteMCP('entry-b', 'https://remote.test/mcp', () => null)
         await expect(client!.checkHandshake()).rejects.toBe('MCP Handshake Failed')
         const failed = await client!.checkHandshake().catch((error: unknown) => error)
         expect(failed).toBeInstanceOf(TypeError)
@@ -222,7 +260,7 @@ describe('native MCP forwarding', () => {
     })
 
     it('replaces a client the native owner stopped, not one that destroy() cut off', async () => {
-        const { invoke, native } = await load({ tauri: true })
+        const { invoke, native } = await load({ tauri: true, gate: true })
         let instance = 0
         let cutOff: ((reply: unknown) => void) | undefined
         const sent = owner(invoke, (call) => {
@@ -236,7 +274,7 @@ describe('native MCP forwarding', () => {
             }
             return standard(call)
         })
-        const client = await native.openRemoteMCP('entry-c', 'https://remote.test/mcp')
+        const client = await native.openRemoteMCP('entry-c', 'https://remote.test/mcp', () => null)
         await expect(client!.getToolList()).resolves.toEqual(tools)
         await expect(client!.callTool('lookup', {})).resolves.toEqual(content)
         await expect(client!.callTool('stale', {})).resolves.toEqual(content)
@@ -257,15 +295,23 @@ describe('native MCP forwarding', () => {
         ])
     })
 
-    it.each([{ state: 'declined' }, { state: 'failed', message: 'No client' }])('opens no other client for an entry the app core answers with $state', async (answer) => {
-        const { invoke, native } = await load({ tauri: true })
-        const sent = owner(invoke, () => answer)
-        await expect(native.openRemoteMCP('entry-d', 'https://remote.test/mcp')).rejects.toThrow('message' in answer ? answer.message : 'MCP client stopped')
+    it('keeps the TypeScript client on a decline, on the web build and with the native route off', async () => {
+        const typescript = { kind: 'TypeScript client' }
+        const declining = await load({ tauri: true, gate: true })
+        const sent = owner(declining.invoke, () => ({ state: 'declined' }))
+        await expect(declining.native.openRemoteMCP('https://[::1]/mcp', 'https://[::1]/mcp', () => typescript)).resolves.toBe(typescript)
         expect(sent.map(({ command }) => command)).toEqual(['native_mcp_open'])
+
+        for (const shape of [{ tauri: false, gate: true }, { tauri: true, gate: false }]) {
+            Reflect.deleteProperty(window, '__TAURI_INTERNALS__')
+            const { invoke, native } = await load(shape)
+            await expect(native.openRemoteMCP('entry-d', 'https://remote.test/mcp', () => typescript)).resolves.toBe(typescript)
+            expect(invoke).not.toHaveBeenCalled()
+        }
     })
 
     it('orders the clients as the native registry orders the selected entries', async () => {
-        const { invoke, native } = await load({ tauri: true })
+        const { invoke, native } = await load({ tauri: true, gate: true })
         owner(invoke, ({ args }) => ['internal:dice', 'https://b.test/mcp', 'https://a.test/mcp', 'internal:risuai']
             .filter((entry) => (args.selected as string[]).includes(entry)))
         const clients: Record<string, unknown> = { 'https://a.test/mcp': 'a', 'internal:dice': 'dice', 'https://b.test/mcp': 'b' }

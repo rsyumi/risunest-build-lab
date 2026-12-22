@@ -188,7 +188,7 @@ it('retries a missing per-model parameter set without dispatching a provider', a
 it.each([undefined, 'llama', 'cl100k_base', 'o200k_base', 'custom'])('captures custom tokenizer %s for a provider request', async tokenizer => {
     const api = await prepare({ custom: true })
     await api.addProvider(name, async arg => ({ success: true, content: arg.prompt_chat[0].content }), { tokenizer })
-    expect(capturePluginParticipation().provider).toEqual({ name, registered: true, tokenizer, tokenizerFunction: false })
+    expect(capturePluginParticipation().provider).toEqual({ name, registered: true, tokenizer })
     expect(await request()).toMatchObject({ model: 'custom', type: 'success', result: 'Hello' })
     expect(await pump(provider())).toEqual([{ kind: 'success', value: 'Hello' }])
 })

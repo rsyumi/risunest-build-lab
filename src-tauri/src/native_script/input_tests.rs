@@ -29,7 +29,7 @@ fn fixture() -> (tempfile::TempDir, PersistentStore) { fixture_with(|_| {}) }
 
 fn host() -> InputHost {
     InputHost { time_zone: Zone { transitions: vec![(-8_640_000_000_000_000, 0)], end: 8_640_000_000_000_000 },
-        cbs: None, regex_excluded: false, plugins: InputPlugins { settled: true, edit_input: 0 } }
+        cbs: None, regex_excluded: false, plugins: InputPlugins { settled: true, edit_input: 0, provider: None } }
 }
 
 fn request(store: &PersistentStore, text: &str) -> InputRequest {
@@ -71,7 +71,7 @@ fn reads_the_request_the_webview_sends() {
         ("request", "char-b", "b-chat", 3, "synthetic-library", 1, "preset", "hello {{user}}"));
     assert_eq!(request.history_window.map(|window| window.multiplier), Some(2.0));
     assert_eq!(request.host, InputHost { time_zone: Zone { transitions: vec![(0, 0)], end: 1 }, regex_excluded: false,
-        cbs: None, plugins: InputPlugins { settled: true, edit_input: 0 } });
+        cbs: None, plugins: InputPlugins { settled: true, edit_input: 0, provider: None } });
     let request: InputRequest = serde_json::from_value(sent(Value::Null)).unwrap();
     assert!(request.history_window.is_none());
 }
@@ -84,7 +84,7 @@ fn appends_the_processed_row_with_its_id_and_native_time_in_one_revision() {
     let request = request(&store, "hello {{user}}");
     let reply = run(&mut store, &request).unwrap();
     assert_eq!(reply, InputReply::Committed { revision: request.expected_revision + 1, affected_unit_keys: vec![messages_key()],
-        emotions: Vec::new(), lua: InputLua::default() });
+        emotions: Vec::new(), regex_timeout_notice: false, lua: InputLua::default() });
     assert_eq!(store.revision().unwrap(), request.expected_revision + 1);
     let rows = rows(&store);
     assert_eq!(rows.len(), 4);
@@ -123,6 +123,21 @@ fn input_resolves_selected_module_namespaces_and_asset_lists() {
 }
 
 #[test]
+fn a_rule_past_a_limit_is_left_out_of_the_row_and_reported() {
+    let nested = format!("{}a{}", "(?:".repeat(300), ")".repeat(300));
+    for (pattern, notice) in [(nested.as_str(), json!(true)), ("(a+)+b", json!(true)), ("(", Value::Null)] {
+        let (_directory, mut store) = fixture_with(|database| {
+            database["characters"][0]["customscript"] = json!([editinput(pattern, "X"), editinput("!", "?")]);
+        });
+        let text = "a".repeat(40);
+        let request = request(&store, &format!("{text}!"));
+        let reply = serde_json::to_value(run(&mut store, &request).unwrap()).unwrap();
+        assert_eq!((&reply["kind"], &reply["regexTimeoutNotice"]), (&json!("committed"), &notice), "{pattern}");
+        assert_eq!(rows(&store).last().unwrap()["data"], format!("{text}?"), "{pattern}");
+    }
+}
+
+#[test]
 fn reports_the_emotions_of_matched_rules_without_storing_them() {
     let (_directory, mut store) = fixture_with(|database| {
         database["characters"][0]["emotionImages"] = json!([["calm", "calm.png"], ["happy", "happy.png"]]);
@@ -152,7 +167,7 @@ fn blank_input_appends_says_nothing_only_after_a_row_that_is_not_the_users() {
         let (_directory, mut store) = after_char(setting);
         let request = request(&store, "");
         assert_eq!(run(&mut store, &request).unwrap(), InputReply::Committed { revision: request.expected_revision + 1,
-            affected_unit_keys: vec![messages_key()], emotions: Vec::new(), lua: InputLua::default() });
+            affected_unit_keys: vec![messages_key()], emotions: Vec::new(), regex_timeout_notice: false, lua: InputLua::default() });
         let rows = rows(&store);
         assert_eq!(rows.len(), 3);
         assert_eq!(serde_json::to_string(&rows[2]).unwrap(), r#"{"role":"user","data":"*says nothing*","name":null,"chatId":"id-1"}"#);
@@ -174,7 +189,7 @@ fn a_window_gives_its_rows_without_an_id_one_in_the_same_commit() {
     request.history_window = Some(HistoryWindowRequest { multiplier: 1.0 });
     let reply = run(&mut store, &request).unwrap();
     assert_eq!(reply, InputReply::Committed { revision: request.expected_revision + 1, affected_unit_keys: vec![messages_key()],
-        emotions: Vec::new(), lua: InputLua::default() });
+        emotions: Vec::new(), regex_timeout_notice: false, lua: InputLua::default() });
     let rows = rows(&store);
     assert_eq!(serde_json::to_string(&rows[1]).unwrap(),
         r#"{"role":"char","data":"message-001","time":1700000000001,"chatId":"id-1"}"#);
@@ -332,8 +347,8 @@ fn a_bound_store_queues_the_appended_rows_for_publication() {
 fn a_failed_run_names_its_cause_and_writes_nothing() {
     let (_directory, mut store) = fixture();
     let revision = store.revision().unwrap();
-    let plain = request(&store, "{{lorebook}}");
-    assert_eq!(run(&mut store, &plain).unwrap(), InputReply::Failed { name: "cbs.lorebook".into(), message: None, lua: Default::default() });
+    let plain = request(&store, "{{screenwidth}}");
+    assert_eq!(run(&mut store, &plain).unwrap(), InputReply::Failed { name: "cbs.screenwidth".into(), message: None, lua: Default::default() });
     assert_eq!((store.revision().unwrap(), rows(&store).len()), (revision, 3));
 
     // The input trigger's writes go with the user row or not at all.
@@ -344,8 +359,8 @@ fn a_failed_run_names_its_cause_and_writes_nothing() {
         ]))]);
     });
     let revision = store.revision().unwrap();
-    let triggered = request(&store, "{{lorebook}}");
-    assert_eq!(run(&mut store, &triggered).unwrap(), InputReply::Failed { name: "cbs.lorebook".into(), message: None, lua: Default::default() });
+    let triggered = request(&store, "{{screenwidth}}");
+    assert_eq!(run(&mut store, &triggered).unwrap(), InputReply::Failed { name: "cbs.screenwidth".into(), message: None, lua: Default::default() });
     let conversation = store.read_conversation("char-b", "conv-beta", None).unwrap().unwrap().value;
     assert_eq!((store.revision().unwrap(), conversation["message"].as_array().unwrap().len()), (revision, 3));
     assert_eq!((conversation.get("scriptstate"), &conversation["note"]), (None, &json!("")));
@@ -367,16 +382,10 @@ fn input_trigger_and_user_row_read_the_captured_environment() {
         ]))]);
     });
     let sample = json!({"screenWidth":360,"screenHeight":640,"appVersion":"21.2.0","language":"ko","browserLanguage":"en-US","triggerId":"input-click"});
-    for key in ["modelname", "unknown"] {
-        let mut invalid = request(&store, &format!("{{{{metadata::{key}}}}}"));
-        invalid.host.cbs = Some(serde_json::from_value(sample.clone()).unwrap());
-        assert_eq!(run(&mut store, &invalid).unwrap(), failed("cbs.metadata"));
-        assert_eq!(store.revision().unwrap(), invalid.expected_revision);
-    }
-    let mut said = request(&store, "{{getvar::viewport}} {{metadata::locale}} {{metadata::browserlang}} {{screenheight}} {{triggerid}}");
+    let mut said = request(&store, "{{getvar::viewport}} {{metadata::locale}} {{metadata::browserlang}} {{screenheight}} {{triggerid}} {{metadata::modelname}}");
     said.host.cbs = Some(serde_json::from_value(sample).unwrap());
     assert!(matches!(run(&mut store, &said).unwrap(), InputReply::Committed { .. }));
-    assert_eq!(rows(&store)[3]["data"], "360x640 21 null ko en-US 640 input-click");
+    assert_eq!(rows(&store)[3]["data"], "360x640 21 null ko en-US 640 input-click uncaptured");
 }
 
 #[test]
@@ -406,7 +415,7 @@ fn the_input_trigger_commits_its_writes_with_the_user_row_in_one_revision() {
     let desc = risunest_sync_wire::unit::UnitKey::new(&["character", "char-b", "desc"]).unwrap();
     assert_eq!(run(&mut store, &said).unwrap(), InputReply::Committed { revision: said.expected_revision + 1,
         affected_unit_keys: vec![messages_key(), conversation_key("scriptstate"), conversation_key("note"), desc.as_str().to_owned()],
-        emotions: Vec::new(), lua: InputLua::default() });
+        emotions: Vec::new(), regex_timeout_notice: false, lua: InputLua::default() });
     assert_eq!(store.revision().unwrap(), said.expected_revision + 1);
     let conversation = store.read_conversation("char-b", "conv-beta", None).unwrap().unwrap().value;
     let rows: Vec<_> = conversation["message"].as_array().unwrap().iter()
@@ -427,7 +436,7 @@ fn the_input_trigger_commits_its_writes_with_the_user_row_in_one_revision() {
     });
     let blank = request(&store, "");
     assert_eq!(run(&mut store, &blank).unwrap(), InputReply::Committed { revision: blank.expected_revision + 1,
-        affected_unit_keys: vec![messages_key()], emotions: Vec::new(), lua: InputLua::default() });
+        affected_unit_keys: vec![messages_key()], emotions: Vec::new(), regex_timeout_notice: false, lua: InputLua::default() });
     let conversation = store.read_conversation("char-b", "conv-beta", None).unwrap().unwrap().value;
     assert_eq!(conversation["message"][2]["data"], json!("*says nothing*"));
     assert!(conversation.get("scriptstate").is_none());
@@ -608,7 +617,7 @@ fn a_stopped_send_keeps_the_module_trigger_and_only_reports_emotions_after_the_h
     let revision = trigger.expected_revision + 1;
     let note = risunest_sync_wire::unit::UnitKey::new(&["character", "char-b", "replaceGlobalNote"]).unwrap();
     let committed = InputReply::Committed { revision, affected_unit_keys: vec![messages_key(), conversation_key("scriptstate"),
-        conversation_key("note"), note.as_str().to_owned()], emotions: Vec::new(), lua: InputLua::default() };
+        conversation_key("note"), note.as_str().to_owned()], emotions: Vec::new(), regex_timeout_notice: false, lua: InputLua::default() };
     assert_eq!(run(&mut store, &trigger).unwrap(), committed);
     assert_eq!(run(&mut store, &trigger).unwrap(), committed);
     assert_eq!(store.read_character("char-b", None).unwrap().unwrap().value["replaceGlobalNote"], "Module note.");

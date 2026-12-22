@@ -5,7 +5,7 @@
 use super::families::{self, Call, ChatVar, Out};
 use super::local_time::{self, time_clip};
 use super::parser;
-use super::processor::{CallArgs, Database, HistoryRead, LocalTime, MetadataScope, Platform};
+use super::processor::{CallArgs, Database, HistoryRead, LocalTime, Platform};
 use super::{array_ops, json_string, number_string, pick_hash_rand, scalar, split, to_string, units, Context, Json, Units};
 use risunest_ir::clock::{Clock, LocalDate};
 use risunest_ir::chat::MessageRole;
@@ -79,7 +79,6 @@ struct Data {
     modules: Vec<Module>,
     module_lorebooks: Vec<Option<Json>>,
     model_info: Option<Value>,
-    metadata_scope: MetadataScope,
     language: Option<Units>,
     platform: Platform,
     local_time: Option<LocalTime>,
@@ -265,7 +264,7 @@ pub(super) fn context(database: Database, user: Units, consistant_char: bool, cl
     let Database {
         character, persona_prompt, main_prompt, jailbreak, global_note, author_notes, template_default_variables,
         mut global_variables, model, sub_model, jailbreak_toggle, max_context, trigger_id, viewport, modules,
-        module_lorebooks, model_info, metadata_scope, language, platform, local_time,
+        module_lorebooks, model_info, language, platform, local_time,
     } = database;
     let mut variables = HashMap::new();
     let mut unreadable = HashSet::new();
@@ -317,7 +316,7 @@ pub(super) fn context(database: Database, user: Units, consistant_char: bool, cl
     let data = Data {
         character, persona_prompt, main_prompt, jailbreak, global_note, author_notes, model, sub_model, jailbreak_toggle,
         max_context, trigger_id, viewport, modules, module_lorebooks: module_lorebooks.iter().map(defined).collect(),
-        model_info, metadata_scope, language, platform, local_time,
+        model_info, language, platform, local_time,
     };
     let host = Host {
         data: Arc::new(data),
@@ -1521,7 +1520,7 @@ fn model_metadata(info: Option<&Value>, key: &str) -> Result<Option<Out>, String
         Some(v @ (Value::Number(_) | Value::Bool(_))) if stringify => Out::Text(to_string(&json(v))),
         Some(Value::Bool(false)) => Out::Preserve,
         Some(Value::Number(n)) if *n == 0.0 || n.is_nan() => Out::Preserve,
-        Some(_) => return Err("model-info".into()),
+        Some(v) => Out::Text(stored_text(Some(&json(v))).unwrap_or_default()),
     }))
 }
 // Anthropic and AnthropicLegacy models report the hasPrefill flag; other models a 'claude' id.
@@ -1533,7 +1532,7 @@ pub(super) fn prefillsupported(c: &mut Call) -> Result<Out, String> {
         return match member(info, "flags") {
             None | Some(Value::Null) => Ok(Out::Preserve),
             Some(Value::Array(flags)) => bit(flags.as_slice().iter().any(|f| matches!(f, Value::Number(n) if *n == 4.0))),
-            Some(_) => Err("model-info".into()),
+            Some(_) => bit(false),
         };
     }
     match &data.model {
@@ -1558,44 +1557,20 @@ impl Platform {
     }
 }
 
-impl Database {
-    /// Send output admission requires resolved text, never a preserved macro.
-    pub fn captured_metadata(&self, key: &[u16]) -> Option<Units> {
-        if self.metadata_scope == MetadataScope::All { return None; }
-        match resolve_metadata(key, self.metadata_scope, &self.platform, &self.language, self.max_context, self.model_info.as_ref()) {
-            Ok(Out::Text(value)) => Some(value),
-            _ => None,
-        }
-    }
-}
-
 pub(super) fn metadata(c: &mut Call) -> Result<Out, String> {
     let data = data(c)?;
-    let Some(key) = c.args.first() else {
-        return if data.metadata_scope == MetadataScope::All { Ok(Out::Preserve) } else { Err("declined:metadata".into()) };
-    };
-    resolve_metadata(key, data.metadata_scope, &data.platform, &data.language, data.max_context, data.model_info.as_ref())
-}
-
-fn resolve_metadata(key: &[u16], scope: MetadataScope, platform: &Platform, language: &Option<Units>,
-    max_context: f64, info: Option<&Value>) -> Result<Out, String> {
+    let Some(key) = c.args.first() else { return Ok(Out::Preserve) };
     let lowered = String::from_utf16_lossy(&super::text::lower(key));
-    if scope != MetadataScope::ModelOnly {
-        if let Some(value) = platform.metadata(&lowered, language, max_context) {
-            return Ok(Out::Text(value));
-        }
+    if let Some(value) = data.platform.metadata(&lowered, &data.language, data.max_context) {
+        return Ok(Out::Text(value));
     }
-    if scope != MetadataScope::All && info.is_none() {
-        return Err("declined:metadata".into());
-    }
-    if let Some(value) = model_metadata(info, &lowered)? {
+    if let Some(value) = model_metadata(data.model_info.as_ref(), &lowered)? {
         return Ok(value);
     }
-    match lowered.as_str() {
-        _ if scope != MetadataScope::All => Err("declined:metadata".into()),
-        "language" | "locale" | "lang" => Ok(Out::Preserve),
-        _ => Ok(Out::Text([&units("Error: ")[..], key, &units(" is not a valid metadata key.")].concat())),
-    }
+    Ok(match lowered.as_str() {
+        "language" | "locale" | "lang" => Out::Preserve,
+        _ => Out::Text([&units("Error: ")[..], key, &units(" is not a valid metadata key.")].concat()),
+    })
 }
 
 // --- hash picks, display and declare -----------------------------------------
@@ -1619,7 +1594,7 @@ pub(super) fn rollp(c: &mut Call) -> Result<Out, String> {
         Err(out) => return Ok(out),
     };
     if count > 1_000_000.0 {
-        return Err("rng-loop-limit".into());
+        return Err("budget".into());
     }
     let (data, call) = (data(c)?, invocation(c)?);
     let (mut total, mut i) = (0.0, 0.0);

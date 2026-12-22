@@ -3212,3 +3212,12 @@ fn unicode_sets_negated_nested_class() {
         test_parse_fails_flags("[[a-z]--[^aeiou]]", "u");
     });
 }
+
+/// Strings keep their order in a lookbehind, where the matcher walks backwards.
+#[test]
+fn unicode_sets_strings_in_a_lookbehind() {
+    test_with_configs(|tc| {
+        test_unicode_sets_matches(tc, r"(?<=[\q{abc|d}])x", &["abcx", "dx"], &["cbax", "bcx"]);
+        test_unicode_sets_matches(tc, r"(?<=[\q{abc|é}])x", &["abcx"], &["cbax"]);
+    });
+}

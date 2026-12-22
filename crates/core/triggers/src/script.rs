@@ -2,11 +2,11 @@
 //! alone decides.
 
 use crate::input::TriggerInput;
-use crate::js::{equals, index_of, units, unsupported};
+use crate::js::equals;
 use risunest_ir::budget::Budget;
 use risunest_ir::chat::MessageRole;
 use risunest_ir::stage::{StageError, TriggerMode};
-use risunest_ir::text::{is_whitespace, Text};
+use risunest_ir::text::Text;
 use risunest_ir::value::Value;
 
 mod command;
@@ -224,24 +224,14 @@ pub(crate) enum Op {
 }
 
 impl Op {
-    /// The triggers the effect can run. A computed command counts as any of them when its text can call one: a variable's
-    /// text, a computed command name, or the word itself. A run declines a call that only an argument brought in.
+    /// The triggers the effect can run. A command text only the run can read may call any of them.
     pub fn calls(&self, budget: &Budget) -> Result<Vec<Selector>, StageError> {
-        let may_name_one = |value: &Text| {
-            budget.work(value.len_units())?;
-            let value = units(value);
-            let computed_name = |command: &[u16]| command.iter().find(|&&unit| !is_whitespace(unit) && unit != u16::from(b'/'))
-                .is_some_and(|&unit| unit == u16::from(b'{'));
-            Ok::<_, StageError>(value.split(|&unit| unit == u16::from(b'|')).any(computed_name)
-                || index_of(&value, &b"trigger".map(u16::from)).is_some())
-        };
         Ok(match self {
             Self::RunTrigger { target, .. } => vec![copy_selector(target, budget)?],
             Self::Command { stored: Some(commands), .. } => commands.iter().filter(|command| command.kind == CommandKind::Trigger)
                 .map(|command| Ok(match command.stored_target() { Some(name) => Selector::Name(name.copy(budget)?), None => Selector::Any }))
                 .collect::<Result<_, StageError>>()?,
-            Self::Command { source: Src::Var(_), .. } => vec![Selector::Any],
-            Self::Command { source: Src::Value(value), .. } if may_name_one(value)? => vec![Selector::Any],
+            Self::Command { stored: None, .. } => vec![Selector::Any],
             _ => Vec::new(),
         })
     }
@@ -441,18 +431,13 @@ fn indent(fields: &Fields<'_>) -> Result<u32, StageError> {
     Ok(value.map(|value| value.stored_number(fields.budget)).transpose()?.flatten().unwrap_or(0.0) as u32)
 }
 
-/// `/multisend` in a manual run of its own, where it would send.
-pub(crate) fn declined_command(kind: CommandKind, manual: bool) -> bool { manual && kind == CommandKind::MultiSend }
-
-fn command_op(source: Src, manual: bool, reason: &'static str, budget: &Budget) -> Result<Op, StageError> {
+fn command_op(source: Src, reason: &'static str, budget: &Budget) -> Result<Op, StageError> {
     let stored = match &source { Src::Value(value) => command::stored(value, budget)?, Src::Var(_) => None };
-    if stored.iter().flatten().any(|command| declined_command(command.kind, manual)) { return Err(unsupported(reason)); }
     Ok(Op::Command { source, stored, reason })
 }
 
 fn compile_effect(effect: &Value, low_level: bool, mode: TriggerMode, budget: &Budget) -> Result<Effect, StageError> {
     let display = matches!(mode, TriggerMode::Display | TriggerMode::Request);
-    let manual = mode == TriggerMode::Manual;
     let fields = Fields { value: effect, budget };
     let indent = indent(&fields)?;
     let Some(Value::Text(kind)) = fields.get("type")? else { return Ok(Effect { indent, op: Op::Noop, skip: false }) };
@@ -473,8 +458,8 @@ fn compile_effect(effect: &Value, low_level: bool, mode: TriggerMode, budget: &B
             index: src("index", "indexType")?, field: if name == "v2SetRequestStateRole" { "role" } else { "content" }, value: fields.value("value")?,
         },
         "v2GetRequestStateLength" => Op::RequestLength { output: output()? },
-        "command" => command_op(Src::Value(fields.text("value")?), manual, "trigger-effect-command", budget)?,
-        "v2Command" => command_op(fields.value("value")?, manual, "trigger-effect-v2Command", budget)?,
+        "command" => command_op(Src::Value(fields.text("value")?), "trigger-effect-command", budget)?,
+        "v2Command" => command_op(fields.value("value")?, "trigger-effect-v2Command", budget)?,
         "v2Header" | "v2Comment" => Op::Noop,
         "v2SetVar" => Op::SetVar { var: fields.text("var")?, value: fields.value("value")?, operator: fields.optional_text("operator")?, modulo: true },
         "v2DeclareLocalVar" => Op::DeclareLocal { var: fields.text("var")?, value: fields.value("value")?, indent },

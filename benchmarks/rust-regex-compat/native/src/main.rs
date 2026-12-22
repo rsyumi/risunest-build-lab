@@ -50,7 +50,7 @@ struct Envelope { request_id: u64, request: Value }
 struct Session { plan: CompiledPlan, input: Vec<u16>, generation: u64 }
 fn failed(error: Failure) -> Value {
     let status = match error.kind {
-        FailureKind::Unsupported => "unsupported", FailureKind::EngineRejected => "engineRejected",
+        FailureKind::EngineRejected => "engineRejected",
         FailureKind::ResourceLimit => "resourceLimit", FailureKind::Cancelled => "cancelled",
         FailureKind::DeadlineExceeded => "deadlineExceeded",
     };

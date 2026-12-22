@@ -207,6 +207,17 @@ add('stream-incomplete-trim', {
     reply: { stream: ['No stop yet', '. Sec', 'ond', ' part! Tail'] },
 })
 
+// `@@inject` writes a row that exists: the row of a stream or of a Continue. A later rule of the run reads it.
+add('stream-inject', {
+    character: { customscript: [script('secret', '@@inject'), script('END$', '[{{lastmessage}}]')] },
+    reply: { stream: ['A sec', 'ret word', '. END'] },
+})
+add('continue-inject-read', {
+    messages: continued('Before: '), continue: true,
+    character: { customscript: [script('secret', '@@inject'), script('^(Before.*)END$', '$1[{{lastmessage}}]')] },
+    reply: { content: 'secret word. END' },
+})
+
 // `precomputedResponseVariants` over stored messages, called directly: the stage's output message always carries the
 // send's text generation id, so a group id from any other value is reachable only here.
 const variants = []

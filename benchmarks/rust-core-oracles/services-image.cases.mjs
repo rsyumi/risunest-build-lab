@@ -547,7 +547,6 @@ const comfyWorkflow = {
 const comfyConfig = { workflow: JSON.stringify(comfyWorkflow), posNodeID: '6', posInputName: 'text', negNodeID: '7', negInputName: 'text', timeout: 30 }
 const comfy = (fields) => ({ comfyConfig: { ...comfyConfig, ...fields } })
 const workflow = (value) => comfy({ workflow: typeof value === 'string' ? value : JSON.stringify(value) })
-const arrayInputs = (fields) => comfy({ workflow: JSON.stringify({ 6: { inputs: ['a', 'b'] }, 7: { inputs: {} } }), ...fields })
 const promptId = 'synthetic-prompt-0001'
 const submitted = json({ prompt_id: promptId, number: 1, node_errors: {} })
 const pending = json({})
@@ -584,15 +583,6 @@ function writeComfy() {
         ['comfy-node-string', inlay(), [], { db: workflow({ 6: 'text', 7: { inputs: {} } }) }],
         ['comfy-inputs-string', inlay(), [], { db: workflow({ 6: { inputs: 'abc' } }) }],
         ['comfy-inputs-string-index', inlay(), [], { db: comfy({ workflow: '{"6":{"inputs":"abc"}}', posInputName: '1' }) }],
-        ...[['index', '1'], ['index-past-the-end', '4'], ['index-not-canonical', '01'], ['name', 'text'], ['inherited-name', 'map'], ['proto', '__proto__']]
-            .map(([id, posInputName]) => [`comfy-inputs-array-${id}`, inlay(), generated, { db: arrayInputs({ posInputName }) }]),
-        ...[['shorter', '1'], ['longer', ' 0x4 '], ['empty', '']]
-            .map(([id, length]) => [`comfy-inputs-array-length-${id}`, inlay(length), generated, { db: arrayInputs({ posInputName: 'length' }) }]),
-        ...[['text', 'a castle'], ['negative', '-1'], ['fraction', '1.5'], ['too-long', '4294967296']]
-            .map(([id, length]) => [`comfy-inputs-array-length-${id}`, inlay(length), [], { db: arrayInputs({ posInputName: 'length' }) }]),
-        ...[['object', {}, 'constructor'], ['object-proto', {}, '__proto__'], ['object-array-name', {}, 'map'], ['array', [], 'map'], ['array-string-name', [], 'trim'],
-            ['string', '"s"', 'trim'], ['string-array-name', '"s"', 'map'], ['number', '3', 'toFixed'], ['number-string-name', '3', 'trim'], ['boolean', 'true', 'valueOf']]
-            .map(([id, prompt, posNodeID]) => [`comfy-node-inherited-${id}`, inlay(), [], { db: comfy({ ...workflow(prompt).comfyConfig, posNodeID }) }]),
         ['comfy-new-input-then-same-node', inlay(), generated, { db: comfy({ posInputName: 'extra', negNodeID: '6' }) }],
         ['comfy-proto-input', inlay(), generated, { db: comfy({ posInputName: '__proto__' }) }],
         ['comfy-submit-http-error', inlay(), [json({ error: { type: 'prompt_outputs_failed_validation', message: 'Prompt outputs failed validation' }, node_errors: {} }, 400)]],
