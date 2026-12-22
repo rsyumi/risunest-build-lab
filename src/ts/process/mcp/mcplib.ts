@@ -92,6 +92,7 @@ export class MCPClient{
         abortController?:AbortController
     }[] = []
     customTransport?: {
+        signal?: AbortSignal,
         send: (message:JsonRPC) => void|Promise<void>,
         addListener: (callback:(message:JsonRPC) => void|Promise<void>) => void,
         removeListener: (callback:(message:JsonRPC) => void|Promise<void>) => void
@@ -259,9 +260,31 @@ export class MCPClient{
         }
 
         if(this.customTransport){
-            return new Promise<RPCRequestResult>((resolve) => {
+            const { signal } = this.customTransport
+            if (signal?.aborted) throw new Error('MCP client stopped')
+            if(method !== 'response' && options.notifications){
+                try {
+                    await this.customTransport.send(body as JsonRPC)
+                } catch {
+                    throw new Error('Failed to send stdio MCP notification')
+                }
+                return {
+                    rpc: { jsonrpc: "2.0", id: body.id, result: null },
+                    http: { status: 200, headers: {} }
+                }
+            }
+            return new Promise<RPCRequestResult>((resolve, reject) => {
+                const detach = () => {
+                    signal?.removeEventListener('abort', stopped)
+                    this.customTransport.removeListener(func)
+                }
+                const stopped = () => {
+                    detach()
+                    reject(new Error('MCP client stopped'))
+                }
                 const func = (message:JsonRPC) => {
                     if(message.id === body.id){
+                        detach()
                         resolve({
                             rpc: message,
                             http: {
@@ -269,13 +292,15 @@ export class MCPClient{
                                 headers: {}
                             }
                         })
-                        this.customTransport.removeListener(func)
                     }
                 }
+                signal?.addEventListener('abort', stopped, { once: true })
                 Promise.resolve(this.customTransport.addListener(func))
-                    .then(() => this.customTransport.send(body as JsonRPC))
-                    // TODO: handle send errors properly (e.g. timeout, reject with RPC error)
-                    .catch(() => {})
+                    .then(() => { if (!signal?.aborted) return this.customTransport.send(body as JsonRPC) })
+                    .catch(() => {
+                        detach()
+                        reject(new Error('Failed to send stdio MCP request'))
+                    })
             })
         }
 
@@ -490,7 +515,7 @@ export class MCPClient{
     
     async handshake(){
 
-        console.log("MCP Handshake", this.url, this.mcpClientObjectId)
+        if(!this.customTransport) console.log("MCP Handshake", this.url, this.mcpClientObjectId)
         this.protocolVersion = '2025-03-26' //default to latest version
         let {rpc:d,http} = await this.request('initialize', {
             "protocolVersion": this.protocolVersion,
@@ -588,13 +613,13 @@ export class MCPClient{
             
             
             if(d?.result?.protocolVersion !== "2025-03-26" && d?.result?.protocolVersion !== "2024-11-05"){
-                console.warn("MCP Server is using an unsupported protocol version", d.result.protocolVersion)
+                if(!this.customTransport) console.warn("MCP Server is using an unsupported protocol version", d.result.protocolVersion)
             }
             else{
                 this.protocolVersion = d.result.protocolVersion
             }
 
-            console.log("MCP Handshake Successful", this.serverInfo, this.mcpClientObjectId)
+            if(!this.customTransport) console.log("MCP Handshake Successful", this.serverInfo, this.mcpClientObjectId)
             this.initialized = true
 
             return this.serverInfo
@@ -799,7 +824,7 @@ export class MCPClient{
             }
 
             const response = await this.request("tools/list", args)
-            console.log("MCP Tools List Response", response)
+            if(!this.customTransport) console.log("MCP Tools List Response", response)
             if(response.rpc.result?.tools){
                 tools.push(...response.rpc.result.tools)
                 if(response.rpc.result.nextCursor){

@@ -9,7 +9,7 @@ import { DBState, selIdState } from '../stores.svelte';
 import { aiWatermarkingLawApplies, getFileSrc, getFileImageSource } from '../globalApi.svelte';
 import { isTauri } from "src/ts/platform"
 import { getChatVar, setChatVar, getGlobalChatVar } from './chatVar.svelte';
-import { noteChatVariableRead, noteUntrackedVariableRead, recordChatVariableReads, type DisplayReadRecord } from '../process/scriptVariableReads';
+import { DisplayReadRecord, noteChatVariableRead, noteUntrackedVariableRead, recordChatVariableReads } from '../process/scriptVariableReads';
 import { processScriptFull, type ProcessScriptCaptureContext } from '../process/scripts';
 import { nextDisplayListenerOrder } from '../process/luaDisplayTimeouts';
 import { beginDisplayWork, displayRecoveryTarget } from '../displayRecovery.svelte';
@@ -21,6 +21,12 @@ import { calcString } from '../process/infunctions';
 import { findCharacterbyId, getPersonaPrompt, getUserIcon, getUserName, pickHashRand, replaceAsync} from '../util';
 import { getInlayAssetMetadata } from '../process/files/inlays';
 import { DeferredInlayMarkerRegistry, getInlayRenderSources, renderDeferredInlaySourceMarkup, type InlayRenderSource } from '../process/files/inlayRenderSource';
+import { supportsImageReservation } from '../process/files/imageGeometryRender';
+import { routesDisplayNatively } from './nativeDisplayRouting';
+import { nativeDisplayStyles, prepareDisplayNatively, renderDisplayNatively, type NativeDisplayHost, type NativeDisplayMode,
+    type NativeDisplayRequest, type NativeDisplayResult, type NativeDisplayStyles, type NativeStyleTable } from './nativeDisplayRender';
+import { displayContextFor, displayPluginModel } from './displayContext';
+import type { BoundedLiveChatParserProjection, PreparedDisplaySource } from '../selectedConversationLiveParserProjection';
 import { getModuleAssets, getModuleLorebooks, getModules, type RisuModule } from '../process/modules';
 import hljs from 'highlight.js/lib/core'
 import 'highlight.js/styles/atom-one-dark.min.css'
@@ -177,7 +183,7 @@ export function risuEscape(text:string){
     })
 }
 
-interface MarkdownRenderSettings {
+export interface MarkdownRenderSettings {
     customQuotes?: boolean
     customQuotesData?: [string, string, string, string]
     unformatQuotes?: boolean
@@ -494,14 +500,12 @@ $effect.root(() => {
 const imageCBS = ['img', 'image', 'emotion', 'asset', 'bg', 'raw', 'path']
 const videoExtensions = ['mp4', 'webm', 'avi', 'm4p', 'm4v']
 
-async function parseAdditionalAssets(data:string, char:simpleCharacterArgument|character, mode:'normal'|'back', arg:{ch:number}, renderContext:ParseMarkdownRenderContext = {}){
-    const assetWidth = renderContext.assetWidth ?? DBState.db.assetWidth
-    const assetWidthString = (assetWidth && assetWidth !== -1 || assetWidth === 0) ? `max-width:${assetWidth}rem;` : ''
-
+/** The asset index of `char` for one render, built on first use. */
+function assetLookupFor(char:simpleCharacterArgument|character, renderContext:ParseMarkdownRenderContext, fresh = false): () => AssetLookupIndex {
     const characterAssets = char.additionalAssets ?? []
     const emotionAssets = char.emotionImages ?? []
     let canUseSelectedCache = false
-    if (!renderContext.moduleAssets) {
+    if (!fresh && !renderContext.moduleAssets) {
         const selectedIndex = selIdState.selId
         const selectedCharacter = DBState.db.characters?.[selectedIndex]
         const selectedOwnerToken = `${selectedIndex}:${char.chaId}`
@@ -522,6 +526,14 @@ async function parseAdditionalAssets(data:string, char:simpleCharacterArgument|c
     // Most text has no asset tags, so build the index on the first tag. A reactive
     // caller still reads every asset here, so an asset edit re-runs it as before.
     if ($effect.tracking()) getAssetLookup()
+    return getAssetLookup
+}
+
+async function parseAdditionalAssets(data:string, char:simpleCharacterArgument|character, mode:'normal'|'back', arg:{ch:number}, renderContext:ParseMarkdownRenderContext = {}, fresh = false){
+    const assetWidth = renderContext.assetWidth ?? DBState.db.assetWidth
+    const assetWidthString = (assetWidth && assetWidth !== -1 || assetWidth === 0) ? `max-width:${assetWidth}rem;` : ''
+
+    const getAssetLookup = assetLookupFor(char, renderContext, fresh)
 
     let needsSourceAccess = false
     let cx: number|null = null
@@ -719,11 +731,18 @@ export interface ParseMarkdownRenderContext {
     characterImageSource?: string
     userImageSource?: string
     scriptContext?: ProcessScriptCaptureContext
+    parserProjection?: BoundedLiveChatParserProjection
     markdownSettings?: MarkdownRenderSettings
     returnCSSError?: boolean
     projectedChatID?: number
     /** Collects the chat variables this render reads. */
     variableReads?: DisplayReadRecord
+    /** A notrim caller sanitizes the native HTML later, after any translation. */
+    onNativeMarkup?: (styles?: NativeDisplayStyles) => void
+    /** A live pass may change chat state even when a later render step fails. */
+    onLiveScripts?: () => void
+    /** Finish the original Markdown on a translation miss without running scripts or style CBS again. */
+    onUntranslated?: (format: () => Promise<string>, styles?: PreparedDisplayStyles) => void
     /** When the view asked for this render, from `nextDisplayListenerOrder`. */
     displayRequestOrder?: number
 }
@@ -775,6 +794,162 @@ function parseThoughtsAndTools(
     )
 }
 
+interface FirstAssetPassReads {
+    hideAllImages: boolean
+    mediaFindings: boolean
+}
+
+/**
+ * The settings the first asset pass reads before it waits, which a reactive caller of the TS stages tracks:
+ * `hideAllImages` for any tag, and the media matching settings for a tag it neither hides nor resolves as an emotion
+ * or a source image.
+ */
+function firstAssetPassReads(
+    data:string,
+    char:simpleCharacterArgument|character|undefined,
+    renderContext:ParseMarkdownRenderContext,
+): FirstAssetPassReads {
+    const reads = { hideAllImages: false, mediaFindings: false }
+    if (!char || !$effect.tracking()) return reads
+    for (const [, type, name] of data.matchAll(assetRegex)) {
+        reads.hideAllImages = true
+        const hidden = untrack(() => renderContext.hideAllImages ?? DBState.db.hideAllImages) && imageCBS.includes(type)
+        const sourceImage = type === 'source' && ['char', 'user'].includes(name.toLocaleLowerCase())
+        if (!hidden && type !== 'emotion' && !sourceImage) {
+            reads.mediaFindings = true
+            break
+        }
+    }
+    return reads
+}
+
+function tracked<T>(track:boolean, read:() => T): T {
+    return track ? read() : untrack(read)
+}
+
+export async function prepareNativeLiveDisplay(projection: BoundedLiveChatParserProjection, signal?: AbortSignal) {
+    signal?.throwIfAborted()
+    if (!projection.liveDelivery || !projection.context.transientReply) return null
+    const message = projection.messages[projection.projectedChatID]
+    if (!message || !routesDisplayNatively(message.data)) return null
+    return prepareNativeDisplaySource(projection, message.data, false, signal)
+}
+
+/**
+ * The CBS of a row's text, or of the markup around it, over a conversation the page does not hold. Where the app core
+ * has no answer, the page runs it over the messages it has, and shows the source when those are not enough.
+ */
+export async function prepareNativeDisplaySource(
+    projection: BoundedLiveChatParserProjection, source: string, markup: boolean, signal?: AbortSignal,
+): Promise<PreparedDisplaySource> {
+    const { chatID, projectedChatID, context: scriptContext } = projection
+    const renderContext = { parserProjection: projection, scriptContext }
+    const cbsConditions: CbsConditions = {
+        firstmsg: chatID < 0, chatRole: chatID < 0 ? 'char' : projection.messages[projectedChatID]?.role,
+    }
+    const context = displayContextFor(scriptContext.parserContext.character, chatID, renderContext, cbsConditions)
+    const prepared = context && await prepareDisplayNatively(context, displayPluginModel(renderContext), signal,
+        projection.liveDelivery && !markup ? undefined : { text: source, markup })
+    const reads = new DisplayReadRecord()
+    if (prepared) {
+        for (const key of prepared.reads) reads.note(key)
+        if (prepared.untracked) reads.markUntracked()
+        return { source, text: prepared.text, reads }
+    }
+    reads.markUntracked()
+    try {
+        const text = untrack(() => risuChatParser(source, {
+            ...capturedParserArguments(scriptContext.parserContext), chatID, projectedChatID, cbsConditions, ...(!markup && { rmVar: true, visualize: true }),
+        }))
+        return { source, text, reads }
+    } catch (error) {
+        if (!(error instanceof CbsHistoryAccessError)) throw error
+        return { source, text: source, reads }
+    }
+}
+
+/** What the native display render reads before the host answers anything, as the TS stages read it. */
+function nativeDisplayRequest(
+    data:string,
+    char:simpleCharacterArgument|character|undefined,
+    mode:NativeDisplayMode,
+    chatID:number,
+    renderContext:ParseMarkdownRenderContext,
+    reads:FirstAssetPassReads,
+    cbsConditions:CbsConditions,
+): NativeDisplayRequest {
+    return {
+        text: data,
+        mode,
+        context: char ? displayContextFor(char, chatID, renderContext, cbsConditions) : undefined,
+        character: char ? {
+            assetWidth: renderContext.assetWidth ?? DBState.db.assetWidth ?? null,
+            chatId: chatID,
+            chaId: char.chaId,
+            // Untracked, as parseAdditionalAssets reads them after its first wait.
+            ...untrack(() => {
+                if (renderContext.characterImageSource !== undefined) {
+                    return { characterImage: renderContext.characterImageSource, userImage: renderContext.userImageSource ?? null, sourcesThrow: false }
+                }
+                const current = getCurrentCharacter()
+                return { characterImage: current?.image ?? null, userImage: getUserIcon() ?? null, sourcesThrow: !current }
+            }),
+        } : null,
+        hideAllImages: tracked(reads.hideAllImages, () => renderContext.hideAllImages ?? DBState.db.hideAllImages ?? false),
+        imageReservation: supportsImageReservation(),
+        thoughtMode: renderContext.streamingThoughtMode ?? 'off',
+        labels: { cot: language.cot, toolCalled: language.toolCalled, error: language.error },
+        // Untracked, as renderHighlightableMarkdown reads them after a wait.
+        quotes: untrack(() => {
+            const settings: MarkdownRenderSettings = renderContext.markdownSettings ?? DBState.db
+            return {
+                customQuotes: settings.customQuotes ?? false,
+                customQuotesData: settings.customQuotesData ?? null,
+                unformatQuotes: settings.unformatQuotes ?? false,
+                blockquoteStyling: settings.blockquoteStyling ?? false,
+            }
+        }),
+    }
+}
+
+/** The answers parseAdditionalAssets, parseInlayAssets and the scripts give the TS stages. */
+function nativeDisplayHost(
+    char:simpleCharacterArgument|character|undefined,
+    scripts:NativeDisplayHost['scripts'],
+    registry:DeferredInlayMarkerRegistry,
+    renderContext:ParseMarkdownRenderContext,
+    reads:FirstAssetPassReads,
+): NativeDisplayHost {
+    if (char && $effect.tracking()) assetLookupFor(char, renderContext)
+    let assets: AssetLookupIndex | undefined
+    const maxDifference = tracked(reads.mediaFindings, () => {
+        const exactOnly = (renderContext.legacyMediaFindings ?? DBState.db.legacyMediaFindings) === true
+        return exactOnly ? -1 : (renderContext.assetMaxDifference ?? DBState.db.assetMaxDifference)
+    })
+    return {
+        assetMaxDifference: maxDifference,
+        pluginModel: displayPluginModel(renderContext),
+        lookup: (tag, name) => {
+            if (!char) return null
+            // Page lookups can see edits to asset tuples before the selected index refreshes.
+            assets ??= assetLookupFor(char, renderContext, true)()
+            name = name.toLocaleLowerCase()
+            return tag === 'emotion'
+                ? resolveEmotionAsset(assets, name)
+                : resolveAdditionalAsset(assets, name, maxDifference, getAssetDistance)
+        },
+        url: async (path, image) => {
+            const source = image ? await getFileImageSource(path) : null
+            if (source) registry.rememberAssetImage(source)
+            return source?.url ?? await getFileSrcCached(path)
+        },
+        scripts,
+        inlays: (ids) => getInlayRenderSources(ids, true),
+        registry,
+        signal: renderContext.signal,
+    }
+}
+
 export async function ParseMarkdown(
     data:string,
     charArg:(character|simpleCharacterArgument | string) = null,
@@ -815,33 +990,99 @@ async function parseMarkdownForDisplay(
     let firstParsed = ''
     const additionalAssetMode = (mode === 'back') ? 'back' : 'normal'
     let char = (typeof(charArg) === 'string') ? (findCharacterbyId(charArg)) : (charArg)
+    // The app core reads the conversation of this row. A stage it cannot run is left out: the page would load every message for it.
+    let nativeHistory = !!renderContext.scriptContext?.parserContext.displayHistory
+    const displayScripts: NativeDisplayHost['scripts'] = async (text, nativeDisplay) => {
+        if (nativeHistory && !nativeDisplay) return text
+        if (!renderContext.scriptContext || nativeDisplay?.history.pass === 'ordered') renderContext.onLiveScripts?.()
+        return (await processScriptFull(char, text, 'editdisplay', chatID, cbsConditions, {
+            captureContext: renderContext.scriptContext,
+            cache: renderContext.scriptContext || native?.kind === 'declined' ? 'bypass' : 'normal',
+            projectedChatID: renderContext.projectedChatID,
+            signal: renderContext.signal,
+            variableReads: renderContext.variableReads,
+            displayRequestOrder: renderContext.displayRequestOrder,
+            nativeDisplay,
+        })).data
+    }
+    const trimDisplay = async (data:string, styleHistory:boolean) => {
+        if (prepareStyleHistory && styleHistory && native?.kind !== 'done' && !nativeHistory) {
+            const context = renderContext.scriptContext!
+            const historyAccess = await prepareStyleHistory(data, chatID, false)
+            renderContext = { ...renderContext, scriptContext: { ...context,
+                parserContext: { ...context.parserContext, historyAccess } } }
+        }
+        const captureStyles: PreparedDisplayStyles | undefined = mode === 'pretranslate' && renderContext.onUntranslated && styleHistory
+            ? new Map() : undefined
+        const context: TrimMarkdownRenderContext = {
+            captureStyles,
+            hideAllImages: renderContext.hideAllImages,
+            returnCSSError: renderContext.returnCSSError,
+            parserContext: renderContext.scriptContext?.parserContext,
+            chatID,
+            projectedChatID: renderContext.projectedChatID,
+            cbsConditions,
+            deferredInlays: renderContext.deferredInlays,
+        }
+        const trimmed = native?.kind === 'done'
+            ? await trimNativeMarkdown(data, context, renderContext.variableReads, renderContext.signal, native.styles)
+            : recordChatVariableReads(renderContext.variableReads, () => trimMarkdown(data, context))
+        if (mode === 'pretranslate' && renderContext.onUntranslated) {
+            const settings = renderContext.markdownSettings
+            renderContext.onUntranslated(() => renderHighlightableMarkdown(data, settings), captureStyles)
+        }
+        return trimmed
+    }
 
-    if(char){
+    // A message the app core declines renders here, from the script result once the scripts have run.
+    let native: NativeDisplayResult | null = null
+    if (routesDisplayNatively(data)) {
+        const reads = firstAssetPassReads(data, char, renderContext)
+        const request = nativeDisplayRequest(data, char, mode, chatID, renderContext, reads, cbsConditions)
+        nativeHistory ||= !!request.context
+        if (!renderContext.parserProjection?.liveDelivery || request.context?.live) {
+            native = await renderDisplayNatively(request,
+                nativeDisplayHost(char, displayScripts, renderContext.deferredInlays!, renderContext, reads), recordStored)
+        }
+    }
+    if(native?.kind === 'done'){
+        let transferred = false
+        try {
+            if (native.trim) return await trimDisplay(native.html, native.styleHistory)
+            if (renderContext.onNativeMarkup) {
+                renderContext.onNativeMarkup(native.styles)
+                transferred = true
+            }
+            return native.html
+        } finally {
+            if (!transferred) native.styles?.cancel()
+        }
+    }
+    const scripted = native?.scripted
+
+    if(scripted){
+        firstParsed = scripted.firstParsed
+        data = scripted.data
+    }
+    else if(char){
         // Started before waiting for the record, so a reactive caller still tracks the assets it reads.
         [data] = await Promise.all([parseAdditionalAssets(data, char, additionalAssetMode, {
             ch: chatID
-        }, renderContext), recordStored])
+        }, renderContext, !!native), recordStored])
         renderContext.signal?.throwIfAborted()
         firstParsed = data
     }
     else if (recordStored) await recordStored
 
-    if(char){
-        data = (await processScriptFull(char, data, 'editdisplay', chatID, cbsConditions, {
-            captureContext: renderContext.scriptContext,
-            cache: renderContext.scriptContext ? 'bypass' : 'normal',
-            projectedChatID: renderContext.projectedChatID,
-            signal: renderContext.signal,
-            variableReads: renderContext.variableReads,
-            displayRequestOrder: renderContext.displayRequestOrder,
-        })).data
+    if(char && !scripted){
+        data = await displayScripts(data)
     }
 
     renderContext.signal?.throwIfAborted()
     if(firstParsed !== data && char){
         data = await parseAdditionalAssets(data, char, additionalAssetMode, {
             ch: chatID
-        }, renderContext)
+        }, renderContext, !!native)
         renderContext.signal?.throwIfAborted()
     }
 
@@ -859,21 +1100,7 @@ async function parseMarkdownForDisplay(
             return data
         }
     }
-    if (prepareStyleHistory && /<risu-style\b/i.test(data)) {
-        const context = renderContext.scriptContext!
-        const historyAccess = await prepareStyleHistory(data, chatID, false)
-        renderContext = { ...renderContext, scriptContext: { ...context,
-            parserContext: { ...context.parserContext, historyAccess } } }
-    }
-    return recordChatVariableReads(renderContext.variableReads, () => trimMarkdown(data, {
-        hideAllImages: renderContext.hideAllImages,
-        returnCSSError: renderContext.returnCSSError,
-        parserContext: renderContext.scriptContext?.parserContext,
-        chatID,
-        projectedChatID: renderContext.projectedChatID,
-        cbsConditions,
-        deferredInlays: renderContext.deferredInlays,
-    }))
+    return trimDisplay(data, /<risu-style\b/i.test(data))
 }
 
 const trimPurifyConfig = {
@@ -883,7 +1110,12 @@ const trimPurifyConfig = {
     ADD_ATTR: ["allow", "allowfullscreen", "frameborder", "scrolling", "risu-btn", "risu-ctrl", 'risu-form', 'risu-trigger', 'risu-mark', 'risu-id', 'x-hl-lang', 'x-hl-text'],
 }
 
+type DisplayStyleResult = { css: string } | { fallback: string }
+export type PreparedDisplayStyles = Map<string, DisplayStyleResult[]>
+
 export interface TrimMarkdownRenderContext {
+    captureStyles?: PreparedDisplayStyles
+    preparedStyles?: PreparedDisplayStyles
     deferredInlays?: DeferredInlayMarkerRegistry
     hideAllImages?: boolean
     returnCSSError?: boolean
@@ -908,9 +1140,10 @@ export async function parseOnboardingHTML(
     data:string,
     char:character,
     deferredInlays:DeferredInlayMarkerRegistry,
+    evaluate:(text:string) => string | Promise<string> = (text) => risuChatParser(text, { chara: char }),
 ){
     data = await parseAdditionalAssets(data ?? '', char, 'normal', { ch: -1 }, { deferredInlays })
-    data = risuChatParser(data, { chara: char })
+    data = await evaluate(data)
     data = await parseInlayAssets(data, deferredInlays)
     data = encodeStyle(data)
     return trimMarkdown(data, {
@@ -923,13 +1156,45 @@ export function trimMarkdown(
     data:string,
     options: boolean | TrimMarkdownRenderContext = {},
 ){
-    if (!data) {
-        return ''
-    }
-
     const renderContext = typeof options === 'boolean'
         ? { hideAllImages: options }
         : options
+    const root = sanitizeMarkdown(data, renderContext)
+    if (typeof root === 'string') return root
+    return applyStyles(root, Array.from(root.querySelectorAll('risu-style')), renderContext)
+}
+
+export async function trimNativeMarkdown(data: string, context: TrimMarkdownRenderContext, reads?: DisplayReadRecord,
+    signal?: AbortSignal, styles?: NativeDisplayStyles) {
+    signal?.throwIfAborted()
+    const root = sanitizeMarkdown(data, context)
+    if (typeof root === 'string') return root
+    const elements = Array.from(root.querySelectorAll('risu-style'))
+    if (!elements.length) return root.innerHTML
+    const payloads = elements.map(el => el.textContent ?? '')
+    const parser = context.parserContext
+    if (parser?.prepareHistory && !parser.displayHistory) {
+        const source = payloads.map(payload => `<risu-style>${payload}</risu-style>`).join('\n')
+        const historyAccess = await parser.prepareHistory(source, context.chatID ?? -1, false)
+        signal?.throwIfAborted()
+        context = { ...context, parserContext: { ...parser, historyAccess } }
+    }
+    const returnCssError = context.returnCSSError ?? DBState.db.returnCSSError ?? false
+    let table: NativeStyleTable | undefined
+    if (styles) {
+        const result = await styles.resolve(payloads, returnCssError)
+        table = result.styles
+        if (result.untracked) reads?.markUntracked()
+        for (const key of result.reads) reads?.note(key)
+    } else {
+        table = await nativeDisplayStyles(payloads, returnCssError)
+    }
+    signal?.throwIfAborted()
+    return recordChatVariableReads(reads, () => applyStyles(root, elements, context, table))
+}
+
+function sanitizeMarkdown(data: string, renderContext: TrimMarkdownRenderContext): string | HTMLElement {
+    if (!data) return ''
     const purifyConfig = renderContext.variableBindingAttributes?.length
         ? { ...trimPurifyConfig, ADD_ATTR: [...trimPurifyConfig.ADD_ATTR, ...renderContext.variableBindingAttributes] }
         : trimPurifyConfig
@@ -940,7 +1205,7 @@ export function trimMarkdown(
         // Note that the risu-style tag itself is not trusted input:
         // risu-style is in ADD_TAGS, so cards, model output and user scripts can
         // author one directly. Only its position in the parsed tree is relied on.
-        if(!data.includes('<risu-style') && !renderContext.deferredInlays?.hasAssetImages){
+        if(!/<risu-style\b/i.test(data) && !renderContext.deferredInlays?.hasAssetImages){
             return DOMPurify.sanitize(data, purifyConfig)
         }
 
@@ -962,27 +1227,38 @@ export function trimMarkdown(
             renderContext.deferredInlays?.applyAssetImageHints(root)
         }
 
-        // Only real <risu-style> elements are decoded. A <risu-style> that survived
-        // inside an attribute value is not an element, so it is left as inert text
-        // and a <style> tag can never be restored into an attribute context.
-        for(const el of Array.from(root.querySelectorAll('risu-style'))){
-            const decoded = decodeStyleContent(el.textContent ?? '', renderContext)
-            if(decoded.css === undefined){
-                el.replaceWith(root.ownerDocument.createTextNode(decoded.fallback ?? ''))
-                continue
-            }
-            const style = root.ownerDocument.createElement('style')
-            // <style> is RAWTEXT, so '</style' is the only sequence that can end the
-            // block early and leak the rest of the CSS as markup once this string is
-            // parsed again ('\/' is still '/' inside CSS).
-            style.textContent = decoded.css.replaceAll(/<\/(?=style)/gi, '<\\/')
-            el.replaceWith(style)
-        }
-
-        return root.innerHTML
+        return root
     } finally {
         activeSanitizeHideAllImages = previousHideAllImages
     }
+}
+
+// Only actual elements in the sanitized tree can become styles. Attribute text stays inert.
+function applyStyles(root: HTMLElement, elements: Element[], context: TrimMarkdownRenderContext, table?: NativeStyleTable) {
+    const occurrences = context.preparedStyles ? new Map<string, number>() : undefined
+    for (const [index, el] of elements.entries()) {
+        const payload = el.textContent ?? ''
+        // Equal payloads can produce different CBS results at different positions.
+        const occurrence = occurrences?.get(payload) ?? 0
+        occurrences?.set(payload, occurrence + 1)
+        const entry = context.preparedStyles?.get(payload)?.[occurrence] ?? table?.[index]
+        const decoded = !entry ? decodeStyleContent(payload, context)
+            : 'decoded' in entry ? decodeStyleContent(payload, context, entry.decoded) : entry
+        if (context.captureStyles) {
+            const saved = context.captureStyles.get(payload)
+            if (saved) saved.push(decoded)
+            else context.captureStyles.set(payload, [decoded])
+        }
+        if ('fallback' in decoded) {
+            el.replaceWith(root.ownerDocument.createTextNode(decoded.fallback))
+            continue
+        }
+        const style = root.ownerDocument.createElement('style')
+        // Escape RAWTEXT end tags before the serialized HTML is parsed again.
+        style.textContent = decoded.css.replaceAll(/<\/(?=style)/gi, '<\\/')
+        el.replaceWith(style)
+    }
+    return root.innerHTML
 }
 
 const metaCodes = [
@@ -1074,10 +1350,21 @@ export async function postTranslationParse(data:string, settings?: MarkdownRende
     return data
 }
 
+/** `renderMarkdown` without a sanitizer: HTML that is not safe to show. */
+export function renderMarkdownText(data:string) {
+    return renderMarkdown(md, data)
+}
+
 export function parseMarkdownSafe(data:string, arg:{
     forbidTags?: string[],
 } = {}) {
-    return DOMPurify.sanitize(renderMarkdown(md, data), {
+    return sanitizeSafeMarkdown(renderMarkdown(md, data), arg)
+}
+
+export function sanitizeSafeMarkdown(html:string, arg:{
+    forbidTags?: string[],
+} = {}) {
+    return DOMPurify.sanitize(html, {
         FORBID_TAGS: ["a", "style", ...(arg.forbidTags || [])],
         FORBID_ATTR: ["style", "href", "class"]
     })
@@ -1139,6 +1426,24 @@ subscribeRuntimePerformanceProfile(() => {
     scopedStyleCache = createScopedStyleCache()
 })
 
+function capturedParserArguments(parser: ProcessScriptCaptureContext['parserContext']) {
+    return {
+        historyOffset: parser.historyOffset,
+        historyAccess: parser.historyAccess,
+        db: parser.database,
+        chara: parser.chara ?? parser.character,
+        userName: parser.userName,
+        personaPrompt: parser.personaPrompt,
+        modules: parser.modules,
+        moduleLorebooks: parser.moduleLorebooks,
+        selectedCharID: parser.selectedCharID,
+        chatVariables: parser.chatVariables,
+        globalChatVariables: parser.globalChatVariables,
+        currentTime: parser.currentTime,
+        triggerId: parser.triggerId,
+    }
+}
+
 /**
  * Decodes one <risu-style> body into scoped CSS. Returns the CSS on its own so
  * the caller can put it into a real <style> element instead of a markup string.
@@ -1148,27 +1453,16 @@ subscribeRuntimePerformanceProfile(() => {
 function decodeStyleContent(
     hexText:string,
     renderContext: TrimMarkdownRenderContext,
-):{css?:string, fallback?:string}{
+    decoded?: string,
+):{css:string} | {fallback:string}{
     try {
-        let text = Buffer.from(hexText, 'hex').toString('utf-8')
+        let text = decoded ?? Buffer.from(hexText, 'hex').toString('utf-8')
         const parser = renderContext.parserContext
         text = risuChatParser(text, parser ? {
+            ...capturedParserArguments(parser),
             chatID: renderContext.chatID,
             projectedChatID: renderContext.projectedChatID,
-            historyOffset: parser.historyOffset,
-            historyAccess: parser.historyAccess,
             cbsConditions: renderContext.cbsConditions,
-            db: parser.database,
-            chara: parser.chara ?? parser.character,
-            userName: parser.userName,
-            personaPrompt: parser.personaPrompt,
-            modules: parser.modules,
-            moduleLorebooks: parser.moduleLorebooks,
-            selectedCharID: parser.selectedCharID,
-            chatVariables: parser.chatVariables,
-            globalChatVariables: parser.globalChatVariables,
-            currentTime: parser.currentTime,
-            triggerId: parser.triggerId,
         } : undefined)
         const cached = scopedStyleCache.get(text)
         if (cached !== undefined) {
@@ -1189,7 +1483,8 @@ function decodeStyleContent(
         scopedStyleCache.set(text, scoped)
         return { css: scoped }
     } catch (error) {
-        if (error instanceof CbsHistoryAccessError) throw error
+        // A row whose messages the app core reads shows without a style that needs more of them than the page has.
+        if (error instanceof CbsHistoryAccessError && !renderContext.parserContext?.displayHistory) throw error
         if(renderContext.returnCSSError ?? DBState.db.returnCSSError){
             return { fallback: `CSS ERROR: ${error}` }
         }

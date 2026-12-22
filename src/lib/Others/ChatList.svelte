@@ -24,14 +24,14 @@
                 </button>
             </div>
         </div>
-        {#each DBState.db.characters[$selectedCharID].chats as chat, i}
+        {#each DBState.db.characters[$selectedCharID].chats as chat, i (chat)}
             <button onclick={async () => {
                 if(!editMode){
                     if(await changeChatTo(chat.id)) close()
                 }
             }} class="flex items-center text-textcolor border-t-1 border-solid border-0 border-darkborderc p-2 cursor-pointer" class:bg-selected={i === DBState.db.characters[$selectedCharID].chatPage}>
                 {#if editMode}
-                    <TextInput bind:value={DBState.db.characters[$selectedCharID].chats[i].name} padding={false}/>
+                    <TextInput bind:value={chat.name} padding={false}/>
                 {:else}
                     <span>{chat.name}</span>
                 {/if}

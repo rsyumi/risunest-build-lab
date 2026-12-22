@@ -2,26 +2,21 @@
  * Language Settings Data
  * 
  * Data-driven definition for LanguageSettings page.
+ * Uses `.svelte.ts` extension to support reactive `langState` via Svelte 5 runes.
  */
 
-import type { SettingContext, SettingItem } from './types';
+import type { SettingItem } from './types';
 import { isTauri } from '../platform';
-import { changeLanguage, currentLocale, displayedLocale, language, loadLanguage } from 'src/lang';
-import { UI_LANGUAGES, storedLanguage } from 'src/lang/uiLanguages';
+import { changeLanguage, language } from 'src/lang';
+import { languageEnglish } from 'src/lang/en';
+import { UI_LANGUAGES } from 'src/lang/uiLanguages';
+import { sleep } from '../util';
 import { alertNormal, alertSelect, alertConfirm, alertError, alertWait } from '../alert';
 import { downloadFile } from '../globalApi.svelte';
 import { selectFileByDom } from '../util';
 import { exportLLMCacheAsJSON, importLLMCacheFromJSON, clearLLMCache } from '../translator/translator';
 
-function translatorLanguage(value: string, condition?: (ctx: SettingContext) => boolean) {
-    return {
-        value,
-        condition,
-        get label() {
-            return new Intl.DisplayNames([currentLocale()], { type: 'language' }).of(value === 'zh-TW' ? 'zh-Hant' : value);
-        },
-    };
-}
+export const langState = $state({ changed: false });
 
 export const languageSettingsItems: SettingItem[] = [
     {
@@ -39,35 +34,55 @@ export const languageSettingsItems: SettingItem[] = [
         bindKey: 'language',
         classes: 'mt-4',
         options: {
-            selectOptions: UI_LANGUAGES.map(({ value, label }) => ({ value: storedLanguage(value), label })),
-            selectValue: code => storedLanguage(displayedLocale(code)),
+            selectOptions: [
+                ...UI_LANGUAGES,
+                { value: 'translang', label: '[Translate in your own language]' },
+            ],
         },
-        onChange: (val, { db }) => changeLanguage(val, () => {
-            if (db.language !== val) return;
-            db.language = storedLanguage(currentLocale());
-            void alertError(language.dialogs.languageUnavailable);
-        }),
-    },
-    {
-        id: 'lang.exportUiLanguage',
-        type: 'button',
-        labelKey: 'exportUiLanguage',
-        classes: 'mt-4',
-        options: {
-            onClick: async () => {
-                const choice = await alertSelect(UI_LANGUAGES.map(option => option.label));
-                const selected = UI_LANGUAGES[Number.parseInt(choice)];
-                if (!selected) return;
-                try {
-                    const dictionary = await loadLanguage(selected.value);
-                    const json = JSON.stringify(dictionary, (_, value) =>
-                        typeof value === 'function' ? value.toString() : value, 4);
-                    await downloadFile('lang.json', new TextEncoder().encode(json));
-                } catch (error) {
-                    alertError(error instanceof Error ? error : String(error));
+        onChange: async (val, ctx) => {
+            if (val === 'translang') {
+                const j = await alertSelect([
+                    'Continue Translating Existing Language',
+                    'Make a new language',
+                ]);
+
+                if (parseInt(j) === 0) {
+                    const langs = ['de', 'ko', 'cn', 'vi', 'zh-Hant'];
+                    const lang = parseInt(await alertSelect(langs));
+                    changeLanguage(langs[lang]);
+                    downloadFile(
+                        'lang.json',
+                        new TextEncoder().encode(JSON.stringify(language, null, 4)),
+                    );
+                    alertNormal(
+                        'Downloaded JSON, translate it, and send it to the dev by discord DM and email. I will add it to the next version.',
+                    );
+                } else {
+                    downloadFile(
+                        'lang.json',
+                        new TextEncoder().encode(JSON.stringify(languageEnglish, null, 4)),
+                    );
+                    alertNormal(
+                        'Downloaded JSON, translate it, and send it to the dev by discord DM and email. I will add it to the next version.',
+                    );
                 }
-            },
+
+                ctx.db.language = 'en';
+            }
+
+            await sleep(10);
+            changeLanguage(ctx.db.language);
+            langState.changed = true;
         },
+    },
+
+    {
+        id: 'lang.restartWarn',
+        type: 'header',
+        fallbackLabel: 'Close the settings to take effect',
+        options: { level: 'span' },
+        classes: 'bg-red-500 text-sm',
+        condition: () => langState.changed,
     },
 
     // Translator Base
@@ -80,19 +95,19 @@ export const languageSettingsItems: SettingItem[] = [
         options: {
             selectOptions: [
                 { value: '', labelKey: 'disabled' },
-                translatorLanguage('ko'),
-                translatorLanguage('ru'),
-                translatorLanguage('zh'),
-                translatorLanguage('zh-TW', ctx => ctx.db.translatorType === 'google'),
-                translatorLanguage('fa', ctx => ctx.db.translatorType === 'google'),
-                translatorLanguage('ja'),
-                translatorLanguage('fr'),
-                translatorLanguage('es'),
-                translatorLanguage('pt'),
-                translatorLanguage('de'),
-                translatorLanguage('id'),
-                translatorLanguage('ms'),
-                translatorLanguage('uk'),
+                { value: 'ko', label: 'Korean' },
+                { value: 'ru', label: 'Russian' },
+                { value: 'zh', label: 'Chinese' },
+                { value: 'zh-TW', label: 'Chinese (Traditional)', condition: (ctx) => ctx.db.translatorType === 'google' },
+                { value: 'fa', label: 'Persian (Farsi)', condition: (ctx) => ctx.db.translatorType === 'google' },
+                { value: 'ja', label: 'Japanese' },
+                { value: 'fr', label: 'French' },
+                { value: 'es', label: 'Spanish' },
+                { value: 'pt', label: 'Portuguese' },
+                { value: 'de', label: 'German' },
+                { value: 'id', label: 'Indonesian' },
+                { value: 'ms', label: 'Malaysian' },
+                { value: 'uk', label: 'Ukranian' },
             ],
         },
     },
@@ -108,7 +123,7 @@ export const languageSettingsItems: SettingItem[] = [
             selectOptions: [
                 { value: 'google', label: 'Google' },
                 { value: 'deepl', label: 'DeepL' },
-                { value: 'llm', labelKey: 'submodel' },
+                { value: 'llm', label: 'Ax. Model' },
                 { value: 'deeplX', label: 'DeepL X' },
                 { value: 'bergamot', label: 'Firefox' },
             ],
@@ -176,15 +191,15 @@ export const languageSettingsItems: SettingItem[] = [
         condition: (ctx) => !!ctx.db.translator && ctx.db.translatorType === 'google',
         options: {
             selectOptions: [
-                { value: 'auto', labelKey: 'modelSettings.auto' },
-                translatorLanguage('en'),
-                translatorLanguage('zh'),
-                translatorLanguage('ja'),
-                translatorLanguage('ko'),
-                translatorLanguage('fr'),
-                translatorLanguage('es'),
-                translatorLanguage('de'),
-                translatorLanguage('ru'),
+                { value: 'auto', label: 'Auto' },
+                { value: 'en', label: 'English' },
+                { value: 'zh', label: 'Chinese' },
+                { value: 'ja', label: 'Japanese' },
+                { value: 'ko', label: 'Korean' },
+                { value: 'fr', label: 'French' },
+                { value: 'es', label: 'Spanish' },
+                { value: 'de', label: 'German' },
+                { value: 'ru', label: 'Russian' },
             ],
         },
     },
@@ -287,24 +302,18 @@ export const languageSettingsItems: SettingItem[] = [
                     const files = await selectFileByDom(['json']);
                     if (!files || files.length === 0) return;
                     if (!files[0].name.endsWith('.json')) {
-                        alertError(language.invalidTranslationCache);
+                        alertError('Invalid file type. Please select a .json file.');
                         return;
                     }
                     const text = await files[0].text();
-                    let data: unknown;
-                    try {
-                        data = JSON.parse(text);
-                    } catch {
-                        alertError(language.invalidTranslationCache);
-                        return;
-                    }
-                    if (!data || typeof data !== 'object' || Array.isArray(data)) {
-                        alertError(language.invalidTranslationCache);
+                    const data = JSON.parse(text);
+                    if (typeof data !== 'object' || Array.isArray(data)) {
+                        alertError('Invalid JSON format');
                         return;
                     }
                     for (const [key, value] of Object.entries(data)) {
                         if (typeof key !== 'string' || typeof value !== 'string') {
-                            alertError(language.invalidTranslationCache);
+                            alertError('Invalid JSON format');
                             return;
                         }
                     }
