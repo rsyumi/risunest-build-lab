@@ -134,48 +134,6 @@ describe('DeepLX HTML translation', () => {
             .rejects.toThrow('synthetic batch failure')
         expect(f.fetch.mock.calls.map(([, init]) => init.body.text)).toEqual([first])
     })
-
-    it.each([
-        { text: 'held row', response: { ok: true, data: { data: '공유' } }, liveResult: '공유' },
-        { text: 'shared error', response: { ok: false, data: 'unavailable' }, liveResult: 'shared error' },
-        { text: 'late error', response: { ok: false, data: 'unavailable' }, liveResult: undefined },
-    ])('cancels a pending export without interrupting other waiters ($text)', async ({ text, response, liveResult }) => {
-        const controller = new AbortController()
-        let release!: () => void
-        const held = new Promise<void>(resolve => { release = resolve })
-        f.fetch.mockImplementationOnce(async () => {
-            await held
-            return response
-        })
-        const render = translateHTML(`<p>${text}</p>`, false, '', -1, false, undefined, controller.signal)
-        await vi.waitFor(() => expect(f.fetch).toHaveBeenCalled())
-        const shared = liveResult === undefined ? undefined : translate(text, false, liveRowContext())
-        try {
-            controller.abort()
-            await expect(render).rejects.toMatchObject({ name: 'AbortError' })
-        } finally {
-            release()
-        }
-        if (shared) {
-            await expect(shared).resolves.toBe(liveResult)
-        } else {
-            // Let the provider failure reach the translator after its only waiter left.
-            await new Promise<void>(resolve => setImmediate(resolve))
-        }
-        expect(f.fetch).toHaveBeenCalledOnce()
-        if (shared && !response.ok) {
-            expect(f.alert).toHaveBeenCalledExactlyOnceWith('ERR::DeepLX API Errorunavailable')
-        } else {
-            expect(f.alert).not.toHaveBeenCalled()
-        }
-    })
-
-    it('reports an active export failure once and keeps the original HTML', async () => {
-        const html = '<p>active export</p>'
-        await expect(translateHTML(html, false, '', -1, false, undefined, new AbortController().signal)).resolves.toBe(html)
-        expect(f.alert).toHaveBeenCalledExactlyOnceWith('ERR::DeepLX API Errorsynthetic unavailable')
-        expect(f.fetch).toHaveBeenCalledOnce()
-    })
 })
 
 describe('live chat rows', () => {

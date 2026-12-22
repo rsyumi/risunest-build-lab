@@ -1,13 +1,12 @@
 <script lang="ts">
-    import { onDestroy, onMount } from 'svelte';
-    import { DBState, popUpEditorStore, ScriptDisplayRefreshPointer } from '../../ts/stores.svelte';
+    import { onMount } from 'svelte';
+    import { DBState, popUpEditorStore } from '../../ts/stores.svelte';
     import type MonacoEditorType from './MonacoEditor.svelte';
     import { language } from 'src/lang';
-    import { latestEvaluation } from "src/ts/text/latestEvaluation";
-    import { evaluateText } from "src/ts/text/textService";
+    import { ParseMarkdown, risuChatParser } from "src/ts/parser/parser.svelte";
     import { tokenize } from 'src/ts/tokenizer';
     import Toggles from '../SideBars/Toggles.svelte';
-    import { getCurrentChat } from 'src/ts/storage/database.svelte';
+    import { getCurrentCharacter } from 'src/ts/storage/database.svelte';
 
     let languageMode = $state(popUpEditorStore.language || 'markdown');
     let previewing = $state(false);
@@ -15,43 +14,27 @@
     let MonacoComponent: (typeof MonacoEditorType)|null = $state(null)
     let showToggles = $state(false)
 
-    let chatParserValue = $state('')
-    const runPreview = latestEvaluation()
-    onDestroy(runPreview.cancel)
-
-    $effect(() => {
+    let chatParserValue = $derived.by(() => {
         if(!previewing){
-            runPreview.cancel()
-            chatParserValue = ''
-            return
+            return ''
         }
 
-        $ScriptDisplayRefreshPointer
         try {
             $state.snapshot(DBState.db.globalChatVariables)
-            $state.snapshot(getCurrentChat()?.GLGlobalVariables)
         } catch (error) {
             
         }
-        const value = popUpEditorStore.value
-        runPreview(() => evaluateText(value)).then((result) => {
-            if(result !== undefined){
-                chatParserValue = result
-            }
-        }).catch((error) => {
-            chatParserValue = `Error: ${error}`
-        })
+        return risuChatParser(popUpEditorStore.value)
     })
 
     $effect(() => {
         if(!previewing){
             return
         }
-        const text = chatParserValue
-        tokenize(text).then((toks) => {
-            if(text === chatParserValue) tokens = toks
+        tokenize(chatParserValue).then((toks) => {
+            tokens = toks
         }).catch(() => {
-            if(text === chatParserValue) tokens = 0
+            tokens = 0
         })
     })
 
@@ -75,7 +58,7 @@
         <!-- <h2 class="text-xl font-bold">Popup Editor</h2> -->
          <!-- Header Toolbar -->
          <div class="flex items-center justify-between">
-            <h2 class="text-xl font-bold">Popup Editor</h2>
+            <h2 class="text-xl font-bold">{language.hotkeyDesc.popupEditor}</h2>
             <div class="flex items-center gap-2">
                 {#if ['markdown', 'cbs'].includes(languageMode)}
                     {#if !previewing}
