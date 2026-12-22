@@ -36,7 +36,12 @@ unsafe extern "C-unwind" fn new_array(state: *mut ffi::lua_State) -> c_int {
 
 /// The bytes Wasmoon's `lua_pushstring` receives for a JS string: Emscripten 3.1 `stringToUTF8Array`, which pairs
 /// any surrogate unit with the unit after it (0 past the end), then the C string ends at the first NUL byte.
-pub fn js_string_bytes(units: &[u16]) -> Vec<u8> {
+pub fn js_string_bytes(units: &[u16]) -> Vec<u8> { emscripten_utf8(units, true) }
+
+/// The bytes Wasmoon's `loadString` compiles for a JS string: those of [`js_string_bytes`] without the end at a NUL.
+pub fn js_source_bytes(units: &[u16]) -> Vec<u8> { emscripten_utf8(units, false) }
+
+fn emscripten_utf8(units: &[u16], until_nul: bool) -> Vec<u8> {
     let mut output = Vec::with_capacity(units.len());
     let mut index = 0;
     while index < units.len() {
@@ -47,7 +52,7 @@ pub fn js_string_bytes(units: &[u16]) -> Vec<u8> {
             point = 0x10000 + ((point & 0x3ff) << 10) + (next & 0x3ff);
         }
         index += 1;
-        if point == 0 { break; }
+        if point == 0 && until_nul { break; }
         if point < 0x80 { output.push(point as u8); }
         else if point < 0x800 { output.extend([0xc0 | (point >> 6) as u8, 0x80 | (point & 63) as u8]); }
         else if point < 0x10000 {

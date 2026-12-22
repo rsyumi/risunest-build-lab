@@ -1,6 +1,7 @@
 //! Isolated Lua 5.4 terminal-interrupt experiment. Production use is not enabled.
 mod conversion;
 mod scalar;
+mod syntax;
 mod value_input;
 #[cfg(test)]
 mod value_input_tests;
@@ -8,7 +9,8 @@ mod wasmoon;
 #[cfg(test)]
 mod wasmoon_tests;
 pub use value_input::{HistoryReader, Leniency, NumberArgument, PreparedHistory, VariableValue, ValueEvent, ValueVisitor, PropertyKeyVisitor};
-pub use wasmoon::{js_string_bytes, js_string_units, GateArgument};
+pub use syntax::compile_message;
+pub use wasmoon::{js_source_bytes, js_string_bytes, js_string_units, GateArgument};
 #[cfg(test)]
 mod scalar_tests;
 use conversion::Conversion;
