@@ -6,7 +6,7 @@ use crate::native_generation::operation::{GenerationLease, ProjectionIdentity, O
     ProjectionUnavailable, NormalizedResidentRow, NormalizationProjection, NormalizationMapping, NormalizationProjectionResult};
 use crate::native_generation::inputs::{LocalEmbedding, OllamaIntent, PreparationError, PreparationSnapshot, PreparedHypaV3Window, SendMode};
 use crate::native_generation::preparation_effects::{selected_persona_id, PreparedRecord, PreparedVariablePlan, RecordUnit};
-use crate::native_generation::{cbs::HostCapture, prepare::{admit_ollama, next_statics}, send_mode::{self, RerollUse}, service::{GenerationError, ReservedInference}};
+use crate::native_generation::{cbs::HostCapture, prepare::{admit_ollama, next_statics}, send_mode, service::{GenerationError, ReservedInference}};
 use risunest_ir::chat::MessageRole;
 use risunest_sync_wire::unit::UnitKey;
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
@@ -245,6 +245,7 @@ pub(crate) struct SendEffectKeys {
     interaction: UnitKey,
     variables: UnitKey,
     note: UnitKey,
+    note_preset: UnitKey,
     memory: UnitKey,
     supa_memory_data: UnitKey,
     hypa_v2_data: UnitKey,
@@ -258,7 +259,7 @@ impl SendEffectKeys {
     fn for_effect(&self, effect: SendEffect) -> Vec<&UnitKey> {
         match effect {
             SendEffect::Interaction => vec![&self.statics, &self.interaction],
-            SendEffect::Variables => vec![&self.variables, &self.note, &self.memory],
+            SendEffect::Variables => vec![&self.variables, &self.note, &self.note_preset, &self.memory],
             SendEffect::Memory => vec![&self.memory],
         }
     }
@@ -270,6 +271,7 @@ pub(crate) fn send_effect_unit_keys(target: &Target) -> StoreResult<SendEffectKe
         statics: key(&["root", "statics"])?, interaction: key(&["character", &target.character_id, "lastInteraction"])?,
         variables: key(&["conversation", &target.character_id, &target.conversation_id, "scriptstate"])?,
         note: key(&["conversation", &target.character_id, &target.conversation_id, "note"])?,
+        note_preset: key(&["conversation", &target.character_id, &target.conversation_id, "authorNotePreset"])?,
         memory: key(&["conversation", &target.character_id, &target.conversation_id, "lastMemory"])?,
         supa_memory_data: key(&["conversation", &target.character_id, &target.conversation_id, "supaMemoryData"])?,
         hypa_v2_data: key(&["conversation", &target.character_id, &target.conversation_id, "hypaV2Data"])?,
@@ -371,8 +373,10 @@ fn variable_mutation(history: &StoredHistory, root: Option<&Value>, plan: &Prepa
             }
         }
     }
-    if let Some(planned) = plan.note.as_ref().filter(|planned| note == planned.original.as_ref() && note != Some(&planned.value)) {
-        mutations.push(UnitMutation::Set { key: keys.note.clone(), value: planned.value.clone() });
+    if let Some(planned) = plan.note.as_ref().filter(|planned| note == planned.original.as_ref()) {
+        if note != Some(&planned.value) { mutations.push(UnitMutation::Set { key: keys.note.clone(), value: planned.value.clone() }); }
+        // A script's note is the chat's own, so the chat no longer reads a preset.
+        if history.conversation.get("authorNotePreset").is_some() { mutations.push(UnitMutation::Delete { key: keys.note_preset.clone() }); }
     }
     for (field, key, planned) in [
         ("lastMemory", &keys.memory, &plan.last_memory),
@@ -705,9 +709,6 @@ struct Preparation {
     // The wrapper removes the old reply before admission. Pin the attempt that owns the replacement.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     reroll_attempt: Option<String>,
-    // The record of an unfinished reroll that this send leaves alone. Pin it, so a changed record still stops the send.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    untracked_reroll: Option<String>,
     // Only a live reservation can bind its page. Stop before settlement withdraws that authority.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     reroll_document: Option<String>,
@@ -1410,7 +1411,6 @@ fn validate_protection_journal(journal: &Journal) -> StoreResult<()> {
         if let Some(preparation) = &record.preparation {
             if preparation.reroll_attempt.as_ref().is_some_and(|id| id.is_empty() || id.len() > 512
                 || preparation.mode.is_continue() && preparation.continued_message_id.is_none())
-                || preparation.untracked_reroll.as_ref().is_some_and(|value| !digest(value) || preparation.reroll_attempt.is_some())
                 || preparation.reroll_document.as_ref().is_some_and(|document| document.is_empty() || preparation.reroll_attempt.is_none()) {
                 return Err(invalid("protection-preparation"));
             }
@@ -1815,10 +1815,6 @@ fn reroll_mutation(conversation: &mut Value, keys: &SendEffectKeys, message: &mu
     Ok(UnitMutation::Set { key: keys.reroll_recovery.clone(), value: std::mem::take(recovery) })
 }
 
-fn reroll_digest(recovery: &Value) -> StoreResult<String> {
-    Ok(risunest_sync_wire::hash(&risunest_sync_wire::payload_value::encode(recovery).map_err(super::lww::error)?))
-}
-
 fn reroll_matches(record: &Record, conversation: &Value) -> bool {
     record.preparation.as_ref().is_none_or(|preparation| match preparation.reroll_attempt.as_deref() {
         Some(attempt) => send_mode::generating_reroll(conversation) == Some(attempt),
@@ -1827,7 +1823,6 @@ fn reroll_matches(record: &Record, conversation: &Value) -> bool {
             // Before dispatch only a verified automatic Continue has a pinned tail.
             recovery.is_null() || recovery["phase"] == "prepared"
                 && (!preparation.mode.is_continue() || preparation.continued_message_id.is_some())
-                || preparation.untracked_reroll.is_some() && reroll_digest(recovery).ok() == preparation.untracked_reroll
         }
     })
 }
@@ -2968,17 +2963,7 @@ impl PersistentStore {
             error => error,
         })?;
         let continued_message_id = parent_ticket.map(|ticket| self.generation_follow_up_parent(ticket, intent, &snapshot, &fence)).transpose()?;
-        let reroll = send_mode::admit(&snapshot, intent.mode, continued_message_id.is_some())?;
-        let (reroll_attempt, untracked_reroll) = match reroll {
-            Some(RerollUse::Tracked(attempt)) => (Some(attempt.to_owned()), None),
-            Some(RerollUse::Untracked(recovery)) => (None, Some(reroll_digest(recovery)?)),
-            None => (None, None),
-        };
-        // A tracked Continue replaces exactly the output it was admitted for.
-        let continued_message_id = continued_message_id.or_else(|| {
-            let tail = snapshot.history.messages.last().filter(|_| intent.mode.is_continue() && reroll_attempt.is_some())?;
-            tail["chatId"].as_str().map(str::to_owned)
-        });
+        let reroll_attempt = send_mode::admit(&snapshot, intent.mode, continued_message_id.is_some())?.map(str::to_owned);
         if snapshot.history.window.is_some() {
             prepared_history_fits(&snapshot.history, MAX_WINDOW_BYTES).map_err(|error| {
                 if error == invalid("history-limit") { PreparationError::Unsupported("historyWindowLimit".into()).into() } else { GenerationError::Store(error) }
@@ -2994,8 +2979,7 @@ impl PersistentStore {
             record_unit_key(unit, &intent.target.character_id, &intent.target.conversation_id).map(|key| key.as_str().to_owned())
         }).collect::<StoreResult<Vec<_>>>();
         let ticket = self.generation_reserve_record(intent.target.clone(), fence, Some(Preparation {
-            preset_id: intent.effective_preset_id.clone(), mode: intent.mode, continued_message_id, reroll_attempt, untracked_reroll,
-            window: snapshot.history.window,
+            preset_id: intent.effective_preset_id.clone(), mode: intent.mode, continued_message_id, reroll_attempt, window: snapshot.history.window,
             follow_up_claimed: false, reroll_document: None, plugin_stream_opened: false,
             hypa_v3_window, tool_calls_fence, streaming: admission.streaming, anthropic_batch: batching,
             stream_preference: (admission.streaming != preference).then_some(preference), image_output,
@@ -3023,7 +3007,7 @@ impl PersistentStore {
             GenerationError::Store(error) => history_read_decline(error),
             error => error,
         })?;
-        send_mode::continue_target(&snapshot, intent.mode)?;
+        send_mode::admit(&snapshot, intent.mode, false)?;
         prepared_history_fits(&snapshot.history, MAX_HISTORY_BYTES).map_err(history_read_decline)?;
         // A preview keeps the request's streaming mode but never displays an intermediate reply.
         snapshot.defer_streaming_display = Some(true);
@@ -3510,7 +3494,7 @@ impl PersistentStore {
             let records_written = match mutations.as_ref().filter(|_| effect == SendEffect::Variables) {
                 Some(units) => {
                     let keys = send_effect_unit_keys(&previous.target)?;
-                    let own = [&keys.variables, &keys.note, &keys.memory, &keys.supa_memory_data, &keys.hypa_v2_data, &keys.hypa_v3_data];
+                    let own = [&keys.variables, &keys.note, &keys.note_preset, &keys.memory, &keys.supa_memory_data, &keys.hypa_v2_data, &keys.hypa_v3_data];
                     units.iter().map(UnitMutation::key).filter(|key| !own.contains(key)).map(|key| key.as_str().to_owned()).collect()
                 }
                 None => Vec::new(),

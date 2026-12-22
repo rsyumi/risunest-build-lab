@@ -1,6 +1,6 @@
 use super::{prepare, unsupported, Budget, PersistentStore, PreparationError, PreparationSnapshot, Request, Response, StageError,
     StoreError, StoreResult};
-use crate::native_generation::{cbs, inputs::budget_error, scripts::SharedText, service::GenerationError};
+use crate::native_generation::{cbs, scripts::SharedText, service::GenerationError};
 use risunest_records::{preset::Preset, root::Root, settings::Settings};
 
 impl Request {
@@ -34,7 +34,7 @@ pub(super) fn schema(snapshot: &PreparationSnapshot, budget: &Budget) -> Result<
     };
     capture().map_err(|error| match error {
         StageError::Unsupported(name) => PreparationError::Unsupported(name.into_owned()),
-        error @ StageError::Limit(_) => budget_error(error),
+        StageError::Limit(_) => unsupported("requestBudget"),
         _ => unsupported("requestBuild"),
     })?.ok_or_else(|| unsupported("jsonSchema"))
 }

@@ -1,7 +1,8 @@
+import markdownit from 'markdown-it'
 import { loadLoreBookV3PromptFromCompatibilitySnapshot } from '../process/lorebook.svelte'
 import { processScriptFull } from '../process/scripts'
 import { getChatVar } from '../parser/chatVar.svelte'
-import { postTranslationParse, renderMarkdownText, risuChatParser, type simpleCharacterArgument } from '../parser/parser.svelte'
+import { postTranslationParse, renderMarkdownText, risuChatParser, type MarkdownRenderSettings, type simpleCharacterArgument } from '../parser/parser.svelte'
 import { recordChatVariableReads } from '../process/scriptVariableReads'
 import type {
     EditProcessInput, EditProcessResult, EvaluatedText, LoreActivation, TextInput, TextOptions, TextTarget,
@@ -49,6 +50,27 @@ export function renderMarkdownTexts(texts: string[]): string[] {
     return texts.map(renderMarkdownText)
 }
 
-export function renderPostTranslation(text: string): Promise<string> {
-    return postTranslationParse(text)
+export function renderPostTranslation(text: string, settings?: MarkdownRenderSettings): Promise<string> {
+    return postTranslationParse(text, settings)
+}
+
+// The zero preset starts with paragraphs and plain text only; everything else stays literal unless enabled here.
+// HTML and tables are intentionally absent.
+const releaseNotes = markdownit('zero', { breaks: true }).enable([
+    'heading',
+    'list',
+    'hr',
+    'blockquote',
+    'fence',
+    'newline',
+    'escape',
+    'entity',
+    'backticks',
+    'emphasis',
+    'link',
+    'image',
+])
+
+export function renderReleaseNotes(markdown: string): string {
+    return releaseNotes.render(markdown)
 }

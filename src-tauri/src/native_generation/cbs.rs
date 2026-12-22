@@ -37,18 +37,6 @@ pub(super) fn uses_unavailable_registration(prompt: &str, host: Option<&HostCapt
 #[path = "output_admission.rs"]
 mod output_admission;
 
-pub(super) fn admit_output_source(input: &PromptInput, host: Option<&HostCapture>, source: &[u16], budget: &Budget)
-    -> Result<(), StageError> {
-    let snapshot = snapshot(input, budget, host)?;
-    output_admission::admit_source(&snapshot, source, output_admission::Scope::Strict, budget)
-}
-
-pub(super) fn admit_output_replacement(input: &PromptInput, host: Option<&HostCapture>, replacement: &[u16], budget: &Budget)
-    -> Result<(), StageError> {
-    let snapshot = snapshot(input, budget, host)?;
-    output_admission::admit(&snapshot, replacement, budget)
-}
-
 pub(super) fn admit_trigger_sources(input: &PromptInput, host: Option<&HostCapture>, lists: &[TriggerList], mode: &str, budget: &Budget)
     -> Result<Snapshot, StageError> {
     use output_admission::Scope;
@@ -493,8 +481,6 @@ fn buffered_cbs_reads_the_catalog_model_from_the_bound_preset() {
         let metadata = concat!(
             "{{metadata::modelName}} / {{metadata::modelshortname}} / {{metadata::modelinternalid}} / ",
             "{{metadata::modelformat}} / {{metadata::modelprovider}} / {{metadata::modeltokenizer}}");
-        let replacement = metadata.encode_utf16().collect::<Vec<_>>();
-        admit_output_replacement(&input, None, &replacement, &budget).unwrap();
         let source = Text::from_str(&format!("Prefill={{{{prefill_supported}}}}. {metadata}"), &budget).unwrap();
         let result = cbs.process(&source, &TextContext::default(), &budget).unwrap();
         let internal = match id {
