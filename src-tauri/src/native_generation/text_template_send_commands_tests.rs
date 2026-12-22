@@ -129,7 +129,7 @@ async fn ooba_jinja_uses_the_start_trigger_name_in_preview_and_on_the_wire() {
     let mut harness = setup_database(database);
     let snapshot = harness.store.generation_preview_snapshot(&harness.intent, true).unwrap();
     let emotions = Mutex::new(Vec::new());
-    let Outcome::Body(preview) = preview::prepare(snapshot, PreviewKind::Body, &harness.host, None,
+    let Outcome::Body(preview) = preview::prepare(snapshot, PreviewKind::Body, &harness.host, None, Default::default(),
         harness.access.memory_cache().unwrap(), owner::MAX_REQUEST_BYTES, &emotions,
         async |_| unreachable!("Ooba does not read schema variables")).await else {
         panic!("missing Ooba body preview");
@@ -232,7 +232,7 @@ async fn mancer_stream_retries_before_open_and_saves_complete_snapshots() {
     let before = harness.messages();
     let snapshot = harness.store.generation_preview_snapshot(&harness.intent, true).unwrap();
     let emotions = Mutex::new(Vec::new());
-    let Outcome::Body(preview) = preview::prepare(snapshot, PreviewKind::Body, &harness.host, None,
+    let Outcome::Body(preview) = preview::prepare(snapshot, PreviewKind::Body, &harness.host, None, Default::default(),
         harness.access.memory_cache().unwrap(), owner::MAX_REQUEST_BYTES, &emotions,
         async |_| unreachable!("Mancer does not read schema variables")).await else {
         panic!("missing Mancer body preview");
@@ -278,7 +278,7 @@ async fn a_custom_legacy_ooba_stream_opens_the_configured_socket_without_the_cus
     let before = harness.messages();
     let snapshot = harness.store.generation_preview_snapshot(&harness.intent, true).unwrap();
     let emotions = Mutex::new(Vec::new());
-    let Outcome::Body(preview) = preview::prepare(snapshot, PreviewKind::Body, &harness.host, None,
+    let Outcome::Body(preview) = preview::prepare(snapshot, PreviewKind::Body, &harness.host, None, Default::default(),
         harness.access.memory_cache().unwrap(), owner::MAX_REQUEST_BYTES, &emotions,
         async |_| unreachable!("Ooba does not read schema variables")).await else {
         panic!("missing Ooba body preview");

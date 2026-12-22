@@ -108,7 +108,7 @@ fn replays_the_typescript_display_trigger_oracle() {
     let mut declined = Vec::new();
     let mut request_cases = 0;
     for (case, recorded) in cases.iter().zip(&expected.cases) {
-        let budget = budget();
+        let budget = case_budget();
         let id = text_field(case, "id", &budget).unwrap();
         assert_eq!(id, recorded.id);
         let result = &recorded.result;

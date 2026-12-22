@@ -1,6 +1,6 @@
 use super::{
     gemini_images::{Encoder, Writer},
-    host_port::HostPort,
+    host_port::{HostAnswer, HostCall, HostPort},
     inputs::PreparationSnapshot,
     ollama_transport::{self as transport, Delivery, Failure, Outcome, OutputSink, Stage, TransportContext, TransportLimits},
     operation::Owner,
@@ -12,7 +12,7 @@ use super::{
 };
 use crate::native_media::InlayEncodeOptions;
 use risunest_ir::{
-    chat::{copy_value, PromptMessage}, provider::{FailureCategory, HttpRequestSpec, ProviderCall, ResponseKind, ToolSpec}, Budget, Charge, OwnedVec,
+    chat::{copy_value, PromptMessage}, provider::{FailureCategory, HttpRequestSpec, ProviderCall, ToolSpec}, Budget, Charge, OwnedVec,
     Text, Value,
 };
 use risunest_providers::{
@@ -26,16 +26,46 @@ use risunest_providers::{
         BuildError,
     },
 };
-use std::sync::{Arc, Mutex};
+use std::sync::{atomic::{AtomicBool, Ordering}, Arc, Mutex};
 
 #[path = "gemini_vertex.rs"]
 mod vertex;
+
+/// What stores the images of a reply: the claimed send itself, or the page for any other request.
+enum Images { Send(Arc<Writer>), Page { port: Arc<HostPort>, stored: AtomicBool } }
+
+impl Images {
+    async fn publish(&self, id: String, data: Text, context: &TransportContext) -> Result<(), Failure> {
+        let (port, stored) = match self {
+            Self::Send(writer) => return writer.publish(id, data, context).await,
+            Self::Page { port, stored } => (port, stored),
+        };
+        let key = Text::from_str(&id, &context.budget).map_err(|error| transport::at(Stage::BufferedJson, error))?;
+        let message = match port.call(HostCall::StoreInlay { key, data }, &context.cancel, &context.budget).await {
+            HostAnswer::Unchanged => {
+                stored.store(true, Ordering::Release);
+                return Ok(());
+            }
+            HostAnswer::Cancelled => return Err(Failure::Cancelled),
+            HostAnswer::Failed { message } => message.units().collect(),
+            _ => "The generated image could not be stored".encode_utf16().collect(),
+        };
+        Err(http::diagnostic("decode", Stage::BufferedJson, Some("image-storage"), None, Some(message)))
+    }
+
+    fn stored(&self) -> bool {
+        match self {
+            Self::Send(writer) => !writer.ids.lock().unwrap_or_else(std::sync::PoisonError::into_inner).is_empty(),
+            Self::Page { stored, .. } => stored.load(Ordering::Acquire),
+        }
+    }
+}
 
 pub(super) struct GeminiConfig {
     projected: Projected,
     streaming: bool,
     encoding: Option<(Encoder, InlayEncodeOptions)>,
-    images: Option<Arc<Writer>>,
+    images: Option<Images>,
     tool_records: ToolRecords,
     tool_loop: ToolLoopSettings,
     // The tools offered with the request; a stored record of a tool not offered is left out of the replay.
@@ -81,8 +111,16 @@ impl GeminiConfig {
         let (encode, options) = self.encoding.take()?;
         let writer = Arc::new(Writer { encode, options, access: access.clone(), receive: receive.clone(), owner: owner.clone(),
             lifecycle: lifecycle.into(), dispatch: dispatch.clone(), port: port.cloned(), ids: Mutex::default() });
-        self.images = Some(writer.clone());
+        self.images = Some(Images::Send(writer.clone()));
         Some(writer)
+    }
+
+    pub(super) fn answers_with_images(&self) -> bool { self.projected.image_output() }
+
+    /// The page behind `port` stores the images of the next reply.
+    pub(super) fn store_images_on_page(&mut self, port: Option<&Arc<HostPort>>) {
+        self.images = port.filter(|_| self.answers_with_images())
+            .map(|port| Images::Page { port: port.clone(), stored: AtomicBool::new(false) });
     }
 
     pub(super) fn set_schema(&mut self, schema: Option<Value>, extract: Option<Text>) {
@@ -178,9 +216,7 @@ impl GeminiConfig {
         let records = &self.tool_records;
         let mut inputs = projected.inputs();
         if bearer.is_some() { inputs.bearer = bearer; }
-        let built = build_request(&call, &inputs, &mut |marker| records.decode(marker, budget), budget)?;
-        if (built.spec.response == ResponseKind::Sse) != self.streaming { return Err(BuildError::Unsupported("useStreaming")); }
-        Ok(built)
+        build_request(&call, &inputs, &mut |marker| records.decode(marker, budget), budget)
     }
 
     fn diagnostic_headers(&self) -> impl Iterator<Item = &str> {
@@ -256,12 +292,12 @@ async fn observe_meta(meta: Vec<Meta>, context: &TransportContext, secrets: &Dia
 
 fn image_id() -> String { uuid::Uuid::new_v4().to_string() }
 
-async fn publish_events(events: Vec<BufferedEvent>, writer: &Arc<Writer>, context: &TransportContext,
+async fn publish_events(events: Vec<BufferedEvent>, images: &Images, context: &TransportContext,
     secrets: &DiagnosticSecrets) -> Result<(), Failure> {
     for event in events {
         if context.cancel.is_cancelled() { return Err(Failure::Cancelled); }
         match event {
-            BufferedEvent::Image { id, data } => writer.publish(id, data, context).await?,
+            BufferedEvent::Image { id, data } => images.publish(id, data, context).await?,
             BufferedEvent::Meta(meta) => observe_meta(vec![meta], context, secrets).await?,
         }
     }
@@ -479,7 +515,7 @@ impl FollowUpSend<GoogleToolLoop> for GeminiFollowUp<'_> {
 
     fn observe<'a>(&'a mut self, machine: &'a mut GoogleToolLoop, context: &'a TransportContext) -> Pending<'a, Result<(), Failure>> {
         match &self.config.images {
-            Some(writer) => Box::pin(publish_events(machine.take_image_events(), writer, context, &self.secrets.replies)),
+            Some(images) => Box::pin(publish_events(machine.take_image_events(), images, context, &self.secrets.replies)),
             None => Box::pin(observe_meta(machine.take_meta(), context, &self.secrets.replies)),
         }
     }
@@ -615,10 +651,10 @@ async fn execute(messages: Vec<PromptMessage>, config: &mut GeminiConfig, tools:
                 // A reply that fails after its items are read still reports their usage to the interceptors first.
                 let (stage, result) = if config.streaming {
                     (Stage::Body, read_stream_start_text(status, body, &reply, budget))
-                } else if let Some(writer) = &config.images {
+                } else if let Some(images) = &config.images {
                     let mut events = Vec::new();
                     let result = read_buffered_events(status, body, &reply, budget, &mut events, &mut image_id);
-                    publish_events(events, writer, context, &secrets.replies).await?;
+                    publish_events(events, images, context, &secrets.replies).await?;
                     (Stage::BufferedJson, result)
                 } else {
                     let mut read_meta = Vec::new();
@@ -635,7 +671,7 @@ async fn execute(messages: Vec<PromptMessage>, config: &mut GeminiConfig, tools:
             }
         }
     };
-    let published = config.images.as_ref().is_some_and(|writer| !writer.ids.lock().unwrap_or_else(std::sync::PoisonError::into_inner).is_empty());
+    let published = config.images.as_ref().is_some_and(Images::stored);
     match result {
         Buffered::Success { text, meta } => {
             observe_meta(meta, context, &secrets.replies).await?;

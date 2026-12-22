@@ -60,6 +60,7 @@ impl CompatibleProvider {
                 config.set_extract_json(schema.resolve_anthropic(budget).map_err(schema_failure)?);
                 return Ok(());
             }
+            Self::TextTemplate(config) => return config.render_stop_strings(schema, budget).map_err(schema_failure),
             _ => return Ok(()),
         };
         let (schema, extract) = schema.resolve(send_schema, preview, budget).map_err(schema_failure)?;
@@ -99,17 +100,17 @@ impl CompatibleProvider {
     }
 
     // Lend the single listing to the active model for all retries and follow-ups.
-    pub(in crate::native_generation) fn offer_tools(&mut self, session: &mut ToolSession) {
+    pub(in crate::native_generation) fn offer_tools(&mut self, offered: &mut Vec<ir::provider::ToolSpec>) {
         match self {
-            Self::OpenAiCompatible(config) => config.offer(std::mem::take(&mut session.offered)),
-            Self::Gemini(config) => config.offer(std::mem::take(&mut session.offered)),
-            Self::Anthropic(config) if config.offers_tools() => config.offer(std::mem::take(&mut session.offered)),
+            Self::OpenAiCompatible(config) => config.offer(std::mem::take(offered)),
+            Self::Gemini(config) => config.offer(std::mem::take(offered)),
+            Self::Anthropic(config) if config.offers_tools() => config.offer(std::mem::take(offered)),
             _ => {}
         }
     }
 
-    pub(in crate::native_generation) fn return_tools(&mut self, session: &mut ToolSession) {
-        session.offered = match self {
+    pub(in crate::native_generation) fn return_tools(&mut self, offered: &mut Vec<ir::provider::ToolSpec>) {
+        *offered = match self {
             Self::OpenAiCompatible(config) => config.take_offered(),
             Self::Gemini(config) => config.take_offered(),
             Self::Anthropic(config) if config.offers_tools() => config.take_offered(),
@@ -178,12 +179,17 @@ impl ReadyConfig {
         matches!(self, Self::Compatible { provider: CompatibleProvider::Gemini(config), .. } if config.has_retry_request())
     }
 
-    pub(super) fn offer_tools(&mut self, session: &mut ToolSession) {
-        if let Self::Compatible { provider, .. } = self { provider.offer_tools(session); }
+    pub(in crate::native_generation) fn offer_tools(&mut self, offered: &mut Vec<ir::provider::ToolSpec>) {
+        if let Self::Compatible { provider, .. } = self { provider.offer_tools(offered); }
     }
 
-    pub(super) fn return_tools(&mut self, session: &mut ToolSession) {
-        if let Self::Compatible { provider, .. } = self { provider.return_tools(session); }
+    pub(in crate::native_generation) fn return_tools(&mut self, offered: &mut Vec<ir::provider::ToolSpec>) {
+        if let Self::Compatible { provider, .. } = self { provider.return_tools(offered); }
+    }
+
+    /// Whether the model has tools it fails a request for, as `multiGen` does.
+    pub(in crate::native_generation) fn rejects_tools(&self) -> bool {
+        matches!(self, Self::Compatible { provider: CompatibleProvider::OpenAiCompatible(config), .. } if config.rejects_tools())
     }
 
     pub(super) fn is_batch(&self) -> bool {

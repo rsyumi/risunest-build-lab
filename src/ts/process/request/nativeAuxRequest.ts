@@ -6,18 +6,22 @@ import { getCurrentCharacter, getCurrentChat, getDatabase } from '../../storage/
 import { getNativeOllamaGeneration } from '../../storage/deviceSettings'
 import { peekEffectivePresetId } from '../../storage/effectiveIdentityState'
 import { capturePluginParticipation } from '../../plugins/plugins.svelte'
+import { pluginStartupGate } from '../../plugins/pluginStartupGate'
+import { waitForPluginStart } from '../../plugins/pluginStartWait'
 import { nativeGenerationHostInit } from '../../storage/nativeGeneration'
 import { getPersistentDataStore } from '../../storage/persistentDataStoreFactory'
-import { captureNativeHost, templateMonthNames } from '../nativeHostCapture'
+import { captureStartedHost, selectsImageModel, templateMonthNames } from '../nativeHostCapture'
 import type { MultiModal, OpenAIChat } from '../index.svelte'
 import { startNativeAuxHost } from '../nativePluginHost'
 import { selectRequestModel, type requestChatData, type requestDataResponse, type StreamResponseChunk } from './request'
 import { getAdditionalParameters, type ModelModeExtended } from './shared'
 
 type Buffered = Extract<requestDataResponse, { type: 'success' | 'fail' | 'multiline' }>
-/** A stream the provider finished: its whole text. The text so far went to the progress channel. */
+/** A stream the provider finished: its whole text. The text so far went to the progress channel, if there is one. */
 type Finished = Buffered | { type: 'streaming', result: string }
 type Reply = { unsupported: string } | Finished | { type: 'fail', result: string, thrown: true }
+
+const requestModes: readonly ModelModeExtended[] = ['model', 'submodel', 'memory', 'emotion', 'translate', 'otherAx']
 
 /** How often a request is asked again after a save moved the settings on before it was read. */
 const STALE_RETRIES = 3
@@ -119,6 +123,14 @@ function streamReply(signal: AbortSignal | null, model: string | undefined,
     })
 }
 
+/** What a caller that takes no stream gets in place of a finished one. Claude answers every batch with a stream. */
+function finishedStream({ result, ...reply }: Extract<Finished, { type: 'streaming' }>): requestDataResponse {
+    return { ...reply, result: new ReadableStream<StreamResponseChunk>({ start: controller => {
+        if (result) controller.enqueue({ '0': result })
+        controller.close()
+    } }) }
+}
+
 /** Returns `undefined` when the caller's TypeScript route has to send the request. */
 export async function requestNativeAux(
     arg: Parameters<typeof requestChatData>[0], mode: ModelModeExtended, signal: AbortSignal | null,
@@ -126,7 +138,10 @@ export async function requestNativeAux(
 ): Promise<requestDataResponse | undefined> {
     if (!isTauri || !getNativeOllamaGeneration()) return
     const direct = caller === 'plugin'
-    if (!direct && arg.nativeAux !== 'stream') return sendNativeAux(arg, mode, signal, direct) as Promise<Buffered | undefined>
+    if (!direct && arg.nativeAux !== 'stream') {
+        const reply = await sendNativeAux(arg, mode, signal, direct)
+        return reply?.type === 'streaming' ? finishedStream(reply) : reply
+    }
     // Only a plugin provider streams to `runLLMModel`, which names the provider in its reply.
     return streamReply(signal, direct ? selectRequestModel(mode, arg.staticModel) : undefined,
         (stop, onText) => sendNativeAux(arg, mode, stop, direct, onText))
@@ -138,7 +153,6 @@ async function sendNativeAux(
 ): Promise<Finished | undefined> {
     const unsent = unsentArgument(arg, direct)
     if (unsent) return declined(unsent)
-    if (direct && !['model', 'submodel', 'memory', 'emotion', 'translate', 'otherAx'].includes(mode)) return declined('mode')
     if (direct && (!Array.isArray(arg.formated) || !arg.formated.every(directMessage))) return declined('messages')
     const selected = direct ? selectRequestModel(mode, arg.staticModel) : undefined
     if (direct && (typeof selected !== 'string' || !selected || isolatedSurrogate.test(selected))) return declined('model')
@@ -172,6 +186,8 @@ async function sendNativeAux(
         const store = getPersistentDataStore()
         if (!store.readRevision) return declined('revision')
         await nativeGenerationHostInit(navigator.userAgent)
+        // A plugin that asks for a request does not wait for itself.
+        if (!direct) await waitForPluginStart(signal ?? undefined)
         // Rust checks this revision when reading settings. Never flush a queued write held by a running Send.
         const expectedRevision = await store.readRevision()
         if (cancelled) return aborted
@@ -188,39 +204,43 @@ async function sendNativeAux(
             }).subscribe(changed => { if (changed) cancel() })
         }
         if (cancelled) return aborted
+        if (pluginStartupGate.refuse()) return { type: 'fail', result: language.risuNest.pluginStartup.requestRefused }
         const db = getDatabase()
-        let expectedNOverrides: string[] | undefined
+        let nOverrides: string[] | undefined
         if (direct) {
             for (const [key, value] of getAdditionalParameters(selected)) {
                 if (key !== 'n' || !value) continue
                 if (isolatedSurrogate.test(value)) return declined('isolatedSurrogate')
-                expectedNOverrides = [...(expectedNOverrides ?? []), value]
+                nOverrides = [...(nOverrides ?? []), value]
             }
         }
         // A plugin model answers in this page. `requestChatDataMain` blocks only the models plugins register by ID.
         const pluginModel = direct && (selected === 'custom' || (!arg.blockPlugins && selected.startsWith('pluginmodel:::')))
+        const storesImages = selectsImageModel(selected, db)
         const request = {
-            requestId: '', mode, messages: arg.formated, expectedRevision,
+            // A plugin can name any mode or none. `selected` is already the model of what it named.
+            requestId: '', mode: requestModes.includes(mode) ? mode : 'submodel', messages: arg.formated, expectedRevision,
             characterId, conversationId: getCurrentChat()?.id, effectivePresetId: peekEffectivePresetId(db),
             options: {
                 maxTokens, temperature, bias, noMultiGen, blockPlugins, useStreaming, forceStreaming,
                 ...(direct && {
                     direct, staticModel: arg.staticModel || undefined, expectedModel: arg.staticModel ? undefined : selected,
-                    expectedGenTime: db.genTime ?? 1, expectedNOverrides,
+                    genTime: db.genTime ?? 1, nOverrides,
                 }),
                 ...(onText && { acceptStream: true }),
                 // A nested call is never offered the tools of the conversation's MCP modules.
                 ...(arg.risuAccess && { risuAccess: true }),
+                ...(storesImages && { storesImages }),
                 ...(imageSchema && { schema: imageSchema }),
-                hasSchema: !!arg.schema, hasCurrentChar: !!arg.currentChar, banCharacterset,
+                hasCurrentChar: !!arg.currentChar, banCharacterset,
             },
-            host: { ...captureNativeHost(undefined, direct ? undefined : mode, false, selected),
-                ...(pluginModel && { plugins: capturePluginParticipation(undefined, selected) }), monthNames: templateMonthNames(), httpErrorPrefix: language.errors.httpError },
+            host: { ...captureStartedHost(undefined, direct ? undefined : mode, false, selected),
+                ...(pluginModel && { plugins: { ...capturePluginParticipation(undefined, selected), settled: true } }), monthNames: templateMonthNames(), httpErrorPrefix: language.errors.httpError },
         }
         const plugins = request.host.plugins
         // runLLMModel calls the provider directly, bypassing requestChatData's replacers and fallback list.
         const needsRequestHooks = !direct && (plugins?.replacerBeforeRequest || plugins?.replacerAfterRequest || plugins?.auxProviders?.length)
-        const needsHost = arg.risuAccess || (plugins?.settled && (plugins.bodyIntercepters || needsRequestHooks || pluginModel))
+        const needsHost = arg.risuAccess || storesImages || plugins?.bodyIntercepters || needsRequestHooks || pluginModel
         const progress = onText && new Channel<string>(text => { if (!cancelled) onText(text) })
         let reply: Reply
         for (let tries = 0; ; tries++) {
@@ -243,7 +263,11 @@ async function sendNativeAux(
             request.expectedRevision = revision
         }
         if ('unsupported' in reply) {
-            if (typeof reply.unsupported === 'string' && reply.unsupported && Object.keys(reply).length === 1) return declined(reply.unsupported)
+            if (typeof reply.unsupported === 'string' && reply.unsupported && Object.keys(reply).length === 1) {
+                // A request past the size limits ends here instead of going out on the other route.
+                if (reply.unsupported.startsWith('limit:')) return { type: 'fail', result: language.risuNest.nativeGeneration.unsupported }
+                return declined(reply.unsupported)
+            }
             throw new Error('Invalid auxiliary model response')
         }
         if ('thrown' in reply) throw new Error(reply.result)

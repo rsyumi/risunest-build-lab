@@ -16,7 +16,7 @@
     "src/ts/process/memory/hypaCacheKey.ts": "a6c42ed599c02102fd790299e9b60e06a2d4aa61c031e42f993e243dd1ba5738",
     "src/ts/storage/hypaEmbeddingCache.ts": "b6d7f069d90a8e29e34d4c1f356b235a0c74dc90866f5ca5f413146b2d9a0e74",
     "src/ts/tokenizer.ts": "fa5312595090067a8dab61b73b621a7c2f82fb6503b932ea84f6766ac3f99bf0",
-    "src/ts/model/modellist.ts": "ec0625ca2f00e68d00309d7d581fdcf0bc801e32afaef40a1615b992f9edd58b",
+    "src/ts/model/modellist.ts": "64215d3c3f00ae95939487e9067e0599f66b852f81445d3b1745ced4e9916028",
     "src/ts/model/providers/openai.ts": "70d6d03f9c6088de40a5e662c01262a2697ee7f2f9f18ee5ff111f683e8ba00d"
   },
   "node": "v24.12.0",

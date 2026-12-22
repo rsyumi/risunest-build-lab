@@ -2370,6 +2370,7 @@ export const languageEnglish = {
             loadNow: 'Load plugins',
             syncUnfinished: 'Plugins have not loaded because synchronization did not finish.',
             requestRefused: 'Try again after plugins load.',
+            notReady: 'Some plugins are not ready yet and were left out.',
             reloadOnInput: 'Click the screen to reload plugins.',
         },
         imageTranslation: {
@@ -2399,6 +2400,7 @@ export const languageEnglish = {
             requestHeader: 'The message could not be sent because a request header has a name or value that cannot be sent.',
             interaction: "The trigger or button could not run because it uses a setting or content that generating replies in the app does not support. Turn off 'Generate replies in the app' under Performance in RisuNest settings and try again.",
             receiveInterrupted: 'The message could not be sent because syncing did not finish. Reconnect or disconnect sync, then try again.',
+            continueReroll: 'The response could not be continued because regenerating it did not finish. Open the chat again, then try again.',
         },
         displayRecovery: {
             notice: 'Opened this chat with Modify Display turned off.',

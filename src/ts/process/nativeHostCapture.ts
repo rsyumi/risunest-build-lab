@@ -1,5 +1,6 @@
 import { get } from 'svelte/store'
-import { getRegisteredModel } from '../model/modellist'
+import { getModelInfo, getRegisteredModel, LLMFlags } from '../model/modellist'
+import { pluginStartupGate } from '../plugins/pluginStartupGate'
 import { capturePluginParticipation, pluginV2 } from '../plugins/plugins.svelte'
 import { getRuntimePerformanceProfile } from '../runtimePerformanceProfile'
 import { CurrentTriggerIdStore } from '../stores.svelte'
@@ -9,6 +10,7 @@ import type { NativeGenerationHost } from '../storage/nativeGeneration'
 import { prepareNativePersistenceValue } from '../storage/nativePersistenceValue'
 import { isStartupExcluded } from '../storage/recoveryMode.svelte'
 import type { ModelModeExtended } from './request/shared'
+import { captureLocaleFormats } from './localeFormats'
 import { localTimeZone } from './localTimeZone'
 import { serveNativeMcpPage } from './mcp/nativeMcp'
 
@@ -77,11 +79,18 @@ export function captureNativeEnvironment(now: number) {
             appVersion: appVer,
             language: typeof language === 'object' ? '' : String(language ?? ''),
             browserLanguage: navigator.language,
+            localeFormats: captureLocaleFormats(),
             ...(triggerId !== null && { triggerId }),
         },
         timeZone: localTimeZone(now),
         regexExcluded: isStartupExcluded('regex', getStartupExclusions()),
     }
+}
+
+/** Whether a request can reach a model that answers with images, which the page stores for a request of its own. */
+export function selectsImageModel(requested?: string, db: Database = getDatabase()): boolean {
+    const ids = requested ? [requested] : [...selectedModelIds(db)]
+    return ids.some(id => getModelInfo(id).flags?.includes(LLMFlags.hasImageOutput))
 }
 
 /** Every model the settings select, for each request mode. `requested` is a model a caller names itself. */
@@ -120,4 +129,13 @@ export function captureNativeHost(now = Date.now(), mode?: ModelModeExtended | '
         ...(models.length && { models }),
         ...(getRuntimePerformanceProfile() === 'low-spec' && { lowSpec: true }),
     }
+}
+
+/**
+ * The host state of a run that has waited for the plugins. What a plugin has not registered yet is left out, as a
+ * request of the page leaves it out. Only plugins that wait for the first sync still count as starting.
+ */
+export function captureStartedHost(...capture: Parameters<typeof captureNativeHost>): NativeGenerationHost {
+    const host = captureNativeHost(...capture)
+    return { ...host, ...(host.plugins && { plugins: { ...host.plugins, settled: !pluginStartupGate.holding } }) }
 }

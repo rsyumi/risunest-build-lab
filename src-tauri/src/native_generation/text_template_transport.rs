@@ -1,10 +1,11 @@
 use super::{
     profile::TextOptions,
     chat_template::ChatTemplate,
+    prepare::RequestSchema,
     ollama_transport::{self as transport, Failure, Outcome, OutputSink, Stage, TransportContext, TransportLimits},
     provider_http::{self as http, BufferedResponse, DiagnosticSecrets},
 };
-use risunest_ir::{chat::PromptMessage, provider::{FailureCategory, ModelDescriptor, ProviderCall, ProviderFailure}, Budget, Text};
+use risunest_ir::{chat::PromptMessage, provider::{FailureCategory, ModelDescriptor, ProviderCall, ProviderFailure}, stage::StageError, Budget, Text};
 use risunest_providers::{
     common::{built::BuiltRequest, owner::BufferedReply, reformat::reformat, BuildError},
     horde::{self, project::Projected as HordeProjected},
@@ -25,6 +26,8 @@ pub(super) struct TextTemplateConfig {
     pub(super) clock: Box<dyn risunest_ir::clock::Clock + Send + Sync>,
     retry_count: u32,
     options: TextOptions,
+    /// `db.localStopStrings` as stored, for a request that evaluates it at each attempt.
+    stored_stops: Option<Vec<Text>>,
     #[cfg(test)]
     pub(super) horde_loopback: Option<super::horde_transport::Loopback>,
 }
@@ -38,7 +41,7 @@ enum Read { Success(Text), Fail(Text, Option<ProviderFailure>) }
 
 impl TextTemplateConfig {
     pub(super) fn new(family: Family, template: ChatTemplate, options: TextOptions, retry_count: u32) -> Self {
-        Self { family, template, options, clock: Box::new(risunest_ir::clock::System), retry_count, #[cfg(test)] horde_loopback: None }
+        Self { family, template, options, clock: Box::new(risunest_ir::clock::System), retry_count, stored_stops: None, #[cfg(test)] horde_loopback: None }
     }
 
     pub(super) fn retained_name_bytes(&self) -> usize {
@@ -79,6 +82,15 @@ impl TextTemplateConfig {
         if let Family::Ooba(projected) = &mut self.family { projected.settings.local_stop_strings = list; }
     }
 
+    pub(super) fn store_stop_strings(&mut self, list: Vec<Text>) { self.stored_stops = Some(list); }
+
+    pub(super) fn render_stop_strings(&mut self, context: &mut RequestSchema, budget: &Budget) -> Result<(), StageError> {
+        let Some(stored) = &self.stored_stops else { return Ok(()) };
+        let list = stored.iter().map(|entry| context.render(entry, budget)).collect::<Result<_, _>>()?;
+        self.set_stop_strings(Some(list));
+        Ok(())
+    }
+
     fn descriptor(&self, budget: &Budget) -> Result<ModelDescriptor, risunest_ir::Error> {
         match &self.family {
             Family::Kobold(projected) => projected.model_copy(budget),
@@ -114,16 +126,6 @@ impl TextTemplateConfig {
                 completions::build_request(&call, &inputs, budget)
             }
             Family::Page(_) => unreachable!("the page's model gets no request"),
-        }
-    }
-
-    /// The request with an empty prompt, which reaches every refusal of the stored settings before a send starts.
-    pub(super) fn check(&self, budget: &Budget) -> Result<(), BuildError> {
-        if let Family::Page(projected) = &self.family { return self.page_settings(projected, budget).map(drop); }
-        let prompt = Text::from_str("", budget)?;
-        match self.mancer_stream() {
-            Some(projected) => legacy::build_stream_request(&projected.inputs(&prompt), budget).map(drop),
-            None => self.request(&prompt, budget).map(drop),
         }
     }
 

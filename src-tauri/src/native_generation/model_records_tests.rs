@@ -3,6 +3,7 @@ use super::*;
 use super::super::{
     aux_request::{self, AuxContext, Overrides},
     cbs::{HostCapture, PluginCapture},
+    host_port::HostPort,
     inputs::{effective_settings, PreparationError as Refusal},
     ollama_decode::Cancellation,
     operation::FollowUp,
@@ -218,7 +219,7 @@ fn point(provider: &mut CompatibleProvider, recorded: &Recorded, origin: &str) {
 
 #[tokio::test]
 async fn an_auxiliary_request_uses_the_server_and_the_credential_of_its_own_model() {
-    let (mut sent, mut refused) = (0, 0);
+    let mut sent = 0;
     for (definitions, expected) in [buffered_oracle(REQUESTS, REQUESTS_EXPECTED), buffered_oracle(CUSTOMS, CUSTOMS_EXPECTED)] {
         for (case, row) in definitions["cases"].as_array().unwrap().iter().zip(expected["cases"].as_array().unwrap()) {
             let id = case["id"].as_str().unwrap();
@@ -238,13 +239,11 @@ async fn an_auxiliary_request_uses_the_server_and_the_credential_of_its_own_mode
             harness.intent.host = Some(reporting(row["result"]["host"].as_str().unwrap_or("[]")));
             let snapshot = harness.store.generation_preparation_snapshot(&harness.intent).unwrap();
             let db = effective_settings(&snapshot).unwrap();
-            let plan = aux_request::resolve("submodel", Overrides::default(), &snapshot, &db, snapshot.host.as_ref(), USER_AGENT);
-            if ["google-image-output", "listed-google-image-flag"].contains(&id) {
-                assert_eq!(plan.err(), Some(Refusal::Unsupported("outputImageModal".into())), "{id}");
-                refused += 1;
-                continue;
-            }
-            let mut plan = plan.unwrap_or_else(|error| panic!("{id}: {error:?}"));
+            let mut plan = aux_request::resolve("submodel", Overrides::default(), &snapshot, &db, snapshot.host.as_ref(), USER_AGENT)
+                .unwrap_or_else(|error| panic!("{id}: {error:?}"));
+            // The page would store an image of the reply.
+            let images = ["google-image-output", "listed-google-image-flag"].contains(&id);
+            assert_eq!(plan.needs_plugin_port(), images, "{id}");
             if provider_path { point(plan.provider_mut().unwrap(), &recorded, &server.origin); }
             let limits = OwnerLimits::production();
             let budget = Budget::new(limits.compat, Arc::new(AtomicBool::new(false))).unwrap();
@@ -253,7 +252,7 @@ async fn an_auxiliary_request_uses_the_server_and_the_credential_of_its_own_mode
                 messages: vec![risunest_ir::chat::PromptMessage::new(risunest_ir::chat::Role::User, text("Walk in."))] };
             let user_name = text("Mina");
             let context = AuxContext { limits: limits.transport, budget: &budget, user_name: &user_name, character_name: None,
-                plugin_port: None, hypa_v3: false };
+                plugin_port: images.then(|| Arc::new(HostPort::default())), hypa_v3: false };
             let reply = aux_request::run(&mut plan, &request, context, &Cancellation::new()).await.unwrap_or_else(|error| panic!("{id}: {error:?}"));
             let HostReply::Llm(Ok(output)) = reply else { panic!("{id}: {reply:?}") };
             assert_eq!(output.texts.iter().map(Text::as_unicode).collect::<Vec<_>>(), [Some(custom_text(id))], "{id}");
@@ -263,7 +262,7 @@ async fn an_auxiliary_request_uses_the_server_and_the_credential_of_its_own_mode
             sent += 1;
         }
     }
-    assert_eq!((sent, refused), (54, 2));
+    assert_eq!(sent, 56);
 }
 
 #[tokio::test]

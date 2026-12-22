@@ -1,7 +1,7 @@
 //! The prompt machine and the stages that serve it.
 
 use super::*;
-use super::super::redraw::{self, Redraws};
+use super::super::{redraw::{self, Redraws}, request_triggers::RequestView};
 
 // The machine ends the send if the owner cannot serve a yielded host request.
 pub(in crate::native_generation) fn host_refusal(request: &HostRequest) -> &'static str {
@@ -155,6 +155,14 @@ impl MachineCore {
             Some(text) if text.starts_with("No seperate parameters found for model ") => "Please set parameters for this model",
             _ => Self::TRIGGER_LLM_FAILED,
         });
+    }
+    /// The conversation the pending model request reads. A summary follows the start trigger, whose message edits are
+    /// stored by then, while the trigger's own request precedes them.
+    pub(in crate::native_generation) fn request_view(&mut self) -> RequestView {
+        let in_trigger = !self.waiting_on_summary();
+        let mut writes = self.machine.take_changes();
+        if in_trigger { writes.retain(super::request_triggers::stored_at_once); }
+        RequestView { records: None, writes, in_trigger }
     }
     pub(in crate::native_generation) fn seed_lua(&mut self, records: &mut super::lua_admission::LuaRecords) {
         if let Some(seed) = self.lua_seed.take() { records.set_seed(seed); }
@@ -345,7 +353,7 @@ fn the_google_count_adds_the_multimodal_terms_after_the_api_counts() {
     let cloud = GoogleCloud { internal_id: text("gemini-2.0-flash"), access_token: None,
         memo: risunest_tokenizer::counter::google::GoogleCloudMemo::new() };
     let accounting = risunest_tokenizer::counter::ChatAccounting { additional_tokens: 3, use_name: true, inlay_images: true, low_vision_quality: false };
-    let mut tokens = Tokens { accounting, counter: profile::route_counter(&json!("gemini-2.0-flash"), &Value::Null, &budget).unwrap(), screen: false,
+    let mut tokens = Tokens { accounting, counter: profile::route_counter(&json!("gemini-2.0-flash"), &Value::Null, &budget).unwrap(),
         failure: TokenizerFailure::default(), google: Some(GoogleCount { cloud: Arc::new(cloud), pending: None, waiting: Arc::default() }) };
     let entry = |kind, side: Option<f64>| Multimodal { kind, data: MultimodalData::Inline(text("data:image/png;base64,AAAA")),
         width: side, height: side, extra: Vec::new() };
@@ -369,10 +377,9 @@ pub(in crate::native_generation) fn provider_error(error: PreparationError) -> S
 }
 
 pub(super) fn build_machine(snapshot: &PreparationSnapshot, db: &Value, scripts: &[&Value], evaluation: Evaluation, budget: &Budget,
-    draws: &Draws, memory: Option<Box<dyn MemoryStage + Send>>, cache: Option<(&Operation, NativeCache)>, emotions: ProcessEmotions)
+    draws: &Draws, memory: Option<Box<dyn MemoryStage + Send>>, paid: Option<Arc<PaidMemory>>, cache: Option<(&Operation, NativeCache)>, emotions: ProcessEmotions)
     -> Result<MachineCore, RawMachineCompletion> {
     let mut trace = MachineTrace::default();
-    let request_triggers = super::request_triggers::active(snapshot, &evaluation);
     let has_module_lua = !evaluation.lua().is_empty();
     let Evaluation { input, modules, module_lua, .. } = evaluation;
     let build = || -> Result<(PromptMachine, bool, Option<LuaSeed>), StageError> {
@@ -383,14 +390,6 @@ pub(super) fn build_machine(snapshot: &PreparationSnapshot, db: &Value, scripts:
         let accounting = chat_accounting(&settings, snapshot.host.as_ref(), budget)?;
         let capture = super::lore::capture(&input, &modules, budget)?;
         let trigger = super::triggers::input(&input, &modules, budget)?;
-        if request_triggers {
-            // Root and module settings can change between reservation and the owned snapshot.
-            super::triggers::admit_llm(&trigger, snapshot, db, true, budget)?;
-            super::memory::admit_summary(snapshot, db, true, budget)?;
-            super::request_triggers::admit(snapshot, &trigger, budget)?;
-        }
-        let trigger_counts = super::triggers::reaches_counts(&trigger, budget)?;
-        let screen = capture.bearing() || trigger_counts || super::memory::active(snapshot, db);
         let runtime = super::rng::RunEntropy::new(draws);
         trace.memory_cut = runtime.cut.clone();
         let text = SharedText::new(super::cbs::processor_with_runtime(&input, budget, runtime.rng.clone(), runtime.clock.clone(),
@@ -405,22 +404,22 @@ pub(super) fn build_machine(snapshot: &PreparationSnapshot, db: &Value, scripts:
         let scoped = super::cbs::scoped_processor(&input, budget, runtime.rng.clone(), runtime.clock, snapshot.host.as_ref())?;
         let entries = super::scripts::with_modules(snapshot, scripts, &modules, "editprocess", budget)?;
         let mut scripts = RouteScripts::new(&entries, &input.character, text.clone(), budget)?.with_process_hooks(snapshot.host.as_ref());
+        let limits = emotions.limits.clone();
         if !entries.is_empty() { scripts.set_process_emotions(emotions); }
-        let tokens = || Tokens { accounting, counter: counter.clone(), screen, failure: trace.failure.clone(),
+        let tokens = || Tokens { accounting, counter: counter.clone(), failure: trace.failure.clone(),
             google: google.clone().map(|cloud| GoogleCount { cloud, pending: None, waiting: trace.count_http.clone() }) };
         let lore = super::lore::stage(capture, text.clone(), tokens(), runtime.rng.clone());
-        let additional: Option<Box<dyn SimilaritySearch + Send>> = match additional_model(snapshot, db)? {
-            Some(model) => Some(Box::new(super::trigger_similarity::Search::capture(db, model, runtime.cut.clone(), cache.clone(), budget)?)),
-            None => None,
-        };
-        let search = super::trigger_similarity::stage(snapshot, db, &trigger, runtime.cut.clone(), cache.clone(), budget)?;
+        let additional: Option<Box<dyn SimilaritySearch + Send>> = if snapshot.has_additional_text() {
+            Some(Box::new(super::trigger_similarity::Search::capture(db, runtime.cut.clone(), cache.clone(), budget)?))
+        } else { None };
+        let search = super::trigger_similarity::stage(db, &trigger, runtime.cut.clone(), cache.clone(), budget)?;
         let redraws = trace.redraws.clone();
         let refresh = redraw::from_triggers(Arc::new(move |row| redraws.lock().unwrap_or_else(PoisonError::into_inner).push(row)));
-        let triggers = super::triggers::stage(trigger, scoped, tokens(), runtime.rng.clone(), search, page_calls(snapshot), refresh);
+        let triggers = super::triggers::stage(trigger, scoped, tokens(), runtime.rng.clone(), search, page_calls(snapshot), refresh, Some(limits));
         let prompt_tokens = tokens();
         let memory = match memory {
             Some(stage) => stage,
-            None => super::memory::stage(snapshot, db, tokens(), text.clone(), (runtime.cut, runtime.rng), cache, budget)?,
+            None => super::memory::stage(snapshot, db, tokens(), text.clone(), (runtime.cut, runtime.rng), paid, cache, budget)?,
         };
         // An override changes the request format, but bias still uses the prompt tokenizer.
         trace.bias_counter = Some(counter);
@@ -440,7 +439,7 @@ pub(in crate::native_generation) fn lower_machine(snapshot: &PreparationSnapshot
     let evaluation = evaluation_with_budget(snapshot, budget)?;
     let db = effective_settings(snapshot).map_err(|_| StageError::Invalid("lower-settings".into()))?;
     let scripts = edit_process_scripts(snapshot, &db).map_err(|_| StageError::Invalid("lower-scripts".into()))?;
-    build_machine(snapshot, &db, &scripts, evaluation, budget, &Draws::Fresh, Some(memory), None, ProcessEmotions::default())
+    build_machine(snapshot, &db, &scripts, evaluation, budget, &Draws::Fresh, Some(memory), None, None, ProcessEmotions::default())
         .map_err(|raw| raw.outcome.err().unwrap())
 }
 

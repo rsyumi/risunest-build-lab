@@ -1,13 +1,16 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import 'fake-indexeddb/auto'
 import { invoke } from '@tauri-apps/api/core'
-import '../stores.svelte'
+import { language } from '../../lang'
+import { alertStore } from '../stores.svelte'
 import { executePluginV3, getV3PluginInstance, loadV3Plugins, type RisuaiAPIV3 } from '../plugins/apiV3/v3.svelte'
 import {
     cancelPluginReloadAfterSync, loadPlugins, requestPluginReloadAfterSync, type RisuPlugin,
 } from '../plugins/plugins.svelte'
+import { recordUserInput } from '../plugins/pluginReloadActivity'
 import { localforageInstance } from '../plugins/localforage.testSupport'
 import { pluginStartupGate } from '../plugins/pluginStartupGate'
+import { waitForPluginStart } from '../plugins/pluginStartWait'
 import { createLocalPluginPermissionStore, installPluginPermissionStore } from '../storage/nativePluginPermissions'
 import type { NativePluginParticipation } from '../storage/nativeGeneration'
 import { getDatabase } from '../storage/database.svelte'
@@ -112,18 +115,45 @@ describe('native host capture', () => {
         }
     })
 
-    it('records each offset change of the local zone to the millisecond, from December two years back to a month ahead', () => {
+    it('records each offset change of the local zone to the millisecond, from the Unix epoch through the next year', () => {
         const now = Date.UTC(2026, 0, 2, 0, 4, 5, 678)
-        const end = now + 720 * hour
+        const last = (count: number) => {
+            const { transitions, end } = localTimeZone(now)
+            expect([transitions[0][0], end]).toEqual([Date.UTC(1969, 0, 1), Date.UTC(2028, 0, 1)])
+            return transitions.slice(-count)
+        }
         process.env.TZ = 'America/New_York'
-        expect(localTimeZone(now)).toEqual({ transitions: [[Date.UTC(2024, 11, 1), -5 * hour], [Date.UTC(2025, 2, 9, 7), -4 * hour],
-            [Date.UTC(2025, 10, 2, 6), -5 * hour]], end })
+        expect(last(4)).toEqual([[Date.UTC(2026, 2, 8, 7), -4 * hour], [Date.UTC(2026, 10, 1, 6), -5 * hour],
+            [Date.UTC(2027, 2, 14, 7), -4 * hour], [Date.UTC(2027, 10, 7, 6), -5 * hour]])
         process.env.TZ = 'Australia/Lord_Howe'
-        expect(localTimeZone(now)).toEqual({ transitions: [[Date.UTC(2024, 11, 1), 11 * hour], [Date.UTC(2025, 3, 5, 15), 10.5 * hour],
-            [Date.UTC(2025, 9, 4, 15, 30), 11 * hour]], end })
+        expect(last(2)).toEqual([[Date.UTC(2027, 3, 3, 15), 10.5 * hour], [Date.UTC(2027, 9, 2, 15, 30), 11 * hour]])
         process.env.TZ = 'Asia/Kathmandu'
-        expect(localTimeZone(now)).toEqual({ transitions: [[Date.UTC(2024, 11, 1), 5.75 * hour]], end })
+        expect(localTimeZone(now).transitions).toEqual([[Date.UTC(1969, 0, 1), 5.5 * hour], [Date.UTC(1985, 11, 31, 18, 30), 5.75 * hour]])
     })
+
+    it.each([['en-US', true], ['ko-KR', true], ['de-DE', true], ['ja-JP', true], ['zh-TW', true], ['th-TH', false], ['ar-EG', undefined]] as const)(
+        'captures the time and date formats of %s as parts the engine fills in', (locale, dated) => {
+            const Format = Intl.DateTimeFormat
+            vi.spyOn(Intl, 'DateTimeFormat').mockImplementation(function (_, options) { return new Format(locale, options) } as typeof Format)
+            const { time, date } = captureNativeHost().cbs!.localeFormats!
+            expect([time !== undefined, date !== undefined]).toEqual([dated !== undefined, dated === true])
+            for (const at of [Date.UTC(2026, 0, 2, 0, 5, 9), Date.UTC(2025, 10, 23, 13, 45, 30)]) {
+                const day = new Date(at)
+                const digits = (value: number, twoDigit: boolean) => String(value).padStart(twoDigit ? 2 : 1, '0')
+                const fill = (format: NonNullable<typeof time>) => format.parts.map(part => {
+                    if (part === 'year') return String(day.getUTCFullYear())
+                    if (part === 'hour') return format.hours![day.getUTCHours()]
+                    if (part === 'dayPeriod') return format.dayPeriods![day.getUTCHours()]
+                    if ('literal' in part) return part.literal
+                    if ('month' in part) return digits(day.getUTCMonth() + 1, part.month.twoDigit)
+                    if ('day' in part) return digits(day.getUTCDate(), part.day.twoDigit)
+                    if ('minute' in part) return digits(day.getUTCMinutes(), part.minute.twoDigit)
+                    return digits(day.getUTCSeconds(), part.second.twoDigit)
+                }).join('')
+                if (time) expect(fill(time)).toBe(day.toLocaleTimeString(locale, { timeZone: 'UTC' }))
+                if (date) expect(fill(date)).toBe(day.toLocaleDateString(locale, { timeZone: 'UTC' }))
+            }
+        })
 })
 
 
@@ -338,9 +368,48 @@ describe('native plugin participation capture', () => {
         expect(captureNativeHost().plugins).toEqual(emptyParticipation)
     })
 
-    it('reports a startup wait, an in-flight load and a deferred sync reload as unsettled', async () => {
+    it('waits for a script that finishes, and goes on past one that does not after telling the user once', async () => {
+        const { frame } = await startSyntheticPlugin()
+        const settled = () => captureNativeHost().plugins?.settled
+        let waited = false
+        const waiting = waitForPluginStart().then(() => { waited = true })
+        await new Promise(resolve => setTimeout(resolve, 60))
+        expect(waited).toBe(false)
+        reportGuestSettled(frame.contentWindow)
+        await waiting
+        expect(settled()).toBe(true)
+
+        await loadV3Plugins([])
+        await startSyntheticPlugin()
+        const stop = new AbortController()
+        stop.abort()
+        await waitForPluginStart(stop.signal)
+        expect(settled()).toBe(false)
+        const shown: string[] = []
+        const unsubscribe = alertStore.subscribe(({ type, msg }) => { if (type === 'toast') shown.push(msg) })
+        try {
+            await waitForPluginStart(undefined, 1)
+            expect(settled()).toBe(true)
+            await waitForPluginStart(undefined, 1)
+            expect(shown).toEqual([language.risuNest.pluginStartup.notReady])
+        } finally {
+            unsubscribe()
+            alertStore.set({ type: 'none', msg: '' })
+        }
+        // The next load starts over.
+        getDatabase().plugins = []
+        await loadPlugins()
+        await startSyntheticPlugin()
+        expect(settled()).toBe(false)
+    })
+
+    it('reports a startup wait and an in-flight load as unsettled, and a reload that a reply holds back as settled', async () => {
+        getDatabase().plugins = []
         pluginStartupGate.state.set({ phase: 'waiting', since: Date.now() })
         try {
+            // Only an enabled plugin is waited for.
+            expect(captureNativeHost().plugins?.settled).toBe(true)
+            getDatabase().plugins = [{ enabled: true, version: '3.0' } as RisuPlugin]
             expect(captureNativeHost().plugins).toEqual({ ...emptyParticipation, settled: false })
         } finally {
             pluginStartupGate.state.set({ phase: 'released', since: 0 })
@@ -352,11 +421,16 @@ describe('native plugin participation capture', () => {
         await loading
         expect(captureNativeHost().plugins).toEqual(emptyParticipation)
 
+        // The reload cannot start before the reply ends, so waiting for it would hold the reply for nothing.
+        const { frame, api } = await startSyntheticPlugin()
+        reportGuestSettled(frame.contentWindow)
+        api.addRisuScriptHandler('process', (text: string) => text)
         doingChat.set(true)
         requestPluginReloadAfterSync()
-        await Promise.resolve()
-        expect(captureNativeHost().plugins).toEqual({ ...emptyParticipation, settled: false })
-        cancelPluginReloadAfterSync()
-        expect(captureNativeHost().plugins).toEqual(emptyParticipation)
+        recordUserInput()
+        await new Promise(resolve => setTimeout(resolve, 0))
+        expect(captureNativeHost().plugins).toEqual({ ...emptyParticipation, editProcess: 1 })
+        doingChat.set(false)
+        await vi.waitFor(() => expect(getV3PluginInstance(syntheticPlugin.name)).toBeUndefined())
     })
 })

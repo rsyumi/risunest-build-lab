@@ -59,6 +59,8 @@ export interface NativeGenerationHost {
         language: string
         browserLanguage: string
         triggerId?: string
+        /** `toLocaleTimeString()` and `toLocaleDateString()`; a format these parts cannot express is left out. */
+        localeFormats?: { time?: NativeLocaleFormat; date?: NativeLocaleFormat }
     }
     /** The offsets `Date`'s local getters add: each `[start, offset]` holds from its start until the next, in milliseconds, up to `end`. */
     timeZone: { transitions: [number, number][]; end: number }
@@ -84,6 +86,16 @@ export interface NativeGenerationHost {
     /** The page serves media reads, and trigger calls during a Send. */
     pageCalls?: true
     lowSpec?: true
+}
+
+type NativeLocaleNumber<Field extends string> = { [Key in Field]: { twoDigit: boolean } }
+
+export interface NativeLocaleFormat {
+    parts: ('year' | 'hour' | 'dayPeriod' | { literal: string } | NativeLocaleNumber<'month'> | NativeLocaleNumber<'day'>
+        | NativeLocaleNumber<'minute'> | NativeLocaleNumber<'second'>)[]
+    /** The texts of each local hour. */
+    hours?: string[]
+    dayPeriods?: string[]
 }
 
 interface NativeProviderReference {
@@ -129,6 +141,7 @@ export type NativeHostCall = { preparing?: true; followUp?: true } & (
     | { kind: 'replacerAfterRequest'; mainRequest?: true; mode: string; text: string }
     | { kind: 'previewBody'; body: string; processEmotions?: string[] }
     | { kind: 'localSummary'; text: string; finishOnStop: true }
+    | { kind: 'localSummary'; model: string; messages: { role: string; content: string }[]; finishOnStop?: undefined }
     | { kind: 'embed'; model: LocalModel; texts: string[]; finishOnStop?: true }
     | { kind: 'script'; mode: 'editprocess' | 'editoutput' | 'editinput'; text: string; processedChoice?: string; listenerCommitted?: true
         transient?: { index: number; replaceTail?: true; chatId: string; saying: string; time: number; data: string } }
@@ -138,6 +151,7 @@ export type NativeHostCall = { preparing?: true; followUp?: true } & (
     | { kind: 'inlayPublished' }
     | { kind: 'luaAvatar'; avatar: 'character' | 'persona'; characterId: string }
     | { kind: 'assetImage'; path: string }
+    | { kind: 'storeInlay'; key: string; data: string }
     | { kind: 'image'; prompt: string; negative: string; orientation?: 'portrait' | 'landscape'; v2: boolean
         character: { chaId: string; image?: string } }
     | { kind: 'dialog'; type: 'normal' | 'error' | 'speak'; msg: unknown }
