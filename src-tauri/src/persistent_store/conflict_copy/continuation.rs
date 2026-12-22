@@ -421,11 +421,11 @@ impl PersistentStore {
         } else { (context.head.owner_head.clone(), None) };
         let mut mutations = ranges.iter().map(|range| ConversationMutation::ReplaceRange {
             character_id: request.origin.target_character_id.clone(), conversation_id: request.origin.target_conversation_id.clone(),
-            start: range.start, delete_count: range.delete_count, messages: range.messages.clone(), conversation: None, configured_index: None,
+            start: range.start, delete_count: range.delete_count, messages: range.messages.clone(), conversation: None, configured_index: None, patch: None,
         }).collect::<Vec<_>>();
         if !chat_fields.is_empty() {
             if mutations.is_empty() { mutations.push(ConversationMutation::ReplaceRange { character_id: request.origin.target_character_id.clone(),
-                conversation_id: request.origin.target_conversation_id.clone(), start: 0, delete_count: 0, messages: vec![], conversation: None, configured_index: None }); }
+                conversation_id: request.origin.target_conversation_id.clone(), start: 0, delete_count: 0, messages: vec![], conversation: None, configured_index: None, patch: None }); }
             if let ConversationMutation::ReplaceRange { conversation, .. } = &mut mutations[0] { *conversation = Some(current.conversation); }
         }
         let next = Head { version: context.head.version.checked_add(1).ok_or_else(|| fail(ContinuationConflict::Budget))?,
@@ -546,7 +546,7 @@ impl PersistentStore {
             }
             check_cancelled(check)?;
             let committed = commit::apply_incremental(&tx, request.expected_revision,
-                |tx, generation| commit::prepare_working_set(tx, generation, &input, &input, &aliases),
+                |tx, generation| commit::prepare_working_set(tx, generation, &input, &aliases),
                 |tx, generation, capture| {
                     if let Some(staged) = staged {
                         publication.record_page_publication(std::slice::from_ref(&staged), &repository)?;

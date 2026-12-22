@@ -62,6 +62,7 @@ import {
     downloadFile,
     forageStorage,
     getFileSrc,
+    setUsingSw,
     getFileImageSource,
     clearNativeAssetSourceCache,
     invalidateAssetSourceCache,
@@ -564,6 +565,30 @@ describe('getFileSrc browser asset route', () => {
         expect(state.blobStore.stat).toHaveBeenCalledTimes(1)
     })
 
+    test('resolves concurrent image requests from local storage when service-worker registration fails, then retries', async () => {
+        const key = 'assets/folder-image.png'
+        const data = imageFixture('png')
+        state.blobStore = createFakeBlobStore({ [key]: { data, mime: 'image/png' } })
+        const expected = `data:image/png;base64,${Buffer.from(data).toString('base64')}`
+        const check = deferred<Response>()
+        const fetch = vi.fn().mockReturnValueOnce(check.promise)
+        vi.stubGlobal('fetch', fetch)
+        vi.stubGlobal('navigator', { serviceWorker: { controller: {} } })
+        setUsingSw(true)
+        try {
+            const first = getFileSrc(key)
+            const second = getFileSrc(key)
+            check.resolve(Response.json({ able: false }))
+            fetch.mockResolvedValueOnce(new Response(null, { status: 503 }))
+            await expect(Promise.all([first, second])).resolves.toEqual([expected, expected])
+            fetch.mockResolvedValueOnce(Response.json({ able: true }))
+            await expect(getFileSrc(key)).resolves.toBe('/sw/img/' + Buffer.from(key).toString('hex'))
+        } finally {
+            setUsingSw(false)
+            vi.unstubAllGlobals()
+        }
+    })
+
     test('returns an empty string for a missing asset', async () => {
         state.blobStore = createFakeBlobStore({})
         expect(await getFileSrc('assets/web-missing.png')).toBe('')
@@ -710,7 +735,7 @@ describe('iOS LocalWriter completed-file publication', () => {
     })
     test('streams to owned staging and publishes only after closing', async () => {
         const writer = new LocalWriter()
-        await writer.init('Card', ['png'], '캐릭터.png')
+        await writer.init('Card', ['png'], '캐릭터/이름.png')
         await writer.write(Uint8Array.of(1, 2, 3))
         expect(save).not.toHaveBeenCalled()
         expect(state.exportIOSFile).not.toHaveBeenCalled()
@@ -718,10 +743,24 @@ describe('iOS LocalWriter completed-file publication', () => {
         expect(openFile).toHaveBeenLastCalledWith('/synthetic/staging/owned/export.bin', { write: true, create: true, truncate: true, append: false })
         expect(state.fileWrite).toHaveBeenCalledExactlyOnceWith(Uint8Array.of(1, 2, 3))
         expect(state.fileClose).toHaveBeenCalledOnce()
-        expect(state.exportIOSFile).toHaveBeenCalledExactlyOnceWith({ sourcePath: '/synthetic/staging/owned/export.bin', suggestedName: '캐릭터.png' })
+        expect(state.exportIOSFile).toHaveBeenCalledExactlyOnceWith({ sourcePath: '/synthetic/staging/owned/export.bin', suggestedName: '캐릭터_이름.png' })
         expect(remove).toHaveBeenCalledExactlyOnceWith('/synthetic/staging/owned', { recursive: true })
         await writer.close()
         expect(state.exportIOSFile).toHaveBeenCalledOnce()
+    })
+    test('keeps a complete module suffix and whole characters in a long iOS suggestion', async () => {
+        const writer = new LocalWriter()
+        await writer.init('한'.repeat(75) + '😀.module', ['charx'])
+        await writer.write(Uint8Array.of(1, 2, 3))
+        await writer.close()
+        expect(state.exportIOSFile).toHaveBeenCalledWith({
+            sourcePath: '/synthetic/staging/owned/export.bin', suggestedName: `${'한'.repeat(75)}.module.charx`,
+        })
+    })
+    test('shortens a long extensionless iOS download to the full picker budget', async () => {
+        const { downloadIOSFile } = await import('./storage/iosFiles')
+        await downloadFile('한'.repeat(81), 'text')
+        expect(downloadIOSFile).toHaveBeenCalledWith('한'.repeat(80), new TextEncoder().encode('text'))
     })
     test.each([new DOMException('cancelled', 'AbortError'), new Error('provider failed')])('cleans staging and propagates publication failure %s', async (error) => {
         const writer = new LocalWriter()

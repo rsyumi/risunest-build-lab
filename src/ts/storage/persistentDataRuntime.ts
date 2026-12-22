@@ -2,10 +2,10 @@ import { ConversationJournalConflictError } from './conversationJournalRebase'
 import { getGenerationOutputPhase, recheckGenerationOutputOwners } from '../process/generationOutputPhase'
 import { advancePluginStorageRemoteChanges, fenceUnknownPluginStorageDrain } from '../plugins/pluginStorageProtection'
 import type { PluginStorageWriteCheck } from '../plugins/pluginStorageProtection'
-import { canonicalJson, canonicalClone } from './saveCoordinatorHelpers'
+import { canonicalClone, canonicalJson, canonicalValuesEqual } from './saveCoordinatorHelpers'
 import { responseEditReplacement } from '../responseVariants'
 import {claimCommittedWorkingSetRecovery, continueCommittedWorkingSetRefresh, hasCommittedWorkingSetContinuation, hasRetryableCommittedWorkingSetContinuation, rebaseCommittedWorkingSetContinuation, registerCommittedWorkingSetContinuation} from './committedWorkingSetContinuation'
-import { diffRootMutations } from './rootMutation'
+import { captureEntryValue, captureRootEntries, changedRootKeys, rootDraftMutations, sameEntryValue, type RootEntries } from './entryBaselines'
 import { generatingConversations } from './generatingConversationRegistry'
 import {
     NativeGenerationGuard,
@@ -27,7 +27,6 @@ import { canCopyReceiveEdits, prepareReceiveCopy, receiveCopyRevision } from './
 import { PayloadTooLargeError, UnsaveableValueError } from './nativePersistenceValue'
 import { captureMaterializedCharacter } from './persistentUnitCapture'
 import type { NativeConflictCopyRequest, NativeReceiveCapability, NativeReceiveCompletion, NativeReceiveEvidence, NativeReceiveState } from './persistentDataStore'
-import { PersistentRootBaseline, captureRootFields, setRootBaselineField } from './persistentRootBaseline'
 import { translatePersistentRootUnitIntents } from './persistentIdentityHooks'
 import type { LwwReceiveHeader, LwwStageReceive, LwwStoredReceive, LwwApplyReceive, LwwApplyResult, PersistentUnitMutation, ConversationMutation, WholeMessageIntent, GeneratingConversation } from './persistentDataStore'
 import { isTauri } from '../platform'
@@ -57,6 +56,7 @@ import type {
     PluginStorageMutation,
 } from './persistentDataStore'
 import { readCurrentRevision, RevisionConflictError } from './persistentDataStore'
+import type { ScopedRevisionReader } from './storeSelectors'
 import type { PresetBodyScope } from './presetMutationScope'
 import {
     SaveCoordinator,
@@ -67,6 +67,7 @@ import {
     type PersistentPresetMutation,
     type PersistentPresetMutationResult,
     type PersistentCharacterDetailMutation,
+    type PersistentCharacterDetailOptions,
     type PersistentCharacterMutationResult,
     type PersistentDatabaseMaterializationOptions,
     type PersistentDatabaseSnapshot,
@@ -98,7 +99,6 @@ import {
     isCatalogPresetWorkingSet,
     lacksResidentPresetBody,
     patchWorkingSetCharacterDetail,
-    patchWorkingSetRoot,
     projectPinnedScalableWorkingSet,
     projectScalableWorkingSetAtRevision,
 } from './workingSetCatalog'
@@ -120,7 +120,7 @@ import {
     reconcileConversationSummaries,
 } from './conversationResidency'
 import { createMetadataOnlySelectedConversation, isMetadataOnlySelectedConversation } from './selectedConversationLifecycle'
-import { unitKeysChangeDisplayedData } from './displayedDataChanges'
+import { conversationPatchKeys, unitKeysChangeDisplayedData } from './displayedDataChanges'
 
 type CompleteCharacter = character
 type RootDatabase = PersistentRoot
@@ -249,7 +249,11 @@ export function publishPersistentCharacterMutationToWorkingSet(
     selectedIndex: number,
     selectCharacterIndex: (index: number) => void,
 ): void {
-    patchWorkingSetRoot(database, state.root)
+    const fields = database as unknown as Record<string, unknown>
+    for (const mutation of state.rootMutations) {
+        if (mutation.type === 'delete') delete fields[mutation.key]
+        else if (!canonicalValuesEqual(fields[mutation.key], mutation.value)) fields[mutation.key] = canonicalClone(mutation.value)
+    }
     const index = database.characters.findIndex(
         (candidate) => candidate.chaId === state.characterId,
     )
@@ -305,6 +309,7 @@ export interface PersistentDataRuntimeStateAdapter {
     captureCharacterIndex?(): ReadonlyMap<string, CompleteCharacter>
     beforeCapture?(): void
     afterRemoteApply?(): void
+    ensureDefaultPersona?(): boolean
     /** Received root fields take the normalized value a load gives them. */
     fillRootFieldDefaults?(fields: readonly string[]): void
     /** Root fields whose working-set value changed when stored units were projected into it. */
@@ -336,7 +341,6 @@ export interface PersistentDataRuntimeStateAdapter {
         forceScalableProjection?: boolean,
     ): void
     publishPresetWorkingSet?(state: PersistentPresetMutationResult): void
-    publishRootWorkingSet?(root: RootDatabase): void
     publishCharacterMutation?(state: PersistentCharacterMutationResult): void
     publishConversationReplacement?(result: PersistentConversationReplacementResult): void
     installCompleteDatabase?(database: Database): void
@@ -391,6 +395,8 @@ export interface PersistentDataRuntimeDependencies {
     /** Gives a stored root read by a refresh the same preparation boot applies. */
     prepareRoot?(root: PersistentRoot): Promise<PersistentRoot>
     deletedCharacterAssets?: SaveCoordinatorDependencies['deletedCharacterAssets']
+    forgetStrongBans?: SaveCoordinatorDependencies['forgetStrongBans']
+    diagnostics?: SaveCoordinatorDependencies['diagnostics']
     /** The native generation commands, or null where the build has none. */
     getNativeGenerationPort?(): NativeGenerationPort | null
     startNativeLiveReply?(status: NativeGenerationLiveReplyStatus, read: NativeGenerationPort['stream'], onEmotions?: NativeStreamEmotionHandler): () => void
@@ -481,7 +487,7 @@ export interface PersistentDataRuntime {
     drainLwwDeferred(expectedAuthorityEpoch?: number): Promise<void>
     commitPersistentUnitIntent(reason: string, mutations: readonly PersistentUnitMutation[], conversations?: readonly ConversationMutation[], wholeMessages?: readonly WholeMessageIntent[], projectionObserver?: PersistentUnitIntentProjectionObserver, check?: PluginStorageWriteCheck): Promise<void>
     /** Prepares at the revision the commit expects, through a reader pinned there; `null` commits nothing. */
-    commitPreparedUnitIntent(reason: string, prepare: (reader: PersistentRevisionReader) => Promise<PreparedUnitIntent | null>, applyToLive?: (revision: DataRevision) => Promise<void>, lifecycle?: PreparedUnitPublicationLifecycle): Promise<DataRevision | null>
+    commitPreparedUnitIntent(reason: string, prepare: (reader: ScopedRevisionReader) => Promise<PreparedUnitIntent | null>, applyToLive?: (revision: DataRevision) => Promise<void>, lifecycle?: PreparedUnitPublicationLifecycle): Promise<DataRevision | null>
 
     readonly store: PersistentDataStore
     readonly revision: DataRevision
@@ -591,10 +597,11 @@ export interface PersistentDataRuntime {
         mutate: import('./saveCoordinator').CharacterDetailFieldsMutation,
         readResident: import('./saveCoordinator').ResidentCharacterRecord,
     ): Promise<boolean>
-    mutatePersistentCharacterDetail(
+    mutatePersistentCharacterDetail<Order extends boolean = false>(
         characterId: string,
         reason: string,
-        mutate: PersistentCharacterDetailMutation,
+        mutate: PersistentCharacterDetailMutation<Order>,
+        options?: PersistentCharacterDetailOptions<Order>,
     ): Promise<boolean>
     deletePersistentCharacter(
         characterId: string,
@@ -744,8 +751,11 @@ function unitIntentAffectedKeys(mutations: readonly PersistentUnitMutation[], co
     for (const value of conversations) {
         if (value.type === 'delete') affectedKeys.push(JSON.stringify(['exists', 'conversation', value.characterId, value.conversationId]))
         else if (value.type === 'reorder') affectedKeys.push(JSON.stringify(['order', 'conversations', value.characterId]))
-        else affectedKeys.push(JSON.stringify(['messages', value.characterId, value.conversationId]))
+        else if (!value.patch || value.messages.length || value.deleteCount) {
+            affectedKeys.push(JSON.stringify(['messages', value.characterId, value.conversationId]))
+        }
     }
+    affectedKeys.push(...conversationPatchKeys(conversations))
     return affectedKeys
 }
 
@@ -1145,7 +1155,7 @@ export function createPersistentDataRuntime(
         try {
             assertCurrent()
             const database = dependencies.state.captureWorkingSetDatabase?.()
-            const baseline = database ? captureLwwWorkingSetBaseline(database, coordinator.capturePersistentBaselineRoot(), dependencies.state.capturePresets?.() ?? null, coordinator.captureMaterializedBaseline(), coordinator.capturePresetRecordBaseline()) : undefined
+            const baseline = database ? captureLwwWorkingSetBaseline(database, coordinator.capturePersistentBaselineEntries(), dependencies.state.capturePresets?.() ?? null, coordinator.captureMaterializedBaseline(), coordinator.capturePresetRecordBaseline()) : undefined
             const keys = new Set(commit.affectedUnitKeys)
             // Another writer committed after the proof, or between the working set's revision and the
             // commit's base: its units are merged as a receive would.
@@ -1381,7 +1391,7 @@ export function createPersistentDataRuntime(
         const after = captureSelectedChatVariables(target)
         // Rows reading a changed variable render again, as after a script's own variable write.
         let changed = before && after ? [...new Set([...Object.keys(before), ...Object.keys(after)])]
-            .filter((key) => key.startsWith('$') && canonicalJson({ value: before[key] }) !== canonicalJson({ value: after[key] }))
+            .filter((key) => key.startsWith('$') && !canonicalValuesEqual(before[key], after[key]))
             .map((key) => key.slice(1)) : []
         // A save that placed the commit first already brought its variables in.
         if (after && changed.length === 0 && commit.affectedUnitKeys.includes(JSON.stringify(['conversation', commit.characterId, commit.conversationId, 'scriptstate']))) {
@@ -1713,9 +1723,11 @@ export function createPersistentDataRuntime(
         } : undefined,
         onLiveUnitsCommitted: notifyDisplayedDataChange,
         canonicalCapture: dependencies.state.canonicalCapture,
+        diagnostics: dependencies.diagnostics,
         store: dependencies.store,
         captureCharacters: dependencies.state.captureCharacters,
         beforeCapture: dependencies.state.beforeCapture,
+        ensureDefaultPersona: dependencies.state.ensureDefaultPersona,
         captureRoot: dependencies.state.captureRoot,
         capturePluginStorage: dependencies.state.capturePluginStorage,
         publishPluginStorageWorkingSet: dependencies.state.publishPluginStorageWorkingSet
@@ -1744,10 +1756,6 @@ export function createPersistentDataRuntime(
         publishPresetWorkingSet: dependencies.state.publishPresetWorkingSet
             ? (result) => publishCommittedProjection({ root: true, presets: true }, () =>
                 dependencies.state.publishPresetWorkingSet!(result))
-            : undefined,
-        publishRootWorkingSet: dependencies.state.publishRootWorkingSet
-            ? (root) => publishCommittedProjection({ root: true }, () =>
-                dependencies.state.publishRootWorkingSet!(root))
             : undefined,
         publishCharacterMutation: dependencies.state.publishCharacterMutation
             ? (result) => publishCommittedProjection({
@@ -1842,6 +1850,7 @@ export function createPersistentDataRuntime(
         onFlushPromise: dependencies.onFlushPromise,
         onBackgroundError: dependencies.onBackgroundError,
         deletedCharacterAssets: dependencies.deletedCharacterAssets,
+        forgetStrongBans: dependencies.forgetStrongBans,
         onLocalSaveFailure: dependencies.onLocalSaveFailure,
         onWorkingSetRefreshRequired: (revision) => {
             if (revision === null) pendingRefreshChangeSet = null
@@ -1981,10 +1990,10 @@ export function createPersistentDataRuntime(
             const keepConversation = kept ? (id: string) => id === kept.id ? kept : null : undefined
             if (previous && isProjectedWorkingSet(previous)) {
                 try {
-                    const keys = changeSet
-                        ? (changeSet.wholeLibrary ? null : [])
+                    const window = changeSet
+                        ? (changeSet.wholeLibrary ? null : { keys: [], rootChanges: null })
                         : await readWorkingSetChangeWindow(lease)
-                    if (keys) {
+                    if (window) {
                         // Only the selected conversation can be held by a targeted pass.
                         const deferredConversation =
                             dependencies.state.isConversationOperationActive?.() === true
@@ -1994,13 +2003,14 @@ export function createPersistentDataRuntime(
                                 : null
                         const targeted = await applyTargetedWorkingSetInvalidation(
                             previous,
-                            keys,
+                            window.keys,
                             lease,
                             {
                                 ...pinned,
                                 keepConversation,
                                 prepareRoot: dependencies.prepareRoot,
                                 changeSet,
+                                rootChanges: window.rootChanges,
                                 deferredConversation,
                                 onPluginStorageChanged:
                                     dependencies.state.onPluginStorageChanged,
@@ -2034,8 +2044,10 @@ export function createPersistentDataRuntime(
             }
         }
     }
-    const applyInstalledRootChanges = (before: RootDatabase): void => {
-        const changedFields = new Set(diffRootMutations(before, dependencies.state.captureRoot()).map((mutation) => mutation.key))
+    const captureLiveRootEntries = (): RootEntries =>
+        dependencies.state.canonicalCapture?.rootEntries() ?? captureRootEntries(dependencies.state.captureRoot())
+    const applyInstalledRootChanges = (before: RootEntries): void => {
+        const changedFields = new Set(changedRootKeys(before, captureLiveRootEntries()))
         if (changedFields.size === 0) return
         try { dependencies.state.afterRemoteRootChange?.(changedFields) }
         catch (error) { dependencies.onBackgroundError?.(error) }
@@ -2057,7 +2069,9 @@ export function createPersistentDataRuntime(
         fenceOwner: symbol,
         options?: PersistentCommittedWorkingSetRefreshOptions,
     ): Promise<CommittedApplyOutcome> => {
+        const trace = dependencies.diagnostics?.storeOperation('full-refresh')
         try {
+            trace?.phase('read', revision)
             coordinator.assertDestructiveReplacementFence(fenceOwner)
             const previousAuthority = coordinator.storageAuthorityEpoch
             const nativeRefreshTickets = activatedLibraryGuard ? [] : nativeGuard.snapshot()
@@ -2103,7 +2117,8 @@ export function createPersistentDataRuntime(
             ) {
                 throw new PersistentMutationFencedError()
             }
-            const rootBefore = canonicalClone(dependencies.state.captureRoot())
+            trace?.phase('projection', revision)
+            const rootBefore = captureLiveRootEntries()
             releaseStaleNativeLiveReplies(activatedLibraryGuard ? undefined : previousAuthority)
             for (const { record, library } of nativeRefreshEvidence) {
                 if (library !== undefined && refreshLibrary !== undefined && library !== refreshLibrary) releaseNativeObservers(record)
@@ -2152,8 +2167,10 @@ export function createPersistentDataRuntime(
                     pinNativeBaseline(record)
                 }
             }
+            trace?.phase('settled', revision)
             return { kind: 'committed', revision, projection: 'applied' }
         } catch (error) {
+            trace?.failed(error, revision)
             return requireCommittedRefresh(revision, error)
         }
     }
@@ -2375,8 +2392,9 @@ export function createPersistentDataRuntime(
         // The pinned handoff can retire an owner or change its metadata before the received units are applied.
         const characters = recovery && baseline && 'characters' in baseline ? baseline.characters : coordinator.captureMaterializedBaseline()
         const projectionBaseline = baseline ? { ...baseline, characters } : captureLwwWorkingSetBaseline(
-            database, coordinator.capturePersistentBaselineRoot(), dependencies.state.capturePresets?.() ?? null, characters, coordinator.capturePresetRecordBaseline(),
+            database, coordinator.capturePersistentBaselineEntries(), dependencies.state.capturePresets?.() ?? null, characters, coordinator.capturePresetRecordBaseline(),
         )
+        const projectedRootMutations = () => rootDraftMutations(projectionBaseline.rootEntries, projectionBaseline.root)
         const selectedTarget = workingSet.captureSelectedConversationTarget()
         const selectedSession = workingSet.activeConversationSession
         // Remote values are patched into the live conversation in place; the
@@ -2437,21 +2455,21 @@ export function createPersistentDataRuntime(
             const [kind, field] = JSON.parse(key) as string[]
             return kind === 'root' ? [field] : []
         }))]
-        const rootValue = (field: string) => canonicalJson({ value: (database as unknown as Record<string, unknown>)[field] })
-        let rootBefore: string[] = []
+        const rootValue = (field: string) => captureEntryValue(field, (database as unknown as Record<string, unknown>)[field])
+        let rootBefore: unknown[] = []
         const receivedPlugins = localIntent ? [] : [...new Set(result.affectedKeys.flatMap((key) => {
             const [kind, collection, name] = JSON.parse(key) as string[]
             return kind === 'record' && collection === 'plugins' ? [name] : []
         }))]
-        const pluginLoadInputs = () => canonicalJson(receivedPlugins.map((name) => {
+        const pluginLoadInputs = () => receivedPlugins.map((name) => {
             const plugin = database.plugins?.find((value) => value.name === name)
             return plugin ? [plugin.enabled, plugin.script, plugin.version, plugin.arguments, plugin.realArg] : null
-        }))
-        let pluginsBefore = ''
+        })
+        let pluginsBefore: unknown
         let pluginsChanged = false
         let receivedPublication = false
         const notifyReceivedChanges = () => {
-            const changedRootFields = new Set(rootFields.filter((field, index) => rootValue(field) !== rootBefore[index]))
+            const changedRootFields = new Set(rootFields.filter((field, index) => !sameEntryValue(rootValue(field), rootBefore[index])))
             if (changedRootFields.size > 0) {
                 try { dependencies.state.afterRemoteRootChange?.(changedRootFields) }
                 catch (error) { dependencies.onBackgroundError?.(error) }
@@ -2468,6 +2486,12 @@ export function createPersistentDataRuntime(
         })
         let pinnedSelection: { characterId: string | null; conversationId: string | null } | null = null
         let reopenConversation: string | null = null
+        // The window already installed its metadata from the same pinned head or local patch.
+        const window = workingSet.captureSelectedConversationAuthority()
+        const projectedKeys = localIntent && window?.overlay?.revision === lease.revision ? result.affectedKeys.filter(key => {
+            const [kind, owner, id] = JSON.parse(key)
+            return kind !== 'conversation' || owner !== window.characterId || id !== window.conversationId
+        }) : result.affectedKeys
         let applied: ReturnType<typeof captureLwwWorkingSetBaseline>
         try {
             if (recovery) {
@@ -2522,7 +2546,7 @@ export function createPersistentDataRuntime(
                     throw error
                 }
             }
-            applied = await applyLwwWorkingSetUnits(database, projectionBaseline, lease, result.affectedKeys, dependencies.state.captureCharacterIndex?.(), localIntent || recovery?.allowLocalFields === true, () => {
+            applied = await applyLwwWorkingSetUnits(database, projectionBaseline, lease, projectedKeys, dependencies.state.captureCharacterIndex?.(), localIntent || recovery?.allowLocalFields === true, () => {
                 if (recovery?.owner) coordinator.assertDestructiveReplacementFence(recovery.owner)
                 else coordinator.assertPersistentMutationAllowed(authorityEpoch)
                 if (dependencies.state.captureWorkingSetDatabase?.() !== database) throw new Error('Persistent working set changed during unit projection')
@@ -2575,7 +2599,7 @@ export function createPersistentDataRuntime(
                         (scope === 'character' || scope === 'conversation' && owner.conversationId === conversationId))
                 })) throw new ConversationJournalConflictError('active-generation')
                 rootBefore = rootFields.map(rootValue)
-                if (receivedPlugins.length) pluginsBefore = pluginLoadInputs()
+                if (receivedPlugins.length) pluginsBefore = canonicalClone(pluginLoadInputs())
                 if (reselect) pinnedSelection = {
                     characterId: dependencies.state.getSelectedCharacterId() ?? null,
                     conversationId: dependencies.state.getSelectedConversationId?.() ?? null,
@@ -2594,7 +2618,7 @@ export function createPersistentDataRuntime(
                 if (recovery?.baselineLease && !recovery.discard) recovery.journalPublished?.(projectionBaseline)
                 // Corrected in the same turn as the projection, before any view reads the indexes.
                 if (pinnedSelection && !recovery?.discard) reopenConversation = reconcileAppliedSelection(database, pinnedSelection)
-                pluginsChanged = receivedPlugins.length > 0 && pluginLoadInputs() !== pluginsBefore
+                pluginsChanged = receivedPlugins.length > 0 && !canonicalValuesEqual(pluginsBefore, pluginLoadInputs())
                 if (discardSelection && recovery?.discard) {
                     const source = projectionBaseline.characters.find(character => character.chaId === recovery.discard!.captured.characterId) ?? null
                     let target: CompleteCharacter | undefined
@@ -2612,7 +2636,7 @@ export function createPersistentDataRuntime(
                         workingSet.reconcileActiveCharacterIds(database, target.chaId)
                         dependencies.state.publishCharacter(target)
                     }
-                    coordinator.adoptAppliedUnitState(lease.revision, PersistentRootBaseline.fromParts(projectionBaseline), projectionBaseline.presets,
+                    coordinator.adoptAppliedUnitState(lease.revision, projectedRootMutations(), projectionBaseline.presets,
                         projectionBaseline.characters, projectionBaseline.presetRecords, authority ? {
                             characterId: authority.characterId, conversationId: authority.conversationId, totalMessages: authority.totalMessages,
                         } : undefined)
@@ -2629,26 +2653,27 @@ export function createPersistentDataRuntime(
                     if (pinnedSelection && !copy) reopenConversation = reconcileAppliedSelection(database, pinnedSelection)
                 }
                 if (recovery?.verifyProjection && !recovery.discard) {
-                    coordinator.adoptAppliedUnitState(lease.revision, PersistentRootBaseline.fromParts(projectionBaseline), projectionBaseline.presets,
+                    coordinator.adoptAppliedUnitState(lease.revision, projectedRootMutations(), projectionBaseline.presets,
                         projectionBaseline.characters, projectionBaseline.presetRecords)
                     recovery.coordinatorPublished?.()
                     receivedPublication = true
                 }
                 if (recovery?.afterPause) openProjectedSelection(reopenConversation, database, result, recovery)
                 discardSelection?.notify()
-                const canonicalCapture = dependencies.state.canonicalCapture
-                const beforeDerive = canonicalCapture?.rootDigests() ?? captureRootFields(dependencies.state.captureRoot(), null, false).digests
+                const beforeDerive = captureLiveRootEntries()
                 if (rootFields.length > 0) dependencies.state.fillRootFieldDefaults?.(rootFields)
                 dependencies.state.afterRemoteApply?.()
-                const afterDerive = canonicalCapture?.root(beforeDerive) ?? captureRootFields(dependencies.state.captureRoot(), beforeDerive)
-                for (const key of new Set([...beforeDerive.keys(), ...afterDerive.digests.keys()])) {
-                    if (beforeDerive.get(key) === afterDerive.digests.get(key)) continue
-                    const json = afterDerive.json.get(key)
-                    setRootBaselineField(projectionBaseline, key, json === undefined ? undefined : JSON.parse(json))
+                const afterDerive = captureLiveRootEntries()
+                // A field the derive changed holds a stored value, not an edit to save again.
+                for (const key of changedRootKeys(beforeDerive, afterDerive)) {
+                    const root = projectionBaseline.root as unknown as Record<string, unknown>
+                    if (afterDerive.has(key)) root[key] = afterDerive.get(key)
+                    else delete root[key]
                 }
+                coordinator.ensureDefaultPersona()
                 if (recovery?.discard) {
                     const authority = discardSelection!.authority
-                    coordinator.adoptAppliedUnitState(lease.revision, PersistentRootBaseline.fromParts(projectionBaseline), projectionBaseline.presets,
+                    coordinator.adoptAppliedUnitState(lease.revision, projectedRootMutations(), projectionBaseline.presets,
                         projectionBaseline.characters, projectionBaseline.presetRecords, authority ? {
                             characterId: authority.characterId, conversationId: authority.conversationId, totalMessages: authority.totalMessages,
                         } : undefined)
@@ -2687,7 +2712,7 @@ export function createPersistentDataRuntime(
             if (recovery && !journalPlan) {
                 await coordinator.prepareWindowedRevision(lease.revision, lease)
             }
-            coordinator.adoptAppliedUnitState(lease.revision, PersistentRootBaseline.fromParts(applied), applied.presets, applied.characters, applied.presetRecords)
+            coordinator.adoptAppliedUnitState(lease.revision, projectedRootMutations(), applied.presets, applied.characters, applied.presetRecords)
             recovery?.coordinatorPublished?.()
         }
         for (const key of result.affectedKeys) {
@@ -2719,10 +2744,8 @@ export function createPersistentDataRuntime(
         }
         advancePluginStorageRemoteChanges(keys)
     }
-    // The live capture's digests describe the same state as the captured root, so the receive hashes no root field again.
     const captureReceiveBaseline = (database: Database): UnitProjectionBaseline =>
-        captureLwwWorkingSetBaseline(database, dependencies.state.captureRoot(), dependencies.state.capturePresets?.() ?? null, [], coordinator.capturePresetRecordBaseline(),
-            dependencies.state.canonicalCapture?.rootDigests())
+        captureLwwWorkingSetBaseline(database, captureLiveRootEntries(), dependencies.state.capturePresets?.() ?? null, [], coordinator.capturePresetRecordBaseline())
     const projectReceivedUnits = async (result: LwwApplyResult, baseline?: UnitProjectionBaseline) => {
         const windowed = workingSet.selectedConversationMode === 'windowed'
         try {
@@ -2837,6 +2860,19 @@ export function createPersistentDataRuntime(
         deferredReceive = null
         return null
     }
+    /** The native receive commits and projects page by page, so its trace marks only the start and the outcome. */
+    const traceNativeReceive = async (input: LwwStageReceive | LwwReceiveHeader, signal?: AbortSignal) => {
+        const trace = dependencies.diagnostics?.storeOperation('sync-apply')
+        trace?.phase('preparation')
+        try {
+            const completion = (await runNativeReceive(input, coordinator.storageAuthorityEpoch, signal))!
+            trace?.phase('settled', completion.revision)
+            return completion
+        } catch (error) {
+            trace?.failed(error)
+            throw error
+        }
+    }
     const runNativeReceive = async (
         input: LwwStageReceive | LwwReceiveHeader | null, authorityEpoch: number, signal?: AbortSignal,
     ): Promise<NativeReceiveCompletion | null> => {
@@ -2875,7 +2911,7 @@ export function createPersistentDataRuntime(
             if (deferred !== deferredReceive) throw new PersistentMutationFencedError()
             const revision = token?.revision ?? coordinator.revision
             const database = state.captureWorkingSetDatabase?.()
-            let baseline = database ? captureLwwWorkingSetBaseline(database, coordinator.capturePersistentBaselineRoot(),
+            let baseline = database ? captureLwwWorkingSetBaseline(database, coordinator.capturePersistentBaselineEntries(),
                 deferred ? deferred.presets : state.capturePresets?.() ?? null, coordinator.captureMaterializedBaseline(), coordinator.capturePresetRecordBaseline()) : undefined
             let baselineLease = await store.acquireRevision(revision)
             const held = new Set([baselineLease])
@@ -3079,15 +3115,6 @@ export function createPersistentDataRuntime(
                             effective = evidence
                             processed = null
                             coherent = false
-                            let countsChanged = false
-                            for (const [character, count] of scope.counts) {
-                                const metadata = getCatalogCharacterMetadata(character)
-                                if (!metadata || metadata.conversationCount === count) continue
-                                metadata.conversationCount = count
-                                countsChanged = true
-                            }
-                            // Catalog metadata is nonreactive. Notify list readers without replacing active owners.
-                            if (database && countsChanged) database.characters = [...database.characters]
                         }
                         for (let retry = 0; ; retry++) {
                             try {
@@ -3249,7 +3276,7 @@ export function createPersistentDataRuntime(
             const projected = await projectRefreshedWorkingSet(latestRevision, {selectedCharacterId:null, selectedConversationId:null, activeCharacterIds:new Set()}, {wholeLibrary:true, root:true, presets:true, pluginStorage:true, characterIds:[], conversations:[]})
             if (projected.deferred) throw new Error('Activated library projection is incomplete')
             coordinator.assertActivatedLibraryGuard(guard.owner, token)
-            const rootBefore = canonicalClone(dependencies.state.captureRoot())
+            const rootBefore = captureLiveRootEntries()
             releaseStaleNativeLiveReplies()
             workingSet.invalidateNavigation()
             dependencies.state.replaceDatabase(projected.database, new Set(), true)
@@ -3263,39 +3290,47 @@ export function createPersistentDataRuntime(
         },
         async applyLwwReceive(request, signal) {
             const staged = canonicalClone(request)
-            if (dependencies.store.nativeReceive) return runNativeReceive(staged, coordinator.storageAuthorityEpoch, signal)
+            if (dependencies.store.nativeReceive) return traceNativeReceive(staged, signal)
+            const trace = dependencies.diagnostics?.storeOperation('sync-apply')
             return coordinator.withPausedPersistentWrites('lww-receive', async () => {
                 const store = dependencies.store
                 if (!store.lwwStageReceive || !store.lwwApplyReceive || !store.lwwFinishReceive) throw new Error('LWW receive is unavailable')
+                trace?.phase('preparation')
                 const database = dependencies.state.captureWorkingSetDatabase?.()
                 // An empty pull leaves the library alone; any key it still reports is projected against a lazy baseline.
                 const baseline = database && staged.changes.length > 0 ? captureReceiveBaseline(database) : undefined
                 await store.lwwStageReceive(staged)
                 const header = { bindingAuthority: staged.bindingAuthority, requestId: staged.requestId }
                 let result: LwwApplyResult
+                trace?.phase('write-entry')
                 try { result = await store.lwwApplyReceive({ ...header, generating: generating() }) }
                 catch (error) {
                     fenceReceivedPluginStorage(staged.changes.map(change => change.key))
                     throw error
                 }
+                trace?.phase('write-outcome', result.revision)
                 fenceReceivedPluginStorage(result.pluginStorageChangedKeys ?? result.affectedKeys)
+                trace?.phase('projection', result.revision)
                 try { await projectReceivedUnits(result, baseline) }
                 finally { await store.lwwFinishReceive(header) }
+                trace?.phase('settled', result.revision)
                 return result
+            }).catch((error: unknown) => {
+                trace?.failed(error)
+                throw error
             })
         },
         async applyStoredLwwReceive(request, apply, signal) {
-            if (dependencies.store.nativeReceive) return runNativeReceive({
+            if (dependencies.store.nativeReceive) return traceNativeReceive({
                 bindingAuthority: request.bindingAuthority, requestId: request.requestId,
-            }, coordinator.storageAuthorityEpoch, signal)
+            }, signal)
             const stored = canonicalClone(request)
             if (!apply) throw new Error('LWW receive is unavailable')
             return coordinator.withPausedPersistentWrites('lww-receive', async (token) => {
                 const store = dependencies.store
                 if (!store.lwwFinishReceive) throw new Error('LWW receive is unavailable')
                 const database = dependencies.state.captureWorkingSetDatabase?.()
-                let baseline = database ? captureLwwWorkingSetBaseline(database, dependencies.state.captureRoot(), dependencies.state.capturePresets?.() ?? null, coordinator.captureMaterializedBaseline(), coordinator.capturePresetRecordBaseline(),
-                    dependencies.state.canonicalCapture?.rootDigests()) : undefined
+                let baseline = database ? captureLwwWorkingSetBaseline(database, captureLiveRootEntries(), dependencies.state.capturePresets?.() ?? null, coordinator.captureMaterializedBaseline(), coordinator.capturePresetRecordBaseline()) : undefined
                 const header = { bindingAuthority: stored.bindingAuthority, requestId: stored.requestId }
                 let journalBaselineLease: PersistentRevisionLease | undefined = await store.acquireRevision(token.revision)
                 let nativeBaseline: import('./persistentDataStore').NativeReceiveEvidence | undefined
@@ -3784,12 +3819,11 @@ export function createPersistentDataRuntime(
         // A windowed selection is not promoted: the mutation reads no conversation.
         mutateCharacterDetailFields: (characterId, reason, mutate, readResident) =>
             coordinator.mutateCharacterDetailFields(characterId, reason, mutate, readResident),
-        mutatePersistentCharacterDetail: (characterId, reason, mutate) =>
-            withCompleteCharacter(characterId, () => coordinator.mutatePersistentCharacterDetail(
-                characterId,
-                reason,
-                mutate,
-            )),
+        async mutatePersistentCharacterDetail(characterId, reason, mutate, options) {
+            const commit = () => coordinator.mutatePersistentCharacterDetail(characterId, reason, mutate, options)
+            // The coordinator writes a windowed selection by unit where it can project the committed units.
+            return dependencies.state.captureWorkingSetDatabase ? commit() : withCompleteCharacter(characterId, commit)
+        },
         deletePersistentCharacter: (characterId, reason) =>
             withCompleteCharacter(characterId, () => coordinator.deletePersistentCharacter(
                 characterId,

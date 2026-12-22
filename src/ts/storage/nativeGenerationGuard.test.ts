@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { Mutex } from '../mutex'
-import type { WorkingSetCommit } from './persistentDataStore'
+import type { ConversationMetadataPatch, WorkingSetCommit } from './persistentDataStore'
 import type { PreparedUnitIntent } from './saveCoordinator'
 import {
     NativeGenerationGuard,
@@ -166,6 +166,20 @@ describe('native generation guard', () => {
         expect(parked).toEqual({ settled: true, value: 'released' })
         expect(guard.holdWrite(targetEdit)).toBeNull()
         expect(await guard.settle(status('1', 'cancelled'))).toBe('unknown')
+    })
+
+    it('lets a request callback patch only the rows and variables of its own conversation', () => {
+        const { guard } = createGuard()
+        guard.install(ticket('1'), target)
+        const patched = (patch: ConversationMetadataPatch, conversationId = target.conversationId) => guard.permitsRequestPatch(ticket('1'), target, {
+            conversations: [{ type: 'replace-range', characterId: target.characterId, conversationId, patch }],
+        })
+        const variables = { set: [], delete: [], scriptstate: { set: [['$mood', 'calm']], delete: [] } } satisfies ConversationMetadataPatch
+        expect(patched(variables)).toBe(true)
+        expect(patched({ set: [['scriptstate', { $mood: 'calm' }]], delete: [] })).toBe(true)
+        expect(patched({ set: [['note', 'changed']], delete: [] })).toBe(false)
+        expect(patched({ set: [], delete: ['localLore'] })).toBe(false)
+        expect(patched(variables, 'chat-b')).toBe(false)
     })
 
     it('never holds or cancels a write that misses every guarded target', () => {
