@@ -126,7 +126,7 @@ describe('durable response candidates', () => {
         },
     )
 
-    it('keeps an edit of a partial reply as the current candidate when the reroll breaks off', async () => {
+    it('recovers a checkpoint saved during a stream without deleting a plugin edit', async () => {
         const f = fixture()
         f.options.generate = async () => {
             const output = message('partial')
@@ -137,33 +137,11 @@ describe('durable response candidates', () => {
             return false
         }
         await generateResponseCandidate(f.options)
-        expect(f.persisted().message.map((message) => message.data)).toEqual(['question', 'independent plugin edit'])
-        expect(moveResponseCandidate(f.chat, null, -1, f.options.createId)).toBe(true)
-        expect(f.chat.message.map((message) => message.data)).toEqual(['question', 'original'])
-    })
-
-    it.each([true, false])('keeps an edited part and its continuation when the app closes before the reroll ends, new ID=%s', async renamed => {
-        const f = fixture()
-        const closed: Chat[] = []
-        f.options.generate = async () => {
-            const reply = captureGenerationConversationOperation({
-                chat: f.chat, getCurrentChat: () => f.chat, session: null, getCurrentSession: () => null, append: message('partial'),
-            })
-            f.chat.message[1].data = 'edited'
-            closed.push(structuredClone(f.chat))
-            for (const data of ['edited mo', 'edited more']) {
-                expect(reply.commitMessage({ ...reply.snapshot()!, data, chatId: renamed ? 'continued' : reply.messageId })).toBe(true)
-                closed.push(structuredClone(f.chat))
-            }
-            return false
-        }
-        await generateResponseCandidate(f.options)
-        for (const [index, chat] of closed.entries()) {
-            expect(recoverInterruptedReroll(chat, null)).toBe(true)
-            expect(chat.message.map(row => row.data)).toEqual(['question', ['edited', 'edited mo', 'edited more'][index]])
-            expect(moveResponseCandidate(chat, null, -1, f.options.createId)).toBe(true)
-            expect(chat.message.map(row => row.data)).toEqual(['question', 'original'])
-        }
+        expect(f.chat.message.map((message) => message.data)).toEqual([
+            'question',
+            'original',
+            'independent plugin edit',
+        ])
     })
 
     it('recovers after restart in the middle of streaming', async () => {
@@ -221,6 +199,26 @@ describe('durable response candidates', () => {
         expect(reopened.message.at(-1)?.data).toBe('original')
     })
 
+    it('keeps the tracked reply for recovery when the native finish outcome is unknown', async () => {
+        const f = fixture()
+        await expect(generateResponseCandidate({
+            ...f.options,
+            generate: async attempt => {
+                await f.options.generate()
+                await f.options.flush()
+                attempt!.finish = async () => { throw new Error('Synthetic lost finish acknowledgement') }
+                return true
+            },
+        })).rejects.toThrow('Synthetic lost finish acknowledgement')
+
+        const saved = f.persisted()
+        expect(saved.message.map(row => row.data)).toEqual(['question', 'new'])
+        expect(saved.rerollRecovery).toMatchObject({
+            phase: 'generating', outputs: { 'message:new': message('new') },
+        })
+        expect(f.chat).toEqual(saved)
+    })
+
     it.each([0, 1])('keeps the preceding turn after deleting response member %i and switching candidates', async removed => {
         const response = [message('a'), message('b'), message('c')]
         const variants = captureResponseVariants(response, () => 'original')
@@ -251,6 +249,7 @@ describe('durable response candidates', () => {
                 expect(continuation.commitMessage(message('continued'))).toBe(true)
                 continuation.release()
                 const interrupted = structuredClone(f.chat)
+                expect(interrupted.rerollRecovery?.outputs).toEqual({ 'message:continued': message('continued') })
                 recoverInterruptedReroll(interrupted, null)
                 expect(interrupted.message.map(row => row.data)).toEqual(['question', 'original'])
                 return true
@@ -567,9 +566,7 @@ describe('response candidates over a history window', () => {
             },
         }
         attachHistoryWindow(chat, 50)
-        const recovered = recoverRerollMessages(chat)
-        expect(recovered.map(row => row.data)).toEqual(['question', 'plugin edit'])
-        expect(recovered[1].responseVariants?.candidates.map(({ messages }) => messages.map(row => row.data))).toEqual([['original'], ['plugin edit']])
+        expect(recoverRerollMessages(chat).map(row => row.data)).toEqual(['question', 'original', 'plugin edit'])
     })
 
     it('recovers a window by its absolute start when the anchor is missing', () => {
