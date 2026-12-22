@@ -12,8 +12,8 @@ pub(crate) mod tests;
 pub(crate) use actor::Reply;
 use actor::{Actor, Msg, StartCall};
 use http::Http;
-use page::PageBatch;
-pub(crate) use page::{PageQueue, PageRequest};
+use page::{PageBatch, PageQueue};
+pub(crate) use page::PageRequest;
 use crate::native_services::http::NativeHttp;
 use risunest_services::tools::{Builtin, Server};
 use risunest_ir::{rng::OsEntropy, Budget, Limits, Text};
@@ -169,16 +169,6 @@ impl McpOwner {
         Some(self.page.ask_identified(request))
     }
 
-    /// The app's owner, whose page also runs the Hugging Face models of native requests.
-    pub(crate) fn for_app() -> Self {
-        let owner = Self::default();
-        crate::native_generation::page_model::initialize(&owner);
-        owner
-    }
-
-    /// The requests this owner's page serves.
-    pub(crate) fn page(&self) -> Arc<PageQueue> { self.page.clone() }
-
     fn registry(&self) -> MutexGuard<'_, Registry> { lock(&self.registry) }
 
     /// The client of `entry`: the one it has, else a new one for `url`. `None` where the native client declines the
@@ -269,21 +259,6 @@ impl McpOwner {
     /// A stdio shutdown must reap the process before another registration can take its place.
     pub(crate) fn close(&self, instance: u64) {
         let mut registry = self.registry();
-        if let Some(closed) = forget(&mut registry, instance) { closed.close(); }
-    }
-
-    /// The native owner may have opened this entry for Send without the page holding an instance.
-    #[cfg(desktop)]
-    fn close_stdio(&self, entry: &str) {
-        if stdio_config(entry).is_none() { return; }
-        let mut registry = self.registry();
-        registry.order.retain(|selected| selected != entry);
-        let instance = if let Some(pending) = registry.starting.remove(entry) {
-            self.page.cancel_approval(pending.approval);
-            pending.instance
-        } else if let Some(&instance) = registry.live.get(entry) {
-            instance
-        } else { return };
         if let Some(closed) = forget(&mut registry, instance) { closed.close(); }
     }
 
@@ -675,13 +650,8 @@ pub(crate) async fn native_mcp_call_tool(owner: State<'_, McpOwner>, instance: u
 }
 
 #[tauri::command]
-pub(crate) fn native_mcp_close(owner: State<'_, McpOwner>, instance: Option<u64>, entry: Option<String>) {
-    match (instance, entry) {
-        (Some(instance), None) => owner.close(instance),
-        #[cfg(desktop)]
-        (None, Some(entry)) => owner.close_stdio(&entry),
-        _ => {}
-    }
+pub(crate) fn native_mcp_close(owner: State<'_, McpOwner>, instance: u64) {
+    owner.close(instance)
 }
 
 #[tauri::command]

@@ -20,7 +20,6 @@ import { mount, tick, unmount } from 'svelte'
 import { get } from 'svelte/store'
 import { alertStore, CharEmotion, selectedCharID } from '../stores.svelte'
 import { getDatabase, setDatabaseLite, type character, type Database } from '../storage/database.svelte'
-import { loadDeviceSettings } from '../storage/deviceSettings'
 import { loadWavespeedModels } from './wavespeedModels'
 import { generateAIImage } from './stableDiff'
 import { startNativeInteractionHost, startNativePluginHost } from './nativePluginHost'
@@ -39,14 +38,6 @@ const need = {
     body: { base64: 'AP8=' }, maxResponseBytes: 1024, readBody: 'always',
 }
 
-function nativeSetting(enabled: boolean) {
-    const markers = new Map([['risuNestNativeOllamaGeneration', String(enabled)]])
-    loadDeviceSettings({
-        getItem: key => markers.get(key) ?? null, setItem: (key, value) => { markers.set(key, value) },
-        removeItem: key => { markers.delete(key) }, flush: async () => {},
-    })
-}
-
 function core(answer: (command: string, args: Record<string, any>) => unknown) {
     vi.mocked(invoke).mockImplementation((async (command: string, args?: Record<string, any>) =>
         command === 'native_asset_bytes_probe' ? false : answer(command, args ?? {})) as typeof invoke)
@@ -55,7 +46,6 @@ function core(answer: (command: string, args: Record<string, any>) => unknown) {
 beforeEach(() => {
     runtime.tauri = true
     vi.stubGlobal('__TAURI_INTERNALS__', { transformCallback: () => 1 })
-    nativeSetting(true)
     setDatabaseLite({ sdProvider: 'stability', stabilityModel: 'core', stabilityKey: 'synthetic' } as Database)
     vi.spyOn(console, 'error').mockImplementation(() => {})
     vi.stubGlobal('fetch', async () => new Response('fallback'))
@@ -190,8 +180,8 @@ describe('WaveSpeed model refresh', () => {
         expect(result).toEqual({ models: [draw, edit] })
     })
 
-    it('keeps the browser model projection when Native Send is off', async () => {
-        nativeSetting(false)
+    it('keeps the browser model projection on the web', async () => {
+        runtime.tauri = false
         getDatabase().usePlainFetch = true
         let sent: Request
         vi.stubGlobal('fetch', async (url: URL, init: RequestInit) => {
@@ -317,9 +307,8 @@ describe('native image generation', () => {
         expect(failure).toEqual({ kind: 'failed', error: 'TypeError: unreachable' })
     })
 
-    it.each(['web', 'disabled', 'declined'])('runs the TypeScript provider for %s', async mode => {
+    it.each(['web', 'declined'])('runs the TypeScript provider for %s', async mode => {
         runtime.tauri = mode !== 'web'
-        nativeSetting(mode !== 'disabled')
         core(() => mode === 'declined' ? { declined: 'image-comfy-workflow-form' } : { done })
         await expect(generateAIImage('sky', char, '', 'inlay')).resolves.toBe('data:image/png;base64,ZmFsbGJhY2s=')
     })

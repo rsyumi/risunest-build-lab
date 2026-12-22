@@ -1,10 +1,10 @@
-import { language } from 'src/lang'
 import type * as engine from './inputFallback'
+import { unsupportedReplyMessage } from './nativeRefusalMessage'
 
 // The input stage runs natively. What it declines ends the send with a message.
 
 const decline = async (): Promise<never> => {
-    throw new Error(language.risuNest.nativeGeneration.unsupported)
+    throw new Error(unsupportedReplyMessage())
 }
 
 export const runInputTrigger: typeof engine.runInputTrigger = decline

@@ -17,18 +17,16 @@ pub(super) struct PluginConfig {
 }
 
 impl PluginConfig {
-    /// Without a captured provider the page answers that the selected one is missing.
-    pub(super) fn capture(source: &dyn Source, budget: &Budget, model: &str, mode: &'static str, provider: Option<&PluginProvider>)
+    pub(super) fn capture(source: &dyn Source, budget: &Budget, model: &str, mode: &'static str, provider: &PluginProvider)
         -> Result<Self, PreparationError> {
-        let flags = if let Some(record) = provider.and_then(|provider| provider.model_for(model)) {
-            PluginProvider::flags(record)
-        } else {
+        let flags = if model == "custom" {
             let id = Text::from_str(model, budget).map_err(|_| unsupported("requestBudget"))?;
             catalog::describe(&id, source, budget).map_err(super::profile::build_error)?.flags
+        } else {
+            PluginProvider::flags(provider.model_for(model).ok_or_else(|| unsupported("model"))?)
         };
         let projected = Projected::capture(source, flags, budget).map_err(|_| unsupported("requestBudget"))?.with_mode(mode);
-        let name = provider.map_or_else(|| super::preparation_effects::saved_text(&projected.current_provider), |provider| provider.name.clone());
-        Ok(Self { name, registered: provider.is_some_and(|provider| provider.registered), projected })
+        Ok(Self { name: provider.name.clone(), registered: provider.registered, projected })
     }
 
     pub(super) fn retained_bytes(&self) -> usize { self.name.len() + self.projected.retained_bytes() }

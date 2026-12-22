@@ -55,6 +55,7 @@ fn admit_response_for(snapshot: &PreparationSnapshot, issued: &PreparationSnapsh
         }
         plugin_participation(&db, snapshot.host.as_ref())?;
         admit_view_screen(snapshot)?;
+        admit_response_prompts(snapshot, Some(issued))?;
         let (budget, mut evaluation) = evaluation(snapshot)?;
         admit_module_output(snapshot, &evaluation)?;
         if !evaluation.module_lua.as_slice().is_empty() { super::lua_admission::require_thread(chara, true)?; }
@@ -95,13 +96,18 @@ fn check_output_hosts(snapshot: &PreparationSnapshot, evaluation: &Evaluation, t
         }
         if !cache { return Err(StageError::Unsupported("regex.dynamicAssets".into())); }
     }
+    // A reachable v2Tokenize already validated the same local counter against the refreshed settings.
+    if lua.tokens && evaluation.output_tokens.is_none() {
+        let budget = Budget::new(PREPARATION_LIMITS, Arc::default())?;
+        lua_counter(snapshot, &budget).map_err(output_script_error)?;
+    }
     Ok(())
 }
 
 fn output_script_error(error: PreparationError) -> StageError {
     match error {
         PreparationError::Unsupported(name) => StageError::Unsupported(Cow::Owned(name)),
-        PreparationError::Invalid(name) | PreparationError::Tokenizer(name) => StageError::Invalid(Cow::Owned(name)),
+        PreparationError::Invalid(name) => StageError::Invalid(Cow::Owned(name)),
         _ => invalid("output-scripts"),
     }
 }
@@ -149,6 +155,12 @@ pub(super) fn admit_output_scripts(snapshot: &PreparationSnapshot, db: &Value, e
         Ok(requirements)
     };
     let (trigger_page, tokenize, fields) = run().map_err(|error| preparation_error(error, &TokenizerFailure::default()))?;
+    // The Google result count runs after output triggers. It cannot resume a trigger waiting for a count.
+    if tokenize && profile::google_count(snapshot, db, budget)?.is_some() {
+        // On reload the missing local counter must not discard a paid reply.
+        let reason = if matches!(scope, OutputScope::Response) { "tokenizer" } else { "triggers" };
+        return Err(unsupported(reason));
+    }
     if matches!(scope, OutputScope::EditOnly) { return Ok((trigger_page, tokenize, Vec::new())); }
     let units = record_units(snapshot, fields.into_iter().chain(super::lua_admission::output_record_writes(chara)))?;
     if let Some(reserved) = &snapshot.record_units {

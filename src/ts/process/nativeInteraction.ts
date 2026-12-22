@@ -14,6 +14,7 @@ import { holdScriptRun } from './generationBackground'
 import { runInteractionInTypeScript, runTriggerCommandInTypeScript, usesTypeScript } from './interactionFallback'
 import { captureNativeHost, capturePreparingProviders, templateMonthNames } from './nativeHostCapture'
 import { endNativeInputHost, startNativeInteractionHost } from './nativePluginHost'
+import { unsupportedInteractionMessage } from './nativeRefusalMessage'
 import { rebuildScriptDisplayRow, requestScriptDisplayRefresh } from './scriptDisplayRefresh'
 import { noticeScriptTimeout } from './scriptTimeoutNotice'
 import type { CommandGeneration } from './command'
@@ -87,7 +88,7 @@ async function ask(command: string, payload: Record<string, unknown>): Promise<N
 
 function failure(name: unknown): Error {
     console.error('Native interaction', name)
-    return new Error(language.risuNest.nativeGeneration.interaction, { cause: name })
+    return new Error(unsupportedInteractionMessage(typeof name === 'string' ? name : undefined), { cause: name })
 }
 
 function captureHost() {
@@ -198,7 +199,7 @@ function finish(end: InteractionEnd, isCurrent: () => boolean): Outcome {
 }
 
 /** Runs `interaction` natively in the selected conversation, or `inTypeScript` where the native engine does not run it. */
-async function interact(interaction: ChatInteraction, inTypeScript: () => Promise<boolean>,
+async function interact(interaction: ChatInteraction, inTypeScript: (declined?: string) => Promise<boolean>,
     options: { readonly reserved?: boolean; readonly signal?: AbortSignal } = {}): Promise<boolean> {
     const runtime = getPersistentDataRuntime()
     const selection = runtime.captureSelectedConversationTarget()
@@ -214,7 +215,7 @@ async function interact(interaction: ChatInteraction, inTypeScript: () => Promis
             if (outcome.kind === 'ended') return outcome.ran
             if (outcome.kind === 'declined') {
                 console.info('Native interaction declined', outcome.name)
-                return inTypeScript()
+                return inTypeScript(outcome.name)
             }
             if (outcome.reason === 'missing-character' || outcome.reason === 'missing-conversation') throw new ConversationSessionInactiveError()
             if (attempt === ATTEMPTS) throw new Error(language.chatConversationActionFailed, { cause: outcome.reason })
@@ -229,7 +230,7 @@ async function interact(interaction: ChatInteraction, inTypeScript: () => Promis
 export async function runChatInteraction(interaction: ChatInteraction, index: () => number,
     operations: SelectedConversationOperations | undefined): Promise<void> {
     try {
-        const ran = await holdScriptRun(() => interact(interaction, () => runInteractionInTypeScript(interaction, operations)))
+        const ran = await holdScriptRun(() => interact(interaction, declined => runInteractionInTypeScript(interaction, operations, declined)))
         if (ran) rebuildScriptDisplayRow(index())
     } catch (error) {
         if (!isConversationStop(error)) throw error
@@ -238,9 +239,9 @@ export async function runChatInteraction(interaction: ChatInteraction, index: ()
 
 /** Runs the manual triggers named `name`, for `/trigger` in the composer, which holds the generation reservation. */
 export async function runTriggerCommand(name: string, generation: CommandGeneration | undefined): Promise<void> {
-    await interact({ kind: 'trigger', name }, async () => {
+    await interact({ kind: 'trigger', name }, async declined => {
         const run = async () => {
-            await runTriggerCommandInTypeScript(name, { generation })
+            await runTriggerCommandInTypeScript(name, { generation }, declined)
             return true
         }
         if (!generation?.withCompleteConversation) return run()

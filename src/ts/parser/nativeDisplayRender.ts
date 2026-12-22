@@ -327,7 +327,7 @@ async function renderCommand<T>(command: string, args: Record<string, unknown>, 
 let zone: { year: number, name: string, offsets: ReturnType<typeof displayTimeZone> } | undefined
 
 function pluginModelInfo(model?: LLMModel) {
-    if (!model) return
+    if (!model?.id.startsWith('pluginmodel:::')) return
     const { id, name, shortName, internalID, format, provider, tokenizer, flags } = model
     return { id, name, shortName, internalID, format, provider, tokenizer, flags }
 }

@@ -54,7 +54,7 @@ fn replay(set: usize, check_reply: bool) -> (usize, usize, usize) {
             model: common.descriptor, messages: formated, sampling: Vec::new(), bias, tools: Vec::new(), schema: None, stream: false, mode: common.mode,
         };
         let inputs = NovelAiInputs {
-            ai_model: &common.ai_model, key: key.as_ref(), custom_url: None, max_tokens: entry.get("maxTokens").map(Jv::num).unwrap_or_else(|| db.num("maxResponse")),
+            ai_model: &common.ai_model, key: key.as_ref(), max_tokens: entry.get("maxTokens").map(Jv::num).unwrap_or_else(|| db.num("maxResponse")),
             temperature: db.num("temperature") / 100.0, bias_tokens: &bias_tokens, char_name: &char_name, user_name: &user_name,
             continued: entry.get("continue").is_some_and(Jv::flag), settings: &settings,
         };
