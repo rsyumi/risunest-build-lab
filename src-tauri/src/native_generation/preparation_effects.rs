@@ -166,7 +166,7 @@ fn role_name(role: &MessageRole) -> &'static str { match role { MessageRole::Use
 
 // One preparation edit of the stored rows under the index rules of `risunest_records::edits::edit_messages`, which the
 // prompt reads the same edits through. Message data is text; other values decline for now.
-fn edit_rows(rows: &mut Vec<Value>, offset: usize, edit: &MessageEdit) -> Result<(), PreparationError> {
+pub(super) fn edit_rows(rows: &mut Vec<Value>, offset: usize, edit: &MessageEdit) -> Result<(), PreparationError> {
     let declined = || PreparationError::Invalid("effect.message".into());
     let text = |data: &Ir| match data { Ir::Text(text) => string(text).map(Value::String), _ => None }.ok_or_else(declined);
     match edit {
@@ -209,7 +209,7 @@ fn edit_rows(rows: &mut Vec<Value>, offset: usize, edit: &MessageEdit) -> Result
 }
 
 // The edited rows as one range of the stored ones: the rows between the unchanged prefix and suffix.
-fn replacement(stored: &[Value], rows: &[Value], offset: usize) -> Option<PreparedMessages> {
+pub(super) fn replacement(stored: &[Value], rows: &[Value], offset: usize) -> Option<PreparedMessages> {
     let start = stored.iter().zip(rows).take_while(|(stored, row)| stored == row).count();
     let end = stored[start..].iter().rev().zip(rows[start..].iter().rev()).take_while(|(stored, row)| stored == row).count();
     if start == stored.len() && start == rows.len() { return None; }
@@ -225,7 +225,7 @@ pub(crate) fn preparation_variables(snapshot: &PreparationSnapshot, effects: &[E
     converted(snapshot, effects)
 }
 
-fn converted<'a>(snapshot: &PreparationSnapshot, effects: impl IntoIterator<Item = &'a Effect>)
+pub(super) fn converted<'a>(snapshot: &PreparationSnapshot, effects: impl IntoIterator<Item = &'a Effect>)
     -> (PreparedVariablePlan, Result<(), PreparationError>)
 {
     let mut plan = PreparedVariablePlan::default();

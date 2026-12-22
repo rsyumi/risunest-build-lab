@@ -259,6 +259,8 @@ async_commands![
     native_generation::commands::native_generation_capture_witness,
     native_generation::commands::native_generation_proof,
     native_script::input::native_script_input,
+    native_generation::interaction::native_script_interaction,
+    native_generation::interaction::native_script_interaction_status,
     native_mcp::native_mcp_open,
     native_mcp::native_mcp_connect,
     native_mcp::native_mcp_list_tools,
