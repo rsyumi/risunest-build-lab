@@ -109,18 +109,6 @@
           { "type": "v2SystemPrompt", "location": "start", "value": "Place: {{getvar::place}}", "valueType": "value", "indent": 0 }
         ] }
       ] }
-    },
-    {
-      "id": "start-plugin-stream",
-      "plugin": "stream",
-      "root": { "subModel": "pluginmodel:::synthetic" },
-      "preset": { "subModel": "pluginmodel:::synthetic" },
-      "character": { "lowLevelAccess": true, "triggerscript": [
-        { "type": "start", "comment": "", "conditions": [], "effect": [
-          { "type": "v2RunLLM", "model": "submodel", "value": "Name a place.", "valueType": "value", "outputVar": "place", "streaming": false, "indent": 0 },
-          { "type": "v2SystemPrompt", "location": "start", "value": "Place: {{getvar::place}}", "valueType": "value", "indent": 0 }
-        ] }
-      ] }
     }
   ]
 }

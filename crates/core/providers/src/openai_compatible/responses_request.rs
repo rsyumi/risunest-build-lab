@@ -3,15 +3,16 @@
 //! network route (`getLocalNetworkRequestOptions`, a transport option) run in the owner.
 
 use super::js::{self, J};
+use super::request::has_tool_marker;
 use super::schema::simplify_schema;
 use crate::common::built::{url_text, wire_headers, wire_spec, BuiltRequest};
 use crate::common::params;
 use crate::common::settings::SamplingSettings;
-use crate::common::tools::{arguments_text, DecodedToolCall, ToolResponsePart};
+use crate::common::tools::{DecodedToolCall, ToolResponsePart};
 use crate::common::{wire, BuildError};
 use risunest_ir::chat::{Multimodal, MultimodalData, MultimodalKind, PromptMessage, Role};
 use risunest_ir::provider::{LlmFlag, LlmFormat, ProviderCall, ResponseKind};
-use risunest_ir::{Budget, Error, Text};
+use risunest_ir::{Budget, Error, Text, Value};
 use risunest_url::Url;
 
 /// The database fields `requestOpenAIResponseAPI` and the helpers it calls read.
@@ -104,7 +105,7 @@ fn decode_remembered(
         if let Some(call) = decode(&inner)? {
             items.push(object(vec![
                 ("type", s("function_call", budget)?), ("call_id", J::Str(call.id.copy(budget)?)), ("name", J::Str(call.name.copy(budget)?)),
-                ("arguments", arguments_text(&call.arg, budget)?), ("status", s("completed", budget)?),
+                ("arguments", js::from_value(&call.arg, budget)?), ("status", s("completed", budget)?),
             ], budget)?);
             let texts: Vec<&Text> = call.response.iter().filter_map(|part| match part { ToolResponsePart::Text(text) => Some(text), _ => None }).collect();
             items.push(object(vec![
@@ -156,30 +157,58 @@ fn message_tool_calls(message: &PromptMessage, budget: &Budget) -> Result<Vec<J>
     }).collect()
 }
 
+/// `responseTextContentToString(message.content)`.
+fn content_text(message: &PromptMessage, budget: &Budget) -> Result<Text, BuildError> {
+    let Some(own) = message.own_content() else { return Ok(message.content.copy(budget)?) };
+    let mut output = js::text("", budget)?;
+    let Value::Array(items) = own else { return Ok(output) };
+    for (index, item) in items.as_slice().iter().enumerate() {
+        if index != 0 { output.append(&js::text("\n", budget)?)?; }
+        if let Some(text) = item.get(b"text", budget)?.filter(|text| !matches!(text, Value::Null | Value::Undefined)) {
+            output.append(&text.to_text(budget)?)?;
+        }
+    }
+    Ok(output)
+}
+
+/// The reply to a tool call a plugin keeps itself.
+fn tool_output(message: &PromptMessage, budget: &Budget) -> Result<J, BuildError> {
+    let id = match message.extra.iter().find(|(key, _)| key.equals_ascii(b"tool_call_id")) {
+        Some((_, value)) if !matches!(value, Value::Null | Value::Undefined) => js::from_value(value, budget)?,
+        _ => s("", budget)?,
+    };
+    Ok(object(vec![("type", s("function_call_output", budget)?), ("call_id", id), ("output", J::Str(content_text(message, budget)?))], budget)?)
+}
+
 fn message_items(
     message: &PromptMessage, developer: bool, settings: &ResponsesSettings,
     decode: &mut dyn FnMut(&Text) -> Result<Option<DecodedToolCall>, Error>, items: &mut Vec<J>, budget: &Budget,
 ) -> Result<(), BuildError> {
+    let own_role = message.role_text(budget)?;
     match message.role {
         Role::Function => {}
+        Role::Other if own_role.equals_ascii(b"tool") => items.push(tool_output(message, budget)?),
+        Role::Other if !own_role.equals_ascii(b"developer") => {}
         Role::Assistant => {
-            if js::find_units(&js::units(&message.content), &js::utf16("<tool_call>"), 0).is_some() {
+            if has_tool_marker(message) {
                 items.extend(decode_remembered(&message.content, decode, budget)?);
             } else {
-                items.push(if message.content.len_units() != 0 { output_message(&message.content, budget)? } else {
+                let text = content_text(message, budget)?;
+                items.push(if text.len_units() != 0 { output_message(&text, budget)? } else {
                     object(vec![("content", J::Arr(Vec::new())), ("role", s("assistant", budget)?), ("status", s("completed", budget)?), ("type", s("message", budget)?)], budget)?
                 });
                 items.extend(message_tool_calls(message, budget)?);
             }
         }
-        Role::User | Role::System => {
-            let role = if message.role == Role::System && developer { "developer" } else if message.role == Role::System { "system" } else { "user" };
+        Role::User | Role::System | Role::Other => {
+            let role = if message.role == Role::System && developer { js::text("developer", budget)? } else { own_role };
             let mut content = Vec::new();
-            if message.content.len_units() != 0 || !settings.new_oai_handle {
-                content.push(object(vec![("type", s("input_text", budget)?), ("text", J::Str(message.content.copy(budget)?))], budget)?);
+            let text = content_text(message, budget)?;
+            if text.len_units() != 0 || !settings.new_oai_handle {
+                content.push(object(vec![("type", s("input_text", budget)?), ("text", J::Str(text))], budget)?);
             }
             for item in message.multimodals.iter().flatten() { content.push(input_part(item, &settings.gpt_vision_quality, budget)?); }
-            if !content.is_empty() { items.push(object(vec![("content", J::Arr(content)), ("role", s(role, budget)?)], budget)?); }
+            if !content.is_empty() { items.push(object(vec![("content", J::Arr(content)), ("role", J::Str(role))], budget)?); }
         }
     }
     Ok(())

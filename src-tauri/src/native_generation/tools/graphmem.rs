@@ -1,18 +1,16 @@
 use super::{check_cancel, ToolsError};
 use super::super::{
-    embedding_search,
     host_port::HostPort,
     inputs::PreparationSnapshot,
-    memory,
+    memory_retrieval::graphmem_embed,
     ollama_decode::Cancellation,
+    ollama_transport::TransportLimits,
     operation::Owner,
     owner::{segment, OwnerStore},
     preparation_effects::{preparation_variables, PreparedVariablePlan},
-    preparation_owner::admit_tool,
     tool_driver::ToolCallRecords,
-    trigger_similarity,
 };
-use risunest_ir::{stage::{Effect, StageError}, Budget, Error, Text, Value};
+use risunest_ir::{stage::Effect, Budget, Text, Value};
 use risunest_services::exchange::{Need, Reply};
 use serde_json::Value as Stored;
 use std::sync::Arc;
@@ -21,6 +19,7 @@ pub(in crate::native_generation) struct GraphMem {
     pub(in crate::native_generation) access: Arc<dyn OwnerStore>,
     pub(in crate::native_generation) owner: Owner,
     pub(in crate::native_generation) port: Option<Arc<HostPort>>,
+    pub(in crate::native_generation) transport: TransportLimits,
     pub(in crate::native_generation) records: Arc<ToolCallRecords>,
     pub(in crate::native_generation) hard_cancel: Cancellation,
 }
@@ -69,46 +68,13 @@ impl GraphMem {
                 self.records.write_graph(plan);
                 Ok(Reply::Written)
             }
-            Need::Search { documents, query } => {
+            Need::Embed { purpose, input } => {
                 // Each answer uses the current settings and holds no chat history over the request.
                 *read = None;
                 let db = self.snapshot().await?.root;
-                self.search(&db, documents, query, budget).await
+                graphmem_embed(&db, purpose, input, self.port.as_deref(), self.transport, budget, &self.hard_cancel).await
             }
             _ => Err(ToolsError::Protocol("graphmem-need")),
-        }
-    }
-
-    // The user's Stop lets a started search finish. Only hard cancellation ends it.
-    async fn search(&self, db: &Stored, documents: Vec<Text>, query: Text, budget: &Budget) -> Result<Reply, ToolsError> {
-        if memory::remote_embedding(db).is_none() && memory::local_model(db).is_none() {
-            // A stored model that the app does not have asks nothing, and reading its missing answer throws.
-            return Ok(Reply::SearchFailed(Some(Text::from_str("Cannot read properties of null (reading 'data')", budget)?)));
-        }
-        let settings = trigger_similarity::settings(db);
-        let cache = self.access.memory_cache().map_err(|_| ToolsError::Protocol("graphmem-cache"))?;
-        let operation = admit_tool(budget).map_err(|_| ToolsError::Protocol("graphmem-admission"))?;
-        let mut requested = false;
-        let ranked = {
-            let work = embedding_search::search(&settings, documents, query, &operation, cache, self.port.as_deref(), &mut requested);
-            tokio::pin!(work);
-            tokio::select! { biased;
-                _ = self.hard_cancel.cancelled() => {
-                    operation.cancel().cancel();
-                    (&mut work).await
-                }
-                ranked = &mut work => ranked,
-            }
-        };
-        check_cancel(&self.hard_cancel)?;
-        match ranked {
-            Ok(rows) => Ok(Reply::Ranked(rows.into_iter().map(|row| row.document).collect())),
-            Err(StageError::Cancelled) => Err(Error::Cancelled.into()),
-            Err(StageError::Limit(_)) => Err(Error::Limit("graphmem-embedding").into()),
-            Err(error) => {
-                let failure = embedding_search::Failure::new(error, &settings, requested);
-                Ok(Reply::SearchFailed(if failure.thrown_text { None } else { Some(Text::from_str(&failure.message, budget)?) }))
-            }
         }
     }
 }

@@ -113,7 +113,7 @@ fn decoded(entry: &Jv, b: &Budget) -> DecodedToolCall {
     DecodedToolCall {
         id: call.need("id").text(b),
         name: call.need("name").text(b),
-        arg: call.get("arg").map_or(risunest_ir::Value::Undefined, |arg| to_value(arg, b)),
+        arg: to_value(call.need("arg"), b),
         response: entry.need("response").list().iter().map(|item| match item.need("type").string().as_str() {
             "text" => ToolResponsePart::Text(item.need("text").text(b)),
             "image" => ToolResponsePart::Image { mime_type: item.need("mimeType").text(b), data: item.need("data").text(b) },
@@ -148,7 +148,7 @@ fn assert_request(id: &str, which: &str, spec: &HttpRequestSpec, want: &Jv) {
 // ---------------------------------------------------------------------------------------------------------------
 // Requests.
 
-const REQUEST_CASES: usize = 145;
+const REQUEST_CASES: usize = 151;
 const REQUEST_DECLINED: [&str; 2] = ["nanogpt-declines", "other-format-declines"];
 /// The URLs `fetch` rejects before any request.
 const REQUEST_REFUSED: [&str; 7] = [

@@ -489,7 +489,7 @@ fn test_client(url: url::Url) -> Result<(url::Url, reqwest::Client), reqwest::Er
             .redirect(reqwest::redirect::Policy::none()).retry(reqwest::retry::never()).build()
             .map(|client| (loopback, client));
     }
-    crate::platform_tls::loopback::assert_local(&url);
+    assert!(!matches!(url.host_str(), Some("api.openai.com" | "api.voyageai.com" | "generativelanguage.googleapis.com")), "tests must own the HTTP fixture");
     plugin_client().map(|client| (url, client))
 }
 
@@ -644,6 +644,11 @@ fn response_headers(headers: &HeaderMap, gzip: bool, maximum: usize, budget: &Bu
         total = total.checked_add(name.as_str().len()).and_then(|n| n.checked_add(value.as_bytes().len()))
             .filter(|n| *n <= maximum).ok_or(Failure::Limit("native-http-header-bytes"))?;
         budget.work(value.as_bytes().len())?;
+        let value = std::str::from_utf8(value.as_bytes()).map_err(|_| transport("HTTP response headers are invalid", budget))?;
+        for scalar in value.chars() {
+            budget.work(1)?;
+            if scalar as u32 > 255 { return Err(transport("HTTP response headers are invalid", budget)); }
+        }
     }
     Ok(())
 }

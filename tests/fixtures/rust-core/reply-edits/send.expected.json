@@ -1,14 +1,14 @@
 {
   "schema": 1,
   "generator": "benchmarks/rust-core-oracles/reply-edits.oracle.test.ts",
-  "fixtureSha256": "e9e7adff5f5ded8f08a8076c1f1caac4913a5327ded21a529aa13c58c2c3652e",
+  "fixtureSha256": "10b4a90cd73a85623088b806a950bd83eeab687423c9ab183f585bb8c54fd6bb",
   "tsSourceSha256": {
-    "src/ts/process/index.svelte.ts": "457458acf98ea125a3af733a4cbccf01d2f83011fdc1a5c1616dd52c17d3bff6",
-    "src/ts/process/generationResponseApplication.ts": "fe0b877eff523b749d0393fc8ddd2e992d3d91eb9135296dfa4a94b7e2541506",
+    "src/ts/process/index.svelte.ts": "1ea68308cb4961102af637c8d73646ba700a3121d0e14a67b97f1506aaf80e82",
+    "src/ts/process/generationResponseApplication.ts": "56781c5257b3cd42560539a195c86a6c2165ac8e24604a856737adc16457f153",
     "src/ts/process/generationOutputPhase.ts": "29f04d4c86f1543a2b26b62403962f02d16cd1cb5888d69a1d8c9c5050b8b13b",
-    "src/ts/process/generationConversationOperation.ts": "2aa027e3e7420ee92321e8d7bc8e689dd348946f47c84efdc6f775fae591b762",
-    "src/ts/process/triggers.ts": "0f1cdb6f28e9c45b519092a1e9e1bb73ea2b5c3abf7278b7d62f135d9cdde1d0",
-    "src/ts/process/scriptings.ts": "83357bcb4e1afc4e08da2305a6d59e4413ac15f6d9dec8ce33b7de9c3524bbdf"
+    "src/ts/process/generationConversationOperation.ts": "dd1261a5a4244d5faf598e2cb0d8d7e6b5fee341b64753ce866c31e9f5191c0d",
+    "src/ts/process/triggers.ts": "83429733997250ec05722b0cecc8e6b1fe54924608e237071185a95bf1b862db",
+    "src/ts/process/scriptings.ts": "31d0ad780b4c7f3bdfe3fdeed24e80b9b338e30f0440f8467314c9b779c374f1"
   },
   "node": "v24.12.0",
   "unicode": "16.0",
@@ -1276,6 +1276,155 @@
       }
     },
     {
+      "id": "no-choices-append",
+      "result": {
+        "returned": true,
+        "alerts": [],
+        "requests": 1,
+        "unanswered": 0,
+        "lastPrompt": [
+          {
+            "role": "assistant",
+            "content": "First answer."
+          },
+          {
+            "role": "user",
+            "content": "Second question."
+          },
+          {
+            "role": "developer",
+            "content": "Synthetic global note.\n\nSynthetic author note."
+          }
+        ],
+        "messages": [
+          {
+            "role": "user",
+            "data": "First question.",
+            "chatId": "message-a",
+            "time": 100,
+            "syntheticField": {
+              "kept": [
+                1,
+                "two"
+              ]
+            }
+          },
+          {
+            "role": "char",
+            "data": "First answer.",
+            "chatId": "message-b",
+            "saying": "character",
+            "time": 200
+          },
+          {
+            "role": "user",
+            "data": "Second question.",
+            "chatId": "message-c",
+            "time": 300
+          },
+          {
+            "chatId": "new",
+            "data": "Appended answer.",
+            "role": "char"
+          }
+        ],
+        "note": "Synthetic author note.",
+        "scriptstate": {
+          "preserve": "value"
+        }
+      }
+    },
+    {
+      "id": "no-choices-cut-before",
+      "result": {
+        "returned": true,
+        "alerts": [],
+        "requests": 1,
+        "unanswered": 0,
+        "lastPrompt": [
+          {
+            "role": "assistant",
+            "content": "First answer."
+          },
+          {
+            "role": "user",
+            "content": "Second question."
+          },
+          {
+            "role": "developer",
+            "content": "Synthetic global note.\n\nSynthetic author note."
+          }
+        ],
+        "messages": [
+          {
+            "role": "char",
+            "data": "First answer.",
+            "chatId": "message-b",
+            "saying": "character",
+            "time": 200
+          },
+          {
+            "role": "user",
+            "data": "Second question.",
+            "chatId": "message-c",
+            "time": 300
+          }
+        ],
+        "note": "Synthetic author note.",
+        "scriptstate": {
+          "preserve": "value"
+        }
+      }
+    },
+    {
+      "id": "no-choices-cut-tail",
+      "result": {
+        "returned": false,
+        "alerts": [],
+        "requests": 1,
+        "unanswered": 0,
+        "lastPrompt": [
+          {
+            "role": "assistant",
+            "content": "First answer."
+          },
+          {
+            "role": "user",
+            "content": "Second question."
+          },
+          {
+            "role": "developer",
+            "content": "Synthetic global note.\n\nSynthetic author note."
+          }
+        ],
+        "messages": [
+          {
+            "role": "user",
+            "data": "First question.",
+            "chatId": "message-a",
+            "time": 100,
+            "syntheticField": {
+              "kept": [
+                1,
+                "two"
+              ]
+            }
+          },
+          {
+            "role": "char",
+            "data": "First answer.",
+            "chatId": "message-b",
+            "saying": "character",
+            "time": 200
+          }
+        ],
+        "note": "Synthetic author note.",
+        "scriptstate": {
+          "preserve": "value"
+        }
+      }
+    },
+    {
       "id": "stream-append-cut",
       "result": {
         "returned": true,
@@ -2184,8 +2333,10 @@
     {
       "id": "command-send",
       "result": {
-        "returned": true,
-        "alerts": [],
+        "returned": false,
+        "alerts": [
+          "The conversation changed during generation, so the response could not be applied. Please try again."
+        ],
         "requests": 1,
         "unanswered": 0,
         "lastPrompt": [
@@ -2251,8 +2402,10 @@
     {
       "id": "command-send-as",
       "result": {
-        "returned": true,
-        "alerts": [],
+        "returned": false,
+        "alerts": [
+          "The conversation changed during generation, so the response could not be applied. Please try again."
+        ],
         "requests": 1,
         "unanswered": 0,
         "lastPrompt": [
@@ -2321,8 +2474,10 @@
     {
       "id": "command-comment",
       "result": {
-        "returned": true,
-        "alerts": [],
+        "returned": false,
+        "alerts": [
+          "The conversation changed during generation, so the response could not be applied. Please try again."
+        ],
         "requests": 1,
         "unanswered": 0,
         "lastPrompt": [
@@ -2426,8 +2581,10 @@
     {
       "id": "command-cut-reply",
       "result": {
-        "returned": true,
-        "alerts": [],
+        "returned": false,
+        "alerts": [
+          "The conversation changed during generation, so the response could not be applied. Please try again."
+        ],
         "requests": 1,
         "unanswered": 0,
         "lastPrompt": [
@@ -2461,8 +2618,10 @@
     {
       "id": "command-del",
       "result": {
-        "returned": true,
-        "alerts": [],
+        "returned": false,
+        "alerts": [
+          "The conversation changed during generation, so the response could not be applied. Please try again."
+        ],
         "requests": 1,
         "unanswered": 0,
         "lastPrompt": [
@@ -2502,8 +2661,10 @@
     {
       "id": "command-stream-send",
       "result": {
-        "returned": true,
-        "alerts": [],
+        "returned": false,
+        "alerts": [
+          "The conversation changed during generation, so the response could not be applied. Please try again."
+        ],
         "requests": 1,
         "unanswered": 0,
         "lastPrompt": [
@@ -3298,12 +3459,12 @@
         "unanswered": 0,
         "lastPrompt": [
           {
-            "role": "assistant",
-            "content": "First answer."
+            "content": "First answer.",
+            "role": "assistant"
           },
           {
-            "role": "user",
-            "content": "Second question."
+            "content": "Second question.",
+            "role": "user"
           },
           {
             "content": "Synthetic global note.\n\nSynthetic author note.",
@@ -3361,12 +3522,12 @@
         "unanswered": 0,
         "lastPrompt": [
           {
-            "content": "First answer.",
-            "role": "assistant"
+            "role": "assistant",
+            "content": "First answer."
           },
           {
-            "content": "Second question.",
-            "role": "user"
+            "role": "user",
+            "content": "Second question."
           },
           {
             "role": "developer",

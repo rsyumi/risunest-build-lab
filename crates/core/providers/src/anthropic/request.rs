@@ -3,12 +3,13 @@
 
 use super::response::ToolUse;
 pub use crate::common::tools::{DecodedToolCall, ToolResponsePart};
-use crate::common::tools::{arguments_object, tool_call_matches};
+use crate::common::tools::tool_call_matches;
 use super::settings::{Settings, ThinkingType};
 use super::BuildError;
 use crate::common::built::{finish, url_text};
 pub use crate::common::built::BuiltRequest;
 use crate::common::js::{self, J};
+use crate::common::jsprop;
 use crate::common::params;
 use crate::common::schema::simplify_schema;
 use risunest_ir::chat::{Multimodal, MultimodalData, MultimodalKind, Role};
@@ -36,10 +37,12 @@ const ANTHROPIC_VERSION: &str = "2023-06-01";
 
 fn s(value: &str, budget: &Budget) -> Result<J, Error> { js::str_value(value, budget) }
 
-fn text_block(text: Text, budget: &Budget) -> Result<J, Error> {
+fn text_block(text: Text, budget: &Budget) -> Result<J, Error> { content_block(J::Str(text), budget) }
+
+fn content_block(text: J, budget: &Budget) -> Result<J, Error> {
     let mut block = js::new_object();
     js::set_str(&mut block, "type", s("text", budget)?, budget)?;
-    js::set_str(&mut block, "text", J::Str(text), budget)?;
+    js::set_str(&mut block, "text", text, budget)?;
     Ok(block)
 }
 
@@ -81,7 +84,7 @@ fn image_block(item: &Multimodal, budget: &Budget) -> Result<J, BuildError> {
 
 /// `addClaudeChat`.
 fn add_chat(
-    chats: &mut Vec<Chat>, role: &'static str, content: &Text, cache: bool, multimodals: Option<&[Multimodal]>, one_hour: bool, budget: &Budget,
+    chats: &mut Vec<Chat>, role: &'static str, content: J, cache: bool, multimodals: Option<&[Multimodal]>, one_hour: bool, budget: &Budget,
 ) -> Result<(), BuildError> {
     let images = |chat: &mut Vec<J>| -> Result<(), BuildError> {
         for item in multimodals.unwrap_or(&[]) {
@@ -93,11 +96,11 @@ fn add_chat(
         let blocks = &mut last.content;
         match blocks.last_mut() {
             Some(block) if is_type(block, "text") => {
-                let Some(J::Str(text)) = js::get_mut(block, "text") else { unreachable!("text blocks hold text") };
-                text.append(&js::text("\n\n", budget)?)?;
-                text.append(content)?;
+                let text = js::get_mut(block, "text").expect("text blocks hold text");
+                let joined = js::join(&[&jsprop::to_text(text, budget)?, &jsprop::to_text(&content, budget)?], "\n\n", budget)?;
+                *text = J::Str(joined);
             }
-            _ => blocks.push(text_block(content.copy(budget)?, budget)?),
+            _ => blocks.push(content_block(content, budget)?),
         }
         images(blocks)?;
         if cache {
@@ -105,7 +108,7 @@ fn add_chat(
         }
         return Ok(());
     }
-    let mut blocks = vec![text_block(content.copy(budget)?, budget)?];
+    let mut blocks = vec![content_block(content, budget)?];
     images(&mut blocks)?;
     if cache { mark_cache(&mut blocks[0], one_hour, budget)?; }
     chats.push(Chat { role, content: blocks });
@@ -145,7 +148,7 @@ fn tool_chats(call: &DecodedToolCall, budget: &Budget) -> Result<(Chat, Chat), E
     js::set_str(&mut input, "type", s("tool_use", budget)?, budget)?;
     js::set_str(&mut input, "id", J::Str(call.id.copy(budget)?), budget)?;
     js::set_str(&mut input, "name", J::Str(call.name.copy(budget)?), budget)?;
-    js::set_str(&mut input, "input", arguments_object(&call.arg, budget)?, budget)?;
+    js::set_str(&mut input, "input", js::from_value(&call.arg, budget)?, budget)?;
     let result = tool_result_block(J::Str(call.id.copy(budget)?), &call.response, budget)?;
     Ok((Chat { role: "assistant", content: vec![input] }, Chat { role: "user", content: vec![result] }))
 }
@@ -213,17 +216,18 @@ pub fn build_request(
         let cache = message.cache_point == Some(true);
         let media = message.multimodals.as_deref();
         match message.role {
-            Role::User => add_chat(&mut chats, "user", &message.content, cache, media, one_hour, budget)?,
-            Role::Assistant => add_chat(&mut chats, "assistant", &message.content, cache, media, one_hour, budget)?,
+            Role::User => add_chat(&mut chats, "user", js::content_of(message, budget)?, cache, media, one_hour, budget)?,
+            Role::Assistant => add_chat(&mut chats, "assistant", js::content_of(message, budget)?, cache, media, one_hour, budget)?,
             Role::System => {
                 if chats.is_empty() {
                     system_prompt.append(&js::text("\n\n", budget)?)?;
                     system_prompt.append(&message.content)?;
                 } else {
-                    add_chat(&mut chats, "user", &js::concat(&js::text("System: ", budget)?, &message.content, budget)?, cache, None, one_hour, budget)?;
+                    let content = J::Str(js::concat(&js::text("System: ", budget)?, &message.content, budget)?);
+                    add_chat(&mut chats, "user", content, cache, None, one_hour, budget)?;
                 }
             }
-            Role::Function => {}
+            Role::Function | Role::Other => {}
         }
     }
     if chats.is_empty() && system_prompt.len_units() == 0 { return Err(BuildError::Fail(js::text("No input", budget)?)); }
@@ -243,7 +247,10 @@ pub fn build_request(
         while index < chats[at].content.len() {
             let block = &chats[at].content[index];
             if is_type(block, "text") {
-                let Some(J::Str(text)) = js::get(block, "text") else { return Err(BuildError::Unsupported("text-block-not-text")) };
+                let text = match js::get(block, "text").unwrap_or(&J::Undefined) {
+                    J::Str(text) => text,
+                    other => return Err(BuildError::Thrown(js::not_a_string(other, "string", "matchAll", budget)?)),
+                };
                 let all = js::units(text);
                 let found = tool_call_matches(&all);
                 if !found.is_empty() {

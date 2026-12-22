@@ -244,8 +244,7 @@ fn preset_defaults_and_protected_values_override_stale_mirrors() {
     prepare_ollama(&snapshot).unwrap();
     snapshot.root["doNotChangeFallbackModels"] = json!(true);
     snapshot.root["protectedPresetValues"] = json!({"fallbackModels":{"model":["gpt4o"]}});
-    // A fallback without such parameters fails the send only when the send gets to it.
-    prepare_ollama(&snapshot).unwrap();
+    assert_eq!(prepare_ollama(&snapshot).unwrap_err(), PreparationError::Unsupported("requestBuild".into()));
 }
 
 #[test]
@@ -365,7 +364,7 @@ fn prepared_cases_cover_reset_trimming_defaults_and_inactive_settings() {
 }
 
 #[test]
-fn scripts_without_a_capture_are_rejected_before_any_reservation() {
+fn scripts_without_a_capture_and_invalid_fallbacks_are_rejected_before_any_reservation() {
     use crate::native_generation::service::{self, GenerationError};
     for patch in scripts_without_a_capture() {
         let (_directory, mut store, intent) = stored(&database(&patch));
@@ -373,6 +372,19 @@ fn scripts_without_a_capture_are_rejected_before_any_reservation() {
         assert_eq!(prepare_ollama(&snapshot).unwrap_err(), PreparationError::Invalid("regex-excluded".into()), "{patch}");
         assert_eq!(store.revision().unwrap(), intent.target.expected_revision);
     }
+    let (_directory, mut store, intent) = stored(&database(&json!({
+        "root":{"ollamaURL":"https://stale@host.invalid"},
+        "preset":{"fallbackModels":{"model":["gpt4o","ollama-hosted"]}}
+    })));
+    assert!(matches!(service::reserve_ollama(&mut store, &intent),
+        Err(GenerationError::Preparation(PreparationError::Unsupported(name))) if name == "requestBuild"),
+        "invalid hosted fallback must decline before reservation");
+    assert!(service::active_generations(&store).unwrap().is_empty());
+    assert_eq!(store.revision().unwrap(), intent.target.expected_revision);
+    assert!(matches!(store.generation_preview_snapshot(&intent, true),
+        Err(GenerationError::Preparation(PreparationError::Unsupported(name))) if name == "requestBuild"),
+        "preview must also decline the invalid hosted fallback");
+
     // TypeScript throws on a script it does not know only after the reply. A preview has no reply to check.
     let (_directory, mut store, intent) = stored(&database(&json!({"root":{"banCharacterset":["Hangul","NotAScript"]}})));
     assert!(matches!(service::reserve_ollama(&mut store, &intent),
@@ -989,6 +1001,32 @@ fn assert_claude_model_availability(data: &Value) {
     });
 }
 
+#[test]
+fn buffered_openai_refuses_unserved_settings_before_reservation() {
+    use crate::native_generation::{cbs::PluginCapture, service::{self, GenerationError}};
+    let cases = [
+        ("requestBuild", json!({"root":{"seperateParametersByModel":true}, "preset":{"seperateParametersEnabled":true}})),
+    ];
+    for (field, case) in cases {
+        let mut card = database(&case);
+        let preset = &mut card["botPresets"][0];
+        preset["aiModel"] = json!("reverse_proxy");
+        preset["forceReplaceUrl"] = json!("http://127.0.0.1:1/v1/chat/completions");
+        let (_directory, mut store, mut intent) = stored(&card);
+        let mut host = lore_host();
+        host.plugins = Some(PluginCapture { settled: true, replacer_before_request: 1, chat_output: 1, ..Default::default() });
+        intent.host = Some(host);
+        let root = store.read_root(None).unwrap().value;
+        let snapshot = store.generation_preparation_snapshot(&intent).unwrap();
+        assert_eq!(admitted(&snapshot), Err(PreparationError::Unsupported(field.into())), "{field}: {case}");
+        assert!(matches!(service::reserve_ollama(&mut store, &intent), Err(GenerationError::Preparation(PreparationError::Unsupported(ref name)))
+            if name == field), "{field}: {case}");
+        assert!(service::active_generations(&store).unwrap().is_empty(), "{field}");
+        assert_eq!(store.revision().unwrap(), intent.target.expected_revision, "{field}");
+        assert_eq!(store.read_root(None).unwrap().value["statics"], root["statics"], "{field}");
+    }
+}
+
 // TypeScript clears the old `cipherChat` setting before a chat completions request and sends it unchanged.
 #[test]
 fn the_legacy_cipher_setting_holds_no_send_back() {
@@ -1319,6 +1357,30 @@ fn mistral_routes_admit_stored_tool_history() {
 }
 
 #[test]
+fn anthropic_refuses_unserved_features_before_reservation() {
+    use crate::native_generation::{cbs::PluginCapture, service::{self, GenerationError}};
+
+    let cases = [
+        ("requestBuild", json!({"root":{"seperateParametersByModel":true},"preset":{"seperateParametersEnabled":true}})),
+    ];
+    for (name, patch) in cases {
+        let mut data = database(&patch);
+        if patch["preset"]["aiModel"].is_null() { data["botPresets"][0]["aiModel"] = json!("claude-sonnet-4-6"); }
+        let (_directory, mut store, mut intent) = stored(&data);
+        let mut host = lore_host();
+        host.plugins = Some(PluginCapture { settled: true, ..Default::default() });
+        intent.host = Some(host);
+        let snapshot = store.generation_preparation_snapshot(&intent).unwrap();
+        let expected = PreparationError::Unsupported(name.into());
+        assert_eq!(admitted(&snapshot), Err(expected.clone()), "{name}: {patch}");
+        assert!(matches!(service::reserve_ollama(&mut store, &intent), Err(GenerationError::Preparation(error)) if error == expected),
+            "{name}: {patch}");
+        assert!(service::active_generations(&store).unwrap().is_empty(), "{name}");
+        assert_eq!(store.revision().unwrap(), intent.target.expected_revision, "{name}");
+    }
+}
+
+#[test]
 fn plugin_participation_uses_the_reservation_capture() {
     use crate::native_generation::{cbs::PluginCapture, prepare::admit_ollama, service::{self, GenerationError}};
     let empty = PluginCapture { settled: true, ..Default::default() };
@@ -1545,6 +1607,11 @@ fn editprocess_scripts_run_natively() {
 #[test]
 fn every_admission_refusal_is_in_the_ledger() {
     use std::collections::BTreeSet;
+    // Names built at run time.
+    // `lua-host` stands for the `lua-host:<name>` declines of the Lua screen and for the Lua host's failures without a
+    // label of their own.
+    // The provider projectors and request builds also forward reachable core errors for authorization and parameter overrides.
+    const BUILT: [&str; 1] = ["lua-host"];
     let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
     let ledger: Value = serde_json::from_slice(&std::fs::read(manifest.join("../tests/fixtures/rust-core/admission-ledger.json")).unwrap()).unwrap();
     let listed: BTreeSet<String> = ledger["refusals"].as_object().unwrap().keys().cloned().collect();
@@ -1581,11 +1648,16 @@ fn every_admission_refusal_is_in_the_ledger() {
         let source = std::fs::read_to_string(&path).unwrap();
         let production = tests.find(&source).map_or(source.as_str(), |test| &source[..test.start()]);
         for pattern in &refusals {
-            // `lua-host` labels a script run that failed. It holds no send back.
-            found.extend(pattern.captures_iter(production).map(|captures| captures[1].to_owned())
-                .filter(|name| name.split(':').next() != Some("lua-host")));
+            found.extend(pattern.captures_iter(production).map(|captures| {
+                let name = &captures[1];
+                match name.split_once(':') {
+                    Some(("lua-host", _)) => "lua-host".to_owned(),
+                    _ => name.to_owned(),
+                }
+            }));
         }
     }
+    found.extend(BUILT.iter().map(|name| (*name).to_owned()));
     assert_eq!(found.difference(&listed).collect::<Vec<_>>(), Vec::<&String>::new(), "refusals missing from the ledger");
     assert_eq!(listed.difference(&found).collect::<Vec<_>>(), Vec::<&String>::new(), "ledger names no source refuses");
 }
@@ -2021,7 +2093,7 @@ fn every_ollama_case_prepares_what_the_recorded_send_sent() {
 // in the token total and in the final recheck, which empties removable entries or fails the send.
 #[test]
 fn lua_request_multimodals_count_as_the_recorded_send_counted_them() {
-    use risunest_ir::chat::{MultimodalData, MultimodalKind, PromptMessage, Role};
+    use risunest_ir::chat::{MultimodalData, MultimodalKind, PromptMessage};
     crate::native_generation::commands::host_init("Mozilla/5.0 (Synthetic) RisuNest-command-test").unwrap();
     let cases: Value = serde_json::from_str(include_str!("../../../tests/fixtures/rust-core/prompt/send.cases.json")).unwrap();
     let expected: Value = serde_json::from_str(include_str!("../../../tests/fixtures/rust-core/prompt/send.expected.json")).unwrap();
@@ -2032,7 +2104,7 @@ fn lua_request_multimodals_count_as_the_recorded_send_counted_them() {
     let sent = |message: &Value| json!([message["role"], message["content"], message["multimodals"].as_array().map(|entries| entries.iter()
         .map(|entry| json!([entry["type"], entry["base64"], number(&entry["width"]), number(&entry["height"])])).collect::<Vec<_>>())]);
     let prepared = |message: &PromptMessage| {
-        let role = match message.role { Role::System => "system", Role::User => "user", Role::Assistant => "assistant", Role::Function => "function" };
+        let role = message.role.name();
         let entries = message.multimodals.as_ref().map(|entries| entries.iter().map(|entry| {
             let kind = match entry.kind {
                 MultimodalKind::Image => "image", MultimodalKind::Video => "video", MultimodalKind::Audio => "audio", MultimodalKind::Signature => "signature",
@@ -2819,9 +2891,11 @@ fn preparation_carrier_retains_variables_and_the_original_failure() {
     let ordinary = prepare_ollama_owned(&snapshot);
     assert!(ordinary.variables.assignments.is_empty());
     let mut refused = snapshot;
-    refused.root["banCharacterset"] = json!(["NotAScript"]);
+    refused.preset["aiModel"] = json!("gpt4o");
+    refused.root["seperateParametersByModel"] = json!(true);
+    refused.preset["seperateParametersEnabled"] = json!(true);
     let attempt = prepare_ollama_owned(&refused);
-    assert_eq!(attempt.result.unwrap_err(), PreparationError::Invalid("banCharacterset".into()));
+    assert_eq!(attempt.result.unwrap_err(), PreparationError::Unsupported("requestBuild".into()));
     assert!(attempt.variables.assignments.is_empty());
 }
 
@@ -3485,7 +3559,7 @@ fn selected_tools_reserve_sends_and_previews() {
 }
 
 #[test]
-fn graphmem_is_admitted_with_every_embedding_model() {
+fn graphmem_admission_by_embedding_model() {
     let card = database(&json!({
         "root":{"modules":[{"id":"graph","mcp":{"url":"internal:graphmem"}}],"enabledModules":["graph"],"useStreaming":false,
             "ollamaRequestFormat":0,"ollamaCloudModel":"synthetic-cloud","ollamaApiKey":"synthetic-cloud-key"},
@@ -3493,39 +3567,49 @@ fn graphmem_is_admitted_with_every_embedding_model() {
     }));
     let (_directory, mut store, intent) = stored(&card);
     let mut snapshot = store.generation_preparation_snapshot(&intent).unwrap();
-    let mut host = lore_host();
-    host.page_calls = true;
-    snapshot.host = Some(host);
-    for model in [None, Some(""), Some("ada"), Some("custom"), Some("voyageContext4"), Some("MiniLM"), Some("bgeM3KoGPU"),
-        Some("synthetic-unknown")] {
-        snapshot.root["hypaModel"] = json!(model);
-        assert_eq!(admitted(&snapshot), Ok(()), "{model:?}");
+    let refused = Err(PreparationError::Unsupported("tools.graphmem".into()));
+    for page in [false, true] {
+        let mut host = lore_host();
+        host.page_calls = page;
+        snapshot.host = Some(host);
+        for model in ["ada", "openai3small", "openai3large", "custom", "voyageContext3", "voyageContext4"] {
+            snapshot.root["hypaModel"] = json!(model);
+            assert_eq!(admitted(&snapshot), Ok(()), "{model} page={page}");
+        }
+        for model in [None, Some(""), Some("MiniLM"), Some("MiniLMGPU"), Some("nomic"), Some("nomicGPU"),
+            Some("bgeSmallEn"), Some("bgeSmallEnGPU"), Some("bgem3"), Some("bgem3GPU"), Some("multiMiniLM"),
+            Some("multiMiniLMGPU"), Some("bgeM3Ko"), Some("bgeM3KoGPU")] {
+            snapshot.root["hypaModel"] = json!(model);
+            assert_eq!(admitted(&snapshot), if page { Ok(()) } else { refused.clone() }, "{model:?} page={page}");
+        }
+        snapshot.root["hypaModel"] = json!("unsupported");
+        assert_eq!(admitted(&snapshot), refused, "unsupported model page={page}");
     }
 }
 
 #[test]
-fn a_send_with_every_form_of_tool_entry_reserves() {
-    use crate::native_generation::{cbs::PluginCapture, prepare::admit_ollama, service};
+fn tool_entries_without_a_client_refuse_under_their_name_before_reservation() {
+    use crate::native_generation::{cbs::PluginCapture, prepare::{admit_ollama, prepare_ollama_owned}, service::{self, GenerationError}};
     let report = |id: &str| Some(PluginCapture { settled: true, mcp_ids: vec![id.into()], ..Default::default() });
-    for (url, plugins) in [
-        (json!("https://mcp.example.invalid/mcp"), None),
-        (json!("stdio:{\"url\":\"http://127.0.0.1:9/mcp\"}"), None),
-        (json!("stdio:{\"command\":\"node\",\"args\":[\"server.js\"]}"), None),
-        (json!("plugin:synthetic"), report("plugin:synthetic")),
-        (json!("plugin:synthetic"), None),
-        (json!("internal:fs"), None),
-        (json!("internal:risuai"), None),
-        (json!("internal:aiaccess"), None),
-        (json!("internal:googlesearch"), None),
-        (json!("internal:graphmem"), None),
-        (json!("internal:dice"), None),
-        // Entries `connectMCPs` skips or leaves out.
-        (json!("internal:synthetic"), None),
-        (json!("stdio:not json"), None),
-        (json!("plugin:synthetic"), report("plugin:other")),
-        (json!("synthetic"), None),
-        (json!("stdio:{\"url\":\"ws://mcp.example.invalid\"}"), None),
-        (json!(""), None),
+    for (url, plugins, refusal) in [
+        (json!("https://mcp.example.invalid/mcp"), None, None),
+        (json!("stdio:{\"url\":\"http://127.0.0.1:9/mcp\"}"), None, None),
+        (json!("stdio:{\"command\":\"node\",\"args\":[\"server.js\"]}"), None, cfg!(mobile).then_some("tools.stdio")),
+        (json!("stdio:not json"), None, cfg!(mobile).then_some("tools.stdio")),
+        (json!("plugin:synthetic"), report("plugin:synthetic"), None),
+        (json!("plugin:synthetic"), None, None),
+        (json!("internal:fs"), None, None),
+        (json!("internal:risuai"), None, None),
+        (json!("internal:aiaccess"), None, None),
+        (json!("internal:googlesearch"), None, None),
+        (json!("internal:graphmem"), None, Some("tools.graphmem")),
+        (json!("internal:dice"), None, None),
+        (json!("internal:synthetic"), None, Some("tools.internal")),
+        // Entries `initializeMCPs` skips without an effect.
+        (json!("plugin:synthetic"), report("plugin:other"), None),
+        (json!("synthetic"), None, None),
+        (json!("stdio:{\"url\":\"ws://mcp.example.invalid\"}"), None, None),
+        (json!(""), None, None),
     ] {
         let (_directory, mut store, mut intent) = stored(&lore_database(&json!({
             "root":{"modules":[{"id":"tool","mcp":{"url":url}}],"enabledModules":["tool"]},"preset":{"moduleIntergration":""}
@@ -3534,8 +3618,17 @@ fn a_send_with_every_form_of_tool_entry_reserves() {
         host.plugins = plugins;
         intent.host = Some(host);
         let snapshot = store.generation_preparation_snapshot(&intent).unwrap();
-        assert!(admit_ollama(&snapshot).is_ok(), "{url}");
-        assert!(service::reserve_ollama(&mut store, &intent).is_ok(), "{url}");
+        if let Some(name) = refusal {
+            let refused = PreparationError::Unsupported(name.into());
+            assert_eq!(admitted(&snapshot), Err(refused.clone()), "{url}");
+            assert_eq!(prepare_ollama_owned(&snapshot).result.map(|_| ()), Err(refused.clone()), "{url}");
+            assert!(matches!(service::reserve_ollama(&mut store, &intent), Err(GenerationError::Preparation(error)) if error == refused),
+                "{url}");
+            assert!(service::active_generations(&store).unwrap().is_empty(), "{url}");
+        } else {
+            assert!(admit_ollama(&snapshot).is_ok(), "{url}");
+            assert!(service::reserve_ollama(&mut store, &intent).is_ok(), "{url}");
+        }
         assert_eq!(store.revision().unwrap(), intent.target.expected_revision, "{url}");
     }
 }

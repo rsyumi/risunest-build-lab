@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs'
 import { activateRoots } from './anthropicOracleSupport'
 import * as send from '../../src/ts/process/index.svelte'
 import { captureNativeHost } from '../../src/ts/process/nativeHostCapture'
-import { createNativeMCPDispatch, MCPs } from '../../src/ts/process/mcp/mcp'
+import { createNativeMCPDispatch } from '../../src/ts/process/mcp/mcp'
 import { resetScriptCache } from '../../src/ts/process/scripts'
 import { readOracleCases, settleOracle } from '../rust-core-oracles/oracleFile'
 import {
@@ -84,11 +84,6 @@ async function capture(entry: Case) {
         fetch.mockRestore()
         alerts.unsubscribe()
         await unloadSyntheticPlugin()
-        // Clients outlive a send and keep the order in which they were opened. Each case is the first one of an app.
-        for (const key of Object.keys(MCPs)) {
-            MCPs[key].destroy()
-            delete MCPs[key]
-        }
     }
     const changed = changedFields(database, await storedRecords())
     expect(unexpected, id).toEqual([])

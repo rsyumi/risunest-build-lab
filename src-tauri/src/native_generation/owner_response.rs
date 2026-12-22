@@ -953,7 +953,7 @@ impl Response {
                     hosts.ok_or(StageError::Cancelled).and_then(|(_, cancel)| count(cancel)).and_then(|reply| stage.resume(reply, budget))
                 }
                 // RepeatBackSource is handled by the stage itself.
-                request => stage.resume(HostReply::Unsupported(prepare::unanswered_name(&request)), budget),
+                request => Err(prepare::unanswered(&request)),
             };
         }
         // TS speaks each buffered result before the current-chat pass, or just the final snapshot of a stream.

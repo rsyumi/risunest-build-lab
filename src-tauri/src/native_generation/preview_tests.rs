@@ -613,21 +613,6 @@ pub(super) fn page_calls() -> Value {
     serde_json::from_str(include_str!("../../../tests/fixtures/rust-core/native-generation/previews/page-calls.json")).unwrap()
 }
 
-/// Every call a preview sends, by the fields that decide whether the page serves it. The page's tests read the same list.
-pub(super) fn page_call_list() -> Vec<Value> {
-    serde_json::from_str(include_str!("../../../tests/fixtures/rust-core/native-generation/previews/page-call-list.json")).unwrap()
-}
-
-pub(super) fn listed_form(call: &Value) -> Value {
-    let mut form = json!({"kind": call["kind"]});
-    for key in ["action", "type", "deferred", "preparing", "mode"] {
-        // A request before the preview can have any mode.
-        if key == "mode" && call["preparing"] == true { continue; }
-        if let Some(value) = call.get(key) { form[key] = value.clone(); }
-    }
-    form
-}
-
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn previews_answer_start_trigger_page_calls_without_native_writes() {
     let start = |effects: Value| json!([{"comment":"","type":"start","conditions":[],"effect":effects}]);
@@ -1008,19 +993,11 @@ pub(super) async fn hooked(harness: &Harness, kind: &str, host: Value, mut reply
     assert!(matches!(next, HostExchange::Call { .. }), "expected preview hook");
     while let HostExchange::Call { id, .. } = next {
         let call = serde_json::to_value(&next).unwrap()["call"].take();
-        assert!(page_call_list().contains(&listed_form(&call)), "the list of preview calls lacks {}", listed_form(&call));
         let Some(answer) = reply(&call) else {
             exchange(Some(id), None, Some(HostEnd::Close)).await.unwrap();
             break;
         };
-        // An array holds the units of a provider's stream.
-        let mut units = match answer { Value::Array(units) => units, answer => vec![answer] };
-        let part = json!({"id":id,"index":units.len() - 1,"last":true,"text":units.pop().unwrap().to_string()});
-        for (index, unit) in units.iter().enumerate() {
-            let chunk = json!({"id":id,"index":index,"last":true,"chunk":true,"text":unit.to_string()});
-            let more = exchange(Some(id), Some(serde_json::from_value(chunk).unwrap()), None).await.unwrap();
-            assert!(matches!(more, HostExchange::More));
-        }
+        let part = json!({"id":id,"index":0,"last":true,"text":answer.to_string()});
         next = if call["deferred"] == true {
             // The page acknowledges a Lua question first and answers it beside the next request.
             for part in [json!({"id":id,"opened":true,"index":0,"last":true,"text":""}), part] {

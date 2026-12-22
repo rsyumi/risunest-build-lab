@@ -29,8 +29,7 @@ import {
 import { isTauri } from "../../platform";
 import { captureSelectedConversationTarget } from "../../storage/persistentDataRuntime.svelte";
 
-/** Names the open chat, so a slow image takes this before its request. */
-export function newInlayMetadata(): Record<string, unknown> {
+function newInlayMetadata(): Record<string, unknown> {
     const target = captureSelectedConversationTarget()
     return { createdAt: Date.now(), ...(target ? { charId: target.characterId, chatId: target.conversationId } : {}) }
 }

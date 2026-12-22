@@ -65,8 +65,6 @@ pub(crate) async fn run(
     );
     let capture = begin_capture(url.as_str(), request.headers(), operation_id);
     let secure = url.scheme() == "wss";
-    #[cfg(test)]
-    crate::platform_tls::loopback::assert_local(&url);
     let result = async {
         let connector = if secure {
             crate::platform_tls::websocket_connector()

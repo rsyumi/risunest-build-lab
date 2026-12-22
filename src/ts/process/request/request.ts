@@ -4,7 +4,6 @@ import { createRequestAbortScope } from '../../network/requestAbortScope';
 import { language } from "../../../lang";
 import { fetchNative, globalFetch } from "../../globalApi.svelte";
 import { getModelInfo, LLMFlags, LLMFormat, type LLMModel } from "../../model/modellist";
-import { isTauri } from "../../platform";
 import { risuChatParser, risuEscape, risuUnescape } from "../../parser/parser.svelte";
 import { pluginProcess, pluginV2 } from "../../plugins/plugins.svelte";
 import { getCurrentCharacter, getCurrentChat, getDatabase, type character } from "../../storage/database.svelte";
@@ -228,27 +227,16 @@ export async function requestChatData(
 ):Promise<requestDataResponse> {
     return holdModelCall(signal => boundary
         ? runOutputPluginRequest(boundary, signal, (requestSignal, beforePlugin) =>
-            requestChatDataUnderHold({ ...arg, nativeAux: false, pluginDispatch: { signal: requestSignal, beforePlugin } }, model, requestSignal), collect)
+            requestChatDataUnderHold({ ...arg, pluginDispatch: { signal: requestSignal, beforePlugin } }, model, requestSignal), collect)
         : requestChatDataUnderHold(arg, model, signal ?? null), abortSignal ?? boundary?.signal ?? arg.pluginDispatch?.signal)
 }
 
 async function requestChatDataUnderHold(arg:requestDataArgument, model:ModelModeExtended, abortSignal:AbortSignal=null):Promise<requestDataResponse> {
     if (pluginStartupGate.refuse()) return { type: 'fail', result: language.risuNest.pluginStartup.requestRefused }
-    if (arg.nativeAux) {
-        const { requestNativeAux } = await import('./nativeAuxRequest')
-        const response = await requestNativeAux(arg, model, abortSignal)
-        if (response) return response
-    }
     const beforePlugin = arg.pluginDispatch?.beforePlugin
     const db = getDatabase()
     const fallBackModels:string[] = safeStructuredClone(db?.fallbackModels?.[model] ?? [])
-    let tools = arg.tools
-    try {
-        tools ??= await getTools(arg.pluginDispatch, abortSignal ?? undefined)
-    } catch (error) {
-        if(beforePlugin || !abortSignal?.aborted) throw error
-        return { type: 'fail', result: 'Aborted' }
-    }
+    const tools = arg.tools ?? (await getTools(arg.pluginDispatch))
     fallBackModels.push('')
     let da:requestDataResponse
 
@@ -503,16 +491,7 @@ export function selectRequestModel(mode: ModelModeExtended, staticModel?: string
 
 /** One provider call for a plugin's `runLLMModel`, without replacers, triggers, outer retries or fallback models. */
 export async function requestPluginModel(arg:requestDataArgument, model:ModelModeExtended, abortSignal:AbortSignal=null):Promise<requestDataResponse> {
-    return holdModelCall(async signal => {
-        if (isTauri) {
-            if (pluginStartupGate.refuse()) return { type: 'fail', result: language.risuNest.pluginStartup.requestRefused }
-            const { requestNativeAux } = await import('./nativeAuxRequest')
-            const response = await requestNativeAux(arg, model, signal ?? null, 'plugin')
-            if (response) return response
-            if (signal?.aborted) return { type: 'fail', result: 'Aborted' }
-        }
-        return requestChatDataMain(arg, model, signal)
-    }, abortSignal)
+    return holdModelCall(signal => requestChatDataMain(arg, model, signal), abortSignal)
 }
 
 export async function requestChatDataMain(arg:requestDataArgument, model:ModelModeExtended, abortSignal:AbortSignal=null):Promise<requestDataResponse> {
@@ -806,41 +785,29 @@ async function requestOobaLegacy(arg:RequestDataArgumentExtended):Promise<reques
         const close = () => {
             oobaboogaSocket.close()
         }
-        let ended = false
-        let fail:(error:unknown) => void
-        const stream = new ReadableStream<StreamResponseChunk>({
+        const stream = new ReadableStream({
             start(controller){
                 let readed = "";
-                fail = (error) => {
-                    close()
-                    if(ended) return
-                    ended = true
-                    controller.error(error)
-                }
                 oobaboogaSocket.onmessage = (event) => {
                     const json = JSON.parse(event.data);
-                    if (ended) return
                     if (json.event === "stream_end") {
-                        ended = true
                         close()
                         controller.close()
                         return
                     }
                     if (json.event !== "text_stream") return
                     readed += json.text
-                    controller.enqueue({ "0": readed })
+                    controller.enqueue(readed)
                 };
                 oobaboogaSocket.send(JSON.stringify(bodyTemplate));
             },
             cancel(){
-                ended = true
                 close()
             }
         })
-        const connectionLost = () => fail(new Error(`WebSocket connection to '${streamUrl}' closed before the reply ended`))
-        oobaboogaSocket.onerror = connectionLost
-        oobaboogaSocket.onclose = connectionLost
-        abortSignal?.addEventListener("abort", () => fail(abortSignal.reason))
+        oobaboogaSocket.onerror = close
+        oobaboogaSocket.onclose = close
+        abortSignal?.addEventListener("abort", close)
 
         return {
             type: 'streaming',

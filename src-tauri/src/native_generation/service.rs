@@ -318,7 +318,7 @@ fn uses_schema_cbs(snapshot: &PreparationSnapshot, db: &Value, targets: &[SendTa
 }
 
 /// The stored schema texts a request can render, by what renders them.
-struct SchemaSources { extract: bool, interface: bool }
+struct SchemaSources { extract: bool, interface: bool, claude: bool }
 
 impl SchemaSources {
     /// The sources whose text `matches`, or none when no request can render one.
@@ -333,7 +333,9 @@ impl SchemaSources {
             let Ok(input) = Text::from_str(text, &budget) else { return true };
             risunest_prompt::templates::json_schema::is_interface(&input)
         });
-        (extract || interface).then_some(Self { extract, interface })
+        // Buffered Claude renders jsonSchema itself as the extraction key, even for a non-interface.
+        let claude = truth(&preset["extractJson"]) && schema.is_some();
+        (extract || interface || claude).then_some(Self { extract, interface, claude })
     }
 
     fn reach(&self, snapshot: &PreparationSnapshot, targets: &[SendTarget<'_>]) -> bool {
@@ -342,7 +344,7 @@ impl SchemaSources {
             Profile::Gemini => self.extract || self.interface,
             Profile::OpenAiCompatible => self.extract || self.interface && !matches!(target.capture_provider(snapshot, &mut records),
                 Ok(Some(CapturedProvider { provider: CompatibleProvider::OpenAiCompatible(config), .. })) if !config.sends_schema()),
-            Profile::Anthropic => !target.streaming && !target.batch && self.extract,
+            Profile::Anthropic => !target.streaming && !target.batch && self.claude,
             _ => false,
         })
     }
@@ -505,8 +507,20 @@ pub(crate) fn history_window_row(
 
 pub(crate) fn precheck_provider(root: &Value, preset: &Value, mode: SendMode, host: Option<&super::cbs::HostCapture>) -> Result<(), GenerationError> {
     // Check delivery at admission, after reading the character's `escapeOutput`.
-    for target in super::profile::targets_for(preset, root, host, mode, false)? {
-        if target.profile.is_ollama() { capture_ollama(root, target.streaming, target.profile)?; }
+    let mut hosted_seen = false;
+    for (index, target) in super::profile::targets_for(preset, root, host, mode, false)?.into_iter().enumerate() {
+        if !target.profile.is_ollama() { continue; }
+        let config = capture_ollama(root, target.streaming, target.profile)?;
+        // Hosted targets share one URL. Keep the initial target's transport diagnostic.
+        if target.profile == Profile::Ollama && !hosted_seen {
+            hosted_seen = true;
+            if index != 0 {
+                let budget = risunest_ir::Budget::new(super::prepare::PREPARATION_LIMITS, Arc::default())
+                    .map_err(super::inputs::budget_error)?;
+                super::ollama_transport::endpoint(&config.host, owner::OwnerLimits::production().transport, &budget)
+                    .map_err(|_| super::inputs::unsupported("requestBuild"))?;
+            }
+        }
     }
     Ok(())
 }

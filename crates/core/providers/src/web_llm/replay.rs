@@ -8,7 +8,7 @@ use crate::common::js::tests::budget;
 use crate::common::reformat::reformat;
 use crate::common::replay_kit::{message, parse, same_hash, t, to_value, Jv};
 use crate::text_completion::{testkit::s, unstringlize_chat};
-use risunest_ir::{chat::Role, Value};
+use risunest_ir::Value;
 
 const CASES: &[u8] = include_bytes!("../../../../../tests/fixtures/rust-core/providers/web-llm/requests.cases.json");
 const EXPECTED: &[u8] = include_bytes!("../../../../../tests/fixtures/rust-core/providers/web-llm/requests.expected.json");
@@ -17,10 +17,6 @@ struct Settings(Vec<(String, Value)>);
 impl Source for Settings {
     fn get(&self, name: &str) -> Option<&Value> { self.0.iter().rev().find(|(key, _)| key == name).map(|(_, value)| value) }
     fn default(&self, _: &str) -> Option<&Value> { None }
-}
-
-fn role(role: Role) -> &'static str {
-    match role { Role::System => "system", Role::User => "user", Role::Assistant => "assistant", Role::Function => "function" }
 }
 
 #[test]
@@ -48,7 +44,7 @@ fn a_page_run_model_gets_the_typescript_settings_and_its_reply_the_typescript_cl
 
         let formated = reformat(fixture.need("messages").list().iter().map(|item| message(item, &b)).collect(),
             &projected.flags, &projected.system_replacement(), &b).unwrap();
-        let shape: String = formated.iter().map(|message| format!("<|im_start|>{}\n{}<|im_end|>\n", role(message.role), s(&message.content))).collect();
+        let shape: String = formated.iter().map(|message| format!("<|im_start|>{}\n{}<|im_end|>\n", message.role.name(), s(&message.content))).collect();
         assert_eq!(format!("{shape}<|im_start|>assistant\n"), run.need("prompt").string(), "{id}");
 
         let reply = match entry.get("reply") { None => "The hall is dark.".to_owned(), Some(Jv::Null) => String::new(), Some(reply) => reply.string() };
