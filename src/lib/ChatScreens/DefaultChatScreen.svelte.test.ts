@@ -13,7 +13,7 @@ import { chatScreenState } from '../../ts/ui/chatScreenState.svelte'
 import { doingChat } from 'src/ts/process/index.svelte'
 import { updateDeviceSettings } from 'src/ts/storage/deviceSettings'
 import { noteGenerationMessage, noteGenerationStarted, subscribeGenerationEnd, type GenerationEndRecord } from 'src/ts/process/generationEnd'
-import { ActiveConversationSession } from 'src/ts/storage/activeConversationSession'
+import { ActiveConversationSession, ConversationSessionInactiveError } from 'src/ts/storage/activeConversationSession'
 import { installDisplayRecovery } from 'src/ts/displayRecovery.svelte'
 import { recoveryStore } from 'src/ts/displayRecovery.testSupport'
 
@@ -23,8 +23,9 @@ const mocks = vi.hoisted(() => ({ command: vi.fn(), trigger: vi.fn(), generate: 
     translate: vi.fn(), chatsProps: null as any, confirm: vi.fn(async () => false), session: null as ActiveConversationSession | null,
     viewport: { jumpTo: async () => true, jumpToTop: vi.fn(async () => true), jumpToBottom: vi.fn(async () => true), navigateMessage: vi.fn(async () => true) },
     target: { characterId: 'character', conversationId: 'chat', navigationGeneration: 1, storeRevision: 1, sessionToken: 'windowed' },
-    nativeInputAvailable: false, nativeInput: vi.fn(),
+    nativeInputAvailable: false, nativeInput: vi.fn(), runtime: 'web' as 'web' | 'tauri',
 }))
+vi.mock('src/ts/platform', async () => (await import('src/ts/platform.testSupport')).platformModule(() => ({ runtime: mocks.runtime, os: 'windows' })))
 vi.mock('src/ts/stores.svelte', () => {
     const DBState = $state({ db: {} })
     const onboardingModalStore = $state({ open: false })
@@ -104,6 +105,7 @@ beforeEach(async () => {
     mocks.native = false
     mocks.historyLimit = false
     mocks.nativeInputAvailable = false
+    mocks.runtime = 'web'
     mocks.targetCaptures = 0
     mocks.session = null
     mocks.target = { characterId: 'character', conversationId: 'chat', navigationGeneration: 1, storeRevision: 1, sessionToken: 'windowed' }
@@ -426,6 +428,41 @@ it.each([false, true])('clears the submitted slash command only on the same navi
     )
     expect(document.querySelector<HTMLTextAreaElement>('textarea.input-text')!.value).toBe(moved ? input : '')
     expect(mocks.error).not.toHaveBeenCalled()
+})
+
+it('leaves the conversation of a slash command in the app to the command', async () => {
+    mocks.bounded = true
+    mocks.runtime = 'tauri'
+    const value = () => document.querySelector<HTMLTextAreaElement>('textarea.input-text')!.value
+    mocks.command.mockResolvedValueOnce('')
+    type('/trigger press')
+    send()
+    await vi.waitFor(() => expect(value()).toBe(''))
+    expect(mocks.acquireComplete).not.toHaveBeenCalled()
+
+    // Leaving the conversation ends the command without an error, and the text stays.
+    mocks.command.mockRejectedValueOnce(new ConversationSessionInactiveError())
+    type('/trigger left')
+    send()
+    await vi.waitFor(() => expect(mocks.command).toHaveBeenCalledTimes(2))
+    await domSettled()
+    expect(value()).toBe('/trigger left')
+    expect(mocks.error).not.toHaveBeenCalled()
+
+    const conversation = DBState.db.characters[0].chats[0]
+    const session = mocks.session = new ActiveConversationSession({ characterId: 'character', conversationId: 'chat', conversation, storeRevision: 1 })
+    mocks.acquireComplete.mockResolvedValue({ session, target: mocks.target, release: vi.fn() })
+    mocks.command.mockImplementationOnce(async (_command, _operation, { withCompleteConversation }) => {
+        expect(mocks.acquireComplete).not.toHaveBeenCalled()
+        await withCompleteConversation(async () => expect(mocks.acquireComplete).toHaveBeenCalledOnce())
+        return false
+    })
+    mocks.trigger.mockResolvedValue(null)
+    type('/shrug it off')
+    send()
+    await vi.waitFor(() => expect(mocks.generate).toHaveBeenCalledOnce())
+    expect(conversation.message).toEqual([expect.objectContaining({ role: 'user', data: '/shrug it off' })])
+    expect(mocks.command).toHaveBeenCalledTimes(3)
 })
 
 it('runs the input step over a history window when the loading limit is on', async () => {
