@@ -1,8 +1,9 @@
 //! The stored records `risuChatParser` reads outside its input, read into the CBS host database. The send's CBS stage
 //! and the display render read them alike and set what only they know on the result.
 
-use risunest_cbs_experimental::cbs::processor::{text_units, Character as Card, Chat, Database, LocalePart, LocalePattern, LocalTime, Module,
-    Platform, Snapshot, Source, TimeZone};
+use crate::asset_lists::{stored_entries, AssetLists};
+use risunest_cbs_experimental::cbs::processor::{text_units, AssetEntries, Character as Card, Chat, Database, LocalePart, LocalePattern, LocalTime,
+    Module, Platform, Snapshot, Source, TimeZone};
 use risunest_cbs_experimental::cbs::{units, Units};
 use risunest_ir::stage::StageError;
 use risunest_ir::{Budget, OwnedVec, Text, Value};
@@ -185,18 +186,25 @@ pub(crate) fn values(value: Option<&Value>, budget: &Budget) -> Result<Option<Ve
     }
 }
 
+/// An asset list, which stays unread when the record only refers to it.
+pub(crate) fn assets(value: Option<&Value>, lists: Option<&AssetLists>, budget: &Budget) -> Result<Option<AssetEntries>, StageError> {
+    if let Some(entries) = stored_entries(value, lists, budget)? { return Ok(Some(entries)); }
+    Ok(values(value, budget)?.map(AssetEntries::Loaded))
+}
+
 /// Only the fields read by moduleenabled and moduleassetlist, in getModules() order.
-pub(crate) fn modules<'a>(selected: impl IntoIterator<Item = &'a Value>, budget: &Budget) -> Result<Vec<Module>, StageError> {
+pub(crate) fn modules<'a>(selected: impl IntoIterator<Item = &'a Value>, lists: Option<&AssetLists>, budget: &Budget) -> Result<Vec<Module>, StageError> {
     selected.into_iter().map(|module| {
         let namespace = module.get(b"namespace", budget)?.map(|value| copy(value, budget)).transpose()?;
-        Ok(Module { namespace: namespace.unwrap_or(Value::Undefined), assets: values(module.get(b"assets", budget)?, budget)? })
+        Ok(Module { namespace: namespace.unwrap_or(Value::Undefined), assets: assets(module.get(b"assets", budget)?, lists, budget)? })
     }).collect()
 }
 
 /// The records of `input` as the send's CBS reads them, with `getModelInfo(db.aiModel)` from `model_info`, which gets the
 /// resolved settings and the stored `aiModel`. The database leaves the host state at its defaults: no window size, no
 /// local time and no platform. `lore` also copies the lore entries of the character, the chat and the selected modules.
-pub(crate) fn read(input: &PromptInput, lore: bool, budget: &Budget,
+/// `lists` has the asset lists the records refer to.
+pub(crate) fn read(input: &PromptInput, lists: Option<&AssetLists>, lore: bool, budget: &Budget,
     model_info: impl FnOnce(&Settings<'_>, Option<&Value>) -> Result<Option<Value>, StageError>) -> Result<Records, StageError> {
     let root = Root::new(&input.root)?;
     let preset = input.preset.as_ref().map(Preset::new).transpose()?;
@@ -254,8 +262,8 @@ pub(crate) fn read(input: &PromptInput, lore: bool, budget: &Budget,
         alternate_greetings,
         default_variables: field_text("defaultVariables")?.unwrap_or_default(),
         global_lore: entries(field("globalLore")?)?,
-        emotion_images: values(field("emotionImages")?, budget)?,
-        additional_assets: values(field("additionalAssets")?, budget)?,
+        emotion_images: assets(field("emotionImages")?, lists, budget)?,
+        additional_assets: assets(field("additionalAssets")?, lists, budget)?,
         prebuilt_asset_command: character.truthy("prebuiltAssetCommand", budget)?,
         prebuilt_asset_exclude: values(field("prebuiltAssetExclude")?, budget)?,
         chat: Chat {
@@ -279,7 +287,7 @@ pub(crate) fn read(input: &PromptInput, lore: bool, budget: &Budget,
         module_lorebooks(&selected, budget)?.into_iter().map(|entry| copy(entry, budget)).collect::<Result<_, _>>()?
     } else { Vec::new() };
     let database = Database {
-        modules: modules(selected, budget)?,
+        modules: modules(selected, lists, budget)?,
         module_lorebooks,
         character: Some(card),
         persona_prompt,

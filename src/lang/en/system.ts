@@ -162,11 +162,9 @@ export const system = {
     luaOutputError: "An error occurred while running the Lua editOutput listener.",
     luaOutputTriggerError: "An error occurred while running the Lua onOutput trigger.",
     nativeGeneration: {
-        unsupported: "The reply could not be generated because of a setting or content that RisuNest does not support ({0}). Change or remove it, then try again.",
-        anyPart: "character, module or preset",
-        newerData: "This device has data from a newer version of RisuNest. Update the app, then try again.",
+        unsupported: "The reply could not be generated because this chat uses a setting or content that generating replies in the app does not support. Turn off 'Generate replies in the app' under Performance in RisuNest settings and try again.",
         requestHeader: "The message could not be sent because a request header has a name or value that cannot be sent.",
-        interaction: "The trigger or button could not run because of content that RisuNest does not support ({0}). Change or remove it, then try again.",
+        interaction: "The trigger or button could not run because it uses a setting or content that generating replies in the app does not support. Turn off 'Generate replies in the app' under Performance in RisuNest settings and try again.",
         continueReroll: "The response could not be continued because regenerating it did not finish. Open the chat again, then try again.",
         receiveInterrupted: "The message could not be sent because syncing did not finish. Reconnect or disconnect sync, then try again.",
     },

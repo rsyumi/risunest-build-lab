@@ -11,7 +11,6 @@ import { usesTypeScript } from '../process/inputFallback'
 import { captureNativeEnvironment } from '../process/nativeHostCapture'
 import { runInputInteraction } from '../process/nativeInteraction'
 import { endNativeInputHost, startNativeInputHost } from '../process/nativePluginHost'
-import { unsupportedInteractionMessage } from '../process/nativeRefusalMessage'
 import { applyScriptRedraws } from '../process/scriptDisplayRefresh'
 import { noticeRegexTimeout, noticeScriptTimeout } from '../process/scriptTimeoutNotice'
 import { CharEmotion, DBState } from '../stores.svelte'
@@ -233,7 +232,7 @@ async function runInteractively(runtime: PersistentDataRuntime, submit: NativeIn
         return ended(isConversationStop(error) ? null : errorName(error))
     }
     if (stopped(submit)) return ended(null)
-    if (scripts.kind === 'declined') return usesTypeScript(true) ? scripts : ended(unsupportedInteractionMessage(scripts.name))
+    if (scripts.kind === 'declined') return usesTypeScript(true) ? scripts : ended(language.risuNest.nativeGeneration.interaction)
     // A `/multisend` of the scripts has sent its own messages.
     const blocked = await untilWritable(runtime, submit)
     if (blocked) return blocked

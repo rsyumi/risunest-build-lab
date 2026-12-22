@@ -17,10 +17,6 @@ const boundary = vi.hoisted(() => ({
     alerts: [] as string[],
 }))
 vi.mock('../../src/ts/platform', async () => (await import('../../src/ts/platform.testSupport')).platformModule({ runtime: 'tauri', os: 'windows' }))
-// The recorded client is the TypeScript one, so the app core is not asked for an order.
-vi.mock('../../src/ts/process/mcp/nativeMcp', async (original) => ({
-    ...await original<typeof import('../../src/ts/process/mcp/nativeMcp')>(), nativeMcpRoute: () => false,
-}))
 vi.mock('@tauri-apps/plugin-http', async () => (await import('../../src/ts/globalApi.testSupport')).tauriHttpModule())
 vi.mock('@tauri-apps/api/webviewWindow', async () => (await import('../../src/ts/globalApi.testSupport')).webviewWindowModule())
 vi.mock('@tauri-apps/api/core', async (original) => ({
