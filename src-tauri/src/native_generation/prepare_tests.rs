@@ -2743,7 +2743,7 @@ fn a_dropped_lua_chat_variable_leaves_the_stored_variables() {
     let card = lua_card("setChatVar(id, 'value', function() end) stopChat(id)", json!({"$a": "1", "$value": "old", "$z": "2"}));
     let state = stored_state_after_stop(&card);
     assert_eq!(state.as_object().unwrap().iter().collect::<Vec<_>>(),
-        [(&"$a".to_owned(), &json!("1")), (&"$before".to_owned(), &json!("kept")), (&"$z".to_owned(), &json!("2"))]);
+        [(&"$a".to_owned(), &json!("1")), (&"$z".to_owned(), &json!("2")), (&"$before".to_owned(), &json!("kept"))]);
 }
 
 // What TS throws inside a Lua host call raises inside the handler: a protected call goes on, and an unprotected one ends

@@ -1727,8 +1727,7 @@ function sanitizeSummaryContent(content: string): string {
     return content.replace(inlayTokenRegex, "[Image]");
 }
 
-/** A summary outside a send sets `nativeAux`. */
-export async function summarize(oaiMessages: OpenAIChat[], isResummarize: boolean = false, signal?: AbortSignal, nativeAux = false): Promise<string> {
+export async function summarize(oaiMessages: OpenAIChat[], isResummarize: boolean = false, signal?: AbortSignal): Promise<string> {
     signal?.throwIfAborted();
     const db = getDatabase();
     const settings = getCurrentHypaV3Preset().settings;
@@ -1762,7 +1761,6 @@ export async function summarize(oaiMessages: OpenAIChat[], isResummarize: boolea
 
         const response = await requestChatData(
             {
-                nativeAux,
                 formated,
                 bias: {},
                 useStreaming: false,

@@ -76,6 +76,9 @@ pub struct ScriptRunnerConfig {
     /// Keeps reply text when editoutput CBS cannot evaluate it. Use after dispatch with a processor that rolls back
     /// writes from a failed call, and let the current-chat pass report any remaining deferral.
     pub preserve_unserved_output: bool,
+    /// Leaves out a rule this engine declines, as one that fails, and keeps the input text when its CBS declines. For an
+    /// owner without another engine; [`RunReport::declined`] tells it.
+    pub skip_declined: bool,
     pub match_limits: MatchLimits,
     pub pattern_limits: PatternLimits,
     /// The length of the selected chat's `message` array over the whole conversation, which `@@inject` indexes
@@ -89,7 +92,7 @@ impl ScriptRunnerConfig {
         Self {
             scripts, capture_context: false, display_recovery: false, lua_listeners: false, plugin_hooks: PluginHooks::default(),
             emotions: None, dynamic_assets: false, dynamic_assets_edit_display: false, result_cache: true,
-            preserve_unserved_output: false, match_limits: DEFAULT_MATCH_LIMITS, pattern_limits: PatternLimits::default(), message_count: None,
+            preserve_unserved_output: false, skip_declined: false, match_limits: DEFAULT_MATCH_LIMITS, pattern_limits: PatternLimits::default(), message_count: None,
         }
     }
 }
@@ -134,6 +137,8 @@ pub struct RunReport {
     pub host_failure: Option<Text>,
     pub cache_hit: bool,
     pub skipped: Vec<SkippedRule>,
+    /// [`ScriptRunnerConfig::skip_declined`] left something out.
+    pub declined: bool,
 }
 
 struct Pending {
@@ -423,7 +428,7 @@ impl<P: TextProcessor> Runner<P> {
             // A `<cbs>` pattern exists only after CBS parses it.
             if entry.dynamic_pattern { continue; }
             match patterns.get_or_compile(&entry.pattern, &entry.flags, budget)?.0 {
-                Err(CompileError::Unsupported(declined)) => return Err(unsupported(declined)),
+                Err(CompileError::Unsupported(declined)) if !config.skip_declined => return Err(unsupported(declined)),
                 _ => {}
             }
         }
@@ -447,10 +452,10 @@ impl<P: TextProcessor> Runner<P> {
         let plan = if recovery { &empty } else { plans[slot].as_ref().expect("plan") };
         let state = RunState { context, prompt_index, effects, emotion_changed: false, messages, stale };
         let mut run = Run { config, processor, patterns, report, budget, mode, state, output_limits: self.output_limits.as_deref() };
-        let mut data = run.parse_output_data(Data::from_text(data))?;
+        let mut data = if config.skip_declined { run.parse_cbs(Data::from_text(data), true)? } else { run.parse_output_data(Data::from_text(data))? };
         let key = if config.result_cache { Some(run.cache_key(plan, mode, &mut data)?) } else {
             for pattern in plan.key.iter().filter_map(|part| part.cbs_pattern.as_ref()) {
-                run.parse(Data::from_units(pattern.clone(), budget)?)?;
+                run.parse_cbs(Data::from_units(pattern.clone(), budget)?, config.skip_declined)?;
             }
             None
         };
@@ -698,7 +703,9 @@ struct Run<'a, P> {
 impl<P: TextProcessor> Run<'_, P> {
     /// Records a failure that skips its rule; any other failure ends the run.
     fn skip_rule(&mut self, entry: &PlanEntry, error: StageError) -> Result<(), StageError> {
-        if !skips_rule(&error) { return Err(error); }
+        let declined = self.config.skip_declined && matches!(error, StageError::Unsupported(_));
+        if !declined && !skips_rule(&error) { return Err(error); }
+        self.report.declined |= declined;
         if self.mode == ScriptMode::EditOutput && matches!(error, StageError::Limit(_)) {
             if let Some(limits) = self.output_limits { limits.record(entry); }
         }
@@ -727,6 +734,7 @@ impl<P: TextProcessor> Run<'_, P> {
                 _ => false,
             } => {
                 self.budget.work(1)?;
+                self.report.declined |= self.config.skip_declined;
                 return Ok(data);
             }
             Err(error) => return Err(error),
@@ -748,7 +756,7 @@ impl<P: TextProcessor> Run<'_, P> {
         key.extend(&separator, budget)?;
         for part in &plan.key {
             if let Some(pattern) = &part.cbs_pattern {
-                let mut pattern = self.parse(Data::from_units(pattern.clone(), budget)?)?;
+                let mut pattern = self.parse_cbs(Data::from_units(pattern.clone(), budget)?, self.config.skip_declined)?;
                 key.extend(pattern.units(budget)?, budget)?;
             }
             key.extend(&part.before_chat, budget)?;
@@ -1748,6 +1756,28 @@ mod tests {
         let mut runner = Runner::new(ScriptRunnerConfig::new(scripts("w2")), NoCbs, ResultLimits::NORMAL);
         assert_eq!(lossy(&finish(runner.run(request(ScriptMode::EditOutput, "w1 w2", &budget), &budget)).text), "Y X");
         assert_eq!(skipped(&runner), [(1, invalid("regex-syntax"))]);
+    }
+
+    #[test]
+    fn an_owner_without_another_engine_keeps_the_rules_that_run() {
+        let budget = budget();
+        let words = (0..300).map(|index| format!("w{index}")).collect::<Vec<_>>().join("|");
+        let mut config = ScriptRunnerConfig::new([(words.as_str(), "X"), ("a", "{{x}}"), ("b", "B")]
+            .map(|(pattern, out)| plain(pattern, out, ScriptMode::EditDisplay, "", &budget)).into());
+        config.pattern_limits.compile.max_pattern_units = 64;
+        config.skip_declined = true;
+        // The CBS of the input, then that of the second rule's output.
+        let fail = vec![(1, unsupported("cbs")), (2, unsupported("cbs"))];
+        let mut runner = Runner::new(config, FailingCbs { calls: 0, fail }, ResultLimits::NORMAL);
+        assert_eq!(lossy(&finish(runner.run(request(ScriptMode::EditDisplay, "{{y}}ab", &budget), &budget)).text), "{{y}}aB");
+        assert_eq!(skipped(&runner), [(0, unsupported("regex-pattern-units")), (1, unsupported("cbs"))]);
+        assert!(runner.report().declined);
+        // What a rule does wrong by itself is no decline.
+        let mut config = ScriptRunnerConfig::new(vec![plain("(", "X", ScriptMode::EditDisplay, "", &budget)]);
+        config.skip_declined = true;
+        let mut runner = Runner::new(config, NoCbs, ResultLimits::NORMAL);
+        assert_eq!(lossy(&finish(runner.run(request(ScriptMode::EditDisplay, "ab", &budget), &budget)).text), "ab");
+        assert!(!runner.report().declined);
     }
 
     /// CBS that prints the same text for any input.

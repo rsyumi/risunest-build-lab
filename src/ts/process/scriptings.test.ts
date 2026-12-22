@@ -1715,7 +1715,6 @@ test('records the synthetic LLM Promise await result in a supported listener mod
   expect(requestChatData).toHaveBeenCalledWith({
     formated: [{ role: 'user', content: 'synthetic fixture' }],
     bias: {},
-    nativeAux: 'stream',
     useStreaming: false,
     forceStreaming: false,
     noMultiGen: true,

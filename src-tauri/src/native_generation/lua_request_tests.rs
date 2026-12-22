@@ -86,9 +86,10 @@ async fn lua_request_shares_six_attempts_across_start_output_and_the_legacy_brid
         let Reservation::Ticket { ticket, page_calls: false, .. } = reservation else { panic!("{reservation:?}"); };
         bounded(harness.execute(&ticket)).await;
         let status = harness.settled(&ticket).await;
-        assert_eq!((status.phase, status.streaming), (Phase::Completed, streaming), "{:?}", status.failure);
+        assert_eq!(status.phase, Phase::Completed, "{:?}", status.failure);
         assert_eq!((provider.requests(), api.requests()), (1, 3));
         let wire: Value = serde_json::from_slice(&provider.bodies()[0]).unwrap();
+        assert_eq!(wire["stream"], streaming);
         assert_eq!(wire["messages"].as_array().unwrap().last().unwrap()["content"], "Request listener nil");
         assert_eq!(harness.messages().last().unwrap()["data"], "Answer. Output listener nil");
         let saved = harness.conversation();
