@@ -1,7 +1,7 @@
 //! Module triggers and the trigger stages of a send.
 use super::loopback::{serve, Reply};
 use super::{finish, gated, output_harness, phase, reply};
-use crate::native_generation::{operation::{CancelReason, Phase}, owner};
+use crate::{native_generation::{operation::Phase, owner}, persistent_store::generation::CancelReason};
 use serde_json::{json, Value};
 use std::sync::Arc;
 use tokio::sync::Notify;

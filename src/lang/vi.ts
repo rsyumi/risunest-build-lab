@@ -9,6 +9,7 @@ export const languageVietnamese = {
         dataHealth: {
             upgradePending: 'Bạn có thể kiểm tra dữ liệu sau khi chuyển đổi định dạng cơ sở dữ liệu. Định dạng sẽ được chuyển đổi khi khởi động.',
         },
+        pluginStartup: { notReady: 'Một số plugin chưa sẵn sàng nên đã bị bỏ qua.' },
         serverSync: { localStorageFull: 'Thiết bị không đủ dung lượng lưu trữ. Hãy giải phóng dung lượng rồi thử lại.' },
         boot: {
             title: 'Không thể khởi động RisuNest',
