@@ -104,18 +104,18 @@
             }
             else{
                 if(!inputImage){
-                    return alertError(language.editorText.selectImage);
+                    return alertError(language.risuNest.imageTranslation.selectImage);
                 }
                 const selectionRect = selection.getBoundingClientRect();
                 if(!selectionRect.width || !selectionRect.height){
-                    return alertError(language.editorText.selectArea);
+                    return alertError(language.risuNest.imageTranslation.selectArea);
                 }
                 const slicedCanvas = document.createElement('canvas');
                 slicedCanvas.width = canvas.width;
                 slicedCanvas.height = canvas.height;
                 const slicedCtx = slicedCanvas.getContext('2d');
                 if(!slicedCtx){
-                    return alertError(language.editorText.canvasError);
+                    return alertError('Failed to create canvas context');
                 }
                 const canvasRect = canvas.getBoundingClientRect();
                 x_min = (selectionRect.left - canvasRect.left) / canvas.width;
@@ -135,7 +135,7 @@
 
             if(d.type === 'streaming' || d.type === 'multiline'){
                 loading = false;
-                return alertError(language.editorText.unsupportedModel)
+                return alertError('This model is not supported in the playground')
             }
 
             if(d.type !== 'success'){
@@ -315,7 +315,7 @@
 <span class="text-textcolor text-lg mt-4">{language.font}</span>
 <TextInput bind:value={fontFamily} />
 
-<span class="text-textcolor text-lg mt-4">{language.editorText.fontSize}</span>
+<span class="text-textcolor text-lg mt-4">fontSize</span>
 <NumberInput bind:value={fontSize} />
 
 {#if mode === 'manual'}
@@ -325,7 +325,7 @@
 {/if}
 
 <Button className="mt-4" onclick={() => imageTranslate(0)}>
-    {loading ? language.loading : language.imageTranslation}
+    {loading ? 'loading' : language.imageTranslation}
 </Button>
 
 

@@ -1065,7 +1065,7 @@
       "extractJson": "answer",
       "db": {
         "jsonSchemaEnabled": true,
-        "jsonSchema": "other"
+        "jsonSchema": "answer"
       },
       "reply": {
         "json": {
@@ -1097,7 +1097,7 @@
       "extractJson": "answer",
       "db": {
         "jsonSchemaEnabled": true,
-        "jsonSchema": "other"
+        "jsonSchema": "answer"
       },
       "reply": {
         "json": {
@@ -1129,7 +1129,7 @@
       "extractJson": "answer",
       "db": {
         "jsonSchemaEnabled": true,
-        "jsonSchema": "other"
+        "jsonSchema": "answer"
       },
       "reply": {
         "json": {
@@ -1161,7 +1161,7 @@
       "extractJson": "answer",
       "db": {
         "jsonSchemaEnabled": true,
-        "jsonSchema": "other"
+        "jsonSchema": "answer"
       },
       "reply": {
         "json": {
@@ -1193,7 +1193,7 @@
       "extractJson": "answer",
       "db": {
         "jsonSchemaEnabled": true,
-        "jsonSchema": "other"
+        "jsonSchema": "answer"
       },
       "reply": {
         "json": {
@@ -1225,7 +1225,7 @@
       "extractJson": "answer",
       "db": {
         "jsonSchemaEnabled": true,
-        "jsonSchema": "other"
+        "jsonSchema": "answer"
       },
       "reply": {
         "json": {
@@ -1257,7 +1257,7 @@
       "extractJson": "answer",
       "db": {
         "jsonSchemaEnabled": true,
-        "jsonSchema": "other"
+        "jsonSchema": "answer"
       },
       "reply": {
         "json": {
@@ -1289,7 +1289,7 @@
       "extractJson": "answer",
       "db": {
         "jsonSchemaEnabled": true,
-        "jsonSchema": "other"
+        "jsonSchema": "answer"
       },
       "reply": {
         "json": {
@@ -1326,7 +1326,7 @@
       "extractJson": "answer",
       "db": {
         "jsonSchemaEnabled": true,
-        "jsonSchema": "other"
+        "jsonSchema": "answer"
       },
       "reply": {
         "json": {
@@ -1355,10 +1355,10 @@
           "content": "Hello"
         }
       ],
-      "extractJson": "answer.a",
+      "extractJson": "answer",
       "db": {
         "jsonSchemaEnabled": true,
-        "jsonSchema": "other"
+        "jsonSchema": "answer.a"
       },
       "reply": {
         "json": {
@@ -1369,38 +1369,6 @@
             {
               "type": "text",
               "text": "{\"answer\":{\"a\":1}}"
-            }
-          ]
-        }
-      }
-    },
-    {
-      "id": "extract-json-reads-the-key-not-the-schema",
-      "model": "claude-opus-4-6",
-      "messages": [
-        {
-          "role": "system",
-          "content": "Be brief."
-        },
-        {
-          "role": "user",
-          "content": "Hello"
-        }
-      ],
-      "extractJson": "answer",
-      "db": {
-        "jsonSchemaEnabled": true,
-        "jsonSchema": "other"
-      },
-      "reply": {
-        "json": {
-          "id": "msg_1",
-          "type": "message",
-          "role": "assistant",
-          "content": [
-            {
-              "type": "text",
-              "text": "{\"answer\":\"yes\",\"other\":\"no\"}"
             }
           ]
         }

@@ -4,7 +4,6 @@ import {
     type ConversationPosition,
 } from './storage/activeConversationSession'
 import type { Chat, Database, Message } from './storage/database.svelte'
-import { historyLength, sliceHistory } from './process/historyWindowIndex'
 import { v4 } from 'uuid'
 
 type ConversationCharacter = Database['characters'][number]
@@ -223,13 +222,14 @@ export function cutConversationMessages(
         const [start, end] = argument.split('-')
         replaceConversationMessages(
             target,
-            sliceHistory(target.conversation, parseInt(start), parseInt(end)),
+            target.conversation.message.slice(parseInt(start), parseInt(end)),
         )
         return
     }
     const index = parseInt(argument)
     if (!isNaN(index)) {
-        replaceConversationMessages(target, sliceHistory(target.conversation, index, index + 1))
+        const messages = target.conversation.message.slice()
+        replaceConversationMessages(target, messages.splice(index, 1))
         return
     }
     replaceConversationMessages(
@@ -247,7 +247,7 @@ export function retainConversationDeleteSlice(
     if (isNaN(size)) return
     replaceConversationMessages(
         target,
-        sliceHistory(target.conversation, historyLength(target.conversation) - size),
+        target.conversation.message.slice(target.conversation.message.length - size),
     )
 }
 

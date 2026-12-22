@@ -22,7 +22,6 @@ import { doingChat } from '../../process/index.svelte'
 import { additionalMessageButtons } from '../messageButtons.svelte'
 import { chatViewEvents } from '../chatViewHost.svelte'
 import { beginGenerationEndRun, noteGenerationStarted, type GenerationEndStatus } from '../../process/generationEnd'
-import { alertPluginPermissions } from 'src/ts/alert'
 import { language } from 'src/lang'
 import { downloadFile } from 'src/ts/globalApi.svelte'
 import { get } from 'svelte/store'
@@ -380,11 +379,9 @@ function __postToParent(message) {
     })
 
     it('does not reuse a provider permission decision for mainDom', async () => {
-        vi.mocked(alertPluginPermissions).mockImplementationOnce(async ({ permissions }) =>
-            permissions.map(({ label }) => label === language.risuNest.pluginPermissions.items.provider.label))
+        await startFixture()
 
-        await expect(startFixture()).rejects.toThrow('mainDom permission was unexpectedly denied')
-        expect(alertPluginPermissions).toHaveBeenCalledOnce()
+        expect(mocks.confirm).toHaveBeenCalledTimes(2)
     })
 
     it.each(['denied', 'cancelled'])('does not invoke a provider after a %s permission wait', async outcome => {

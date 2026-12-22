@@ -108,7 +108,6 @@ export function alertModule(overrides: Overrides<typeof import('src/ts/alert')> 
         alertConfirm: vi.fn(async () => true),
         alertError: vi.fn(),
         alertNormal: vi.fn(),
-        alertPluginPermissions: vi.fn(async ({ permissions }) => permissions.map(() => true)),
     } satisfies Partial<typeof import('src/ts/alert')>
     return { ...module, ...overrides }
 }

@@ -26,7 +26,7 @@
             >
                 {#if DBState.db.customSidebarItems.length === 0}
                     <div class="text-textcolor2">
-                        {language.dialogs.emptySidebar}
+                        No custom sidebar items configured
                     </div>
                 {/if}
 
@@ -45,7 +45,7 @@
                                     );
                             }}
                         >
-                            {language.remove}
+                            Delete
                         </button>
                     </div>
                 {/each}
@@ -56,7 +56,7 @@
                     configPage = "add";
                 }}
             >
-                {language.dialogs.addItem}
+                Add Item
             </Button>
 
             <Button
@@ -64,7 +64,7 @@
                     customSideBarConfigDialogStore.open = false;
                 }}
             >
-                {language.close}
+                Close
             </Button>
         {/if}
 
@@ -139,19 +139,19 @@
                     configPage = "list";
                 }}
             >
-                {language.dialogs.backToList}
+                Back to List
             </Button>
         {/if}
 
         {#if configPage === "addSettingsSubmenu"}
             <div class="flex flex-col gap-2">
-                <TextInput bind:value={search} placeholder={language.search} />
+                <TextInput bind:value={search} placeholder="Search..." />
                 <Button
                     onclick={() => {
                         configPage = "add";
                     }}
                 >
-                    {language.goback}
+                    Back
                 </Button>
 
                 {#each getFullSettingsData(search) as type}

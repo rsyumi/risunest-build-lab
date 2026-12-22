@@ -12,17 +12,17 @@
 {#if DBState.db.seperateModelsForAxModels}
   <Check bind:check={DBState.db.doNotChangeSeperateModels} name={language.doNotChangeSeperateModels}></Check>
   <Accordion name={language.axModelsDef} styled>
-    <span class="text-textcolor mt-4">{language.axModelMemory}</span>
+    <span class="text-textcolor mt-4"> Memory </span>
     <ModelList bind:value={DBState.db.seperateModels.memory} blankable />
 
-    <span class="text-textcolor mt-4">{language.axModelTranslate}</span>
+    <span class="text-textcolor mt-4"> Translations </span>
     <ModelList bind:value={DBState.db.seperateModels.translate} blankable />
 
-    <span class="text-textcolor mt-4">{language.axModelEmotion}</span>
+    <span class="text-textcolor mt-4"> Emotion </span>
 
     <ModelList bind:value={DBState.db.seperateModels.emotion} blankable />
 
-    <span class="text-textcolor mt-4">{language.axModelOther}</span>
+    <span class="text-textcolor mt-4"> OtherAx </span>
 
     <ModelList bind:value={DBState.db.seperateModels.otherAx} blankable />
   </Accordion>

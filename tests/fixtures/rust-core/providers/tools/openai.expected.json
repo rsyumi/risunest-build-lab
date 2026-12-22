@@ -1,15 +1,15 @@
 {
   "schema": 1,
   "generator": "benchmarks/rust-core-oracles/providers-tools.oracle.test.ts",
-  "fixtureSha256": "93b01a1982d039d6386211073e00ffeb007798378ae401f4f18de3b815c511a3",
+  "fixtureSha256": "d8931a8a1f1af3d69b13d1540bd1914dbe672748777ebb23927c86d1be4a44d8",
   "tsSourceSha256": {
-    "src/ts/process/request/request.ts": "c157138c5ebce72fb618e0ce4fd1471baa2ccbbe25d81a044612cef20afb82a7",
+    "src/ts/process/request/request.ts": "de1d56249df3118379ddcfc9f12eb62eec64ad5d87f7f5c33cf0f7795703030f",
     "src/ts/process/request/shared.ts": "ed8ce4bdf53c8fed7d96c636b090a0fe57d21e2905476b7433d380561f46d88c",
-    "src/ts/process/mcp/mcp.ts": "ba95491ee60205d7e8a8574339caa9d3c2de819721a442a7cd19997627ea9d01",
+    "src/ts/process/mcp/mcp.ts": "033add8228c6b80b7e21938f634dc8d5b124c8e0a2debe77272b23c636e6f268",
     "src/ts/process/mcp/pluginmcp.ts": "a02510a459221c40031e8ec5979834c9df0ef83ce65b01304757414eaf0e709e",
     "src/ts/alert.ts": "acd9d9c8472a249ecef9a2b0b1d3fac23696abb6ecadf197ec095336242d625a",
-    "src/ts/globalApi.svelte.ts": "782e2a593661eb4d09622648b1db0a5d11a91b178055fcfa740fb4ded1680f64",
-    "src/ts/process/request/openAI/requests.ts": "5c4961dee306f23a91d51c1361881b20aa8b1efafc76ebf414c5f4fa341e62a9",
+    "src/ts/globalApi.svelte.ts": "035a378fac987ad12c9907b57b2f97a11551e0d14b604c42943212813a23437d",
+    "src/ts/process/request/openAI/requests.ts": "1be39fec5356ed845d6a5db2fe376eb30cf11750c18b19a2adab84de75a63437",
     "src/ts/process/request/openAI/shared.ts": "c5a595e64a72f2994dd4498129a9eb7e10380e545db07465999c16359cfb541a"
   },
   "node": "v24.12.0",
@@ -1590,7 +1590,7 @@
                   "Bearer sk-synthetic-openai"
                 ]
               ],
-              "body": "{\"model\":\"gpt-4o\",\"messages\":[{\"role\":\"system\",\"content\":\"Be brief.\"},{\"role\":\"user\",\"content\":\"Find it.\"},{\"role\":\"assistant\",\"content\":\"\",\"tool_calls\":[{\"id\":\"hist_2\",\"type\":\"function\",\"function\":{\"name\":\"synthetic_lookup\",\"arguments\":\"{\\\"query\\\":\\\"old\\\"}\"}}]},{\"role\":\"tool\",\"content\":\"Old fact.\",\"tool_call_id\":\"hist_2\"},{\"role\":\"assistant\",\"content\":\"Found it.\"},{\"role\":\"user\",\"content\":\"Again.\"}],\"max_tokens\":300,\"stream\":false,\"temperature\":0.8,\"top_p\":0.9,\"frequency_penalty\":0.2,\"presence_penalty\":0.3,\"tools\":[{\"type\":\"function\",\"function\":{\"name\":\"synthetic_lookup\",\"description\":\"Looks up a synthetic fact.\",\"parameters\":{\"type\":\"object\",\"properties\":{\"query\":{\"type\":\"string\"}},\"required\":[\"query\"]}}},{\"type\":\"function\",\"function\":{\"name\":\"synthetic_clock\",\"description\":\"Reads the synthetic clock.\",\"parameters\":{\"type\":\"object\",\"properties\":{}}}}]}"
+              "body": "{\"model\":\"gpt-4o\",\"messages\":[{\"role\":\"system\",\"content\":\"Be brief.\"},{\"role\":\"user\",\"content\":\"Find it.\"},{\"role\":\"assistant\",\"content\":\"\",\"tool_calls\":[{\"id\":\"hist_2\",\"type\":\"function\",\"function\":{\"name\":\"synthetic_lookup\",\"arguments\":{\"query\":\"old\"}}}]},{\"role\":\"tool\",\"content\":\"Old fact.\",\"tool_call_id\":\"hist_2\"},{\"role\":\"assistant\",\"content\":\"Found it.\"},{\"role\":\"user\",\"content\":\"Again.\"}],\"max_tokens\":300,\"stream\":false,\"temperature\":0.8,\"top_p\":0.9,\"frequency_penalty\":0.2,\"presence_penalty\":0.3,\"tools\":[{\"type\":\"function\",\"function\":{\"name\":\"synthetic_lookup\",\"description\":\"Looks up a synthetic fact.\",\"parameters\":{\"type\":\"object\",\"properties\":{\"query\":{\"type\":\"string\"}},\"required\":[\"query\"]}}},{\"type\":\"function\",\"function\":{\"name\":\"synthetic_clock\",\"description\":\"Reads the synthetic clock.\",\"parameters\":{\"type\":\"object\",\"properties\":{}}}}]}"
             }
           }
         ],
@@ -1605,137 +1605,6 @@
               "name": "synthetic_lookup",
               "arg": {
                 "query": "old"
-              }
-            },
-            "response": [
-              {
-                "type": "text",
-                "text": "Old fact."
-              }
-            ]
-          }
-        }
-      }
-    },
-    {
-      "id": "history-odd-arguments",
-      "result": {
-        "model": {
-          "id": "gpt4o",
-          "internalID": "gpt-4o",
-          "format": 0,
-          "flags": [
-            "hasImageInput",
-            "hasFullSystemPrompt",
-            "hasStreaming"
-          ],
-          "parameters": [
-            "temperature",
-            "top_p",
-            "frequency_penalty",
-            "presence_penalty"
-          ],
-          "endpoint": null,
-          "keyIdentifier": null,
-          "provider": 0,
-          "mainImageInput": true
-        },
-        "trace": [
-          {
-            "send": {
-              "url": "https://api.openai.com/v1/chat/completions",
-              "method": "POST",
-              "headers": [
-                [
-                  "Content-Type",
-                  "application/json"
-                ],
-                [
-                  "Authorization",
-                  "Bearer sk-synthetic-openai"
-                ]
-              ],
-              "body": "{\"model\":\"gpt-4o\",\"messages\":[{\"role\":\"user\",\"content\":\"Find it.\"},{\"role\":\"assistant\",\"content\":\"\",\"tool_calls\":[{\"id\":\"none\",\"type\":\"function\",\"function\":{\"name\":\"synthetic_lookup\",\"arguments\":\"{}\"}}]},{\"role\":\"tool\",\"content\":\"Old fact.\",\"tool_call_id\":\"none\"},{\"role\":\"assistant\",\"content\":\"\",\"tool_calls\":[{\"id\":\"null\",\"type\":\"function\",\"function\":{\"name\":\"synthetic_lookup\",\"arguments\":\"{}\"}}]},{\"role\":\"tool\",\"content\":\"Old fact.\",\"tool_call_id\":\"null\"},{\"role\":\"assistant\",\"content\":\"\",\"tool_calls\":[{\"id\":\"text\",\"type\":\"function\",\"function\":{\"name\":\"synthetic_lookup\",\"arguments\":\"not json\"}}]},{\"role\":\"tool\",\"content\":\"Old fact.\",\"tool_call_id\":\"text\"},{\"role\":\"assistant\",\"content\":\"\",\"tool_calls\":[{\"id\":\"number\",\"type\":\"function\",\"function\":{\"name\":\"synthetic_lookup\",\"arguments\":\"5\"}}]},{\"role\":\"tool\",\"content\":\"Old fact.\",\"tool_call_id\":\"number\"},{\"role\":\"assistant\",\"content\":\"\",\"tool_calls\":[{\"id\":\"list\",\"type\":\"function\",\"function\":{\"name\":\"synthetic_lookup\",\"arguments\":\"[\\\"a\\\"]\"}}]},{\"role\":\"tool\",\"content\":\"Old fact.\",\"tool_call_id\":\"list\"},{\"role\":\"assistant\",\"content\":\"\",\"tool_calls\":[{\"id\":\"object\",\"type\":\"function\",\"function\":{\"name\":\"synthetic_lookup\",\"arguments\":\"{\\\"query\\\":[\\\"old\\\"]}\"}}]},{\"role\":\"tool\",\"content\":\"Old fact.\",\"tool_call_id\":\"object\"},{\"role\":\"assistant\",\"content\":\"Found it.\"},{\"role\":\"user\",\"content\":\"Again.\"}],\"max_tokens\":300,\"stream\":false,\"temperature\":0.8,\"top_p\":0.9,\"frequency_penalty\":0.2,\"presence_penalty\":0.3,\"tools\":[{\"type\":\"function\",\"function\":{\"name\":\"synthetic_lookup\",\"description\":\"Looks up a synthetic fact.\",\"parameters\":{\"type\":\"object\",\"properties\":{\"query\":{\"type\":\"string\"}},\"required\":[\"query\"]}}},{\"type\":\"function\",\"function\":{\"name\":\"synthetic_clock\",\"description\":\"Reads the synthetic clock.\",\"parameters\":{\"type\":\"object\",\"properties\":{}}}}]}"
-            }
-          }
-        ],
-        "outcome": {
-          "type": "success",
-          "result": "From history."
-        },
-        "stored": {
-          "none": {
-            "call": {
-              "id": "none",
-              "name": "synthetic_lookup"
-            },
-            "response": [
-              {
-                "type": "text",
-                "text": "Old fact."
-              }
-            ]
-          },
-          "null": {
-            "call": {
-              "id": "null",
-              "name": "synthetic_lookup",
-              "arg": null
-            },
-            "response": [
-              {
-                "type": "text",
-                "text": "Old fact."
-              }
-            ]
-          },
-          "text": {
-            "call": {
-              "id": "text",
-              "name": "synthetic_lookup",
-              "arg": "not json"
-            },
-            "response": [
-              {
-                "type": "text",
-                "text": "Old fact."
-              }
-            ]
-          },
-          "number": {
-            "call": {
-              "id": "number",
-              "name": "synthetic_lookup",
-              "arg": "5"
-            },
-            "response": [
-              {
-                "type": "text",
-                "text": "Old fact."
-              }
-            ]
-          },
-          "list": {
-            "call": {
-              "id": "list",
-              "name": "synthetic_lookup",
-              "arg": "[\"a\"]"
-            },
-            "response": [
-              {
-                "type": "text",
-                "text": "Old fact."
-              }
-            ]
-          },
-          "object": {
-            "call": {
-              "id": "object",
-              "name": "synthetic_lookup",
-              "arg": {
-                "query": [
-                  "old"
-                ]
               }
             },
             "response": [

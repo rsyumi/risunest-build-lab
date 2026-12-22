@@ -973,31 +973,9 @@ export function forgetStrongBan(text:string) {
 
 export async function strongBan(data:string, bias:{[key:number]:number}) {
 
-    const db = getDatabase()
-    const modelInfo = getModelInfo(db.aiModel)
-    const pluginTokenizer = pluginV2.providerOptions.get(db.currentPluginProvider)?.tokenizer
-    const tokenizer = JSON.stringify([
-        db.aiModel,
-        db.customTokenizer,
-        db.currentPluginProvider,
-        db.googleClaudeTokenizing,
-        modelInfo.tokenizer,
-        pluginTokenizer,
-    ])
-    // Results of earlier versions hold a whole bias list and no tokenizer, so they are computed again.
-    const kept = JSON.parse(localStorage.getItem('strongBan_' + data) ?? 'null')
-    if(kept?.tokenizer === tokenizer && Array.isArray(kept.tokens)){
-        for(const token of kept.tokens){
-            bias[token] = -100
-        }
-        return bias
+    if(localStorage.getItem('strongBan_' + data)){
+        return JSON.parse(localStorage.getItem('strongBan_' + data))
     }
-    const tokens = new Set<number>()
-    const ban = (token:number) => {
-        bias[token] = -100
-        tokens.add(token)
-    }
-    const keep = () => localStorage.setItem('strongBan_' + data, JSON.stringify({ tokenizer, tokens: [...tokens] }))
     let charAlt = [
         data,
         data.trim(),
@@ -1017,16 +995,16 @@ export async function strongBan(data:string, bias:{[key:number]:number}) {
         for(const char of banChars){
             const encoded = await tokenizeNum(char)
             if(encoded.length > 0 && !unbanChars.includes(encoded[0])){
-                ban(encoded[0])
+                bias[encoded[0]] = -100
             }
             for(const alt of charAlt){
                 const encoded = await tokenizeNum(alt + char)
                 if(encoded.length > 0 && !unbanChars.includes(encoded[0])){
-                    ban(encoded[0])
+                    bias[encoded[0]] = -100
                 }
                 const encoded2 = await tokenizeNum(char + alt)
                 if(encoded2.length > 0 && !unbanChars.includes(encoded2[0])){
-                    ban(encoded2[0])
+                    bias[encoded2[0]] = -100
                 }
             }
         }
@@ -1068,6 +1046,8 @@ export async function strongBan(data:string, bias:{[key:number]:number}) {
         },
     }
 
+    const db = getDatabase()
+    const modelInfo = getModelInfo(db.aiModel)
     const modelTokenizerId = nativeModelTokenizerId(modelInfo.tokenizer, db.googleClaudeTokenizing)
     let nativeIds:number[][]|null = null
     try {
@@ -1076,11 +1056,11 @@ export async function strongBan(data:string, bias:{[key:number]:number}) {
             aiModel: db.aiModel,
             customTokenizer: db.customTokenizer,
             modelTokenizerId,
-            pluginTokenizer,
+            pluginTokenizer: pluginV2.providerOptions.get(db.currentPluginProvider)?.tokenizer,
         })
     } catch {
         await runJavaScript()
-        keep()
+        localStorage.setItem('strongBan_' + data, JSON.stringify(bias))
         return bias
     }
 
@@ -1093,16 +1073,16 @@ export async function strongBan(data:string, bias:{[key:number]:number}) {
         for(const _char of banChars){
             const encoded = nativeIds[index++]
             if(encoded.length > 0 && !unbanChars.includes(encoded[0])){
-                ban(encoded[0])
+                bias[encoded[0]] = -100
             }
             for(const _alt of charAlt){
                 const encodedWithPrefix = nativeIds[index++]
                 if(encodedWithPrefix.length > 0 && !unbanChars.includes(encodedWithPrefix[0])){
-                    ban(encodedWithPrefix[0])
+                    bias[encodedWithPrefix[0]] = -100
                 }
                 const encodedWithSuffix = nativeIds[index++]
                 if(encodedWithSuffix.length > 0 && !unbanChars.includes(encodedWithSuffix[0])){
-                    ban(encodedWithSuffix[0])
+                    bias[encodedWithSuffix[0]] = -100
                 }
             }
         }
@@ -1110,7 +1090,7 @@ export async function strongBan(data:string, bias:{[key:number]:number}) {
     else {
         await runJavaScript()
     }
-    keep()
+    localStorage.setItem('strongBan_' + data, JSON.stringify(bias))
     return bias
 }
 

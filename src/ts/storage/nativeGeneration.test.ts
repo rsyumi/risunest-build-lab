@@ -341,16 +341,16 @@ describe('native generation facade', () => {
         expect(nativeGenerationFailureMessage({ ...failure, sdkMessage: null })).toBeNull()
     })
 
-    it('shows the localized failure for an unrequested tool call', async () => {
+    it('shows the localized failure for an unrequested tool call', () => {
         const failure = { category: 'decode', field: 'unexpected-tool-use', stage: 'buffered-json', httpStatus: 200, sdkMessage: null } as const
         expect(nativeGenerationFailureMessage(failure)).toBe(language.errors.unexpectedToolUse)
         const english = language.errors.unexpectedToolUse
         try {
-            await changeLanguage('ko')
+            changeLanguage('ko')
             expect(language.errors.unexpectedToolUse).not.toBe(english)
             expect(nativeGenerationFailureMessage(failure)).toBe(language.errors.unexpectedToolUse)
         } finally {
-            await changeLanguage('en')
+            changeLanguage('en')
         }
     })
 

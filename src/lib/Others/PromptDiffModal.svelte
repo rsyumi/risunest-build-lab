@@ -1,5 +1,4 @@
 <script lang="ts">
-    import { language } from "src/lang";
     import { XIcon } from "@lucide/svelte"
     import { getDatabase, type botPreset, type PromptDiffPrefs } from "../../ts/storage/database.svelte"
     import { safeStructuredClone } from "../../ts/polyfill"
@@ -219,20 +218,20 @@
 
 // UI option lists
 // -----------------------------------------------------------------------------
-     const diffOptions = $derived([
-        { value: 'line', label: language.dialogs.line },
-        { value: 'intraline', label: language.dialogs.intraline },
-    ] as const)
+     const diffOptions = [
+        { value: 'line', label: 'Line' },
+        { value: 'intraline', label: 'Intraline' },
+    ] as const
 
-    const formatOptions = $derived([
-        { value: 'raw', label: language.dialogs.raw },
-        { value: 'card', label: language.dialogs.card },
-    ] as const)
+    const formatOptions = [
+        { value: 'raw', label: 'Raw' },
+        { value: 'card', label: 'Card' },
+    ] as const
 
-    const viewOptions = $derived([
-        { value: 'unified', label: language.dialogs.unified },
-        { value: 'split', label: language.dialogs.split },
-    ] as const)
+    const viewOptions = [
+        { value: 'unified', label: 'Unified' },
+        { value: 'split', label: 'Split' },
+    ] as const
 
 // Inputs
 // -----------------------------------------------------------------------------
@@ -330,7 +329,7 @@
 
     function tagText(part: ModifyPart): string | null {
         if ((part.src === 'linebyline') && (part.right.lineRole === 'name' || part.right.lineRole === 'header')) {
-            return part.right.lineRole === 'name' ? language.name : language.type
+            return part.right.lineRole === 'name' ? 'NAME' : 'TYPE'
         }
         return null
     }
@@ -1331,7 +1330,7 @@
     {:else}
       {lineTextOf(part)}{#if isLineby(part) && (part.line.lineRole === 'name' || part.line.lineRole === 'header')}
         <span class={nameHeaderTagClass}>
-          {part.line.lineRole === 'name' ? language.name : language.type}
+          {part.line.lineRole === 'name' ? 'NAME' : 'TYPE'}
         </span>
       {/if}
     {/if}
@@ -1364,7 +1363,7 @@
       class:mb-5={isLineby(part) && part.right.lineRole === 'header'}
     >
       {#if part.src === 'linebyline' && part.right.text === ''}
-        <span class="text-textcolor2/60 italic">[{language.dialogs.emptyLine}]</span>
+        <span class="text-textcolor2/60 italic">[empty line]</span>
       {:else}
         {@render renderTokens(part.tokens, 'remove', tokenPackLineAdd)}{#if tag}<span class={nameHeaderTagClass}>{tag}</span>{/if}
       {/if}
@@ -1397,7 +1396,7 @@
     <div class={`whitespace-pre-wrap ${lineAddClass}`}>
     {#each parts as part, i (i)}
       {#if part.src === 'linebyline' && part.right.text === ''}
-        <span class="text-textcolor2/60 italic">[{language.dialogs.emptyLine}]</span>
+        <span class="text-textcolor2/60 italic">[empty line]</span>
       {:else}
         {@render renderTokens(part.tokens, 'remove', tokenPackLineAdd)}{#if tagText(part)}<span class={nameHeaderTagClass}>{tagText(part)}</span>{/if}
       {/if}
@@ -1412,7 +1411,7 @@
 
 {#snippet renderCardMeta(part: DiffPart, type: string, side: Side | null)}
   <div class="flex flex-col gap-1">
-    <span class="text-[10px] uppercase tracking-wide text-textcolor2">{type === 'name' ? language.name : language.type}</span>
+    <span class="text-[10px] uppercase tracking-wide text-textcolor2">{type}</span>
 
     {#if part && part.src === 'linebyline'}
       {#if part.k === 'modify'}
@@ -1470,7 +1469,7 @@
         </div>
       {/if}
     {:else}
-      <div class="text-xs text-textcolor2 italic">{type === 'name' ? language.dialogs.noName : language.dialogs.noType}</div>
+      <div class="text-xs text-textcolor2 italic">No {type}</div>
     {/if}
   </div>
 {/snippet}
@@ -1484,23 +1483,23 @@
         ${d.omitted > 0 ? 'hover:border-white/40 hover:text-textcolor hover:shadow-lg cursor-pointer' : 'text-textcolor2/50 cursor-default'}`}
       disabled={d.omitted === 0}
       onclick={() => expandRange(scope, d.from, d.to)}
-      title={d.omitted > 0 ? language.dialogs.expand : ''}
+      title={d.omitted > 0 ? 'Click to expand hidden lines' : ''}
     >
       {#if d.pos === 'start'}
         {#if d.omitted > 0}
-          {language.dialogs.above.replace('{0}', String(d.omitted))}
+          … {d.omitted} lines above not shown (click to expand) …
         {:else}
-          {language.dialogs.beginning}
+          BOF
         {/if}
 
       {:else if d.pos === 'between'}
-        {language.dialogs.skipped.replace('{0}', String(d.omitted))}
+        … {d.omitted} lines skipped (click to expand) …
 
       {:else} <!-- end -->
         {#if d.omitted > 0}
-          {language.dialogs.below.replace('{0}', String(d.omitted))}
+          … {d.omitted} lines below not shown (click to expand) …
         {:else}
-          {language.dialogs.end}
+          EOF
         {/if}
       {/if}
     </button>
@@ -1539,7 +1538,7 @@
         class:mb-5={role === 'header'}
       >
         {#if isLineby(part) && sideText === ''}
-          <span class="text-textcolor2/60 italic">[{language.dialogs.emptyLine}]</span>
+          <span class="text-textcolor2/60 italic">[empty line]</span>
         {:else}
           {@render renderTokens(part.tokens, isLeft ? 'add' : 'remove', diffStyle === 'line' ? (isLeft ? tokenPackLineRemove : tokenPackLineAdd) : tokenPackIntraline)}
         {/if}
@@ -1557,10 +1556,10 @@
   {@const cardChangeCount = (c.modifiedCount ?? 0) + (c.addedCount ?? 0) + (c.removedCount ?? 0)}
 
   {@const statusLabel =
-    cardPart.k === 'modify' ? language.dialogs.modified
-    : cardPart.k === 'add'  ? language.dialogs.added
-    : cardPart.k === 'remove' ? language.dialogs.removed
-    : language.dialogs.unchanged}
+    cardPart.k === 'modify' ? 'Modified'
+    : cardPart.k === 'add'  ? 'Added'
+    : cardPart.k === 'remove' ? 'Removed'
+    : 'Unchanged'}
 
   {@const statusClass =
     cardPart.k === 'modify' ? 'bg-blue-500/15 text-blue-300 border-blue-500/40'
@@ -1573,7 +1572,7 @@
       {statusLabel}
     </span>
     <span class="text-[11px] text-textcolor2">
-      {language.dialogs.changes.replace('{0}', String(cardChangeCount))}
+      {cardChangeCount} change{cardChangeCount === 1 ? '' : 's'}
     </span>
     <span class="text-[11px] text-textcolor2">
       ~{c.modifiedCount ?? 0} / +{c.addedCount ?? 0} / -{c.removedCount ?? 0}
@@ -1587,14 +1586,14 @@
     
     <div class="flex items-center justify-between px-4 py-3 border-b border-darkborderc">
       <div class="flex items-center gap-4 flex-wrap">
-        {@render pillRadioGroup(language.dialogs.diff, 'diffStyle', diffOptions, diffStyle, (v) => (diffStyle = v as DiffStyle))}
-        {@render pillRadioGroup(language.dialogs.format, 'formatStyle', formatOptions, formatStyle, (v) => (formatStyle = v as FormatStyle), isFlatText)}
-        {@render pillRadioGroup(language.dialogs.view, 'viewStyle', viewOptions, viewStyle, (v) => (viewStyle = v as ViewStyle), isFlatText)}
-        {@render checkboxToggle(language.dialogs.legacy, isFlatText, (v) => (isFlatText = v))}
-        {@render checkboxToggle( language.dialogs.grouped, isGrouped, (v) => (isGrouped = v), isFlatText || diffStyle !== 'line' || viewStyle === 'split', true)}
-        {@render checkboxToggle(language.dialogs.onlyChanges, showOnlyChanges, (v) => (showOnlyChanges = v), isFlatText, true)}
+        {@render pillRadioGroup('Diff', 'diffStyle', diffOptions, diffStyle, (v) => (diffStyle = v as DiffStyle))}
+        {@render pillRadioGroup('Format', 'formatStyle', formatOptions, formatStyle, (v) => (formatStyle = v as FormatStyle), isFlatText)}
+        {@render pillRadioGroup('View', 'viewStyle', viewOptions, viewStyle, (v) => (viewStyle = v as ViewStyle), isFlatText)}        
+        {@render checkboxToggle('Legacy', isFlatText, (v) => (isFlatText = v))}
+        {@render checkboxToggle( 'Grouped', isGrouped, (v) => (isGrouped = v), isFlatText || diffStyle !== 'line' || viewStyle === 'split', true)}
+        {@render checkboxToggle('Only changes', showOnlyChanges, (v) => (showOnlyChanges = v), isFlatText, true)}
         {#if !isFlatText && showOnlyChanges}
-          {@render rangeControl(language.dialogs.context, contextRadius, (v) => (contextRadius = v), 0, 5)}
+          {@render rangeControl('Context', contextRadius, (v) => (contextRadius = v), 0, 5)}
         {/if}
       </div>
 
@@ -1612,12 +1611,12 @@
           <div class="flex items-center justify-between mb-3 text-xs text-textcolor2">
             {@render renderCounts(cardDiffResult.counts)}
             <div class="text-xs text-textcolor2 flex items-center gap-2 flex-wrap">
-              <span class="text-textcolor2">{language.dialogs.changedCards}</span>
+              <span class="text-textcolor2">Cards changed:</span>
               <span class="text-textcolor">{cardChangedTotal}</span>
               <span class="text-textcolor2/60">/</span>
-              <span class="text-textcolor2">{language.dialogs.compared} {cardDiffResult.parts.length}</span>
+              <span class="text-textcolor2">compared {cardDiffResult.parts.length}</span>
               <span class="text-textcolor2/60">·</span>
-              <span class="text-textcolor2">{language.dialogs.total} {firstCards.length} → {secondCards.length}</span>
+              <span class="text-textcolor2">total {firstCards.length} → {secondCards.length}</span>
               <span class="text-textcolor2/60">·</span>
               <span class="inline-flex items-center gap-1 text-blue-300">
                 ~{cardDiffResult.cardCounts.modifiedCount}
@@ -1656,7 +1655,7 @@
                 <!-- body -->
                 <div class="mt-2 border-t border-darkborderc pt-2 font-mono text-sm leading-5">
                   {#if bodyParts.length === 0}
-                    <div class="text-textcolor2 italic">{language.dialogs.noBody}</div>
+                    <div class="text-textcolor2 italic">No body content</div>
                   {:else}
                     {@const segments = buildSegments(bodyParts, { showOnlyChanges, contextRadius, scope: `card-${idx}`, expandedRanges })}
                     {#each segments as seg, sIdx (sIdx)}
@@ -1767,7 +1766,7 @@
             {/each}
           </div>
         {:else}
-          <div class="text-textcolor2 text-sm">{language.dialogs.noDiff}</div>
+          <div class="text-textcolor2 text-sm">No diff computed yet.</div>
         {/if}
       {:else}<!-- raw view -->
         {#if currentFlatResult}
@@ -1778,7 +1777,7 @@
             <div class="flex items-center justify-center py-10">
               <div class="flex items-center gap-2 px-3 py-2 rounded-lg border border-darkborderc bg-black/30 text-textcolor2">
                 <span class="inline-block w-2 h-2 rounded-full bg-green-500/70"></span>
-                <span class="text-sm">{language.dialogs.noChanges}</span>
+                <span class="text-sm">No changes</span>
               </div>
             </div>
           {:else if viewStyle === 'unified' || isFlatText}
@@ -1834,7 +1833,7 @@
             </div>
           {/if}
         {:else}
-          <div class="text-textcolor2 text-sm">{language.dialogs.noDiff}</div>
+          <div class="text-textcolor2 text-sm">No diff computed yet.</div>
         {/if}
       {/if}
     </div>

@@ -1,8 +1,7 @@
 //! Replays the MCP oracle (`benchmarks/rust-core-oracles/services-mcp.oracle.test.ts`): each case's steps as events on
-//! one client, against what TypeScript sent, aborted, settled, opened, asked, loaded, stored, timed, wrote and killed
-//! in each step. A write is answered as soon as it is asked for, as the case's child process does. The calls one step
-//! ends are compared without their order. A thrown message of an operation the case marks as engine text matches up to
-//! the error name.
+//! one client, against what TypeScript sent, aborted, settled, left unhandled, opened, asked, loaded, stored, timed,
+//! wrote and killed in each step. A write is answered as soon as it is asked for, as the case's child process does.
+//! A thrown message of an operation the case marks as engine text matches up to the error name.
 
 use super::{Action, Call, Client, Event, Outcome, RefreshRecord};
 use crate::exchange::{HttpNeed, ReadBody, Transport};
@@ -92,6 +91,7 @@ struct Record {
     sent: Vec<String>,
     aborted: Vec<u64>,
     settled: Vec<String>,
+    unhandled: Vec<String>,
     opened: Vec<String>,
     asked: Vec<String>,
     loads: Vec<u64>,
@@ -118,7 +118,7 @@ fn expected_record(step: &Value, ops: &[String], engine: &[String], b: &Budget) 
     let strings = |key: &str| get(step, key, b).map_or_else(Vec::new, |values| list(values).iter().map(string).collect());
     let numbers = |key: &str| get(step, key, b).map_or_else(Vec::new, |values| list(values).iter().map(number).collect());
     let entries = |key: &str| get(step, key, b).map_or(&[][..], list);
-    let mut record = Record {
+    Record {
         sent: entries("sent").iter().map(|entry| {
             let headers: Vec<(String, String)> = list(need(entry, "headers", b)).iter().map(|pair| (string(&list(pair)[0]), string(&list(pair)[1]))).collect();
             let body = match need(entry, "body", b) { Value::Null => None, body => Some(string(body)) };
@@ -135,6 +135,7 @@ fn expected_record(step: &Value, ops: &[String], engine: &[String], b: &Budget) 
             };
             settled(&op, &outcome)
         }).collect(),
+        unhandled: strings("unhandled"),
         opened: strings("opened"),
         asked: strings("asked"),
         loads: numbers("loads"),
@@ -144,9 +145,7 @@ fn expected_record(step: &Value, ops: &[String], engine: &[String], b: &Budget) 
         timers: entries("timers").iter().map(|entry| format!("{} {}", number(need(entry, "timer", b)), number(need(entry, "ms", b)))).collect(),
         writes: strings("writes"),
         kills: get(step, "kills", b).map_or(0, number),
-    };
-    record.settled.sort();
-    record
+    }
 }
 
 /// The error name of `String(error)`, the part before the first colon.
@@ -187,6 +186,7 @@ fn record_actions(actions: Vec<Action>, record: &mut Record, ops: &[String], eng
                 };
                 record.settled.push(settled(name, &outcome));
             }
+            Action::Unhandled { error } => record.unhandled.push(lossy(&units(&error))),
         }
     }
     writes
@@ -252,12 +252,10 @@ fn replay((cases, expected): (&[u8], &[u8])) -> usize {
         let draws = Arc::new(AtomicUsize::new(0));
         let rng = Box::new(Numbered { draws: draws.clone() });
         let client = need(entry, "client", &b);
-        let may_login = !matches!(get(client, "mayLogin", &b), Some(Value::Bool(false)));
         let mut client = match get(client, "url", &b) {
             Some(url) => Client::http(&text(&string(url), &b), rng, &b),
             None => Client::stdio(rng, &b),
         }.unwrap_or_else(|error| panic!("{id}: {error:?}"));
-        client.set_may_login(may_login);
         let mut ops: Vec<String> = Vec::new();
         let steps = list(need(entry, "steps", &b));
         let wanted = list(need(result, "steps", &b));
@@ -271,7 +269,6 @@ fn replay((cases, expected): (&[u8], &[u8])) -> usize {
                 let actions = client.handle(Event::Written { write, error: None }, &b).unwrap_or_else(|error| panic!("{id} step {index}: {error:?}"));
                 writes.extend(record_actions(actions, &mut record, &ops, &engine, &b));
             }
-            record.settled.sort();
             assert_eq!(record, expected_record(wanted, &ops, &engine, &b), "{id} step {index}");
         }
         let mut pending: Vec<String> = client.pending().iter().map(|op| ops[*op as usize - 1].clone()).collect();
@@ -358,7 +355,7 @@ fn stdio_initialized_write_failure_rejects_connect() {
     assert!(actions.is_empty(), "an unrelated notification cannot complete the handshake: {actions:?}");
     let actions = run(&mut client, vec![Event::Written { write: 3, error: Some(text("Error: EPIPE", &b)) }], &b);
     assert!(matches!(actions.as_slice(), [Action::Kill, Action::Settled { op: 1, outcome: Outcome::Threw(error) }]
-        if error.equals_ascii(b"Error: Failed to initialize stdio MCP: Error: Failed to send stdio MCP notification")), "{actions:?}");
+        if error.equals_ascii(b"Error: Failed to initialize stdio MCP: Error: EPIPE")), "{actions:?}");
     assert!(client.pending().is_empty());
 }
 
@@ -388,6 +385,7 @@ fn debug_output_hides_payloads() {
         Action::Send { request: 1, need: HttpNeed { request, transport: Transport::Native, max_response_bytes: u64::MAX, read_body: ReadBody::Always, idle_timeout_ms: Some(crate::exchange::FETCH_NATIVE_IDLE_TIMEOUT_MS) } },
         Action::OpenUrl { url: secret.into() },
         Action::Write { write: 1, bytes: secret.as_bytes().to_vec() },
+        Action::Unhandled { error: text(secret, &b) },
         Action::Settled { op: 1, outcome: Outcome::Threw(text(secret, &b)) },
         Action::Settled { op: 1, outcome: Outcome::Returned(Value::Text(text(secret, &b))) },
         Action::StoreRefresh(RefreshRecord { client_id: Value::Undefined, client_secret: Value::Text(text(secret, &b)), refresh_token: Value::Undefined, token_url: Value::Undefined }),
