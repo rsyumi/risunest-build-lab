@@ -180,7 +180,7 @@ type AvatarCall = Extract<NativeHostCall, { kind: 'luaAvatar' }>
 
 async function runLuaAvatar(call: AvatarCall, signal: AbortSignal, options: NativePluginHostOptions): Promise<string> {
     const target = options.avatarTarget
-    if (!options.ticket || !target || target.characterId !== call.characterId
+    if ((!options.ticket && !call.preparing) || !target || target.characterId !== call.characterId
         || (call.avatar !== 'character' && call.avatar !== 'persona')) throw new Error('Invalid native avatar request')
     const preparing = !!call.preparing
     let ownsOutput: (() => boolean) | undefined

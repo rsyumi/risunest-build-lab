@@ -42,6 +42,8 @@ pub struct Projected {
     sampling: SamplingSettings,
     system_content: Option<Text>,
     system_role: Option<Role>,
+    /// Whether an additional parameter declares functions of a stock model, whose calls the app never offered.
+    pub declares_functions: bool,
 }
 
 impl Projected {
@@ -102,6 +104,7 @@ pub fn project(source: &dyn Source, budget: &Budget) -> Result<Projected, BuildE
     let model = reader.text("aiModel")?;
     let reverse = model.equals_ascii(b"reverse_proxy");
     let custom = catalog::custom_model(&model, source).is_some();
+    if !reverse && !custom && !model.as_unicode().is_some_and(catalog::is_direct_gemini) { return Err(BuildError::Unsupported("model")); }
     let anti_server_overloads = reader.flag("antiServerOverloads");
     let empty = || Text::from_str("", budget);
     let google = reader.get("google");
@@ -123,10 +126,7 @@ pub fn project(source: &dyn Source, budget: &Budget) -> Result<Projected, BuildE
         if descriptor.format != LlmFormat::GoogleCloud { return Err(BuildError::Unsupported("model")); }
         let target = reader.target(&model)?;
         (target.key, target.custom_url, model.copy(budget)?)
-    } else {
-        if !matches!(descriptor.format, LlmFormat::GoogleCloud | LlmFormat::VertexAIGemini) { return Err(BuildError::Unsupported("model")); }
-        (None, None, model.copy(budget)?)
-    };
+    } else { (None, None, model.copy(budget)?) };
     let image_response = reader.flag("outputImageModal");
     // Only the preset and stock model capabilities can select image output.
     if descriptor.flags.contains(&LlmFlag::HasAudioOutput)
@@ -146,7 +146,9 @@ pub fn project(source: &dyn Source, budget: &Budget) -> Result<Projected, BuildE
         let key = if custom { empty()? } else { stored::text(stored::named(google, "accessToken"), budget)?.unwrap_or(empty()?) };
         (key, empty()?, empty()?, None)
     };
-    let projected = Projected {
+    let additional_params = reader.additional_parameters(&model)?;
+    let declares_functions = !reverse && !custom && declares_functions(&additional_params, budget)?;
+    Ok(Projected {
         vertex,
         descriptor,
         attempts: AttemptRule {
@@ -163,7 +165,7 @@ pub fn project(source: &dyn Source, budget: &Budget) -> Result<Projected, BuildE
             anti_server_overloads,
             simplified_tool_use: reader.flag("simplifiedToolUse"),
             stream_gemini_thoughts: reader.flag("streamGeminiThoughts"),
-            additional_params: reader.additional_parameters(&model)?,
+            additional_params,
         },
         label,
         key,
@@ -173,9 +175,6 @@ pub fn project(source: &dyn Source, budget: &Budget) -> Result<Projected, BuildE
         sampling: reader.sampling_settings()?,
         system_content: reader.optional_text("systemContentReplacement")?,
         system_role: reader.role("systemRoleReplacement")?,
-    };
-    if !reverse && !custom && declares_functions(&projected.settings.additional_params, budget)? {
-        return Err(BuildError::Unsupported("tools"));
-    }
-    Ok(projected)
+        declares_functions,
+    })
 }

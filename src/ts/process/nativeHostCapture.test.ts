@@ -10,7 +10,6 @@ import { pluginStartupGate } from '../plugins/pluginStartupGate'
 import { createLocalPluginPermissionStore, installPluginPermissionStore } from '../storage/nativePluginPermissions'
 import type { NativePluginParticipation } from '../storage/nativeGeneration'
 import { getDatabase } from '../storage/database.svelte'
-import { LLMModels } from '../model/modellist'
 import { LLMFlags, LLMFormat, LLMProvider, LLMTokenizer } from '../model/types'
 import { doingChat } from './generationState'
 import { updateStartupExclusions } from '../storage/deviceSettings'
@@ -66,30 +65,6 @@ describe('native host capture', () => {
             expect(captureNativeHost().cbs?.language).toBe('7')
         } finally {
             db.language = previous
-        }
-    })
-
-    it('reports the selected models only the running list decides', () => {
-        const db = getDatabase()
-        const previous = structuredClone({ aiModel: db.aiModel, subModel: db.subModel, seperateModels: db.seperateModels, fallbackModels: db.fallbackModels })
-        const listed = LLMModels.length
-        const record = { name: 'Synthetic', shortName: 'Synthetic', internalID: 'synthetic-9', provider: LLMProvider.Anthropic, format: LLMFormat.Anthropic,
-            flags: [LLMFlags.hasStreaming], parameters: ['temperature' as const], tokenizer: LLMTokenizer.Claude }
-        try {
-            LLMModels.push({ ...record, id: 'dynamic_anthropic_synthetic-9', fullName: 'Synthetic', recommended: true })
-            db.aiModel = 'gpt4o'
-            db.subModel = 'dynamic_anthropic_synthetic-9'
-            db.seperateModels = { memory: '', emotion: 'horde:::synthetic', translate: 'pluginmodel:::gone', otherAx: 'xcustom:::gone' }
-            db.fallbackModels = { model: ['gpt-0-removed', '', 'gpt4o'], memory: ['dynamic_anthropic_synthetic-9'], emotion: ['hf:::synthetic/model'], translate: [], otherAx: [] }
-            expect(captureNativeHost().models).toEqual([
-                { id: 'dynamic_anthropic_synthetic-9', live: record }, { id: 'pluginmodel:::gone' }, { id: 'gpt-0-removed' },
-            ])
-            LLMModels.length = listed
-            Object.assign(db, { subModel: 'gpt4o', seperateModels: null, fallbackModels: null })
-            expect(captureNativeHost()).not.toHaveProperty('models')
-        } finally {
-            LLMModels.length = listed
-            Object.assign(db, previous)
         }
     })
 

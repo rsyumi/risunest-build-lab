@@ -39,7 +39,10 @@ import { runImageEmbedding } from "./transformers";
 import { hanuraiMemory } from "./memory/hanuraiMemory";
 import { hypaMemoryV2 } from "./memory/hypav2";
 import { runLuaEditTrigger } from "./scriptings";
-import { getModelInfo, LLMFlags, LLMFormat } from "../model/modellist";
+import { getModelInfo, LLMFlags, LLMFormat, LLMModels, LLMProvider, LLMTokenizer } from "../model/modellist";
+import { AnthropicModels } from "../model/providers/anthropic";
+import { OpenAIModels } from "../model/providers/openai";
+import { GoogleModels } from "../model/providers/google";
 import { getCurrentHypaV3Preset, hypaMemoryV3 } from "./memory/hypav3";
 import { getModuleAssets, getModuleLorebooks, getModuleRegexScripts, getModuleToggles, getModuleTriggers } from "./modules";
 import { readImage } from "../globalApi.svelte";
@@ -889,16 +892,62 @@ function checkPluginModel(db: Database, blockPlugins: boolean) {
     }
 }
 
-// The formats of a Custom API or a custom model the app core sends. It serves every other model by its record.
-const nativeFormats: readonly LLMFormat[] = [LLMFormat.OpenAICompatible, LLMFormat.Anthropic, LLMFormat.OpenAIResponseAPI, LLMFormat.Mistral,
-    LLMFormat.GoogleCloud, LLMFormat.Cohere]
-
 function hasNativeSendProfile(preset: NativeSendPreset, db: Database): boolean {
     const aiModel = nativePrimaryRequestModel(preset, db)
-    if (aiModel?.startsWith('hf:::')) return false
-    const format = aiModel === 'reverse_proxy' ? preset.customAPIFormat
-        : aiModel?.startsWith('xcustom:::') ? db.customModels?.find(model => model.id === aiModel)?.format : undefined
-    return format === undefined || format === null || nativeFormats.includes(format)
+    const { customAPIFormat } = preset
+    const { customModels } = db
+    if (aiModel === 'reverse_proxy') {
+        return (customAPIFormat ?? LLMFormat.OpenAICompatible) === LLMFormat.OpenAICompatible
+            || customAPIFormat === LLMFormat.Anthropic
+            || customAPIFormat === LLMFormat.OpenAIResponseAPI
+            || customAPIFormat === LLMFormat.Mistral
+            || customAPIFormat === LLMFormat.GoogleCloud
+            || customAPIFormat === LLMFormat.Cohere
+    }
+    if (aiModel === 'custom' || aiModel?.startsWith('pluginmodel:::')) return true
+    if (aiModel === 'openrouter') return true
+    if (aiModel === 'nanogpt') return true
+    if (aiModel === 'deepseek-v4-pro' || aiModel === 'deepseek-v4-flash' || aiModel === 'deepseek-chat' || aiModel === 'deepseek-reasoner') {
+        return true
+    }
+    if (aiModel === 'mistral-small-latest' || aiModel === 'mistral-medium-latest' || aiModel === 'mistral-large-2411'
+        || aiModel === 'open-mistral-nemo' || aiModel === 'mistral-large-latest') {
+        return true
+    }
+    if (aiModel?.startsWith('deepinfra_')) {
+        return LLMModels.some(model => model.id === aiModel && model.provider === LLMProvider.DeepInfra)
+    }
+    if (aiModel?.startsWith('horde:::')) return true
+    if (aiModel === 'kobold' || aiModel === 'ooba' || aiModel === 'mancer') return true
+    if (aiModel === 'novellist' || aiModel === 'novellist_damsel') return true
+    if (aiModel === 'novelai' || aiModel === 'novelai_kayra' || aiModel === 'instructgpt35' || aiModel === 'echo_model') {
+        return true
+    }
+    if (aiModel === 'cohere-command-r' || aiModel === 'cohere-command-r-plus' || aiModel === 'cohere-command-r-08-2024'
+        || aiModel === 'cohere-command-r-03-2024' || aiModel === 'cohere-command-r-plus-08-2024' || aiModel === 'cohere-command-r-plus-04-2024') {
+        return true
+    }
+    if (aiModel === 'ollama-cloud') return true
+    if (aiModel?.startsWith('xcustom:::')) {
+        const format = customModels?.find(model => model.id === aiModel)?.format
+        return format === LLMFormat.OpenAICompatible || format === LLMFormat.OpenAIResponseAPI
+            || format === LLMFormat.Anthropic || format === LLMFormat.GoogleCloud
+            || format === LLMFormat.Mistral || format === LLMFormat.Cohere
+    }
+    return aiModel === 'ollama-hosted'
+        || OpenAIModels.some(model => (model.id === aiModel || `${model.id}-response-api` === aiModel)
+            && model.provider === LLMProvider.OpenAI && model.format === LLMFormat.OpenAICompatible
+            && model.flags.includes(LLMFlags.hasStreaming)
+            && (model.tokenizer === LLMTokenizer.tiktokenCl100kBase || model.tokenizer === LLMTokenizer.tiktokenO200Base))
+        || GoogleModels.some(model => (model.id === aiModel || `${model.id}-vertex` === aiModel)
+            && model.provider === LLMProvider.GoogleCloud && model.format === LLMFormat.GoogleCloud
+            && model.tokenizer === LLMTokenizer.GoogleCloud
+            && !model.flags.includes(LLMFlags.hasAudioOutput))
+        || LLMModels.some(model => model.id === aiModel
+            && model.provider === LLMProvider.AWS && model.format === LLMFormat.AWSBedrockClaude)
+        || AnthropicModels.some(model => model.id === aiModel
+            && model.provider === LLMProvider.Anthropic
+            && (model.format === LLMFormat.Anthropic || model.format === LLMFormat.AnthropicLegacy))
 }
 
 function getNativeSendRoute(arg: SendChatArgs): 'native' | 'unavailable' | 'native-send-mode' {
