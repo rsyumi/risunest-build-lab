@@ -287,6 +287,8 @@ export async function loadData() {
         if (recoveredNativeFileJobs.libraryRestoreCommitted) holdServerSyncAfterRestore()
         const recoveredNativeRestoreJobs =
             recoveredNativeFileJobs.pendingRestoreAcknowledgements
+        // Loading the working set can take over a generation native still runs, which needs the hold too.
+        if (isTauriAndroid || isTauriIOS) setGenerationBackground(beginGenerationBackground)
         configurePersistentDataRuntime({
             nativeGeneration: isTauri ? createNativeGenerationPort(async (ticket, signal, onProviderStart) => {
                 const { serveNativeMcpPage } = await import('./process/mcp/nativeMcp')
@@ -976,7 +978,6 @@ export async function loadData() {
             alertNormal(language.risuNest.backup.restoreInterrupted)
             await waitAlert()
         }
-        if (isTauriAndroid || isTauriIOS) setGenerationBackground(beginGenerationBackground)
         if (isTauri) {
           schedulePeriodicNativeSnapshot();
           installIOSPersistenceLifecycle((reason) => flushLifecycle(reason, true), {

@@ -1,6 +1,6 @@
 <script lang="ts">
-    import { imageAliases, selectedImageFormat } from "src/ts/media/imageFormats"
-    import { getPersonaPrompt, mapSelectedFiles } from "src/ts/util"
+    import { getPersonaPrompt } from "src/ts/util"
+    import { editorAssetExtensions, selectStoredAssets } from "src/ts/storage/nativeAssetSelection"
     import AssetGallery from "src/lib/Gallery/AssetGallery.svelte";
     import { galleryText } from "src/ts/gallery/strings";
     import type { AssetSection } from "src/ts/gallery/assetGallery";
@@ -19,7 +19,7 @@
     import LoreBook from "./LoreBook/LoreBookSetting.svelte";
     import { alertError, alertNormal, alertRisuServiceTOS, showHypaV2Alert } from "../../ts/alert";
     import BarIcon from "./BarIcon.svelte";
-    import { selectMultipleFile, selectSingleFile } from "../../ts/util";
+    import { selectSingleFile } from "../../ts/util";
     import Help from "../Others/Help.svelte";
     import { exportChar, importCharacter } from "src/ts/characterCards";
     import { getElevenTTSVoices, getWebSpeechTTSVoices, getVOICEVOXVoices, oaiVoices, getNovelAIVoices, getFishSpeechModels } from "src/ts/process/tts";
@@ -449,24 +449,15 @@
                         <th class="font-medium cursor-pointer w-10">
                             <button class="hover:text-green-500" onclick={async () => {
                                 const characterId = DBState.db.characters[$selectedCharID].chaId
-                                {
-                                    const failures: string[] = []
-                                    const da = await selectMultipleFile([...imageAliases, 'mp4', 'mp3', 'ttf', 'otf', 'css', 'webm', 'woff', 'woff2', 'svg'], { failures })
-                                    if(!da?.length){
-                                        return
-                                    }
-                                    const assets: [string, string, string][] = []
-                                    await mapSelectedFiles(da, async f => {
-                                        const img = f.data
-                                        const name = f.name
-                                        const extension = selectedImageFormat(img, name)?.ext ?? name.split('.').pop().toLowerCase()
-                                        const imgp = await saveAsset(img,'', extension)
-                                        assets.push([name, imgp, extension])
-                                    }, failures)
+                                try {
+                                    const assets = await selectStoredAssets(editorAssetExtensions)
                                     if (!assets.length) return
                                     await mutatePersistentCharacterDetail(characterId, 'add-character-assets', ({ character }) => {
-                                        (character.additionalAssets ??= []).push(...assets)
+                                        character.additionalAssets ??= []
+                                        for (const { name, key, ext } of assets) character.additionalAssets.push([name, key, ext])
                                     })
+                                } catch (error) {
+                                    alertError(error instanceof Error ? error : String(error))
                                 }
                             }}>
                                 <PlusIcon />

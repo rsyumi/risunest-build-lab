@@ -11,6 +11,7 @@ import { fillLorebookText } from './lorebookText'
 import { derived, get, readonly, writable } from 'svelte/store'
 import { doingChat, isNativeGenerationNavigationAllowed } from '../process/generationState'
 import { startNativeLiveReply } from '../process/nativeLiveReply.svelte'
+import { restoreGeneration } from '../process/restoredGeneration'
 import { requestScriptDisplayRefresh } from '../process/scriptDisplayRefresh'
 import { ReloadGUIPointer, selectedCharID, selIdState } from '../stores.svelte'
 import type { ActiveConversationSession } from './activeConversationSession'
@@ -519,6 +520,7 @@ export function getPersistentDataRuntime(): PersistentDataRuntime {
                 (error) => productionConfiguration.onBackgroundError?.(error)),
             startNativeLiveReply: (status, read, onEmotions) =>
                 startNativeLiveReply(status, getDatabase().streamingDisplayOptimizationMode ?? 'off', read, onEmotions),
+            restoreGeneration: (stop) => restoreGeneration(store, stop),
             onLocalSaveFailure: (error) => localSaveFailure.set(error),
             onWorkingSetRefreshRequired: (revision) => workingSetRefreshRevision.set(revision),
             onReceiveConflictChanged: (conflict) => receiveConflict.set(conflict),
