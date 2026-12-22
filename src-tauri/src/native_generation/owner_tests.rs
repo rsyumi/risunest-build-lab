@@ -7845,43 +7845,34 @@ async fn lost_variable_reply_resolves_exact_receipt_without_memory_http_or_repla
 }
 
 #[tokio::test]
-async fn prepared_lore_variables_reject_foreign_written_keys_and_merge_unrelated_values() {
+async fn prepared_lore_variables_keep_later_foreign_keys_and_merge_unrelated_values() {
     for same_key in [false, true] {
         let server = serve(vec![reply(r#""seed""#, None)]).await;
         let mut harness = output_harness(&server.origin, &json!({"character":{"customscript":[output_rule("seed", "{{getvar::__internal_ka_flag}}()")]}}));
         let ready = ready_with_variables(&mut harness);
-        let (ticket, before) = (ready.ticket().clone(), harness.conversation());
+        let ticket = ready.ticket().clone();
         let (entered, reached) = oneshot::channel();
         let (release, released) = mpsc::channel();
         harness.faults(vec![Some(Fault::Hold { entered, release: released })]);
         let task = harness.execute(ready);
         reached.await.unwrap();
         let mut foreign = json!({"unrelated":{"keep":1}});
-        if same_key { foreign["$__internal_ka_flag"] = json!("true"); }
+        if same_key { foreign["$__internal_ka_flag"] = json!("later"); }
         harness.commit(WorkingSetCommit { unit_mutations: Some(vec![lww::UnitMutation::Set {
             key: UnitKey::new(&["conversation", "character", "conversation", "scriptstate"]).unwrap(), value: foreign.clone(),
         }]), ..Default::default() });
-        let revision = harness.store.revision().unwrap();
         release.send(()).unwrap();
         let execution = finish(task).await;
         assert!(matches!(harness.prepare(&ticket).await.unwrap(), ReadyPreparation::Existing(status)
-            if status.phase == if same_key { Phase::Stale } else { Phase::Completed }));
+            if status.phase == Phase::Completed));
         let evidence = harness.store.generation_effects_evidence(&ticket).unwrap().unwrap();
-        if same_key {
-            assert_eq!(phase(&execution), Phase::Stale);
-            assert_eq!(harness.conversation()["scriptstate"], foreign);
-            assert_eq!(harness.conversation().get("lastMemory"), before.get("lastMemory"));
-            assert_eq!((harness.store.revision().unwrap(), evidence.receipts.len()), (revision, 1));
-            assert_eq!((harness.evidence(&ticket).dispatch, server.requests().len(), harness.messages().len()), (DispatchState::None, 0, 3));
-        } else {
-            assert_eq!(phase(&execution), Phase::Completed, "{:?}", execution.diagnostic);
-            foreign["$__internal_ka_flag"] = json!("true");
-            assert_eq!(harness.conversation()["scriptstate"], foreign);
-            assert_eq!(harness.conversation()["lastMemory"], "NewChat");
-            assert_eq!(evidence.receipts.len(), 2);
-            assert_output_row(&harness, &ticket, &execution, "true()");
-            assert_eq!(server.requests().len(), 1);
-        }
+        assert_eq!(phase(&execution), Phase::Completed, "{:?}", execution.diagnostic);
+        if !same_key { foreign["$__internal_ka_flag"] = json!("true"); }
+        assert_eq!(harness.conversation()["scriptstate"], foreign);
+        assert_eq!(harness.conversation()["lastMemory"], "NewChat");
+        assert_eq!(evidence.receipts.len(), 2);
+        assert_output_row(&harness, &ticket, &execution, if same_key { "later()" } else { "true()" });
+        assert_eq!(server.requests().len(), 1);
     }
 }
 

@@ -339,7 +339,8 @@ fn effect_error(error: GenerationError) -> StoreError {
 }
 
 // The chat variables, author note, summaries, record writes and message edits share a write guarded by the values
-// preparation read. The effect's fence holds the `count` history rows unchanged until the write. `root` is the current
+// preparation read. A variable, note or record another writer changed after that read keeps the live value, and the
+// other writes still land. The effect's fence holds the `count` history rows unchanged until the write. `root` is the current
 // root, which a persona write reads.
 fn variable_mutation(history: &StoredHistory, root: Option<&Value>, plan: &PreparedVariablePlan, keys: &SendEffectKeys, target: &Target,
     count: i64) -> StoreResult<EffectPlan> {
@@ -347,24 +348,30 @@ fn variable_mutation(history: &StoredHistory, root: Option<&Value>, plan: &Prepa
     let written: BTreeSet<_> = plan.assignments.iter().map(|(name, _)| format!("${name}")).collect();
     if written.len() != plan.original.len() || written.iter().any(|key| !plan.original.contains_key(key)) { return Err(invalid("variable-plan")); }
     let note = history.conversation.get("note");
-    if plan.note.as_ref().is_some_and(|planned| note != planned.original.as_ref()) { return Ok(EffectPlan::Stale); }
     let mut mutations = Vec::new();
     if !plan.assignments.is_empty() {
         let stored = history.conversation.get("scriptstate");
         let malformed = stored.filter(|state| !state.is_null() && !state.is_object());
         let stored_map = stored.and_then(Value::as_object);
-        if stored_map.is_none() && malformed != plan.malformed_scriptstate.as_ref() { return Ok(EffectPlan::Stale); }
-        let mut current = stored_map.cloned().unwrap_or_default();
-        if plan.original.iter().any(|(key, expected)| current.get(key) != expected.as_ref()) { return Ok(EffectPlan::Stale); }
-        let before = current.clone();
-        for (name, value) in &plan.assignments { current.insert(format!("${name}"), value.clone()); }
-        // A variable whose last write is `undefined` is left out, as TS's next save leaves it out; the others keep their order.
-        for name in &plan.removed { current.shift_remove(&format!("${name}")); }
-        if malformed.is_some() || current != before {
-            mutations.push(UnitMutation::Set { key: keys.variables.clone(), value: Value::Object(current) });
+        if stored_map.is_some() || malformed == plan.malformed_scriptstate.as_ref() {
+            let before = stored_map.cloned().unwrap_or_default();
+            let mut current = before.clone();
+            let unchanged = |key: &String| plan.original.get(key).is_some_and(|expected| before.get(key) == expected.as_ref());
+            for (name, value) in &plan.assignments {
+                let key = format!("${name}");
+                if unchanged(&key) { current.insert(key, value.clone()); }
+            }
+            // A variable whose last write is `undefined` is left out, as TS's next save leaves it out; the others keep their order.
+            for name in &plan.removed {
+                let key = format!("${name}");
+                if unchanged(&key) { current.shift_remove(&key); }
+            }
+            if malformed.is_some() || current != before {
+                mutations.push(UnitMutation::Set { key: keys.variables.clone(), value: Value::Object(current) });
+            }
         }
     }
-    if let Some(planned) = plan.note.as_ref().filter(|planned| note != Some(&planned.value)) {
+    if let Some(planned) = plan.note.as_ref().filter(|planned| note == planned.original.as_ref() && note != Some(&planned.value)) {
         mutations.push(UnitMutation::Set { key: keys.note.clone(), value: planned.value.clone() });
     }
     for (field, key, planned) in [
@@ -378,7 +385,6 @@ fn variable_mutation(history: &StoredHistory, root: Option<&Value>, plan: &Prepa
         if current != planned.original.as_ref() { return Ok(EffectPlan::Stale); }
         if let Some(mutation) = memory_mutation(key, current, planned.value.as_ref()) { mutations.push(mutation); }
     }
-    // A record another writer changed after the script read it keeps the live value. The other writes still land.
     for record in &plan.records {
         let current = match &record.unit {
             RecordUnit::Character(field) => history.character.get(*field),
@@ -5442,14 +5448,12 @@ impl PersistentStore {
                 let keys = send_effect_unit_keys(target)?;
                 if record.tool_variable_request().is_some() {
                     // An in-flight writeMemory may extend the graph after Stop. The plan still has
-                    // the first read's guard, so only our own frozen write may replace that guard.
+                    // the first read's guard, so only our own frozen write may replace that guard. A graph
+                    // another writer changed since stays.
                     let [(name, value)] = plan.assignments.as_slice() else { return Err(invalid("tool-variables")); };
                     let key = format!("${name}");
                     let state = &mut snapshot.conversation["scriptstate"];
-                    if state.get(&key) != Some(value) {
-                        if !record.owns_tool_variables(&store.connection)? || !state.is_object() {
-                            return Ok(None);
-                        }
+                    if state.get(&key) != Some(value) && state.is_object() && record.owns_tool_variables(&store.connection)? {
                         state[key] = value.clone();
                         mutations.push(UnitMutation::Set { key: keys.variables, value: state.take() });
                     }
