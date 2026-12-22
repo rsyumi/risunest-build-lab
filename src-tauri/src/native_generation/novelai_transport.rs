@@ -124,6 +124,10 @@ impl NovelAiConfig {
         Ok(Built { spec: request.spec, formated: call.messages, char_name, user_name })
     }
 
+    // The request the stored settings make, built once at capture so that a setting the request cannot hold refuses
+    // before the send.
+    pub(super) fn check(&self, budget: &Budget) -> Result<(), BuildError> { self.built(Vec::new(), budget).map(drop) }
+
     // The `previewBody` result, which TS returns after it writes the prompt and before it sends.
     pub(super) fn preview(&self, budget: &Budget) -> Result<Text, Failure> {
         Text::from_str(PREVIEW_RESULT, budget).map_err(|error| transport::at(Stage::Request, error))
@@ -148,8 +152,7 @@ impl NovelAiConfig {
 fn build_failure(error: BuildError) -> Failure {
     match error {
         BuildError::Unsupported(name) => http::diagnostic("unsupported", Stage::Request, Some(name), None, None),
-        BuildError::Thrown(message) => http::diagnostic("type", Stage::Request, Some("thrown"), None, Some(message.units().collect())),
-        BuildError::Fail(_) => Failure::Type { stage: Stage::Request, operation: "novelai-request" },
+        BuildError::Fail(_) | BuildError::Thrown(_) => Failure::Type { stage: Stage::Request, operation: "novelai-request" },
         BuildError::Budget(error) => transport::at(Stage::Request, error),
     }
 }

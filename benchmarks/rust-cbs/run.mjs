@@ -270,14 +270,15 @@ const replayFixtures=async()=>{
     else{counts.drift++;fixtureFailures.push({set,id:item.id,kind:'drift',expected:item.expected,live:live[i]})}
    }}
    const refusal=item.refusal??item.hostlessRefusal;
-   const wanted=item.native===undefined?item.expected:{output:item.native,draws:0,rngState:fixture.context.seed};
    for(const fold of [false,true]){
     const actual=await nativeFixture(fixture.context,item,fold);const key=name=>fold?'folded'+name[0].toUpperCase()+name.slice(1):name;
-    if(refusal){if(actual.fallback===refusal)counts[key('refused')]++;else{counts[key('mismatch')]++;fixtureFailures.push({set,id:item.id,fold,kind:'refusal',refusal,actual})}}
-    else{let equal=!actual.fallback;try{strictAssert.deepEqual(actual,wanted)}catch{equal=false}
+    // A product exception has no native equivalent, so the native engine must hand the text back.
+    if(item.expected.error&&!refusal){if(actual.fallback)counts[key('refused')]++;else{counts[key('mismatch')]++;fixtureFailures.push({set,id:item.id,fold,kind:'exception',expected:item.expected,actual})}}
+    else if(refusal){if(actual.fallback===refusal)counts[key('refused')]++;else{counts[key('mismatch')]++;fixtureFailures.push({set,id:item.id,fold,kind:'refusal',refusal,actual})}}
+    else{let equal=!actual.fallback;try{strictAssert.deepEqual(actual,item.expected)}catch{equal=false}
      if(equal||powerRounding(item,actual))counts[key('equal')]++;
      else if(caseTableDifference(item,actual))counts[key('caseTableDifferences')]++;
-     else{counts[key('mismatch')]++;fixtureFailures.push({set,id:item.id,fold,kind:'mismatch',expected:wanted,actual})}}
+     else{counts[key('mismatch')]++;fixtureFailures.push({set,id:item.id,fold,kind:'mismatch',expected:item.expected,actual})}}
    }
   }
   fixtureReport[set]=counts;
@@ -893,7 +894,7 @@ if(mode==='generate'){
   aggregateCases.push('{{'+op+'::['+boundary.join(',')+']}}','{{'+op+'::'+boundary.join('::')+'}}');
  }
  const aboveAggregateBoundary=Array(8193).fill('1');
- for(const op of aggregateOperations)aggregateCases.push('{{'+op+'::['+aboveAggregateBoundary.join(',')+']}}','{{'+op+'::'+aboveAggregateBoundary.join('::')+'}}');
+ for(const op of ['sum','average'])aggregateCases.push('{{'+op+'::['+aboveAggregateBoundary.join(',')+']}}','{{'+op+'::'+aboveAggregateBoundary.join('::')+'}}');
  examples.push(...aggregateCases);
 
 
@@ -955,9 +956,15 @@ if(mode==='generate'){
   }
  }
  const aggregateGuardRows=[];
+ for(const op of ['min','max'])for(const input of ['['+aboveAggregateBoundary.join(',')+']',aboveAggregateBoundary.join('::')])for(const fold of [false,true]) {
+  const response=await native.send({op:'evaluate',text:'{{'+op+'::'+input+'}}',context:wire,fold});
+  const ok=response.fallback==='aggregate-spread-limit';
+  aggregateGuardRows.push({kind:'spread',op,count:8193,fold,ok,fallback:response.fallback});
+  if(!ok)throw Error('Aggregate spread refusal missing '+op+'/'+fold);
+ }
  for(const op of aggregateOperations)for(const fold of [false,true]) {
   const response=await native.send({op:'evaluate',text:'{{'+op+'::'+'['.repeat(65)+'1'+']'.repeat(65)+'}}',context:wire,fold});
-  const ok=response.fallback==='budget';
+  const ok=response.fallback==='json-depth';
   aggregateGuardRows.push({kind:'depth',op,fold,ok,fallback:response.fallback});
   if(!ok)throw Error('Aggregate depth refusal missing '+op+'/'+fold);
  }

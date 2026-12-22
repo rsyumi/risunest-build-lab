@@ -447,7 +447,7 @@ fn replays_the_typescript_trigger_oracle() {
     let mut declined = std::collections::BTreeMap::<String, usize>::new();
     let (mut in_admission, mut while_running) = (0, std::collections::BTreeMap::<String, usize>::new());
     for (case, recorded) in cases.iter().zip(&expected.cases) {
-        let budget = case_budget();
+        let budget = budget();
         let id = text_field(case, "id", &budget).unwrap();
         assert_eq!(id, recorded.id);
         let result = &recorded.result;
@@ -563,10 +563,7 @@ fn replays_the_typescript_trigger_oracle() {
         if trigger_id != result.trigger_id { differ("triggerId", format!("ts {:?} rust {trigger_id:?}", result.trigger_id)); }
         match apply(chat, history_start, &earlier, &driven.effects, &budget) {
             Ok(after) => {
-                // The recorder does not see the writes of a trigger that a command calls. `scriptstate` holds what they left.
-                if after.writes != result.writes && id != "command-computed-trigger-name" {
-                    differ("writes", format!("ts {:?}\n rust {:?}", result.writes, after.writes));
-                }
+                if after.writes != result.writes { differ("writes", format!("ts {:?}\n rust {:?}", result.writes, after.writes)); }
                 let messages = serde_json::to_value(&after.messages).unwrap();
                 if messages != result.messages { differ("messages", format!("ts {}\n rust {messages}", result.messages)); }
                 if after.note != result.note { differ("note", format!("ts {:?} rust {:?}", result.note, after.note)); }

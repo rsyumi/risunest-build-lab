@@ -481,8 +481,10 @@ pub(crate) fn count_generation_text(encoding: Encoding, text: &str) -> Result<u3
     count_tiktoken(encoding, text)
 }
 
-// The batch limits bound the command's messages. A send counts its own texts in this process, at any length.
 fn count_tiktoken(encoding: Encoding, text: &str) -> Result<u32, NativeTokenizerError> {
+    if text.len() > MAX_AGGREGATE_INPUT_BYTES {
+        return Err(NativeTokenizerError::new("aggregate_input_limit_exceeded", "Native tokenizer aggregate UTF-8 input limit exceeded."));
+    }
     encoding.check(text).map_err(|special| refused(0, Refusal::DisallowedSpecial(special)))?;
     Ok(encoding.count(text).map_err(|refusal| refused(0, refusal))? as u32)
 }
@@ -540,24 +542,36 @@ impl GenerationCounter {
         }
     }
 
-    pub(crate) fn evaluate(&self, text: &Text, budget: &Budget) -> Result<u32, GenerationCountError> {
-        use GenerationCountError::Tokenizer;
+    pub(crate) fn evaluate(&self, text: &Text, budget: &Budget, screen: bool) -> Result<u32, GenerationCountError> {
+        use GenerationCountError::{Stage, Tokenizer};
         match self {
             Self::PluginMissing => Ok(1),
             Self::Tiktoken(encoding) => {
                 let input = tiktoken_input(text);
+                if screen && input.len() > MAX_AGGREGATE_INPUT_BYTES {
+                    return Err(Stage(StageError::Unsupported(Cow::Borrowed("tokenizer-input-limit"))));
+                }
                 count_tiktoken(*encoding, &input).map_err(|error| Tokenizer(error.code))
             }
             Self::Model(_) | Self::Page(_) => self.model_ids(text, budget).map(|ids| ids.len() as u32),
         }
     }
 
+    fn check_id_input(text: &Text, budget: &Budget) -> Result<(), GenerationCountError> {
+        if text.utf8_accounting_len(budget)? > MAX_AGGREGATE_INPUT_BYTES {
+            return Err(StageError::Unsupported(Cow::Borrowed("tokenizer-input-limit")).into());
+        }
+        Ok(())
+    }
+
     pub(crate) fn strong_ban_ids(&self, text: &Text, budget: &Budget) -> Result<Vec<u32>, GenerationCountError> {
+        Self::check_id_input(text, budget)?;
         risunest_tokenizer::counter::ban::local_ids(text, budget, |input| self.model_ids(input, budget))
     }
 
     pub(crate) fn model_ids(&self, text: &Text, budget: &Budget) -> Result<Vec<u32>, GenerationCountError> {
         use GenerationCountError::{Stage, Tokenizer};
+        Self::check_id_input(text, budget)?;
         match self {
             Self::PluginMissing => Ok(vec![0]),
             Self::Tiktoken(encoding) => encoding.encode(&tiktoken_input(text))
@@ -576,6 +590,7 @@ impl GenerationCounter {
     /// [`Self::model_ids`] for a task that must not hold its thread while the page counts.
     pub(crate) async fn model_ids_async(&self, text: &Text, budget: &Budget) -> Result<Vec<u32>, GenerationCountError> {
         let Self::Page(model) = self else { return self.model_ids(text, budget) };
+        Self::check_id_input(text, budget)?;
         page_model::token_ids(model, text, budget).await
     }
 }
@@ -774,18 +789,6 @@ pub(crate) mod tests {
         }
     }
 
-    #[test]
-    fn a_send_counts_text_longer_than_one_command_batch() {
-        let budget = Budget::new(MODEL_LIMITS, Arc::default()).unwrap();
-        let words = MAX_AGGREGATE_INPUT_BYTES / 5 + 1;
-        let text = Text::from_str(&"word ".repeat(words), &budget).unwrap();
-        for id in [TokenizerId::Cl100kBase, TokenizerId::Mistral] {
-            let counter = generation_counter_from_public_assets(id).unwrap();
-            assert!(counter.evaluate(&text, &budget).unwrap() as usize >= words, "{id:?}");
-            assert!(counter.strong_ban_ids(&text, &budget).is_ok(), "{id:?}");
-        }
-    }
-
     // A family's model is read on the first batch that selects it and kept for the batches that select it next, and only
     // the recorded artifact is loaded: any other bytes (an unbundled path resolves to the app's `index.html`) decline the
     // batch and are not read again, while a read that finds no asset declines it and is tried again by the next batch.
@@ -859,7 +862,7 @@ pub(crate) mod tests {
                         Text::from_units(&units, &budget).unwrap()
                     }
                 };
-                assert_eq!(counter.evaluate(&text, &budget).unwrap() as usize, expected.as_array().unwrap().len(), "{id}");
+                assert_eq!(counter.evaluate(&text, &budget, true).unwrap() as usize, expected.as_array().unwrap().len(), "{id}");
             }
         };
         check(&counter);

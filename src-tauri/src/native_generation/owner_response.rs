@@ -120,7 +120,7 @@ impl AutoContinue {
             None => {
                 let counter = super::profile::resolve_counter(self.tokenizer).map_err(prepare::provider_error).map_err(stage_error)?;
                 self.budget.check().map_err(|error| compat(error, "auto-continue"))?;
-                counter.evaluate(text, &self.budget).map_err(|error| match error {
+                counter.evaluate(text, &self.budget, false).map_err(|error| match error {
                     GenerationCountError::Stage(error) => stage_error(error),
                     GenerationCountError::Tokenizer(code) => Refusal::Failed(descriptor("tokenizer", Some(&code), Some("auto-continue"))),
                 })?
@@ -276,8 +276,6 @@ impl Response {
         self.output_limits = Arc::new(OutputLimits::new(Some(notice)));
     }
 
-    pub(super) fn output_limits(&self) -> Arc<OutputLimits> { self.output_limits.clone() }
-
     pub(super) fn set_speech(&mut self, speech: Option<SpeechSink>) { self.speech = speech; }
 
     /// The GUI selection this send used. A binding or an override keeps its own preset instead.
@@ -320,7 +318,7 @@ impl Response {
         }
     }
 
-    /// A send that read only the messages after the summary cannot run a script added since then that may read the rest.
+    // A send that read only the messages after the summary cannot run a script added since then that may read the rest.
     pub(super) fn history_withheld(&self, current: &PreparationSnapshot) -> bool {
         self.snapshot.hypa_v3_window.as_ref().is_some_and(|window| window.boundary_memo.is_some())
             && !super::service::hypa_v3_boundary_response_allowed(current).unwrap_or(false)
@@ -347,15 +345,16 @@ impl Response {
         Ok(Some(DynamicAssets::new(names, search, matches)))
     }
 
-    fn output_hosts(&self, port: Option<&HostPort>) -> (bool, bool) {
-        (port.is_some_and(HostPort::page_available), self.lua_embedding.as_deref().is_some_and(HostPort::page_available))
+    fn output_hosts(&self, port: Option<&HostPort>) -> (bool, bool, bool) {
+        (port.is_some_and(HostPort::page_available), self.lua_embedding.as_deref().is_some_and(HostPort::page_available),
+            self.lua_cache.is_some())
     }
 
     fn admit_output(&self, snapshot: &PreparationSnapshot, port: Option<&HostPort>) -> Result<Evaluation, StageError> {
-        if self.history_withheld(snapshot) { return Err(StageError::Invalid(HISTORY_WITHHELD.into())); }
-        let (evaluation, trigger_page) = prepare::admit_response(snapshot)?;
-        let (page, embedding) = self.output_hosts(port);
-        prepare::admit_output_hosts(snapshot, &evaluation, trigger_page, page, embedding)?;
+        if self.history_withheld(snapshot) { return Err(StageError::Unsupported("memory".into())); }
+        let (evaluation, trigger_page) = prepare::admit_response(snapshot, &self.snapshot)?;
+        let (page, embedding, cache) = self.output_hosts(port);
+        prepare::admit_output_hosts(snapshot, &evaluation, trigger_page, page, embedding, cache)?;
         Ok(evaluation)
     }
 
@@ -511,16 +510,14 @@ impl Response {
         cancel: &Cancellation, port: Option<Arc<HostPort>>, lua_edit_output: bool) -> Result<Previewed, Refusal> {
         self.refresh_host(&mut snapshot);
         let budget = Budget::new(limits, cancel.flag()).map_err(|error| compat(error, "output"))?;
-        let (page, embedding) = self.output_hosts(port.as_deref());
-        let admitted = if self.history_withheld(&snapshot) { Err(StageError::Invalid(HISTORY_WITHHELD.into())) }
-            else { prepare::admit_stream_preview(&snapshot, lua_edit_output, page, embedding) };
+        let (page, embedding, cache) = self.output_hosts(port.as_deref());
+        let admitted = if self.history_withheld(&snapshot) { Err(StageError::Unsupported("memory".into())) }
+            else { prepare::admit_stream_preview(&snapshot, &self.snapshot, lua_edit_output, page, embedding, cache) };
         let evaluation = match admitted {
             Ok(evaluation) => evaluation,
             // The current settings need something this send cannot do. Keep reading and recheck before processing the reply.
-            Err(error) if matches!(&error, StageError::Unsupported(_))
-                || matches!(&error, StageError::Invalid(name) if [HISTORY_WITHHELD, super::trigger_similarity::MODEL_UNAVAILABLE].contains(&name.as_ref())) =>
-                return Ok(Previewed::Withheld(snapshot.mode.is_continue()
-                    .then(|| continue_base(&snapshot, &budget, "output")).transpose()?)),
+            Err(StageError::Unsupported(_)) => return Ok(Previewed::Withheld(snapshot.mode.is_continue()
+                .then(|| continue_base(&snapshot, &budget, "output")).transpose()?)),
             Err(error) => return Err(stage_error(error)),
         };
         let runtime = super::rng::RunEntropy::new(&self.draws());
@@ -636,15 +633,11 @@ impl Response {
             }
             scripts.enable_lua_output();
         }
-        let calls = if has_output_trigger { super::output_hosts::OutputHosts::capture(snapshot, evaluation.output_trigger_calls,
-            self.lua_cache.clone(), &runtime.cut).map_err(stage_error)? } else { None };
-        let (mut trigger_hosts, trigger_search) = calls.map_or((None, None), |(hosts, search)| (Some(hosts), search));
         let mut trigger_seed = (has_output_trigger && output_lua).then(|| Arc::new(OnceLock::new()));
         let triggers = if has_output_trigger {
             let trigger = super::triggers::BufferedOutput::capture(&evaluation.input, evaluation.modules, has_module_triggers,
                 evaluation.output_calls, trigger_seed.clone(), snapshot.host.as_ref(), runtime, evaluation.output_tokens,
-                self.redraw.clone().map(super::redraw::from_triggers), Some(self.output_limits.clone()), budget).map_err(stage_error)?;
-            let trigger = if trigger_hosts.is_some() { trigger.with_calls(trigger_search) } else { trigger };
+                self.redraw.clone().map(super::redraw::from_triggers), budget).map_err(stage_error)?;
             Some(Box::new(trigger) as Box<dyn OutputTriggers + Send>)
         } else { None };
         let module_lua = evaluation.module_lua;
@@ -940,14 +933,6 @@ impl Response {
                     });
                     image_failed = image && matches!(next, Err(StageError::Host(_)));
                     next
-                }
-                request if trigger && trigger_hosts.as_ref().is_some_and(|hosts| hosts.serves(&request)) => {
-                    let calls = trigger_hosts.as_mut().expect("the guard found them");
-                    hosts.ok_or(StageError::Cancelled).and_then(|(page, cancel)| {
-                        let services = super::output_hosts::Services { host: self.lua_host.as_ref(), page, embedding: self.lua_embedding.as_deref(),
-                            transport: self.lua_transport, cancel };
-                        calls.answer(request, snapshot, &mut stage, &services, |stage, reply| stage.resume(reply, budget))
-                    })
                 }
                 HostRequest::Http(request) if trigger => {
                     let count = |cancel| super::output_count::answer_trigger(request, self.lua_transport, cancel, #[cfg(test)] self.count_origin.clone());
@@ -1273,8 +1258,6 @@ fn answer_trigger(request: HostRequest, snapshot: &PreparationSnapshot, budget: 
 }
 
 const PLUGIN_LOST: &str = "Plugin sandbox terminated";
-/// The settings now need messages this send did not read.
-pub(super) const HISTORY_WITHHELD: &str = "history-withheld";
 const MAX_DIAGNOSTIC_UNITS: usize = 4096;
 
 // Why an `editoutput` call failed, and the text the route shows for it when that is not a fixed text.

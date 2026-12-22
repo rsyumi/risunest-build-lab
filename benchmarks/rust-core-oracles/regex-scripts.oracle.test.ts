@@ -77,7 +77,6 @@ type LuaEffect = { setChat: [number, string] } | { addChat: ['user' | 'char', st
 type Run = {
     mode: ScriptMode; input: Input; chatIndex?: number; role?: string; lua?: Reply; luaEffects?: LuaEffect[]; hooks?: Reply[]; fill?: number
     unsupported?: string
-    anyOrder?: boolean
 }
 type ChatSetup = { messages?: { role: 'user' | 'char'; data: string }[]; firstMessage?: string; alternateGreetings?: string[]; fmIndex?: number }
 type Case = {
