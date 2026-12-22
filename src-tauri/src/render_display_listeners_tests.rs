@@ -615,36 +615,3 @@ fn a_transient_row_reads_the_stored_messages_on_demand() {
         assert_eq!(done["step"]["value"]["skipped"], json!(["regex"]), "the rule no engine here runs");
     });
 }
-
-/// Throwaway probe: the asset count at which a chat row is no longer displayed. Never merged.
-fn chat_row_bounds(name: &'static str, text: &'static str, module: bool) {
-    on_stack(move || {
-        let outcomes: Vec<_> = [5_000, 10_000, 20_000, 30_000, 40_000, 50_000, 75_000, 100_000].into_iter().map(|count: usize| {
-            let assets: Vec<Value> = (0..count).map(|index| json!([format!("asset_{index:06}"), format!("assets/{index:064x}.png"), "png"])).collect();
-            let mut file = listener_cases();
-            let case = if module {
-                file["base"]["root"]["modules"][0]["assets"] = json!(assets);
-                json!({"index":1, "text":text})
-            } else { json!({"index":1, "text":text, "character":{"additionalAssets":assets}}) };
-            let page = Page::new(RenderDisplaySessions::default(), &file, &case);
-            let start = page.start(1, &json!(text));
-            let shown = if start["step"]["kind"] == "scripts" {
-                let session = start["session"].as_u64().unwrap() as u32;
-                let run = page.resume(session, page.run_scripts());
-                if run["step"]["value"]["kind"] == "done" { "shown".to_owned() } else { format!("scripts: {run}") }
-            } else if start["step"].is_object() { format!("start: {}", start["step"]["kind"]) } else { format!("start: {start}") };
-            (count, shown.chars().take(160).collect::<String>())
-        }).collect();
-        println!("BOUNDS {name}: {outcomes:?}");
-        assert!(outcomes.iter().all(|(_, shown)| !shown.contains("declined") && !shown.contains("failed")), "{name}: {outcomes:?}");
-    });
-}
-
-#[test]
-fn bounds_probe_chat_row_text() { chat_row_bounds("chat row, plain text, character assets", "Hi.", false); }
-
-#[test]
-fn bounds_probe_chat_row_asset() { chat_row_bounds("chat row, one asset tag, character assets", "Hi. {{img::asset_000001}}", false); }
-
-#[test]
-fn bounds_probe_chat_row_module_asset() { chat_row_bounds("chat row, one asset tag, module assets", "Hi. {{img::asset_000001}}", true); }

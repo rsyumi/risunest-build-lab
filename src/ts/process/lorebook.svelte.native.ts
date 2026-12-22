@@ -4,10 +4,14 @@ import { alertError } from '../alert'
 import { isConversationSummaryStub } from '../storage/conversationResidency'
 import type { loreBook } from '../storage/database.svelte'
 import { DBState, selectedCharID } from '../stores.svelte'
+import { activateLore } from '../text/textService'
 import { exportLorebookEntries } from './editorJsonExport'
 import type { CCLorebook } from './lorebook.svelte'
 
 export { exportLorebookEntries }
+
+/** The lore a send of the selected conversation would activate now. */
+export const loadLoreBookV3PromptFromCompatibilitySnapshot = () => activateLore()
 
 export function addLorebook(type:number) {
     const selectedID = get(selectedCharID)

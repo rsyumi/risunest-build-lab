@@ -365,6 +365,7 @@ fn effect_keys() -> Vec<String> {
     vec![r#"["root","statics"]"#.into(), r#"["character","character","lastInteraction"]"#.into(),
         r#"["conversation","character","conversation","scriptstate"]"#.into(),
         r#"["conversation","character","conversation","note"]"#.into(),
+        r#"["conversation","character","conversation","authorNotePreset"]"#.into(),
         r#"["conversation","character","conversation","lastMemory"]"#.into()]
 }
 
@@ -1238,7 +1239,7 @@ async fn preset_chain_uses_applied_profile_for_preview_and_send() {
         presets[1]["name"] = json!("Chosen");
         presets[1]["mainPrompt"] = json!("Chosen main.");
         // Only one of the two profiles can send. Resolving against the GUI selection reverses both outcomes.
-        presets[if supported { 0 } else { 1 }]["aiModel"] = json!("xcustom:::missing");
+        presets[if supported { 0 } else { 1 }]["aiModel"] = json!("hf:::synthetic/page-model");
         let catalog = presets.iter().map(|preset| json!({"id":preset["id"],"name":preset["name"]})).collect::<Vec<_>>();
         let choice = commands::native_generation_preset_chain(root["presetChain"].as_str().unwrap().into(),
             serde_json::from_value(json!(catalog)).unwrap()).await.unwrap();
@@ -1326,18 +1327,19 @@ async fn custom_api_command_uses_the_bound_numeric_format_and_persists_the_reply
         preset["forceReplaceUrl"] = json!(format!("{}/fixture", server.origin));
         let harness = setup_database(root, preset, character.clone());
         let before = harness.messages().len();
-        let revision = harness.revision();
         let reservation = harness.reservation().await;
         assert_eq!(server.requests(), 0, "{format}");
-        if format != 2 {
-            assert_eq!(reservation, Reservation::Unsupported { unsupported: "model".into() });
-            assert!(harness.active().await.is_empty());
-            assert_eq!(harness.revision(), revision);
-            continue;
-        }
-        let Reservation::Ticket { ticket, .. } = reservation else { panic!("numeric Anthropic format did not reserve: {reservation:?}") };
+        let Reservation::Ticket { ticket, .. } = reservation else { panic!("{format} did not reserve: {reservation:?}") };
         let _ = harness.execute(&ticket).await;
         let status = harness.settled(&ticket).await;
+        if format != 2 {
+            // No provider takes a format that the setting does not offer.
+            let failure = status.failure.as_ref().unwrap();
+            assert_eq!((status.phase, &failure.category[..], failure.field.as_deref()), (Phase::Failed, "decode", Some("unknown-model")), "{format}");
+            assert_eq!(server.requests(), 0, "{format}");
+            assert_eq!(harness.messages().len(), before, "{format}");
+            continue;
+        }
         assert_eq!((status.phase, status.dispatch, status.output), (Phase::Completed, RouteDispatch::Issued, RouteOutput::Committed));
         let messages = harness.messages();
         assert_eq!(messages.len(), before + 1);
@@ -2224,65 +2226,37 @@ async fn only_the_terminal_status_of_a_committed_reply_names_its_output_emotions
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn continue_declines_an_unserved_disabled_base_at_reservation_or_in_the_run() {
-    let server = serve("200 OK", &reply(json!(" continued.")), false).await;
+async fn continue_extends_the_disabled_base_the_start_trigger_exposes() {
     let capture: Value = serde_json::from_str(include_str!("../../../tests/fixtures/native-generation/ollama-continue.json")).unwrap();
-    let edit_tail = |value: &str| json!({
-        "defaultVariables": format!("continueBase={value}"),
-        "triggerscript":[{"type":"start","conditions":[],"effect":[
-            {"type":"v2ModifyChat","index":"2","indexType":"value","value":"continueBase","valueType":"var","indent":0},
-            {"type":"v2CutChat","start":"0","startType":"value","end":"3","endType":"value","indent":0}
-        ]}]
-    });
-    let mut messages = capture["messages"].clone();
-    messages[3]["disabled"] = json!(true);
-    messages[3]["data"] = json!("{{screenwidth}}");
-    let harness = setup_character(&server.origin, json!({}), Some(messages.clone()), json!({}));
-    let revision = harness.revision();
-    let mut request = harness.reserve_request();
-    request["intent"] = json!({ "kind": "continue" });
-    let refused = harness.reserve_request_value(request).await.unwrap();
-    assert_eq!(refused, Reservation::Unsupported { unsupported: "continue.base".into() });
-    assert!(harness.active().await.is_empty());
-    assert_eq!(harness.revision(), revision);
-    assert_eq!(harness.messages(), *messages.as_array().unwrap());
-
-    // The start trigger injects the macro into the row it exposes as the base: the run fails the send there, keeping
-    // the trigger's edits.
-    let mut messages = capture["messages"].clone();
-    messages[2]["disabled"] = json!(true);
-    let harness = setup_character(&server.origin, json!({}), Some(messages.clone()), edit_tail("{{screenwidth}}"));
-    let before = harness.messages();
-    let mut request = harness.reserve_request();
-    request["intent"] = json!({ "kind": "continue" });
-    let reservation = harness.reserve_request_value(request).await.unwrap();
-    let Reservation::Ticket { ticket, .. } = reservation else { panic!("{reservation:?}") };
-    harness.execute(&ticket).await;
-    let settled = harness.settled(&ticket).await;
-    assert_eq!((settled.phase.clone(), settled.dispatch.clone(), settled.failure.clone().map(|failure| (failure.category, failure.field))),
-        (Phase::Failed, RouteDispatch::None, Some(("unsupported".into(), Some("continue.base".into())))));
-    let rows = harness.messages();
-    assert_eq!((rows.len(), &rows[..2], &rows[2]["data"]), (before.len() - 1, &before[..2], &json!("{{screenwidth}}")));
-    assert_eq!(server.requests(), 0);
-
-    let mut messages = capture["messages"].clone();
-    messages[2]["disabled"] = json!(true);
-    let harness = setup_character(&server.origin, json!({}), Some(messages), edit_tail("Changed during Start:"));
-    let before = harness.messages();
-    let mut request = harness.reserve_request();
-    request["intent"] = json!({ "kind": "continue" });
-    let reservation = harness.reserve_request_value(request).await.unwrap();
-    let Reservation::Ticket { ticket, .. } = reservation else { panic!("{reservation:?}") };
-    harness.execute(&ticket).await;
-    let settled = harness.settled(&ticket).await;
-    assert_eq!(settled.phase, Phase::Completed);
-    assert_eq!(settled.continued_message_id.as_deref(), before[2]["chatId"].as_str());
-    let rows = harness.messages();
-    assert_eq!(rows.len(), before.len() - 1);
-    assert_eq!(rows[..2], before[..2]);
-    assert_eq!(rows[2]["data"], "Changed during Start: continued.");
-    assert_eq!(rows[2]["chatId"], settled.message_id);
-    assert_eq!(server.requests(), 1);
+    // The trigger writes the row that a cut leaves last. The reply's own pass runs the macro of the row it extends.
+    for (value, expected) in [("Changed during Start:", "Changed during Start: continued."),
+        ("{{upper::changed}} during Start:", "CHANGED during Start: continued.")] {
+        let server = serve("200 OK", &reply(json!(" continued.")), false).await;
+        let mut messages = capture["messages"].clone();
+        messages[2]["disabled"] = json!(true);
+        let harness = setup_character(&server.origin, json!({}), Some(messages), json!({
+            "defaultVariables": format!("continueBase={value}"),
+            "triggerscript":[{"type":"start","conditions":[],"effect":[
+                {"type":"v2ModifyChat","index":"2","indexType":"value","value":"continueBase","valueType":"var","indent":0},
+                {"type":"v2CutChat","start":"0","startType":"value","end":"3","endType":"value","indent":0}
+            ]}]
+        }));
+        let before = harness.messages();
+        let mut request = harness.reserve_request();
+        request["intent"] = json!({ "kind": "continue" });
+        let reservation = harness.reserve_request_value(request).await.unwrap();
+        let Reservation::Ticket { ticket, .. } = reservation else { panic!("{reservation:?}") };
+        harness.execute(&ticket).await;
+        let settled = harness.settled(&ticket).await;
+        assert_eq!(settled.phase, Phase::Completed, "{value}: {:?}", settled.failure);
+        assert_eq!(settled.continued_message_id.as_deref(), before[2]["chatId"].as_str());
+        let rows = harness.messages();
+        assert_eq!(rows.len(), before.len() - 1);
+        assert_eq!(rows[..2], before[..2]);
+        assert_eq!(rows[2]["data"], expected);
+        assert_eq!(rows[2]["chatId"], settled.message_id);
+        assert_eq!(server.requests(), 1);
+    }
 }
 
 // Local time reads the zone captured at reservation and carried through the journal; without it the run declines and
@@ -3332,7 +3306,7 @@ async fn start_trigger_llm_screens_reachable_modes_and_hooks_before_reservation(
     let listener = json!({"id":"module","trigger":[{"type":"start","effect":[
         {"type":"triggerlua","code":"listenEdit('editRequest', function(id, value) return value end)"}]}]});
     for (settings, host, reason) in [
-        (json!({"subModel":"unsupported-summary"}), page_host(false), "model"),
+        (json!({"subModel":"hf:::synthetic/page-model"}), page_host(false), "model"),
         (json!({"subModel":"ollama-hosted","modules":[listener],"enabledModules":["module"]}), page_host(false), "lua-edit-request"),
         (json!({"subModel":"ollama-hosted"}), plugins, "plugins"),
     ] {
@@ -3343,7 +3317,7 @@ async fn start_trigger_llm_screens_reachable_modes_and_hooks_before_reservation(
         assert_eq!(harness.revision(), revision);
     }
     card["lowLevelAccess"] = json!(false);
-    let harness = setup_character(&server.origin, json!({"subModel":"unsupported-summary"}), None, card);
+    let harness = setup_character(&server.origin, json!({"subModel":"hf:::synthetic/page-model"}), None, card);
     assert!(matches!(harness.reservation().await, Reservation::Ticket { .. }));
 }
 
@@ -5614,7 +5588,8 @@ async fn variable_receipts_reach_issued_failed_and_cancelled_command_proofs() {
     use risunest_ir::{stage::Effect, Budget, Limits, Text, Value as Ir};
     // A variable receipt names the variables and session metadata units it may have written.
     let variable_keys = [r#"["conversation","character","conversation","scriptstate"]"#,
-        r#"["conversation","character","conversation","note"]"#, r#"["conversation","character","conversation","lastMemory"]"#];
+        r#"["conversation","character","conversation","note"]"#, r#"["conversation","character","conversation","authorNotePreset"]"#,
+        r#"["conversation","character","conversation","lastMemory"]"#];
     for written in [false, true] {
         for (disposition, memory) in [("issued", Some("Synthetic proof memory.")), ("issued", None),
             ("failed", None), ("cancelled", Some("Synthetic proof memory."))] {

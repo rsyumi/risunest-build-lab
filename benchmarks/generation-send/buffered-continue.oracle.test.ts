@@ -56,7 +56,7 @@ const google = 'generativelanguage.googleapis.com'
 const cloud = 'ollama.com'
 type Profile = {
     id: string; preview?: string; host: string; reply: object | null; root?: RecordValue; preset?: RecordValue
-    tail?: 'user' | 'blank' | 'empty' | 'default'
+    tail?: 'user' | 'blank' | 'empty' | 'default' | 'cbs'
     output?: boolean
 }
 
@@ -73,6 +73,7 @@ const profiles: Profile[] = [
     { id: 'reverse-user', tail: 'user', host: proxy, reply: chat },
     { id: 'reverse-blank', tail: 'blank', host: proxy, reply: chat },
     { id: 'reverse-empty', tail: 'empty', host: proxy, reply: chat },
+    { id: 'reverse-cbs', tail: 'cbs', host: proxy, reply: chat },
     { id: 'default', tail: 'default', preview: 'openai-direct-stream', preset: gpt, host: openai, reply: chat },
     { id: 'responses', preview: 'openai-responses', host: openai, reply: responses },
     { id: 'openrouter', preview: 'openrouter', host: 'openrouter.ai', reply: chat },
@@ -115,7 +116,8 @@ const profiles: Profile[] = [
 function baseMessage({ id, tail }: Profile) {
     // The composer has already submitted the default user row by the time sendChat runs.
     const user = tail === 'user' || tail === 'blank' || tail === 'default'
-    const data = tail === 'default' ? '*says nothing*' : tail === 'blank' || tail === 'empty' ? '' : '   The boat drifted'
+    const data = tail === 'default' ? '*says nothing*' : tail === 'blank' || tail === 'empty' ? ''
+        : tail === 'cbs' ? 'The {{lower::BOAT}}{{#if {{equal::a::a}}}} drifted{{/if}} past {{char}}' : '   The boat drifted'
     const row: Message = { role: user ? 'user' : 'char', chatId: 'continue-base', data, ...(!user && { saying: 'character' }) }
     if (id !== 'novellist') return row
     const carrier = precomputedResponseVariants(row, ['Earlier reply.', data]).responseVariants!

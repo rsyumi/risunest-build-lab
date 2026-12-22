@@ -1,4 +1,4 @@
-use super::{query, snapshot, ConversationMutation, ConversationWindowQuery, PersistentStore, RevisionReadLease,
+use super::{query, record_fields::RecordOwner, snapshot, ConversationMutation, ConversationWindowQuery, PersistentStore, RevisionReadLease,
     StoreError, StoreResult, WorkingSetCommit};
 use rusqlite::{Connection, OptionalExtension};
 use crate::native_generation::preparation_effects::PreparedRecord;
@@ -82,6 +82,7 @@ impl ScriptVariable {
 pub(crate) struct ReadView {
     lease: RevisionReadLease,
     pub revision: i64,
+    /// The conversation's `scriptstate` and `note`.
     pub metadata: Value,
     pub existence: ExistenceFence,
     pub messages: MessageFence,
@@ -116,23 +117,35 @@ impl ReadView {
 
     pub(crate) fn with_record_field<T>(&self, target: &Target, record: &str, field: &str,
         project: impl FnOnce(Option<&Value>) -> T) -> StoreResult<T> {
-        let record = match record {
-            "character" => query::read_character(&self.lease.connection, &target.character_id, &self.lease.target)?
-                .ok_or_else(|| error("missing-character"))?.value,
-            "root" if field == "account" => return Ok(project(None)),
-            "root" => return Ok(project(query::read_root_fields(&self.lease.connection, &self.lease.target.generation, &[field])?.get(field))),
-            "conversation" => return Ok(project(self.metadata.get(field))),
+        let value = match record {
+            "character" => self.character_field(target, field)?,
+            "root" if field == "account" => None,
+            "root" => query::read_root_fields(&self.lease.connection, &self.lease.target.generation, &[field])?.remove(field),
+            "conversation" if matches!(field, "scriptstate" | "note") => return Ok(project(self.metadata.get(field))),
+            "conversation" => self.stored_field(query::conversation_owner(&target.character_id, &target.conversation_id), field)?,
             _ => return Err(error("invalid-record")),
         };
-        Ok(project(record.get(field)))
+        Ok(project(value.as_ref()))
+    }
+
+    // The view opened on this character, so it exists here. An archived one keeps only a marker.
+    fn character_field(&self, target: &Target, field: &str) -> StoreResult<Option<Value>> {
+        if super::archive::is_archived(&self.lease.connection, &self.lease.target.generation, &target.character_id)? {
+            return Err(super::archive::archived_error(&target.character_id));
+        }
+        self.stored_field(query::character_owner(&target.character_id), field)
+    }
+
+    fn stored_field(&self, owner: RecordOwner<'_>, field: &str) -> StoreResult<Option<Value>> {
+        let value = super::commit::record_field(&self.lease.connection, &self.lease.target.generation, owner, field)?;
+        Ok(value.map(|value| serde_json::from_slice(&value)).transpose()?)
     }
 
     pub(crate) fn defaults(&self, target: &Target) -> StoreResult<Vec<(String, String)>> {
-        let character = query::read_character(&self.lease.connection, &target.character_id, &self.lease.target)?
-            .ok_or_else(|| error("missing-character"))?.value;
+        let variables = self.character_field(target, "defaultVariables")?;
         let root = query::read_root_fields(&self.lease.connection, &self.lease.target.generation, &["templateDefaultVariables"])?;
         let mut defaults = Vec::new();
-        for source in [character.get("defaultVariables"), root.get("templateDefaultVariables")] {
+        for source in [variables.as_ref(), root.get("templateDefaultVariables")] {
             if let Some(source) = source.and_then(Value::as_str) {
                 for line in source.split('\n') {
                     let mut parts = line.split('=');
@@ -202,8 +215,8 @@ impl PersistentStore {
         let (_, lease) = snapshot::acquire_revision(&self.database_path, revision, Arc::clone(&self.active_readers))?;
         if lease.target.generation != target.library_identity { return Err(error("stale-authority")); }
         let db = &lease.connection;
-        let metadata = query::read_conversation_metadata(db, &target.character_id, &target.conversation_id, &lease.target)?
-            .ok_or_else(|| error("missing-conversation"))?.value;
+        let stored = query::read_conversation_selection(db, &target.character_id, &target.conversation_id, &lease.target,
+            &["scriptstate", "note", "authorNotePreset"].map(str::to_owned), &[])?.ok_or_else(|| error("missing-conversation"))?;
         let character = query::read_character_summary(db, &target.character_id, &lease.target)?
             .ok_or_else(|| error("missing-character"))?;
         if character.r#type != "character" { return Err(error("unsupported-character")); }
@@ -211,8 +224,8 @@ impl PersistentStore {
             character: fence(db, &["exists", "character", &target.character_id])?,
             conversation: fence(db, &["exists", "conversation", &target.character_id, &target.conversation_id])?,
         };
-        let messages = MessageFence { unit: fence(db, &["messages", &target.character_id, &target.conversation_id])?, count: metadata.total_messages };
-        Ok(ReadView { lease, revision, metadata: metadata.conversation, existence, messages })
+        let messages = MessageFence { unit: fence(db, &["messages", &target.character_id, &target.conversation_id])?, count: stored.total_messages };
+        Ok(ReadView { lease, revision, metadata: Value::Object(stored.fields), existence, messages })
     }
 
     pub(crate) fn script_prepare(&self, target: &Target, existence: &ExistenceFence,
@@ -300,6 +313,13 @@ impl PersistentStore {
                 mutations.get_or_insert_with(Vec::new).push(super::lww::UnitMutation::Set {
                     key: risunest_sync_wire::unit::UnitKey::new(&["conversation", &target.character_id, &target.conversation_id, "note"])
                         .map_err(|_| error("invalid-target"))?, value: note.clone(),
+                });
+            }
+            // A script's note is the chat's own, so the chat no longer reads a preset.
+            if effects.note.is_some() && view.metadata.get("authorNotePreset").is_some() {
+                mutations.get_or_insert_with(Vec::new).push(super::lww::UnitMutation::Delete {
+                    key: risunest_sync_wire::unit::UnitKey::new(&["conversation", &target.character_id, &target.conversation_id, "authorNotePreset"])
+                        .map_err(|_| error("invalid-target"))?,
                 });
             }
             for record in effects.records {

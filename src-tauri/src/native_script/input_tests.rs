@@ -861,24 +861,3 @@ fn every_decline_is_decided_before_any_effect() {
     names.sort_unstable();
     assert_eq!(covered, names);
 }
-
-fn probe_assets(name: &str, count: usize) -> Value {
-    (0..count).map(|index| json!([format!("{name}_{index:06}"), format!("assets/{index:064x}.png"), "png"])).collect()
-}
-
-// Throwaway probe. Never merged.
-#[test]
-fn bounds_probe_input_assets() {
-    for (character, emotions, module) in [(5_000, 0, 0), (50_000, 0, 0), (100_000, 0, 0), (200_000, 0, 0), (400_000, 0, 0), (0, 100_000, 0), (0, 0, 100_000), (0, 0, 400_000)] {
-        let (_directory, mut store) = fixture_with(|database| {
-            database["characters"][0]["additionalAssets"] = probe_assets("asset", character);
-            database["characters"][0]["emotionImages"] = probe_assets("emotion", emotions);
-            database["modules"] = json!([{"id": "probe", "name": "Probe", "description": "", "namespace": "probe", "assets": probe_assets("module", module)}]);
-            database["enabledModules"] = json!(["probe"]);
-        });
-        let request = request(&store, "a text {{char}}");
-        let started = std::time::Instant::now();
-        let result = run(&mut store, &request).map(|_| ()).map_err(|error| format!("{error:?}"));
-        println!("BOUNDS input {character} {emotions} {module}: {result:?} {:?}", started.elapsed());
-    }
-}

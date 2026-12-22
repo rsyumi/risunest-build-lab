@@ -1,12 +1,12 @@
-//! Stored database values for a legacy instruct request of the stock `instructgpt35` model.
+//! Stored database values for a legacy instruct request of the stock `instructgpt35` model or of a custom model in that
+//! format.
 
 use super::{BuildError, LegacyInstructInputs};
-use crate::catalog::{self, Source};
-use crate::common::params;
+use crate::catalog::Source;
 use crate::common::reformat::SystemReplacement;
-use crate::stored::Reader;
+use crate::stored::{CustomTarget, Reader};
 use risunest_ir::chat::Role;
-use risunest_ir::provider::ModelDescriptor;
+use risunest_ir::provider::{LlmFormat, ModelDescriptor};
 use risunest_ir::{Budget, Error, Text};
 
 /// The database fields [`project`] and [`catalog::describe`] read, by their TS names.
@@ -19,6 +19,7 @@ pub struct Projected {
     pub descriptor: ModelDescriptor,
     /// `getGenerationModelString(aiModel)`, the model name a generation records.
     pub label: Text,
+    custom: Option<CustomTarget>,
     openai_key: Text,
     max_tokens: f64,
     temperature: f64,
@@ -44,7 +45,8 @@ impl Projected {
 
     pub fn inputs(&self) -> LegacyInstructInputs<'_> {
         LegacyInstructInputs {
-            key: None, openai_key: &self.openai_key, custom_url: None, max_tokens: self.max_tokens, temperature: self.temperature,
+            key: self.custom.as_ref().map(|custom| &custom.key), openai_key: &self.openai_key,
+            custom_url: self.custom.as_ref().and_then(|custom| custom.url.as_ref()), max_tokens: self.max_tokens, temperature: self.temperature,
             presence_penalty: self.presence_penalty, frequency_penalty: self.frequency_penalty, additional_params: &self.additional_params,
         }
     }
@@ -54,7 +56,9 @@ impl Projected {
     }
 
     /// The stored credential the `Authorization` header carries, if any.
-    pub fn credential(&self) -> Option<&Text> { Some(&self.openai_key).filter(|key| key.len_units() != 0) }
+    pub fn credential(&self) -> Option<&Text> { 
+        Some(self.custom.as_ref().map_or(&self.openai_key, |custom| &custom.key)).filter(|key| key.len_units() != 0)
+    }
 }
 
 impl std::fmt::Debug for Projected {
@@ -69,26 +73,21 @@ impl std::fmt::Debug for Projected {
     }
 }
 
-/// Projects the stored settings onto a main-model legacy instruct request. Any model but `instructgpt35` declines as
-/// `model`: `reverse_proxy`, custom models and NanoGPT reach this request only through settings the native route does
-/// not read.
+/// Projects the stored settings onto a main-model legacy instruct request. A model of another format declines as `model`.
 pub fn project(source: &dyn Source, budget: &Budget) -> Result<Projected, BuildError> {
     let reader = Reader { source, budget };
     let ai_model = reader.text("aiModel")?;
-    if !ai_model.as_unicode().is_some_and(catalog::is_direct_legacy_instruct) { return Err(BuildError::Unsupported("model")); }
-    let descriptor = catalog::describe(&ai_model, source, budget)?;
-    let additional_params = params::additional_parameters(
-        &ai_model, &reader.pair_list("additionalParams")?, reader.flag("applyAdditionalParamsToAll"), None, budget,
-    )?;
+    let (descriptor, custom) = reader.text_model(&ai_model, &[LlmFormat::OpenAILegacyInstruct])?;
     Ok(Projected {
         descriptor,
         label: ai_model.copy(budget)?,
-        openai_key: reader.text("openAIKey")?,
+        openai_key: if custom.is_some() { Text::from_str("", budget)? } else { reader.text("openAIKey")? },
+        custom,
         max_tokens: reader.number("maxResponse", 500.0)?,
         temperature: reader.number("temperature", f64::NAN)? / 100.0,
         presence_penalty: reader.number("PresensePenalty", f64::NAN)? / 100.0,
         frequency_penalty: reader.number("frequencyPenalty", f64::NAN)? / 100.0,
-        additional_params,
+        additional_params: reader.additional_parameters(&ai_model)?,
         system_content: reader.optional_text("systemContentReplacement")?.filter(|text| text.len_units() != 0),
         system_role: reader.role("systemRoleReplacement")?,
     })
