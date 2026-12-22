@@ -1,4 +1,4 @@
-import type { PluginStorageMutation } from '../storage/persistentDataStore'
+import type { NativeReceiveStepFence, PluginStorageMutation } from '../storage/persistentDataStore'
 
 export class StalePluginStorageError extends Error {
     readonly code = 'PLUGIN_STORAGE_STALE'
@@ -14,17 +14,40 @@ export interface PluginStorageWriteCheck {
     saveFailed?(error: unknown): void
 }
 
+let nextSequence = 0
+let unknownLibrarySequence = 0
 const sequences = new Map<string, number>()
 const instances = new Set<PluginStorageObservation>()
-const remoteListeners = new Set<(keys: readonly string[]) => boolean>()
-export function observePluginRemoteChanges(listener: (keys: readonly string[]) => boolean): () => void {
+type RemoteListener = (keys: readonly string[], unknownDevice?: boolean) => boolean
+const remoteListeners = new Set<RemoteListener>()
+export function observePluginRemoteChanges(listener: RemoteListener): () => void {
     remoteListeners.add(listener)
     return () => { remoteListeners.delete(listener) }
 }
 let requestReload: () => void = () => {}
+let reloadScopes = 0
+let reloadPending = false
 const identity = (owner: string, key: string) => JSON.stringify([owner, key])
 
-export function requestPluginStorageReload(): void { requestReload() }
+export function requestPluginStorageReload(): void {
+    if (reloadScopes > 0) reloadPending = true
+    else requestReload()
+}
+
+/** Defers reload scheduling while per-step remote fences remain immediate. */
+export function beginPluginStorageReloadScope(): () => void {
+    reloadScopes += 1
+    let released = false
+    return () => {
+        if (released) return
+        released = true
+        reloadScopes -= 1
+        if (reloadScopes === 0 && reloadPending) {
+            reloadPending = false
+            requestPluginStorageReload()
+        }
+    }
+}
 
 export function setPluginStorageReloadHandler(handler: () => void): void {
     requestReload = handler
@@ -37,22 +60,55 @@ export function advancePluginStorageRemoteChanges(unitKeys: readonly string[]): 
         const [kind, owner, key] = JSON.parse(unitKey) as string[]
         if (kind !== 'plugin') continue
         const id = identity(owner, key)
-        sequences.set(id, (sequences.get(id) ?? 0) + 1)
+        sequences.set(id, ++nextSequence)
         for (const instance of instances) {
             if (instance.owner === owner && instance.hasObserved(key)) reload = true
         }
     }
     for (const listener of remoteListeners) if (listener(unitKeys)) reload = true
-    if (reload) requestReload()
+    if (reload) requestPluginStorageReload()
 }
 
-/** A failed deferred drain can have committed keys from earlier staged receives. */
+/** A pinned snapshot may not yet have returned its first key when a reply is lost. */
 export function fenceUnknownPluginStorageDrain(): void {
-    const keys = new Set<string>()
+    unknownLibrarySequence = ++nextSequence
+    let reload = false
     for (const instance of instances) {
-        for (const key of instance.observedKeys()) keys.add(JSON.stringify(['plugin', instance.owner, key]))
+        for (const key of instance.observedKeys()) {
+            // A reloaded plugin's empty snapshot still observes known deletions.
+            sequences.set(identity(instance.owner, key), unknownLibrarySequence)
+            reload = true
+        }
     }
-    advancePluginStorageRemoteChanges([...keys])
+    if (reload) requestPluginStorageReload()
+}
+
+export function fenceUnknownPluginDeviceStorageRemoteChanges(): void {
+    let reload = false
+    for (const listener of remoteListeners) if (listener([], true)) reload = true
+    if (reload) requestPluginStorageReload()
+}
+
+export function beginReceivePluginFences(state: {
+    onPluginStorageChanged?(owner: string, key: string): void
+    onPluginStorageAuthorityChanged?(): void
+    onPluginDeviceStorageChanged?(owner?: string): void
+}) {
+    const release = beginPluginStorageReloadScope()
+    const step = ({ keys, unknownLibrary, unknownDevice }: NativeReceiveStepFence) => {
+        if (keys.length) advancePluginStorageRemoteChanges(keys)
+        if (unknownLibrary) fenceUnknownPluginStorageDrain()
+        if (unknownDevice) fenceUnknownPluginDeviceStorageRemoteChanges()
+        for (const unit of keys) {
+            const [kind, owner, key] = JSON.parse(unit) as string[]
+            if (kind === 'plugin') state.onPluginStorageChanged?.(owner, key)
+            else if (kind === 'plugin-local') state.onPluginDeviceStorageChanged?.(owner)
+            else if (kind === 'order' && owner === 'plugin-storage') state.onPluginStorageChanged?.(key, '')
+        }
+        if (unknownLibrary) state.onPluginStorageAuthorityChanged?.()
+        if (unknownDevice) state.onPluginDeviceStorageChanged?.()
+    }
+    return { step, unknown: () => step({ keys: [], unknownLibrary: true, unknownDevice: true }), release }
 }
 
 export class PluginStorageObservation {
@@ -61,13 +117,16 @@ export class PluginStorageObservation {
     dispose(): void { instances.delete(this) }
     observedKeys(): Iterable<string> { return this.observed.keys() }
     hasObserved(key: string): boolean { return this.observed.has(key) }
-    private sequence(key: string): number { return sequences.get(identity(this.owner, key)) ?? 0 }
+    private sequence(key: string): number {
+        return Math.max(unknownLibrarySequence, sequences.get(identity(this.owner, key)) ?? 0)
+    }
 
     observe(key: string): void { this.observed.set(key, this.sequence(key)) }
 
     // Capture before acquiring a read lease; a receive during a read is conservative.
     beginSnapshot(): (keys: Iterable<string>) => void {
         const captured = new Map(sequences)
+        const unknownAtStart = unknownLibrarySequence
         const knownKeys = new Set(this.observed.keys())
         for (const id of captured.keys()) {
             const [owner, key] = JSON.parse(id) as string[]
@@ -76,12 +135,12 @@ export class PluginStorageObservation {
         return keys => {
             let stale = false
             for (const key of new Set([...knownKeys, ...keys])) {
-                const sequence = captured.get(identity(this.owner, key)) ?? 0
+                const sequence = Math.max(unknownAtStart, captured.get(identity(this.owner, key)) ?? 0)
                 this.observed.set(key, sequence)
                 stale ||= sequence !== this.sequence(key)
             }
             knownKeys.clear()
-            if (stale && instances.has(this)) requestReload()
+            if (stale && instances.has(this)) requestPluginStorageReload()
         }
     }
 

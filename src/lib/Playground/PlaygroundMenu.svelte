@@ -37,7 +37,7 @@
             <button class="bg-darkbg rounded-md p-6 flex flex-col transition-shadow hover:ring-1" onclick={() => {
                 PlaygroundStore.set(13)
             }}>
-                <h1 class="text-2xl font-bold text-start">{language.editorText.docs}</h1>
+                <h1 class="text-2xl font-bold text-start">CBS Doc</h1>
             </button>
             <button class="bg-darkbg rounded-md p-6 flex flex-col transition-shadow hover:ring-1" onclick={() => {
                 PlaygroundStore.set(3)
@@ -67,7 +67,7 @@
             <button class="bg-darkbg rounded-md p-6 flex flex-col transition-shadow hover:ring-1" onclick={() => {
                 PlaygroundStore.set(8)
             }}>
-                <h1 class="text-2xl font-bold text-start">{language.editorText.parser}</h1>
+                <h1 class="text-2xl font-bold text-start">Parser</h1>
             </button>
             <button class="bg-darkbg rounded-md p-6 flex flex-col transition-shadow hover:ring-1" onclick={() => {
                 PlaygroundStore.set(9)
@@ -105,11 +105,11 @@
             }}>
                 <h1 class="text-2xl font-bold text-start">
                     {#if easterEggTouch <= 10}
-                        🤗 {language.editorText.soon}
+                        🤗 Coming soon
                     {:else if easterEggTouch <= 30}
-                        🤗 {language.editorText.stillSoon}
+                        🤗 Still coming soon
                     {:else if easterEggTouch <= 50}
-                        😇 {language.editorText.reallySoon}
+                        😇 Really soon
                     {/if}
                 </h1>
             </button>
