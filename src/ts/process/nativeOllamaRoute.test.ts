@@ -3618,7 +3618,7 @@ describe('ordinary native Send', () => {
             imageView: true,
             pageCalls: true,
             plugins: {
-                settled: true, editProcess: 0, editOutput: 0, editDisplay: 0, replacerBeforeRequest: 0,
+                settled: true, editProcess: 0, editOutput: 0, replacerBeforeRequest: 0,
                 replacerAfterRequest: 0, chatOutput: 0, bodyIntercepters: 0,
             },
         })

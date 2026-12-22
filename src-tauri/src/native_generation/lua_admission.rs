@@ -526,7 +526,7 @@ pub(crate) fn screen_input(snapshot: &PreparationSnapshot, triggers: &TriggerInp
     }).collect()))
 }
 
-pub(super) fn screen_selected_modules(history: &StoredHistory, modules: &[(Text, bool)], ordinary: bool, live_display: bool)
+pub(super) fn screen_selected_modules(history: &StoredHistory, modules: &[(Text, bool)], ordinary: bool)
     -> Result<(), PreparationError> {
     if modules.is_empty() { return Ok(()); }
     let mut codes = Vec::with_capacity(modules.len());
@@ -539,7 +539,6 @@ pub(super) fn screen_selected_modules(history: &StoredHistory, modules: &[(Text,
                 // Ordinary Send receives the already processed input. Only the input stage runs these callbacks.
                 "listenEdit" => match listener(&code[at + name.len()..]) {
                     Some(("editInput", _)) if !ordinary => return Err(unsupported("modules")),
-                    Some(("editDisplay", _)) if live_display => return Err(unsupported("lua-display")),
                     _ => {}
                 },
                 "onInput" if !ordinary => return Err(unsupported("modules")),
@@ -656,17 +655,6 @@ pub(crate) fn has_lua(character: &Value) -> bool {
 fn edit_effects(character: &Value) -> impl Iterator<Item = &Value> {
     array(&character["triggerscript"]).iter().filter_map(|trigger| array(&trigger["effect"]).first())
         .filter(|effect| effect["type"] == "triggerlua")
-}
-
-// The declaration screen uses the same conservative source identifiers as the other Lua listener guards.
-pub(super) fn screen_live_display(character: &Value) -> Result<(), PreparationError> {
-    for code in edit_effects(character).map(code_text) {
-        if identifiers(&code).any(|(at, word)| word == "editDisplayFuncs"
-            || word == "listenEdit" && matches!(listener(&code[at + word.len()..]), Some(("editDisplay", _)))) {
-            return Err(unsupported("lua-display"));
-        }
-    }
-    Ok(())
 }
 
 pub(super) fn edit_triggers(character: &Value) -> Vec<String> {
@@ -1358,7 +1346,7 @@ mod tests {
         let budget = Budget::new(super::super::prepare::PREPARATION_LIMITS, Arc::new(AtomicBool::new(false))).unwrap();
         let module = Text::from_str("function onOutput(id) setDescription(id, 'd') end", &budget).unwrap();
         let history = StoredHistory { revision: 0, character: mixed, conversation: json!({}), messages: vec![], window: None };
-        assert_eq!(screen_selected_modules(&history, &[(module, false)], true, false), declined("lua-host:setDescription"));
+        assert_eq!(screen_selected_modules(&history, &[(module, false)], true), declined("lua-host:setDescription"));
         // A `runtrigger` name calls a Lua global only beside a Lua source.
         assert_eq!(record_writes(&card(json!([{"type": "runtrigger", "value": "setDescription"}]))), Vec::<&str>::new());
     }
@@ -1497,7 +1485,7 @@ mod tests {
         let history = StoredHistory { revision: 0, character: json!({}), conversation: json!({}), messages: vec![], window: None };
         let check = |code: &str, ordinary| {
             let modules = [(Text::from_str(code, &budget).unwrap(), false)];
-            screen_selected_modules(&history, &modules, ordinary, false)
+            screen_selected_modules(&history, &modules, ordinary)
         };
         for code in [
             "function onInput(id) setChatVar(id, 'input', 'seen') end function onOutput(id) end",

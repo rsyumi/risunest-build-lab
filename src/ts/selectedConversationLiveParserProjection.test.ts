@@ -828,7 +828,7 @@ describe('selected conversation live parser projection', () => {
             const tail = await h.resolver.resolveTransientTail!({ message: live, storedTotalMessages: 8, signal, onStale() {} })
             if (row.kind !== 'bounded') throw new Error('Expected a bounded projection')
 
-            expect([row, greeting, tail].map(projection => projection?.context.parserContext.displayHistory?.pass)).toEqual([pass, pass, 'detached'])
+            expect([row, greeting, tail].map(projection => projection?.context.parserContext.displayHistory?.pass)).toEqual([pass, pass, dependency === 'lua' || dependency === 'plugin-v2' ? 'ordered' : 'detached'])
             // The page holds the row itself, and asks the app core for the text that needs the others.
             expect([row, greeting, tail].map(projection => projection?.messages.length)).toEqual([1, 0, 1])
             const whole = data === '{{history}}'

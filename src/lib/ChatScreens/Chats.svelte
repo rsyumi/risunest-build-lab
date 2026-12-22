@@ -342,7 +342,6 @@
     // A viewport cache fill publishes another snapshot without changing the live row's parser inputs.
     const liveSourceVersion = $derived(liveSourceSnapshot?.version)
     const liveHistoryVersion = $derived(liveSourceSnapshot?.historyVersion)
-    const liveStoreRevision = $derived(liveSourceSnapshot?.storeRevision)
     const liveStoredCount = $derived(liveSourceSnapshot?.totalMessages ?? messages?.length ?? 0)
     const continuedId = $derived(liveReply?.continuedMessageId)
     const liveReplyIndex = $derived(continuedId === undefined ? liveStoredCount : liveStoredCount - 1)
@@ -366,7 +365,6 @@
             // An overlapping cache fill can replace the same stored row with a fresh object.
             void liveSourceVersion
             void liveHistoryVersion
-            void liveStoreRevision
             void liveReplyIndex
             const tail = viewportSource ? untrack(() => continuedTail) : continuedTail
             return tail ? { ...tail, data: liveReply.text } : undefined
@@ -432,7 +430,6 @@
         void viewportNavigationGeneration
         void liveSourceVersion
         void liveHistoryVersion
-        void liveStoreRevision
         void liveParserRetry
         const resolver = parserProjectionResolver
         if (liveDeferDisplay || !resolver?.resolveTransientTail) {

@@ -98,7 +98,6 @@ const emptyParticipation: NativePluginParticipation = {
     settled: true,
     editProcess: 0,
     editOutput: 0,
-    editDisplay: 0,
     replacerBeforeRequest: 0,
     replacerAfterRequest: 0,
     chatOutput: 0,
@@ -175,12 +174,12 @@ describe('native plugin participation capture', () => {
 
         api.addRisuScriptHandler('display', hook)
         api.addRisuScriptHandler('input', hook)
-        expect(report()).toEqual({ ...emptyParticipation, editDisplay: 1 })
+        expect(report()).toEqual(emptyParticipation)
 
         api.addRisuScriptHandler('process', hook)
-        expect(report()).toEqual({ ...emptyParticipation, editDisplay: 1, editProcess: 1 })
+        expect(report()).toEqual({ ...emptyParticipation, editProcess: 1 })
         api.addRisuScriptHandler('output', hook)
-        expect(report()).toEqual({ ...emptyParticipation, editDisplay: 1, editProcess: 1, editOutput: 1 })
+        expect(report()).toEqual({ ...emptyParticipation, editProcess: 1, editOutput: 1 })
         api.removeRisuScriptHandler('process', hook)
         api.removeRisuScriptHandler('output', hook)
         api.removeRisuScriptHandler('display', hook)

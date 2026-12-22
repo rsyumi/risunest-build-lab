@@ -11,7 +11,7 @@ import { type NativePluginHost, startPump } from './nativePluginHostPump'
 
 export { runBodyIntercepters } from './nativePluginHostCalls'
 export { captureNativePreviewHooks, serveNativePreview } from './nativePluginHostPreview'
-export { endNativeInputHost, startNativeAuxHost, startNativeEmbeddingHost, startNativeInputHost } from './nativePluginHostAux'
+export { endNativeInputHost, startNativeAuxHost, startNativeInputHost } from './nativePluginHostAux'
 
 interface NativeInferenceHost extends NativePluginHost {
     release(): Promise<void>

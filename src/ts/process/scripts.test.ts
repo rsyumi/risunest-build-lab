@@ -3,7 +3,7 @@ import type { Chat, character, customscript } from '../storage/database.svelte'
 import { selectSingleFile } from '../util'
 import { importRegex } from './scripts'
 import { invoke } from '@tauri-apps/api/core'
-import { nativeDisplayContext, renderDisplayNatively, type NativeDisplayRunner } from '../parser/nativeDisplayRender'
+import { nativeDisplayContext, renderDisplayNatively, type NativeDisplayContext, type NativeDisplayRunner } from '../parser/nativeDisplayRender'
 import { openDisplayHistory } from '../parser/displayHistory'
 import { DeferredInlayMarkerRegistry } from './files/inlayRenderSource'
 import { DisplayReadRecord } from './scriptVariableReads'
@@ -1453,20 +1453,41 @@ describe('live display script ordering', () => {
         return { chat, char, session, run, plugin, release, cleanup }
     }
 
+    const openRow = (characterId: string, conversationId: string) => openDisplayHistory({
+        captureSelectedConversationAuthority: () => null, getActiveConversationSession: () => mocks.state.session as never,
+        peekDisplayRecordRevision: () => mocks.state.session?.storeRevision ?? 1, flushPendingDataLocally: async () => {},
+    }, characterId, conversationId)
+
     function renderRow(f: ReturnType<typeof fixture>, index: number, reads: DisplayReadRecord, onScripts?: () => void) {
         const row = f.chat.message[index]
-        const context = nativeDisplayContext(f.char, index, {}, { chatRole: 'char' }, f.char, () => 'preset', (characterId, conversationId) => openDisplayHistory({
-            captureSelectedConversationAuthority: () => null, getActiveConversationSession: () => mocks.state.session as never,
-            peekDisplayRecordRevision: () => mocks.state.session?.storeRevision ?? 1, flushPendingDataLocally: async () => {},
-        }, characterId, conversationId))
+        const context = nativeDisplayContext(f.char, index, {}, { chatRole: 'char' }, f.char, () => 'preset', openRow)
         expect(context).toMatchObject({ conversationId: f.chat.id, chatId: row.chatId, index })
+        return renderContext(f, context!, row.data, reads, onScripts)
+    }
+
+    /** Shows `text` as the reply that streams into the last message, or after it. */
+    function renderReply(f: ReturnType<typeof fixture>, text: string, continues: boolean, signal?: AbortSignal) {
+        const transient = { role: 'char' as const, data: text, chatId: continues ? f.chat.message.at(-1)!.chatId : 'reply' }
+        return renderContext(f, {
+            characterId: f.char.chaId, conversationId: f.chat.id!, index: f.chat.message.length - Number(continues),
+            message: transient, chatId: transient.chatId, transient,
+            live: { ticket: { epoch: '1', sequence: '1' }, sequence: '1', ...(continues && { replaceTail: true }) },
+            history: openRow(f.char.chaId, f.chat.id!),
+        }, text, new DisplayReadRecord(), undefined, signal)
+    }
+
+    function renderContext(
+        f: ReturnType<typeof fixture>, context: NativeDisplayContext, text: string, reads: DisplayReadRecord, onScripts?: () => void, signal?: AbortSignal,
+    ) {
+        const { index } = context
         return renderDisplayNatively({
-            context, text: row.data, mode: 'normal', hideAllImages: false, imageReservation: false, thoughtMode: 'off',
+            context, text, mode: 'normal', hideAllImages: false, imageReservation: false, thoughtMode: 'off',
             character: { chaId: f.char.chaId, chatId: index, assetWidth: null, characterImage: null, userImage: null, sourcesThrow: false },
             labels: { cot: '', toolCalled: '', error: '' },
             quotes: { customQuotes: false, customQuotesData: null, unformatQuotes: false, blockquoteStyling: false },
         }, {
             registry: new DeferredInlayMarkerRegistry(),
+            signal,
             assetMaxDifference: -1,
             pluginModel: {
                 id: 'pluginmodel:::synthetic', name: 'Synthetic', internalID: 'row-model', provider: LLMProvider.AsIs,
@@ -1475,7 +1496,8 @@ describe('live display script ordering', () => {
             lookup: () => null, url: async path => path, inlays: async () => new Map(),
             scripts: async (text, nativeDisplay) => {
                 const result = processScriptFull(f.char, text, 'editdisplay', index, {}, {
-                    nativeDisplay, variableReads: reads,
+                    nativeDisplay, variableReads: reads, signal,
+                    ...(context.transient && { captureContext: { transientReply: true, moduleAssets: [], parserContext: {} } as never }),
                 })
                 onScripts?.()
                 return (await result).data
@@ -1495,7 +1517,7 @@ describe('live display script ordering', () => {
         vi.mocked(invoke).mockImplementation(async (command, args) => {
             if (command === 'render_display_epoch') return 17
             if (command === 'render_display_start') {
-                return { session: ++sessions, step: { kind: 'scripts', text: (args as { request: { text: string } }).request.text } }
+                return { session: ++sessions, step: { kind: 'scripts', text: (args as { request: { text?: string } }).request.text ?? 'delivered' } }
             }
             if (command !== 'render_display_resume') return null
             const { session, reply } = args as { session: number, reply: Record<string, unknown> }
@@ -1590,6 +1612,53 @@ describe('live display script ordering', () => {
             }
         },
     )
+
+    it.each([false, true])('runs the hooks on a streaming reply and keeps only their variables (continued %s)', async (continues) => {
+        const f = fixture()
+        mocks.pluginV2.editdisplay.clear()
+        mocks.pluginV2.editdisplay.add(async text => {
+            f.chat.scriptstate = { ...f.chat.scriptstate, $seen: text }
+            return text + '!'
+        })
+        serveDisplay((reply, session) => reply.kind === 'runScripts'
+            ? scriptStep(session, { kind: 'plugin', text: 'heard', variables: [{ name: 'scratch', value: 'listener' }] })
+            : scriptStep(session, finished('shown', { edits: [{ index: continues ? 0 : 1, data: 'injected' }], variables: [{ name: 'later', value: 'trigger' }] })))
+        const rows = structuredClone(f.chat.message)
+        try {
+            // A continued reply starts with the text of the stored message.
+            expect(await renderReply(f, 'x', continues)).toMatchObject({ kind: 'done', html: 'shown' })
+            expect(replies().slice(0, 2)).toMatchObject([
+                { kind: 'runScripts', live: true, scripts: { pluginEditDisplay: 1 } },
+                { kind: 'scriptReply', value: { kind: 'plugin', text: 'heard!', variables: [['seen', 'heard']] } },
+            ])
+            expect(f.chat.scriptstate).toEqual({ $scratch: 'listener', $seen: 'heard', $later: 'trigger' })
+            expect(f.chat.message).toEqual(rows)
+        } finally {
+            vi.mocked(invoke).mockReset()
+            f.cleanup()
+        }
+    })
+
+    it('displays the stored reply although a hook never answered for the streaming one', async () => {
+        const f = fixture()
+        const stop = new AbortController()
+        serveDisplay((reply, session) => scriptStep(session, reply.kind === 'runScripts' && session === 1 ? { kind: 'plugin', text: 'first' } : finished('shown')))
+        try {
+            const reply = renderReply(f, 'partial', false, stop.signal)
+            await vi.waitFor(() => expect(f.plugin).toHaveBeenCalledOnce())
+            const stored = renderRow(f, 0, new DisplayReadRecord())
+            stop.abort()
+            await expect(reply).rejects.toMatchObject({ name: 'AbortError' })
+            expect(await stored).toMatchObject({ kind: 'done', html: 'shown' })
+            // The hook still runs, and it may read any message.
+            expect(f.session.activePinReasons).toEqual(['compatibility'])
+            f.release()
+            await vi.waitFor(() => expect(f.session.activePinReasons).toEqual([]))
+        } finally {
+            vi.mocked(invoke).mockReset()
+            f.cleanup()
+        }
+    })
 
     it('leaves the scripts of a row that the app core declines undone instead of running them here', async () => {
         const f = fixture()

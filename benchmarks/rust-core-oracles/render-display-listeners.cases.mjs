@@ -5,11 +5,13 @@
 // RUST_CORE_ORACLE_WRITE=1.
 //
 // A case is { id, index, text, lua?, moduleLua?, root?, character?, conversation?, messages?, stored?, recovery?,
-// plugins?, repeat? }. `lua` and `moduleLua` are the codes of the character's and the enabled module's listeners. Each
+// plugins?, repeat?, stream?, continues? }. `lua` and `moduleLua` are the codes of the character's and the enabled module's listeners. Each
 // record override is merged over the base record field by field, and `messages` replaces the base messages, whose row
 // `index` gets `text`. `stored` are the messages a store still holds, for a chat with unsaved changes; the TypeScript
 // reads its live chat and does not use them. `plugins` is the number of `editdisplay` plugin hooks and `repeat` the
-// times the row is displayed.
+// times the row is displayed. `stream` is a list of [milliseconds, text]: the texts a reply has as it streams into the
+// last message, which the display scheduler shows at its interval in place of `text`. `continues` marks a reply that
+// extends a stored message; any other one is not in `stored`.
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 
@@ -146,6 +148,23 @@ c('unsaved-append', 5, 'New row.', lua(listen(`return value .. '|' .. getChatLen
     { messages: [...base.messages, message('char', 'New row.', 'm5')], stored: base.messages, character: { customscript: [rule('$', '{{previouscharchat}}')] } })
 c('unsaved-truncation', 1, 'Hi.', lua(listen(`return value .. '|' .. getChatLength(id) .. '|' .. getUserLastMessage(id)`)),
     { messages: base.messages.slice(0, 2), stored: base.messages, character: { customscript: [rule('$', '{{lastmessage}}')] } })
+
+// A reply that streams into the last message. Each text is shown at the display interval, and the first one at once.
+const stream = (id, chunks, ...parts) => c(id, base.messages.length, chunks.at(-1)[1], { messages: [...base.messages, message('char', '', 'live')], stored: base.messages, stream: chunks }, ...parts)
+const chunks = [[0, 'The'], [40, 'The har'], [90, 'The harbor'], [130, 'The harbor is'], [400, 'The harbor is quiet'], [410, 'The harbor is quiet 7.']]
+const remembers = listen(`local passes = tonumber(getChatVar(id, 'passes')) or 0
+setChatVar(id, 'passes', tostring(passes + 1))
+local before = getChatVar(id, 'before')
+setChatVar(id, 'before', value)
+return table.concat({ value, passes, before, meta.index, getChatLength(id), getChat(id, -1).data, getChat(id, -1).role, getCharacterLastMessage(id) }, '|')`)
+stream('stream-each-partial-text', chunks, lua(remembers), { moduleLua: [append('|m')], plugins: 1,
+    character: { customscript: [rule('$', '|{{chat_index}}|{{lastmessageid}}|{{lastmessage}}|{{previouscharchat}}|{{getvar::passes}}')] } })
+stream('stream-reaches-the-display-trigger', chunks, lua(append('|a')), { character: { triggerscript: [display('harbor of {{lastmessage}}', [{ type: 'exists', value: 'harbor', type2: 'loose', depth: 1 }])] } })
+stream('stream-keeps-a-failed-listeners-text', chunks, lua(listen(`setChatVar(id, 'mood', value)\nif value == 'The harbor' then error('broken') end\nreturn value .. '|a'`), append('|b')))
+stream('stream-inject-meets-the-next-text', chunks, lua(append('|a')), { character: { customscript: [rule('harbor', '@@inject')] } })
+c('stream-continues-the-last-message', 3, 'Quiet today. Code 9. Then rain.', lua(remembers), { messages: base.messages.slice(0, 4), stored: base.messages.slice(0, 4), continues: true,
+    stream: [[0, 'Quiet today. Code 9.'], [60, 'Quiet today. Code 9. Then'], [300, 'Quiet today. Code 9. Then rain.']],
+    character: { customscript: [rule('$', '|{{lastmessageid}}|{{lastmessage}}|{{previouscharchat}}')] } })
 
 // Timeouts.
 c('handler-timeout', 1, 'Hi.', lua(append('|a'), listen(`setChatVar(id, 'mood', 'late')\nwhile true do end`), append('|c')), { repeat: 2 })

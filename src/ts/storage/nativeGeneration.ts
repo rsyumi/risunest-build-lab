@@ -66,7 +66,6 @@ export interface NativeGenerationHost {
     monthNames?: { short: string[]; long: string[] }
     /** Whether this start excludes regex, so a script run takes only the character's scripts. */
     regexExcluded: boolean
-    displayRecovery?: boolean
     hanuraiContextLimitError?: string
     httpErrorPrefix?: string
     plugins?: NativePluginParticipation
@@ -99,7 +98,6 @@ export interface NativePluginParticipation {
     settled: boolean
     editProcess: number
     editOutput: number
-    editDisplay: number
     replacerBeforeRequest: number
     replacerAfterRequest: number
     chatOutput: number

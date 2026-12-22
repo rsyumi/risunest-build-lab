@@ -32,10 +32,9 @@ pub(super) fn active_triggers(value: &Value, block_output: bool) -> bool {
     })
 }
 
-pub(in crate::native_generation) fn plugin_participation(db: &Value, host: Option<&HostCapture>, uses_body_interceptors: bool, live_display: bool) -> Result<(), PreparationError> {
+pub(in crate::native_generation) fn plugin_participation(db: &Value, host: Option<&HostCapture>, uses_body_interceptors: bool) -> Result<(), PreparationError> {
     match host.and_then(|host| host.plugins.as_ref()) {
         Some(report) if !report.settled => Err(unsupported("plugins.starting")),
-        Some(report) if live_display && report.edit_display != 0 => Err(unsupported("plugins.editDisplay")),
         Some(report) if uses_body_interceptors && report.body_intercepters != 0 => Err(unsupported("plugins")),
         None if array(&db["plugins"]).iter().any(|plugin| truth(&plugin["enabled"]) && plugin["version"] == "3.0") =>
             Err(unsupported("plugins")),
@@ -86,11 +85,6 @@ pub(super) fn admit_response_prompts(snapshot: &PreparationSnapshot, issued: Opt
     Ok(())
 }
 
-pub(super) fn needs_live_display(snapshot: &PreparationSnapshot, streaming: bool) -> bool {
-    streaming && !snapshot.streaming_display_deferred()
-        && !snapshot.host.as_ref().is_some_and(|host| host.display_recovery)
-}
-
 #[derive(Clone, Copy)]
 pub(super) enum AdmissionStage { Reservation, Preview, Owned }
 
@@ -102,7 +96,6 @@ pub(super) fn admit<'a>(snapshot: &'a PreparationSnapshot, db: &'a Value, target
     // A plugin can return either form regardless of useStreaming. Reserve checkpoint support and
     // screen the stricter streamed paths. The actual reply selects the sink at dispatch.
     let streaming = targets.iter().any(|target| target.can_stream());
-    let live_display = needs_live_display(snapshot, streaming);
     let scripts = edit_process_scripts(snapshot, db)?;
     let block_output = streaming && matches!(stage, AdmissionStage::Preview);
     if active_triggers(&chara["triggerscript"], block_output) { return Err(unsupported("triggers")); }
@@ -110,8 +103,7 @@ pub(super) fn admit<'a>(snapshot: &'a PreparationSnapshot, db: &'a Value, target
     super::lua_admission::screen_output(chara, streaming)?;
     super::lua_admission::screen_history(&snapshot.history)?;
     let interceptors = targets.iter().any(|target| target.profile.uses_body_interceptors());
-    plugin_participation(db, snapshot.host.as_ref(), interceptors, live_display)?;
-    if live_display { super::lua_admission::screen_live_display(chara)?; }
+    plugin_participation(db, snapshot.host.as_ref(), interceptors)?;
     super::memory::eligibility(snapshot, db)?;
     admit_view_screen(snapshot)?;
     admit_response_prompts(snapshot, None)?;

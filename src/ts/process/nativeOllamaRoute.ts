@@ -3,7 +3,6 @@ import { Sha256 } from '@aws-crypto/sha256-js'
 import { language } from 'src/lang'
 import { alertError, alertStore, alertToast } from '../alert'
 import { CharEmotion, hypaV3ProgressStore } from '../stores.svelte'
-import { isDisplayRecoveryMarked } from '../displayRecovery.svelte'
 import { getDatabase, type Message, type MessageGenerationInfo } from '../storage/database.svelte'
 import type { PersistentDataRuntime } from '../storage/persistentDataRuntime'
 import { nativeGenerationPreparationGuardKeys, watchNativeGenerationBans } from '../storage/nativeGenerationPort'
@@ -615,7 +614,6 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
                 ...(summaryAwareTotal !== undefined && { summaryAwareTotal }),
                 ...(options.blockPlugins && { blockPlugins: true }),
                 monthNames: templateMonthNames(),
-                displayRecovery: isDisplayRecoveryMarked(target) || undefined,
                 hanuraiContextLimitError: language.errors.toomuchtoken,
                 httpErrorPrefix: language.errors.httpError,
                 localMiniLM: true as const,
@@ -961,7 +959,6 @@ export async function runNativeOllamaPreview(options: NativeOllamaPreviewOptions
                         host: {
                             ...host,
                             monthNames: templateMonthNames(),
-                            displayRecovery: isDisplayRecoveryMarked(target) || undefined,
                             hanuraiContextLimitError: language.errors.toomuchtoken,
                             localMiniLM: true,
                             pageCalls: true,
