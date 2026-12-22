@@ -5,7 +5,7 @@ use super::{
 };
 use crate::asset_repository::owner_manifest_codec::OwnerManifestEntry;
 use flate2::{Compression, GzBuilder};
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{params, Connection};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::collections::HashMap;
@@ -16,8 +16,6 @@ use std::io::{BufWriter, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use uuid::Uuid;
 
-mod chat_html;
-pub(crate) use chat_html::write_chat_html;
 pub(crate) mod destination;
 
 pub(crate) const EXPORT_CANCELLED_MESSAGE: &str = "native RisuSave export cancelled";
@@ -55,7 +53,11 @@ pub(crate) fn projected_character(
     target: &ReadTarget,
     character_id: &str,
 ) -> StoreResult<ProjectedCharacter> {
-    let mut character = pinned_character(connection, target, character_id)?;
+    let mut character = super::query::read_character(connection, character_id, target)?
+        .ok_or_else(|| StoreError::Validation {
+            message: "pinned character does not exist".to_owned(),
+        })?
+        .value;
     let object = character
         .as_object_mut()
         .ok_or_else(|| StoreError::Validation {
@@ -70,25 +72,13 @@ pub(crate) fn projected_character(
     })
 }
 
-pub(crate) fn pinned_character(
-    connection: &Connection,
-    target: &ReadTarget,
-    character_id: &str,
-) -> StoreResult<Value> {
-    super::query::read_character(connection, character_id, target)?
-        .map(|character| character.value)
-        .ok_or_else(|| StoreError::Validation {
-            message: "pinned character does not exist".to_owned(),
-        })
-}
-
 pub(crate) fn projected_root_module(
     connection: &Connection,
     snapshots_dir: &Path,
     target: &ReadTarget,
     module_index: u64,
 ) -> StoreResult<ProjectedRootModule> {
-    let root = super::query::read_root_fields(connection, &target.generation, &["modules"])?;
+    let root = super::query::read_root(connection, target)?.value;
     let index = usize::try_from(module_index).map_err(|_| StoreError::Validation {
         message: "pinned root module index does not fit this platform".to_owned(),
     })?;
@@ -1247,18 +1237,6 @@ pub(crate) fn character_ids(connection: &Connection, generation: &str) -> StoreR
     Ok(ids)
 }
 
-pub(crate) fn pinned_preset_text(connection: &Connection, target: &ReadTarget, index: u64, id: &str, max_bytes: usize) -> StoreResult<Option<String>> {
-    let index = i64::try_from(index).map_err(|_| StoreError::Validation { message: "preset index is invalid".into() })?;
-    let exists: bool = connection.query_row(
-        "SELECT EXISTS(SELECT 1 FROM bot_presets WHERE generation=?1 AND configured_index=?2 AND preset_id=?3)",
-        params![target.generation, index, id], |row| row.get(0),
-    )?;
-    if !exists { return Err(StoreError::Validation { message: "pinned preset identity changed".into() }); }
-    let owner = super::query::preset_owner(id);
-    if super::query::record_bytes(connection, &target.generation, owner)? > max_bytes as i64 { return Ok(None); }
-    super::query::record_text(connection, &target.generation, owner)
-}
-
 fn write_preset_array(
     connection: &Connection,
     generation: &str,
@@ -1310,153 +1288,8 @@ fn write_character(
     }
     character.remove("chats");
     write_object_with_array(writer, character, "chats", |writer| {
-        write_conversations(connection, generation, character_id, writer, is_cancelled, |_| {})
+        write_conversations(connection, generation, character_id, writer, is_cancelled)
     })
-}
-
-pub(crate) fn write_chats_json(
-    connection: &Connection,
-    target: &ReadTarget,
-    character_id: &str,
-    conversation_id: Option<&str>,
-    writer: &mut dyn Write,
-    is_cancelled: &impl Fn() -> bool,
-) -> StoreResult<()> {
-    let archive: Option<Option<String>> = connection.query_row(
-        "SELECT archived_object FROM characters WHERE generation = ?1 AND character_id = ?2",
-        params![target.generation, character_id],
-        |row| row.get(0),
-    ).optional()?;
-    let Some(archive) = archive else {
-        return Err(StoreError::Validation { message: "pinned character does not exist".to_owned() });
-    };
-    if archive.is_some() { return Err(super::archive::archived_error(character_id)); }
-    let folders = super::commit::record_field(connection, &target.generation, super::query::character_owner(character_id), "chatFolders")?;
-    let presets = super::query::read_root_fields(connection, &target.generation, &["authorNotePresets"])?.shift_remove("authorNotePresets");
-    let mut notes = HashMap::new();
-    for preset in presets.as_ref().and_then(Value::as_array).into_iter().flatten() {
-        let (Some(id), Some(_), Some(text)) = (preset["id"].as_str(), preset["name"].as_str(), preset["text"].as_str()) else { continue };
-        notes.entry(id).or_insert(text);
-    }
-    if let Some(conversation_id) = conversation_id {
-        check_export_cancelled(is_cancelled)?;
-        let owner = super::query::conversation_owner(character_id, conversation_id);
-        let detail = super::query::record_text(connection, &target.generation, owner)?.ok_or_else(|| StoreError::Validation {
-            message: "pinned conversation does not exist".to_owned(),
-        })?;
-        let mut conversation = conversation_detail(&detail)?;
-        let folder_id = conversation.get("folderId").and_then(Value::as_str).filter(|id| !id.is_empty());
-        let chosen_folders = match (folder_id, folders.as_deref()) {
-            (None, _) => Some(Vec::new()),
-            (Some(_), None | Some(b"null")) => None,
-            (Some(folder_id), Some(folders)) => {
-                let folders: Vec<Value> = serde_json::from_slice(folders)?;
-                Some(folders.into_iter().filter(|folder| folder["id"].as_str() == Some(folder_id)).collect())
-            }
-        };
-        super::author_note::materialize_chat_export(&mut conversation, &notes);
-        writer.write_all(br#"{"type":"risuChat","ver":2,"data":"#)?;
-        write_conversation(connection, &target.generation, character_id, conversation_id, conversation, writer, is_cancelled)?;
-        if let Some(folders) = chosen_folders {
-            writer.write_all(b",\"folders\":")?;
-            serde_json::to_writer(&mut *writer, &folders)?;
-        }
-        writer.write_all(b"}")?;
-        return Ok(());
-    }
-    writer.write_all(br#"{"type":"risuAllChats","ver":2,"data":["#)?;
-    write_conversations(connection, &target.generation, character_id, writer, is_cancelled, |conversation| {
-        super::author_note::materialize_chat_export(conversation, &notes);
-    })?;
-    writer.write_all(b"]")?;
-    if let Some(folders) = folders {
-        writer.write_all(b",\"folders\":")?;
-        writer.write_all(&folders)?;
-    }
-    writer.write_all(b"}")?;
-    Ok(())
-}
-
-pub(crate) fn write_chat_text(
-    connection: &Connection,
-    target: &ReadTarget,
-    character_id: &str,
-    conversation_id: &str,
-    user_name: &str,
-    writer: &mut dyn Write,
-    is_cancelled: &impl Fn() -> bool,
-) -> StoreResult<()> {
-    check_export_cancelled(is_cancelled)?;
-    let generation = &target.generation;
-    let character: Option<(String, Option<String>)> = connection.query_row(
-        "SELECT name, archived_object FROM characters
-         WHERE generation = ?1 AND character_id = ?2",
-        params![generation, character_id],
-        |row| Ok((row.get(0)?, row.get(1)?)),
-    ).optional()?;
-    let Some((name, archive)) = character else {
-        return Err(StoreError::Validation { message: "pinned character does not exist".to_owned() });
-    };
-    if archive.is_some() { return Err(super::archive::archived_error(character_id)); }
-    let exists = connection.query_row(
-        "SELECT 1 FROM conversations WHERE generation = ?1 AND character_id = ?2 AND conversation_id = ?3",
-        params![generation, character_id, conversation_id],
-        |_| Ok(()),
-    ).optional()?;
-    if exists.is_none() {
-        return Err(StoreError::Validation { message: "pinned conversation does not exist".to_owned() });
-    }
-    let greeting = character_field(connection, generation, character_id, "firstMessage")?;
-    writer.write_all(b"--")?;
-    writer.write_all(name.as_bytes())?;
-    writer.write_all(b"\n")?;
-    writer.write_all(template_text(greeting.as_ref()).as_bytes())?;
-    writer.write_all(b"\n\n")?;
-
-    let mut speaker = connection.prepare_cached(
-        "SELECT name FROM characters WHERE generation = ?1 AND character_id = ?2",
-    )?;
-    for_each_message(connection, generation, character_id, conversation_id, is_cancelled, |index, message| {
-        if index != 0 {
-            writer.write_all(b"\n\n")?;
-        }
-        writer.write_all(b"--")?;
-        writer.write_all(chat_speaker(&mut speaker, generation, &message, &name, user_name)?.as_bytes())?;
-        writer.write_all(b"\n")?;
-        writer.write_all(template_text(message.get("data")).as_bytes())?;
-        Ok(())
-    })
-}
-
-fn chat_speaker<'a>(
-    speaker: &mut rusqlite::Statement<'_>,
-    generation: &str,
-    message: &Value,
-    name: &'a str,
-    user_name: &'a str,
-) -> StoreResult<std::borrow::Cow<'a, str>> {
-    Ok(match message.get("saying").and_then(Value::as_str) {
-        Some(id) if !id.is_empty() => {
-            let found: Option<String> = speaker.query_row(params![generation, id], |row| row.get(0)).optional()?;
-            found.map_or("Unknown Character".into(), std::borrow::Cow::Owned)
-        }
-        _ if message["role"] == "char" => name.into(),
-        _ => user_name.into(),
-    })
-}
-
-fn template_text(value: Option<&Value>) -> std::borrow::Cow<'_, str> {
-    match value {
-        None => "undefined".into(),
-        Some(Value::String(text)) => text.as_str().into(),
-        Some(Value::Null) => "null".into(),
-        Some(Value::Bool(flag)) => flag.to_string().into(),
-        Some(Value::Number(number)) => {
-            let number = number.as_f64().unwrap_or(f64::NAN);
-            ryu_js::Buffer::new().format(if number == 0.0 { 0.0 } else { number }).to_owned().into()
-        }
-        Some(Value::Array(_) | Value::Object(_)) => "".into(),
-    }
 }
 
 fn write_conversations(
@@ -1465,7 +1298,6 @@ fn write_conversations(
     character_id: &str,
     writer: &mut dyn Write,
     is_cancelled: &impl Fn() -> bool,
-    mut project: impl FnMut(&mut Map<String, Value>),
 ) -> StoreResult<()> {
     let mut statement = connection.prepare(
         "SELECT conversation_id FROM conversations
@@ -1481,35 +1313,23 @@ fn write_conversations(
         first = false;
         let conversation_id: String = row.get(0)?;
         let serialized = conversation_text(connection, generation, character_id, &conversation_id)?;
-        let mut conversation = conversation_detail(&serialized)?;
-        project(&mut conversation);
-        write_conversation(connection, generation, character_id, &conversation_id, conversation, writer, is_cancelled)?;
+        let mut conversation = into_object(
+            serde_json::from_str(&serialized)?,
+            "Conversation detail must be an object",
+        )?;
+        conversation.remove("message");
+        write_object_with_array(writer, conversation, "message", |writer| {
+            write_messages(
+                connection,
+                generation,
+                character_id,
+                &conversation_id,
+                writer,
+                is_cancelled,
+            )
+        })?;
     }
     Ok(())
-}
-
-fn character_field(connection: &Connection, generation: &str, character_id: &str, field: &str) -> StoreResult<Option<Value>> {
-    super::commit::record_field(connection, generation, super::query::character_owner(character_id), field)?
-        .map(|value| serde_json::from_slice(&value).map_err(StoreError::from)).transpose()
-}
-
-fn conversation_detail(serialized: &str) -> StoreResult<Map<String, Value>> {
-    into_object(serde_json::from_str(serialized)?, "Conversation detail must be an object")
-}
-
-fn write_conversation(
-    connection: &Connection,
-    generation: &str,
-    character_id: &str,
-    conversation_id: &str,
-    mut conversation: Map<String, Value>,
-    writer: &mut dyn Write,
-    is_cancelled: &impl Fn() -> bool,
-) -> StoreResult<()> {
-    conversation.remove("message");
-    write_object_with_array(writer, conversation, "message", |writer| {
-        write_messages(connection, generation, character_id, conversation_id, writer, is_cancelled)
-    })
 }
 
 fn write_messages(
@@ -1520,35 +1340,22 @@ fn write_messages(
     writer: &mut dyn Write,
     is_cancelled: &impl Fn() -> bool,
 ) -> StoreResult<()> {
-    for_each_message(connection, generation, character_id, conversation_id, is_cancelled, |index, value| {
-        if index != 0 {
-            writer.write_all(b",")?;
-        }
-        serde_json::to_writer(&mut *writer, &value)?;
-        Ok(())
-    })
-}
-
-fn for_each_message(
-    connection: &Connection,
-    generation: &str,
-    character_id: &str,
-    conversation_id: &str,
-    is_cancelled: &impl Fn() -> bool,
-    mut visit: impl FnMut(usize, Value) -> StoreResult<()>,
-) -> StoreResult<()> {
     let mut statement = connection.prepare(
         "SELECT value FROM messages
          WHERE generation = ?1 AND character_id = ?2 AND conversation_id = ?3
          ORDER BY message_index ASC",
     )?;
     let mut rows = statement.query(params![generation, character_id, conversation_id])?;
-    let mut index = 0;
+    let mut first = true;
     while let Some(row) = rows.next()? {
         check_export_cancelled(is_cancelled)?;
+        if !first {
+            writer.write_all(b",")?;
+        }
+        first = false;
         let serialized: String = row.get(0)?;
-        visit(index, serde_json::from_str(&serialized)?)?;
-        index += 1;
+        let value: Value = serde_json::from_str(&serialized)?;
+        serde_json::to_writer(&mut *writer, &value)?;
     }
     Ok(())
 }

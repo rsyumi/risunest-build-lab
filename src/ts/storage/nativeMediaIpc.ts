@@ -8,9 +8,6 @@ type InvokeCommand = NativeByteInvoke
 
 interface BoundedInputCommand {
     data: Uint8Array
-    // Only skip the snapshot when the caller exclusively owns the input through completion.
-    owned?: boolean
-    prefix?: Uint8Array
     directCommand: string
     streamedFinishCommand: string
     args: Record<string, unknown>
@@ -72,43 +69,38 @@ export async function invokeWithBoundedNativeMediaInput<T>(
     invokeCommand: InvokeCommand,
     command: BoundedInputCommand,
 ): Promise<T> {
-    const totalBytes = (command.prefix?.byteLength ?? 0) + command.data.byteLength
-    if (totalBytes > MAX_NATIVE_MEDIA_TRANSFER_BYTES) {
+    if (command.data.byteLength > MAX_NATIVE_MEDIA_TRANSFER_BYTES) {
         throw new RangeError('Native media input exceeds the maximum transfer size')
     }
-    if (totalBytes <= NATIVE_MEDIA_IPC_CHUNK_BYTES) {
+    const data = command.data.slice()
+    if (data.byteLength <= NATIVE_MEDIA_IPC_CHUNK_BYTES) {
         return await invokeCommand(command.directCommand, {
             ...command.args,
-            data: command.prefix ? Array.from(command.prefix).concat(Array.from(command.data)) : Array.from(command.data),
+            data: Array.from(data),
             document: rendererDocument(),
         }) as T
     }
 
-    const parts = command.prefix ? [command.prefix, command.data] : [command.data]
-    const chunks = command.owned ? parts : parts.map(part => part.slice())
     const uploadId = crypto.randomUUID()
     const sender = await nativeAssetByteSender(invokeCommand)
     return preserveCleanupFailure(async () => {
         const opened = await invokeCommand('native_media_inlay_input_open', {
             uploadId,
-            totalBytes,
+            totalBytes: data.byteLength,
             binary: sender.binary,
             document: rendererDocument(),
         }) as { capacity?: unknown }
         if (opened?.capacity !== sender.capacity) {
             throw new TypeError('Native media input upload returned an invalid chunk capacity')
         }
-        let offset = 0
-        for (const part of chunks) {
-            for (let start = 0; start < part.byteLength; start += sender.capacity) {
-                const chunk = part.subarray(start, start + sender.capacity)
-                const acknowledged = safeSize(await sender.append('native_media_inlay_input_chunk',
-                    uploadId, offset, chunk), 'Native media input upload')
-                offset += chunk.byteLength
-                if (acknowledged !== offset) {
-                    throw new Error('Native media input upload returned an invalid acknowledgement')
-                }
+        for (let offset = 0; offset < data.byteLength;) {
+            const end = Math.min(offset + sender.capacity, data.byteLength)
+            const acknowledged = safeSize(await sender.append('native_media_inlay_input_chunk',
+                uploadId, offset, data.subarray(offset, end)), 'Native media input upload')
+            if (acknowledged !== end) {
+                throw new Error('Native media input upload returned an invalid acknowledgement')
             }
+            offset = end
         }
         return await invokeCommand(command.streamedFinishCommand, {
             ...command.args,
@@ -123,7 +115,6 @@ export async function consumeBoundedNativeMediaOutput<T>(
     result: unknown,
     validateMetadata: (value: unknown) => T,
     source?: Uint8Array,
-    maxBytes = MAX_NATIVE_MEDIA_TRANSFER_BYTES,
 ): Promise<{ data: Uint8Array, metadata: T }> {
     if (typeof result !== 'object' || result === null) {
         throw new TypeError('Native Inlay encoder returned an invalid response')
@@ -140,7 +131,7 @@ export async function consumeBoundedNativeMediaOutput<T>(
         : null
     const consume = async () => {
         const outputSize = safeSize(envelope.outputSize, 'Native Inlay encoder')
-        if (outputSize > Math.min(maxBytes, MAX_NATIVE_MEDIA_TRANSFER_BYTES)) {
+        if (outputSize > MAX_NATIVE_MEDIA_TRANSFER_BYTES) {
             throw new RangeError('Native Inlay encoder output exceeds the maximum transfer size')
         }
         const metadata = validateMetadata(envelope.metadata)
