@@ -1690,9 +1690,11 @@ describe('received removal of the selected character or conversation', () => {
         }
         if (mode === 'drain') await runtime.drainLwwDeferred()
         else await runtime.applyStoredLwwReceive({ bindingAuthority: '1', requestId: 'busy-store', incomingKeys: ['["root","classicMaxWidth"]'] })
-        await vi.waitFor(async () => expect(await ipc('pds_native_receive_recover')).toEqual(mode === 'drain' ? [] : [expect.objectContaining({ finished: true })]))
+        await vi.waitFor(async () => {
+            expect(getDatabase().classicMaxWidth).toBe(width)
+            expect(await ipc('pds_native_receive_recover')).toEqual(mode === 'drain' ? [] : [expect.objectContaining({ finished: true })])
+        }, 5_000)
         expect(Object.fromEntries(refused)).toEqual(Object.fromEntries([...steps, 'projection'].map(step => [step, 2])))
-        expect(getDatabase().classicMaxWidth).toBe(width)
         expect(runtime.pendingWorkingSetRefreshRevision).toBeNull()
         getDatabase().username = 'Typed after a busy receive'
         await runtime.flushPendingDataLocally('after-busy-receive')

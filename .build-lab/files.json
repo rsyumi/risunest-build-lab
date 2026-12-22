@@ -27219,8 +27219,8 @@
     {
       "path": "src/ts/storage/persistentDataRuntime.production.test.ts",
       "mode": "100644",
-      "bytes": 277690,
-      "sha256": "a5b9efee1b683d878c6426d4101eb5863613af5d4083a8263d2a08e99a3809ae"
+      "bytes": 277725,
+      "sha256": "7f8f8d24346215aaf5584a1dd6717824d1224cce41b8ae4db1467356ad5ca247"
     },
     {
       "path": "src/ts/storage/persistentDataRuntime.svelte.ts",
