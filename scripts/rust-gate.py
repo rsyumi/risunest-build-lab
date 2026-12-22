@@ -6,9 +6,11 @@ LIBTEST = re.compile(r'^test result: (ok|FAILED)\. (\d+) passed; (\d+) failed; (
 LIBTEST_RUNNING = re.compile(r'^running \d+ tests?\s*$')
 LIBTEST_NAME = re.compile(r'^test (\S+) \.\.\. ')
 LIBTEST_FAILED = re.compile(r'^test (\S+) \.\.\. FAILED\s*$', re.M)
+LIBTEST_STARTED = re.compile(r'^test (\S+) \.\.\.', re.M)
+LIBTEST_ENDED = re.compile(r'^test (\S+) \.\.\. (ok|FAILED|ignored)', re.M)
 LIBTEST_FAILURES = re.compile(r'^failures:\r?\n((?:    \S+\r?\n)+)', re.M)
 DEFAULT_TEST_SECONDS = 0.12
-TEST_STALL_SECONDS = 900
+TEST_STALL_SECONDS = 600
 CARGO_BINARY = re.compile(r'^\s+(?:Running|Doc-tests) ')
 WARNINGS = re.compile(r'^warning: .* generated (\d+) warnings?', re.M)
 COMPILE_ERROR = re.compile(r'^error(?:\[E\d+\])?: ', re.M)
@@ -327,6 +329,42 @@ def keyring_run(command, env):
     return ['dbus-run-session', '--', 'bash', 'scripts/linux-native-tests.sh', '--lib']
 
 
+def chunks(names, limit=24000):
+    # Windows bounds one command line to 32,767 characters.
+    part, size = [], 0
+    for name in names:
+        if part and size + len(name) + 3 > limit:
+            yield part
+            part, size = [], 0
+        part.append(name)
+        size += len(name) + 3
+    if part:
+        yield part
+
+
+def finish_stopped(executable, filters, text, run):
+    # A test that never ends stops its process: run the tests behind it, and the failed ones again, because their messages are printed at the end.
+    listing = subprocess.run([str(executable), *filters, '--list', '--format', 'terse'], capture_output=True, text=True, encoding='utf-8', errors='replace').stdout
+    names = [line[:-6] for line in listing.splitlines() if line.endswith(': test')]
+    stopped, results, runs = [], {}, 0
+    while '[gate] stopped' in text and len(stopped) < 5:
+        started = [match[1] for match in LIBTEST_STARTED.finditer(text)]
+        ended = dict(LIBTEST_ENDED.findall(text))
+        results.update((name, state) for name, state in ended.items() if name in names)
+        hanging = next((name for name in reversed(started) if name in names), None)
+        if hanging is None or hanging in ended:
+            break
+        stopped.append(hanging)
+        text = ''
+        for part in chunks([name for name in names if results.get(name, 'FAILED') == 'FAILED' and name not in stopped]):
+            runs += 1
+            text = run(part, runs)
+            if '[gate] stopped' in text:
+                break
+            results.update((name, state) for name, state in LIBTEST_ENDED.findall(text) if name in names)
+    return results, stopped
+
+
 def command_shard(args):
     plan, executable = place_executable(args.binary)
     shard = plan['shards'][args.index - 1]
@@ -338,8 +376,25 @@ def command_shard(args):
     if args.keyring:
         command, cwd = keyring_run(command, env), '..'
     code, seconds, text = stream(command, log, cwd=cwd, env=env, direct=True, stall=TEST_STALL_SECONDS)
+    stopped = []
+    if '[gate] stopped' in text:
+        begun = time.monotonic()
+
+        def again(names, index):
+            command, folder = [str(executable), '--test-threads=1', '--exact', *names], None
+            environment = test_environment()
+            if args.keyring:
+                command, folder = keyring_run(command, environment), '..'
+            return stream(command, logs_dir() / f'{args.job}-shard-{index}.log', cwd=folder, env=environment, direct=True, stall=TEST_STALL_SECONDS)[2]
+
+        results, stopped = finish_stopped(executable, shard['filters'], text, again)
+        seconds += round(time.monotonic() - begun)
     counts, failures, ok, children = classify('cargo', code, text, expect=shard['count'])
-    ok = ok and counts['suites'] == 1
+    if stopped:
+        states = list(results.values())
+        counts.update(passed=states.count('ok'), failed=states.count('FAILED'), ignored=states.count('ignored'), stopped=len(stopped))
+        failures = [f'{name} (no output for {TEST_STALL_SECONDS} s)' for name in stopped] + [name for name, state in results.items() if state == 'FAILED'][:40]
+    ok = ok and counts['suites'] == 1 and not stopped
     counts.update(listed=plan['listed'], listed_ignored=plan['ignored'], shards=len(plan['shards']), estimated_seconds=shard.get('seconds', 0))
     append(args.job, dict(job=args.job, label=label, kind='app-shard', suite=args.suite, exit=code, ok=ok, seconds=seconds, counts=counts, failures=failures, child_runs=children))
     return 0 if ok else 1
