@@ -15,11 +15,11 @@
 //
 // googlesearch: `db` holds the stored root settings and `answers` the texts `alertInput` resolves with, in order.
 //
-// graphmem: `settings` holds the embedding settings of the database root, `variable` the chat's script state value of
-// `graphmem_graph` (no key: none), and `defaultVariables` and `templateDefaultVariables` the character's and the
-// template's default variables. The `MiniLM` model answers from `replies` too: `vectors` embeddings, an `Error` with the
-// message `throws`, or a rejection with the string `rejects`. `converts` marks a case whose embedding input holds values
-// that are not strings.
+// graphmem: `variable` is the chat's script state value of `graphmem_graph` (no key: none), and `defaultVariables` and
+// `templateDefaultVariables` the character's and the template's default variables. `ranks` answers the embedding search
+// for a text with the entry names, the closest first, or with a failure: an `Error` with the message `throws`, or a
+// rejection with the string `rejects`. `documents` is such a failure where the names are embedded. `converts` marks a
+// case whose searched texts hold values that are not strings.
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -291,18 +291,6 @@ write('googlesearch', google)
 
 // internal:graphmem
 
-const CUSTOM = { hypaModel: 'custom', hypaCustomSettings: { url: 'https://embeddings.synthetic.test/v1', key: 'synthetic-embedding-key', model: 'synthetic-embedding-model' } }
-const OPENAI = { hypaModel: 'openai3small', supaMemoryKey: 'synthetic-openai-key' }
-const MINILM = { hypaModel: 'MiniLM' }
-const UNKNOWN_MODEL = { hypaModel: 'synthetic-unknown' }
-const NO_URL = { hypaModel: 'custom', hypaCustomSettings: { url: '', key: '', model: '' } }
-
-// An embeddings response with `count` vectors, and the local model's answer with `count` vectors.
-const wire = count => json({ object: 'list', data: Array.from({ length: count }, (_, index) => ({ object: 'embedding', index, embedding: [0.25, -0.5, index / 8] })) })
-const local = count => ({ vectors: count })
-// The answers to the document batches of `count` names, 50 to a batch.
-const batches = (count, reply) => Array.from({ length: Math.ceil(count / 50) }, (_, index) => reply(Math.min(50, count - index * 50)))
-
 const entries = names => names.map((name, index) => ({ name, summary: `Summary of ${name}.`, connections: index === 0 ? [] : [names[index - 1]] }))
 const graph = names => JSON.stringify(entries(names))
 const numbered = count => Array.from({ length: count }, (_, index) => `Entry ${String(index + 1).padStart(3, '0')}`)
@@ -311,12 +299,22 @@ const readMemory = (args, extra = {}) => ({ op: 'callTool', name: 'readMemory', 
 const PAIR = graph(['Alice', 'Bob'])
 const defaults = value => `mood=calm\ngraphmem_graph=${value}\nother=1`
 
-// A read over the two entries of PAIR with two query terms and `search_depth` set to `depth`; `sends` is whether a query
-// embedding follows the document batch.
-const depth = (id, value, sends, extra = {}) => ({
-    id, settings: CUSTOM, variable: PAIR, replies: [wire(2), ...(sends ? [wire(1), wire(1)] : [])],
-    ops: [readMemory({ query: ['Alice', 'Carol'], search_depth: value }, extra)],
+// Eight entries, each connected to the one before it.
+const CHAIN_NAMES = Array.from({ length: 8 }, (_, index) => `Entry ${index + 1}`)
+const CHAIN = graph(CHAIN_NAMES)
+const reversed = [...CHAIN_NAMES].reverse()
+
+// A read over the chain with two query terms and `search_depth` set to `depth`.
+const depth = (id, value, extra = {}) => ({
+    id, variable: CHAIN, ranks: { 'Entry 8': reversed, Carol: ['Entry 5', ...CHAIN_NAMES.filter(name => name !== 'Entry 5')] },
+    ops: [readMemory({ query: ['Entry 8', 'Carol'], search_depth: value }, extra)],
 })
+
+// One entry that connects to `count` others.
+const fan = count => {
+    const names = Array.from({ length: count }, (_, index) => `Leaf ${index + 1}`)
+    return JSON.stringify([{ name: 'Hub', summary: 'The centre.', connections: names }, ...entries(names).map(entry => ({ ...entry, connections: ['Hub', 'Far'] })), { name: 'Far', summary: 'Two steps away.', connections: [] }])
+}
 
 const graphmem = [
     { id: 'server-info', ops: [{ op: 'serverInfo' }] },
@@ -355,7 +353,7 @@ const graphmem = [
     { id: 'write-default-both', defaultVariables: defaults(graph(['Seed'])), templateDefaultVariables: defaults(graph(['Template'])), ops: [writeMemory({ name: 'Next', summary: 's' })] },
     { id: 'write-variable-over-default', variable: graph(['Stored']), defaultVariables: defaults(graph(['Seed'])), ops: [writeMemory({ name: 'Next', summary: 's' })] },
     { id: 'write-variable-null', variable: null, templateDefaultVariables: defaults(graph(['Template'])), ops: [writeMemory({ name: 'Next', summary: 's' })] },
-    { id: 'write-twice-then-read', settings: MINILM, replies: [local(2), local(1)], ops: [writeMemory({ name: 'A', summary: 'first' }), writeMemory({ name: 'B', summary: 'second', connections: ['A'] }), readMemory({ query: ['A'] })] },
+    { id: 'write-twice-then-read', ranks: { A: ['A', 'B'] }, ops: [writeMemory({ name: 'A', summary: 'first' }), writeMemory({ name: 'B', summary: 'second', connections: ['A'] }), readMemory({ query: ['A'] })] },
 
     // readMemory: the arguments, the stored graph, and the order of the checks.
     { id: 'read-args-undefined', variable: PAIR, ops: [{ op: 'callTool', name: 'readMemory', engine: 'Error: ' }] },
@@ -370,63 +368,58 @@ const graphmem = [
     { id: 'read-variable-empty-array', variable: '[]', ops: [readMemory({ query: ['Alice'] })] },
     { id: 'read-variable-object', variable: '{"0":{"name":"Alice"},"length":1}', ops: [readMemory({ query: ['Alice'] })] },
     { id: 'read-variable-invalid', variable: '[{"name":', ops: [readMemory({ query: ['Alice'] })] },
-    { id: 'read-variable-null-entry', settings: CUSTOM, variable: '[{"name":"Alice"},null]', ops: [readMemory({ query: ['Alice'] }, { engine: 'Error: ' })] },
+    { id: 'read-variable-null-entry', variable: '[{"name":"Alice"},null]', ops: [readMemory({ query: ['Alice'] }, { engine: 'Error: ' })] },
 
-    // readMemory with each embedding model.
-    { id: 'read-custom', settings: CUSTOM, variable: graph(['Alice', 'Bob', 'Carol']), replies: [wire(3), wire(1), wire(1)], ops: [readMemory({ query: ['Alice', 'Bob'] })] },
-    { id: 'read-openai3small', settings: OPENAI, variable: graph(['Alice', 'Bob', 'Carol']), replies: [wire(3), wire(1), wire(1)], ops: [readMemory({ query: ['Alice', 'Bob'] })] },
-    { id: 'read-minilm', settings: MINILM, variable: graph(['Alice', 'Bob', 'Carol']), replies: [local(3), local(1), local(1)], ops: [readMemory({ query: ['Alice', 'Bob'] })] },
-    { id: 'read-custom-embeddings-url', settings: { ...CUSTOM, hypaCustomSettings: { url: ' https://embeddings.synthetic.test/v1/embeddings ', key: '', model: ' ' } }, variable: PAIR, replies: [wire(2), wire(1)], ops: [readMemory({ query: ['Alice'] })] },
-    { id: 'read-default-character', settings: MINILM, defaultVariables: defaults(graph(['Seed', 'Sprout'])), replies: [local(2), local(1)], ops: [readMemory({ query: ['Seed'] })] },
-    { id: 'read-default-template', settings: MINILM, templateDefaultVariables: defaults(graph(['Template'])), replies: [local(1), local(1)], ops: [readMemory({ query: ['Template'] })] },
-    { id: 'read-query-terms-unicode', settings: CUSTOM, variable: PAIR, replies: [wire(2), wire(1), wire(1), wire(1)], ops: [readMemory({ query: ['café', '😀', 'x\ud800'] })] },
+    // readMemory: the closest names of each term, and the entries their connections name.
+    { id: 'read-closest-three', variable: graph(['Alice', 'Bob', 'Carol', 'Dana', 'Eve']), ranks: { Alice: ['Alice', 'Dana', 'Bob', 'Carol', 'Eve'], Eve: ['Eve', 'Alice', 'Bob', 'Carol', 'Dana'] }, ops: [readMemory({ query: ['Alice', 'Eve'], search_depth: 1 })] },
+    { id: 'read-default-character', defaultVariables: defaults(graph(['Seed', 'Sprout'])), ranks: { Seed: ['Seed', 'Sprout'] }, ops: [readMemory({ query: ['Seed'] })] },
+    { id: 'read-default-template', templateDefaultVariables: defaults(graph(['Template'])), ranks: { Template: ['Template'] }, ops: [readMemory({ query: ['Template'] })] },
+    { id: 'read-query-terms-unicode', variable: PAIR, ranks: { 'café': ['Bob', 'Alice'], '😀': ['Alice', 'Bob'], 'x\ud800': ['Bob', 'Alice'] }, ops: [readMemory({ query: ['café', '😀', 'x\ud800'] })] },
+    { id: 'read-repeated-term', variable: CHAIN, ranks: { again: reversed }, ops: [readMemory({ query: ['again', 'again'] })] },
+    { id: 'read-same-names', variable: JSON.stringify([{ name: 'Alice', summary: 'first', connections: ['Bob'] }, { name: 'Alice', summary: 'second', connections: [] }, { name: 'Bob', summary: 'x' }, { name: 'Bob', summary: 'y' }]), ranks: { Alice: ['Alice'] }, ops: [readMemory({ query: ['Alice'] })] },
+    { id: 'read-connection-by-search', variable: JSON.stringify([{ name: 'Alice', summary: 's', connections: ['Bobby', 'the mayor', 'Bobby'] }, { name: 'Bob', summary: 's', connections: ['the mayor'] }, { name: 'Dana', summary: 's' }]), ranks: { Alice: ['Alice'], Bobby: ['Bob', 'Alice'], 'the mayor': ['Dana'] }, ops: [readMemory({ query: ['Alice', 'the mayor'], search_depth: 3 })] },
+    { id: 'read-connection-cycle', variable: JSON.stringify([{ name: 'A', summary: 's', connections: ['B', 'A'] }, { name: 'B', summary: 's', connections: ['A'] }]), ranks: { A: ['A'] }, ops: [readMemory({ query: ['A'], search_depth: 1000 })] },
+    { id: 'read-connections-not-arrays', variable: JSON.stringify([{ name: 'A', connections: 'B' }, { name: 'B', connections: null }, { name: 'C', connections: [['D'], 'D'] }, { name: 'D' }, { name: 'E', connections: 4 }]), converts: true, ranks: { A: ['A', 'C', 'E'], D: ['B'], 4: ['B'] }, ops: [readMemory({ query: ['A'] })] },
+    { id: 'read-thirty-entries', variable: fan(40), ranks: { Hub: ['Hub'] }, ops: [readMemory({ query: ['Hub'], search_depth: 3 })] },
+    { id: 'read-below-thirty-entries', variable: fan(28), ranks: { Hub: ['Hub'] }, ops: [readMemory({ query: ['Hub'], search_depth: 3 })] },
+    { id: 'read-thirty-of-the-second-level', variable: fan(35), ranks: { Hub: ['Hub', 'Leaf 35', 'Far'] }, ops: [readMemory({ query: ['Hub'], search_depth: 3 })] },
 
-    // More than one batch of 50 names.
-    { id: 'read-50-names', settings: CUSTOM, variable: graph(numbered(50)), replies: [...batches(50, wire), wire(1)], ops: [readMemory({ query: ['Entry 001'] })] },
-    { id: 'read-51-names', settings: MINILM, variable: graph(numbered(51)), replies: [...batches(51, local), local(1)], ops: [readMemory({ query: ['Entry 051'] })] },
-    { id: 'read-120-names', settings: OPENAI, variable: graph(numbered(120)), replies: [...batches(120, wire), wire(1), wire(1)], ops: [readMemory({ query: ['Entry 001', 'Entry 120'] })] },
+    // `search_depth`, compared with `>` and `>=`.
+    depth('depth-default', undefined),
+    depth('depth-zero', 0),
+    depth('depth-negative', -1),
+    depth('depth-one', 1),
+    depth('depth-half', 0.5),
+    depth('depth-one-half', 1.5),
+    depth('depth-three', 3),
+    depth('depth-thousand', 1000),
+    depth('depth-string', '2'),
+    depth('depth-string-zero', '0'),
+    depth('depth-string-padded', ' 3 '),
+    depth('depth-string-hex', '0x10'),
+    depth('depth-string-text', 'deep'),
+    depth('depth-string-empty', ''),
+    depth('depth-null', null),
+    depth('depth-true', true),
+    depth('depth-false', false),
+    depth('depth-empty-array', []),
+    depth('depth-array', [3]),
+    depth('depth-array-two', [1, 2]),
+    depth('depth-object', {}),
+    depth('depth-object-value-of', { valueOf: 2 }),
+    depth('depth-own-tostring', { toString: 'x' }, { engine: 'Error: ' }),
 
-    // `search_depth`, compared with `<` from 0.
-    depth('depth-zero', 0, false),
-    depth('depth-negative', -1, false),
-    depth('depth-one', 1, true),
-    depth('depth-half', 0.5, true),
-    depth('depth-three', 3, true),
-    depth('depth-thousand', 1000, true),
-    depth('depth-string', '2', true),
-    depth('depth-string-zero', '0', false),
-    depth('depth-string-padded', ' 3 ', true),
-    depth('depth-string-hex', '0x10', true),
-    depth('depth-string-text', 'deep', false),
-    depth('depth-string-empty', '', false),
-    depth('depth-null', null, false),
-    depth('depth-true', true, true),
-    depth('depth-false', false, false),
-    depth('depth-empty-array', [], false),
-    depth('depth-array', [3], true),
-    depth('depth-array-two', [1, 2], false),
-    depth('depth-object', {}, false),
-    depth('depth-object-value-of', { valueOf: 2 }, false),
-    depth('depth-own-tostring', { toString: 'x' }, false, { engine: 'Error: ' }),
+    // Search failures.
+    { id: 'fail-documents', variable: PAIR, documents: { throws: 'Custom model requires a Custom Server URL' }, ops: [readMemory({ query: ['Alice'] })] },
+    { id: 'fail-documents-rejection', variable: PAIR, documents: { rejects: '{"error":"synthetic"}' }, ops: [readMemory({ query: ['Alice'] })] },
+    { id: 'fail-search', variable: PAIR, ranks: { Alice: { throws: 'synthetic model failure' } }, ops: [readMemory({ query: ['Alice', 'Bob'] })] },
+    { id: 'fail-second-search', variable: PAIR, ranks: { Alice: ['Alice', 'Bob'], Carol: { rejects: 'busy' } }, ops: [readMemory({ query: ['Alice', 'Carol'] })] },
+    { id: 'fail-connection-search', variable: JSON.stringify([{ name: 'A', connections: ['Nobody'] }]), ranks: { A: ['A'], Nobody: { throws: 'synthetic model failure' } }, ops: [readMemory({ query: ['A'] })] },
 
-    // Embedding failures.
-    { id: 'fail-custom-no-url', settings: NO_URL, variable: PAIR, ops: [readMemory({ query: ['Alice'] })] },
-    { id: 'fail-unknown-model', settings: UNKNOWN_MODEL, variable: PAIR, ops: [readMemory({ query: ['Alice'] })] },
-    { id: 'fail-transport-error', settings: CUSTOM, variable: PAIR, replies: [{ throws: 'fetch failed' }], ops: [readMemory({ query: ['Alice'] })] },
-    { id: 'fail-transport-rejection', settings: CUSTOM, variable: PAIR, replies: [{ rejects: 'error sending request for url' }], ops: [readMemory({ query: ['Alice'] })] },
-    { id: 'fail-status', settings: OPENAI, variable: PAIR, replies: [json({ error: { message: 'Incorrect API key provided.', type: 'invalid_request_error' } }, 401)], ops: [readMemory({ query: ['Alice'] })] },
-    { id: 'fail-body-not-json', settings: CUSTOM, variable: PAIR, replies: [{ status: 200, text: 'not json' }], ops: [readMemory({ query: ['Alice'] })] },
-    { id: 'fail-body-malformed', settings: CUSTOM, variable: PAIR, replies: [json({})], ops: [readMemory({ query: ['Alice'] })] },
-    { id: 'fail-body-entry-null', settings: OPENAI, variable: PAIR, replies: [json({ data: [null, null] })], ops: [readMemory({ query: ['Alice'] })] },
-    { id: 'fail-at-query', settings: CUSTOM, variable: PAIR, replies: [wire(2), { status: 500, text: 'busy' }], ops: [readMemory({ query: ['Alice', 'Bob'] })] },
-    { id: 'fail-at-second-batch', settings: CUSTOM, variable: graph(numbered(60)), replies: [wire(50), { throws: 'fetch failed' }], ops: [readMemory({ query: ['Entry 001'] })] },
-    { id: 'fail-local-error', settings: MINILM, variable: PAIR, replies: [{ throws: 'synthetic local model failure' }], ops: [readMemory({ query: ['Alice'] })] },
-    { id: 'fail-local-rejection', settings: MINILM, variable: PAIR, replies: [local(2), { rejects: 'synthetic local rejection' }], ops: [readMemory({ query: ['Alice'] })] },
-
-    // Embedding input that is not a string.
-    { id: 'read-query-terms-not-strings', converts: true, settings: CUSTOM, variable: PAIR, replies: [wire(2), wire(1), wire(1), wire(2), wire(1), wire(1), wire(1)], ops: [readMemory({ query: [7, null, ['a', 'b'], { k: 1 }, true, 'x'] })] },
-    { id: 'read-names-not-strings', converts: true, settings: CUSTOM, replies: [wire(3), wire(1)], ops: [writeMemory({ summary: 'No name.' }), writeMemory({ name: 42, summary: 'A number.' }), writeMemory({ name: 'ok', summary: 'Text.' }), readMemory({ query: ['ok'] })] },
-    { id: 'read-entries-not-objects', converts: true, settings: CUSTOM, variable: '[7,"s",true,[1],{"name":5},{"name":"Bob"}]', replies: [wire(6), wire(1)], ops: [readMemory({ query: ['Bob'] })] },
+    // Searched texts that are not strings.
+    { id: 'read-query-terms-not-strings', converts: true, variable: PAIR, ranks: { 7: ['Alice', 'Bob'], null: ['Bob', 'Alice'], true: ['Alice', 'Bob'], x: ['Bob', 'Alice'] }, ops: [readMemory({ query: [7, null, true, 'x'], search_depth: 1 })] },
+    { id: 'read-names-not-strings', converts: true, ranks: { ok: ['ok', 42] }, ops: [writeMemory({ summary: 'No name.' }), writeMemory({ name: 42, summary: 'A number.', connections: ['ok'] }), writeMemory({ name: 'ok', summary: 'Text.' }), readMemory({ query: ['ok'] })] },
+    { id: 'read-entries-not-objects', converts: true, variable: '[7,"s",true,[1],{"name":5},{"name":"Bob","connections":[5,"5"]}]', ranks: { Bob: ['Bob'], 5: ['Bob'] }, ops: [readMemory({ query: ['Bob'] })] },
 ]
 
 write('graphmem', graphmem)

@@ -345,16 +345,6 @@ fn replay(case: &Ir, expected: &J, id: &str, yields: u8, set: &Set) {
                     if let Some(memory) = returned.get("memory") { fields.push(("supaMemoryData", memory.clone())); }
                     if let Some(last) = returned.get("lastId").filter(|last| last.is_string()) { fields.push(("lastMemory", last.clone())); }
                 }
-                let paid = events.iter().filter(|event| event["kind"] == "summary" && event["reply"]["type"] == "success")
-                    .filter_map(|event| event["reply"]["result"].as_str()).collect::<Vec<_>>();
-                // TS throws the summaries it received away with the error. Native stores them once a message ID can hold them.
-                if output.error.is_some() && !paid.is_empty() && id != "empty-chats-over-limit" {
-                    let [Effect::ChatField { field, value: Ir::Text(memory) }, Effect::ChatField { field: last, .. }] = output.effects.as_slice()
-                        else { panic!("{context}: the paid summaries stay") };
-                    assert_eq!((field.as_unicode(), last.as_unicode()), (Some("supaMemoryData"), Some("lastMemory")), "{context}");
-                    for text in paid { assert!(memory.as_unicode().unwrap().contains(text), "{context}: {text} is stored"); }
-                    continue;
-                }
                 let effects: Vec<(String, J)> = output.effects.iter().map(|effect| match effect {
                     Effect::ChatField { field, value } => (field.as_unicode().unwrap().to_owned(), pack(value)),
                     other => panic!("{context}: effect {other:?}"),

@@ -3282,20 +3282,6 @@
                         "indent": 0
                       }
                     ]
-                  },
-                  {
-                    "type": "start",
-                    "comment": "",
-                    "conditions": [],
-                    "effect": [
-                      {
-                        "type": "v2SystemPrompt",
-                        "location": "promptend",
-                        "value": "Start of selected",
-                        "valueType": "value",
-                        "indent": 0
-                      }
-                    ]
                   }
                 ]
               },
@@ -3319,20 +3305,6 @@
                         "indent": 0
                       }
                     ]
-                  },
-                  {
-                    "type": "start",
-                    "comment": "",
-                    "conditions": [],
-                    "effect": [
-                      {
-                        "type": "v2SystemPrompt",
-                        "location": "promptend",
-                        "value": "Start of inactive",
-                        "valueType": "value",
-                        "indent": 0
-                      }
-                    ]
                   }
                 ]
               }
@@ -3351,7 +3323,7 @@
       },
       "rounds": [
         {
-          "body": "{\"model\":\"synthetic-model\",\"messages\":[{\"role\":\"system\",\"content\":\"selected\"},{\"role\":\"system\",\"content\":\"Synthetic description.\"},{\"role\":\"system\",\"content\":\"Synthetic persona.\"},{\"role\":\"system\",\"content\":\"[Start a new chat]\"},{\"role\":\"assistant\",\"content\":\"Synthetic greeting.\"},{\"role\":\"user\",\"content\":\"First question.\"},{\"role\":\"assistant\",\"content\":\"First answer with \\\"quotes\\\" and 한글.\"},{\"role\":\"user\",\"content\":\"Second question with {escaped} braces.\"},{\"role\":\"system\",\"content\":\"Synthetic author note.\"},{\"role\":\"system\",\"content\":\"Start of selected\"}],\"stream\":false}",
+          "body": "{\"model\":\"synthetic-model\",\"messages\":[{\"role\":\"system\",\"content\":\"selected\"},{\"role\":\"system\",\"content\":\"Synthetic description.\"},{\"role\":\"system\",\"content\":\"Synthetic persona.\"},{\"role\":\"system\",\"content\":\"[Start a new chat]\"},{\"role\":\"assistant\",\"content\":\"Synthetic greeting.\"},{\"role\":\"user\",\"content\":\"First question.\"},{\"role\":\"assistant\",\"content\":\"First answer with \\\"quotes\\\" and 한글.\"},{\"role\":\"user\",\"content\":\"Second question with {escaped} braces.\"},{\"role\":\"system\",\"content\":\"Synthetic author note.\"}],\"stream\":false}",
           "reply": {
             "message": {
               "role": "assistant",
@@ -3364,7 +3336,7 @@
           "unfinished": true
         },
         {
-          "body": "{\"model\":\"synthetic-model\",\"messages\":[{\"role\":\"system\",\"content\":\"selected\"},{\"role\":\"system\",\"content\":\"Synthetic description.\"},{\"role\":\"system\",\"content\":\"Synthetic persona.\"},{\"role\":\"system\",\"content\":\"[Start a new chat]\"},{\"role\":\"assistant\",\"content\":\"Synthetic greeting.\"},{\"role\":\"user\",\"content\":\"First question.\"},{\"role\":\"assistant\",\"content\":\"First answer with \\\"quotes\\\" and 한글.\"},{\"role\":\"user\",\"content\":\"Second question with {escaped} braces.\"},{\"role\":\"assistant\",\"content\":\"The boat drifted\"},{\"role\":\"system\",\"content\":\"Synthetic author note.\"},{\"role\":\"system\",\"content\":\"Start of selected\"}],\"stream\":false}",
+          "body": "{\"model\":\"synthetic-model\",\"messages\":[{\"role\":\"system\",\"content\":\"selected\"},{\"role\":\"system\",\"content\":\"Synthetic description.\"},{\"role\":\"system\",\"content\":\"Synthetic persona.\"},{\"role\":\"system\",\"content\":\"[Start a new chat]\"},{\"role\":\"assistant\",\"content\":\"Synthetic greeting.\"},{\"role\":\"user\",\"content\":\"First question.\"},{\"role\":\"assistant\",\"content\":\"First answer with \\\"quotes\\\" and 한글.\"},{\"role\":\"user\",\"content\":\"Second question with {escaped} braces.\"},{\"role\":\"assistant\",\"content\":\"The boat drifted\"},{\"role\":\"system\",\"content\":\"Synthetic author note.\"}],\"stream\":false}",
           "reply": {
             "message": {
               "role": "assistant",

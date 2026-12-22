@@ -1,16 +1,16 @@
 {
   "schema": 1,
   "generator": "benchmarks/rust-core-oracles/providers-anthropic.oracle.test.ts",
-  "fixtureSha256": "e886f17cc460a206daa3cd52d7227fb10cd30bd34f64fad191f5a5fddcfc7281",
+  "fixtureSha256": "39e8c013eb93c6383d24759032ae25a4439be991ffc4b2b2c0f4ca8295df7d98",
   "tsSourceSha256": {
-    "src/ts/process/request/request.ts": "3e1f7e935f2a5ef19f5fcff2a470d3fc28e5a1be051a981f74bb3435a28ccef4",
-    "src/ts/process/request/shared.ts": "886da326d52400866db54da16ef203666892d8d5f68eba646bab86d12da640e1",
+    "src/ts/process/request/request.ts": "c157138c5ebce72fb618e0ce4fd1471baa2ccbbe25d81a044612cef20afb82a7",
+    "src/ts/process/request/shared.ts": "ed8ce4bdf53c8fed7d96c636b090a0fe57d21e2905476b7433d380561f46d88c",
     "src/ts/process/request/additionalParams.ts": "e8ff9cc9f87ef45796f76f07fbf4f6619aac97442c4b2351f35233c9a37f57d0",
-    "src/ts/process/request/anthropic.ts": "b7afab1fa2a40ef3b86550db13f4d234b588ea143e3f03503d66cb8722367ff1",
-    "src/ts/util.ts": "39d3332ba89d4049258c7ab598981f95bf515bc99eb6c922b971f2fca2ad6872",
-    "src/ts/globalApi.svelte.ts": "73602eaac1f90643d88531f27f2911923600a1c3718f27123179d178d59c887b",
+    "src/ts/process/request/anthropic.ts": "89fd1a7ab400eb885a231f139ccebb00a0a5448b7c1a0719f09dc564e2468b8e",
+    "src/ts/util.ts": "62aff80391cd521844b6ccae5d8a324f427ca49f7c4579d2ed480dbd2a2f1956",
+    "src/ts/globalApi.svelte.ts": "782e2a593661eb4d09622648b1db0a5d11a91b178055fcfa740fb4ded1680f64",
     "src/ts/model/types.ts": "676f450344e842cd5a4bddfbdb09cda220c351c98c07a5ab36f54b30a9441caf",
-    "src/ts/process/templates/jsonSchema.ts": "3306d98d052e2972e0d38344c8174e3e5ff83798a2f6694496240d9a958abef7"
+    "src/ts/process/templates/jsonSchema.ts": "633c9fe104be4876e1a992ded30b284f44e428dcc99679f534e6b175a25fd238"
   },
   "node": "v24.12.0",
   "unicode": "16.0",
@@ -2750,7 +2750,7 @@
       }
     },
     {
-      "id": "error-event-overloaded-without-retry-setting-is-dropped",
+      "id": "error-event-overloaded-without-retry-setting",
       "result": {
         "model": {
           "id": "claude-opus-4-6",
@@ -2808,14 +2808,14 @@
           "type": "streaming",
           "snapshots": [
             {
-              "0": ""
+              "0": "Error:Overloaded"
             }
           ]
         }
       }
     },
     {
-      "id": "error-event-overloaded-with-retry-setting-is-dropped",
+      "id": "error-event-overloaded-with-retry-setting",
       "result": {
         "model": {
           "id": "claude-opus-4-6",
@@ -2840,6 +2840,33 @@
           "mainImageInput": true
         },
         "requests": [
+          {
+            "url": "https://api.anthropic.com/v1/messages",
+            "method": "POST",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ],
+              [
+                "x-api-key",
+                "sk-ant-synthetic"
+              ],
+              [
+                "anthropic-version",
+                "2023-06-01"
+              ],
+              [
+                "accept",
+                "application/json"
+              ],
+              [
+                "anthropic-dangerous-direct-browser-access",
+                "true"
+              ]
+            ],
+            "body": "{\"model\":\"claude-opus-4-6\",\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"Hello\"}]}],\"system\":\"Be brief.\",\"max_tokens\":300,\"stream\":true,\"temperature\":0.8,\"top_k\":40,\"top_p\":0.9,\"thinking\":{\"budget_tokens\":1024,\"type\":\"enabled\",\"display\":\"summarized\"}}"
+          },
           {
             "url": "https://api.anthropic.com/v1/messages",
             "method": "POST",
@@ -2873,85 +2900,457 @@
           "type": "streaming",
           "snapshots": [
             {
+              "0": "Overload detected, retrying..."
+            },
+            {
               "0": ""
-            }
-          ]
-        }
-      }
-    },
-    {
-      "id": "error-event-overloaded-after-text-is-dropped",
-      "result": {
-        "model": {
-          "id": "claude-opus-4-6",
-          "internalID": "claude-opus-4-6",
-          "format": 2,
-          "flags": [
-            "hasImageInput",
-            "hasFirstSystemPrompt",
-            "hasStreaming",
-            "claudeThinking",
-            "claudeAdaptiveThinking"
-          ],
-          "parameters": [
-            "temperature",
-            "top_k",
-            "top_p",
-            "thinking_tokens"
-          ],
-          "endpoint": null,
-          "keyIdentifier": null,
-          "provider": 1,
-          "mainImageInput": true
-        },
-        "requests": [
-          {
-            "url": "https://api.anthropic.com/v1/messages",
-            "method": "POST",
-            "headers": [
-              [
-                "Content-Type",
-                "application/json"
-              ],
-              [
-                "x-api-key",
-                "sk-ant-synthetic"
-              ],
-              [
-                "anthropic-version",
-                "2023-06-01"
-              ],
-              [
-                "accept",
-                "application/json"
-              ],
-              [
-                "anthropic-dangerous-direct-browser-access",
-                "true"
-              ]
-            ],
-            "body": "{\"model\":\"claude-opus-4-6\",\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"Hello\"}]}],\"system\":\"Be brief.\",\"max_tokens\":300,\"stream\":true,\"temperature\":0.8,\"top_k\":40,\"top_p\":0.9,\"thinking\":{\"budget_tokens\":1024,\"type\":\"enabled\",\"display\":\"summarized\"}}"
-          }
-        ],
-        "toolCalls": [],
-        "outcome": {
-          "type": "streaming",
-          "snapshots": [
+            },
             {
               "0": "A"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "error-event-overloaded-after-text",
+      "result": {
+        "model": {
+          "id": "claude-opus-4-6",
+          "internalID": "claude-opus-4-6",
+          "format": 2,
+          "flags": [
+            "hasImageInput",
+            "hasFirstSystemPrompt",
+            "hasStreaming",
+            "claudeThinking",
+            "claudeAdaptiveThinking"
+          ],
+          "parameters": [
+            "temperature",
+            "top_k",
+            "top_p",
+            "thinking_tokens"
+          ],
+          "endpoint": null,
+          "keyIdentifier": null,
+          "provider": 1,
+          "mainImageInput": true
+        },
+        "requests": [
+          {
+            "url": "https://api.anthropic.com/v1/messages",
+            "method": "POST",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ],
+              [
+                "x-api-key",
+                "sk-ant-synthetic"
+              ],
+              [
+                "anthropic-version",
+                "2023-06-01"
+              ],
+              [
+                "accept",
+                "application/json"
+              ],
+              [
+                "anthropic-dangerous-direct-browser-access",
+                "true"
+              ]
+            ],
+            "body": "{\"model\":\"claude-opus-4-6\",\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"Hello\"}]}],\"system\":\"Be brief.\",\"max_tokens\":300,\"stream\":true,\"temperature\":0.8,\"top_k\":40,\"top_p\":0.9,\"thinking\":{\"budget_tokens\":1024,\"type\":\"enabled\",\"display\":\"summarized\"}}"
+          },
+          {
+            "url": "https://api.anthropic.com/v1/messages",
+            "method": "POST",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ],
+              [
+                "x-api-key",
+                "sk-ant-synthetic"
+              ],
+              [
+                "anthropic-version",
+                "2023-06-01"
+              ],
+              [
+                "accept",
+                "application/json"
+              ],
+              [
+                "anthropic-dangerous-direct-browser-access",
+                "true"
+              ]
+            ],
+            "body": "{\"model\":\"claude-opus-4-6\",\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"Hello\"}]}],\"system\":\"Be brief.\",\"max_tokens\":300,\"stream\":true,\"temperature\":0.8,\"top_k\":40,\"top_p\":0.9,\"thinking\":{\"budget_tokens\":1024,\"type\":\"enabled\",\"display\":\"summarized\"}}"
+          }
+        ],
+        "toolCalls": [],
+        "outcome": {
+          "type": "streaming",
+          "snapshots": [
+            {
+              "0": "A<Thoughts>\nT"
+            },
+            {
+              "0": "Overload detected, retrying..."
+            },
+            {
+              "0": ""
+            },
+            {
+              "0": "<Thoughts>\nE"
+            },
+            {
+              "0": "<Thoughts>\nE</Thoughts>\n\nF"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "error-event-overloaded-lowercase",
+      "result": {
+        "model": {
+          "id": "claude-opus-4-6",
+          "internalID": "claude-opus-4-6",
+          "format": 2,
+          "flags": [
+            "hasImageInput",
+            "hasFirstSystemPrompt",
+            "hasStreaming",
+            "claudeThinking",
+            "claudeAdaptiveThinking"
+          ],
+          "parameters": [
+            "temperature",
+            "top_k",
+            "top_p",
+            "thinking_tokens"
+          ],
+          "endpoint": null,
+          "keyIdentifier": null,
+          "provider": 1,
+          "mainImageInput": true
+        },
+        "requests": [
+          {
+            "url": "https://api.anthropic.com/v1/messages",
+            "method": "POST",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ],
+              [
+                "x-api-key",
+                "sk-ant-synthetic"
+              ],
+              [
+                "anthropic-version",
+                "2023-06-01"
+              ],
+              [
+                "accept",
+                "application/json"
+              ],
+              [
+                "anthropic-dangerous-direct-browser-access",
+                "true"
+              ]
+            ],
+            "body": "{\"model\":\"claude-opus-4-6\",\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"Hello\"}]}],\"system\":\"Be brief.\",\"max_tokens\":300,\"stream\":true,\"temperature\":0.8,\"top_k\":40,\"top_p\":0.9,\"thinking\":{\"budget_tokens\":1024,\"type\":\"enabled\",\"display\":\"summarized\"}}"
+          },
+          {
+            "url": "https://api.anthropic.com/v1/messages",
+            "method": "POST",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ],
+              [
+                "x-api-key",
+                "sk-ant-synthetic"
+              ],
+              [
+                "anthropic-version",
+                "2023-06-01"
+              ],
+              [
+                "accept",
+                "application/json"
+              ],
+              [
+                "anthropic-dangerous-direct-browser-access",
+                "true"
+              ]
+            ],
+            "body": "{\"model\":\"claude-opus-4-6\",\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"Hello\"}]}],\"system\":\"Be brief.\",\"max_tokens\":300,\"stream\":true,\"temperature\":0.8,\"top_k\":40,\"top_p\":0.9,\"thinking\":{\"budget_tokens\":1024,\"type\":\"enabled\",\"display\":\"summarized\"}}"
+          }
+        ],
+        "toolCalls": [],
+        "outcome": {
+          "type": "streaming",
+          "snapshots": [
+            {
+              "0": "Overload detected, retrying..."
+            },
+            {
+              "0": ""
+            },
+            {
+              "0": "A"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "error-event-overloaded-inside-a-sentence",
+      "result": {
+        "model": {
+          "id": "claude-opus-4-6",
+          "internalID": "claude-opus-4-6",
+          "format": 2,
+          "flags": [
+            "hasImageInput",
+            "hasFirstSystemPrompt",
+            "hasStreaming",
+            "claudeThinking",
+            "claudeAdaptiveThinking"
+          ],
+          "parameters": [
+            "temperature",
+            "top_k",
+            "top_p",
+            "thinking_tokens"
+          ],
+          "endpoint": null,
+          "keyIdentifier": null,
+          "provider": 1,
+          "mainImageInput": true
+        },
+        "requests": [
+          {
+            "url": "https://api.anthropic.com/v1/messages",
+            "method": "POST",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ],
+              [
+                "x-api-key",
+                "sk-ant-synthetic"
+              ],
+              [
+                "anthropic-version",
+                "2023-06-01"
+              ],
+              [
+                "accept",
+                "application/json"
+              ],
+              [
+                "anthropic-dangerous-direct-browser-access",
+                "true"
+              ]
+            ],
+            "body": "{\"model\":\"claude-opus-4-6\",\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"Hello\"}]}],\"system\":\"Be brief.\",\"max_tokens\":300,\"stream\":true,\"temperature\":0.8,\"top_k\":40,\"top_p\":0.9,\"thinking\":{\"budget_tokens\":1024,\"type\":\"enabled\",\"display\":\"summarized\"}}"
+          },
+          {
+            "url": "https://api.anthropic.com/v1/messages",
+            "method": "POST",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ],
+              [
+                "x-api-key",
+                "sk-ant-synthetic"
+              ],
+              [
+                "anthropic-version",
+                "2023-06-01"
+              ],
+              [
+                "accept",
+                "application/json"
+              ],
+              [
+                "anthropic-dangerous-direct-browser-access",
+                "true"
+              ]
+            ],
+            "body": "{\"model\":\"claude-opus-4-6\",\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"Hello\"}]}],\"system\":\"Be brief.\",\"max_tokens\":300,\"stream\":true,\"temperature\":0.8,\"top_k\":40,\"top_p\":0.9,\"thinking\":{\"budget_tokens\":1024,\"type\":\"enabled\",\"display\":\"summarized\"}}"
+          }
+        ],
+        "toolCalls": [],
+        "outcome": {
+          "type": "streaming",
+          "snapshots": [
+            {
+              "0": "Overload detected, retrying..."
+            },
+            {
+              "0": ""
+            },
+            {
+              "0": "A"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "error-event-overloaded-every-time",
+      "result": {
+        "model": {
+          "id": "claude-opus-4-6",
+          "internalID": "claude-opus-4-6",
+          "format": 2,
+          "flags": [
+            "hasImageInput",
+            "hasFirstSystemPrompt",
+            "hasStreaming",
+            "claudeThinking",
+            "claudeAdaptiveThinking"
+          ],
+          "parameters": [
+            "temperature",
+            "top_k",
+            "top_p",
+            "thinking_tokens"
+          ],
+          "endpoint": null,
+          "keyIdentifier": null,
+          "provider": 1,
+          "mainImageInput": true
+        },
+        "requests": [
+          {
+            "url": "https://api.anthropic.com/v1/messages",
+            "method": "POST",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ],
+              [
+                "x-api-key",
+                "sk-ant-synthetic"
+              ],
+              [
+                "anthropic-version",
+                "2023-06-01"
+              ],
+              [
+                "accept",
+                "application/json"
+              ],
+              [
+                "anthropic-dangerous-direct-browser-access",
+                "true"
+              ]
+            ],
+            "body": "{\"model\":\"claude-opus-4-6\",\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"Hello\"}]}],\"system\":\"Be brief.\",\"max_tokens\":300,\"stream\":true,\"temperature\":0.8,\"top_k\":40,\"top_p\":0.9,\"thinking\":{\"budget_tokens\":1024,\"type\":\"enabled\",\"display\":\"summarized\"}}"
+          },
+          {
+            "url": "https://api.anthropic.com/v1/messages",
+            "method": "POST",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ],
+              [
+                "x-api-key",
+                "sk-ant-synthetic"
+              ],
+              [
+                "anthropic-version",
+                "2023-06-01"
+              ],
+              [
+                "accept",
+                "application/json"
+              ],
+              [
+                "anthropic-dangerous-direct-browser-access",
+                "true"
+              ]
+            ],
+            "body": "{\"model\":\"claude-opus-4-6\",\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"Hello\"}]}],\"system\":\"Be brief.\",\"max_tokens\":300,\"stream\":true,\"temperature\":0.8,\"top_k\":40,\"top_p\":0.9,\"thinking\":{\"budget_tokens\":1024,\"type\":\"enabled\",\"display\":\"summarized\"}}"
+          },
+          {
+            "url": "https://api.anthropic.com/v1/messages",
+            "method": "POST",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ],
+              [
+                "x-api-key",
+                "sk-ant-synthetic"
+              ],
+              [
+                "anthropic-version",
+                "2023-06-01"
+              ],
+              [
+                "accept",
+                "application/json"
+              ],
+              [
+                "anthropic-dangerous-direct-browser-access",
+                "true"
+              ]
+            ],
+            "body": "{\"model\":\"claude-opus-4-6\",\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"Hello\"}]}],\"system\":\"Be brief.\",\"max_tokens\":300,\"stream\":true,\"temperature\":0.8,\"top_k\":40,\"top_p\":0.9,\"thinking\":{\"budget_tokens\":1024,\"type\":\"enabled\",\"display\":\"summarized\"}}"
+          }
+        ],
+        "toolCalls": [],
+        "outcome": {
+          "type": "streaming",
+          "snapshots": [
+            {
+              "0": "Overload detected, retrying..."
+            },
+            {
+              "0": ""
+            },
+            {
+              "0": "Overload detected, retrying..."
+            },
+            {
+              "0": ""
             },
             {
               "0": "A"
             },
             {
-              "0": "AB"
+              "0": "AError:Overloaded"
+            },
+            {
+              "0": "AError:OverloadedB"
             }
           ]
         }
       }
     },
     {
-      "id": "error-event-overloaded-lowercase-is-dropped",
+      "id": "error-event-overloaded-without-retries",
       "result": {
         "model": {
           "id": "claude-opus-4-6",
@@ -3009,14 +3408,14 @@
           "type": "streaming",
           "snapshots": [
             {
-              "0": ""
+              "0": "Error:Overloaded"
             }
           ]
         }
       }
     },
     {
-      "id": "error-event-overloaded-inside-a-sentence-is-dropped",
+      "id": "error-event-overloaded-then-rejected",
       "result": {
         "model": {
           "id": "claude-opus-4-6",
@@ -3067,6 +3466,33 @@
               ]
             ],
             "body": "{\"model\":\"claude-opus-4-6\",\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"Hello\"}]}],\"system\":\"Be brief.\",\"max_tokens\":300,\"stream\":true,\"temperature\":0.8,\"top_k\":40,\"top_p\":0.9,\"thinking\":{\"budget_tokens\":1024,\"type\":\"enabled\",\"display\":\"summarized\"}}"
+          },
+          {
+            "url": "https://api.anthropic.com/v1/messages",
+            "method": "POST",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ],
+              [
+                "x-api-key",
+                "sk-ant-synthetic"
+              ],
+              [
+                "anthropic-version",
+                "2023-06-01"
+              ],
+              [
+                "accept",
+                "application/json"
+              ],
+              [
+                "anthropic-dangerous-direct-browser-access",
+                "true"
+              ]
+            ],
+            "body": "{\"model\":\"claude-opus-4-6\",\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"Hello\"}]}],\"system\":\"Be brief.\",\"max_tokens\":300,\"stream\":true,\"temperature\":0.8,\"top_k\":40,\"top_p\":0.9,\"thinking\":{\"budget_tokens\":1024,\"type\":\"enabled\",\"display\":\"summarized\"}}"
           }
         ],
         "toolCalls": [],
@@ -3074,7 +3500,10 @@
           "type": "streaming",
           "snapshots": [
             {
-              "0": ""
+              "0": "Overload detected, retrying..."
+            },
+            {
+              "0": "{\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\",\"message\":\"Overloaded\"}}"
             }
           ]
         }

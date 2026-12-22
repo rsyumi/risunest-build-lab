@@ -526,7 +526,7 @@
       "clock": "2026-01-02T03:04:05Z"
     },
     {
-      "id": "model-slash",
+      "id": "model-slash-declines",
       "model": "xcustom:::bedrock",
       "customModels": [
         {
@@ -555,10 +555,11 @@
           "content": "Hello"
         }
       ],
-      "clock": "2026-01-02T03:04:05Z"
+      "clock": "2026-01-02T03:04:05Z",
+      "declines": "bedrock-model-form"
     },
     {
-      "id": "model-space",
+      "id": "model-space-declines",
       "model": "xcustom:::bedrock",
       "customModels": [
         {
@@ -587,10 +588,11 @@
           "content": "Hello"
         }
       ],
-      "clock": "2026-01-02T03:04:05Z"
+      "clock": "2026-01-02T03:04:05Z",
+      "declines": "bedrock-model-form"
     },
     {
-      "id": "model-percent",
+      "id": "model-percent-declines",
       "model": "xcustom:::bedrock",
       "customModels": [
         {
@@ -619,42 +621,11 @@
           "content": "Hello"
         }
       ],
-      "clock": "2026-01-02T03:04:05Z"
+      "clock": "2026-01-02T03:04:05Z",
+      "declines": "bedrock-model-form"
     },
     {
-      "id": "model-dot-segments",
-      "model": "xcustom:::bedrock",
-      "customModels": [
-        {
-          "id": "xcustom:::bedrock",
-          "name": "One",
-          "internalId": "a/../b//./claude",
-          "url": "https://llm.example.test/v1/messages",
-          "key": "AKIDSYNTHETIC:synthetic-secret:us-east-1",
-          "format": 17,
-          "flags": [
-            7,
-            21,
-            0
-          ],
-          "tokenizer": 0,
-          "params": ""
-        }
-      ],
-      "messages": [
-        {
-          "role": "system",
-          "content": "Be brief."
-        },
-        {
-          "role": "user",
-          "content": "Hello"
-        }
-      ],
-      "clock": "2026-01-02T03:04:05Z"
-    },
-    {
-      "id": "model-non-ascii",
+      "id": "model-non-ascii-declines",
       "model": "xcustom:::bedrock",
       "customModels": [
         {
@@ -683,7 +654,8 @@
           "content": "Hello"
         }
       ],
-      "clock": "2026-01-02T03:04:05Z"
+      "clock": "2026-01-02T03:04:05Z",
+      "declines": "bedrock-model-form"
     },
     {
       "id": "region-other",
@@ -750,7 +722,7 @@
       "clock": "2026-01-02T03:04:05Z"
     },
     {
-      "id": "region-with-dot",
+      "id": "region-with-dot-declines",
       "model": "xcustom:::bedrock",
       "customModels": [
         {
@@ -779,10 +751,11 @@
           "content": "Hello"
         }
       ],
-      "clock": "2026-01-02T03:04:05Z"
+      "clock": "2026-01-02T03:04:05Z",
+      "declines": "bedrock-region-form"
     },
     {
-      "id": "region-with-slash",
+      "id": "region-with-slash-declines",
       "model": "xcustom:::bedrock",
       "customModels": [
         {
@@ -811,7 +784,8 @@
           "content": "Hello"
         }
       ],
-      "clock": "2026-01-02T03:04:05Z"
+      "clock": "2026-01-02T03:04:05Z",
+      "declines": "bedrock-region-form"
     },
     {
       "id": "key-with-extra-part-is-cut",
@@ -2574,7 +2548,7 @@
       }
     },
     {
-      "id": "param-header-non-ascii-name",
+      "id": "param-header-non-ascii-name-declines",
       "model": "anthropic.claude-opus-4-6-v1",
       "customModels": [],
       "messages": [
@@ -2593,11 +2567,12 @@
         "applyAdditionalParamsToAll": true,
         "additionalParams": [
           [
-            "header::x-Café",
+            "header::x-café",
             "v"
           ]
         ]
-      }
+      },
+      "declines": "header-name-non-ascii"
     },
     {
       "id": "param-body-and-header",

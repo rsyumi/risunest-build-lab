@@ -2,8 +2,8 @@ use super::*;
 use crate::native_generation::{aux_request::tests::{plugin_capture, replay_plugins}, host_port::HostPort};
 use crate::native_generation::{cbs::HostCapture, memory_http::OPENAI_MEMORY_LOOPBACK, prepare::admit_ollama};
 
-pub(super) const CASES: &[u8] = include_bytes!("../../../tests/fixtures/rust-core/memory/send.cases.json");
-pub(super) const CAPTURE: &[u8] = include_bytes!("../../../tests/fixtures/rust-core/memory/send.expected.json");
+const CASES: &[u8] = include_bytes!("../../../tests/fixtures/rust-core/memory/send.cases.json");
+const CAPTURE: &[u8] = include_bytes!("../../../tests/fixtures/rust-core/memory/send.expected.json");
 
 fn overlay(value: &Value, changes: &Value) -> Value {
     let mut merged = value.as_object().unwrap().clone();
@@ -13,7 +13,7 @@ fn overlay(value: &Value, changes: &Value) -> Value {
     Value::Object(merged)
 }
 
-pub(super) fn database(base: &Value, entry: &Value, origin: &str) -> Value {
+fn database(base: &Value, entry: &Value, origin: &str) -> Value {
     let mut root = overlay(&base["root"], &entry["root"]);
     let mut character = overlay(&base["character"], &entry["character"]);
     let mut conversation = overlay(&base["conversation"], &entry["conversation"]);
@@ -34,7 +34,7 @@ pub(in crate::native_generation) fn preview_case(id: &str, origin: &str) -> (Val
     (database(&cases["base"], entry, origin), entry["steps"].clone(), observation["result"]["trace"].clone())
 }
 
-pub(super) fn memory(conversation: &Value) -> Value {
+fn memory(conversation: &Value) -> Value {
     let mut marker = json!({});
     for field in ["supaMemoryData", "hypaV2Data", "hypaV3Data", "lastMemory"] {
         marker[field] = match conversation.get(field) {
@@ -45,7 +45,7 @@ pub(super) fn memory(conversation: &Value) -> Value {
     marker
 }
 
-pub(super) fn response(step: &Value) -> Reply {
+fn response(step: &Value) -> Reply {
     let status = match step["status"].as_u64().unwrap_or(200) {
         200 => "200 OK",
         500 => "500 Internal Server Error",
@@ -109,7 +109,7 @@ fn verify_wire(server: &loopback::Server, entry: &Value, observation: &Value) {
     verify_requests(&requests, expected, steps, id);
 }
 
-pub(super) fn verify_requests(requests: &[loopback::Request], expected: &[Value], steps: &[Value], id: &str) {
+fn verify_requests(requests: &[loopback::Request], expected: &[Value], steps: &[Value], id: &str) {
     assert_eq!(requests.len(), expected.len(), "{id}");
     assert_eq!(requests.len(), steps.len(), "{id}");
     for ((request, expected), step) in requests.iter().zip(expected).zip(steps) {
@@ -160,19 +160,17 @@ fn verify_reservation_refusal(server: &loopback::Server, mut harness: Harness, n
     assert_eq!(harness.cache_opens(), 0, "{id}: refusal does not open the cache");
 }
 
-// A memory error the run meets ends the reserved send Failed with its text, before any request.
-pub(super) async fn verify_run_failure(server: &loopback::Server, mut harness: Harness, message: &str, id: &str) {
+// A decline the run meets ends the reserved send Failed with its name, before any request.
+async fn verify_run_failure(server: &loopback::Server, mut harness: Harness, name: &str, id: &str) {
     verify_admission(&mut harness, Ok(()), id);
-    let before = harness.conversation();
     let ticket = harness.reserve();
-    let ReadyPreparation::Failed { error, status } = harness.prepare(&ticket).await.unwrap() else { panic!("{id}: the send did not fail") };
-    assert_eq!((error, status.phase, status.preparation_error),
-        (PreparationError::Memory(message.into()), Phase::Failed, Some(PreparationError::MemoryFailed)), "{id}");
-    assert_eq!(harness.conversation(), before, "{id}");
+    let expected = PreparationError::Unsupported(name.into());
+    let ReadyPreparation::Failed { error, status } = harness.prepare(&ticket).await.unwrap() else { panic!("{id}: {name} did not fail the send") };
+    assert_eq!((error, status.phase, status.preparation_error), (expected.clone(), Phase::Failed, Some(expected)), "{id}");
     assert!(server.requests().is_empty(), "{id}");
 }
 
-pub(super) async fn prepare_completion(harness: &Harness, ticket: &Ticket, server: &loopback::Server) -> ReadyPreparation {
+async fn prepare_completion(harness: &Harness, ticket: &Ticket, server: &loopback::Server) -> ReadyPreparation {
     let origin = url::Url::parse(&server.origin).unwrap();
     OPENAI_MEMORY_LOOPBACK.scope(origin, harness.prepare(ticket)).await.unwrap()
 }
@@ -430,7 +428,7 @@ async fn compare_recorded_send(base: &Value, entry: &Value, observation: &Value,
     verify_wire(&server, entry, &observation);
 }
 
-pub(super) fn hanurai_database(base: &Value, entry: &Value, origin: &str) -> Value {
+fn hanurai_database(base: &Value, entry: &Value, origin: &str) -> Value {
     let mut database = database(base, entry, origin);
     database["hypaCustomSettings"]["url"] = json!(format!("{origin}/v1"));
     let chats = database["characters"][0]["chats"].as_array_mut().unwrap();
@@ -440,7 +438,7 @@ pub(super) fn hanurai_database(base: &Value, entry: &Value, origin: &str) -> Val
     database
 }
 
-pub(super) fn stored_conversation(store: &PersistentStore, id: &str) -> Value {
+fn stored_conversation(store: &PersistentStore, id: &str) -> Value {
     store.read_conversation("character", id, None).unwrap().unwrap().value
 }
 
@@ -598,8 +596,7 @@ async fn compare_hypav2_send(base: &Value, entry: &Value, observation: &Value, f
         assert_eq!(harness.messages(), before["message"].as_array().unwrap().clone());
     }
     let after = harness.conversation();
-    // TypeScript drops the received summary when the query fails.
-    assert_eq!(memory(&after), observation["afterReloadStored"]);
+    assert_eq!(memory(&after), if fails { old_memory } else { observation["afterReloadStored"].clone() });
     assert_eq!(after["futureConversation"], before["futureConversation"]);
     let mut reopened = PersistentStore::open(harness.directory.path()).unwrap();
     assert_eq!(stored_conversation(&reopened, "conversation"), after);
@@ -924,30 +921,28 @@ async fn memory_send_owner_matches_real_typescript_and_refuses_deferred_rows_bef
     let (cases, expected) = buffered_oracle(CASES, CAPTURE);
     let entries = cases["cases"].as_array().unwrap();
     let observations = expected["cases"].as_array().unwrap();
-    assert_eq!(entries.len(), 37);
+    assert_eq!(entries.len(), 33);
     assert_eq!(observations.len(), entries.len());
-    assert_eq!(entries.iter().filter(|entry| entry["nativeDecline"].is_null()).count(), 36);
+    assert_eq!(entries.iter().filter(|entry| entry["nativeDecline"].is_null()).count(), 29);
     for (entry, observation) in entries.iter().zip(observations) {
         assert_eq!(entry["id"], observation["id"]);
-        // The remote searches of the experimental mode have their own replay.
-        if entry["id"].as_str().unwrap().starts_with("hypav3-experimental-remote-") { continue; }
         if entry["id"] == "hypav3-experimental-local-ranked" {
-            Box::pin(compare_experimental_local(&cases["base"], entry, &observation["result"], &[LocalRun::Cold, LocalRun::Warm])).await;
+            compare_experimental_local(&cases["base"], entry, &observation["result"], &[LocalRun::Cold, LocalRun::Warm]).await;
         } else if matches!(entry["id"].as_str(), Some("hypav3-experimental-local-window-continue" | "hypav3-experimental-local-after-summary")) {
-            Box::pin(compare_experimental_local(&cases["base"], entry, &observation["result"], &[LocalRun::Cold])).await;
+            compare_experimental_local(&cases["base"], entry, &observation["result"], &[LocalRun::Cold]).await;
         } else if entry["id"] == "hypav3-full-continue" {
-            Box::pin(compare_full_continue(&cases["base"], entry, &observation["result"])).await;
+            compare_full_continue(&cases["base"], entry, &observation["result"]).await;
         } else if entry["id"] == "hypav3-window-continue" {
-            Box::pin(compare_window_continue(&cases["base"], entry, &observation["result"])).await;
+            compare_window_continue(&cases["base"], entry, &observation["result"]).await;
         } else if entry["id"] == "supa-summary-ollama-fallback" {
             assert!(entry["nativeDecline"].is_null());
             compare_send(&cases["base"], entry, &observation["result"]).await;
-            // A later target that needs another provider is resolved before the first one is asked.
-            let mut later = entry.clone();
-            later["preset"]["fallbackModels"]["memory"].as_array_mut().unwrap().push(json!("gpt4o"));
+            // Even an unsupported later target must decline before sending the summary to the first model.
+            let mut unsupported = entry.clone();
+            unsupported["preset"]["fallbackModels"]["memory"].as_array_mut().unwrap().push(json!("unsupported-summary"));
             let server = serve(Vec::new()).await;
-            let mut harness = setup_database(database(&cases["base"], &later, &server.origin));
-            verify_admission(&mut harness, Ok(()), "second memory fallback");
+            let harness = setup_database(database(&cases["base"], &unsupported, &server.origin));
+            verify_refusal(&server, harness, "memory-model", "unsupported second memory fallback");
         } else if entry["id"] == "decline-memory-model-separate" {
             // NovelAI can now be selected for memory. This history stays below the summary threshold.
             compare_send(&cases["base"], entry, &observation["result"]).await;
@@ -956,7 +951,7 @@ async fn memory_send_owner_matches_real_typescript_and_refuses_deferred_rows_bef
             let harness = setup_database(database(&cases["base"], entry, &server.origin));
             verify_refusal(&server, harness, reason, entry["id"].as_str().unwrap());
         } else if entry["id"] == "hanurai-remote-embedding" {
-            Box::pin(compare_hanurai_send(&cases["base"], entry, &observation["result"])).await;
+            compare_hanurai_send(&cases["base"], entry, &observation["result"]).await;
         } else if entry["id"] == "decline-memory-card-draws" {
             // A memory card that draws is admitted, and the send draws for itself: with the word TS drew, it matches TS.
             let server = serve(Vec::new()).await;
@@ -966,7 +961,7 @@ async fn memory_send_owner_matches_real_typescript_and_refuses_deferred_rows_bef
             drawn["preset"]["promptTemplate"][1]["innerFormat"] = json!("amber memory: {{slot}}");
             compare_send(&cases["base"], &drawn, &observation["result"]).await;
         } else if entry["id"] == "hypav2-remote-embedding" {
-            Box::pin(compare_hypav2_send(&cases["base"], entry, &observation["result"], false, false)).await;
+            compare_hypav2_send(&cases["base"], entry, &observation["result"], false, false).await;
         } else {
             assert!(matches!(entry["mode"].as_str(), Some("supa" | "hypav3")));
             compare_send(&cases["base"], entry, &observation["result"]).await;
@@ -1021,6 +1016,42 @@ async fn memory_send_plugin_summary_stop_and_stream_failure_never_dispatch_the_m
         assert_eq!(harness.evidence(&ticket).dispatch, DispatchState::None);
         assert_eq!(harness.messages(), before);
         assert!(server.requests().is_empty());
+    }
+}
+
+#[tokio::test]
+async fn experimental_hypa_v3_refuses_unsupported_settings_before_reservation() {
+    let (cases, _) = buffered_oracle(CASES, CAPTURE);
+    let entry = cases["cases"].as_array().unwrap().iter().find(|row| row["id"] == "hypav3-experimental-summary-success").unwrap();
+    for (field, value, reason) in [
+        ("summarizationMaxConcurrent", json!(2), "memory"),
+        ("summarizationRequestsPerMinute", json!(0), "memory"),
+        ("similarMemoryRatio", json!(0.4), "memory-local-embedding"),
+        ("summarizationModel", json!("distilbart"), "memory-local-summary"),
+    ] {
+        let server = serve(Vec::new()).await;
+        let mut root = database(&cases["base"], entry, &server.origin);
+        let settings = &mut root["hypaV3Presets"][0]["settings"];
+        settings["recentMemoryRatio"] = json!(0.4);
+        settings[field] = value;
+        verify_refusal(&server, setup_database(root), reason, field);
+    }
+    for model in ["openai3small", "MiniLM"] {
+        let server = serve(Vec::new()).await;
+        let mut root = database(&cases["base"], entry, &server.origin);
+        root["hypaModel"] = json!(model);
+        let settings = &mut root["hypaV3Presets"][0]["settings"];
+        settings["recentMemoryRatio"] = json!(0.4);
+        settings["similarMemoryRatio"] = json!(0.4);
+        if model == "MiniLM" {
+            settings["embeddingRequestsPerMinute"] = json!(1);
+            settings["embeddingMaxConcurrent"] = json!(2);
+        }
+        let mut harness = setup_database(root);
+        let mut host = output_host(false);
+        host.local_mini_lm = true;
+        harness.intent.host = Some(host);
+        verify_refusal(&server, harness, "memory", model);
     }
 }
 
@@ -1087,7 +1118,11 @@ async fn experimental_hypa_v3_limits_summary_starts_and_keeps_the_successful_pre
         }
         assert!(updates.try_recv().is_err());
         assert_eq!(harness.evidence(&ticket).dispatch, DispatchState::None);
-        assert_eq!(memory(&harness.conversation()), observation["afterReloadStored"], "{cancel:?}: only the successful prefix is durable");
+        if cancel == Some(CancelReason::Authority) {
+            assert_eq!(memory(&harness.conversation()), observation["before"], "page loss discards the pending prefix");
+        } else {
+            assert_eq!(memory(&harness.conversation()), observation["afterReloadStored"], "only the successful prefix is durable");
+        }
         let count = if cancel.is_some() { 1 } else { 2 };
         verify_requests(&server.requests(), &observation["trace"].as_array().unwrap()[..count], &steps[..count], id);
     }
@@ -1361,53 +1396,26 @@ async fn memory_send_voyage_trigger_uses_its_own_key() {
 
 #[tokio::test]
 async fn memory_send_voyage_v3_groups_summary_chunks_and_reuses_documents() {
-    for id in ["hypav3-remote-similarity-picks-middle", "hypav3-remote-similarity-picks-middle-greeting", "hypav3-experimental-remote-ranked"] {
-        compare_voyage_v3(id).await;
-    }
-}
-
-async fn compare_voyage_v3(id: &str) {
     let (cases, expected) = buffered_oracle(CASES, CAPTURE);
+    let id = "hypav3-remote-similarity-picks-middle";
     let entry = cases["cases"].as_array().unwrap().iter().find(|row| row["id"] == id).unwrap();
-    let experimental = entry["root"]["hypaV3Presets"][0]["settings"]["useExperimentalImpl"] == true;
     let observation = &expected["cases"].as_array().unwrap().iter().find(|row| row["id"] == id).unwrap()["result"];
     let steps = entry["steps"].as_array().unwrap();
     let trace = observation["trace"].as_array().unwrap();
-    // A sentence that two summaries share gets a different vector per context.
-    let summaries = entry["conversation"]["hypaV3Data"]["summaries"].as_array().unwrap().iter()
-        .map(|summary| summary["text"].as_str().unwrap()).collect::<Vec<_>>();
-    let groups = summaries.iter().map(|text| json!(text.replace(".\n\n", ". ").split(". ").collect::<Vec<_>>())).collect::<Vec<_>>();
-    // One group request replaces the document requests. Every chunk of a summary takes that summary's vector.
-    let (mut vectors, mut queries) = (Vec::new(), 0);
-    let mut data = Vec::new();
-    for (summary, group) in summaries.iter().zip(&groups) {
-        while vectors.len() < summary.split("\n\n").count() {
-            vectors.extend(steps[queries]["vectors"].as_array().unwrap());
-            queries += 1;
-        }
-        let embedded = vec![json!({"embedding":vectors[0]}); group.as_array().unwrap().len()];
-        data.push(json!({"data":embedded}));
-        vectors.drain(..summary.split("\n\n").count());
-    }
-    let main = steps.len() - 1;
-    // The experimental mode caches its queries too.
-    let warm = if experimental { main } else { queries };
+    // Each summary splits into three chunks. The shared middle sentence gets a different vector per context.
+    let groups = entry["conversation"]["hypaV3Data"]["summaries"].as_array().unwrap().iter()
+        .map(|summary| json!(summary["text"].as_str().unwrap().split(". ").collect::<Vec<_>>())).collect::<Vec<_>>();
+    let data = steps[0]["vectors"].as_array().unwrap().iter()
+        .map(|vector| json!({"data":[{"embedding":vector},{"embedding":vector},{"embedding":vector}]})).collect::<Vec<_>>();
     let mut replies = vec![response(&json!({"phase":"embedding","reply":{"data":data}}))];
-    replies.extend(steps[queries..].iter().chain(&steps[warm..]).map(voyage_step));
+    for _ in 0..2 { replies.extend(steps[1..].iter().map(voyage_step)); }
     let server = serve(replies).await;
     let mut db = hanurai_database(&cases["base"], entry, &server.origin);
     db["hypaModel"] = json!("voyageContext3");
     db["voyageApiKey"] = json!(VOYAGE_KEY);
     db["hypaV3Presets"][0]["settings"]["summaryChunkSeparator"] = json!(r"\.\s+");
     let mut harness = setup_database(db);
-    if id.ends_with("-greeting") {
-        let mut host = output_host(false);
-        host.summary_aware_total = Some(harness.message_count);
-        harness.intent.host = Some(host);
-    }
     verify_admission(&mut harness, Ok(()), id);
-    let chunks = groups.iter().map(|group| group.as_array().unwrap().len()).sum::<usize>();
-    let cached = (chunks + if experimental { steps[queries]["vectors"].as_array().unwrap().len() } else { 0 }) as u64;
     for chat in ["conversation", "warm"] {
         let start = server.requests().len();
         let ticket = harness.reserve_in(chat);
@@ -1419,15 +1427,14 @@ async fn compare_voyage_v3(id: &str) {
         if chat == "conversation" {
             verify_voyage_groups(sent.next().expect("documents"), "voyage-context-3", "document", &groups);
         }
-        for recorded in &trace[if chat == "warm" { warm } else { queries }..main] {
+        let main = steps.len() - 1;
+        for recorded in &trace[1..main] {
             let body: Value = serde_json::from_str(recorded["body"].as_str().unwrap()).unwrap();
-            let queries = body["input"].as_array().cloned().unwrap_or_else(|| vec![body["input"].clone()]);
-            let queries = queries.iter().map(|query| json!([query])).collect::<Vec<_>>();
-            verify_voyage_groups(sent.next().expect("query"), "voyage-context-3", "query", &queries);
+            verify_voyage(sent.next().expect("query"), "voyage-context-3", &body["input"]);
         }
         verify_requests(sent.as_slice(), &trace[main..], &steps[main..], id);
         assert_eq!(memory(&stored_conversation(&harness.store, chat)), observation["afterReloadStored"]);
-        assert_eq!(harness.store.device_store().unwrap().hypa_embedding_usage().unwrap(), (cached, cached * 8), "{id} {chat}");
+        assert_eq!(harness.store.device_store().unwrap().hypa_embedding_usage().unwrap(), (9, 72));
         assert!(!journal(&harness.store).contains(VOYAGE_KEY));
     }
 }
@@ -1478,7 +1485,8 @@ async fn memory_send_hypav2_uses_legacy_completions_then_remote_embeddings() {
     compare_hypav2_send(&cases["base"], &entry, &observation, false, false).await;
 }
 
-// HypaV2 without documents queries the recent chats without summarizing.
+// HypaV2 without documents queries the recent chats without summarizing. The summary policy is checked all the same,
+// so a local summarizer or an unsupported memory fallback refuses the send before reservation.
 #[tokio::test]
 async fn memory_send_hypav2_with_no_documents_queries_without_summarizing_or_a_cache() {
     let (cases, expected) = buffered_oracle(CASES, CAPTURE);
@@ -1487,6 +1495,13 @@ async fn memory_send_hypav2_with_no_documents_queries_without_summarizing_or_a_c
     let observation = &expected["cases"].as_array().unwrap().iter().find(|entry| entry["id"] == id).unwrap()["result"];
     entry["preset"]["maxContext"] = cases["base"]["preset"]["maxContext"].clone();
     entry["preset"]["fallbackModels"] = cases["base"]["preset"]["fallbackModels"].clone();
+    let refuse = serve(Vec::new()).await;
+    let mut local = entry.clone();
+    local["root"]["supaModelType"] = json!("distilbart");
+    verify_refusal(&refuse, setup_database(database(&cases["base"], &local, &refuse.origin)), "memory-local-summary", id);
+    let mut fallback = entry.clone();
+    fallback["preset"]["fallbackModels"]["memory"] = json!(["unsupported-summary"]);
+    verify_refusal(&refuse, setup_database(database(&cases["base"], &fallback, &refuse.origin)), "memory-model", id);
     let steps = &entry["steps"].as_array().unwrap()[2..];
     let server = serve(steps.iter().map(response).collect()).await;
     let mut harness = setup_database(database(&cases["base"], &entry, &server.origin));
@@ -1660,14 +1675,19 @@ async fn memory_send_uses_the_separate_echo_summary_before_primary_dispatch() {
 }
 
 #[tokio::test]
-async fn memory_send_crossing_the_summary_threshold_admits_another_provider() {
+async fn memory_send_crossing_the_summary_threshold_refuses_unused_unsupported_services() {
     let (cases, _) = buffered_oracle(CASES, CAPTURE);
-    let id = "decline-memory-model-separate";
-    let mut entry = cases["cases"].as_array().unwrap().iter().find(|entry| entry["id"] == id).unwrap().clone();
-    entry["preset"]["maxContext"] = json!(280);
-    entry["preset"]["seperateModels"]["memory"] = json!("gpt4o");
-    let server = serve(Vec::new()).await;
-    verify_admission(&mut setup_database(database(&cases["base"], &entry, &server.origin)), Ok(()), id);
+    for (id, reason) in [("decline-memory-model-separate", "memory-model"),
+        ("decline-local-summary-distilbart", "memory-local-summary"), ("decline-local-summary-hypav3", "memory-local-summary")] {
+        let mut entry = cases["cases"].as_array().unwrap().iter().find(|entry| entry["id"] == id).unwrap().clone();
+        entry["preset"]["maxContext"] = json!(280);
+        if id == "decline-memory-model-separate" {
+            entry["preset"]["seperateModels"]["memory"] = json!("unsupported-summary");
+        }
+        let server = serve(Vec::new()).await;
+        let harness = setup_database(database(&cases["base"], &entry, &server.origin));
+        verify_refusal(&server, harness, reason, id);
+    }
 }
 
 #[tokio::test]
@@ -1697,17 +1717,20 @@ async fn memory_send_lost_variables_reply_resolves_the_same_summary_without_redi
 }
 
 #[tokio::test]
-async fn memory_send_legacy_hypa_qualifies_its_retrieval_only_when_needed() {
+async fn memory_send_legacy_hypa_qualifies_its_summary_always_and_retrieval_only_when_needed() {
     let (cases, _) = buffered_oracle(CASES, CAPTURE);
     let id = "legacy-hypa-ranked-stored-resume";
     let mut entry = cases["cases"].as_array().unwrap().iter().find(|entry| entry["id"] == id).unwrap().clone();
     let refuse = serve(Vec::new()).await;
     let mut remote = database(&cases["base"], &entry, &refuse.origin);
     remote["hypaCustomSettings"]["url"] = json!(format!("{}/v1", refuse.origin));
-    // Without the page the run fails only when it reaches ranking, before any request.
+    // Without the renderer the run fails only when it reaches ranking, before any request.
     let mut local = remote.clone();
     local["hypaModel"] = json!("MiniLM");
-    verify_run_failure(&refuse, setup_database(local), "Local embedding host is unavailable.", id).await;
+    verify_run_failure(&refuse, setup_database(local), "memory-local-embedding", id).await;
+    let mut unsupported_summary = remote.clone();
+    unsupported_summary["botPresets"][0]["subModel"] = json!("unsupported-summary");
+    verify_refusal(&refuse, setup_database(unsupported_summary), "memory-model", id);
     let mut hooks = setup_database(remote);
     let stamp = i64::try_from(now_millis()).unwrap();
     let mut host = HostCapture::new(vec![(stamp - 400 * 86_400_000, 0)], stamp + 86_400_000);
@@ -1720,8 +1743,16 @@ async fn memory_send_legacy_hypa_qualifies_its_retrieval_only_when_needed() {
 
     entry["preset"]["maxContext"] = cases["base"]["preset"]["maxContext"].clone();
     entry["root"]["hypaModel"] = json!("MiniLM");
-    // Under the limit the send neither summarizes nor retrieves.
-    verify_legacy_hypa_under_limit(&cases["base"], &entry).await;
+    // Under the limit the send neither summarizes nor retrieves: the embedding model goes unchecked, the summary model
+    // does not.
+    let mut under_limit_summary = entry.clone();
+    under_limit_summary["preset"]["subModel"] = json!("unsupported-summary");
+    verify_refusal(&refuse, setup_database(database(&cases["base"], &under_limit_summary, &refuse.origin)), "memory-model", id);
+    let mut renderer = HostCapture::new(vec![(stamp - 400 * 86_400_000, 0)], stamp + 86_400_000);
+    renderer.local_mini_lm = true;
+    for host in [None, Some(renderer)] {
+        verify_legacy_hypa_under_limit(&cases["base"], &entry, host).await;
+    }
 }
 
 #[tokio::test]
@@ -1740,14 +1771,16 @@ async fn memory_send_reports_a_saved_record_it_cannot_read_and_keeps_it() {
     assert!(server.requests().is_empty());
 }
 
-async fn verify_legacy_hypa_under_limit(base: &Value, entry: &Value) {
+async fn verify_legacy_hypa_under_limit(base: &Value, entry: &Value, host: Option<HostCapture>) {
     use crate::native_generation::inputs::LocalEmbedding;
     let main = entry["steps"].as_array().unwrap().last().unwrap();
     let server = serve(vec![response(main)]).await;
     let mut harness = setup_database(database(base, entry, &server.origin));
+    harness.intent.host = host;
     let before = harness.conversation();
     let snapshot = harness.store.generation_preparation_snapshot(&harness.intent).unwrap();
-    assert_eq!(admit_ollama(&snapshot).unwrap().local_embedding, Some(LocalEmbedding::FinishOnStop), "the page can still be asked for MiniLM");
+    assert_eq!(admit_ollama(&snapshot).unwrap().local_embedding, harness.intent.host.as_ref().map(|_| LocalEmbedding::FinishOnStop),
+        "under-limit MiniLM remains available when the page offers it");
     let device_revision = harness.store.device_store().unwrap().revision().unwrap();
     let ticket = harness.reserve();
     let ReadyPreparation::Ready(ready) = harness.prepare(&ticket).await.unwrap() else { panic!("under-limit Send is ready") };
@@ -1819,7 +1852,7 @@ async fn memory_send_legacy_hypa_keeps_documents_and_honors_stop_when_a_query_fa
 }
 
 #[tokio::test]
-async fn memory_send_hypav3_defers_the_summary_schema() {
+async fn memory_send_hypav3_defers_the_summary_schema_only_with_complete_history() {
     use crate::native_generation::inputs::{HistoryWindowRequest, SendMode};
 
     let (cases, expected) = buffered_oracle(CASES, CAPTURE);
@@ -1837,12 +1870,11 @@ async fn memory_send_hypav3_defers_the_summary_schema() {
     entry["preset"]["maxContext"] = json!(160);
     entry["preset"]["jsonSchema"] = json!("interface Summary {\n    answer: string; // {{char}}\n}");
     for mode in [SendMode::Ordinary, SendMode::Continue { used_continue_tokens: 0 }] {
-        for window in [None, Some(HistoryWindowRequest { multiplier: 1.0 })] {
-            let mut harness = setup_database(database(&cases["base"], &entry, &server.origin));
-            harness.intent.mode = mode;
-            harness.intent.history_window = window;
-            verify_admission(&mut harness, Ok(()), &format!("HypaV3 {mode:?}, {window:?}"));
-        }
+        let mut harness = setup_database(database(&cases["base"], &entry, &server.origin));
+        harness.intent.mode = mode;
+        verify_admission(&mut harness, Ok(()), &format!("HypaV3 complete history {mode:?}"));
+        harness.intent.history_window = Some(HistoryWindowRequest { multiplier: 1.0 });
+        verify_reservation_refusal(&server, harness, "jsonSchema", &format!("HypaV3 window {mode:?}"));
     }
 }
 
@@ -1875,11 +1907,8 @@ async fn memory_send_renders_the_stored_schema_for_the_summary_and_saves_only_th
         preset["proxyKey"] = json!("synthetic-summary-key");
         preset["jsonSchemaEnabled"] = json!(true);
         preset["strictJsonSchema"] = json!(true);
-        // Buffered Claude takes the extraction key from jsonSchema, with extractJson as its switch.
-        let (schema, key) = if format == 2 { ("{{getvar::field}}", "enabled") }
-            else { ("interface Summary {\n    {{getvar::field}}: string;\n}", "{{getvar::field}}") };
-        preset["jsonSchema"] = json!(schema);
-        preset["extractJson"] = json!(key);
+        preset["jsonSchema"] = json!("interface Summary {\n    {{getvar::field}}: string;\n}");
+        preset["extractJson"] = json!("{{getvar::field}}");
         let mut harness = setup_database(settings);
         verify_admission(&mut harness, Ok(()), id);
         let ready = harness.ready().await;
@@ -2071,7 +2100,7 @@ async fn a_script_added_during_http_keeps_a_summary_window_reply_as_received() {
     release.notify_one();
     let execution = finish(task).await;
     assert_eq!(phase(&execution), Phase::Failed);
-    assert_eq!(harness.evidence(&ticket).failure, failure("invalid", Some("history-withheld"), Some("output")));
+    assert_eq!(harness.evidence(&ticket).failure, failure("unsupported-output", Some("memory"), Some("output")));
     assert_output_row(&harness, &ticket, &execution, "seed");
     assert_eq!(server.requests().len(), 1);
 }

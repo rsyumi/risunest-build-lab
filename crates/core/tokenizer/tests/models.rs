@@ -47,7 +47,7 @@ fn tokenizers_without_their_model_decline_before_any_host_request() {
         assert_eq!(Encoder::new(id).encode(&text, &budget).err(), Some(expected.clone()), "{id:?}");
         // A composed stage passes the decline on from its first text.
         let bias = json::parse("{}", &budget).unwrap();
-        assert_eq!(StrongBan::new(Encoder::new(id)).start(&text, bias, None, &budget).err(), Some(expected), "{id:?}");
+        assert_eq!(StrongBan::new(Encoder::new(id)).start(&text, bias, &text, None, &budget).err(), Some(expected), "{id:?}");
     }
     // Google Cloud falls back to Gemma after countTokens answers, so it declines before sending countTokens.
     let memo = GoogleCloudMemo::new();

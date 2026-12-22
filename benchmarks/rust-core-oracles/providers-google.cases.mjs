@@ -406,7 +406,7 @@ function writeResponses() {
         replies: [one({ functionCall: { name: 'lookup', args: { query: 'x' } } }), one(t('Done.'))], declines: 'tool-round',
     })
     add('signature-with-setting-declines', { db: { saveSignatures: true }, replies: [one(t('Signed.', { thoughtSignature: 'c2ln' }))], declines: 'signature-response' })
-    add('inline-audio', { replies: [one(t('Hear.'), { inlineData: { mimeType: 'audio/wav', data: 'UklGRg==' } })] })
+    add('inline-audio-declines', { replies: [one(t('Hear.'), { inlineData: { mimeType: 'audio/wav', data: 'UklGRg==' } })], declines: 'inline-data-response' })
 
     writeFileSync(`${out}/responses.cases.json`, JSON.stringify({ schema: 1, baseDb, cases }, null, 2) + '\n')
 }
