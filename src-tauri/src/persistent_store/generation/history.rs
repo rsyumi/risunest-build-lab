@@ -193,11 +193,11 @@ impl PersistentStore {
             && !matches!(history, HistoryRead::AfterReply(record) if record.fence != *fence) {
             let total = usize::try_from(fence.count).map_err(|_| invalid("history-gap"))?;
             let start = history.window().map_or(0, |window| window.start);
-            // The owned output has its own byte limit. Keep the original caps on every other row.
+            // The owned output has its own byte limit. Keep the original caps on every preceding row.
             let end = match history {
                 HistoryRead::AfterReply(record) => {
                     let index = usize::try_from(output_index(record)).map_err(|_| invalid("history-gap"))?;
-                    if index >= total || record.reply_place.is_none() && index + 1 != total { return Err(invalid("stale-output")); }
+                    if index.checked_add(1) != Some(total) { return Err(invalid("stale-output")); }
                     index
                 }
                 _ => total,
@@ -216,10 +216,6 @@ impl PersistentStore {
                     return Err(invalid("stale-output"));
                 }
                 messages.push(row);
-                // An output trigger can leave messages after the reply.
-                if end + 1 < total {
-                    messages.extend(self.generation_message_range(&target.character_id, &target.conversation_id, lease, end + 1..total, max_messages, max_bytes)?);
-                }
             }
         }
         Ok(messages)

@@ -169,6 +169,20 @@ fn start(changes: &[(&str, &str)], device: Option<Device>, b: &Budget) -> (Gener
     (machine, session, step)
 }
 
+// Forms the machine does not run decline before the first need: a legacy ComfyUI node whose `inputs` is an array, and a
+// legacy node ID the prompt does not hold that names a property it may inherit, which the engine decides.
+#[test]
+fn polling_forms_decline_before_the_first_need() {
+    let b = budget();
+    let declined = |changes: &[(&str, &str)]| start(changes, None, &b).2.unwrap_err();
+    let legacy = "{\"workflow\":\"{\\\"3\\\":{\\\"inputs\\\":[\\\"x\\\"]}}\",\"posNodeID\":\"3\",\"posInputName\":\"0\",\"negNodeID\":\"3\",\"negInputName\":\"1\",\"timeout\":30}";
+    let legacy = [("sdProvider", "\"comfy\""), ("comfyUiUrl", "\"http://127.0.0.1:8188\""), ("comfyConfig", legacy)];
+    assert_eq!(declined(&legacy), ServiceError::Unsupported("image-comfy-workflow-form"));
+    let inherited = "{\"workflow\":\"{\\\"6\\\":{\\\"inputs\\\":{}}}\",\"posNodeID\":\"constructor\",\"posInputName\":\"text\",\"negNodeID\":\"6\",\"negInputName\":\"text\",\"timeout\":30}";
+    let inherited = [("sdProvider", "\"comfy\""), ("comfyUiUrl", "\"http://127.0.0.1:8188\""), ("comfyConfig", inherited)];
+    assert_eq!(declined(&inherited), ServiceError::Unsupported("image-comfy-workflow-form"));
+}
+
 // kei reads the device's hub URL and fallback token, which the host must give; a poll ends when the host cancels its
 // wait, and a reply of another kind than the outstanding need is a protocol error.
 #[test]

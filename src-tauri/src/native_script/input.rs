@@ -2,19 +2,16 @@
 //! before the `editinput` plugin handlers, CBS over the input, the `editinput` regex scripts, then the
 //! user row, or the `*says nothing*` row for a blank input. The whole stage commits once unless handlers run.
 //! Then `trigger` commits first so the page can adopt its writes, `handlers` calls the WebView with writes
-//! unpaused, and `chained` runs the rest over their text and the updated store. Scripts that need the page, a model
-//! or token counts run as an interaction before the same later calls. Each commit is fenced by the revision the
-//! WebView saved, and replaying its request id returns its first reply.
+//! unpaused, and `chained` runs the rest over their text and the updated store. Each commit is fenced by the
+//! revision the WebView saved, and replaying its request id returns its first reply.
 
 use crate::native_generation::cbs::{LuaSeed, OLLAMA_CLOUD, OLLAMA_HOSTED};
 use crate::native_generation::inputs::{HistoryWindowRequest, PreparationError, PreparationSnapshot, SendMode};
-use crate::native_generation::interaction::input_request;
 use crate::native_generation::operation::{history_id_vacant, StoredHistory, StoredWindow};
 use crate::native_generation::lua_admission::{self, LuaRecords};
 use crate::native_generation::preparation_effects::{preparation_variables, PreparedRecord, RecordUnit};
 use super::lua_thread::{RequestListenerNotice, RequestListenerNoticeSink};
 use crate::native_generation::prepare::PREPARATION_LIMITS;
-use crate::native_generation::redraw::{trigger_row, RedrawSink, Redraws};
 use crate::native_generation::service::{history_window_row, history_window_selector};
 use crate::persistent_store::lww::UnitMutation;
 use crate::persistent_store::script_access::{FrozenAttempt, Resolution, ScriptVariable, Splice, Target};
@@ -25,7 +22,7 @@ use risunest_cbs_experimental::cbs::{units, Units};
 use risunest_ir::clock::{Clock, System};
 use risunest_ir::rng::{OsEntropy, Rng};
 use risunest_ir::stage::{CbsConditions, Effect, HostReply, HostRequest, LuaMode, LuaTrigger, LuaView, ScriptMode, ScriptRequest, ScriptRunner, StageError, Step, TokenCounter, TokenInput,
-    TriggerRunner};
+    TriggerCbsVariables, TriggerMode, TriggerRequest, TriggerRunner};
 use risunest_ir::{json::parse_json, Budget, Text, Value as Ir};
 use risunest_prompt::machine::PromptInput;
 use risunest_records::history_window::{token_budget, Selector, PAGE_SIZE};
@@ -43,7 +40,9 @@ use std::sync::{atomic::AtomicBool, Arc, Condvar, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Manager};
 
-/// Every name a request declines with. Each is decided before any effect, and the TypeScript input stage then runs.
+/// Every name a request declines with besides those of Lua screening and the `input` trigger's admission, which keep the runner's names
+/// (`trigger-effect-<type>` and the like) and add [`TOKENIZE`]. Each is decided before any effect, and the TypeScript
+/// input stage then runs.
 pub(crate) const DECLINES: [&str; 7] = [
     // Input that starts with `/` runs `processMultiCommand` first.
     "command",
@@ -95,8 +94,7 @@ pub(crate) struct InputHost {
 }
 
 /// The part of the stage a call runs. An input the `editinput` plugin handlers see takes `trigger`, `handlers`, then `chained`
-/// over their text, or `stopped` when the send stopped or left the conversation while they ran. An interaction takes the
-/// place of the trigger call.
+/// over their text, or `stopped` when the send stopped or left the conversation while they ran.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) enum InputPhase {
@@ -107,7 +105,7 @@ pub(crate) enum InputPhase {
     Trigger,
     /// Validate the target, then call the handlers through the WebView. Nothing is written.
     Handlers,
-    /// The stage after the scripts and the handlers, over their text: an empty text is not a blank input.
+    /// The stage after the handlers, over their text: an empty text is not a blank input.
     Chained,
     /// As `chained`, without the commit: only the `@@emo` matches the WebView records.
     Stopped,
@@ -154,9 +152,6 @@ pub(crate) struct InputLua {
     lua_input_notice: Option<RequestListenerNotice>,
     #[serde(skip_serializing_if = "Option::is_none")]
     lua_input_trigger_notice: Option<RequestListenerNotice>,
-    /// What the scripts asked to draw again once their writes are adopted.
-    #[serde(skip_serializing_if = "Redraws::is_empty")]
-    redraw: Redraws,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -169,9 +164,6 @@ pub(crate) enum InputReply {
     Unchanged { revision: i64, #[serde(flatten)] lua: InputLua },
     /// Decided before any effect: the TypeScript input stage runs instead.
     Declined { name: Cow<'static, str> },
-    /// Decided before any effect: the scripts need what `name` says, so they run as an interaction, which has the page
-    /// and the network. `chained` or `handlers` follows over the text it returns.
-    Interactive { name: Cow<'static, str> },
     /// The target moved past the request's revision, or a native generation owns it.
     Stale { reason: String, #[serde(flatten)] lua: InputLua },
     /// Found while running: nothing was written. `message` is the text TypeScript shows in place of the name.
@@ -258,8 +250,8 @@ fn snapshot(input: &PromptInput, selected: &SelectedModules, host: &InputHost, b
     let settings = Settings::derive(root, preset, budget)?;
     let character = Character::new(&input.character)?;
     let conversation = Conversation::new(&input.conversation)?;
-    let binding = risunest_records::author_note::Binding::from_records(&input.root, &input.conversation, budget)?;
-    let note = risunest_records::author_note::resolve(binding.as_ref(), conversation.get("note", budget)?, budget)?
+    let author_note_binding = risunest_records::author_note::Binding::from_records(&input.root, &input.conversation, budget)?;
+    let note = risunest_records::author_note::resolve(author_note_binding.as_ref(), conversation.get("note", budget)?, budget)?
         .map(|note| copy(note, budget)).transpose()?;
     let field = |name: &str| character.get(name, budget);
     let setting = |name: &str| settings.get(name, budget);
@@ -316,6 +308,7 @@ fn snapshot(input: &PromptInput, selected: &SelectedModules, host: &InputHost, b
             id: optional(conversation.get("id", budget)?, budget)?,
             first_message_index,
             note,
+            author_note_binding,
             variables,
             unreadable_variables: Default::default(),
             local_variables: strings(conversation.get("GLGlobalVariables", budget)?, budget)?,
@@ -360,14 +353,20 @@ fn modules(input: &PromptInput, budget: &Budget) -> Result<SelectedModules, Stag
     crate::script_records::selected_modules(input, budget)
 }
 
+/// `runTrigger(char, 'input', { chat })`, as `sendMain` runs it for a nonblank input.
+fn input_trigger() -> TriggerRequest {
+    TriggerRequest { mode: TriggerMode::Input, display: None, manual_name: None, display_mode: false, temp_vars: None,
+        trigger_id: None, cbs_variables: TriggerCbsVariables::TriggerScope }
+}
+
 /// Only the initial, nonblank call admits scripts. Subsequent calls may see different settings after plugins run.
 fn admit_input(records: &Records, budget: &Budget) -> Result<Option<Vec<(Text, bool)>>, StageError> {
     let modules = modules(&records.input, budget)?;
     let triggers = crate::native_generation::trigger_input(&records.input, &modules, budget)?;
-    let request = input_request();
+    let request = input_trigger();
     admit(&triggers, &request, Dependencies { lua: true, records: true, ..Dependencies::default() }, budget)?;
     if reaches_tokenize(&triggers, &request, budget)? { return Err(StageError::Unsupported(Cow::Borrowed(TOKENIZE))); }
-    lua_admission::screen_input(&triggers, &request, budget)
+    lua_admission::screen_input(&records.snapshot, &triggers, &request, budget)
 }
 
 /// One `Math.random()` for the trigger and the script step after it.
@@ -420,7 +419,7 @@ fn wait(milliseconds: u32, budget: &Budget, sleep: impl Fn(Duration)) -> Result<
 /// As in prompt preparation, the trigger retains the message edits and locals. Prefix the writes it
 /// handed to us before the host call, so Lua reads the complete, uncommitted conversation.
 fn answer_lua(mut request: HostRequest, effects: &[Effect], snapshot: &PreparationSnapshot, records: &mut LuaRecords,
-    listeners: &[(Text, bool)], notice: &mut Option<RequestListenerNotice>, redraw: &mut Redraws, budget: &Budget) -> Result<HostReply, StageError> {
+    listeners: &[(Text, bool)], notice: &mut Option<RequestListenerNotice>, budget: &Budget) -> Result<HostReply, StageError> {
     if let HostRequest::Lua { view, .. } = &mut request {
         let mut prefix = Vec::with_capacity(effects.len() + view.effects.len());
         for effect in effects { prefix.push(effect.copy(budget)?); }
@@ -432,12 +431,8 @@ fn answer_lua(mut request: HostRequest, effects: &[Effect], snapshot: &Preparati
     let sink: RequestListenerNoticeSink = Arc::new(move |value| {
         sender.lock().unwrap_or_else(PoisonError::into_inner).get_or_insert(value);
     });
-    let redraws = Arc::new(Mutex::new(std::mem::take(redraw)));
-    let asked = redraws.clone();
-    let asked: RedrawSink = Arc::new(move |row| asked.lock().unwrap_or_else(PoisonError::into_inner).push(row));
-    let result = lua_admission::answer_input(request, snapshot, records, listeners, budget, sink, &asked);
+    let result = lua_admission::answer_input(request, snapshot, records, listeners, budget, sink);
     *notice = notice.or(*received.lock().unwrap_or_else(PoisonError::into_inner));
-    *redraw = std::mem::take(&mut *redraws.lock().unwrap_or_else(PoisonError::into_inner));
     result
 }
 
@@ -456,12 +451,9 @@ fn run_trigger<R: Rng + Send + 'static>(records: &mut Records, request: &InputRe
     let listeners = listeners.unwrap_or_default();
     let text = Processor::with_clock(cbs, rng.clone(), clock);
     let mut run = TriggerRun::new(input, text, SkippedCounts, JsPatternEngine::default(), rng, Ids(new_id)).with_lua().with_records();
-    let mut step = run.run(input_request(), budget)?;
+    let mut step = run.run(input_trigger(), budget)?;
     let mut effects = Vec::new();
     loop {
-        for row in run.take_refreshes() {
-            if let Some(row) = trigger_row(row.as_ref()) { lua.redraw.push(row); }
-        }
         match step {
             Step::Done(output) => { effects.extend(output.effects); break; }
             Step::NeedsHost(HostRequest::Wait { milliseconds }) => {
@@ -470,7 +462,7 @@ fn run_trigger<R: Rng + Send + 'static>(records: &mut Records, request: &InputRe
             }
             Step::NeedsHost(call @ HostRequest::Lua { .. }) => {
                 effects.extend(run.take_effects());
-                let reply = answer_lua(call, &effects, &records.snapshot, &mut cache, listeners, &mut lua.lua_input_trigger_notice, &mut lua.redraw, budget)?;
+                let reply = answer_lua(call, &effects, &records.snapshot, &mut cache, listeners, &mut lua.lua_input_trigger_notice, budget)?;
                 step = run.resume(reply, budget)?;
             }
             Step::NeedsHost(_) => return Err(StageError::Unsupported(Cow::Borrowed("trigger-host"))),
@@ -479,7 +471,7 @@ fn run_trigger<R: Rng + Send + 'static>(records: &mut Records, request: &InputRe
     if !listeners.is_empty() {
         let call = HostRequest::Lua { trigger: LuaTrigger::Edit { index: Some(-1) }, mode: LuaMode::Script(ScriptMode::EditInput),
             payload: Ir::Text(Text::from_str(&request.text, budget)?), view: LuaView::default() };
-        match answer_lua(call, &effects, &records.snapshot, &mut cache, listeners, &mut lua.lua_input_notice, &mut lua.redraw, budget)? {
+        match answer_lua(call, &effects, &records.snapshot, &mut cache, listeners, &mut lua.lua_input_notice, budget)? {
             HostReply::Lua(reply) => {
                 match reply.value {
                     Ir::Text(text) => lua.text = Some(lossy(&text)),
@@ -802,8 +794,6 @@ impl InputLua {
                 InputReply::Committed { lua, .. } | InputReply::Unchanged { lua, .. } | InputReply::Failed { lua, .. } => *lua = self,
                 _ => {}
             }
-        } else if let InputReply::Committed { lua, .. } | InputReply::Unchanged { lua, .. } | InputReply::Failed { lua, .. } = &mut reply {
-            if !self.redraw.is_empty() { *lua = self; }
         }
         reply
     }
@@ -820,8 +810,7 @@ fn run_request<R: Rng + Send + 'static>(store: &mut PersistentStore, request: &I
     let valid = match request.phase {
         InputPhase::Whole => request.text.is_empty() || request.host.plugins.edit_input == 0,
         InputPhase::Trigger => !request.text.is_empty() && request.host.plugins.edit_input > 0,
-        InputPhase::Handlers => request.host.plugins.edit_input > 0,
-        InputPhase::Chained | InputPhase::Stopped => true,
+        InputPhase::Handlers | InputPhase::Chained | InputPhase::Stopped => request.host.plugins.edit_input > 0,
     };
     if !valid { return Ok(failed("invalid.phase")); }
     let target = Target { character_id: request.character_id.clone(), conversation_id: request.conversation_id.clone(),
@@ -848,7 +837,7 @@ fn run_request<R: Rng + Send + 'static>(store: &mut PersistentStore, request: &I
                 Some(listeners)
             }
             Ok(None) => None,
-            Err(StageError::Unsupported(name)) => return Ok(InputReply::Interactive { name }),
+            Err(StageError::Unsupported(name)) => return Ok(InputReply::Declined { name }),
             Err(_) => return Ok(declined("records")),
         }
     } else { None };

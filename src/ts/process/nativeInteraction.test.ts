@@ -13,7 +13,7 @@ import { language } from '../../lang'
 import { alertStore, CurrentTriggerIdStore, ReloadChatPointer, ScriptDisplayRebuildPointer, selectedCharID } from '../stores.svelte'
 import { createSelectedConversationOperations } from '../selectedConversationOperations'
 import { getDatabase, normalizeDatabaseDefaults, setDatabase, type Database, type Message } from '../storage/database.svelte'
-import { ConversationSessionInactiveError } from '../storage/activeConversationSession'
+import { updateNativeOllamaGeneration } from '../storage/deviceSettings'
 import type { NativeGenerationPort, NativeGenerationRouteStatus } from '../storage/nativeGenerationPort'
 import type { WorkingSetCommit } from '../storage/persistentDataStore'
 import { getPersistentDataStore } from '../storage/persistentDataStoreFactory'
@@ -22,7 +22,7 @@ import { deferred } from '../storage/saveCoordinator.testSupport'
 import { projectCompleteScalableWorkingSet } from '../storage/workingSetCatalog'
 import { processMultiCommand } from './command'
 import { reserveGeneration } from './generationState'
-import { runChatInteraction, runInputInteraction, type NativeInteractionReply } from './nativeInteraction'
+import { runChatInteraction, type NativeInteractionReply } from './nativeInteraction'
 
 // Module-level effects read the database, so they start once the store graph is initialized.
 vi.hoisted(() => vi.useFakeTimers({ toFake: ['queueMicrotask'] }))
@@ -154,12 +154,14 @@ beforeEach(async () => {
     await runtime.flushPendingDataLocally('native-interaction')
     ReloadChatPointer.set({})
     CurrentTriggerIdStore.set(null)
+    updateNativeOllamaGeneration(true)
     boundary.native = true
 })
 
 afterEach(async () => {
     boundary.native = false
     await runtime.retryCommittedWorkingSetRefresh()
+    updateNativeOllamaGeneration(false)
     boundary.invoke.mockReset()
     alertStore.set({ type: 'none', msg: '' })
     vi.restoreAllMocks()
@@ -257,7 +259,7 @@ describe('runChatInteraction', () => {
 
     it.each([
         ['the text a script threw', { error: 'Synthetic boom' }, 'Synthetic boom'],
-        ['a failure of the native engine', { failed: 'lua-host:thread' }, language.risuNest.nativeGeneration.interaction.replace('{0}', 'Lua')],
+        ['a failure of the native engine', { failed: 'lua-host:thread' }, language.risuNest.nativeGeneration.interaction],
     ])('keeps what was stored and reports %s', async (_name, end, message) => {
         vi.spyOn(console, 'error').mockImplementation(() => {})
         native([[{ variables: { $a: '1' }, end }]])
@@ -282,13 +284,14 @@ describe('runChatInteraction', () => {
             return invoke(command, args)
         })
         const { revision } = runtime
-        await expect(runChatInteraction(press, () => 0, operations())).rejects.toThrow(language.risuNest.nativeGeneration.interaction.replace('{0}', language.risuNest.nativeGeneration.anyPart))
+        await expect(runChatInteraction(press, () => 0, operations())).rejects.toThrow(language.risuNest.nativeGeneration.interaction)
         expect(runtime.pendingWorkingSetRefreshRevision).toBe(revision)
         expect(run.halts).toEqual(['leave'])
     })
 
     it.each([
         ['the native engine declines it', () => native([{ kind: 'declined', name: 'command' }]), 1],
+        ['the native send is off', () => { updateNativeOllamaGeneration(false); return native([]) }, 0],
         ['a TypeScript send runs', () => { const send = reserveGeneration()!; after = () => send.release(); return native([]) }, 0],
         ['its name has a lone surrogate', () => native([]), 0],
     ])('runs in TypeScript when %s', async (name, start, calls) => {
@@ -302,41 +305,6 @@ describe('runChatInteraction', () => {
         expect(get(ReloadChatPointer)).toMatchObject({ 1: expect.any(Number) })
     })
     let after = () => {}
-})
-
-describe('runInputInteraction', () => {
-    it('stores what the input scripts wrote, reports a failed listener and returns their text', async () => {
-        const run = native([[{ variables: { $a: '1' } }, { end: { text: 'Edited {{user}}', listenerFailed: true } }], [{ end: {} }]])
-        const reservation = reserveGeneration()!
-        await expect(runInputInteraction('Hello')).resolves.toEqual({ kind: 'ended', text: 'Edited {{user}}' })
-        expect(live().scriptstate).toEqual({ $a: '1' })
-        expect(get(alertStore)).toMatchObject({ type: 'error', msg: language.risuNest.luaInputError })
-        expect(run.requests[0].step.action).toEqual({ kind: 'input', text: 'Hello' })
-        await expect(runInputInteraction('Hello')).resolves.toEqual({ kind: 'ended', text: 'Hello' })
-        reservation.release()
-    })
-
-    it('starts nothing when Stop comes while an earlier run is open', async () => {
-        const dialog = deferred<void>()
-        const run = native([[{ wait: dialog.promise, end: {} }], [{ variables: { $a: '1' }, end: {} }]])
-        const reservation = reserveGeneration()!
-        const stop = new AbortController()
-        const first = runInputInteraction('First')
-        await vi.waitFor(() => expect(run.steps()).toEqual(['start']))
-        const second = runInputInteraction('Second', stop.signal)
-        stop.abort()
-        dialog.resolve()
-        await first
-        await expect(second).rejects.toThrow(ConversationSessionInactiveError)
-        expect(run.steps()).toEqual(['start'])
-        reservation.release()
-    })
-
-    it('runs nothing in TypeScript when the native engine declines', async () => {
-        native([{ kind: 'declined', name: 'lua-std:collectgarbage' }])
-        await expect(runInputInteraction('Hello')).resolves.toEqual({ kind: 'declined', name: 'lua-std:collectgarbage' })
-        expect(live().scriptstate ?? {}).toEqual({})
-    })
 })
 
 describe('/trigger in the composer', () => {

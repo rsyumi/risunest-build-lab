@@ -25,7 +25,6 @@ vi.mock('../../src/ts/process/luaRuntime', async original => (await import('../g
 vi.mock('../../src/ts/storage/persistentDataRuntime.svelte', async (original) => ({
     ...await original<typeof import('../../src/ts/storage/persistentDataRuntime.svelte')>(),
     ...(await import('../../src/ts/process/tests/scriptingsTestHarness')).persistentRuntimeModule(() => runtime.session as never),
-    getActiveConversationSession: () => runtime.session as never,
 }))
 vi.mock('../../src/ts/alert', async () => (await import('../../src/ts/process/tests/scriptingsTestHarness')).alertModule())
 vi.mock('../../src/ts/process/request/request', async () => (await import('../../src/ts/process/tests/scriptingsTestHarness')).requestModule())

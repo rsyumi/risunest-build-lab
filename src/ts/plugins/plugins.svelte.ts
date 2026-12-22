@@ -618,7 +618,7 @@ export function capturePluginParticipation(auxMode?: ModelModeExtended, requestM
     const requestProvider = selected && selected !== baseModel && captureProvider(selected)
     const fallbackProviders = fallbackModels?.length ? captureTargetProviders(fallbackModels, baseModel, selected) : undefined
     const auxProviders = auxMode && captureAuxProviders(auxMode)
-    const scriptProviders = nestedRequests && captureAuxProviders('model', 'submodel', 'memory', 'emotion', 'otherAx', 'translate')
+    const scriptProviders = nestedRequests && captureAuxProviders('model', 'submodel')
     const viewProviders = nestedRequests && captureAuxProviders('emotion', 'submodel')
 
     return {
