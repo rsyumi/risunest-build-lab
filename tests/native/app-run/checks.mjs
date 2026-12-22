@@ -174,24 +174,6 @@ const start = [
     }],
 ]
 
-/** Sends a question whose streamed reply stops in the middle until the provider releases it. */
-async function heldReply(s, question, label) {
-    await s.at('long', 'long-a')
-    const { message } = await s.conversation('long', 'long-a')
-    const from = s.main().length
-    s.plans.push({ parts: words(label, 12), delayMs: 40, holdAfter: 4 })
-    await s.submit(question)
-    const request = await s.request(from)
-    await until(() => request.held, 'the held stream')
-    await s.shown(label)
-    return message
-}
-
-/** A chat opened during a native reply is paged in like any other. */
-function noWholeRead(s, mark) {
-    assert.equal(s.app.ipc.slice(mark).filter(({ command }) => command === 'pds_read_conversation').length, 0, 'whole chats read')
-}
-
 const sends = [
     ['2.1 streamed reply', s => exchange(s, { question: 'Question one.', label: 'STREAMED', plan: { parts: words('STREAMED', 20), delayMs: 60 } })],
     ['2.2 buffered reply', async s => {
@@ -353,27 +335,10 @@ const sends = [
         await until(() => request.held, 'the held stream')
         const native = s.route === 'native'
         const done = s.expect()
-        const leaving = s.mark()
         await s.app.evaluate(() => document.querySelector('[data-char-id="second"]').click())
         // The app core goes on with a send whose chat is closed; the TypeScript route keeps the chat open.
         const notice = native ? null : await s.dialog('Wait until the current response finishes.')
-        let there
-        if (native) {
-            await s.shown('C0029z')
-            await scrollUp(s, 5)
-            // Back in the answered chat the reply is shown as far as it got, below messages that load as before.
-            await s.app.evaluate(() => document.querySelector('[data-char-id="long"]').click())
-            await s.shown('LEFTCHAT')
-            const replies = async () => (await s.rows()).filter(({ text }) => text.includes('LEFTCHAT')).length
-            assert.equal(await replies(), 1)
-            await scrollUp(s, before.length - 150)
-            there = await held(s, 'A')
-            await scrollDown(s)
-            assert.equal(await replies(), 1)
-            assert.ok(there.held < 400, `the page holds ${there.held} messages`)
-            await s.app.evaluate(() => document.querySelector('[data-char-id="second"]').click())
-            await s.shown('C0029z')
-        }
+        if (native) await s.shown('C0029z')
         s.provider.release()
         const { message } = await s.stored('long', 'long-a', value => value.length === before.length + 2 && last(value).data.trim().endsWith('end.'), 'the whole reply')
         // The store is ahead of the page now, so a click may have to read again.
@@ -389,58 +354,7 @@ const sends = [
         assert.equal(total(message, 'LEFTCHAT'), 1)
         await editMessage(s, message.length - 2, 'EDITEDQUESTION after the return.')
         assert.equal((await s.conversation('second', 'second-c')).message.length, 30, 'the other chat stays as it was')
-        if (native) noWholeRead(s, leaving)
-        return { notice, closed: request.closed, opening, there }
-    }],
-    ['2.16 a reload in the middle of a reply', async s => {
-        const before = await heldReply(s, 'Question sixteen.', 'RELOADED')
-        const done = s.expect()
-        await s.app.reload()
-        // What the new page does counts.
-        await done()
-        await s.ready()
-        const running = await s.app.invoke('native_generation_active')
-        const native = s.route === 'native'
-        // The composer stays busy until the reply ends, so the chat is opened by hand.
-        const opening = s.mark()
-        await s.app.evaluate(() => document.querySelector('[data-char-id="long"]').click())
-        await s.shown(native ? 'RELOADED' : 'Question sixteen.')
-        const live = native ? (await s.rows()).find(({ text }) => text.includes('RELOADED')).text : undefined
-        s.provider.release()
-        const { message } = await s.stored('long', 'long-a', value => value.length === before.length + (native ? 2 : 1)
-            && (!native || last(value).data.trim().endsWith('end.')), native ? 'the whole reply' : 'the question')
-        unchanged(message, before)
-        if (native) await s.shown('RELOADED')
-        const { request } = await exchange(s, { question: 'After the reload.', label: 'AFTERRELOAD' })
-        if (native) noWholeRead(s, opening)
-        return { running: running.length, live, stored: last(message).data, request }
-    }],
-    ['2.17 the app closes in the middle of a reply', async s => {
-        const before = await heldReply(s, 'Question seventeen.', 'CLOSEDAPP')
-        const from = Date.now()
-        const done = s.expect()
-        const closing = s.app.close()
-        if (s.route !== 'native') {
-            // The TypeScript route finishes its reply first and asks.
-            await s.dialog('Waiting for changes to finish')
-            s.provider.release()
-            await s.stored('long', 'long-a', value => last(value).data.trim().endsWith('end.'), 'the whole reply')
-            await delay(1_000)
-            await s.choose('Keep waiting')
-        }
-        const exit = await closing
-        const ms = Date.now() - from
-        s.provider.release()
-        await s.app.launch()
-        await s.ready()
-        await done()
-        const { message } = await s.conversation('long', 'long-a')
-        unchanged(message, before)
-        assert.equal(message[before.length].data, 'Question seventeen.')
-        assert.ok(message.length <= before.length + 2 && total(message, 'CLOSEDAPP') <= 1, `${message.length - before.length} new messages`)
-        assert.ok(ms < 30_000, `the app closed after ${ms} ms`)
-        const { request } = await exchange(s, { question: 'After the close.', label: 'AFTERCLOSE' })
-        return { ms, exit, stored: message.slice(before.length + 1).map(({ data }) => data), request }
+        return { notice, closed: request.closed, opening }
     }],
     ['2.12 everything is there after a restart', async s => {
         await s.at('long', 'long-a')

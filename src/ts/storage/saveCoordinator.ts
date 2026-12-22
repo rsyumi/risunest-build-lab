@@ -6565,12 +6565,9 @@ export class SaveCoordinator {
         const count = baseline.authority.totalMessages
         const sameRevision = baseline.authority.storeRevision === currentLease.revision
         const unchanged = count === metadata.value.totalMessages && (sameRevision || !history.changed)
-        const editsRows = pending.length > 0 || authority.sessionVersion !== authority.persistedSessionVersion
-        const provable = baselineLease?.revision === baseline.authority.storeRevision
-        // Only edited rows need a proof of where they are now, and a chat that was just opened has no pinned history to prove it with.
-        const verify = !sameRevision && hasEdits && (editsRows || provable) && (history.verifyMetadataHistory || !unchanged)
+        const verify = !sameRevision && hasEdits && (history.verifyMetadataHistory || !unchanged)
         const mapping = verify
-            ? provable
+            ? baselineLease?.revision === baseline.authority.storeRevision
                 ? await this.dependencies.store.rebaseConversationHistory?.({
                     baseline: baselineLease, current: currentLease, characterId: authority.characterId, conversationId: authority.conversationId,
                 }) : undefined

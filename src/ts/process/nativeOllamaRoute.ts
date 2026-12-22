@@ -22,12 +22,13 @@ import {
     type NativeGenerationPreview, type NativeGenerationProof, type NativeStreamEmotions, type NativeHypaProgress,
 } from '../storage/nativeGeneration'
 import { releaseUnselectedFileMCP } from './mcp/mcp'
-import { pageStdio, releasePageStdio, serveNativeMcpPage } from './mcp/nativeMcp'
+import { serveNativeMcpPage } from './mcp/nativeMcp'
 import { capturePreparingProviders, captureStartedHost, pinNativeProviders, selectsImageModel, templateMonthNames } from './nativeHostCapture'
 import type { startNativeInferenceHost, startNativePluginHost } from './nativePluginHost'
 import { applyScriptRedraws } from './scriptDisplayRefresh'
 import { noticeRegexTimeout, noticeScriptTimeout } from './scriptTimeoutNotice'
 import { noteNativeSend } from './generationState'
+import { lostExchangeMessage, unsupportedReplyMessage } from './nativeRefusalMessage'
 import { getModuleMcps, getModuleTriggers } from './modules'
 
 let hostInitialization: Promise<void> | undefined
@@ -54,7 +55,7 @@ function unsupportedMessage(category: string, field: string | null, stage: strin
         return language.risuNest.nativeGeneration.requestHeader
     }
     if (['unsupported', 'unsupported-output', 'invalid', 'tokenizer', 'limit'].includes(category)) {
-        return language.risuNest.nativeGeneration.unsupported
+        return unsupportedReplyMessage(field)
     }
     return null
 }
@@ -145,6 +146,7 @@ async function finishNativeEmotion(options: NativeOllamaRouteOptions, ticket: Na
     const stop = () => cancel('user')
     let hidden = false
     let host: ReturnType<typeof startNativePluginHost> | undefined
+    let hostFailure: { error: unknown } | undefined
     const hide = () => { hidden = true; host?.stop(); cancel('lifecycle') }
     let result: ViewResult
     window.addEventListener('pagehide', hide, { once: true })
@@ -162,10 +164,18 @@ async function finishNativeEmotion(options: NativeOllamaRouteOptions, ticket: Na
         const reply = nativeGenerationEmotion(ticket, names)
         if (start) {
             host = start(ticket, () => runtime.assertPersistentMutationAllowed(authorityEpoch), local ? undefined : plugins)
-            void host.finished.catch(() => cancel('authority'))
+            void host.finished.catch(error => {
+                hostFailure = { error }
+                cancel('authority')
+            })
         }
         result = await reply
-        if (result.cancelled || hidden || !current()) return
+        if (hidden || !current()) return
+        if (result.cancelled) {
+            // Stop, or a chat the user left, needs no notice.
+            return hostFailure && !signal?.aborted && options.isPreparationTargetCurrent()
+                ? lostExchangeMessage(hostFailure.error) : undefined
+        }
         if (result.name !== undefined) {
             const images = await readEmotionImages(runtime, target.characterId)
             if (hidden || !current()) return
@@ -674,11 +684,6 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
             ticket = reservation.ticket
             options.onRerollOwner?.(undefined)
             servePageCalls = reservation.pageCalls === true
-            // Even a Send with no tools replaces the previous page selection.
-            if (pageStdio.size && !signal?.aborted) {
-                const stops = await Promise.allSettled(Array.from(pageStdio.keys(), releasePageStdio))
-                if (stops.some(stop => stop.status === 'rejected')) throw new Error('Failed to stop stdio MCP')
-            }
             runtime.assertNativeGenerationPreparationCurrent(token)
             if (!options.isPreparationTargetCurrent()) throw new PersistentMutationFencedError()
             runtime.installNativeGenerationGuard(ticket, target, nativeGenerationPreparationGuardKeys(target, reservation.recordKeys))
@@ -863,9 +868,7 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
         }
         if (status.phase === 'failed' || status.phase === 'interrupted' || status.phase === 'stale') throw new Error(failureMessage(status))
         if (hostFailure && status.phase === 'cancelled' && !signal?.aborted && !options.rerollDeparture?.aborted) {
-            const { error } = hostFailure
-            const detail = error && typeof error === 'object' && 'message' in error ? error.message : error
-            return { completed: false, error: `${failureMessage({ phase: 'interrupted', failure: null, preparationError: null })}: ${detail}` }
+            return { completed: false, error: lostExchangeMessage(hostFailure.error) }
         }
         if (status.phase !== 'completed' || signal?.aborted) return { completed: false, stopped: status.stopped === true }
         if (status.output === 'emptyChoices') {
