@@ -357,7 +357,7 @@
       }
     },
     {
-      "id": "separator-number-declines",
+      "id": "separator-number-throws",
       "model": "novelai",
       "messages": [
         {
@@ -388,8 +388,7 @@
           "mirostat_tau": 0,
           "mirostat_lr": 1
         }
-      },
-      "declines": "nai-settings-text"
+      }
     },
     {
       "id": "persona-user-name",

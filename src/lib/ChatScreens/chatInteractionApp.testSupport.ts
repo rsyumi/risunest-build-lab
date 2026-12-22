@@ -1,4 +1,3 @@
-import DOMPurify from 'dompurify'
 import { IDBFactory, IDBKeyRange } from 'fake-indexeddb'
 import { vi } from 'vitest'
 import type { Database, Message, character } from 'src/ts/storage/database.svelte'
@@ -22,33 +21,7 @@ interface BootOptions {
 }
 
 let lastBoot: Promise<unknown> | undefined
-let releasePage = () => {}
-
-/** Removes the listeners that the running app added to the page. Undefined while no app runs. */
-let pageListeners: (() => void)[] | undefined
-for (const page of [window, document] as EventTarget[]) {
-    const { addEventListener, removeEventListener } = page
-    page.addEventListener = (...args) => {
-        pageListeners?.push(() => removeEventListener.apply(page, args))
-        addEventListener.apply(page, args)
-    }
-}
-
-/** The set in which Vitest keeps every mock of a file, and with a mock the app whose method it replaced. */
-const fileMocks = (() => {
-    const add = Set.prototype.add
-    let mocks: Set<unknown> | undefined
-    Set.prototype.add = function (this: Set<unknown>, value: unknown) {
-        if (typeof value === 'function') mocks = this
-        return add.call(this, value)
-    }
-    try {
-        vi.fn()
-    } finally {
-        Set.prototype.add = add
-    }
-    return mocks ?? new Set<unknown>()
-})()
+let restoreGlobals = () => {}
 
 /**
  * Modules keep one record across resets. An import that an earlier test left running would finish on the record of
@@ -65,14 +38,14 @@ async function settleEarlierImports() {
 export async function bootChatInteractionApp(options: BootOptions = {}) {
     vi.useRealTimers()
     await settleEarlierImports()
-    releasePage()
+    restoreGlobals()
     const boot = bootApp(options)
     lastBoot = boot
     try {
         return await boot
     } catch (error) {
         vi.useRealTimers()
-        releasePage()
+        restoreGlobals()
         throw error
     }
 }
@@ -87,17 +60,9 @@ async function bootApp(options: BootOptions) {
     vi.useFakeTimers({ toFake: ['queueMicrotask'] })
     const indexedDB = new IDBFactory()
     const previousGlobals = { indexedDB: globalThis.indexedDB, IDBKeyRange: globalThis.IDBKeyRange }
-    const earlierMocks = new Set(fileMocks)
-    const listeners: (() => void)[] = []
-    pageListeners = listeners
-    // Whatever still refers to an ended app keeps all of it in memory, and the hooks of every app run for each text.
-    releasePage = () => {
-        releasePage = () => {}
+    restoreGlobals = () => {
+        restoreGlobals = () => {}
         Object.assign(globalThis, previousGlobals)
-        pageListeners = undefined
-        for (const remove of listeners) remove()
-        DOMPurify.removeAllHooks()
-        for (const mock of fileMocks) if (vi.isMockFunction(mock) && !earlierMocks.has(mock)) fileMocks.delete(mock)
     }
     Object.assign(globalThis, { indexedDB, IDBKeyRange })
     const stores = await import('src/ts/stores.svelte')
@@ -196,10 +161,10 @@ async function bootApp(options: BootOptions) {
     const completeLeases = vi.spyOn(runtime, 'acquireCompleteConversation')
     return { runtime, raw, stores, database, characters, svelte, fullReads, completeLeases, chatMountProbe,
         selected: () => database.getDatabase().characters[0] as character,
-        // Leaves the character selected: without it the open chat cannot be saved, and the app retries that without end.
         restore() {
             workingSetResidency.clear()
-            releasePage()
+            stores.selectedCharID.set(-1)
+            restoreGlobals()
         },
     }
 }

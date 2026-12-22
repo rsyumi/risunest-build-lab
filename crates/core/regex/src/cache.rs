@@ -188,15 +188,15 @@ mod tests {
         let _ = cache.get_or_compile(&units(&format!("{words}|x")), "g", &budget).unwrap();
         let _ = cache.get_or_compile(&units(&format!("{words}|y")), "g", &budget).unwrap();
         assert_eq!(cache.len(), 2, "the compiled sizes evict the oldest pattern");
-        let limits = CompileLimits { max_pattern_units: 8, max_alternation_depth: 399, max_compiled_bytes: compiled - 1 };
+        let limits = CompileLimits { max_pattern_units: 8, max_alternation_depth: 9, max_compiled_bytes: compiled - 1 };
         assert_eq!(CompiledPattern::compile_bounded(&units("aaaaaaaaa"), "g", limits).unwrap_err(), CompileError::Unsupported("regex-pattern-units"));
         let limits = CompileLimits { max_pattern_units: 1 << 20, ..limits };
         assert_eq!(CompiledPattern::compile_bounded(&units(&words), "g", limits).unwrap_err(), CompileError::Unsupported("regex-compiled-bytes"));
         assert!(CompiledPattern::compile_bounded(&units("a"), "g", limits).is_ok());
-        let limits = CompileLimits { max_alternation_depth: 398, ..DEFAULT_COMPILE_LIMITS };
+        let limits = CompileLimits { max_alternation_depth: 8, ..DEFAULT_COMPILE_LIMITS };
         assert_eq!(CompiledPattern::compile_bounded(&units(&words), "g", limits).unwrap_err(), CompileError::Unsupported("regex-alternation-depth"));
-        // Separators inside an enclosing group's chain add to its depth; classes, escapes and closed groups do not.
+        // The branches of a group add to the depth of the group around it; classes, escapes and sibling groups do not.
         let depth = |pattern: &str| crate::engine::alternation_depth(&units(pattern));
-        assert_eq!((depth("a|b|(c|d|e)|f"), depth("[|||]\\||(?:a)"), depth("(a|b)(c|d)|e"), depth("a(?:b|(?:c|d))")), (4, 1, 1, 2));
+        assert_eq!((depth("a|b|(c|d|e)|f"), depth("[|||]\\||(?:a)"), depth("(a|b)(c|d)|e"), depth("a(?:b|(?:c|d))")), (4, 1, 2, 2));
     }
 }

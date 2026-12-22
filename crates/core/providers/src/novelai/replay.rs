@@ -20,7 +20,7 @@ const EXPECTED: [&[u8]; 2] = [
     include_bytes!("../../../../../tests/fixtures/rust-core/providers/novelai/responses.expected.json"),
 ];
 
-fn replay(set: usize, check_reply: bool) -> (usize, usize, usize) {
+fn replay(set: usize, check_reply: bool) -> (usize, usize, usize, usize) {
     let b = budget();
     let fixture = parse(CASES[set], &b);
     let expected = parse(EXPECTED[set], &b);
@@ -28,7 +28,7 @@ fn replay(set: usize, check_reply: bool) -> (usize, usize, usize) {
     let cases = fixture.need("cases").list();
     let records = expected.need("cases").list();
     assert_eq!(cases.len(), records.len());
-    let (mut sent, mut declined, mut replies) = (0, 0, 0);
+    let (mut sent, mut thrown, mut declined, mut replies) = (0, 0, 0, 0);
     for (entry, record) in cases.iter().zip(records) {
         let id = entry.need("id").string();
         assert_eq!(record.need("id").string(), id);
@@ -54,18 +54,18 @@ fn replay(set: usize, check_reply: bool) -> (usize, usize, usize) {
             model: common.descriptor, messages: formated, sampling: Vec::new(), bias, tools: Vec::new(), schema: None, stream: false, mode: common.mode,
         };
         let inputs = NovelAiInputs {
-            ai_model: &common.ai_model, key: key.as_ref(), max_tokens: entry.get("maxTokens").map(Jv::num).unwrap_or_else(|| db.num("maxResponse")),
+            ai_model: &common.ai_model, key: key.as_ref(), custom_url: None, max_tokens: entry.get("maxTokens").map(Jv::num).unwrap_or_else(|| db.num("maxResponse")),
             temperature: db.num("temperature") / 100.0, bias_tokens: &bias_tokens, char_name: &char_name, user_name: &user_name,
             continued: entry.get("continue").is_some_and(Jv::flag), settings: &settings,
         };
         let decline = entry.get("declines").map(Jv::string);
         let request = match build_request(&call, &inputs, &b) {
-            Err(BuildError::Unsupported(found)) => {
-                assert_eq!(Some(found.to_owned()), decline, "{id}: declined `{found}`");
-                // TS throws before any request.
+            Err(BuildError::Thrown(found)) => {
                 assert!(result.need("requests").list().is_empty(), "{id}");
-                assert_eq!(result.need("outcome").need("type").string(), "thrown", "{id}");
-                declined += 1;
+                let outcome = result.need("outcome");
+                assert_eq!((outcome.need("type").string(), outcome.need("error").string()),
+                    ("thrown".to_owned(), format!("TypeError: {}", s(&found))), "{id}");
+                thrown += 1;
                 continue;
             }
             Err(other) => panic!("{id}: {other:?}"),
@@ -102,19 +102,19 @@ fn replay(set: usize, check_reply: bool) -> (usize, usize, usize) {
         assert!(!outcome.has("noRetry"), "{id}: noRetry");
         replies += 1;
     }
-    (sent, declined, replies)
+    (sent, thrown, declined, replies)
 }
 
 #[test]
 fn request_bytes_match_the_typescript_requests() {
     let b = budget();
-    assert_eq!(ids_of(parse(CASES[0], &b).need("cases").list(), "declines"), ["separator-number-declines"]);
-    assert_eq!(replay(0, false), (29, 1, 0));
+    assert!(ids_of(parse(CASES[0], &b).need("cases").list(), "declines").is_empty());
+    assert_eq!(replay(0, false), (29, 1, 0, 0));
 }
 
 #[test]
 fn buffered_replies_match_the_typescript_outcomes() {
     let b = budget();
     assert_eq!(ids_of(parse(CASES[1], &b).need("cases").list(), "declines"), ["output-number-declines", "json-null-throws"]);
-    assert_eq!(replay(1, true), (15, 2, 13));
+    assert_eq!(replay(1, true), (15, 0, 2, 13));
 }

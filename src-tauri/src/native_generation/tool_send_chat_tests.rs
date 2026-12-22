@@ -156,19 +156,24 @@ async fn graphmem_writes_and_reads_in_one_round() {
 
 #[tokio::test]
 async fn graphmem_embedding_errors_reach_follow_up() {
-    for (missing, error) in [(true, "Error: Custom model requires a Custom Server URL"), (false, "Error: Unknown error occurred")] {
+    for (asked, model, error) in [
+        (false, "custom", "Error: Custom model requires a Custom Server URL"),
+        (false, "synthetic-unknown", "Error: Cannot read properties of null (reading 'data')"),
+        (true, "custom", "Error: Unknown error occurred"),
+    ] {
         // The provider can also fail after the tool ran. Its partial response still commits the graph.
-        let follow = if missing { graphmem_done() } else { replies(&case("partial").1).pop().unwrap() };
+        let follow = if asked { replies(&case("partial").1).pop().unwrap() } else { graphmem_done() };
         let server = serve(vec![graphmem_calls(true), follow]).await;
         let embeddings = serve(vec![Reply::Respond { status:"400 Bad Request", body:br#"{"error":"synthetic"}"#.to_vec() }]).await;
         let mut db = graphmem_database(&server.origin);
-        if !missing { db["hypaCustomSettings"]["url"] = json!(embeddings.origin); }
+        db["hypaModel"] = json!(model);
+        if asked { db["hypaCustomSettings"]["url"] = json!(embeddings.origin); }
         let mut harness = setup_database(db);
         let ready = prepare(&mut harness, &server.origin).await;
         let execution = finish(harness.execute(ready)).await;
         assert_eq!(phase(&execution), Phase::Completed, "{execution:?}");
         assert_graph(&harness, None);
-        assert_eq!(embeddings.requests().len(), usize::from(!missing));
+        assert_eq!(embeddings.requests().len(), usize::from(asked));
         assert_graph_follow_up(&server, error);
     }
 }

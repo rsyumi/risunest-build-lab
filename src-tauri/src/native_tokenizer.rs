@@ -1,3 +1,4 @@
+use crate::native_generation::page_model;
 use risunest_ir::stage::StageError;
 use risunest_ir::{Budget, Limits, Text};
 use risunest_tokenizer::id::model::OwnedModel;
@@ -106,12 +107,15 @@ pub(crate) trait ModelAssets {
 }
 
 /// The bundled frontend assets. A release build embeds `frontendDist` in the binary on every target; a dev build with
-/// `devUrl` reads that directory from disk instead, so it finds the models only after a frontend build. A path that
-/// is not bundled resolves to `index.html`, which `Artifact::verify` refuses.
+/// `devUrl` reads that directory from disk instead. A path that is not bundled resolves to `index.html`, which
+/// `Artifact::verify` refuses.
 struct AppAssets(tauri::AppHandle);
 
 impl ModelAssets for AppAssets {
     fn read(&self, path: &str) -> Option<Vec<u8>> {
+        // A development run can start before any frontend build.
+        #[cfg(debug_assertions)]
+        if let Ok(bytes) = std::fs::read(format!("{}/../public{path}", env!("CARGO_MANIFEST_DIR"))) { return Some(bytes); }
         self.0.asset_resolver().get(path.to_owned()).map(|asset| asset.bytes)
     }
 }
@@ -477,10 +481,8 @@ pub(crate) fn count_generation_text(encoding: Encoding, text: &str) -> Result<u3
     count_tiktoken(encoding, text)
 }
 
+// The batch limits bound the command's messages. A send counts its own texts in this process, at any length.
 fn count_tiktoken(encoding: Encoding, text: &str) -> Result<u32, NativeTokenizerError> {
-    if text.len() > MAX_AGGREGATE_INPUT_BYTES {
-        return Err(NativeTokenizerError::new("aggregate_input_limit_exceeded", "Native tokenizer aggregate UTF-8 input limit exceeded."));
-    }
     encoding.check(text).map_err(|special| refused(0, Refusal::DisallowedSpecial(special)))?;
     Ok(encoding.count(text).map_err(|refusal| refused(0, refusal))? as u32)
 }
@@ -490,6 +492,8 @@ pub(crate) enum GenerationCounter {
     PluginMissing,
     Tiktoken(Encoding),
     Model(Arc<OwnedModel>),
+    /// The tokenizer of a Hugging Face repository, which runs in the page.
+    Page(Arc<str>),
 }
 
 #[derive(Debug)]
@@ -526,63 +530,53 @@ impl GenerationCounter {
         Self::with_models(id, &NO_MODELS)
     }
 
-    /// The missing plugin tokenizer returns `[0]` for every text. A real plugin callback needs a host.
-    pub(crate) fn counts(id: TokenizerId) -> bool { id == TokenizerId::PluginMissing || id.encoding().is_some() || MODEL_FAMILIES.contains(&id) }
-
     pub(crate) fn with_models<A: ModelAssets>(id: TokenizerId, models: &Models<A>) -> Result<Self, &'static str> {
         match id {
             TokenizerId::PluginMissing => Ok(Self::PluginMissing),
             TokenizerId::Cl100kBase => Ok(Self::Tiktoken(Encoding::Cl100kBase)),
             TokenizerId::O200kBase => Ok(Self::Tiktoken(Encoding::O200kBase)),
             id if MODEL_FAMILIES.contains(&id) => models.ensure(id).map(Self::Model).map_err(|_| "tokenizerModel"),
-            _ => Err("tokenizer"),
+            _ => unreachable!("a send resolves only the tokenizers that run here"),
         }
     }
 
-    pub(crate) fn evaluate(&self, text: &Text, budget: &Budget, screen: bool) -> Result<u32, GenerationCountError> {
-        use GenerationCountError::{Stage, Tokenizer};
+    pub(crate) fn evaluate(&self, text: &Text, budget: &Budget) -> Result<u32, GenerationCountError> {
+        use GenerationCountError::Tokenizer;
         match self {
             Self::PluginMissing => Ok(1),
             Self::Tiktoken(encoding) => {
                 let input = tiktoken_input(text);
-                if screen {
-                    if input.len() > MAX_AGGREGATE_INPUT_BYTES {
-                        return Err(Stage(StageError::Unsupported(Cow::Borrowed("tokenizer-input-limit"))));
-                    }
-                    if encoding.screen(&input).is_err() {
-                        return Err(Stage(StageError::Unsupported(Cow::Borrowed("tokenizer-regex-limit"))));
-                    }
-                }
                 count_tiktoken(*encoding, &input).map_err(|error| Tokenizer(error.code))
             }
-            Self::Model(_) => self.model_ids(text, budget).map(|ids| ids.len() as u32),
+            Self::Model(_) | Self::Page(_) => self.model_ids(text, budget).map(|ids| ids.len() as u32),
         }
-    }
-
-    fn check_id_input(text: &Text, budget: &Budget) -> Result<(), GenerationCountError> {
-        if text.utf8_accounting_len(budget)? > MAX_AGGREGATE_INPUT_BYTES {
-            return Err(StageError::Unsupported(Cow::Borrowed("tokenizer-input-limit")).into());
-        }
-        Ok(())
     }
 
     pub(crate) fn strong_ban_ids(&self, text: &Text, budget: &Budget) -> Result<Vec<u32>, GenerationCountError> {
-        Self::check_id_input(text, budget)?;
         risunest_tokenizer::counter::ban::local_ids(text, budget, |input| self.model_ids(input, budget))
     }
 
     pub(crate) fn model_ids(&self, text: &Text, budget: &Budget) -> Result<Vec<u32>, GenerationCountError> {
         use GenerationCountError::{Stage, Tokenizer};
-        Self::check_id_input(text, budget)?;
         match self {
             Self::PluginMissing => Ok(vec![0]),
             Self::Tiktoken(encoding) => encoding.encode(&tiktoken_input(text))
                 .map_err(|refusal| Tokenizer(refused(0, refusal).code)),
             Self::Model(model) => model.encode(text, budget).map_err(|error| match error {
                 StageError::Invalid(_) => Tokenizer("tokenizer_failed".into()),
+                StageError::Unsupported(name) => Tokenizer(name.replace('-', "_")),
                 error => Stage(error),
             }),
+            Self::Page(model) => page_model::token_ids_blocking(model, text, budget),
         }
+    }
+
+    pub(crate) fn in_page(&self) -> bool { matches!(self, Self::Page(_)) }
+
+    /// [`Self::model_ids`] for a task that must not hold its thread while the page counts.
+    pub(crate) async fn model_ids_async(&self, text: &Text, budget: &Budget) -> Result<Vec<u32>, GenerationCountError> {
+        let Self::Page(model) = self else { return self.model_ids(text, budget) };
+        page_model::token_ids(model, text, budget).await
     }
 }
 
@@ -780,6 +774,20 @@ pub(crate) mod tests {
         }
     }
 
+    #[test]
+    fn a_send_counts_text_longer_than_one_command_batch() {
+        let budget = Budget::new(MODEL_LIMITS, Arc::default()).unwrap();
+        let words = MAX_AGGREGATE_INPUT_BYTES / 5 + 1;
+        let text = Text::from_str(&"word ".repeat(words), &budget).unwrap();
+        for id in [TokenizerId::Cl100kBase, TokenizerId::Mistral] {
+            let counter = generation_counter_from_public_assets(id).unwrap();
+            let count = counter.evaluate(&text, &budget).unwrap() as usize;
+            assert!(count >= words, "{id:?}");
+            // `strong_ban_ids` reads its IDs here too, but for hundreds of variants of its text.
+            assert_eq!(counter.model_ids(&text, &budget).unwrap().len(), count, "{id:?}");
+        }
+    }
+
     // A family's model is read on the first batch that selects it and kept for the batches that select it next, and only
     // the recorded artifact is loaded: any other bytes (an unbundled path resolves to the app's `index.html`) decline the
     // batch and are not read again, while a read that finds no asset declines it and is tried again by the next batch.
@@ -853,7 +861,7 @@ pub(crate) mod tests {
                         Text::from_units(&units, &budget).unwrap()
                     }
                 };
-                assert_eq!(counter.evaluate(&text, &budget, true).unwrap() as usize, expected.as_array().unwrap().len(), "{id}");
+                assert_eq!(counter.evaluate(&text, &budget).unwrap() as usize, expected.as_array().unwrap().len(), "{id}");
             }
         };
         check(&counter);
