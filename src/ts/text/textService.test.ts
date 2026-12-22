@@ -226,6 +226,15 @@ it('stops a text without a message once its caller has gone', async () => {
     }
     await expect(runEditDisplay('in', undefined, controller.signal)).rejects.toThrow('abort')
     expect(parts).toEqual(['triggers'])
+    pluginV2.editdisplay.clear()
+    const late = new AbortController()
+    app.answer = () => {
+        late.abort()
+        return { revision: 1, text: 'x', edits: [], emotions: [], skipped: false }
+    }
+    await expect(runEditDisplay('in', undefined, late.signal)).rejects.toThrow('abort')
+    app.answer = () => { throw new Error('asked') }
+    await expect(runEditDisplay('in', undefined, late.signal)).rejects.toThrow('abort')
 })
 
 it('counts the lore the core asks for and sets the variables of the activated entries', async () => {

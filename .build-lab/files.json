@@ -28389,8 +28389,8 @@
     {
       "path": "src/ts/text/textService.test.ts",
       "mode": "100644",
-      "bytes": 18338,
-      "sha256": "adf9e427407e82b284bfec67b38f8c3efd8cf72a1765be791759076ae4f820b2"
+      "bytes": 18773,
+      "sha256": "eb32f32424136c599e902f5cd8de316e5cc3790885c9bd86a72cc76b3b3c92b7"
     },
     {
       "path": "src/ts/text/textService.ts",
