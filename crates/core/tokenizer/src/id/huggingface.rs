@@ -7,7 +7,8 @@ use risunest_ir::stage::StageError;
 use risunest_ir::{Budget, Text};
 use std::borrow::Cow;
 use tokenizers::utils::SysRegex;
-use tokenizers::{NormalizedString, Normalizer, Tokenizer};
+use tokenizers::tokenizer::normalizer::Range;
+use tokenizers::{Encoding, NormalizedString, Normalizer, Tokenizer};
 
 /// The longest run a Hugging Face family's pattern matches with one repeated class. fancy-regex 0.14.0 keeps a stack
 /// entry for each code point of such a match and, past 1,000,000, stops the search without an error, so tokenizers
@@ -28,6 +29,11 @@ fn run_classes(id: TokenizerId) -> Option<&'static str> {
     }
 }
 
+fn utf8<'a>(input: &'a [u8], budget: &Budget) -> Result<&'a str, StageError> {
+    budget.work(input.len())?;
+    std::str::from_utf8(input).map_err(|_| StageError::Invalid(Cow::Borrowed("emscripten-utf8")))
+}
+
 pub(crate) struct Processor {
     tokenizer: Tokenizer,
     runs: Option<SysRegex>,
@@ -42,9 +48,11 @@ impl Processor {
         Ok(Self { tokenizer, runs, normalized: matches!(id, TokenizerId::Claude | TokenizerId::Cohere) })
     }
 
-    // Whether the family's pattern would match a run longer than `MAX_CLASS_RUN`.
-    fn long_run(&self, source: &str, budget: &Budget) -> Result<bool, StageError> {
-        let Some(runs) = &self.runs else { return Ok(false) };
+    // Where `source` has to be cut so that the family's pattern finishes: its runs past a bound. In order.
+    fn cuts(&self, source: &str, budget: &Budget) -> Result<Vec<usize>, StageError> {
+        let Some(runs) = &self.runs else { return Ok(Vec::new()) };
+        budget.work(source.len())?;
+        let mut cuts = unicode::huggingface_cuts(source);
         let mut normalized = None;
         if let Some(normalizer) = self.tokenizer.get_normalizer().filter(|_| self.normalized) {
             let mut text = NormalizedString::from(source);
@@ -53,25 +61,43 @@ impl Processor {
         }
         let text = normalized.as_ref().map_or(source, NormalizedString::get);
         budget.work(text.len())?;
-        Ok(runs.find_iter(text).any(|(start, end)| end - start > MAX_CLASS_RUN && text[start..end].chars().count() > MAX_CLASS_RUN))
+        for cut in unicode::cuts(text, runs.find_iter(text), MAX_CLASS_RUN) {
+            // The start of the source character the normalized one comes from.
+            cuts.push(match &normalized {
+                Some(normalized) => normalized.convert_offsets(Range::Normalized(cut..text.len())).map_or(0, |range| range.start),
+                None => cut,
+            });
+        }
+        cuts.sort_unstable();
+        cuts.dedup();
+        cuts.retain(|cut| *cut != 0);
+        Ok(cuts)
+    }
+
+    fn tokens(&self, source: &str, budget: &Budget) -> Result<Encoding, StageError> {
+        let encoded = self.tokenizer.encode_fast(source, false).map_err(|_| StageError::Invalid(Cow::Borrowed("huggingface-encode")))?;
+        budget.work(encoded.len())?;
+        Ok(encoded)
     }
 
     pub(crate) fn encode(&self, text: &Text, budget: &Budget) -> Result<Vec<u32>, StageError> {
         // web-tokenizers sends both JSON and SentencePiece encoders emscripten's UTF-8 conversion.
         let input = emscripten_utf8(text, budget)?;
-        let source = std::str::from_utf8(input.as_slice()).map_err(|_| StageError::Invalid(Cow::Borrowed("emscripten-utf8")))?;
-        budget.work(source.len())?;
-        if self.runs.is_some() {
-            budget.work(source.len())?;
-            unicode::screen_huggingface(source).map_err(|name| StageError::Unsupported(Cow::Borrowed(name)))?;
-        }
-        if self.long_run(source, budget)? {
+        let source = utf8(input.as_slice(), budget)?;
+        if !self.cuts(source, budget)?.is_empty() {
             return Err(StageError::Unsupported(Cow::Borrowed("tokenizer-regex-limit")));
         }
-        let encoded = self.tokenizer.encode_fast(source, false).map_err(|_| StageError::Invalid(Cow::Borrowed("huggingface-encode")))?;
-        budget.work(encoded.len())?;
+        let encoded = self.tokens(source, budget)?;
         let _charge = budget.reserve_owned(encoded.len().saturating_mul(std::mem::size_of::<u32>()))?;
         Ok(encoded.get_ids().to_vec())
+    }
+
+    /// How many IDs `encode` returns. Text it declines is counted in pieces.
+    pub(crate) fn count(&self, text: &Text, budget: &Budget) -> Result<usize, StageError> {
+        let input = emscripten_utf8(text, budget)?;
+        let source = utf8(input.as_slice(), budget)?;
+        let cuts = self.cuts(source, budget)?;
+        unicode::pieces(source, &cuts).try_fold(0, |total, piece| Ok(total + self.tokens(piece, budget)?.len()))
     }
 }
 

@@ -1,5 +1,5 @@
 import { get } from "svelte/store";
-import { getCurrentCharacter, getCurrentChat, getDatabase, setCurrentChat, setDatabase, type Chat } from "../storage/database.svelte";
+import { getCurrentCharacter, getCurrentChat, getDatabase, setCurrentChat, setDatabase } from "../storage/database.svelte";
 import { selectedCharID } from "../stores.svelte";
 import { alertInput, alertMd, alertNormal, alertSelect } from "../alert";
 import { sayTTS } from "./tts";
@@ -11,7 +11,7 @@ import { runTriggerCommandInTypeScript } from "./interactionFallback";
 import { setSelectedChatVariable } from './selectedChatVariables'
 import { getActiveConversationSession } from '../storage/persistentDataRuntime.svelte'
 import type { ConversationOperationContext } from './conversationOperationContext'
-import type { OutputScriptConversation, ScriptHistoryWindow } from './outputScriptConversation'
+import type { OutputScriptConversation } from './outputScriptConversation'
 import type { GenerationReservation } from './generationState'
 import { ConversationSessionInactiveError } from '../storage/activeConversationSession'
 import {
@@ -29,18 +29,6 @@ export interface CommandGeneration {
     withCompleteConversation?<T>(run: () => Promise<T>): Promise<T | null>
 }
 
-/** The copy a trigger edits while its send holds only the newest messages and the selected chat holds none. */
-export interface CommandWindowChat {
-    read(): Chat
-    /** The copy to remove messages from. */
-    writeMessages(): Chat
-    adopt(chat: Chat): void
-    /** The draft a trigger run by this command shares, when the copy is one. */
-    readonly window?: ScriptHistoryWindow
-    /** Stores the copy, runs the step on the stored conversation and reads the copy again. */
-    runOnStoredConversation<T>(step: () => Promise<T>): Promise<T>
-}
-
 const messageCommands = ['send', 'sendas', 'comment', 'cut', 'del', 'multisend']
 
 export async function processMultiCommand(
@@ -49,7 +37,6 @@ export async function processMultiCommand(
     generation?: CommandGeneration,
     outputConversation?: OutputScriptConversation,
     source?: 'composer',
-    windowChat?: CommandWindowChat,
 ) {
     let pipe = ''
     const splited:string[] = []
@@ -71,7 +58,7 @@ export async function processMultiCommand(
         if (generation?.signal.aborted) return pipe
         outputConversation?.requireActive()
         const part = splited[i].trim()
-        const run = () => processCommand(part, pipe, conversationOperation, generation, outputConversation, source, windowChat)
+        const run = () => processCommand(part, pipe, conversationOperation, generation, outputConversation, source)
         // A command of a script that runs in the page has the conversation of that script.
         const complete = source === 'composer' && !conversationOperation && !outputConversation && generation?.withCompleteConversation
         const result = complete && messageCommands.includes(commandParser(part, pipe).commandName) ? await complete(run) : await run()
@@ -95,31 +82,18 @@ async function processCommand(
     generation?: CommandGeneration,
     outputConversation?: OutputScriptConversation,
     source?: 'composer',
-    windowChat?: CommandWindowChat,
 ): Promise<false | string> {
     let db = getDatabase()
     let currentChar = db.characters[get(selectedCharID)]
-    const readChat = (character: typeof currentChar | undefined) => windowChat?.read() ?? character?.chats[character.chatPage]
-    const readSession = () => windowChat ? null : getActiveConversationSession()
-    let currentChat = readChat(currentChar)
+    let currentChat = currentChar.chats[currentChar.chatPage]
+    // /trigger can run against an output window while the selected chat contains only metadata.
     let mutationTarget: ReturnType<typeof captureConversationMutationTarget>
     const getMutationTarget = () => mutationTarget ??= captureConversationMutationTarget(
         currentChar,
         currentChat,
-        readSession(),
+        getActiveConversationSession(),
     )
-    // Reports the write to the send whose trigger runs this command, so the send keeps its reply.
-    const write = (change: (target: typeof mutationTarget) => void) => {
-        const run = () => change(getMutationTarget())
-        if (conversationOperation) conversationOperation.reportWrite(run)
-        else run()
-    }
     let {commandName, arg, namedArg} = commandParser(command, pipe)
-
-    // A nested send reads the stored conversation, so its messages must not stay in the copy.
-    if (commandName === 'multisend' && generation && windowChat) {
-        return windowChat.runOnStoredConversation(() => processCommand(command, pipe, undefined, generation))
-    }
 
     if(!arg){
         arg = pipe
@@ -188,38 +162,36 @@ async function processCommand(
             return pipe
         }
         case 'send': {
-            write(target => appendConversationMessage(target, {
+            appendConversationMessage(getMutationTarget(), {
                 role: "user",
                 data: arg
-            }))
+            })
             setDatabase(db)
             return pipe
         }
         case 'sendas': {
             //name not implemented
-            write(target => appendConversationMessage(target, {
+            appendConversationMessage(getMutationTarget(), {
                 role: "char",
                 data: arg
-            }))
+            })
             setDatabase(db)
             return pipe
         }
         case 'comment': {
             //works differently, but its close enough
             const addition = `<Comment>\n${arg}\n</Comment>`
-            write(target => appendConversationComment(target, addition))
+            appendConversationComment(getMutationTarget(), addition)
             setDatabase(db)
             return pipe
         }
         case 'cut':{
-            windowChat?.writeMessages()
-            write(target => cutConversationMessages(target, arg))
+            cutConversationMessages(getMutationTarget(), arg)
             setDatabase(db)
             return pipe
         }
         case 'del': {
-            windowChat?.writeMessages()
-            write(target => retainConversationDeleteSlice(target, arg))
+            retainConversationDeleteSlice(getMutationTarget(), arg)
             if(!isNaN(parseInt(arg))) setDatabase(db)
             return pipe
         }
@@ -233,7 +205,7 @@ async function processCommand(
             return pipe
         }
         case 'multisend':{
-            switch (await multiSend(arg, generation, source === 'composer', conversationOperation, windowChat)) {
+            switch (await multiSend(arg, generation, source === 'composer')) {
                 case 'sent': return ''
                 case 'left': return false
                 default: return pipe
@@ -270,7 +242,7 @@ async function processCommand(
                 const { runTriggerCommand } = await import('./nativeInteraction')
                 await runTriggerCommand(arg, generation)
             } else {
-                await runTriggerCommandInTypeScript(arg, { conversationOperation, outputConversation, windowChat, generation })
+                await runTriggerCommandInTypeScript(arg, { conversationOperation, outputConversation, generation })
             }
             if (generation?.signal.aborted) return pipe
             return

@@ -19,8 +19,7 @@ import {
     getPersistentStorageAuthorityEpoch,
 } from '../storage/persistentDataRuntime.svelte'
 import { selectedCharID } from '../stores.svelte'
-import type { CommandGeneration, CommandWindowChat } from './command'
-import type { ConversationOperationContext } from './conversationOperationContext'
+import type { CommandGeneration } from './command'
 import { sendChat } from './index.svelte'
 
 /** `refused` sent nothing, and `left` covers a conversation that was left or changed. */
@@ -29,23 +28,16 @@ export type MultiSendEnd = 'sent' | 'refused' | 'stopped' | 'left'
 /**
  * Sends the parts of a `/multisend` one after another into the selected conversation, whose messages are loaded. A
  * failed request does not end the rest. `ordinary` sends run natively in the app, which reads the stored conversation,
- * so each message is stored before its request; it rejects when that fails. The send whose trigger runs the command
- * passes its `operation`, which keeps its reply, and the copy of the messages the trigger edits.
+ * so each message is stored before its request; it rejects when that fails.
  */
-export async function multiSend(
-    text: string,
-    generation: Pick<CommandGeneration, 'signal' | 'reservation'> | undefined,
-    ordinary: boolean,
-    operation?: ConversationOperationContext,
-    windowChat?: CommandWindowChat,
-): Promise<MultiSendEnd> {
+export async function multiSend(text: string, generation: Pick<CommandGeneration, 'signal' | 'reservation'> | undefined, ordinary: boolean): Promise<MultiSendEnd> {
     if (refuseGenerationWhilePluginsWait()) return 'refused'
     const parts = text.split('|||')
     const clear = parts[0].trim() === 'clear'
     if (clear) parts.shift()
     const current = () => {
         const character = getDatabase().characters[get(selectedCharID)]
-        return [character, windowChat?.read() ?? character?.chats[character.chatPage], windowChat ? null : getActiveConversationSession()] as const
+        return [character, character?.chats[character.chatPage], getActiveConversationSession()] as const
     }
     let target = captureConversationMutationTarget(...current())
     const owner = ordinary && generation ? {
@@ -72,10 +64,8 @@ export async function multiSend(
             if (!ownerIsCurrent() || !isConversationMutationTargetCurrent(target, ...current())) return 'left'
             const previousSession = target.session
             const message = { role: 'user', data } as const
-            if (clear) windowChat?.writeMessages()
-            const write = () => clear ? resetConversationWithMessage(target, message) : appendConversationMessage(target, message)
-            if (operation) operation.reportWrite(write)
-            else write()
+            if (clear) resetConversationWithMessage(target, message)
+            else appendConversationMessage(target, message)
             if (!follow()) return 'left'
             if (owner && isTauri) {
                 try {
@@ -86,12 +76,7 @@ export async function multiSend(
                 if (generation?.signal.aborted) return 'stopped'
                 if (!follow(true)) return 'left'
             }
-            // The caller of the trigger follows what the send writes, but nobody else's change.
-            if (generation) await sendChat({
-                signal: generation.signal,
-                nativeIntent: ordinary ? 'ordinary' : undefined,
-                onConversationCommit: operation?.onCommitted,
-            }, generation.reservation)
+            if (generation) await sendChat({ signal: generation.signal, nativeIntent: ordinary ? 'ordinary' : undefined }, generation.reservation)
             else await sendChat()
             if (!follow(true)) return 'left'
             if (target.session !== previousSession) {

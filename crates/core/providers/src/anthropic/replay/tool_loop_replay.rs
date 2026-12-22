@@ -27,7 +27,7 @@ fn machine(fixture: &Jv, entry: &Jv, prepared: &Prepared, built: BuiltRequest, b
     let db = Db::new(fixture, entry);
     let options = ClaudeLoopOptions {
         remember_tool_usage: entry.get("rememberToolUsage").is_some_and(Jv::flag),
-        extract_json: (entry.has("extractJson") && db.flag("jsonSchemaEnabled")).then(|| entry.need("extractJson").text(b)),
+        extract_json: (entry.has("extractJson") && db.flag("jsonSchemaEnabled")).then(|| db.text("jsonSchema", b)),
         bedrock: prepared.bedrock,
     };
     ClaudeToolLoop::new(built, options, b).unwrap()
@@ -42,7 +42,7 @@ fn tool_loops_match_the_typescript_loops() {
     let cases = fixture.need("cases").list();
     let records = recorded.need("cases").list();
     assert_eq!(cases.len(), records.len());
-    assert_eq!(cases.len(), 30);
+    assert_eq!(cases.len(), 29);
     let mut failures = Vec::new();
     for (entry, record) in cases.iter().zip(records) {
         let id = entry.need("id").string();

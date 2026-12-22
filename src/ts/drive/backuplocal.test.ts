@@ -30,7 +30,6 @@ const state = vi.hoisted(() => ({
     fullReadFile: vi.fn(async () => new Uint8Array([99])),
     restoreEvents: [] as string[],
     writerInits: 0,
-    saveCancelled: false,
     replacePersistentDatabase: vi.fn(async (_database: Database, _reason: string, _options?: import('../storage/saveCoordinator').PersistentReplacementOptions) => ({
         kind: 'committed', revision: 1, projection: 'applied',
     } as const)),
@@ -79,9 +78,7 @@ vi.mock('../globalApi.svelte', () => ({
             state.written.set(name, value)
         }
 
-        async close() {
-            if (state.saveCancelled) throw new DOMException('cancelled', 'AbortError')
-        }
+        async close() {}
     },
 }))
 
@@ -455,7 +452,6 @@ describe('local backup persistent snapshot', () => {
         await store.open()
         const persisted = structuredClone(risuSaveFixtureDatabase) as Database
         persisted.botPresets.forEach((preset, index) => { preset.id = `synthetic-local-backup-preset-${index}` })
-        persisted.characters[0].image = 'assets\\missing-profile.png'
         const pluginAssetKey = 'assets/plugin-storage.bin'
         const pluginAssetBytes = Uint8Array.of(11, 22, 33)
         persisted.pluginCustomStorage = {
@@ -485,12 +481,6 @@ describe('local backup persistent snapshot', () => {
 
         const { SaveLocalBackup } = await import('./backuplocal')
         await SaveLocalBackup()
-        const { language } = await import('../../lang')
-        const { alertMd } = await import('../alert')
-        const warning = vi.mocked(alertMd).mock.calls[0][0]
-        expect(warning).toContain(language.fileMessages.missingFiles)
-        expect(warning).toContain(language.charIcon)
-        expect(warning).toContain('assets/missing-profile.png')
 
         const databaseBytes = state.written.get('database.risudat')
         expect(databaseBytes).toBeDefined()
@@ -645,15 +635,7 @@ describe('local backup persistent snapshot', () => {
         expect(state.written.get('assets\\partial-profile.png')).toEqual(profileBytes)
         const { alertMd, alertNormal } = await import('../alert')
         expect(alertMd).not.toHaveBeenCalled()
-        const { language } = await import('../../lang')
-        expect(alertNormal).toHaveBeenCalledWith(language.fileMessages.partialBackupSaved)
-
-        // The iOS save sheet opens only when the file is closed.
-        state.saveCancelled = true
-        vi.mocked(alertNormal).mockClear()
-        await SavePartialLocalBackup()
-        state.saveCancelled = false
-        expect(vi.mocked(alertNormal).mock.calls).toEqual([[language.risuNest.importDialog.resultExportCancelled]])
+        expect(alertNormal).toHaveBeenCalledWith('Success')
 
         // Expiry stops the backup before it writes another entry.
         state.written.clear()

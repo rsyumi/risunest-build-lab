@@ -318,7 +318,7 @@ fn uses_schema_cbs(snapshot: &PreparationSnapshot, db: &Value, targets: &[SendTa
 }
 
 /// The stored schema texts a request can render, by what renders them.
-struct SchemaSources { extract: bool, interface: bool }
+struct SchemaSources { extract: bool, interface: bool, claude: bool }
 
 impl SchemaSources {
     /// The sources whose text `matches`, or none when no request can render one.
@@ -333,7 +333,9 @@ impl SchemaSources {
             let Ok(input) = Text::from_str(text, &budget) else { return true };
             risunest_prompt::templates::json_schema::is_interface(&input)
         });
-        (extract || interface).then_some(Self { extract, interface })
+        // Buffered Claude renders jsonSchema itself as the extraction key, even for a non-interface.
+        let claude = truth(&preset["extractJson"]) && schema.is_some();
+        (extract || interface || claude).then_some(Self { extract, interface, claude })
     }
 
     fn reach(&self, snapshot: &PreparationSnapshot, targets: &[SendTarget<'_>]) -> bool {
@@ -342,7 +344,7 @@ impl SchemaSources {
             Profile::Gemini => self.extract || self.interface,
             Profile::OpenAiCompatible => self.extract || self.interface && !matches!(target.capture_provider(snapshot, &mut records),
                 Ok(Some(CapturedProvider { provider: CompatibleProvider::OpenAiCompatible(config), .. })) if !config.sends_schema()),
-            Profile::Anthropic => !target.streaming && !target.batch && self.extract,
+            Profile::Anthropic => !target.streaming && !target.batch && self.claude,
             _ => false,
         })
     }
@@ -411,7 +413,7 @@ pub(crate) fn hypa_v3_boundary_sources(snapshot: &PreparationSnapshot) -> Result
         .map(|name| &db[name]);
     let character = ["systemPrompt", "desc", "personality", "scenario", "replaceGlobalNote", "exampleMessage",
         "postHistoryInstructions", "firstMessage", "alternateGreetings", "depth_prompt", "bias"].map(|name| &snapshot.history.character[name]);
-    let provider = super::cbs::PluginProvider::current_name(&snapshot.preset);
+    let provider = super::cbs::PluginProvider::current_name(&snapshot.preset, &snapshot.root);
     let sources = (settings, provider, character, chat, bound.map(|persona| &persona["personaPrompt"]));
     let bytes = serde_json::to_vec(&sources).map_err(|_| PreparationError::Invalid("history-window-hypa".into()))?;
     Ok(risunest_sync_wire::hash(&bytes))

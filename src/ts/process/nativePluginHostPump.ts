@@ -7,8 +7,8 @@ import {
 import { releaseLocalChat } from './nativeLocalChat'
 import { documentConsumer, failureAnswer, encodeAnswer, waitWhileLive, type Exchange, type HostSend } from './nativePluginHostWire'
 import {
-    type NativeInferencePreparation, runDialog, runImage, previewProviderAnswers, serveProvider, isMediaRead,
-    type MCPCall, type ProviderCall, type ProviderUnit, runPluginCall, runInferenceCall, previewHook, previewPageCall, type NativePluginHostOptions,
+    type NativeInferencePreparation, runDialog, runImage, previewProviderAnswer, serveProvider, isMediaRead,
+    type MCPCall, runPluginCall, runInferenceCall, previewHook, previewPageCall, type NativePluginHostOptions,
 } from './nativePluginHostCalls'
 
 export interface NativePluginHost {
@@ -213,7 +213,6 @@ async function pumpHost(send: HostSend, controller: AbortController, preparation
             if (stops?.aborted) stopHost()
             stops?.addEventListener('abort', stopHost, { once: true })
             let json: string | undefined
-            let previewReply: { call: ProviderCall; units: ProviderUnit[] } | undefined
             let closeRequestPhase: (() => Promise<void>) | undefined
             try {
                 if (options.requestPhase && !preparing) await waitWhileLive(options.requestPhase, signal)
@@ -261,8 +260,7 @@ async function pumpHost(send: HostSend, controller: AbortController, preparation
                     if (answer === undefined) return
                     json = answer
                 } else if (hook && reply.call.kind === 'provider') {
-                    const { call } = reply
-                    previewReply = { call, units: await waitWhileLive(previewProviderAnswers(call, signal, hook), signal, hook.assertTarget) }
+                    json = await waitWhileLive(previewProviderAnswer(reply.call, signal, hook), signal, hook.assertTarget)
                 } else if (reply.call.kind === 'provider') {
                     const { preparing, followUp, collectStream, argument } = reply.call
                     const buffered = preparing || followUp ? !collectStream : !!options.bufferedProviders
@@ -295,12 +293,6 @@ async function pumpHost(send: HostSend, controller: AbortController, preparation
             if (reply.call.kind !== 'previewBody') served?.afterHook()
             holdingPreparationPlugin = false
             holdingTool = false
-            if (previewReply) {
-                const { call, units } = previewReply
-                reply = await waitWhileLive(serveProvider(holding, call, signal, exchange, !call.collectStream, undefined, units), signal)
-                holding = undefined
-                continue
-            }
             const parts = json === undefined ? [{ id: holding, index: 0, last: true, text: '' }] : encodeAnswer(holding, reply.call.kind, json)
             for (const part of parts) {
                 reply = await exchange(true, part)

@@ -199,8 +199,6 @@ pub(super) async fn supervise<R: Runtime>(app: AppHandle<R>, ticket: Ticket, hos
         }))
     };
     let mut host = host.with_speech(speech).with_inlays(app.clone()).with_inlay_writer(app.clone()).with_lua_request(app.clone());
-    #[cfg(test)]
-    { host.openai_test_url = app.try_state::<OpenAiTestUrl>().map(|url| url.inner().0.clone()); }
     let (embedding, plugins, mut renderer) = registry().find(&scope, &ticket).filter(|operation| operation.claim_id == claim.id)
         .map(|operation| {
             host.ban_updates = operation.ban_updates.as_ref().map(|slot| (slot.receiver.clone(), slot.renderer_reset.clone()));
@@ -313,8 +311,6 @@ async fn supervise_ready<R: Runtime>(app: AppHandle<R>, ticket: Ticket, mut read
     ready.attach_host_port(|| plugins.clone());
     #[cfg(test)]
     if let Some(url) = app.try_state::<OpenAiTestUrl>() { ready.set_openai_direct_test_url(url.inner().0.clone()); }
-    #[cfg(test)]
-    if let Some(origin) = app.try_state::<NovelListTestOrigin>() { ready.set_novellist_test_origin(&origin.inner().0); }
     if let Some(registry) = app.try_state::<crate::native_mcp::McpOwner>() {
         ready.attach_tools(registry.inner().clone());
         let (scope, ticket, id) = (scope.clone(), ticket.clone(), claim.id);

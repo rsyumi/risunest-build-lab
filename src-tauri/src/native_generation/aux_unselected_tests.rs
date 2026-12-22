@@ -14,8 +14,8 @@ async fn stop_strings_render_without_an_open_conversation() {
         let server = serve(vec![Reply::Respond { status: "200 OK",
             body: serde_json::to_vec(&json!({"choices":[{"text":"La marea."}]})).unwrap() }]).await;
         let (_directory, mut store, intent) = stored(&database(&json!({
-            "root":{"requestRetrys":0,"globalChatVariables":{"toggle_tide":"high"}},
-            "preset":{"subModel":"ooba","textgenWebUIBlockingURL":format!("{}/api", server.origin),"instructChatTemplate":"chatml","localStopStrings":
+            "root":{"textgenWebUIBlockingURL":format!("{}/api", server.origin),"requestRetrys":0,"globalChatVariables":{"toggle_tide":"high"}},
+            "preset":{"subModel":"ooba","instructChatTemplate":"chatml","localStopStrings":
                 ["END","{{user}}:\\n","{{char}}:","{{lastmessage}}|{{getvar::mood}}","{{getglobalvar::toggle_tide}}"]}
         })));
         let request: Request = serde_json::from_value(json!({

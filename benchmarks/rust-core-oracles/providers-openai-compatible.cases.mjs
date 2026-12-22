@@ -378,9 +378,6 @@ function writeResponses(baseDb) {
   // Multiline.
   add('multiline-two-choices', { db: { genTime: 2 }, reply: ok({ choices: [{ message: msg('one') }, { message: msg('two') }] }) })
   add('multiline-null-content', { db: { genTime: 2 }, reply: ok({ choices: [{ message: msg(null) }, { message: msg('two') }] }) })
-  add('multiline-empty-choices', { db: { genTime: 2 }, reply: ok({ choices: [] }) })
-  add('multiline-choices-text', { db: { genTime: 2 }, reply: ok({ choices: 'none' }) })
-  add('multiline-choices-object', { db: { genTime: 2 }, reply: ok({ choices: { 0: { message: msg('one') } } }) })
   add('multiline-continue-is-single', { db: { genTime: 2 }, continue: true, reply: ok({ choices: [{ message: msg('one') }, { message: msg('two') }] }) })
 
   // Errors.

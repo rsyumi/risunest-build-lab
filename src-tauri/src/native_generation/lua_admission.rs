@@ -840,7 +840,7 @@ fn answer_on<'a>(thread: &Mutex<Option<LuaThread>>, request: HostRequest, snapsh
         HostRequest::Lua { mode: LuaMode::Script(ScriptMode::EditInput), .. } =>
             modules.iter().map(|(code, _)| source_text(code).into_owned()).collect(),
         HostRequest::Lua { trigger: LuaTrigger::Effect { .. }, mode: LuaMode::Trigger(_), .. } => Vec::new(),
-        request => return Ok((HostReply::Unsupported(super::prepare::unanswered_name(request)), false)),
+        request => return Err(super::prepare::unanswered(request)),
     };
     let owner = character["chaId"].as_str().unwrap_or_default().to_owned();
     let (calls, nested) = mpsc::sync_channel(CALL_QUEUE);

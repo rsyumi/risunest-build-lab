@@ -12,7 +12,7 @@
     }
 
     let { presentation, onActivate = () => {} }: Props = $props()
-    const text = $derived(language.risuNest.appMenu)
+    const text = language.risuNest.appMenu
     const canExit = appExitAvailable()
 
     function refresh(): void {

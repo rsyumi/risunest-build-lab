@@ -1,10 +1,10 @@
 {
   "schema": 1,
   "generator": "benchmarks/rust-core-oracles/templates-glue.oracle.test.ts",
-  "fixtureSha256": "3028482e6e325cb7e23e6cbbc45134d6c83397931421da3b79a3ba13e3c4eb3c",
+  "fixtureSha256": "ae17027356de3c3169723267ddeef6ef39908aa31dbfaa621560d89525370672",
   "tsSourceSha256": {
     "src/ts/process/templates/chatTemplate.ts": "d302dcdc22313a8f1961f96efe018e2fe3209daab5cf0bac6bd5fed5aca88ab7",
-    "src/ts/process/templates/templateCheck.ts": "35eab1abb9521561181e4556b5ebbd3122000be0781a5b9cefd2a459135d23e7"
+    "src/ts/process/templates/templateCheck.ts": "87470ed185cab6d9f4bf2f6d19f39b1bd01df085001ffebddfc3adb2e6aa51d1"
   },
   "node": "v24.12.0",
   "unicode": "16.0",
@@ -644,11 +644,11 @@
       "id": "check-empty",
       "result": {
         "ok": [
-          "Missing: Main Prompt",
-          "Missing: Global Note",
-          "Missing: Description",
-          "Missing: Lorebook",
-          "No chat with Until Chat End"
+          "No main prompt entry found",
+          "No global notes entry found",
+          "No description entry found",
+          "No lorebook entry found",
+          "No chat entry found with range end set to \"Until chat end\""
         ]
       }
     },
@@ -668,10 +668,10 @@
       "id": "check-multiple",
       "result": {
         "ok": [
-          "Several: Main Prompt",
-          "Several: Global Note",
-          "Missing: Description",
-          "Missing: Lorebook"
+          "Multiple main prompt entries found, this can result in unexpected behavior",
+          "Multiple global notes entries found, this can result in unexpected behavior",
+          "No description entry found",
+          "No lorebook entry found"
         ]
       }
     },
@@ -679,11 +679,11 @@
       "id": "check-unresolved",
       "result": {
         "ok": [
-          "Missing: Main Prompt",
-          "Missing: Global Note",
-          "Missing: Description",
-          "Missing: Lorebook",
-          "Unmatched: -8, 1.5, -10, 3"
+          "No main prompt entry found",
+          "No global notes entry found",
+          "No description entry found",
+          "No lorebook entry found",
+          "Chat are not connected: [-8, 1.5, -10, 3]"
         ]
       }
     },
@@ -691,10 +691,10 @@
       "id": "check-disabled-range",
       "result": {
         "ok": [
-          "Missing: Main Prompt",
-          "Missing: Global Note",
-          "Missing: Description",
-          "Missing: Lorebook"
+          "No main prompt entry found",
+          "No global notes entry found",
+          "No description entry found",
+          "No lorebook entry found"
         ]
       }
     },
@@ -702,10 +702,10 @@
       "id": "check-negative-zero",
       "result": {
         "ok": [
-          "Missing: Main Prompt",
-          "Missing: Global Note",
-          "Missing: Description",
-          "Missing: Lorebook"
+          "No main prompt entry found",
+          "No global notes entry found",
+          "No description entry found",
+          "No lorebook entry found"
         ]
       }
     },
@@ -713,12 +713,12 @@
       "id": "check-missing-bounds",
       "result": {
         "ok": [
-          "Missing: Main Prompt",
-          "Missing: Global Note",
-          "Missing: Description",
-          "Missing: Lorebook",
-          "No chat with Until Chat End",
-          "Unmatched: 2"
+          "No main prompt entry found",
+          "No global notes entry found",
+          "No description entry found",
+          "No lorebook entry found",
+          "No chat entry found with range end set to \"Until chat end\"",
+          "Chat are not connected: [2]"
         ]
       }
     },
@@ -726,11 +726,11 @@
       "id": "check-other-cards",
       "result": {
         "ok": [
-          "Missing: Main Prompt",
-          "Missing: Global Note",
-          "Missing: Description",
-          "Missing: Lorebook",
-          "No chat with Until Chat End"
+          "No main prompt entry found",
+          "No global notes entry found",
+          "No description entry found",
+          "No lorebook entry found",
+          "No chat entry found with range end set to \"Until chat end\""
         ]
       }
     },
@@ -738,11 +738,11 @@
       "id": "check-primitive-cards",
       "result": {
         "ok": [
-          "Missing: Main Prompt",
-          "Missing: Global Note",
-          "Missing: Description",
-          "Missing: Lorebook",
-          "No chat with Until Chat End"
+          "No main prompt entry found",
+          "No global notes entry found",
+          "No description entry found",
+          "No lorebook entry found",
+          "No chat entry found with range end set to \"Until chat end\""
         ]
       }
     },
@@ -750,12 +750,12 @@
       "id": "check-type-case",
       "result": {
         "ok": [
-          "Missing: Main Prompt",
-          "Missing: Global Note",
-          "Missing: Description",
-          "Missing: Lorebook",
-          "No chat with Until Chat End",
-          "Unmatched: 1"
+          "No main prompt entry found",
+          "No global notes entry found",
+          "No description entry found",
+          "No lorebook entry found",
+          "No chat entry found with range end set to \"Until chat end\"",
+          "Chat are not connected: [1]"
         ]
       }
     }

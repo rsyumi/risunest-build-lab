@@ -3,16 +3,13 @@
 use super::*;
 use super::super::{redraw::{self, Redraws}, request_triggers::RequestView};
 
-/// The name of a request that the owner of a run never answers.
-pub(in crate::native_generation) fn unanswered_name(request: &HostRequest) -> Cow<'static, str> {
-    Cow::Borrowed(match request {
+/// The failure of a run that asks for something its owner never answers.
+pub(in crate::native_generation) fn unanswered(request: &HostRequest) -> StageError {
+    StageError::Invalid(Cow::Borrowed(match request {
         HostRequest::Lua { .. } => "lua-request",
         _ => "host-request",
-    })
+    }))
 }
-
-/// The failure of a run that asks for something its owner never answers.
-pub(in crate::native_generation) fn unanswered(request: &HostRequest) -> StageError { StageError::Invalid(unanswered_name(request)) }
 
 pub(super) fn preparation_error(error: StageError, failure: &TokenizerFailure) -> PreparationError {
     if let Some(code) = failure.lock().unwrap_or_else(PoisonError::into_inner).take() { return PreparationError::Tokenizer(code); }

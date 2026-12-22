@@ -97,14 +97,9 @@ impl Memory {
             let Some(Value::Number(id)) = value.get(b"id", budget)? else { return Err(unreadable()) };
             let id = *id;
             // A missing or non-array `chatMemos` is the released corruption recovery (`:317-330`): an empty set,
-            // in place when the property exists and appended otherwise. The greeting has no ID, which JSON holds as
-            // null.
+            // in place when the property exists and appended otherwise.
             let memos = match take_array(&mut value, b"chatMemos", budget)? {
-                Some(mut values) => {
-                    budget.work(values.as_slice().len())?;
-                    for memo in values.as_mut_slice() { if matches!(memo, Value::Null) { *memo = Value::Undefined; } }
-                    unique(values.as_mut_slice(), budget)?
-                }
+                Some(mut values) => unique(values.as_mut_slice(), budget)?,
                 None => OwnedVec::new(budget)?,
             };
             value.define(text("chatMemos", budget)?, Value::Array(memos), budget)?;
@@ -184,7 +179,12 @@ impl Memory {
             let mut present = true;
             if let Some(Value::Array(values)) = main.value.get(b"chatMemos", budget)? {
                 for value in values.as_slice() {
-                    let found = match Key::of(value, budget)? { Some(key) => memos.get(&key, budget)?.is_some(), None => false };
+                    let found = match Key::of(value, budget)? {
+                        // The greeting has no ID. JSON holds that as null, which must not drop the summary that covers it.
+                        Some(Key::Null) => memos.get(&Key::Null, budget)?.or(memos.get(&Key::Undefined, budget)?).is_some(),
+                        Some(key) => memos.get(&key, budget)?.is_some(),
+                        None => false,
+                    };
                     if !found { present = false; break; }
                 }
             }
