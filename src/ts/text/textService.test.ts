@@ -294,30 +294,68 @@ it('keeps only the newest of the evaluations asked for while one runs', async ()
 })
 
 describe('the display scripts of a text', () => {
-    const context: NativeDisplayContext = { characterId: 'character', conversationId: 'conversation', totalMessages: 3, index: 1, currentTime: 10 }
-    const input = (plugin: (text: string) => Promise<{ text: string, variables: [string, string | null][] }>) => ({
-        live: true, scripts: { regexExcluded: false, displayRecovery: false, pluginEditDisplay: 1 }, scriptstate: { $mood: 'calm' },
-        lua: async (text: string) => ({ text, variables: [] as [string, string | null][] }), plugin,
+    const history = { revision: 4, totalMessages: 3, edits: [{ start: 2, deleteCount: 1, messages: [row('typed')] }] }
+    const reads: unknown[] = []
+    const context: NativeDisplayContext = {
+        characterId: 'character', conversationId: 'conversation', index: 1, currentTime: 10,
+        history: { pass: 'ordered', capture: () => ({ history, read: (read) => { reads.push(read) } }), settle: async () => null },
+    }
+    const input = (plugin: (text: string) => Promise<{ text: string, variables: [string, string | null][] }>, commit = (_variables: unknown[]) => {}) => ({
+        live: true, scripts: { regexExcluded: false, displayRecovery: false, pluginEditDisplay: 1 }, scriptstate: { $mood: 'calm' }, requestedAt: 9,
+        commit, avatar: async (owner: string) => `{{inlayed::${owner}}}`, plugin,
     })
+    const unanswered = async () => { throw new Error('no page script runs') }
+    const done = { session: null, step: { kind: 'done', text: 'a cat', edits: [], emotions: [], reads: [], untracked: false } }
+    beforeEach(() => { reads.length = 0 })
 
-    it('waits for the listeners of the page', async () => {
-        const calls: [string, Request][] = []
-        app.answer = (command, args) => {
-            calls.push([command, args])
-            return command === 'text_display' ? { session: 7, step: { kind: 'plugin', text: 'a dog' } } : { session: null, step: {
-                kind: 'done', text: 'a cat', edits: [{ index: 1, data: 'edited' }], emotions: [['happy', 'image']], reads: ['mood'], untracked: true,
-            } }
-        }
+    it('reads the messages the page shows and waits for the scripts of the page', async () => {
+        const calls: unknown[] = []
+        const steps = [
+            { session: 7, step: { kind: 'avatar', avatar: 'persona' } },
+            { session: 8, step: { kind: 'plugin', text: 'a dog', variables: [{ name: 'seen', value: '1' }] } },
+            { session: null, step: { kind: 'done', text: 'a cat', edits: [{ index: 1, data: 'edited' }], emotions: [['happy', 'image']],
+                reads: ['mood'], untracked: true, history: { rows: [[1, 3]] } } },
+        ]
+        app.answer = (command, args) => { calls.push([command, args]); return steps.shift() }
         const run = displayScriptRunner('text', context)
-        expect({ ...run }).toMatchObject({ characterId: 'character', conversationId: 'conversation', index: 1 })
-        await expect(run(input(async (text) => ({ text: `${text}!`, variables: [['mood', null]] })))).resolves.toEqual({
+        expect({ ...run }).toMatchObject({ characterId: 'character', conversationId: 'conversation', index: 1, history: context.history })
+        await expect(run(input(async (text) => {
+            calls.push('plugin')
+            return { text: `${text}!`, variables: [['mood', null]] }
+        }, (variables) => { calls.push(['commit', variables]) }))).resolves.toMatchObject({
             text: 'a cat', edits: [{ index: 1, data: 'edited' }], emotions: [['happy', 'image']], reads: ['mood'], untracked: true,
         })
         expect(calls).toMatchObject([
-            ['text_display', { request: { text: 'text', live: true, scriptstate: { $mood: 'calm' }, context: { characterId: 'character', index: 1 } } }],
-            ['text_display_resume', { session: 7, reply: { kind: 'plugin', text: 'a dog!', variables: [['mood', null]] } }],
+            ['text_display', { request: { text: 'text', live: true, scriptstate: { $mood: 'calm' }, requestedAt: 9, context: {
+                characterId: 'character', index: 1, revision: 4, totalMessages: 3, nativeHistory: { edits: history.edits },
+            } } }],
+            ['text_display_resume', { session: 7, reply: { kind: 'avatar', text: '{{inlayed::persona}}' } }],
+            ['commit', [{ name: 'seen', value: '1' }]], 'plugin',
+            ['text_display_resume', { session: 8, reply: { kind: 'plugin', text: 'a dog!', variables: [['mood', null]] } }],
         ])
+        expect(reads).toEqual([{ rows: [[1, 3]] }])
     })
+
+    it('asks again when a save overtook the messages', async () => {
+        const answers = [() => { throw { code: 'stale', name: null } }, () => { throw { code: 'missing', name: 'display-edits' } }, () => done]
+        app.answer = () => answers.shift()!()
+        await expect(displayScriptRunner('text', context)(input(unanswered))).resolves.toMatchObject({ text: 'a cat' })
+        expect(answers).toEqual([])
+    })
+
+    it.each([[false, ['text_display']], [true, ['text_display', 'text_display_resume']]])(
+        'leaves a text whose scripts the core cannot run (after a page script: %s)', async (started, expected) => {
+            const commands: string[] = []
+            app.answer = (command) => {
+                commands.push(command)
+                if (started && command === 'text_display') return { session: 7, step: { kind: 'plugin', text: 'x' } }
+                throw started ? { code: 'stale', name: null } : { code: 'unsupported', name: 'display-regex' }
+            }
+            await expect(displayScriptRunner('text', context)(input(async (text) => ({ text, variables: [] })))).resolves.toBeNull()
+            expect(commands).toEqual(expected)
+            // Any later change can let the scripts run.
+            expect(reads).toEqual([{ all: true }])
+        })
 
     it('stops between two steps once the caller aborts', async () => {
         const controller = new AbortController()
