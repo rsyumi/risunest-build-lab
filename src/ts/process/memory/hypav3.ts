@@ -538,6 +538,7 @@ async function hypaMemoryV3MainExp(
     const randomMemoryRatio =
         1 - settings.recentMemoryRatio - settings.similarMemoryRatio;
     const selectedImportantSummaries: Summary[] = [];
+    await tokenizer.prefetch(data.summaries.map((summary) => summary.text + summarySeparator));
 
     // Select important summaries
     {
@@ -1270,6 +1271,7 @@ async function hypaMemoryV3Main(
     const randomMemoryRatio =
         1 - settings.recentMemoryRatio - settings.similarMemoryRatio;
     const selectedImportantSummaries: Summary[] = [];
+    await tokenizer.prefetch(data.summaries.map((summary) => summary.text + summarySeparator));
 
     // Select important summaries
     {
@@ -1736,7 +1738,8 @@ function sanitizeSummaryContent(content: string): string {
     return content.replace(inlayTokenRegex, "[Image]");
 }
 
-export async function summarize(oaiMessages: OpenAIChat[], isResummarize: boolean = false, signal?: AbortSignal): Promise<string> {
+/** A summary outside a send sets `nativeAux`. */
+export async function summarize(oaiMessages: OpenAIChat[], isResummarize: boolean = false, signal?: AbortSignal, nativeAux = false): Promise<string> {
     signal?.throwIfAborted();
     const db = getDatabase();
     const settings = getCurrentHypaV3Preset().settings;
@@ -1770,6 +1773,7 @@ export async function summarize(oaiMessages: OpenAIChat[], isResummarize: boolea
 
         const response = await requestChatData(
             {
+                nativeAux,
                 formated,
                 bias: {},
                 useStreaming: false,
