@@ -314,7 +314,7 @@ impl Response {
         }
     }
 
-    /// A send that read only the messages after the summary cannot run a script added since then that may read the rest.
+    // A send that read only the messages after the summary cannot run a script added since then that may read the rest.
     pub(super) fn history_withheld(&self, current: &PreparationSnapshot) -> bool {
         self.snapshot.hypa_v3_window.as_ref().is_some_and(|window| window.boundary_memo.is_some())
             && !super::service::hypa_v3_boundary_response_allowed(current).unwrap_or(false)
@@ -347,7 +347,7 @@ impl Response {
     }
 
     fn admit_output(&self, snapshot: &PreparationSnapshot, port: Option<&HostPort>) -> Result<Evaluation, StageError> {
-        if self.history_withheld(snapshot) { return Err(StageError::Invalid(HISTORY_WITHHELD.into())); }
+        if self.history_withheld(snapshot) { return Err(StageError::Unsupported("memory".into())); }
         let (evaluation, trigger_page) = prepare::admit_response(snapshot, &self.snapshot)?;
         let (page, embedding, cache) = self.output_hosts(port);
         prepare::admit_output_hosts(snapshot, &evaluation, trigger_page, page, embedding, cache)?;
@@ -502,15 +502,13 @@ impl Response {
         self.refresh_host(&mut snapshot);
         let budget = Budget::new(limits, cancel.flag()).map_err(|error| compat(error, "output"))?;
         let (page, embedding, cache) = self.output_hosts(port.as_deref());
-        let admitted = if self.history_withheld(&snapshot) { Err(StageError::Invalid(HISTORY_WITHHELD.into())) }
+        let admitted = if self.history_withheld(&snapshot) { Err(StageError::Unsupported("memory".into())) }
             else { prepare::admit_stream_preview(&snapshot, &self.snapshot, lua_edit_output, page, embedding, cache) };
         let evaluation = match admitted {
             Ok(evaluation) => evaluation,
             // The current settings need something this send cannot do. Keep reading and recheck before processing the reply.
-            Err(error) if matches!(&error, StageError::Unsupported(_))
-                || matches!(&error, StageError::Invalid(name) if [HISTORY_WITHHELD, super::trigger_similarity::MODEL_UNAVAILABLE].contains(&name.as_ref())) =>
-                return Ok(Previewed::Withheld(snapshot.mode.is_continue()
-                    .then(|| continue_base(&snapshot, &budget, "output")).transpose()?)),
+            Err(StageError::Unsupported(_)) => return Ok(Previewed::Withheld(snapshot.mode.is_continue()
+                .then(|| continue_base(&snapshot, &budget, "output")).transpose()?)),
             Err(error) => return Err(stage_error(error)),
         };
         let runtime = super::rng::RunEntropy::new(&self.draws());
@@ -1164,8 +1162,6 @@ fn answer_trigger(request: HostRequest, snapshot: &PreparationSnapshot, budget: 
 }
 
 const PLUGIN_LOST: &str = "Plugin sandbox terminated";
-/// The settings now need messages this send did not read.
-pub(super) const HISTORY_WITHHELD: &str = "history-withheld";
 const MAX_DIAGNOSTIC_UNITS: usize = 4096;
 
 // Why an `editoutput` call failed, and the text the route shows for it when that is not a fixed text.

@@ -32,7 +32,6 @@ export type NativePreviewHost = ReturnType<typeof captureNativePreviewHooks> & {
     target: GeneratingConversation
     recordProcessEmotions(names: string[], assertLive: () => void): Promise<void>
     localMiniLM: boolean
-    localSummary: boolean
     assertTarget(): void
     afterHook(): void
 }

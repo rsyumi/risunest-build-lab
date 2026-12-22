@@ -209,7 +209,7 @@ fn display_model_metadata_tracks_live_custom_and_registered_plugin_models() {
             let (_dir, store, _) = stored(&database(&file, &case));
             let records = base_records(&store, &budget);
             let rng = Tape::new(Vec::new());
-            let mut cbs = if live { DisplayCbs::live(&records.input, &host, rng, None, &budget) }
+            let mut cbs = if live { DisplayCbs::live(&records.input, None, &host, rng, None, &budget) }
                 else { DisplayCbs::new(&records, &host, rng, &budget) }.unwrap();
             let output = cbs.run(&text, &row, Some(complete_history(&records.messages, &budget).unwrap()), &budget).unwrap();
             assert_eq!(string(&output.text), expected, "{model} live={live}");

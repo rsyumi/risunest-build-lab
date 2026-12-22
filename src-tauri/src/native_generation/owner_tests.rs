@@ -7202,7 +7202,7 @@ async fn response_rechecks_follow_up_settings_changed_after_dispatch() {
     let scripts = [
         ("listenEdit('editOutput', function(id, s) alertNormal(id, 'late') return s end)", "MiniLM", "lua-host:alertNormal"),
         ("listenEdit('editOutput', function(id, s) alertError(id, 'late') return s end)", "MiniLM", "lua-host:alertError"),
-        (search, "MiniLM", "embedding-host"),
+        (search, "MiniLM", "memory-local-embedding"),
         (search, "custom", "lua-host:similarity"),
     ].into_iter().map(|(code, model, refusal)| {
         let triggers = json!([{"comment":"","type":"manual","conditions":[],"effect":[{"type":"triggerlua","code":code}]}]);
@@ -7220,6 +7220,7 @@ async fn response_rechecks_follow_up_settings_changed_after_dispatch() {
         if model.is_some() {
             let captured = harness.intent.host.as_mut().unwrap();
             captured.page_calls = true;
+            captured.local_mini_lm = true;
         }
         if refusal == Some("lua-host:alertNormal") {
             // Keep a page port at reservation so the late listener also exercises a lost document.
@@ -7256,7 +7257,7 @@ async fn response_rechecks_follow_up_settings_changed_after_dispatch() {
         assert_eq!(evidence.dispatch, DispatchState::Issued);
         if let Some(name) = refusal {
             assert_eq!(phase(&execution), Phase::Failed, "{path:?}");
-            let category = if matches!(name, "igp.chatML" | "embedding-host") { "invalid" } else { "unsupported-output" };
+            let category = if name == "igp.chatML" { "invalid" } else { "unsupported-output" };
             assert_eq!(evidence.failure, failure(category, Some(name), Some("output")));
             assert_output_row(&harness, &ticket, &execution, "{reply} (escaped)");
             assert_eq!(&harness.messages()[..before.len()], &before);

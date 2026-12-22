@@ -29,7 +29,7 @@ impl CheckpointSink {
                 store.generation_live_response_snapshot(&owner, followed.as_deref())))?;
             response.refresh_host(&mut current);
             if response.history_withheld(&current) {
-                return Err(Refusal::Failed(descriptor("invalid", Some(super::owner_response::HISTORY_WITHHELD), Some("igp"))));
+                return Err(Refusal::Failed(descriptor("unsupported-output", Some("memory"), Some("igp"))));
             }
             let Some(request) = super::igp::prepare(&current, &budget, &response.draws(), &response.user_agent)?
                 else { return Ok(None); };

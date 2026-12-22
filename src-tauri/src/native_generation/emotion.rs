@@ -66,7 +66,7 @@ fn active(snapshot: &PreparationSnapshot) -> bool {
 
 fn plan(snapshot: &PreparationSnapshot, db: &Value, user_agent: &str) -> Result<Plan, PreparationError> {
     if db["emotionProcesser"] == "embedding" {
-        Ok(Plan::Similarity(emotion_similarity::screen(db)))
+        emotion_similarity::screen(snapshot, db, user_agent).map(Plan::Similarity)
     } else {
         emotion_logic::screen(snapshot, db, user_agent).map(Plan::Model)
     }

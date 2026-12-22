@@ -126,11 +126,12 @@ async fn compare_ranked_preview(id: &str, experimental: bool) {
     let harness = setup(&root, &preset[0], &character[0]);
     let host = json!({"timeZone":{"transitions":[[0,0]],"end":8_640_000_000_000_000_i64},"regexExcluded":false,"localMiniLM":true});
     let before = harness.stored().await;
+    let operation = uuid::Uuid::new_v4().to_string();
     let continuing = json!({"kind":"continue","usedContinueTokens":0});
-    for request in [harness.request("prompt", Some(host.clone())), harness.preview_intent("body", Some(host.clone()), None, continuing.clone())] {
-        let Preview::Failure { failure, .. } = commands::preview(harness.handle(), request).await.unwrap() else { panic!("no page answers the search") };
-        assert_eq!((failure.category.as_str(), failure.sdk_message.as_deref()),
-            ("memory", Some("[HypaV3] Similarity search failed: Error: Local embedding host is unavailable.")));
+    for request in [harness.request("prompt", Some(host.clone())), harness.preview_request("prompt", None, Some(&operation)),
+        harness.preview_intent("body", Some(host.clone()), None, continuing.clone())] {
+        assert!(matches!(commands::preview(harness.handle(), request).await.unwrap(),
+            Preview::Unsupported { unsupported } if unsupported == "memory-local-embedding"));
     }
     assert_eq!(harness.stored().await, before);
 
@@ -567,7 +568,7 @@ fn case_records(id: &str) -> (Value, Value, Value) {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn legacy_minilm_previews_need_the_page_only_with_stored_hypa_memory() {
+async fn legacy_minilm_previews_defer_only_with_stored_hypa_memory() {
     let corpus: Value = serde_json::from_str(include_str!("../../../tests/fixtures/rust-core/memory/send.cases.json")).unwrap();
     let base = &corpus["base"];
     let ranked = corpus["cases"].as_array().unwrap().iter().find(|case| case["id"] == "legacy-hypa-ranked-stored-resume").unwrap();
@@ -594,9 +595,8 @@ async fn legacy_minilm_previews_need_the_page_only_with_stored_hypa_memory() {
             for kind in ["prompt", "body"] {
                 let reply = commands::preview(harness.handle(), harness.request(kind, None)).await.unwrap();
                 if stored {
-                    let Preview::Failure { failure, .. } = reply else { panic!("no page ranks the chunks: {kind}, selected={selected:?}") };
-                    assert_eq!((failure.category.as_str(), failure.sdk_message.as_deref()),
-                        ("memory", Some("Local embedding host is unavailable.")), "{kind}, selected={selected:?}");
+                    assert!(matches!(reply, Preview::Unsupported { unsupported } if unsupported == "memory-local-embedding"),
+                        "ranked local model must defer before preparation: {kind}, selected={selected:?}");
                 } else {
                     assert!(matches!((kind, reply), ("prompt", Preview::Prompt { .. }) | ("body", Preview::Body { .. })),
                         "no saved Hypa memory: {kind}, selected={selected:?}");
@@ -647,6 +647,8 @@ async fn trigger_search_previews_rank_cached_and_missing_documents_without_write
         let before = harness.stored().await;
         let mut host = hook_host(false, true, true);
         host["localMiniLM"] = json!(true);
+        let refused = commands::preview(harness.handle(), harness.request("prompt", Some(host.clone()))).await.unwrap();
+        assert!(matches!(refused, Preview::Unsupported { unsupported } if unsupported == "memory-local-embedding"), "{script}");
         for kind in ["prompt", "body"] {
             // The same document must still be missing on the second preview. Only Body runs beforeRequest.
             let mut calls = [("far", [0, 1]), ("q", [1, 0])].into_iter();
@@ -688,9 +690,8 @@ async fn additional_text_previews_read_cached_documents_without_storing_misses()
     root["hypaModel"] = json!("MiniLM");
     let local = setup(&root, &preset, &character);
     let before = local.stored().await;
-    let Preview::Failure { failure, .. } = commands::preview(local.handle(), local.request("prompt", None)).await.unwrap()
-        else { panic!("no page answers the search") };
-    assert_eq!((failure.category.as_str(), failure.sdk_message.as_deref()), ("memory", Some("Local embedding host is unavailable.")));
+    let refused = commands::preview(local.handle(), local.request("prompt", None)).await.unwrap();
+    assert!(matches!(refused, Preview::Unsupported { unsupported } if unsupported == "memory-local-embedding"));
     assert_eq!(local.stored().await, before);
 
     root["hypaModel"] = json!("custom");

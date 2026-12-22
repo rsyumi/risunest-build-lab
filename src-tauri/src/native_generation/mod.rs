@@ -19,7 +19,6 @@ mod tool_entries;
 mod tools;
 mod rng;
 mod memory;
-pub(crate) mod paid_memory;
 mod triggers;
 mod request_triggers;
 pub(crate) mod interaction;

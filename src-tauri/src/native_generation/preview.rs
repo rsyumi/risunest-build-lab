@@ -48,6 +48,9 @@ pub(super) fn admit(snapshot: &PreparationSnapshot, kind: PreviewKind, has_port:
         }
         if super::memory::summary_page_calls(snapshot) { return Err(PreparationError::Invalid("plugins".into())); }
     }
+    if super::memory::legacy_hypa_preview_missing_embedding(snapshot) {
+        return Err(unsupported("memory-local-embedding"));
+    }
     Ok(())
 }
 

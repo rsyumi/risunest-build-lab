@@ -769,6 +769,7 @@ fn plugin_profile_checks_streaming_limits_before_reserving_even_when_streaming_i
         let (_directory, mut store, mut intent) = stored(&card);
         intent.mode = mode;
         let mut host = HostCapture::new(vec![(0, 0)], 8_640_000_000_000_000);
+        host.local_mini_lm = true;
         let provider = PluginProvider { name: "fixture".into(), registered: true, tokenizer_function: false, tokenizer: None, model: None };
         host.plugins = Some(super::cbs::PluginCapture { settled: true, provider: Some(provider), ..Default::default() });
         intent.host = Some(host);

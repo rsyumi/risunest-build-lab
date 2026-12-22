@@ -128,7 +128,6 @@ export type NativeHostCall = { preparing?: true; followUp?: true } & (
     | { kind: 'replacerAfterRequest'; mainRequest?: true; mode: string; text: string }
     | { kind: 'previewBody'; body: string; processEmotions?: string[] }
     | { kind: 'localSummary'; text: string; finishOnStop: true }
-    | { kind: 'localSummary'; model: string; messages: { role: string; content: string }[]; finishOnStop?: undefined }
     | { kind: 'embed'; model: LocalModel; texts: string[]; finishOnStop?: true }
     | { kind: 'script'; mode: 'editprocess' | 'editoutput' | 'editinput'; text: string; processedChoice?: string; listenerCommitted?: true
         transient?: { index: number; replaceTail?: true; chatId: string; saying: string; time: number; data: string } }

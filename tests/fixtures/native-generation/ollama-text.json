@@ -2368,6 +2368,7 @@
     },
     {
       "id": "trigger-decline-similarity",
+      "decline": "memory-local-embedding",
       "observeTriggers": true,
       "character": {
         "lowLevelAccess": true,

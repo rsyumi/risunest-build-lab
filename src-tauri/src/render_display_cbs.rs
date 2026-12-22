@@ -5,11 +5,12 @@
 //! nothing: the context's `chatVariables` make `setChatVar` a no-op, and without `runVar` the writing tags keep their
 //! text, so the effects a call returns are data for the caller.
 
+use crate::asset_lists::AssetLists;
 use crate::cbs_records;
 use crate::native_generation::cbs::{OLLAMA_CLOUD, OLLAMA_HOSTED};
 use crate::persistent_store::{PersistentStore, StoreError};
-use risunest_cbs_experimental::cbs::processor::{text_units, Calculator, CallArgs, HistoryAccess, HistoryRead, LocalTime, Platform, Processor, Snapshot,
-    Source};
+use risunest_cbs_experimental::cbs::processor::{text_units, AssetEntries, Calculator, CallArgs, HistoryAccess, HistoryRead, LocalTime, Platform, Processor,
+    Snapshot, Source};
 use risunest_cbs_experimental::cbs::{units, Units};
 use risunest_ir::clock::Fixed;
 use risunest_ir::rng::Rng;
@@ -157,7 +158,7 @@ pub(crate) fn read_display_records(store: &PersistentStore, target: &DisplayTarg
 
 pub(crate) fn read_display_window(store: &PersistentStore, target: &DisplayTarget<'_>, lease: Option<&str>,
     expected_total: Option<usize>, prepared: Option<Vec<usize>>, budget: &Budget) -> Result<DisplayRecords, DisplayReadError> {
-    let fields = StoredFields::read(store, target, lease)?;
+    let fields = StoredFields::read(store, &target.into(), false, lease)?;
     let total = fields.total;
     if expected_total.is_some_and(|expected| expected != total) { return Err(DisplayReadError::Missing("length")); }
     let input = PromptInput {
@@ -203,8 +204,8 @@ pub(crate) fn read_display_messages(store: &PersistentStore, target: &DisplayTar
 
 /// A history access over every stored message, a superset of the rows `prepareCbsHistory` prepares.
 pub(crate) fn complete_history(messages: &[Value], budget: &Budget) -> Result<HistoryAccess, StageError> {
-    let complete = messages.iter().map(|row| copy(row, budget)).collect::<Result<Vec<_>, _>>()?;
-    Ok(HistoryAccess { length: messages.len(), rows: Vec::new(), complete: Some(complete), searches: Vec::new() })
+    budget.work(messages.len())?;
+    Ok(HistoryAccess { length: messages.len(), rows: Vec::new(), complete: Some(messages.iter().collect()), searches: Vec::new() })
 }
 
 /// The message a display parse belongs to.
@@ -319,19 +320,20 @@ enum DisplayCall {
 
 impl<R: Rng + Send> DisplayCbs<R> {
     pub(crate) fn new(records: &DisplayRecords, host: &DisplayHost, rng: R, budget: &Budget) -> Result<Self, StageError> {
-        Self::build(&records.input, host, rng, true, None, budget)
+        let lists = records.history.as_ref().map(History::lists);
+        Self::build(&records.input, lists.as_ref(), host, rng, true, None, budget)
     }
 
     /// The live parser reads the selected conversation directly, including edits and the current trigger ID.
-    pub(crate) fn live(input: &PromptInput, host: &DisplayHost, rng: R, previous_id: Option<&Text>, budget: &Budget)
+    pub(crate) fn live(input: &PromptInput, lists: Option<&AssetLists>, host: &DisplayHost, rng: R, previous_id: Option<&Text>, budget: &Budget)
         -> Result<Self, StageError> {
-        Self::build(input, host, rng, false, previous_id, budget)
+        Self::build(input, lists, host, rng, false, previous_id, budget)
     }
 
-    fn build(input: &PromptInput, host: &DisplayHost, rng: R, capture: bool, previous_id: Option<&Text>, budget: &Budget)
+    fn build(input: &PromptInput, lists: Option<&AssetLists>, host: &DisplayHost, rng: R, capture: bool, previous_id: Option<&Text>, budget: &Budget)
         -> Result<Self, StageError> {
-        let cbs_records::Records { user, mut database } =
-            cbs_records::read(input, true, budget, |settings, model| model_info(model, (!capture).then_some(settings), host.plugin_model.as_ref(), budget))?;
+        let cbs_records::Records { user, mut database } = cbs_records::read(input, lists, true, budget,
+            |settings, model| model_info(model, (!capture).then_some(settings), host.plugin_model.as_ref(), budget))?;
         let settings = Settings::derive(Root::new(&input.root)?, input.preset.as_ref().map(Preset::new).transpose()?, budget)?;
         database.trigger_id = previous_id.map(text_units);
         database.viewport = (host.viewport_width, host.viewport_height);
@@ -350,8 +352,8 @@ impl<R: Rng + Send> DisplayCbs<R> {
             database.template_default_variables = Vec::new();
             card.default_variables = Vec::new();
             card.first_message.get_or_insert_with(Vec::new);
-            card.emotion_images.get_or_insert_with(Vec::new);
-            card.additional_assets.get_or_insert_with(Vec::new);
+            card.emotion_images.get_or_insert_with(|| AssetEntries::Loaded(Vec::new()));
+            card.additional_assets.get_or_insert_with(|| AssetEntries::Loaded(Vec::new()));
             card.prebuilt_asset_exclude.get_or_insert_with(Vec::new);
             card.chat.variables = capture_variables(settings.get("templateDefaultVariables", budget)?, character.get(b"defaultVariables", budget)?,
                 conversation.get(b"scriptstate", budget)?, budget)?;
