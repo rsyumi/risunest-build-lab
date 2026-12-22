@@ -268,16 +268,16 @@ async fn null_bodies_do_not_wait_for_upstream_eof() {
 }
 
 #[tokio::test]
-async fn any_response_header_value_leaves_the_reply_readable() {
-    if isolate_loopback_test(concat!(module_path!(), "::any_response_header_value_leaves_the_reply_readable")) { return; }
+async fn exposed_response_headers_fail_before_json_parsing() {
+    if isolate_loopback_test(concat!(module_path!(), "::exposed_response_headers_fail_before_json_parsing")) { return; }
     for raw in [vec![255], "\u{100}".as_bytes().to_vec()] {
         let mut reply = Reply::plain(200, JSON); reply.headers.push(("X-Synthetic".into(), raw));
         let mut server = Loopback::new(vec![reply.clone(), reply]).await;
         let url = format!("{}/v1/embeddings", server.url);
         let input = request(url.clone()); let (operation, _, _) = operation();
-        assert_eq!(native_plugin(url.clone(), input.body, input.headers, operation).await.unwrap().body, JSON);
+        assert!(native_plugin(url.clone(), input.body, input.headers, operation).await.is_err());
         server.captured().await;
-        assert_eq!(native_owner(url, limits()).await.unwrap().body, JSON);
+        assert!(native_owner(url, limits()).await.is_err());
         server.captured().await;
     }
 }
@@ -477,7 +477,7 @@ async fn small_url_and_header_caps_fail_before_parser_or_wire() {
         let (operation, _, _) = operation();
         let mut executor = Executor::new(operation, limits()).unwrap();
         let mut malformed = request("http://[invalid".into()); malformed.method = method; malformed.response = response;
-        assert!(matches!(executor.execute(malformed).await, Err(Failure::Unsupported("native-http-embedding-request"))));
+        assert!(matches!(executor.execute(malformed).await, Err(Failure::Invalid("native-http-embedding-request"))));
         assert_eq!(executor.phase, Phase::Terminal);
     }
     {
@@ -486,7 +486,7 @@ async fn small_url_and_header_caps_fail_before_parser_or_wire() {
         let mut malformed = request(server.url.clone());
         malformed.headers.push(("X-Synthetic-Unsupported".into(), "value".into()));
         let mut executor = Executor::new(operation.clone(), limits()).unwrap();
-        assert!(matches!(executor.execute(malformed).await, Err(Failure::Unsupported("native-http-embedding-header"))));
+        assert!(matches!(executor.execute(malformed).await, Err(Failure::Invalid("native-http-embedding-header"))));
         assert_eq!(executor.phase, Phase::Terminal);
         operation.check().unwrap();
         assert!(!operation.cancel().is_cancelled());
@@ -1059,7 +1059,7 @@ async fn actual_source_intake_preserves_raw_service_and_native_url_observations(
             }).collect();
             let parsed = parse_url(http.url, limits().url_bytes, &operation, None).await;
             if input["id"] == "data-url-hypa" {
-                assert!(matches!(parsed, Err(Failure::Unsupported("native-http-scheme"))));
+                assert!(matches!(parsed, Err(Failure::Invalid("native-http-scheme"))));
                 assert!(expected["ipcRequest"].get("url").is_some(), "actual source reaches the plugin for the non-HTTP gap");
             } else if let Some(url) = expected["ipcRequest"].get("url") {
                 let parsed = parsed.unwrap_or_else(|error| panic!("{} native intake: {error:?}", input["id"]));

@@ -1,9 +1,10 @@
 //! The send itself: hooks, attempts, tool rounds.
 
 use super::*;
+use super::request_triggers::{RequestView, Rules};
 
-fn preflight(limits: &OwnerLimits, config: &ReadyConfig, cancel: &Cancellation) -> Result<(TransportContext, Budget), FailureDescriptor> {
-    let limit = |detail| descriptor("limit", Some(detail), Some("preflight"));
+fn preflight(limits: &OwnerLimits, config: &ReadyConfig, cancel: &Cancellation) -> Result<(TransportContext, Budget), Diagnostic> {
+    let limit = |detail| Diagnostic { failure: descriptor("limit", Some(detail), Some("preflight")), message: None, prefix: None };
     let transport = &limits.transport;
     if transport.decode.validate().is_err() { return Err(limit("invalid-decode-limits")); }
     if [transport.max_request_bytes, transport.max_url_bytes, transport.max_user_agent_bytes, transport.max_buffered_bytes,
@@ -17,9 +18,9 @@ fn preflight(limits: &OwnerLimits, config: &ReadyConfig, cancel: &Cancellation) 
         // Check the Ollama URL before a claim. Cancellation is decided by the lifecycle.
         let scratch = Budget::new(limits.compat, Arc::new(AtomicBool::new(false))).map_err(|_| limit("invalid-compat-limits"))?;
         if let Err(error) = transport::endpoint(&config.host, *transport, &scratch) {
-            let mut failure = transport_failure(&error).failure;
-            failure.stage = Some("preflight".into());
-            return Err(failure);
+            let mut diagnostic = transport_failure(&error);
+            diagnostic.failure.stage = Some("preflight".into());
+            return Err(diagnostic);
         }
     }
     let context = TransportContext::new(limits.compat, cancel.clone()).map_err(|_| limit("invalid-compat-limits"))?;
@@ -46,14 +47,12 @@ struct PreparedData {
 }
 
 impl PreparedData {
-    fn preflight(&mut self, limits: &OwnerLimits, cancel: &Cancellation) -> Result<(TransportContext, Budget), FailureDescriptor> {
+    // The address of a fallback is checked when the send gets to it.
+    fn preflight(&mut self, limits: &OwnerLimits, cancel: &Cancellation) -> Result<(TransportContext, Budget), Diagnostic> {
         let checked = preflight(limits, &self.config, cancel)?;
-        for target in &self.fallbacks.remaining {
-            preflight(limits, &target.config, cancel)?;
-        }
         if self.fallbacks.has_next() {
             self.fallbacks.prompt.bind(&mut self.prepared, &mut self.config, &checked.0.budget, true)
-                .map_err(|error| transport_failure(&error).failure)?;
+                .map_err(|error| transport_failure(&error))?;
         }
         Ok(checked)
     }
@@ -283,19 +282,19 @@ impl<'a> RequestEdit<'a> {
         Ok(if retry_available { copy_attempt_messages(messages, budget)? } else { std::mem::take(messages) })
     }
 
-    pub(in crate::native_generation) async fn finish(mut self, snapshot: Option<Box<PreparationSnapshot>>, retry_available: bool)
-        -> Result<(Vec<PromptMessage>, Option<Box<PreparationSnapshot>>), EditFailure> {
-        let Some(snapshot) = snapshot else {
+    pub(in crate::native_generation) async fn finish(mut self, rules: Option<Box<Rules>>, retry_available: bool)
+        -> Result<(Vec<PromptMessage>, Option<Box<Rules>>), EditFailure> {
+        let Some(rules) = rules else {
             return self.without_trigger(retry_available).map(|prompt| (prompt, None)).map_err(EditFailure::Replacer);
         };
         let input_error = |error: CompatError| EditFailure::Trigger(error.into());
         let raw = self.take_raw().map_err(input_error)?;
-        let (snapshot, raw) = super::request_triggers::apply_owned(snapshot, raw, self.context.cancel.clone())
+        let (rules, raw) = super::request_triggers::apply_owned(rules, raw, self.context.cancel.clone())
             .await.map_err(EditFailure::Trigger)?;
         let budget = &self.context.budget;
         budget.check().map_err(input_error)?;
         let prompt = finish_hook_attempt(raw, self.previous, budget, retry_available).map_err(input_error)?;
-        Ok((prompt, Some(snapshot)))
+        Ok((prompt, Some(rules)))
     }
 }
 
@@ -351,7 +350,10 @@ impl CheckpointSink {
             let budget = Budget::new(super::prepare::PREPARATION_LIMITS, cancel.flag())
                 .map_err(|error| owner_response::stage_error(error.into()))?;
             let runtime = super::rng::RunEntropy::new(&response.draws());
-            super::request_triggers::apply(&current, &mut raw, runtime, &budget).map_err(owner_response::stage_error)?;
+            let rules = Rules::capture(&current, RequestView::default(), &budget).map_err(owner_response::stage_error)?;
+            if let Some(rules) = rules.map(|rules| rules.with_limits(Some(response.output_limits()))) {
+                rules.apply(&mut raw, runtime, &budget).map_err(owner_response::stage_error)?;
+            }
             Ok((raw, current.history.conversation))
         }).await.map_err(BeforeFailure::Trigger)?;
         budget.check().map_err(input_error)?;
@@ -423,8 +425,9 @@ async fn drive(ready: ReadyOllama, access: Arc<dyn OwnerStore>, limits: OwnerLim
     };
     let (mut context, budget) = match checked {
         Ok(value) => value,
-        Err(failure) => {
-            execution.diagnostic = Some(Diagnostic { failure: failure.clone(), message: None, prefix: None });
+        Err(diagnostic) => {
+            let failure = diagnostic.failure.clone();
+            execution.diagnostic = Some(diagnostic);
             execution.result = settle_now(&access, &owner, lifecycle, TerminalDecision::Failed { failure }).await;
             return execution;
         }
@@ -475,7 +478,7 @@ async fn drive(ready: ReadyOllama, access: Arc<dyn OwnerStore>, limits: OwnerLim
             let follow_ups = JournalFollowUps { access: access.clone(), owner: owner.clone(), lifecycle_id: lifecycle.id.clone(),
                 cancel: lifecycle.cancel.clone(), dispatch: dispatch.clone(), receive: receive.clone() };
             let graph = prepared.tools.has_graphmem().then(|| tools::GraphMem {
-                access: access.clone(), owner: owner.clone(), port: host_port.clone(),
+                access: access.clone(), owner: owner.clone(), port: host_port.clone(), transport: limits.transport,
                 records: records.clone(), hard_cancel: lifecycle.hard_cancel.clone(),
             });
             match list_tools(send_tools, std::mem::take(&mut prepared.tools), host_port.clone(), graph, &context).await {
@@ -543,7 +546,7 @@ async fn drive(ready: ReadyOllama, access: Arc<dyn OwnerStore>, limits: OwnerLim
             break transport::Delivery::new(&context, &mut sink).settle(Err(Failure::Cancelled));
         }
         if first {
-            if let Some(session) = &mut tool_session { config.offer_tools(session); }
+            if let Some(session) = &mut tool_session { config.offer_tools(&mut session.offered); }
             sink.images = match &mut config {
                 ReadyConfig::Compatible { provider: CompatibleProvider::Gemini(gemini), .. } =>
                     gemini.bind_images(&access, &receive, &owner, &lifecycle.id, &dispatch, host_port.as_ref()),
@@ -763,7 +766,7 @@ async fn drive(ready: ReadyOllama, access: Arc<dyn OwnerStore>, limits: OwnerLim
                     sink.stream = None;
                     previous_hook_result = None;
                     first = true;
-                    if let Some(session) = &mut tool_session { config.return_tools(session); }
+                    if let Some(session) = &mut tool_session { config.return_tools(&mut session.offered); }
                     if let Err(error) = fallbacks.advance(&mut prepared, &mut config, &mut sink.after_request, &context) {
                         break transport::Delivery::new(&context, &mut sink).settle(Err(error));
                     }
@@ -902,10 +905,12 @@ pub(in crate::native_generation) async fn list_tools(send_tools: SendTools, sele
     let budget = Budget::new(*context.budget.limits(), host.cancel.flag()).map_err(|error| transport::at(Stage::Request, error))?;
     let mut tools = Tools::new(registry, selection.selected, selection.call_only, selection.entries, rng, Some(host), graph)
         .map_err(super::tool_driver::tools_failure)?;
-    let listed = tools.list(&budget).await.map_err(super::tool_driver::tools_failure)?;
-    let offered = listed.into_iter().map(|tool| ir::provider::ToolSpec {
-        name: tool.name, description: tool.description, input_schema: tool.input_schema,
-    }).collect();
+    let listed = match tools.list(&budget).await.map_err(super::tool_driver::tools_failure)? {
+        Ok(listed) => listed,
+        // A client that throws fails the TypeScript send with what it threw.
+        Err(thrown) => return Err(Failure::Sdk { stage: Stage::Request, message: thrown }),
+    };
+    let offered = listed.into_iter().map(tools::Listed::into_spec).collect();
     Ok((tools, offered))
 }
 

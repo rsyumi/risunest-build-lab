@@ -310,7 +310,7 @@ pub(crate) async fn proof<R: Runtime>(app: AppHandle<R>, ticket: Ticket, normali
     let output_receipt = match &output { OutputState::Committed(receipt) => Some(output_receipt_proof(receipt)), _ => None };
     if !matches!(output, OutputState::None) {
         if !affected_unit_keys.contains(&messages) { affected_unit_keys.push(messages); }
-        for field in ["scriptstate", "note"] {
+        for field in ["scriptstate", "note", "authorNotePreset"] {
             let key = UnitKey::new(&["conversation", &status.character_id, &status.conversation_id, field])
                 .map_err(|_| invalid("unit-key"))?;
             if !affected_unit_keys.iter().any(|affected| affected == key.as_str()) {

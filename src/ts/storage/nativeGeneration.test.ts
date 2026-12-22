@@ -341,16 +341,20 @@ describe('native generation facade', () => {
         expect(nativeGenerationFailureMessage({ ...failure, sdkMessage: null })).toBeNull()
     })
 
-    it('shows the localized failure for an unrequested tool call', async () => {
-        const failure = { category: 'decode', field: 'unexpected-tool-use', stage: 'buffered-json', httpStatus: 200, sdkMessage: null } as const
-        expect(nativeGenerationFailureMessage(failure)).toBe(language.errors.unexpectedToolUse)
-        const english = language.errors.unexpectedToolUse
+    it.each([
+        { category: 'decode', field: 'unexpected-tool-use', sdkMessage: null, key: 'unexpectedToolUse' },
+        { category: 'decode', field: 'unknown-model', sdkMessage: 'Error: Unknown model selected', key: 'unknownModel' },
+        { category: 'invalid', field: 'limit:history', sdkMessage: null, key: 'chatTooLong' },
+    ] as const)('shows the localized failure for $field', ({ category, field, sdkMessage, key }) => {
+        const failure = { category, field, stage: 'buffered-json', httpStatus: null, sdkMessage } as const
+        expect(nativeGenerationFailureMessage(failure)).toBe(language.errors[key])
+        const english = language.errors[key]
         try {
-            await changeLanguage('ko')
-            expect(language.errors.unexpectedToolUse).not.toBe(english)
-            expect(nativeGenerationFailureMessage(failure)).toBe(language.errors.unexpectedToolUse)
+            changeLanguage('ko')
+            expect(language.errors[key]).not.toBe(english)
+            expect(nativeGenerationFailureMessage(failure)).toBe(language.errors[key])
         } finally {
-            await changeLanguage('en')
+            changeLanguage('en')
         }
     })
 

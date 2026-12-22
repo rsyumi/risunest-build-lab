@@ -248,11 +248,9 @@ async function observe(fixture: Fixture, entry: Case, wire: boolean) {
     let outcome: Awaited<ReturnType<typeof drain>> | { type: 'thrown'; error: string }
     if (entry.clock) { vi.useFakeTimers({ toFake: ['Date'] }); vi.setSystemTime(new Date(entry.clock)) }
     const realSetTimeout = globalThis.setTimeout
-    // The poll of a batch and the wait before an overloaded stream is requested again.
-    const skipped = entry.db?.claudeBatching ? 3000 : entry.stream && entry.db?.antiServerOverloads ? 1000 : 0
-    if (skipped) {
+    if (entry.db?.claudeBatching) {
         vi.stubGlobal('setTimeout', (callback: (...args: unknown[]) => void, ms?: number, ...args: unknown[]) => {
-            if (ms !== skipped) return realSetTimeout(callback, ms, ...args)
+            if (ms !== 3000) return realSetTimeout(callback, ms, ...args)
             sleepTape.calls.push(ms)
             if (vi.isFakeTimers()) vi.setSystemTime(Date.now() + ms)
             if (sleepTape.abortAt !== 0 && sleepTape.abortAt === sleepTape.calls.length) sleepTape.controller?.abort()
@@ -266,7 +264,7 @@ async function observe(fixture: Fixture, entry: Case, wire: boolean) {
     } catch (error) {
         outcome = { type: 'thrown', error: String(error) }
     } finally {
-        if (skipped) vi.stubGlobal('setTimeout', realSetTimeout)
+        if (entry.db?.claudeBatching) vi.stubGlobal('setTimeout', realSetTimeout)
         if (entry.clock) vi.useRealTimers()
     }
     return { outcome, requests: captured.splice(0), toolCalls: structuredClone(toolTape.calls), sleeps: [...sleepTape.calls] }

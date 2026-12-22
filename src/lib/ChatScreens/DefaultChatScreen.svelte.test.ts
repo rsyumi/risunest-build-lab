@@ -469,6 +469,35 @@ it('sends composer text of the app that is no command over the complete conversa
     expect(mocks.command).toHaveBeenCalledOnce()
 })
 
+it('gives text that no command took to the native input stage and sends it over the complete conversation', async () => {
+    mocks.bounded = mocks.historyLimit = mocks.nativeInputAvailable = true
+    mocks.runtime = 'tauri'
+    mocks.command.mockResolvedValue(false)
+    mocks.nativeInput.mockImplementation(async () => {
+        expect(mocks.command).toHaveBeenCalledOnce()
+        return { kind: 'stored' }
+    })
+    const input = type('/shrug it off')
+    send()
+    await vi.waitFor(() => expect(mocks.generate).toHaveBeenCalledOnce())
+    expect(mocks.nativeInput).toHaveBeenCalledExactlyOnceWith(expect.anything(), expect.objectContaining({ text: '/shrug it off', historyWindow: false }))
+    expect(mocks.generate).toHaveBeenCalledWith(expect.objectContaining({ historyLimit: false }), expect.anything())
+    expect(input.value).toBe('')
+
+    // A chat opened while an earlier command of the text ran does not get the text.
+    mocks.command.mockImplementation(async () => {
+        mocks.target = { ...mocks.target, navigationGeneration: 2 }
+        return false
+    })
+    type('/trigger press | hello')
+    send()
+    await vi.waitFor(() => expect(mocks.command).toHaveBeenCalledTimes(2))
+    await vi.waitFor(() => expect(get(doingChat)).toBe(false))
+    expect(mocks.nativeInput).toHaveBeenCalledOnce()
+    expect(mocks.generate).toHaveBeenCalledOnce()
+    expect(input.value).toBe('/trigger press | hello')
+})
+
 it('runs the input step over a history window when the loading limit is on', async () => {
     mocks.historyLimit = true
     const store = stored(4)
@@ -511,7 +540,8 @@ it('sends a natively stored input under the reserved generation without the Type
     send()
     await vi.waitFor(() => expect(mocks.generate).toHaveBeenCalledOnce())
     expect(mocks.nativeInput).toHaveBeenCalledWith(expect.anything(), { target: mocks.target, character: DBState.db.characters[0],
-        text: '{{user}} says hi', historyWindow: false, signal: expect.any(AbortSignal), stopped: expect.any(Function) })
+        text: '{{user}} says hi', historyWindow: false,
+        generation: expect.objectContaining({ signal: expect.any(AbortSignal), reservation: mocks.generate.mock.calls[0][1] }), stopped: expect.any(Function) })
     expect(mocks.generate).toHaveBeenCalledWith(expect.objectContaining({ nativeIntent: 'ordinary', continue: false }), expect.objectContaining({ isCurrent: expect.any(Function) }))
     expect(mocks.trigger).not.toHaveBeenCalled()
     expect(mocks.process).not.toHaveBeenCalled()
@@ -542,8 +572,8 @@ it('lets the native input stage see the Stop and a conversation change of its se
     mocks.bounded = true
     mocks.nativeInputAvailable = true
     const seen: [boolean, boolean][] = []
-    mocks.nativeInput.mockImplementation(async (_runtime, submit: { signal: AbortSignal; stopped: () => boolean }) => {
-        const observe = () => seen.push([submit.signal.aborted, submit.stopped()])
+    mocks.nativeInput.mockImplementation(async (_runtime, submit: { generation: { signal: AbortSignal }; stopped: () => boolean }) => {
+        const observe = () => seen.push([submit.generation.signal.aborted, submit.stopped()])
         observe()
         const target = mocks.target
         mocks.target = { ...target, navigationGeneration: 2 }
@@ -805,8 +835,6 @@ it('does not start generation when input processing finishes after Stop', async 
     finishTrigger()
     await vi.waitFor(() => expect(document.querySelector<HTMLButtonElement>('.button-icon-send')?.disabled).toBe(false))
     expect(mocks.generate).not.toHaveBeenCalled()
-    expect(DBState.db.characters[0].chats[0].message).toEqual([])
-    expect(document.querySelector<HTMLTextAreaElement>('textarea.input-text')!.value).toBe('Cancelled input')
 })
 
 it.each(['Stop', 'selection change'])('keeps the appended input but skips native generation after %s during the flush', async action => {

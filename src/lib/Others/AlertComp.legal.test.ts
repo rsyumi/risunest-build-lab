@@ -47,9 +47,9 @@ let mounted: ReturnType<typeof mount> | undefined
 const text = languageKorean.risuNest.legal
 const normalize = (value: string) => value.replace(/\s+/g, ' ').trim()
 
-beforeEach(async () => {
+beforeEach(() => {
     vi.stubEnv('VITE_RISU_LEGAL_CONFIGURED', 'TRUE')
-    await changeLanguage('ko')
+    changeLanguage('ko')
     vi.clearAllMocks()
 })
 

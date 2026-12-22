@@ -1660,7 +1660,46 @@ fn order_sql(order: QueryOrder) -> &'static str {
     }
 }
 
-/// Visits a page newest first, decoding each body only if the caller still needs it.
+/// The stored size of the messages in `range`, without reading their text.
+pub(super) fn message_bytes(connection: &Connection, generation: &str, character_id: &str, conversation_id: &str,
+    range: std::ops::Range<i64>) -> StoreResult<usize> {
+    let bytes: i64 = connection.prepare_cached(
+        "SELECT COALESCE(SUM(octet_length(value)), 0) FROM messages WHERE generation = ?1 AND character_id = ?2
+         AND conversation_id = ?3 AND message_index >= ?4 AND message_index < ?5",
+    )?.query_row(params![generation, character_id, conversation_id, range.start, range.end], |row| row.get(0))?;
+    Ok(usize::try_from(bytes).unwrap_or(usize::MAX))
+}
+
+/// Visits the stored text of the messages in `range` one at a time, oldest or newest first. `visit` returns whether to
+/// go on, and must not use the store.
+pub(super) fn visit_messages<E: From<StoreError>>(
+    connection: &Connection,
+    generation: &str,
+    character_id: &str,
+    conversation_id: &str,
+    range: std::ops::Range<i64>,
+    newest_first: bool,
+    mut visit: impl FnMut(i64, &str) -> Result<bool, E>,
+) -> Result<(), E> {
+    let sql = if newest_first {
+        "SELECT message_index, value FROM messages WHERE generation = ?1 AND character_id = ?2 AND conversation_id = ?3
+         AND message_index >= ?4 AND message_index < ?5 ORDER BY message_index DESC"
+    } else {
+        "SELECT message_index, value FROM messages WHERE generation = ?1 AND character_id = ?2 AND conversation_id = ?3
+         AND message_index >= ?4 AND message_index < ?5 ORDER BY message_index ASC"
+    };
+    let mut statement = connection.prepare_cached(sql).map_err(StoreError::from)?;
+    let mut rows = statement.query(params![generation, character_id, conversation_id, range.start, range.end])
+        .map_err(StoreError::from)?;
+    while let Some(row) = rows.next().map_err(StoreError::from)? {
+        let index = row.get(0).map_err(StoreError::from)?;
+        let text = row.get_ref(1).map_err(StoreError::from)?.as_str().map_err(|error| StoreError::from(rusqlite::Error::from(error)))?;
+        if !visit(index, text)? { break; }
+    }
+    Ok(())
+}
+
+/// The parsed messages in `range`, newest first.
 pub(super) fn visit_message_rows_reverse<E: From<StoreError>>(
     connection: &Connection,
     generation: &str,
@@ -1669,18 +1708,8 @@ pub(super) fn visit_message_rows_reverse<E: From<StoreError>>(
     range: std::ops::Range<i64>,
     mut visit: impl FnMut(i64, Value) -> Result<bool, E>,
 ) -> Result<(), E> {
-    let mut statement = connection.prepare_cached(
-        "SELECT message_index, value FROM messages WHERE generation = ?1 AND character_id = ?2 AND conversation_id = ?3
-         AND message_index >= ?4 AND message_index < ?5 ORDER BY message_index DESC",
-    ).map_err(StoreError::from)?;
-    let mut rows = statement.query(params![generation, character_id, conversation_id, range.start, range.end])
-        .map_err(StoreError::from)?;
-    while let Some(row) = rows.next().map_err(StoreError::from)? {
-        let index = row.get(0).map_err(StoreError::from)?;
-        let value = parsed_message(row.get(1).map_err(StoreError::from)?)?;
-        if !visit(index, value)? { break; }
-    }
-    Ok(())
+    visit_messages(connection, generation, character_id, conversation_id, range, true,
+        |index, text| visit(index, serde_json::from_str(text).map_err(StoreError::from)?))
 }
 
 fn parsed_message(row: String) -> StoreResult<Value> {

@@ -1,13 +1,18 @@
 import { get } from 'svelte/store'
+import { getModelInfo, getRegisteredModel, LLMFlags } from '../model/modellist'
+import { pluginStartupGate } from '../plugins/pluginStartupGate'
 import { capturePluginParticipation, pluginV2 } from '../plugins/plugins.svelte'
 import { getRuntimePerformanceProfile } from '../runtimePerformanceProfile'
 import { CurrentTriggerIdStore } from '../stores.svelte'
 import { appVer, getDatabase, type Database } from '../storage/database.svelte'
 import { getStartupExclusions } from '../storage/deviceSettings'
 import type { NativeGenerationHost } from '../storage/nativeGeneration'
+import { prepareNativePersistenceValue } from '../storage/nativePersistenceValue'
 import { isStartupExcluded } from '../storage/recoveryMode.svelte'
 import type { ModelModeExtended } from './request/shared'
+import { captureLocaleFormats } from './localeFormats'
 import { localTimeZone } from './localTimeZone'
+import { serveNativeMcpPage } from './mcp/nativeMcp'
 
 export { localTimeZone }
 
@@ -74,6 +79,7 @@ export function captureNativeEnvironment(now: number) {
             appVersion: appVer,
             language: typeof language === 'object' ? '' : String(language ?? ''),
             browserLanguage: navigator.language,
+            localeFormats: captureLocaleFormats(),
             ...(triggerId !== null && { triggerId }),
         },
         timeZone: localTimeZone(now),
@@ -81,14 +87,55 @@ export function captureNativeEnvironment(now: number) {
     }
 }
 
+/** Whether a request can reach a model that answers with images, which the page stores for a request of its own. */
+export function selectsImageModel(requested?: string, db: Database = getDatabase()): boolean {
+    const ids = requested ? [requested] : [...selectedModelIds(db)]
+    return ids.some(id => getModelInfo(id).flags?.includes(LLMFlags.hasImageOutput))
+}
+
+/** Every model the settings select, for each request mode. `requested` is a model a caller names itself. */
+function selectedModelIds(db: Database, requested?: string) {
+    const ids: unknown[] = [db.aiModel, db.subModel, ...Object.values(db.seperateModels ?? {}), ...Object.values(db.fallbackModels ?? {}).flat(), requested]
+    return new Set(ids.filter((id): id is string => typeof id === 'string'))
+}
+
+export function captureSelectedModels(db: Database = getDatabase(), requested?: string): NonNullable<NativeGenerationHost['models']> {
+    const models: NonNullable<NativeGenerationHost['models']> = []
+    for (const id of selectedModelIds(db, requested)) {
+        const model = getRegisteredModel(id)
+        if (model === undefined) continue
+        if (!model) {
+            models.push({ id })
+            continue
+        }
+        const { name, shortName, internalID, provider, format, flags, parameters, tokenizer } = model
+        models.push({ id, live: { name, shortName, internalID, provider, format, flags, parameters, tokenizer } })
+    }
+    return prepareNativePersistenceValue(models, 'selected models')
+}
+
 /** The WebView state the native route reads at reservation. `nestedRequests` adds the models of a send's own triggers and views. */
-export function captureNativeHost(now = Date.now(), mode?: ModelModeExtended | 'send', nestedRequests = false): NativeGenerationHost {
+export function captureNativeHost(now = Date.now(), mode?: ModelModeExtended | 'send', nestedRequests = false,
+    requestedModel?: string): NativeGenerationHost {
     // Send and preview have applied the target's preset and can also request a memory summary.
     const db = mode === 'send' ? getDatabase() : undefined
+    const models = captureSelectedModels(undefined, requestedModel)
+    // The app core asks this page to run a Hugging Face model.
+    if ([...selectedModelIds(getDatabase(), requestedModel)].some(id => id.startsWith('hf:::'))) serveNativeMcpPage()
     return {
         ...captureNativeEnvironment(now),
         plugins: capturePluginParticipation(mode === 'send' ? 'memory' : mode,
             db && nativeRequestModel(db, db), db && primaryFallbacks(db, db), nestedRequests),
+        ...(models.length && { models }),
         ...(getRuntimePerformanceProfile() === 'low-spec' && { lowSpec: true }),
     }
+}
+
+/**
+ * The host state of a run that has waited for the plugins. What a plugin has not registered yet is left out, as a
+ * request of the page leaves it out. Only plugins that wait for the first sync still count as starting.
+ */
+export function captureStartedHost(...capture: Parameters<typeof captureNativeHost>): NativeGenerationHost {
+    const host = captureNativeHost(...capture)
+    return { ...host, ...(host.plugins && { plugins: { ...host.plugins, settled: !pluginStartupGate.holding } }) }
 }

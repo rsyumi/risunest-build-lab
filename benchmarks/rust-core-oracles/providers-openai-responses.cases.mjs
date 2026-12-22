@@ -142,6 +142,11 @@ function writeRequests() {
     add('marker-response-non-text-parts', { messages: [user('Hi'), bot(marker('k1'))], decodings: { k1: { call: { id: 'c', name: 'lookup', arg: '{}' }, response: [{ type: 'image', mimeType: 'image/png', data: 'AA' }, { type: 'text', text: 'a' }, { type: 'text', text: 'b' }] } } })
     add('marker-in-user-is-text', { messages: [user(`Hi ${marker('k1')}`)], decodings: { k1: call('call_1', 'lookup', '{}', 'ok') } })
 
+    // Tool fields a plugin put on the messages.
+    const toolCall = { id: 'call_1', type: 'function', function: { name: 'lookup', arguments: '{"id":7}' } }
+    add('message-tool-calls', { messages: [user('Hi', { tool_call_id: 'call_0' }), bot('Let me look.', { tool_calls: [toolCall] }), user('Go on.')] })
+    add('message-tool-calls-without-text', { messages: [user('Hi'), bot('', { tool_calls: [toolCall, { id: 'call_2', function: { name: 'clock' } }] }), user('Go on.')] })
+
     // Tools and the search tool.
     add('tools', { tools: [lookup, clock], messages: chat })
     add('search-tool', { db: { modelTools: ['search'] }, messages: chat })
@@ -192,8 +197,9 @@ function writeRequests() {
     add('additional-store-true-keeps-items', { ...extra([['store', 'true']]), messages: [sys('Be brief.'), user('Hi'), bot('Hey'), user('Hello')] })
     add('additional-stream-overridden', { ...extra([['stream', 'true']]), messages: chat })
     add('additional-stream-overridden-streaming', { ...extra([['stream', 'false']]), stream: true, messages: chat })
-    add('additional-input-declines', { ...extra([['input', 'x']]), declines: 'additional-parameter-input' })
-    add('additional-input-nested-declines', { ...extra([['input.0', 'x']]), declines: 'additional-parameter-input' })
+    add('additional-input', extra([['input', 'x']]))
+    add('additional-input-item', extra([['input.0', 'x']]))
+    add('additional-input-member', extra([['input.0.role', 'developer'], ['input.1.id', 'item_1']]))
     add('additional-ignored-for-openai-model', { db: { additionalParams: [['seed', '7']] }, messages: chat })
     add('additional-applied-for-custom-model', { model: 'xcustom:::one', customModels: [customModel({ params: 'seed=9\nheader::X-Custom=yes' })], messages: chat })
     add('additional-apply-to-all-does-not-reach-openai', { db: { additionalParams: [['seed', '7']], applyAdditionalParamsToAll: true }, messages: chat })
