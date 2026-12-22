@@ -1,7 +1,7 @@
 use super::{cbs::Draws, inputs::PreparationSnapshot, modules::Evaluation, ollama_decode::Cancellation, preparation_effects::{self, PreparedVariablePlan}, prepare};
 use risunest_ir::{chat::MessageRole, clock::Fixed, Budget, Error as CompatError, Limits, Text, Value};
 use risunest_ir::stage::{ConversationRead, Effect, HostReply, HostRequest, LuaMode, MessageEdit, PageCall, ScriptMode, StageError, Step, TextProcessor, TriggerMode};
-use risunest_prompt::response::{self, OutputTriggers, PassPolicy, Reply, ResponseEffect, ResponseInput, ResponseOutcome, ResponseSettings, ResponseStage, ResponseStages};
+use risunest_prompt::response::{self, BeforeTrigger, OutputTriggers, PassPolicy, Reply, ResponseEffect, ResponseInput, ResponseOutcome, ResponseSettings, ResponseStage, ResponseStages};
 use crate::persistent_store::generation::FailureDescriptor;
 use crate::native_script::lua_thread::RequestListenerNoticeSink;
 use crate::native_tokenizer::GenerationCountError;
@@ -238,6 +238,8 @@ impl Response {
     pub(super) fn answers_page_calls(&self) -> bool {
         self.snapshot.host.as_ref().is_some_and(|host| host.page_calls)
     }
+
+    pub(super) fn message_id(&self) -> &str { &self.message_id }
 
     pub(super) fn igp_primary_call(&self, streamed_tail: Option<&str>, hash: &str, budget: &Budget) -> Result<HostCall, Refusal> {
         let message_id = output_text(streamed_tail.unwrap_or(&self.message_id), budget)?;
@@ -657,7 +659,6 @@ impl Response {
             prompt_info: Value::Undefined,
             settings: ResponseSettings {
                 remove_incomplete_response: super::inputs::truth(&snapshot.root["removeIncompleteResponse"]),
-                ..ResponseSettings::default()
             },
         }, ResponseStages {
             pass: PassPolicy::Defer,
@@ -670,12 +671,7 @@ impl Response {
         let expected_id = if stream.is_some() && snapshot.mode.is_continue() {
             snapshot.history.messages[output_at]["chatId"].as_str().ok_or_else(missing_output)?
         } else { self.message_id.as_str() };
-        let live_row = |stage: &ResponseStage, output: usize, failure: Option<&FailureDescriptor>, with_variants: bool| {
-            let row = stage.conversation().get(b"message", budget).map_err(|error| compat(error, "output"))?
-                .and_then(Value::array).and_then(|rows| rows.get(output));
-            let Some(row) = row.filter(|_| output == output_at) else {
-                return Err(failure.cloned().map_or_else(missing_output, Refusal::Failed));
-            };
+        let read_row = |row: &Value, with_variants: bool| {
             let get = |field: &[u8]| row.get(field, budget).map_err(|error| compat(error, "output"));
             if !matches!(get(b"chatId")?, Some(Value::Text(id)) if id.as_unicode() == Some(expected_id)) {
                 return Err(missing_output());
@@ -684,6 +680,15 @@ impl Response {
             let text = bounded_text(data, budget, max_bytes, "output")?;
             let variants = if with_variants { variant_texts(get(b"responseVariants")?, &self.message_id, budget, max_bytes)? } else { Vec::new() };
             Ok((text, variants))
+        };
+        // The output trigger can move the reply, so its row is where the stage follows it.
+        let live_row = |stage: &ResponseStage, output: usize, failure: Option<&FailureDescriptor>, with_variants: bool| {
+            let row = stage.conversation().get(b"message", budget).map_err(|error| compat(error, "output"))?
+                .and_then(Value::array).and_then(|rows| rows.get(output));
+            match row.filter(|_| output == stage.output_index().unwrap_or(output_at)) {
+                Some(row) => read_row(row, with_variants),
+                None => Err(failure.cloned().map_or_else(missing_output, Refusal::Failed)),
+            }
         };
         let mut step = stage.start(budget);
         let mut output_records = super::lua_admission::LuaRecords::buffered_output();
@@ -699,6 +704,7 @@ impl Response {
             committed_index: (!empty_choices).then_some(snapshot.history.offset() + output_at),
             ..Default::default()
         };
+        writes.saved.reply_id = expected_id.to_owned();
         let mut listener_committed = false;
         let inlays = first.inlays;
         let utterance = |text: &Text| text.utf8_accounting_len(budget).is_ok_and(|length| length <= max_bytes)
@@ -735,7 +741,7 @@ impl Response {
                 let (text, variants) = if matches!(inline, Some((_, 0))) {
                     (partial()?, Vec::new())
                 } else {
-                    let (text, _) = live_row(&stage, output_at, None, false)?;
+                    let (text, _) = live_row(&stage, stage.output_index().unwrap_or(output_at), None, false)?;
                     let mut variants = Vec::new();
                     let include_partial = inline.is_some_and(|(_, index)| inline_choice == Some(index));
                     if completed.len() > 1 || include_partial {
@@ -745,8 +751,14 @@ impl Response {
                     (text, variants)
                 };
                 let pending = stage.pending_effects();
+                if !trigger_checkpointed {
+                    writes.save_before_edits(snapshot, stage.before_trigger(), pending, first, stream.is_none(), |row| read_row(row, multiline))?;
+                }
                 let plan = writes.finish(snapshot, pending)?;
                 first.checkpoint(&text, &plan, variants)?;
+                if plan.reply_edits.is_some() {
+                    writes.committed_index = stage.output_index().map(|output| snapshot.history.offset() + output);
+                }
                 writes.saved.acknowledge(plan, snapshot);
                 writes.cursor = pending.len();
                 if let Some(pass) = &stream {
@@ -925,9 +937,10 @@ impl Response {
                 }
                 if applied.target != response::OutputTarget::Committed {
                     let mut effects = writes.finish(snapshot, &applied.effects)?;
+                    if let Some(edits) = &mut effects.reply_edits { edits.reply = Some(snapshot.history.offset() + applied.output); }
                     // The pass already includes the tail in any edited suffix. Otherwise only its existing timings
                     // can change, and only if the stage retained ownership of that tail.
-                    if applied.target == response::OutputTarget::Tail && effects.messages.is_none() {
+                    if applied.target == response::OutputTarget::Tail && effects.messages.is_none() && effects.reply_edits.is_none() {
                         let tail = snapshot.history.messages.get(applied.output).ok_or_else(missing_output)?;
                         if tail.pointer("/generationInfo/stageTiming").is_some_and(serde_json::Value::is_object) {
                             effects.messages = Some(preparation_effects::PreparedMessages { base_count: snapshot.history.total(),
@@ -951,7 +964,28 @@ impl Response {
                 let count = count.map(|count| count.send_to(self.count_origin.clone()));
                 (applied.output, applied.effects, failure, applied.resend_chat, count)
             }
-            Ok(Step::Done(ResponseOutcome::Stale { .. })) => return Err(missing_output()),
+            // The output trigger removed the reply. What it left is stored, and the send ends as a changed conversation.
+            Ok(Step::Done(ResponseOutcome::Stale { result, effects })) => {
+                let stored = match stage.before_trigger() {
+                    Some(before) => {
+                        if stream.is_some() { speak(&result); } else { speak_buffered(); }
+                        let stored = read_row(&before.message, multiline)?;
+                        if !trigger_checkpointed {
+                            writes.save_before_edits(snapshot, Some(before), &effects, first, stream.is_none(), |_| Ok(stored.clone()))?;
+                        }
+                        Some(stored)
+                    }
+                    None if empty_choices => None,
+                    None => return Err(missing_output()),
+                };
+                let emotions = if stream.is_some() && trigger_checkpointed { Vec::new() } else { emotion_names(&effects) };
+                let mut effects = writes.finish(snapshot, &effects)?;
+                let Some(edits) = &mut effects.reply_edits else { return Err(missing_output()) };
+                edits.reply = None;
+                let (text, variants) = stored.map_or((None, Vec::new()), |(text, variants)| (Some(text), variants));
+                return Ok(StorageText { text, effects, failure: None, igp: false, resend_chat: false, message: None,
+                    emotions, emotion_view: None, count: None, variants });
+            }
             // A failed stream edit keeps the last preview. A trigger can fail before its first wait.
             Err(error) if stream.is_some() && !stage.output_trigger_started() => return Err(match plugin_failure {
                 Some(PluginFailure { cause, message }) => {
@@ -997,13 +1031,16 @@ impl Response {
                             igp: false, resend_chat: false, message, emotions: Vec::new(), emotion_view: None,
                             count: None, variants: Vec::new() });
                     }
-                    (output_at, effects, Some(failure), false, None)
+                    (stage.output_index().unwrap_or(output_at), effects, Some(failure), false, None)
                 }
             },
             Ok(Step::NeedsHost(_)) => unreachable!("response host step was answered"),
         };
         let (text, variants) = live_row(&stage, output, failure.as_ref(), multiline)?;
         let emotions = if stream.is_some() && (trigger_checkpointed || inline_choice.is_some()) { Vec::new() } else { emotion_names(&effects) };
+        if !trigger_checkpointed {
+            writes.save_before_edits(snapshot, stage.before_trigger(), &effects, first, stream.is_none(), |row| read_row(row, multiline))?;
+        }
         let mut effects = writes.finish(snapshot, &effects)?;
         // A remote token count can still wait after the last image has been inserted.
         if inline_choice.is_some() && count.is_some() {
@@ -1029,6 +1066,21 @@ struct ListenerWrites {
 }
 
 impl ListenerWrites {
+    /// Stores the reply as the output trigger found it before edits that move messages, which another writer's change to
+    /// the conversation can still refuse.
+    fn save_before_edits(&mut self, snapshot: &PreparationSnapshot, before: Option<&BeforeTrigger>, pending: &[ResponseEffect],
+        first: &mut FirstChoice<'_>, buffered: bool, read: impl FnOnce(&Value) -> Result<(String, Vec<String>), Refusal>) -> Result<(), Refusal> {
+        let Some(before) = before.filter(|before| self.cursor <= before.effects && preparation_effects::edits_rows(&pending[before.effects..]))
+            else { return Ok(()) };
+        let plan = self.plan(snapshot, &pending[self.cursor..before.effects])?;
+        let (text, variants) = read(&before.message)?;
+        if buffered { first.progress.replace(Some(ReplyProgress { text: text.clone(), variants: variants.clone() })); }
+        first.checkpoint(&text, &plan, variants)?;
+        self.saved.acknowledge(plan, snapshot);
+        self.cursor = before.effects;
+        Ok(())
+    }
+
     fn publish(&mut self, snapshot: &PreparationSnapshot, pending: &[ResponseEffect], commit: &mut CommitListener<'_>,
         budget: &Budget, max_bytes: usize) -> Result<bool, Refusal> {
         if pending.is_empty() { return Ok(false); }

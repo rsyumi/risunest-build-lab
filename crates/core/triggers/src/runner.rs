@@ -532,9 +532,10 @@ fn admission(input: &TriggerInput, request: &TriggerRequest, dependencies: Depen
                 Condition::Compare { left: Left::Var(_), .. } | Condition::Exists { .. })));
         if mode != "output" || dynamic_condition || reachable(&program, |op| !(dependencies.records && records(op)) && !matches!(op,
             Op::Noop | Op::SetVar { .. } | Op::Lua { .. } | Op::If { .. } | Op::Else { .. } |
-            Op::EndIndent { .. } | Op::StopTrigger | Op::SendAiPrompt | Op::ModifyChat { .. } | Op::LastMessage { .. } |
+            Op::EndIndent { .. } | Op::StopTrigger | Op::SendAiPrompt | Op::ModifyChat { .. } |
+            Op::CutChat { .. } | Op::Impersonate { .. } | Op::LastMessage { .. } |
             Op::MessageAt { .. } | Op::MessageCount { .. } | Op::LastByRole { .. } | Op::FirstMessage { .. } |
-            Op::GetNote { .. } | Op::Concat { .. } | Op::Calculate { .. } | Op::LegacyExtract { .. } | Op::Wait { .. } |
+            Op::GetNote { .. } | Op::SetNote { .. } | Op::Concat { .. } | Op::Calculate { .. } | Op::LegacyExtract { .. } | Op::Wait { .. } |
             Op::ExtractRegex { .. } | Op::RegexTest { .. } | Op::ReplaceString { .. } | Op::Tokenize { .. } |
             Op::ShowAlert { .. } | Op::Image { .. } | Op::Notice { .. } | Op::AlertInput { .. } | Op::AlertSelect { .. })) {
             return Err(unsupported("trigger-buffered-output"));
@@ -1672,10 +1673,7 @@ where P: ScopedTextProcessor + Calculator, C: TokenCounter, E: PatternEngine, R:
                     self.set_var(frame, &name, value)?;
                 }
                 Effect::Message(mut edit) => {
-                    if self.buffered_output {
-                        let MessageEdit::SetData { index, data: Value::Text(_) } = &mut edit else {
-                            return Err(unsupported("trigger-buffered-output"));
-                        };
+                    if let (true, MessageEdit::SetData { index, .. }) = (self.buffered_output, &mut edit) {
                         // Resolve from the chat with the reply appended. The receipt edits earlier
                         // rows against the pre-append history and saves the reply's final row separately.
                         let start = self.chat.history_start;
@@ -2624,6 +2622,8 @@ where P: ScopedTextProcessor + Calculator, C: TokenCounter, E: PatternEngine, R:
             Op::SetNote { value } => {
                 let value = self.src(frame, value)?;
                 self.chat.note = copy_value(&value.value, budget)?;
+                // The chat no longer reads a preset's note.
+                self.chat.author_note_binding = None;
                 self.emit(Effect::ChatField { field: literal("note", budget)?, value: value.value })?;
             }
             Op::ResetDict { var } => {

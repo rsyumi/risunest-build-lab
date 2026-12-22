@@ -6583,12 +6583,13 @@ async fn buffered_output_lua_keeps_record_writes_before_host_failure() {
 
 // Response revalidation keeps the same structural edit and triggercode boundaries as prompt admission.
 #[test]
-fn response_admission_refuses_triggercode_and_structural_output_lua() {
+fn response_admission_refuses_triggercode_and_structural_output_listeners() {
     super::commands::host_init("Mozilla/5.0 (Synthetic) RisuNest-command-test").unwrap();
     for (first, code, refusal) in [("triggercode", "synthetic", Some("triggers")),
         ("triggerlua", "function onStart(id) setChatVar(id, 'started', 'yes') end", None),
         ("triggerlua", "function onOutput(id) setChatVar(id, 'output', 'yes') end", None),
-        ("triggerlua", "function onOutput(id) setChatRole(id, 0, 'user') end", Some("lua-output"))] {
+        ("triggerlua", "function onOutput(id) setChatRole(id, 0, 'user') end", None),
+        ("triggerlua", "listenEdit('editOutput', function(id, value) setChatRole(id, 0, 'user') return value end)", Some("lua-output"))] {
         let mut harness = output_harness("http://127.0.0.1:9", &json!({"character":{"triggerscript":[
             {"comment":"","type":"manual","conditions":[],"effect":[{"type":first,"code":code}]}]}}));
         let snapshot = harness.store.generation_preparation_snapshot(&harness.intent).unwrap();

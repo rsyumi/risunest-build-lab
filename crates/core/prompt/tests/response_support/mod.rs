@@ -7,7 +7,7 @@ use risunest_ir::clock::Fixed;
 use risunest_ir::json::stringify;
 use risunest_ir::stage::{
     Effect, HostReply, HostRequest, PluginHookKind, ScriptMode, ScriptOutput, ScriptRequest, ScriptRunner, StageError, Step,
-    TextContext, TextOutput, TextProcessor,
+    TextContext, TextOutput, TextProcessor, TriggerRunner,
 };
 use risunest_ir::{Budget, OwnedVec, Text, Value};
 use risunest_prompt::response::{
@@ -130,6 +130,33 @@ impl<P: TextProcessor> OutputScripts for Scripts<P> {
     fn apply(&mut self, effect: &Effect, budget: &Budget) -> Result<(), StageError> { self.0.processor().apply(effect, budget) }
 }
 
+/// The card's output triggers through the real `risunest_triggers::runner::TriggerRun`.
+#[derive(Default)]
+pub struct CardTriggers(Option<(Value, Text)>);
+
+struct NoIds;
+impl risunest_triggers::input::MessageIds for NoIds {
+    fn next_id(&mut self, _: &Budget) -> Result<Text, StageError> { panic!("no case appends a message") }
+}
+
+impl OutputTriggers for CardTriggers {
+    fn admit(&mut self, character: &Value, _: &Value, modules: &[Value], budget: &Budget) -> Result<(), StageError> {
+        assert!(modules.is_empty());
+        let name = match field(character, "name", budget) { Some(Value::Text(name)) => name.copy(budget)?, _ => text("", budget) };
+        self.0 = Some((copy(character, budget), name));
+        Ok(())
+    }
+
+    fn runner(&mut self, conversation: &Value, budget: &Budget) -> Result<Box<dyn TriggerRunner + Send>, StageError> {
+        use risunest_tokenizer::{counter::{ChatAccounting, Counter}, id::TokenizerId};
+        let (character, name) = self.0.as_ref().expect("admitted");
+        let input = risunest_triggers::input::TriggerInput::from_card_records(&Value::Object(OwnedVec::new(budget)?), character, conversation, budget)?;
+        let processor = LiteralCbs::new(name, field(conversation, "scriptstate", budget), budget);
+        Ok(Box::new(risunest_triggers::runner::TriggerRun::new(input, processor, Counter::new(TokenizerId::Plugin, ChatAccounting::default()),
+            risunest_regex::engine::JsPatternEngine::default(), risunest_ir::rng::Tape::new(Vec::new()), NoIds).for_buffered_output(true).with_records()))
+    }
+}
+
 /// The stage inputs an oracle entry records at `applyGenerationResponse`.
 pub struct Inputs { pub input: ResponseInput, pub scripts: Vec<CustomScript>, pub hooks: usize, pub emotions: Option<Vec<(Text, Text)>>,
     pub lua_listeners: bool, pub name: Text, pub scriptstate: Option<Value> }
@@ -185,7 +212,6 @@ pub fn inputs(entry: &Value, budget: &Budget) -> Inputs {
         prompt_info: copy(field(entry, "promptInfo", budget).unwrap(), budget),
         settings: ResponseSettings {
             remove_incomplete_response: flag(field(settings, "removeIncompleteResponse", budget)),
-            output_listeners: count("chatOutput"), group_chat: false,
         },
     };
     Inputs { input, scripts, hooks: count("editoutput"), emotions, lua_listeners, name, scriptstate }
@@ -246,7 +272,7 @@ pub fn drive(stage: &mut ResponseStage, conversation: Value, drain: bool, budget
             owner.deliver(effects, budget);
             Ok(ResponseOutcome::Applied(applied))
         }
-        Ok(ResponseOutcome::Stale { effects }) => { owner.deliver(effects, budget); Ok(ResponseOutcome::Stale { effects: Vec::new() }) }
+        Ok(ResponseOutcome::Stale { result, effects }) => { owner.deliver(effects, budget); Ok(ResponseOutcome::Stale { result, effects: Vec::new() }) }
         Err(error) => { let effects = stage.take_effects(); owner.deliver(effects, budget); Err(error) }
     };
     (owner, result)
