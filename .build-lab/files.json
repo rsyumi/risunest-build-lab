@@ -369,8 +369,8 @@
     {
       "path": "benchmarks/generation-send/ollama-memory-send.oracle.test.ts",
       "mode": "100644",
-      "bytes": 50085,
-      "sha256": "c7b88e84f13102c11edc43eddf3ccdf2e6a3285ebaaf8d21c6952ab853cfd77f"
+      "bytes": 52152,
+      "sha256": "de1663372447ed186ad5c8f68dd6418384709a7abbcd9f441e53abfcb3f79cd7"
     },
     {
       "path": "benchmarks/generation-send/ollama-memory.config.ts",
@@ -1719,14 +1719,14 @@
     {
       "path": "benchmarks/rust-core-oracles/memory-hypa-v3.cases.mjs",
       "mode": "100644",
-      "bytes": 28411,
-      "sha256": "ad6ed2808d4f357d4c2eea27d13c99bb1f656b2d9cfac4c870c7d15766f083f1"
+      "bytes": 29698,
+      "sha256": "11306e070ad41b27190e151279504ce9d3a8b2ce9d3088dcf3d1544f69136ad9"
     },
     {
       "path": "benchmarks/rust-core-oracles/memory-hypa-v3.oracle.test.ts",
       "mode": "100644",
-      "bytes": 20485,
-      "sha256": "d53c9ce022a0df80172fbfd6ba3ccba1366124d9d11170c357130178a845c764"
+      "bytes": 21303,
+      "sha256": "df8211c805c4a35e4b4aed8025ba06f0dc54a7fddb05bfc3e93749acfa90775f"
     },
     {
       "path": "benchmarks/rust-core-oracles/memory-supa.cases.mjs",
@@ -3597,8 +3597,8 @@
     {
       "path": "crates/core/ir/src/stage.rs",
       "mode": "100644",
-      "bytes": 42955,
-      "sha256": "1355e5124e375ba068597b5bfbcb8d9acd3e80357f31f1e946d4d4aa80e70a1b"
+      "bytes": 43260,
+      "sha256": "63391ee661e3ec106ff1a0dbf576db41dceb4ca35c058910f5146c9693453b19"
     },
     {
       "path": "crates/core/ir/src/text.rs",
@@ -3801,8 +3801,8 @@
     {
       "path": "crates/core/memory/src/hypa_v2.rs",
       "mode": "100644",
-      "bytes": 32872,
-      "sha256": "ff6b858f327fe38d0c7c270add812af89614f5f811272f2c2c0a3acb7b2d2f52"
+      "bytes": 33378,
+      "sha256": "e975f830a71887a84ed1259b2ae6c717a0a06fa4a666213b837793807033e7b5"
     },
     {
       "path": "crates/core/memory/src/hypa_v2/data.rs",
@@ -3819,8 +3819,8 @@
     {
       "path": "crates/core/memory/src/hypa_v3.rs",
       "mode": "100644",
-      "bytes": 54343,
-      "sha256": "0316458b053ac3a1d107f0399045452e0c4378c1d87ec7d2d74097c09903915b"
+      "bytes": 55583,
+      "sha256": "ed429acc9806a11bb8ca1b924cd27c6bf084e23e6b0fbe5dc0c5d450bed28dce"
     },
     {
       "path": "crates/core/memory/src/hypa_v3/data.rs",
@@ -3855,8 +3855,8 @@
     {
       "path": "crates/core/memory/src/summary.rs",
       "mode": "100644",
-      "bytes": 49158,
-      "sha256": "c27d4bc4ac158cfe6dee4b99915b29285b698a553a790fda407fad009efb7e17"
+      "bytes": 50509,
+      "sha256": "7752d69b4be92b1cec7617a12088a302067f4bb46e743851d523ef436f1c1805"
     },
     {
       "path": "crates/core/memory/src/supa.rs",
@@ -3891,8 +3891,8 @@
     {
       "path": "crates/core/memory/tests/hypa_v3_oracle.rs",
       "mode": "100644",
-      "bytes": 29337,
-      "sha256": "165f537e3c71e171fa5537a0384f28c395c7b229240264d3aefef50cee0f6255"
+      "bytes": 29968,
+      "sha256": "7373939acc3d8f0108cbe2514b0c002512e92a214d6272644df30a0106bc6c8e"
     },
     {
       "path": "crates/core/memory/tests/hypa_v3_protocol.rs",
@@ -3963,8 +3963,8 @@
     {
       "path": "crates/core/prompt/src/machine.rs",
       "mode": "100644",
-      "bytes": 194089,
-      "sha256": "ac067ed6a730c59fe56fb380dd5df4043f896eabd0e3f3b5066d037dff1d3312"
+      "bytes": 194121,
+      "sha256": "c1072a3d9ad6476f876b0ecb72c34c05e22c97c33bf3c31d1f804b02425f0c5e"
     },
     {
       "path": "crates/core/prompt/src/notes.rs",
@@ -12687,8 +12687,8 @@
     {
       "path": "src-tauri/src/app_update/transport.rs",
       "mode": "100644",
-      "bytes": 1964,
-      "sha256": "b83bb194510e1264307df51c23bf225ae99c352352daa400113c9cfcc2574880"
+      "bytes": 2099,
+      "sha256": "22f8a14cc8b28ebe685ff3e08691bada4583e589f5fa158cca60a3e86b2c0e6b"
     },
     {
       "path": "src-tauri/src/appimage_integration.rs",
@@ -13095,8 +13095,8 @@
     {
       "path": "src-tauri/src/external_storage/http.rs",
       "mode": "100644",
-      "bytes": 58484,
-      "sha256": "7d97ed244366ec5cbe57dfeeb59fd0569c5082ab9c53a0d2eeee27a77ff4b2d7"
+      "bytes": 58540,
+      "sha256": "2aae3cdcb0e27053a58b4782d665712689df280ab50886b20add76d93eea077b"
     },
     {
       "path": "src-tauri/src/external_storage/http_tests.rs",
@@ -14553,8 +14553,8 @@
     {
       "path": "src-tauri/src/native_generation/commands_tests.rs",
       "mode": "100644",
-      "bytes": 398270,
-      "sha256": "28f854d278e533ffd2c2b06440c88d5873ce50c9d3f909c9bc7b41ae2ec0bf0e"
+      "bytes": 398632,
+      "sha256": "47604ecb64005f1958e35bed14b6b9792165b14b09dfd75e84020342902474d6"
     },
     {
       "path": "src-tauri/src/native_generation/deepseek_send_commands_tests.rs",
@@ -14649,8 +14649,8 @@
     {
       "path": "src-tauri/src/native_generation/host_port.rs",
       "mode": "100644",
-      "bytes": 81216,
-      "sha256": "d5b44c6512ddaa35036e02a21eb63b0f7103418e09a67b0430f1fdcbcdb99b70"
+      "bytes": 82601,
+      "sha256": "1120e898a8cc9765699c487c6bb64d736d13077d1661fa3aecfedf7285d177ca"
     },
     {
       "path": "src-tauri/src/native_generation/host_port/calls.rs",
@@ -14805,20 +14805,20 @@
     {
       "path": "src-tauri/src/native_generation/memory.rs",
       "mode": "100644",
-      "bytes": 37306,
-      "sha256": "2dbfe658b53a35e5dd596402ac05df695f72729e4b72575d994f631f782f1d27"
+      "bytes": 38442,
+      "sha256": "962930d7ae7249c664a16f53e5f95dbb5e69a4ca3fd28f20f0fe647c354c94b7"
     },
     {
       "path": "src-tauri/src/native_generation/memory_http.rs",
       "mode": "100644",
-      "bytes": 33596,
-      "sha256": "5c33ae686bb7ae0f54f9236c20f7fc627d86f341d4dee11a2fa1ff3cf71b1699"
+      "bytes": 33063,
+      "sha256": "2dbfb8abac45759884ad077336ff2ff29d7043e48cbe9167d68a3b9d2b58945a"
     },
     {
       "path": "src-tauri/src/native_generation/memory_modes_tests.rs",
       "mode": "100644",
-      "bytes": 30089,
-      "sha256": "05e8482f6ea2d18ed23a2f5cc25ff66c280155397cc489557cef49c694f3b9d5"
+      "bytes": 38755,
+      "sha256": "1f093c4cd9741592e35f4ad902ae90ac5431f53e9cdcf85ce650ad69a5c9777f"
     },
     {
       "path": "src-tauri/src/native_generation/memory_retrieval.rs",
@@ -14829,8 +14829,8 @@
     {
       "path": "src-tauri/src/native_generation/memory_send_owner_tests.rs",
       "mode": "100644",
-      "bytes": 126735,
-      "sha256": "5d16948c6096cb0976fbb00fff0cdf475b9b2682d35412e056f4c64922122e2b"
+      "bytes": 125997,
+      "sha256": "8ed0e9dfac63a260a26d620127a76784577a3765a1028b8a3341e7fbaaecd8a1"
     },
     {
       "path": "src-tauri/src/native_generation/mistral_send_commands_tests.rs",
@@ -14889,8 +14889,8 @@
     {
       "path": "src-tauri/src/native_generation/ollama_transport.rs",
       "mode": "100644",
-      "bytes": 98135,
-      "sha256": "d2d65833dd900c6b7d64b8309d6a0111d37b13f5dc8e7f5ce23a75e98d83094a"
+      "bytes": 98146,
+      "sha256": "bb889fc75e2827e8786f010e076ff226bd6d825b042920669b08f12e50a27880"
     },
     {
       "path": "src-tauri/src/native_generation/ollama_transport_tests.rs",
@@ -14979,8 +14979,8 @@
     {
       "path": "src-tauri/src/native_generation/owner/sink.rs",
       "mode": "100644",
-      "bytes": 50446,
-      "sha256": "130351835ee9feb9c168f76568ecfddf329457376e6cf00a67850e84eaee2e7e"
+      "bytes": 51042,
+      "sha256": "d324a0efaf096be4eed12be2ae8958139f83c2f79b21c37c5b4675be3cfd086c"
     },
     {
       "path": "src-tauri/src/native_generation/owner/test_origins.rs",
@@ -14991,8 +14991,8 @@
     {
       "path": "src-tauri/src/native_generation/owner_response.rs",
       "mode": "100644",
-      "bytes": 94242,
-      "sha256": "db5a052850988aa7659fd463288e075ba10f12af8d1177beffce7aa50d7131ed"
+      "bytes": 94331,
+      "sha256": "8b33d0d71f72a537b20d9e9741579012af3c130ce63f9e5021f73493d6fb69ab"
     },
     {
       "path": "src-tauri/src/native_generation/owner_response/stream_lua.rs",
@@ -15039,8 +15039,8 @@
     {
       "path": "src-tauri/src/native_generation/plugin_transport.rs",
       "mode": "100644",
-      "bytes": 8957,
-      "sha256": "799770d88bd0bd3f2f8f56da1aa7a3709fc3bb01551a36f88a81aa3eafa57d64"
+      "bytes": 8971,
+      "sha256": "1050a6f6d7008de4579fb8c3e325b06bc8c8e7c9fd0c745e0ab5c52e289e14c0"
     },
     {
       "path": "src-tauri/src/native_generation/preparation_effects.rs",
@@ -15051,8 +15051,14 @@
     {
       "path": "src-tauri/src/native_generation/preparation_owner.rs",
       "mode": "100644",
-      "bytes": 58847,
-      "sha256": "375bf5450e9933cf28633ab19f38f6e68ffea13ddcc218ec5cf00ad1f5009c37"
+      "bytes": 60902,
+      "sha256": "76f85ccf3159a6aaf7954e1f4bb90087ed8fceacebda555f4b01c3ef7b842892"
+    },
+    {
+      "path": "src-tauri/src/native_generation/preparation_owner/summary_batch.rs",
+      "mode": "100644",
+      "bytes": 7206,
+      "sha256": "22f722d3f7a1a474f850f1e3772aee42f0881d1dbef90f1ac3b60162e1f7d0df"
     },
     {
       "path": "src-tauri/src/native_generation/preparation_owner_tests.rs",
@@ -15135,8 +15141,8 @@
     {
       "path": "src-tauri/src/native_generation/provider_http.rs",
       "mode": "100644",
-      "bytes": 29012,
-      "sha256": "a425f8af8032dc29a3c1a784da33aadcabecf7e050ffe2cbe17876182d8b4837"
+      "bytes": 29023,
+      "sha256": "c53dc969145e78d3d7c03ba84e61199c76fdd20337d54af16df21b43dcf6bade"
     },
     {
       "path": "src-tauri/src/native_generation/redraw.rs",
@@ -15255,8 +15261,8 @@
     {
       "path": "src-tauri/src/native_generation/text_template_transport/mancer.rs",
       "mode": "100644",
-      "bytes": 6510,
-      "sha256": "1ad2cc5c20bfe7c929c116ffa8a26c5dd8c9e396ed71c9b31a46fa713c5ed27e"
+      "bytes": 6582,
+      "sha256": "753dc7d678b3d16a805f1c4b523ba9ef3cd1acb24db38f66adfde8be5883b670"
     },
     {
       "path": "src-tauri/src/native_generation/tool_driver.rs",
@@ -16719,8 +16725,8 @@
     {
       "path": "src-tauri/src/platform_tls.rs",
       "mode": "100644",
-      "bytes": 10378,
-      "sha256": "8529a8435f93da5c0d9ffbc5bb351cf3084eb82af2ca1d6011cc76f2ef7cd8e6"
+      "bytes": 14583,
+      "sha256": "4a6a1a9c3cbbb587af73fc686348b67079a1a380915cacf36e02f49588c14b55"
     },
     {
       "path": "src-tauri/src/portable_backup/capture.rs",
@@ -17061,8 +17067,8 @@
     {
       "path": "src-tauri/src/server_sync/notification.rs",
       "mode": "100644",
-      "bytes": 16305,
-      "sha256": "aec8312b5a94ef65b8a940ada874682c4103a8de75c1bf7d223f4c7aa22b9b29"
+      "bytes": 16377,
+      "sha256": "2a04cff6e286caa2dd49cf3fcd11a912fd4aac44e3c18cd9b8f75b451d3afd1e"
     },
     {
       "path": "src-tauri/src/server_sync/previous_storage.rs",
@@ -25611,14 +25617,14 @@
     {
       "path": "src/ts/process/nativeOllamaRoute.test.ts",
       "mode": "100644",
-      "bytes": 517361,
-      "sha256": "8e40bd1f6e6fbfc46749c4a4417b9f85e03d5b6bac1c39c633a212fa83ba6ebc"
+      "bytes": 520356,
+      "sha256": "7cda7ec889247334e8cb68f609630c0cc95550197f219f4edd919ace1e7133e1"
     },
     {
       "path": "src/ts/process/nativeOllamaRoute.ts",
       "mode": "100644",
-      "bytes": 60433,
-      "sha256": "4123f6fb25cd9bc0c744c987ada42d64bd083779c728b0a9400a6f8229a3faaa"
+      "bytes": 61233,
+      "sha256": "15edfd43acbaa3052add25d5b73183367d396c08a439ffc0b3b5470a71712572"
     },
     {
       "path": "src/ts/process/nativePluginHost.test.ts",
@@ -31834,7 +31840,7 @@
       "path": "tests/fixtures/rust-core/memory/additional-text.expected.json",
       "mode": "100644",
       "bytes": 21543,
-      "sha256": "aae48a0c47c3c19b81749eb481bbda854638a1dde3634f6f6aab11e7a0a8e714"
+      "sha256": "127e17aded96bca22cebc45f95b06f5adcdc85f92dcc34a9c6431601afff3239"
     },
     {
       "path": "tests/fixtures/rust-core/memory/hanurai/policy.cases.json",
@@ -31923,26 +31929,26 @@
     {
       "path": "tests/fixtures/rust-core/memory/hypa-v3/policy.cases.json",
       "mode": "100644",
-      "bytes": 179638,
-      "sha256": "c9c02bee124c1c0a9e7c82cb6acffab196de17d3a848e0faf142935d574fd2e5"
+      "bytes": 188192,
+      "sha256": "c3fb9df74c52db1c4dac950d40f9250d52858a730e57ae700280f303ce276b4d"
     },
     {
       "path": "tests/fixtures/rust-core/memory/hypa-v3/policy.expected.json",
       "mode": "100644",
-      "bytes": 702981,
-      "sha256": "8746c8fb4be35550568f5ac94731a001d50398c4205cc93f43734071a06e2867"
+      "bytes": 743168,
+      "sha256": "27fd3683ea99858fd2d4a8b2e14473519f5fe2f16575661e8f786a19aae8f7ad"
     },
     {
       "path": "tests/fixtures/rust-core/memory/send.cases.json",
       "mode": "100644",
-      "bytes": 59751,
-      "sha256": "01ae9ee2899bd909dae48e13714e5e463af6a6e3d3b7aa86235413753db23b35"
+      "bytes": 68784,
+      "sha256": "683b695f02968cc76643b14490f1bb5da5b3b3315fefa35213e6841104b82bf4"
     },
     {
       "path": "tests/fixtures/rust-core/memory/send.expected.json",
       "mode": "100644",
-      "bytes": 443968,
-      "sha256": "cba4726b41fdb879c6086ad21b9206b083949b856144c119655e3c5b08871ec5"
+      "bytes": 528382,
+      "sha256": "437e276b5538ef4943d223154bf3f72d03314ed473dcce01863c7d3150b2f606"
     },
     {
       "path": "tests/fixtures/rust-core/memory/supa/policy.cases.json",
@@ -33789,8 +33795,8 @@
     {
       "path": "tests/native/app-run/checks.mjs",
       "mode": "100644",
-      "bytes": 54287,
-      "sha256": "2b32353bae8092417dccf91a2cf82efc344677e2745aab1d61f5173247dc9f5a"
+      "bytes": 54295,
+      "sha256": "c61abc3a045356671e7cc7789ded028827531c69e9a3fb659d662dfcf9250bb0"
     },
     {
       "path": "tests/native/app-run/fixture.mjs",

@@ -4850,6 +4850,59 @@ describe('ordinary native Send', () => {
         expect(h.runtime.getNativeGenerationGuards()).toEqual([])
     })
 
+    it.each([
+        { name: 'a plugin handler', plugin: true, shown: true },
+        { name: 'the page calls of a script', shown: true },
+        { name: 'a send that Stop ended', leave: 'Stop', shown: false },
+        { name: 'a chat the user left', leave: 'switch', shown: false },
+    ] as const)('says that the reply ended when the core refuses the exchange for $name (shown=$shown)', async ({ plugin, leave, shown }: {
+        name: string, plugin?: true, leave?: 'Stop' | 'switch', shown: boolean }) => {
+        const h = await fixture({ messageCount: 2 })
+        const { changeChatTo } = await import('../globalApi.svelte')
+        await expect(h.current.characters.addNewChat(h.current.selected())).resolves.toBe(true)
+        const other = h.runtime.captureSelectedConversationTarget()!.conversationId
+        await expect(changeChatTo(conversationId)).resolves.toBe(true)
+        const alerts = h.current.stores.alertStore
+        alerts.set({ type: 'none', msg: '' })
+        const api = (await import('../plugins/plugins.svelte')).getV2PluginAPIs()
+        const replacer = (messages: OpenAIChat[]) => messages
+        if (plugin) api.addRisuReplacer('afterRequest', replacer)
+        else h.options.pageCalls = true
+        const left = deferred<void>()
+        h.options.onHostExchange = async ({ serve }) => {
+            if (!serve) return new Promise<never>(() => {})
+            await left.promise
+            if (leave !== 'switch') throw { code: 'validation', message: 'native-generation:host-consumer-limit' }
+            return { state: 'call', id: '1', call: { kind: 'luaAvatar', avatar: 'character', characterId, preparing: true } }
+        }
+        const controller = new AbortController()
+        const sending = h.sendChat({ nativeIntent: 'ordinary', signal: controller.signal })
+        try {
+            await h.pending()
+            if (leave === 'switch') await expect(changeChatTo(other)).resolves.toBe(true)
+            if (leave === 'Stop') {
+                h.options.holdCancellation = true
+                controller.abort()
+                await vi.waitFor(() => expect(h.cancelReasons).toEqual(['user']))
+            }
+            left.resolve()
+            await vi.waitFor(() => expect(h.cancelReasons.at(-1)).toBe('authority'))
+            h.options.holdCancellation = false
+            h.releaseCancellation()
+            await expect(sending).resolves.toBe(false)
+            expect(get(alerts)).toMatchObject(shown
+                ? { type: 'error', msg: 'Native generation interrupted: native-generation:host-consumer-limit' } : { type: 'none' })
+            expect(h.runtime.getNativeGenerationGuards()).toEqual([])
+        } finally {
+            left.resolve()
+            h.options.holdCancellation = false
+            h.releaseCancellation()
+            if (h.status().phase === 'running') await h.finish(true, false)
+            await sending.catch(() => {})
+            api.removeRisuReplacer('afterRequest', replacer)
+        }
+    })
+
     it.each([true, false])('Stop cancels without fallback (before execute=%s)', async before => {
         const h = await fixture()
         const alerts = h.current.stores.alertStore

@@ -373,7 +373,6 @@ const sends = [
             assert.ok(there.held < 400, `the page holds ${there.held} messages`)
             await s.app.evaluate(() => document.querySelector('[data-char-id="second"]').click())
             await s.shown('C0029z')
-            noWholeRead(s, leaving)
         }
         s.provider.release()
         const { message } = await s.stored('long', 'long-a', value => value.length === before.length + 2 && last(value).data.trim().endsWith('end.'), 'the whole reply')
@@ -390,6 +389,7 @@ const sends = [
         assert.equal(total(message, 'LEFTCHAT'), 1)
         await editMessage(s, message.length - 2, 'EDITEDQUESTION after the return.')
         assert.equal((await s.conversation('second', 'second-c')).message.length, 30, 'the other chat stays as it was')
+        if (native) noWholeRead(s, leaving)
         return { notice, closed: request.closed, opening, there }
     }],
     ['2.16 a reload in the middle of a reply', async s => {
@@ -405,7 +405,6 @@ const sends = [
         const opening = s.mark()
         await s.app.evaluate(() => document.querySelector('[data-char-id="long"]').click())
         await s.shown(native ? 'RELOADED' : 'Question sixteen.')
-        if (native) noWholeRead(s, opening)
         const live = native ? (await s.rows()).find(({ text }) => text.includes('RELOADED')).text : undefined
         s.provider.release()
         const { message } = await s.stored('long', 'long-a', value => value.length === before.length + (native ? 2 : 1)
@@ -413,6 +412,7 @@ const sends = [
         unchanged(message, before)
         if (native) await s.shown('RELOADED')
         const { request } = await exchange(s, { question: 'After the reload.', label: 'AFTERRELOAD' })
+        if (native) noWholeRead(s, opening)
         return { running: running.length, live, stored: last(message).data, request }
     }],
     ['2.17 the app closes in the middle of a reply', async s => {

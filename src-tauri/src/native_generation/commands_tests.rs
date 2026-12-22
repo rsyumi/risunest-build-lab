@@ -2851,7 +2851,13 @@ async fn assert_request_hook_outcome(stage: &str, capture_field: &str, kind: &st
         assert_eq!(harness.messages().last().unwrap()["data"], "Synthetic response.");
         assert_eq!(server.requests(), 1);
     } else {
-        assert_eq!(harness.messages(), before, "{outcome}");
+        let mut messages = harness.messages();
+        // The provider was paid, so a page that goes away with its handlers leaves the reply as it came.
+        if (outcome, paid) == ("lost", 1) {
+            let reply = messages.pop().unwrap();
+            assert_eq!((&reply["role"], &reply["data"]), (&json!("char"), &json!("Synthetic response.")));
+        }
+        assert_eq!(messages, before, "{stage}: {outcome}");
         assert_eq!(server.requests(), paid, "{stage}: {outcome}");
         if matches!(outcome, "stop" | "ban-change") {
             assert_eq!(status.phase, Phase::Cancelled);
