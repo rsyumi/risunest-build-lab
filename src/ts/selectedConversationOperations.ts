@@ -271,21 +271,18 @@ export function createSelectedConversationOperations(
                 throw new SelectedConversationPromotionStaleError()
             }
             const editor = intent.windowedEditor
-            const prepare = () => dependencies.captureWindowedMessageMutation?.(selection, intent.absoluteIndex, intent.messageEvidence)
-            let owned = !editor
-            const controller = await (editor ? editor.controller.catch(() => {
-                // A preparation that failed when the editor opened must not refuse every later save.
-                if (editor.location() !== intent.absoluteIndex) return null
-                owned = true
-                return prepare()
-            }) : prepare())
+            // A preparation that failed when the editor opened must not refuse every later save.
+            const opened = await editor?.controller.catch(() => undefined)
+            // A reply stored since the editor opened replaces the window it was opened in. The evidence still has to match.
+            const owned = !!editor && opened !== undefined && opened?.isOwnerCurrent?.() !== false
+            const controller = owned ? opened : editor && opened === undefined && editor.location() !== intent.absoluteIndex ? null :
+                await dependencies.captureWindowedMessageMutation?.(selection, intent.absoluteIndex, intent.messageEvidence)
             if (controller) {
-                const release = () => { if (owned) controller.release() }
                 const current = dependencies.captureCurrent()
-                if (!current || !controller.isCurrent()) { release(); return null }
+                if (!current || !controller.isCurrent()) { if (!owned) controller.release(); return null }
                 const row = controller.editorRow?.() ?? { absoluteIndex: intent.absoluteIndex, message: controller.chat.message[0] }
                 return { target: { ...current, kind: 'windowed' as const, session: null, locator: null,
-                    ...row, controller }, release }
+                    ...row, controller }, release: () => { if (!owned) controller.release() } }
             }
             if (editor && editor.location() !== intent.absoluteIndex) return null
             const acquired = await acquireCompleteMessageTarget(

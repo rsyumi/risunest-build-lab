@@ -8,7 +8,7 @@ import { v4 } from "uuid";
 import { risuChatParser as risuChatParserGlobal } from "../parser/parser.svelte";
 import type { ActiveConversationPin } from "../storage/activeConversationSession";
 import { getCurrentCharacter, getDatabase, setCharacterByIndex, setDatabase, type Chat, type Message, type character } from "../storage/database.svelte";
-import { tokenize } from "../tokenizer";
+import { encodeCounts, tokenize } from "../tokenizer";
 import { getModuleTriggers } from "./modules";
 import { get } from "svelte/store";
 import { ReloadGUIPointer, CurrentTriggerIdStore, DBState } from "../stores.svelte";
@@ -18,7 +18,7 @@ import { alertError, alertInput, alertNormal, alertSelect } from "../alert";
 import type { OpenAIChat } from "./index.svelte";
 import { HypaProcesser } from "./memory/hypamemory";
 import { generateAIImage } from "./stableDiff";
-import { newInlayMetadata, writeInlayImage } from "./files/inlays";
+import { writeInlayImage } from "./files/inlays";
 import { runScripted } from "./scriptings";
 import { calcString } from "./infunctions";
 import {
@@ -35,6 +35,7 @@ import { getHistoryMessage, historyLength, inheritHistoryWindow, sliceHistory } 
 import type { HistoryWindowController } from './historyWindowController';
 import { OutputScriptConversation, ScriptHistoryWindow, requestScriptChatData } from './outputScriptConversation';
 import { getGenerationOutputScript } from './generationOutputPhase';
+import type { ProcessScriptCaptureContext } from './scripts';
 
 
 export interface triggerscript{
@@ -1118,6 +1119,7 @@ interface RunTriggerArguments {
     triggerId?: string
     displayMode?: boolean
     displayData?: string
+    transientDisplay?: { parser: ProcessScriptCaptureContext['parserContext']; signal?: AbortSignal }
     tempVars?: Record<string, string>
     conversationOperation?: ConversationOperationContext
     /** The selected conversation's access, shared with a trigger this trigger runs. */
@@ -1144,6 +1146,8 @@ export async function runTrigger(
 }
 
 async function runTriggerImpl(char: character, mode: triggerMode, arg: RunTriggerArguments) {
+    const transientDisplay = arg.displayMode && mode === 'display' ? arg.transientDisplay : undefined
+    transientDisplay?.signal?.throwIfAborted()
     arg.regexScope ??= arg.generation?.reservation.regexScope ?? (arg.displayMode ? getDisplayRegexTimeoutScope() : undefined)
     const generation = arg.regexGeneration ?? arg.generation?.signal
     arg.regexScope ??= generation ? generationRegexTimeoutScope(generation) : createRegexTimeoutScope()
@@ -1206,7 +1210,7 @@ async function runTriggerImpl(char: character, mode: triggerMode, arg: RunTrigge
         ...v,
         lowLevelAccess: CharacterlowLevelAccess,
     })).concat(moduleTriggers)
-    const db = getDatabase()
+    const db = transientDisplay?.parser.database ?? getDatabase()
     const defaultVariables = parseKeyValue(char.defaultVariables).concat(parseKeyValue(db.templateDefaultVariables))
     
     const shouldSetTriggerId = !arg.displayMode && mode !== 'display'
@@ -1215,7 +1219,7 @@ async function runTriggerImpl(char: character, mode: triggerMode, arg: RunTrigge
         CurrentTriggerIdStore.set(arg.triggerId || null)
     }
     
-    if (arg.displayMode) {
+    if (arg.displayMode && !transientDisplay) {
         const activeSession = peekActiveConversationSession()
         if (
             activeSession?.isActive &&
@@ -1286,6 +1290,7 @@ async function runTriggerImpl(char: character, mode: triggerMode, arg: RunTrigge
         value: string,
         parserArgument: Parameters<typeof risuChatParserGlobal>[1] = {},
     ) => risuChatParserGlobal(value, {
+        ...transientDisplay?.parser,
         ...parserArgument,
         db: parserArgument.db ?? operationDatabase,
         selectedCharacterId: parserArgument.selectedCharacterId ??
@@ -1435,6 +1440,7 @@ async function runTriggerImpl(char: character, mode: triggerMode, arg: RunTrigge
     
     for(const trigger of triggers){
         regexTrigger = JSON.stringify([trigger.type, trigger.comment])
+        transientDisplay?.signal?.throwIfAborted()
         if (arg.generation?.signal.aborted) break
         resumeChat()
         let tempVars:Record<string, number> = {}
@@ -1527,6 +1533,7 @@ async function runTriggerImpl(char: character, mode: triggerMode, arg: RunTrigge
 
         for(let index = 0; index < trigger.effect.length; index++){
             outputConversation?.requireActive()
+            transientDisplay?.signal?.throwIfAborted()
             if (arg.generation?.signal.aborted) break
             resumeChat()
             const effect = trigger.effect[index]
@@ -1755,7 +1762,6 @@ async function runTriggerImpl(char: character, mode: triggerMode, arg: RunTrigge
                     const effectValue = risuChatParser(effect.value,{chara:char})
                     const negValue = risuChatParser(effect.negValue,{chara:char})
                     access?.flushVariables()
-                    const metadata = newInlayMetadata()
                     const gen = await generateAIImage(effectValue, char, negValue, 'inlay')
                     if(!gen){
                         setVar(effect.inputVar, 'Error: Image generation failed')
@@ -1763,7 +1769,7 @@ async function runTriggerImpl(char: character, mode: triggerMode, arg: RunTrigge
                     }
                     const imgHTML = new Image()
                     imgHTML.src = gen
-                    const inlay = await writeInlayImage(imgHTML, { metadata })
+                    const inlay = await writeInlayImage(imgHTML)
                     const res = `{{inlay::${inlay}}}`
                     setVar(effect.inputVar, res)
                     break
@@ -2106,7 +2112,6 @@ async function runTriggerImpl(char: character, mode: triggerMode, arg: RunTrigge
                     let value = effect.valueType === 'value' ? risuChatParser(effect.value,{chara:char}) : getVar(risuChatParser(effect.value,{chara:char}))
                     let negValue = effect.negValueType === 'value' ? risuChatParser(effect.negValue,{chara:char}) : getVar(risuChatParser(effect.negValue,{chara:char}))
                     access?.flushVariables()
-                    const metadata = newInlayMetadata()
                     let gen = await generateAIImage(value, char, negValue, 'inlay')
                     if(!gen){
                         setVar(risuChatParser(effect.outputVar, {chara:char}), 'null')
@@ -2114,7 +2119,7 @@ async function runTriggerImpl(char: character, mode: triggerMode, arg: RunTrigge
                     }
                     let imgHTML = new Image()
                     imgHTML.src = gen
-                    let inlay = await writeInlayImage(imgHTML, { metadata })
+                    let inlay = await writeInlayImage(imgHTML)
                     let res = `{{inlay::${inlay}}}`
                     setVar(risuChatParser(effect.outputVar, {chara:char}), res)
                     break
@@ -3030,14 +3035,12 @@ async function runTriggerImpl(char: character, mode: triggerMode, arg: RunTrigge
     }
     
     let caculatedTokens = 0
-    if(additonalSysPrompt.start){
-        caculatedTokens += await tokenize(additonalSysPrompt.start)
-    }
-    if(additonalSysPrompt.historyend){
-        caculatedTokens += await tokenize(additonalSysPrompt.historyend)
-    }
-    if(additonalSysPrompt.promptend){
-        caculatedTokens += await tokenize(additonalSysPrompt.promptend)
+    // The system prompts are counted together, in one request where counts run natively.
+    const sysPrompts = [additonalSysPrompt.start, additonalSysPrompt.historyend, additonalSysPrompt.promptend].filter((prompt) => prompt)
+    if(sysPrompts.length > 0){
+        for(const tokens of await encodeCounts(sysPrompts)){
+            caculatedTokens += tokens
+        }
     }
     outputConversation?.requireActive()
     if (arg.historyWindow && window) {

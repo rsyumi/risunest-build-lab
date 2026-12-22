@@ -39,6 +39,7 @@ const leaseMembers = {
 
 // Every store member, for the same reason.
 const storeMembers = {
+    nativeReceive: 'optional',
     messageMetadataReadMode: 'optional',
     lwwBindingState: 'optional',
     lwwReadOutbox: 'optional',
@@ -52,6 +53,15 @@ const storeMembers = {
     readRootSelection: 'method',
     readRevision: 'method',
     readLibraryIdentity: 'optional',
+    rebaseConversationHistory: 'optional',
+    readNativeReceiveEvidence: 'optional',
+    readConflictCopySource: 'optional',
+    verifyConflictCopyTarget: 'optional',
+    hydrateConflictCopy: 'optional',
+    copyConflictedConversation: 'optional',
+    archiveReconcileHistories: 'optional',
+    hydrateArchiveReconcile: 'optional',
+    reconcileArchivedCharacter: 'optional',
     queryPresets: 'method',
     readPreset: 'method',
     queryCharacters: 'method',
