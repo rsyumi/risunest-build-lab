@@ -10,7 +10,7 @@ import { noticeScriptTimeout } from '../process/scriptTimeoutNotice'
 import { CharEmotion, DBState } from '../stores.svelte'
 import { getDeviceSettings, getNativeOllamaGeneration } from './deviceSettings'
 import { getEffectivePresetId } from './effectiveIdentityState'
-import type { NativeGenerationHost, NativePluginParticipation } from './nativeGeneration'
+import type { NativeGenerationHost } from './nativeGeneration'
 import { runNativeScriptCommand, type NativeScriptTarget } from './nativeScriptCommit'
 import type { PersistentDataRuntime } from './persistentDataRuntime'
 
@@ -20,7 +20,7 @@ export interface NativeInputHost {
     readonly timeZone: { readonly transitions: readonly (readonly [number, number])[]; readonly end: number }
     /** A recovery start keeps regex off. */
     readonly regexExcluded: boolean
-    readonly plugins: { readonly settled: boolean; readonly editInput: number; readonly provider?: NativePluginParticipation['provider'] }
+    readonly plugins: { readonly settled: boolean; readonly editInput: number }
 }
 
 /** `native_script_input`'s reply. */
@@ -270,10 +270,9 @@ async function runWithHandlers(runtime: PersistentDataRuntime, submit: NativeInp
 }
 
 export function captureNativeInputHost(now = Date.now()): NativeInputHost {
-    const { settled, provider } = capturePluginParticipation()
     return {
         ...captureNativeEnvironment(now),
-        plugins: { settled, editInput: pluginV2.editinput.size, ...(provider && { provider }) },
+        plugins: { settled: capturePluginParticipation().settled, editInput: pluginV2.editinput.size },
     }
 }
 
