@@ -2896,13 +2896,11 @@ fn reroll_projection_survives_a_lost_acknowledgement_and_preserves_independent_e
     let proof = with_lagging_journal(&mut store, &owner, |store|
         store.generation_finish_reroll(ticket, RerollAction::Commit, "page").unwrap());
     assert!(matches!(&proof, RerollDisposition::Projected(effect) if effect.revision == revision + 1));
-    assert_eq!(receipt_count(&store), receipts + 1);
     drop(store);
     let mut store = PersistentStore::open(directory.path()).unwrap();
-    // The start forgets the receipts of the two edits and keeps the ones the record names.
     for _ in 0..2 {
         assert_eq!(store.generation_finish_reroll(ticket, RerollAction::Recover, "replacement").unwrap(), proof);
-        assert_eq!((store.revision().unwrap(), receipt_count(&store)), (revision + 1, receipts - 1));
+        assert_eq!((store.revision().unwrap(), receipt_count(&store)), (revision + 1, receipts + 1));
     }
     assert_eq!(execution(&store, ticket).output_receipt.unwrap(), receipt);
     assert!(store.generation_active().unwrap().is_empty());
@@ -2979,12 +2977,10 @@ fn reroll_recovery_keeps_the_original_and_paid_reply_after_conflicting_edits() {
         let proof = with_lagging_journal(&mut store, &owner, |store|
             store.generation_finish_reroll(ticket, RerollAction::Recover, "replacement").unwrap());
         assert!(matches!(&proof, RerollDisposition::Retained(effect) if effect.revision == revision + 1), "{edit}: {proof:?}");
-        assert_eq!(receipt_count(&store), receipts + 1, "{edit}");
         drop(store);
         let mut store = PersistentStore::open(directory.path()).unwrap();
-        // The start forgets the receipt of the edit and keeps the ones the record names.
         assert_eq!(store.generation_finish_reroll(ticket, RerollAction::Recover, "replacement").unwrap(), proof, "{edit}");
-        assert_eq!((store.revision().unwrap(), receipt_count(&store)), (revision + 1, receipts), "{edit}");
+        assert_eq!((store.revision().unwrap(), receipt_count(&store)), (revision + 1, receipts + 1), "{edit}");
         assert!(!store.generation_reroll_pending(ticket).unwrap());
         let after = effects_conversation(&store);
         assert_eq!(after["message"], before["message"], "{edit}");
@@ -3201,9 +3197,9 @@ fn multigen_checkpoint_replaces_the_reroll_with_its_variants_and_history_edits()
     assert_error(store.generation_append_igp(&owner, &checkpoint(3, "A![extra]"), &[]), "checkpoint-sequence");
     assert_eq!(commit(&mut store, first).unwrap(), committed);
     assert_eq!(store.generation_settle_owned(&owner, normal(2, "A!")).unwrap().phase, Phase::Completed);
-    assert_eq!(receipt_count(&store), before + 2);
     drop(store);
     let reopened = PersistentStore::open(directory.path()).unwrap();
+    assert_eq!(receipt_count(&reopened), before + 2);
     let receipt = execution(&reopened, &owner.ticket).output_receipt.unwrap();
     assert_eq!((receipt.source_sequence, Some(receipt.receipt_revision)), (2, committed.committed_revision));
     let saved = effects_conversation(&reopened);

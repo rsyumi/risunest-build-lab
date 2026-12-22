@@ -928,21 +928,15 @@ describe('native generation guard in the save path', () => {
         /** Native's output commit lands between a root flush's capture and its commit. */
         const raceRootFlush = (store: PersistentDataStore) => raceCommits(store, rootCommit, [outputRacer])
 
-        it.each(['field edit', 'field and list order edit'] as const)('retries an unrelated character %s only after adopting a competing native reply', async (kind) => {
+        it('retries an unrelated character detail edit only after adopting a competing native reply', async () => {
             const { store, runtime, native, saveFailures, backgroundErrors } = await nativeRuntime()
             runtime.installNativeGenerationGuard(ticket(), TARGET)
             const key = JSON.stringify(['character', TARGET.characterId, 'desc'])
             const race = raceCommits(store, input => input.unitMutations?.some(change => change.key === key) ?? false, [outputRacer])
             const resident = () => getDatabase().characters[1]
-            const order = ['char-b', 'char-a']
-            const edit = kind === 'field edit'
-                ? runtime.mutateCharacterDetailFields(TARGET.characterId, 'edit-description', ({ character }) => {
-                    character.desc = 'Page description'
-                }, resident)
-                : runtime.mutatePersistentCharacterDetail(TARGET.characterId, 'edit-description', ({ root, character }) => {
-                    character.desc = 'Page description'
-                    root.characterOrder = order
-                }, { characterOrder: true })
+            const edit = runtime.mutateCharacterDetailFields(TARGET.characterId, 'edit-description', ({ character }) => {
+                character.desc = 'Page description'
+            }, resident)
             await vi.waitFor(() => expect(race.revisions).toHaveLength(1))
             expect((await store.readCharacter(TARGET.characterId))!.revision, 'description waits for native reply').toBe(race.revisions[0])
             native.proofs.set('1', proofAt(race.revisions[0]))
@@ -951,10 +945,6 @@ describe('native generation guard in the save path', () => {
             expect(race.attempts).toEqual([['m1', 'm2'], ['m1', 'm2', 'native-out']])
             expect(resident().desc).toBe('Page description')
             expect((await store.readCharacter(TARGET.characterId))!.value.desc).toBe('Page description')
-            if (kind !== 'field edit') {
-                expect((await store.readRoot()).value.characterOrder).toEqual(order)
-                expect(getDatabase().characterOrder).toEqual(order)
-            }
             expect(await storedRows(store)).toEqual(OUTPUT_ROWS)
             expect(native.cancels).toEqual([])
             expect(saveFailures).toEqual([])

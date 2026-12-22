@@ -352,9 +352,6 @@ fn corpus() -> Corpus {
 /// native form, and `PromptMessage.memo` cannot hold `null`.
 const NOT_EXPRESSIBLE: [&str; 4] = ["undefined-null-empty-memos-json-readback", "nan-token-count-propagates-through-real-tokenizer",
     "positive-infinite-wrapper-token-count", "negative-infinite-wrapper-token-count"];
-/// TS drops a summary that covers the greeting once its record was read back, because the greeting's missing ID returns
-/// as `null`. Native keeps that summary, so only the first invocation is compared.
-const GREETING_READBACK: &str = "undefined-lastmemo-omitted-and-null-array-readback";
 fn expressible(case: &Ir, expected: &J, b: &Budget) -> bool {
     let chats = field(field(case, "input", b).unwrap(), "chats", b).unwrap().array().unwrap();
     let null_memo = chats.iter().any(|chat| matches!(field(chat, "memo", b), Some(Ir::Null)));
@@ -397,7 +394,6 @@ fn replay(case: &Ir, expected: &J, id: &str, mode: Mode, yields: u8, mutated: &m
     let mut previous: Option<Text> = None;
     let invocations = field(input, "invocations", &b).unwrap().array().unwrap();
     for (index, invocation) in invocations.iter().enumerate() {
-        if id == GREETING_READBACK && index > 0 { break; }
         let observed = &expected["invocations"][index];
         let context = format!("{id} invocation {index} mode={} yields={yields}", if mode == Mode::Policy { "policy" } else { "composition" });
         let stored = if field(invocation, "persistPrevious", &b).is_some() {

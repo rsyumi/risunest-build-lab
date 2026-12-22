@@ -2805,8 +2805,6 @@ export async function importPreset(f:{
         signal?.throwIfAborted()
         return await addPreset(pr, false, 'import-preset', signal)
     }
-    importMessageNameSettings(pre)
-    pre.name ??= "Imported"
     signal?.throwIfAborted()
     return await addPreset(pre, false, 'import-preset', signal)
 }
