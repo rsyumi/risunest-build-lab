@@ -5,7 +5,7 @@ use super::cbs::{HostCapture, LuaSeed, ScopedText};
 use super::inputs::{PreparationError, PreparationSnapshot};
 use super::modules::Evaluation;
 use super::rng::{RunEntropy, SharedRng};
-use super::trigger_similarity;
+use super::trigger_similarity::{self, Model};
 use risunest_ir::rng::OsEntropy;
 use risunest_ir::stage::{
     Effect, HostReply, Pattern, PatternEngine, StageError, Step, TokenCounter, TokenInput, TriggerCbsVariables, TriggerMode,
@@ -139,7 +139,7 @@ pub(super) struct OutputNeeds {
 
 /// The models and searches the output triggers can ask for.
 #[derive(Clone, Copy, Default)]
-pub(crate) struct OutputCalls { pub(super) models: bool, pub(super) search: bool }
+pub(crate) struct OutputCalls { pub(super) models: bool, pub(super) search: Option<Model> }
 
 pub(super) struct BufferedOutput {
     input: PromptInput,
@@ -193,7 +193,7 @@ impl BufferedOutput {
         let tokenize = runner::reaches_tokenize(&trigger, &output(), budget).map_err(route_error)?;
         let fields = runner::record_writes(&trigger, &output(), budget).map_err(route_error)?;
         let model_page = admit_llm(&trigger, &output(), snapshot, db, budget)?;
-        let search = trigger_similarity::reached(&trigger, &output(), budget)?;
+        let search = trigger_similarity::admit(snapshot, db, &trigger, &output(), budget)?;
         Ok(OutputNeeds { page: page || model_page == Some(true), tokenize, fields, calls: OutputCalls { models: model_page.is_some(), search } })
     }
 
@@ -213,7 +213,7 @@ impl BufferedOutput {
 /// The output triggers with what the reply's owner answers. Returns whether the run can reach a page call.
 fn admit_output(trigger: &TriggerInput, lua: bool, page_calls: bool, budget: &Budget) -> Result<bool, StageError> {
     let page = runner::reaches_page_calls(trigger, &output(), budget).map_err(route_error)?;
-    if page && !page_calls { return Err(StageError::Invalid(Cow::Borrowed("page-calls"))); }
+    if page && !page_calls { return Err(StageError::Unsupported(Cow::Borrowed("page-calls"))); }
     runner::admit_buffered_output(trigger, &output(),
         Dependencies { lua, llm: true, similarity: true, page: true, records: true, ..Dependencies::default() }, budget)
         .map_err(route_error)
@@ -285,7 +285,7 @@ pub(super) fn reaches_counts(input: &TriggerInput, budget: &Budget) -> Result<bo
 /// the send stores, and the owner's auxiliary requests. `Ok(true)` when the run can reach a page call.
 pub(super) fn admit_start(input: &TriggerInput, page_calls: bool, budget: &Budget) -> Result<bool, StageError> {
     let page = runner::reaches_page_calls(input, &start(), budget).map_err(route_error)?;
-    if page && !page_calls { return Err(StageError::Invalid(Cow::Borrowed("page-calls"))); }
+    if page && !page_calls { return Err(StageError::Unsupported(Cow::Borrowed("page-calls"))); }
     runner::admit(input, &start(), Dependencies { lua: true, llm: true, similarity: true, page: true, records: true, ..Dependencies::default() },
         budget).map_err(route_error)?;
     Ok(page)

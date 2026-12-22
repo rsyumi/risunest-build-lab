@@ -235,18 +235,7 @@ async fn store_images(port: &HostPort, case: &Json) -> Vec<String> {
 
 #[tokio::test]
 async fn web_requests_replay_the_typescript_attempts_and_results() {
-    const ELSEWHERE: [&str; 4] = ["profile-", "choices-", "claude-batch-", "image-reply"];
-    replay_web_requests(|id| !ELSEWHERE.iter().any(|name| id.starts_with(name))).await;
-}
-
-#[tokio::test]
-async fn web_requests_replay_choices_and_batches() {
-    replay_web_requests(|id| id.starts_with("choices-") || id.starts_with("claude-batch-")).await;
-}
-
-#[tokio::test]
-async fn web_requests_replay_image_replies() {
-    replay_web_requests(|id| id.starts_with("image-reply")).await;
+    replay_web_requests(|id| !id.starts_with("profile-")).await;
 }
 
 #[tokio::test]
@@ -694,7 +683,7 @@ fn web_requests_refuse_unserved_options_and_only_selected_request_hooks() {
         ("before", json!({}), json!({}), json!({"replacerBeforeRequest":1}), json!({}), ""),
         ("after", json!({}), json!({}), json!({"replacerAfterRequest":1}), json!({}), ""),
         ("interceptor", json!({}), json!({}), json!({"bodyIntercepters":1}), json!({}), ""),
-        ("starting", json!({}), json!({}), json!({"settled":false,"replacerBeforeRequest":1}), json!({}), "requestBuild"),
+        ("starting", json!({}), json!({}), json!({"settled":false,"replacerBeforeRequest":1}), json!({}), "plugins.starting"),
         ("plugin MCP", json!({}), json!({}), json!({"mcpIds":["plugin:aux"]}), json!({}), ""),
         ("newer direct model", json!({"subModel":"hf:::synthetic/page-model"}), json!({"direct":true,"expectedModel":"gpt4o"}),
             json!({}), json!({}), ""),
@@ -729,9 +718,9 @@ fn web_requests_refuse_unserved_options_and_only_selected_request_hooks() {
 }
 
 #[test]
-fn page_schema_renders_without_an_open_conversation_even_in_plugin_memory_mode() {
+fn page_schema_history_requires_the_selected_conversation_even_in_plugin_memory_mode() {
     let settings = json!({"subModel":"gpt4om","openAIKey":"synthetic","jsonSchemaEnabled":true,
-        "jsonSchema":"interface Summary {\n    a{{getvar::mood}}: string;\n}"});
+        "jsonSchema":"interface Summary {\n    {{lastmessage}}: string;\n}"});
     let (_directory, mut store, intent) = stored(&database(&records(&settings)));
     for (mode, options) in [
         ("submodel", json!({"hasCurrentChar":true,"noMultiGen":true})),
@@ -741,7 +730,7 @@ fn page_schema_renders_without_an_open_conversation_even_in_plugin_memory_mode()
         request.conversation_id = None;
         request.host.plugins = Some(PluginCapture { settled: true, ..Default::default() });
         let refusal = request.capture(&mut store, AGENT).unwrap().err();
-        assert_eq!(json!(refusal), Json::Null, "{mode}");
+        assert_eq!(json!(refusal), json!({"unsupported":"requestBuild"}), "{mode}");
     }
 }
 
@@ -890,9 +879,18 @@ fn plugin_primary_summaries_use_the_selected_cloud_format() {
     }
 }
 
+// A summary request the native transports cannot send as TS would is refused when the send is reserved, by name.
 #[test]
-fn memory_summary_plans_resolve_to_native_requests_and_defer_only_a_schema_they_read() {
+fn memory_summary_plans_refuse_what_the_native_requests_do_not_reproduce() {
     let (openai, anthropic) = (fixture("openai"), fixture("anthropic"));
+    let cases = [
+        ("invalid Cloud credential", &openai, json!({"subModel":"ollama-cloud","ollamaRequestFormat":15,
+            "ollamaApiKey":"synthetic\ninvalid"}), "ollamaApiKey"),
+        ("cipher chat", &openai, json!({"cipherChat":true}), "cipherChat"),
+    ];
+    for (label, fixture, patch, expected) in cases {
+        assert_eq!(plan(&settings(fixture, &patch), None).err(), Some(PreparationError::Unsupported(expected.into())), "{label}");
+    }
     // Only a request that reads the schema waits for the conversation to render it.
     let schema = "interface Summary {\n    answer: string; // {{char}}\n}";
     for (label, fixture, patch, defers) in [
@@ -905,9 +903,9 @@ fn memory_summary_plans_resolve_to_native_requests_and_defer_only_a_schema_they_
     ] {
         assert_eq!(plan(&settings(fixture, &patch), None).unwrap().defers_schema(), defers, "{label}");
     }
-    // TypeScript clears the old `cipherChat` setting before it sends.
-    for (fixture, patch) in [(&openai, json!({})), (&openai, json!({"cipherChat":true})), (&anthropic, json!({}))] {
-        assert!(plan(&settings(fixture, &patch), None).unwrap().provider_mut().is_some(), "{patch}");
+    // Without the patch each family resolves to its native request.
+    for fixture in [&openai, &anthropic] {
+        assert!(plan(&settings(fixture, &json!({})), None).unwrap().provider_mut().is_some());
     }
     // The memory target determines batching eligibility independently of the main model.
     let bedrock = "anthropic.claude-opus-4-6-v1";
@@ -968,14 +966,11 @@ async fn direct_ollama_preserves_literal_text_and_reports_the_selected_model() {
 async fn banned_echo_waits_for_stop_without_blocking_the_runtime() {
     let id = "banned-echo";
     let settings = json!({"subModel":"echo_model","echoMessage":"안녕","echoDelay":0,
-        "banCharacterset":["NotAScript"],"requestRetrys":0});
+        "banCharacterset":["Latin"],"requestRetrys":0});
     let (_directory, mut store, intent) = stored(&database(&records(&settings)));
-    // The page's own list counts. An unknown script in it ends the request before it is sent.
-    let messages = json!([{"role":"user","content":"Summarize."}]);
-    let unknown = page_request("unknown-script", intent.target.expected_revision, "memory", &messages, &json!({"banCharacterset":["Hangul","NotAScript"]}));
-    assert_eq!(unknown.capture(&mut store, AGENT).unwrap().err().map(|failure| json!(failure)), Some(json!({"type":"fail","thrown":true,
-        "result":r"Invalid regular expression: /\p{Script=NotAScript}/gu: Invalid property name"})));
-    let request = page_request(id, intent.target.expected_revision, "memory", &messages, &json!({"banCharacterset":["Hangul"]}));
+    // The page's own list counts, and a name that is no script bans nothing.
+    let request = page_request(id, intent.target.expected_revision, "memory",
+        &json!([{"role":"user","content":"Summarize."}]), &json!({"banCharacterset":["NotAScript","Hangul"]}));
     let registration = super::Registration::start(id, request.needs_host()).unwrap();
     let prepared = request.capture(&mut store, AGENT).unwrap()
         .unwrap_or_else(|refusal| panic!("{}", serde_json::to_value(refusal).unwrap()));
@@ -1018,7 +1013,7 @@ async fn preparation_echo_rechecks_live_bans() {
 
         // Change the setting during Echo's delay. Once its timer has fired, removal must not start another timer.
         assert!(timeout(Duration::from_secs(1), &mut pending).await.is_err());
-        changes.send(Some(Arc::new(BannedScripts::from_names(&["Hangul".into()]).unwrap()))).unwrap();
+        changes.send(Some(Arc::new(BannedScripts::from_names(&["Hangul".into()])))).unwrap();
         assert!(timeout(Duration::from_secs(5), &mut pending).await.is_err(), "banned Echo must wait for an edit or cancellation");
         if stop { cancel.cancel(); } else { changes.send(Some(Arc::new(BannedScripts::default()))).unwrap(); }
         let result = timeout(Duration::from_secs(1), pending).await.expect("Echo must settle without repeating its delay");

@@ -9,7 +9,6 @@ export const languageSpanish = {
         dataHealth: {
             upgradePending: 'Podrás verificar los datos después de cambiar el formato de la base de datos. Al iniciar, se cambia el formato.',
         },
-        pluginStartup: { notReady: 'Algunos plugins aún no están listos y se han omitido.' },
         serverSync: { localStorageFull: 'No hay suficiente espacio en este dispositivo. Libera espacio y vuelve a intentarlo.' },
         boot: {
             title: 'No se pudo iniciar RisuNest',
@@ -69,7 +68,6 @@ export const languageSpanish = {
     },
     "errors": {
         "toomuchtoken": "Error: El mínimo requerido de tokens es mayor que el Tamaño Máximo del Contexto.",
-        chatTooLong: 'No se pudo enviar el mensaje porque este chat es demasiado largo. Elimina los mensajes más antiguos o inténtalo de nuevo en un chat nuevo.',
         "unknownModel": "Error: Modelo seleccionado desconocido",
         "httpError": "Error: error en la solicitud:",
         "noData": "Ese archivo no parece válido o sus datos están dañados.",

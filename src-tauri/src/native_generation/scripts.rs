@@ -1,7 +1,7 @@
 //! The stored editprocess and editoutput rules through the native regex runner. A rule past a native limit stays out
 //! of the send, which tells the user once.
 
-use super::inputs::{PreparationError, PreparationSnapshot};
+use super::inputs::{unsupported, PreparationError, PreparationSnapshot};
 use risunest_ir::stage::{
     ConversationRead, Effect, HostReply, HostRequest, ScriptOutput, ScriptRequest, ScriptRunner,
     StageError, Step, TextContext, TextOutput, TextProcessor,
@@ -17,9 +17,6 @@ use std::borrow::Cow;
 use std::sync::{Arc, Mutex, PoisonError};
 
 pub(super) mod dynamic_assets;
-
-// Every page samples whether this start excludes regex scripts.
-const NO_CAPTURE: &str = "regex-excluded";
 
 fn regex_excluded(snapshot: &PreparationSnapshot) -> bool {
     snapshot.host.as_ref().is_some_and(|host| host.regex_excluded())
@@ -38,7 +35,7 @@ pub(super) fn has_scripts(snapshot: &PreparationSnapshot, db: &Value, modules: &
 
 fn scripts<'a>(snapshot: &'a PreparationSnapshot, db: &'a Value, mode: &str) -> Result<Vec<&'a Value>, PreparationError> {
     let mut selected = base_scripts(snapshot, db).filter(|script| script["type"] == mode);
-    if snapshot.host.is_none() && selected.next().is_some() { return Err(PreparationError::Invalid(NO_CAPTURE.into())); }
+    if snapshot.host.is_none() && selected.next().is_some() { return Err(unsupported("regex.host")); }
     Ok(selected.collect())
 }
 
@@ -57,7 +54,7 @@ pub(super) fn with_modules(snapshot: &PreparationSnapshot, base: &[&Value], modu
     if regex_excluded(snapshot) { return Ok(scripts); }
     for script in crate::script_records::module_scripts(modules, budget)? {
         if !matches!(script.get(b"type", budget)?, Some(Ir::Text(value)) if value.equals_ascii(mode.as_bytes())) { continue; }
-        if snapshot.host.is_none() { return Err(StageError::Invalid(Cow::Borrowed(NO_CAPTURE))); }
+        if snapshot.host.is_none() { return Err(StageError::Unsupported(Cow::Borrowed("regex.host"))); }
         scripts.push(copy(script, budget)?);
     }
     Ok(scripts)
@@ -169,7 +166,7 @@ impl RouteScripts {
             Ok(Step::NeedsHost(request @ HostRequest::Conversation(ConversationRead::RepeatBackSource { .. }))) => return Ok(Step::NeedsHost(request)),
             Ok(Step::NeedsHost(request @ HostRequest::PluginHook { .. })) => return Ok(Step::NeedsHost(request)),
             // Prompt regex does not have any live script callbacks.
-            Ok(Step::NeedsHost(_)) => return Err(StageError::Invalid(Cow::Borrowed("regex-host-request"))),
+            Ok(Step::NeedsHost(_)) => return Err(StageError::Unsupported(Cow::Borrowed("regex.host"))),
             Err(error) => return Err(error),
         };
         let report = self.0.report();

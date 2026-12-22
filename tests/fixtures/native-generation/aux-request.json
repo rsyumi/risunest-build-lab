@@ -12117,9 +12117,7 @@
         "maxContext": 4096,
         "instructChatTemplate": "jinja",
         "JinjaTemplate": "{% for message in messages %}[{{ message.role }}|{{ risu_user }}|{{ risu_char }}] {{ message.content }}\n{% endfor %}",
-        "subModel": "kobold",
-        "repetition_penalty": 1,
-        "top_a": 0
+        "subModel": "kobold"
       },
       "options": {
         "bias": {},

@@ -426,7 +426,7 @@ async fn send(provider: &mut CompatibleProvider, prompt: Vec<PromptMessage>, ses
         }
     } else {
         flags.server_error = if overloaded { Some(true) }
-            else if matches!(provider, CompatibleProvider::Anthropic(config) if !config.is_streaming())
+            else if matches!(provider, CompatibleProvider::Anthropic(_))
                 && matches!(outcome.settlement, Settlement::Failed(Failure::Provider { category: "http", .. })) { Some(false) }
             else { None };
         // Direct calls skip the outer retry policy. Google can repeat its own wire request.
@@ -456,13 +456,6 @@ async fn send(provider: &mut CompatibleProvider, prompt: Vec<PromptMessage>, ses
             CompatibleProvider::TextTemplate(_) | CompatibleProvider::NovelAi(_) | CompatibleProvider::NovelList(_)
             | CompatibleProvider::LegacyInstruct(_) | CompatibleProvider::Cohere(_)) =>
             Ok(HostReply::Failed { message: Text::from_str("Invalid provider response", budget)? }),
-        // A send shows `String(error)` of the error that ends a batch, and a caller here gets the error itself.
-        Settlement::Failed(Failure::Provider { detail: None, message: Some(message), .. }) if matches!(provider,
-            CompatibleProvider::Anthropic(config) if config.is_batch()) => {
-            let class: Vec<u16> = "Error: ".encode_utf16().collect();
-            let message: &[u16] = if message == class[..5] { &[] } else { message.strip_prefix(class.as_slice()).unwrap_or(&message) };
-            Ok(HostReply::Failed { message: Text::from_units(message, budget)? })
-        }
         // A thrown fetch or stream read cannot advance to another fallback model.
         Settlement::Failed(failure) if !allow_retry && !flags.no_retry => match failed(failure, http_error_prefix, budget)? {
             HostReply::Llm(Err(ProviderFailure { sdk_message: Some(message), .. })) => Ok(HostReply::Failed { message }),

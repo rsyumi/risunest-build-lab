@@ -134,4 +134,4 @@ it('captures what plugins and request triggers make of the nested requests of se
         tsSources: [...tsSources, 'src/ts/process/triggers.ts', 'src/ts/process/scriptings.ts', 'src/ts/plugins/plugins.svelte.ts', 'src/ts/plugins/apiV3/v3.svelte.ts',
             'src/ts/process/stableDiff.ts', 'src/ts/parser/chatML.ts'],
     })
-}, 120_000)
+})

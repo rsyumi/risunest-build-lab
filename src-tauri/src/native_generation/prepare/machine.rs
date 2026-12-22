@@ -3,12 +3,12 @@
 use super::*;
 use super::super::{redraw::{self, Redraws}, request_triggers::RequestView};
 
-/// The failure of a run that asks for something its owner never answers.
-pub(in crate::native_generation) fn unanswered(request: &HostRequest) -> StageError {
-    StageError::Invalid(Cow::Borrowed(match request {
-        HostRequest::Lua { .. } => "lua-request",
-        _ => "host-request",
-    }))
+// The machine ends the send if the owner cannot serve a yielded host request.
+pub(in crate::native_generation) fn host_refusal(request: &HostRequest) -> &'static str {
+    match request {
+        HostRequest::Lua { .. } => "lua",
+        _ => "hostRequest",
+    }
 }
 
 pub(super) fn preparation_error(error: StageError, failure: &TokenizerFailure) -> PreparationError {
@@ -377,7 +377,7 @@ pub(in crate::native_generation) fn provider_error(error: PreparationError) -> S
 }
 
 pub(super) fn build_machine(snapshot: &PreparationSnapshot, db: &Value, scripts: &[&Value], evaluation: Evaluation, budget: &Budget,
-    draws: &Draws, memory: Option<Box<dyn MemoryStage + Send>>, paid: Option<Arc<PaidMemory>>, cache: Option<(&Operation, NativeCache)>, emotions: ProcessEmotions)
+    draws: &Draws, memory: Option<Box<dyn MemoryStage + Send>>, cache: Option<(&Operation, NativeCache)>, emotions: ProcessEmotions)
     -> Result<MachineCore, RawMachineCompletion> {
     let mut trace = MachineTrace::default();
     let has_module_lua = !evaluation.lua().is_empty();
@@ -408,18 +408,19 @@ pub(super) fn build_machine(snapshot: &PreparationSnapshot, db: &Value, scripts:
         if !entries.is_empty() { scripts.set_process_emotions(emotions); }
         let tokens = || Tokens { accounting, counter: counter.clone(), failure: trace.failure.clone(),
             google: google.clone().map(|cloud| GoogleCount { cloud, pending: None, waiting: trace.count_http.clone() }) };
-        let lore = super::lore::stage(capture, text.clone(), tokens(), runtime.rng.clone(), limits.clone());
-        let additional: Option<Box<dyn SimilaritySearch + Send>> = if snapshot.has_additional_text() {
-            Some(Box::new(super::trigger_similarity::Search::capture(db, runtime.cut.clone(), cache.clone(), budget)?))
-        } else { None };
-        let search = super::trigger_similarity::stage(db, &trigger, runtime.cut.clone(), cache.clone(), budget)?;
+        let lore = super::lore::stage(capture, text.clone(), tokens(), runtime.rng.clone());
+        let additional: Option<Box<dyn SimilaritySearch + Send>> = match additional_model(snapshot, db)? {
+            Some(model) => Some(Box::new(super::trigger_similarity::Search::capture(db, model, runtime.cut.clone(), cache.clone(), budget)?)),
+            None => None,
+        };
+        let search = super::trigger_similarity::stage(snapshot, db, &trigger, runtime.cut.clone(), cache.clone(), budget)?;
         let redraws = trace.redraws.clone();
         let refresh = redraw::from_triggers(Arc::new(move |row| redraws.lock().unwrap_or_else(PoisonError::into_inner).push(row)));
         let triggers = super::triggers::stage(trigger, scoped, tokens(), runtime.rng.clone(), search, page_calls(snapshot), refresh, Some(limits));
         let prompt_tokens = tokens();
         let memory = match memory {
             Some(stage) => stage,
-            None => super::memory::stage(snapshot, db, tokens(), text.clone(), (runtime.cut, runtime.rng), paid, cache, budget)?,
+            None => super::memory::stage(snapshot, db, tokens(), text.clone(), (runtime.cut, runtime.rng), cache, budget)?,
         };
         // An override changes the request format, but bias still uses the prompt tokenizer.
         trace.bias_counter = Some(counter);
@@ -439,7 +440,7 @@ pub(in crate::native_generation) fn lower_machine(snapshot: &PreparationSnapshot
     let evaluation = evaluation_with_budget(snapshot, budget)?;
     let db = effective_settings(snapshot).map_err(|_| StageError::Invalid("lower-settings".into()))?;
     let scripts = edit_process_scripts(snapshot, &db).map_err(|_| StageError::Invalid("lower-scripts".into()))?;
-    build_machine(snapshot, &db, &scripts, evaluation, budget, &Draws::Fresh, Some(memory), None, None, ProcessEmotions::default())
+    build_machine(snapshot, &db, &scripts, evaluation, budget, &Draws::Fresh, Some(memory), None, ProcessEmotions::default())
         .map_err(|raw| raw.outcome.err().unwrap())
 }
 
@@ -458,7 +459,7 @@ pub(super) fn serve_to_completion(mut progress: CoreYield, snapshot: &Preparatio
                 if ran { core.served_lua(&reply); }
                 core.resume(reply, budget)
             }
-            CoreYield::NeedsHost { core, request } => core.resume(HostReply::Unsupported(Cow::Owned(format!("unanswered {request:?}"))), budget),
+            CoreYield::NeedsHost { core, request } => core.resume(HostReply::Unsupported(Cow::Borrowed(host_refusal(&request))), budget),
         };
     }
 }

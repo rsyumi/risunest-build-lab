@@ -226,7 +226,6 @@ pub fn prompt_info(input: &PromptInput, modules: &SelectedModules, budget: &Budg
     notes::prompt_info(&db, input.preset.as_ref(), Conversation::new(&input.conversation)?, modules, budget)
 }
 
-#[cfg(test)]
 pub(crate) fn unsupported(name: &'static str) -> StageError { StageError::Unsupported(Cow::Borrowed(name)) }
 pub(crate) fn invalid(name: &'static str) -> StageError { StageError::Invalid(Cow::Borrowed(name)) }
 

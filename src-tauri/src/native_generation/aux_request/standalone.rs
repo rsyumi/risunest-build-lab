@@ -234,7 +234,7 @@ impl Request {
             Err(refusal) => return Ok(Err(refusal)),
         };
         // Only a request trigger or a provider that reads CBS needs the conversation at this revision, if one is open.
-        if prepared.plan.reads_conversation() {
+        if prepared.plan.reads_conversation() && self.character_id.is_some() {
             if let Err(refusal) = self.load_history(store, &mut snapshot)? { return Ok(Err(refusal)); }
         }
         if let Err(error) = prepared.plan.capture_conversation(&snapshot, &Draws::Fresh, RequestView::default(), &prepared.budget) {
@@ -253,9 +253,10 @@ impl Request {
             direct_plan(mode, &self.options, snapshot, &db, user_agent, &budget)?
         } else {
             screen_request(snapshot, &db)?;
+            let mut plan = resolve_targets(mode, &self.options, snapshot, &db, snapshot.host.as_ref(), user_agent, false)?;
             // The page's own list can be newer than the stored one.
-            let banned = BannedScripts::from_names(&self.options.ban_characterset).map_err(|message| Response::fail(message, true))?;
-            resolve_targets(mode, &self.options, snapshot, &db, snapshot.host.as_ref(), user_agent, false, banned)?
+            plan.banned = BannedScripts::from_names(&self.options.ban_characterset);
+            plan
         };
         plan.progress = self.progress.take();
         let mut messages = Vec::new();

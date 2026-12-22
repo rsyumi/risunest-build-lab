@@ -1,14 +1,14 @@
 {
   "schema": 1,
   "generator": "benchmarks/rust-core-oracles/services-tools.oracle.test.ts",
-  "fixtureSha256": "6b2313acc6a5cedca6f19b23d5baf57216e3aaf2a09df19a5003b215af27fb44",
+  "fixtureSha256": "f6b308aabe1b58ca07358121f65c1705b1bc93491e3a0d659016ed57151f61f1",
   "tsSourceSha256": {
     "src/ts/process/mcp/graphmem.ts": "d9115a3132798a35284501a2a0d8ed4850d34568862dbb03e2ac5b48e93772c2",
     "src/ts/process/mcp/internalmcp.ts": "7cac788fb7ef1517e632a018fdb611b32bf8a50e789ee03ba05306dc2a6e3262",
-    "src/ts/process/memory/hypamemory.ts": "f133bfd98587aa38a3fa91baa92e7077a21b8e9608dbd006191aa81d28726837",
+    "src/ts/process/memory/hypamemory.ts": "faeba0e8b215247f2fe5e80c105d0e6a222e16af92a7e5bb20ff2c2428abf16f",
     "src/ts/parser/chatVar.svelte.ts": "088681988e19bc278e0a0b28b44ae1e0ba6f1efdf63565242b8f442fb536fd3c",
     "src/ts/process/selectedChatVariables.ts": "1328fae6a114b12780f4042a9a12995c37e1edceb86e424c8652ac0b3addaded",
-    "src/ts/globalApi.svelte.ts": "fd335b8b9f9ba3a55a813f54a4eb2a36ec14f803befb2fe894328aaada66a656"
+    "src/ts/globalApi.svelte.ts": "73602eaac1f90643d88531f27f2911923600a1c3718f27123179d178d59c887b"
   },
   "node": "v24.12.0",
   "unicode": "16.0",
@@ -3496,32 +3496,6 @@
             "written": null,
             "outcome": {
               "returned": "[{\"type\":\"text\",\"text\":\"Error: Custom model requires a Custom Server URL\"}]"
-            }
-          }
-        ]
-      }
-    },
-    {
-      "id": "fail-unknown-model",
-      "result": {
-        "ops": [
-          {
-            "read": "[{\"name\":\"Alice\",\"summary\":\"Summary of Alice.\",\"connections\":[]},{\"name\":\"Bob\",\"summary\":\"Summary of Bob.\",\"connections\":[\"Alice\"]}]",
-            "embeds": [
-              {
-                "purpose": "document",
-                "input": [
-                  "Alice",
-                  "Bob"
-                ],
-                "outcome": {
-                  "error": "Cannot read properties of null (reading 'data')"
-                }
-              }
-            ],
-            "written": null,
-            "outcome": {
-              "returned": "[{\"type\":\"text\",\"text\":\"Error: Cannot read properties of null (reading 'data')\"}]"
             }
           }
         ]

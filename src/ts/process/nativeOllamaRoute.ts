@@ -4,8 +4,6 @@ import { language } from 'src/lang'
 import { alertError, alertStore, alertToast } from '../alert'
 import { CharEmotion, hypaV3ProgressStore } from '../stores.svelte'
 import { getCurrentCharacter, getDatabase, type Message, type MessageGenerationInfo } from '../storage/database.svelte'
-import { pluginStartupGate } from '../plugins/pluginStartupGate'
-import { waitForPluginStart } from '../plugins/pluginStartWait'
 import type { PersistentDataRuntime } from '../storage/persistentDataRuntime'
 import { nativeGenerationPreparationGuardKeys, watchNativeGenerationBans } from '../storage/nativeGenerationPort'
 import type { PersistentRevisionLease } from '../storage/persistentDataStore'
@@ -23,7 +21,7 @@ import {
 } from '../storage/nativeGeneration'
 import { releaseUnselectedFileMCP } from './mcp/mcp'
 import { pageStdio, releasePageStdio, serveNativeMcpPage } from './mcp/nativeMcp'
-import { capturePreparingProviders, captureStartedHost, pinNativeProviders, selectsImageModel, templateMonthNames } from './nativeHostCapture'
+import { captureNativeHost, capturePreparingProviders, pinNativeProviders, selectsImageModel, templateMonthNames } from './nativeHostCapture'
 import type { startNativeInferenceHost, startNativePluginHost } from './nativePluginHost'
 import { applyScriptRedraws } from './scriptDisplayRefresh'
 import { noticeRegexTimeout, noticeScriptTimeout } from './scriptTimeoutNotice'
@@ -105,8 +103,7 @@ function reservationFailureMessage(code: string): string | null {
     if (code === 'invalid:continue-reroll') return language.risuNest.nativeGeneration.continueReroll
     const [category, field] = code.split(/:(.*)/s)
     if (category !== 'invalid' && category !== 'tokenizer' && category !== 'context-limit') return null
-    return nativeGenerationFailureMessage({ category, field: field ?? null, stage: 'preparation', httpStatus: null, sdkMessage: null })
-        ?? unsupportedMessage(category, field ?? null, 'preparation')
+    return unsupportedMessage(category, field ?? null, 'preparation')
 }
 
 /** Resolve script `@@emo` names against the stored character for this page's `CharEmotion` history. */
@@ -606,7 +603,6 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
     try {
         // The reply could not be stored either, so end the send before its request.
         if (await runtime.receiveInterrupted()) throw new Error(language.risuNest.nativeGeneration.receiveInterrupted)
-        await waitForPluginStart(signal)
         noteNativeSend(target)
         await runtime.withPausedPersistentWrites('native-ollama-send', async token => {
             assertAuthority()
@@ -628,9 +624,8 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
             if (!options.isPreparationTargetCurrent()) throw new PersistentMutationFencedError()
             const summaryAwareTotal = options.intent.kind === 'ordinary' && !options.historyWindow
                 ? options.captureSummaryAwareTotal?.(token.revision) : undefined
-            if (pluginStartupGate.holding) throw new Error(language.risuNest.pluginStartup.requestRefused)
             const host = {
-                ...captureStartedHost(undefined, 'send', true),
+                ...captureNativeHost(undefined, 'send', true),
                 ...(summaryAwareTotal !== undefined && { summaryAwareTotal }),
                 ...(options.blockPlugins && { blockPlugins: true }),
                 monthNames: templateMonthNames(),
@@ -954,7 +949,6 @@ export async function runNativeOllamaPreview(options: NativeOllamaPreviewOptions
             runtime.assertPersistentMutationAllowed(options.authorityEpoch)
             if (!options.isPreparationTargetCurrent()) throw new PersistentMutationFencedError()
         }
-        await waitForPluginStart()
         const preview = await runtime.withPausedPersistentWrites('native-ollama-preview', async token => {
             assertTarget()
             if (!store.readLibraryIdentity || !store.lwwBindingState) throw new Error('Native generation storage is unavailable')
@@ -964,8 +958,7 @@ export async function runNativeOllamaPreview(options: NativeOllamaPreviewOptions
             const { captureNativePreviewHooks, serveNativePreview } = await import('./nativePluginHost')
             runtime.assertNativeGenerationPreparationCurrent(token)
             assertTarget()
-            if (pluginStartupGate.holding) throw new Error(language.risuNest.pluginStartup.requestRefused)
-            const host = captureStartedHost(undefined, 'send', true)
+            const host = captureNativeHost(undefined, 'send', true)
             const hooks = captureNativePreviewHooks(host.plugins, options.kind)
             let { revision, mutationGeneration } = token
             const assertCurrent = () => {
@@ -994,11 +987,10 @@ export async function runNativeOllamaPreview(options: NativeOllamaPreviewOptions
                             monthNames: templateMonthNames(),
                             hanuraiContextLimitError: language.errors.toomuchtoken,
                             localMiniLM: true,
-                            localDistilBart: true,
                             pageCalls: true,
                         },
                     }), {
-                        ...hooks, target, assertTarget, assertCurrent, afterHook, localMiniLM: true, localSummary: true,
+                        ...hooks, target, assertTarget, assertCurrent, afterHook, localMiniLM: true,
                         recordProcessEmotions: async (names, assertLive) => {
                             const images = await readEmotionImages(runtime, target.characterId)
                             assertLive()

@@ -123,10 +123,10 @@ fn unknown_model(id: Option<&[u16]>, budget: &Budget) -> Result<Value, StageErro
         fields.push((Text::from_str(key, budget)?, Value::Text(Text::from_units(value, budget)?)))?;
     }
     // LLMProvider.AsIs, LLMFormat.OpenAICompatible and LLMTokenizer.Unknown.
-    for (key, value) in [("provider", Value::Number(4.0)), ("format", Value::Number(0.0)), ("flags", Value::Array(OwnedVec::new(budget)?)),
-        ("tokenizer", Value::Number(0.0))] {
-        fields.push((Text::from_str(key, budget)?, value))?;
+    for (key, value) in [("provider", 4.0), ("format", 0.0), ("tokenizer", 0.0)] {
+        fields.push((Text::from_str(key, budget)?, Value::Number(value)))?;
     }
+    fields.push((Text::from_str("flags", budget)?, Value::Array(OwnedVec::new(budget)?)))?;
     Ok(Value::Object(fields))
 }
 

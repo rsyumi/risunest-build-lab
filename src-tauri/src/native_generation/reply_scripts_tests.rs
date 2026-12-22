@@ -109,7 +109,7 @@ async fn an_output_trigger_whose_cbs_fails_keeps_the_reply() {
     let ticket = ready.ticket().clone();
     let execution = finish(harness.execute(ready)).await;
     assert_eq!(phase(&execution), Phase::Failed, "{:?}", execution.diagnostic);
-    assert_eq!(harness.evidence(&ticket).failure, failure("invalid", Some("cbs-declined:screenwidth"), Some("output")));
+    assert_eq!(harness.evidence(&ticket).failure, failure("invalid", Some("cbs.screenwidth"), Some("output")));
     assert_output_row(&harness, &ticket, &execution, "Seed.");
     assert_eq!(harness.conversation()["scriptstate"]["$before"], "Seed.");
     assert!(harness.conversation()["scriptstate"].get("$width").is_none());

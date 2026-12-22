@@ -32,9 +32,9 @@ const otherText = 'Synthetic other conversation.'
 const characterId = 'character'
 const conversationId = 'conversation'
 const row = id => `[data-chat-id="${id}"]`
-export const unsupportedRefusal = 'requestBuild'
-// NovelAI cannot build a request with a separator that is not text. The first model answers, so no route asks this one.
-export const unsupportedFallback = { model: ['novelai'], memory: [], emotion: [], translate: [], otherAx: [] }
+export const unsupportedRefusal = 'cipherChat'
+export const unsupportedTrigger = { comment: '', type: 'start', conditions: [{ type: 'value', var: 'a', value: 'b', operator: '=' }],
+    effect: [{ type: 'v2RunLLM', model: 'submodel', value: 'Unsent.', valueType: 'value', outputVar: 'unsent', indent: 0 }] }
 // Start trigger rows of the real TS Send oracle. `units` are the conversation units the native variable receipt must name.
 const triggerScenarios = {
     'TRIGGER-VAR': { caseId: 'trigger-setvar-string', units: ['scriptstate'] },
@@ -733,10 +733,13 @@ export class UiDriver {
                 base.root.enabledModules = [lore.module.id]
             }
         }
+        // A start trigger that can call an OpenAI model under the legacy cipher setting requires the JS route. Its condition
+        // never holds, so neither route calls the model.
         if (unsupported) {
-            base.preset.fallbackModels = structuredClone(unsupportedFallback)
-            base.preset.NAISettings = { seperator: 5, starter: '' }
-            base.root.NAIsettings = { seperator: 5, starter: '' }
+            base.character.triggerscript = [structuredClone(unsupportedTrigger)]
+            base.character.lowLevelAccess = true
+            base.preset.subModel = 'gpt4o'
+            base.root.cipherChat = true
         }
         const root = { ...base.root, ...(lore ? {} : base.preset),
             botPresetsId: base.preset.id, selectedPersona: lore ? base.root.selectedPersona : base.root.personas[0].id,

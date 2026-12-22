@@ -266,6 +266,11 @@ impl SendTarget<'_> {
         uses_responses(self.id, &snapshot.preset, &snapshot.root, snapshot.host.as_ref())
     }
 
+    pub(super) fn admit(self, snapshot: &PreparationSnapshot, db: &Value) -> Result<(), PreparationError> {
+        if self.id != "reverse_proxy" && self.uses_chat(snapshot) && truth(&db["cipherChat"]) { return Err(unsupported("cipherChat")); }
+        Ok(())
+    }
+
     pub(super) fn capture_provider(self, snapshot: &PreparationSnapshot, shared: &mut Option<ToolRecords>)
         -> Result<Option<CapturedProvider>, PreparationError> {
         if self.blocked_plugin {
@@ -439,6 +444,7 @@ fn novellist_config_for(source: &dyn Source, snapshot: &PreparationSnapshot, con
     // requestNovelList uses the selected character and persona even when the caller supplies no currentChar.
     let names = text_names(snapshot, budget)?;
     let config = NovelListConfig::new(projected, retry_count, names.character_name, names.user_name, continuing);
+    config.check(budget).map_err(build_error)?;
     Ok(CompatibleProvider::NovelList(Box::new(config)))
 }
 
@@ -468,16 +474,19 @@ fn text_config(profile: Profile, source: &dyn Source, snapshot: &PreparationSnap
                 template.set_names(character, names.user_name);
             }
             let config = TextTemplateConfig::new(family, template, options, retry_count);
+            config.check(budget)?;
             CompatibleProvider::TextTemplate(Box::new(config))
         }
         Profile::NovelAi => {
             let projected = novelai::project(source, budget)?;
             let names = names.expect("NovelAI captures the names used for reply cleanup");
             let config = NovelAiConfig::new(projected, options, retry_count, names.character_name, names.user_name);
+            config.check(budget)?;
             CompatibleProvider::NovelAi(Box::new(config))
         }
         Profile::LegacyInstruct => {
             let config = LegacyInstructConfig::new(legacy_instruct::project(source, budget)?, options, retry_count);
+            config.check(budget)?;
             CompatibleProvider::LegacyInstruct(Box::new(config))
         }
         Profile::Echo => CompatibleProvider::Echo(Box::new(EchoConfig::capture(source, retry_count, budget)?)),
@@ -666,8 +675,6 @@ fn plugin_profile_uses_the_effective_provider_for_metadata_and_counts() {
             "model":{"id":id,"name":"Fixture","shortName":"F","fullName":"Synthetic","internalID":"fixture-v2",
                 "provider":4,"format":12,"flags":[0,6],"parameters":["temperature"],"tokenizer":10}}
     })).unwrap());
-    host.cbs = Some(serde_json::from_value(json!({"screenWidth":1,"screenHeight":1,"appVersion":"test","language":"en",
-        "browserLanguage":"en"})).unwrap());
     assert!(host.needs_exchange(true));
     host.plugins.as_mut().unwrap().replacer_after_request = 1;
     assert!(host.has_after_request(true));
@@ -812,6 +819,7 @@ fn plugin_profile_checks_streaming_limits_before_reserving_even_when_streaming_i
         let (_directory, mut store, mut intent) = stored(&card);
         intent.mode = mode;
         let mut host = HostCapture::new(vec![(0, 0)], 8_640_000_000_000_000);
+        host.local_mini_lm = true;
         let provider = PluginProvider { name: "fixture".into(), registered: true, tokenizer: None, model: None };
         host.plugins = Some(super::cbs::PluginCapture { settled: true, provider: Some(provider), ..Default::default() });
         intent.host = Some(host);

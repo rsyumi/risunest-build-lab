@@ -1,5 +1,4 @@
 import { configurePluginStartup, pausePluginReloadWhileIdle, pluginStartupGate } from './pluginStartupGate'
-import { configurePluginStartWait, pluginsStarted, restartPluginStartWait } from './pluginStartWait'
 import { setPluginStorageReloadHandler } from './pluginStorageProtection'
 import { derived, writable } from "svelte/store";
 import { language } from "../../lang";
@@ -322,7 +321,6 @@ setPluginStorageReloadHandler(requestPluginReloadAfterSync)
 const applyPluginLoad = createPluginLoadOrchestrator<RisuPlugin>({
     resetRegistry: resetPluginRuntimeRegistry,
     loadV3: async (plugins, isCurrent, starts) => {
-        restartPluginStartWait()
         const started = await loadV3Plugins([...plugins], isCurrent)
         if (started && starts && isCurrent()) for (const listener of [...pluginStartListeners]) await listener()
     },
@@ -374,9 +372,6 @@ export function requestPluginReloadAfterSync(): void {
 export function cancelPluginReloadAfterSync(): void {
     syncReload?.cancel()
 }
-
-// A reload that only waits leaves the running plugins registered, and it cannot begin during a send.
-configurePluginStartWait(() => !pluginsOffForThisStart && (directLoads > 0 || !!syncReload?.replacing || !areV3PluginScriptsSettled()))
 
 class PluginStartupTimeout extends Error {}
 
@@ -633,7 +628,8 @@ export function capturePluginParticipation(auxMode?: ModelModeExtended, requestM
     const tokenizers = captureTokenizers()
 
     return {
-        settled: pluginsOffForThisStart || pluginsStarted(),
+        settled: pluginsOffForThisStart || (!pluginStartupGate.isWaiting() && directLoads === 0
+            && !syncReload?.pending && areV3PluginScriptsSettled()),
         editProcess: count('editprocess'),
         editOutput: count('editoutput'),
         replacerBeforeRequest: count('replacerbeforeRequest'),

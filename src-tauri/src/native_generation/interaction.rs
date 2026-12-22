@@ -23,18 +23,17 @@ use super::{
     redraw::trigger_row,
     request_triggers::RequestView,
     rng::{Dependency, DependencyCut, RunEntropy},
-    trigger_similarity::Search,
+    trigger_similarity::{self, Model, Search},
     triggers,
 };
 use crate::native_script::input::failure_name;
 use crate::native_script::input_host::{self, Finish};
 use crate::native_script::lua_thread::{HostAnswer, HostCall, RequestListenerNotice, RequestListenerNoticeSink};
 use crate::persistent_store::commands::hypa::native_cache::NativeCache;
-use crate::persistent_store::generation::{self, MAX_HISTORY_BYTES};
 use crate::persistent_store::lww::UnitMutation;
 use crate::persistent_store::script_access::{error, ExistenceFence, FrozenAttempt, MessageFence, RecoveryIssue, Resolution, ScriptVariable,
     Splice, Target};
-use crate::persistent_store::{PersistentStore, PersistentStoreState, StoreError, StoreResult};
+use crate::persistent_store::{ConversationWindowQuery, PersistentStore, PersistentStoreState, StoreError, StoreResult};
 use risunest_ir::rng::OsEntropy;
 use risunest_ir::stage::{Effect, HostReply, HostRequest, LuaCall, LuaDeadline, LuaMode, LuaReply, LuaTrigger, LuaView, PageCall,
     ScriptMode, StageError, Step, SubRequest, TokenCounter, TokenInput, TriggerCbsVariables, TriggerMode, TriggerRequest, TriggerRunner};
@@ -52,6 +51,8 @@ use std::time::{Duration, Instant};
 use tauri::{AppHandle, Manager};
 use tokio::sync::Notify;
 
+/// The complete history a run reads. TypeScript loads the whole conversation too, whatever its length.
+const MAX_BYTES: usize = 32 << 20;
 /// The runs a later call can still find.
 const RETAINED: usize = 32;
 /// The page holds its own writes back during the start call, so a longer run is followed through the status command.
@@ -512,13 +513,25 @@ fn follow(started: &[Value], result: &[Value], current: &[Value]) -> Option<(BTr
     Some((edits, splices.into_iter().collect()))
 }
 
-/// The complete rows at a leased revision, or the name of the limit they exceed. TypeScript loads the whole conversation
-/// too, whatever its length.
+/// The complete rows at a leased revision, or the name of the limit they exceed.
 fn read_rows(store: &PersistentStore, target: &Target, total: usize, lease: &str) -> StoreResult<Result<Vec<Value>, &'static str>> {
-    match store.generation_message_range(&target.character_id, &target.conversation_id, lease, 0..total, MAX_HISTORY_BYTES) {
-        Err(failure) if failure == generation::invalid("history-limit") => Ok(Err("history-limit")),
-        rows => rows.map(Ok),
+    let mut rows = Vec::with_capacity(total);
+    let mut bytes = 0usize;
+    while rows.len() < total {
+        let count = (total - rows.len()).min(128);
+        let page = store.read_conversation_window(&ConversationWindowQuery {
+            character_id: target.character_id.clone(), conversation_id: target.conversation_id.clone(),
+            start_index: Some(rows.len() as i64), limit: Some(count as i64), anchor_message_id: None, anchor_occurrence: None,
+            before: None, after: None, skip_parser_work: None,
+        }, Some(lease))?.ok_or_else(|| error("missing-conversation"))?.value;
+        if page.start_index != rows.len() as i64 || page.messages.len() != count { return Err(error("history-gap")); }
+        for row in page.messages {
+            bytes = bytes.saturating_add(serde_json::to_vec(&row).map_err(StoreError::from)?.len());
+            if bytes > MAX_BYTES { return Ok(Err("history-limit")); }
+            rows.push(row);
+        }
     }
+    Ok(Ok(rows))
 }
 
 // ---- The run's thread ----
@@ -621,11 +634,16 @@ fn admit(env: &Env, action: &Action, runtime: RunEntropy) -> Result<Program, Sta
     let modules = crate::script_records::selected_modules(&input, budget)?;
     let trigger = super::trigger_input(&input, &modules, budget)?;
     let host = snapshot.host.as_ref();
+    let search = |lua: bool| -> Result<Model, StageError> {
+        // Lua reads the root's embedding settings, a trigger the effective ones.
+        trigger_similarity::model(snapshot, if lua { &snapshot.root } else { &env.db })
+    };
     let mut records = LuaRecords::press();
     let mut screen = |sources: &[LuaSource], name: Option<&Text>| -> Result<(), StageError> {
         if !sources.iter().any(|source| matches!(source, LuaSource::Script { .. })) { return Ok(()); }
         let needs = lua_admission::press_interactions(sources, name);
-        if needs.page.is_some() && !host.is_some_and(|host| host.page_calls) { return Err(StageError::Invalid("page-calls".into())); }
+        if needs.page.is_some() && !host.is_some_and(|host| host.page_calls) { return Err(StageError::Unsupported("page-calls".into())); }
+        if needs.similarity { search(true)?; }
         super::lua_models::admit(&needs.models, snapshot).map_err(admission_error)?;
         records.set_seed(LuaSeed::capture(&input, &modules, runtime.rng.clone(), runtime.clock.clone(), host, budget)?);
         Ok(())
@@ -652,9 +670,9 @@ fn admit(env: &Env, action: &Action, runtime: RunEntropy) -> Result<Program, Sta
                 similarity, ..Dependencies::default() };
             runner::admit(&trigger, &first, wired(true), budget)?;
             // The same admission without a search refuses a run that reaches one.
-            let searches = match runner::admit(&trigger, &first, wired(false), budget) {
-                Err(StageError::Unsupported(_)) => true,
-                result => { result?; false }
+            let model = match runner::admit(&trigger, &first, wired(false), budget) {
+                Err(StageError::Unsupported(_)) => Some(search(false)?),
+                result => { result?; None }
             };
             let mut seen = Vec::new();
             runner::visit_llm_requests(&trigger, &first, budget, |mode, streaming| {
@@ -681,11 +699,14 @@ fn admit(env: &Env, action: &Action, runtime: RunEntropy) -> Result<Program, Sta
             let text = super::cbs::scoped_processor(&input, budget, runtime.rng.clone(), runtime.clock.clone(), host)?;
             let run = TriggerRun::new(trigger, text, counter, triggers::Patterns::new(None), runtime.rng.clone(), RandomIds(OsEntropy))
                 .with_lua().with_records().with_llm().with_page_calls();
-            let run = if searches {
-                let search: Box<dyn SimilaritySearch + Send> = Box::new(Search::capture(&env.db, runtime.cut.clone(),
-                    env.cache.clone().map(|cache| (&env.operation, cache)), budget)?);
-                run.with_similarity(search)
-            } else { run };
+            let run = match model {
+                Some(model) => {
+                    let search: Box<dyn SimilaritySearch + Send> = Box::new(Search::capture(&env.db, model, runtime.cut.clone(),
+                        env.cache.clone().map(|cache| (&env.operation, cache)), budget)?);
+                    run.with_similarity(search)
+                }
+                None => run,
+            };
             return Ok(Program { work: Work::Trigger { request: first, run: Box::new(run), cut: runtime.cut.clone(), input: listeners }, records, ran });
         }
     };
@@ -878,7 +899,7 @@ impl Thread {
                 block_on(preparation_owner::embedding_call(request, Some(self.env.port.as_ref()), &self.env.operation, None,
                     EmbeddingCaller::Trigger)).map_err(owner_error)
             }
-            call => Err(prepare::unanswered(&call)),
+            call => Err(StageError::Unsupported(Cow::Borrowed(prepare::host_refusal(&call)))),
         }
     }
 

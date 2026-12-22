@@ -146,7 +146,7 @@ fn sent_headers(request: &Jv) -> Vec<(String, String)> {
 // ---------------------------------------------------------------------------------------------------------------
 // Requests.
 
-const REQUEST_CASES: usize = 118;
+const REQUEST_CASES: usize = 115;
 /// The URLs `fetch` rejects before any request.
 const REQUEST_REFUSED: [&str; 4] = [
     "proxy-empty-url-fails", "custom-model-empty-url-fails", "custom-model-userinfo-url-fails", "custom-model-userinfo-url-stream-throws",
@@ -593,8 +593,11 @@ fn debug_output_keeps_secrets_and_prompts_out() {
 // ---------------------------------------------------------------------------------------------------------------
 // Bedrock: the signed request at a fixed clock, and the reply read by the Bedrock branch.
 
-const BEDROCK_CASES: usize = 129;
-const BEDROCK_DECLINED: [&str; 1] = ["param-header-lone-surrogate-declines"];
+const BEDROCK_CASES: usize = 128;
+const BEDROCK_DECLINED: [&str; 8] = [
+    "model-slash-declines", "model-space-declines", "model-percent-declines", "model-non-ascii-declines", "region-with-dot-declines",
+    "region-with-slash-declines", "param-header-lone-surrogate-declines", "param-header-non-ascii-name-declines",
+];
 
 #[test]
 fn bedrock_requests_and_replies_match_the_typescript_run() {

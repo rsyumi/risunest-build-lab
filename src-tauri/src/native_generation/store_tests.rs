@@ -1076,9 +1076,9 @@ fn a_large_history_is_read_whole_only_when_it_is_small_enough_or_a_record_needs_
         assert!(snapshot.history.messages == messages[snapshot.history.offset()..], "{name}");
         assert_eq!(snapshot.history.offset() >= large, window, "{name}");
         if name != "lua" { continue; }
-        // A script gets every message, or the send ends as a memory's does.
+        // A script gets every message or runs on the page.
         let result = store.generation_reserve_ollama_limited(&intent, None, COMPLETE_HISTORY_BYTES);
-        assert!(matches!(&result, Err(GenerationError::Preparation(PreparationError::Invalid(name))) if name == "limit:history"),
+        assert!(matches!(&result, Err(GenerationError::Preparation(PreparationError::Unsupported(name))) if name == "lua-host:history-limit"),
             "{result:?}");
     }
 }
@@ -1776,8 +1776,8 @@ fn late_literals_fail_the_run() {
             _ => Err(patch.to_string()),
         }
     }).collect();
-    assert_eq!(outcomes, [Ok((PreparationError::Invalid("cbs-declined:screenwidth".into()), Phase::Failed)),
-        Ok((PreparationError::Invalid("cbs-local-time".into()), Phase::Failed))]);
+    assert_eq!(outcomes, [Ok((PreparationError::Unsupported("cbs.screenwidth".into()), Phase::Failed)),
+        Ok((PreparationError::Unsupported("cbs.local-time".into()), Phase::Failed))]);
 }
 
 #[test]
@@ -1786,7 +1786,7 @@ fn projected_uuid_bytes_admit_exact_bound_and_reject_one_over_before_reserving()
         let mut row = json!({"role":"user","data":"é🦊"});
         if let Some(id) = id { row["chatId"] = id; }
         let mut case = json!({"messages":[row]});
-        if refuse { case["character"] = super::preparation_tests::dialog_start_card(); }
+        if refuse { case["character"] = super::preparation_tests::unsupported_start_card(); }
         let (_directory, mut store, intent) = super::preparation_tests::stored(&super::preparation_tests::database(&case));
         let before = effects_conversation(&store);
         let mut expected = before["message"][0].clone();
@@ -1800,7 +1800,7 @@ fn projected_uuid_bytes_admit_exact_bound_and_reject_one_over_before_reserving()
         assert_eq!(effects_conversation(&store), before);
         let reservation = store.generation_reserve_ollama_limited(&intent, None, bound);
         if refuse {
-            assert!(matches!(reservation, Err(GenerationError::Preparation(PreparationError::Invalid(name))) if name == "page-calls"));
+            assert!(matches!(reservation, Err(GenerationError::Preparation(PreparationError::Unsupported(name))) if name == "memory-local-embedding"));
             assert!(read_journal(store.device_store().unwrap().connection()).unwrap().is_none());
             continue;
         }

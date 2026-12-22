@@ -173,7 +173,6 @@ async fn a_send_reaches_the_server_of_a_custom_model_in_every_offered_format() {
         let mut preset = preset_of(&settings);
         preset["aiModel"] = case["model"].clone();
         let mut harness = output_harness(&server.origin, &json!({"root": settings, "preset": preset}));
-        let _app = id.contains("image").then(|| super::vertex_send::bind_image_writer(&mut harness));
         let ticket = service::reserve_ollama(&mut harness.store, &harness.intent).unwrap_or_else(|error| panic!("{id}: {error:?}"));
         let mut ready = match harness.prepare(&ticket).await {
             Ok(ReadyPreparation::Ready(ready)) => ready,

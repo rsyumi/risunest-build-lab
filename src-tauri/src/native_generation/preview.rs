@@ -1,7 +1,7 @@
 use super::{
     cbs::HostCapture,
     host_port::{HostCall, HostPort},
-    inputs::{fallback_when_blank, truth, PreparationError, PreparationSnapshot},
+    inputs::{fallback_when_blank, truth, unsupported, PreparationError, PreparationSnapshot},
     ollama_transport::{self as transport, Failure, Stage, TransportContext},
     owner::{self, CompatibleProvider, Diagnostic, OwnerHost, OwnerLimits, ReadyConfig},
     preparation_effects::{saved_text, PreparedVariablePlan, RecordUnit},
@@ -37,6 +37,14 @@ pub(super) enum Outcome {
     Stopped,
     Preparation(PreparationError),
     Request(Diagnostic),
+}
+
+// Refuse missing capabilities before preparation can run any plugin.
+pub(super) fn admit(snapshot: &PreparationSnapshot) -> Result<(), PreparationError> {
+    if super::memory::legacy_hypa_preview_missing_embedding(snapshot) {
+        return Err(unsupported("memory-local-embedding"));
+    }
+    Ok(())
 }
 
 type VariableRead = crate::persistent_store::StoreResult<Option<(i64, Value)>>;
@@ -217,7 +225,6 @@ pub(super) async fn prepare<R: Future<Output = VariableRead>>(snapshot: Preparat
 async fn list_tools(selection: super::tool_entries::ToolSelection, mcp: McpOwner, port: Option<Arc<HostPort>>, context: &TransportContext)
     -> Result<Vec<ToolSpec>, Failure> {
     if selection.entries.is_empty() { return Ok(Vec::new()); }
-    let port = port.map(|port| Arc::new(HostPort::clone(&port).with_mcp()));
     let mut tools = Tools::for_preview(mcp.without_login(), selection, port, context.cancel.clone()).map_err(tool_driver::tools_failure)?;
     match tools.list(&context.budget).await.map_err(tool_driver::tools_failure)? {
         Ok(listed) => Ok(listed.into_iter().map(super::tools::Listed::into_spec).collect()),

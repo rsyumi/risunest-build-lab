@@ -562,7 +562,8 @@ impl Bridge {
         };
         let call = match call {
             HostCall::Tokens(_) if self.output.as_ref().is_some_and(|output| output.trigger_prior.is_none()) => self.output_wait(call)?,
-            HostCall::Request(_) | HostCall::Similarity { .. } | HostCall::Page(_) => self.output_wait(call)?,
+            HostCall::Request(_) | HostCall::Similarity { .. } | HostCall::Page(PageCall::Input(_) | PageCall::Select { .. }
+                | PageCall::Confirm(_) | PageCall::GetMainImage { .. }) => self.output_wait(call)?,
             other => other,
         };
         let Some(answered) = self.send(call) else { return Ok(Interaction::Cancelled); };

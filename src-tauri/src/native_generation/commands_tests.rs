@@ -409,22 +409,23 @@ fn hypa_v3_window_counts_the_selected_preset_minimum_of_enabled_rows() {
 }
 
 #[tokio::test]
-async fn windowed_hypa_v3_reserves_the_page_only_for_the_searches_it_runs() {
+async fn windowed_hypa_v3_refuses_concurrent_summaries_and_unsupported_similarity_before_reservation_or_writes() {
     let server = serve("200 OK", &reply(json!("Synthetic response.")), false).await;
-    for (model, settings, local) in [
-        ("MiniLM", json!({"useExperimentalImpl":true,"similarMemoryRatio":0.0,"summarizationMaxConcurrent":2}), false),
-        ("MiniLM", json!({"similarMemoryRatio":0.4}), true),
-        ("voyageContext4", json!({"similarMemoryRatio":0.4}), false),
-        ("voyageContext4", json!({"useExperimentalImpl":true,"similarMemoryRatio":0.4}), false),
+    for (model, settings, refusal) in [
+        ("MiniLM", json!({"useExperimentalImpl":true,"similarMemoryRatio":0.0,"summarizationMaxConcurrent":2}), "memory"),
+        ("MiniLM", json!({"similarMemoryRatio":0.4}), "memory-local-embedding"),
+        ("voyageContext4", json!({"similarMemoryRatio":0.4}), "memory-local-embedding"),
     ] {
         let harness = setup_character(&server.origin, json!({"hypaV3":true,"hypaV3Settings":settings,"hypaModel":model}),
             None, json!({"supaMemory":true}));
         let before = harness.messages();
+        let revision = harness.revision();
         let mut request = harness.reserve_request();
         request["historyWindow"] = json!({"multiplier": 1.0});
-        let reserved = harness.reserve_request_value(request).await.unwrap();
-        let Reservation::Ticket { local_embedding, finish_local_embedding_on_stop: false, .. } = reserved else { panic!("{model}: {reserved:?}") };
-        assert_eq!(local_embedding, local, "{model} {settings}");
+        assert!(matches!(harness.reserve_request_value(request).await.unwrap(),
+            Reservation::Unsupported { unsupported } if unsupported == refusal));
+        assert!(harness.active().await.is_empty());
+        assert_eq!(harness.revision(), revision);
         assert_eq!(harness.messages(), before);
         assert_eq!(server.requests(), 0);
     }
@@ -651,7 +652,7 @@ async fn compare_local_summary(case_id: &str, run: SummaryRun) {
                 let request: Value = serde_json::from_str(step["body"].as_str().unwrap()).unwrap();
                 let input = &request["input"];
                 let texts = if input.is_array() { input.clone() } else { json!([input]) };
-                calls.push((json!({"kind":"embed","model":"MiniLM","texts":texts,"finishOnStop":true}), minilm_answer(&entry["steps"][index])));
+                calls.push((json!({"kind":"embed","model":"MiniLM","texts":texts}), minilm_answer(&entry["steps"][index])));
             }
         }
     }
@@ -776,6 +777,12 @@ async fn compare_local_embedding_with_fallback(case_id: &str, no_documents: bool
         preset.get_mut("fallbackModels").unwrap()["model"] = json!(["", format!("pluginmodel:::{name}")]);
     }
     let mut harness = setup_database(Value::Object(root), Value::Object(preset), character);
+    // Legacy Hypa needs a renderer only if it reaches ranking, checked by the owner tests.
+    if !legacy {
+        let dormant_port = bounded(harness.reservation()).await;
+        assert!(matches!(dormant_port, Reservation::Unsupported { unsupported } if unsupported == "memory-local-embedding"));
+        assert!(harness.active().await.is_empty());
+    }
 
     let host = json!({"timeZone":{"transitions":[[0,0]],"end":8_640_000_000_000_000_i64},
         "regexExcluded":false,"localMiniLM":true});
@@ -837,9 +844,8 @@ async fn compare_local_embedding_with_fallback(case_id: &str, no_documents: bool
             let texts = if position == doc_position { expected_input["input"].clone() } else { json!([expected_input["input"]]) };
             let offered = exchange(None, None, Some(25_000)).await.unwrap();
             let HostExchange::Call { id, .. } = offered else { panic!("expected a {model} call: {offered:?}") };
-            let mut wire = json!({"kind":"embed","model":model,"texts":texts});
-            if drains_on_stop { wire["finishOnStop"] = json!(true); }
-            assert_eq!(serde_json::to_value(&offered).unwrap()["call"], wire, "memory embedding model and inputs");
+            assert_eq!(serde_json::to_value(&offered).unwrap()["call"], json!({"kind":"embed","model":model,"texts":texts}),
+                "memory embedding model and inputs");
             assert_eq!(server.requests(), requests_before + usize::from(summary_position.is_some_and(|i| i < position)),
                 "only a summary preceding retrieval can have been sent");
             if position == first_query { assert_eq!(usage(), cache, "expected document cache before a query"); }
@@ -953,8 +959,7 @@ async fn compare_local_embedding_with_fallback(case_id: &str, no_documents: bool
                 assert_eq!(bodies.last().unwrap(), main.as_bytes());
             }
             let mut expected = before;
-            // The summary precedes the search and outlives its failure.
-            if hypa_v2 && sent_summary.is_some() {
+            if hypa_v2 && completes_search {
                 expected["hypaV2Data"] = result["afterReloadStored"]["hypaV2Data"]["value"].clone();
             }
             if legacy && completes_search {
@@ -1129,17 +1134,22 @@ async fn charset_reservation_exposes_initial_bans_and_main_retry_scope() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_reservation_without_the_page_it_needs_is_rejected_by_name() {
+async fn reservation_refusal_names_the_unsupported_setting() {
     let server = serve("200 OK", &reply(json!("Synthetic response.")), false).await;
-    // The image inside the chat needs a page that takes calls.
-    let harness = setup_character(&server.origin, json!({}), None, json!({"viewScreen":"imggen","inlayViewScreen":true}));
-    let revision = harness.revision();
-    let mut request = harness.reserve_request();
-    request["host"] = page_host(false);
-    assert_rejected(harness.reserve_request_value(request).await, "inlayViewScreen");
-    assert_eq!(harness.revision(), revision);
-    assert!(with_store(harness.state(), |store| store.generation_active()).unwrap().is_empty());
-    assert_eq!(server.requests(), 0);
+    for (root, messages, character, name) in [
+        (json!({"hypaModel":"MiniLMGPU","emotionProcesser":"embedding"}), None,
+            json!({"viewScreen":"emotion","emotionImages":[["happy","assets/happy.png"]]}), "memory-local-embedding"),
+    ] {
+        let harness = setup_character(&server.origin, root, messages, character);
+        let revision = harness.revision();
+        let reservation = harness.reservation_with_host(json!({
+            "timeZone":{"transitions":[[0,0]],"end":8_640_000_000_000_000_i64},"regexExcluded":false,"localMiniLM":true
+        })).await;
+        assert_eq!(serde_json::to_value(&reservation).unwrap(), json!({ "unsupported": name }));
+        assert_eq!(harness.revision(), revision);
+        assert!(with_store(harness.state(), |store| store.generation_active()).unwrap().is_empty());
+        assert_eq!(server.requests(), 0);
+    }
 }
 
 #[tokio::test]
@@ -1345,23 +1355,28 @@ async fn custom_api_command_uses_the_bound_numeric_format_and_persists_the_reply
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn reservation_rejects_missing_unknown_and_invalid_intents_before_work() {
+async fn reservation_declines_missing_unknown_and_invalid_intents_before_work() {
     let server = serve("200 OK", &reply(json!("Synthetic response.")), false).await;
     let harness = setup(&server.origin, json!({}), None);
     let ticket = harness.reserve().await;
     let revision = harness.revision();
     let journal = || with_store(harness.state(), |store| Ok(generation_journal(store))).unwrap();
     let before = journal();
-    let counted = |used: Value| Some(json!({ "kind": "continue", "usedContinueTokens": used }));
-    for intent in [
-        None,
-        Some(json!({})),
-        Some(json!({ "kind": "future", "usedContinueTokens": "future format", "extra": true })),
-        counted(json!(-1)), counted(json!(1.5)), counted(json!("3")), counted(json!(9_007_199_254_740_993u64)),
+    for (intent, name) in [
+        (None, "sendMode"),
+        (Some(json!({})), "sendMode"),
+        (Some(json!({ "kind": "future", "usedContinueTokens": "future format", "extra": true })), "sendMode"),
     ] {
         let mut request = harness.reserve_request();
         if let Some(intent) = intent { request["intent"] = intent; }
         else { request.as_object_mut().unwrap().remove("intent"); }
+        if name == "sendMode" { request["expectedRevision"] = json!(revision + 100); }
+        let reservation = harness.reserve_request_value(request).await.unwrap();
+        assert_eq!(serde_json::to_value(reservation).unwrap(), json!({ "unsupported": name }));
+    }
+    for used in [json!(-1), json!(1.5), json!("3"), json!(9_007_199_254_740_993u64)] {
+        let mut request = harness.reserve_request();
+        request["intent"] = json!({ "kind": "continue", "usedContinueTokens": used });
         request["expectedRevision"] = json!(revision + 100);
         let result = harness.reserve_request_value(request).await;
         assert!(matches!(result, Err(crate::persistent_store::StoreError::Validation { ref message })
@@ -2258,7 +2273,7 @@ async fn the_reservation_host_capture_reaches_the_preparation() {
     harness.execute(&ticket).await;
     let status = harness.settled(&ticket).await;
     assert_eq!((status.phase.clone(), status.dispatch.clone(), status.failure.clone().map(|failure| (failure.category, failure.field))),
-        (Phase::Failed, RouteDispatch::None, Some(("invalid".into(), Some("cbs-local-time".into())))));
+        (Phase::Failed, RouteDispatch::None, Some(("unsupported".into(), Some("cbs.local-time".into())))));
     assert_eq!(server.requests(), 0);
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as i64;
     let host = json!({ "timeZone": { "transitions": [[now - 86_400_000, 0]], "end": now + 86_400_000 }, "regexExcluded": false,
@@ -2282,10 +2297,7 @@ async fn the_reservation_host_carries_the_plugin_report() {
     assert!(error.to_string().contains("invalid:plugins"), "{error}");
     host["plugins"] = json!({ "settled": false, "editProcess": 0, "editOutput": 1, "replacerBeforeRequest": 0,
         "replacerAfterRequest": 0, "chatOutput": 0, "bodyIntercepters": 0 });
-    let mut request = harness.reserve_request();
-    request["host"] = host.clone();
-    let error = harness.reserve_request_value(request).await.unwrap_err();
-    assert!(error.to_string().contains("invalid:plugins"), "{error}");
+    assert_eq!(serde_json::to_value(harness.reservation_with_host(host.clone()).await).unwrap(), json!({ "unsupported": "plugins.starting" }));
     assert!(harness.active().await.is_empty());
     host["plugins"]["settled"] = json!(true);
     host["plugins"]["chatOutput"] = json!(1);
@@ -2397,10 +2409,10 @@ async fn a_skipped_output_regex_reports_a_timeout_on_the_completed_ticket() {
     let mut card = fixture();
     card["root"]["ollamaURL"] = json!(server.origin);
     card["conversation"]["message"] = card["messages"].clone();
-    card["conversation"]["scriptstate"]["$nested"] = json!(format!("{}seed{}", "(?:".repeat(300), ")".repeat(300)));
+    card["conversation"]["scriptstate"]["$alts"] = json!("a|".repeat(514) + "seed");
     card["character"]["chats"] = json!([card["conversation"]]);
     card["character"]["customscript"] = json!([
-        {"type":"editoutput","in":"{{getvar::nested}}","out":"bad","ableFlag":true,"flag":"gi<cbs>"},
+        {"type":"editoutput","in":"{{getvar::alts}}","out":"bad","ableFlag":true,"flag":"gi<cbs>"},
         {"type":"editoutput","in":"seed","out":"grown","ableFlag":true,"flag":"g"}
     ]);
     let harness = setup_database(card["root"].take(), card["preset"].take(), card["character"].take());
@@ -3306,22 +3318,24 @@ async fn start_trigger_llm_screens_reachable_modes_and_hooks_before_reservation(
         "replacerAfterRequest":0,"chatOutput":0,"bodyIntercepters":0});
     let listener = json!({"id":"module","trigger":[{"type":"start","effect":[
         {"type":"triggerlua","code":"listenEdit('editRequest', function(id, value) return value end)"}]}]});
-    let harness = setup_character(&server.origin, json!({"subModel":"gpt4o","openAIKey":"synthetic","cipherChat":true}), None, card.clone());
-    assert!(matches!(harness.reservation().await, Reservation::Ticket { .. }));
+    let unsupported = json!({"subModel":"gpt4o","openAIKey":"synthetic","cipherChat":true});
+    let harness = setup_character(&server.origin, unsupported.clone(), None, card.clone());
+    let revision = harness.revision();
+    assert_eq!(harness.reservation().await, Reservation::Unsupported { unsupported: "cipherChat".into() });
+    assert!(harness.active().await.is_empty());
+    assert_eq!(harness.revision(), revision);
     let harness = setup_character(&server.origin, json!({"subModel":"ollama-hosted"}), None, card.clone());
     assert!(matches!(harness.reservation_with_host(plugins).await, Reservation::Ticket { page_calls: true, .. }));
     // Only the main request runs an editRequest listener.
     let harness = setup_character(&server.origin, json!({"subModel":"ollama-hosted","modules":[listener],"enabledModules":["module"]}), None, card.clone());
     assert!(matches!(harness.reservation().await, Reservation::Ticket { .. }));
+    card["lowLevelAccess"] = json!(false);
+    let harness = setup_character(&server.origin, unsupported, None, card);
+    assert!(matches!(harness.reservation().await, Reservation::Ticket { .. }));
 }
 
 fn ask_name() -> Value {
     json!({"type":"v2GetAlertInput","display":"name?","displayType":"value","outputVar":"name","indent":0})
-}
-
-fn assert_rejected<T: std::fmt::Debug>(result: Result<T, crate::persistent_store::StoreError>, name: &str) {
-    assert!(matches!(&result, Err(crate::persistent_store::StoreError::Validation { message })
-        if *message == format!("native-generation:invalid:{name}")), "{result:?}");
 }
 
 fn page_host(page_calls: bool) -> Value {
@@ -3338,32 +3352,13 @@ async fn a_reachable_dialog_reserves_only_with_a_page_that_answers_it() {
     for (effect, host, expected) in [(ask_name(), None, None), (ask_name(), Some(page_host(false)), None),
         (ask_name(), Some(page_host(true)), Some(true)), (wait, None, Some(false))] {
         let harness = setup_character("http://127.0.0.1:9", json!({}), None, start_trigger(json!([effect])));
-        let mut request = harness.reserve_request();
-        if let Some(host) = host { request["host"] = host; }
-        let reservation = harness.reserve_request_value(request).await;
+        let reservation = match host { Some(host) => harness.reservation_with_host(host).await, None => harness.reservation().await };
         match (reservation, expected) {
-            (Ok(Reservation::Ticket { page_calls, .. }), Some(expected)) => assert_eq!(page_calls, expected),
-            (reservation, None) => assert_rejected(reservation, "page-calls"),
+            (Reservation::Ticket { page_calls, .. }, Some(expected)) => assert_eq!(page_calls, expected),
+            (Reservation::Unsupported { unsupported }, None) => assert_eq!(unsupported, "page-calls"),
             (reservation, expected) => panic!("expected {expected:?}: {reservation:?}"),
         }
     }
-
-    // A script can build the name of a dialog, which only its run finds. Without the page the send then fails unsent and
-    // names the call. What the effects before it changed stays.
-    let server = serve("200 OK", &reply(json!("Unused.")), false).await;
-    let card = start_trigger(json!([
-        {"type":"v2SetVar","var":"before","value":"yes","valueType":"value","operator":"=","indent":0},
-        {"type":"triggerlua","code":"function onStart(id) _G['alert' .. 'Input'](id, 'name') end"}
-    ]));
-    let harness = setup_character(&server.origin, json!({}), None, card);
-    let reservation = harness.reservation_with_host(page_host(false)).await;
-    let Reservation::Ticket { ticket, page_calls: false, .. } = reservation else { panic!("{reservation:?}"); };
-    bounded(harness.execute(&ticket)).await;
-    let status = harness.settled(&ticket).await;
-    let failure = status.failure.unwrap();
-    assert_eq!((status.phase, failure.category.as_str(), failure.field.as_deref(), failure.stage.as_deref(), server.requests()),
-        (Phase::Failed, "invalid", Some("lua-host:alertInput"), Some("preparation"), 0));
-    assert_eq!(harness.conversation()["scriptstate"]["$before"], "yes");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -4270,6 +4265,7 @@ async fn script_image_calls_cross_the_page_port_and_store_the_oracle_answers() {
         let igp = source == "deleted-igp";
         let root = if igp { json!({"igpPrompt":"<|im_start|>user Draw","subModel":"ollama-hosted"}) } else { json!({}) };
         let harness = setup_character(&server.origin, root, None, character);
+        assert!(matches!(harness.reservation_with_host(page_host(false)).await, Reservation::Unsupported { .. }), "{source}");
         let reservation = harness.reservation_with_host(page_host(true)).await;
         let Reservation::Ticket { ticket, page_calls: true, .. } = reservation else { panic!("{source}: {reservation:?}"); };
         let consumer = uuid::Uuid::new_v4().to_string();
@@ -4447,6 +4443,9 @@ async fn lua_dialogs_replay_the_typescript_calls_and_stored_answers() {
         character["lowLevelAccess"] = case["lowLevelAccess"].clone();
         let server = serve("200 OK", &reply(json!("Synthetic response.")), false).await;
         let harness = setup_character(&server.origin, json!({}), None, character);
+        if label == "dialogs" {
+            assert!(matches!(harness.reservation_with_host(page_host(false)).await, Reservation::Unsupported { .. }));
+        }
         let reservation = harness.reservation_with_host(page_host(true)).await;
         let Reservation::Ticket { ticket, page_calls: true, local_embedding: false, .. } = reservation
             else { panic!("{label}: {reservation:?}"); };
@@ -4585,6 +4584,7 @@ async fn assert_output_dialog(windowed: bool, confirmation: OutputConfirmation) 
     let stop = stop_at.is_some();
     let mut checkpoint = None;
     let mut listener_waits = Vec::new();
+    assert!(matches!(harness.reservation_with_host(page_host(false)).await, Reservation::Unsupported { .. }));
     let reservation = reserve_dialog(&harness, windowed).await;
     let Reservation::Ticket { ticket, page_calls: true, .. } = reservation else { panic!("{reservation:?}"); };
     let consumer = uuid::Uuid::new_v4().to_string();
@@ -4968,9 +4968,7 @@ async fn assert_dialog_outcome(outcome: &str, trigger: DialogTrigger) {
     }
     let harness = setup_character(&server.origin, root, dialog_messages(windowed), character);
     if module {
-        let mut request = harness.reserve_request();
-        request["host"] = page_host(false);
-        assert_rejected(harness.reserve_request_value(request).await, "page-calls");
+        assert_eq!(harness.reservation_with_host(page_host(false)).await, Reservation::Unsupported { unsupported: "page-calls".into() });
         assert!(harness.active().await.is_empty());
     }
     let before = harness.messages();

@@ -34,18 +34,18 @@ pub(in crate::native_generation) fn request_mode(name: &Text) -> &'static str {
 /// would. `db` is the effective settings of the reserved records.
 pub(in crate::native_generation) fn resolve(mode: &'static str, overrides: Overrides, snapshot: &PreparationSnapshot, db: &Value,
     host: Option<&HostCapture>, user_agent: &str) -> Result<AuxPlan, PreparationError> {
-    resolve_targets(mode, &overrides, snapshot, db, host, user_agent, false, BannedScripts::compile(db)?)
+    resolve_targets(mode, &overrides, snapshot, db, host, user_agent, false)
 }
 
 /// Declarative Start triggers can also consume a stream, collected into one final text.
 pub(in crate::native_generation) fn resolve_script(mode: &'static str, overrides: Overrides, snapshot: &PreparationSnapshot, db: &Value,
     host: Option<&HostCapture>, user_agent: &str) -> Result<AuxPlan, PreparationError> {
-    resolve_targets(mode, &overrides, snapshot, db, host, user_agent, true, BannedScripts::compile(db)?)
+    resolve_targets(mode, &overrides, snapshot, db, host, user_agent, true)
 }
 
 pub(in crate::native_generation) fn resolve_summary(snapshot: &PreparationSnapshot, db: &Value, user_agent: &str) -> Result<AuxPlan, PreparationError> {
     let overrides = Overrides { no_multi_gen: true, ..Default::default() };
-    resolve_targets("memory", &overrides, snapshot, db, snapshot.host.as_ref(), user_agent, false, BannedScripts::compile(db)?)
+    resolve_targets("memory", &overrides, snapshot, db, snapshot.host.as_ref(), user_agent, false)
 }
 
 pub(in crate::native_generation) fn summary_uses_schema_cbs(snapshot: &PreparationSnapshot, db: &Value) -> bool {
@@ -54,7 +54,8 @@ pub(in crate::native_generation) fn summary_uses_schema_cbs(snapshot: &Preparati
 
 /// `script` selects the plugin providers the page reported for the calls of a script.
 pub(super) fn resolve_targets(mode: &'static str, overrides: &Overrides, snapshot: &PreparationSnapshot, db: &Value,
-    host: Option<&HostCapture>, user_agent: &str, script: bool, banned: BannedScripts) -> Result<AuxPlan, PreparationError> {
+    host: Option<&HostCapture>, user_agent: &str, script: bool) -> Result<AuxPlan, PreparationError> {
+    let banned = BannedScripts::compile(db);
     let providers = host.and_then(|host| host.plugins.as_ref()).filter(|report| report.settled)
         .map(|report| if script { report.script_providers.as_slice() } else { report.aux_providers.as_slice() })
         .unwrap_or_default();
@@ -93,6 +94,7 @@ pub(super) fn resolve_attempt(mode: &'static str, id: &str, overrides: &Override
     let buffered = profile::is_bedrock(id, &snapshot.root)
         || transport == Profile::Gemini && profile::gemini_output(id, &snapshot.preset, &snapshot.root, snapshot.host.as_ref()) != (false, false);
     let streaming = transport.check_streaming(SendMode::Ordinary, &snapshot.root, overrides.streaming(db) && !buffered)?;
+    if profile != Profile::Ollama { screen(transport, id, snapshot, db)?; }
     let format = if transport.is_ollama() {
         let budget = Budget::new(PREPARATION_LIMITS, Arc::new(AtomicBool::new(false))).map_err(budget_error)?;
         ollama_transport::message_format(snapshot, transport == Profile::OllamaCloud, &budget)?

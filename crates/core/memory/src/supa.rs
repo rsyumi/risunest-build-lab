@@ -4,7 +4,6 @@
 use crate::hanurai::{Retrieval, RetrievalOutput};
 use crate::hypa_v2::key::{Key, KeyIndex};
 use crate::hypa_v2::{SummaryOutput, SummaryService};
-use crate::record::{copies, ended, text_field, unreadable};
 use risunest_ir::chat::{copy_value, PromptMessage, Role};
 use risunest_ir::stage::{Effect, HostReply, HostRequest, MemoryInput, MemoryOutput, MemoryStage, StageError, Step, TokenCounter, TokenInput};
 use risunest_ir::{json, Budget, Error, OwnedVec, Text, TextBuilder, Value};
@@ -88,23 +87,10 @@ struct Hyper {
     /// `hypaResult`.
     result: Text,
 }
-impl Hyper {
-    fn copy(&self, budget: &Budget) -> Result<Self, StageError> {
-        let mut chunks = OwnedVec::new(budget)?;
-        for chunk in self.chunks.as_slice() { chunks.push(chunk.copy(budget)?)?; }
-        Ok(Self { record: copies(&self.record, budget)?, parsed: self.parsed, not_array: self.not_array, selected: self.selected,
-            chunks, result: self.result.copy(budget)? })
-    }
-}
 
 enum LastId {
     Value(Value),
     Raw(usize),
-}
-impl LastId {
-    fn copy(&self, budget: &Budget) -> Result<Self, StageError> {
-        Ok(match self { Self::Value(value) => Self::Value(copy_value(value, 0, budget)?), Self::Raw(index) => Self::Raw(*index) })
-    }
 }
 
 struct State {
@@ -124,18 +110,8 @@ struct State {
     splice: usize,
     result: Option<Text>,
     result_tokens: f64,
-    /// The memory text and last ID that hold every summary received so far. A run that fails later stores them.
-    paid: Option<(Text, LastId)>,
     hyper: Option<Hyper>,
     phase: Phase,
-}
-impl State {
-    /// The text once the summary of the last chunk follows `memory`.
-    fn appended(&self, memory: &Text, budget: &Budget) -> Result<Text, StageError> {
-        let mut list = entries(memory, budget)?;
-        list.push(collapse_newlines(self.result.as_ref().ok_or_else(|| invalid("supa-memory-result"))?, budget)?)?;
-        join(list.as_slice(), "\n\n", budget)
-    }
 }
 
 fn raw_memo(memos: &[(usize, Value)], position: usize) -> Option<usize> {
@@ -145,11 +121,10 @@ fn raw_memo(memos: &[(usize, Value)], position: usize) -> Option<usize> {
 enum Call { Count(usize), Text(Text), Message(PromptMessage), Prepare(Vec<Text>), Query(Text), Summarize(Text) }
 enum Finish { Error(Text), Fit, Complete }
 enum Next { Call(Call), Finish(Finish) }
-/// How far one dependency took the run.
-enum Turn { Next, Wait(Dependency, HostRequest), Finish(Finish) }
 
 fn text(value: &str, budget: &Budget) -> Result<Text, StageError> { Ok(Text::from_str(value, budget)?) }
 fn invalid(name: &'static str) -> StageError { StageError::Invalid(Cow::Borrowed(name)) }
+fn decline(name: &'static str) -> StageError { StageError::Unsupported(Cow::Borrowed(name)) }
 fn limit() -> StageError { StageError::Limit(Cow::Borrowed("owned-bytes")) }
 
 fn lift<T>(step: Step<T>, reply: fn(T) -> Reply) -> Step<Reply> {
@@ -281,19 +256,6 @@ impl<T: TokenCounter + Send, R: Retrieval + Send, S: SummaryService + Send> Supa
         Self { config, stored, tokenizer, retrieval, summary, started: false, suspended: None }
     }
 
-    /// What the waiting run stores if it goes no further, once it made a summary.
-    pub fn paid(&self, budget: &Budget) -> Result<Option<Vec<Effect>>, StageError> {
-        let Some((state, _)) = self.suspended.as_ref() else { return Ok(None) };
-        let Some((memory, last_id)) = &state.paid else { return Ok(None) };
-        let last_id = match last_id {
-            LastId::Value(value) => value,
-            LastId::Raw(index) => &state.raw_memos.as_slice()[*index].1,
-        };
-        if !last_id.truthy() { return Ok(None); }
-        let hyper = state.hyper.as_ref().map(|hyper| hyper.copy(budget)).transpose()?;
-        Self::stored(memory, copy_value(last_id, 0, budget)?, hyper, budget).map(Some)
-    }
-
     fn admit(&mut self, input: MemoryInput, raw_memos: OwnedVec<(usize, Value)>, budget: &Budget)
         -> Result<Result<Box<State>, MemoryOutput>, StageError> {
         budget.check()?;
@@ -301,6 +263,8 @@ impl<T: TokenCounter + Send, R: Retrieval + Send, S: SummaryService + Send> Supa
         if !(tokens > input.max_context_tokens) {
             return Ok(Err(MemoryOutput { chats: input.chats, current_tokens: tokens, effects: Vec::new(), error: None }));
         }
+        // A record of another type is read through string methods TS does not have for it.
+        if self.stored.as_ref().is_some_and(|stored| stored.truthy() && !matches!(stored, Value::Text(_))) { return Err(decline("supaMemoryData")); }
         let end = input.chats.iter().enumerate().position(|(position, chat)|
             raw_memo(raw_memos.as_slice(), position).is_none() && chat.memo.as_ref().is_some_and(|memo| memo.equals_ascii(b"NewChat")))
             .unwrap_or(0);
@@ -308,12 +272,12 @@ impl<T: TokenCounter + Send, R: Retrieval + Send, S: SummaryService + Send> Supa
         Ok(Ok(Box::new(State {
             chats: input.chats, raw_memos, front: 0, tokens, max_context: input.max_context_tokens, supa: text("", budget)?,
             last_id: LastId::Value(Value::Text(text("", budget)?)), before: 0.0, max_chunk: 0.0, summarized: false, chunk: 0.0, batch: text("", budget)?,
-            splice: 0, result: None, result_tokens: 0.0, paid: None, hyper, phase: Phase::Trim { end },
+            splice: 0, result: None, result_tokens: 0.0, hyper, phase: Phase::Trim { end },
         })))
     }
 
-    /// Reads a `hypa:` record (`:45-71`) and selects its entry from the trimmed messages. A record that is not JSON is
-    /// unreadable, which ends the run before the first dependency call. A plain record is ignored (`:50-53`).
+    /// Reads a `hypa:` record (`:45-71`) and selects its entry from the trimmed messages, declining every shape TS throws
+    /// on before the first dependency call. A plain record is ignored (`:50-53`).
     fn hyper(&mut self, chats: &[PromptMessage], raw_memos: &[(usize, Value)], front: usize, budget: &Budget) -> Result<Hyper, StageError> {
         let mut hyper = Hyper { record: OwnedVec::new(budget)?, parsed: false, not_array: false, selected: None,
             chunks: OwnedVec::new(budget)?, result: text("", budget)? };
@@ -328,7 +292,7 @@ impl<T: TokenCounter + Send, R: Retrieval + Send, S: SummaryService + Send> Supa
         let entries = match json::parse_json_text(&data.trim(budget)?, budget) {
             Ok(Value::Array(entries)) => entries,
             Ok(_) => { hyper.parsed = true; hyper.not_array = true; return Ok(hyper); }
-            Err(Error::Syntax { .. }) => return Err(unreadable()),
+            Err(Error::Syntax { .. }) => return Err(decline("supaMemoryData.json")),
             Err(error) => return Err(error.into()),
         };
         hyper.parsed = true;
@@ -341,14 +305,18 @@ impl<T: TokenCounter + Send, R: Retrieval + Send, S: SummaryService + Send> Supa
             if let Some(key) = key { memos.first(key, position - front, budget)?; }
         }
         for (index, entry) in entries.as_slice().iter().enumerate() {
-            // `HypaData[j].id` throws on `null`; another value without an ID matches no message.
-            if matches!(entry, Value::Null) { return Err(unreadable()); }
+            // `HypaData[j].id` throws on `null`; other non-objects read `undefined` and fail later.
+            if !matches!(entry, Value::Object(_)) { return Err(decline("supaMemoryData.entry")); }
             let Some(key) = Key::of(property(entry, "id", budget)?, budget)? else { continue };
-            let Some(position) = memos.get(&key, budget)? else { continue };
-            let Value::Array(chunks) = property(entry, "hypa", budget)? else { return Err(unreadable()) };
-            if chunks.as_slice().iter().any(|chunk| matches!(chunk, Value::Null)) { return Err(unreadable()); }
-            hyper.selected = Some((index, position));
-            break;
+            if let Some(position) = memos.get(&key, budget)? { hyper.selected = Some((index, position)); break; }
+        }
+        if let Some((index, _)) = hyper.selected {
+            let entry = &entries.as_slice()[index];
+            if !matches!(property(entry, "supa", budget)?, Value::Text(_)) { return Err(decline("supaMemoryData.supa")); }
+            match property(entry, "hypa", budget)? {
+                Value::Array(chunks) if chunks.as_slice().iter().all(|chunk| matches!(chunk, Value::Text(_))) => {}
+                _ => return Err(decline("supaMemoryData.hypa")),
+            }
         }
         hyper.record = entries;
         Ok(hyper)
@@ -442,11 +410,12 @@ impl<T: TokenCounter + Send, R: Retrieval + Send, S: SummaryService + Send> Supa
                         state.tokens = *tokens;
                         state.front += at;
                         state.last_id = LastId::Value(copy_value(property(record, "id", budget)?, 0, budget)?);
-                        state.supa = text_field(record, b"supa", budget)?.copy(budget)?;
-                        let Value::Array(chunks) = property(record, "hypa", budget)? else { return Err(unreadable()) };
+                        let Value::Text(supa) = property(record, "supa", budget)? else { return Err(invalid("supa-memory-record")) };
+                        state.supa = supa.copy(budget)?;
+                        let Value::Array(chunks) = property(record, "hypa", budget)? else { return Err(invalid("supa-memory-record")) };
                         for chunk in chunks.as_slice() {
+                            let Value::Text(chunk) = chunk else { return Err(invalid("supa-memory-record")) };
                             budget.work(1)?;
-                            let Value::Text(chunk) = chunk else { continue };
                             if chunk.len_units() > 1 { hyper.chunks.push(chunk.copy(budget)?)?; }
                         }
                         state.phase = Phase::Retrieve;
@@ -500,10 +469,8 @@ impl<T: TokenCounter + Send, R: Retrieval + Send, S: SummaryService + Send> Supa
                 Phase::AfterWalk => {
                     state.front += state.splice;
                     if state.batch.len_units() == 0 {
-                        // No batch takes a first system or function message larger than the chunk (`:348-355`).
-                        if state.tokens > state.max_context {
-                            return Self::error("Not Enough Tokens to summarize in SupaMemory", budget);
-                        }
+                        // An oversize first system or function message adds nothing, and TS retries it forever.
+                        if state.tokens > state.max_context { return Err(invalid("supa-memory-no-progress")); }
                         state.phase = Phase::Outer;
                         continue;
                     }
@@ -512,9 +479,11 @@ impl<T: TokenCounter + Send, R: Retrieval + Send, S: SummaryService + Send> Supa
                     return Ok(Next::Call(Call::Summarize(batch)));
                 }
                 Phase::Append => {
-                    state.supa = state.appended(&state.supa, budget)?;
-                    state.result = None;
+                    let result = state.result.take().ok_or_else(|| invalid("supa-memory-result"))?;
+                    let mut list = entries(&state.supa, budget)?;
+                    list.push(collapse_newlines(&result, budget)?)?;
                     state.tokens += state.result_tokens;
+                    state.supa = join(list.as_slice(), "\n\n", budget)?;
                     state.phase = Phase::Outer;
                 }
                 Phase::StoredCount | Phase::Prepared | Phase::Queried | Phase::PastCount | Phase::WalkCount | Phase::RanOutSummary
@@ -603,7 +572,6 @@ impl<T: TokenCounter + Send, R: Retrieval + Send, S: SummaryService + Send> Supa
             }
             (Phase::RanOutSummary, Reply::Summary(output)) => match summary(output)? {
                 Ok(result) => {
-                    state.paid = Some((concat(&[&result, &text("\n\n", budget)?], budget)?, state.last_id.copy(budget)?));
                     state.result = Some(result);
                     state.phase = Phase::RanOutOld;
                     return Ok(Some(Next::Call(Call::Text(state.supa.copy(budget)?))));
@@ -625,9 +593,7 @@ impl<T: TokenCounter + Send, R: Retrieval + Send, S: SummaryService + Send> Supa
             (Phase::ChunkSummary, Reply::Summary(output)) => match summary(output)? {
                 Ok(result) => {
                     let counted = concat(&[&result, &text("\n\n", budget)?], budget)?;
-                    if let Some(hyper) = state.hyper.as_mut() { hyper.chunks.push(collapse_newlines(&result, budget)?)?; }
                     state.result = Some(result);
-                    state.paid = Some((state.appended(&state.supa, budget)?, state.last_id.copy(budget)?));
                     state.phase = Phase::ChunkCount;
                     return Ok(Some(Next::Call(Call::Text(counted))));
                 }
@@ -635,6 +601,9 @@ impl<T: TokenCounter + Send, R: Retrieval + Send, S: SummaryService + Send> Supa
             },
             (Phase::ChunkCount, Reply::Count(count)) => {
                 state.result_tokens = f64::from(count);
+                if let Some(hyper) = state.hyper.as_mut() {
+                    hyper.chunks.push(collapse_newlines(state.result.as_ref().ok_or_else(|| invalid("supa-memory-result"))?, budget)?)?;
+                }
                 let threshold = if config.as_hyper { 3 } else { 4 };
                 if entries(&state.supa, budget)?.as_slice().len() >= threshold {
                     state.phase = Phase::Merge;
@@ -644,7 +613,6 @@ impl<T: TokenCounter + Send, R: Retrieval + Send, S: SummaryService + Send> Supa
             }
             (Phase::Merge, Reply::Summary(output)) => match summary(output)? {
                 Ok(merged) => {
-                    state.paid = Some((state.appended(&merged, budget)?, state.last_id.copy(budget)?));
                     let old = std::mem::replace(&mut state.supa, merged);
                     state.phase = Phase::MergeOld;
                     return Ok(Some(Next::Call(Call::Text(old))));
@@ -668,7 +636,7 @@ impl<T: TokenCounter + Send, R: Retrieval + Send, S: SummaryService + Send> Supa
         let Hyper { mut record, chunks, .. } = hyper;
         let mut list = OwnedVec::new(budget)?;
         for chunk in chunks.as_slice() { list.push(Value::Text(chunk.copy(budget)?))?; }
-        let same = if let Some(entry @ Value::Object(_)) = record.as_slice().first() {
+        let same = if let Some(entry) = record.as_slice().first() {
             let id = Key::of(property(entry, "id", budget)?, budget)?;
             id.is_some() && id == Key::of(last_id, budget)?
         } else { false };
@@ -690,36 +658,9 @@ impl<T: TokenCounter + Send, R: Retrieval + Send, S: SummaryService + Send> Supa
         concat(&[&text("hypa:\n", budget)?, &printed], budget)
     }
 
-    /// `supaMemoryData` and `lastMemory` of a memory text that ends before `last_id`.
-    fn stored(memory: &Text, last_id: Value, hyper: Option<Hyper>, budget: &Budget) -> Result<Vec<Effect>, StageError> {
-        let record = match hyper {
-            Some(hyper) => Self::record(hyper, &last_id, memory, budget)?,
-            None => concat(&[&last_id.to_text(budget)?, &text("\n", budget)?, memory], budget)?,
-        };
-        let mut effects = Vec::new();
-        effects.try_reserve_exact(2).map_err(|_| StageError::Limit(Cow::Borrowed("allocation")))?;
-        effects.push(Effect::ChatField { field: text("supaMemoryData", budget)?, value: Value::Text(record) });
-        // The summary header stringifies its ID. The chat field itself keeps the raw value.
-        if !matches!(last_id, Value::Undefined | Value::Null) {
-            effects.push(Effect::ChatField { field: text("lastMemory", budget)?, value: last_id });
-        }
-        Ok(effects)
-    }
-
-    /// Ends a run that cannot continue. It keeps the summaries the run made.
-    fn stopped(&self, state: Box<State>, error: StageError, budget: &Budget) -> Result<Step<MemoryOutput>, StageError> {
-        if state.paid.is_none() || budget.check().is_err() { return Err(error); }
-        let message = ended("SupaMemory: ", &error, budget)?;
-        self.finish(state, Finish::Error(message), budget).map_err(|_| error)
-    }
-
     fn finish(&self, state: Box<State>, finish: Finish, budget: &Budget) -> Result<Step<MemoryOutput>, StageError> {
         budget.check()?;
-        let State { chats, front, tokens, supa, last_id, mut raw_memos, paid, hyper, .. } = *state;
-        let mut id = |last_id: LastId| match last_id {
-            LastId::Value(value) => value,
-            LastId::Raw(index) => std::mem::replace(&mut raw_memos.as_mut_slice()[index].1, Value::Undefined),
-        };
+        let State { chats, front, tokens, supa, last_id, mut raw_memos, hyper, .. } = *state;
         let length = chats.len();
         let capacity = length.saturating_sub(front).checked_add(2).ok_or_else(limit)?;
         // Outer containers are charged while this policy owns them; the returned output is outside the budget.
@@ -729,20 +670,33 @@ impl<T: TokenCounter + Send, R: Retrieval + Send, S: SummaryService + Send> Supa
         output.try_reserve_exact(capacity).map_err(|_| StageError::Limit(Cow::Borrowed("allocation")))?;
         let past = match &hyper { Some(hyper) => hyper.result.copy(budget)?, None => text("", budget)? };
         let (error, effects) = match finish {
-            // The next send finds its place by the ID, so summaries made before one is known cannot be kept.
-            Finish::Error(error) => (Some(error), match paid.map(|(memory, last_id)| (memory, id(last_id))) {
-                Some((memory, last_id)) if last_id.truthy() => Self::stored(&memory, last_id, hyper, budget)?,
-                _ => Vec::new(),
-            }),
+            Finish::Error(error) => (Some(error), Vec::new()),
             Finish::Fit => {
                 // `supaMemory + '\n\n' + hypaResult`, returned without a stored record (`:172-182`).
                 output.push(message(Role::System, concat(&[&supa, &text("\n\n", budget)?, &past], budget)?, "supaMemory", budget)?);
                 (None, Vec::new())
             }
             Finish::Complete => {
-                let effects = Self::stored(&supa, id(last_id), hyper, budget)?;
+                let last_id = match last_id {
+                    LastId::Value(value) => value,
+                    LastId::Raw(index) => std::mem::replace(&mut raw_memos.as_mut_slice()[index].1, Value::Undefined),
+                };
+                let memory = match hyper {
+                    Some(hyper) => Self::record(hyper, &last_id, &supa, budget)?,
+                    None => {
+                        let id = last_id.to_text(budget)?;
+                        concat(&[&id, &text("\n", budget)?, &supa], budget)?
+                    }
+                };
                 if past.len_units() != 0 { output.push(message(Role::System, past, "hypaMemory", budget)?); }
                 output.push(message(Role::System, supa, "supaMemory", budget)?);
+                let mut effects = Vec::new();
+                effects.try_reserve_exact(2).map_err(|_| StageError::Limit(Cow::Borrowed("allocation")))?;
+                effects.push(Effect::ChatField { field: text("supaMemoryData", budget)?, value: Value::Text(memory) });
+                // The summary header stringifies its ID. The chat field itself keeps the raw value.
+                if !matches!(last_id, Value::Undefined | Value::Null) {
+                    effects.push(Effect::ChatField { field: text("lastMemory", budget)?, value: last_id });
+                }
                 (None, effects)
             }
         };
@@ -752,16 +706,16 @@ impl<T: TokenCounter + Send, R: Retrieval + Send, S: SummaryService + Send> Supa
 
     fn drive(&mut self, mut state: Box<State>, budget: &Budget) -> Result<Step<MemoryOutput>, StageError> {
         loop {
-            let turn = match self.next(&mut state, budget) {
-                Ok(Next::Finish(finish)) => Ok(Turn::Finish(finish)),
-                Ok(Next::Call(call)) => self.call(&mut state, call, budget),
-                Err(error) => Err(error),
+            let call = match self.next(&mut state, budget)? {
+                Next::Finish(finish) => return self.finish(state, finish, budget),
+                Next::Call(call) => call,
             };
-            state = match self.settle(state, turn, budget)? { Ok(state) => state, Err(step) => return Ok(step) };
+            state = match self.call(state, call, budget)? { Ok(state) => state, Err(step) => return Ok(step) };
         }
     }
 
-    fn call(&mut self, state: &mut State, mut call: Call, budget: &Budget) -> Result<Turn, StageError> {
+    fn call(&mut self, mut state: Box<State>, call: Call, budget: &Budget) -> Result<Result<Box<State>, Step<MemoryOutput>>, StageError> {
+        let mut call = call;
         loop {
             budget.check()?;
             let (dependency, step) = match call {
@@ -773,45 +727,20 @@ impl<T: TokenCounter + Send, R: Retrieval + Send, S: SummaryService + Send> Supa
                 Call::Summarize(input) => (Dependency::Summary, lift(self.summary.summarize(input, budget)?, Reply::Summary)),
             };
             let reply = match step {
-                Step::NeedsHost(request) => return Ok(Turn::Wait(dependency, request)),
+                Step::NeedsHost(request) => return Ok(Err(self.suspend(state, dependency, request))),
                 Step::Done(reply) => reply,
             };
-            match self.accept(state, reply, budget)? {
-                None => return Ok(Turn::Next),
+            match self.accept(&mut state, reply, budget)? {
+                None => return Ok(Ok(state)),
                 Some(Next::Call(next)) => call = next,
-                Some(Next::Finish(finish)) => return Ok(Turn::Finish(finish)),
+                Some(Next::Finish(finish)) => return Ok(Err(self.finish(state, finish, budget)?)),
             }
         }
     }
 
-    fn answered(&mut self, state: &mut State, dependency: Dependency, reply: HostReply, budget: &Budget) -> Result<Turn, StageError> {
-        let step = match dependency {
-            Dependency::Tokenizer => lift(self.tokenizer.resume(reply, budget)?, Reply::Count),
-            Dependency::Retrieval => lift(self.retrieval.resume(reply, budget)?, Reply::Retrieval),
-            Dependency::Summary => lift(self.summary.resume(reply, budget)?, Reply::Summary),
-        };
-        let reply = match step {
-            Step::NeedsHost(request) => return Ok(Turn::Wait(dependency, request)),
-            Step::Done(reply) => reply,
-        };
-        match self.accept(state, reply, budget)? {
-            None => Ok(Turn::Next),
-            Some(Next::Call(call)) => self.call(state, call, budget),
-            Some(Next::Finish(finish)) => Ok(Turn::Finish(finish)),
-        }
-    }
-
-    fn settle(&mut self, state: Box<State>, turn: Result<Turn, StageError>, budget: &Budget)
-        -> Result<Result<Box<State>, Step<MemoryOutput>>, StageError> {
-        Ok(Err(match turn {
-            Ok(Turn::Next) => return Ok(Ok(state)),
-            Ok(Turn::Wait(dependency, request)) => {
-                self.suspended = Some((state, dependency));
-                Step::NeedsHost(request)
-            }
-            Ok(Turn::Finish(finish)) => self.finish(state, finish, budget)?,
-            Err(error) => self.stopped(state, error, budget)?,
-        }))
+    fn suspend(&mut self, state: Box<State>, dependency: Dependency, request: HostRequest) -> Step<MemoryOutput> {
+        self.suspended = Some((state, dependency));
+        Step::NeedsHost(request)
     }
 }
 
@@ -833,7 +762,20 @@ impl<T: TokenCounter + Send, R: Retrieval + Send, S: SummaryService + Send> Memo
     fn resume(&mut self, reply: HostReply, budget: &Budget) -> Result<Step<MemoryOutput>, StageError> {
         let (mut state, dependency) = self.suspended.take().ok_or_else(|| invalid("supa-memory-not-suspended"))?;
         budget.check()?;
-        let turn = self.answered(&mut state, dependency, reply, budget);
-        match self.settle(state, turn, budget)? { Ok(state) => self.drive(state, budget), Err(step) => Ok(step) }
+        let step = match dependency {
+            Dependency::Tokenizer => lift(self.tokenizer.resume(reply, budget)?, Reply::Count),
+            Dependency::Retrieval => lift(self.retrieval.resume(reply, budget)?, Reply::Retrieval),
+            Dependency::Summary => lift(self.summary.resume(reply, budget)?, Reply::Summary),
+        };
+        let reply = match step {
+            Step::NeedsHost(request) => return Ok(self.suspend(state, dependency, request)),
+            Step::Done(reply) => reply,
+        };
+        match self.accept(&mut state, reply, budget)? {
+            None => {}
+            Some(Next::Call(call)) => { state = match self.call(state, call, budget)? { Ok(state) => state, Err(step) => return Ok(step) }; }
+            Some(Next::Finish(finish)) => return self.finish(state, finish, budget),
+        }
+        self.drive(state, budget)
     }
 }

@@ -141,7 +141,6 @@ export type NativeHostCall = { preparing?: true; followUp?: true } & (
     | { kind: 'replacerAfterRequest'; mainRequest?: true; mode: string; text: string }
     | { kind: 'previewBody'; body: string; processEmotions?: string[] }
     | { kind: 'localSummary'; text: string; finishOnStop: true }
-    | { kind: 'localSummary'; model: string; messages: { role: string; content: string }[]; finishOnStop?: undefined }
     | { kind: 'embed'; model: LocalModel; texts: string[]; finishOnStop?: true }
     | { kind: 'script'; mode: 'editprocess' | 'editoutput' | 'editinput'; text: string; processedChoice?: string; listenerCommitted?: true
         transient?: { index: number; replaceTail?: true; chatId: string; saying: string; time: number; data: string } }
@@ -596,7 +595,6 @@ export function nativeGenerationFailureMessage(failure: NativeGenerationFailure)
     }
     if (failure.category === 'decode' && failure.field === 'unknown-model') return language.errors.unknownModel
     if (failure.category === 'invalid' && failure.field === 'igp.chatML') return failure.sdkMessage
-    if (failure.category === 'invalid' && failure.field === 'limit:history') return language.errors.chatTooLong
     if (failure.category === 'memory' || failure.category === 'inlay') return failure.sdkMessage
     if (!providerErrorCategories.has(failure.category) || failure.sdkMessage === null) return null
     const prefix = failure.prefix === 'httpError' ? language.errors.httpError : ''

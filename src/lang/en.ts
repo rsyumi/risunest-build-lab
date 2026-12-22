@@ -224,7 +224,6 @@ export const languageEnglish = {
     errors: {
         urlOpenFailed: 'Could not open the URL.',
         toomuchtoken: "Error: The minimum required token is greater than the Max Context Size.",
-        chatTooLong: 'The message could not be sent because this chat is too long. Delete older messages or try again in a new chat.',
         unknownModel: "Error: Unknown model selected",
         httpError: "Error: error in request:",
         unexpectedToolUse: 'The model requested a tool that was not provided.',
@@ -2371,7 +2370,6 @@ export const languageEnglish = {
             loadNow: 'Load plugins',
             syncUnfinished: 'Plugins have not loaded because synchronization did not finish.',
             requestRefused: 'Try again after plugins load.',
-            notReady: 'Some plugins are not ready yet and were left out.',
             reloadOnInput: 'Click the screen to reload plugins.',
         },
         imageTranslation: {

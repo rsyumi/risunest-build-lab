@@ -1,7 +1,6 @@
 import { invoke } from '@tauri-apps/api/core'
 import { language } from '../../lang'
 import { alertStore } from '../alert'
-import { waitForPluginStart } from '../plugins/pluginStartWait'
 import type { SelectedConversationOperations } from '../selectedConversationOperations'
 import { ConversationSessionInactiveError } from '../storage/activeConversationSession'
 import { getDatabase } from '../storage/database.svelte'
@@ -16,7 +15,7 @@ import { isConversationStop } from './conversationStop'
 import { holdScriptRun } from './generationBackground'
 import { nativeSendReleased, reserveGeneration } from './generationState'
 import { runInteractionInTypeScript, runTriggerCommandInTypeScript, usesTypeScript } from './interactionFallback'
-import { capturePreparingProviders, captureStartedHost, templateMonthNames } from './nativeHostCapture'
+import { captureNativeHost, capturePreparingProviders, templateMonthNames } from './nativeHostCapture'
 import { endNativeInputHost, startNativeInteractionHost } from './nativePluginHost'
 import { applyScriptRedraws, rebuildScriptDisplayRow } from './scriptDisplayRefresh'
 import { noticeScriptTimeout } from './scriptTimeoutNotice'
@@ -108,7 +107,7 @@ function failure(name: unknown): Error {
 
 function captureHost() {
     return {
-        ...captureStartedHost(undefined, 'send', true),
+        ...captureNativeHost(undefined, 'send', true),
         monthNames: templateMonthNames(),
         httpErrorPrefix: language.errors.httpError,
         localMiniLM: true as const,
@@ -153,8 +152,6 @@ async function runNative(runtime: PersistentDataRuntime, selection: Selection, i
         return result.reply
     }
 
-    await waitForPluginStart(signal)
-    requireCurrent()
     if (interaction.kind === 'trigger') CurrentTriggerIdStore.set(interaction.id || null)
     const host = captureHost()
     const action = interaction.kind === 'form' ? { ...interaction, meta: JSON.stringify(interaction.meta) } : interaction
