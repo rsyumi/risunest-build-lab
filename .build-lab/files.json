@@ -14853,8 +14853,8 @@
     {
       "path": "src-tauri/src/native_generation/model_records_tests.rs",
       "mode": "100644",
-      "bytes": 32822,
-      "sha256": "83dc297af310a2565eaf323e462c00111b64e1aa5e69202c3dced6db5d1e638d"
+      "bytes": 32818,
+      "sha256": "ce4d3d7ecdd9708852dd335efef892f84923815869d2d9cd9ed9c7dc1c02a3e9"
     },
     {
       "path": "src-tauri/src/native_generation/modules.rs",
@@ -15177,8 +15177,8 @@
     {
       "path": "src-tauri/src/native_generation/root_defaults.rs",
       "mode": "100644",
-      "bytes": 11169,
-      "sha256": "90469948c2357a8f3225c3907ff8eb060d7a706c19d0df532de5be142c0d4c7d"
+      "bytes": 11686,
+      "sha256": "548237d2de608cf2755fad8c44555c2a2d882a4932cc241d9ee738017a4815e8"
     },
     {
       "path": "src-tauri/src/native_generation/scripts.rs",

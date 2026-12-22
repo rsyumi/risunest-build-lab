@@ -98,8 +98,16 @@ mod tests {
         let (_directory, mut store, _) = library(&database(&json!({})));
         let mut elsewhere = std::collections::BTreeSet::new();
         let mut compared = 0;
-        for (id, mut root, recorded) in recorded("defaults") {
+        // The store holds each of these records under a name of its own.
+        let name = |root: &mut Value| for (list, field) in [("modules", "id"), ("loadouts", "id"), ("customModels", "id"), ("personas", "id"), ("plugins", "name")] {
+            for (index, record) in root.get_mut(list).and_then(Value::as_array_mut).into_iter().flatten().enumerate() {
+                record[field] = json!(format!("{list}-{index}"));
+            }
+        };
+        for (id, mut root, mut recorded) in recorded("defaults") {
             for list in ["characters", "botPresets"] { root.as_object_mut().unwrap().remove(list); }
+            name(&mut root);
+            name(&mut recorded);
             // An older format raises the lorebook budget, which has its own cases.
             root["formatversion"] = json!(5);
             let stage = store.replace_begin().unwrap();
