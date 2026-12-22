@@ -13,7 +13,7 @@
     "src/ts/storage/saveCoordinator.ts": "f6393100b59a26e989e293d0a97498f5e34c56945d98e940965138f0dec09e12",
     "src/ts/storage/persistentBootstrap.ts": "825df84b7b200893032585a68a409b6db5eeb199824351e8c24e455c8ca0553a",
     "src/ts/storage/databasePreparation.ts": "61710f6737f152ed5ea4a16ad121afe5cf4341b8ff3d98e6b8a9d4b1b51ab0ea",
-    "src/ts/storage/workingSetCatalog.ts": "0ba118fe988ad47f8e29531730624856d66f3620082d2b4bea9e62c2b4489028"
+    "src/ts/storage/workingSetCatalog.ts": "0945d51ec39051e0ffded65f7a867a5f88783904af034ce51aa71f204eb94605"
   },
   "node": "v24.12.0",
   "unicode": "16.0",

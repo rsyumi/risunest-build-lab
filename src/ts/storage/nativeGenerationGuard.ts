@@ -44,8 +44,7 @@ export interface NativeGenerationTargetWrite {
         readonly type: string
         readonly characterId: string
         readonly conversationId?: string
-        /** The mutation changes nothing but chat variables. */
-        readonly variablesOnly?: boolean
+        readonly patch?: { readonly set: readonly (readonly [string, unknown])[]; readonly delete: readonly string[] }
     }[]
     readonly deleteCharacterIds?: readonly string[]
 }
@@ -209,18 +208,6 @@ function writeTouches(write: NativeGenerationTargetWrite, scope: Scope): boolean
         mutation.characterId === characterId && mutation.conversationId === conversationId) ?? false
 }
 
-/** The part of a write that a running ticket waits for. Native merges chat variables per name, so writes of them pass. */
-function withoutTargetVariables(write: NativeGenerationTargetWrite, scope: Scope): NativeGenerationTargetWrite {
-    const { characterId, conversationId } = scope.target
-    const variables = JSON.stringify(['conversation', characterId, conversationId, 'scriptstate'])
-    if (scope.keys.has(variables)) return write
-    return {
-        ...write,
-        unitMutations: write.unitMutations?.filter((mutation) => mutation.key !== variables),
-        conversations: write.conversations?.filter((mutation) => !mutation.variablesOnly),
-    }
-}
-
 /**
  * Whether a write reaches the target conversation, its messages or existence, its
  * character's existence or whole record, or one of the given effect unit keys.
@@ -287,13 +274,11 @@ export class NativeGenerationGuard<S extends NativeGenerationGuardStatus = Nativ
 
     /**
      * Holds a write that reaches a guarded target, or returns null. The first held write
-     * of a running ticket cancels it, and a write of its chat variables alone passes. The
-     * caller must not commit a held write and must await `settled` outside the save queue
-     * before retrying it.
+     * of a running ticket cancels it. The caller must not commit a held write and must
+     * await `settled` outside the save queue before retrying it.
      */
     holdWrite(write: NativeGenerationTargetWrite, source: NativeGenerationWriteSource = 'edit'): NativeGenerationHold | null {
-        const held = [...this.guarded.values()].filter((entry) =>
-            writeTouches(entry.state === 'holding' ? withoutTargetVariables(write, entry.scope) : write, entry.scope))
+        const held = [...this.guarded.values()].filter((entry) => writeTouches(write, entry.scope))
         if (held.length === 0) return null
         for (const entry of held) if (entry.state === 'holding') this.cancelOnce(entry, source)
         return this.hold(held)
@@ -307,7 +292,8 @@ export class NativeGenerationGuard<S extends NativeGenerationGuardStatus = Nativ
             entry.scope.target.characterId !== characterId || entry.scope.target.conversationId !== conversationId) return false
         const variables = JSON.stringify(['conversation', characterId, conversationId, 'scriptstate'])
         if (write.unitMutations?.some(unit => unit.key !== variables) || write.conversations?.some(range =>
-            range.type !== 'replace-range' || range.characterId !== characterId || range.conversationId !== conversationId)) return false
+            range.type !== 'replace-range' || range.characterId !== characterId || range.conversationId !== conversationId ||
+            range.patch && (range.patch.set.some(([field]) => field !== 'scriptstate') || range.patch.delete.some(field => field !== 'scriptstate')))) return false
         for (const other of this.guarded.values()) {
             if (other !== entry && writeTouches(write, other.scope)) return false
         }

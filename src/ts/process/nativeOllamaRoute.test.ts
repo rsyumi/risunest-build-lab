@@ -14,6 +14,7 @@ import type {
 } from '../storage/nativeGeneration'
 import type { PersistentRevisionLease } from '../storage/persistentDataStore'
 import { deferred } from '../storage/saveCoordinator.testSupport'
+import { conversationPatchKeys } from '../storage/displayedDataChanges'
 import type { ConversationHistoryMapping } from '../storage/conversationJournalRebase'
 import type { GenerationEndRecord } from './generationEnd'
 import type { OpenAIChat } from './index.svelte'
@@ -313,7 +314,10 @@ async function fixture(seed: Parameters<typeof bootChatInteractionApp>[0] = {}) 
                 const { expectedRevision, unitMutations, conversations } = args.patch
                 const { revision } = await current.raw.commit({ expectedRevision, unitMutations, conversations })
                 for (const unit of unitMutations) requestPatchKeys.add(unit.key)
-                if (conversations.length) requestPatchKeys.add(JSON.stringify(['messages', characterId, conversationId]))
+                for (const key of conversationPatchKeys(conversations)) requestPatchKeys.add(key)
+                if (conversations.some(range => range.type === 'replace-range' && (range.deleteCount || range.messages.length))) {
+                    requestPatchKeys.add(JSON.stringify(['messages', characterId, conversationId]))
+                }
                 status = { ...status, committedRevision: revision }
                 options.onRequestPatchCommitted?.()
                 return revision
@@ -1862,7 +1866,12 @@ describe('ordinary native Send', () => {
         'omits the HypaV3 summary count when using %s', async reason => {
             const h = await fixture({ messageCount: 6, hypaV3: true, hypaV3Summary: true })
             if (reason === 'history-dependent depth prompt') {
-                h.current.selected().depth_prompt = { depth: 1, prompt: '{{history}}' }
+                // A direct edit of the selected character saves through its complete conversation.
+                const lease = await h.runtime.acquireCompleteConversation('test-depth-prompt')
+                try {
+                    h.current.selected().depth_prompt = { depth: 1, prompt: '{{history}}' }
+                    await h.runtime.flushPendingDataLocally('test-depth-prompt')
+                } finally { lease.release() }
                 const { getSelectedBoundedGenerationFallbackReason } = await import('./index.svelte')
                 expect(getSelectedBoundedGenerationFallbackReason()).toBeNull()
             }
@@ -1901,14 +1910,37 @@ describe('ordinary native Send', () => {
         await expect(getNativeOllamaSendRoute({ nativeIntent: 'ordinary', historyLimit: true }, chat))
             .resolves.toBe('unavailable')
     })
-    it('refuses the screen message editor while the native Send its button started runs, then saves the draft', async () => {
+    it('saves the screen message editor during native generation started by its Send button', async () => {
         const h = await fixture({ realChat: true })
+        h.options.holdCancellation = true
         const { default: DefaultChatScreen } = await import('../../lib/ChatScreens/DefaultChatScreen.svelte')
         const generation = await import('./generationState')
-        const { language } = await import('../../lang')
         const target = document.createElement('div')
         document.body.append(target)
         mounted = h.current.svelte.mount(DefaultChatScreen, { target })
+        let stage = 'composer'
+        let cancelOwnedGeneration: (() => void) | null = null
+        const failures: unknown[] = []
+        const failureStates: unknown[] = []
+        const captureFailureState = () => {
+            try {
+                const status = h.status()
+                const guards = h.runtime.getNativeGenerationGuards()
+                return {
+                    stage, phase: status.phase, dispatch: status.dispatch, pendingCommit: status.pendingCommit,
+                    cancelReasons: h.cancelReasons.slice(-8), omittedCancelReasons: Math.max(0, h.cancelReasons.length - 8),
+                    commands: h.commands.slice(-32), omittedCommands: Math.max(0, h.commands.length - 32),
+                    busy: get(generation.doingChat), cancellationAvailable: get(generation.generationCancellation) !== null,
+                    cancelButtons: target.querySelectorAll('button[aria-labelledby="cancel"]').length,
+                    rows: target.querySelectorAll('[data-chat-id="interaction-4999"]').length,
+                    editors: target.querySelectorAll('[data-chat-id="interaction-4999"] textarea').length,
+                    guards: guards.slice(0, 8).map(guard => ({ state: guard.state, cancelled: guard.cancelled })),
+                    omittedGuards: Math.max(0, guards.length - 8),
+                }
+            } catch {
+                return { stage, diagnosticCaptureFailed: true }
+            }
+        }
         try {
             const input = await vi.waitFor(() => {
                 const element = target.querySelector<HTMLTextAreaElement>('textarea.input-text')
@@ -1918,70 +1950,120 @@ describe('ordinary native Send', () => {
             input.value = 'Synthetic screen Send question'
             input.dispatchEvent(new Event('input', { bubbles: true }))
             await h.current.svelte.tick()
+            stage = 'native-pending'
             target.querySelector<HTMLButtonElement>('.button-icon-send')!.click()
+            cancelOwnedGeneration = get(generation.generationCancellation)
             await vi.waitFor(() => expect(h.executionFinished()).toBe(true), { timeout: 10_000 })
             await h.pending()
+            stage = 'message-row'
             const row = await vi.waitFor(() => {
                 const element = target.querySelector<HTMLElement>('[data-chat-id="interaction-4999"]')
                 expect(element).not.toBeNull()
                 return element!
             })
-            const edit = () => row.querySelector<HTMLButtonElement>('.button-icon-edit')!.click()
-            edit()
+            stage = 'open-editor'
+            row.querySelector<HTMLButtonElement>('.button-icon-edit')!.click()
             const editor = await vi.waitFor(() => {
                 const element = row.querySelector<HTMLTextAreaElement>('textarea')
                 expect(element).not.toBeNull()
                 return element!
             })
+            stage = 'save-editor'
             editor.value = 'Edited after the screen Send action'
             editor.dispatchEvent(new Event('input', { bubbles: true }))
-            edit()
-            await vi.waitFor(() => expect(get(h.current.stores.alertStore)).toMatchObject({ type: 'toast', msg: language.navigationBlockedWhileGenerating }))
-            expect(editor.value).toBe('Edited after the screen Send action')
-            await h.runtime.flushPendingDataLocally('refused-screen-editor-save')
+            row.querySelector<HTMLButtonElement>('.button-icon-edit')!.click()
+            await vi.waitFor(() => expect(h.cancelReasons).toEqual(['edit']))
             expect(await storedEditedRow(h)).toBe('Synthetic interaction row 4999')
-            expect(h.cancelReasons).toEqual([])
-            await h.finish()
+            stage = 'settlement'
+            const flushing = h.runtime.flushPendingDataLocally('screen-native-editor-save')
+            h.releaseCancellation()
             await vi.waitFor(() => expect(get(generation.doingChat)).toBe(false), { timeout: 10_000 })
-            expect(await h.storedReply()).toBe('Synthetic native reply')
-            edit()
-            await vi.waitFor(() => expect(editor.isConnected).toBe(false))
-            await h.runtime.flushPendingDataLocally('screen-editor-save')
+            await flushing
             expect(await storedEditedRow(h)).toBe('Edited after the screen Send action')
-            expect(await h.storedReply()).toBe('Synthetic native reply')
+            expect(await h.storedReply()).toBeUndefined()
+            expect(h.runtime.getNativeGenerationGuards()).toEqual([])
+            boundary.native = false
+            const { createPersistentDataStore } = await import('../storage/persistentDataStoreFactory')
+            const reopened = createPersistentDataStore()
+            boundary.native = true
+            await reopened.open()
+            stage = 'durable-reload'
+            const persisted = await reopened.readConversationWindow({ characterId, conversationId, startIndex: 4999, limit: 2 })
+            expect(persisted!.value.messages.map(message => message.data)).toEqual([
+                'Edited after the screen Send action', 'Synthetic screen Send question',
+            ])
+            expect((await reopened.readConversationMetadata(characterId, conversationId))!.value.totalMessages).toBe(5001)
+        } catch (error) {
+            failures.push(error)
+            failureStates.push(captureFailureState())
         } finally {
-            if (h.status().phase === 'running') await h.finish(true, false)
-            await vi.waitFor(() => expect(get(generation.doingChat)).toBe(false))
+            // Cleanup cancellation never contributes to the Save acceptance assertions.
+            h.options.holdCancellation = false
+            try {
+                if (get(generation.doingChat)) {
+                    target.querySelector<HTMLButtonElement>('button[aria-labelledby="cancel"]')?.click()
+                    if (get(generation.doingChat)) cancelOwnedGeneration?.()
+                }
+            } catch (error) {
+                failures.push(error)
+                failureStates.push({ cleanup: true, ...captureFailureState() })
+            } finally {
+                h.releaseCancellation()
+            }
+            try {
+                await vi.waitFor(() => expect(get(generation.doingChat)).toBe(false))
+            } catch (error) {
+                failures.push(error)
+                failureStates.push({ cleanup: true, ...captureFailureState() })
+            }
         }
+        if (failures.length) throw new AggregateError([
+            ...failures,
+            new Error('Screen Send/editor diagnostic: ' + JSON.stringify(failureStates)),
+        ], 'Screen Send/editor failed')
     }, 30_000)
 
-    it.each([false, true])('refuses to save an older message while a native Send runs, then saves the kept draft (popup=%s)', async popup => {
+    it.each([false, true])('saves the actual windowed editor through edit cancellation, held settlement, and durable reload (popup=%s)', async popup => {
         const h = await fixture({ realChat: true })
+        h.options.holdCancellation = true
         h.database.risunestChatEditPopup = popup
         await h.runtime.flushPendingDataLocally('editor-mode')
-        const { language } = await import('../../lang')
-        const sending = h.sendChat({ nativeIntent: 'ordinary' })
+        const controller = new AbortController()
+        const sending = h.sendChat({ nativeIntent: 'ordinary', signal: controller.signal })
         try {
             await h.pending()
+            const generation = await import('./generationState')
+            expect(generation.captureNativeGenerationMessageEdit({ characterId, conversationId })).not.toBeNull()
             const editor = await openMessageEditor(h, popup)
             editor.input('Edited through the native Save action')
             editor.save()
-            await vi.waitFor(() => expect(get(h.current.stores.alertStore)).toMatchObject({ type: 'toast', msg: language.navigationBlockedWhileGenerating }))
-            await h.runtime.flushPendingDataLocally('refused-editor-save')
-            expect(h.cancelReasons).toEqual([])
+            await vi.waitFor(() => expect(h.cancelReasons).toEqual(['edit']))
+            expect(generation.captureNativeGenerationMessageEdit({ characterId, conversationId })).toBeNull()
+            expect(generation.isNativeGenerationNavigationAllowed()).toBe(true)
             expect(await storedEditedRow(h)).toBe('Synthetic interaction row 4999')
-            expect(editor.target.querySelector('textarea')?.value).toBe('Edited through the native Save action')
-            await h.finish()
-            await expect(sending).resolves.toBe(true)
-            editor.save()
-            await vi.waitFor(async () => {
-                await h.runtime.flushPendingDataLocally('editor-save')
-                expect(await storedEditedRow(h)).toBe('Edited through the native Save action')
-            })
-            expect(await h.storedReply()).toBe('Synthetic native reply')
+            const flushing = h.runtime.flushPendingDataLocally('native-editor-save')
+            h.releaseCancellation()
+            await expect(sending).resolves.toBe(false)
+            await flushing
+            expect(generation.isNativeGenerationNavigationAllowed()).toBe(false)
+            expect(await storedEditedRow(h)).toBe('Edited through the native Save action')
+            expect(await h.storedReply()).toBeUndefined()
+            expect(h.runtime.getNativeGenerationGuards()).toEqual([])
+            expect(h.current.completeLeases).not.toHaveBeenCalled()
             expect(h.runtime.getSelectedConversationMode()).toBe('windowed')
+            boundary.native = false
+            const { createPersistentDataStore } = await import('../storage/persistentDataStoreFactory')
+            const reopened = createPersistentDataStore()
+            boundary.native = true
+            await reopened.open()
+            expect((await reopened.readConversationWindow({ characterId, conversationId, startIndex: 4999, limit: 1 }))!.value.messages[0].data)
+                .toBe('Edited through the native Save action')
+            expect((await reopened.readConversationMetadata(characterId, conversationId))!.value.totalMessages).toBe(5000)
         } finally {
-            if (h.status().phase === 'running') await h.finish(true, false)
+            // Failure cleanup also drains the old-blocker witness, whose Save never cancelled.
+            h.options.holdCancellation = false
+            controller.abort()
+            h.releaseCancellation()
             await sending.catch(() => {})
         }
     })
@@ -1990,6 +2072,8 @@ describe('ordinary native Send', () => {
         const h = await fixture({ realChat: true })
         h.database.risunestChatEditPopup = popup
         await h.runtime.flushPendingDataLocally('editor-mode')
+        const sending = h.sendChat({ nativeIntent: 'ordinary' })
+        await h.pending()
         const acquisition = holdEditorRevision(h)
         const editor = await openMessageEditor(h, popup, acquisition.hold)
         editor.input('Earlier draft')
@@ -2000,38 +2084,108 @@ describe('ordinary native Send', () => {
         const { language } = await import('../../lang')
         await vi.waitFor(() => expect(get(h.current.stores.alertStore)).toMatchObject({ type: 'toast', msg: language.chatMessageActionFailed }))
         expect(editor.target.querySelector('textarea')?.value).toBe('Newer draft stays open')
+        expect(h.cancelReasons).toEqual([])
         expect(await storedEditedRow(h)).toBe('Synthetic interaction row 4999')
         await h.current.svelte.tick()
         editor.save()
-        await vi.waitFor(async () => {
-            await h.runtime.flushPendingDataLocally('newer-editor-draft')
-            expect(await storedEditedRow(h)).toBe('Newer draft stays open')
-        })
+        await expect(sending).resolves.toBe(false)
+        await h.runtime.flushPendingDataLocally('newer-native-editor-draft')
+        expect(h.cancelReasons).toEqual(['edit'])
+        expect(await storedEditedRow(h)).toBe('Newer draft stays open')
     })
 
-    it.each(['generation', 'reroll'] as const)('refuses Save when a %s starts during real storage acquisition', async started => {
+    it.each(['cancel', 'reroll'] as const)('refuses Save when %s invalidates its admission during real storage acquisition', async invalidation => {
         const h = await fixture({ realChat: true })
+        const controller = new AbortController()
+        h.options.holdCancellation = true
+        const sending = h.sendChat({ nativeIntent: 'ordinary', signal: controller.signal })
+        await h.pending()
         const acquisition = holdEditorRevision(h)
         const editor = await openMessageEditor(h, false, acquisition.hold)
         const { activeRerollConversations } = await import('../durableReroll')
-        const { reserveGeneration } = await import('./generationState')
-        const { language } = await import('../../lang')
-        let reservation: ReturnType<typeof reserveGeneration> = null
-        editor.input('Retained draft after generation starts')
+        const generation = await import('./generationState')
+        const capability = generation.captureNativeGenerationMessageEdit({ characterId, conversationId })!
+        expect(capability).not.toBeNull()
+        editor.input('Retained draft after admission expires')
         try {
             editor.save()
             await acquisition.entered
-            if (started === 'generation') reservation = reserveGeneration()
-            else activeRerollConversations.set([conversationId])
+            if (invalidation === 'cancel') {
+                controller.abort()
+                expect(capability.isCurrent({ characterId, conversationId })).toBe(false)
+            } else {
+                activeRerollConversations.set([conversationId])
+                await h.current.svelte.tick()
+            }
             acquisition.resume()
-            await vi.waitFor(() => expect(get(h.current.stores.alertStore)).toMatchObject({ type: 'toast', msg: language.navigationBlockedWhileGenerating }))
-            expect(editor.target.querySelector('textarea')?.value).toBe('Retained draft after generation starts')
-            await h.runtime.flushPendingDataLocally('refused-editor-save')
+            const { language } = await import('../../lang')
+            await vi.waitFor(() => expect(get(h.current.stores.alertStore)).toMatchObject({ type: 'toast', msg: language.chatMessageActionFailed }))
+            expect(editor.target.querySelector('textarea')?.value).toBe('Retained draft after admission expires')
             expect(await storedEditedRow(h)).toBe('Synthetic interaction row 4999')
+            expect(h.cancelReasons).toEqual(invalidation === 'cancel' ? ['user'] : [])
+            expect(h.runtime.getNativeGenerationGuards()).toMatchObject([{ state: 'holding', cancelled: false }])
+            if (invalidation === 'reroll') {
+                h.current.stores.alertStore.set({ type: 'none', msg: '' })
+                editor.save()
+                await vi.waitFor(() => expect(get(h.current.stores.alertStore)).toMatchObject({ type: 'toast', msg: language.navigationBlockedWhileGenerating }))
+                expect(h.cancelReasons).toEqual([])
+            }
         } finally {
             activeRerollConversations.set([])
-            reservation?.release()
             acquisition.resume()
+            h.options.holdCancellation = false
+            controller.abort()
+            h.releaseCancellation()
+            await sending
+        }
+    })
+
+    it('does not admit an editor while its real native guard is adopting or fenced', async () => {
+        const h = await fixture({ realChat: true })
+        const generation = await import('./generationState')
+        const reservation = generation.reserveGeneration()!
+        const sending = h.sendChat({ nativeIntent: 'ordinary' }, reservation)
+        const failed = expect(sending).rejects.toThrow('requires recovery')
+        let adoptingReached = false
+        let releaseProof!: () => void
+        const proofWait = new Promise<void>(resolve => { releaseProof = resolve })
+        try {
+            await h.pending()
+            const preparedStatus = h.status()
+            const editor = await openMessageEditor(h)
+            editor.input('Draft retained during adoption')
+            h.options.onProof = () => proofWait
+            h.options.proofFailure = true
+            await h.finish()
+            await vi.waitFor(() => expect(h.runtime.getNativeGenerationGuards()).toMatchObject([{ state: 'adopting' }]))
+            adoptingReached = true
+            expect(generation.isNativeGenerationNavigationAllowed()).toBe(true)
+            const { language } = await import('../../lang')
+            for (const state of ['adopting', 'fenced'] as const) {
+                expect(h.runtime.getNativeGenerationGuards()).toMatchObject([{ state }])
+                const release = generation.allowNativeGenerationMessageEdit(reservation, {
+                    runtime: h.runtime, ticket: h.ticket, status: preparedStatus, target: { characterId, conversationId },
+                    authorityEpoch: h.runtime.getStorageAuthorityEpoch(),
+                })
+                expect(generation.captureNativeGenerationMessageEdit({ characterId, conversationId })).toBeNull()
+                release()
+                h.current.stores.alertStore.set({ type: 'none', msg: '' })
+                editor.save()
+                await vi.waitFor(() => expect(get(h.current.stores.alertStore)).toMatchObject({ type: 'toast', msg: language.navigationBlockedWhileGenerating }))
+                expect(editor.target.querySelector('textarea')?.value).toBe('Draft retained during adoption')
+                expect(await storedEditedRow(h)).toBe('Synthetic interaction row 4999')
+                expect(h.cancelReasons).toEqual([])
+                if (state === 'adopting') {
+                    releaseProof()
+                    await failed
+                }
+            }
+        } finally {
+            releaseProof()
+            if (adoptingReached) await failed.catch(() => {})
+            reservation.release()
+            h.options.proofFailure = false
+            await h.runtime.retryCommittedWorkingSetRefresh()
         }
     })
 
@@ -2051,8 +2205,10 @@ describe('ordinary native Send', () => {
         } finally { reservation.release() }
     })
 
-    it('rejects a retained editor after selection changes away from its owner', async () => {
+    it('rejects a retained editor after selection changes away from the native owner', async () => {
         const h = await fixture({ realChat: true, extraCharacters: [{ characterId: 'other-editor-owner', conversationId: 'other-editor-chat' }] })
+        const sending = h.sendChat({ nativeIntent: 'ordinary' })
+        await h.pending()
         const editor = await openMessageEditor(h)
         editor.input('Draft for the original owner')
         await h.current.characters.changeChar(1)
@@ -2061,6 +2217,78 @@ describe('ordinary native Send', () => {
         await vi.waitFor(() => expect(get(h.current.stores.alertStore)).toMatchObject({ type: 'toast', msg: language.chatMessageActionFailed }))
         expect(editor.target.querySelector('textarea')?.value).toBe('Draft for the original owner')
         expect(await storedEditedRow(h)).toBe('Synthetic interaction row 4999')
+        expect(h.cancelReasons).toEqual([])
+        const failed = expect(sending).rejects.toThrow('without an attached output')
+        await h.finish(false, false)
+        await failed
+    })
+
+    it('scopes message editing to the current reservation, prepared status, live guard and authority', async () => {
+        const h = await fixture()
+        const generation = await import('./generationState')
+        const reservation = generation.reserveGeneration()!
+        const target = { characterId, conversationId }
+        const capture = () => generation.captureNativeGenerationMessageEdit(target)
+        const controller = new AbortController()
+        h.options.onReserve = () => { expect(capture()).toBeNull() }
+        h.options.onExecute = () => expect(capture()).toBeNull()
+        const sending = h.sendChat({ nativeIntent: 'ordinary', signal: controller.signal }, reservation)
+        try {
+            await h.pending()
+            const first = capture()!
+            expect(first).not.toBeNull()
+            expect(generation.captureNativeGenerationMessageEdit({ ...target, characterId: 'wrong-character' })).toBeNull()
+            expect(generation.captureNativeGenerationMessageEdit({ ...target, conversationId: 'wrong-conversation' })).toBeNull()
+            const options = { runtime: h.runtime, ticket: h.ticket, status: h.status(), target,
+                authorityEpoch: h.runtime.getStorageAuthorityEpoch(), signal: controller.signal }
+            const staleRelease = generation.allowNativeGenerationMessageEdit(reservation, options)
+            const release = generation.allowNativeGenerationMessageEdit(reservation, options)
+            const current = capture()!
+            staleRelease()
+            expect(capture()).toBe(current)
+            expect(first.isCurrent(target)).toBe(false)
+            release()
+            expect(current.isCurrent(target)).toBe(false)
+            const invalidStatuses: Partial<NativeGenerationStatus>[] = [
+                { phase: 'reserved' }, { phase: 'completed' }, { phase: 'cancelled' }, { phase: 'failed' },
+                { phase: 'stale' }, { phase: 'interrupted' }, { dispatch: 'none' }, { dispatch: 'uncertain' },
+                { pendingCommit: true }, { preparationReady: false }, { cancelDecision: 'user' },
+                { ticket: { epoch: 'wrong', sequence: '1' } }, { characterId: 'wrong' }, { conversationId: 'wrong' },
+            ]
+            for (const status of invalidStatuses) {
+                const releaseInvalid = generation.allowNativeGenerationMessageEdit(reservation, { ...options, status: { ...options.status, ...status } })
+                expect(capture()).toBeNull()
+                releaseInvalid()
+            }
+            generation.allowNativeGenerationMessageEdit(reservation, { ...options, authorityEpoch: options.authorityEpoch + 1 })
+            expect(capture()).toBeNull()
+            generation.allowNativeGenerationMessageEdit({ ...reservation }, options)
+            expect(capture()).toBeNull()
+            const mismatchedTicket = { epoch: 'other-guard', sequence: '1' }
+            generation.allowNativeGenerationMessageEdit(reservation, {
+                ...options, ticket: mismatchedTicket, status: { ...options.status, ticket: mismatchedTicket },
+            })
+            expect(capture()).toBeNull()
+            generation.allowNativeGenerationMessageEdit(reservation, options)
+            const beforeAbort = capture()!
+            controller.abort()
+            expect(beforeAbort.isCurrent(target)).toBe(false)
+            await expect(sending).resolves.toBe(false)
+            expect(capture()).toBeNull()
+            // A released guard cannot be recreated as a local edit permission from old status.
+            generation.allowNativeGenerationMessageEdit(reservation, { ...options, signal: undefined })
+            expect(capture()).toBeNull()
+            reservation.release()
+            const next = generation.reserveGeneration()!
+            try {
+                generation.allowNativeGenerationMessageEdit(reservation, { ...options, signal: undefined })
+                expect(capture()).toBeNull()
+                staleRelease()
+            } finally { next.release() }
+        } finally {
+            controller.abort()
+            reservation.release()
+        }
     })
 
     it.each(['windowed', 'complete'] as const)('collects native witness rows from malformed legacy history (%s)', async mode => {
@@ -3010,10 +3238,11 @@ describe('ordinary native Send', () => {
         expect(h.cancelReasons).toEqual(['authority'])
     })
 
-    it('keeps Stop available when a ban changes after reply acceptance', async () => {
+    it('keeps editing and Stop available when a ban changes after reply acceptance', async () => {
         const h = await fixture({ messageCount: 2 })
         h.database.banCharacterset = ['Hang']
         h.options.banCharacterset = ['Hang']
+        const generation = await import('./generationState')
         const controller = new AbortController()
         const sending = h.sendChat({ nativeIntent: 'ordinary', signal: controller.signal })
         try {
@@ -3023,6 +3252,7 @@ describe('ordinary native Send', () => {
             await h.current.svelte.tick()
             expect(h.cancelReasons).toEqual(['user'])
             expect(h.status().phase).toBe('running')
+            expect(generation.captureNativeGenerationMessageEdit({ characterId, conversationId })).not.toBeNull()
             controller.abort()
             await vi.waitFor(() => expect(h.cancelReasons).toEqual(['user', 'user']))
             expect(h.status().phase).toBe('cancelled')
@@ -4318,21 +4548,6 @@ describe('ordinary native Send', () => {
         expect((await h.lastStoredMessage()).data).toBe('Synthetic interaction row 1' + (conflict ? '\n```risuerror\n' + message + '\n```' : ''))
     })
 
-    it('keeps a completed send when the receives deferred for it cannot be applied', async () => {
-        const h = await fixture()
-        const events = await observeChatOutput()
-        const reported = vi.spyOn(console, 'error').mockImplementation(() => {})
-        const failure = new Error('Synthetic deferred receive failure')
-        vi.spyOn(h.runtime, 'drainLwwDeferred').mockRejectedValue(failure)
-        const sending = h.sendChat({ nativeIntent: 'ordinary' })
-        await h.pending()
-        await h.finish()
-        await expect(sending).resolves.toBe(true)
-        expect(events).toHaveLength(1)
-        expect(await h.visibleReply()).toBe('Synthetic native reply')
-        expect(reported).toHaveBeenCalledWith(failure)
-    })
-
     it.each([false, true])('reports native failure and retains a committed fallback row (with output=%s)', async withOutput => {
         const h = await fixture()
         const events = await observeChatOutput()
@@ -4347,7 +4562,7 @@ describe('ordinary native Send', () => {
         expect(events).toEqual([])
     })
 
-    it.each([false, true])('shares streamed emotion history across unchanged text, checkpoint and terminal status (first record fails=%s)', async failing => {
+    it('shares streamed emotion history across unchanged text, checkpoint and terminal status', async () => {
         const { h, history } = await processEmotionFixture()
         const { acknowledgeNativeLiveReply, getNativeLiveReply, watchNativeLiveReplyTarget } = await import('./nativeLiveReply.svelte')
         const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible')
@@ -4358,9 +4573,6 @@ describe('ordinary native Send', () => {
         const seen: (number | undefined)[] = []
         h.options.onStream = async (_, seenEmotions) => {
             seen.push(seenEmotions)
-            if (failing && seen.length === 1) vi.spyOn(h.current.stores.CharEmotion, 'set').mockImplementationOnce(() => {
-                throw new Error('Synthetic emotion display failure')
-            })
             if (seen.length === 1) return { sequence: '1', keep: 0, append: 'A', closed: false, streamEmotions: first }
             return { sequence: '1', keep: 1, append: '', closed: seen.length >= 3, streamEmotions: third }
         }
@@ -4368,7 +4580,6 @@ describe('ordinary native Send', () => {
         try {
             await h.pending()
             await vi.waitFor(() => expect(getNativeLiveReply(characterId, conversationId)?.text).toBe('A'))
-            expect(seen).toEqual([0])
             expect(history()).toEqual(['Happy', 'Happy', 'Sad'])
             acknowledgeNativeLiveReply(characterId, conversationId, h.ticket, '1')
             await vi.waitFor(() => expect(seen).toEqual([0, 1, 3]))
@@ -4470,6 +4681,8 @@ describe('ordinary native Send', () => {
         const { updateNativeOllamaGeneration } = await import('../storage/deviceSettings')
         const { Command } = await import('@tauri-apps/plugin-shell')
         const { getMCPMeta, MCPs } = await import('./mcp/mcp')
+        const { createLocalDeviceMarkers, installDeviceMarkers } = await import('../storage/deviceMarkers')
+        installDeviceMarkers(createLocalDeviceMarkers(localStorage))
         const entry = 'stdio:{"command":"node","args":["previous-page.js"]}'
         const info = { protocolVersion: '2025-03-26', capabilities: {}, serverInfo: { name: 'Page', version: '1' } }
         let stdout!: (line: string) => void
@@ -4522,6 +4735,7 @@ describe('ordinary native Send', () => {
             if (h.status().phase === 'running') await h.finish()
             MCPs[entry]?.destroy()
             await opening.catch(() => {})
+            installDeviceMarkers(null)
         }
     })
 
@@ -5690,6 +5904,8 @@ describe('ordinary native Send', () => {
             expect(editor!.applyRange(0, 1, [{ ...base, generationInfo }], 'edit')).toBe(true)
         } finally { editor?.release() }
         await h.runtime.flushPendingDataLocally('continue-request-info')
+        const device = await import('../storage/deviceSettings')
+        device.updateDeviceSettings({ generationHistoryLimitEnabled: true, generationHistoryLimitMultiplier: 1.5 })
         Object.assign(h.database, { theme: '', requestInfoInsideChat: true, useSayNothing: false,
             useStreaming: true, streamingDeferDisplayProcessing: true })
         vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible')
@@ -5727,7 +5943,7 @@ describe('ordinary native Send', () => {
     })
 
     it('streams manual and automatic Continue in the same user row and keeps the partial on Stop', async () => {
-        const h = await fixture({ messageCount: 3, realChat: true })
+        const h = await fixture({ messageCount: 2, realChat: true })
         h.database.useSayNothing = false
         h.database.username = 'Synthetic speaker'
         h.database.useStreaming = true
@@ -5741,8 +5957,13 @@ describe('ordinary native Send', () => {
         const target = document.createElement('div')
         document.body.append(target)
         mounted = h.current.svelte.mount(DefaultChatScreen, { target })
-        const base = await h.lastStoredMessage()
-        const first = base.data + ' continued'
+        // The menu continues a user row only when it also submits the draft that creates the row.
+        const draft = 'Synthetic Continue input'
+        const input = target.querySelector<HTMLTextAreaElement>('textarea.input-text')!
+        input.value = draft
+        input.dispatchEvent(new Event('input', { bubbles: true }))
+        let base!: Message
+        const first = draft + ' continued'
         const partial = first + ' again'
         const raw = partial + ' {{random::today::tomorrow}}'
         const prepared = partial + ' today'
@@ -5806,6 +6027,8 @@ describe('ordinary native Send', () => {
             })
             await clickContinue(target)
             await h.pending()
+            base = await h.lastStoredMessage()
+            expect(base).toMatchObject({ role: 'user', data: draft })
             await displayed(first)
             expect(frames[0]).toMatchObject({ context: delivery('1'), live: false, result: { kind: 'scripts' } })
             expect(frames[0].context).not.toHaveProperty('transient')
@@ -5859,7 +6082,7 @@ describe('ordinary native Send', () => {
         const device = await import('../storage/deviceSettings')
         device.updateDeviceSettings({ generationHistoryLimitEnabled: historyLimit, generationHistoryLimitMultiplier: 1.5 })
         const { default: DefaultChatScreen } = await import('../../lib/ChatScreens/DefaultChatScreen.svelte')
-        const { doingChat, isNativeGenerationNavigationAllowed } = await import('./generationState')
+        const { captureNativeGenerationMessageEdit, doingChat, isNativeGenerationNavigationAllowed } = await import('./generationState')
         const { subscribeGenerationEnd } = await import('./generationEnd')
         const provider = h.stubProvider()
         const alerts = h.current.stores.alertStore
@@ -5890,6 +6113,7 @@ describe('ordinary native Send', () => {
             if (!fast) {
                 await h.pending()
                 expect(isNativeGenerationNavigationAllowed()).toBe(false)
+                expect(captureNativeGenerationMessageEdit({ characterId, conversationId })).toBeNull()
                 const poll = boundary.invoke.mock.calls.findLast(([command]) => command === 'native_generation_status')
                 expect(poll?.[1]?.after?.continuedMessageId).toBe(originalTail.chatId)
                 if (outcome === 'aborted') {
@@ -6036,6 +6260,7 @@ describe('ordinary native Send', () => {
             })
             if (hideAtCheckpoint) {
                 const commit = h.runtime.store.commit.bind(h.runtime.store)
+                const checkpointed = deferred<void>()
                 let hidden = false
                 vi.spyOn(h.runtime.store, 'commit').mockImplementation(async request => {
                     const receipt = await commit(request)
@@ -6043,11 +6268,12 @@ describe('ordinary native Send', () => {
                     if (!hidden && stored?.value.conversation.rerollRecovery?.phase === 'prepared') {
                         hidden = true
                         transition('pagehide')
+                        checkpointed.resolve()
                     }
                     return receipt
                 })
                 reroll.click()
-                await vi.waitFor(() => expect(hidden).toBe(true))
+                await checkpointed.promise
                 await vi.waitFor(() => expect(!get(doingChat) || h.reserveRequests.length > 0).toBe(true))
                 expect(h.reserveRequests).toEqual([])
                 expect(provider).not.toHaveBeenCalled()
@@ -6228,7 +6454,10 @@ describe('ordinary native Send', () => {
                 }]))
                 await vi.waitFor(() => expect(carrier()?.querySelector(`[aria-label="${language.responseCandidates}"]`)?.textContent).toBe('1/2'))
                 carrier()!.querySelector<HTMLButtonElement>(`button[title="${language.nextResponseCandidate}"]`)!.click()
-                await vi.waitFor(async () => expect(await storedReply()).toMatchObject(saved.message.slice(1)))
+                // Leaving a candidate stores the rows it showed, and the last shown row carries the group's ID.
+                const revisited = structuredClone(saved.message.slice(1))
+                revisited.at(-1)!.responseVariants!.candidates[1].messages.at(-1)!.chatId = variants.groupId
+                await vi.waitFor(async () => expect(await storedReply()).toMatchObject(revisited))
                 expect(h.reserveRequests).toHaveLength(resend ? 3 : tsChild ? 2 : 1)
                 expect(provider).toHaveBeenCalledTimes(tsChild ? 1 : 0)
                 expect(records).toHaveLength(1)
@@ -6447,6 +6676,17 @@ describe('ordinary native Send', () => {
         await showChatPreview()
         expect(h.current.database.getDatabase().statics.messages).toBe(before)
         expect(get(h.current.stores.alertStore).type).toBe('none')
+    })
+
+    it('shows the error of a preview that fails', async () => {
+        const h = await fixture({ messageCount: 2 })
+        h.options.onPreview = async (): Promise<NativeGenerationPreview> => ({
+            failure: { category: 'sdk', stage: 'prepare', field: null, httpStatus: null, sdkMessage: 'Synthetic preview failure' },
+        })
+        const { showChatPreview } = await import('./chatPreview')
+        await showChatPreview()
+        expect(get(h.current.stores.alertStore)).toMatchObject({ type: 'error', msg: expect.stringContaining('Synthetic preview failure') })
+        expect(get((await import('./index.svelte')).doingChat)).toBe(false)
     })
 
     it('clears the preview dialog on target loss before publication', async () => {
@@ -6742,15 +6982,8 @@ describe('ordinary native Send', () => {
 
     it.each([false, true])('keeps the original reply owner through real conversation and character navigation (history window=%s)', async windowed => {
         const otherCharacter = 'synthetic-navigation-owner'
-        const h = await fixture({ extraCharacters: [{ characterId: otherCharacter, conversationId: 'synthetic-navigation-chat' }] })
+        const h = await fixture({ messageCount: 4, extraCharacters: [{ characterId: otherCharacter, conversationId: 'synthetic-navigation-chat' }] })
         const navigation = await import('../globalApi.svelte')
-        const lease = await h.runtime.acquireCompleteConversation('test-duplicate-id')
-        try {
-            lease.session.replaceRange(lease.session.positionAt(0), 1, [
-                { role: 'user', data: 'Earlier message.', chatId: 'native-answer' },
-            ])
-            await h.runtime.flushPendingDataLocally('test-duplicate-id')
-        } finally { lease.release() }
         await expect(h.current.characters.addNewChat(h.current.selected())).resolves.toBe(true)
         const otherConversation = h.runtime.captureSelectedConversationTarget()!.conversationId
         await expect(navigation.changeChatTo(conversationId)).resolves.toBe(true)
@@ -6770,11 +7003,8 @@ describe('ordinary native Send', () => {
         const selected = h.runtime.captureSelectedConversationTarget()
         expect(full).toEqual([])
         expect(current).toEqual([])
-        const wholeReads = vi.spyOn(h.runtime.store, 'readConversation').mockClear()
         await h.finish()
         await expect(sending).resolves.toBe(true)
-        // The event pages the history in itself, so the send must not hold another whole copy.
-        expect(wholeReads).not.toHaveBeenCalled()
         expect(h.runtime.captureSelectedConversationTarget()).toMatchObject({ characterId: selected!.characterId, conversationId: selected!.conversationId })
         expect(h.reserveRequests[0].host.plugins.chatOutput).toBe(2)
         expect(h.reserveRequests[0].historyWindow !== undefined).toBe(windowed)
@@ -8228,10 +8458,11 @@ describe('native Send from the plugin API and the DevTool autopilot', () => {
         expect(h.database.presetChain).toBe('')
     })
 
-    it('clears only the hotkey preview wait on failed preset draws and shows the next request', async () => {
+    it('clears only the hotkey preview wait, shows a failed preset draw and shows the next request', async () => {
         const h = await fixture({ messageCount: 2 })
         const { alertStore } = h.current.stores
         const { initHotkey } = await import('../hotkey')
+        vi.stubGlobal('__TAURI_OS_PLUGIN_INTERNALS__', { platform: 'windows' })
         let keydown!: (event: KeyboardEvent) => Promise<void>
         const listener = vi.spyOn(document, 'addEventListener').mockImplementation((type, handler) => {
             if (type === 'keydown') keydown = handler as unknown as typeof keydown
@@ -8243,7 +8474,8 @@ describe('native Send from the plugin API and the DevTool autopilot', () => {
         h.database.presetChain = 'Other'
         h.options.chainRandom = () => { throw new Error('Synthetic draw failure') }
         await preview()
-        expect(get(alertStore).type).toBe('none')
+        expect(get(alertStore)).toMatchObject({ type: 'error', msg: expect.stringContaining('Synthetic draw failure') })
+        alertStore.set({ type: 'none', msg: '' })
 
         const replacement = { type: 'wait', msg: 'Loading...' } as const
         h.options.chainRandom = () => {

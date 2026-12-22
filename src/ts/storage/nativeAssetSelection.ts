@@ -1,4 +1,5 @@
 import { basename } from '@tauri-apps/api/path'
+import { language } from 'src/lang'
 import { alertError } from '../alert'
 import { assetExtension } from '../gallery/assetGallery'
 import { invalidateAssetSourceCache, saveAsset } from '../globalApi.svelte'
@@ -67,7 +68,7 @@ export async function selectStoredAssets(extensions: string[], options: AssetSel
     const checkCurrent = () => {
         signal?.throwIfAborted()
         if (getBlobStore() !== store || getPersistentStorageAuthorityEpoch() !== epoch) {
-            throw new Error('Asset storage changed during file selection')
+            throw new Error(language.risuSaveRevisionConflict)
         }
     }
     const accept = fileAccept(extensions)

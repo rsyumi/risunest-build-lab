@@ -4570,7 +4570,7 @@ dependencies = [
 
 [[package]]
 name = "risunest"
-version = "1.5.0"
+version = "1.6.0"
 dependencies = [
  "aes",
  "async-compression",
@@ -4616,6 +4616,7 @@ dependencies = [
  "regex",
  "reqwest 0.12.28",
  "risunest-cbs-experimental",
+ "risunest-data-location",
  "risunest-external-storage-format",
  "risunest-formats",
  "risunest-ir",
@@ -4696,6 +4697,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "risunest-data-location"
+version = "0.1.0"
+dependencies = [
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "risunest-external-storage-format"
 version = "0.1.0"
 dependencies = [
@@ -4724,10 +4732,17 @@ dependencies = [
 name = "risunest-ios-bench"
 version = "0.1.0"
 dependencies = [
+ "block2",
+ "hex",
  "libc",
  "mach2",
+ "objc2",
+ "objc2-foundation",
+ "objc2-ui-kit",
  "risunest",
+ "rusqlite",
  "serde_json",
+ "sha2 0.11.0",
  "tauri",
  "tauri-build",
  "tauri-plugin-barcode-scanner",

@@ -20,7 +20,7 @@ use super::{
     owner_response::{self, descriptor, Refusal, StreamPreview},
     preparation_effects::PreparedVariablePlan,
     prepare::{unescape_messages, PreparedOllamaTurn, RequestSchema},
-    tool_driver::{FollowUps, ToolCallRecords, ToolSession},
+    tool_driver::{FollowUps, ToolCallRecords, ToolLoopSettings, ToolSession},
     tools::{self, Tools},
 };
 use crate::native_mcp::McpOwner;
@@ -739,12 +739,45 @@ impl CompatibleProvider {
         }
     }
 
-    pub(super) async fn generate(&mut self, prompt: Vec<PromptMessage>, schema: Option<&mut RequestSchema>, limits: TransportLimits,
-        context: &TransportContext, sink: &mut dyn OutputSink) -> (transport::Outcome, bool, bool) {
-        self.generate_with_tools(prompt, None, schema, limits, context, sink).await
+    pub(super) fn with_tool_loop(self, settings: ToolLoopSettings) -> Self {
+        match self {
+            Self::OpenAiCompatible(config) => Self::OpenAiCompatible(Box::new(config.with_tool_loop(settings))),
+            Self::Gemini(config) => Self::Gemini(Box::new(config.with_tool_loop(settings))),
+            Self::Anthropic(config) => Self::Anthropic(Box::new(config.with_tool_loop(settings))),
+            provider => provider,
+        }
     }
 
-    async fn generate_with_tools(&mut self, prompt: Vec<PromptMessage>, tools: Option<&mut ToolSession>, schema: Option<&mut RequestSchema>,
+    // Lend the single listing to the active model for all retries and follow-ups.
+    pub(super) fn offer_tools(&mut self, session: &mut ToolSession) {
+        match self {
+            Self::OpenAiCompatible(config) => config.offer(std::mem::take(&mut session.offered)),
+            Self::Gemini(config) => config.offer(std::mem::take(&mut session.offered)),
+            Self::Anthropic(config) if config.serves_tool_loop() => config.offer(std::mem::take(&mut session.offered)),
+            _ => {}
+        }
+    }
+
+    pub(super) fn return_tools(&mut self, session: &mut ToolSession) {
+        session.offered = match self {
+            Self::OpenAiCompatible(config) => config.take_offered(),
+            Self::Gemini(config) => config.take_offered(),
+            Self::Anthropic(config) if config.serves_tool_loop() => config.take_offered(),
+            _ => return,
+        };
+    }
+
+    // Buffered Chat, Responses and Claude validate the original tool offer on a charset
+    // retry, then skip execution when the session has already run tools.
+    pub(super) fn attempt_tools<'a>(&self, session: Option<&'a mut ToolSession>) -> Option<&'a mut ToolSession> {
+        session.filter(|session| !session.tools_ran() || match self {
+            Self::OpenAiCompatible(config) => !config.is_streaming(),
+            Self::Anthropic(config) => !config.is_streaming(),
+            _ => false,
+        })
+    }
+
+    pub(super) async fn generate_with_tools(&mut self, prompt: Vec<PromptMessage>, tools: Option<&mut ToolSession>, schema: Option<&mut RequestSchema>,
         limits: TransportLimits, context: &TransportContext, sink: &mut dyn OutputSink) -> (transport::Outcome, bool, bool) {
         if let Self::OpenAiCompatible(config) = self {
             // The catalog runs on each attempt. A failed lookup throws before a provider reply or fallback.
@@ -795,25 +828,12 @@ impl ReadyConfig {
         matches!(self, Self::Compatible { provider: CompatibleProvider::Gemini(config), .. } if config.has_retry_request())
     }
 
-    // Lend the single listing to the active model for all retries and follow-ups.
     fn offer_tools(&mut self, session: &mut ToolSession) {
-        let Self::Compatible { provider, .. } = self else { return };
-        match provider {
-            CompatibleProvider::OpenAiCompatible(config) => config.offer(std::mem::take(&mut session.offered)),
-            CompatibleProvider::Gemini(config) => config.offer(std::mem::take(&mut session.offered)),
-            CompatibleProvider::Anthropic(config) if config.serves_tool_loop() => config.offer(std::mem::take(&mut session.offered)),
-            _ => {}
-        }
+        if let Self::Compatible { provider, .. } = self { provider.offer_tools(session); }
     }
 
     fn return_tools(&mut self, session: &mut ToolSession) {
-        let Self::Compatible { provider, .. } = self else { return };
-        session.offered = match provider {
-            CompatibleProvider::OpenAiCompatible(config) => config.take_offered(),
-            CompatibleProvider::Gemini(config) => config.take_offered(),
-            CompatibleProvider::Anthropic(config) if config.serves_tool_loop() => config.take_offered(),
-            _ => return,
-        };
+        if let Self::Compatible { provider, .. } = self { provider.return_tools(session); }
     }
 
     fn is_batch(&self) -> bool {
@@ -1011,9 +1031,9 @@ pub(crate) struct ReadyOllama {
 
 /// What a send lists and calls its tools with: the MCP owner and the `Math.random` of `internal:dice`.
 pub(super) struct SendTools {
-    registry: McpOwner,
-    rng: Box<dyn ir::rng::Rng + Send>,
-    alerts: Option<Arc<dyn Fn(String) + Send + Sync>>,
+    pub(super) registry: McpOwner,
+    pub(super) rng: Box<dyn ir::rng::Rng + Send>,
+    pub(super) alerts: Option<Arc<dyn Fn(String) + Send + Sync>>,
 }
 
 impl std::fmt::Debug for ReadyOllama {
@@ -2849,13 +2869,7 @@ async fn drive(ready: ReadyOllama, access: Arc<dyn OwnerStore>, limits: OwnerLim
                             }
                         }
                     } else {
-                        // Buffered Chat, Responses and Claude validate the original tool offer on a charset
-                        // retry, then skip execution when the session has already run tools.
-                        let tools = tool_session.as_mut().filter(|session| !session.tools_ran() || match &*provider {
-                            CompatibleProvider::OpenAiCompatible(config) => !config.is_streaming(),
-                            CompatibleProvider::Anthropic(config) => !config.is_streaming(),
-                            _ => false,
-                        });
+                        let tools = provider.attempt_tools(tool_session.as_mut());
                         provider.generate_with_tools(prompt, tools, prepared.schema.as_mut(),
                             limits.transport, &context, &mut sink).await
                     },
@@ -2896,7 +2910,9 @@ async fn drive(ready: ReadyOllama, access: Arc<dyn OwnerStore>, limits: OwnerLim
                 let overload_wait = attempts.overload_wait_ms(overloaded);
                 let (advance, wait_ms) = match attempts.after_failure(failure, overloaded, false) {
                     Next::Retry { wait_ms } => (false, wait_ms),
-                    Next::Stop if !tools_ran && config.allows_fallback(failure) => (true, attempts.fallback_wait_ms(overloaded)),
+                    // Only a model that is left to try is worth this wait. The last failure is reported at once.
+                    Next::Stop if !tools_ran && config.allows_fallback(failure) =>
+                        (true, if fallbacks.has_next() { attempts.fallback_wait_ms(overloaded) } else { 0 }),
                     Next::Stop => break outcome,
                 };
                 let delay = overload_wait.saturating_add(wait_ms);
@@ -3065,7 +3081,7 @@ async fn drive(ready: ReadyOllama, access: Arc<dyn OwnerStore>, limits: OwnerLim
 }
 
 /// `getTools()` runs once before the model loop, even when only a later target offers tools.
-async fn list_tools(send_tools: SendTools, selection: super::tool_entries::ToolSelection, port: Option<Arc<HostPort>>,
+pub(super) async fn list_tools(send_tools: SendTools, selection: super::tool_entries::ToolSelection, port: Option<Arc<HostPort>>,
     graph: Option<tools::GraphMem>, context: &TransportContext) -> Result<(Tools, Vec<ir::provider::ToolSpec>), Failure> {
     let SendTools { registry, rng, .. } = send_tools;
     // Stop during discovery prevents starting another client, even after a shared handshake returns.

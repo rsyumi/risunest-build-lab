@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 import type { Database } from '../database.svelte'
 import type { PersistentRoot } from '../persistentDataStore'
 import { nativeReceiveEvidence, nativeReceiveIpc } from '../nativeReceive.testSupport'
-import { canonicalJson } from '../saveCoordinator'
+import { nativeRootPageFrame } from './persistentDataFixtures'
 
 type StagedDatabase = {
     root: PersistentRoot | null
@@ -81,9 +81,13 @@ class InMemoryNativeCommandDouble {
             }
             case 'pds_open':
                 return { revision: this.revision }
-            case 'pds_read_root': {
-                const { characters: _characters, botPresets: _botPresets, ...root } = this.database
-                return { revision: this.revision, value: structuredClone(root) }
+            case 'pds_read_root_page': {
+                const pinned = this.leases.get(args.lease as string)
+                if (!pinned) throw { code: 'snapshot-released' }
+                const { characters: _characters, botPresets: _botPresets, ...root } = pinned.database
+                return nativeRootPageFrame(pinned.revision, null, Object.entries(root)
+                    .filter(([, value]) => value !== undefined)
+                    .map(([name, value]) => [0, name, JSON.stringify(value), true]))
             }
             case 'pds_read_revision':
                 return this.revision
@@ -233,7 +237,7 @@ describe('simulated native persistent local backup boundary', () => {
         })
         const store = createPersistentDataStore()
         const replacement = vi.spyOn(store,'replaceFromDatabase')
-        const boot = await bootstrapPersistentDatabase({store,prepareDatabase:async(input)=>({database:await prepareDatabase(input),changed:true})})
+        const boot = await bootstrapPersistentDatabase({store,prepareDatabase})
         expect(boot.revision).toBe(1)
         expect(replacement).not.toHaveBeenCalled()
         expect((await store.materializeDatabase()).characters[0].image).toBe(upstream.characters[0].image)
@@ -253,16 +257,9 @@ describe('simulated native persistent local backup boundary', () => {
             ? structuredClone(database)
             : structuredClone(preparedDefault)
         const store = createPersistentDataStore()
-        const prepareBootstrap = async (input: Database) => {
-            const database = await prepareDatabase(input)
-            return {
-                database,
-                changed: canonicalJson(database) !== canonicalJson(input),
-            }
-        }
         const result = await bootstrapPersistentDatabase({
             store,
-            prepareDatabase: prepareBootstrap,
+            prepareDatabase,
         })
 
         expect(store).toBeInstanceOf(SqlitePersistentDataStore)
@@ -298,7 +295,7 @@ describe('simulated native persistent local backup boundary', () => {
         const reopened = new SqlitePersistentDataStore()
         const reopenedResult = await bootstrapPersistentDatabase({
             store: reopened,
-            prepareDatabase: prepareBootstrap,
+            prepareDatabase,
         })
         expect(reopenedResult.database).toEqual(importedFixture)
 

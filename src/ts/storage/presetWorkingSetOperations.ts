@@ -3,12 +3,11 @@ import {
     RevisionConflictError,
     type DataRevision,
     type PersistentDataStore,
-    type PersistentRoot,
 } from './persistentDataStore'
 import { safeStructuredClone } from '../safeStructuredClone'
 import { v4 } from 'uuid'
 import { presetMirrorMap, protectedPresetGroups, type ProtectedPresetField } from './effectiveIdentityState'
-import type { PresetBodyScope } from './presetMutationScope'
+import type { PresetBodyScope, PresetRootView } from './presetMutationScope'
 
 export class PresetListChangedError extends Error {
     constructor() { super('Preset list changed'); this.name = 'PresetListChangedError' }
@@ -44,14 +43,14 @@ export function assertPresetNames(presets: readonly Pick<botPreset, 'name'>[], e
 }
 
 export interface PresetWorkingSetMutationState {
-    root: Omit<PersistentRoot, 'botPresetsId' | 'selectedPersona'> & Pick<Database, 'botPresetsId' | 'selectedPersona'>
+    root: PresetRootView
     presets: botPreset[]
 }
 
 export interface PresetWorkingSetControllerDependencies {
     getDatabase(): Database
     captureCurrentPreset(database: Database): botPreset | null
-    applyPreset(root: PersistentRoot, preset: botPreset): void
+    applyPreset(root: PresetRootView, preset: botPreset): void
     getEffectivePresetId?(): string | undefined
     getEffectivePresetOverride?(): string | null
     clearEffectivePresetOverride?(): void
@@ -65,7 +64,7 @@ export interface PresetWorkingSetControllerDependencies {
 export interface PresetWorkingSetController {
     saveCurrentPreset(expectedNames?: PresetListExpectation): Promise<void>
     changeToPreset(id?: number, saveCurrent?: boolean, expectedNames?: PresetListExpectation): Promise<void>
-    addPreset(preset: botPreset, activate?: boolean, signal?: AbortSignal): Promise<number>
+    addPreset(preset: botPreset, activate?: boolean, reason?: 'add-preset' | 'import-preset', signal?: AbortSignal): Promise<number>
     appendPreparedPreset(preset: botPreset, signal?: AbortSignal): Promise<number>
     copyPreset(id: number, expectedNames?: PresetListExpectation): Promise<number>
     removePreset(id: number, expectedNames?: PresetListExpectation): Promise<void>
@@ -214,10 +213,10 @@ export function createPresetWorkingSetController(
             }, activeAnd(at(id)))
             dependencies.clearEffectivePresetOverride?.()
         },
-        async addPreset(preset, activate = false, signal) {
+        async addPreset(preset, activate = false, reason = 'add-preset', signal) {
             signal?.throwIfAborted()
             let addedIndex = -1
-            await dependencies.mutatePersistentPresets('add-preset', (state) => {
+            await dependencies.mutatePersistentPresets(reason, (state) => {
                 signal?.throwIfAborted()
                 saveActive(state)
                 addedIndex = state.presets.length

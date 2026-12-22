@@ -63,7 +63,7 @@ async function seed(origin: string): Promise<void> {
     await invoke('pds_replace_commit', { stagingId, expectedRevision: 0 })
 }
 
-const revision = async () => (await invoke<{ revision: number }>('pds_read_root', { lease: null })).revision
+const revision = () => invoke<number>('pds_read_revision')
 const lease = async (at: number) => ({ token: (await invoke<{ lease: string }>('pds_acquire_revision', { revision: at })).lease, revision: at })
 const messages = async () =>
     (await invoke<{ value: { message: { data: string; chatId?: string }[] } }>('pds_read_conversation', { characterId, conversationId, lease: null })).value.message
