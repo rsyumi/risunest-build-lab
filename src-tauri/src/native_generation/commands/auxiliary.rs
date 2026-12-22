@@ -46,9 +46,13 @@ pub(crate) async fn native_generation_aux_host_exchange(webview: tauri::Webview,
 #[tauri::command]
 pub(crate) async fn native_generation_aux_request(webview: tauri::Webview, request: aux_request::Request,
     progress: Option<tauri::ipc::JavaScriptChannelId>) -> Result<aux_request::Response, StoreError> {
+    Box::pin(auxiliary_with_progress(webview, request, progress)).await
+}
+
+async fn auxiliary_with_progress(webview: tauri::Webview, mut request: aux_request::Request,
+    progress: Option<tauri::ipc::JavaScriptChannelId>) -> Result<aux_request::Response, StoreError> {
     if request.needs_host() && webview.label() != "main" { return Err(invalid("aux-host-access-denied")); }
     let app = webview.app_handle().clone();
-    let mut request = request;
     request.progress = progress.map(|id| {
         let channel: tauri::ipc::Channel<String> = id.channel_on(webview);
         Arc::new(move |text| { let _ = channel.send(text); }) as aux_request::Progress

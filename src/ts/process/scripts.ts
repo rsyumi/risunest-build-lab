@@ -777,18 +777,12 @@ async function applyScriptRegex(
         const shown = { characterId: selectedCharacterId, conversationId: chat.id!, index: chatID, message: { chatId: row.chatId, data: text } }
         if (!admitDisplayEdit(owner, shown, row.data)) row.data = text
     }
-    /** Whether what the pass writes did not reach the conversation. */
-    let unwritten = false
-    /** A result whose writes failed is not cached under `cacheKey`, so that the next pass writes them. */
     const finish = <T extends { data: string }>(result: T, cacheKey?: string): T | null => {
         options.signal?.throwIfAborted()
         invocation?.parser?.historyAccess?.assertComplete()
         preparedHistory?.assertComplete()
         if (windowCopy) {
-            if (!windowCopy.commit()) {
-                if (options.outputPosition?.index() == null) throw new ConversationSessionInactiveError()
-                unwritten = true
-            }
+            if (!windowCopy.commit() && options.outputPosition?.index() == null) throw new ConversationSessionInactiveError()
             windowCopy = null
         }
         if (conversationOperation && ownsConversationOperation) {
@@ -806,7 +800,6 @@ async function applyScriptRegex(
                     console.error(error)
                 }
                 else if (!isConversationStop(error) || options.outputPosition?.index() == null) throw error
-                unwritten = true
             }
         }
         else if (conversationAccess === 'read-only' && conversationOwner) {
@@ -818,7 +811,7 @@ async function applyScriptRegex(
             }
         }
         if (pendingEmotions) for (const emotion of pendingEmotions) recordScriptEmotion(char.chaId, emotion)
-        if (cacheKey !== undefined && !unwritten) cacheScript(cacheKey, result.data, parsedReads)
+        if (cacheKey !== undefined) cacheScript(cacheKey, result.data, parsedReads)
         return result
     }
 
@@ -827,7 +820,6 @@ async function applyScriptRegex(
         ...scripts.filter((script) => script.type === mode && script.flag?.includes('<cbs>')).map((script) => script.in),
     ].join('\n'))
     data = parseCbs(data)
-    // A history-dependent replacement can change with the session even for the same input and index.
     const useResultCache = options.cache !== 'bypass' && !retryableRead
     const hash = useResultCache
         ? generateScriptCacheKey(scripts, data, mode, chatID, cbsConditions, parseCbs)
@@ -839,9 +831,14 @@ async function applyScriptRegex(
             }
         }
     }
+    /** The same text at the same place again. Its emotions were recorded then. */
+    let repeated = false
     if(hash !== undefined){
         const cached = getScriptCache(hash)
-        if(cached !== undefined){
+        repeated = cached !== undefined
+        // A history-dependent replacement can change with the session even for the same input and index,
+        // and a pass that writes has to write again.
+        if(cached !== undefined && conversationAccess === 'none'){
             for(const key of cached.reads){
                 options.variableReads?.note(key)
             }
@@ -893,7 +890,7 @@ async function applyScriptRegex(
                 if(await regex('test')){
                     if(outScript.startsWith('@@emo ')){
                         const emoName = script.out.substring(6).trim()
-                        if(char.type !== 'simple'){
+                        if(char.type !== 'simple' && !repeated){
                             for(const emo of char.emotionImages){
                                 if(emo[0] === emoName){
                                     const emos:[string, string,number] = [emo[0], emo[1], Date.now()]
@@ -911,8 +908,6 @@ async function applyScriptRegex(
                         // A display hides the match even when the write fails. The other modes store or send
                         // their result, so a text that reaches no message stays in it.
                         if (mode === 'editdisplay') data = replaced
-                        unwritten = true
-                        let written = true
                         if (invocation) {
                             invocation.inject(chatID, text)
                         } else if (captureContext?.transientReply) {
@@ -932,7 +927,7 @@ async function applyScriptRegex(
                                 chat.message[toWindowIndex(chat, chatID)].data = text
                             }
                             else if (mode === 'editdisplay' && !conversationOperation) {
-                                written = await editDisplayRow(() => captureDisplayOwner(char, selchar.chaId, chat.id),
+                                await editDisplayRow(() => captureDisplayOwner(char, selchar.chaId, chat.id),
                                     { characterId: selchar.chaId, conversationId: chat.id!, index: chatID }, text)
                             }
                             else if (!historyWindow) {
@@ -946,7 +941,6 @@ async function applyScriptRegex(
                                 throw new ConversationSessionInactiveError()
                             }
                         }
-                        unwritten = !written
                         data = replaced
                     }
                     else if(

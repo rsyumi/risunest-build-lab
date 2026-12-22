@@ -81,10 +81,14 @@ impl GraphMem {
 
     // The user's Stop lets a started search finish. Only hard cancellation ends it.
     async fn search(&self, db: &Stored, documents: Vec<Text>, query: Text, budget: &Budget) -> Result<Reply, ToolsError> {
-        if !memory::graphmem_supported(db, true) {
-            return Ok(Reply::SearchFailed(Some(Text::from_str("Unsupported embedding model.", budget)?)));
-        }
-        let model = if memory::remote_embedding(db).is_some() { Model::Remote } else { Model::Local };
+        let model = if memory::remote_embedding(db).is_some() {
+            Model::Remote
+        } else if memory::local_model(db).is_some() {
+            Model::Local
+        } else {
+            // A stored model that the app does not have asks nothing, and reading its missing answer throws.
+            return Ok(Reply::SearchFailed(Some(Text::from_str("Cannot read properties of null (reading 'data')", budget)?)));
+        };
         let settings = trigger_similarity::settings(db);
         let cache = self.access.memory_cache().map_err(|_| ToolsError::Protocol("graphmem-cache"))?;
         let operation = admit_tool(budget).map_err(|_| ToolsError::Protocol("graphmem-admission"))?;

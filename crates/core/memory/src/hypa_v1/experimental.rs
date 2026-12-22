@@ -1,9 +1,8 @@
-//! Local HypaProcessorV2 retrieval. Documents have positional identities, including repeated text.
-//! Queries share the document cache but are looked up by their exact, unnormalized paragraph text.
+//! HypaProcessorV2 retrieval. Documents have positional identities, including repeated text. A contextual model embeds
+//! them in the groups of `grouped`. Queries share the document cache but are looked up by their exact, unnormalized
+//! paragraph text.
 use super::*;
 use crate::hypa_v2::key::{Key, KeyIndex as TextIndex};
-
-const BATCH: usize = 10;
 
 pub(super) struct Prepared {
     documents: EmbeddingBatch,
@@ -12,6 +11,8 @@ pub(super) struct Prepared {
 }
 
 impl Prepared {
+    pub(super) fn documents(documents: EmbeddingBatch, order: OwnedVec<usize>) -> Self { Self { documents, order, queries: None } }
+
     pub(super) fn score(&self, text: &Text, budget: &Budget) -> Result<Step<RetrievalOutput>, StageError> {
         let (index, queries) = self.queries.as_ref().ok_or_else(invalid)?;
         let position = index.get(&Key::text(text, budget)?, budget)?.ok_or_else(invalid)?;
@@ -39,7 +40,9 @@ impl Prepared {
 
 pub(super) struct Round {
     texts: Vec<Text>, _input: Charge, keys: OwnedVec<CacheKey>,
-    cached: OwnedVec<usize>, pending: OwnedVec<usize>, next: usize, end: usize,
+    /// The most texts one task embeds, and what a contextual provider admits per request.
+    batch: usize, bounds: Option<(usize, OwnedVec<usize>)>,
+    cached: OwnedVec<usize>, pending: OwnedVec<usize>, next: usize, end: usize, window: usize,
     cached_width: usize, fresh_width: usize,
     vectors: EmbeddingBatch, writes: OwnedVec<CacheWrite>,
     /// Present in the query round, after the document round has written its cache.
@@ -47,7 +50,7 @@ pub(super) struct Round {
 }
 
 impl Round {
-    pub(super) fn queued(&self) -> usize { (self.pending.as_slice().len() - self.end).div_ceil(BATCH) }
+    pub(super) fn queued(&self) -> usize { (self.pending.as_slice().len() - self.window).div_ceil(self.batch) }
 
     fn missing(&self) -> StageError {
         StageError::Invalid(if self.prepared.is_some() { "hypa-query-vector" } else { "hypa-summary-chunk-vector" }.into())
@@ -105,7 +108,7 @@ impl Round {
         } else {
             // HypaProcessorV2 inserts cache hits into its Map before the newly embedded chunks.
             self.cached.extend(self.pending.as_slice())?;
-            Ok(Prepared { documents: self.vectors, order: self.cached, queries: None })
+            Ok(Prepared::documents(self.vectors, self.cached))
         }
     }
 }
@@ -115,11 +118,21 @@ impl<C: ImmediateCache, E: EmbeddingService> HypaV1Retrieval<C, E> {
         -> Result<Step<RetrievalOutput>, StageError> {
         if prepared.as_ref().is_some_and(|data| data.queries.is_some()) { return Err(invalid()); }
         let input = budget.reserve_owned(texts.capacity().checked_mul(size_of::<Text>()).ok_or_else(owned_limit)?)?;
+        let batch = self.target.experimental.ok_or_else(invalid)?;
+        let mut bounds = match self.target.voyage_limit() { Some(limit) => Some((limit, OwnedVec::new(budget)?)), None => None };
         let mut keys = OwnedVec::new(budget)?;
         let mut unique = OwnedVec::new(budget)?;
         let mut seen = KeyIndex::new();
         for text in &texts {
-            let key = self.target.cache_key(text, budget)?;
+            let key = match &mut bounds {
+                Some((_, sizes)) => {
+                    // A contextual query is a group of its own.
+                    let group = key::group_keys(std::slice::from_ref(text), &self.target, budget)?;
+                    sizes.push(group.as_slice()[0].1)?;
+                    group.as_slice()[0].0
+                }
+                None => self.target.cache_key(text, budget)?,
+            };
             keys.push(key)?;
             if seen.get(&key, budget)?.is_none() {
                 seen.insert(key, 0, budget)?;
@@ -129,8 +142,8 @@ impl<C: ImmediateCache, E: EmbeddingService> HypaV1Retrieval<C, E> {
         drop(seen);
         let hits = self.read_cache(unique.as_slice(), budget)?;
         let mut state = Round {
-            texts, _input: input, keys, prepared,
-            cached: OwnedVec::new(budget)?, pending: OwnedVec::new(budget)?, next: 0, end: 0,
+            texts, _input: input, keys, batch, bounds, prepared,
+            cached: OwnedVec::new(budget)?, pending: OwnedVec::new(budget)?, next: 0, end: 0, window: 0,
             cached_width: 0, fresh_width: 0, vectors: OwnedVec::new(budget)?, writes: OwnedVec::new(budget)?,
         };
         state.load(hits, budget)?;
@@ -147,9 +160,10 @@ impl<C: ImmediateCache, E: EmbeddingService> HypaV1Retrieval<C, E> {
                 std::mem::swap(&mut state.pending, &mut state.cached);
                 state.cached_width = 0;
                 state.next = 0;
+                state.window = 0;
                 state.writes = OwnedVec::new(budget)?;
             }
-            state.end = (state.next + BATCH).min(state.pending.as_slice().len());
+            state.end = batch_end(state.pending.as_slice(), state.next, &mut state.window, state.batch, state.bounds.as_ref(), budget)?;
             let mut texts = OwnedVec::new(budget)?;
             for &i in &state.pending.as_slice()[state.next..state.end] { texts.push(state.texts[i].copy(budget)?)?; }
             let purpose = if state.prepared.is_some() { EmbeddingPurpose::Query } else { EmbeddingPurpose::Document };

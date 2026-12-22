@@ -4,7 +4,7 @@
 // what the synthetic provider answers: `{ content }` from Ollama, `{ multiline }` as OpenAI choices of a `gpt` model
 // with `genTime` 2 over plain fetch (an empty one as a NovelList reply without a line), or `{ stream }` as Ollama content chunks with streaming on in the `off` display mode. `hooks` registers that many `editoutput` plugin hooks, answered in call order by `replies`
 // (`{ value }`, `{ suffix }` appended to the input, `{ null }`, `{ undefined }`, `{ throw }`); `listeners` registers
-// `chatOutput` listeners. `decline` names what the Rust stage declines before any host request; TS still runs the case.
+// `chatOutput` listeners, which run after what the Rust stage reproduces.
 // It also writes tests/fixtures/rust-core/response/variants.cases.json, stored messages and values for
 // `precomputedResponseVariants`. Add cases here, run `node benchmarks/rust-core-oracles/response.cases.mjs`, then
 // regenerate the expected files with RUST_CORE_ORACLE_WRITE=1.
@@ -189,12 +189,11 @@ add('trigger-start-only', {
 // The WebView speaks the stage's result after the send, so Auto Speech leaves the stage to apply the reply.
 add('tts-auto-speech', { root: { ttsAutoSpeech: true }, hooks: 1, replies: [{ suffix: ' [h]' }], reply: { content: 'Spoken.' } })
 
-// Declines. Each case also registers an editoutput hook, so the decline must come before its request.
-add('decline-output-trigger', {
+add('output-trigger', {
     character: { triggerscript: [{ comment: '', type: 'output', conditions: [], effect: [{ type: 'setvar', operator: '=', var: 'seen', value: 'yes' }] }] },
-    hooks: 1, replies: [{ suffix: ' [h]' }], reply: { content: 'Triggered.' }, decline: 'outputTrigger',
+    hooks: 1, replies: [{ suffix: ' [h]' }], reply: { content: 'Triggered.' },
 })
-add('decline-chat-output', { listeners: 1, hooks: 1, replies: [{ suffix: ' [h]' }], reply: { content: 'Listened.' }, decline: 'chatOutput' })
+add('chat-output-listener', { listeners: 1, hooks: 1, replies: [{ suffix: ' [h]' }], reply: { content: 'Listened.' } })
 
 // An enabled inlay screen with no tags still applies the edited output.
 add('inlay-imggen-no-tag', {
@@ -206,6 +205,17 @@ add('inlay-imggen-no-tag', {
 add('stream-incomplete-trim', {
     root: { removeIncompleteResponse: true }, character: { customscript: [script('Sec$', 'Sec.')] },
     reply: { stream: ['No stop yet', '. Sec', 'ond', ' part! Tail'] },
+})
+
+// `@@inject` writes a row that exists: the row of a stream or of a Continue. A later rule of the run reads it.
+add('stream-inject', {
+    character: { customscript: [script('secret', '@@inject'), script('END$', '[{{lastmessage}}]')] },
+    reply: { stream: ['A sec', 'ret word', '. END'] },
+})
+add('continue-inject-read', {
+    messages: continued('Before: '), continue: true,
+    character: { customscript: [script('secret', '@@inject'), script('^(Before.*)END$', '$1[{{lastmessage}}]')] },
+    reply: { content: 'secret word. END' },
 })
 
 // `precomputedResponseVariants` over stored messages, called directly: the stage's output message always carries the

@@ -13,7 +13,7 @@ export function cases() {
     const inputs = ['ab aab abb\n😀한글 İ ı ſ K\r\n', '😀', 'x\ud800y', '', 'aaaba']
     const replacements = ['X', '$&|$`|$\u0027|$$', '$0:$1:$2:$10:$01:$99', '$<first>:$<second>:$<absent>']
     for (const [pi, pattern] of patterns.entries()) for (const flags of ['g', 'gu', 'gy', 'gim', 'gv']) for (const [ii, input] of inputs.entries()) {
-        output.push({ id: `retained-${pi}-${flags}-${ii}`, rules: [rule(pattern, flags, replacements[(pi + ii) % replacements.length])], input: units(input), unsupported: flags === 'gv' ? 'unicode_sets' : undefined })
+        output.push({ id: `retained-${pi}-${flags}-${ii}`, rules: [rule(pattern, flags, replacements[(pi + ii) % replacements.length])], input: units(input) })
     }
     for (const flags of ['gg', 'z', 'uv']) output.push({ id: `invalid-${flags}`, rules: [rule('a', flags)], input: units('a') })
     for (const flags of ['g', 'gu', 'gy', 'guy', 'gdu', '', 'y', 'u']) {
@@ -41,7 +41,7 @@ export function cases() {
         }
     }
     for (const probe of escapeProbes()) output.push({ ...probe, required: true })
-    output.push(...unicodeCases())
+    output.push(...unicodeCases(), ...classSetCases())
     for (const flags of ['g', 'gu']) output.push({ id: `escaped-backslash-${flags}`, rules: [rule(String.raw`\\u0061`, flags)], input: units(String.raw`\u0061`), required: true })
     // Exercise every BMP uppercase mapping and expansion through Node's real RegExp.
     // Inputs include both directions, captures and a nonmatching sentinel.
@@ -160,4 +160,31 @@ export function controlledBounds() {
         { id: 'already-cancelled', rules: [rule('a')], input: units('a'), cancelled: true, abort: 'Cancelled' },
         { id: 'expired-deadline', rules: [rule('a')], input: units('a'), deadline_ms: 0, abort: 'DeadlineExceeded' },
     ]
+}
+// The class grammar of the `v` flag: set operations, strings, reserved characters and case folding.
+export function classSetCases() {
+    const output = []
+    const patterns = [
+        String.raw`[a&b]`, String.raw`[a&]`, String.raw`[a&-z]`, String.raw`[\b]`, String.raw`[x\b]`, String.raw`[]`, String.raw`[^]`, String.raw`[[]a]`, String.raw`[^[]]`, String.raw`[a[^b]]`,
+        String.raw`[\q{}]`, String.raw`[\q{a|}]`, String.raw`[\q{ab|a|abc}c]`, String.raw`(?<=[\q{ab|c}])x`, String.raw`(?<![\q{ab|c}])x`, String.raw`[\q{ab|a}]+?b`, String.raw`^[\q{ab|a}]b$`, String.raw`(?<n>[\q{ab|a}])\k<n>`,
+        String.raw`[^\q{a}]`, String.raw`[^\q{ab}]`, String.raw`[^\q{}]`, String.raw`[^\q{ab}&&a]`, String.raw`[^\q{ab}--\q{ab}]`, String.raw`[^a--\q{ab}]`, String.raw`[^[\q{ab}]]`, String.raw`[^[\q{ab}&&a]]`,
+        String.raw`[\w--k]`, String.raw`[\w--[k\d]--_]`, String.raw`[[a-z]&&K]`, String.raw`[[a-z]&&[k-m]&&[^l]]`, String.raw`[\w&&[^\d]]`, String.raw`[^[^k]]`, String.raw`[^k]`, String.raw`(?i:[\w--k])`, String.raw`(k)\1`,
+        String.raw`\p{Lu}`, String.raw`\P{Lu}`, String.raw`[^\p{Lu}]`, String.raw`[^\P{Lu}]`, String.raw`[\p{L}--\p{Script=Latin}]`, String.raw`\W`, String.raw`[^\W]`, String.raw`[\W\d]`, String.raw`\bk\b`,
+        String.raw`[\q{AB|cd}&&\q{ab}]`, String.raw`[\q{AB|cd}--\q{ab}]`, String.raw`[\q{AB|cd}]`,
+        String.raw`[a&&&b]`, String.raw`[a---b]`, String.raw`[a&&]`, String.raw`[a--]`, String.raw`[a-z&&b]`, String.raw`[ab&&c]`, String.raw`[ab--c]`, String.raw`[a&&b--c]`, String.raw`[a-b-c]`, String.raw`[c-a]`,
+        String.raw`[a-\q{b}]`, String.raw`[\d-z]`, String.raw`[a-]`, String.raw`[-a]`, String.raw`[A-]]`, String.raw`[(]`, String.raw`[)]`, String.raw`[a|b]`, String.raw`[{]`, String.raw`[/]`, String.raw`[a`, String.raw`[[a]`,
+        String.raw`[\q{[}]`, String.raw`[\q{]}]`, String.raw`[\q{-}]`, String.raw`[\q{..}]`, String.raw`[\q{.,}]`, String.raw`[\q{\-}]`, String.raw`[\q{\b}]`, String.raw`[\q{a]`, String.raw`[\qa]`, String.raw`\q{a}`,
+        String.raw`[.,!?]`, String.raw`[!#$%*+:;<=>@^~]`, String.raw`[!!]`, String.raw`[a^^b]`, String.raw`[a^b]`, String.raw`[^^^]`, String.raw`[\!\!\&\-]`, String.raw`[\k]`, String.raw`[\-]`, String.raw`\-`, String.raw`]`, String.raw`a{`,
+        String.raw`[\cA\0\x41\u{42}\u0043]`, String.raw`[\uD83D\uDE00]`, '[😀-😂]', '[\ud83d]', '😀', '.', '(?:)',
+        String.raw`\p{RGI_Emoji}`, String.raw`\P{RGI_Emoji}`, String.raw`[^\p{RGI_Emoji}]`, String.raw`(?<=\p{RGI_Emoji})x`, String.raw`[\p{RGI_Emoji}--\q{👍🏽}]`, String.raw`[\p{RGI_Emoji}&&\q{👍}]`, String.raw`[\p{RGI_Emoji}\p{Emoji}]+`,
+        String.raw`\p{Basic_Emoji}`, String.raw`\p{Emoji_Keycap_Sequence}`, String.raw`\p{RGI_Emoji_Flag_Sequence}`, String.raw`\p{RGI_Emoji_ZWJ_Sequence}|\p{RGI_Emoji_Modifier_Sequence}`,
+    ]
+    const inputs = ['a&b%', 'b\bx abx cx dx ab', 'abc ab a c aa abab', 'kKjJ\u212a sSſ 1_-l', 'aA1 éÉ 한 ßẞ', 'AB ab cd CD', '.,!?..[]{}()/|^&~-', '👍🏽 👍 1️⃣1 🇰🇷 👨‍👩‍👧x x', '\u0001\0ABC😀😁\ud83dx', '']
+    // V8 does not fold the case of a one-letter string, which the specification requires.
+    const letterString = /\\q\{(?:[^}]*\|)?[a-z](?:\|[^}]*)?\}/i
+    for (const flags of ['gv', 'giv', 'gvy', 'v']) for (const pattern of patterns) for (const input of inputs) {
+        if (flags.includes('i') && letterString.test(pattern)) continue
+        output.push({ id: `class-set-${output.length}-${flags}-${pattern}`, rules: [rule(pattern, flags, '[$&]')], input: units(input) })
+    }
+    return output
 }
