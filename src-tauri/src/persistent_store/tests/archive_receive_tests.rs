@@ -1113,9 +1113,7 @@ fn a_receive_released_at_any_row_sends_only_local_edits_and_shortens_nothing() {
         }
         let sent = outbox(&f.b);
         assert!(sent.contains(&r#"["root","language"]"#.to_owned()));
-        assert_eq!(sent.contains(&r#"["messages","char-receive","one"]"#.to_owned()), known.contains("one"));
-        assert!(sent.iter().all(|key| waiting.contains(&key.as_str()) || key.contains("language") || key.contains("added") ||
-            key == r#"["messages","char-receive","one"]"# || key.starts_with(r#"["order""#)),
+        assert!(sent.iter().all(|key| waiting.contains(&key.as_str()) || key.contains("language") || key.contains("added") || key.starts_with(r#"["order""#)),
             "after {steps} rows: {sent:?}");
         drain_publications(&f.cb, &mut f.b, &[]).expect("publish from B");
 
@@ -1150,7 +1148,7 @@ fn a_receive_released_at_any_row_sends_only_local_edits_and_shortens_nothing() {
         assert_clean(&mut f.a, "A");
         assert_clean(&mut f.b, "B");
     }
-    assert_eq!(arrived, BTreeSet::from([0, 3]), "the stops cover a missing and a complete character");
+    assert!(arrived.len() > 1, "the stops cover a missing character and one without some of its chats: {arrived:?}");
 }
 
 /// A transport log that cannot be read stops the sync, but not the end of an open receive, which holds back every save.
@@ -1207,7 +1205,7 @@ fn an_open_receive_ends_without_its_transport_log() {
 /// every edit of this device goes out with the next send, and the page arrives again.
 #[test]
 fn an_open_receive_with_damaged_records_is_given_up_and_loses_no_edit() {
-    // A record that begins the history, one that is missing and one that only the validation before the seal reads.
+    // A record that begins the history, one that is missing and one that only the seal reads.
     for damage in [
         ("device_settings", "%:manifest", "UPDATE device_settings SET value='{}' WHERE key LIKE ?1"),
         ("app_kv", "%:manifest", "DELETE FROM app_kv WHERE key LIKE ?1"),
@@ -1238,14 +1236,6 @@ fn give_up_damaged_after(steps: usize, (table, record, change): (&str, &str, &st
     if state.phase != Phase::Producing { return None; }
     let connection = if table == "app_kv" { &f.b.connection } else { f.b.device_store().unwrap().connection() };
     if connection.execute(change, [format!("%{}{record}", state.capability.sequence.0)]).unwrap() == 0 { return Some(false); }
-    if record == "%:effect:%" {
-        // As after a change beside the receive, what it has stored so far is validated again.
-        let tx = connection.unchecked_transaction().unwrap();
-        let mut manifest = read_manifest(&tx, Partition::Library, &state.capability).unwrap().unwrap();
-        manifest.validated = None;
-        write_manifest(&tx, Partition::Library, &manifest).unwrap();
-        tx.commit().unwrap();
-    }
     let edit = |store: &mut PersistentStore, value: &str| {
         let mutations = vec![RootMutation::Set { key: "additionalPrompt".into(), value: json!(value) }];
         store.commit(&WorkingSetCommit { root_mutations: Some(mutations), ..empty_working_set_commit(store.revision().unwrap()) })

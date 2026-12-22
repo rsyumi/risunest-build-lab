@@ -3603,17 +3603,16 @@ impl PersistentStore {
         if superseded.is_empty() {
             return Ok(());
         }
-        let mut proofs = BTreeSet::new();
-        for db in [&self.connection, self.device_store()?.connection()] {
-            let mut statement = db.prepare(
-                "SELECT DISTINCT request_id FROM lww_receive_rows WHERE status IN ('held','deferred')",
-            )?;
-            for request_id in statement.query_map([], |r| r.get::<_, String>(0))? {
-                proofs.insert(request_id?);
-            }
-        }
         let device = self.device_store()?.connection();
-        for request_id in superseded.iter().filter(|id| !proofs.contains(*id)) {
+        for request_id in &superseded {
+            let mut waits = false;
+            for db in [&self.connection, device] {
+                // `+status` keeps the search on the rows of this one receive.
+                waits = waits || db.prepare_cached(
+                    "SELECT EXISTS(SELECT 1 FROM lww_receive_rows WHERE request_id=?1 AND +status IN ('held','deferred'))",
+                )?.query_row([request_id], |r| r.get(0))?;
+            }
+            if waits { continue; }
             device.execute(
                 "DELETE FROM lww_receive WHERE request_id=?1 AND finished=1",
                 [request_id],

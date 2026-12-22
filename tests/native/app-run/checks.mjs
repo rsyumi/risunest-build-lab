@@ -355,7 +355,6 @@ const sends = [
         return { notice, closed: request.closed, opening }
     }],
     ['2.12 everything is there after a restart', async s => {
-        await s.at('long', 'long-a')
         await s.idle()
         await delay(1_000)
         const before = await s.conversation('long', 'long-a')
@@ -687,9 +686,7 @@ async function toolReply(s, tool, result, marker, approve) {
     const [first, second, ...more] = s.main().slice(from)
     assert.equal(more.length, 0)
     assert.deepEqual(first.body.tools?.map(({ function: { name } }) => name), [tool])
-    // The request also holds the calls of earlier replies.
-    const results = ({ body }) => body.messages.filter(({ role }) => role === 'tool').map(({ content }) => content)
-    assert.deepEqual(results(second), [...results(first), result])
+    assert.deepEqual(second.body.messages.filter(({ role }) => role === 'tool').map(({ content }) => content), [result])
     const seen = await s.do('watched')
     assert.ok(seen.every(({ count }) => count <= 1), `the reply is never shown twice: ${JSON.stringify(seen)}`)
     const { counts } = await s.ranOnRoute(mark)
