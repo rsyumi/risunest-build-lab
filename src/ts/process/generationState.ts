@@ -58,6 +58,23 @@ export function allowNativeGenerationNavigation(reservation: GenerationReservati
     }
 }
 
+export const isNavigationClosedByGeneration = () => get(doingChatState) && !isNativeGenerationNavigationAllowed()
+
+const NAVIGATION_REOPEN_WAIT_MS = 5_000
+
+/**
+ * The end of a native reply closes navigation until its send is released. A switch that began before waits
+ * for that instead of getting lost. False when it is no longer current or navigation stays closed.
+ */
+export async function navigationReopened(isCurrent: () => boolean, waitMs = NAVIGATION_REOPEN_WAIT_MS): Promise<boolean> {
+    const end = Date.now() + waitMs
+    while (isCurrent() && isNavigationClosedByGeneration()) {
+        if (Date.now() >= end) return false
+        await new Promise(resolve => setTimeout(resolve, 20))
+    }
+    return isCurrent()
+}
+
 /** The reserved generation runs in the app core, from its preparation to its last automatic Continue. */
 export function noteNativeSend({ characterId, conversationId }: { characterId: string, conversationId: string }): void {
     if (activeReservation) activeReservation.nativeSend = { characterId, conversationId }

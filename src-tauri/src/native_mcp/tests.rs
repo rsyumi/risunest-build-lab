@@ -264,7 +264,6 @@ fn serve_page(owner: Arc<McpOwner>, page: Arc<TestPage>, code: &'static str) -> 
                         page.stored.lock().unwrap().push((entry, serde_json::from_str(record.get()).unwrap()));
                     }
                     WireRequest::LoadGoogleSearch { .. } | WireRequest::StoreGoogleSearch { .. } => panic!("unexpected search settings request"),
-                    WireRequest::TokenizeLocal { .. } | WireRequest::GenerateLocal { .. } => panic!("unexpected local model request"),
                     WireRequest::Unhandled { error, .. } => panic!("unhandled rejection {}", error.get()),
                 }
             }
@@ -464,53 +463,6 @@ fn native_mcp_oauth_after_401_with_the_page_prompt() {
         assert_eq!(stored, [("entry-oauth".to_owned(), json!({
             "clientId": "client-1", "clientSecret": "secret-1", "refreshToken": "refresh-1", "tokenUrl": format!("{}/token", server.origin)
         }))]);
-        owner.reset();
-        serving.await.unwrap();
-    });
-}
-
-// A preview lists the tools of a signed-in server and leaves out one that wants a sign-in, whose client the next send
-// opens again with the page's prompt.
-#[test]
-fn native_mcp_a_call_without_login_never_reaches_the_page() {
-    run(async {
-        let token = Arc::new(AtomicUsize::new(1));
-        let server = peer({
-            let token = token.clone();
-            move |seen: &Seen| match (seen.method.as_str(), seen.path.as_str()) {
-                ("POST", "/mcp") if seen.header("authorization") != Some(format!("Bearer token-{}", token.load(Ordering::SeqCst)).as_str()) => empty(401),
-                ("POST", "/mcp") => streamable(seen),
-                ("GET", "/.well-known/oauth-authorization-server") => empty(404),
-                ("POST", "/register") => json_answer(201, json!({"client_id": "client-1", "client_secret": "secret-1"}), &[]),
-                ("POST", "/oauthhelper/api") => json_answer(200, json!({"success": true, "payload": {"code": "exchanged"}}), &[]),
-                ("POST", "/token") => json_answer(200, json!({"access_token": format!("token-{}", token.load(Ordering::SeqCst)), "refresh_token": "refresh"}), &[]),
-                _ => empty(500),
-            }
-        }).await;
-        let (owner, _) = owner(LIMITS, http::IDLE, Some(format!("{}/oauthhelper/api", server.origin)));
-        let page = Arc::new(TestPage::default());
-        let serving = serve_page(owner.clone(), page.clone(), "code-1");
-        let url = format!("{}/mcp", server.origin);
-        let entries = [RemoteEntry { entry: url.clone(), url: url.clone() }];
-        let quiet = owner.without_login();
-        assert!(quiet.ensure(&entries).await.is_empty());
-        assert_eq!(quiet.entry_tools(&url).await, None);
-        let paths = |log: &Log| log.seen().iter().map(|request| request.path.clone()).collect::<Vec<_>>();
-        assert_eq!(paths(&server.log), ["/mcp"], "a preview went past the refused handshake");
-        assert!(page.opened.lock().unwrap().is_empty() && page.prompts.lock().unwrap().is_empty());
-
-        assert!(owner.ensure(&entries).await.is_empty());
-        assert_eq!(page.opened.lock().unwrap().len(), 1);
-        assert_eq!(returned(quiet.entry_tools(&url).await), tools());
-        // A tool call loses the session. The preview's listing needs a new handshake, which ends the client without
-        // asking the page.
-        token.store(2, Ordering::SeqCst);
-        owner.entry_call(&url, "echo", None).await.unwrap();
-        assert!(quiet.entry_tools(&url).await.is_some_and(|reply| reply.login_required()));
-        assert_eq!((page.opened.lock().unwrap().len(), page.prompts.lock().unwrap().len()), (1, 1));
-        assert!(owner.ensure(&entries).await.is_empty());
-        assert_eq!(returned(owner.entry_tools(&url).await), tools());
-        assert_eq!(page.opened.lock().unwrap().len(), 2);
         owner.reset();
         serving.await.unwrap();
     });
@@ -1116,6 +1068,13 @@ mod process {
                 reopened = owner.open_stdio(ENTRY, Some(consumer)) => assert!(matches!(reopened, Opened::Failed { .. })),
                 _ = owner.page.until_queued(1) => panic!("a stale reopen must not prompt after deselection"),
             }
+
+            // Turning off the native owner must also release a process opened only by Send.
+            let (send_only, log) = scripted(Mode::Serve, Json::Null);
+            assert_eq!(start(&send_only, ENTRY).await, Ok(true));
+            send_only.close_stdio(ENTRY);
+            assert_eq!(send_only.connected(ENTRY), None);
+            log.stopped.notified().await;
         });
     }
 
@@ -1162,7 +1121,7 @@ mod process {
     #[test]
     fn native_mcp_stdio_stale_approval() {
         run(async {
-            for action in ["replace", "deselect", "reset"] {
+            for action in ["replace", "deselect", "gate-off", "reset"] {
                 let (owner, log) = scripted(Mode::LaunchFailure, Json::Null);
                 owner.order(&[ENTRY.into()], &[]);
                 let mut opening = Box::pin(owner.ensure_stdio(ENTRY, Default::default()));
@@ -1173,6 +1132,7 @@ mod process {
                     "replace" => assert!(matches!(owner.page.next(Uuid::new_v4(), 0, Duration::ZERO).await, PageBatch::Idle),
                         "replacement page must not inherit an approval"),
                     "deselect" => { owner.order(&[], &[]); }
+                    "gate-off" => owner.close_stdio(ENTRY),
                     _ => owner.reset(),
                 }
                 owner.order(&[ENTRY.into()], &[]);

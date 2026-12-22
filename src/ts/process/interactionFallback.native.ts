@@ -1,12 +1,12 @@
+import { language } from 'src/lang'
 import type * as engine from './interactionFallback'
-import { unsupportedInteractionMessage } from './nativeRefusalMessage'
 
 // Chat interactions run natively. What the native engine declines ends with a message.
 
 export const usesTypeScript: typeof engine.usesTypeScript = () => false
 
-const decline = async (_interaction: unknown, _context: unknown, declined?: string): Promise<never> => {
-    throw new Error(unsupportedInteractionMessage(declined))
+const decline = async (): Promise<never> => {
+    throw new Error(language.risuNest.nativeGeneration.interaction)
 }
 
 export const runInteractionInTypeScript: typeof engine.runInteractionInTypeScript = decline

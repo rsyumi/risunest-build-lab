@@ -822,7 +822,7 @@ fn builder_with_main_window(
         .manage(native_services::translation::TranslationState::default())
         .manage(external_storage::connection_commands::ConnectionCommandState::default())
         .manage(external_storage::job_store::JobCommandState::default())
-        .manage(native_mcp::McpOwner::for_app())
+        .manage(native_mcp::McpOwner::default())
         .plugin(tauri_plugin_http::init_with_client_builder(platform_tls::apply))
         .plugin(tauri_plugin_deep_link::init())
         .plugin(tauri_plugin_process::init())
@@ -1214,6 +1214,7 @@ pub fn invoke_handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Sen
         persistent_store::commands::pds_native_receive_advance,
         persistent_store::commands::pds_native_receive_read_page,
         persistent_store::commands::pds_native_receive_acknowledge_delivery,
+        persistent_store::commands::pds_native_receive_release,
         persistent_store::commands::pds_native_receive_retire,
         persistent_store::commands::pds_native_receive_cleanup,
         persistent_store::commands::pds_cancel_character_archive_operation,

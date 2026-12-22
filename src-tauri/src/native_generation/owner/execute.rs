@@ -1,7 +1,6 @@
 //! The send itself: hooks, attempts, tool rounds.
 
 use super::*;
-use super::request_triggers::{RequestView, Rules};
 
 fn preflight(limits: &OwnerLimits, config: &ReadyConfig, cancel: &Cancellation) -> Result<(TransportContext, Budget), FailureDescriptor> {
     let limit = |detail| descriptor("limit", Some(detail), Some("preflight"));
@@ -284,19 +283,19 @@ impl<'a> RequestEdit<'a> {
         Ok(if retry_available { copy_attempt_messages(messages, budget)? } else { std::mem::take(messages) })
     }
 
-    pub(in crate::native_generation) async fn finish(mut self, rules: Option<Box<Rules>>, retry_available: bool)
-        -> Result<(Vec<PromptMessage>, Option<Box<Rules>>), EditFailure> {
-        let Some(rules) = rules else {
+    pub(in crate::native_generation) async fn finish(mut self, snapshot: Option<Box<PreparationSnapshot>>, retry_available: bool)
+        -> Result<(Vec<PromptMessage>, Option<Box<PreparationSnapshot>>), EditFailure> {
+        let Some(snapshot) = snapshot else {
             return self.without_trigger(retry_available).map(|prompt| (prompt, None)).map_err(EditFailure::Replacer);
         };
         let input_error = |error: CompatError| EditFailure::Trigger(error.into());
         let raw = self.take_raw().map_err(input_error)?;
-        let (rules, raw) = super::request_triggers::apply_owned(rules, raw, self.context.cancel.clone())
+        let (snapshot, raw) = super::request_triggers::apply_owned(snapshot, raw, self.context.cancel.clone())
             .await.map_err(EditFailure::Trigger)?;
         let budget = &self.context.budget;
         budget.check().map_err(input_error)?;
         let prompt = finish_hook_attempt(raw, self.previous, budget, retry_available).map_err(input_error)?;
-        Ok((prompt, Some(rules)))
+        Ok((prompt, Some(snapshot)))
     }
 }
 
@@ -352,10 +351,7 @@ impl CheckpointSink {
             let budget = Budget::new(super::prepare::PREPARATION_LIMITS, cancel.flag())
                 .map_err(|error| owner_response::stage_error(error.into()))?;
             let runtime = super::rng::RunEntropy::new(&response.draws());
-            let rules = Rules::capture(&current, RequestView::default(), &budget).map_err(owner_response::stage_error)?;
-            if let Some(rules) = rules.map(|rules| rules.with_limits(Some(response.output_limits()))) {
-                rules.apply(&mut raw, runtime, &budget).map_err(owner_response::stage_error)?;
-            }
+            super::request_triggers::apply(&current, &mut raw, runtime, &budget).map_err(owner_response::stage_error)?;
             Ok((raw, current.history.conversation))
         }).await.map_err(BeforeFailure::Trigger)?;
         budget.check().map_err(input_error)?;
@@ -547,7 +543,7 @@ async fn drive(ready: ReadyOllama, access: Arc<dyn OwnerStore>, limits: OwnerLim
             break transport::Delivery::new(&context, &mut sink).settle(Err(Failure::Cancelled));
         }
         if first {
-            if let Some(session) = &mut tool_session { config.offer_tools(&mut session.offered); }
+            if let Some(session) = &mut tool_session { config.offer_tools(session); }
             sink.images = match &mut config {
                 ReadyConfig::Compatible { provider: CompatibleProvider::Gemini(gemini), .. } =>
                     gemini.bind_images(&access, &receive, &owner, &lifecycle.id, &dispatch, host_port.as_ref()),
@@ -767,7 +763,7 @@ async fn drive(ready: ReadyOllama, access: Arc<dyn OwnerStore>, limits: OwnerLim
                     sink.stream = None;
                     previous_hook_result = None;
                     first = true;
-                    if let Some(session) = &mut tool_session { config.return_tools(&mut session.offered); }
+                    if let Some(session) = &mut tool_session { config.return_tools(session); }
                     if let Err(error) = fallbacks.advance(&mut prepared, &mut config, &mut sink.after_request, &context) {
                         break transport::Delivery::new(&context, &mut sink).settle(Err(error));
                     }
@@ -911,7 +907,9 @@ pub(in crate::native_generation) async fn list_tools(send_tools: SendTools, sele
         // A client that throws fails the TypeScript send with what it threw.
         Err(thrown) => return Err(Failure::Sdk { stage: Stage::Request, message: thrown }),
     };
-    let offered = listed.into_iter().map(tools::Listed::into_spec).collect();
+    let offered = listed.into_iter().map(|tool| ir::provider::ToolSpec {
+        name: tool.name, description: tool.description, input_schema: tool.input_schema,
+    }).collect();
     Ok((tools, offered))
 }
 

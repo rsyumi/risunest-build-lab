@@ -976,10 +976,15 @@ describe('character activation retry', () => {
     it('keeps the current destination when Realm deactivation fails', async () => {
         mocks.alertAddCharacter.mockResolvedValue('importFromRealm')
         mocks.deactivateActiveWorkingSet.mockResolvedValueOnce(false)
-
-        await addCharacter()
+        doingChat.set(true)
+        try {
+            await addCharacter()
+        } finally {
+            doingChat.set(false)
+        }
 
         expect(get(OpenRealmStore)).toBe(false)
+        expect(mocks.alertToast).toHaveBeenCalledWith(language.navigationBlockedWhileGenerating)
     })
 
     it('does not retry an activation superseded by newer character navigation', async () => {

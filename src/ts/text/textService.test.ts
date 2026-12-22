@@ -1,7 +1,6 @@
 // @vitest-environment jsdom
 import DOMPurify from 'dompurify'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { get } from 'svelte/store'
 import { language } from '../../lang'
 
 type Request = Record<string, any>
@@ -30,13 +29,12 @@ vi.mock('svelte/internal/client', async (original) => ({
 vi.unmock('katex')
 vi.mock('../tokenizer', async () => (await import('../process/tests/sendChatTestHarness')).tokenizerModule({ tokenize: async (text: string) => text.length }))
 
-import { LLMFlags, LLMModels } from '../model/modellist'
 import { ActiveConversationSession } from '../storage/activeConversationSession'
 import { setDatabaseLite, type Database, type Message } from '../storage/database.svelte'
 import { createLocalDeviceMarkers } from '../storage/deviceMarkers'
 import { loadDeviceSettings } from '../storage/deviceSettings'
 import { WindowedConversationOverlay } from '../storage/windowedConversationOverlay'
-import { alertStore, DBState, selectedCharID } from '../stores.svelte'
+import { DBState, selectedCharID } from '../stores.svelte'
 import type { NativeDisplayContext } from '../parser/nativeDisplayRender'
 import { pluginV2 } from '../plugins/plugins.svelte'
 import {
@@ -108,7 +106,7 @@ describe('the records of a request', () => {
         chat().modules = ['of-chat']
         let request: Request = {}
         const lore = () => {
-            app.answer = (_command, args) => { request = args.request; return { revision: 1, actives: [], matchLog: [], writes: [], skipped: false } }
+            app.answer = (_command, args) => { request = args.request; return { revision: 1, actives: [], matchLog: [], writes: [] } }
             return activateLore()
         }
         await lore()
@@ -117,23 +115,6 @@ describe('the records of a request', () => {
         await lore()
         expect(unsaved(request).settings.modules.map(({ id }: { id: string }) => id)).toEqual(['everywhere', 'named', 'of-chat'])
         expect(unsaved(await sent()).settings).not.toHaveProperty('modules')
-    })
-
-    it('sends the record of a model only this page lists', async () => {
-        const model = { ...LLMModels[0], id: 'dynamic_synthetic', name: 'Synthetic', internalID: 'synthetic', flags: [LLMFlags.hasPrefill] }
-        LLMModels.push(model)
-        try {
-            for (const [aiModel, expected] of [
-                ['dynamic_synthetic', { id: model.id, name: 'Synthetic', internalID: 'synthetic', format: model.format, flags: [LLMFlags.hasImageInput] }],
-                [LLMModels[0].id, undefined], ['dynamic_removed', undefined], ['hf:::synthetic', undefined],
-            ] as const) {
-                const request = await sent(() => evaluateText('x', { target: selectedTextTarget({
-                    ...DBState.db, aiModel, enableCustomFlags: true, customFlags: [LLMFlags.hasImageInput],
-                }) }))
-                if (expected) expect(request.host.pluginModel, aiModel).toMatchObject(expected)
-                else expect(request.host.pluginModel, aiModel).toBeUndefined()
-            }
-        } finally { LLMModels.pop() }
     })
 
     it('sends no character when none is selected', async () => {
@@ -297,7 +278,7 @@ it('counts the lore the core asks for and sets the variables of the activated en
         if (!request.counted) return { revision: 6, count: ['four', 'seven77'], draws: [0.5] }
         expect(request.counted).toEqual({ tokens: [4, 7], draws: [0.5] })
         expect(request.target.revision).toBe(6)
-        return { revision: 6, skipped: true, matchLog: [{ prompt: 'p', source: 's', activated: 'a' }], writes: [['__internal_ka_x', 'true']], actives: [{
+        return { revision: 6, matchLog: [{ prompt: 'p', source: 's', activated: 'a' }], writes: [['__internal_ka_x', 'true']], actives: [{
             role: 'system', tokens: 4, depth: null, pos: '', prompt: 'p', order: 100, priority: 1, source: 's', inject: null,
         }] }
     }
@@ -306,7 +287,6 @@ it('counts the lore the core asks for and sets the variables of the activated en
     // `/test_lorebook` prints the entries as JSON.
     expect(Object.keys(actives[0])).toEqual(['depth', 'pos', 'prompt', 'role', 'order', 'tokens', 'priority', 'source', 'inject'])
     expect(matchLog).toEqual([{ prompt: 'p', source: 's', activated: 'a' }])
-    expect(get(alertStore)).toMatchObject({ type: 'toast', msg: language.regexScriptTimeout })
     expect(chat().scriptstate).toEqual({ $mood: 'calm', $__internal_ka_x: 'true' })
 })
 

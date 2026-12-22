@@ -226,7 +226,7 @@ it.each([
     { code: 'storage-io', status: 503 },
     { code: 'metadata-storage', status: 503 },
     { code: 'storage-unavailable', status: 503 },
-])('defers a partially received page through a custody outage ($code) until the same page resumes', async response => {
+])('ends a partially received page at a custody outage ($code) and takes it again afterwards', async response => {
     Object.defineProperty(document, 'visibilityState', { value: 'hidden', configurable: true })
     await production.installServerSyncProduction()
     const failure = { ...response, retryable: true }
@@ -238,13 +238,14 @@ it.each([
     h.applyError = failure
     await h.runtime.drainLwwDeferred()
     expect(h.runtime.revision).toBe(before)
+    expect(await h.runtime.store.nativeReceive!.recover()).toEqual([])
     expect(h.invoke.mock.calls.some(([command]) => command === 'server_sync_lww_ack')).toBe(false)
 
     h.applyError = undefined
     await production.receiveAvailableServerChanges()
-    expect(h.invoke).toHaveBeenCalledWith('server_sync_lww_ack', {
-        request: { bindingAuthority: '4', requestId: 'pull-1' }, capability: expect.objectContaining({ nonce: nonce() }),
-    })
+    const ack = h.invoke.mock.calls.find(([command]) => command === 'server_sync_lww_ack')![1]
+    expect(ack).toEqual({ request: { bindingAuthority: '4', requestId: 'pull-1' }, capability: expect.objectContaining({ mode: 'stored' }) })
+    expect(ack.capability.nonce).not.toBe(nonce())
     expect(h.runtime.revision).toBe(before + 1)
     expect(workingCopy.characters[0]).toMatchObject({ notes: 'retained remote notes' })
 })
@@ -258,11 +259,12 @@ it('reconciles a transient local storage failure during advance without waiting 
     expect(workingCopy.characters[0]).toMatchObject({ notes: 'recovered after local failure' })
 })
 
-async function startRevokedReceive(registrationChanged = false) {
+async function startRevokedReceive(registrationChanged = false, stuck = false) {
     const invoke = h.invoke.getMockImplementation()!
     let activeNonce: string | undefined
     let registration = false
     let renewed = false
+    let failing = true
     h.invoke.mockImplementation(async (command, args) => {
         if (command === 'server_sync_configure') registration = true
         if (command === 'server_sync_lww_inspect') return {
@@ -278,18 +280,20 @@ async function startRevokedReceive(registrationChanged = false) {
             if (activeNonce) throw { code: 'invalid-device-token', status: 401, retryable: false }
             activeNonce = args.request.capability.nonce
         }
+        if (command === 'pds_native_receive_release' && stuck && failing) throw { code: 'store-error', message: 'synthetic-store-failure' }
         return invoke(command, args)
     })
     h.receivedChange = 'retained remote notes'
     await production.installServerSyncProduction()
     const controller = production.getServerSyncController()
     await vi.waitFor(() => expect(controller.snapshot()).toMatchObject({ paused: true, error: 'invalid-device-token' }))
-    expect(h.runtime.pendingWorkingSetRefreshRevision).toBeNull()
+    // Editing waits only for a receive that could not be ended.
+    expect(h.runtime.pendingWorkingSetRefreshRevision === null).toBe(!stuck)
     expect(h.invoke.mock.calls.some(([command]) => command === 'server_sync_lww_ack')).toBe(false)
-    return { controller, activeNonce }
+    return { controller, activeNonce, repair: () => { failing = false } }
 }
 
-it('resumes a revoked receive after reauthorizing the same registration without switching the library', async () => {
+it('takes a revoked page again after reauthorizing the same registration without switching the library', async () => {
     const { controller, activeNonce } = await startRevokedReceive()
     const [ack] = await Promise.all([
         nextAck(),
@@ -297,24 +301,33 @@ it('resumes a revoked receive after reauthorizing the same registration without 
             expect(controller.snapshot()).toMatchObject({ paused: false, blockedCode: '' })
         }),
     ])
-    expect(ack).toEqual({
-        request: { bindingAuthority: '4', requestId: 'pull-1' }, capability: expect.objectContaining({ nonce: activeNonce }),
-    })
+    expect(ack).toEqual({ request: { bindingAuthority: '4', requestId: 'pull-1' }, capability: expect.objectContaining({ mode: 'stored' }) })
+    expect((ack as any).capability.nonce).not.toBe(activeNonce)
     expect(h.invoke).toHaveBeenCalledWith('server_sync_lww_ack', ack)
     expect(workingCopy.characters[0]).toMatchObject({ notes: 'retained remote notes' })
     expect(h.invoke.mock.calls.some(([command]) => command === 'pds_lww_switch_target')).toBe(false)
 })
 
-it('settles the revoked receive on explicit disconnect without applying or acknowledging its remaining page', async () => {
+it('connects a changed registration at once after a revoked receive', async () => {
     const { controller } = await startRevokedReceive(true)
+    expect(await h.runtime.store.nativeReceive!.recover()).toEqual([])
     await expect(production.connectServerSync({ endpoint: 'https://synthetic.invalid', libraryId: 'library', deviceId: 'replacement', token: 'new' }))
-        .rejects.toMatchObject({ code: 'server-disconnect-required' })
+        .resolves.toMatchObject({ kind: 'bound' })
+    expect(controller.snapshot()).toMatchObject({ status: { bound: true }, paused: false, blockedCode: '' })
+})
+
+it('switches nothing beside a revoked receive that could not be ended, and disconnects once it is', async () => {
+    const { controller, repair } = await startRevokedReceive(true, true)
+    await expect(production.connectServerSync({ endpoint: 'https://synthetic.invalid', libraryId: 'library', deviceId: 'replacement', token: 'new' }))
+        .rejects.toThrow()
     expect(controller.snapshot().status.bound).toBe(true)
     expect(h.invoke.mock.calls.some(([command]) => ['server_sync_lww_prepare_fresh_writer', 'pds_lww_switch_target'].includes(command))).toBe(false)
+    repair()
+    await h.runtime.retryCommittedWorkingSetRefresh()
+    expect(h.runtime.pendingWorkingSetRefreshRevision).toBeNull()
+    expect(await h.runtime.store.nativeReceive!.recover()).toEqual([])
     await production.disconnectServerSync()
     expect(controller.snapshot().status.bound).toBe(false)
-    expect(await h.runtime.store.nativeReceive!.recover()).toEqual([])
-    expect(h.runtime.pendingWorkingSetRefreshRevision).toBeNull()
     expect(workingCopy.characters[0]).not.toMatchObject({ notes: 'retained remote notes' })
     expect(h.invoke.mock.calls.some(([command]) => command === 'server_sync_lww_ack')).toBe(false)
 })

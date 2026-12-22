@@ -761,7 +761,7 @@ async fn continue_keeps_deferred_cbs_added_by_editoutput() {
             assert_eq!(harness.conversation()["scriptstate"]["$prior"], "Edited preview");
             assert_eq!(harness.messages()[0]["data"], "Question edited");
         }
-        let edited = "Base continued. Edited by the plugin.";
+        let edited = "Base continued. {{setvar::mood::lost}}{{screenwidth}}";
         assert!(answer(&port, consumer, id, &json!({"ok":true,"value":edited}).to_string()).await.is_none());
         let execution = finish(owner).await;
         assert_eq!(phase(&execution), Phase::Completed, "streamed={streamed} preview={preview}: {:?}", execution.diagnostic);
