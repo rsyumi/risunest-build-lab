@@ -3,45 +3,46 @@ import type { LanguageFn } from 'highlight.js'
 import hljs from 'highlight.js/lib/core'
 import katex from 'katex'
 import { appVer } from '../appVersion'
+import type { CbsHistoryAccess } from '../cbsHistoryAccess'
 import type { BoundedLiveChatParserProjection } from '../selectedConversationLiveParserProjection'
 import { isMetadataOnlySelectedConversation } from '../storage/selectedConversationLifecycle'
-import { getHistoryMessage, resolveHistoryWindowChat } from '../process/historyWindowIndex'
+import { getHistoryMessage, historyLength, resolveHistoryWindowChat } from '../process/historyWindowIndex'
 import { displayTimeZone } from '../process/localTimeZone'
 import type { LLMModel } from '../model/types'
+import type { ActiveConversationSession } from '../storage/activeConversationSession'
 import type { character, Message } from '../storage/database.svelte'
-import type { CapturedDisplayHistory, DisplayHistory, DisplayHistoryReads, DisplayHistorySource } from './displayHistory'
 import type { CbsConditions, ParseMarkdownRenderContext, simpleCharacterArgument } from './parser.svelte'
 import { caseUnicode } from '../process/caseUnicode'
 import type { DeferredInlayMarkerRegistry, InlayRenderSource } from '../process/files/inlayRenderSource'
 import { graphemeSegmenterUnicode } from './streamingThoughtPreview'
 
 /** A string as the native render takes and returns it: UTF-16 units when it holds an isolated surrogate. */
-type WireText = string | { u: number[] }
+export type WireText = string | { u: number[] }
 
 const isolatedSurrogate = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/
 
-function wire(value: string): WireText {
+export function wire(value: string): WireText {
     if (!isolatedSurrogate.test(value)) return value
     const u = new Array<number>(value.length)
     for (let index = 0; index < value.length; index++) u[index] = value.charCodeAt(index)
     return { u }
 }
 
-function read(value: WireText): string {
+export function read(value: WireText): string {
     if (typeof value === 'string') return value
     let text = ''
     for (let index = 0; index < value.u.length; index += 8192) text += String.fromCharCode(...value.u.slice(index, index + 8192))
     return text
 }
 
-function wireOrNull(value: string | null | undefined): WireText | null {
+export function wireOrNull(value: string | null | undefined): WireText | null {
     return value === null || value === undefined ? null : wire(value)
 }
 
 type DisplayStyle<T> = { css: T } | { fallback: T } | { decoded: T }
 export type NativeStyleTable = DisplayStyle<string>[]
 export interface NativeDisplayStyles {
-    resolve(payloads: string[], returnCssError: boolean): Promise<{ styles: NativeStyleTable, reads: string[], untracked: boolean }>
+    resolve(payloads: string[], returnCssError: boolean, history?: CbsHistoryAccess): Promise<{ styles: NativeStyleTable, reads: string[], untracked: boolean }>
     cancel(): void
 }
 
@@ -70,7 +71,29 @@ function cancelSession(session: number) {
     void invoke('render_display_cancel', { session }).catch(() => {})
 }
 
-function pendingStyles(session: number, captured?: CapturedDisplayHistory, signal?: AbortSignal): NativeDisplayStyles {
+function preparedHistory(history: CbsHistoryAccess, transientIndex?: number) {
+    // Native display supplies the transient row separately from the prepared prefix.
+    const prepared: number[] = []
+    for (const [index] of history.preparedRows()) {
+        if (index !== transientIndex) prepared.push(index)
+    }
+    return {
+        prepared,
+        searches: Array.from(history.preparedSearches?.() ?? []),
+    }
+}
+
+// A style can introduce a history lookup after scripts or translation have produced the markup.
+function styleHistory(context?: NativeDisplayContext, history?: CbsHistoryAccess) {
+    if (!context?.prepared || context.revision == null || !history) return
+    if (history.dependencies.all) return { complete: true }
+    const prepared = context.prepared
+    const requested = preparedHistory(history, context.transient ? context.index : undefined)
+    if (requested.prepared.some(index => index !== context.index && !prepared.includes(index))
+        || requested.searches.some(key => !context.searches?.includes(key))) return requested
+}
+
+function pendingStyles(session: number, context?: NativeDisplayContext, signal?: AbortSignal): NativeDisplayStyles {
     let pending = true
     function cancel() {
         if (!pending) return
@@ -81,22 +104,17 @@ function pendingStyles(session: number, captured?: CapturedDisplayHistory, signa
     signal?.addEventListener('abort', cancel, { once: true })
     return {
         cancel,
-        async resolve(payloads, returnCssError) {
+        async resolve(payloads, returnCssError, history) {
             if (!pending) throw new Error('Display style session closed')
             try {
-                const request = renderCommand<{ styles?: DisplayStyle<WireText>[], reads: WireText[], untracked: boolean, history?: DisplayHistoryReads } | null>(
-                    'render_display_styles', { session, payloads: payloads.map(wire), returnCssError }, signal)
-                const result = await (captured ? request.catch(() => null) : request)
+                const result = await renderCommand<{ styles: DisplayStyle<WireText>[], reads: WireText[], untracked: boolean } | null>(
+                    'render_display_styles', {
+                        session, payloads: payloads.map(wire), returnCssError, ...styleHistory(context, history),
+                    }, signal)
                 signal?.throwIfAborted()
-                if (result?.styles?.length !== payloads.length) {
-                    if (!captured) throw new Error('Display style rendering failed')
-                    // The row still shows, without the styles that could not be read.
-                    captured.read({ all: true })
-                    return { styles: payloads.map(() => ({ fallback: '' })), reads: [], untracked: true }
-                }
+                if (result?.styles.length !== payloads.length) throw new Error('Display style rendering failed')
                 pending = false
                 signal?.removeEventListener('abort', cancel)
-                captured?.read(result.history)
                 return { styles: result.styles.map(readStyle), reads: result.reads.map(read), untracked: result.untracked }
             } finally {
                 cancel()
@@ -109,16 +127,24 @@ export interface NativeDisplayContext {
     characterId: string
     conversationId: string
     presetId?: string
+    revision?: number
+    recordsCurrent?: () => boolean
+    totalMessages: number
     index: number
-    /** Undefined for a greeting, and for a row the view knows only by its index. */
-    message?: Readonly<Message>
     chatId?: string
     transient?: Message
     live?: BoundedLiveChatParserProjection['liveDelivery']
     scriptstate?: Record<string, unknown>
+    prepared?: number[]
+    searches?: string[]
     currentTime?: number
     messageTimestamp?: number
-    history: DisplayHistorySource
+    liveVersion?: {
+        session: ActiveConversationSession
+        contentVersion: number
+        wasDirty: boolean
+        target?: Message
+    }
 }
 
 export function nativeDisplayContext(
@@ -128,75 +154,69 @@ export function nativeDisplayContext(
     conditions: CbsConditions,
     selected: character | undefined,
     preset: () => string | undefined,
-    openHistory: (characterId: string, conversationId: string) => DisplayHistorySource,
+    peekSession?: () => ActiveConversationSession | null,
+    peekRevision?: (characterId: string, conversationId: string) => number | null,
 ): NativeDisplayContext | undefined {
-    const parser = context.scriptContext?.parserContext
-    if (context.scriptContext && !parser?.displayHistory) return
-    const owner = parser?.character ?? selected
-    if (!char || owner?.chaId !== char.chaId || !Number.isSafeInteger(index) || index < -1) return
-    const chat = parser ? owner.chats[owner.chatPage] : resolveHistoryWindowChat(owner.chats?.[owner.chatPage])
-    if (!chat?.id || !chat.message) return
+    if (!char || selected?.chaId !== char.chaId || !Number.isSafeInteger(index) || index < -1) return
     const projection = context.parserProjection
-    if (projection && (projection.characterId !== char.chaId || projection.conversationId !== chat.id || projection.chatID !== index)) return
-    const message = index < 0 ? undefined : projection ? projection.messages[projection.projectedChatID]
-        : parser ? chat.message[context.projectedChatID ?? index] : getHistoryMessage(chat, index)
-    // Only the store knows the rows of a conversation that is not loaded.
-    if (index >= 0 && !message && !projection && !isMetadataOnlySelectedConversation(chat)) return
-    if (message && conditions.chatRole && conditions.chatRole !== message.role) return
-    if (index < 0 && conditions.chatRole && conditions.chatRole !== 'char') return
+    if (projection?.pendingHistory || (!projection && context.scriptContext)) return
+    const chat = resolveHistoryWindowChat(selected.chats?.[selected.chatPage])
+    if (!chat?.id) return
+    if (projection) {
+        if (projection.characterId !== char.chaId || projection.conversationId !== chat.id || projection.chatID !== index) return
+    } else if (isMetadataOnlySelectedConversation(chat) || !chat.message) return
+    const message = index < 0 ? undefined : projection ? projection.messages[projection.projectedChatID] : getHistoryMessage(chat, index)
+    if (index >= 0 && !message) return
+    if (conditions.chatRole && conditions.chatRole !== (message?.role ?? 'char')) return
     if (conditions.firstmsg != null && conditions.firstmsg !== (index < 0)) return
-    const transient = context.scriptContext?.transientReply ? message : undefined
+    const parser = projection?.context.parserContext
+    const transient = projection?.context.transientReply ? message : undefined
+    const live = transient ? projection?.liveDelivery : undefined
+    const history = parser?.historyAccess
+    const session = !projection ? peekSession?.() : null
     const { chaId: characterId } = char
-    const history = parser?.displayHistory ?? openHistory(characterId, chat.id)
-    // Listeners write to the open conversation. A projection holds the variables from when it was made.
-    const live = history.pass !== 'detached' && selected?.chaId === characterId
-        ? selected.chats.find(({ id }) => id === chat.id) : undefined
+    const conversationId = chat.id
+    const presetId = preset()
+    const revision = peekRevision?.(characterId, conversationId)
     return {
-        characterId, conversationId: chat.id, presetId: preset(), index, message, chatId: message?.chatId, transient,
-        live: transient ? projection?.liveDelivery : undefined,
-        scriptstate: (live ?? chat).scriptstate,
+        characterId, conversationId, presetId,
+        revision: projection?.revision ?? revision ?? undefined,
+        recordsCurrent: peekRevision && (() => revision != null && (!projection || projection.revision === revision)
+            && preset() === presetId && peekRevision(characterId, conversationId) === revision),
+        totalMessages: projection ? projection.totalMessages - (transient && !live?.replaceTail ? 1 : 0) : historyLength(chat),
+        index,
+        chatId: message?.chatId,
+        transient,
+        live,
+        scriptstate: parser?.character.chats[parser.character.chatPage]?.scriptstate,
+        ...(history && !history.dependencies.all ? preparedHistory(history, transient ? index : undefined) : {}),
         currentTime: parser?.currentTime,
         messageTimestamp: message?.time,
-        history,
+        liveVersion: session?.matchesConversation(char.chaId, chat) ? {
+            session, contentVersion: session.contentVersion, wasDirty: session.contentVersion > session.persistedVersion, target: message,
+        } : undefined,
     }
 }
 
 type ScriptReply = { text: string, variables: [string, string | null][] }
-/** The last value a listener left in a chat variable. */
-export type NativeDisplayVariable = { name: string, value?: unknown }
 type ScriptResult<T> = {
     text: T
     edits: { index: number, data: T }[]
     emotions: [T, T][]
     reads: T[]
     untracked: boolean
-    variables?: { name: T, value?: unknown }[]
-    /** The page replaces the names of dynamic assets in the text. */
-    dynamicAssets?: boolean
-    /** What the app core has no display support for and left out. */
-    skipped?: string[]
-    timedOut?: boolean
 }
 
-export type NativeDisplayRunner = Pick<NativeDisplayContext, 'characterId' | 'conversationId' | 'index' | 'message' | 'history'> & ((input: {
+export type NativeDisplayRunner = Pick<NativeDisplayContext, 'characterId' | 'conversationId' | 'chatId' | 'index' | 'liveVersion' | 'recordsCurrent'> & ((input: {
     live: boolean
     scripts: { regexExcluded: boolean, displayRecovery: boolean, pluginEditDisplay: number }
     previousId?: string | null
     scriptstate?: Record<string, unknown>
-    /** When the view asked for this display, in epoch milliseconds. */
-    requestedAt?: number
-    /** Keeps what the listeners wrote so far, before a page script runs. */
-    commit(variables: NativeDisplayVariable[]): void
-    avatar(owner: 'character' | 'persona'): Promise<string>
+    lua(text: string): Promise<ScriptReply>
     plugin(text: string): Promise<ScriptReply>
 }) => Promise<ScriptResult<string> | null>)
 
-type ScriptStep = { kind: 'plugin', text: WireText, variables?: { name: WireText, value?: unknown }[] }
-    | { kind: 'avatar', avatar: 'character' | 'persona' }
-    | ({ kind: 'done', history?: DisplayHistoryReads } & ScriptResult<WireText>)
-
-const readVariables = (variables: { name: WireText, value?: unknown }[] = []): NativeDisplayVariable[] =>
-    variables.map(({ name, value }) => ({ name: read(name), value }))
+type ScriptStep = { kind: 'lua' | 'plugin', text: WireText } | ({ kind: 'done' } & ScriptResult<WireText>)
 
 export type NativeDisplayMode = 'normal' | 'back' | 'pretranslate' | 'notrim'
 
@@ -291,7 +311,7 @@ function pluginModelInfo(model?: LLMModel) {
     return { id, name, shortName, internalID, format, provider, tokenizer, flags }
 }
 
-function displayHost(currentTime = Date.now(), timestamp?: number, pluginModel?: LLMModel) {
+export function displayHost(currentTime = Date.now(), timestamp?: number, pluginModel?: LLMModel) {
     const messageDate = timestamp && Number.isFinite(timestamp) ? new Date(timestamp) : undefined
     const year = new Date(currentTime).getUTCFullYear()
     const name = Intl.DateTimeFormat().resolvedOptions().timeZone
@@ -304,7 +324,7 @@ function displayHost(currentTime = Date.now(), timestamp?: number, pluginModel?:
     }
 }
 
-const js = { caseUnicode: caseUnicode(), segmenter: graphemeSegmenterUnicode() }
+export const js = { caseUnicode: caseUnicode(), segmenter: graphemeSegmenterUnicode() }
 
 // The languages renderHighlightableMarkdown loads, under the names it registers them by.
 const highlightLanguages: Record<string, () => Promise<{ default: LanguageFn }>> = {
@@ -327,7 +347,17 @@ const highlightLanguages: Record<string, () => Promise<{ default: LanguageFn }>>
     yaml: () => import('highlight.js/lib/languages/yaml'),
 }
 
-async function highlight(language: string, code: string): Promise<string | null> {
+/** The KaTeX result of a formula, or null when it does not parse. */
+export function renderMath(tex: string): string | null {
+    try {
+        return katex.renderToString(tex, { displayMode: false, throwOnError: true, output: 'mathml' })
+    } catch (error) {
+        console.error('KaTeX render error:', error)
+        return null
+    }
+}
+
+export async function highlight(language: string, code: string): Promise<string | null> {
     try {
         if (!hljs.getLanguage(language)) {
             const load = highlightLanguages[language]
@@ -340,22 +370,12 @@ async function highlight(language: string, code: string): Promise<string | null>
     }
 }
 
-/** `history` for this row. A detached reply that takes the last message's place is read after the messages before it. */
-function wireHistory({ transient, live, index }: NativeDisplayContext, { revision, totalMessages, edits, lease }: DisplayHistory) {
-    const replaces = transient && !live && index === totalMessages - 1
-    return {
-        revision, totalMessages: replaces ? index : totalMessages, lease,
-        edits: replaces ? [...edits, { start: index, deleteCount: 1, messages: [] }] : edits,
-    }
-}
-
-function wireContext(source: NativeDisplayContext, history: DisplayHistory) {
-    const { characterId, conversationId, presetId, index, chatId, transient, live, scriptstate } = source
-    const { revision, totalMessages, edits, lease } = wireHistory(source, history)
-    return {
-        characterId, conversationId, presetId, index, chatId, scriptstate, revision, totalMessages, nativeHistory: { edits, lease },
-        ...(live ? { live } : { transient }),
-    }
+export function wireContext(source: NativeDisplayContext) {
+    // Session identity stays in this document. Time values belong to the script host.
+    const { currentTime: _time, messageTimestamp: _timestamp, liveVersion: _version, recordsCurrent: _current,
+        transient, live, ...context } = source
+    if (live) return { ...context, live }
+    return { ...context, transient }
 }
 
 // Omit the text only when the native delivery already contains this exact input.
@@ -367,53 +387,32 @@ function checkDelivery(context: NativeDisplayContext | undefined, reason: string
     if (context?.live && reason === 'display-live') throw new DOMException('Live display superseded', 'AbortError')
 }
 
-// The conversation moved on, or the app core had no room, before the pass did anything. Asked again, it can succeed.
-const races = new Set(['display-stale', 'display-edits', 'revision', 'display-memory', 'display-session', 'display-history'])
-
-/** Waits before asking again after a decline, or returns false when asking again is of no use. */
-async function asksAgain(reason: string, attempt: number, signal?: AbortSignal): Promise<boolean> {
-    if (!races.has(reason) || attempt >= (reason === 'display-memory' ? 10 : 5)) return false
-    await new Promise(resolve => setTimeout(resolve, Math.min(500, 20 * 2 ** attempt)))
-    signal?.throwIfAborted()
-    return true
-}
-
 type PreparedText<T> = { text: T, reads: T[], untracked: boolean }
 
-/** The CBS of `source`, a message's text or markup around it, or of the reply that `context` delivers. */
 export async function prepareDisplayNatively(
-    context: NativeDisplayContext, pluginModel?: LLMModel, signal?: AbortSignal, source?: { text: string, markup: boolean },
+    context: NativeDisplayContext, pluginModel?: LLMModel, signal?: AbortSignal,
 ): Promise<PreparedText<string> | null> {
     signal?.throwIfAborted()
-    if (!context.live && !source) return null
+    if (!context.live) return null
     const epoch = await rendererEpoch().catch(() => null)
     signal?.throwIfAborted()
-    if (epoch == null || !Number.isSafeInteger(epoch)) return null
-    for (let attempt = 0; ; attempt++) {
-        const captured = context.history.capture() ?? await context.history.settle(signal)
-        if (!captured) return null
-        const result = await renderCommand<PreparedText<WireText> & { history?: DisplayHistoryReads } | { declined: string } | { failed: string }>(
-            'render_display_prepare', { request: {
-                epoch, context: wireContext(context, captured.history),
-                host: displayHost(context.currentTime, context.messageTimestamp, pluginModel),
-                ...(source && { text: wire(source.text) }), markup: source?.markup ?? false,
-            } }, signal,
-        ).catch(() => null)
-        signal?.throwIfAborted()
-        if (result && 'text' in result) {
-            captured.read(result.history)
-            return { text: read(result.text), reads: result.reads.map(read), untracked: result.untracked }
-        }
-        const reason = !result ? 'invoke' : 'declined' in result ? result.declined : result.failed
-        checkDelivery(context, reason)
-        if (!await asksAgain(reason, attempt, signal)) {
-            captured.read({ all: true })
-            return null
-        }
+    if (epoch == null || !Number.isSafeInteger(epoch) || context.recordsCurrent?.() === false) return null
+    const result = await renderCommand<PreparedText<WireText> | { declined: string } | { failed: string }>(
+        'render_display_prepare', { request: {
+            epoch, context: wireContext(context), host: displayHost(context.currentTime, context.messageTimestamp, pluginModel),
+        } }, signal,
+    ).catch(() => null)
+    signal?.throwIfAborted()
+    if (!result) return null
+    if (!('text' in result)) {
+        checkDelivery(context, 'declined' in result ? result.declined : result.failed)
+        return null
     }
+    if (context.recordsCurrent?.() === false) throw new DOMException('Live display records changed', 'AbortError')
+    return { text: read(result.text), reads: result.reads.map(read), untracked: result.untracked }
 }
 
-function wireRequest(request: NativeDisplayRequest, firstSlot: number | null, epoch: number, history?: DisplayHistory, assetMaxDifference?: number) {
+function wireRequest(request: NativeDisplayRequest, firstSlot: number | null, epoch: number, assetMaxDifference?: number) {
     const { character, quotes } = request
     return {
         ...displayText(request.context, request.text),
@@ -439,42 +438,21 @@ function wireRequest(request: NativeDisplayRequest, firstSlot: number | null, ep
             unformatQuotes: quotes.unformatQuotes,
             blockquoteStyling: quotes.blockquoteStyling,
         },
-        js, epoch, context: request.context && history ? {
-            ...wireContext(request.context, history), assetMaxDifference, legacyMediaFindings: assetMaxDifference === -1,
+        js, epoch, context: request.context ? {
+            ...wireContext(request.context), assetMaxDifference, legacyMediaFindings: assetMaxDifference === -1,
         } : undefined,
     }
 }
 
 /**
- * `parseMarkdownForDisplay` up to `trimMarkdown` in the app core. A row of a conversation is asked for again while the
- * conversation moves on under it, until its scripts have run.
+ * `parseMarkdownForDisplay` up to `trimMarkdown` in the app core: the render asks for one answer at a time and the
+ * host gives it. After a callback we must finish the script pass or report its failure. A later renderer decline
+ * can continue from the completed script result.
  */
 export async function renderDisplayNatively(
     request: NativeDisplayRequest,
     host: NativeDisplayHost,
     ready: Promise<void> | null = null,
-): Promise<NativeDisplayResult> {
-    const [epoch] = await Promise.all([rendererEpoch().catch(() => null), ready])
-    host.signal?.throwIfAborted()
-    if (epoch == null || !Number.isSafeInteger(epoch)) return { kind: 'declined', reason: 'display-session', scripted: null }
-    const history = request.context?.history
-    if (!history) return renderOnce(request, host, epoch)
-    for (let attempt = 0; ; attempt++) {
-        const captured = history.capture() ?? await history.settle(host.signal)
-        if (!captured) return { kind: 'declined', reason: 'display-unsaved', scripted: null }
-        const result = await renderOnce(request, host, epoch, captured)
-        if (result.kind === 'done' || result.scripted) return result
-        if (!await asksAgain(result.reason, attempt, host.signal)) {
-            // Any later change can let the row render whole.
-            captured.read({ all: true })
-            return result
-        }
-    }
-}
-
-/** The render asks for one answer at a time and the host gives it. A decline after the scripts continues from their result. */
-async function renderOnce(
-    request: NativeDisplayRequest, host: NativeDisplayHost, epoch: number, captured?: CapturedDisplayHistory,
 ): Promise<NativeDisplayResult> {
     const sources = new Map<string, InlayRenderSource>()
     const firstSlot = host.registry.nextSlot
@@ -488,54 +466,43 @@ async function renderOnce(
         }
         return response
     }
-    let scriptDecline: { reason: string, started: boolean } | undefined
+    const staleAssets = Symbol('display-records-changed')
+    let stored = false
+    let scriptDecline: string | undefined
     const runScripts = async (input: Parameters<NativeDisplayRunner>[0]): Promise<ScriptResult<string> | null> => {
-        const { live, scripts, previousId, scriptstate, requestedAt, commit, avatar, plugin } = input
-        // An earlier row can have changed the conversation while this one waited for its turn.
-        const current = live ? request.context!.history.capture() : null
-        const { revision, totalMessages, edits } = (current ?? captured!).history
+        const { live, scripts, previousId, scriptstate, lua, plugin } = input
         let reply: Record<string, unknown> = {
-            kind: 'runScripts', live, scripts, previousId: wireOrNull(previousId), scriptstate, requestedAt,
+            kind: 'runScripts', live, scripts, previousId: wireOrNull(previousId), scriptstate,
             host: displayHost(request.context?.currentTime, request.context?.messageTimestamp, host.pluginModel),
-            ...(current && { history: { revision, totalMessages, edits } }),
         }
         let started = false
         for (;;) {
             const response = await call('render_display_resume', { session, reply }) ?? { failed: 'invoke' }
             host.signal?.throwIfAborted()
             if (!('step' in response)) {
-                scriptDecline = { reason: 'declined' in response ? response.declined : response.failed, started }
+                const reason = 'declined' in response ? response.declined : response.failed
+                if (started) throw new Error(reason)
+                scriptDecline = reason
                 return null
             }
             if (response.session !== session || response.step.kind !== 'scriptStep') throw new Error('Invalid display script response')
             const step = response.step.value
             if (step.kind === 'done') {
-                ;(current ?? captured!).read(step.history)
                 return {
                     text: read(step.text),
                     edits: step.edits.map(({ index, data }) => ({ index, data: read(data) })),
                     emotions: step.emotions.map(([key, value]) => [read(key), read(value)]),
                     reads: step.reads.map(read),
                     untracked: step.untracked,
-                    variables: readVariables(step.variables),
-                    dynamicAssets: step.dynamicAssets,
-                    skipped: step.skipped,
-                    timedOut: step.timedOut,
                 }
             }
             started = true
-            if (step.kind === 'avatar') {
-                const value = await avatar(step.avatar).then(text => ({ text: wire(text) }), error => ({ error: wire(String(error?.message ?? error)) }))
-                reply = { kind: 'scriptReply', value: { kind: step.kind, ...value } }
-            } else {
-                commit(readVariables(step.variables))
-                const result = await plugin(read(step.text))
-                reply = { kind: 'scriptReply', value: {
-                    kind: step.kind, text: wire(result.text),
-                    variables: result.variables.map(([name, value]) => [wire(name), wireOrNull(value)]),
-                } }
-            }
+            const result = await (step.kind === 'lua' ? lua : plugin)(read(step.text))
             host.signal?.throwIfAborted()
+            reply = { kind: 'scriptReply', value: {
+                kind: step.kind, text: wire(result.text),
+                variables: result.variables.map(([name, value]) => [wire(name), wireOrNull(value)]),
+            } }
         }
     }
     const answer = async (step: Exclude<Step, { kind: 'done' }>) => {
@@ -554,12 +521,19 @@ async function renderOnce(
                 const firstParsed = read(step.text)
                 const target = request.context
                 const runner = target && Object.assign(runScripts, {
-                    characterId: target.characterId, conversationId: target.conversationId, index: target.index,
-                    message: target.message, history: target.history,
+                    characterId: target.characterId, conversationId: target.conversationId, chatId: target.chatId, index: target.index,
+                    liveVersion: target.liveVersion,
+                    recordsCurrent: () => {
+                        // Under the script lock, discard a stale first pass before any live effect.
+                        if (stored && target.recordsCurrent?.() === false) {
+                            stored = false
+                            if (firstParsed !== request.text) throw staleAssets
+                        }
+                        return stored
+                    },
                 })
                 const data = await host.scripts(firstParsed, runner)
-                // A pass that stopped after a page script ran does not run again. Its input is shown.
-                if (!scriptDecline || scriptDecline.started) scripted = { firstParsed, data }
+                scripted = { firstParsed, data }
                 return { kind: step.kind, ...displayText(target, data) }
             }
             case 'inlays': {
@@ -573,17 +547,7 @@ async function renderOnce(
                 return { kind: step.kind, inlays }
             }
             case 'math':
-                return {
-                    kind: step.kind,
-                    values: step.tex.map((tex) => {
-                        try {
-                            return wire(katex.renderToString(read(tex), { displayMode: false, throwOnError: true, output: 'mathml' }))
-                        } catch (error) {
-                            console.error('KaTeX render error:', error)
-                            return null
-                        }
-                    }),
-                }
+                return { kind: step.kind, values: step.tex.map((tex) => wireOrNull(renderMath(read(tex)))) }
             case 'highlights': {
                 const values = []
                 for (const { language, code } of step.blocks) values.push(wireOrNull(await highlight(language, read(code))))
@@ -592,9 +556,13 @@ async function renderOnce(
         }
     }
     try {
-        let response = await call('render_display_start', {
-            request: wireRequest(request, firstSlot, epoch, captured?.history, host.assetMaxDifference),
-        })
+        const [epoch] = await Promise.all([rendererEpoch().catch(() => null), ready])
+        host.signal?.throwIfAborted()
+        if (epoch == null || !Number.isSafeInteger(epoch)) return declined('display-session')
+        stored = request.context?.recordsCurrent?.() !== false
+        if (!stored && request.context?.live) return declined('display-records-changed')
+        const start = stored ? request : { ...request, context: undefined }
+        let response = await call('render_display_start', { request: wireRequest(start, firstSlot, epoch, host.assetMaxDifference) })
         for (;;) {
             if (response && 'step' in response) session = response.session
             host.signal?.throwIfAborted()
@@ -615,18 +583,18 @@ async function renderOnce(
                 }
                 for (const { id, source } of registrations) host.registry.register(id, source!)
                 const html = read(step.html)
-                const styles = session === null ? undefined : pendingStyles(session, captured, host.signal)
+                const styles = session === null ? undefined : pendingStyles(session, start.context, host.signal)
                 session = null
                 return { kind: 'done', html, trim: step.trim, styleHistory: step.styleHistory, styles }
             }
             const reply = await answer(step)
             host.signal?.throwIfAborted()
-            if (scriptDecline) {
-                if (scriptDecline.started) captured?.read({ all: true })
-                return declined(scriptDecline.reason)
-            }
+            if (scriptDecline) return declined(scriptDecline)
             response = await call('render_display_resume', { session, reply })
         }
+    } catch (error) {
+        if (error === staleAssets) return declined('display-records-changed')
+        throw error
     } finally {
         if (session !== null) cancelSession(session)
     }

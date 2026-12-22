@@ -143,6 +143,8 @@ pub(super) struct Flags {
     pub first_message: bool,
     pub role: Option<Units>,
     pub chat_role: Option<Units>,
+    // `chara: name`.
+    pub chara_name: Option<Units>,
 }
 
 // One setChatVar call: the value, None for undefined, and the stored value it replaced.
@@ -948,9 +950,11 @@ pub(super) fn char_(c: &mut Call) -> Result<Out, String> {
     }
     let data = data(c)?;
     let written = host(c)?.written.name.clone();
+    let named = flags(c)?.chara_name.clone();
     Ok(match &data.character {
         Some(character) if character.nickname.is_empty() => Out::Text(written.map_or_else(|| character.name.clone(), |name| name.0.clone())),
         Some(character) => Out::Text(character.nickname.clone()),
+        None if named.is_some() => Out::Text(named.unwrap_or_default()),
         // tokenizeAccurate makes the arg's chara 'bot' when no character is selected.
         None if c.env.options.tokenize_accurate => Out::Text(units("bot")),
         None => Out::Preserve,
