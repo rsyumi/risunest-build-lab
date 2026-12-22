@@ -7,7 +7,7 @@ type Request = Record<string, any>
 const app = vi.hoisted(() => {
     const app = {
         answer: (_command: string, _args: Record<string, any>): unknown => { throw new Error('no answer') },
-        session: null as unknown, authority: null as unknown, revision: null as number | null, flush: async () => {},
+        session: null as unknown, authority: null as unknown, revision: null as number | null,
     }
     const invoke = async (command: string, args: Record<string, any>) => /^text_/.test(command) ? app.answer(command, structuredClone(args)) : new Promise(() => {})
     Object.assign(window, { __TAURI_INTERNALS__: { invoke, transformCallback: () => 0,
@@ -20,7 +20,6 @@ vi.mock('../storage/persistentDataRuntime.svelte', async (original) => ({
     peekActiveConversationSession: () => app.session,
     captureSelectedConversationAuthority: () => app.authority,
     peekDisplayRecordRevision: () => app.revision,
-    flushPendingDataLocally: () => app.flush(),
 }))
 // The effects of the app's modules start while their import cycle is still loading.
 vi.mock('svelte/internal/client', async (original) => ({
@@ -38,8 +37,8 @@ import { DBState, selectedCharID } from '../stores.svelte'
 import type { NativeDisplayContext } from '../parser/nativeDisplayRender'
 import { pluginV2 } from '../plugins/plugins.svelte'
 import {
-    activateLore, displayScriptRunner, evaluateText, evaluateTexts, renderMarkdownTexts, renderPostTranslation, renderReleaseNotes,
-    renderSafeMarkdown, runEditDisplay, runEditProcess, selectedTextTarget, TextServiceError, type MessageEdit,
+    activateLore, displayScriptRunner, evaluateText, evaluateTexts, latestEvaluation, renderMarkdownTexts, renderPostTranslation, renderSafeMarkdown,
+    runEditDisplay, runEditProcess, selectedTextTarget, TextServiceError, type MessageEdit,
 } from './textService'
 
 const row = (data: string): Message => ({ role: 'user', data, chatId: data })
@@ -116,11 +115,6 @@ describe('the records of a request', () => {
         const request = await sent()
         expect(request.target.revision).toBe(9)
         expect(applied(stored, unsaved(request).messages)).toEqual(['A', 'c', 'd'])
-        // An edit of the caller counts from the messages the page shows.
-        const messages: MessageEdit[] = [{ start: 1, deleteCount: 1, messages: [row('C')] }]
-        const edited = await sent(() => evaluateText('x', { target: { ...selectedTextTarget(), overrides: { messages } } }))
-        expect(edited.target.revision).toBe(9)
-        expect(applied(stored, unsaved(edited).messages)).toEqual(['A', 'C', 'd'])
     })
 
     it('turns the stored messages into those of a windowed conversation', async () => {
@@ -151,17 +145,6 @@ describe('the records of a request', () => {
         overlay.revision = 9
         await expect(evaluateText('x', { target: { ...selectedTextTarget(), revision: 9 } })).rejects.toMatchObject({ code: 'stale' })
         expect(revisions).toEqual([9, 10, 9])
-    })
-
-    it('saves a record that is not stored yet, once', async () => {
-        let stored = false
-        app.flush = vi.fn(async () => { stored = true })
-        app.answer = () => { if (stored) return texts('done'); throw { code: 'missing', name: null } }
-        await expect(evaluateText('x')).resolves.toBe('done')
-        app.flush = vi.fn(async () => {})
-        app.answer = () => { throw { code: 'missing', name: null } }
-        await expect(evaluateText('x')).rejects.toMatchObject({ code: 'missing' })
-        expect(app.flush).toHaveBeenCalledOnce()
     })
 })
 
@@ -281,15 +264,6 @@ it('renders the formulas and code blocks the core asks for', async () => {
     await expect(renderMarkdownTexts(['plain', 'code'])).resolves.toEqual(['<p>plain</p>', '<p>done</p>'])
     expect(answers).toEqual([{ text: 'code', math: [expect.stringContaining('<math'), null], highlights: [expect.stringContaining('hljs-keyword'), null] }])
     await expect(renderPostTranslation('code')).resolves.toBe('<p>done</p>')
-    // A captured row keeps the quote settings of its capture.
-    const quotes: Request[] = []
-    app.answer = (_command, { request }) => { quotes.push(request.quotes); return [{ kind: 'html', html: '' }] }
-    const captured = { customQuotes: true, customQuotesData: ['a', 'b', 'c', 'd'] as [string, string, string, string], unformatQuotes: true, blockquoteStyling: true }
-    await renderPostTranslation('x', captured)
-    await renderPostTranslation('x')
-    expect(quotes).toEqual([captured, { customQuotes: false, customQuotesData: null, unformatQuotes: false, blockquoteStyling: false }])
-    app.answer = (_command, { request }) => [{ kind: 'html', html: request.releaseNotes ? 'notes' : 'message' }]
-    await expect(renderReleaseNotes('# 1')).resolves.toBe('notes')
 })
 
 it('sanitizes the Markdown that is shown', async () => {
@@ -297,6 +271,26 @@ it('sanitizes the Markdown that is shown', async () => {
     app.answer = (_command, { request }) => request.texts.map(({ text }: Request) => ({ kind: 'html', html: text }))
     await expect(renderSafeMarkdown(['<b onclick="x()">a</b><script>x()</script><a href="x">link</a>', '<mark>m</mark>'], { forbidTags: ['mark'] })).resolves
         .toEqual(['<b>a</b>link', 'm'])
+})
+
+it('keeps only the newest of the evaluations asked for while one runs', async () => {
+    const run = latestEvaluation()
+    const started: string[] = []
+    const gates: Record<string, { resolve(text: string): void, reject(error: Error): void }> = {}
+    const evaluate = (name: string) => run(() => {
+        started.push(name)
+        return new Promise<string>((resolve, reject) => { gates[name] = { resolve, reject } })
+    })
+    const [first, second, third] = [evaluate('first'), evaluate('second'), evaluate('third')]
+    gates.first.reject(new Error('replaced'))
+    await expect(first).resolves.toBeUndefined()
+    await expect(second).resolves.toBeUndefined()
+    await vi.waitFor(() => expect(started).toEqual(['first', 'third']))
+    gates.third.resolve('newest')
+    await expect(third).resolves.toBe('newest')
+    const failing = evaluate('last')
+    gates.last.reject(new Error('shown'))
+    await expect(failing).rejects.toThrow('shown')
 })
 
 describe('the display scripts of a text', () => {

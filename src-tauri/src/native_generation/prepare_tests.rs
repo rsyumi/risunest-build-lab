@@ -1296,7 +1296,7 @@ fn buffered_and_streamed_replies_admit_card_and_selected_module_output_listeners
         let snapshot = store.generation_preparation_snapshot(&intent).unwrap();
         assert_eq!(admitted(&snapshot), Ok(()), "{model} module, genTime {gen_time}");
     }
-    // A selected Lua listener can run on Continue, but a declarative module start still cannot.
+    // A selected Lua listener and a declarative module start can run on Continue.
     for declarative in [false, true] {
         let mut selected = module.clone();
         if declarative {
@@ -1310,8 +1310,7 @@ fn buffered_and_streamed_replies_admit_card_and_selected_module_output_listeners
         intent.host = Some(lore_host());
         intent.mode = SendMode::Continue { used_continue_tokens: 0 };
         let snapshot = store.generation_preparation_snapshot(&intent).unwrap();
-        let expected = if declarative { Err(PreparationError::Unsupported("modules".into())) } else { Ok(()) };
-        assert_eq!(admitted(&snapshot), expected, "Continue, declarative start {declarative}");
+        assert_eq!(admitted(&snapshot), Ok(()), "Continue, declarative start {declarative}");
     }
 }
 
@@ -2607,7 +2606,7 @@ fn start_trigger_rows_run_natively_or_decline_the_reservation() {
             }
         }
     }
-    assert_eq!((native, declined), (48, 4));
+    assert_eq!((native, declined), (49, 4));
 }
 
 // The admission that reserves a send runs no Lua. The owned run serves the start trigger's Lua and keeps its writes, and
@@ -3863,8 +3862,6 @@ fn selected_unsupported_module_contributions_refuse_before_reservation_and_unsel
             "lua-host:_G"),
         (json!({"lowLevelAccess":true,"trigger":[{"type":"start","effect":[
             {"type":"triggerlua","code":"onStart = async(function(id) LLM(id, {{role='user',content='hi'}}) end)"}]}]}), "lua-host:LLMMain"),
-        // `mcp.startsWith` throws on a truthy URL that is not text.
-        (json!({"mcp":{"url":5}}), "modules"),
     ] {
         for selected in [false, true] {
             let mut module = contribution.clone();
@@ -3891,6 +3888,8 @@ fn selected_unsupported_module_contributions_refuse_before_reservation_and_unsel
         json!({"id":"selected","assets":[["synthetic","asset","bin"]]}),
         json!({"id":"selected","trigger":[],"assets":[],"customModuleToggle":false,"mcp":{}}),
         json!({"id":"selected","trigger":null,"assets":null,"customModuleToggle":null,"mcp":null}),
+        // Malformed entries read as a trigger without effects, an effect without a type and a module without a tool server.
+        json!({"id":"selected","trigger":[{},{"type":"start","effect":[{"type":7}]}],"mcp":{"url":5}}),
         // A send reads module toggles only for `promptInfo`.
         json!({"id":"selected","customModuleToggle":"synthetic-toggle"}),
     ] {

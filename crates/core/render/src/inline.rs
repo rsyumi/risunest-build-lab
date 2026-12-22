@@ -1,7 +1,7 @@
 //! The inline parser of markdown-it 14.3.2: `lib/rules_inline/state_inline.mjs`, `lib/parser_inline.mjs`, the inline
 //! rules of the `default` preset (`linkify` is a no-op with `linkify: false`) and the `ruler2` post-processing.
 
-use crate::block::References;
+use crate::block::{References, MAX_NESTING};
 use crate::entities::{decode_html, Mode};
 use crate::error::{invariant, Result};
 use crate::html;
@@ -14,7 +14,6 @@ use crate::utils::{
     code, find_unit, from_code_point, is_ascii_alnum, is_ascii_alpha, is_ascii_digit, is_ascii_hex, is_md_ascii_punct,
     is_punct_code, is_space, is_valid_entity_code, is_white_space, normalize_reference, parse_int, s, Units,
 };
-use crate::Engine;
 use std::collections::HashMap;
 
 #[derive(Clone, Copy)]
@@ -36,7 +35,6 @@ struct Scanned {
 struct InlineState<'s, 'r, 'm, 'b> {
     src: &'s [u16],
     references: &'r References,
-    engine: Engine,
     /// The engine's case tables, for reference labels.
     case: Option<UnicodeVersion>,
     meter: &'m Meter<'b>,
@@ -57,10 +55,10 @@ struct InlineState<'s, 'r, 'm, 'b> {
 
 /// `ParserInline.prototype.parse` (parser_inline.mjs): tokenize, then `balance_pairs`, `strikethrough`,
 /// `emphasis` and `fragments_join`.
-pub(crate) fn parse(src: &[u16], references: &References, engine: Engine, case: Option<UnicodeVersion>, meter: &Meter) -> Result<Vec<Token>> {
+pub(crate) fn parse(src: &[u16], references: &References, case: Option<UnicodeVersion>, meter: &Meter) -> Result<Vec<Token>> {
     let _depth = meter.enter()?;
     let mut state = InlineState {
-        src, references, engine, case, meter, tokens: Vec::new(), pos: 0, pos_max: src.len(), level: 0, pending: Units::new(), pending_level: 0,
+        src, references, case, meter, tokens: Vec::new(), pos: 0, pos_max: src.len(), level: 0, pending: Units::new(), pending_level: 0,
         cache: HashMap::new(), lists: vec![Vec::new()], delimiters: 0, previous_delimiters: Vec::new(), backticks: HashMap::new(),
         backticks_scanned: false,
     };
@@ -191,7 +189,6 @@ impl InlineState<'_, '_, '_, '_> {
     }
 
     fn rule(&mut self, index: usize, silent: bool) -> Result<bool> {
-        if self.engine == Engine::Notes && matches!(index, 4 | 8 | 9) { return Ok(false); }
         match index {
             0 => Ok(self.text(silent)),
             1 => self.newline(silent),
@@ -214,7 +211,7 @@ impl InlineState<'_, '_, '_, '_> {
             self.meter.work(1)?;
             let previous = self.pos;
             let mut ok = false;
-            if self.level < self.engine.max_nesting() {
+            if self.level < MAX_NESTING {
                 for rule in 0..RULES {
                     ok = self.rule(rule, false)?;
                     if ok {
@@ -245,7 +242,7 @@ impl InlineState<'_, '_, '_, '_> {
         let meter = self.meter;
         let _depth = meter.enter()?;
         let mut ok = false;
-        if self.level < self.engine.max_nesting() {
+        if self.level < MAX_NESTING {
             for rule in 0..RULES {
                 self.level += 1;
                 ok = self.rule(rule, true)?;

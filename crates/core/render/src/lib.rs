@@ -69,14 +69,6 @@ pub enum Engine {
     Markdown,
     /// `mdHighlight`: a fence with a language becomes `<pre-hljs-placeholder lang="…">` around its raw content.
     Highlight,
-    /// The one for release notes: the `zero` preset with `breaks` and the rules for headings, lists, rules, quotes,
-    /// fences, escapes, entities, code, emphasis, links and images.
-    Notes,
-}
-
-impl Engine {
-    /// `options.maxNesting` of the preset.
-    pub(crate) fn max_nesting(self) -> i32 { if self == Engine::Notes { 20 } else { 100 } }
 }
 
 /// `options.quotes` of the app.
@@ -104,14 +96,12 @@ pub(crate) fn markdown_units(input: &[u16], engine: Engine, js: &JsEngine, meter
     let src = core_rules::normalize(input);
     let mut out = Vec::new();
     if !src.is_empty() {
-        let (mut tokens, references) = block::parse(&src, engine, js.case_unicode, meter)?;
+        let (mut tokens, references) = block::parse(&src, js.case_unicode, meter)?;
         for token in tokens.iter_mut() {
-            if token.kind == Kind::Inline { token.children = inline::parse(&token.content, &references, engine, js.case_unicode, meter)?; }
+            if token.kind == Kind::Inline { token.children = inline::parse(&token.content, &references, js.case_unicode, meter)?; }
         }
-        if engine != Engine::Notes {
-            core_rules::replacements(&mut tokens, meter)?;
-            core_rules::smartquotes(&mut tokens, QUOTES, meter)?;
-        }
+        core_rules::replacements(&mut tokens, meter)?;
+        core_rules::smartquotes(&mut tokens, QUOTES, meter)?;
         core_rules::text_join(&mut tokens);
         let mut renderer = renderer::Renderer { engine, meter, out: Vec::new() };
         renderer.render(&tokens)?;

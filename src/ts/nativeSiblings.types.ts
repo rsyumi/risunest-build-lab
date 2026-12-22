@@ -24,7 +24,4 @@ export type NativeSiblings = [
     Matching<Differing<typeof import('./process/memory/hypav3.native'), typeof import('./process/memory/hypav3')>>,
     Matching<Differing<typeof import('./process/memory/supaMemory.native'), typeof import('./process/memory/supaMemory')>>,
     Matching<Differing<typeof import('./text/webEngine.native'), typeof import('./text/webEngine')>>,
-    Matching<Differing<typeof import('./text/webParser.native'), typeof import('./text/webParser')>>,
-    Matching<Differing<typeof import('./parser/nativeDisplayRouting.native'), typeof import('./parser/nativeDisplayRouting')>>,
-    Matching<Differing<typeof import('./gui/codearea/cbsMonaco.native'), typeof import('./gui/codearea/cbsMonaco')>>,
 ]
