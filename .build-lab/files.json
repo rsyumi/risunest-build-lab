@@ -15123,8 +15123,8 @@
     {
       "path": "src-tauri/src/native_generation/trigger_modules_tests.rs",
       "mode": "100644",
-      "bytes": 2062,
-      "sha256": "aba0e5c0c77afd80765a6d4fe899a87d8be5d3dd55660d91a19fa11a6e98c7e1"
+      "bytes": 2032,
+      "sha256": "3f21a28cf1579010983c4ca6a41c925ed36daf00ad717b7d838211ebb0eb404f"
     },
     {
       "path": "src-tauri/src/native_generation/trigger_similarity.rs",
