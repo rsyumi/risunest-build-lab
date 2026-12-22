@@ -70,7 +70,6 @@ function failureMessage(status: Pick<NativeGenerationStatus, 'phase' | 'failure'
             }
             return language.risuNest.plugins.generationFailure
         }
-        if (status.failure.category === 'interrupted' && status.failure.field === 'receive-pending') return language.risuNest.nativeGeneration.receiveInterrupted
         const unsupported = unsupportedMessage(status.failure.category, status.failure.field, status.failure.stage)
         if (unsupported !== null) return unsupported
         return `Native generation ${status.failure.category}${status.failure.field ? `: ${status.failure.field}` : ''}`
@@ -97,7 +96,6 @@ function reportsFailure(failure: NativeGenerationFailure, streaming: boolean, op
 }
 // A reservation that cannot prepare this send answers with a validation code instead of a ticket.
 function reservationFailureMessage(code: string): string | null {
-    if (code === 'receive-pending') return language.risuNest.nativeGeneration.receiveInterrupted
     const [category, field] = code.split(/:(.*)/s)
     if (category !== 'invalid' && category !== 'tokenizer' && category !== 'context-limit') return null
     return unsupportedMessage(category, field ?? null, 'preparation')
@@ -478,7 +476,7 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
         if (!original || !witness) return retryNativeGenerationRead(() => nativeGenerationProof(ticket!), live)
         const current = await acquireCurrentRevisionWithRetry(
             revision => store.acquireRevision(revision),
-            () => store.readRevision ? store.readRevision() : store.readRoot().then(value => value.revision),
+            () => store.readRevision(),
         )
         try {
             return await retryNativeGenerationRead(() => nativeGenerationProof(ticket!, {
@@ -590,8 +588,6 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
         return runtime.settleNativeGeneration(final)
     }
     try {
-        // The reply could not be stored either, so end the send before its request.
-        if (await runtime.receiveInterrupted()) throw new Error(language.risuNest.nativeGeneration.receiveInterrupted)
         await runtime.withPausedPersistentWrites('native-ollama-send', async token => {
             assertAuthority()
             if (signal?.aborted) return

@@ -1,5 +1,4 @@
 import { readFileSync } from 'node:fs'
-import { createRequire } from 'node:module'
 import { setImmediate as immediate } from 'node:timers/promises'
 import { get } from 'svelte/store'
 import { afterEach, expect, it, vi } from 'vitest'
@@ -214,14 +213,7 @@ it('records real runTrigger runs over synthetic characters and chats', async () 
     // Regex operations run on the main thread, as on a host without Worker support.
     vi.stubGlobal('Worker', undefined)
     const fetch = globalThis.fetch
-    // Wasmoon tries streaming compilation of the installed module before its filesystem fallback.
-    const wasm = createRequire(import.meta.url).resolve('wasmoon/dist/glue.wasm')
-    vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
-        if (input === wasm && init?.credentials === 'same-origin' && !init.method) {
-            return new Response(new Uint8Array(readFileSync(wasm)), { headers: { 'Content-Type': 'application/wasm' } })
-        }
-        return luaAssetResponse(input) ?? fetch(input, init)
-    })
+    vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => luaAssetResponse(input) ?? fetch(input, init))
     // Commands write directly through the session and print diagnostics distinct from the script console.
     let inCommand = false
     const processMultiCommand = commands.processMultiCommand

@@ -1,6 +1,7 @@
-use super::{active_generation, commit, lww, message_pages, PersistentStore, StoreError, StoreResult, WorkingSetCommit};
+use super::{active_generation, commit, lww, message_pages, query, record_fields, PersistentStore, StoreError, StoreResult, WorkingSetCommit};
 use rusqlite::{params, Connection, OptionalExtension, Transaction, TransactionBehavior};
 use serde::Serialize;
+use serde_json::Value;
 use std::collections::{BTreeSet, HashSet};
 use uuid::Uuid;
 
@@ -72,11 +73,11 @@ fn copy_messages(tx: &Transaction<'_>, generation: &str, character: &str, source
 fn duplicate(tx: &Transaction<'_>, generation: &str, character: &str, source: &str,
     header: &lww::Header, stamp: &risunest_sync_wire::stamp::Stamp) -> StoreResult<()> {
     let target = &header.request_id;
-    let (source_name, count): (String, i64) = tx.query_row(
-        "SELECT c.name,c.message_count FROM conversations c JOIN characters owner
+    let (source_name, count, recent_at, conversation_count): (String, i64, i64, i64) = tx.query_row(
+        "SELECT c.name,c.message_count,c.recent_at,owner.conversation_count FROM conversations c JOIN characters owner
          ON owner.generation=c.generation AND owner.character_id=c.character_id
          WHERE c.generation=?1 AND c.character_id=?2 AND c.conversation_id=?3 AND owner.archived_object IS NULL",
-        params![generation, character, source], |row| Ok((row.get(0)?, row.get(1)?))).optional()?
+        params![generation, character, source], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))).optional()?
         .ok_or_else(|| invalid("duplicate-chat-source-missing"))?;
     let key = lww::unit_key(&["exists", "conversation", character, target])?;
     if lww::read_unit(tx, &key)?.is_some() || lww::parent_status(tx, &key)? == "retired" {
@@ -87,15 +88,14 @@ fn duplicate(tx: &Transaction<'_>, generation: &str, character: &str, source: &s
     let capture = commit::LocalCapture::begin(tx, generation, &order, &[], BTreeSet::from([character.to_owned()]))?;
     tx.execute("UPDATE conversations SET configured_index=configured_index+1 WHERE generation=?1 AND character_id=?2",
         params![generation, character])?;
-    tx.execute("INSERT INTO conversations (generation,character_id,conversation_id,configured_index,recent_at,name,message_count,detail)
-        SELECT generation,character_id,?4,0,recent_at,?5,message_count,json_set(detail,'$.id',?4,'$.name',?5)
-        FROM conversations WHERE generation=?1 AND character_id=?2 AND conversation_id=?3",
-        params![generation, character, source, target, name])?;
+    let detail = query::record_body(tx, generation, query::conversation_owner(character, source))?;
+    let detail: String = tx.query_row("SELECT json_set(?1,'$.id',?2,'$.name',?3)", params![detail, target, name], |row| row.get(0))?;
+    commit::put_conversation_record(tx, generation, character, target, 0, recent_at, &name, count, detail.as_bytes())?;
     copy_messages(tx, generation, character, source, target, count)?;
-    tx.execute("UPDATE characters SET detail=json_set(detail,'$.chatPage',CASE
-        WHEN json_type(detail,'$.chatPage')='integer' AND (detail ->> '$.chatPage') BETWEEN 0 AND conversation_count-1
-        THEN (detail ->> '$.chatPage')+1 ELSE 1 END) WHERE generation=?1 AND character_id=?2",
-        params![generation, character])?;
+    let owner = query::character_owner(character);
+    let page = commit::record_field(tx, generation, owner, "chatPage")?.map(|value| serde_json::from_slice::<Value>(&value)).transpose()?
+        .and_then(|value| value.as_i64()).filter(|page| (0..conversation_count).contains(page)).map_or(1, |page| page + 1);
+    record_fields::write_catalog_fields(tx, generation, owner, [("chatPage", Some(page.to_string().as_bytes()))])?;
     commit::refresh_character_summary(tx, generation, character)?;
     commit::record_new_conversation(tx, generation, character, target, header, stamp)?;
     capture.record(tx, generation, header, stamp)
@@ -149,7 +149,7 @@ impl PersistentStore {
 mod tests {
     use super::*;
     use crate::persistent_store::ConversationMutation;
-    use serde_json::{json, Value};
+    use serde_json::json;
     use tempfile::TempDir;
 
     fn open_source() -> (TempDir, PersistentStore, String, i64) {
@@ -164,6 +164,8 @@ mod tests {
         messages.extend((0..333).map(|i| json!({"role":"user","chatId":format!("duplicate-row-{i}"),
             "data":format!("row {i}"),"extension":[i,null],"time":i})));
         character["chats"][0]["name"] = json!("\u{feff}First chat (Branch 7)");
+        character["chats"][0]["scriptstate"] = json!({"$mood":"calm","$turns":3,"$flags":[true,null]});
+        character["chats"][0]["hypaV3Data"] = json!({"summaries":[{"text":"Synthetic summary","chatMemos":["duplicate-row-1"],"isImportant":true}],"categories":[]});
         for suffix in ["Copy", "Copy 3"] {
             character["chats"].as_array_mut().unwrap().push(json!({
                 "id":suffix, "name":format!("First chat ({suffix})"), "message":[]
@@ -174,6 +176,7 @@ mod tests {
         store.replace_put_presets(&generation, &[]).unwrap();
         store.replace_add_characters(&generation, characters.as_array().unwrap()).unwrap();
         let revision = store.replace_commit(&generation, Some(0)).unwrap().revision;
+        store.seed_previous_binding();
         (directory, store, generation, revision)
     }
 
@@ -215,7 +218,8 @@ mod tests {
         assert_eq!(pages, message_pages::load_pages(&store.connection, &generation, CHARACTER, &id2).unwrap());
         let outbox = store.lww_read_outbox(store.lww_binding_authority().unwrap(), 4096).unwrap();
         for parts in [vec!["exists","conversation",CHARACTER,&id2], vec!["conversation",CHARACTER,&id2,"name"],
-            vec!["conversation",CHARACTER,&id2,"folderId"], vec!["messages",CHARACTER,&id2],
+            vec!["conversation",CHARACTER,&id2,"folderId"], vec!["conversation",CHARACTER,&id2,"scriptstate"],
+            vec!["conversation",CHARACTER,&id2,"hypaV3Data"], vec!["messages",CHARACTER,&id2],
             vec!["order","conversations",CHARACTER]] {
             let key = lww::unit_key(&parts).unwrap();
             assert!(outbox.entries.iter().any(|entry| entry.key == key && entry.version == id2));
@@ -225,9 +229,8 @@ mod tests {
 
     #[test]
     fn duplicate_chat_retries_exactly_and_rejects_stale_or_missing_sources() {
-        let (directory, mut store, generation, revision) = open_source();
-        store.connection.execute("UPDATE characters SET detail=json_remove(detail,'$.chatPage')
-            WHERE generation=?1 AND character_id=?2", params![generation, CHARACTER]).unwrap();
+        let (_directory, mut store, generation, revision) = open_source();
+        crate::persistent_store::tests::edit_record_body(&mut store, query::character_owner(CHARACTER), |body| { body.remove("chatPage"); });
         let id = Uuid::new_v4().to_string();
         assert!(matches!(store.duplicate_chat(CHARACTER, "chat-z", revision - 1, &generation, &id),
             Err(StoreError::RevisionConflict { .. })));
@@ -244,8 +247,8 @@ mod tests {
             }]), ..Default::default()
         }).unwrap();
         let before = store.materialize(None).unwrap();
-        drop(store);
-        let mut store = PersistentStore::open(directory.path()).unwrap();
+        // An ordinary receipt answers retries for as long as the process runs.
+        let mut store = store.open_native_job_store().unwrap();
         assert!(store.duplicate_chat(CHARACTER, "chat-z", deleted.revision, &generation, &Uuid::new_v4().to_string()).is_err());
         assert!(store.duplicate_chat(CHARACTER, "chat-a", revision, &generation, &id).is_err());
         let replay = store.duplicate_chat(CHARACTER, "chat-z", revision, &generation, &id).unwrap();

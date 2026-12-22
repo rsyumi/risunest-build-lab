@@ -354,7 +354,7 @@ fn preparation_lease_keeps_root_preset_character_and_history_from_one_revision()
         conversations: Some(vec![ConversationMutation::ReplaceRange {
             character_id: "character".into(), conversation_id: "conversation".into(), start: 0, delete_count: 1,
             messages: vec![json!({"role":"user","data":"Changed history.","chatId":"message-a"})],
-            conversation: None, configured_index: None,
+            conversation: None, configured_index: None, patch: None,
         }]), ..Default::default() }).unwrap();
     let pinned = store.generation_preparation_at_lease(&intent, &lease).unwrap();
     assert_eq!(pinned.root, before.root); assert_eq!(pinned.preset, before.preset);

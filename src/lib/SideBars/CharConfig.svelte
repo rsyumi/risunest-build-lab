@@ -6,7 +6,7 @@
     import type { AssetSection } from "src/ts/gallery/assetGallery";
     let galleryOwner = $state<{ id: string; section: AssetSection } | null>(null)
     import { language } from "../../lang";
-    import { tokenizeAccurateList } from "../../ts/tokenizer";
+    import { forgetStrongBan, tokenizeAccurateList } from "../../ts/tokenizer";
     import { hasCbsSyntax } from "../../ts/parser/cbsSyntax";
     import { getCurrentCharacter, type character } from "../../ts/storage/database.svelte";
     import { DBState } from 'src/ts/stores.svelte';
@@ -18,6 +18,7 @@
     import { archiveCharacterWithConfirmation, archiveIsAvailable } from "../../ts/storage/characterArchive";
     import LoreBook from "./LoreBook/LoreBookSetting.svelte";
     import { alertError, alertNormal, alertRisuServiceTOS, showHypaV2Alert } from "../../ts/alert";
+    import { backgroundErrorMessage } from "../../ts/storage/backgroundErrorMessage";
     import BarIcon from "./BarIcon.svelte";
     import { selectMultipleFile, selectSingleFile } from "../../ts/util";
     import Help from "../Others/Help.svelte";
@@ -621,7 +622,11 @@
     {/if}
 
     <Button onclick={async () => {
-        removeChar($selectedCharID, DBState.db.characters[$selectedCharID].name)
+        try {
+            await removeChar($selectedCharID, DBState.db.characters[$selectedCharID].name)
+        } catch (error) {
+            alertError(backgroundErrorMessage(error))
+        }
     }} className="mt-2" size="sm">{ language.removeCharacter}</Button>
     
 {:else if $CharConfigSubMenu === 5}
@@ -960,16 +965,22 @@
             {#each (DBState.db.characters[$selectedCharID] as character).bias as bias, i}
                 <tr class="align-middle text-center">
                     <td class="font-medium truncate w-1/2">
-                        <TextInput fullh fullwidth bind:value={(DBState.db.characters[$selectedCharID] as character).bias[i][0]} placeholder="string" />
+                        <TextInput fullh fullwidth bind:value={() => bias[0], (text) => {
+                            if (bias[1] === -101) forgetStrongBan(bias[0])
+                            bias[0] = text
+                        }} placeholder="string" />
                     </td> 
                     <td class="font-medium truncate w-1/3">
-                        <NumberInput fullh fullwidth bind:value={(DBState.db.characters[$selectedCharID] as character).bias[i][1]} max={100} min={-100} />
+                        <NumberInput fullh fullwidth bind:value={() => bias[1], (value) => {
+                            if (bias[1] === -101 && value !== -101) forgetStrongBan(bias[0])
+                            bias[1] = value
+                        }} max={100} min={-100} />
                     </td>
                     <td>
                         <button class="font-medium flex justify-center items-center w-full h-full cursor-pointer hover:text-green-500" onclick={() => {
-                            {
-                                (DBState.db.characters[$selectedCharID] as character).bias.splice(i, 1)
-                            }
+                            const rows = (DBState.db.characters[$selectedCharID] as character).bias
+                            if (bias[1] === -101) forgetStrongBan(bias[0])
+                            rows.splice(i, 1)
                         }}><TrashIcon /></button>
                     </td>
                 </tr>

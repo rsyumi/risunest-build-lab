@@ -9,7 +9,7 @@
     "src/ts/runtimePerformanceProfile.ts": "c78f4d0c12dcd0c0feddf54dcb689f56804885d3325b7ee56da684d515a50f50",
     "src/ts/process/memory/hanuraiMemory.ts": "2b013da65d6bbd47c0b871b256108bb537553c4a1fef012fe08249370d361164",
     "src/ts/tokenizer.ts": "1e201cc69fce5bb9991adc03cce15fed8ddac126e9bb10c32f2bb513c5f41c07",
-    "src/ts/globalApi.svelte.ts": "035a378fac987ad12c9907b57b2f97a11551e0d14b604c42943212813a23437d"
+    "src/ts/globalApi.svelte.ts": "73602eaac1f90643d88531f27f2911923600a1c3718f27123179d178d59c887b"
   },
   "node": "v24.12.0",
   "unicode": "16.0",

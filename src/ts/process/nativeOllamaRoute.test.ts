@@ -14,6 +14,7 @@ import type {
 } from '../storage/nativeGeneration'
 import type { PersistentRevisionLease } from '../storage/persistentDataStore'
 import { deferred } from '../storage/saveCoordinator.testSupport'
+import { conversationPatchKeys } from '../storage/displayedDataChanges'
 import type { ConversationHistoryMapping } from '../storage/conversationJournalRebase'
 import type { GenerationEndRecord } from './generationEnd'
 import type { OpenAIChat } from './index.svelte'
@@ -313,7 +314,10 @@ async function fixture(seed: Parameters<typeof bootChatInteractionApp>[0] = {}) 
                 const { expectedRevision, unitMutations, conversations } = args.patch
                 const { revision } = await current.raw.commit({ expectedRevision, unitMutations, conversations })
                 for (const unit of unitMutations) requestPatchKeys.add(unit.key)
-                if (conversations.length) requestPatchKeys.add(JSON.stringify(['messages', characterId, conversationId]))
+                for (const key of conversationPatchKeys(conversations)) requestPatchKeys.add(key)
+                if (conversations.some(range => range.type === 'replace-range' && (range.deleteCount || range.messages.length))) {
+                    requestPatchKeys.add(JSON.stringify(['messages', characterId, conversationId]))
+                }
                 status = { ...status, committedRevision: revision }
                 options.onRequestPatchCommitted?.()
                 return revision
@@ -4487,7 +4491,7 @@ describe('ordinary native Send', () => {
     })
 
     it.each<{ name: string; failure?: Pick<NativeGenerationFailure, 'category' | 'stage' | 'field'>; reservation?: string
-        ran?: boolean; interrupted?: boolean; message?: 'toomuchtoken' | 'requestHeader' | 'receiveInterrupted' }>([
+        ran?: boolean; message?: 'toomuchtoken' | 'requestHeader' }>([
         { name: 'an unsupported preparation', failure: { category: 'unsupported', stage: 'preparation', field: 'lua-host:synthetic' } },
         { name: 'an invalid preparation', failure: { category: 'invalid', stage: 'preparation', field: 'effect' } },
         { name: 'a tokenizer preparation', failure: { category: 'tokenizer', stage: 'preparation', field: 'tokenizer' } },
@@ -4497,22 +4501,18 @@ describe('ordinary native Send', () => {
         { name: 'a request header name', failure: { category: 'type', stage: 'request', field: 'header-name' }, ran: true, message: 'requestHeader' },
         { name: 'an unsupported output', failure: { category: 'unsupported-output', stage: 'output', field: 'modules-changed' }, ran: true },
         { name: 'an invalid output', failure: { category: 'invalid', stage: 'output', field: 'output-effects' }, ran: true },
-        { name: 'a receive that outlasts the wait', failure: { category: 'interrupted', stage: 'dispatch', field: 'receive-pending' }, ran: true, message: 'receiveInterrupted' },
         { name: 'an invalid reservation', reservation: 'invalid:effect' },
         { name: 'a tokenizer reservation', reservation: 'tokenizer:tokenizer' },
         { name: 'a context limit at reservation', reservation: 'context-limit', message: 'toomuchtoken' },
-        { name: 'an interrupted receive at reservation', reservation: 'receive-pending', message: 'receiveInterrupted' },
-        { name: 'an interrupted receive', interrupted: true, message: 'receiveInterrupted' },
-    ])('presents $name in the app language without sending again', async ({ failure, reservation, ran, interrupted, message }) => {
+    ])('presents $name in the app language without sending again', async ({ failure, reservation, ran, message }) => {
         const h = await fixture({ messageCount: 2 })
         const { language } = await import('../../lang')
         const expected = message === 'toomuchtoken' ? language.errors.toomuchtoken
-            : message ? language.risuNest.nativeGeneration[message]
+            : message === 'requestHeader' ? language.risuNest.nativeGeneration.requestHeader
             : language.risuNest.nativeGeneration.unsupported
         if (reservation) h.options.onReserve = () => { throw { code: 'validation', message: `native-generation:${reservation}` } }
         if (failure) h.options.failure = { ...failure, httpStatus: null, sdkMessage: null }
         h.options.preparationFailure = !!failure && !ran
-        if (interrupted) vi.spyOn(h.runtime, 'receiveInterrupted').mockResolvedValue(true)
         const provider = h.stubProvider()
 
         const alerts = h.current.stores.alertStore
@@ -4527,12 +4527,12 @@ describe('ordinary native Send', () => {
             expect(await sending).toBe(false)
             expect(get(alerts)).toMatchObject({ type: 'error', msg: expected })
         } else expect(await sending).toMatchObject({ message: expected })
-        expect(h.commands.filter(command => command === 'native_generation_execute')).toHaveLength(failure ? 1 : 0)
+        expect(h.commands.filter(command => command === 'native_generation_execute')).toHaveLength(reservation ? 0 : 1)
         expect(provider).not.toHaveBeenCalled()
         expect(await h.storedReply()).toBeUndefined()
         // The send reports the failure after the failed attempt is adopted and settled.
         expect(h.runtime.getNativeGenerationGuards()).toEqual([])
-        if (failure) expect(h.current.database.getDatabase().statics.messages).toBe(73)
+        if (!reservation) expect(h.current.database.getDatabase().statics.messages).toBe(73)
     })
 
     it.each([false, true])('distinguishes the MultiGen tool conflict from a thrown listing error (conflict=%s)', async conflict => {
@@ -6260,7 +6260,6 @@ describe('ordinary native Send', () => {
             })
             if (hideAtCheckpoint) {
                 const commit = h.runtime.store.commit.bind(h.runtime.store)
-                const checkpointed = deferred<void>()
                 let hidden = false
                 vi.spyOn(h.runtime.store, 'commit').mockImplementation(async request => {
                     const receipt = await commit(request)
@@ -6268,12 +6267,11 @@ describe('ordinary native Send', () => {
                     if (!hidden && stored?.value.conversation.rerollRecovery?.phase === 'prepared') {
                         hidden = true
                         transition('pagehide')
-                        checkpointed.resolve()
                     }
                     return receipt
                 })
                 reroll.click()
-                await checkpointed.promise
+                await vi.waitFor(() => expect(hidden).toBe(true))
                 await vi.waitFor(() => expect(!get(doingChat) || h.reserveRequests.length > 0).toBe(true))
                 expect(h.reserveRequests).toEqual([])
                 expect(provider).not.toHaveBeenCalled()
@@ -6971,7 +6969,7 @@ describe('ordinary native Send', () => {
 
     it.each([false, true])('keeps the original reply owner through real conversation and character navigation (history window=%s)', async windowed => {
         const otherCharacter = 'synthetic-navigation-owner'
-        const h = await fixture({ messageCount: 4, extraCharacters: [{ characterId: otherCharacter, conversationId: 'synthetic-navigation-chat' }] })
+        const h = await fixture({ extraCharacters: [{ characterId: otherCharacter, conversationId: 'synthetic-navigation-chat' }] })
         const navigation = await import('../globalApi.svelte')
         await expect(h.current.characters.addNewChat(h.current.selected())).resolves.toBe(true)
         const otherConversation = h.runtime.captureSelectedConversationTarget()!.conversationId
