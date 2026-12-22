@@ -851,8 +851,11 @@ fn hypa_v3_summary_reopens_the_uncovered_tail_with_the_original_memos() {
         preset["regex"] = json!([{"type":"editoutput","in":"x","out":"y"}]);
         store.commit(&WorkingSetCommit { expected_revision: store.revision().unwrap(), replace_presets: Some(vec![preset]),
             ..Default::default() }).unwrap();
-        assert!(store.generation_owned_response_snapshot(&owner).unwrap().is_none());
-        assert_eq!(store.generation_status(&owner.ticket).unwrap().phase, Phase::Stale);
+        // The owner stores the reply unprocessed: the new rule may need the rows this send skipped.
+        let response = store.generation_owned_response_snapshot(&owner).unwrap().unwrap().0;
+        assert_eq!(response.history.offset(), start);
+        assert!(!service::hypa_v3_boundary_response_allowed(&response).unwrap());
+        assert_eq!(store.generation_status(&owner.ticket).unwrap().phase, Phase::Running);
     }
 }
 
@@ -2379,6 +2382,18 @@ fn bounded_reservations_and_terminal_records_never_restart_expired_tickets() {
 }
 
 #[test]
+fn a_send_that_outlasts_a_full_terminal_history_still_reports_its_end() {
+    let (_directory, mut store) = fixture();
+    let (slow, _) = start(&mut store);
+    for _ in 0..MAX_TERMINAL {
+        let later = store.generation_reserve(target(&store)).unwrap();
+        store.generation_cancel(&later).unwrap();
+    }
+    store.generation_finish(&slow, false).unwrap();
+    assert_eq!(store.generation_status(&slow.ticket).unwrap().phase, Phase::Completed);
+}
+
+#[test]
 fn reservation_overflow_is_rejected_without_reusing_a_ticket() {
     let (_directory, mut store) = fixture();
     let ticket = store.generation_reserve(target(&store)).unwrap();
@@ -3045,6 +3060,12 @@ fn automatic_continue_replaces_the_tracked_reroll_candidate_through_stop_and_los
             Err(GenerationError::Store(StoreError::Validation { ref message })) if message == "native-generation:auto-continue-parent"));
         assert_eq!(journal_body(&store), prior_journal);
         intent.mode = SendMode::Continue { used_continue_tokens };
+
+        // A reservation that never reached the page leaves the parent as it was.
+        let (lost, ..) = store.generation_reserve_ollama(&intent, Some(&parent)).unwrap();
+        store.generation_withdraw_reservation(&lost, Some(&parent)).unwrap();
+        assert_error(store.generation_status(&lost), "expired-ticket");
+        assert!(store.generation_reroll_pending(&parent).unwrap());
 
         let (ticket, ..) = store.generation_reserve_ollama(&intent, Some(&parent)).unwrap();
         store.generation_bind_reroll(&ticket, "page").unwrap();
@@ -3921,7 +3942,7 @@ fn generated_inlay_settles_once_and_fences_a_deleted_marker() {
     for marker in ["inlayeddata", "inlayed", "inlay"] {
         let output = checkpoint(1, &format!("{{{{{marker}::{second}}}}}"));
         let result = store.generation_output_commit_with_inlays(&owner, &output, &PreparedVariablePlan::default(), &info,
-            CheckpointRows::Reply { role: MessageRole::Char, variants: Vec::new() }, &[first.clone(), second.clone()]);
+            CheckpointRows::Reply { role: MessageRole::Char, variants: Vec::new() }, &[first.clone(), second.clone()], false);
         assert!(matches!(result, Err(ref error) if *error == invalid("missing-inlay")),
             "a deleted generated image cannot leave a {marker} marker in the reply: {result:?}");
     }
@@ -3935,7 +3956,7 @@ fn generated_inlay_settles_once_and_fences_a_deleted_marker() {
     let plan = PreparedVariablePlan::default();
     let rows = CheckpointRows::FirstChoice { first: None, role: MessageRole::Char, variants };
     let keys = [first.clone(), second];
-    store.generation_output_commit_with_inlays(&owner, &checkpoint(1, "Primary"), &plan, &info, rows, &keys).unwrap();
+    store.generation_output_commit_with_inlays(&owner, &checkpoint(1, "Primary"), &plan, &info, rows, &keys, false).unwrap();
     let receipt = execution(&store, &owner.ticket).output_receipt.unwrap();
     store.delete_asset_alias("inlay", &first, store.revision().unwrap()).unwrap();
     assert_error(store.generation_commit_listener(&owner, &plan, Some((&receipt, "Edited")), &[], &keys), "missing-inlay");
@@ -5254,7 +5275,8 @@ fn stream_partial_recovers_only_the_fenced_foreign_output() {
         (Phase::Interrupted, None, None),
         (Phase::Stale, None, None),
         (Phase::Interrupted, Some("already committed"), None),
-        (Phase::Cancelled, None, None),
+        // The Stop kept no text of its own, so the last saved one stays.
+        (Phase::Cancelled, Some("earlier preview"), None),
         (Phase::Interrupted, Some("Parsed reply."), None),
         (Phase::Interrupted, Some("Saved before restart."), Some(Remember)),
         (Phase::Interrupted, Some("Saved before restart."), Some(Forget)),
@@ -5262,6 +5284,7 @@ fn stream_partial_recovers_only_the_fenced_foreign_output() {
         (Phase::Interrupted, Some("Saved before restart."), Some(Sibling)),
         (Phase::Interrupted, Some("Saved before restart."), Some(Delete)),
         (Phase::Interrupted, Some("Saved before restart."), Some(Replay)),
+        (Phase::Cancelled, None, None),
     ];
     let long_model = "x".repeat(64 * 1024 + 1);
     if let Some(root) = restart_root(TEST) {
@@ -5335,13 +5358,13 @@ fn stream_partial_recovers_only_the_fenced_foreign_output() {
             }
             recovered.push((ticket, status));
         }
-        assert_eq!(store.revision().unwrap(), revision + 7);
+        assert_eq!(store.revision().unwrap(), revision + 8);
         drop(store);
         let mut reopened = PersistentStore::open(&root).unwrap();
         for (ticket, status) in recovered {
             assert_eq!(reopened.generation_recover(&ticket).unwrap(), status);
         }
-        assert_eq!(reopened.revision().unwrap(), revision + 7);
+        assert_eq!(reopened.revision().unwrap(), revision + 8);
         return;
     }
 
@@ -5363,7 +5386,7 @@ fn stream_partial_recovers_only_the_fenced_foreign_output() {
             let before_outbox = store.lww_read_outbox(store.lww_binding_authority().unwrap(), 1000).unwrap().entries;
             let before_device = store.device_store_mut().unwrap().read_local_setting_rows().unwrap();
             let before_chat = store.read_conversation(&intent.target.character_id, &intent.target.conversation_id, None).unwrap().unwrap().value;
-            let partial = partial_output(if index == 1 { "" } else { "earlier preview" });
+            let partial = partial_output(if matches!(index, 1 | 13) { "" } else { "earlier preview" });
             let wrong_owner = Owner { token: uuid::Uuid::new_v4().to_string(), ..owner.clone() };
             assert!(!store.generation_save_stream_partial(&wrong_owner, &lifecycle, 1, &partial, None).unwrap());
             assert!(!store.generation_save_stream_partial(&owner, &uuid::Uuid::new_v4().to_string(), 1, &partial, None).unwrap());
@@ -5442,7 +5465,7 @@ fn stream_partial_recovers_only_the_fenced_foreign_output() {
             let plan = PreparedVariablePlan::default();
             assert_error(store.generation_commit_listener(&owner, &plan, None, &[], &[]), "checkpoint-sequence");
             assert_error(store.generation_commit_listener(&owner, &plan, Some((&receipt, "late")), &[], &[]), "checkpoint-sequence");
-        } else if index == 5 {
+        } else if matches!(index, 5 | 13) {
             store.generation_cancel_with_output(&owner.ticket, CancelReason::User, Some(&(owner.clone(), StreamClosing { variables: None, output: None, tool_calls: Vec::new() }))).unwrap();
             assert!(!store.generation_save_stream_partial(&owner, &lifecycle, 2, &partial_output("after stop"), None).unwrap());
             assert!(matches!(store.generation_commit_listener(&owner, &PreparedVariablePlan::default(), None, &[], &[]).unwrap(),

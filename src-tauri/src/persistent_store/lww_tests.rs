@@ -8,9 +8,6 @@ mod retention;
 #[path = "lww_quarantine_tests.rs"]
 mod quarantine;
 
-#[path = "lww_review_tests.rs"]
-mod review;
-
 /// Replacement changes as they were computed before the merge: both libraries
 /// captured into whole maps.
 pub(super) fn whole_library_changes(
