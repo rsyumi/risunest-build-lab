@@ -1545,8 +1545,8 @@
     {
       "path": "benchmarks/rust-core-oracles/hypa-native-http.oracle.test.ts",
       "mode": "100644",
-      "bytes": 16365,
-      "sha256": "20c6936e5ef285b5977551acb9fb27fd3a41e94cf3f7c1f33358228c0408704c"
+      "bytes": 16351,
+      "sha256": "3672865aef4a7decb8375c138716432c4646ac29ad4609b26e888ab861020339"
     },
     {
       "path": "benchmarks/rust-core-oracles/inlay-provider.cases.mjs",
@@ -14913,8 +14913,8 @@
     {
       "path": "src-tauri/src/native_script/lua_edit_tests.rs",
       "mode": "100644",
-      "bytes": 152317,
-      "sha256": "20d2a81518f9d62236339a115d90ac49ba2e6a573efe6de758116c77664219a6"
+      "bytes": 152114,
+      "sha256": "3aa127a4002ed55cdb6f721f8175aec7bb7248bd2321b2baa40153443ad25f22"
     },
     {
       "path": "src-tauri/src/native_script/lua_scalar_adapter.rs",
@@ -15219,8 +15219,8 @@
     {
       "path": "src-tauri/src/persistent_store/commands/hypa/native_cache_tests/contracts.rs",
       "mode": "100644",
-      "bytes": 25448,
-      "sha256": "3b8fe240a25eea54687582cd8ee593fcaff7f97952f61d0b827ddc8d4cc82f43"
+      "bytes": 25442,
+      "sha256": "2d3915cc2f438ca16761212413708b1778a641152f849f9be0680ee92704823a"
     },
     {
       "path": "src-tauri/src/persistent_store/commands/hypa/native_cache_tests/driver.rs",
