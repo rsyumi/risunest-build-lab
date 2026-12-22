@@ -8,7 +8,10 @@ const state = vi.hoisted(() => ({
 }))
 
 vi.mock('./parser/parser.svelte', async () => (await import('./parser/parser.testSupport')).parserStubModule())
-vi.mock('./tokenizer', () => ({ tokenizeAccurate: vi.fn(async () => 0) }))
+vi.mock('./tokenizer', () => ({
+    tokenizeAccurate: vi.fn(async () => 0),
+    tokenizeAccurateList: vi.fn(async (texts: readonly string[]) => texts.map(() => 0)),
+}))
 vi.mock('./gui/receivedDisplaySettings', () => ({ applyReceivedDisplaySettings: vi.fn(async () => undefined) }))
 vi.mock('./storage/persistentDataStoreFactory', async (importOriginal) => ({
     ...await importOriginal<typeof import('./storage/persistentDataStoreFactory')>(),
@@ -346,9 +349,13 @@ describe('leaving a selected character with the real chat view open', { timeout:
         const { language } = await import('src/lang')
         const { reserveGeneration } = await import('./process/generationState')
         opened.stores.CharConfigSubMenu.set(6)
-        await opened.tick()
-        const remove = [...opened.target.querySelectorAll('button')]
-            .find((button) => button.textContent?.trim() === language.removeCharacter)!
+        // This page opens once the whole conversation has loaded.
+        const remove = await vi.waitFor(() => {
+            const button = [...opened.target.querySelectorAll('button')]
+                .find((button) => button.textContent?.trim() === language.removeCharacter)
+            expect(button).toBeDefined()
+            return button!
+        })
         const alerts = opened.stores.alertStore
         if (timing === 'during') {
             remove.click()

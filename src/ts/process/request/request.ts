@@ -7,10 +7,10 @@ import { getModelInfo, LLMFlags, LLMFormat, type LLMModel } from "../../model/mo
 import { risuChatParser, risuEscape, risuUnescape } from "../../parser/parser.svelte";
 import { pluginProcess, pluginV2 } from "../../plugins/plugins.svelte";
 import { getCurrentCharacter, getCurrentChat, getDatabase, type character } from "../../storage/database.svelte";
-import { tokenizeNum } from "../../tokenizer";
+import { prefetchTokenIds, tokenizeNum } from "../../tokenizer";
 import { sleep } from "../../util";
 import type { OpenAIChat } from "../index.svelte";
-import { getTools } from "../mcp/mcp";
+import { getTools, type ToolCallTarget } from "../mcp/mcp";
 import type { MCPTool } from "../mcp/mcplib";
 import { NovelAIBadWordIds, stringlizeNAIChat } from "../models/nai";
 import { OobaParams } from "../prompt";
@@ -23,7 +23,7 @@ import { openHistoryWindowCopy } from "../historyWindowWrite";
 import { requestClaude } from './anthropic';
 import { requestGoogleCloudVertex } from './google';
 import { requestOpenAI, requestOpenAILegacyInstruct, requestOpenAIResponseAPI } from "./openAI/requests";
-import { applyAdditionalParameters, applyParameters, getAdditionalParameters, type ModelModeExtended } from './shared';
+import { applyAdditionalParameters, applyParameters, getAdditionalParameters, usesCustomModelKeyOnly, type ModelModeExtended } from './shared';
 import { holdModelCall } from '../generationBackground';
 import { runOutputPluginRequest, type OutputPluginRequestBoundary, type ScriptStreamCollector } from './outputPluginRequest';
 
@@ -41,6 +41,7 @@ export interface OutputPluginDispatch {
 }
 
 interface requestDataArgument{
+    nativeAux?: boolean
     formated: OpenAIChat[]
     bias: {[key:number]:number}
     biasString?: [string,number][]
@@ -63,6 +64,7 @@ interface requestDataArgument{
     escape?:boolean
     tools?: MCPTool[]
     rememberToolUsage?: boolean
+    toolCallTarget?: ToolCallTarget
     blockPlugins?:boolean
     pluginDispatch?: OutputPluginDispatch
 }
@@ -228,6 +230,11 @@ export async function requestChatData(
 
 async function requestChatDataUnderHold(arg:requestDataArgument, model:ModelModeExtended, abortSignal:AbortSignal=null):Promise<requestDataResponse> {
     if (pluginStartupGate.refuse()) return { type: 'fail', result: language.risuNest.pluginStartup.requestRefused }
+    if (arg.nativeAux) {
+        const { requestNativeAux } = await import('./nativeAuxRequest')
+        const response = await requestNativeAux(arg, model, abortSignal)
+        if (response) return response
+    }
     const beforePlugin = arg.pluginDispatch?.beforePlugin
     const db = getDatabase()
     const fallBackModels:string[] = safeStructuredClone(db?.fallbackModels?.[model] ?? [])
@@ -290,12 +297,14 @@ async function requestChatDataUnderHold(arg:requestDataArgument, model:ModelMode
                     throw new Error('The conversation changed during the request trigger')
                 }
 
-                const got = JSON.parse(d.displayData)
-                if(!got || !Array.isArray(got)){
-                    throw new Error('Invalid return')
+                if (d) {
+                    const got = JSON.parse(d.displayData)
+                    if (!Array.isArray(got)) {
+                        throw new Error('Invalid return')
+                    }
+                    arg.formated = got
+                    console.log('Trigger time', performance.now() - perf)
                 }
-                arg.formated = got
-                console.log('Trigger time', performance.now() - perf)
             }
             catch(e){
                 console.error(e)
@@ -476,20 +485,19 @@ export function reformater(formated:OpenAIChat[],modelInfo:LLMModel|LLMFlags[]){
 }
 
 
+export function selectRequestModel(mode: ModelModeExtended, staticModel?: string): string {
+    const db = getDatabase()
+    return staticModel || (db.seperateModelsForAxModels && db.seperateModels[mode])
+        || (mode === 'model' ? db.aiModel : db.subModel)
+}
+
 export async function requestChatDataMain(arg:requestDataArgument, model:ModelModeExtended, abortSignal:AbortSignal=null):Promise<requestDataResponse> {
     if (pluginStartupGate.refuse()) return { type: 'fail', result: language.risuNest.pluginStartup.requestRefused }
     const db = getDatabase()
     const targ:RequestDataArgumentExtended = arg
 
-    
-    targ.aiModel = arg.staticModel ? arg.staticModel : (model === 'model' ? db.aiModel : db.subModel)
+    targ.aiModel = selectRequestModel(model, arg.staticModel)
     targ.modelInfo = getModelInfo(targ.aiModel)
-    if(db.seperateModelsForAxModels && !arg.staticModel){
-        if(db.seperateModels[model]){
-            targ.aiModel = db.seperateModels[model]
-            targ.modelInfo = getModelInfo(targ.aiModel)
-        }
-    }
 
     if(arg.blockPlugins && targ.modelInfo.id.startsWith('pluginmodel:::')){
         return {
@@ -519,7 +527,7 @@ export async function requestChatDataMain(arg:requestDataArgument, model:ModelMo
     if(targ.aiModel.startsWith('xcustom:::')){
         const found = db.customModels.find(m => m.id === targ.aiModel)
         targ.customURL = found?.url
-        targ.key = found?.key
+        targ.key = usesCustomModelKeyOnly(targ.aiModel) ? found?.key ?? '' : found?.key
     }
 
     const format = targ.modelInfo.format
@@ -604,9 +612,10 @@ async function requestNovelAI(arg:RequestDataArgumentExtended):Promise<requestDa
         }
     }
 
+    const biasIds = await prefetchTokenIds(biasString.map((bia) => bia[0]))
     for(let i=0;i<biasString.length;i++){
         const bia = biasString[i]
-        const tokens = await tokenizeNum(bia[0])
+        const tokens = biasIds.get(bia[0]) ?? await tokenizeNum(bia[0])
 
         const tokensInNumberArray:number[] = []
 
@@ -673,7 +682,9 @@ async function requestNovelAI(arg:RequestDataArgumentExtended):Promise<requestDa
 
     body = applyAdditionalParameters(body, headers, getAdditionalParameters(aiModel))
 
-    const da = await globalFetch(aiModel === 'novelai_kayra' ? "https://text.novelai.net/ai/generate" : "https://api.novelai.net/ai/generate", {
+    const url = usesCustomModelKeyOnly(aiModel) && arg.customURL ? arg.customURL :
+        aiModel === 'novelai_kayra' ? "https://text.novelai.net/ai/generate" : "https://api.novelai.net/ai/generate"
+    const da = await globalFetch(url, {
         body: body,
         headers: headers,
         abortSignal,
@@ -698,10 +709,11 @@ async function requestOobaLegacy(arg:RequestDataArgumentExtended):Promise<reques
     const aiModel = arg.aiModel
     const maxTokens = arg.maxTokens
     const currentChar = getCurrentCharacter()
-    const useStreaming = arg.useStreaming
     const abortSignal = arg.abortSignal
-    let streamUrl = db.textgenWebUIStreamURL.replace(/\/api.*/, "/api/v1/stream")
-    let blockingUrl = db.textgenWebUIBlockingURL.replace(/\/api.*/, "/api/v1/generate")
+    const customKeyOnly = usesCustomModelKeyOnly(aiModel)
+    const streamUrl = db.textgenWebUIStreamURL.replace(/\/api.*/, "/api/v1/stream")
+    const customURL = customKeyOnly && arg.key && arg.customURL
+    const blockingUrl = customURL || db.textgenWebUIBlockingURL.replace(/\/api.*/, "/api/v1/generate")
     let bodyTemplate:{[key:string]:any} = {}
     const prompt = applyChatTemplate(formated)
     let stopStrings = getStopStrings(false)
@@ -735,8 +747,8 @@ async function requestOobaLegacy(arg:RequestDataArgumentExtended):Promise<reques
         prompt: prompt
     }
 
-    let headers: Record<string, string> = (aiModel === 'textgen_webui') ? {} : {
-        'X-API-KEY': db.mancerHeader
+    let headers: Record<string, string> = (aiModel === 'textgen_webui' || (customKeyOnly && !customURL)) ? {} : {
+        'X-API-KEY': customKeyOnly ? arg.key ?? '' : db.mancerHeader
     }
 
     bodyTemplate = applyAdditionalParameters(bodyTemplate, headers, getAdditionalParameters(aiModel))
@@ -745,14 +757,14 @@ async function requestOobaLegacy(arg:RequestDataArgumentExtended):Promise<reques
         return {
             type: 'success',
             result: JSON.stringify({
-                url: blockingUrl,
+                url: customKeyOnly && arg.useStreaming ? streamUrl : blockingUrl,
                 body: bodyTemplate,
-                headers: headers
+                headers: customKeyOnly && arg.useStreaming ? {} : headers
             })      
         }
     }
 
-    if(useStreaming){
+    if(arg.useStreaming){
         const oobaboogaSocket = new WebSocket(streamUrl);
         const statusCode = await new Promise((resolve) => {
             oobaboogaSocket.onopen = () => resolve(0)
@@ -1092,7 +1104,8 @@ async function requestNovelList(arg:RequestDataArgumentExtended):Promise<request
     const biasString = arg.biasString
     const currentChar = getCurrentCharacter()
     const aiModel = arg.aiModel
-    const auth_key = db.novellistAPI;
+    const customKeyOnly = usesCustomModelKeyOnly(aiModel)
+    const auth_key = customKeyOnly ? arg.key ?? '' : db.novellistAPI;
     const api_server_url = 'https://api.tringpt.com/';
     const logit_bias:string[] = []
     const logit_bias_values:string[] = []
@@ -1131,7 +1144,7 @@ async function requestNovelList(arg:RequestDataArgumentExtended):Promise<request
         return {
             type: 'success',
             result: JSON.stringify({
-                url: api_server_url + '/api',
+                url: customKeyOnly && arg.customURL != null ? arg.customURL : api_server_url + '/api',
                 body: send_body,
                 headers: headers
             })      
@@ -1475,7 +1488,7 @@ async function requestHorde(arg:RequestDataArgumentExtended):Promise<requestData
     }
 
     let apiKey = '0000000000'
-    if(db.hordeConfig.apiKey.length > 2){
+    if(!usesCustomModelKeyOnly(arg.aiModel) && db.hordeConfig.apiKey.length > 2){
         apiKey = db.hordeConfig.apiKey
     }
 

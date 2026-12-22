@@ -181,6 +181,23 @@ fn attach_proxy(
     Ok(builder)
 }
 
+// RisuNest: a service account bearer and any response echo must stay out of network captures.
+fn vertex_capture_origin(url: &url::Url, method: &Method, headers: &HeaderMap) -> Option<String> {
+    if *method != Method::POST || url.scheme() != "https" || url.port().is_some() {
+        return None;
+    }
+    let host = url.host_str()?;
+    let regional = host.strip_suffix("-aiplatform.googleapis.com").is_some_and(|region| {
+        !region.is_empty() && region.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+    });
+    if !regional && host != "aiplatform.googleapis.com" {
+        return None;
+    }
+    headers.get_all(header::AUTHORIZATION).iter().any(|value| {
+        value.as_bytes().get(..7).is_some_and(|prefix| prefix.eq_ignore_ascii_case(b"Bearer "))
+    }).then(|| url.origin().ascii_serialization())
+}
+
 /// Builds the redirect policy for the request.
 ///
 /// When `scope` is [`Some`], **every** hop is checked against it. Validating only the URL the
@@ -304,7 +321,23 @@ pub async fn fetch<R: Runtime>(
             }
 
             let scope = state.config.scope_redirects.then_some(scope);
-            builder = builder.redirect(redirect_policy(scope, max_redirections));
+            let vertex = vertex_capture_origin(&url, &method, &headers);
+            let redirects = redirect_policy(scope, max_redirections);
+            builder = builder.redirect(if vertex.is_some() {
+                Policy::custom(move |attempt| {
+                    let target = attempt.url();
+                    // reqwest retains Authorization across a scheme change at the same host and port.
+                    if target.scheme() == "http" && attempt.previous().iter().all(|previous| {
+                        previous.host_str() == target.host_str()
+                            && previous.port_or_known_default() == target.port_or_known_default()
+                    }) {
+                        return attempt.error("Refusing to forward authorization over plaintext");
+                    }
+                    redirects.redirect(attempt)
+                })
+            } else {
+                redirects
+            });
 
             if let Some(proxy_config) = proxy {
                 builder = attach_proxy(proxy_config, builder)?;
@@ -323,10 +356,21 @@ pub async fn fetch<R: Runtime>(
 
             request = request.headers(headers);
 
-            #[cfg(feature = "tracing")]
-            tracing::trace!("{:?}", request);
-
-            let fut = async move { request.send_logged("http-plugin").await.map_err(map_request_error) };
+            let fut = async move {
+                if let Some(origin) = vertex {
+                    let (client, request) = request.build_split();
+                    risunest_network_log::reqwest::execute_metadata(
+                        &client, request.map_err(map_request_error)?, "http-plugin", &origin,
+                    ).await.map_err(map_request_error)
+                } else {
+                    #[cfg(feature = "tracing")]
+                    tracing::trace!("{:?}", request);
+                    let response = request.send_logged("http-plugin").await.map_err(map_request_error)?;
+                    #[cfg(feature = "tracing")]
+                    tracing::trace!("{:?}", response);
+                    Ok(response)
+                }
+            };
 
             let mut resources_table = webview.resources_table();
             let rid = resources_table.add_request(Box::pin(fut));
@@ -461,9 +505,6 @@ pub async fn fetch_send<R: Runtime>(
             return Err(Error::RequestCanceled);
         }
     };
-
-    #[cfg(feature = "tracing")]
-    tracing::trace!("{:?}", res);
 
     let status = res.status();
     let url = res.url().to_string();
@@ -647,6 +688,28 @@ mod tests {
     fn localhost_scope(port: u16) -> Option<Scope> {
         let entry = Arc::new(format!("http://localhost:{port}/*").parse().unwrap());
         Some(Scope::new(vec![entry], Vec::new()))
+    }
+
+    #[test]
+    fn only_authenticated_vertex_calls_limit_capture_to_the_public_origin() {
+        let capture = |origin: &str, method: Method, auth: &str| {
+            let url = format!("{origin}/v1/projects/synthetic/models/example:generateContent").parse().unwrap();
+            let headers = request_headers(vec![("Authorization".into(), auth.into())], &method, true).unwrap();
+            vertex_capture_origin(&url, &method, &headers)
+        };
+        let bearer = "Bearer synthetic";
+        for origin in ["https://aiplatform.googleapis.com", "https://us-central1-aiplatform.googleapis.com"] {
+            assert_eq!(capture(origin, Method::POST, bearer).as_deref(), Some(origin));
+            assert_eq!(capture(origin, Method::GET, bearer), None);
+            assert_eq!(capture(origin, Method::POST, "Basic synthetic"), None);
+        }
+        for origin in [
+            "https://generativelanguage.googleapis.com", "https://aiplatform.googleapis.com.example",
+            "https://other.us-west1-aiplatform.googleapis.com", "https://-aiplatform.googleapis.com",
+            "https://aiplatform.googleapis.com:8443", "http://aiplatform.googleapis.com",
+        ] {
+            assert_eq!(capture(origin, Method::POST, bearer), None);
+        }
     }
 
     #[test]
