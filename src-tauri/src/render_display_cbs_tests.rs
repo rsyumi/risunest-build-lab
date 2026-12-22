@@ -209,7 +209,7 @@ fn display_model_metadata_tracks_live_custom_and_page_registered_models() {
                 "id":model, "name":"Page", "internalID":"page-id", "flags":[], "provider":4, "format":12, "tokenizer":1,
             }));
             let rng = Tape::new(Vec::new());
-            let mut cbs = if live { DisplayCbs::live(&records.input, None, &host, rng, None, &budget) }
+            let mut cbs = if live { DisplayCbs::live(&records.input, &host, rng, None, &budget) }
                 else { DisplayCbs::new(&records, &host, rng, &budget) }.unwrap();
             let output = cbs.run(&text, &row, Some(complete_history(&records.messages, &budget).unwrap()), &budget).unwrap();
             assert_eq!(string(&output.text), expected, "{model} live={live}");

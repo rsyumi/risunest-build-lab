@@ -154,7 +154,6 @@ export const system = {
         pausing: "正在暂停",
     },
     backgroundDataFailed: "部分数据未能更改。",
-    savingDelayed: "其他操作正在使用数据，保存已延迟。",
     scriptTimeout: "Lua 脚本执行超时，已停止运行。",
     textServiceFailed: "无法处理文本。",
     luaRequestError: "运行 Lua editRequest 监听器时发生错误。",

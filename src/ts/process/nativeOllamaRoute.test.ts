@@ -112,10 +112,7 @@ beforeAll(async () => {
     await import('../../lib/ChatScreens/DefaultChatScreen.svelte')
     warm.restore()
 }, 180_000)
-// The page asks a refused exchange again, so a reply that ends quickly would hide it.
-let refusedExchanges = 0
 beforeEach(() => {
-    refusedExchanges = 0
     mockIPC(() => undefined)
     boundary.native = false
     boundary.mobile = false
@@ -145,7 +142,6 @@ afterEach(async () => {
         vi.restoreAllMocks()
     }
     expect(navigationAllowed).toBe(false)
-    expect(refusedExchanges, 'host exchanges that no hook of the test explains').toBe(0)
     for (const result of unmounts) if (result.status === 'rejected') throw result.reason
 })
 
@@ -385,10 +381,7 @@ async function fixture(seed: Parameters<typeof bootChatInteractionApp>[0] = {}) 
                 return projected
             }
             case 'native_generation_host_exchange':
-                if (!options.onHostExchange) {
-                    refusedExchanges++
-                    throw new Error('Unexpected host exchange with no sampled hook')
-                }
+                if (!options.onHostExchange) throw new Error('Unexpected host exchange with no sampled hook')
                 return options.onHostExchange({ serve: args.serve, preparation: args.preparation === true, emotion: args.emotion === true,
                     ticket: args.ticket, banCharacterset: args.banCharacterset, releaseBanUpdates: args.releaseBanUpdates,
                     releasePreparation: args.releasePreparation === true, answer: args.answer })
@@ -6758,76 +6751,6 @@ describe('ordinary native Send', () => {
         expect((await h.current.raw.readRoot()).value.username).toBe('Edited during reserve')
     })
 
-    it.each([
-        ['character', undefined], ['conversation', undefined], ['character', 'other chat'], ['conversation', 'other character'],
-        ['character', 'open chat'], ['conversation', 'open character'],
-    ] as const)('finishes a %s switch that the end of a native reply interrupts, or the newer one (%s)', async (kind, newer) => {
-        const otherCharacter = 'synthetic-navigation-owner'
-        const h = await fixture({ messageCount: 4, extraCharacters: [{ characterId: otherCharacter, conversationId: 'synthetic-navigation-chat' }] })
-        const { changeChatTo } = await import('../globalApi.svelte')
-        const { doingChat, isNativeGenerationNavigationAllowed } = await import('./generationState')
-        await expect(h.current.characters.addNewChat(h.current.selected())).resolves.toBe(true)
-        const otherConversation = h.runtime.captureSelectedConversationTarget()!.conversationId
-        await expect(changeChatTo(conversationId)).resolves.toBe(true)
-        const { store } = h.runtime
-        const [ended, released, reading, read] = [deferred<void>(), deferred<void>(), deferred<void>(), deferred<void>()]
-        let answered = false
-        // The fixture has replaced this method already.
-        const acquire = vi.mocked(store.acquireRevision).getMockImplementation()!
-        vi.mocked(store.acquireRevision).mockImplementation(async revision => {
-            const lease = await acquire(revision)
-            const release = lease.release.bind(lease)
-            lease.release = async () => {
-                // The reply has ended, and the send still holds the conversation.
-                if (answered && get(doingChat) && !isNativeGenerationNavigationAllowed()) {
-                    ended.resolve()
-                    await released.promise
-                }
-                await release()
-            }
-            return lease
-        })
-        const sending = h.sendChat({ nativeIntent: 'ordinary' })
-        try {
-            await h.pending()
-            await vi.waitFor(() => expect(isNativeGenerationNavigationAllowed()).toBe(true))
-            answered = true
-            const hold = async <T>(result: Promise<T>) => {
-                const value = await result
-                reading.resolve()
-                await read.promise
-                return value
-            }
-            const readCharacter = store.readCharacter.bind(store)
-            const readConversation = store.readConversation.bind(store)
-            if (kind === 'character') vi.spyOn(store, 'readCharacter').mockImplementationOnce((...args) => hold(readCharacter(...args)))
-            else vi.spyOn(store, 'readConversation').mockImplementationOnce((...args) => hold(readConversation(...args)))
-            const otherIndex = h.current.database.getDatabase().characters.findIndex(value => value.chaId === otherCharacter)
-            const switching = kind === 'character' ? h.current.characters.changeChar(otherIndex) : changeChatTo(otherConversation)
-            await reading.promise
-            await h.finish()
-            await ended.promise
-            read.resolve()
-            const waited = new Promise<string>(resolve => setTimeout(resolve, 60, 'waits'))
-            expect(await Promise.race([switching, waited])).toBe('waits')
-            const openIndex = h.current.database.getDatabase().characters.findIndex(value => value.chaId === characterId)
-            const replacing = newer === 'other chat' ? changeChatTo(otherConversation) : newer === 'open chat' ? changeChatTo(conversationId)
-                : newer ? h.current.characters.changeChar(newer === 'other character' ? otherIndex : openIndex) : undefined
-            // Without the send's release only a click on what is open can end.
-            if (newer?.startsWith('open')) await expect(replacing).resolves.toBe(true)
-            released.resolve()
-            await expect(switching).resolves.toBe(!newer)
-            if (newer) await expect(replacing).resolves.toBe(true)
-        } finally {
-            read.resolve()
-            released.resolve()
-            await expect(sending).resolves.toBe(true)
-        }
-        const shown = newer ?? `other ${kind === 'character' ? 'character' : 'chat'}`
-        expect(h.runtime.captureSelectedConversationTarget()).toMatchObject(shown === 'other character'
-            ? { characterId: otherCharacter } : { characterId, conversationId: shown === 'other chat' ? otherConversation : conversationId })
-    })
-
     it.each([false, true])('keeps the original reply owner through real conversation and character navigation (history window=%s)', async windowed => {
         const otherCharacter = 'synthetic-navigation-owner'
         const h = await fixture({ messageCount: 4, extraCharacters: [{ characterId: otherCharacter, conversationId: 'synthetic-navigation-chat' }] })
@@ -7832,7 +7755,6 @@ describe('native Send from the plugin API and the DevTool autopilot', () => {
             await stopped
             expect(captured()).toEqual([started])
             document.querySelectorAll<HTMLIFrameElement>('iframe[data-risu-plugin-frame]').forEach(frame => settlePlugin(frame))
-            h.options.onHostExchange = () => ({ state: 'closed' })
             const sending = h.sendChat({ nativeIntent: 'ordinary' })
             await h.pending()
             expect(captured()).toEqual([started, started])

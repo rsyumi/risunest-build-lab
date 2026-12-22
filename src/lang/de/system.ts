@@ -154,7 +154,6 @@ export const system = {
         pausing: "Wird pausiert",
     },
     backgroundDataFailed: "Einige Datenänderungen konnten nicht abgeschlossen werden.",
-    savingDelayed: "Das Speichern verzögert sich, weil ein anderer Vorgang die Daten verwendet.",
     scriptTimeout: "Das Lua-Skript wurde wegen Zeitüberschreitung abgebrochen.",
     textServiceFailed: "Der Text konnte nicht verarbeitet werden.",
     luaRequestError: "Beim Ausführen des Lua-Listeners editRequest ist ein Fehler aufgetreten.",
