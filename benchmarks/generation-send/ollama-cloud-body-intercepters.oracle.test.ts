@@ -43,7 +43,7 @@ it('records the body interceptor rounds of the Ollama Cloud SDK request from rea
             for (const activate of startup.roots.splice(0)) activate()
         },
         generator: 'benchmarks/generation-send/ollama-cloud-body-intercepters.oracle.test.ts',
-        tsSources: ['src/ts/process/request/request.ts', 'src/ts/globalApi.svelte.ts', 'src/ts/process/nativePluginHost.ts'],
+        tsSources: ['src/ts/process/request/request.ts', 'src/ts/globalApi.svelte.ts', 'src/ts/process/nativePluginHost.ts', 'src/ts/process/nativePluginHostCalls.ts', 'src/ts/process/nativePluginHostWire.ts'],
     })).toMatch(/^(written|matched)$/)
 }, 120000)
 
@@ -76,7 +76,7 @@ it('records the body interceptor rounds of the Ollama Cloud Messages request fro
                 + ev({ type: 'message_stop' }) },
         },
         activateRoots, generator: 'benchmarks/generation-send/ollama-cloud-body-intercepters.oracle.test.ts',
-        tsSources: ['src/ts/process/request/request.ts', 'src/ts/process/request/anthropic.ts', 'src/ts/globalApi.svelte.ts', 'src/ts/process/nativePluginHost.ts'],
+        tsSources: ['src/ts/process/request/request.ts', 'src/ts/process/request/anthropic.ts', 'src/ts/globalApi.svelte.ts', 'src/ts/process/nativePluginHost.ts', 'src/ts/process/nativePluginHostCalls.ts', 'src/ts/process/nativePluginHostWire.ts'],
     })).toMatch(/^(written|matched)$/)
 }, 120000)
 
@@ -94,6 +94,6 @@ it('records the body interceptor rounds of the Ollama Cloud chat request from re
         },
         activateRoots, generator: 'benchmarks/generation-send/ollama-cloud-body-intercepters.oracle.test.ts',
         tsSources: ['src/ts/process/request/request.ts', 'src/ts/process/request/openAI/requests.ts', 'src/ts/globalApi.svelte.ts',
-            'src/ts/process/nativePluginHost.ts'],
+            'src/ts/process/nativePluginHost.ts', 'src/ts/process/nativePluginHostCalls.ts', 'src/ts/process/nativePluginHostWire.ts'],
     })).toMatch(/^(written|matched)$/)
 }, 120000)
