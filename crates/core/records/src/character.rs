@@ -13,10 +13,6 @@ impl<'a> Character<'a> {
     pub fn fields(&self) -> Fields<'a> { self.0 }
     pub fn value(&self) -> &'a Value { self.0.value() }
     pub fn id(&self, budget: &Budget) -> Result<Option<&'a Text>, StageError> { self.0.identity("chaId", budget) }
-    /// `type`; a group chat stores `group`.
-    pub fn is_group(&self, budget: &Budget) -> Result<bool, StageError> {
-        Ok(crate::root::is_text(self.0.get("type", budget)?, "group"))
-    }
     pub fn name(&self, budget: &Budget) -> Result<Text, StageError> {
         self.0.text("name", budget)?.map_or_else(|| Ok(Text::from_str("", budget)?), Ok)
     }

@@ -9,7 +9,14 @@ export const languageGerman = {
         dataHealth: {
             upgradePending: 'Die Daten können nach der Umstellung des Datenbankformats geprüft werden. Beim Start wird das Format umgestellt.',
         },
+        pluginStartup: { notReady: 'Einige Plugins sind noch nicht bereit und wurden ausgelassen.' },
         serverSync: { localStorageFull: 'Auf diesem Gerät ist zu wenig Speicherplatz verfügbar. Geben Sie Speicherplatz frei und versuchen Sie es erneut.' },
+        nativeGeneration: {
+            unsupported: 'Die Antwort konnte wegen einer Einstellung oder eines Inhalts, den RisuNest nicht unterstützt ({0}), nicht erzeugt werden. Ändern oder entfernen Sie diesen Teil und versuchen Sie es erneut.',
+            anyPart: 'Charakter, Modul oder Preset',
+            newerData: 'Auf diesem Gerät befinden sich Daten einer neueren Version von RisuNest. Aktualisieren Sie die App und versuchen Sie es erneut.',
+            interaction: 'Der Trigger oder die Schaltfläche konnte wegen eines Inhalts, den RisuNest nicht unterstützt ({0}), nicht ausgeführt werden. Ändern oder entfernen Sie diesen Teil und versuchen Sie es erneut.',
+        },
         boot: {
             title: 'RisuNest konnte nicht gestartet werden',
             upgradeNoSpace: 'Beim Start fehlten etwa {0} Speicherplatz für die Umstellung des Datenbankformats. Geben Sie Speicherplatz frei und starten Sie RisuNest erneut.',
@@ -68,6 +75,7 @@ export const languageGerman = {
     },
     "errors": {
         "toomuchtoken": "Fehler: Die Mindestgröße für die Antwort der KI in Tokens, die Sie angegeben haben, übersteigt die maximale Kontextgröße des Modells",
+        chatTooLong: 'Die Nachricht konnte nicht gesendet werden, weil dieser Chat zu lang ist. Löschen Sie ältere Nachrichten oder versuchen Sie es in einem neuen Chat erneut.',
         "unknownModel": "Fehler: Unbekanntes Modell ausgewählt",
         "httpError": "Fehler: Es ist ein Fehler bei der Anfrage aufgetreten:",
         "noData": "Die Datei scheint nicht gültig zu sein oder die Daten sind beschädigt.",

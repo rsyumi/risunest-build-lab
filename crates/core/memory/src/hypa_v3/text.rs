@@ -1,5 +1,5 @@
 //! Text operations of HypaV3: summary chunk splitting (`splitBySeparator`, `hypav3.ts:121-132`), inlay sanitizing
-//! (`sanitizeSummaryContent`) and the auxiliary-model summary cleanup in `summarize` (`:1728-1789`).
+//! (`sanitizeSummaryContent`) and the summary cleanup in `summarize` (`:1728-1826`).
 use crate::hypa_v2::SummaryOutput;
 use risunest_ir::stage::StageError;
 use risunest_ir::text::is_whitespace;
@@ -129,8 +129,8 @@ pub(crate) fn sanitize(content: &Text, budget: &Budget) -> Result<Text, StageErr
     Ok(result.finish()?)
 }
 
-/// `response.result.replace(/<Thoughts>[\s\S]*?<\/Thoughts>/g, "")`.
-fn strip_thoughts(result: &Text, budget: &Budget) -> Result<Text, StageError> {
+/// `result.replace(/{open}[\s\S]*?{close}/g, "")`.
+fn strip_between(result: &Text, open: &[u8], close: &[u8], budget: &Budget) -> Result<Text, StageError> {
     let all = units(result, budget)?;
     let all = all.as_slice();
     let mut output = TextBuilder::new(budget)?;
@@ -138,13 +138,13 @@ fn strip_thoughts(result: &Text, budget: &Budget) -> Result<Text, StageError> {
     while at < all.len() {
         budget.work(1)?;
         if at & 4095 == 0 { budget.check()?; }
-        if starts_with(all, at, b"<Thoughts>") {
-            let mut close = at + 10;
-            while close < all.len() && !starts_with(all, close, b"</Thoughts>") { budget.work(1)?; close += 1; }
+        if starts_with(all, at, open) {
+            let mut end = at + open.len();
+            while end < all.len() && !starts_with(all, end, close) { budget.work(1)?; end += 1; }
             // Without a closing tag no later opening can match either.
-            if close >= all.len() { break; }
+            if end >= all.len() { break; }
             for &unit in &all[copied..at] { output.unit(unit)?; }
-            copied = close + 11;
+            copied = end + close.len();
             at = copied;
         } else { at += 1; }
     }
@@ -160,7 +160,15 @@ fn failed(message: &str, budget: &Budget) -> Result<SummaryOutput, StageError> {
 /// `String(error)` text of the error it throws. A `fail` reply is `Failed("Error: " + result)`.
 pub fn sub_model_summary(result: &Text, budget: &Budget) -> Result<SummaryOutput, StageError> {
     if whitespace_only(result, budget)? { return failed("Error: Empty summary returned", budget); }
-    let summary = strip_thoughts(result, budget)?.trim(budget)?;
+    let summary = strip_between(result, b"<Thoughts>", b"</Thoughts>", budget)?.trim(budget)?;
     if summary.len_units() == 0 { return failed("Error: Empty summary after removing thoughts content", budget); }
+    Ok(SummaryOutput::Success(summary))
+}
+
+/// What HypaV3's `summarize` makes of a local model's text (`:1811-1825`).
+pub fn local_model_summary(result: &Text, budget: &Budget) -> Result<SummaryOutput, StageError> {
+    if whitespace_only(result, budget)? { return failed("Error: Empty summary returned", budget); }
+    let summary = strip_between(result, b"<think>", b"</think>", budget)?.trim(budget)?;
+    if summary.len_units() == 0 { return failed("Error: Empty summary after removing think content", budget); }
     Ok(SummaryOutput::Success(summary))
 }

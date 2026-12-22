@@ -31,8 +31,6 @@ export function nativeReceiveIpc(options: {
     stageStored?: (header: LwwReceiveHeader) => Promise<void>
     firstFence?: string[]
     outcome?: (source: NativeReceiveSource) => NativeReceiveOutcome
-    /** Records that cannot be read at all, that only the seal finds damaged, or pages that are damaged after it. */
-    damaged?: () => 'records' | 'seal' | 'pages' | null
 }) {
     let source: NativeReceiveSource
     let state: NativeReceiveState | undefined
@@ -44,10 +42,6 @@ export function nativeReceiveIpc(options: {
         if (command === 'server_sync_lww_stage_receive') return options.stageStored?.(request as LwwReceiveHeader)
         if (command === 'pds_native_receive_recover') {
             if (!state) return []
-            if (options.damaged?.() === 'records') {
-                return [{ state: { ...state, phase: 'cleanup', roots: null, foreign: { library: true, device: true, plugins: true, scope: true } },
-                    source: null, finished: false, damaged: true }]
-            }
             if (options.outcome?.(source) === 'superseded') {
                 state = { ...state, foreign: { ...state.foreign, scope: true } }
                 return [{ state, source: null, finished }]
@@ -92,19 +86,8 @@ export function nativeReceiveIpc(options: {
                     progressToken: '5'.repeat(64), roots: { library, device: empty } }
                 return { status: 'advanced', state, fence }
             }
-            case 'pds_native_receive_release':
-                if (options.damaged?.()) {
-                    state = undefined
-                    return { status: 'abandoned' }
-                }
-                if (state.phase !== 'producing') throw new Error('Unexpected release')
-                // Steps that already ran stay stored without a precise list of what they changed.
-                state = { ...state, revision: await options.revision(), outcome: 'superseded', phase: 'sealed', progressToken: '8'.repeat(64),
-                    roots: { library: empty, device: empty }, foreign: { ...state.foreign, scope: true } }
-                return { status: 'advanced', state, fence: { keys: [], unknownLibrary: false, unknownDevice: false } }
             case 'pds_native_receive_read_page': {
                 const { partition, ordinal, previousDigest } = request as NativeReceivePageRequest
-                if (options.damaged?.() === 'pages') throw { code: 'validation', message: 'native-receive-record-integrity' }
                 if (partition !== 'library' || ordinal !== '0' || previousDigest !== emptyDigest) throw new Error('Unexpected effect page')
                 const effects = result.affectedKeys.map(key => ({ key, affected: true, pluginStorageChanged: result.pluginStorageChangedKeys?.includes(key) ?? false }))
                 return { kind: 'effects', digest: effectDigest, page: { capabilityDigest: '6'.repeat(64), partition, ordinal, previousDigest, effects } }

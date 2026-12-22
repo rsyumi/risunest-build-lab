@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "generator": "benchmarks/rust-core-oracles/render-display-cbs.oracle.test.ts",
-  "fixtureSha256": "680676c0cb68b8df514d258137043058598db544fee2a25823b5c08d0490cf65",
+  "fixtureSha256": "290ab3290ed8621f391f0f0382676403ec361fdf14b943ff615077a1bee32a3b",
   "tsSourceSha256": {
     "src/lib/ChatScreens/DefaultChatScreen.svelte": "958c12186b8610027973cc82abc0bd7a91f5429426549182effb50c673d6d673",
     "src/lib/ChatScreens/ChatBody.svelte": "c0bd6b86b73c808e530369cc6dd8c66468b7370774a271413b7306e4bbb98063",

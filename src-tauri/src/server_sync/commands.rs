@@ -435,7 +435,7 @@ async fn receive_command<T: Send + 'static>(app: AppHandle, stage: &'static str,
         let state = app.state::<crate::persistent_store::commands::PersistentStoreState>();
         let permit = state.admit_renderer_operation_dispatched_at(epoch)?;
         let mut store = state.open_admitted_receive_job_store(&permit)?;
-        store.waiting_for_admission(|store| run(&app, store, ReceiveRenderer { state: &state, permit: &permit }))
+        run(&app, &mut store, ReceiveRenderer { state: &state, permit: &permit })
     }).await
 }
 async fn receive_client_command<T: Send + 'static>(app: AppHandle, stage: &'static str,

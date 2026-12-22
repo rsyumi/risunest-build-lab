@@ -224,6 +224,7 @@ export const languageEnglish = {
     errors: {
         urlOpenFailed: 'Could not open the URL.',
         toomuchtoken: "Error: The minimum required token is greater than the Max Context Size.",
+        chatTooLong: 'The message could not be sent because this chat is too long. Delete older messages or try again in a new chat.',
         unknownModel: "Error: Unknown model selected",
         httpError: "Error: error in request:",
         unexpectedToolUse: 'The model requested a tool that was not provided.',
@@ -2370,6 +2371,7 @@ export const languageEnglish = {
             loadNow: 'Load plugins',
             syncUnfinished: 'Plugins have not loaded because synchronization did not finish.',
             requestRefused: 'Try again after plugins load.',
+            notReady: 'Some plugins are not ready yet and were left out.',
             reloadOnInput: 'Click the screen to reload plugins.',
         },
         imageTranslation: {
@@ -2387,7 +2389,6 @@ export const languageEnglish = {
         },
 
         backgroundDataFailed: 'Some changes to the data could not be completed.',
-        savingDelayed: 'Saving is delayed because another operation is using the data.',
         scriptTimeout: 'A Lua script took too long and was stopped.',
         textServiceFailed: 'The text could not be processed.',
         luaRequestError: 'An error occurred while running the Lua editRequest listener.',
@@ -2396,10 +2397,13 @@ export const languageEnglish = {
         luaOutputError: 'An error occurred while running the Lua editOutput listener.',
         luaOutputTriggerError: 'An error occurred while running the Lua onOutput trigger.',
         nativeGeneration: {
-            unsupported: "The reply could not be generated because this chat uses a setting or content that generating replies in the app does not support. Turn off 'Generate replies in the app' under Performance in RisuNest settings and try again.",
+            unsupported: 'The reply could not be generated because of a setting or content that RisuNest does not support ({0}). Change or remove it, then try again.',
+            anyPart: 'character, module or preset',
+            newerData: 'This device has data from a newer version of RisuNest. Update the app, then try again.',
             requestHeader: 'The message could not be sent because a request header has a name or value that cannot be sent.',
-            interaction: "The trigger or button could not run because it uses a setting or content that generating replies in the app does not support. Turn off 'Generate replies in the app' under Performance in RisuNest settings and try again.",
+            interaction: 'The trigger or button could not run because of content that RisuNest does not support ({0}). Change or remove it, then try again.',
             receiveInterrupted: 'The message could not be sent because syncing did not finish. Reconnect or disconnect sync, then try again.',
+            continueReroll: 'The response could not be continued because regenerating it did not finish. Open the chat again, then try again.',
         },
         displayRecovery: {
             notice: 'Opened this chat with Modify Display turned off.',
@@ -2934,9 +2938,6 @@ export const languageEnglish = {
             pluginOutputCurrentChatOnly: 'Send only the current chat to plugins',
             pluginOutputCurrentChatOnlyHelp:
                 "When a response is generated, plugins receive only the current chat without this character's other chats, which reduces memory use. Plugins that read other chats may not work correctly.",
-            nativeOllamaGeneration: 'Generate replies in the app',
-            nativeOllamaGenerationHelp:
-                'Applies to supported settings for Ollama, direct Claude, and Custom API in OpenAI-compatible or Anthropic Messages format.',
         },
         ui: {
             title: 'UI',
