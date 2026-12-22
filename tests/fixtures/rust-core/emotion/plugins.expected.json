@@ -1,9 +1,9 @@
 {
   "schema": 1,
   "generator": "benchmarks/generation-send/view-plugins.oracle.test.ts",
-  "fixtureSha256": "bb8343817baed8c4d3d29d43cc92b5df313fc436e0ee3200c4939b3c5a2666b2",
+  "fixtureSha256": "86989a6a6e91a52d8f39a3e401e41b80670c5121ca76f4c77fe321068c8012c0",
   "tsSourceSha256": {
-    "src/ts/process/index.svelte.ts": "20f81579a9c996ce0cf18c7ddceddea7d3dd83f8198b82e2f92476870f6b0b28",
+    "src/ts/process/index.svelte.ts": "f06599cc5235928d4cd4c31acb65dcda3b102eb3d5bc976fefa3819125e013f6",
     "src/ts/process/request/request.ts": "2777936abcc260ba80a6afdfb700d8c02d303f955255d8ae842f23b7a0d4dfe8",
     "src/ts/process/request/openAI/requests.ts": "1be39fec5356ed845d6a5db2fe376eb30cf11750c18b19a2adab84de75a63437",
     "src/ts/process/request/openAI/shared.ts": "c5a595e64a72f2994dd4498129a9eb7e10380e545db07465999c16359cfb541a",
@@ -12,10 +12,10 @@
     "src/ts/process/models/modelString.ts": "caf7b7f75f596836f0f4bbd12429f2fc079f357b0f1e031c2c53b3377e46f311",
     "src/ts/process/generationResponseApplication.ts": "56781c5257b3cd42560539a195c86a6c2165ac8e24604a856737adc16457f153",
     "src/ts/alert.ts": "acd9d9c8472a249ecef9a2b0b1d3fac23696abb6ecadf197ec095336242d625a",
-    "src/ts/model/modellist.ts": "ec0625ca2f00e68d00309d7d581fdcf0bc801e32afaef40a1615b992f9edd58b",
+    "src/ts/model/modellist.ts": "64215d3c3f00ae95939487e9067e0599f66b852f81445d3b1745ced4e9916028",
     "src/ts/storage/database.svelte.ts": "5b84609183591a6a2fe58710f95912b43695f6b5fa64f484401245ca8b30ed1b",
     "src/ts/storage/effectiveIdentityState.ts": "3149b72b30e2720c7fa264b67c8284dfad8d04e8f975662e19a012128c6b745a",
-    "src/ts/plugins/plugins.svelte.ts": "f915f3a80ad86adcdbab155936fbe1444092dbcdb09527f4f774603fad682f8c",
+    "src/ts/plugins/plugins.svelte.ts": "7f59be30008eeec2e78522bcdc434712e91e6507897ce00ba0d824c6ebc33014",
     "src/ts/plugins/apiV3/v3.svelte.ts": "dc39d4c582e146b9acb4a61e654d94268f5b4b99c017c7735aa87c3425eab4ba",
     "src/ts/process/stableDiff.ts": "5c7c1d41c951f3923d8595ff6bfc2b87bbb1c7d05774f982da324cc6a129eec2",
     "src/ts/parser/chatML.ts": "8884951f29b61aff0e773804958b19f326ee9e69f39c46c195fad88fc187260d"
@@ -5238,6 +5238,1079 @@
         ],
         "stored": "The tide is low.",
         "thrown": "Synthetic before failure",
+        "alerts": [],
+        "shown": []
+      }
+    },
+    {
+      "id": "emotion-schema",
+      "result": {
+        "database": {
+          "preset": {
+            "id": "preset-a",
+            "name": "Synthetic preset",
+            "aiModel": "gpt4o",
+            "subModel": "xcustom:::view",
+            "mainPrompt": "Synthetic main.",
+            "jailbreak": "",
+            "globalNote": "",
+            "maxContext": 4000,
+            "maxResponse": 64,
+            "temperature": 80,
+            "top_p": 0.9,
+            "frequencyPenalty": 20,
+            "PresensePenalty": 30,
+            "promptTemplate": null,
+            "promptPreprocess": false,
+            "formatingOrder": [
+              "main",
+              "description",
+              "personaPrompt",
+              "chats",
+              "lastChat",
+              "jailbreak",
+              "lorebook",
+              "globalNote",
+              "authorNote"
+            ],
+            "jsonSchemaEnabled": true,
+            "jsonSchema": "interface Reply {\n    answer{{lastmessageid}}: string;\n}",
+            "extractJson": "answer{{lastmessageid}}",
+            "localNetworkMode": false,
+            "localNetworkTimeoutSec": 600
+          },
+          "character": {
+            "type": "character",
+            "chaId": "character",
+            "name": "Synthetic character",
+            "chatPage": 0,
+            "inlayViewScreen": false,
+            "desc": "",
+            "firstMessage": "Welcome.",
+            "bias": [],
+            "globalLore": [],
+            "customscript": [],
+            "triggerscript": [],
+            "viewScreen": "emotion",
+            "emotionImages": [
+              [
+                "happy",
+                "assets/view.png"
+              ]
+            ],
+            "sdData": [
+              [
+                "always",
+                "solo, 1girl"
+              ],
+              [
+                "negative",
+                ""
+              ],
+              [
+                "|character's appearance",
+                ""
+              ],
+              [
+                "current situation",
+                ""
+              ],
+              [
+                "$character's pose",
+                ""
+              ],
+              [
+                "$character's emotion",
+                ""
+              ],
+              [
+                "current location",
+                ""
+              ]
+            ],
+            "utilityBot": false,
+            "alternateGreetings": [],
+            "exampleMessage": "",
+            "creatorNotes": "",
+            "systemPrompt": "",
+            "tags": [],
+            "creator": "",
+            "characterVersion": "",
+            "personality": "",
+            "scenario": "",
+            "firstMsgIndex": -1,
+            "additionalData": {
+              "tag": [],
+              "creator": "",
+              "character_version": ""
+            },
+            "voicevoxConfig": {
+              "SPEED_SCALE": 1,
+              "PITCH_SCALE": 0,
+              "INTONATION_SCALE": 1,
+              "VOLUME_SCALE": 1
+            },
+            "additionalText": "",
+            "depth_prompt": {
+              "depth": 0,
+              "prompt": ""
+            },
+            "hfTTS": {
+              "model": "",
+              "language": "en"
+            },
+            "backgroundHTML": "",
+            "backgroundCSS": "",
+            "creation_date": 1767225600000,
+            "newGenData": {
+              "prompt": "",
+              "negative": "",
+              "instructions": "",
+              "emotionInstructions": "You must always output the character's emotional image as a command. The command must be selected from a given list, only output the command, depending on the character's emotion. List of commands: {{slot}}"
+            },
+            "ttsMode": "",
+            "lastInteraction": 1767225600000,
+            "chats": [
+              {
+                "id": "conversation",
+                "name": "Synthetic conversation",
+                "note": "",
+                "fmIndex": -1,
+                "localLore": [],
+                "scriptstate": {},
+                "isStreaming": false,
+                "message": [
+                  {
+                    "role": "user",
+                    "data": "How do you feel?",
+                    "chatId": "question"
+                  }
+                ]
+              }
+            ]
+          },
+          "rootChanges": {
+            "set": {
+              "jsonSchemaEnabled": true,
+              "jsonSchema": "interface Reply {\n    answer{{lastmessageid}}: string;\n}",
+              "extractJson": "answer{{lastmessageid}}"
+            },
+            "removed": []
+          }
+        },
+        "requests": [
+          {
+            "url": "https://api.openai.com/v1/chat/completions",
+            "body": {
+              "model": "gpt-4o",
+              "messages": [
+                {
+                  "role": "system",
+                  "content": "Synthetic main."
+                },
+                {
+                  "role": "assistant",
+                  "content": "Welcome."
+                },
+                {
+                  "role": "user",
+                  "content": "How do you feel?"
+                }
+              ],
+              "max_tokens": 64,
+              "stream": false,
+              "response_format": {
+                "type": "json_schema",
+                "json_schema": {
+                  "name": "format",
+                  "strict": true,
+                  "schema": {
+                    "$schema": "https://json-schema.org/draft/2020-12/schema",
+                    "type": "object",
+                    "additionalProperties": false,
+                    "properties": {
+                      "answer0": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "answer0"
+                    ]
+                  }
+                }
+              },
+              "temperature": 0.8,
+              "top_p": 0.9,
+              "frequency_penalty": 0.2,
+              "presence_penalty": 0.3
+            }
+          },
+          {
+            "url": "https://synthetic-view.invalid/v1/chat/completions",
+            "body": {
+              "model": "view-model",
+              "messages": [
+                {
+                  "role": "system",
+                  "content": "From the list below, choose a word that best represents a character's outfit description, action, or emotion in their dialogue. Prioritize selecting words related to outfit first, then action, and lastly emotion. Print out the chosen word.\n\n list: happy \noutput only one word.!"
+                },
+                {
+                  "role": "user",
+                  "content": "\"Good morning, Master! Is there anything I can do for you today?\""
+                },
+                {
+                  "role": "assistant",
+                  "content": "happy"
+                },
+                {
+                  "role": "user",
+                  "content": "The tide is low."
+                }
+              ],
+              "max_tokens": 30,
+              "stream": false,
+              "response_format": {
+                "type": "json_schema",
+                "json_schema": {
+                  "name": "format",
+                  "strict": true,
+                  "schema": {
+                    "$schema": "https://json-schema.org/draft/2020-12/schema",
+                    "type": "object",
+                    "additionalProperties": false,
+                    "properties": {
+                      "answer1": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "answer1"
+                    ]
+                  }
+                }
+              },
+              "temperature": 0.8,
+              "top_p": 0.9,
+              "frequency_penalty": 0.2,
+              "presence_penalty": 0.3,
+              "top_k": 0,
+              "thinking_tokens": null
+            }
+          }
+        ],
+        "pluginTape": [
+          {
+            "kind": "before",
+            "mode": "model",
+            "input": [
+              {
+                "role": "system",
+                "content": "Synthetic main."
+              },
+              {
+                "role": "system",
+                "content": "[Start a new chat]",
+                "memo": "NewChat",
+                "removable": true
+              },
+              {
+                "role": "assistant",
+                "content": "Welcome.",
+                "removable": true
+              },
+              {
+                "role": "user",
+                "content": "How do you feel?",
+                "memo": "question",
+                "attr": [],
+                "thoughts": []
+              }
+            ],
+            "output": [
+              {
+                "role": "system",
+                "content": "Synthetic main."
+              },
+              {
+                "role": "system",
+                "content": "[Start a new chat]",
+                "memo": "NewChat",
+                "removable": true
+              },
+              {
+                "role": "assistant",
+                "content": "Welcome.",
+                "removable": true
+              },
+              {
+                "role": "user",
+                "content": "How do you feel?",
+                "memo": "question",
+                "attr": [],
+                "thoughts": []
+              }
+            ]
+          },
+          {
+            "kind": "after",
+            "mode": "model",
+            "input": "The tide is low.",
+            "output": "The tide is low."
+          },
+          {
+            "kind": "before",
+            "mode": "emotion",
+            "input": [
+              {
+                "role": "system",
+                "content": "From the list below, choose a word that best represents a character's outfit description, action, or emotion in their dialogue. Prioritize selecting words related to outfit first, then action, and lastly emotion. Print out the chosen word.\n\n list: happy \noutput only one word."
+              },
+              {
+                "role": "user",
+                "content": "\"Good morning, Master! Is there anything I can do for you today?\""
+              },
+              {
+                "role": "assistant",
+                "content": "happy"
+              },
+              {
+                "role": "user",
+                "content": "The tide is low."
+              }
+            ],
+            "output": [
+              {
+                "role": "system",
+                "content": "From the list below, choose a word that best represents a character's outfit description, action, or emotion in their dialogue. Prioritize selecting words related to outfit first, then action, and lastly emotion. Print out the chosen word.\n\n list: happy \noutput only one word.!"
+              },
+              {
+                "role": "user",
+                "content": "\"Good morning, Master! Is there anything I can do for you today?\""
+              },
+              {
+                "role": "assistant",
+                "content": "happy"
+              },
+              {
+                "role": "user",
+                "content": "The tide is low."
+              }
+            ]
+          },
+          {
+            "kind": "after",
+            "mode": "emotion",
+            "input": "Happy",
+            "output": "Happy!"
+          }
+        ],
+        "stored": "The tide is low.",
+        "sent": true,
+        "alerts": [],
+        "shown": [
+          "happy"
+        ]
+      }
+    },
+    {
+      "id": "image-schema",
+      "result": {
+        "database": {
+          "preset": {
+            "id": "preset-a",
+            "name": "Synthetic preset",
+            "aiModel": "gpt4o",
+            "subModel": "xcustom:::view",
+            "mainPrompt": "Synthetic main.",
+            "jailbreak": "",
+            "globalNote": "",
+            "maxContext": 4000,
+            "maxResponse": 64,
+            "temperature": 80,
+            "top_p": 0.9,
+            "frequencyPenalty": 20,
+            "PresensePenalty": 30,
+            "promptTemplate": null,
+            "promptPreprocess": false,
+            "formatingOrder": [
+              "main",
+              "description",
+              "personaPrompt",
+              "chats",
+              "lastChat",
+              "jailbreak",
+              "lorebook",
+              "globalNote",
+              "authorNote"
+            ],
+            "jsonSchemaEnabled": true,
+            "jsonSchema": "interface Reply {\n    answer{{lastmessageid}}: string;\n}",
+            "extractJson": "answer{{lastmessageid}}",
+            "localNetworkMode": false,
+            "localNetworkTimeoutSec": 600
+          },
+          "character": {
+            "type": "character",
+            "chaId": "character",
+            "name": "Synthetic character",
+            "chatPage": 0,
+            "inlayViewScreen": false,
+            "desc": "",
+            "firstMessage": "Welcome.",
+            "bias": [],
+            "globalLore": [],
+            "customscript": [],
+            "triggerscript": [],
+            "viewScreen": "imggen",
+            "newGenData": {
+              "instructions": "Describe this scene.",
+              "prompt": "draw {{slot}}",
+              "negative": "blur"
+            },
+            "sdData": [
+              [
+                "always",
+                "solo, 1girl"
+              ],
+              [
+                "negative",
+                ""
+              ],
+              [
+                "|character's appearance",
+                ""
+              ],
+              [
+                "current situation",
+                ""
+              ],
+              [
+                "$character's pose",
+                ""
+              ],
+              [
+                "$character's emotion",
+                ""
+              ],
+              [
+                "current location",
+                ""
+              ]
+            ],
+            "utilityBot": false,
+            "alternateGreetings": [],
+            "exampleMessage": "",
+            "creatorNotes": "",
+            "systemPrompt": "",
+            "tags": [],
+            "creator": "",
+            "characterVersion": "",
+            "personality": "",
+            "scenario": "",
+            "firstMsgIndex": -1,
+            "additionalData": {
+              "tag": [],
+              "creator": "",
+              "character_version": ""
+            },
+            "voicevoxConfig": {
+              "SPEED_SCALE": 1,
+              "PITCH_SCALE": 0,
+              "INTONATION_SCALE": 1,
+              "VOLUME_SCALE": 1
+            },
+            "additionalText": "",
+            "depth_prompt": {
+              "depth": 0,
+              "prompt": ""
+            },
+            "hfTTS": {
+              "model": "",
+              "language": "en"
+            },
+            "backgroundHTML": "",
+            "backgroundCSS": "",
+            "creation_date": 1767225600000,
+            "emotionImages": [],
+            "ttsMode": "",
+            "lastInteraction": 1767225600000,
+            "chats": [
+              {
+                "id": "conversation",
+                "name": "Synthetic conversation",
+                "note": "",
+                "fmIndex": -1,
+                "localLore": [],
+                "scriptstate": {},
+                "isStreaming": false,
+                "message": [
+                  {
+                    "role": "user",
+                    "data": "How do you feel?",
+                    "chatId": "question"
+                  }
+                ]
+              }
+            ]
+          },
+          "rootChanges": {
+            "set": {
+              "sdProvider": "webui",
+              "webUiUrl": "https://synthetic-webui.invalid",
+              "jsonSchemaEnabled": true,
+              "jsonSchema": "interface Reply {\n    answer{{lastmessageid}}: string;\n}",
+              "extractJson": "answer{{lastmessageid}}"
+            },
+            "removed": []
+          }
+        },
+        "requests": [
+          {
+            "url": "https://api.openai.com/v1/chat/completions",
+            "body": {
+              "model": "gpt-4o",
+              "messages": [
+                {
+                  "role": "system",
+                  "content": "Synthetic main."
+                },
+                {
+                  "role": "assistant",
+                  "content": "Welcome."
+                },
+                {
+                  "role": "user",
+                  "content": "How do you feel?"
+                }
+              ],
+              "max_tokens": 64,
+              "stream": false,
+              "response_format": {
+                "type": "json_schema",
+                "json_schema": {
+                  "name": "format",
+                  "strict": true,
+                  "schema": {
+                    "$schema": "https://json-schema.org/draft/2020-12/schema",
+                    "type": "object",
+                    "additionalProperties": false,
+                    "properties": {
+                      "answer0": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "answer0"
+                    ]
+                  }
+                }
+              },
+              "temperature": 0.8,
+              "top_p": 0.9,
+              "frequency_penalty": 0.2,
+              "presence_penalty": 0.3
+            }
+          },
+          {
+            "url": "https://synthetic-view.invalid/v1/chat/completions",
+            "body": {
+              "model": "view-model",
+              "messages": [
+                {
+                  "role": "system",
+                  "content": "Describe this scene.!"
+                },
+                {
+                  "role": "user",
+                  "content": "Chat:\nuser: How do you feel? \ncharacter: The tide is low. \n"
+                }
+              ],
+              "max_tokens": 300,
+              "stream": false,
+              "response_format": {
+                "type": "json_schema",
+                "json_schema": {
+                  "name": "format",
+                  "strict": true,
+                  "schema": {
+                    "$schema": "https://json-schema.org/draft/2020-12/schema",
+                    "type": "object",
+                    "additionalProperties": false,
+                    "properties": {
+                      "answer1": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "answer1"
+                    ]
+                  }
+                }
+              },
+              "temperature": 0.8,
+              "top_p": 0.9,
+              "frequency_penalty": 0.2,
+              "presence_penalty": 0.3,
+              "top_k": 0,
+              "thinking_tokens": null
+            }
+          },
+          {
+            "url": "https://synthetic-webui.invalid/sdapi/v1/txt2img",
+            "body": {
+              "width": 512,
+              "height": 512,
+              "seed": -1,
+              "steps": 30,
+              "cfg_scale": 7,
+              "prompt": "draw a calm sea!",
+              "negative_prompt": "blur",
+              "sampler_name": "Euler a",
+              "enable_hr": false,
+              "denoising_strength": 0.7,
+              "hr_scale": 1.25,
+              "hr_upscaler": "Latent"
+            }
+          }
+        ],
+        "pluginTape": [
+          {
+            "kind": "before",
+            "mode": "model",
+            "input": [
+              {
+                "role": "system",
+                "content": "Synthetic main."
+              },
+              {
+                "role": "system",
+                "content": "[Start a new chat]",
+                "memo": "NewChat",
+                "removable": true
+              },
+              {
+                "role": "assistant",
+                "content": "Welcome.",
+                "removable": true
+              },
+              {
+                "role": "user",
+                "content": "How do you feel?",
+                "memo": "question",
+                "attr": [],
+                "thoughts": []
+              }
+            ],
+            "output": [
+              {
+                "role": "system",
+                "content": "Synthetic main."
+              },
+              {
+                "role": "system",
+                "content": "[Start a new chat]",
+                "memo": "NewChat",
+                "removable": true
+              },
+              {
+                "role": "assistant",
+                "content": "Welcome.",
+                "removable": true
+              },
+              {
+                "role": "user",
+                "content": "How do you feel?",
+                "memo": "question",
+                "attr": [],
+                "thoughts": []
+              }
+            ]
+          },
+          {
+            "kind": "after",
+            "mode": "model",
+            "input": "The tide is low.",
+            "output": "The tide is low."
+          },
+          {
+            "kind": "before",
+            "mode": "submodel",
+            "input": [
+              {
+                "role": "system",
+                "content": "Describe this scene."
+              },
+              {
+                "role": "user",
+                "content": "Chat:\nuser: How do you feel? \ncharacter: The tide is low. \n"
+              }
+            ],
+            "output": [
+              {
+                "role": "system",
+                "content": "Describe this scene.!"
+              },
+              {
+                "role": "user",
+                "content": "Chat:\nuser: How do you feel? \ncharacter: The tide is low. \n"
+              }
+            ]
+          },
+          {
+            "kind": "after",
+            "mode": "submodel",
+            "input": "a calm sea",
+            "output": "a calm sea!"
+          }
+        ],
+        "stored": "The tide is low.",
+        "sent": true,
+        "alerts": [],
+        "shown": [
+          "data:image/png;base64,c3ludGhldGlj"
+        ]
+      }
+    },
+    {
+      "id": "igp-schema",
+      "result": {
+        "database": {
+          "preset": {
+            "id": "preset-a",
+            "name": "Synthetic preset",
+            "aiModel": "gpt4o",
+            "subModel": "xcustom:::view",
+            "mainPrompt": "Synthetic main.",
+            "jailbreak": "",
+            "globalNote": "",
+            "maxContext": 4000,
+            "maxResponse": 64,
+            "temperature": 80,
+            "top_p": 0.9,
+            "frequencyPenalty": 20,
+            "PresensePenalty": 30,
+            "promptTemplate": null,
+            "promptPreprocess": false,
+            "formatingOrder": [
+              "main",
+              "description",
+              "personaPrompt",
+              "chats",
+              "lastChat",
+              "jailbreak",
+              "lorebook",
+              "globalNote",
+              "authorNote"
+            ],
+            "jsonSchemaEnabled": true,
+            "jsonSchema": "interface Reply {\n    answer{{lastmessageid}}: string;\n}",
+            "extractJson": "answer{{lastmessageid}}",
+            "localNetworkMode": false,
+            "localNetworkTimeoutSec": 600
+          },
+          "character": {
+            "type": "character",
+            "chaId": "character",
+            "name": "Synthetic character",
+            "chatPage": 0,
+            "inlayViewScreen": false,
+            "desc": "",
+            "firstMessage": "Welcome.",
+            "bias": [],
+            "globalLore": [],
+            "customscript": [],
+            "triggerscript": [],
+            "sdData": [
+              [
+                "always",
+                "solo, 1girl"
+              ],
+              [
+                "negative",
+                ""
+              ],
+              [
+                "|character's appearance",
+                ""
+              ],
+              [
+                "current situation",
+                ""
+              ],
+              [
+                "$character's pose",
+                ""
+              ],
+              [
+                "$character's emotion",
+                ""
+              ],
+              [
+                "current location",
+                ""
+              ]
+            ],
+            "utilityBot": false,
+            "alternateGreetings": [],
+            "exampleMessage": "",
+            "creatorNotes": "",
+            "systemPrompt": "",
+            "tags": [],
+            "creator": "",
+            "characterVersion": "",
+            "personality": "",
+            "scenario": "",
+            "firstMsgIndex": -1,
+            "additionalData": {
+              "tag": [],
+              "creator": "",
+              "character_version": ""
+            },
+            "voicevoxConfig": {
+              "SPEED_SCALE": 1,
+              "PITCH_SCALE": 0,
+              "INTONATION_SCALE": 1,
+              "VOLUME_SCALE": 1
+            },
+            "additionalText": "",
+            "depth_prompt": {
+              "depth": 0,
+              "prompt": ""
+            },
+            "hfTTS": {
+              "model": "",
+              "language": "en"
+            },
+            "backgroundHTML": "",
+            "backgroundCSS": "",
+            "creation_date": 1767225600000,
+            "viewScreen": "none",
+            "emotionImages": [],
+            "newGenData": {
+              "prompt": "",
+              "negative": "",
+              "instructions": "",
+              "emotionInstructions": ""
+            },
+            "ttsMode": "",
+            "lastInteraction": 1767225600000,
+            "chats": [
+              {
+                "id": "conversation",
+                "name": "Synthetic conversation",
+                "note": "",
+                "fmIndex": -1,
+                "localLore": [],
+                "scriptstate": {},
+                "isStreaming": false,
+                "message": [
+                  {
+                    "role": "user",
+                    "data": "How do you feel?",
+                    "chatId": "question"
+                  }
+                ]
+              }
+            ]
+          },
+          "rootChanges": {
+            "set": {
+              "igpPrompt": "<|im_start|>system<|im_sep|>Describe {{char}}.<|im_end|><|im_start|>user\nReply: {{lastmessage}}<|im_end|>",
+              "jsonSchemaEnabled": true,
+              "jsonSchema": "interface Reply {\n    answer{{lastmessageid}}: string;\n}",
+              "extractJson": "answer{{lastmessageid}}"
+            },
+            "removed": []
+          }
+        },
+        "requests": [
+          {
+            "url": "https://api.openai.com/v1/chat/completions",
+            "body": {
+              "model": "gpt-4o",
+              "messages": [
+                {
+                  "role": "system",
+                  "content": "Synthetic main."
+                },
+                {
+                  "role": "assistant",
+                  "content": "Welcome."
+                },
+                {
+                  "role": "user",
+                  "content": "How do you feel?"
+                }
+              ],
+              "max_tokens": 64,
+              "stream": false,
+              "response_format": {
+                "type": "json_schema",
+                "json_schema": {
+                  "name": "format",
+                  "strict": true,
+                  "schema": {
+                    "$schema": "https://json-schema.org/draft/2020-12/schema",
+                    "type": "object",
+                    "additionalProperties": false,
+                    "properties": {
+                      "answer0": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "answer0"
+                    ]
+                  }
+                }
+              },
+              "temperature": 0.8,
+              "top_p": 0.9,
+              "frequency_penalty": 0.2,
+              "presence_penalty": 0.3
+            }
+          },
+          {
+            "url": "https://synthetic-view.invalid/v1/chat/completions",
+            "body": {
+              "model": "view-model",
+              "messages": [
+                {
+                  "role": "system",
+                  "content": "Describe Synthetic character.!"
+                },
+                {
+                  "role": "user",
+                  "content": "Reply: The tide is low."
+                }
+              ],
+              "max_tokens": 64,
+              "stream": false,
+              "response_format": {
+                "type": "json_schema",
+                "json_schema": {
+                  "name": "format",
+                  "strict": true,
+                  "schema": {
+                    "$schema": "https://json-schema.org/draft/2020-12/schema",
+                    "type": "object",
+                    "additionalProperties": false,
+                    "properties": {
+                      "answer1": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "answer1"
+                    ]
+                  }
+                }
+              },
+              "temperature": 0.8,
+              "top_p": 0.9,
+              "frequency_penalty": 0.2,
+              "presence_penalty": 0.3,
+              "top_k": 0,
+              "thinking_tokens": null
+            }
+          }
+        ],
+        "pluginTape": [
+          {
+            "kind": "before",
+            "mode": "model",
+            "input": [
+              {
+                "role": "system",
+                "content": "Synthetic main."
+              },
+              {
+                "role": "system",
+                "content": "[Start a new chat]",
+                "memo": "NewChat",
+                "removable": true
+              },
+              {
+                "role": "assistant",
+                "content": "Welcome.",
+                "removable": true
+              },
+              {
+                "role": "user",
+                "content": "How do you feel?",
+                "memo": "question",
+                "attr": [],
+                "thoughts": []
+              }
+            ],
+            "output": [
+              {
+                "role": "system",
+                "content": "Synthetic main."
+              },
+              {
+                "role": "system",
+                "content": "[Start a new chat]",
+                "memo": "NewChat",
+                "removable": true
+              },
+              {
+                "role": "assistant",
+                "content": "Welcome.",
+                "removable": true
+              },
+              {
+                "role": "user",
+                "content": "How do you feel?",
+                "memo": "question",
+                "attr": [],
+                "thoughts": []
+              }
+            ]
+          },
+          {
+            "kind": "after",
+            "mode": "model",
+            "input": "The tide is low.",
+            "output": "The tide is low."
+          },
+          {
+            "kind": "before",
+            "mode": "emotion",
+            "input": [
+              {
+                "role": "system",
+                "content": "Describe Synthetic character.",
+                "thoughts": []
+              },
+              {
+                "role": "user",
+                "content": "Reply: The tide is low.",
+                "thoughts": []
+              }
+            ],
+            "output": [
+              {
+                "role": "system",
+                "content": "Describe Synthetic character.!",
+                "thoughts": []
+              },
+              {
+                "role": "user",
+                "content": "Reply: The tide is low.",
+                "thoughts": []
+              }
+            ]
+          },
+          {
+            "kind": "after",
+            "mode": "emotion",
+            "input": "[moonlight]",
+            "output": "[moonlight]!"
+          }
+        ],
+        "stored": "The tide is low.[moonlight]!",
+        "sent": true,
         "alerts": [],
         "shown": []
       }

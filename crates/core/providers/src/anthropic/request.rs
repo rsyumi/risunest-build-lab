@@ -172,9 +172,7 @@ fn exceeds_8192(value: Option<&J>, budget: &Budget) -> Result<bool, BuildError> 
         Some(J::Bool(_)) => false,
         Some(J::Num(number)) => *number > 8192.0,
         Some(J::Str(text)) => risunest_ir::num::to_number(text, budget)? > 8192.0,
-        // A list compares as its joined text, which is a number only for a list of one.
-        Some(J::Arr(items)) => matches!(items.as_slice(), [_]) && exceeds_8192(items.first(), budget)?,
-        Some(J::Obj(_)) => false,
+        Some(J::Arr(_) | J::Obj(_)) => return Err(BuildError::Unsupported("max-tokens-form")),
     })
 }
 
@@ -348,7 +346,8 @@ pub fn build_request(
     for (key, _) in additional {
         if !js::starts_with(key, "header::") { continue; }
         let name = key.slice(8, key.len_units(), budget)?;
-        custom_beta |= name.as_unicode().is_some_and(|name| name.eq_ignore_ascii_case("anthropic-beta"));
+        if name.units().any(|unit| unit >= 128) { return Err(BuildError::Unsupported("header-name-non-ascii")); }
+        custom_beta |= name.units().map(|unit| (unit as u8).to_ascii_lowercase()).eq(b"anthropic-beta".iter().copied());
     }
     if call.model.format == LlmFormat::AWSBedrockClaude && !reverse_proxy {
         return super::bedrock::build(body, &api_key, call.model.internal_id.as_ref(), additional, inputs.now_ms, budget);
@@ -391,11 +390,6 @@ pub fn build_request(
 /// Whether an additional parameter enables streaming in the final request.
 pub fn requests_streaming(request: &BuiltRequest) -> bool {
     matches!(js::get(&request.body, "stream"), Some(J::Bool(true)))
-}
-
-/// Whether the final request supplies tools to the provider.
-pub fn requests_tools(request: &BuiltRequest) -> bool {
-    matches!(js::get(&request.body, "tools"), Some(J::Arr(tools)) if !tools.is_empty())
 }
 
 /// Whether [`push_tool_round`] can append a round to the body: `body.messages` is a list whose last entry is an object,

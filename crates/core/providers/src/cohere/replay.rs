@@ -252,15 +252,12 @@ fn projected_stored_settings_build_the_typescript_requests() {
         let db = Db::new(&fixture, entry);
         let mut fields: Vec<(&'static str, Value)> = FIELDS.iter().filter(|name| **name != "aiModel")
             .filter_map(|&name| db.get(name).map(|value| (name, to_value(value, &b)))).collect();
-        let model = entry.need("model").string();
         fields.push(("aiModel", to_value(entry.need("model"), &b)));
         let result = record.need("result");
         let preview = result.need("preview");
         match (preview.need("type").string().as_str(), project_and_build(&Stored(fields), entry, &b)) {
             (_, Err(BuildError::Unsupported(found))) if entry.has("declines") => {
-                // A model the Cohere projection does not serve declines before its format is read.
-                let name = if model == "reverse_proxy" || crate::catalog::is_direct_cohere(&model) { entry.need("declines").string() } else { "model".to_owned() };
-                assert_eq!(found, name, "{id}");
+                assert_eq!(found, entry.need("declines").string(), "{id}");
                 declined += 1;
             }
             ("thrown", Err(BuildError::Thrown(text))) => {
@@ -342,9 +339,8 @@ fn an_absent_cohere_key_is_spelled_in_the_header_and_never_a_credential() {
     let debug = format!("{projected:?}");
     assert!(!debug.contains("synthetic-proxy-key") && !debug.contains("synthetic-url") && !debug.contains("synthetic-cohere-key"), "{debug}");
     assert_eq!(s(&project(&proxy(true), &mode, &b).unwrap().label), "custom-ooba");
-    for (model, format, name) in [("reverse_proxy", 0.0, "format"), ("reverse_proxy", 4.0, "format"), ("gpt4o", 8.0, "model"),
-        ("mistral-small-latest", 8.0, "model"), ("command-r", 8.0, "model")] {
+    for (model, format) in [("reverse_proxy", 0.0), ("reverse_proxy", 4.0), ("gpt4o", 8.0), ("mistral-small-latest", 8.0), ("command-r", 8.0)] {
         let stored = Stored(vec![("aiModel", Value::Text(t(model, &b))), ("customAPIFormat", Value::Number(format))]);
-        assert!(matches!(project(&stored, &mode, &b), Err(BuildError::Unsupported(found)) if found == name), "{model} {format}");
+        assert!(matches!(project(&stored, &mode, &b), Err(BuildError::Unsupported("format"))), "{model} {format}");
     }
 }

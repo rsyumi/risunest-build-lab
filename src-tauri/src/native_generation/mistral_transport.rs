@@ -82,8 +82,7 @@ impl MistralConfig {
 fn build_failure(error: BuildError) -> Failure {
     match error {
         BuildError::Unsupported(name) => http::diagnostic("unsupported", Stage::Request, Some(name), None, None),
-        BuildError::Thrown(message) => http::diagnostic("type", Stage::Request, Some("thrown"), None, Some(message.units().collect())),
-        BuildError::Fail(_) => Failure::Type { stage: Stage::Request, operation: "mistral-request" },
+        BuildError::Fail(_) | BuildError::Thrown(_) => Failure::Type { stage: Stage::Request, operation: "mistral-request" },
         BuildError::Budget(error) => transport::at(Stage::Request, error),
     }
 }
