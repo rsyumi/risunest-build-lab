@@ -22,7 +22,7 @@ import type { RestoredGeneration } from '../process/restoredGeneration'
 import type { NativeGenerationFinishRerollRequest, NativeGenerationFinishRerollResult, NativeStreamEmotionHandler } from './nativeGeneration'
 import { NATIVE_GENERATION_STATUS_WAIT_MS, nativeGenerationPreparationGuardKeys, nativeGenerationRecordGuardKeys, NativeGenerationUnknownTicketError, watchNativeGenerationBans, type NativeGenerationLiveReplyStatus, type NativeGenerationPort, type NativeGenerationProof, type NativeGenerationRouteStatus } from './nativeGenerationPort'
 import { captureLwwWorkingSetBaseline, applyLwwWorkingSetUnits, readLwwReceiveRebaseKeys, prepareLwwReceiveDiscardBaseline, LwwWorkingSetConflictError, type LwwWorkingSetBaseline } from './lwwWorkingSetApply'
-import { createNativeReceiveDriver, invalidateReceiveGaps, prepareStoredReceive, sameReceiveCapability } from './nativeReceiveDriver'
+import { createNativeReceiveDriver, invalidateReceiveGaps, prepareStoredReceive, sameReceiveCapability, storeBusy } from './nativeReceiveDriver'
 import type { ReceiveProjectionScope } from './lwwWorkingSetApply'
 import { canCopyReceiveEdits, prepareReceiveCopy, receiveCopyRevision } from './receiveConflictCopy'
 import { PayloadTooLargeError, UnsaveableValueError } from './nativePersistenceValue'
@@ -3203,6 +3203,13 @@ export function createPersistentDataRuntime(
         })
     }
     let queuedNativeDrain: { authorityEpoch: number; promise: Promise<void> } | undefined
+    /** A drain that found the store busy received nothing, so its rows wait for the next one. */
+    const drainWhenFree = async (authorityEpoch: number) => {
+        await waitForNativeRetry(2)
+        if (authorityEpoch !== coordinator.storageAuthorityEpoch) return
+        try { await drainLwwDeferred(authorityEpoch) }
+        catch (error) { if (!(error instanceof PersistentMutationFencedError)) dependencies.onBackgroundError?.(error) }
+    }
     const drainLwwDeferred = async (authorityEpoch = coordinator.storageAuthorityEpoch): Promise<void> => {
         coordinator.assertPersistentMutationAllowed(authorityEpoch)
         if (queuedNativeDrain?.authorityEpoch === authorityEpoch) return queuedNativeDrain.promise
@@ -3210,7 +3217,11 @@ export function createPersistentDataRuntime(
             // A release wakes the settlement listener and the send together. Later releases need a fresh drain.
             const promise: Promise<void> = Promise.resolve().then(async () => {
                 if (queuedNativeDrain?.promise === promise) queuedNativeDrain = undefined
-                await runNativeReceive(null, authorityEpoch)
+                try { await runNativeReceive(null, authorityEpoch) }
+                catch (error) {
+                    if (pendingStoredReceiveRecovery || !storeBusy(error)) throw error
+                    void drainWhenFree(authorityEpoch)
+                }
             })
             queuedNativeDrain = { authorityEpoch, promise }
             return promise

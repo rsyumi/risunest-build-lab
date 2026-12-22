@@ -162,11 +162,6 @@ export async function runDialog(call: Extract<NativeHostCall, { kind: 'dialog' }
             case 'error':
                 alertError(call.msg as string)
                 return '{"ok":true}'
-            case 'speak': {
-                const { sayTTS } = await import('./tts')
-                await sayTTS(null, call.msg as string)
-                return '{"ok":true}'
-            }
             case 'input': return replacerAnswer(await alertInput(call.msg as string))
             case 'select': return replacerAnswer(await alertSelect(call.msg as string[], call.display as string | undefined))
             case 'confirm': return replacerAnswer(await alertConfirm(call.msg as string))
