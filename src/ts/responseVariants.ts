@@ -101,31 +101,23 @@ export interface RerollRecovery {
     followingIds?: string[]
 }
 
-export function trackRerollOutput(chat: Chat, message: Message, index?: number, replacedId?: string): (() => void) | undefined {
-    const previous = chat.rerollRecovery
-    if (previous?.phase === 'generating' && message.chatId) {
-        let recovery = previous
-        const first = previous.firstOutput
-        if (replacedId && first?.id === replacedId && replacedId !== message.chatId) {
-            const outputs = { ...previous.outputs }
-            delete outputs[replacedId]
-            recovery = { ...previous, firstOutput: { ...first, id: message.chatId }, outputs }
-        }
+export function trackRerollOutput(chat: Chat, message: Message, index?: number, previousId?: string): void {
+    const recovery = chat.rerollRecovery
+    if (recovery?.phase === 'generating' && message.chatId) {
         if (!recovery.firstOutput && Object.keys(recovery.outputs).length === 0) {
             // Rows that came or went before the anchor since the reroll began have moved the start.
             const anchor = uniqueMessageIndex(chat.message, recovery.anchorId)
             if (anchor >= 0) recovery.startIndex = toAbsoluteIndex(chat, anchor + 1)
             const position = index ?? toAbsoluteIndex(chat, chat.message.length)
             recovery.firstOutput = { id: message.chatId, offset: Math.max(0, position - recovery.startIndex) }
+        } else if (previousId && previousId !== message.chatId && recovery.firstOutput?.id === previousId) {
+            // A non-streaming continuation gives the same reply a new generation ID.
+            recovery.firstOutput.id = message.chatId
         }
         if (index !== undefined && recovery.firstOutput?.id === message.chatId) {
             recovery.startIndex = Math.max(0, index - recovery.firstOutput.offset)
         }
         recovery.outputs[message.chatId] = safeStructuredClone(message)
-        if (recovery !== previous) {
-            chat.rerollRecovery = recovery
-            return () => { chat.rerollRecovery = previous }
-        }
     }
 }
 
