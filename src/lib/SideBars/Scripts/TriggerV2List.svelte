@@ -15,8 +15,8 @@
     import { DBState } from "src/ts/stores.svelte";
     import { RISU_EFFECT_DRAG_TYPE, RISU_TRIGGER_DRAG_TYPE } from "src/ts/dragTypes";
     import { htmlTouchDrag } from "src/ts/gui/htmlTouchDrag";
-    import { exportTriggers } from "src/ts/process/editorJsonExport";
-    import { importTriggers } from "src/ts/process/triggerImport";
+    import { downloadFile } from "src/ts/globalApi.svelte";
+    import { selectDomFiles } from 'src/ts/storage/fileSelection';
 
     interface Props {
         value?: triggerscript[];
@@ -499,6 +499,38 @@
     const clearTriggerSelection = () => {
         selectedTriggerIndices = []
         lastSelectedTriggerIndex = -1
+    }
+
+    const importTriggers = async () => {
+        try {
+            const [file] = await selectDomFiles({ accept: '.json' })
+            if (!file) return
+
+            const text = await file.text()
+            const importedTriggers = JSON.parse(text)
+
+            if (!Array.isArray(importedTriggers)) {
+                return
+            }
+
+            for (const trigger of importedTriggers) {
+                if (!trigger.hasOwnProperty('comment') ||
+                    !trigger.hasOwnProperty('type') ||
+                    !trigger.hasOwnProperty('conditions') ||
+                    !trigger.hasOwnProperty('effect') ||
+                    !Array.isArray(trigger.conditions) ||
+                    !Array.isArray(trigger.effect)) {
+                    return
+                }
+            }
+
+            for (const trigger of importedTriggers) {
+                value.push(trigger)
+            }
+
+        } catch (error) {
+            console.error('Import error:', error)
+        }
     }
 
     const selectTriggerRange = (startIndex: number, endIndex: number) => {
@@ -2286,9 +2318,7 @@
         }
     })
 
-    let destroyed = false
     onDestroy(() => {
-        destroyed = true
         window.removeEventListener('keydown', handleKeydown);
         window.removeEventListener('resize', updateGuideLines);
         scrollManager.stopAutoScroll();
@@ -2345,7 +2375,7 @@
             >
                 {#if selectedTriggerIndices.length > 1 && selectMode === 0}
                     <div class="text-textcolor2 text-xs border-b border-darkborderc pb-2 mb-2">
-                        {selectedTriggerIndices.length} selected
+                        {language.editorOptions.selected.replace('{0}', String(selectedTriggerIndices.length))}
                     </div>
                 {/if}
                 
@@ -2511,9 +2541,9 @@
                                         
                                         const dragElement = document.createElement('div')
                                         if (isMultipleSelected() && isTriggerSelected(i)) {
-                                            dragElement.textContent = `${selectedTriggerIndices.length} triggers selected`
+                                            dragElement.textContent = language.editorOptions.selectedTriggers.replace('{0}', String(selectedTriggerIndices.length))
                                         } else {
-                                            dragElement.textContent = trigger?.comment || 'Unnamed Trigger'
+                                            dragElement.textContent = trigger?.comment || language.editorText.unnamedTrigger
                                         }
                                         dragElement.className = 'absolute -top-96 -left-96 px-4 py-2 bg-darkbg text-textcolor2 rounded-sm text-sm whitespace-nowrap shadow-lg pointer-events-none z-50'
                                         document.body.appendChild(dragElement)
@@ -2568,7 +2598,7 @@
                                         handleContextMenu(e, 0, i)
                                     }}
                                 >
-                                    <span>{trigger?.comment || 'Unnamed Trigger'}</span>
+                                    <span>{trigger?.comment || language.editorText.unnamedTrigger}</span>
                                 </button>
                             {/if}
                         {/each}
@@ -2607,15 +2637,15 @@
                             <PlusIcon />
                         </button>
                         <button class="p-2 border-t-darkborderc text-start text-textcolor2 hover:text-textcolor focus:bg-bgcolor" onclick={() => {
-                            void exportTriggers(value.slice(1))
+                            const triggersToExport = value.slice(1);
+                            const jsonData = JSON.stringify(triggersToExport, null, 2);
+                            const blob = new Blob([jsonData], { type: 'application/json' });
+                            void (async () => downloadFile(`triggers-${new Date().getTime()}.json`, new Uint8Array(await blob.arrayBuffer())))()
                         }}>
                             <DownloadIcon />
                         </button>
-                        <button class="p-2 border-t-darkborderc text-start text-textcolor2 hover:text-textcolor focus:bg-bgcolor" onclick={async () => {
-                            const target = value
-                            const incoming = await importTriggers()
-                            if (destroyed || value !== target) return
-                            for (const trigger of incoming) target.push(trigger)
+                        <button class="p-2 border-t-darkborderc text-start text-textcolor2 hover:text-textcolor focus:bg-bgcolor" onclick={() => {
+                            importTriggers()
                         }}>
                             <UploadIcon />
                         </button>
@@ -2623,7 +2653,7 @@
                     <Button className="mt-2" onclick={(e) => {
                         e?.stopPropagation();
                         close();
-                    }}>Close</Button>
+                    }}>{language.close}</Button>
                 </div>
 
                 <div class="md:flex-1 bg-darkbg flex-col flex h-svh min-h-svh md:h-auto md:min-h-0">
@@ -2905,7 +2935,7 @@
                                 >
                                     {language.triggerCategories[category] || category}
                                     {#if category === 'Deprecated'}
-                                        <span class="text-xs opacity-60 ml-1">(Deprecated)</span>
+                                        <span class="text-xs opacity-60 ml-1">({language.editorText.deprecated})</span>
                                     {/if}
                                 </button>
                             {/each}
@@ -2946,7 +2976,7 @@
                                     <div>
                                         {language.triggerDesc[type]}
                                         {#if effectCategories.Deprecated.includes(type)}
-                                            <span class="text-xs opacity-60 ml-1">(Deprecated)</span>
+                                            <span class="text-xs opacity-60 ml-1">({language.editorText.deprecated})</span>
                                         {/if}
                                     </div>
                                 </button>
@@ -3052,7 +3082,7 @@
                                 {#if i === 0}
                                     <!-- Header, skip the first trigger -->
                                 {:else}
-                                    <OptionInput value={trigger.comment}>{trigger.comment || 'Unnamed Trigger'}</OptionInput>
+                                    <OptionInput value={trigger.comment}>{trigger.comment || language.editorText.unnamedTrigger}</OptionInput>
                                 {/if}
                             {/each}
                         </SelectInput>
@@ -3692,9 +3722,9 @@
 
                         <span class="block text-textcolor">{language.condition}</span>
                         <SelectInput bind:value={editTrigger.condition}>
-                            <OptionInput value="loose">loose</OptionInput>
-                            <OptionInput value="strict">strict</OptionInput>
-                            <OptionInput value="regex">regex</OptionInput>
+                            <OptionInput value="loose">{language.editorText.loose}</OptionInput>
+                            <OptionInput value="strict">{language.editorText.strict}</OptionInput>
+                            <OptionInput value="regex">{language.regex}</OptionInput>
                         </SelectInput>
 
                         <span class="block text-textcolor">{language.depth}</span>
@@ -4120,7 +4150,7 @@
                         }
                         menuMode = 0
                         updateGuideLines()
-                    }}>Save</Button>
+                    }}>{language.editorText.save}</Button>
 
                     {#if menuMode === 3}
                         <Button className="mt-2" onclick={() => {
@@ -4131,7 +4161,7 @@
                                 selectedEffectIndexSaved = selectedEffectIndex;
                             }
                             menuMode = 0
-                        }}>Delete</Button>
+                        }}>{language.editorText.delete}</Button>
                     {/if}
                 </div>
             {/if}
