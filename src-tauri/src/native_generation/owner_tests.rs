@@ -6642,7 +6642,7 @@ async fn editoutput_owner_matches_fresh_typescript_response_oracle() {
                     let call = port.exchange(consumer, true, None, None, Duration::from_secs(20)).await.unwrap();
                     let HostExchange::Call { id: call_id, .. } = call else { panic!("{id}: expected {host}, got {call:?}"); };
                     assert_eq!(serde_json::to_value(&call).unwrap()["call"], host["call"], "{id}");
-                    assert_eq!(harness.conversation()["scriptstate"], host["scriptstate"], "{id}: variables while the page answers");
+                    assert_eq!(harness.conversation()["scriptstate"], observed["scriptstate"]["before"], "{id}: variables before host reply");
                     let answer = serde_json::from_value(json!({"id":call_id,"index":0,"last":true,
                         "text":json!({"ok":true,"value":host["value"]}).to_string()})).unwrap();
                     let next = port.exchange(consumer, true, Some(call_id), Some(answer), Duration::ZERO).await.unwrap();
@@ -6677,9 +6677,7 @@ async fn editoutput_owner_matches_fresh_typescript_response_oracle() {
                 assert_eq!(after["note"], before["note"]);
                 assert_eq!(after["authorNotePreset"], before["authorNotePreset"]);
             }
-            // Each page call stores the variables released before it. The first choice keeps its sequence through these commits.
-            let commits = observed["outputHosts"].as_array().map_or(sequence as i64, |hosts| hosts.len() as i64 + 1);
-            let final_revision = revision + commits;
+            let final_revision = revision + sequence as i64;
             assert_eq!(harness.store.revision().unwrap(), final_revision, "{}", case.id);
             assert_eq!(execution.output.as_ref().unwrap().receipt_revision, final_revision, "{}", case.id);
             let mut reopened = PersistentStore::open(harness.directory.path()).unwrap();
