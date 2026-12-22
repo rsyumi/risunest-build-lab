@@ -14,7 +14,10 @@ import {
     type GenerationSavePath,
 } from '../generationDiagnostics'
 import { notifyIOSGenerationComplete } from '../iosNative'
-import { LLMFormat } from '../model/modellist'
+import { LLMFlags, LLMFormat, LLMModels, LLMProvider, LLMTokenizer } from '../model/modellist'
+import { AnthropicModels } from '../model/providers/anthropic'
+import { GoogleModels } from '../model/providers/google'
+import { OpenAIModels } from '../model/providers/openai'
 import { isTauriAndroid, isTauriDesktop, isTauriIOS } from '../platform'
 import { resolvePinnedConversationPosition } from '../plugins/pinnedConversationPosition'
 import { dispatchChatOutputListeners } from '../plugins/pluginChatOutputListeners'
@@ -32,7 +35,7 @@ import {
     type MessageGenerationInfo,
 } from '../storage/database.svelte'
 import { getDeviceSettings, getNativeOllamaGeneration } from '../storage/deviceSettings'
-import { getEffectivePresetOverride, peekEffectivePresetId } from '../storage/effectiveIdentityState'
+import { getEffectivePresetOverride, isLoadedPreset, peekEffectivePresetId } from '../storage/effectiveIdentityState'
 import { registerGeneratingConversation } from '../storage/generatingConversationRegistry'
 import { nativeGenerationPresetChain, type NativeGenerationStatus } from '../storage/nativeGeneration'
 import {
@@ -83,7 +86,7 @@ import { readHistoryWindowTail, type HistoryWindowReader, type HistoryWindowSele
 import type { OpenAIChat, sendChat as SendChat } from './index.svelte'
 import { getCurrentHypaV3Preset } from './memory/hypav3'
 import { getModuleLorebooks, getModuleRegexScripts, getModuleTriggers } from './modules'
-import { nativePrimaryRequestModel, nativeRequestModel } from './nativeHostCapture'
+import { nativePrimaryRequestModel, nativeRequestModel, type NativeSendPreset } from './nativeHostCapture'
 import { captureNativeImageSettings } from './nativeImage'
 import { runNativeOllamaPreview, runNativeOllamaRoute, type FinishNativeEmotion } from './nativeOllamaRoute'
 import { generateAIImage } from './stableDiff'
@@ -586,6 +589,64 @@ function checkPluginModel(db: Database, blockPlugins: boolean) {
     }
 }
 
+function hasNativeSendProfile(preset: NativeSendPreset, db: Database): boolean {
+    const aiModel = nativePrimaryRequestModel(preset, db)
+    const { customAPIFormat } = preset
+    const { customModels } = db
+    if (aiModel === 'reverse_proxy') {
+        return (customAPIFormat ?? LLMFormat.OpenAICompatible) === LLMFormat.OpenAICompatible
+            || customAPIFormat === LLMFormat.Anthropic
+            || customAPIFormat === LLMFormat.OpenAIResponseAPI
+            || customAPIFormat === LLMFormat.Mistral
+            || customAPIFormat === LLMFormat.GoogleCloud
+            || customAPIFormat === LLMFormat.Cohere
+    }
+    if (aiModel === 'custom' || aiModel?.startsWith('pluginmodel:::')) return true
+    if (aiModel === 'openrouter') return true
+    if (aiModel === 'nanogpt') return true
+    if (aiModel === 'deepseek-v4-pro' || aiModel === 'deepseek-v4-flash' || aiModel === 'deepseek-chat' || aiModel === 'deepseek-reasoner') {
+        return true
+    }
+    if (aiModel === 'mistral-small-latest' || aiModel === 'mistral-medium-latest' || aiModel === 'mistral-large-2411'
+        || aiModel === 'open-mistral-nemo' || aiModel === 'mistral-large-latest') {
+        return true
+    }
+    if (aiModel?.startsWith('deepinfra_')) {
+        return LLMModels.some(model => model.id === aiModel && model.provider === LLMProvider.DeepInfra)
+    }
+    if (aiModel?.startsWith('horde:::')) return true
+    if (aiModel === 'kobold' || aiModel === 'ooba' || aiModel === 'mancer') return true
+    if (aiModel === 'novellist' || aiModel === 'novellist_damsel') return true
+    if (aiModel === 'novelai' || aiModel === 'novelai_kayra' || aiModel === 'instructgpt35' || aiModel === 'echo_model') {
+        return true
+    }
+    if (aiModel === 'cohere-command-r' || aiModel === 'cohere-command-r-plus' || aiModel === 'cohere-command-r-08-2024'
+        || aiModel === 'cohere-command-r-03-2024' || aiModel === 'cohere-command-r-plus-08-2024' || aiModel === 'cohere-command-r-plus-04-2024') {
+        return true
+    }
+    if (aiModel === 'ollama-cloud') return true
+    if (aiModel?.startsWith('xcustom:::')) {
+        const format = customModels?.find(model => model.id === aiModel)?.format
+        return format === LLMFormat.OpenAICompatible || format === LLMFormat.OpenAIResponseAPI
+            || format === LLMFormat.Anthropic || format === LLMFormat.GoogleCloud
+            || format === LLMFormat.Mistral || format === LLMFormat.Cohere
+    }
+    return aiModel === 'ollama-hosted'
+        || OpenAIModels.some(model => (model.id === aiModel || `${model.id}-response-api` === aiModel)
+            && model.provider === LLMProvider.OpenAI && model.format === LLMFormat.OpenAICompatible
+            && model.flags.includes(LLMFlags.hasStreaming)
+            && (model.tokenizer === LLMTokenizer.tiktokenCl100kBase || model.tokenizer === LLMTokenizer.tiktokenO200Base))
+        || GoogleModels.some(model => (model.id === aiModel || `${model.id}-vertex` === aiModel)
+            && model.provider === LLMProvider.GoogleCloud && model.format === LLMFormat.GoogleCloud
+            && model.tokenizer === LLMTokenizer.GoogleCloud
+            && !model.flags.includes(LLMFlags.hasAudioOutput))
+        || LLMModels.some(model => model.id === aiModel
+            && model.provider === LLMProvider.AWS && model.format === LLMFormat.AWSBedrockClaude)
+        || AnthropicModels.some(model => model.id === aiModel
+            && model.provider === LLMProvider.Anthropic
+            && (model.format === LLMFormat.Anthropic || model.format === LLMFormat.AnthropicLegacy))
+}
+
 function getNativeSendRoute(arg: SendChatArgs): 'native' | 'unavailable' | 'native-send-mode' {
     if (arg.continue && (arg.nativeIntent !== 'ordinary' || arg.preview || arg.previewPrompt)
         && getHistoryWindowMemoryMode(arg.historyLimit) === 'hypaV3') return 'unavailable'
@@ -593,12 +654,17 @@ function getNativeSendRoute(arg: SendChatArgs): 'native' | 'unavailable' | 'nati
     return 'native'
 }
 
-/** Checks whether the chat screen can use its bounded input append for this target. */
+/** Checks whether the chat screen can use its bounded input append for this target's preset. */
 export async function getNativeOllamaSendRoute(arg: SendChatArgs, chat: Chat): Promise<ReturnType<typeof getNativeSendRoute>> {
     const route = getNativeSendRoute(arg)
     if (route !== 'native') return route
     const db = DBState.db
-    return resolveConversationPresetBinding(db, chat) ?? db.botPresets[db.botPresetsId]?.id ? 'native' : 'unavailable'
+    const presetId = resolveConversationPresetBinding(db, chat) ?? db.botPresets[db.botPresetsId]?.id
+    if (!presetId) return 'unavailable'
+    if (peekEffectivePresetId(db) === presetId) return hasNativeSendProfile(db, db) ? 'native' : 'unavailable'
+    const preset = isLoadedPreset(db, presetId) ? db.botPresets.find(preset => preset.id === presetId)
+        : (await getPersistentDataRuntime().store.readPreset(presetId).catch(() => null))?.value
+    return preset && hasNativeSendProfile(preset, db) ? 'native' : 'unavailable'
 }
 
 export async function sendChat(arg: SendChatArgs = {}, inheritedReservation?: GenerationReservation): Promise<boolean> {
@@ -789,7 +855,7 @@ export async function sendChat(arg: SendChatArgs = {}, inheritedReservation?: Ge
             }
             if (typeof presetId !== 'string') {
                 diagnostics.admission({ ...admission, fallback: 'native-preset-unavailable' })
-            } else if (arg.preview || arg.previewPrompt) {
+            } else if ((arg.preview || arg.previewPrompt) && hasNativeSendProfile(DBState.db, DBState.db)) {
                 const preview = await runNativeOllamaPreview({
                     runtime, target: lifecycle.generationTarget, effectivePresetId: presetId, authorityEpoch,
                     intent: arg.continue ? { kind: 'continue', usedContinueTokens: arg.usedContinueTokens } : { kind: 'ordinary' },
@@ -801,7 +867,7 @@ export async function sendChat(arg: SendChatArgs = {}, inheritedReservation?: Ge
                 if ('body' in preview) previewBody = preview.body
                 lifecycle.diagnosticOutcome = 'stopped' in preview ? 'failed' : 'ok'
                 return isTargetCurrent() && !('stopped' in preview)
-            } else {
+            } else if (hasNativeSendProfile(DBState.db, DBState.db)) {
                 nativeRouteSelected = true
                 enteredGeneration = true
                 const restoreStarted = noteGenerationStarted(lifecycle.generationTarget)

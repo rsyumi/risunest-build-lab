@@ -176,7 +176,7 @@ async function pumpHost(send: HostSend, controller: AbortController, preparation
             if (pageLost && reply.call.kind === 'image') throw new Error('Lost native image owner')
             holdingPreparationPlugin = !!options.ticket && !!reply.call.preparing && (reply.call.kind === 'provider'
                 || reply.call.kind === 'replacerBeforeRequest' || reply.call.kind === 'replacerAfterRequest'
-                || reply.call.kind === 'bodyIntercepter' || reply.call.kind === 'toolRoundIntercepter')
+                || reply.call.kind === 'bodyIntercepter')
             if (holdingPreparationPlugin && pageLost) throw new Error('Native preparation page closed')
             preparation?.assertCurrent()
             options.preview?.assertCurrent()

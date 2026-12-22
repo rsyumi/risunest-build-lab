@@ -22,7 +22,7 @@ import type { RestoredGeneration } from '../process/restoredGeneration'
 import type { NativeGenerationFinishRerollRequest, NativeGenerationFinishRerollResult, NativeStreamEmotionHandler } from './nativeGeneration'
 import { NATIVE_GENERATION_STATUS_WAIT_MS, nativeGenerationPreparationGuardKeys, nativeGenerationRecordGuardKeys, NativeGenerationUnknownTicketError, watchNativeGenerationBans, type NativeGenerationLiveReplyStatus, type NativeGenerationPort, type NativeGenerationProof, type NativeGenerationRouteStatus } from './nativeGenerationPort'
 import { captureLwwWorkingSetBaseline, applyLwwWorkingSetUnits, readLwwReceiveRebaseKeys, prepareLwwReceiveDiscardBaseline, LwwWorkingSetConflictError, type LwwWorkingSetBaseline } from './lwwWorkingSetApply'
-import { createNativeReceiveDriver, invalidateReceiveGaps, prepareStoredReceive, sameReceiveCapability } from './nativeReceiveDriver'
+import { createNativeReceiveDriver, invalidateReceiveGaps, prepareStoredReceive, sameReceiveCapability, storeBusy } from './nativeReceiveDriver'
 import type { ReceiveProjectionScope } from './lwwWorkingSetApply'
 import { canCopyReceiveEdits, prepareReceiveCopy, receiveCopyRevision } from './receiveConflictCopy'
 import { PayloadTooLargeError, UnsaveableValueError } from './nativePersistenceValue'
@@ -2864,15 +2864,19 @@ export function createPersistentDataRuntime(
         publish(error)
     }
     let deferredReceive: { capability: NativeReceiveCapability; presets: botPreset[] | null } | null = null
+    /** The receive that has to go on before anything is saved, because it blocks every other commit. */
     const deferredProducer = async () => {
         const current = deferredReceive
-        if (!current) return null
-        const slots = await dependencies.store.nativeReceive!.recover()
+        const native = dependencies.store.nativeReceive
+        if (!native) return null
+        const producer = (await native.recover()).find(entry => ['admitting', 'producing', 'finalizing'].includes(entry.state.phase))
         if (deferredReceive !== current) throw new PersistentMutationFencedError()
-        if (slots.some(entry => sameReceiveCapability(entry.state.capability, current.capability) &&
-            ['admitting', 'producing', 'finalizing'].includes(entry.state.phase))) return current
-        deferredReceive = null
-        return null
+        if (current && producer && sameReceiveCapability(producer.state.capability, current.capability)) return current
+        // The queue and the retained recovery finish the receives of this page.
+        if (!current && (receivingNative || pendingStoredReceiveRecovery)) return null
+        // A page or process that ended in the middle of a receive left any other one behind.
+        deferredReceive = producer ? { capability: producer.state.capability, presets: canonicalClone(dependencies.state.capturePresets?.() ?? null) } : null
+        return deferredReceive
     }
     /** The native receive commits and projects page by page, so its trace marks only the start and the outcome. */
     const traceNativeReceive = async (input: LwwStageReceive | LwwReceiveHeader, signal?: AbortSignal) => {
@@ -2901,20 +2905,10 @@ export function createPersistentDataRuntime(
         assertPreparing()
         const deferred = await deferredProducer()
         assertPreparing()
-        let transportBlocked = false
-        let prepared: Awaited<ReturnType<typeof prepareStoredReceive>>
-        try {
-            prepared = await prepareStoredReceive(native, input && !('changes' in input)
-                ? { bindingAuthority: input.bindingAuthority, requestId: input.requestId } : undefined, assertPreparing, capability => {
-                    transportBlocked = true
-                    if (!deferredReceive || !sameReceiveCapability(deferredReceive.capability, capability)) {
-                        deferredReceive = { capability, presets: canonicalClone(state.capturePresets?.() ?? null) }
-                    }
-                })
-        } catch (error) {
-            if (!input && transportBlocked) return null
-            throw error
-        }
+        let unresumable: { capability: NativeReceiveCapability; error: unknown } | undefined
+        const prepared = await prepareStoredReceive(native, input && !('changes' in input)
+            ? { bindingAuthority: input.bindingAuthority, requestId: input.requestId } : undefined, assertPreparing,
+            receive => { unresumable = receive })
         const openings: Array<() => void> = []
         const openAfterPause = () => {
             if (authorityEpoch === coordinator.storageAuthorityEpoch) for (const open of openings.splice(0)) open()
@@ -2954,14 +2948,10 @@ export function createPersistentDataRuntime(
             }
             const staged = input && 'changes' in input ? input : undefined
             const driver = createNativeReceiveDriver({
-                store, native, database, plugins: state, staged, generating, prepared,
+                store, native, database, plugins: state, staged, generating, prepared, unresumable,
                 source: input ? { mode: staged ? 'staged' : 'stored', header: { bindingAuthority: input.bindingAuthority, requestId: input.requestId } }
                     : { mode: 'drain', bindingAuthority: original.bindingAuthority },
                 baseline: () => effective,
-                deferStored: capability => {
-                    deferredReceive = { capability, presets: baseline?.presets ?? null }
-                    transportBlocked = true
-                },
             })
             const verify = async (lease: PersistentRevisionLease, assertCurrent = assertAuthority) => {
                 const evidence = await readEvidence(lease)
@@ -3034,9 +3024,10 @@ export function createPersistentDataRuntime(
                         throw new ConversationJournalConflictError('journal-changed')
                     }
                 }
+                let ending = false
                 const assertCurrent = () => {
                     if (!owner) {
-                        signal?.throwIfAborted()
+                        if (!ending) signal?.throwIfAborted()
                         coordinator.assertPersistentMutationAllowed(authorityEpoch)
                         if (token) coordinator.assertPausedPersistentWrites(token)
                     }
@@ -3156,7 +3147,7 @@ export function createPersistentDataRuntime(
                         }
                     } finally { await releaseLeases(false) }
                 }
-                return { assertCurrent, assertRetryState, verifyBaseline: async () => { await verify(baselineLease, assertCurrent) }, project }
+                return { assertCurrent, ending: () => { ending = true }, assertRetryState, verifyBaseline: async () => { await verify(baselineLease, assertCurrent) }, project }
             }
             try {
                 if (original.identity.revision !== revision || (input && input.bindingAuthority !== original.bindingAuthority)) {
@@ -3171,8 +3162,12 @@ export function createPersistentDataRuntime(
             } catch (error) {
                 if (!driver.pending) {
                     await releaseLeases()
-                    if (!input && transportBlocked) return null
-                    throw error
+                    if (!driver.ended) throw error
+                    if (deferred === deferredReceive) deferredReceive = null
+                    if (input) throw error
+                    // Nothing brings the rows of a drain again. The sync reports the failure of any other source.
+                    if (driver.ended === 'drain') dependencies.onBackgroundError?.(error)
+                    return null
                 }
                 const resumeDrain = !input && driver.helpingPrior
                 const afterRelease = async () => {
@@ -3203,6 +3198,13 @@ export function createPersistentDataRuntime(
         })
     }
     let queuedNativeDrain: { authorityEpoch: number; promise: Promise<void> } | undefined
+    /** A drain that found the store busy received nothing, so its rows wait for the next one. */
+    const drainWhenFree = async (authorityEpoch: number) => {
+        await waitForNativeRetry(2)
+        if (authorityEpoch !== coordinator.storageAuthorityEpoch) return
+        try { await drainLwwDeferred(authorityEpoch) }
+        catch (error) { if (!(error instanceof PersistentMutationFencedError)) dependencies.onBackgroundError?.(error) }
+    }
     const drainLwwDeferred = async (authorityEpoch = coordinator.storageAuthorityEpoch): Promise<void> => {
         coordinator.assertPersistentMutationAllowed(authorityEpoch)
         if (queuedNativeDrain?.authorityEpoch === authorityEpoch) return queuedNativeDrain.promise
@@ -3210,7 +3212,11 @@ export function createPersistentDataRuntime(
             // A release wakes the settlement listener and the send together. Later releases need a fresh drain.
             const promise: Promise<void> = Promise.resolve().then(async () => {
                 if (queuedNativeDrain?.promise === promise) queuedNativeDrain = undefined
-                await runNativeReceive(null, authorityEpoch)
+                try { await runNativeReceive(null, authorityEpoch) }
+                catch (error) {
+                    if (pendingStoredReceiveRecovery || !storeBusy(error)) throw error
+                    void drainWhenFree(authorityEpoch)
+                }
             })
             queuedNativeDrain = { authorityEpoch, promise }
             return promise

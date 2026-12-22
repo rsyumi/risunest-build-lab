@@ -21,9 +21,8 @@ import {
 } from '../storage/nativeGeneration'
 import { releaseUnselectedFileMCP } from './mcp/mcp'
 import { pageStdio, releasePageStdio, serveNativeMcpPage } from './mcp/nativeMcp'
-import { captureNativeHost, capturePreparingProviders, pinNativeProviders, selectsImageModel, templateMonthNames } from './nativeHostCapture'
+import { captureNativeHost, capturePreparingProviders, pinNativeProviders, templateMonthNames } from './nativeHostCapture'
 import type { startNativeInferenceHost, startNativePluginHost } from './nativePluginHost'
-import { applyScriptRedraws } from './scriptDisplayRefresh'
 import { noticeRegexTimeout, noticeScriptTimeout } from './scriptTimeoutNotice'
 import { noteNativeSend } from './generationState'
 
@@ -310,7 +309,6 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
     let servePageCalls = false
     let providerPins: ReturnType<typeof pinNativeProviders>
     let shownToolAlerts = 0
-    let shownRedraws = 0
     let executing: Promise<NativeGenerationStatus> | undefined
     let openRequestPhase: (() => void) | undefined
     let serveBodyIntercepters = false
@@ -467,14 +465,6 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
             } catch (error) { console.error(error) }
         }
         return current
-    }
-    // Follows an adoption, so the rows read what the scripts wrote. A later adoption refreshes the rows it changes.
-    const showRedraws = () => {
-        const redraw = status?.redraw
-        if (!redraw || redraw.count <= shownRedraws || !hasAuthority()) return
-        const unseen = redraw.rows.slice(shownRedraws - redraw.count)
-        shownRedraws = redraw.count
-        applyScriptRedraws(unseen)
     }
     const readStatus = async () => {
         assertAuthority()
@@ -641,8 +631,8 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
             serveAfterRequest = (host.plugins?.replacerAfterRequest ?? 0) > 0
             serveEditProcess = (host.plugins?.editProcess ?? 0) > 0
             serveBodyIntercepters = (host.plugins?.bodyIntercepters ?? 0) > 0
-            // Native has no port for a view that asks the page for nothing, which ends its host at once.
-            viewPlugins = serveBeforeRequest || serveAfterRequest || serveBodyIntercepters || host.plugins?.viewProviders?.length || selectsImageModel()
+            // Native has no port for a view that reaches no plugin, which ends its host at once.
+            viewPlugins = serveBeforeRequest || serveAfterRequest || serveBodyIntercepters || host.plugins?.viewProviders?.length
                 ? preparingProviders : undefined
             chatOutputSampled = (host.plugins?.chatOutput ?? 0) > 0
             serveEditOutput = (host.plugins?.editOutput ?? 0) > 0
@@ -771,7 +761,6 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
         }
         if (!terminal(status) && (initialProof.at !== 'issued' || initialProof.receipts.output)) await refreshStatus()
         await adopt(initialProof, terminal(status) ? undefined : refreshStatus)
-        showRedraws()
         openRequestPhase?.()
         options.onProgress?.(1)
         runtime.followNativeGenerationStream(status, receiveStreamEmotions)
@@ -802,7 +791,6 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
                         await adopt(saved)
                     }
                 }
-                showRedraws()
                 status = await readStatus()
                 runtime.followNativeGenerationStream(status, receiveStreamEmotions)
             }
@@ -817,7 +805,6 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
         }
         assertAuthority()
         const settlement = await settle(status)
-        showRedraws()
         if (settlement !== 'released') throw new Error('Native generation requires recovery before editing can continue')
         if (choiceFailure) throw choiceFailure.error
         // The names belong to the adopted reply, even when the send then fails or stops.

@@ -12,7 +12,7 @@ use risunest_providers::openai_compatible::{
     owner::{read_buffered, BufferedReply},
     project::Projected,
     reformat::reformat,
-    request::{build_request, prepare_instruct_messages, BuiltRequest},
+    request::{build_request, check_direct_reply_with_tools, check_ordinary_direct_reply, prepare_instruct_messages, BuiltRequest},
     response::{Buffered, ParseContext},
     responses_response::{self, ResponsesContext, ResponsesOutcome, ResponsesRead},
     responses_stream,
@@ -101,23 +101,22 @@ impl OpenAiConfig {
     /// `arg.multiGen` of a Chat Completions request; the Responses API leaves it out.
     pub(super) fn multi_gen(&self) -> bool { !self.is_responses() && self.projected.multi_gen(self.continuing, self.no_multi_gen) }
 
-    /// Takes the choice counts of the page, whose settings can be newer than the stored ones: genTime, and the nonempty
-    /// additional parameters named `n`, which replace it in order.
-    pub(super) fn set_choices(&mut self, gen_time: Option<f64>, overrides: &[String], budget: &Budget) -> Result<(), Error> {
-        let settings = &mut self.projected.settings;
-        if let Some(count) = gen_time { settings.gen_time = count; }
-        let mut live = overrides.iter();
-        let mut params = Vec::with_capacity(settings.additional_params.len());
-        for (key, value) in std::mem::take(&mut settings.additional_params) {
-            if !key.equals_ascii(b"n") || value.len_units() == 0 {
-                params.push((key, value));
-            } else if let Some(value) = live.next() {
-                params.push((key, Text::from_str(value, budget)?));
+    /// The n selected by genTime, before additional parameters and body interceptors.
+    pub(super) fn multi_gen_count(&self) -> Option<f64> {
+        self.multi_gen().then_some(self.projected.settings.gen_time)
+    }
+
+    // Chat applies nonempty additional parameters in order after setting n from genTime.
+    pub(super) fn matches_n_overrides(&self, expected: &[String]) -> bool {
+        if self.is_responses() { return true; }
+        let mut live = expected.iter();
+        for (key, value) in &self.projected.settings.additional_params {
+            if key.equals_ascii(b"n") && value.len_units() != 0
+                && !live.next().is_some_and(|raw| value.units().eq(raw.encode_utf16())) {
+                return false;
             }
         }
-        for value in live { params.push((Text::from_str("n", budget)?, Text::from_str(value, budget)?)); }
-        settings.additional_params = params;
-        Ok(())
+        live.next().is_none()
     }
 
     pub(super) fn with_tool_loop(mut self, settings: ToolLoopSettings) -> Self {
@@ -225,8 +224,7 @@ impl OpenAiConfig {
         } else if self.is_deepinfra() {
             ("api.deepinfra.com", "/v1/openai/chat/completions")
         } else {
-            // A model that no list has also goes to OpenAI.
-            assert!(self.projected.provider_is_openai || self.projected.custom_url.is_none());
+            assert!(self.projected.provider_is_openai);
             ("api.openai.com", if self.is_responses() { "/v1/responses" } else { "/v1/chat/completions" })
         }
     }
@@ -266,9 +264,9 @@ pub(super) fn validate(messages: Vec<PromptMessage>, config: &mut OpenAiConfig, 
     let original = if config.is_free_openrouter() {
         Some(std::mem::replace(&mut config.projected.settings.openrouter_request_model, Text::from_str("probe", budget)?))
     } else { None };
-    let result = build_formatted(messages, config, prompt, budget);
+    let result = build_formatted(messages, config, prompt, !config.offered.is_empty(), budget).map(drop);
     if let Some(model) = original { config.projected.settings.openrouter_request_model = model; }
-    result.map(|_| ())
+    result
 }
 
 fn format_messages(messages: Vec<PromptMessage>, config: &OpenAiConfig, budget: &Budget)
@@ -285,10 +283,11 @@ fn format_messages(messages: Vec<PromptMessage>, config: &OpenAiConfig, budget: 
 
 pub(super) fn build(messages: Vec<PromptMessage>, config: &OpenAiConfig, budget: &Budget) -> Result<BuiltRequest, Failure> {
     let (messages, prompt) = format_messages(messages, config, budget)?;
-    build_formatted(messages, config, prompt, budget).map_err(|error| build_failure(error, config, budget))
+    build_formatted(messages, config, prompt, !config.offered.is_empty(), budget).map_err(|error| build_failure(error, config, budget))
 }
 
-fn build_formatted(messages: Vec<PromptMessage>, config: &OpenAiConfig, prompt: Option<Text>, budget: &Budget) -> Result<BuiltRequest, BuildError> {
+fn build_formatted(messages: Vec<PromptMessage>, config: &OpenAiConfig, prompt: Option<Text>, tool_rounds: bool, budget: &Budget)
+    -> Result<BuiltRequest, BuildError> {
     let projected = &config.projected;
     let tools = tool_driver::copy_tools(&config.offered, budget)?;
     let call = ProviderCall {
@@ -297,12 +296,19 @@ fn build_formatted(messages: Vec<PromptMessage>, config: &OpenAiConfig, prompt: 
         stream: config.is_streaming(), mode: Text::from_str(config.mode, budget)?,
     };
     let records = &config.tool_records;
-    if config.is_responses() {
-        return projected.build_responses_request(&call, &mut |marker| records.decode(marker, budget), budget);
-    }
-    let mut inputs = projected.inputs(&config.caller_bias, config.multi_gen());
-    inputs.instruct_prompt = prompt;
-    build_request(&call, inputs, &mut |marker| records.chat(marker, budget), budget)
+    let built = if config.is_responses() {
+        projected.build_responses_request(&call, &mut |marker| records.decode(marker, budget), budget)?
+    } else {
+        let mut inputs = projected.inputs(&config.caller_bias, config.multi_gen());
+        inputs.instruct_prompt = prompt;
+        let built = build_request(&call, inputs, &mut |marker| records.chat(marker, budget), budget)?;
+        if projected.provider_is_openai || config.is_openrouter() || config.is_nanogpt() || config.is_deepseek() || config.is_deepinfra() {
+            if tool_rounds { check_direct_reply_with_tools(&built)?; }
+            else { check_ordinary_direct_reply(&built)?; }
+        }
+        built
+    };
+    Ok(built)
 }
 
 fn wire_request(spec: HttpRequestSpec, _config: &OpenAiConfig) -> HttpRequestSpec {
@@ -339,9 +345,9 @@ pub(super) fn preview(messages: Vec<PromptMessage>, config: &OpenAiConfig, budge
 /// A buffered reply: one text, or the texts of a `multiline` result in choice order.
 enum Received { Text(Text), Lines(Vec<Text>) }
 
-fn build_for_send(messages: Vec<PromptMessage>, config: &OpenAiConfig, budget: &Budget) -> Result<BuiltRequest, Failure> {
+fn build_for_send(messages: Vec<PromptMessage>, config: &OpenAiConfig, tool_rounds: bool, budget: &Budget) -> Result<BuiltRequest, Failure> {
     let (messages, prompt) = format_messages(messages, config, budget)?;
-    build_formatted(messages, config, prompt, budget).map_err(|error| match error {
+    build_formatted(messages, config, prompt, tool_rounds, budget).map_err(|error| match error {
         // requestOpenAI returns this failure before globalFetch, without the localized HTTP error prefix.
         BuildError::Fail(message) if config.multi_gen() && !config.offered.is_empty() =>
             http::diagnostic("decode", Stage::Request, Some("multi-gen-tools"), None, Some(message.units().collect())),
@@ -359,7 +365,7 @@ async fn execute(messages: Vec<PromptMessage>, config: &OpenAiConfig, tools: Opt
     context: &TransportContext) -> Result<Received, Failure> {
     let budget = &context.budget;
     // Even without offers, a provider may ask for tools. Only listed names can run.
-    let mut built = build_for_send(messages, config, budget)?;
+    let mut built = build_for_send(messages, config, tools.is_some(), budget)?;
     // A charset retry retains the offered tools on the wire, but cannot execute them again.
     let tools = tools.filter(|session| !session.tools_ran());
     http::global_fetch_url_refusal(&built)?;
@@ -665,7 +671,7 @@ async fn publish_streamed(text: &Text, secrets: &DiagnosticSecrets, delivery: &m
 async fn execute_streamed(messages: Vec<PromptMessage>, config: &OpenAiConfig, tools: Option<&mut ToolSession>, limits: TransportLimits,
     context: &TransportContext, delivery: &mut Delivery<'_>, allow_retry: &mut bool) -> Result<(), Failure> {
     let budget = &context.budget;
-    let mut built = build_for_send(messages, config, budget)?;
+    let mut built = build_for_send(messages, config, tools.is_some(), budget)?;
     let fetch_error = built.fetch_error;
     let secrets = config.secrets(&built.spec.headers, budget)?;
     let output_secrets = Arc::new(DiagnosticSecrets::new(OpenAiConfig::authorization(&built.spec.headers), budget)?);

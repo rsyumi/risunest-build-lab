@@ -10,7 +10,6 @@ use super::{
     host_port::HostPort,
     inputs::{effective_settings, PreparationError, PreparationSnapshot, SendMode},
     lua_admission::{self, LuaRecords, Services, Served},
-    lua_models::ModelHost,
     memory_http::{Executor, Operation},
     memory_retrieval::terminal_failure,
     ollama_decode::CancelOrigin,
@@ -20,7 +19,6 @@ use super::{
     preparation_effects::{converted, edit_rows, replacement, saved_text, stored, PreparedRecord, RecordUnit},
     preparation_owner::{self, AuxConfig, EmbeddingCaller, OwnerError},
     prepare,
-    redraw::trigger_row,
     rng::{Dependency, DependencyCut, RunEntropy},
     trigger_similarity::{self, Model, Search},
     triggers,
@@ -52,6 +50,7 @@ use tauri::{AppHandle, Manager};
 use tokio::sync::Notify;
 
 /// The complete history a run reads. TypeScript loads the whole conversation too, whatever its length.
+const MAX_ROWS: usize = 65_536;
 const MAX_BYTES: usize = 32 << 20;
 /// The runs a later call can still find.
 const RETAINED: usize = 32;
@@ -503,6 +502,7 @@ fn follow(started: &[Value], result: &[Value], current: &[Value]) -> Option<(BTr
 
 /// The complete rows at a leased revision, or the name of the limit they exceed.
 fn read_rows(store: &PersistentStore, target: &Target, total: usize, lease: &str) -> StoreResult<Result<Vec<Value>, &'static str>> {
+    if total > MAX_ROWS { return Ok(Err("history-limit")); }
     let mut rows = Vec::with_capacity(total);
     let mut bytes = 0usize;
     while rows.len() < total {
@@ -620,11 +620,11 @@ fn admit(env: &Env, action: &Action, runtime: RunEntropy) -> Result<Program, Sta
     let mut records = LuaRecords::press();
     let mut screen = |sources: &[LuaSource], name: Option<&Text>| -> Result<(), StageError> {
         if !sources.iter().any(|source| matches!(source, LuaSource::Script { .. })) { return Ok(()); }
-        let needs = lua_admission::screen_press(sources, name).map_err(admission_error)?;
+        let needs = lua_admission::screen_press(snapshot, sources, name).map_err(admission_error)?;
         if needs.page.is_some() && !host.is_some_and(|host| host.page_calls) { return Err(StageError::Unsupported("page-calls".into())); }
         if needs.request && env.host.lua_request.is_none() { return Err(StageError::Unsupported("lua-host:request".into())); }
         if needs.similarity { search(true)?; }
-        super::lua_models::admit(&needs.models, snapshot, budget).map_err(admission_error)?;
+        if needs.tokens { super::profile::script_tokenizer_provider(snapshot).map_err(admission_error)?; }
         records.set_seed(LuaSeed::capture(&input, &modules, runtime.rng.clone(), runtime.clock.clone(), host, budget)?);
         Ok(())
     };
@@ -664,7 +664,8 @@ fn admit(env: &Env, action: &Action, runtime: RunEntropy) -> Result<Program, Sta
             let sources = runner::lua_sources(&trigger, &first, budget)?;
             screen(&sources, first.manual_name.as_ref())?;
             let counter = if runner::reaches_tokenize(&trigger, &first, budget)? {
-                Counter::Counted(Box::new(prepare::script_counter(snapshot, budget).map_err(admission_error)?))
+                super::profile::script_tokenizer_provider(snapshot).map_err(admission_error)?;
+                Counter::Counted(Box::new(prepare::lua_counter(snapshot, budget).map_err(admission_error)?))
             } else { Counter::Skipped };
             let ran = trigger.lists.iter().any(|list| !list.triggers.stored_list().is_empty());
             let text = super::cbs::scoped_processor(&input, budget, runtime.rng.clone(), runtime.clock.clone(), host)?;
@@ -771,7 +772,10 @@ impl Thread {
         run = run.with_stop(Arc::clone(&self.run.halt));
         let mut step = run.run(request, budget);
         loop {
-            self.ledger.redraw.extend(run.take_refreshes().iter().filter_map(|row| trigger_row(row.as_ref())));
+            self.ledger.redraw.extend(run.take_refreshes().into_iter().filter_map(|row| match row {
+                None => Some(None),
+                Some(index) => stored(&index).filter(|index| !index.is_null()).map(Some),
+            }));
             let call = match step {
                 Ok(Step::Done(output)) => return self.ingest(output.effects),
                 Ok(Step::NeedsHost(call)) => { self.ingest(run.take_effects())?; call }
@@ -817,7 +821,7 @@ impl Thread {
                 self.flush(Vec::new())?;
                 let mut config = self.model(&request)?;
                 block_on(preparation_owner::script_request(&request, &mut config, self.env.transport, &self.env.operation,
-                    Some(self.env.port.as_ref()), &self.env.host, None)).map_err(owner_error)
+                    Some(self.env.port.as_ref()), &self.env.host)).map_err(owner_error)
             }
             HostRequest::Embed(request) => {
                 self.flush(Vec::new())?;
@@ -838,9 +842,6 @@ impl Thread {
             _ => None,
         });
         if let Some(name) = renamed { plan.set_template_names(&name, &self.env.user_name); }
-        // The conversation reads what this run has stored of it so far.
-        let writes = self.ledger.writes.iter().map(|(effect, _)| effect).filter(|effect| early_key(effect).is_some()).collect::<Vec<_>>();
-        plan.capture_schema(&self.env.snapshot, &Draws::Fresh, &writes, budget).map_err(admission_error)?;
         AuxConfig::new(&Text::from_str(&self.env.user_name, budget)?, plan, budget)
     }
 
@@ -884,8 +885,7 @@ impl Thread {
         });
         let env = &*env;
         let services = Services { snapshot: &env.snapshot, budget, cancel: env.operation.cancel(), request: env.host.lua_request.as_ref(),
-            page: Some(&env.page), embedding: Some(env.port.as_ref()), cache: env.cache.as_ref(), transport: env.transport, redraw: None,
-            models: Some(ModelHost { host: &env.host, port: Some(env.port.as_ref()), lost: None }) };
+            page: Some(&env.page), embedding: Some(env.port.as_ref()), cache: env.cache.as_ref(), transport: env.transport };
         let mut handed = Vec::new();
         lua_admission::answer_press(call, &env.snapshot, records, budget, notice, &mut |call| {
             let call = match call {
@@ -1216,7 +1216,7 @@ pub(crate) async fn native_script_interaction(app: AppHandle, request: Interacti
         let mut store = state.open_admitted_native_job_store(&permit)?;
         store.waiting_for_admission(|store| interaction_in(store, request, |user_agent| {
             super::commands::host_init(user_agent)?;
-            Ok(Resources { host: OwnerHost::new(user_agent)?.with_lua_request(app.clone()).with_inlays(app.clone()), cache: Some(NativeCache::for_app(app.clone())),
+            Ok(Resources { host: OwnerHost::new(user_agent)?.with_lua_request(app.clone()), cache: Some(NativeCache::for_app(app.clone())),
                 draws: Draws::Fresh })
         }))
     }).await;

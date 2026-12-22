@@ -137,6 +137,9 @@ pub(crate) enum AdvanceResult {
     Advanced { state: OperationState, fence: StepFence },
     Stale { state: OperationState, fence: StepFence },
 }
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct ReleaseRequest { pub capability: Capability, pub expected_progress_token: String }
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "kebab-case")]
 pub(crate) enum PageKind { Effects, Dispositions }
@@ -2762,6 +2765,27 @@ impl PersistentStore {
         }
         stored_step_custody(&device, &library, &state)
     }
+    /// One step that ends a producer which cannot go on, although its binding is still current. The rows it
+    /// stored stay, and its source stays neither applied nor finished, so a later receive takes the rest.
+    pub(crate) fn release_native_receive(&self, log: Option<&Connection>, request: &ReleaseRequest) -> StoreResult<AdvanceResult> {
+        let cap = &request.capability;
+        let admission = self.acquire_intent_admission()?;
+        admission.require(self.device_store()?.connection())?;
+        let device = kernel_guard(self.device_store()?.connection())?;
+        let library = kernel_guard(&self.connection)?;
+        let log = reserve_log(log, cap.mode)?;
+        let coordinator = read_coordinator(&device)?.ok_or_else(|| invalid("native-receive-coordinator-missing"))?;
+        let state = operation_state(&device, &library, &coordinator, cap)?;
+        if state.progress_token != request.expected_progress_token {
+            return Ok(AdvanceResult::Stale { state, fence: unknown_step() });
+        }
+        // Everything was received once the library half of the seal is durable.
+        let kind = match settlement_kind(&device, &library, cap)? {
+            Some(kind @ (Settlement::CompleteSeal | Settlement::Terminal)) => kind,
+            _ => Settlement::Supersede,
+        };
+        settle_production(&admission, device, library, log.as_ref(), coordinator, cap, kind)
+    }
     pub(crate) fn advance_local_native_receive(&self, request: &AdvanceRequest) -> StoreResult<AdvanceResult> {
         if request.capability.mode == Mode::Stored { return Err(invalid("native-receive-stored-guard-required")); }
         self.advance_native_receive(request, None, None)
@@ -3265,9 +3289,12 @@ impl PersistentStore {
         if ![&lm, &dm].iter().all(|manifest| history_validated(manifest, &[ValidationPurpose::Seal, ValidationPurpose::Cleanup])) {
             return Err(invalid("native-receive-validation-incomplete"));
         }
+        // Only a processed history is evidence for the page it came from: its exact owner finishes and
+        // acknowledges that page. A superseded one never settles its source, which starts again without it.
+        let evidence = [&lm, &dm].iter().any(|manifest| manifest.outcome != Some(Outcome::Superseded));
         let current_identity = identity_digest(&device, &library)? == cap.identity_digest;
-        if (current_identity && log.as_ref().map(|log| stored_page_matches(log, &dm.origin)).transpose()?.unwrap_or(false)) ||
-            !retirement_proven(&device, &library, cap, &dm)? {
+        if evidence && ((current_identity && log.as_ref().map(|log| stored_page_matches(log, &dm.origin)).transpose()?.unwrap_or(false)) ||
+            !retirement_proven(&device, &library, cap, &dm)?) {
             return Ok(RetireResult::Pending);
         }
         settle_manifests(&library, &device, &mut lm, &mut dm, &roots, Phase::Settled)?;
@@ -4318,6 +4345,81 @@ mod tests {
             // A legacy settlement must leave the superseded history untouched.
             store.settle_native_receive_transport(&log, &header).unwrap();
             assert_eq!(phases(&store, &cap), (Phase::Sealed, Phase::Sealed));
+        }
+    }
+
+    #[test]
+    fn a_released_producer_admits_commits_and_its_source_is_received_again() {
+        for start in ["producing", "admitting", "finalizing", "sealed-library", "stored"] {
+            let directory = tempfile::tempdir().unwrap();
+            let logs = tempfile::tempdir().unwrap();
+            let log = stored_log(&logs.path().join("synthetic-operation-log.sqlite"));
+            let mut store = PersistentStore::open(directory.path()).unwrap();
+            let staged = baseline_input(&mut store, &[input_change(0), input_change(1), input_change(2)], format!("synthetic-release-{start}"));
+            let header = staged_header(&staged);
+            let source = if start == "stored" {
+                let body: String = store.device_store().unwrap().connection().query_row("SELECT body FROM lww_receive WHERE request_id=?1",
+                    [&header.request_id], |row| row.get(0)).unwrap();
+                put_stored_page(&log, &serde_json::from_str(&body).unwrap());
+                Source::Stored { header: header.clone() }
+            } else { staged.source.clone() };
+            let begin = |store: &mut PersistentStore| {
+                let request = BeginRequest { candidate: store.prepare_native_receive(&source).unwrap(), source: source.clone(), native_baseline: None };
+                let cap = request.candidate.clone();
+                (cap, if start == "stored" { store.begin_stored_native_receive(&log, &request) } else { store.begin_local_native_receive(&request) })
+            };
+            let step = |store: &PersistentStore, cap: &Capability| if start == "stored" { stored_step(store, &log, cap) } else { local_step(store, cap) };
+            let edit = |store: &mut PersistentStore| {
+                let mutations = vec![super::super::RootMutation::Set { key: "username".into(), value: serde_json::json!("Typed after the release") }];
+                store.commit(&super::super::WorkingSetCommit { expected_revision: store.revision().unwrap(), root_mutations: Some(mutations), ..Default::default() })
+            };
+            let release = |store: &PersistentStore, cap: &Capability| {
+                let token = store.read_native_receive_state(cap).unwrap().progress_token;
+                store.release_native_receive(Some(&log), &ReleaseRequest { capability: cap.clone(), expected_progress_token: token })
+            };
+            if start == "admitting" { INTERRUPT_ADMISSION.with(|flag| flag.set(1)); }
+            let (cap, begun) = begin(&mut store);
+            if start == "admitting" { refused(begun, "synthetic-admission-interruption"); } else { input_state(begun.unwrap()); }
+            let reached = |store: &PersistentStore| match start {
+                "admitting" => true,
+                "finalizing" | "sealed-library" => phases(store, &cap) == (Phase::Finalizing, Phase::Finalizing),
+                _ => manifests(store, &cap).0.effect_pages > 0,
+            };
+            for _ in 0..1000 { if reached(&store) { break; } step(&store, &cap).unwrap(); }
+            assert!(reached(&store));
+            if start == "sealed-library" {
+                kernel_test::hook(7, || {});
+                first_failure(&store, &cap);
+                assert_eq!(phases(&store, &cap), (Phase::Sealed, Phase::Finalizing));
+            }
+            assert!(matches!(edit(&mut store), Err(StoreError::CommitBusy)));
+            let old = ReleaseRequest { capability: cap.clone(), expected_progress_token: "0".repeat(64) };
+            assert!(matches!(store.release_native_receive(Some(&log), &old).unwrap(), AdvanceResult::Stale { .. }));
+            for _ in 0..1000 { if sealed(&store, &cap) { break; } release(&store, &cap).unwrap(); }
+            let state = store.read_native_receive_state(&cap).unwrap();
+            // A receive whose library half was sealed has received everything.
+            let processed = start == "sealed-library";
+            assert_eq!(state.outcome, Some(if processed { Outcome::Processed } else { Outcome::Superseded }), "{start}");
+            assert_eq!(source_flags(&store, &header.request_id), (processed, false));
+            assert_eq!(active_producer(&store), None);
+            edit(&mut store).unwrap();
+            if processed { continue; }
+            let roots = state.roots.unwrap();
+            let delivery = DeliveryRequest { capability: cap.clone(), roots: roots.clone(), projection: settle_evidence(&mut store) };
+            store.acknowledge_native_receive_delivery(&delivery).unwrap();
+            assert!(store.lww_finish_receive(&header).is_err(), "nothing finishes a page that was not applied");
+            assert!(matches!(store.retire_native_receive(Some(&log), &RetireRequest { capability: cap.clone(), roots }).unwrap(), RetireResult::Retired));
+            for _ in 0..1000 { if store.cleanup_native_receive(&cap).unwrap() { break; } }
+            assert!(store.recover_native_receive().unwrap().is_empty());
+            assert!(store.lww_finish_receive(&header).is_err(), "the cleaned history does not finish it either");
+            let (again, begun) = begin(&mut store);
+            input_state(begun.unwrap());
+            for _ in 0..1000 { if sealed(&store, &again) { break; } step(&store, &again).unwrap(); }
+            assert_eq!(store.read_native_receive_state(&again).unwrap().outcome, Some(Outcome::Processed));
+            assert_eq!(source_flags(&store, &header.request_id), (true, false));
+            let root = store.read_root(None).unwrap().value;
+            assert_eq!((&root["synthetic-0"], &root["synthetic-2"]), (&serde_json::json!("value-0"), &serde_json::json!("value-2")));
+            assert_eq!(root["username"], "Typed after the release");
         }
     }
 

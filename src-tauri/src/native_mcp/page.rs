@@ -1,6 +1,6 @@
-//! The requests native code makes of the page: opening the browser, the code prompt and the refresh records of an MCP
-//! client, and the Hugging Face models that run in the page. The page serves them through one long poll per document;
-//! with no page serving, a request waits, and a page start drops what was pending.
+//! The requests MCP clients make of the page: opening the browser, the code prompt, and the refresh records the page
+//! keeps in its database. The page serves them through one long poll per document; with no page serving, a request
+//! waits, and a page start drops what was pending.
 
 use serde::Serialize;
 use serde_json::value::RawValue;
@@ -33,10 +33,6 @@ pub(crate) enum PageRequest {
     StoreRefresh { entry: String, record: String },
     /// `error` is `String(error)` as a JSON string.
     Unhandled { error: String },
-    /// The token ids of `text`, a JSON string, from the tokenizer of the Hugging Face repository `model`.
-    TokenizeLocal { model: String, text: String },
-    /// The text the Hugging Face model `model` adds to `prompt`, a JSON string, with the settings object `config`.
-    GenerateLocal { model: String, prompt: String, config: String },
 }
 
 impl PageRequest {
@@ -46,7 +42,6 @@ impl PageRequest {
             Self::ApproveStdio { .. } => true,
             Self::Prompt { .. } | Self::LoadRefresh { .. } => true,
             Self::LoadGoogleSearch | Self::StoreGoogleSearch { .. } => true,
-            Self::TokenizeLocal { .. } | Self::GenerateLocal { .. } => true,
             _ => false,
         }
     }
@@ -64,8 +59,6 @@ pub(crate) enum WireRequest {
     LoadRefresh { id: u64, entry: String },
     StoreRefresh { id: u64, entry: String, record: Box<RawValue> },
     Unhandled { id: u64, error: Box<RawValue> },
-    TokenizeLocal { id: u64, model: String, text: Box<RawValue> },
-    GenerateLocal { id: u64, model: String, prompt: Box<RawValue>, config: Box<RawValue> },
 }
 
 #[derive(Serialize)]
@@ -106,9 +99,9 @@ impl State {
                 self.approvals.clear();
                 self.queued.retain(|(_, request)| !matches!(request, PageRequest::ApproveStdio { .. }));
             }
+            changed.notify_waiters();
         }
         self.consumer = Some(consumer);
-        changed.notify_waiters();
         true
     }
 
@@ -157,30 +150,6 @@ impl PageQueue {
         drop(state);
         self.changed.notify_waiters();
         (id, receiver)
-    }
-
-    /// Asks the page that serves requests and waits for its answer. `None` where no page serves within `start`, or where
-    /// the page has nothing to give or is gone. Dropping the future withdraws the request.
-    pub(crate) async fn ask_serving(&self, request: PageRequest, start: Duration) -> Option<String> {
-        struct Withdraw<'a>(&'a PageQueue, u64);
-        impl Drop for Withdraw<'_> {
-            fn drop(&mut self) {
-                let mut state = self.0.state();
-                state.waiting.remove(&self.1);
-                state.queued.retain(|(id, _)| *id != self.1);
-            }
-        }
-        let deadline = Instant::now() + start;
-        loop {
-            let ready = self.changed.notified();
-            tokio::pin!(ready);
-            ready.as_mut().enable();
-            if self.state().consumer.is_some() { break; }
-            timeout_at(deadline, ready).await.ok()?;
-        }
-        let (id, answer) = self.ask_identified(request);
-        let _withdraw = Withdraw(self, id);
-        answer.await.ok().flatten()
     }
 
     /// A page may begin opening a client before its first long poll reaches the owner.
@@ -249,10 +218,6 @@ impl PageQueue {
                         PageRequest::LoadRefresh { entry } => WireRequest::LoadRefresh { id, entry },
                         PageRequest::StoreRefresh { entry, record } => WireRequest::StoreRefresh { id, entry, record: raw(record)? },
                         PageRequest::Unhandled { error } => WireRequest::Unhandled { id, error: raw(error)? },
-                        PageRequest::TokenizeLocal { model, text } => WireRequest::TokenizeLocal { id, model, text: raw(text)? },
-                        PageRequest::GenerateLocal { model, prompt, config } => WireRequest::GenerateLocal {
-                            id, model, prompt: raw(prompt)?, config: raw(config)?,
-                        },
                     })).collect();
                     return PageBatch::Requests { requests, through: state.last_id };
                 }
