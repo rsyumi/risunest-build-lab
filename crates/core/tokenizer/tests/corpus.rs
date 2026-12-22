@@ -117,11 +117,11 @@ fn counts_preserve_empty_and_duplicate_texts() {
     assert_eq!(["hello", "안녕하세요"].map(|text| Encoding::Cl100kBase.count(text).unwrap()), [1, 5]);
 }
 
-// tiktoken-rs panics on a whitespace run its regex engine cannot finish (from 999,999 code points), so the encoders and
-// the stage encode runs up to 900,000 and decline longer ones. tiktoken-rs 0.12.1 encodes 900,000 spaces and an `x` as
-// 7,033 tokens under both encodings.
+// tiktoken-rs panics on a whitespace run its regex engine cannot finish (from 999,999 code points), so the encoders
+// encode runs up to 900,000 and decline longer ones, which a count takes in pieces. tiktoken-rs 0.12.1 encodes 900,000
+// spaces and an `x` as 7,033 tokens under both encodings, 128 spaces in each, so one more space adds no token.
 #[test]
-fn whitespace_runs_past_the_regex_bound_decline_before_encoding() {
+fn whitespace_runs_past_the_regex_bound_are_counted_but_not_encoded() {
     let budget = budget();
     let limit = StageError::Unsupported("tokenizer-regex-limit".into());
     let refusal = Refusal::Declined("tokenizer-regex-limit");
@@ -131,8 +131,10 @@ fn whitespace_runs_past_the_regex_bound_decline_before_encoding() {
             let text = Text::from_str(&source, &budget).unwrap();
             let encoded = Encoder::new(id).encode(&text, &budget);
             let counted = Counter::new(id, ChatAccounting::default()).count(TokenInput::Text(&text), &budget);
+            assert!(matches!(counted, Ok(Step::Done(7_033))), "{id:?}: {counted:?}");
+            assert_eq!(encoding(id).count_in_pieces(&source), Ok(7_033), "{id:?}");
             if declined {
-                assert_eq!((encoded.unwrap_err(), counted.unwrap_err()), (limit.clone(), limit.clone()), "{id:?}");
+                assert_eq!(encoded.unwrap_err(), limit, "{id:?}");
                 assert_eq!((encoding(id).screen(&source), encoding(id).encode(&source), encoding(id).count(&source)),
                     (Err(refusal), Err(refusal), Err(refusal)), "{id:?}");
                 continue;
@@ -140,7 +142,6 @@ fn whitespace_runs_past_the_regex_bound_decline_before_encoding() {
             assert_eq!(encoding(id).screen(&source), Ok(()), "{id:?}");
             let Ok(Step::Done(encoded)) = encoded else { panic!("{id:?}: {encoded:?}") };
             assert_eq!(encoded.len(), 7_033, "{id:?}");
-            assert!(matches!(counted, Ok(Step::Done(7_033))), "{id:?}: {counted:?}");
         }
     }
 }

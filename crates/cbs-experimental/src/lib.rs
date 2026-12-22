@@ -284,20 +284,10 @@ mod tests {
     }
 
     #[test]
-    fn aggregate_spread_bound_does_not_limit_sum_or_average() {
-        let boundary = vec!["1"; 8192];
-        let above = vec!["1"; 8193];
-        for op in ["min", "max"] {
-            for input in [format!("[{}]", boundary.join(",")), boundary.join("::")] {
-                assert_array_output(&format!("{{{{{op}::{input}}}}}"), "1");
-            }
-            for input in [format!("[{}]", above.join(",")), above.join("::")] {
-                let program = cbs::compile(&cbs::units(&format!("{{{{{op}::{input}}}}}"))).unwrap();
-                assert_eq!(evaluate(&program, &mut Context::default(), &mut Budget::default()).unwrap_err(), "aggregate-spread-limit");
-            }
-        }
-        for (op, expected) in [("sum", "8193"), ("average", "1")] {
-            for input in [format!("[{}]", above.join(",")), above.join("::")] {
+    fn aggregates_take_more_values_than_a_spread_call_does() {
+        let values = vec!["1"; 20_000];
+        for (op, expected) in [("min", "1"), ("max", "1"), ("sum", "20000"), ("average", "1")] {
+            for input in [format!("[{}]", values.join(",")), values.join("::")] {
                 assert_array_output(&format!("{{{{{op}::{input}}}}}"), expected);
             }
         }
@@ -315,7 +305,7 @@ mod tests {
         let mut budget = Budget { max_output: 31, ..Budget::default() };
         assert_eq!(evaluate(&program, &mut Context::default(), &mut budget).unwrap(), cbs::units("0"));
         let program = cbs::compile(&cbs::units(&format!("{{{{sum::{}1{}}}}}", "[".repeat(65), "]".repeat(65)))).unwrap();
-        assert_eq!(evaluate(&program, &mut Context::default(), &mut Budget::default()).unwrap_err(), "json-depth");
+        assert_eq!(evaluate(&program, &mut Context::default(), &mut Budget::default()).unwrap_err(), "budget");
         let source = format!("{{{{sum::{}}}}}", vec!["1"; 300_000].join("::"));
         let program = cbs::compile(&cbs::units(&source)).unwrap();
         let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -405,7 +395,7 @@ mod tests {
         for op in ["arrayshift", "arraypop", "arraypush", "arraysplice"] {
             let source = format!("{{{{{op}::{}0{}}}}}", "[".repeat(65), "]".repeat(65));
             let program = cbs::compile(&cbs::units(&source)).unwrap();
-            assert_eq!(evaluate(&program, &mut Context::default(), &mut Budget::default()).unwrap_err(), "json-depth");
+            assert_eq!(evaluate(&program, &mut Context::default(), &mut Budget::default()).unwrap_err(), "budget");
         }
     }
 

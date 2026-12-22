@@ -7,7 +7,7 @@ import { boundedGenerationFallbackReason } from './boundedGenerationAdmission'
 import { generationDiagnostics, type GenerationDiagnosticAdmission, type GenerationDiagnosticFallback, type GenerationDiagnosticOutcome, type GenerationDiagnosticPhase, type GenerationDiagnosticPhaseDetails, type GenerationDiagnosticTrace, type GenerationFailureReason, type GenerationSavePath } from '../generationDiagnostics'
 import { get, toStore, writable } from "svelte/store";
 import { type character, type MessageGenerationInfo, type Chat, type Database, type MessagePresetInfo, activatePresetOverride, activateRequestPresetBinding, getEffectivePresetId, resolveConversationPresetBinding, setCurrentChat, type Message } from "../storage/database.svelte";
-import { getEffectivePresetOverride, isLoadedPreset, peekEffectivePresetId } from '../storage/effectiveIdentityState'
+import { getEffectivePresetOverride, peekEffectivePresetId } from '../storage/effectiveIdentityState'
 import { DBState } from '../stores.svelte';
 import { CharEmotion, selectedCharID } from "../stores.svelte";
 import { ChatTokenizer, prefetchTokenIds, tokenCounter, tokenize, tokenizeNum } from "../tokenizer";
@@ -39,10 +39,7 @@ import { runImageEmbedding } from "./transformers";
 import { hanuraiMemory } from "./memory/hanuraiMemory";
 import { hypaMemoryV2 } from "./memory/hypav2";
 import { runLuaEditTrigger } from "./scriptings";
-import { getModelInfo, LLMFlags, LLMFormat, LLMModels, LLMProvider, LLMTokenizer } from "../model/modellist";
-import { AnthropicModels } from "../model/providers/anthropic";
-import { OpenAIModels } from "../model/providers/openai";
-import { GoogleModels } from "../model/providers/google";
+import { getModelInfo, LLMFlags, LLMFormat } from "../model/modellist";
 import { getCurrentHypaV3Preset, hypaMemoryV3 } from "./memory/hypav3";
 import { getModuleAssets, getModuleLorebooks, getModuleRegexScripts, getModuleToggles, getModuleTriggers } from "./modules";
 import { readImage } from "../globalApi.svelte";
@@ -120,7 +117,7 @@ import { planChatParserHistory } from '../chatParserHistory'
 import { getDeviceSettings, getNativeOllamaGeneration } from '../storage/deviceSettings'
 import type { NativeRerollAttempt } from '../durableReroll'
 import { nativeGenerationPresetChain, type NativeGenerationStatus, type NativeGenerationTicket } from '../storage/nativeGeneration'
-import { nativePrimaryRequestModel, nativeRequestModel, type NativeSendPreset } from './nativeHostCapture'
+import { nativePrimaryRequestModel, nativeRequestModel } from './nativeHostCapture'
 import { runNativeOllamaPreview, runNativeOllamaRoute, type FinishNativeEmotion } from './nativeOllamaRoute'
 import { cloneConversationMetadata, isMetadataOnlySelectedConversation, isStoredMessageRow } from '../storage/selectedConversationLifecycle'
 import {
@@ -925,83 +922,18 @@ function checkPluginModel(db: Database, blockPlugins: boolean) {
     }
 }
 
-function hasNativeSendProfile(preset: NativeSendPreset, db: Database): boolean {
-    const aiModel = nativePrimaryRequestModel(preset, db)
-    const { customAPIFormat } = preset
-    const { customModels } = db
-    if (aiModel === 'reverse_proxy') {
-        return (customAPIFormat ?? LLMFormat.OpenAICompatible) === LLMFormat.OpenAICompatible
-            || customAPIFormat === LLMFormat.Anthropic
-            || customAPIFormat === LLMFormat.OpenAIResponseAPI
-            || customAPIFormat === LLMFormat.Mistral
-            || customAPIFormat === LLMFormat.GoogleCloud
-            || customAPIFormat === LLMFormat.Cohere
-    }
-    if (aiModel === 'custom' || aiModel?.startsWith('pluginmodel:::')) return true
-    if (aiModel === 'openrouter') return true
-    if (aiModel === 'nanogpt') return true
-    if (aiModel === 'deepseek-v4-pro' || aiModel === 'deepseek-v4-flash' || aiModel === 'deepseek-chat' || aiModel === 'deepseek-reasoner') {
-        return true
-    }
-    if (aiModel === 'mistral-small-latest' || aiModel === 'mistral-medium-latest' || aiModel === 'mistral-large-2411'
-        || aiModel === 'open-mistral-nemo' || aiModel === 'mistral-large-latest') {
-        return true
-    }
-    if (aiModel?.startsWith('deepinfra_')) {
-        return LLMModels.some(model => model.id === aiModel && model.provider === LLMProvider.DeepInfra)
-    }
-    if (aiModel?.startsWith('horde:::')) return true
-    if (aiModel === 'kobold' || aiModel === 'ooba' || aiModel === 'mancer') return true
-    if (aiModel === 'novellist' || aiModel === 'novellist_damsel') return true
-    if (aiModel === 'novelai' || aiModel === 'novelai_kayra' || aiModel === 'instructgpt35' || aiModel === 'echo_model') {
-        return true
-    }
-    if (aiModel === 'cohere-command-r' || aiModel === 'cohere-command-r-plus' || aiModel === 'cohere-command-r-08-2024'
-        || aiModel === 'cohere-command-r-03-2024' || aiModel === 'cohere-command-r-plus-08-2024' || aiModel === 'cohere-command-r-plus-04-2024') {
-        return true
-    }
-    if (aiModel === 'ollama-cloud') return true
-    if (aiModel?.startsWith('xcustom:::')) {
-        const format = customModels?.find(model => model.id === aiModel)?.format
-        return format === LLMFormat.OpenAICompatible || format === LLMFormat.OpenAIResponseAPI
-            || format === LLMFormat.Anthropic || format === LLMFormat.GoogleCloud
-            || format === LLMFormat.Mistral || format === LLMFormat.Cohere
-    }
-    return aiModel === 'ollama-hosted'
-        || OpenAIModels.some(model => (model.id === aiModel || `${model.id}-response-api` === aiModel)
-            && model.provider === LLMProvider.OpenAI && model.format === LLMFormat.OpenAICompatible
-            && model.flags.includes(LLMFlags.hasStreaming)
-            && (model.tokenizer === LLMTokenizer.tiktokenCl100kBase || model.tokenizer === LLMTokenizer.tiktokenO200Base))
-        || GoogleModels.some(model => (model.id === aiModel || `${model.id}-vertex` === aiModel)
-            && model.provider === LLMProvider.GoogleCloud && model.format === LLMFormat.GoogleCloud
-            && model.tokenizer === LLMTokenizer.GoogleCloud
-            && !model.flags.includes(LLMFlags.hasAudioOutput))
-        || LLMModels.some(model => model.id === aiModel
-            && model.provider === LLMProvider.AWS && model.format === LLMFormat.AWSBedrockClaude)
-        || AnthropicModels.some(model => model.id === aiModel
-            && model.provider === LLMProvider.Anthropic
-            && (model.format === LLMFormat.Anthropic || model.format === LLMFormat.AnthropicLegacy))
-}
-
 function getNativeSendRoute(arg: SendChatArgs): 'native' | 'unavailable' | 'native-send-mode' {
     if (!isTauri || !getNativeOllamaGeneration()) return 'unavailable'
-    if (arg.continue && (arg.nativeIntent !== 'ordinary' || arg.preview || arg.previewPrompt)
-        && getHistoryWindowMemoryMode(arg.historyLimit) === 'hypaV3') return 'unavailable'
     if (arg.nativeIntent !== 'ordinary' && !arg.preview && !arg.previewPrompt) return 'native-send-mode'
     return 'native'
 }
 
-/** Checks whether the chat screen can use its bounded input append for this target's preset. */
+/** Checks whether the chat screen can use its bounded input append for this target. */
 export async function getNativeOllamaSendRoute(arg: SendChatArgs, chat: Chat): Promise<ReturnType<typeof getNativeSendRoute>> {
     const route = getNativeSendRoute(arg)
     if (route !== 'native') return route
     const db = DBState.db
-    const presetId = resolveConversationPresetBinding(db, chat) ?? db.botPresets[db.botPresetsId]?.id
-    if (!presetId) return 'unavailable'
-    if (peekEffectivePresetId(db) === presetId) return hasNativeSendProfile(db, db) ? 'native' : 'unavailable'
-    const preset = isLoadedPreset(db, presetId) ? db.botPresets.find(preset => preset.id === presetId)
-        : (await getPersistentDataRuntime().store.readPreset(presetId).catch(() => null))?.value
-    return preset && hasNativeSendProfile(preset, db) ? 'native' : 'unavailable'
+    return resolveConversationPresetBinding(db, chat) ?? db.botPresets[db.botPresetsId]?.id ? 'native' : 'unavailable'
 }
 
 export async function sendChat(arg: SendChatArgs = {}, inheritedReservation?: GenerationReservation):Promise<boolean> {
@@ -1214,7 +1146,7 @@ export async function sendChat(arg: SendChatArgs = {}, inheritedReservation?: Ge
             }
             if (typeof presetId !== 'string') {
                 diagnostics.admission({ ...lifecycle.admission, fallback: 'native-preset-unavailable' })
-            } else if ((arg.preview || arg.previewPrompt) && hasNativeSendProfile(DBState.db, DBState.db)) {
+            } else if (arg.preview || arg.previewPrompt) {
                 const preview = await runNativeOllamaPreview({
                     runtime, target: lifecycle.generationTarget, effectivePresetId: presetId, authorityEpoch,
                     intent: arg.continue ? { kind: 'continue', usedContinueTokens: arg.usedContinueTokens } : { kind: 'ordinary' },
@@ -1228,7 +1160,7 @@ export async function sendChat(arg: SendChatArgs = {}, inheritedReservation?: Ge
                     lifecycle.diagnosticOutcome = 'stopped' in preview ? 'failed' : 'ok'
                     return lifecycle.isTargetCurrent() && !('stopped' in preview)
                 }
-            } else if (hasNativeSendProfile(DBState.db, DBState.db)) {
+            } else {
                 nativeRouteSelected = true
                 enteredGeneration = true
                 const restoreStarted = noteGenerationStarted(lifecycle.generationTarget)
@@ -1444,7 +1376,7 @@ export async function sendChat(arg: SendChatArgs = {}, inheritedReservation?: Ge
                         if (followUp && ((autoContinueMinTokens > 0 && followUp.usedContinueTokens < autoContinueMinTokens)
                             || (autoContinueChat && followUp.unfinished))) {
                             lifecycle.responseCompleted = false
-                            if (!result.messageId) return false
+                            if (!followUp.messageId) return false
                             if (pendingEmotion) await finishEmotion(false)
                             lifecycle.responseCompleted = await sendChat({
                                 chatAdditonalTokens: arg.chatAdditonalTokens,
@@ -1456,7 +1388,7 @@ export async function sendChat(arg: SendChatArgs = {}, inheritedReservation?: Ge
                                 followUpIsCurrent: canFollowUp,
                                 historyLimit: arg.historyLimit,
                                 autoContinueTarget: {
-                                    messageId: result.messageId, data: result.message,
+                                    messageId: followUp.messageId, data: followUp.data,
                                     parentTicket: followUp.parentTicket,
                                 },
                             }, reservation)
@@ -1486,13 +1418,8 @@ export async function sendChat(arg: SendChatArgs = {}, inheritedReservation?: Ge
                                 if (expected === undefined) return false
                                 if (result.ownsEmptyChoices) return result.ownsEmptyChoices()
                                 if (expected?.chatId == null) return false
-                                const output = await runtime.store.readConversationWindow({
-                                    ...outputTarget, limit: 1,
-                                    ...(!imageView && continuedIndex === undefined
-                                        && { anchorMessageId: expected.chatId, before: 0, after: 0 }),
-                                })
-                                return !!output && (continuedIndex === undefined || output.value.startIndex === continuedIndex)
-                                    && sameViewReply(output.value.messages[0], expected)
+                                const row = (await readOutputRow(expected.chatId))?.value.messages[0]
+                                return sameViewReply(row, expected)
                             }
                             if (!await ownsReply()) {
                                 lifecycle.diagnosticOutcome = 'stale'

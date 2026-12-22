@@ -264,6 +264,7 @@ fn serve_page(owner: Arc<McpOwner>, page: Arc<TestPage>, code: &'static str) -> 
                         page.stored.lock().unwrap().push((entry, serde_json::from_str(record.get()).unwrap()));
                     }
                     WireRequest::LoadGoogleSearch { .. } | WireRequest::StoreGoogleSearch { .. } => panic!("unexpected search settings request"),
+                    WireRequest::TokenizeLocal { .. } | WireRequest::GenerateLocal { .. } => panic!("unexpected local model request"),
                     WireRequest::Outages { failed, .. } => panic!("unexpected outage {failed:?}"),
                 }
             }
@@ -479,6 +480,53 @@ fn native_mcp_oauth_after_401_with_the_page_prompt() {
         assert_eq!(stored, [("entry-oauth".to_owned(), json!({
             "clientId": "client-1", "clientSecret": "secret-1", "refreshToken": "refresh-1", "tokenUrl": format!("{}/token", server.origin)
         }))]);
+        owner.reset();
+        serving.await.unwrap();
+    });
+}
+
+// A message or preview lists the tools of a server the user logged in to, and goes without one whose session needs a
+// login again, until the user logs in.
+#[test]
+fn native_mcp_a_call_without_login_never_reaches_the_page() {
+    run(async {
+        let token = Arc::new(AtomicUsize::new(1));
+        let server = peer({
+            let token = token.clone();
+            move |seen: &Seen| match (seen.method.as_str(), seen.path.as_str()) {
+                ("POST", "/mcp") if seen.header("authorization") != Some(format!("Bearer token-{}", token.load(Ordering::SeqCst)).as_str()) => empty(401),
+                ("POST", "/mcp") => streamable(seen),
+                ("GET", "/.well-known/oauth-authorization-server") => empty(404),
+                ("POST", "/register") => json_answer(201, json!({"client_id": "client-1", "client_secret": "secret-1"}), &[]),
+                ("POST", "/oauthhelper/api") => json_answer(200, json!({"success": true, "payload": {"code": "exchanged"}}), &[]),
+                ("POST", "/token") => json_answer(200, json!({"access_token": format!("token-{}", token.load(Ordering::SeqCst)), "refresh_token": "refresh"}), &[]),
+                _ => empty(500),
+            }
+        }).await;
+        let (owner, _) = owner(LIMITS, http::IDLE, Some(format!("{}/oauthhelper/api", server.origin)));
+        let page = Arc::new(TestPage::default());
+        let serving = serve_page(owner.clone(), page.clone(), "code-1");
+        let url = format!("{}/mcp", server.origin);
+        let login = async || {
+            let instance = owner.open(&url, &url).await.unwrap();
+            returned(owner.connect(instance, true).await)
+        };
+        assert_eq!(message(&owner, &url).await, None);
+        let paths = |log: &Log| log.seen().iter().map(|request| request.path.clone()).collect::<Vec<_>>();
+        assert_eq!(paths(&server.log), ["/mcp"], "a message went past the refused handshake");
+        assert!(page.opened.lock().unwrap().is_empty() && page.prompts.lock().unwrap().is_empty());
+
+        assert_eq!(login().await, init_result());
+        assert_eq!(page.opened.lock().unwrap().len(), 1);
+        assert_eq!(message(&owner, &url).await, Some(tools()));
+        // A tool call loses the session. Neither the call nor the next listing asks for the login.
+        token.store(2, Ordering::SeqCst);
+        owner.entry_call(&url, "echo", None).await.unwrap();
+        assert_eq!(message(&owner, &url).await, None);
+        assert_eq!((page.opened.lock().unwrap().len(), page.prompts.lock().unwrap().len()), (1, 1));
+        assert_eq!(login().await, init_result());
+        assert_eq!(message(&owner, &url).await, Some(tools()));
+        assert_eq!(page.opened.lock().unwrap().len(), 2);
         owner.reset();
         serving.await.unwrap();
     });

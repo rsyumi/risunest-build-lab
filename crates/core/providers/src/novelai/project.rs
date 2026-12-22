@@ -1,12 +1,12 @@
-//! Stored database values for a NovelAI request of the stock `novelai` and `novelai_kayra` models.
+//! Stored database values for a NovelAI request of the stock `novelai` and `novelai_kayra` models or of a
+//! custom model in that format.
 
 use super::{BuildError, NovelAiInputs, NovelAiSettings};
-use crate::catalog::{self, Source};
-use crate::common::params;
+use crate::catalog::Source;
 use crate::common::reformat::SystemReplacement;
 use crate::stored::{self, Reader};
 use risunest_ir::chat::Role;
-use risunest_ir::provider::ModelDescriptor;
+use risunest_ir::provider::{LlmFormat, ModelDescriptor};
 use risunest_ir::{Budget, Error, Text, Value};
 
 /// The database fields [`project`] and [`catalog::describe`] read, by their TS names.
@@ -24,6 +24,7 @@ pub struct Projected {
     pub label: Text,
     /// Whether `db.novelai.token` is a stored value rather than the `undefined` or `null` the header spells out.
     stored_token: bool,
+    custom_url: Option<Text>,
     max_tokens: f64,
     temperature: f64,
     system_content: Option<Text>,
@@ -46,7 +47,7 @@ impl Projected {
     /// The caller supplies token sequences for any bias text after prompt evaluation.
     pub fn inputs<'a>(&'a self, char_name: &'a Text, user_name: &'a Text) -> NovelAiInputs<'a> {
         NovelAiInputs {
-            ai_model: &self.ai_model, key: None, max_tokens: self.max_tokens, temperature: self.temperature, bias_tokens: &[],
+            ai_model: &self.ai_model, key: None, custom_url: self.custom_url.as_ref(), max_tokens: self.max_tokens, temperature: self.temperature, bias_tokens: &[],
             char_name, user_name, continued: false, settings: &self.settings,
         }
     }
@@ -87,21 +88,19 @@ fn token(value: Option<&Value>, budget: &Budget) -> Result<(Text, bool), Error> 
     }
 }
 
-/// Projects the stored settings onto a main-model NovelAI request. Any other model declines as `model`, and a stored
-/// separator or starter that is not text as `nai-settings-text`, which `stringlizeNAIChat` throws for.
+/// Projects the stored settings onto a main-model NovelAI request. A model of another format declines as `format`, and a stored
+/// separator or starter that is not text ends with the error `stringlizeNAIChat` throws.
 pub fn project(source: &dyn Source, budget: &Budget) -> Result<Projected, BuildError> {
     let reader = Reader { source, budget };
     let ai_model = reader.text("aiModel")?;
-    if !ai_model.as_unicode().is_some_and(catalog::is_direct_novelai) { return Err(BuildError::Unsupported("model")); }
-    let descriptor = catalog::describe(&ai_model, source, budget)?;
+    let (descriptor, custom) = reader.text_model(&ai_model, &[LlmFormat::NovelAI])?;
     let nai_settings = stored::copy(reader.get("NAIsettings").unwrap_or(&Value::Undefined), 0, budget)?;
-    for name in ["seperator", "starter"] {
-        if !matches!(stored::named(Some(&nai_settings), name), Some(Value::Text(_))) { return Err(BuildError::Unsupported("nai-settings-text")); }
-    }
-    let (token, stored_token) = token(reader.get("novelai"), budget)?;
-    let additional_params = params::additional_parameters(
-        &ai_model, &reader.pair_list("additionalParams")?, reader.flag("applyAdditionalParamsToAll"), None, budget,
-    )?;
+    for name in ["seperator", "starter"] { super::settings_text(&nai_settings, name, budget)?; }
+    let (token, stored_token, custom_url) = match custom {
+        Some(custom) => (custom.key, true, custom.url),
+        None => { let (token, stored) = token(reader.get("novelai"), budget)?; (token, stored, None) }
+    };
+    let additional_params = reader.additional_parameters(&ai_model)?;
     Ok(Projected {
         descriptor,
         settings: NovelAiSettings {
@@ -109,6 +108,7 @@ pub fn project(source: &dyn Source, budget: &Budget) -> Result<Projected, BuildE
         },
         label: ai_model.copy(budget)?,
         stored_token,
+        custom_url,
         max_tokens: reader.number("maxResponse", 500.0)?,
         temperature: reader.number("temperature", f64::NAN)? / 100.0,
         system_content: reader.optional_text("systemContentReplacement")?.filter(|text| text.len_units() != 0),
@@ -147,7 +147,7 @@ mod tests {
         let fixture = parse(CASES, &b);
         let expected = parse(EXPECTED, &b);
         same_hash(CASES, &expected);
-        let (mut sent, mut declined) = (0, 0);
+        let (mut sent, mut thrown) = (0, 0);
         for (entry, record) in fixture.need("cases").list().iter().zip(expected.need("cases").list()) {
             let id = entry.need("id").string();
             // This projection replay has no caller arguments, tokenizer or custom provider.
@@ -158,9 +158,11 @@ mod tests {
                 .filter_map(|&name| db.get(name).map(|value| (name, to_value(value, &b)))).collect();
             fields.push(("aiModel", to_value(entry.need("model"), &b)));
             let projected = match project(&Stored(fields), &b) {
-                Err(BuildError::Unsupported(found)) => {
-                    assert_eq!(Some(found.to_owned()), entry.get("declines").map(|name| name.string()), "{id}");
-                    declined += 1;
+                Err(BuildError::Thrown(found)) => {
+                    let outcome = record.need("result").need("outcome");
+                    assert_eq!((outcome.need("type").string(), outcome.need("error").string()),
+                        ("thrown".to_owned(), format!("TypeError: {}", s(&found))), "{id}");
+                    thrown += 1;
                     continue;
                 }
                 Err(other) => panic!("{id}: {other:?}"),
@@ -177,7 +179,7 @@ mod tests {
             assert_request(&id, &built.spec, &result.need("requests").list()[0]);
             sent += 1;
         }
-        assert_eq!((sent, declined), (24, 1));
+        assert_eq!((sent, thrown), (24, 1));
     }
 
     #[test]
@@ -213,9 +215,7 @@ mod tests {
             assert_eq!(built.spec.headers, [("Content-Type".to_owned(), "application/json".to_owned()), ("Authorization".to_owned(), header.to_owned())]);
         }
         for model in ["reverse_proxy", "novelai_clio", "echo_model", "instructgpt35"] {
-            assert!(matches!(project(&Stored(vec![("aiModel", text(model))]), &b), Err(BuildError::Unsupported("model"))), "{model}");
+            assert!(matches!(project(&Stored(vec![("aiModel", text(model))]), &b), Err(BuildError::Unsupported("format"))), "{model}");
         }
-        let numbered = settings(Value::Number(5.0));
-        assert!(matches!(project(&Stored(vec![("aiModel", text("novelai")), ("NAIsettings", numbered)]), &b), Err(BuildError::Unsupported("nai-settings-text"))));
     }
 }

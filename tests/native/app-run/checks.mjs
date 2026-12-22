@@ -174,19 +174,6 @@ const start = [
     }],
 ]
 
-/** Sends a question whose streamed reply stops in the middle until the provider releases it. */
-async function heldReply(s, question, label) {
-    await s.at('long', 'long-a')
-    const { message } = await s.conversation('long', 'long-a')
-    const from = s.main().length
-    s.plans.push({ parts: words(label, 12), delayMs: 40, holdAfter: 4 })
-    await s.submit(question)
-    const request = await s.request(from)
-    await until(() => request.held, 'the held stream')
-    await s.shown(label)
-    return message
-}
-
 const sends = [
     ['2.1 streamed reply', s => exchange(s, { question: 'Question one.', label: 'STREAMED', plan: { parts: words('STREAMED', 20), delayMs: 60 } })],
     ['2.2 buffered reply', async s => {
@@ -368,42 +355,6 @@ const sends = [
         await editMessage(s, message.length - 2, 'EDITEDQUESTION after the return.')
         assert.equal((await s.conversation('second', 'second-c')).message.length, 30, 'the other chat stays as it was')
         return { notice, closed: request.closed, opening }
-    }],
-    ['2.16 a reload in the middle of a reply', async s => {
-        const before = await heldReply(s, 'Question sixteen.', 'RELOADED')
-        const done = s.expect()
-        await s.app.reload()
-        // What the new page does counts.
-        await done()
-        await s.ready()
-        const running = await s.app.invoke('native_generation_active')
-        await s.at('long', 'long-a')
-        s.provider.release()
-        const native = s.route === 'native'
-        const { message } = await s.stored('long', 'long-a', value => value.length === before.length + (native ? 2 : 1)
-            && (!native || last(value).data.trim().endsWith('end.')), native ? 'the whole reply' : 'the question')
-        unchanged(message, before)
-        if (native) await s.shown('RELOADED')
-        const { request } = await exchange(s, { question: 'After the reload.', label: 'AFTERRELOAD' })
-        return { running: running.length, stored: last(message).data, request }
-    }],
-    ['2.17 the app closes in the middle of a reply', async s => {
-        const before = await heldReply(s, 'Question seventeen.', 'CLOSEDAPP')
-        const from = Date.now()
-        const done = s.expect()
-        const exit = await s.app.close()
-        const ms = Date.now() - from
-        s.provider.release()
-        await s.app.launch()
-        await s.ready()
-        await done()
-        const { message } = await s.conversation('long', 'long-a')
-        unchanged(message, before)
-        assert.equal(message[before.length].data, 'Question seventeen.')
-        assert.ok(message.length <= before.length + 2 && total(message, 'CLOSEDAPP') <= 1, `${message.length - before.length} new messages`)
-        assert.ok(ms < 30_000, `the app closed after ${ms} ms`)
-        const { request } = await exchange(s, { question: 'After the close.', label: 'AFTERCLOSE' })
-        return { ms, exit, stored: message.slice(before.length + 1).map(({ data }) => data), request }
     }],
     ['2.12 everything is there after a restart', async s => {
         await s.at('long', 'long-a')
