@@ -1795,6 +1795,47 @@ describe('selected chat list edits', () => {
         })
     })
 
+    it.each(['a chat folder', 'an asset right after a chat switch'] as const)('keeps a field another writer stored when it saves %s', async edit => {
+        await withWindowedWriters(async ({ app, other, reopen, saveFailures }) => {
+            const { runtime, characters } = app
+            const selected = () => app.getDatabase().characters[0]
+            await other.commit({ expectedRevision: runtime.revision, unitMutations: [
+                { key: JSON.stringify(['character', ownerId, 'scenario']), type: 'set', value: 'Other scenario' },
+            ] })
+            selected().desc = 'Local description'
+            runtime.markPersistentDataDirty(1)
+            await runtime.flushPendingDataLocally('observe-other-writer')
+
+            const folders = [{ id: 'folder', name: 'Folder', color: 'blue', folded: false }]
+            const assets = [['first', 'assets/first.png', 'png']]
+            const ids = selected().chats.map(chat => chat.id)
+            if (edit === 'a chat folder') {
+                expect(await characters.editSelectedChatList(ownerId, 'folder', character => {
+                    character.chatFolders = folders
+                    character.chats.reverse()
+                    character.chatPage = character.chats.length - 1
+                    return null
+                })).toBe(true)
+                ids.reverse()
+            } else {
+                expect(await runtime.activateConversation(ids.find(id => id !== selectedId)!)).toBe(true)
+                selected().additionalAssets = assets as character['additionalAssets']
+                runtime.markPersistentDataDirty(1)
+            }
+            await runtime.flushPendingDataLocally('after-other-writer')
+
+            const reader = await reopen()
+            expect((await reader.readCharacter(ownerId))!.value).toMatchObject({
+                scenario: 'Other scenario', desc: 'Local description', chatPage: 1,
+                ...(edit === 'a chat folder' ? { chatFolders: folders } : { additionalAssets: assets }),
+            })
+            const stored = await reader.queryConversations({ characterId: ownerId, order: 'configured', limit: 10 })
+            expect(stored.items.map(item => item.id)).toEqual(ids)
+            expect(runtime.getSelectedConversationMode()).toBe('windowed')
+            expect(saveFailures).toEqual([])
+        })
+    })
+
     it('keeps a pending asset rename and an appended asset in order across the next windowed save', async () => {
         await withWindowedWriters(async ({ app, reopen, history, saveFailures }) => {
             const { mutateCharacterDetailFields } = await import('./persistentDataRuntime.svelte')

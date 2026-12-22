@@ -25,7 +25,7 @@ import type {
     WindowedConversationMutationController,
 } from './activeWorkingSet.svelte'
 import type { ConversationViewportSource } from '../conversationViewportSource'
-import type { Chat, Database, character, loreBook } from './database.svelte'
+import type { Chat, Database, character } from './database.svelte'
 import { carryPresetBinding, carryPresetOverride, deriveEffectivePersonaMirrors, deriveEffectivePresetMirrors, fillRootFieldDefaults, getDatabase, restoreSelectedConversationPresetBinding, setDatabase, type PresetSource } from './database.svelte'
 import { getEffectivePresetBinding, getEffectivePresetOverride, isLoadedPresetRecord, peekEffectivePresetId } from './effectiveIdentityState'
 import { canonicalJson } from './saveCoordinatorHelpers'
@@ -114,7 +114,7 @@ type CompleteCharacter = character
 
 /// Every character the runtime installs takes its streaming state from this
 /// document's generations, and lorebook text in the shape its readers expect.
-function prepareResidentCharacter(character: { globalLore?: loreBook[], chats: Chat[] }): void {
+function prepareResidentCharacter(character: Pick<CompleteCharacter, 'globalLore' | 'chats'>): void {
     fillLorebookText(character.globalLore)
     for (const chat of character.chats) {
         restoreStreamingConversationState(chat)
@@ -327,6 +327,7 @@ export function createProductionStateAdapter(options: {
                 (index) => selectedCharID.set(index),
             )
         },
+        prepareResidentCharacter,
         publishCharacter(character) {
             const database = getDatabase()
             const index = database.characters.findIndex((candidate) => candidate.chaId === character.chaId)

@@ -11,7 +11,7 @@ use super::parser::{self, ArgState, Options};
 use super::{families, host, Budget, Context, Units};
 use risunest_ir::clock::{Clock, System};
 use risunest_ir::rng::Rng;
-use risunest_ir::stage::{Chara, Effect, ScopedTextProcessor, StageError, TextContext, TextOutput, TextProcessor, TextScope};
+use risunest_ir::stage::{Effect, ScopedTextProcessor, StageError, TextContext, TextOutput, TextProcessor, TextScope};
 use risunest_ir::{Budget as StageBudget, Text, Value};
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
@@ -206,11 +206,6 @@ pub struct HistoryAccess {
     pub searches: Vec<HistorySearch>,
 }
 
-/// What a parse reads of a [`HistoryAccess`]: the message count, every message, or messages by absolute index. A search
-/// back from a message reads everything before it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum HistoryRead { Count, All, Rows(std::ops::Range<usize>) }
-
 #[derive(Debug)]
 pub struct HistorySearch {
     pub role: Units,
@@ -340,11 +335,6 @@ impl<R: Rng + Send> Processor<R> {
         }
     }
 
-    /// Observe the reads of every history access set after this, whether or not its rows were prepared.
-    pub fn observe_history(&mut self, observe: impl Fn(HistoryRead) + Send + Sync + 'static) {
-        if let Some(host) = self.context.host.as_mut() { host.history_observer = Some(Arc::new(observe)); }
-    }
-
     pub fn rng(&self) -> &R {
         &self.rng
     }
@@ -458,10 +448,6 @@ impl<R: Rng + Send> Processor<R> {
                 first_message: context.conditions.first_message == Some(true),
                 role: context.role.as_ref().map(text_units),
                 chat_role: context.conditions.chat_role.as_ref().map(text_units),
-                chara_name: match &context.chara {
-                    Chara::Name(name) if name.len_units() != 0 => Some(text_units(name)),
-                    _ => None,
-                },
                 ..std::mem::take(&mut host.flags)
             };
         }
@@ -1180,28 +1166,6 @@ mod tests {
         assert_eq!(process(&mut p, "{{previoususerchat}}|{{previouschatlog::0}}", &context, &b).unwrap(), "new|new");
         p.set_call(CallArgs::default());
         assert_eq!(process(&mut p, "{{lastmessage}}", &context, &b).unwrap(), "new");
-    }
-
-    #[test]
-    fn a_parse_reports_the_history_it_reads_even_when_it_was_not_prepared() {
-        let (b, _) = budget(limits());
-        let reads = Arc::new(std::sync::Mutex::new(Vec::new()));
-        let seen = reads.clone();
-        let mut p = Processor::new(history_snapshot(&b), Tape::new(Vec::new()));
-        p.observe_history(move |read| seen.lock().unwrap().push(read));
-        let context = TextContext { chat_index: 4, ..TextContext::default() };
-        for (text, expected) in [
-            ("{{char}}", vec![]),
-            ("{{previouschatlog::7}}", vec![HistoryRead::Rows(7..8)]),
-            ("{{lastmessageid}}", vec![HistoryRead::Count]),
-            ("{{previouscharchat}}", vec![HistoryRead::Rows(0..4)]),
-            ("{{userhistory}}", vec![HistoryRead::All]),
-        ] {
-            p.set_call(CallArgs { history_access: Some(HistoryAccess { length: 10, rows: Vec::new(), complete: None, searches: Vec::new() }),
-                ..CallArgs::default() });
-            let _ = process(&mut p, text, &context, &b);
-            assert_eq!(std::mem::take(&mut *reads.lock().unwrap()), expected, "{text}");
-        }
     }
 
     #[test]

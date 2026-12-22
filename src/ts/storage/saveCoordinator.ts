@@ -2,7 +2,7 @@ import { ConversationJournalConflictError, rebaseConversationJournal } from './c
 import type { WindowedConversationOverlay } from './windowedConversationOverlay'
 import type { PluginStorageWriteCheck } from '../plugins/pluginStorageProtection'
 import type { ConversationRowsRewrite } from '../conversationViewportSource'
-import { conversationPatch, captureMaterializedCharacter, diffMaterializedCharacter, diffFields } from './persistentUnitCapture'
+import { conversationPatch, captureMaterializedCharacter, captureMaterializedConversation, diffMaterializedCharacter, diffFields } from './persistentUnitCapture'
 import { isTauri } from '../platform'
 import { Mutex } from '../mutex'
 import { diffRootMutations } from './rootMutation'
@@ -53,7 +53,9 @@ import { replaceArrayRange } from '../arrayRange'
 import { appendCharacterIdToOrder, removeCharacterIdFromOrder } from './characterOrderMutation'
 import {
     reconcileConversationSummaries,
+    createConversationSummaryStub,
     createConversationSummaryStubFromChat,
+    getConversationSummaryStub,
     isConversationSummaryStub,
 } from './conversationResidency'
 import { isCatalogCharacterStub, patchCatalogCharacterField, readPinnedConversationSummaries } from './workingSetCatalog'
@@ -5122,13 +5124,16 @@ export class SaveCoordinator {
             if (activationCharacter) activationCharacter.lastInteraction = recency.after
             else unitMutations.push({ key: JSON.stringify(['character', authority.characterId, 'lastInteraction']), type: 'set', value: recency.after })
         }
-        // Paged chat creation publishes the character last; asset tuple edits also need
-        // the complete detail for owner validation and retained manifests.
-        if (activationCharacter && !chatList && activationCharacter.chaId === baseline.shell.chaId &&
-            activationCharacter.type === baseline.shell.type &&
-            canonicalValuesEqual(activationCharacter.additionalAssets, baseline.shell.additionalAssets)) {
+        // Only the changed fields are written, so a field another writer stored meanwhile stays.
+        if (activationCharacter && activationCharacter.chaId === baseline.shell.chaId &&
+            activationCharacter.type === baseline.shell.type) {
             unitMutations.push(...diffFields(['character', authority.characterId], baseline.shell, activationCharacter,
-                new Set(['chats', 'chaId', 'type'])))
+                new Set(['chats', 'chaId', 'type', 'chatFolders'])))
+            const folders = activationCharacter.chatFolders ?? []
+            if (!canonicalValuesEqual(baseline.shell.chatFolders ?? [], folders)) unitMutations.push({
+                key: JSON.stringify(['order', 'conversations', authority.characterId]), type: 'set',
+                value: canonicalClone({ ids: projectedShell.chats.map((chat) => chat.id), folders }),
+            })
             activationCharacter = undefined
         }
         if (relevantPending.length === 0) {
@@ -5836,7 +5841,14 @@ export class SaveCoordinator {
                     const stored = Object.hasOwn(chat, 'message')
                         ? await this.dependencies.store.readConversation(value.chaId, chat.id)
                         : await this.dependencies.store.readConversationMetadata(value.chaId, chat.id)
-                    if (stored) previous.chats.push('conversation' in stored.value ? stored.value.conversation as Chat : stored.value as Chat)
+                    if (!stored) continue
+                    const conversation = ('conversation' in stored.value ? stored.value.conversation : stored.value) as Chat
+                    const summary = getConversationSummaryStub(value.chats.find((candidate) => candidate.id === chat.id) ?? chat)
+                    // A summary lacks the chat's own content, so only the fields it shows can have changed.
+                    previous.chats.push(summary ? captureMaterializedConversation(createConversationSummaryStub({
+                        ...summary, name: conversation.name, folderId: conversation.folderId,
+                        bindedPersona: conversation.bindedPersona, fmIndex: conversation.fmIndex,
+                    })) : conversation)
                 }
             }
             const changes = diffMaterializedCharacter(previous, current)

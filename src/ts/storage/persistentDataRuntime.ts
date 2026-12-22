@@ -345,6 +345,8 @@ export interface PersistentDataRuntimeStateAdapter {
     publishConversationReplacement?(result: PersistentConversationReplacementResult): void
     installCompleteDatabase?(database: Database): void
     restoreSelection?(characterId: string | null, conversationId: string | null): void
+    /** The changes that publishing makes in place, applied to values compared with the published page. */
+    prepareResidentCharacter?(character: Pick<CompleteCharacter, 'globalLore' | 'chats'>): void
     publishCharacter(character: CompleteCharacter): void
     publishConversation(
         characterId: string,
@@ -477,8 +479,6 @@ export interface PersistentDataRuntime {
     withLiveConversationWrite<T>(reason: string, operation: () => Promise<T>, saveFailed?: (error: unknown) => void): Promise<T>
     withPausedPersistentWrites<T>(reason: string, operation: (token: PersistentMutationToken) => Promise<T>): Promise<T>
     withPausedSyncBindingWrites?<T>(mode: 'resume' | 'unbind', operation: () => Promise<T>): Promise<T>
-    /** Whether a receive lost its connection midway. Nothing else can commit until sync reconnects or disconnects. */
-    receiveInterrupted(): Promise<boolean>
     beginActivatedLibraryGuard(token: PersistentMutationToken): PersistentActivatedLibraryGuard
     setActivatedLibraryRecoveryLifecycle(token: PersistentMutationToken, lifecycle: ActivatedLibraryRecoveryLifecycle): void
     refreshActivatedLibraryUnderPause(token: PersistentMutationToken): Promise<CommittedApplyOutcome>
@@ -1878,6 +1878,7 @@ export function createPersistentDataRuntime(
         coordinator,
         getSelectedCharacterId: dependencies.state.getSelectedCharacterId,
         getResidentCharacter: dependencies.state.captureCharacter,
+        prepareResidentCharacter: dependencies.state.prepareResidentCharacter,
         publishCharacter: dependencies.state.publishCharacter,
         publishConversation: dependencies.state.publishConversation,
         captureActivationRollback: dependencies.state.captureActivationRollback,
@@ -3228,7 +3229,6 @@ export function createPersistentDataRuntime(
         adoptObservedRevision: (revision) => coordinator.adoptObservedRevision(revision),
         withLiveConversationWrite: (reason, operation, saveFailed) => coordinator.withLiveConversationWrite(reason, operation, saveFailed),
         withPausedPersistentWrites: (reason, operation) => coordinator.withPausedPersistentWrites(reason, operation),
-        receiveInterrupted: async () => await deferredProducer() !== null,
         async withPausedSyncBindingWrites(mode, operation) {
             const authorityEpoch = coordinator.storageAuthorityEpoch
             coordinator.assertPersistentMutationAllowed(authorityEpoch)
