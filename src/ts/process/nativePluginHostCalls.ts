@@ -9,7 +9,6 @@ import type { GeneratingConversation } from '../storage/persistentDataStore'
 import { openNativeOutputRead } from './generationRequestPhase'
 import { bodyIntercepterStore, selectedCharID } from '../stores.svelte'
 import { findCharacterById } from './scriptCharacterLookup'
-import { runLocalChat } from './nativeLocalChat'
 import {
     nativeGenerationProof, retryNativeGenerationRead, type NativeGenerationDecimal, type NativeGenerationTicket,
     type NativeHostCall, type NativeHostExchange,
@@ -181,7 +180,7 @@ type AvatarCall = Extract<NativeHostCall, { kind: 'luaAvatar' }>
 
 async function runLuaAvatar(call: AvatarCall, signal: AbortSignal, options: NativePluginHostOptions): Promise<string> {
     const target = options.avatarTarget
-    if (!options.ticket || !target || target.characterId !== call.characterId
+    if ((!options.ticket && !call.preparing) || !target || target.characterId !== call.characterId
         || (call.avatar !== 'character' && call.avatar !== 'persona')) throw new Error('Invalid native avatar request')
     const preparing = !!call.preparing
     let ownsOutput: (() => boolean) | undefined
@@ -479,32 +478,21 @@ function embeddingAnswer(model: LocalModel, vectors: Float32Array[], expectedRow
     return JSON.stringify({ ok: true, value: { dimensions, data: Buffer.from(bytes).toString('base64') } })
 }
 
-function validSummaryCall(call: Extract<NativeHostCall, { kind: 'localSummary' }>): boolean {
-    if (!('messages' in call)) {
-        return call.finishOnStop === true && typeof call.text === 'string' && call.text.length <= MAX_INFERENCE_INPUT_UNITS
-    }
-    let units = 0
-    return call.finishOnStop === undefined && typeof call.model === 'string' && Array.isArray(call.messages)
-        && call.messages.every(({ role, content }) => typeof role === 'string' && typeof content === 'string'
-            && (units += content.length) <= MAX_INFERENCE_INPUT_UNITS)
-}
-
 export async function runInferenceCall(call: NativeHostCall, signal: AbortSignal,
     preparation: NativeInferencePreparation | NativePreviewHost): Promise<string> {
     if (call.kind === 'localSummary') {
-        if (!preparation.localSummary || !validSummaryCall(call)) throw new Error('Invalid native preparation summary call')
+        if (!('localSummary' in preparation) || !preparation.localSummary || call.finishOnStop !== true
+            || typeof call.text !== 'string' || call.text.length > MAX_INFERENCE_INPUT_UNITS) {
+            throw new Error('Invalid native preparation summary call')
+        }
         try {
-            let value: string
-            if ('messages' in call) value = await runLocalChat(preparation, call.messages, call.model, signal) ?? ''
-            else {
-                const { runSummarizer } = await import('./transformers')
-                preparation.assertCurrent()
-                signal.throwIfAborted()
-                value = await runSummarizer(call.text)
-            }
+            const { runSummarizer } = await import('./transformers')
+            preparation.assertCurrent()
+            signal.throwIfAborted()
+            const value = await runSummarizer(call.text)
             signal.throwIfAborted()
             preparation.assertCurrent()
-            if (typeof value !== 'string' || value.length > ANSWER_BYTES) throw new Error('Invalid local summary')
+            if (typeof value !== 'string' || value.length > ANSWER_BYTES) throw new Error('Invalid DistilBART summary')
             return JSON.stringify({ ok: true, value })
         } catch (error) {
             signal.throwIfAborted()

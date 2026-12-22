@@ -135,13 +135,16 @@ export function nativeDisplayContext(
     const owner = parser?.character ?? selected
     if (!char || owner?.chaId !== char.chaId || !Number.isSafeInteger(index) || index < -1) return
     const chat = parser ? owner.chats[owner.chatPage] : resolveHistoryWindowChat(owner.chats?.[owner.chatPage])
-    if (!chat?.id || !chat.message) return
+    if (!chat?.id) return
+    // Reading the messages of a conversation that is not loaded throws.
+    const unloaded = isMetadataOnlySelectedConversation(chat)
+    if (!unloaded && !chat.message) return
     const projection = context.parserProjection
     if (projection && (projection.characterId !== char.chaId || projection.conversationId !== chat.id || projection.chatID !== index)) return
     const message = index < 0 ? undefined : projection ? projection.messages[projection.projectedChatID]
-        : parser ? chat.message[context.projectedChatID ?? index] : getHistoryMessage(chat, index)
+        : unloaded ? undefined : parser ? chat.message[context.projectedChatID ?? index] : getHistoryMessage(chat, index)
     // Only the store knows the rows of a conversation that is not loaded.
-    if (index >= 0 && !message && !projection && !isMetadataOnlySelectedConversation(chat)) return
+    if (index >= 0 && !message && !projection && !unloaded) return
     if (message && conditions.chatRole && conditions.chatRole !== message.role) return
     if (index < 0 && conditions.chatRole && conditions.chatRole !== 'char') return
     if (conditions.firstmsg != null && conditions.firstmsg !== (index < 0)) return

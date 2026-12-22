@@ -238,7 +238,7 @@ pub(super) fn admit_route(snapshot: &PreparationSnapshot, stage: AdmissionStage)
     // A memory policy keeps its own Stop rule for the page's embedding calls.
     let local_embedding = super::memory::local_embedding(snapshot, &db)
         .or((local_search || local_lua || local_assets).then_some(LocalEmbedding::FinishOnStop));
-    let local_distil_bart = super::memory::local_summary(snapshot, &db);
+    let local_distil_bart = super::memory::local_distil_bart(snapshot, &db);
     let summary_calls = super::memory::summary_page_calls(snapshot);
     let image_page = inline_image(&snapshot.history.character);
     let page_calls = page_calls || output_page || lua.page.is_some() || igp_page || summary_calls || image_page

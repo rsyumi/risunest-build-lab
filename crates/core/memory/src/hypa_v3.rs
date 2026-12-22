@@ -5,7 +5,7 @@ mod data;
 mod text;
 mod window;
 
-pub use text::{local_model_summary, sub_model_summary};
+pub use text::sub_model_summary;
 pub use window::{HistoryWindowMemos, HistoryWindowPlan};
 
 use crate::hanurai::{Retrieval, RetrievalOutput, ScoredDocument};

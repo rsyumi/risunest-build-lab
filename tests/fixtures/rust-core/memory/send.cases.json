@@ -945,7 +945,7 @@
     {
       "id": "decline-local-summary-distilbart",
       "mode": "supa",
-      "nativeDecline": null,
+      "nativeDecline": "memory-local-summary",
       "root": {
         "supaModelType": "distilbart"
       },
@@ -961,7 +961,7 @@
     {
       "id": "decline-local-summary-hypav3",
       "mode": "hypav3",
-      "nativeDecline": null,
+      "nativeDecline": "memory-local-summary",
       "root": {
         "hypaV3": true,
         "hypaV3PresetId": 0,

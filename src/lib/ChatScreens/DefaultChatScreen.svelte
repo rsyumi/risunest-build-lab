@@ -1,5 +1,5 @@
 <script lang="ts">
-    import { risuChatParser } from 'src/ts/parser/parser.svelte'
+    import { risuChatParser } from 'src/ts/text/webParser'
     import { pluginStartupGate } from 'src/ts/plugins/pluginStartupGate'
     import { refuseGenerationWhilePluginsWait } from 'src/ts/plugins/pluginStartupRefusal'
     import { reserveUserGeneration } from 'src/ts/process/userGeneration'

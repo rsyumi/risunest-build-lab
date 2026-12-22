@@ -120,9 +120,6 @@ impl<'a> V3Preset<'a> {
     fn preserve_orphaned_memory(&self) -> bool { self.boolean("preserveOrphanedMemory") }
     fn boolean(&self, field: &str) -> bool { self.settings[field].as_bool().unwrap_or(false) }
     fn text(&self, field: &str, default: &'a str) -> &'a str { self.settings[field].as_str().unwrap_or(default) }
-    /// The auxiliary model, or a chat model that runs in the page.
-    fn summary_model(&self) -> &'a str { self.text("summarizationModel", "subModel") }
-    fn sub_model(&self) -> bool { self.summary_model() == "subModel" }
     fn prompt(&self) -> &'a str {
         match self.settings.get("summarizationPrompt") {
             Some(value) => value.as_str().unwrap_or(""),
@@ -178,8 +175,7 @@ fn qualified_v3_preset<'a>(snapshot: &PreparationSnapshot, db: &'a Value, window
     let preset = V3Preset::selected(db).ok_or_else(|| unsupported("memory"))?;
     let remote = remote_embedding(db);
     if preset.boolean("useExperimentalImpl") {
-        // A local model summarizes one batch at a time, whatever these settings say.
-        if preset.sub_model() && (preset.number("summarizationMaxConcurrent", 1.0) != 1.0 || preset.requests_per_minute() < 1.0) {
+        if preset.number("summarizationMaxConcurrent", 1.0) != 1.0 || preset.requests_per_minute() < 1.0 {
             return Err(unsupported("memory"));
         }
         // The page validates the limiter even for sequential local batches.
@@ -225,7 +221,7 @@ pub(super) fn eligibility(snapshot: &PreparationSnapshot, db: &Value) -> Result<
     }
     else if snapshot.history.window.is_some() { "memory" }
     // Only a stored Hypa record can supply chunks for ranking before the first local summary.
-    else if local_summary(snapshot, db) && truth(&db["hypaMemory"]) && !legacy_hypa_retrieval_active(snapshot)
+    else if local_distil_bart(snapshot, db) && truth(&db["hypaMemory"]) && !legacy_hypa_retrieval_active(snapshot)
         && snapshot.history.conversation["supaMemoryData"].as_str().is_some_and(|data| data.starts_with("hypa:")) {
         "memory-local-embedding"
     }
@@ -252,17 +248,19 @@ pub(super) fn ollama_config<'a>(root: &'a Value, user_agent: &'a str) -> Result<
         streaming: false, think: ollama_thinking(root), additional: None, browser_user_agent: user_agent })
 }
 
-/// Whether the page serves the summaries: DistilBART's, or those of a chat model HypaV3 runs there.
-pub(super) fn local_summary(snapshot: &PreparationSnapshot, db: &Value) -> bool {
-    if !active(snapshot, db) || hanurai_active(snapshot) { return false; }
-    let local = if hypa_v3_active(snapshot, db) { V3Preset::selected(db).is_some_and(|preset| !preset.sub_model()) }
-        else { db["supaModelType"] == "distilbart" };
-    local && snapshot.host.as_ref().is_some_and(|host| host.local_distil_bart)
+pub(super) fn local_distil_bart(snapshot: &PreparationSnapshot, db: &Value) -> bool {
+    active(snapshot, db) && !hanurai_active(snapshot) && !hypa_v3_active(snapshot, db)
+        && db["supaModelType"] == "distilbart" && snapshot.host.as_ref().is_some_and(|host| host.local_distil_bart)
 }
 
 fn qualify(snapshot: &PreparationSnapshot, db: &Value, model_type: &Text) -> Result<(), StageError> {
-    // Legacy completions uses globalFetch without any requestChatData hooks, and the page runs the local models.
-    if !model_type.equals_ascii(b"subModel") { return Ok(()); }
+    if model_type.equals_ascii(b"distilbart") {
+        return local_distil_bart(snapshot, db).then_some(()).ok_or_else(|| decline("memory-local-summary"));
+    }
+    if !model_type.equals_ascii(b"subModel") {
+        // Legacy completions uses globalFetch without any requestChatData hooks.
+        return Ok(());
+    }
     aux_request::resolve_summary(snapshot, db, "")
         .map(drop).map_err(|error| match error {
             PreparationError::Unsupported(name) => StageError::Unsupported(Cow::Owned(name)),
@@ -270,9 +268,16 @@ fn qualify(snapshot: &PreparationSnapshot, db: &Value, model_type: &Text) -> Res
         })
 }
 
+// The model HypaV3 summarizes with; only the sub-model runs natively.
+fn hypa_v3_summary_model(preset: &V3Preset<'_>, budget: &Budget) -> Result<Text, StageError> {
+    let model = Text::from_str(preset.text("summarizationModel", "subModel"), budget)?;
+    if !model.equals_ascii(b"subModel") { return Err(decline("memory-local-summary")); }
+    Ok(model)
+}
+
 pub(super) fn hypa_v3_summary_needs_history(snapshot: &PreparationSnapshot, db: &Value) -> bool {
     hypa_v3_active(snapshot, db)
-        && V3Preset::selected(db).is_some_and(|preset| preset.sub_model())
+        && V3Preset::selected(db).is_some_and(|preset| preset.text("summarizationModel", "subModel") == "subModel")
         && aux_request::summary_uses_schema_cbs(snapshot, db)
 }
 
@@ -286,7 +291,7 @@ fn scalar_text(value: &Value, budget: &Budget) -> Result<Text, StageError> {
 pub(super) fn admit_summary(snapshot: &PreparationSnapshot, db: &Value, request_triggers: bool, budget: &Budget) -> Result<(), StageError> {
     if !active(snapshot, db) || hanurai_active(snapshot) { return Ok(()); }
     let model = if hypa_v3_active(snapshot, db) {
-        Text::from_str(V3Preset::selected(db).ok_or_else(|| decline("memory"))?.summary_model(), budget)?
+        hypa_v3_summary_model(&V3Preset::selected(db).ok_or_else(|| decline("memory"))?, budget)?
     } else { scalar_text(&db["supaModelType"], budget)? };
     // Only the sub-model uses requestChatData. Summary requests do not run the main request's triggers.
     if request_triggers && model.equals_ascii(b"subModel") { return Err(decline("triggers")); }
@@ -401,7 +406,7 @@ struct V3Stage<T, R> {
 impl<T: TokenCounter + Send, R: Retrieval + Send> V3Stage<T, R> {
     fn step(&self, step: Result<Step<MemoryOutput>, StageError>) -> Result<Step<MemoryOutput>, StageError> {
         match &step {
-            Ok(Step::NeedsHost(HostRequest::Llm(_) | HostRequest::LocalChat { .. })) => self.cut.wait_for_v3_summary(self.policy.queued_summaries()),
+            Ok(Step::NeedsHost(HostRequest::Llm(_))) => self.cut.wait_for_v3_summary(self.policy.queued_summaries()),
             Ok(Step::NeedsHost(HostRequest::Embed(_))) => {
                 if let Some(queued) = self.policy.queued_embeddings() { self.cut.wait_for_v3_embedding(queued); }
             }
@@ -438,13 +443,6 @@ impl<T: TokenCounter + Send, R: Retrieval + Send> MemoryStage for V3Stage<T, R> 
     }
 }
 
-/// A failed embedding request's message without the key it may repeat.
-pub(super) fn shown_failure(credential: Option<&Text>, message: &[u16], budget: &Budget) -> StageError {
-    let shown = DiagnosticSecrets::for_credential(credential.and_then(Text::as_unicode), budget)
-        .and_then(|secrets| secrets.shown_units(message, budget));
-    StageError::Host(shown.unwrap_or_else(|_| "Memory embedding request failed.".encode_utf16().collect()))
-}
-
 struct RouteRetrieval<R> {
     /// `None` where the policy never searches: HypaV3 without a similarity share, and SupaMemory without legacy Hypa
     /// or without an available embedding model, where `LegacyRetrieval` refuses before it searches.
@@ -465,7 +463,10 @@ impl<R: Retrieval> RouteRetrieval<R> {
                 if matches!(self.dependency, Dependency::LocalEmbedding) {
                     self.cut.wait(Dependency::StoppableEmbeddingFailure);
                 }
-                Err(shown_failure(self.credential.as_ref(), &message, budget))
+                let key = self.credential.as_ref().and_then(Text::as_unicode);
+                let shown = DiagnosticSecrets::for_credential(key, budget).and_then(|secrets| secrets.shown_units(&message, budget))
+                    .unwrap_or_else(|_| "Memory embedding request failed.".encode_utf16().collect());
+                Err(StageError::Host(shown))
             }
             result => result,
         }
@@ -683,7 +684,7 @@ pub(super) fn stage<T: TokenCounter + Send + 'static>(snapshot: &PreparationSnap
     if hypa_v3_active(snapshot, db) {
         let preset = V3Preset::selected(db).ok_or_else(|| decline("memory"))?;
         let summary = (|| {
-            let model = Text::from_str(preset.summary_model(), budget)?;
+            let model = hypa_v3_summary_model(&preset, budget)?;
             qualify(snapshot, db, &model)?;
             let prompt = Text::from_str(preset.prompt(), budget)?;
             Ok((Summary::hypa_v3(&model, &prompt, processor, budget)?, None))

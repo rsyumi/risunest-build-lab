@@ -157,8 +157,9 @@ impl Replay<'_> {
 
 fn replay(file: &Json, case: &Json, recorded: &Json, base: &Json, records: Records) -> Result<(), String> {
     let own = database(file, case);
-    // The client does not send edited `modules`, so those of the case are in the store either way.
-    let modules = case.get("root").and_then(|root| root.get("modules")).map_or(json!({}), |modules| json!({"root": {"modules": modules}}));
+    // The client sends edited `modules` for lore only, so those of another case are in the store either way.
+    let modules = case.get("root").and_then(|root| root.get("modules")).filter(|_| case["kind"] != "lore")
+        .map_or(json!({}), |modules| json!({"root": {"modules": modules}}));
     let (_directory, store, _) = stored(&if records == Records::Stored { own.clone() } else { database(file, &modules) });
     let mut request = recorded["request"].clone();
     if let (Records::Unsaved, Some(sent)) = (records, recorded.get("unsaved")) {
