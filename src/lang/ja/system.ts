@@ -154,7 +154,6 @@ export const system = {
         pausing: "一時停止処理中",
     },
     backgroundDataFailed: "一部のデータの変更を完了できませんでした。",
-    savingDelayed: "別の処理でデータを使用しているため、保存が遅れています。",
     scriptTimeout: "Luaスクリプトの実行時間が上限を超えたため、処理を中断しました。",
     textServiceFailed: "テキストを処理できませんでした。",
     luaRequestError: "LuaのeditRequestリスナーの実行中にエラーが発生しました。",

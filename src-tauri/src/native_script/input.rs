@@ -208,7 +208,7 @@ const SENDS: &str = "trigger-sends";
 
 /// The records and host state `risuChatParser` reads during the stage, as the Send route captures them.
 fn snapshot(input: &PromptInput, host: &InputHost, budget: &Budget) -> Result<Snapshot, StageError> {
-    let cbs_records::Records { user, mut database } = cbs_records::read(input, None, true, budget,
+    let cbs_records::Records { user, mut database } = cbs_records::read(input, true, budget,
         |settings, model| send_model_info(settings, model, host.plugins.provider.as_ref(), None, budget))?;
     database.local_time = cbs_records::local_time_zone(&host.time_zone.transitions, host.time_zone.end)
         .map(|zone| LocalTime { zone, ..LocalTime::default() });
@@ -382,11 +382,11 @@ fn run_trigger<R: Rng + Send + 'static>(records: &mut Records, request: &InputRe
     if let Some(messages) = plan.messages {
         let invalid = || StageError::Invalid(Cow::Borrowed("effect.message"));
         let start = messages.start.checked_sub(records.input.history_start.unwrap_or(0))
-            .filter(|start| start.saturating_add(messages.delete_count) <= records.snapshot.history.messages.len()).ok_or_else(invalid)?;
-        drop(records.snapshot.history.messages.splice(start..start + messages.delete_count, messages.rows.iter().cloned()));
+            .filter(|start| start.saturating_add(messages.base.len()) <= records.snapshot.history.messages.len()).ok_or_else(invalid)?;
+        drop(records.snapshot.history.messages.splice(start..start + messages.base.len(), messages.rows.iter().cloned()));
         set_rows(&mut records.input, &records.snapshot.history.messages, budget)?;
         triggered.splice = Some(Splice { start: i64::try_from(messages.start).map_err(|_| invalid())?,
-            delete_count: i64::try_from(messages.delete_count).map_err(|_| invalid())?, messages: messages.rows });
+            delete_count: i64::try_from(messages.base.len()).map_err(|_| invalid())?, messages: messages.rows });
     }
     let mut written: HashMap<&str, usize> = HashMap::new();
     for (name, value) in &plan.assignments {

@@ -215,21 +215,19 @@ async fn an_output_trigger_moves_messages_around_the_stored_reply() {
     }
 }
 
-// The later effects of the trigger read what the command left. In TypeScript they still read the messages from before it.
+// TypeScript stores the same messages. Its trigger does not read what the command wrote.
 #[tokio::test]
 async fn a_command_of_an_output_trigger_moves_messages_around_the_stored_reply() {
-    for (id, read) in [
-        ("command-send", json!({"$after":"5","$seen":"Added by a command."})),
-        ("command-send-as", json!({"$seen":"Asked by a command."})),
-        ("command-comment", json!({"$seen":"Synthetic reply.<Comment>\nA remark.\n</Comment>"})),
-        ("command-cut-before", json!({"$rows":"1","$seen":"First question."})),
-        ("command-cut-reply", json!({})),
-        ("command-del", json!({"$rows":"2"})),
-        ("command-stream-send", json!({"$after":"5"})),
-    ] {
-        let (case, mut expected) = recorded(id);
-        expected["scriptstate"].as_object_mut().unwrap().extend(read.as_object().unwrap().clone());
-        replay_case(id, &case, &expected, None).await;
+    crate::native_generation::commands::host_init("Mozilla/5.0 (Synthetic) RisuNest-command-test").unwrap();
+    for id in ["command-send", "command-send-as", "command-comment", "command-cut-before", "command-cut-reply", "command-del", "command-stream-send"] {
+        let (case, expected) = recorded(id);
+        let server = serve(tape(&case)).await;
+        let mut harness = case_harness(&server.origin, &case);
+        let ready = ready(&mut harness, &server).await;
+        let execution = finish(harness.execute(ready)).await;
+        assert_eq!(stored(&harness, &case)["messages"], expected["messages"], "{id}: {:?}", execution.diagnostic);
+        let kept = expected["messages"].as_array().unwrap().iter().any(|row| row.get("reply").is_some());
+        assert_eq!(phase(&execution), if kept { Phase::Completed } else { Phase::Stale }, "{id}: {:?}", execution.diagnostic);
     }
 }
 
@@ -438,18 +436,17 @@ async fn a_reply_outlives_a_process_that_ends_before_the_edits_after_it() {
 }
 
 #[tokio::test]
-async fn a_change_before_the_edits_of_an_output_trigger_never_moves_them() {
+async fn the_edits_of_an_output_trigger_follow_a_change_before_them() {
     let sent = Moved::new("append-then-cut");
     let (_, edits) = sent.writes().await;
-    let edited = |mut rows: Value| { rows[0]["data"] = json!("Edited in the race."); rows };
     for race in [true, false] {
         let (harness, ticket, execution) = sent.run(|harness, _| {
             let mut other = harness.store.open_native_job_store().unwrap();
             at(edits, vec![Some(if race { Fault::Race(Box::new(move || edit_first_message(&mut other, "Edited in the race."))) }
                 else { Fault::Before(Box::new(|store| edit_first_message(store, "Edited in the race."))) })])
         }).await;
-        assert_eq!(phase(&execution), Phase::Stale, "{:?}", execution.diagnostic);
-        assert_eq!(sent.rows(&harness), edited(sent.replied.clone()));
+        // The trigger cuts the message that changed.
+        assert_eq!((phase(&execution), sent.rows(&harness)), (Phase::Completed, sent.moved.clone()), "{:?}", execution.diagnostic);
         assert!(matches!(harness.evidence(&ticket).output, OutputState::Committed(_)));
     }
     // A write outside the conversation leaves the positions valid.
