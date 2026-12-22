@@ -140,6 +140,7 @@ export const system = {
         waiting: "Plugin sẽ được tải sau khi đồng bộ xong.",
         loadNow: "Tải plugin",
         syncUnfinished: "Chưa tải plugin vì không thể hoàn tất đồng bộ.",
+        notReady: "Một số plugin chưa sẵn sàng nên đã bị bỏ qua.",
         requestRefused: "Hãy tải plugin rồi thử lại.",
         reloadOnInput: "Nhấp vào màn hình để tải lại plugin.",
     },
@@ -164,6 +165,7 @@ export const system = {
         unsupported: "Không thể tạo phản hồi vì cuộc trò chuyện này có thiết lập hoặc nội dung không hỗ trợ tạo phản hồi trong ứng dụng. Hãy tắt “Tạo phản hồi trong ứng dụng” ở mục “Hiệu năng” trong cài đặt RisuNest rồi thử lại.",
         requestHeader: "Không thể gửi tin nhắn vì tiêu đề yêu cầu có tên hoặc giá trị không thể gửi.",
         interaction: "Không thể chạy trigger hoặc nút vì có thiết lập hoặc nội dung không hỗ trợ chạy trong ứng dụng. Hãy tắt “Tạo phản hồi trong ứng dụng” ở mục “Hiệu năng” trong cài đặt RisuNest rồi thử lại.",
+        continueReroll: "Không thể tiếp tục phản hồi vì quá trình tạo lại chưa hoàn tất. Hãy mở lại cuộc trò chuyện rồi thử lại.",
         receiveInterrupted: "Không thể gửi tin nhắn vì quá trình đồng bộ chưa hoàn tất. Hãy kết nối lại hoặc ngắt kết nối đồng bộ rồi thử lại.",
     },
     displayRecovery: {
