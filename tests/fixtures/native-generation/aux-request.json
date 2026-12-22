@@ -521,87 +521,6 @@
       ]
     },
     {
-      "id": "request-listener",
-      "mode": "submodel",
-      "settings": {},
-      "options": {
-        "bias": {}
-      },
-      "messages": [
-        {
-          "role": "user",
-          "content": "The tide rose."
-        }
-      ],
-      "replies": [
-        {
-          "status": 200,
-          "body": {
-            "choices": [
-              {
-                "message": {
-                  "role": "assistant",
-                  "content": "Accepted"
-                }
-              }
-            ]
-          }
-        }
-      ],
-      "context": {
-        "chat": {
-          "scriptstate": {
-            "$prefix": "high"
-          },
-          "message": [
-            {
-              "role": "user",
-              "data": "Tide",
-              "chatId": "last"
-            }
-          ]
-        },
-        "triggerscript": [
-          {
-            "type": "start",
-            "comment": "",
-            "conditions": [],
-            "effect": [
-              {
-                "type": "triggerlua",
-                "code": "listenEdit('editRequest', function(id, value) value[1].content = 'Changed.' return value end)"
-              }
-            ]
-          }
-        ]
-      },
-      "requests": [
-        {
-          "method": "POST",
-          "path": "/v1/chat/completions",
-          "body": {
-            "model": "gpt-4.1-mini",
-            "messages": [
-              {
-                "role": "user",
-                "content": "The tide rose."
-              }
-            ],
-            "max_tokens": 321,
-            "stream": false,
-            "temperature": 0.8,
-            "top_p": 0.9,
-            "frequency_penalty": 0.2,
-            "presence_penalty": 0.3
-          }
-        }
-      ],
-      "result": {
-        "type": "success",
-        "result": "Accepted"
-      }
-    },
-    {
       "id": "image-translation-auto",
       "mode": "translate",
       "settings": {
@@ -1095,7 +1014,7 @@
             "content": [
               {
                 "type": "text",
-                "text": "{\"answer\":\"First summary.\"}"
+                "text": "{\"note\":\"First summary.\"}"
               }
             ],
             "stop_reason": "end_turn"
@@ -4100,8 +4019,8 @@
         }
       ],
       "result": {
-        "type": "multiline",
-        "result": []
+        "type": "fail",
+        "result": "Error: error in request:{\"choices\":[]}"
       }
     },
     {

@@ -9,7 +9,7 @@
 // `Date.now()` reads the processor's clock.
 use super::parser::{self, ArgState, Options};
 use super::{families, host, Budget, Context, Units};
-use risunest_ir::clock::{Clock, LocalDate, System};
+use risunest_ir::clock::{Clock, System};
 use risunest_ir::rng::Rng;
 use risunest_ir::stage::{Chara, Effect, ScopedTextProcessor, StageError, TextContext, TextOutput, TextProcessor, TextScope};
 use risunest_ir::{Budget as StageBudget, Text, Value};
@@ -259,6 +259,8 @@ pub struct Chat {
     pub first_message_index: f64,
     /// The effective author note; None is undefined.
     pub note: Option<Value>,
+    /// The stored link, reevaluated against subsequent raw note assignments.
+    pub author_note_binding: Option<risunest_records::author_note::Binding>,
     /// `scriptstate['$' + key]` read as text for every key whose stored value is neither null nor undefined.
     pub variables: HashMap<Units, Units>,
     /// Keys whose stored value reads as empty text, for a caller that leaves them out of `variables`.
@@ -523,8 +525,6 @@ impl<R: Rng + Send> ScopedTextProcessor for Processor<R> {
             None => result.map(|output| output.text),
         }
     }
-
-    fn local_date(&self) -> Option<&dyn LocalDate> { self.context.host.as_deref().map(|host| host as &dyn LocalDate) }
 }
 
 impl<R: Rng + Send> TextProcessor for Processor<R> {

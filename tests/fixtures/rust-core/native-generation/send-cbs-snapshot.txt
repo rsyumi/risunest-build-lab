@@ -11,7 +11,7 @@ model_info={"id":"claude-sonnet-4-6","name":"Claude 4.6 Sonnet","shortName":"4.6
 character id="char-1" name="Card" nickname="Nick" personality="pers" description="desc" scenario="scen" example_message="ex"
 first_message="first" alternate_greetings=["alt0", "7", ""] default_variables="d1=char\nt1=char"
 global_lore=[] emotion_images=[["happy","asset-1"]] additional_assets=[["bg","asset-2","png"]] prebuilt_asset_command=true prebuilt_asset_exclude=["x"]
-chat id="chat-1" first_message_index=1 note="preset note text"
+chat id="chat-1" first_message_index=1 note="preset note text" binding=true resolves="preset note text"
 variables={"a": "1", "c": "2", "d": "", "e": ""} unreadable_variables={} local_variables={"g1": "local", "g2": "null", "g5": ""}
 messages=[{"role":"user","data":"hi","chatId":"m0","time":1000},{"role":"char","data":"yo","chatId":"m1"}] local_lore=[] window_start=Some(2)
 ## rich without host
@@ -27,7 +27,7 @@ model_info={"id":"claude-sonnet-4-6","name":"Claude 4.6 Sonnet","shortName":"4.6
 character id="char-1" name="Card" nickname="Nick" personality="pers" description="desc" scenario="scen" example_message="ex"
 first_message="first" alternate_greetings=["alt0", "7", ""] default_variables="d1=char\nt1=char"
 global_lore=[] emotion_images=[["happy","asset-1"]] additional_assets=[["bg","asset-2","png"]] prebuilt_asset_command=true prebuilt_asset_exclude=["x"]
-chat id="chat-1" first_message_index=1 note="preset note text"
+chat id="chat-1" first_message_index=1 note="preset note text" binding=true resolves="preset note text"
 variables={"a": "1", "c": "2", "d": "", "e": ""} unreadable_variables={} local_variables={"g1": "local", "g2": "null", "g5": ""}
 messages=[{"role":"user","data":"hi","chatId":"m0","time":1000},{"role":"char","data":"yo","chatId":"m1"}] local_lore=[] window_start=Some(2)
 ## plain
@@ -43,7 +43,7 @@ model_info={"id":"gemini-3-flash-preview","name":"Gemini Flash 3 Preview","short
 character id="char-2" name="Plain" nickname="" personality="" description="" scenario="" example_message=""
 first_message=<undefined> alternate_greetings=[] default_variables=""
 global_lore=[] emotion_images=<undefined> additional_assets=<undefined> prebuilt_asset_command=false prebuilt_asset_exclude=<undefined>
-chat id="chat-2" first_message_index=-1 note="raw note"
+chat id="chat-2" first_message_index=-1 note="raw note" binding=true resolves="raw note"
 variables={} unreadable_variables={} local_variables={}
 messages=[] local_lore=[] window_start=None
 ## model "reverse_proxy","customAPIFormat":2,"enableCustomFlags":true,"customFlags":[1,99]
@@ -80,8 +80,8 @@ declined=["screenwidth", "screenheight", "lorebook", "messagetime", "messagedate
 model_info={"id":"ollama-cloud","name":"Cloud","fullName":"Ollama Cloud","provider":16,"format":15,"flags":[6,8],"parameters":["temperature","top_p","frequency_penalty","presence_penalty"],"tokenizer":0,"recommended":true,"shortName":"Cloud","internalID":"ollama-cloud"}
 declined=["screenwidth", "screenheight", "lorebook", "messagetime", "messagedate", "messageunixtimearray", "messageidleduration", "idleduration", "axmodel", "previouschatlog", "emotionlist", "assetlist", "declare"]
 ## model "unknown-model"
-model_info={"id":"unknown-model","name":"unknown-model","shortName":"unknown-model","internalID":"unknown-model","provider":4,"format":0,"flags":[],"tokenizer":0}
-declined=["screenwidth", "screenheight", "lorebook", "messagetime", "messagedate", "messageunixtimearray", "messageidleduration", "idleduration", "axmodel", "previouschatlog", "emotionlist", "assetlist", "declare"]
+model_info=<none>
+declined=["screenwidth", "screenheight", "lorebook", "messagetime", "messagedate", "messageunixtimearray", "messageidleduration", "idleduration", "axmodel", "previouschatlog", "emotionlist", "assetlist", "declare", "metadata"]
 ## model 17
 model_info=<none>
 declined=["screenwidth", "screenheight", "lorebook", "messagetime", "messagedate", "messageunixtimearray", "messageidleduration", "idleduration", "axmodel", "previouschatlog", "emotionlist", "assetlist", "declare", "metadata"]

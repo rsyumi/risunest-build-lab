@@ -224,8 +224,7 @@ impl OpenAiConfig {
         } else if self.is_deepinfra() {
             ("api.deepinfra.com", "/v1/openai/chat/completions")
         } else {
-            // A model that no list has also goes to OpenAI.
-            assert!(self.projected.provider_is_openai || self.projected.custom_url.is_none());
+            assert!(self.projected.provider_is_openai);
             ("api.openai.com", if self.is_responses() { "/v1/responses" } else { "/v1/chat/completions" })
         }
     }

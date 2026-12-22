@@ -52,7 +52,7 @@ use std::{
     sync::{atomic::AtomicBool, Arc, LazyLock, Mutex},
     time::Duration,
 };
-use super::{inputs, novellist_transport, provider_http, request_triggers, service};
+use super::{inputs, lua_admission, novellist_transport, provider_http, request_triggers, service, tool_entries};
 
 mod resolve;
 mod screen;
@@ -304,9 +304,6 @@ impl Attempt {
 }
 
 impl AuxPlan {
-    /// A target renders the stored schema with the conversation only when it is sent.
-    pub(super) fn defers_schema(&self) -> bool { self.targets.iter().any(|target| target.deferred_schema) }
-
     pub(super) fn set_template_names(&mut self, character: &str, user: &str) {
         for target in &mut self.targets {
             match &mut target.attempt {

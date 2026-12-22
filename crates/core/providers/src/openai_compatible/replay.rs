@@ -525,7 +525,7 @@ fn expected_message(kind: Kind, shown: &str, prefix: &str) -> String {
     }
 }
 
-const RESPONSE_CASES: usize = 109;
+const RESPONSE_CASES: usize = 112;
 const RESPONSE_DECLINED: [&str; 5] = [
     "text-body-truncated-json", "text-body-unmodelled-message", "tool-arguments-not-text-declines",
     "tool-second-response-tool-calls-string-declines-after-tools-ran", "tool-calls-string-declines-before-tools",
@@ -600,15 +600,7 @@ fn replay_responses(cases_bytes: &[u8], expected_bytes: &[u8], count: usize, dec
         }
         let (buffered, failure) = driven.unwrap_or_else(|error| panic!("{id}: {error:?}"));
         let out = out_of(&buffered);
-        if id == "extract-dotted-reaches-object" {
-            // TS leaks the intermediate object. The native reply is the requested leaf text.
-            let outcome = result.need("outcome");
-            assert_eq!(outcome.need("type").string(), "success");
-            assert_eq!(outcome.need("result").need("b").string(), "deep");
-            assert_eq!(out, Out::Success("deep".into()));
-        } else {
-            assert_eq!(out, outcome_of(result), "{id}: outcome");
-        }
+        assert_eq!(out, outcome_of(result), "{id}: outcome");
         matched += 1;
         let sent: Vec<String> = result.need("requests").list().iter().map(|request| request.need("body").string()).collect();
         assert_eq!(machine.bodies, sent, "{id}: request bodies");

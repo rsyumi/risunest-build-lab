@@ -106,7 +106,13 @@ fn assert_graph_value(value: &Value, seed: Option<&str>) {
     assert_eq!(graph, Some(Value::Array(entries)), "saved graphmem");
 }
 
-const EMPTY_GRAPH_RESULT: &str = "[\n  {\n    \"queryTerm\": \"A\",\n    \"entries\": []\n  }\n]";
+/// What reading `A` returns where the search ranks the stored entry ahead of the two written ones.
+fn graph_read(seed: Option<&str>) -> String {
+    let mut entries: Vec<_> = seed.map(|name| format!("      {{\n        \"name\": \"{name}\"\n      }}")).into_iter().collect();
+    entries.push("      {\n        \"name\": \"A\",\n        \"summary\": \"first\",\n        \"connections\": []\n      }".into());
+    entries.push("      {\n        \"name\": \"B\",\n        \"summary\": \"second\",\n        \"connections\": [\n          \"A\"\n        ]\n      }".into());
+    format!("[\n  {{\n    \"queryTerm\": \"A\",\n    \"entries\": [\n{}\n    ]\n  }}\n]", entries.join(",\n"))
+}
 
 fn assert_graph_follow_up(server: &Server, read: &str) {
     let requests = server.requests();
@@ -145,7 +151,7 @@ async fn graphmem_writes_and_reads_in_one_round() {
         serde_json::from_slice(&request.body).unwrap()
     }).collect();
     assert_eq!(bodies, [json!({"input":["A","B"],"model":"synthetic-graph"}), json!({"input":"A","model":"synthetic-graph"})]);
-    assert_graph_follow_up(&server, EMPTY_GRAPH_RESULT);
+    assert_graph_follow_up(&server, &graph_read(None));
 }
 
 #[tokio::test]
@@ -250,7 +256,7 @@ async fn graphmem_minilm_uses_page() {
         json!({"kind":"embed","model":"MiniLM","texts":["stored","A","B"],"finishOnStop":true}),
         json!({"kind":"embed","model":"MiniLM","texts":["A"],"finishOnStop":true}),
     ]);
-    assert_graph_follow_up(&server, EMPTY_GRAPH_RESULT);
+    assert_graph_follow_up(&server, &graph_read(Some("stored")));
 }
 
 #[tokio::test]
@@ -642,8 +648,6 @@ async fn replay(definition: &Value, first: &Value, result: &Value) {
             assert_eq!(diagnostic.failure.category, "decode", "multi-choice conflict");
             assert_eq!(diagnostic.failure.detail.as_deref(), Some("multi-gen-tools"));
             assert_eq!(diagnostic.prefix, None);
-        } else if id == "listing-error" {
-            assert_eq!(diagnostic.failure.category, "sdk", "listing diagnostic");
         }
         let message = String::from_utf16_lossy(diagnostic.message.as_deref().unwrap_or_default());
         let prefix = match diagnostic.prefix {
@@ -653,11 +657,7 @@ async fn replay(definition: &Value, first: &Value, result: &Value) {
         };
         alerts.push(format!("{prefix}{message}"));
     }
-    if let Some(thrown) = result["thrown"].as_str() {
-        assert_eq!(alerts, [thrown], "{id}: listing failure");
-    } else {
-        assert_eq!(json!(alerts), result["alerts"], "{id}: alerts");
-    }
+    assert_eq!(json!(alerts), result["alerts"], "{id}: alerts");
 }
 
 async fn replay_cases(ids: &[&str]) {
@@ -810,41 +810,7 @@ async fn streamed_chat_stop_preserves_the_running_call() { first_streamed_call(N
 async fn malformed_tool_names_match_typescript() { replay_cases(&["malformed"]).await; }
 
 #[tokio::test]
-async fn listing_errors_match_typescript() {
-    replay_cases(&["listing-error"]).await;
-
-    // Bedrock has no wire offer, but the same getTools failure must stop the send before dispatch.
-    let (_, listing) = case("listing-error");
-    let mcp = serve(replies(&listing)).await;
-    let provider = serve(vec![]).await;
-    let (definitions, oracle) = super::bedrock_oracle();
-    let first = &oracle["cases"][0]["result"];
-    let mut db = buffered_oracle_database(first, first, &provider.origin);
-    db["claudeAPIKey"] = json!(super::BEDROCK_KEY);
-    db["modules"] = json!([{"id":"tool","mcp":{"url":format!("{}/mcp", mcp.origin)}}]);
-    db["enabledModules"] = json!(["tool"]);
-    #[cfg(mobile)]
-    {
-        let mut local = db.clone();
-        local["modules"][0]["mcp"]["url"] = json!(r#"stdio:{"command":"node","args":["server.js"]}"#);
-        let mut harness = setup_database(local);
-        assert!(matches!(service::reserve_ollama(&mut harness.store, &harness.intent),
-            Err(super::GenerationError::Preparation(super::PreparationError::Unsupported(name))) if name == "tools.stdio"));
-    }
-    let mut harness = setup_database(db);
-    let before = harness.messages();
-    let mut ready = harness.ready().await;
-    ready.set_bedrock_test_origin(&provider.origin, definitions["cases"][0]["nowMs"].as_i64().unwrap());
-    ready.attach_tools(crate::native_mcp::tests::standard().as_ref().clone());
-    let execution = finish(harness.execute(ready)).await;
-    assert!(provider.requests().is_empty(), "Bedrock dispatched despite failed MCP listing");
-    assert_exchanges(&mcp, &listing, "Bedrock listing");
-    assert_eq!(phase(&execution), Phase::Failed, "{execution:?}");
-    assert_eq!(harness.messages(), before);
-    let diagnostic = execution.diagnostic.unwrap();
-    assert_eq!(diagnostic.failure.category, "sdk");
-    assert_eq!(String::from_utf16_lossy(diagnostic.message.as_deref().unwrap()), listing["thrown"].as_str().unwrap());
-}
+async fn listing_errors_match_typescript() { replay_cases(&["listing-error"]).await; }
 
 #[tokio::test]
 async fn multi_choice_tool_errors_match_typescript() { replay_cases(&["multigen"]).await; }
@@ -1152,7 +1118,7 @@ mod stdio {
             db["modules"].as_array_mut().unwrap().insert(0, json!({"id":"local","name":"Local","lorebook":[],"mcp":{"url":ENTRY}}));
             db["enabledModules"].as_array_mut().unwrap().insert(0, json!("local"));
         }
-        let (registry, log) = crate::native_mcp::tests::stdio(approve, false, &expected["remote"]);
+        let (registry, log) = crate::native_mcp::tests::stdio(Some(approve), false, &expected["remote"]);
         let mut harness = setup_database(db);
         let mut ready = harness.ready().await;
         ready.set_openai_direct_test_url(format!("{}/v1/chat/completions", server.origin));
@@ -1179,64 +1145,48 @@ mod stdio {
     async fn stdio_refusal_skips_only_the_denied_entry() { send(false).await; }
 
     #[tokio::test]
-    async fn stdio_stop_during_remote_initialization_skips_the_later_command() {
+    async fn stdio_stop_while_the_user_decides_starts_no_server() {
         let (first, remote) = case("remote");
-        let release = std::sync::Arc::new(tokio::sync::Notify::new());
-        let initialize = mcp_reply("initialize", &remote["remote"]);
-        let server = serve(vec![
-            Reply::Gated(release.clone(), Box::new(initialize)),
-            mcp_reply("notifications/initialized", &remote["remote"]),
-        ]).await;
+        let server = serve(vec![]).await;
         let mut db = database(&first, &remote, &server.origin);
         db["modules"].as_array_mut().unwrap().push(json!({"id":"local","name":"Local","lorebook":[],"mcp":{"url":ENTRY}}));
         db["enabledModules"].as_array_mut().unwrap().push(json!("local"));
-        let (registry, log) = crate::native_mcp::tests::stdio(true, false, &remote["remote"]);
+        let (registry, log) = crate::native_mcp::tests::stdio(None, false, &remote["remote"]);
         let mut harness = setup_database(db);
         let mut ready = harness.ready().await;
         ready.set_openai_direct_test_url(format!("{}/v1/chat/completions", server.origin));
         ready.attach_tools(registry.as_ref().clone());
         let ticket = ready.ticket().clone();
         let task = harness.execute(ready);
-        server.seen().await;
-        let first: Value = serde_json::from_slice(&server.requests()[0].body).unwrap();
-        assert_eq!(first["method"], "initialize");
+        while log.approvals().is_empty() { tokio::time::sleep(std::time::Duration::from_millis(10)).await; }
         service::cancel_generation(&mut harness.store, &ticket).unwrap();
-        release.notify_one();
         let execution = finish(task).await;
         registry.reset();
-        assert_eq!(log.launches(), 0, "Stop during listing launched a later command");
-        assert!(log.approvals().is_empty(), "Stop during listing prompted for a later command");
         assert_eq!(phase(&execution), Phase::Cancelled, "{execution:?}");
-        assert!(server.requests().iter().all(|request| request.path == "/mcp"), "provider request after Stop");
+        assert_eq!(log.launches(), 0);
+        assert!(server.requests().is_empty(), "a server of the message connected before the user decided");
     }
 
     #[tokio::test]
-    async fn stdio_start_failure_ends_send_before_provider_dispatch() {
+    async fn stdio_start_failure_leaves_only_its_tools_out() {
         let (first, remote) = case("remote");
-        for (entry, launches, reason) in [
-            (ENTRY, 1, "Could not start MCP command."),
-            ("stdio:{}", 0, "MCP JSON does not contain a valid URL"),
-        ] {
-            let server = serve(vec![]).await;
+        for (entry, launches) in [(ENTRY, 1), ("stdio:{}", 0)] {
+            let server = serve(vec![chat_reply(json!({"role":"assistant","content":"Found it."}))]).await;
             let mut db = database(&first, &remote, &server.origin);
             db["modules"][0]["mcp"]["url"] = json!(entry);
-            let (registry, log) = crate::native_mcp::tests::stdio(true, true, &remote["remote"]);
+            let (registry, log) = crate::native_mcp::tests::stdio(Some(true), true, &remote["remote"]);
             let mut harness = setup_database(db);
-            let before = harness.messages();
             let mut ready = harness.ready().await;
             ready.set_openai_direct_test_url(format!("{}/v1/chat/completions", server.origin));
             ready.attach_tools(registry.as_ref().clone());
             let execution = finish(harness.execute(ready)).await;
             registry.reset();
-            assert_eq!(phase(&execution), Phase::Failed, "{execution:?}");
-            assert!(server.requests().is_empty());
+            assert_eq!(phase(&execution), Phase::Completed, "{execution:?}");
             assert_eq!(log.launches(), launches);
-            assert_eq!(harness.messages(), before);
-            let diagnostic = execution.diagnostic.unwrap();
-            assert_eq!(diagnostic.failure.category, "sdk");
-            let message = String::from_utf16_lossy(diagnostic.message.as_deref().unwrap());
-            assert!(message.starts_with(&format!("Error: Failed to initialize stdio MCP: Error: {reason}")), "{message}");
-            assert!(!message.contains("private-value") && !message.contains("synthetic.js"));
+            let requests = server.requests();
+            assert_eq!(requests.len(), 1);
+            assert!(serde_json::from_slice::<Value>(&requests[0].body).unwrap().get("tools").is_none());
+            assert_eq!(harness.messages().last().unwrap()["data"], "Found it.");
         }
     }
 }
@@ -1283,10 +1233,11 @@ async fn a_lost_mcp_call_is_not_reissued() {
     let requests = server.requests();
     assert_eq!(requests.len(), index + 2, "a lost MCP call was replayed");
     let follow_up: Value = serde_json::from_slice(&requests[index + 1].body).unwrap();
-    assert_eq!(follow_up["messages"].as_array().unwrap().last().unwrap()["content"], "Tool call failed with error: Error: MCP client stopped");
+    let lost = "Error calling lookup: Error: MCP client stopped";
+    assert_eq!(follow_up["messages"].as_array().unwrap().last().unwrap()["content"], lost);
     assert_eq!(phase(&execution), Phase::Completed, "{execution:?}");
     assert_eq!(harness.messages().last().unwrap()["data"], "");
-    assert!(harness.conversation()["toolCalls"].get("call_remote").is_none());
+    assert_eq!(harness.conversation()["toolCalls"]["call_remote"]["response"], json!([{"type":"text","text":lost}]));
 }
 
 async fn reserve_chat(harness: &Harness, server: &Server, page_tools: bool) -> (crate::test_app::MockApp, Ticket) {
@@ -1473,7 +1424,13 @@ fn assert_page_settlement(case_kind: PageCase, status: super::super::commands::R
             assert_eq!(requests.len(), 1, "follow-up after page tool overflow");
             assert_eq!(harness.messages(), original);
         }
-        ListingError | HandshakeError | Lost => {
+        ListingError => {
+            assert_eq!(status.phase, Phase::Completed);
+            assert_eq!(requests.len(), 2);
+            for body in &requests { assert_eq!(body["tools"], first["requests"][0]["tools"], "the send goes on with the other tools"); }
+            assert_eq!(harness.messages().len(), original.len() + 1);
+        }
+        HandshakeError | Lost => {
             assert_eq!(status.phase, Phase::Failed);
             let failure = status.failure.unwrap();
             if case_kind == Lost {
@@ -1481,9 +1438,8 @@ fn assert_page_settlement(case_kind: PageCase, status: super::super::commands::R
                 assert_eq!(failure.field.as_deref(), Some("lost"));
                 assert_eq!(requests.len(), 1, "lost page tool must not retry the initial request");
             } else {
-                let message = if case_kind == ListingError { "Error: listing failed" } else { "Error: handshake failed" };
                 assert_eq!(failure.category, "sdk");
-                assert_eq!(failure.sdk_message.as_deref(), Some(message), "page tool listing error");
+                assert_eq!(failure.sdk_message.as_deref(), Some("Error: handshake failed"), "page tool start error");
                 assert!(requests.is_empty());
             }
             assert_eq!(harness.messages(), original);
@@ -1686,7 +1642,7 @@ async fn google_search_cancelled_handshake_leaves_an_unconfigured_entry_until_re
     for reset in [false, true] {
         assert_eq!(google_send(&registry, &mut settings, &[""]).await.unwrap_err(), "Error: Google Custom Search API Key is required");
         assert_eq!(google_send(&registry, &mut settings, &[]).await.unwrap(), "Google Custom Search API key and Search Engine ID must be configured.");
-        if reset { registry.reset(); } else { registry.order(&[], &[]); }
+        if reset { registry.reset(); } else { registry.select(&[]); }
     }
     assert_eq!(google_send(&registry, &mut settings, &["key", ""]).await.unwrap_err(), "Error: Google Custom Search Engine ID is required");
     assert_eq!(settings, json!([null, null]));
@@ -1716,7 +1672,7 @@ async fn google_search_reloads_after_a_stale_edit_and_rejects_a_previous_page_ca
     let updated = serde_json::json!(["current", "engine"]);
     let mut next = selection();
     tokio::select! {
-        result = next.list(&budget) => assert_eq!(result.unwrap().unwrap().len(), 2),
+        result = next.list(&budget) => assert_eq!(result.unwrap().len(), 2),
         _ = google_page(&registry, &updated, &[], |_, _| panic!("unexpected settings edit")) => unreachable!(),
     }
     let name = Text::from_str("google_search", &budget).unwrap();
@@ -1729,7 +1685,7 @@ async fn google_search_reloads_after_a_stale_edit_and_rejects_a_previous_page_ca
     let replacement = serde_json::json!(["replacement", "another-engine"]);
     let mut latest = selection();
     tokio::select! {
-        result = latest.list(&budget) => assert_eq!(result.unwrap().unwrap().len(), 2),
+        result = latest.list(&budget) => assert_eq!(result.unwrap().len(), 2),
         _ = google_page(&registry, &replacement, &[], |_, _| panic!("unexpected settings edit")) => unreachable!(),
     }
     assert!(next.call(&name, &args, &budget).await.is_err(), "a late tool call survived page reset");

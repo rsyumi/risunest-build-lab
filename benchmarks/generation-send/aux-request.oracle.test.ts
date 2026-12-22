@@ -49,7 +49,7 @@ type Case = {
     /** The caller offers the tools of the Risu Access client, as Iris does. */
     risuAccess?: true
     plugin?: SubrequestPlugin
-    context?: { chat: typeof requestContext.chat; triggerscript: triggerscript[] }
+    context?: typeof requestContext
 }
 type RequestRecord = { method: string; path: string; body: unknown; url?: string; headers?: Record<string, string> }
 
@@ -157,12 +157,6 @@ const requestContext = {
         { type: 'v2SetRequestState', index: '0', indexType: 'value', value: 'edited', valueType: 'var', indent: 0 },
     ] }] satisfies triggerscript[],
 }
-/** TypeScript runs an editRequest listener only for the main request. */
-const listenerContext = {
-    chat: requestContext.chat,
-    triggerscript: [{ type: 'start', comment: '', conditions: [], effect: [{ type: 'triggerlua',
-        code: "listenEdit('editRequest', function(id, value) value[1].content = 'Changed.' return value end)" }] }] satisfies triggerscript[],
-}
 const dynamicSchema = {
     ...structured, subModel: 'gpt4om',
     jsonSchema: 'interface Reply {\n    {{getvar::prefix}}{{lastmessage}}: string;\n}',
@@ -195,7 +189,6 @@ const cases: Case[] = [
         requestRetrys: 1, fallbackModels: { ...fallback(), translate: ['gpt4o', 'gpt41-nano'] },
     }, {}, [failure, failure, answer('Recovered')]), messages: [{ role: 'user', content: '\uE9B8hello\uE9B9' }],
         context: requestContext, plugin: 'replacers' },
-    { ...row('request-listener', 'submodel', {}), context: listenerContext },
     imageTranslation('auto', 'auto', { subModel: 'gpt4om', gptVisionQuality: 'high' }, answer(regions)),
     imageTranslation('manual', 'manual', {
         ...structured, extractJson: 'translation', subModel: 'gemini-2.5-flash', google: { accessToken: 'synthetic-google', projectId: '' },
@@ -209,8 +202,8 @@ const cases: Case[] = [
     row('schema-memory-fallback', 'memory', {
         ...structured, fallbackWhenBlankResponse: true, fallbackModels: fallback('claude-sonnet-4-6', 'gpt4o'),
     }, buffered, [
-        // Claude uses the schema itself as the extraction path, so the first answer becomes blank.
-        { ...recovered, body: { ...recovered.body, content: [{ type: 'text', text: '{"answer":"First summary."}' }] } },
+        // The first answer has no value at the extraction path, so it is blank.
+        { ...recovered, body: { ...recovered.body, content: [{ type: 'text', text: '{"note":"First summary."}' }] } },
         answer('{"answer":"Second summary."}'),
     ]),
     row('schema-memory-gemini', 'memory', {
@@ -525,7 +518,6 @@ for (const entry of cases) it('auxiliary request ' + entry.id, async () => {
             ])
             expect(outcome).toEqual({ result: { type: 'success', result: 'Recovered!', model: 'gpt41-nano' } })
         }
-        if (entry.id === 'request-listener') expect(requests[0].body).toMatchObject({ messages: [{ content: 'The tide rose.' }] })
         if (entry.id === 'image-translation-auto') {
             expect(requests[0].body).toMatchObject({
                 messages: [{ content: [{ image_url: { url: png, detail: 'high' } }, { text: 'Translate into French.' }] }],

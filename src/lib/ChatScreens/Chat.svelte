@@ -26,7 +26,7 @@
     import { onDestroy, onMount, settled as domSettled, untrack } from "svelte"
     import { type Unsubscriber } from "svelte/store"
     import { v4 as uuidv4 } from 'uuid'
-    import { language } from "../../lang"
+    import { currentLocale, language } from "../../lang"
     import { alertCheckboxConfirm, alertClear, alertConfirm, alertError, alertInput, alertNormal, alertRequestData, alertWait, alertToast } from "../../ts/alert"
     import { conversationMutationBlockedByGeneration } from 'src/ts/chatBindings.svelte'
     import { ParseMarkdown, prepareNativeDisplaySource, type CbsConditions, type simpleCharacterArgument } from "../../ts/parser/parser.svelte"
@@ -58,7 +58,7 @@
     } from "../../ts/chatMessageUi"
     import type { DeepReadonly, FrozenChatScreenshotRenderContext } from 'src/ts/chatScreenshotRange'
     import { safeStructuredClone } from 'src/ts/polyfill'
-    import isEqual from 'lodash/isEqual'
+    import { holdsShownText } from 'src/ts/shownMessage'
     import type { ConversationViewportRow } from 'src/ts/conversationViewportSource'
     import type { ChatDisplayRefresh, ChatPresentationRefresh } from 'src/ts/chatDisplayRefresh'
     import type { BoundedLiveChatParserProjection } from 'src/ts/selectedConversationLiveParserProjection'
@@ -477,6 +477,7 @@
                 return await selectedConversationOperations.acquireCompleteMessageTarget(
                     viewportRow.absoluteIndex,
                     reason,
+                    viewportRow.message,
                 )
             } catch (error) {
                 if (error instanceof SelectedConversationPromotionStaleError) return null
@@ -589,8 +590,9 @@
         if (!acquired) return reportRowActionRefused()
         try {
             if (mutationBlocked()) return false
-            if (!editMode || editIntent !== retainedIntent || editTarget !== retainedTarget || editDraft !== retainedDraft) return reportRowActionRefused()
-            if (retainedTarget && !isEqual(resolveChatMessageTarget(retainedTarget, chatMessageContext)?.message, retainedEvidence)) return reportRowActionRefused()
+            if (!editMode || editIntent?.messageEvidence !== retainedIntent?.messageEvidence || editTarget !== retainedTarget || editDraft !== retainedDraft) return reportRowActionRefused()
+            const live = retainedTarget && resolveChatMessageTarget(retainedTarget, chatMessageContext)
+            if (retainedTarget && !(live && holdsShownText(live.message, retainedEvidence!))) return reportRowActionRefused()
             const result = saveCapturedChatMessage(acquired.target, chatMessageContext, retainedDraft)
             if (result.saved) {
                 editIntent?.windowedEditor?.release()
@@ -1545,7 +1547,7 @@
     ${doc.body.innerHTML}
 </div>
 <div style="text-align: center; margin-top: 1rem; padding-top: 0.75rem; border-top: 1px solid ${root.style.getPropertyValue('--risu-theme-darkborderc')};">
-    <span style="font-size: 0.75rem; color: ${root.style.getPropertyValue('--risu-theme-textcolor2')}; opacity: 0.7;">From RisuNest</span>
+    <span style="font-size: 0.75rem; color: ${root.style.getPropertyValue('--risu-theme-textcolor2')}; opacity: 0.7;">${language.dialogs.from}</span>
 </div>
 </div>
 </div>`
@@ -1932,7 +1934,7 @@
                     <p class="text-gray-800">{@render textBox()}</p>
                     {#if presentedTime}
                         <span class="text-xs text-textcolor2 mt-1 block">
-                            {new Intl.DateTimeFormat(undefined, {
+                            {new Intl.DateTimeFormat(currentLocale(), {
                                 hour: '2-digit',
                                 minute: '2-digit',
                                 second: '2-digit',

@@ -83,10 +83,10 @@ async fn tool_session(risu_access: bool, port: Option<Arc<HostPort>>, context: &
 pub(super) async fn run_targets(plan: &mut AuxPlan, request: &SubRequest, context: AuxContext<'_>, cancel: &Cancellation,
     mut updates: Option<BanUpdates>, mut schema: Option<&mut prepare::RequestSchema>, mut edits: Option<Box<PreparationSnapshot>>)
     -> Result<Answer, StageError> {
-    if request_mode(&request.mode) != plan.mode { return Err(invalid("aux-request-mode")); }
+    if !request.mode.equals_ascii(plan.mode.as_bytes()) { return Err(invalid("aux-request-mode")); }
     let budget = context.budget;
     if cancel.is_cancelled() { return Ok(Answer::terminal(aborted(budget)?)); }
-    if schema.is_none() && plan.defers_schema() {
+    if schema.is_none() && plan.targets.iter().any(|target| target.deferred_schema) {
         return Err(invalid(if plan.mode == "memory" { "memory-config" } else { "trigger-llm-config" }));
     }
     let port = context.plugin_port.as_deref();
