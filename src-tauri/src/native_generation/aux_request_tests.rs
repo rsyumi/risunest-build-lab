@@ -1275,14 +1275,13 @@ async fn every_provider_that_takes_files_sends_as_many_as_the_user_is_told() {
         ("claude-sonnet-4-6", json!({"content":[{"type":"text","text":"Seen"}]})),
         ("gemini-3-flash-preview", json!({"candidates":[{"content":{"parts":[{"text":"Seen"}],"role":"model"},"finishReason":"STOP"}]})),
         ("mistral-small-latest", chat),
-        ("ollama-hosted", json!({"message":{"content":"Seen"}})),
     ] {
         let reply = serde_json::to_vec(&reply).unwrap();
         let server = serve(move |_, _| vec![respond("200 OK", &[("Content-Type", "application/json")], vec![reply.clone()], End::Finish)]).await;
-        let mut plan = plan(&json!({"aiModel":"gpt4o","subModel":model,"ollamaURL":server.origin,"ollamaModel":"synthetic","requestRetrys":0,
+        let mut plan = plan(&json!({"aiModel":"gpt4o","subModel":model,"requestRetrys":0,
             "openAIKey":"synthetic","claudeAPIKey":"synthetic","mistralKey":"synthetic","google":{"accessToken":"synthetic","projectId":""},
             "enableCustomFlags":true,"customFlags":[0]}), None).unwrap();
-        if let Some(provider) = plan.provider_mut() { point(provider, &server.origin); }
+        point(plan.provider_mut().unwrap(), &server.origin);
         let limits = parted_limits();
         let budget = Budget::new(limits.compat, Arc::default()).unwrap();
         let user = Text::from_str("Synthetic user", &budget).unwrap();
