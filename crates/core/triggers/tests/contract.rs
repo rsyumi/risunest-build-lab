@@ -71,9 +71,9 @@ fn buffered_output_screens_patterns_inside_conditional_effects_before_the_reques
         "flags":"","outputVar":"out","indent":1}"#;
     let replace = r#"{"type":"v2ReplaceString","sourceType":"var","source":"reply","regexType":"value","regex":"x","flagsType":"value",
         "flags":"{{getvar::flags}}","resultType":"value","result":"$&","replacementType":"value","replacement":"y","outputVar":"out","indent":1}"#;
-    let unsupported = replace.replace("{{getvar::flags}}", "v");
+    let unsupported = replace.replace("{{getvar::flags}}", "g").replace(r#""regex":"x""#, &format!(r#""regex":"{}x{}""#, "(?:".repeat(300), ")".repeat(300)));
     let pattern = "trigger-buffered-output-pattern";
-    for (effect, reason) in [(extract, pattern), (dynamic, pattern), (replace, pattern), (unsupported.as_str(), "unicode_sets")] {
+    for (effect, reason) in [(extract, pattern), (dynamic, pattern), (replace, pattern), (unsupported.as_str(), "regex_nesting_depth")] {
         let budget = budget();
         let card_trigger = trigger("output", "t", &format!("{branch},{effect},{end}"));
         let database = case_database(&format!(r#"{{"character":{{"triggerscript":[{card_trigger}]}}}}"#), &budget);

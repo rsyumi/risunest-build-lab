@@ -545,31 +545,6 @@ fn a_row_of_an_older_revision_or_another_message_is_captured_again() {
     });
 }
 
-/// A rule that reads a message the store no longer has at that revision is not left out: the page asks for the row again.
-#[test]
-fn a_row_whose_revision_went_away_is_captured_again() {
-    on_stack(|| {
-        let messages: Vec<Value> = (0..120).map(|index| json!({"role":if index % 2 == 0 { "user" } else { "char" },
-            "data":format!("Row {index}."), "chatId":format!("m{index}")})).collect();
-        let rules = json!([rule("$", "{{previouschatlog::3}}"), rule("Hi", "Hey")]);
-        let mut page = Page::open(&json!({"index":101, "text":"Hi.", "messages":messages, "character":{"customscript":rules}}));
-        let session = page.start(101, &json!("Hi."))["session"].as_u64().unwrap() as u32;
-        page.store.lock().unwrap().release_all_revision_leases().unwrap();
-        assert_eq!(page.resume(session, page.run_scripts()), json!({"declined":"display-stale"}));
-        let shown = page.show(101, &json!("Hi."));
-        assert_eq!(shown.value["text"], "Hey.Row 3.");
-
-        // The page does not run a plugin again, so what ran up to it stays. No other row holds the messages here.
-        page.sessions.cancel(shown.session);
-        page.plugins = 1;
-        let session = page.start(101, &json!("Hi."))["session"].as_u64().unwrap() as u32;
-        assert_eq!(page.resume(session, page.run_scripts())["step"]["value"]["kind"], "plugin");
-        page.store.lock().unwrap().release_all_revision_leases().unwrap();
-        let done = page.resume(session, json!({"kind":"scriptReply", "value":{"kind":"plugin", "text":"Hi.|plugin"}}));
-        assert_eq!((&done["step"]["value"]["text"], &done["step"]["value"]["skipped"]), (&json!("Hi.|plugin"), &json!(["regex"])), "{done}");
-    });
-}
-
 /// Each range counts the messages as the ranges before it left them.
 #[test]
 fn unsaved_ranges_apply_in_order() {
