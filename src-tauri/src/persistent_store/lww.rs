@@ -2124,21 +2124,16 @@ impl PersistentStore {
             [], |r| Ok((r.get(0)?, r.get(1)?)))?;
         if opening && pending && super::receive_batches::read_coordinator(self.device_store()?.connection())?
             .is_some_and(|state| state.active_producer.is_some_and(|cap| cap.mode == super::receive_batches::Mode::Stored)) {
-            return match self.recover_receive_switch_holding(admission) {
-                Ok(()) | Err(StoreError::CommitBusy) => Ok(false),
-                Err(StoreError::Validation { .. }) if super::receive_batches::damaged_history_kept(
-                    self.device_store()?.connection(), &self.connection)? => Ok(false),
-                Err(failure) => Err(failure),
-            };
+            match self.recover_receive_switch_holding(admission) {
+                Ok(()) | Err(StoreError::CommitBusy) => return Ok(false),
+                Err(failure) => return Err(failure),
+            }
         }
         // Custody is still validated when nothing is pruned or replayed, without a write lock
         // that another connection may hold for a long write.
         let custody = if settled || pending { self.require_unowned_intent_admission(admission) } else { self.observe_unowned_intent_admission(admission) };
         match custody {
             Err(StoreError::CommitBusy) if opening => return Ok(false),
-            // The page gives up a receive history that cannot be read once the library is open.
-            Err(StoreError::Validation { .. }) if opening && super::receive_batches::damaged_history_kept(
-                self.device_store()?.connection(), &self.connection)? => return Ok(false),
             result => result?,
         }
         let rows: Vec<(String, String, String, String, String)> = {

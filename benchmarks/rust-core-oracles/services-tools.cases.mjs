@@ -294,6 +294,7 @@ write('googlesearch', google)
 const CUSTOM = { hypaModel: 'custom', hypaCustomSettings: { url: 'https://embeddings.synthetic.test/v1', key: 'synthetic-embedding-key', model: 'synthetic-embedding-model' } }
 const OPENAI = { hypaModel: 'openai3small', supaMemoryKey: 'synthetic-openai-key' }
 const MINILM = { hypaModel: 'MiniLM' }
+const UNKNOWN_MODEL = { hypaModel: 'synthetic-unknown' }
 const NO_URL = { hypaModel: 'custom', hypaCustomSettings: { url: '', key: '', model: '' } }
 
 // An embeddings response with `count` vectors, and the local model's answer with `count` vectors.
@@ -410,6 +411,7 @@ const graphmem = [
 
     // Embedding failures.
     { id: 'fail-custom-no-url', settings: NO_URL, variable: PAIR, ops: [readMemory({ query: ['Alice'] })] },
+    { id: 'fail-unknown-model', settings: UNKNOWN_MODEL, variable: PAIR, ops: [readMemory({ query: ['Alice'] })] },
     { id: 'fail-transport-error', settings: CUSTOM, variable: PAIR, replies: [{ throws: 'fetch failed' }], ops: [readMemory({ query: ['Alice'] })] },
     { id: 'fail-transport-rejection', settings: CUSTOM, variable: PAIR, replies: [{ rejects: 'error sending request for url' }], ops: [readMemory({ query: ['Alice'] })] },
     { id: 'fail-status', settings: OPENAI, variable: PAIR, replies: [json({ error: { message: 'Incorrect API key provided.', type: 'invalid_request_error' } }, 401)], ops: [readMemory({ query: ['Alice'] })] },

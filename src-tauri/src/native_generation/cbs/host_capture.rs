@@ -1,6 +1,7 @@
 //! What the page reports about itself before a send.
 
 use super::*;
+use risunest_providers::catalog::{self, LiveModel, Reported};
 
 /// Ollama entries of `getModelInfo` in the property order used by `JSON.stringify`.
 pub(crate) const OLLAMA_HOSTED: &str = r#"{"id":"ollama-hosted","name":"Local","fullName":"Ollama Local","provider":16,"format":15,"flags":[6,8],"parameters":["temperature","top_p","frequency_penalty","presence_penalty"],"tokenizer":0,"recommended":true,"shortName":"Local","internalID":"ollama-hosted"}"#;
@@ -42,9 +43,61 @@ pub(crate) struct HostCapture {
     http_error_prefix: Option<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(crate) low_spec: bool,
+    /// What the page's model list holds for each selected id its starting list, prefix and settings do not decide.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    models: Vec<SelectedModel>,
     /// The page serves callbacks reached during preparation.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(crate) page_calls: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SelectedModel {
+    id: String,
+    /// Absent for an id the list does not hold.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    live: Option<LiveRecord>,
+}
+
+/// The list entry of a model the page registered after its start, before the custom flags.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "StoredRecord", into = "StoredRecord")]
+struct LiveRecord(LiveModel);
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct StoredRecord {
+    name: String,
+    short_name: String,
+    #[serde(rename = "internalID")]
+    internal_id: String,
+    provider: u8,
+    format: u8,
+    flags: Vec<u8>,
+    parameters: Vec<String>,
+    tokenizer: u8,
+}
+
+impl TryFrom<StoredRecord> for LiveRecord {
+    type Error = &'static str;
+
+    fn try_from(record: StoredRecord) -> Result<Self, Self::Error> {
+        Ok(Self(LiveModel {
+            name: record.name, short_name: record.short_name, internal_id: record.internal_id, provider: record.provider,
+            format: catalog::format_of(record.format.into()).ok_or("unknown model format")?,
+            flags: record.flags.into_iter().map(|flag| catalog::flag_of(flag.into())).collect::<Option<_>>().ok_or("unknown model flag")?,
+            parameters: record.parameters, tokenizer: record.tokenizer,
+        }))
+    }
+}
+
+impl From<LiveRecord> for StoredRecord {
+    fn from(LiveRecord(model): LiveRecord) -> Self {
+        Self { name: model.name, short_name: model.short_name, internal_id: model.internal_id, provider: model.provider,
+            format: model.format as u8, flags: model.flags.into_iter().map(|flag| flag as u8).collect(),
+            parameters: model.parameters, tokenizer: model.tokenizer }
+    }
 }
 
 fn context_limit_error<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Option<String>, D::Error> {
@@ -57,14 +110,34 @@ impl HostCapture {
     pub(in crate::native_generation) fn hanurai_context_limit_error(&self) -> Option<&str> { self.hanurai_context_limit_error.as_deref() }
     pub(in crate::native_generation) fn http_error_prefix(&self) -> Option<&str> { self.http_error_prefix.as_deref() }
 
+    /// The page's answer for a selected model id. Plugins register their models while they start, so an answer that
+    /// names one missing holds only after that.
+    pub(in crate::native_generation) fn reported_model(&self, id: &str) -> Option<Reported<'_>> {
+        let model = self.models.iter().find(|model| model.id == id)?;
+        match &model.live {
+            Some(LiveRecord(live)) => Some(Reported::Live(live)),
+            None if id.starts_with("pluginmodel:::") && !self.plugins.as_ref().is_some_and(|plugins| plugins.settled) => None,
+            None => Some(Reported::Unlisted),
+        }
+    }
+
     pub(in crate::native_generation) fn provider(&self) -> Option<&PluginProvider> {
         self.plugins.as_ref()?.provider.as_ref()
     }
 
-    pub(in crate::native_generation) fn provider_for(&self, id: &str, preset: &serde_json::Value, root: &serde_json::Value) -> Option<&PluginProvider> {
+    /// The provider whose tokenizer options `encode` reads for the base model of `preset`.
+    pub(in crate::native_generation) fn tokenizer_provider(&self, preset: &serde_json::Value) -> Option<&PluginProvider> {
+        let provider = self.provider();
+        if super::inputs::base_model(preset) != "custom" { return provider; }
+        let name = PluginProvider::current_name(preset);
+        provider.into_iter().chain(self.plugins.iter().flat_map(|plugins| &plugins.tokenizers))
+            .find(|provider| provider.registered && provider.name == name)
+    }
+
+    pub(in crate::native_generation) fn provider_for(&self, id: &str, preset: &serde_json::Value) -> Option<&PluginProvider> {
         let plugins = self.plugins.as_ref()?;
         plugins.request_provider.iter().chain(&plugins.provider).chain(&plugins.fallback_providers)
-            .filter(|provider| provider.matches_model(id, preset, root))
+            .filter(|provider| provider.matches_model(id, preset))
             // A V3 model and the legacy custom target can share a registered name.
             .min_by_key(|provider| provider.model.is_some())
     }
@@ -152,6 +225,9 @@ pub(crate) struct PluginCapture {
     /// The emotion and image views and IGP request their own models after the reply.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) view_providers: Vec<PluginProvider>,
+    /// The registered providers that name a tokenizer. The `custom` model can change its provider during a send.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) tokenizers: Vec<PluginProvider>,
 }
 
 /// A legacy `custom` model has no V3 descriptor.
@@ -162,21 +238,19 @@ pub(crate) struct PluginProvider {
     pub registered: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tokenizer: Option<String>,
-    #[serde(default)]
-    pub tokenizer_function: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<serde_json::Value>,
 }
 
 impl PluginProvider {
-    // setPreset keeps the current provider when the preset omits it.
-    pub(in crate::native_generation) fn current_name<'a>(preset: &'a serde_json::Value, root: &'a serde_json::Value) -> &'a str {
-        preset["currentPluginProvider"].as_str().or_else(|| root["currentPluginProvider"].as_str()).unwrap_or_default()
+    // Applying a preset that has no provider clears the current one.
+    pub(in crate::native_generation) fn current_name(preset: &serde_json::Value) -> &str {
+        preset["currentPluginProvider"].as_str().unwrap_or_default()
     }
 
-    pub(in crate::native_generation) fn matches_model(&self, id: &str, preset: &serde_json::Value, root: &serde_json::Value) -> bool {
+    pub(in crate::native_generation) fn matches_model(&self, id: &str, preset: &serde_json::Value) -> bool {
         if id == "custom" {
-            Self::current_name(preset, root) == self.name
+            Self::current_name(preset) == self.name
         } else {
             self.model_for(id).is_some()
         }
@@ -205,7 +279,7 @@ impl HostCapture {
             plugins: None, summary_aware_total: None, block_plugins: false,
             local_mini_lm: false, emotion_mini_lm: false, local_distil_bart: false, finish_local_embedding_on_stop: false,
             hanurai_context_limit_error: None, http_error_prefix: None,
-            image_view: false, page_calls: false, low_spec: false }
+            models: Vec::new(), image_view: false, page_calls: false, low_spec: false }
     }
 
     #[cfg(test)]

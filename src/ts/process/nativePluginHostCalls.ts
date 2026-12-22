@@ -9,6 +9,7 @@ import type { GeneratingConversation } from '../storage/persistentDataStore'
 import { openNativeOutputRead } from './generationRequestPhase'
 import { bodyIntercepterStore, selectedCharID } from '../stores.svelte'
 import { findCharacterById } from './scriptCharacterLookup'
+import { runLocalChat } from './nativeLocalChat'
 import {
     nativeGenerationProof, retryNativeGenerationRead, type NativeGenerationDecimal, type NativeGenerationTicket,
     type NativeHostCall, type NativeHostExchange,
@@ -105,7 +106,7 @@ async function runScripts(call: Extract<NativeHostCall, { kind: 'script' }>, sig
 }
 
 function* previewIntercepters(preview: NativePreviewHost) {
-    for (const { interceptor, callback } of preview.summary?.intercepters ?? []) {
+    for (const { interceptor, callback } of preview.preparing?.intercepters ?? []) {
         if (!bodyIntercepterStore.includes(interceptor) || interceptor.callback !== callback) continue
         preview.assertTarget()
         yield interceptor
@@ -162,6 +163,11 @@ export async function runDialog(call: Extract<NativeHostCall, { kind: 'dialog' }
             case 'error':
                 alertError(call.msg as string)
                 return '{"ok":true}'
+            case 'speak': {
+                const { sayTTS } = await import('./tts')
+                await sayTTS(null, call.msg as string)
+                return '{"ok":true}'
+            }
             case 'input': return replacerAnswer(await alertInput(call.msg as string))
             case 'select': return replacerAnswer(await alertSelect(call.msg as string[], call.display as string | undefined))
             case 'confirm': return replacerAnswer(await alertConfirm(call.msg as string))
@@ -248,7 +254,7 @@ async function* providerAnswers(call: ProviderCall, signal: AbortSignal, buffere
     const primary = !call.preparing && !preview ? options : undefined
     // A request after the stored reply fails like the reply's own when its provider was replaced.
     const pins = call.followUp ? primary?.preparingProviders : primary?.providerPins
-    const provider = preview ? preview.summary?.providers.get(call.name)
+    const provider = preview ? preview.preparing?.providers.get(call.name)
         : call.preparing ? options?.preparingProviders?.get(call.name) : pluginV2.providers.get(call.name)
     // A V3 permission prompt can outlive the registration or the preview that requested it.
     let admitting = false
@@ -413,6 +419,19 @@ async function runMediaRead(call: MediaRead, signal: AbortSignal): Promise<strin
     }
 }
 
+/** Stores an image a model answered with, which the reply names as `key`. */
+async function storeInlay(call: Extract<NativeHostCall, { kind: 'storeInlay' }>, signal: AbortSignal): Promise<string> {
+    try {
+        const { writeInlayImage } = await import('./files/inlays')
+        signal.throwIfAborted()
+        await writeInlayImage(new Image(), { id: call.key, data: Buffer.from(call.data, 'base64') })
+        return '{"ok":true}'
+    } catch (error) {
+        signal.throwIfAborted()
+        return failureAnswer(error instanceof Error ? error.message : String(error))
+    }
+}
+
 async function adoptInlay(ticket: NativeGenerationTicket | undefined, signal: AbortSignal): Promise<string> {
     if (!ticket) throw new Error('Unexpected native inlay publication')
     const { getPersistentDataRuntime } = await import('../storage/persistentDataRuntime.svelte')
@@ -434,7 +453,7 @@ export type MCPCall = Extract<NativeHostCall, { kind: 'mcp' }>
 export function runPluginCall(call: Exclude<NativeHostCall, ProviderCall | ImageCall | MCPCall>, signal: AbortSignal, options: NativePluginHostOptions,
     holding: NativeGenerationDecimal): Promise<string> {
     const { preview } = options
-    const hooks = call.preparing ? preview?.summary : preview
+    const hooks = call.preparing ? preview?.preparing : preview
     if (call.kind === 'igpPrimary') {
         if (!options.igpPrimary) throw new Error('IGP reply belongs to the initiating Send')
         return options.igpPrimary(call.messageId, call.outputHash, signal).then(() => '{"ok":true}')
@@ -442,6 +461,7 @@ export function runPluginCall(call: Exclude<NativeHostCall, ProviderCall | Image
     if (call.kind === 'inlayPublished') return adoptInlay(options.ticket, signal)
     if (call.kind === 'luaAvatar') return runLuaAvatar(call, signal, options)
     if (isMediaRead(call)) return runMediaRead(call, signal)
+    if (call.kind === 'storeInlay') return storeInlay(call, signal)
     if (call.kind === 'embed') return runEmbeddingCall(call, signal)
     if (call.kind === 'localSummary') throw new Error('Unexpected summary on the native plugin host')
     if (call.kind === 'script') return runScripts(call, signal, options, holding)
@@ -480,21 +500,32 @@ function embeddingAnswer(model: LocalModel, vectors: Float32Array[], expectedRow
     return JSON.stringify({ ok: true, value: { dimensions, data: Buffer.from(bytes).toString('base64') } })
 }
 
+function validSummaryCall(call: Extract<NativeHostCall, { kind: 'localSummary' }>): boolean {
+    if (!('messages' in call)) {
+        return call.finishOnStop === true && typeof call.text === 'string' && call.text.length <= MAX_INFERENCE_INPUT_UNITS
+    }
+    let units = 0
+    return call.finishOnStop === undefined && typeof call.model === 'string' && Array.isArray(call.messages)
+        && call.messages.every(({ role, content }) => typeof role === 'string' && typeof content === 'string'
+            && (units += content.length) <= MAX_INFERENCE_INPUT_UNITS)
+}
+
 export async function runInferenceCall(call: NativeHostCall, signal: AbortSignal,
     preparation: NativeInferencePreparation | NativePreviewHost): Promise<string> {
     if (call.kind === 'localSummary') {
-        if (!('localSummary' in preparation) || !preparation.localSummary || call.finishOnStop !== true
-            || typeof call.text !== 'string' || call.text.length > MAX_INFERENCE_INPUT_UNITS) {
-            throw new Error('Invalid native preparation summary call')
-        }
+        if (!preparation.localSummary || !validSummaryCall(call)) throw new Error('Invalid native preparation summary call')
         try {
-            const { runSummarizer } = await import('./transformers')
-            preparation.assertCurrent()
+            let value: string
+            if ('messages' in call) value = await runLocalChat(preparation, call.messages, call.model, signal) ?? ''
+            else {
+                const { runSummarizer } = await import('./transformers')
+                preparation.assertCurrent()
+                signal.throwIfAborted()
+                value = await runSummarizer(call.text)
+            }
             signal.throwIfAborted()
-            const value = await runSummarizer(call.text)
-            signal.throwIfAborted()
             preparation.assertCurrent()
-            if (typeof value !== 'string' || value.length > ANSWER_BYTES) throw new Error('Invalid DistilBART summary')
+            if (typeof value !== 'string' || value.length > ANSWER_BYTES) throw new Error('Invalid local summary')
             return JSON.stringify({ ok: true, value })
         } catch (error) {
             signal.throwIfAborted()
@@ -533,18 +564,26 @@ async function runEmbeddingCall(call: NativeHostCall, signal: AbortSignal, prepa
 
 export function previewHook(preview: NativePreviewHost, call: NativeHostCall): boolean {
     if (call.preparing) {
-        const { summary } = preview
-        if (!summary) return false
-        if (call.kind === 'replacerBeforeRequest') return !!summary.beforeRequest && call.mode === 'memory'
-        if (call.kind === 'replacerAfterRequest') return !!summary.afterRequest && call.mode === 'memory'
-        if (call.kind === 'bodyIntercepter' || call.kind === 'toolRoundIntercepter') return !!summary.intercepters
-        if (call.kind !== 'provider' || !summary.providers.has(call.name)) return false
-        const provider = summary.providers.get(call.name)
-        return provider ? call.argument?.mode === 'memory' && provider === pluginV2.providers.get(call.name) : call.argument === null
+        const { preparing } = preview
+        if (!preparing) return false
+        if (call.kind === 'replacerBeforeRequest') return !!preparing.beforeRequest
+        if (call.kind === 'replacerAfterRequest') return !!preparing.afterRequest
+        if (call.kind === 'bodyIntercepter' || call.kind === 'toolRoundIntercepter') return !!preparing.intercepters
+        if (call.kind !== 'provider' || !preparing.providers.has(call.name)) return false
+        const provider = preparing.providers.get(call.name)
+        return provider ? call.argument !== null && provider === pluginV2.providers.get(call.name) : call.argument === null
     }
     if (call.kind === 'script') return !!preview.editProcess && call.mode === 'editprocess'
     if (call.kind === 'previewBody') return !!preview.afterRequest && !call.preparing
     return call.kind === 'replacerBeforeRequest' && !!preview.beforeRequest && call.mode === 'model'
+}
+
+/** The page calls of a start trigger and the listing of page tools. A preview never runs a tool. */
+export function previewPageCall(call: NativeHostCall): boolean {
+    if (call.kind === 'mcp') return call.action !== 'call'
+    // Native marks no dialog as `preparing`.
+    return call.kind === 'dialog'
+        || !!call.preparing && (call.kind === 'image' || call.kind === 'luaAvatar' || call.kind === 'storeInlay')
 }
 
 export type PreviewBodyCall = Extract<NativeHostCall, { kind: 'previewBody' }>

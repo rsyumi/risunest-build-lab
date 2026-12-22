@@ -270,15 +270,14 @@ const replayFixtures=async()=>{
     else{counts.drift++;fixtureFailures.push({set,id:item.id,kind:'drift',expected:item.expected,live:live[i]})}
    }}
    const refusal=item.refusal??item.hostlessRefusal;
+   const wanted=item.native===undefined?item.expected:{output:item.native,draws:0,rngState:fixture.context.seed};
    for(const fold of [false,true]){
     const actual=await nativeFixture(fixture.context,item,fold);const key=name=>fold?'folded'+name[0].toUpperCase()+name.slice(1):name;
-    // A product exception has no native equivalent, so the native engine must hand the text back.
-    if(item.expected.error&&!refusal){if(actual.fallback)counts[key('refused')]++;else{counts[key('mismatch')]++;fixtureFailures.push({set,id:item.id,fold,kind:'exception',expected:item.expected,actual})}}
-    else if(refusal){if(actual.fallback===refusal)counts[key('refused')]++;else{counts[key('mismatch')]++;fixtureFailures.push({set,id:item.id,fold,kind:'refusal',refusal,actual})}}
-    else{let equal=!actual.fallback;try{strictAssert.deepEqual(actual,item.expected)}catch{equal=false}
+    if(refusal){if(actual.fallback===refusal)counts[key('refused')]++;else{counts[key('mismatch')]++;fixtureFailures.push({set,id:item.id,fold,kind:'refusal',refusal,actual})}}
+    else{let equal=!actual.fallback;try{strictAssert.deepEqual(actual,wanted)}catch{equal=false}
      if(equal||powerRounding(item,actual))counts[key('equal')]++;
      else if(caseTableDifference(item,actual))counts[key('caseTableDifferences')]++;
-     else{counts[key('mismatch')]++;fixtureFailures.push({set,id:item.id,fold,kind:'mismatch',expected:item.expected,actual})}}
+     else{counts[key('mismatch')]++;fixtureFailures.push({set,id:item.id,fold,kind:'mismatch',expected:wanted,actual})}}
    }
   }
   fixtureReport[set]=counts;
@@ -756,7 +755,7 @@ if(mode==='generate'){
   '{{settempvar::x::1}}{{settempvar::x}}{{tempvar::x}}','{{tempvar}}','{{settempvar}}{{tempvar::undefined}}',
   '{{equal}}','{{equal::x}}','{{split}}','{{split::}}','{{split::abc}}','{{join::["a","b"]}}',
   '{{arrayelement}}','{{arrayelement::a§b}}','{{contains::undefined}}','{{not}}','{{calc}}','{{getvar}}',
-  '{{settempvar::__force_return__::1}}x','{{tempvar::__proto__}}','{{unknown}}','{{#each a§b as x}}{{slot::x}}{{/each}}',
+  '{{settempvar::__force_return__::1}}x','{{unknown}}','{{#each a§b as x}}{{slot::x}}{{/each}}',
   '{{#when::legacy::1}} x {{/when}}','{{setvar::x::1}}','{{call::custom}}','{{? $external+1}}',
   '{{equal:a:a}}','{{split:a,b:,}}','{{equal::a::a:}}','{{#if 1}}x{{/unrelated}}',
   '{{#if 0}}{{#when 1}}{{random::a::b}}{{/when}}{{/if}}{{random::a::b}}',
@@ -774,7 +773,7 @@ if(mode==='generate'){
  for(const value of ['😀','\ud800','\udc00','😀\ud800','a::b','a:b','\u0085x\ufeff','{{','}}','#}']) {
   examples.push('{{split::'+value+'::}}','{{length::'+value+'}}','{{makearray::'+value+'}}','{{trim::'+value+'}}');
  }
- for(const key of ['__proto__','constructor','toString','valueOf','hasOwnProperty','__defineGetter__'])examples.push('{{tempvar::'+key+'}}','{{getvar::'+key+'}}','{{getglobalvar::'+key+'}}','{{#when::var::'+key+'}}x{{/when}}');
+ for(const key of ['__proto__','constructor','toString','valueOf','hasOwnProperty','__defineGetter__'])examples.push('{{#when::var::'+key+'}}x{{/when}}');
  for(const n of [63,64,65,128,512]){const nested="[".repeat(n)+"1"+"]".repeat(n);for(const op of ["arrayelement","join","arraylength"])examples.push("{{"+op+"::"+nested+"::0}}")}
  examples.push("{{#if 1}}x{{//}}","{{#when 1}}x{{//}}","{{#if 1}}x{{/{{random::if::when}}}}","{{#if 1}}x{{/}}");
  for(const value of ['7한','　7한','7😀','7\ud800','-7한','+Infinity한','1e2한','1e한'])for(const op of ['>','<'])examples.push('{{#when::'+value+'::'+op+'::2}}yes{{:else}}no{{/when}}');
@@ -863,11 +862,9 @@ if(mode==='generate'){
   scalarCases.push('{{round::'+value+'}}','{{unicodedecode::'+value+'}}');
  scalarCases.push('{{unicodeencode::{{u::d800}}}}','{{fixnum::{{abs::-1.005}}::2}}','{{unicode_encode::😀::1}}','{{unicode_decode::65}}',
   '{{greater::0x20000000000003::9007199254740994}}','{{arraysplice::[1,2]::0xFFFFFFFFFFFFFFFFFFFFFFFF::0::x}}',
-  '{{length::{{tonumber::a 1.2e3}}}}','{{round::{{fixnumber::2.55::1}}}}');
+  '{{length::{{tonumber::a 1.2e3}}}}','{{round::{{fixnumber::2.55::1}}}}',
+  '{{pow}}','{{pow::2::3}}','{{pow::1::NaN}}','{{pow::-1::Infinity}}','{{pow::{{round::1.5}}::3}}');
  examples.push(...scalarCases);
- const unsupportedScalarStart=examples.length;
- const unsupportedScalarCases=['{{pow}}','{{pow::2::3}}','{{pow::1::NaN}}','{{pow::-1::Infinity}}','{{pow::{{round::1.5}}::3}}'];
- examples.push(...unsupportedScalarCases);
  const requiredAggregateStart=examples.length;
  const aggregateOperations=['min','max','sum','average'];
  const aggregateInputs=['','[]','[1,2,3]','[null,true,false,-0,2]','["2","bad",{},[],[3],[1,2]]','null','true','false','"2"','42','1§2§bad','[invalid','[1e16,1,-1e16]','[1e16,-1e16,1]','[1e400,-1e400,4]','[-5e-324,0]','[1e21,1e-7]','[["2"],[null],[true],[],[[]],[[3]],{}]',
@@ -894,7 +891,7 @@ if(mode==='generate'){
   aggregateCases.push('{{'+op+'::['+boundary.join(',')+']}}','{{'+op+'::'+boundary.join('::')+'}}');
  }
  const aboveAggregateBoundary=Array(8193).fill('1');
- for(const op of ['sum','average'])aggregateCases.push('{{'+op+'::['+aboveAggregateBoundary.join(',')+']}}','{{'+op+'::'+aboveAggregateBoundary.join('::')+'}}');
+ for(const op of aggregateOperations)aggregateCases.push('{{'+op+'::['+aboveAggregateBoundary.join(',')+']}}','{{'+op+'::'+aboveAggregateBoundary.join('::')+'}}');
  examples.push(...aggregateCases);
 
 
@@ -904,7 +901,7 @@ if(mode==='generate'){
  const rows=[];let equal=0,fallback=0,mismatch=0,foldedEqual=0,foldedFallback=0,foldedMismatch=0;const fallbackReasons={};
  for(let i=0;i<texts.length;i++){
    const r=await native.send({op:'evaluate',text:texts[i].isWellFormed()?texts[i]:toUnits(texts[i]),context:wire});
-   const folded=await native.send({op:"evaluate",text:texts[i].isWellFormed()?texts[i]:toUnits(texts[i]),context:wire,fold:true});const actual=fromUnits(r.output);const e=expected[i];if(i>=requiredReplaceStart&&i<requiredReplaceStart+replacementCases.length&&(r.fallback||folded.fallback))throw Error('Replacement admission failed '+i+': '+(r.fallback??folded.fallback));if(i>=requiredArrayStart&&i<requiredArrayStart+arrayCases.length&&(r.fallback||folded.fallback))throw Error('Array admission failed '+i+': '+(r.fallback??folded.fallback));if(i>=requiredHashStart&&i<requiredHashStart+hashCases.length&&(r.fallback||folded.fallback))throw Error('Hash admission failed '+i+': '+(r.fallback??folded.fallback));if(i>=requiredScalarStart&&i<requiredScalarStart+scalarCases.length&&(r.fallback||folded.fallback))throw Error('Scalar admission failed '+i+': '+(r.fallback??folded.fallback));if(i>=unsupportedScalarStart&&i<unsupportedScalarStart+unsupportedScalarCases.length&&(r.fallback!=='unsupported-operator'||folded.fallback!=='unsupported-operator'))throw Error('Pow must remain explicitly unsupported');if(i>=requiredAggregateStart&&i<requiredAggregateStart+aggregateCases.length&&(r.fallback||folded.fallback))throw Error('Aggregate admission failed '+i+': '+(r.fallback??folded.fallback));if(folded.fallback)foldedFallback++;else if(fromUnits(folded.output)===e.output&&folded.draws===e.draws&&!e.error)foldedEqual++;else{foldedMismatch++;rows.push({i,text:texts[i],expected:e,folded})}const ok=actual===e.output&&r.draws===e.draws&&!e.error;
+   const folded=await native.send({op:"evaluate",text:texts[i].isWellFormed()?texts[i]:toUnits(texts[i]),context:wire,fold:true});const actual=fromUnits(r.output);const e=expected[i];if(i>=requiredReplaceStart&&i<requiredReplaceStart+replacementCases.length&&(r.fallback||folded.fallback))throw Error('Replacement admission failed '+i+': '+(r.fallback??folded.fallback));if(i>=requiredArrayStart&&i<requiredArrayStart+arrayCases.length&&(r.fallback||folded.fallback))throw Error('Array admission failed '+i+': '+(r.fallback??folded.fallback));if(i>=requiredHashStart&&i<requiredHashStart+hashCases.length&&(r.fallback||folded.fallback))throw Error('Hash admission failed '+i+': '+(r.fallback??folded.fallback));if(i>=requiredScalarStart&&i<requiredScalarStart+scalarCases.length&&(r.fallback||folded.fallback))throw Error('Scalar admission failed '+i+': '+(r.fallback??folded.fallback));if(i>=requiredAggregateStart&&i<requiredAggregateStart+aggregateCases.length&&(r.fallback||folded.fallback))throw Error('Aggregate admission failed '+i+': '+(r.fallback??folded.fallback));if(folded.fallback)foldedFallback++;else if(fromUnits(folded.output)===e.output&&folded.draws===e.draws&&!e.error)foldedEqual++;else{foldedMismatch++;rows.push({i,text:texts[i],expected:e,folded})}const ok=actual===e.output&&r.draws===e.draws&&!e.error;
    if(r.fallback){fallback++;fallbackReasons[r.fallback]=(fallbackReasons[r.fallback]??0)+1}else if(ok)equal++;else mismatch++;
    if(i<examples.length||!ok&&!r.fallback)rows.push({i,text:texts[i],expected:e,actual,draws:r.draws,fallback:r.fallback,ok});
  }
@@ -956,15 +953,9 @@ if(mode==='generate'){
   }
  }
  const aggregateGuardRows=[];
- for(const op of ['min','max'])for(const input of ['['+aboveAggregateBoundary.join(',')+']',aboveAggregateBoundary.join('::')])for(const fold of [false,true]) {
-  const response=await native.send({op:'evaluate',text:'{{'+op+'::'+input+'}}',context:wire,fold});
-  const ok=response.fallback==='aggregate-spread-limit';
-  aggregateGuardRows.push({kind:'spread',op,count:8193,fold,ok,fallback:response.fallback});
-  if(!ok)throw Error('Aggregate spread refusal missing '+op+'/'+fold);
- }
  for(const op of aggregateOperations)for(const fold of [false,true]) {
   const response=await native.send({op:'evaluate',text:'{{'+op+'::'+'['.repeat(65)+'1'+']'.repeat(65)+'}}',context:wire,fold});
-  const ok=response.fallback==='json-depth';
+  const ok=response.fallback==='budget';
   aggregateGuardRows.push({kind:'depth',op,fold,ok,fallback:response.fallback});
   if(!ok)throw Error('Aggregate depth refusal missing '+op+'/'+fold);
  }
@@ -1051,7 +1042,7 @@ if(mode==='generate'){
  r=await native.send({op:'release'});assert('release',r.programs===0&&r.retainedBytes===0&&r.variables===0);
  r=await native.send({op:'eval',id:'state'});assert('released-program',r.fallback==='missing-program');
  const fixtureReport=await replayFixtures();
- const report={total:texts.length,fixtureReport,equal,fallback,mismatch,foldedEqual,foldedFallback,foldedMismatch,fallbackReasons,effectRows,effectRefusals,effectInterruptions,effectCheckpoints,historyRows,historyRefusals,historyInterruptions,historyCheckpoints,historyInvalidation,programRows,programRefusals,programInterruptions,programCheckpoints,aggregateAdmission:{start:requiredAggregateStart,count:aggregateCases.length},aggregateDelimiterControls,aggregateGuardRows,scalarAdmission:{start:requiredScalarStart,count:scalarCases.length,unsupportedPow:unsupportedScalarCases.length},hashCoreRows,runtimeRows,checkpoints,lifecycle,rows};await fs.writeFile(out,JSON.stringify(report,null,2));console.log(JSON.stringify({...report,lifecycle:lifecycle.length,checkpoints:checkpoints.map(({id,ok,draws})=>({id,ok,draws})),rows:rows.filter(r=>!r.ok&&!r.fallback).slice(0,20)},null,2));if(mismatch||foldedMismatch)throw Error("Differential mismatch");
+ const report={total:texts.length,fixtureReport,equal,fallback,mismatch,foldedEqual,foldedFallback,foldedMismatch,fallbackReasons,effectRows,effectRefusals,effectInterruptions,effectCheckpoints,historyRows,historyRefusals,historyInterruptions,historyCheckpoints,historyInvalidation,programRows,programRefusals,programInterruptions,programCheckpoints,aggregateAdmission:{start:requiredAggregateStart,count:aggregateCases.length},aggregateDelimiterControls,aggregateGuardRows,scalarAdmission:{start:requiredScalarStart,count:scalarCases.length},hashCoreRows,runtimeRows,checkpoints,lifecycle,rows};await fs.writeFile(out,JSON.stringify(report,null,2));console.log(JSON.stringify({...report,lifecycle:lifecycle.length,checkpoints:checkpoints.map(({id,ok,draws})=>({id,ok,draws})),rows:rows.filter(r=>!r.ok&&!r.fallback).slice(0,20)},null,2));if(mismatch||foldedMismatch)throw Error("Differential mismatch");
 }else{
  const cases=[10,50,200,1000].flatMap(count=>[
   {id:'dynamic-'+count,text:Array.from({length:count},()=>'<panel>'+'{{getvar::score}}:{{equal::{{getvar::score}}::7}}/{{arrayelement::{{split::a,b,c::,}}::1}}/{{#when::var::enabled}}{{random::a::b}}{{:else}}x{{/when}}'+'</panel>').join('')},

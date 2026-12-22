@@ -114,10 +114,9 @@ async fn editprocess_owner_matches_the_typescript_ollama_oracle() {
             assert_eq!(&expected["error"], message, "{id}");
             (PreparationError::Plugin { cause: "thrown".into(), message: Some(message.as_str().unwrap().into()) }, PreparationError::PluginFailed("thrown".into()))
         } else if id == "decline" {
-            // TS parses `{{screenwidth}}` and finishes this send. Native declines it after the call was served, so it
-            // fails without falling back to TS, which would call the handler again.
+            // TS parses `{{screenwidth}}` and finishes this send. The reservation captured no viewport.
             assert_eq!(expected["completed"], true, "{id}");
-            let declined = PreparationError::Invalid("cbs.screenwidth-after-host".into());
+            let declined = PreparationError::Invalid("cbs-declined:screenwidth".into());
             (declined.clone(), declined)
         } else {
             (PreparationError::Plugin { cause: "result".into(), message: None }, PreparationError::PluginFailed("result".into()))

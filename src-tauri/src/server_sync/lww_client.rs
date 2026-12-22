@@ -170,13 +170,13 @@ impl OperationLog {
             }
         }
         check()?;
-        let apply = |store: &PersistentStore| store.advance_verified_stored_native_receive(&self.0, request, &custody);
+        let apply = |store: &PersistentStore| -> Result<AdvanceResult> {
+            check()?;
+            Ok(store.advance_verified_stored_native_receive(&self.0, request, &custody)?)
+        };
         match renderer {
-            Some(renderer) => renderer.with_receive_step(store, request, check, apply),
-            None => {
-                check()?;
-                Ok(apply(store)?)
-            }
+            Some(renderer) => renderer.with_receive_step(store, request, apply),
+            None => apply(store),
         }
     }
 
