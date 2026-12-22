@@ -247,7 +247,7 @@ impl Request {
             Ok(prepared) => prepared,
             Err(refusal) => return Ok(Err(refusal)),
         };
-        let schema = prepared.plan.targets.iter().any(|target| target.deferred_schema);
+        let schema = prepared.plan.defers_schema();
         // Only a selected request rule or a provider that reads CBS needs the conversation at this revision.
         if edits || schema {
             if let Err(refusal) = self.load_history(store, &mut snapshot)? { return Ok(Err(refusal)); }
@@ -283,6 +283,10 @@ impl Request {
             (direct_plan(mode, &self.options, snapshot, &db, user_agent)?, false)
         } else {
             let edits = screen_selected(snapshot, &db, &budget, true)?;
+            // The WebView cancels on changes to its live ban list. Never start with a different stored list.
+            if array(&db["banCharacterset"]).iter().map(Value::as_str).ne(self.options.ban_characterset.iter().map(|s| Some(s.as_str()))) {
+                return Err(unsupported("banCharacterset").into());
+            }
             if self.options.streaming(&db) && !self.options.accept_stream { return Err(unsupported("useStreaming").into()); }
             (resolve_targets(mode, &self.options, snapshot, &db, snapshot.host.as_ref(), user_agent, Caller::Standalone)?, edits)
         };

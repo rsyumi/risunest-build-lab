@@ -788,21 +788,15 @@ async function applyScriptRegex(
             windowCopy = null
         }
         if (conversationOperation && ownsConversationOperation) {
-            const { characterId, conversationId } = conversationOperation
+            checkInjected()
             try {
-                checkInjected()
                 conversationOperation.commit(peekActiveConversationSession(), {
                     origin: mode === 'editdisplay' ? 'display' : undefined,
                 })
-                conversationOperationCommitted = true
             } catch (error) {
-                if (mode === 'editdisplay') {
-                    // The row shows what its rules leave even when their writes fail, unless its chat was left.
-                    captureDisplayOwner(char, characterId, conversationId)
-                    console.error(error)
-                }
-                else if (!isConversationStop(error) || options.outputPosition?.index() == null) throw error
+                if (!isConversationStop(error) || options.outputPosition?.index() == null) throw error
             }
+            conversationOperationCommitted = true
         }
         else if (conversationAccess === 'read-only' && conversationOwner) {
             try {
@@ -905,17 +899,13 @@ async function applyScriptRegex(
                         }
                     }
                     else if((outScript.startsWith('@@inject') || entry.actions.includes('inject')) && chatID !== -1){
-                        const text = data
-                        const replaced = await regex('replace', text, '')
-                        // A display hides the match even when the write fails. The other modes store or send
-                        // their result, so a text that reaches no message stays in it.
-                        if (mode === 'editdisplay') data = replaced
+                        const replaced = await regex('replace', data, '')
                         if (invocation) {
-                            invocation.inject(chatID, text)
+                            invocation.inject(chatID, data)
                         } else if (captureContext?.transientReply) {
                             const character = captureContext.parserContext.character
                             const row = character.chats[character.chatPage].message[options.projectedChatID ?? chatID]
-                            if (row) row.data = text
+                            if (row) row.data = data
                         } else if (!captureContext) {
                             const selchar = operationDatabase.characters.find(
                                 (candidate) => candidate.chaId === conversationOwner?.selectedCharacterId,
@@ -926,20 +916,21 @@ async function applyScriptRegex(
                                 ? null
                                 : findActiveHistoryWindow(selchar.chaId, chat.id)
                             if (windowCopy) {
-                                chat.message[toWindowIndex(chat, chatID)].data = text
+                                const index = toWindowIndex(chat, chatID)
+                                if (chat.message[index]) chat.message[index].data = data
                             }
                             else if (mode === 'editdisplay' && !conversationOperation) {
                                 await editDisplayRow(() => captureDisplayOwner(char, selchar.chaId, chat.id),
-                                    { characterId: selchar.chaId, conversationId: chat.id!, index: chatID }, text)
+                                    { characterId: selchar.chaId, conversationId: chat.id!, index: chatID }, data)
                             }
                             else if (!historyWindow) {
                                 const row = chat.message[options.promptInjectIndex ?? chatID]
                                 if (mode === 'editdisplay') {
                                     injected ??= { row, text: row.data, owner: () => captureDisplayOwner(char, selchar.chaId, chat.id) }
                                 }
-                                row.data = text
+                                row.data = data
                             }
-                            else if (!writeHistoryWindowMessage(historyWindow, chatID, (message) => ({ ...message, data: text }))) {
+                            else if (!writeHistoryWindowMessage(historyWindow, chatID, (message) => ({ ...message, data }))) {
                                 throw new ConversationSessionInactiveError()
                             }
                         }

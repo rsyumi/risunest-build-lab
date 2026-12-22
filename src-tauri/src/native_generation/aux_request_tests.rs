@@ -150,15 +150,6 @@ fn risu_access_tape(case: &Json) -> Json {
     json!(tape)
 }
 
-/// A recorded interceptor call of a nested request and what the page answers. The reply to a buffered chat or Claude request
-/// can ask for a tool, so that call can also return the edited original.
-pub(crate) fn body_intercepter(event: &Json) -> (Json, Json) {
-    let tool_round = matches!(event["mode"].as_str(), Some("openai_basic" | "anthropic_http"));
-    let kind = if tool_round { "toolRoundIntercepter" } else { "bodyIntercepter" };
-    let output = &event["output"];
-    (json!({"kind":kind,"label":event["mode"],"body":event["input"]}), if tool_round { json!({"replacement":output}) } else { output.clone() })
-}
-
 pub(crate) async fn replay_plugins(port: &HostPort, case: &Json, mode: &str) {
     let consumer = uuid::Uuid::new_v4();
     let missing = json!([{"kind":"missing","output":case["result"]["result"]}]);
@@ -178,11 +169,7 @@ pub(crate) async fn replay_plugins(port: &HostPort, case: &Json, mode: &str) {
         let mut expected = match event["kind"].as_str().unwrap() {
             "before" => json!({"kind":"replacerBeforeRequest", "mode":event["mode"], "messages":event["input"]}),
             "after" => json!({"kind":"replacerAfterRequest", "mode":event["mode"], "text":event["input"]}),
-            "body" => {
-                let (call, answer) = body_intercepter(event);
-                output = answer;
-                call
-            }
+            "body" => json!({"kind":"bodyIntercepter","label":event["mode"],"body":event["input"]}),
             "provider" => {
                 let mut argument = event["input"].clone();
                 assert_eq!(argument["mode"], "v3");
@@ -237,13 +224,13 @@ async fn replay_web_requests(selected: fn(&str) -> bool) {
     let fixture: Json = serde_json::from_str(include_str!("../../../tests/fixtures/native-generation/aux-request.json")).unwrap();
     let cases = fixture["cases"].as_array().unwrap();
     for required in [
-        "schema-selected", "direct-schema-selected", "trigger-retry-reset",
+        "schema-selected", "direct-schema-selected", "trigger-retry-reset", "request-listener",
         "image-translation-auto", "image-translation-manual", "image-translation-claude",
         "pp3-translate-provider", "pp3-submodel-custom", "pp3-submodel-retry", "pp3-submodel-throw", "plugin-early-return",
         "direct-multigen-chat", "direct-multigen-empty", "direct-multigen-responses", "direct-novellist", "direct-novellist-error", "direct-novellist-401",
         "direct-allowed", "direct-legacy-provider", "direct-media", "stream-subtitle", "stream-turned-off", "stream-script", "script-images",
         "selected-mcp-module", "risu-access-chat", "risu-access-chat-follow-up-fails", "risu-access-claude", "risu-access-gemini",
-        "risu-access-not-offered", "tools-declared-chat", "tools-declared-direct", "tools-undeclared-claude", "tools-responses-search",
+        "risu-access-not-offered",
     ] {
         assert!(cases.iter().any(|case| case["id"] == required), "{required}");
     }
@@ -313,8 +300,6 @@ async fn replay_web_requests(selected: fn(&str) -> bool) {
             match &mut target.attempt {
                 super::Attempt::Compatible(CompatibleProvider::OpenAiCompatible(config)) if cloud =>
                     config.set_cloud_test_origin(&server.origin),
-                super::Attempt::Compatible(CompatibleProvider::OpenAiCompatible(config)) if id.starts_with("tools-") =>
-                    config.set_direct_test_url(format!("{}{}", server.origin, sent[0]["path"].as_str().unwrap())),
                 super::Attempt::Compatible(CompatibleProvider::OpenAiCompatible(config)) if case["direct"] == true => {
                     let [request] = sent.as_slice() else { panic!("{id}: expected one direct OpenAI request") };
                     // The transport checks both the original URL and the loopback path against the selected format.
@@ -647,6 +632,7 @@ fn web_requests_refuse_unserved_options_and_only_selected_request_hooks() {
         "id":"xcustom:::chat","internalId":"synthetic","name":"Synthetic","format":0,"tokenizer":11,"flags":[],
         "url":"https://custom.invalid/v1/chat/completions","key":"synthetic","params":"n=3\nn=5"}]});
     let cases = [
+        ("explicit tools", json!({}), json!({"hasTools":true}), json!({}), json!({}), "tools"),
         ("stream", json!({"useStreaming":true}), json!({"useStreaming":true}), json!({}), json!({}), "useStreaming"),
         ("forced stream", json!({}), json!({"forceStreaming":true}), json!({}), json!({}), "useStreaming"),
         ("accepted stream", json!({}), json!({"forceStreaming":true,"acceptStream":true}), json!({}), json!({}), ""),
@@ -673,6 +659,8 @@ fn web_requests_refuse_unserved_options_and_only_selected_request_hooks() {
             json!({}), json!(plugin_capture("provider")), json!({}), ""),
         ("multiple choices", json!({"genTime":2}), json!({}), json!({}), json!({}), "multiGen"),
         ("single choice override", json!({"genTime":2}), json!({"noMultiGen":true}), json!({}), json!({}), ""),
+        ("stale ban", json!({"banCharacterset":["Latin"]}), json!({}), json!({}), json!({}), "banCharacterset"),
+        ("unknown script", json!({"banCharacterset":["NotAScript"]}), json!({"banCharacterset":["NotAScript"]}), json!({}), json!({}), "banCharacterset"),
         ("unwired model", json!({"subModel":"unsupported-summary"}), json!({}), json!({}), json!({}), "model"),
         ("single-text NovelList", json!({"subModel":"novellist"}), json!({}), json!({}), json!({}), "model"),
         ("before", json!({}), json!({}), json!({"replacerBeforeRequest":1}), json!({}), ""),
@@ -719,10 +707,10 @@ fn web_requests_refuse_unserved_options_and_only_selected_request_hooks() {
         ("direct skips outer hooks", json!({}), json!({"direct":true,"expectedModel":"gpt4o"}),
             json!({"mcpIds":["plugin:aux"],"replacerBeforeRequest":1,"replacerAfterRequest":1}), json!({"triggerscript":[request,lua]}), ""),
         ("card trigger", json!({}), json!({}), json!({}), json!({"triggerscript":[request]}), "triggers"),
-        ("card Lua", json!({}), json!({}), json!({}), json!({"triggerscript":[lua]}), "lua-edit-request"),
+        ("card Lua", json!({}), json!({}), json!({}), json!({"triggerscript":[lua]}), ""),
         ("module MCP", json!({"modules":[{"id":"m","mcp":{"url":"internal:dice"}}],"enabledModules":["m"]}),
             json!({}), json!({}), json!({}), ""),
-        ("module Lua", json!({"modules":[{"id":"m","trigger":[lua]}]}), json!({}), json!({}), json!({"modules":["m"]}), "lua-edit-request"),
+        ("module Lua", json!({"modules":[{"id":"m","trigger":[lua]}]}), json!({}), json!({}), json!({"modules":["m"]}), ""),
         ("module trigger", json!({"modules":[{"id":"m","trigger":[request]}],"moduleIntergration":"m"}),
             json!({}), json!({}), json!({}), "triggers"),
         ("inactive module", json!({"modules":[{"id":"m","trigger":[request,lua]}]}), json!({}), json!({}), json!({}), ""),
@@ -1016,11 +1004,10 @@ async fn direct_ollama_preserves_literal_text_and_reports_the_selected_model() {
 async fn banned_echo_waits_for_stop_without_blocking_the_runtime() {
     let id = "banned-echo";
     let settings = json!({"subModel":"echo_model","echoMessage":"안녕","echoDelay":0,
-        "banCharacterset":["Latin"],"requestRetrys":0});
+        "banCharacterset":["Hangul"],"requestRetrys":0});
     let (_directory, mut store, intent) = stored(&database(&records(&settings)));
-    // The page's own list counts, and a name that is no script bans nothing.
     let request = page_request(id, intent.target.expected_revision, "memory",
-        &json!([{"role":"user","content":"Summarize."}]), &json!({"banCharacterset":["NotAScript","Hangul"]}));
+        &json!([{"role":"user","content":"Summarize."}]), &json!({"banCharacterset":["Hangul"]}));
     let registration = super::Registration::start(id, request.needs_host()).unwrap();
     let prepared = request.capture(&mut store, AGENT).unwrap()
         .unwrap_or_else(|refusal| panic!("{}", serde_json::to_value(refusal).unwrap()));
@@ -1063,7 +1050,7 @@ async fn preparation_echo_rechecks_live_bans() {
 
         // Change the setting during Echo's delay. Once its timer has fired, removal must not start another timer.
         assert!(timeout(Duration::from_secs(1), &mut pending).await.is_err());
-        changes.send(Some(Arc::new(BannedScripts::from_names(&["Hangul".into()])))).unwrap();
+        changes.send(Some(Arc::new(BannedScripts::from_names(&["Hangul".into()]).unwrap()))).unwrap();
         assert!(timeout(Duration::from_secs(5), &mut pending).await.is_err(), "banned Echo must wait for an edit or cancellation");
         if stop { cancel.cancel(); } else { changes.send(Some(Arc::new(BannedScripts::default()))).unwrap(); }
         let result = timeout(Duration::from_secs(1), pending).await.expect("Echo must settle without repeating its delay");

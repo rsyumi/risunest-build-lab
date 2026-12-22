@@ -247,6 +247,7 @@ async function fixture(seed: Parameters<typeof bootChatInteractionApp>[0] = {}) 
     const closeMcp = deferred<void>()
     let mcpPromptSent = false
     let observedToolAlerts: number | undefined
+    let observedRedraws: number | undefined
     const publish = () => { for (const resolve of wake.splice(0)) resolve() }
     const continuing = () => reserveRequests.at(-1)?.intent?.kind === 'continue'
     const currentContinueBase = async (totalMessages?: number) => {
@@ -450,6 +451,7 @@ async function fixture(seed: Parameters<typeof bootChatInteractionApp>[0] = {}) 
             }
             case 'native_generation_status':
                 observedToolAlerts = args.after?.toolAlerts
+                observedRedraws = args.after?.redraw
                 if (args.after && status.phase === 'running') await new Promise<void>(resolve => {
                     wake.push(resolve)
                     nextPoll.resolve()
@@ -508,6 +510,8 @@ async function fixture(seed: Parameters<typeof bootChatInteractionApp>[0] = {}) 
         status: () => status, refreshStatus: publish,
         mcpAnswers, mcpAnswered: mcpAnswered.promise, closeMcp,
         observedToolAlerts: () => observedToolAlerts,
+        observedRedraws: () => observedRedraws,
+        setRedraws(redraw: NativeGenerationStatus['redraw']) { status = { ...status, redraw } },
         setStreamEmotions(streamEmotions: NativeGenerationStatus['streamEmotions']) {
             status = { ...status, streamEmotions }
         },
@@ -544,8 +548,8 @@ async function fixture(seed: Parameters<typeof bootChatInteractionApp>[0] = {}) 
             await this.finish('checkpoint', true, content)
             publish()
         },
-        finishEmptyChoices(resendChat?: boolean) {
-            status = { ...status, phase: 'completed', output: 'emptyChoices', checkpoint: '1', resendChat,
+        finishEmptyChoices(resendChat?: boolean, phase: 'completed' | 'stale' = 'completed') {
+            status = { ...status, phase, output: 'emptyChoices', checkpoint: '1', resendChat,
                 ...(options.onEmotion && { emotionPending: true as const }) }
             publish()
         },
@@ -604,6 +608,13 @@ async function fixture(seed: Parameters<typeof bootChatInteractionApp>[0] = {}) 
                 conversations: [{ type: 'replace-range', characterId, conversationId,
                     start: rows.length - 1, deleteCount: 1, messages: [{ ...rows.at(-1)!, data }] }] })
             listenerEdited = true
+            status = { ...status, committedRevision: revision }
+        },
+        /** An output trigger's message after the reply. */
+        async appendRow(row: Message) {
+            const count = (await current.raw.readConversationMetadata(characterId, conversationId))!.value.totalMessages
+            const { revision } = await current.raw.commit({ expectedRevision: (await current.raw.readRoot()).revision,
+                conversations: [{ type: 'replace-range', characterId, conversationId, start: count, deleteCount: 0, messages: [row] }] })
             status = { ...status, committedRevision: revision }
         },
         async visibleTail() {
@@ -816,10 +827,6 @@ async function processEmotionFixture(messageCount = 2) {
     const history = () => get(CharEmotion)[characterId]?.map(([name]) => name)
     return { h, history }
 }
-
-/** The calls the native preview tests expect native to write. */
-const pageCalls = (): Record<'avatar' | 'image' | 'input' | 'initialize' | 'list', NativeHostCall> =>
-    JSON.parse(readFileSync('tests/fixtures/rust-core/native-generation/previews/page-calls.json', 'utf8'))
 
 function previewPort(h: Awaited<ReturnType<typeof fixture>>, first: NativeHostCall,
     next: (answer: NativeHostAnswerPart) => NativeHostCall | NativeGenerationPreviewReply) {
@@ -5069,10 +5076,44 @@ describe('ordinary native Send', () => {
         }
     })
 
+    it('draws what the scripts of a send asked for once, after their writes are adopted', async () => {
+        const h = await fixture({ messageCount: 2 })
+        const { ReloadChatPointer, ScriptDisplayRebuildPointer } = h.current.stores
+        const rows = () => ({ ...get(ReloadChatPointer) }) as Record<string, number>
+        const [all, before] = [get(ScriptDisplayRebuildPointer), rows()]
+        const drawn = (index: string) => (rows()[index] ?? 0) - (before[index] ?? 0)
+        const sending = h.sendChat({ nativeIntent: 'ordinary' })
+        try {
+            await h.pending()
+            h.setRedraws({ count: 3, rows: ['7', 900] })
+            h.refreshStatus()
+            await h.pending()
+            expect([drawn('7'), drawn('900')]).toEqual([1, 1])
+            expect(h.observedRedraws()).toBe(3)
+            const adopted: number[] = []
+            const unsubscribe = ReloadChatPointer.subscribe(() => {
+                if (drawn('901')) adopted.push(h.runtime.getActiveConversationViewportSource()!.snapshot().totalMessages)
+            })
+            // The row the page drew before comes again, behind a new one.
+            h.setRedraws({ count: 5, rows: ['7', 901, 900] })
+            await h.finish()
+            await expect(sending).resolves.toBe(true)
+            unsubscribe()
+            expect([drawn('7'), drawn('900'), drawn('901')]).toEqual([1, 2, 1])
+            expect(adopted[0]).toBe(3)
+            expect(get(ScriptDisplayRebuildPointer)).toBe(all)
+        } finally {
+            if (h.status().phase === 'running') await h.finish(true, false)
+            await sending.catch(() => {})
+        }
+    })
+
     it.each([
-        { phase: 'stale', result: false, message: 'generationConversationChanged' },
-        { phase: 'interrupted', result: 'Native generation interrupted', message: null },
-    ] as const)('shows a native run that ended $phase without sending again', async ({ phase, result, message }) => {
+        { phase: 'stale', result: false, message: 'generationConversationChanged', choices: true },
+        // The output trigger of a reply without choices removed the last message.
+        { phase: 'stale', result: false, message: null, choices: false },
+        { phase: 'interrupted', result: 'Native generation interrupted', message: null, choices: true },
+    ] as const)('shows a native run that ended $phase without sending again (choices=$choices)', async ({ phase, result, message, choices }) => {
         const h = await fixture()
         const { language } = await import('../../lang')
         const alerts = h.current.stores.alertStore
@@ -5080,7 +5121,8 @@ describe('ordinary native Send', () => {
         const provider = h.stubProvider()
         const sending = h.sendChat({ nativeIntent: 'ordinary' }).catch((error: Error) => error.message)
         await h.pending()
-        await h.finish(phase, false)
+        if (choices) await h.finish(phase, false)
+        else h.finishEmptyChoices(undefined, 'stale')
         // TS alerts a reply the conversation lost and returns false; an interrupted run has no TS counterpart.
         expect(await sending).toBe(result)
         expect(get(alerts)).toMatchObject(message ? { type: 'error', msg: language[message] } : { type: 'none' })
@@ -5508,6 +5550,26 @@ describe('ordinary native Send', () => {
             expect(provider).not.toHaveBeenCalled()
             expect(boundary.invoke.mock.calls.filter(([command]) => command === 'desktop_notify').map(([, args]) => args.body))
                 .toEqual(reason === 'settings' ? ['Synthetic unfinished reply'] : [])
+        } finally {
+            if (h.status().phase === 'running') await h.finish(true, false)
+            await sending.catch(() => {})
+        }
+    })
+
+    it('continues the message an output trigger left after the reply', async () => {
+        const h = await fixture({ messageCount: 2 })
+        h.database.autoContinueChat = true
+        const sending = h.sendChat({ nativeIntent: 'ordinary' })
+        try {
+            await h.pending()
+            await h.finish('checkpoint', true, 'Synthetic unfinished reply')
+            await h.appendRow({ chatId: 'trigger-row', role: 'char', data: 'Added by the trigger' })
+            await h.finish(false, false, undefined, { kind: 'continue', usedContinueTokens: 8, unfinished: true })
+            await Promise.race([h.pending(), sending])
+            expect(h.reserveRequests.map(request => request.intent)).toEqual([{ kind: 'ordinary' },
+                { kind: 'continue', usedContinueTokens: 8, parentTicket: { epoch: '1', sequence: '1' } }])
+            await h.finish(false, true, 'Added by the trigger and continued.')
+            await expect(sending).resolves.toBe(true)
         } finally {
             if (h.status().phase === 'running') await h.finish(true, false)
             await sending.catch(() => {})
@@ -7974,7 +8036,7 @@ describe('native Send from the plugin API and the DevTool autopilot', () => {
         }
     })
 
-    it.each(['bodyIntercepter', 'toolRoundIntercepter'] as const)('preview summary uses only the captured Prompt body interceptor (%s)', async kind => {
+    it('preview summary uses only the captured Prompt body interceptor', async () => {
         const h = await fixture({ messageCount: 2 })
         const plugin = await loadSendChatPlugin('replacer')
         const send = await import('./index.svelte')
@@ -7985,102 +8047,12 @@ describe('native Send from the plugin API and the DevTool autopilot', () => {
                 return { prompt: body.prompt + ' ' + label }
             })
             settlePlugin()
-            previewPort(h, { kind, preparing: true, label: 'openai', body: { prompt: 'Synthetic' } }, answer => {
-                const { value } = JSON.parse(answer.text)
-                return { prompt: [{ role: 'system', content: (kind === 'toolRoundIntercepter' ? value.replacement : value).prompt }] }
-            })
+            previewPort(h, { kind: 'bodyIntercepter', preparing: true, label: 'openai', body: { prompt: 'Synthetic' } },
+                answer => ({ prompt: [{ role: 'system', content: JSON.parse(answer.text).value.prompt }] }))
             await expect(h.sendChat({ preview: true }), 'Prompt accepts the captured interceptor').resolves.toBe(true)
             expect(send.previewFormated).toEqual([{ role: 'system', content: 'Synthetic openai' }])
             expect(late).not.toHaveBeenCalled()
         } finally {
-            await plugin.unload()
-        }
-    })
-
-    it('answers the page calls of a start trigger in a preview while plugins can still save', async () => {
-        const h = await fixture({ messageCount: 2 })
-        const { alertStore } = h.current.stores
-        const send = await import('./index.svelte')
-        h.database.characters[0].triggerscript = [{ comment: '', type: 'start', conditions: [], effect: [] }]
-        const plugin = await loadSendChatPlugin('replacer')
-        settlePlugin()
-        const answers: unknown[] = []
-        const calls = pageCalls()
-        const order = [calls.input, { ...calls.avatar, characterId } as NativeHostCall, calls.image]
-        previewPort(h, order[0], answer => {
-            answers.push(JSON.parse(answer.text))
-            return order[answers.length] ?? { prompt: [{ role: 'system', content: 'Synthetic' }] }
-        })
-        const preview = h.sendChat({ preview: true })
-        void preview.catch(() => {})
-        try {
-            await vi.waitFor(() => expect(get(alertStore)).toMatchObject({ type: 'input', msg: 'Where?' }))
-            await plugin.api._setPluginStorage('during', 'saved')
-            alertStore.set({ type: 'none', msg: 'Typed name' })
-            await expect(preview).resolves.toBe(true)
-            // The synthetic character has no image, and no image provider is set.
-            expect(answers).toEqual([{ ok: true, value: 'Typed name' }, { ok: true, value: '' }, { ok: true, value: 'null' }])
-            expect(send.previewFormated).toEqual([{ role: 'system', content: 'Synthetic' }])
-        } finally {
-            if (alertStore.dialogVisible()) alertStore.set({ type: 'none', msg: '' })
-            await preview.catch(() => {})
-            await plugin.unload()
-        }
-    })
-
-    it('serves the model request of a start trigger in a preview', async () => {
-        const h = await fixture({ messageCount: 2 })
-        const send = await import('./index.svelte')
-        const name = 'synthetic-trigger'
-        h.database.subModel = 'pluginmodel:::' + name
-        const plugin = await loadSendChatPlugin('provider')
-        const seen: unknown[] = []
-        plugin.api.addProvider(name, async ({ prompt_chat }) => {
-            seen.push(prompt_chat)
-            return { success: true, content: 'Synthetic answer' }
-        })
-        const edit = (messages: OpenAIChat[], mode: string) => messages.map(message => ({ ...message, content: message.content + ' ' + mode }))
-        const { pluginV2 } = await import('../plugins/plugins.svelte')
-        pluginV2.replacerbeforeRequest.add(edit)
-        settlePlugin()
-        try {
-            previewPort(h, { kind: 'replacerBeforeRequest', preparing: true, mode: 'submodel', messages: [{ role: 'user', content: 'Ask' }] }, answer => {
-                const { value } = JSON.parse(answer.text)
-                if (answer.id === '2') return { prompt: [{ role: 'system', content: value.value }] }
-                const call = summaryProvider(name, value) as Extract<NativeHostCall, { kind: 'provider' }>
-                return { ...call, argument: { ...call.argument!, mode: 'submodel' } }
-            })
-            await expect(h.sendChat({ preview: true })).resolves.toBe(true)
-            expect(h.previewRequests[0].host.plugins?.scriptProviders).toContainEqual(expect.objectContaining({ name, registered: true }))
-            expect(seen).toEqual([[{ role: 'user', content: 'Ask submodel' }]])
-            expect(send.previewFormated).toEqual([{ role: 'system', content: 'Synthetic answer' }])
-        } finally {
-            pluginV2.replacerbeforeRequest.delete(edit)
-            await plugin.unload()
-        }
-    })
-
-    it('lists the page tools of a Body preview while the listing plugin saves', async () => {
-        const h = await fixture({ messageCount: 2 })
-        const send = await import('./index.svelte')
-        const { registerMCPModule, unregisterMCPModule } = await import('./mcp/pluginmcp')
-        const calls = pageCalls()
-        const entry = 'plugin:synthetic'
-        h.database.modules = [{ name: 'Tools', description: '', id: 'synthetic-tools', mcp: { url: entry } }]
-        h.database.enabledModules = ['synthetic-tools']
-        const plugin = await loadSendChatPlugin('replacer')
-        settlePlugin()
-        await registerMCPModule({ identifier: entry, name: entry, version: '1', description: '' }, async () => {
-            await plugin.api._setPluginStorage('listing', 'saved')
-            return [{ name: 'lookup', description: 'Synthetic', inputSchema: { type: 'object' } }]
-        }, async () => { throw new Error('A preview ran a tool') })
-        try {
-            previewPort(h, calls.initialize, answer => answer.id === '1' ? calls.list
-                : { body: JSON.stringify(JSON.parse(answer.text).value) })
-            await expect(h.sendChat({ previewPrompt: true })).resolves.toBe(true)
-            expect(JSON.parse(send.previewBody)).toEqual([{ name: 'lookup', description: 'Synthetic', inputSchema: { type: 'object' } }])
-        } finally {
-            await unregisterMCPModule(entry)
             await plugin.unload()
         }
     })

@@ -49,7 +49,7 @@ type Case = {
     /** The caller offers the tools of the Risu Access client, as Iris does. */
     risuAccess?: true
     plugin?: SubrequestPlugin
-    context?: typeof requestContext
+    context?: { chat: typeof requestContext.chat; triggerscript: triggerscript[] }
 }
 type RequestRecord = { method: string; path: string; body: unknown; url?: string; headers?: Record<string, string> }
 
@@ -102,21 +102,6 @@ function iris(id: string, settings: Case['settings'], replies: Reply[]): Case {
     ] }
 }
 
-const unknown = { name: 'lookup', input: { query: 'synthetic' } }
-const unknownCall = { id: 'call_1', type: 'function', function: { name: unknown.name, arguments: JSON.stringify(unknown.input) } }
-const chatUnknown: Reply = { status: 200, body: { choices: [{ message: { role: 'assistant', content: 'Looking.', tool_calls: [unknownCall] } }] } }
-const claudeUnknown: Reply = { status: 200, body: { type: 'message', role: 'assistant', stop_reason: 'tool_use', content: [
-    { type: 'text', text: 'Looking.' }, { type: 'tool_use', id: 'toolu_1', ...unknown },
-] } }
-const parameters = { type: 'object', properties: { query: { type: 'string' } } }
-
-/** A request whose model calls a tool that no client offers. An additional parameter can declare it. */
-function toolCall(id: string, settings: Case['settings'], replies: Reply[], declaration?: unknown, options: Partial<Case['options']> = {}): Case {
-    const additionalParams: [string, string][] = declaration ? [['tools', 'json::' + JSON.stringify([declaration])]] : []
-    return row('tools-' + id, 'submodel', { applyAdditionalParamsToAll: true, additionalParams, ...settings }, { noMultiGen: true, ...options }, replies)
-}
-const chatTool = { type: 'function', function: { name: unknown.name, parameters } }
-
 const kobold = {
     koboldURL: 'https://synthetic-kobold.invalid', maxContext: 4096, instructChatTemplate: 'jinja',
     JinjaTemplate: '{% for message in messages %}[{{ message.role }}|{{ risu_user }}|{{ risu_char }}] {{ message.content }}\n{% endfor %}',
@@ -157,6 +142,12 @@ const requestContext = {
         { type: 'v2SetRequestState', index: '0', indexType: 'value', value: 'edited', valueType: 'var', indent: 0 },
     ] }] satisfies triggerscript[],
 }
+/** TypeScript runs an editRequest listener only for the main request. */
+const listenerContext = {
+    chat: requestContext.chat,
+    triggerscript: [{ type: 'start', comment: '', conditions: [], effect: [{ type: 'triggerlua',
+        code: "listenEdit('editRequest', function(id, value) value[1].content = 'Changed.' return value end)" }] }] satisfies triggerscript[],
+}
 const dynamicSchema = {
     ...structured, subModel: 'gpt4om',
     jsonSchema: 'interface Reply {\n    {{getvar::prefix}}{{lastmessage}}: string;\n}',
@@ -189,6 +180,7 @@ const cases: Case[] = [
         requestRetrys: 1, fallbackModels: { ...fallback(), translate: ['gpt4o', 'gpt41-nano'] },
     }, {}, [failure, failure, answer('Recovered')]), messages: [{ role: 'user', content: '\uE9B8hello\uE9B9' }],
         context: requestContext, plugin: 'replacers' },
+    { ...row('request-listener', 'submodel', {}), context: listenerContext },
     imageTranslation('auto', 'auto', { subModel: 'gpt4om', gptVisionQuality: 'high' }, answer(regions)),
     imageTranslation('manual', 'manual', {
         ...structured, extractJson: 'translation', subModel: 'gemini-2.5-flash', google: { accessToken: 'synthetic-google', projectId: '' },
@@ -308,30 +300,6 @@ const cases: Case[] = [
         { status: 200, body: { candidates: [{ finishReason: 'STOP', content: { role: 'model', parts: [{ text: 'Synthetic Character.' }] } }] } },
     ]),
     iris('not-offered', { ...cohere, subModel: 'cohere-command-r-plus-04-2024' }, [{ status: 200, body: { text: 'No tools.' } }]),
-    toolCall('declared-chat', { subModel: 'gpt4om' }, [chatUnknown, answer('Low tide.')], chatTool),
-    { ...toolCall('declared-chat-stream', { subModel: 'gpt4om' }, [
-        stream(openaiFrame('Looking.'), { choices: [{ index: 0, delta: { tool_calls: [{ index: 0, ...unknownCall }] } }] }),
-        stream(openaiFrame('Low tide.')),
-    ], chatTool, { useStreaming: true }), acceptStream: true },
-    { ...toolCall('declared-direct', {}, [chatUnknown, answer('Low tide.')], chatTool, { blockPlugins: true, staticModel: 'gpt4o' }), direct: true },
-    toolCall('undeclared-responses', { subModel: 'gpt4o-response-api' }, [
-        { status: 200, body: { output: [
-            { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'Looking.' }] },
-            { type: 'function_call', id: 'fc_1', call_id: 'call_1', name: unknown.name, arguments: JSON.stringify(unknown.input) },
-        ] } },
-        { status: 200, body: { output: [{ type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'Low tide.' }] }] } },
-    ]),
-    toolCall('declared-gemini', { ...gemini, subModel: 'gemini-2.5-flash' }, [
-        { status: 200, body: { candidates: [{ finishReason: 'STOP', content: { role: 'model', parts: [
-            { text: 'Looking.' }, { functionCall: { name: unknown.name, args: unknown.input } },
-        ] } }] } },
-        { status: 200, body: geminiFrame('Low tide.') },
-    ], { functionDeclarations: [{ name: unknown.name, parameters }] }),
-    toolCall('declared-claude', { subModel: 'claude-sonnet-4-6' }, [claudeUnknown, recovered], { name: unknown.name, input_schema: parameters }),
-    toolCall('undeclared-chat', { subModel: 'gpt4om' }, [chatUnknown, answer('Low tide.')]),
-    toolCall('undeclared-claude', { subModel: 'claude-sonnet-4-6' }, [claudeUnknown, recovered]),
-    toolCall('undeclared-claude-retry', { subModel: 'claude-sonnet-4-6', requestRetrys: 1 }, [claudeUnknown, failure, recovered]),
-    toolCall('responses-search', { subModel: 'gpt4o-response-api', modelTools: ['search'] }, [{ status: 200, body: { output_text: 'Low tide.' } }]),
     profile('echo', 'echo_model', { echoMessage: 'Echo summary.', echoDelay: 0 }, []),
     profile('novelai', 'novelai_kayra', { novelai: { token: 'synthetic-novelai', model: 'kayra-v1' }, NAIappendName: true },
         [{ status: 200, body: { output: 'NovelAI summary.' } }]),
@@ -518,6 +486,7 @@ for (const entry of cases) it('auxiliary request ' + entry.id, async () => {
             ])
             expect(outcome).toEqual({ result: { type: 'success', result: 'Recovered!', model: 'gpt41-nano' } })
         }
+        if (entry.id === 'request-listener') expect(requests[0].body).toMatchObject({ messages: [{ content: 'The tide rose.' }] })
         if (entry.id === 'image-translation-auto') {
             expect(requests[0].body).toMatchObject({
                 messages: [{ content: [{ image_url: { url: png, detail: 'high' } }, { text: 'Translate into French.' }] }],
@@ -568,8 +537,6 @@ for (const entry of cases) it('auxiliary request ' + entry.id, async () => {
         if (entry.id === 'stream-script') expect(outcome).toMatchObject({ result: { type: 'streaming', result: 'Low tide.' } })
         if (entry.withoutTools) expect(requests[0].body).not.toHaveProperty('tools')
         const { type: alertType, msg: alert } = get(alertStore)
-        if (entry.id === 'tools-responses-search') expect(requests[0].body).toMatchObject({ tools: [{ type: 'web_search_preview' }] })
-        if (entry.id.startsWith('tools-declared-')) for (const { body } of requests) expect(body).toHaveProperty('tools')
         if (entry.id === 'risu-access-not-offered') expect(requests[0].body).not.toHaveProperty('tools')
         else if (entry.risuAccess) {
             expect(toolCalls).toEqual([{ name: lookup.name, arguments: lookup.input, result: [

@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { get } from 'svelte/store'
 
@@ -6,7 +7,7 @@ vi.mock('@tauri-apps/api/core', async original => ({ ...await original<typeof im
 vi.mock('../process/nativeInteraction', () => ({ runInputInteraction: native.scripts } satisfies Partial<typeof import('../process/nativeInteraction')>))
 vi.mock('../parser/parser.svelte', async () => (await import('../parser/parser.testSupport')).parserStubModule())
 import { language } from '../../lang'
-import { alertStore, CharEmotion, CurrentTriggerIdStore, selectedCharID } from '../stores.svelte'
+import { alertStore, CharEmotion, CurrentTriggerIdStore, ReloadChatPointer, selectedCharID } from '../stores.svelte'
 import { pluginV2 } from '../plugins/plugins.svelte'
 import type { Database, Message } from './database.svelte'
 import { appVer, getDatabase, normalizeDatabaseDefaults, setDatabaseLite } from './database.svelte'
@@ -299,11 +300,14 @@ describe('runNativeInput with editinput plugin handlers', () => {
             if (!request || (request.phase !== 'trigger' && request.phase !== 'chained')) return invoke(command, args)
             if (replies.has(request.requestId)) return replies.get(request.requestId)
             replies.set(request.requestId, request.phase === 'trigger'
-                ? { ...await commitTrigger(store, request), text: 'Lua {{user}}', luaInputTriggerNotice: { kind: 'error' } }
+                ? { ...await commitTrigger(store, request), text: 'Lua {{user}}', luaInputTriggerNotice: { kind: 'error' }, redraw: { rows: [900] } }
                 : await commitInput(store, request))
             throw new Error('Lost commit reply')
         })
         const seen: unknown[] = []
+        const drawnOver: unknown[] = []
+        ReloadChatPointer.set({})
+        const stopWatching = ReloadChatPointer.subscribe(rows => { if (rows[900]) drawnOver.push([rows[900], chat().scriptstate?.$a]) })
         pluginV2.editinput.add(text => {
             seen.push([chat().message.at(-1)?.data, chat().scriptstate?.$a, text, get(alertStore).msg])
             chat().scriptstate = { $a: 'h' }
@@ -312,7 +316,10 @@ describe('runNativeInput with editinput plugin handlers', () => {
         })
 
         await expect(runNativeInput(runtime, withHandlers(1))).resolves.toEqual({ kind: 'stored' })
+        stopWatching()
         expect(seen).toEqual([['Edited.', '1', 'Lua {{user}}', language.risuNest.luaInputTriggerError]])
+        expect(drawnOver[0]).toEqual([1, '1'])
+        expect(get(ReloadChatPointer)[900]).toBe(1)
         alertStore.set({ type: 'none', msg: '' })
         expect(alertStore.hasDialogs()).toBe(false)
         const [trigger, retry, handlers, chained, last] = inputRequests()
@@ -337,6 +344,20 @@ describe('runNativeInput with editinput plugin handlers', () => {
         await expect(runNativeInput(runtime, withHandlers(1))).resolves.toEqual({ kind: 'stored' })
         expect(seen).toEqual([['', language.risuNest.luaInputError]])
         expect(inputRequests().at(-1)).toMatchObject({ phase: 'chained', text: 'hello {{user}}' })
+    })
+
+    // The Rust replay of these recorded cases holds the native reply to the same `text`.
+    const recorded = (JSON.parse(readFileSync('tests/fixtures/rust-core/input/stage.expected.json', 'utf8')) as
+        { cases: { id: string, result: { lua?: { text: string } } }[] }).cases.flatMap(({ id, result }) => result.lua ? [{ id, text: result.lua.text }] : [])
+    it.each(recorded)('gives the plugin handlers the text the input listeners of $id returned', async ({ text }) => {
+        const { store, runtime } = await inputRuntime()
+        handlersNative(store)
+        native.invoke.mockResolvedValueOnce({ kind: 'unchanged', revision: runtime.revision, text })
+        const seen: string[] = []
+        pluginV2.editinput.add(value => { seen.push(value); return `${value}:plugin` })
+        await expect(runNativeInput(runtime, withHandlers(1))).resolves.toEqual({ kind: 'stored' })
+        expect(seen).toEqual([text])
+        expect(inputRequests().at(-1)).toMatchObject({ phase: 'chained', text: `${text}:plugin` })
     })
 
     it('runs the handlers outside the paused writes, then the stage over their text', async () => {

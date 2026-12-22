@@ -255,9 +255,8 @@ mod tests {
         assert_eq!(output.text.as_unicode(), Some("null||root|root|local"));
     }
 
-    // The send snapshot field by field: maps sorted, values as `JSON.stringify` writes them, and the author note link by
-    // what it resolves the stored note to.
-    fn describe(snapshot: Snapshot, input: &PromptInput, budget: &Budget) -> String {
+    // The send snapshot field by field: maps sorted, values as `JSON.stringify` writes them.
+    fn describe(snapshot: Snapshot, budget: &Budget) -> String {
         use std::collections::BTreeMap;
         use std::fmt::Write as _;
         let text = |units: &[u16]| String::from_utf16_lossy(units);
@@ -302,13 +301,10 @@ mod tests {
         writeln!(out, "global_lore={} emotion_images={} additional_assets={} prebuilt_asset_command={prebuilt_asset_command} \
             prebuilt_asset_exclude={}", list(&global_lore), entries(&emotion_images), entries(&additional_assets),
             entries(&prebuilt_asset_exclude)).unwrap();
-        let Chat { id, first_message_index, note, author_note_binding, variables, unreadable_variables, local_variables, messages,
+        let Chat { id, first_message_index, note, variables, unreadable_variables, local_variables, messages,
             local_lore, window_start } = chat;
-        let stored_note = input.conversation.get(b"note", budget).unwrap();
-        let linked = risunest_records::author_note::resolve(author_note_binding.as_ref(), stored_note, budget).unwrap();
-        writeln!(out, "chat id={} first_message_index={first_message_index} note={} binding={} resolves={}", opt(&id),
-            note.as_ref().map_or("<undefined>".to_owned(), json), author_note_binding.is_some(),
-            linked.map_or("<undefined>".to_owned(), json)).unwrap();
+        writeln!(out, "chat id={} first_message_index={first_message_index} note={}", opt(&id),
+            note.as_ref().map_or("<undefined>".to_owned(), json)).unwrap();
         writeln!(out, "variables={} unreadable_variables={:?} local_variables={}", map(&variables),
             unreadable_variables.iter().map(|key| text(key)).collect::<std::collections::BTreeSet<_>>(), map(&local_variables)).unwrap();
         writeln!(out, "messages={} local_lore={} window_start={window_start:?}", list(&messages), list(&local_lore)).unwrap();
@@ -358,11 +354,11 @@ mod tests {
         let host = HostCapture::new(vec![(0, 32_400_000)], 4_000_000_000_000);
         let mut out = String::new();
         out.push_str("## rich\n");
-        out.push_str(&describe(snapshot(&rich, &budget, Some(&host)).unwrap(), &rich, &budget));
+        out.push_str(&describe(snapshot(&rich, &budget, Some(&host)).unwrap(), &budget));
         out.push_str("## rich without host\n");
-        out.push_str(&describe(snapshot(&rich, &budget, None).unwrap(), &rich, &budget));
+        out.push_str(&describe(snapshot(&rich, &budget, None).unwrap(), &budget));
         out.push_str("## plain\n");
-        out.push_str(&describe(snapshot(&plain, &budget, None).unwrap(), &plain, &budget));
+        out.push_str(&describe(snapshot(&plain, &budget, None).unwrap(), &budget));
         for (model, extra) in [
             (r#""reverse_proxy""#, r#","customAPIFormat":2,"enableCustomFlags":true,"customFlags":[1,99]"#),
             (r#""openrouter""#, ""), (r#""nanogpt""#, ""), (r#""claude-sonnet-4-6""#, ""), (r#""gpt-5.5""#, ""),
