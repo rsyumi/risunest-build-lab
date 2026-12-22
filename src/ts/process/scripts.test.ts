@@ -1455,7 +1455,7 @@ describe('live display script ordering', () => {
 
     const openRow = (characterId: string, conversationId: string) => openDisplayHistory({
         captureSelectedConversationAuthority: () => null, getActiveConversationSession: () => mocks.state.session as never,
-        peekDisplayRecordRevision: () => mocks.state.session?.storeRevision ?? 1, flushPendingDataLocally: async () => {},
+        peekDisplayRecordRevision: () => mocks.state.session?.storeRevision ?? 1, flushPendingDataLocallyForCheckpoint: async () => true,
     }, characterId, conversationId)
 
     function renderRow(f: ReturnType<typeof fixture>, index: number, reads: DisplayReadRecord, onScripts?: () => void) {
@@ -1725,6 +1725,32 @@ describe('live display script ordering', () => {
         } finally {
             mocks.state.runtime = null
             vi.mocked(invoke).mockReset()
+            f.cleanup()
+        }
+    })
+
+    it.each([
+        'an open session', 'an open session whose pass fails after the rules', 'a chat without a session',
+    ])('stops writing a message once ten displays in a row changed it: %s', async (kind) => {
+        const f = fixture()
+        const fails = kind.includes('fails')
+        if (kind.includes('without')) mocks.state.session = null
+        f.char.customscript = [{ ...makeScript('^x\\+*$', '$&+'), type: 'editdisplay' }, { ...makeScript('\\+$', '@@inject'), type: 'editdisplay' }]
+        if (fails) {
+            Object.assign(mocks.database, { dynamicAssets: true, dynamicAssetsEditDisplay: true })
+            f.char.additionalAssets = [['portrait', 'portrait.png', 'png']]
+            mocks.state.onHypaAddText = () => { throw new Error('No embedding model') }
+        }
+        try {
+            for (let pass = 0; pass < 12; pass++) {
+                const shown = processScriptFull(f.char, f.chat.message[0].data, 'editdisplay', 0, {}, { cache: 'bypass', regexWorker: false })
+                if (fails) await expect(shown).rejects.toThrow('No embedding model')
+                else await shown
+            }
+            expect(f.chat.message[0].data).toBe('x++++++++++')
+        } finally {
+            Object.assign(mocks.database, { dynamicAssets: false, dynamicAssetsEditDisplay: false })
+            mocks.state.onHypaAddText = null
             f.cleanup()
         }
     })

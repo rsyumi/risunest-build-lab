@@ -224,7 +224,7 @@ async fn replay_web_requests(selected: fn(&str) -> bool) {
     let fixture: Json = serde_json::from_str(include_str!("../../../tests/fixtures/native-generation/aux-request.json")).unwrap();
     let cases = fixture["cases"].as_array().unwrap();
     for required in [
-        "schema-selected", "direct-schema-selected", "trigger-retry-reset",
+        "schema-selected", "direct-schema-selected", "trigger-retry-reset", "request-listener",
         "image-translation-auto", "image-translation-manual", "image-translation-claude",
         "pp3-translate-provider", "pp3-submodel-custom", "pp3-submodel-retry", "pp3-submodel-throw", "plugin-early-return",
         "direct-multigen-chat", "direct-multigen-empty", "direct-multigen-responses", "direct-novellist", "direct-novellist-error", "direct-novellist-401",
@@ -707,10 +707,10 @@ fn web_requests_refuse_unserved_options_and_only_selected_request_hooks() {
         ("direct skips outer hooks", json!({}), json!({"direct":true,"expectedModel":"gpt4o"}),
             json!({"mcpIds":["plugin:aux"],"replacerBeforeRequest":1,"replacerAfterRequest":1}), json!({"triggerscript":[request,lua]}), ""),
         ("card trigger", json!({}), json!({}), json!({}), json!({"triggerscript":[request]}), "triggers"),
-        ("card Lua", json!({}), json!({}), json!({}), json!({"triggerscript":[lua]}), "lua-edit-request"),
+        ("card Lua", json!({}), json!({}), json!({}), json!({"triggerscript":[lua]}), ""),
         ("module MCP", json!({"modules":[{"id":"m","mcp":{"url":"internal:dice"}}],"enabledModules":["m"]}),
             json!({}), json!({}), json!({}), ""),
-        ("module Lua", json!({"modules":[{"id":"m","trigger":[lua]}]}), json!({}), json!({}), json!({"modules":["m"]}), "lua-edit-request"),
+        ("module Lua", json!({"modules":[{"id":"m","trigger":[lua]}]}), json!({}), json!({}), json!({"modules":["m"]}), ""),
         ("module trigger", json!({"modules":[{"id":"m","trigger":[request]}],"moduleIntergration":"m"}),
             json!({}), json!({}), json!({}), "triggers"),
         ("inactive module", json!({"modules":[{"id":"m","trigger":[request,lua]}]}), json!({}), json!({}), json!({}), ""),

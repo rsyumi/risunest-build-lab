@@ -600,6 +600,13 @@ fn replays_the_typescript_trigger_oracle() {
                             differ("returned", "TS returned null but the run produced output".into());
                         }
                     }
+                    // The run ended early.
+                    "undefined" => {
+                        let empty = SystemPrompt { start: String::new(), historyend: String::new(), promptend: String::new() };
+                        if system != empty || output.stop_sending || output.send_ai_prompt {
+                            differ("returned", "TS returned undefined but the run asks for something".into());
+                        }
+                    }
                     other => differ("returned", format!("ts returned {other}, rust finished")),
                 }
                 compared += 1;

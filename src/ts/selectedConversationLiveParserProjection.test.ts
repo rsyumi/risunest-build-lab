@@ -153,7 +153,7 @@ function harness(options: {
                 },
             } as any,
             captureSelectedConversationTarget: () => ({ ...target }),
-            getActiveConversationSession: () => null, peekDisplayRecordRevision: () => null, flushPendingDataLocally: async () => {},
+            getActiveConversationSession: () => null, peekDisplayRecordRevision: () => null, flushPendingDataLocallyForCheckpoint: async () => true,
             captureSelectedConversationAuthority: () => windowed
                 ? {
                     kind: 'windowed',
