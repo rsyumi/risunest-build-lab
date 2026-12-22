@@ -2208,6 +2208,7 @@ export const languageKorean = {
         },
 
         backgroundDataFailed: '일부 데이터 변경을 완료하지 못했습니다.',
+        savingDelayed: '다른 작업이 데이터를 사용하고 있어 저장이 지연되고 있습니다.',
         scriptTimeout: 'Lua 스크립트 실행 시간이 초과되어 중단되었습니다.',
         textServiceFailed: '텍스트를 처리하지 못했습니다.',
         luaRequestError: 'Lua editRequest 리스너 실행 중 오류가 발생했습니다.',
@@ -2220,7 +2221,6 @@ export const languageKorean = {
             requestHeader: '요청 헤더에 보낼 수 없는 이름이나 값이 있어 메시지를 보내지 못했습니다.',
             interaction: "앱에서 실행할 수 없는 설정이나 내용이 있어 트리거나 버튼을 실행하지 못했습니다. RisuNest 설정의 성능에서 '응답을 앱에서 생성'을 끄고 다시 시도해주세요.",
             receiveInterrupted: '동기화를 완료하지 못해 메시지를 보내지 못했습니다. 동기화를 다시 연결하거나 연결 해제한 후 다시 시도해주세요.',
-            continueReroll: '재생성이 끝나지 않은 응답이라 계속할 수 없습니다. 채팅을 다시 연 후 다시 시도해주세요.',
         },
         displayRecovery: {
             notice: '디스플레이 수정을 끄고 채팅을 열었습니다.',

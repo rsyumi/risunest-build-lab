@@ -4,16 +4,13 @@ import { language } from '../../lang'
 import { alertStore } from '../alert'
 import { isTauri } from '../platform'
 import { capturePluginParticipation, pluginV2 } from '../plugins/plugins.svelte'
-import { isConversationStop } from '../process/conversationStop'
 import { captureNativeEnvironment } from '../process/nativeHostCapture'
-import { runInputInteraction } from '../process/nativeInteraction'
 import { endNativeInputHost, startNativeInputHost } from '../process/nativePluginHost'
-import { applyScriptRedraws } from '../process/scriptDisplayRefresh'
-import { noticeRegexTimeout, noticeScriptTimeout } from '../process/scriptTimeoutNotice'
+import { noticeScriptTimeout } from '../process/scriptTimeoutNotice'
 import { CharEmotion, DBState } from '../stores.svelte'
 import { getDeviceSettings, getNativeOllamaGeneration } from './deviceSettings'
 import { getEffectivePresetId } from './effectiveIdentityState'
-import type { NativeGenerationHost, NativePluginParticipation } from './nativeGeneration'
+import type { NativeGenerationHost } from './nativeGeneration'
 import { runNativeScriptCommand, type NativeScriptTarget } from './nativeScriptCommit'
 import type { PersistentDataRuntime } from './persistentDataRuntime'
 
@@ -23,23 +20,18 @@ export interface NativeInputHost {
     readonly timeZone: { readonly transitions: readonly (readonly [number, number])[]; readonly end: number }
     /** A recovery start keeps regex off. */
     readonly regexExcluded: boolean
-    readonly plugins: { readonly settled: boolean; readonly editInput: number; readonly provider?: NativePluginParticipation['provider'] }
+    readonly plugins: { readonly settled: boolean; readonly editInput: number }
 }
 
 /** `native_script_input`'s reply. */
 export type NativeInputReply = {
     readonly luaInputTriggerNotice?: { readonly kind: 'error' | 'timeout' }
     readonly luaInputNotice?: { readonly kind: 'error' | 'timeout' }
-    readonly redraw?: { readonly rows: readonly (number | string | null)[] }
 } & (
     | { readonly kind: 'committed'; readonly revision: number; readonly affectedUnitKeys: readonly string[]; readonly text?: string;
-        readonly emotions: readonly (readonly [string, string])[]
-        /** A limit stopped an `editinput` rule, and the row went on without it. */
-        readonly regexTimeoutNotice?: boolean }
+        readonly emotions: readonly (readonly [string, string])[] }
     | { readonly kind: 'unchanged'; readonly revision: number; readonly text?: string }
     | { readonly kind: 'declined'; readonly name: string }
-    /** Nothing ran: the scripts need the page, a model or token counts, as `name` says. */
-    | { readonly kind: 'interactive'; readonly name: string }
     | { readonly kind: 'stale'; readonly reason: string }
     /** `message` is the text TypeScript shows, in place of the name. */
     | { readonly kind: 'failed'; readonly name: string; readonly message?: string }
@@ -101,7 +93,6 @@ function reportInputNotices(reply: NativeInputReply) {
             else alertStore.set({ type: 'error', msg: message })
         } catch (error) { console.error(error) }
     }
-    if (reply.kind === 'committed' && reply.regexTimeoutNotice) noticeRegexTimeout()
 }
 
 /** What `processScript` records for each matched `@@emo` rule, with this call's time. */
@@ -138,8 +129,7 @@ const ended = (message: string | null): NativeInputOutcome => ({ kind: 'ended', 
 
 /**
  * Without handlers, the whole stage is atomic. With handlers, adopt the trigger first. After the handlers,
- * run the rest over their text (`chained`), or only record its `@@emo` matches (`stopped`). Scripts that need
- * the page or the network run as an interaction in place of the first call.
+ * run the rest over their text (`chained`), or only record its `@@emo` matches (`stopped`).
  */
 async function runStage(runtime: PersistentDataRuntime, submit: NativeInputSubmit, text: string,
     phase?: 'trigger' | 'chained' | 'stopped'): Promise<NativeInputOutcome> {
@@ -174,10 +164,7 @@ async function runStage(runtime: PersistentDataRuntime, submit: NativeInputSubmi
             return ended(failureMessage(errorName(error)))
         }
         const { reply, adoption } = result
-        if (!submit.signal?.aborted && runtime.getStorageAuthorityEpoch() === authorityEpoch) {
-            if (reply.redraw) applyScriptRedraws(reply.redraw.rows)
-            reportInputNotices(reply)
-        }
+        if (!submit.signal?.aborted && runtime.getStorageAuthorityEpoch() === authorityEpoch) reportInputNotices(reply)
         switch (reply.kind) {
             case 'committed':
                 // The commit went into a library this WebView no longer shows.
@@ -192,8 +179,6 @@ async function runStage(runtime: PersistentDataRuntime, submit: NativeInputSubmi
                 // Only the first call can hand this submit back to TypeScript.
                 if (phase && phase !== 'trigger') return ended(failureMessage(reply.name))
                 return stopped(submit) ? ended(null) : { kind: 'declined', name: reply.name }
-            case 'interactive':
-                return runInteractively(runtime, submit, text)
             case 'stale':
                 // A history window is read again once after another revision landed first.
                 if (reply.reason === 'revision' && attempt === 1) continue
@@ -207,19 +192,6 @@ async function runStage(runtime: PersistentDataRuntime, submit: NativeInputSubmi
                 return ended(failureMessage(String((reply as { kind: unknown }).kind)))
         }
     }
-}
-
-async function runInteractively(runtime: PersistentDataRuntime, submit: NativeInputSubmit, text: string): Promise<NativeInputOutcome> {
-    if (stopped(submit)) return ended(null)
-    let scripts
-    try {
-        scripts = await runInputInteraction(text, submit.signal)
-    } catch (error) {
-        return ended(isConversationStop(error) ? null : errorName(error))
-    }
-    if (stopped(submit)) return ended(null)
-    if (scripts.kind === 'declined') return scripts
-    return submit.host.plugins.editInput > 0 ? runWithHandlers(runtime, submit, scripts.text) : runStage(runtime, submit, scripts.text, 'chained')
 }
 
 /** Serves the `handlers` call until it answers. Stop withdraws it while no handler has received it. */
@@ -298,10 +270,9 @@ async function runWithHandlers(runtime: PersistentDataRuntime, submit: NativeInp
 }
 
 export function captureNativeInputHost(now = Date.now()): NativeInputHost {
-    const { settled, provider } = capturePluginParticipation()
     return {
         ...captureNativeEnvironment(now),
-        plugins: { settled, editInput: pluginV2.editinput.size, ...(provider && { provider }) },
+        plugins: { settled: capturePluginParticipation().settled, editInput: pluginV2.editinput.size },
     }
 }
 

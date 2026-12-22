@@ -60,13 +60,6 @@ vi.mock('../../src/ts/process/historyWindowIndex', async (original) => {
     return { ...actual, resolveHistoryWindowChat }
 })
 
-// A display `@@inject` asks the runtime whether a native send holds the chat. No case has a stored one.
-vi.mock('../../src/ts/storage/persistentDataRuntime.svelte', async (original) => {
-    const actual = await original<typeof import('../../src/ts/storage/persistentDataRuntime.svelte')>()
-    const runtime = { getNativeGenerationGuards: () => [] } as unknown as ReturnType<typeof actual.getPersistentDataRuntime>
-    return { ...actual, getPersistentDataRuntime: () => runtime }
-})
-
 import { get } from 'svelte/store'
 import { normalizeDatabaseDefaults, setDatabase, getDatabase, type Database, type character, type customscript } from '../../src/ts/storage/database.svelte'
 import { characterFormatUpdate } from '../../src/ts/characters'
@@ -84,7 +77,6 @@ type LuaEffect = { setChat: [number, string] } | { addChat: ['user' | 'char', st
 type Run = {
     mode: ScriptMode; input: Input; chatIndex?: number; role?: string; lua?: Reply; luaEffects?: LuaEffect[]; hooks?: Reply[]; fill?: number
     unsupported?: string
-    anyOrder?: boolean
 }
 type ChatSetup = { messages?: { role: 'user' | 'char'; data: string }[]; firstMessage?: string; alternateGreetings?: string[]; fmIndex?: number }
 type Case = {
