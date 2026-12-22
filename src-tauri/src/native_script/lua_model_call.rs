@@ -1,6 +1,5 @@
 //! What `LLMMain`, `axLLMMain` and `simpleLLM` of `scriptings.ts` read from their arguments before they ask a model.
 use super::lua_edit::host_text;
-use crate::native_generation::request_triggers::RequestView;
 use risunest_ir::chat::Role;
 use risunest_ir::{json, Budget, Error as IrError, OwnedVec, Text, Value};
 use risunest_native_lua_experimental::GateArgument;
@@ -35,8 +34,6 @@ pub(crate) struct ModelCall {
     pub character_name: Option<Text>,
     /// The stored texts the request renders, each before what the script's conversation makes of it.
     pub rendered: Vec<(Text, Text)>,
-    /// What the request triggers read of the script's conversation; `None` where it is the stored one.
-    pub view: Option<Box<RequestView>>,
 }
 
 pub(super) enum Arguments {
@@ -71,7 +68,7 @@ pub(super) fn simple(argument: &GateArgument, budget: &Budget) -> Result<Argumen
         GateArgument::Nil => return Ok(Arguments::Thrown("Cannot read properties of null (reading 'replace')")),
         _ => return Ok(Arguments::Thrown(NOT_TEXT)),
     }
-    Ok(Arguments::Call(ModelCall { mode: "model", streaming: false, form: ModelReplyForm::Object, character_name: None, rendered: Vec::new(), view: None,
+    Ok(Arguments::Call(ModelCall { mode: "model", streaming: false, form: ModelReplyForm::Object, character_name: None, rendered: Vec::new(),
         messages: vec![ModelMessage { role: Role::User, content: host_text(argument, budget)?, inlays: Vec::new() }] }))
 }
 
@@ -133,7 +130,7 @@ pub(super) fn chat(prompt: Value, multimodal: &GateArgument, options: &GateArgum
         }
     } else { "model" };
     let streaming = matches!(options.get(b"streaming", budget)?, Some(Value::Bool(true)));
-    Ok(Arguments::Call(ModelCall { mode, streaming, form: ModelReplyForm::Json, messages, character_name: None, rendered: Vec::new(), view: None }))
+    Ok(Arguments::Call(ModelCall { mode, streaming, form: ModelReplyForm::Json, messages, character_name: None, rendered: Vec::new() }))
 }
 
 fn invalid_mode(mode: &Value, budget: &Budget) -> Result<Arguments, IrError> {

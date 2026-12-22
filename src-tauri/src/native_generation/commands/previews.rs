@@ -93,11 +93,11 @@ pub(in crate::native_generation) async fn preview_limited<R: Runtime>(app: AppHa
         }
         Ok(())
     };
-    // The preview port serves the page's part of preparation and lists the tools of page clients.
+    // The preview port serves media reads, captured hooks and local embeddings.
     let capture = capture.map(|mut capture| {
-        capture.page_calls &= session.is_some();
+        capture.page_calls = false;
         capture.local_mini_lm &= session.is_some();
-        capture.local_distil_bart &= session.is_some();
+        capture.local_distil_bart = false;
         capture.emotion_mini_lm = false;
         capture.image_view = false;
         capture.finish_local_embedding_on_stop = false;
@@ -105,13 +105,13 @@ pub(in crate::native_generation) async fn preview_limited<R: Runtime>(app: AppHa
     });
     let intent = OllamaIntent { effective_preset_id, mode, host: capture, history_window: None,
         target: Target { character_id, conversation_id, expected_revision, library_identity, binding_authority } };
-    let body = kind == super::preview::PreviewKind::Body;
-    let (snapshot, target) = blocking(&app, move |store| Ok((store.generation_preview_snapshot(&intent, body), intent.target))).await?;
+    let (snapshot, target) = blocking(&app, move |store| Ok((store.generation_preview_snapshot(&intent), intent.target))).await?;
     ensure_live()?;
     let snapshot = match snapshot {
         Ok(snapshot) => snapshot,
         Err(error) => return refused(error),
     };
+    if let Err(error) = super::preview::admit(&snapshot, kind, session.is_some()) { return refused(error.into()); }
     let over = |bytes: usize| if bytes > max_bytes { Err(invalid("preview-limit")) } else { Ok(()) };
     let emotions = Arc::new(Mutex::new(Vec::new()));
     let host = host.with_inlays(app.clone()).with_lua_request(app.clone()).with_process_emotions({
@@ -131,8 +131,7 @@ pub(in crate::native_generation) async fn preview_limited<R: Runtime>(app: AppHa
             Ok(Some((metadata.revision, metadata.value.conversation["scriptstate"].take())))
         })
     };
-    let mcp = app.try_state::<crate::native_mcp::McpOwner>().map(|owner| owner.inner().clone()).unwrap_or_default();
-    let prepared = super::preview::prepare(snapshot, kind, &host, port.clone(), mcp, NativeCache::for_app(app.clone()),
+    let prepared = super::preview::prepare(snapshot, kind, &host, port.clone(), NativeCache::for_app(app.clone()),
         max_bytes, &emotions, read_variables);
     tokio::pin!(prepared);
     let outcome = loop {

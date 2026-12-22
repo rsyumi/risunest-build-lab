@@ -208,9 +208,9 @@ describe('runNativeInput with scripts that need the page', () => {
         const { store, runtime } = await inputRuntime()
         native.invoke.mockResolvedValueOnce(interactive).mockImplementation(async (_command, { request }) => commitInput(store, request))
         native.scripts.mockResolvedValue({ kind: 'ended', text: '' })
-        const generation = { signal: new AbortController().signal, reservation: { isCurrent: () => true, release: () => {} } }
-        await expect(runNativeInput(runtime, { ...SUBMIT, ...generation })).resolves.toEqual({ kind: 'stored' })
-        expect(native.scripts.mock.calls).toEqual([['hello {{user}}', generation]])
+        const signal = new AbortController().signal
+        await expect(runNativeInput(runtime, { ...SUBMIT, signal })).resolves.toEqual({ kind: 'stored' })
+        expect(native.scripts.mock.calls).toEqual([['hello {{user}}', signal]])
         expect(requests().map(request => [request.phase, request.text])).toEqual([[undefined, 'hello {{user}}'], ['chained', '']])
         expect(liveRows()).toEqual(['m1', 'm2', 'native-row'])
     })

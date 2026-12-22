@@ -7,6 +7,12 @@ pub(in crate::native_generation) fn has_output_listener(snapshot: &PreparationSn
     !evaluation.module_lua.as_slice().is_empty() || super::lua_admission::has_output_listener(&snapshot.history.character)
 }
 
+pub(super) fn admit_module_start(snapshot: &PreparationSnapshot, db: &Value, evaluation: &Evaluation)
+    -> Result<(), PreparationError> {
+    if super::igp::enabled(db) && super::request_triggers::active(snapshot, evaluation) { return Err(unsupported("triggers")); }
+    Ok(())
+}
+
 pub(super) enum OutputScope { Preflight, EditOnly, Response }
 
 /// Returns the current selection and whether its declarative output triggers need the page.
@@ -34,10 +40,9 @@ fn admit_response_for(snapshot: &PreparationSnapshot, scope: OutputScope) -> Res
         plugin_participation(&db, snapshot.host.as_ref())?;
         admit_view_screen(snapshot)?;
         let (budget, mut evaluation) = evaluation(snapshot)?;
-        let (needs, _) = admit_output_scripts(snapshot, &db, &mut evaluation, &budget, scope)?;
-        if needs.tokenize { evaluation.output_tokens = Some(script_counter(snapshot, &budget)?); }
-        evaluation.output_trigger_calls = needs.calls;
-        Ok((evaluation, needs.page))
+        let (trigger_page, tokenize, _) = admit_output_scripts(snapshot, &db, &mut evaluation, &budget, scope)?;
+        if tokenize { evaluation.output_tokens = Some(script_counter(snapshot, &budget)?); }
+        Ok((evaluation, trigger_page))
     };
     check().map_err(output_script_error)
 }
@@ -56,11 +61,14 @@ fn check_output_hosts(snapshot: &PreparationSnapshot, evaluation: &Evaluation, t
     lua: super::lua_admission::Interactions, page: bool, embedding: bool) -> Result<(), StageError> {
     let page = page && page_calls(snapshot);
     if !page && inline_image(&snapshot.history.character) { return Err(StageError::Unsupported("inlayViewScreen".into())); }
-    if trigger_page && !page { return Err(StageError::Unsupported("page-calls".into())); }
+    if trigger_page && !page { return Err(StageError::Unsupported("triggers".into())); }
     // Scripts run without a page or a model they name. A call that cannot be made fails by the name of its host.
-    if (evaluation.output_trigger_calls.search || lua.similarity || evaluation.dynamic_assets) && !embedding
-        && super::trigger_similarity::local(&snapshot.root) {
-        return Err(invalid(super::trigger_similarity::MODEL_UNAVAILABLE));
+    if lua.similarity && !embedding && super::trigger_similarity::model(snapshot, &snapshot.root)? == super::trigger_similarity::Model::Local {
+        return Err(StageError::Unsupported("memory-local-embedding".into()));
+    }
+    if evaluation.dynamic_assets && !embedding
+        && super::trigger_similarity::model(snapshot, &snapshot.root)? == super::trigger_similarity::Model::Local {
+        return Err(StageError::Unsupported("memory-local-embedding".into()));
     }
     Ok(())
 }
@@ -96,26 +104,25 @@ pub(in crate::native_generation) fn output_scripts_with_text(snapshot: &Preparat
 
 // The selected output scripts can require a page, a local token counter and stored record guards.
 pub(super) fn admit_output_scripts(snapshot: &PreparationSnapshot, db: &Value, evaluation: &mut Evaluation, budget: &Budget, scope: OutputScope)
-    -> Result<(super::triggers::OutputNeeds, Vec<RecordUnit>), PreparationError> {
+    -> Result<(bool, bool, Vec<RecordUnit>), PreparationError> {
     let chara = &snapshot.history.character;
-    let mut run = || -> Result<super::triggers::OutputNeeds, StageError> {
+    let mut run = || -> Result<(bool, bool, Vec<&'static str>), StageError> {
         // processScriptFull returns early only if the list is empty before filtering by mode.
         evaluation.dynamic_assets = truth(&db["dynamicAssets"]) && matches!(chara["type"].as_str(), Some("simple" | "character"))
             && !array(&chara["additionalAssets"]).is_empty()
             && super::scripts::has_scripts(snapshot, db, &evaluation.modules, budget)?;
-        let needs = if !matches!(scope, OutputScope::EditOnly) && (evaluation.output_modules() || super::triggers::has_card_output(chara)) {
-            super::triggers::BufferedOutput::admit_selected(evaluation, snapshot, db, evaluation.output_lua(chara), budget)?
-        } else { Default::default() };
+        let requirements = if !matches!(scope, OutputScope::EditOnly) && (evaluation.output_modules() || super::triggers::has_card_output(chara)) {
+            super::triggers::BufferedOutput::admit_selected(evaluation, snapshot.host.as_ref(), evaluation.output_lua(chara), budget)?
+        } else { (false, false, Vec::new()) };
         output_scripts(snapshot, evaluation, budget, &Draws::Fresh)?;
-        Ok(needs)
+        Ok(requirements)
     };
-    let mut needs = run().map_err(|error| preparation_error(error, &TokenizerFailure::default()))?;
-    if matches!(scope, OutputScope::EditOnly) { return Ok((needs, Vec::new())); }
-    let fields = std::mem::take(&mut needs.fields);
+    let (trigger_page, tokenize, fields) = run().map_err(|error| preparation_error(error, &TokenizerFailure::default()))?;
+    if matches!(scope, OutputScope::EditOnly) { return Ok((trigger_page, tokenize, Vec::new())); }
     let called = if evaluation.output_calls {
         super::lua_admission::record_writes(chara, evaluation.lua(), evaluation.module_manual_targets.as_slice())
     } else { Vec::new() };
     // A script changed after the reservation acquires no new unit: its write fails when it is made.
     let units = record_units(snapshot, fields.into_iter().chain(super::lua_admission::output_record_writes(chara, evaluation.lua())).chain(called));
-    Ok((needs, units))
+    Ok((trigger_page, tokenize, units))
 }

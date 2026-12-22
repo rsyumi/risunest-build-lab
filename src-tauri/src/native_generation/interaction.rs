@@ -21,9 +21,8 @@ use super::{
     preparation_owner::{self, AuxConfig, EmbeddingCaller, OwnerError},
     prepare,
     redraw::trigger_row,
-    request_triggers::RequestView,
     rng::{Dependency, DependencyCut, RunEntropy},
-    trigger_similarity::Search,
+    trigger_similarity::{self, Model, Search},
     triggers,
 };
 use crate::native_script::input::failure_name;
@@ -39,6 +38,7 @@ use risunest_ir::stage::{Effect, HostReply, HostRequest, LuaCall, LuaDeadline, L
     ScriptMode, StageError, Step, SubRequest, TokenCounter, TokenInput, TriggerCbsVariables, TriggerMode, TriggerRequest, TriggerRunner};
 use risunest_ir::{Budget, OwnedVec, Text, Value as Ir};
 use risunest_records::root::is_text;
+use risunest_regex::engine::JsPatternEngine;
 use risunest_triggers::input::{RandomIds, TriggerInput};
 use risunest_triggers::runner::{self, Dependencies, LuaSource, SimilaritySearch, TriggerRun};
 use serde::{Deserialize, Serialize};
@@ -118,10 +118,6 @@ pub(crate) struct End {
     /// An `editInput` listener failed, and the others went on without it.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub listener_failed: bool,
-    /// The arguments of the `/multisend` commands, which the page sends in order once the run's writes are stored. None
-    /// remains after a stop.
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub sends: Vec<String>,
 }
 
 /// What a status call asks of a run.
@@ -585,7 +581,7 @@ enum Work {
     Batch { handlers: Vec<Handler>, entry: &'static str, data: Vec<String> },
 }
 
-type ManualRun = TriggerRun<super::cbs::ScopedText, Counter, triggers::Patterns, super::rng::SharedRng, RandomIds<OsEntropy>>;
+type ManualRun = TriggerRun<super::cbs::ScopedText, Counter, JsPatternEngine, super::rng::SharedRng, RandomIds<OsEntropy>>;
 
 struct Program { work: Work, records: LuaRecords, ran: bool }
 
@@ -634,12 +630,17 @@ fn admit(env: &Env, action: &Action, runtime: RunEntropy) -> Result<Program, Sta
     let modules = crate::script_records::selected_modules(&input, budget)?;
     let trigger = super::trigger_input(&input, &modules, budget)?;
     let host = snapshot.host.as_ref();
+    let search = |lua: bool| -> Result<Model, StageError> {
+        // Lua reads the root's embedding settings, a trigger the effective ones.
+        trigger_similarity::model(snapshot, if lua { &snapshot.root } else { &env.db })
+    };
     let mut records = LuaRecords::press();
     let mut screen = |sources: &[LuaSource], name: Option<&Text>| -> Result<(), StageError> {
         if !sources.iter().any(|source| matches!(source, LuaSource::Script { .. })) { return Ok(()); }
         let needs = lua_admission::press_interactions(sources, name);
         if needs.page.is_some() && !host.is_some_and(|host| host.page_calls) { return Err(StageError::Unsupported("page-calls".into())); }
-        super::lua_models::admit(&needs.models, snapshot).map_err(admission_error)?;
+        if needs.similarity { search(true)?; }
+        super::lua_models::admit(&needs.models, snapshot, budget).map_err(admission_error)?;
         records.set_seed(LuaSeed::capture(&input, &modules, runtime.rng.clone(), runtime.clock.clone(), host, budget)?);
         Ok(())
     };
@@ -665,15 +666,15 @@ fn admit(env: &Env, action: &Action, runtime: RunEntropy) -> Result<Program, Sta
                 similarity, ..Dependencies::default() };
             runner::admit(&trigger, &first, wired(true), budget)?;
             // The same admission without a search refuses a run that reaches one.
-            let searches = match runner::admit(&trigger, &first, wired(false), budget) {
-                Err(StageError::Unsupported(_)) => true,
-                result => { result?; false }
+            let model = match runner::admit(&trigger, &first, wired(false), budget) {
+                Err(StageError::Unsupported(_)) => Some(search(false)?),
+                result => { result?; None }
             };
             let mut seen = Vec::new();
             runner::visit_llm_requests(&trigger, &first, budget, |mode, streaming| {
                 let key = (lossy(mode), streaming);
                 if seen.contains(&key) { return Ok(()); }
-                if seen.is_empty() { super::aux_request::screen_request(snapshot, &env.db).map_err(admission_error)?; }
+                if seen.is_empty() { super::aux_request::screen_request(snapshot, &env.db, budget).map_err(admission_error)?; }
                 triggers::llm_plan(snapshot, &env.db, mode, streaming, env.host.user_agent())?;
                 seen.push(key);
                 Ok(())
@@ -692,13 +693,16 @@ fn admit(env: &Env, action: &Action, runtime: RunEntropy) -> Result<Program, Sta
             } else { Counter::Skipped };
             let ran = trigger.lists.iter().any(|list| !list.triggers.stored_list().is_empty());
             let text = super::cbs::scoped_processor(&input, budget, runtime.rng.clone(), runtime.clock.clone(), host)?;
-            let run = TriggerRun::new(trigger, text, counter, triggers::Patterns::new(None), runtime.rng.clone(), RandomIds(OsEntropy))
+            let run = TriggerRun::new(trigger, text, counter, JsPatternEngine::default(), runtime.rng.clone(), RandomIds(OsEntropy))
                 .with_lua().with_records().with_llm().with_page_calls();
-            let run = if searches {
-                let search: Box<dyn SimilaritySearch + Send> = Box::new(Search::capture(&env.db, runtime.cut.clone(),
-                    env.cache.clone().map(|cache| (&env.operation, cache)), budget)?);
-                run.with_similarity(search)
-            } else { run };
+            let run = match model {
+                Some(model) => {
+                    let search: Box<dyn SimilaritySearch + Send> = Box::new(Search::capture(&env.db, model, runtime.cut.clone(),
+                        env.cache.clone().map(|cache| (&env.operation, cache)), budget)?);
+                    run.with_similarity(search)
+                }
+                None => run,
+            };
             return Ok(Program { work: Work::Trigger { request: first, run: Box::new(run), cut: runtime.cut.clone(), input: listeners }, records, ran });
         }
     };
@@ -748,9 +752,6 @@ struct Thread {
     listener_failed: Arc<AtomicBool>,
     /// A script made a paid call after Stop, which failed.
     refused: bool,
-    sends: Vec<String>,
-    /// The run belongs to a composer send.
-    input: bool,
 }
 
 /// Whether a script's call can cost money, so that none starts after Stop.
@@ -789,11 +790,7 @@ impl Thread {
                 Err(error) => Verdict::WithoutMessages(error),
             },
         };
-        let stopped = self.refused || self.run.halt.load(Ordering::Acquire);
-        let sends = if stopped { Vec::new() } else { std::mem::take(&mut self.sends) };
-        // TypeScript has sent these by now, so a failure no longer gives the run back.
-        self.ledger.acted |= !sends.is_empty();
-        let mut end = End { ran, sends, timed_out: self.timed_out.load(Ordering::Acquire), text,
+        let mut end = End { ran, timed_out: self.timed_out.load(Ordering::Acquire), text,
             listener_failed: self.listener_failed.load(Ordering::Acquire), ..End::default() };
         let whole = match verdict {
             Verdict::Whole(error) => { end.error = error; true }
@@ -824,7 +821,6 @@ impl Thread {
         let mut step = run.run(request, budget);
         loop {
             self.ledger.redraw.extend(run.take_refreshes().iter().filter_map(|row| trigger_row(row.as_ref())));
-            self.sends.extend(run.take_sends().iter().map(lossy));
             let call = match step {
                 Ok(Step::Done(output)) => return self.ingest(output.effects),
                 Ok(Step::NeedsHost(call)) => { self.ingest(run.take_effects())?; call }
@@ -906,10 +902,8 @@ impl Thread {
         });
         if let Some(name) = renamed { plan.set_template_names(&name, &self.env.user_name); }
         // The conversation reads what this run has stored of it so far.
-        let writes = self.ledger.writes.iter().map(|(effect, _)| effect).filter(|effect| early_key(effect).is_some())
-            .map(|effect| effect.copy(budget)).collect::<Result<Vec<_>, _>>()?;
-        let view = RequestView { writes, in_trigger: self.input, ..RequestView::default() };
-        plan.capture_conversation(&self.env.snapshot, &Draws::Fresh, view, budget).map_err(admission_error)?;
+        let writes = self.ledger.writes.iter().map(|(effect, _)| effect).filter(|effect| early_key(effect).is_some()).collect::<Vec<_>>();
+        plan.capture_schema(&self.env.snapshot, &Draws::Fresh, &writes, budget).map_err(admission_error)?;
         AuxConfig::new(&Text::from_str(&self.env.user_name, budget)?, plan, budget)
     }
 
@@ -1256,7 +1250,7 @@ fn start(store: &mut PersistentStore, target: Target, revision: i64, action: &Ac
     let run = Arc::new(Run { target, existence, fence, rows, operation, halt: Arc::default(), shared: Mutex::new(Shared { stage: Stage::Running, committed: None }),
         changed: Condvar::new(), notify: Notify::new() });
     let mut thread = Thread { env, run: Arc::clone(&run), ledger: Ledger::default(), rows: None, timed_out: Arc::default(),
-        listener_failed: Arc::default(), refused: false, sends: Vec::new(), input: matches!(action, Action::Input { .. }) };
+        listener_failed: Arc::default(), refused: false };
     Ok(Ok((run, Box::new(move || {
         // The page stops serving the port when the run ends, whatever ends it.
         let _finish = finish;

@@ -2,10 +2,10 @@
 //! request's view replayed over them; a write changes the overlay only, and the caller reports it as an effect.
 use super::access::{FullMessage, HistorySelection, NumberArgument};
 use super::lua_edit::copy_value;
-use super::lua_variables::{assigned_from_ir, matches_ir, matches_json, BindingPolicy,
+use super::lua_variables::{assigned_from_ir, assigned_input, matches_ir, matches_json, BindingPolicy,
     RawOperation, RawVariables, ScopeKind, VariableFinish, VariableRead, VariableReader};
 use super::lua_values::{project_rows, HistoryText, Rows};
-use crate::native_generation::{lua_lore::LoreRng, request_triggers::{RequestView, ViewRecords}};
+use crate::native_generation::lua_lore::LoreRng;
 use crate::persistent_store::script_access::owned_value_bytes;
 use risunest_ir::chat::MessageRole;
 use risunest_ir::stage::{Effect, LuaView, MessageEdit, ScopedTextProcessor, StageError, TextContext, TextScope, TextVariables};
@@ -257,9 +257,6 @@ pub(super) trait Conversation {
     fn has_processor(&self) -> bool { false }
     fn module_lore(&self) -> &[Value] { &[] }
     fn model_texts(&self) -> &[Text] { &[] }
-    /// The stored conversation as the request triggers of a model call read it: with the variables and records written
-    /// so far, and without message edits, which are stored when the script ends.
-    fn request_view(&self, _budget: &Budget) -> Result<Option<RequestView>, String> { Ok(None) }
     fn lore_input(&self, _budget: &Budget) -> Result<(LoreInput, f64, LoreRng, Charge), String> {
         Err("lua-host-capability:loadLoreBooksMain".into())
     }
@@ -1182,24 +1179,6 @@ impl Conversation for Overlay {
     fn module_lore(&self) -> &[Value] { &self.snapshot.module_lore }
 
     fn model_texts(&self) -> &[Text] { &self.snapshot.model_texts }
-
-    fn request_view(&self, budget: &Budget) -> Result<Option<RequestView>, String> {
-        let state = self.state.borrow();
-        let mut writes = state.stored.iter().map(|(name, value)| Ok(Effect::ChatVariable { name: Text::from_str(name, budget)?, value: copy_value(value, budget)? }))
-            .collect::<Result<Vec<_>, IrError>>().map_err(ir_error)?;
-        if let Some(raw) = &state.raw { writes.extend(raw.writes(budget).map_err(ir_error)?); }
-        for (field, value) in &state.character_fields {
-            let (name, value) = (Text::from_str(field, budget).map_err(ir_error)?, copy_value(value, budget).map_err(ir_error)?);
-            writes.push(match value {
-                Value::Text(value) if field != "replaceGlobalNote" => Effect::CharacterField { field: name, value },
-                value => Effect::CharacterValue { field: name, value },
-            });
-        }
-        if let Some(value) = &state.persona { writes.push(Effect::PersonaPrompt { value: copy_value(value, budget).map_err(ir_error)? }); }
-        let variables = state.chat_fields.iter().find(|(field, _)| field == "scriptstate").map(|(_, value)| copy_value(value, budget))
-            .transpose().map_err(ir_error)?;
-        Ok(Some(RequestView { records: Some(ViewRecords::Script { records: Arc::clone(&self.snapshot), variables }), writes, in_trigger: false }))
-    }
 
     fn lore_input(&self, budget: &Budget) -> Result<(LoreInput, f64, LoreRng, Charge), String> {
         let state = self.state.borrow();

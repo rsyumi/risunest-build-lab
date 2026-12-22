@@ -112,7 +112,7 @@ fn number(hash: &mut Sha256, mut value: usize, radix: usize, budget: &Budget) ->
 pub(super) fn group_keys(group: &[Text], target: &EmbeddingTarget, budget: &Budget) -> Result<OwnedVec<(CacheKey, usize)>, StageError> {
     let context = if group.len() > 1 { Some(context_hash(group, budget)?) } else { None };
     let derive = |chunk: &Text, index: Option<usize>| -> Result<(CacheKey, usize), StageError> {
-        let (mut hash, bytes) = prefix(target.producer().as_bytes(), chunk, target, budget)?;
+        let (mut hash, bytes) = prefix(b"hypa-v3-group", chunk, target, budget)?;
         budget.work(1)?;
         hash.update(b"|");
         text(&mut hash, &target.identity_model, budget)?;

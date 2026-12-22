@@ -428,7 +428,7 @@ cases.push(
     batch('create-retry', [failure, batchStatus('in_progress'), batchStatus('ended'),
         batchResult({ type: 'succeeded', message: recovered.body })], { requestRetrys: 1 }),
     batch('create-fail', [failure]),
-    imageTranslation('kobold', 'auto', { ...kobold, subModel: 'kobold' }, { status: 200, body: { results: [{ text: regions }] } }),
+    imageTranslation('kobold', 'auto', { ...kobold, subModel: 'kobold', repetition_penalty: 1, top_a: 0 }, { status: 200, body: { results: [{ text: regions }] } }),
     { ...row('stream-fallback', 'otherAx', { useStreaming: true, fallbackModels: { ...fallback(), otherAx: ['gpt4o', 'gpt4om'] } },
         { useStreaming: true, noMultiGen: true }, [failure, stream(openaiFrame('Low '), openaiFrame('tide.'))]), acceptStream: true },
     { ...row('schema-without-character', 'translate', { ...dynamicSchema, seperateModelsForAxModels: false,

@@ -35,7 +35,7 @@ pub(super) struct Plan {
 pub(super) fn screen(snapshot: &PreparationSnapshot, db: &Value, user_agent: &str) -> Result<Plan, PreparationError> {
     let budget = Budget::new(prepare::PREPARATION_LIMITS, Arc::default()).map_err(budget_error)?;
     let overrides = Overrides { max_tokens: Some(30.0), has_current_char: true, ..Default::default() };
-    let aux = emotion::request_plan("emotion", overrides, snapshot, db, user_agent)?;
+    let aux = emotion::request_plan("emotion", overrides, snapshot, db, user_agent, &budget)?;
     let counter = profile::snapshot_counter(snapshot, &budget)?;
     let cloud = profile::google_count(snapshot, db, &budget)?;
     let prompt = prepare::stored_scalar(&db["emotionPrompt2"], &budget).and_then(|value| value.stored_text(&budget))

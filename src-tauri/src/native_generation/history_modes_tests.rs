@@ -192,19 +192,20 @@ async fn sends_over_a_long_history_match_the_typescript_oracle() {
     let first = &oracle["cases"][0]["result"];
     // A window leaves out an older row that a macro or a lore entry names.
     let window_loses = ["lore-own-depth", "cbs-old-row"];
+    // The CBS of a send does not serve `previous_chat_log` yet, so the page sends these.
+    let refused = ["cbs-positions", "cbs-old-row"];
     let mut windowed = 0;
     for (definition, record) in definitions["cases"].as_array().unwrap().iter().zip(oracle["cases"].as_array().unwrap()) {
         let id = record["id"].as_str().unwrap();
         assert_eq!(definition["id"], id);
         let result = &record["result"];
         let requests = result["requests"].as_array().unwrap();
-        for read in [Read::Complete, Read::Window, Read::PastTheLimit] {
+        'reads: for read in [Read::Complete, Read::Window, Read::PastTheLimit] {
             let window = read != Read::Complete;
             let server = serve(requests.iter().map(|request| Reply::Respond {
                 status: "200 OK", body: serde_json::to_vec(&request["reply"]).unwrap(),
             }).collect()).await;
             let mut harness = oracle_harness(&server.origin, first, result, &definition["mode"]);
-            harness.intent.host = Some(super::output_host(false));
             if read == Read::Window { harness.intent.history_window = Some(HistoryWindowRequest { multiplier: 2.0 }); }
             let mut parent: Option<Ticket> = None;
             for (index, request) in requests.iter().enumerate() {
@@ -218,6 +219,13 @@ async fn sends_over_a_long_history_match_the_typescript_oracle() {
                 let start = &journal["journal"]["records"][ticket.sequence.0.to_string()]["preparation"]["window"]["start"];
                 assert_eq!(start.as_u64().is_some_and(|start| start > 0), window, "{id} round {index}: {start}");
                 windowed += usize::from(window);
+                if refused.contains(&id) {
+                    let prepared = harness.prepare(&ticket).await.unwrap();
+                    assert!(matches!(&prepared, ReadyPreparation::Failed { error: PreparationError::Unsupported(name), .. } if name == "cbs"),
+                        "{id} {read:?}: {prepared:?}");
+                    assert!(server.requests().is_empty(), "{id} {read:?}");
+                    continue 'reads;
+                }
                 let ready = harness.ready_for(&ticket, RegistryLimits::PRODUCTION).await;
                 let execution = finish(harness.execute(ready)).await;
                 assert_eq!(phase(&execution), Phase::Completed, "{id} {read:?} round {index}: {execution:?}");

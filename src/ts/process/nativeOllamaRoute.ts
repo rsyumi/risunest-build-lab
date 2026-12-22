@@ -3,7 +3,7 @@ import { Sha256 } from '@aws-crypto/sha256-js'
 import { language } from 'src/lang'
 import { alertError, alertStore, alertToast } from '../alert'
 import { CharEmotion, hypaV3ProgressStore } from '../stores.svelte'
-import { getCurrentCharacter, getDatabase, type Message, type MessageGenerationInfo } from '../storage/database.svelte'
+import { getDatabase, type Message, type MessageGenerationInfo } from '../storage/database.svelte'
 import type { PersistentDataRuntime } from '../storage/persistentDataRuntime'
 import { nativeGenerationPreparationGuardKeys, watchNativeGenerationBans } from '../storage/nativeGenerationPort'
 import type { PersistentRevisionLease } from '../storage/persistentDataStore'
@@ -26,7 +26,6 @@ import type { startNativeInferenceHost, startNativePluginHost } from './nativePl
 import { applyScriptRedraws } from './scriptDisplayRefresh'
 import { noticeRegexTimeout, noticeScriptTimeout } from './scriptTimeoutNotice'
 import { noteNativeSend } from './generationState'
-import { getModuleMcps, getModuleTriggers } from './modules'
 
 let hostInitialization: Promise<void> | undefined
 function initializeHost(): Promise<void> {
@@ -958,7 +957,7 @@ export async function runNativeOllamaPreview(options: NativeOllamaPreviewOptions
             const { captureNativePreviewHooks, serveNativePreview } = await import('./nativePluginHost')
             runtime.assertNativeGenerationPreparationCurrent(token)
             assertTarget()
-            const host = captureNativeHost(undefined, 'send', true)
+            const host = captureNativeHost(undefined, 'send')
             const hooks = captureNativePreviewHooks(host.plugins, options.kind)
             let { revision, mutationGeneration } = token
             const assertCurrent = () => {
@@ -987,11 +986,10 @@ export async function runNativeOllamaPreview(options: NativeOllamaPreviewOptions
                             monthNames: templateMonthNames(),
                             hanuraiContextLimitError: language.errors.toomuchtoken,
                             localMiniLM: true,
-                            localDistilBart: true,
                             pageCalls: true,
                         },
                     }), {
-                        ...hooks, target, assertTarget, assertCurrent, afterHook, localMiniLM: true, localSummary: true,
+                        ...hooks, target, assertTarget, assertCurrent, afterHook, localMiniLM: true,
                         recordProcessEmotions: async (names, assertLive) => {
                             const images = await readEmotionImages(runtime, target.characterId)
                             assertLive()
@@ -1002,11 +1000,8 @@ export async function runNativeOllamaPreview(options: NativeOllamaPreviewOptions
                     return result
                 } finally { pin?.release() }
             }
-            const triggers = getCurrentCharacter()?.triggerscript?.length || getModuleTriggers().length
-            const tools = options.kind === 'body' && getModuleMcps().length
-            if (tools) serveNativeMcpPage()
-            // A plugin, trigger or tool client can await a write on this same queue. Start its preview only after releasing the pause.
-            return hooks.editProcess || hooks.beforeRequest || hooks.afterRequest || hooks.preparing || triggers || tools ? run : run()
+            // A plugin can await a write on this same queue. Start its preview only after releasing the pause.
+            return hooks.editProcess || hooks.beforeRequest || hooks.afterRequest || hooks.summary ? run : run()
         })
         reply = typeof preview === 'function' ? await preview() : preview
     } catch (error) {

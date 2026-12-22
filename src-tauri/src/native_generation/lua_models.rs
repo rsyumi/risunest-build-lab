@@ -47,10 +47,10 @@ fn plan(snapshot: &PreparationSnapshot, db: &Value, mode: &'static str, streamin
 }
 
 /// Refuses what no call of `models` can send, and returns whether a call needs the page.
-pub(super) fn admit(models: &Models, snapshot: &PreparationSnapshot) -> Result<bool, PreparationError> {
+pub(super) fn admit(models: &Models, snapshot: &PreparationSnapshot, budget: &Budget) -> Result<bool, PreparationError> {
     if models.is_empty() { return Ok(false); }
     let db = effective_settings(snapshot)?;
-    aux_request::screen_request(snapshot, &db)?;
+    aux_request::screen_request(snapshot, &db, budget)?;
     let mut page = false;
     for mode in &models.modes {
         page |= plan(snapshot, &db, mode, false, "")?.needs_plugin_port();
@@ -90,14 +90,13 @@ impl Drop for Request<'_> {
 
 pub(super) fn serve<'a>(mut call: ModelCall, snapshot: &'a PreparationSnapshot, host: ModelHost<'a>, budget: &Budget, transport: TransportLimits,
     cancel: &'a Cancellation, output: Option<&'a OutputLua<'a>>) -> Served<'a> {
-    let (rendered, view) = (std::mem::take(&mut call.rendered), call.view.take().unwrap_or_default());
+    let rendered = std::mem::take(&mut call.rendered);
     let planned = || -> Result<(AuxPlan, String), PreparationError> {
         let db = effective_settings(snapshot)?;
-        aux_request::screen_request(snapshot, &db)?;
+        aux_request::screen_request(snapshot, &db, budget)?;
         let mut plan = plan(snapshot, &db, call.mode, call.streaming, host.host.user_agent())?;
         if plan.needs_plugin_port() && host.port.is_none() { return Err(unsupported("lua-host:LLMMain")); }
         plan.set_rendered(rendered, snapshot, budget)?;
-        plan.capture_rules(snapshot, *view, budget)?;
         Ok((plan, prepare::names(snapshot, &db, budget)?.user_name))
     };
     let (mut plan, user_name) = match planned() {
@@ -249,7 +248,7 @@ mod tests {
         let page = uuid::Uuid::new_v4();
         let (mut asked, mut ended) = (Vec::new(), Vec::new());
         for _ in 0..2 {
-            let call = ModelCall { mode: "submodel", streaming: false, form: ModelReplyForm::Object, character_name: None, rendered: Vec::new(), view: None,
+            let call = ModelCall { mode: "submodel", streaming: false, form: ModelReplyForm::Object, character_name: None, rendered: Vec::new(),
                 messages: vec![ModelMessage { role: Role::User, content: Text::from_str("Hi.", &budget).unwrap(), inlays: Vec::new() }] };
             let served = serve(call, &snapshot, ModelHost { host: &host, port: Some(&port), lost: None }, &budget,
                 OwnerLimits::production().transport, &cancel, None);
