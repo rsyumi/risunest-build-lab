@@ -23,9 +23,7 @@ export async function editScriptMessage(target: CapturedChatMessageTarget, conte
     }
     const controller = await getPersistentDataRuntime().captureWindowedMessageMutation(current.selection, current.absoluteIndex, current.message)
     try {
-        // The message can change while it is read.
-        const held = controller?.chat.message[0]
-        if (!held || held.data !== current.message.data || !controller.applyRange(0, 1, [{ ...held, data }], 'edit')) throw new ConversationSessionInactiveError()
+        if (!controller?.applyRange(0, 1, [{ ...current.message, data }], 'edit')) throw new ConversationSessionInactiveError()
     } finally {
         controller?.release()
     }

@@ -1,8 +1,10 @@
 import markdownit from 'markdown-it'
 import { loadLoreBookV3PromptFromCompatibilitySnapshot } from '../process/lorebook.svelte'
 import { processScriptFull } from '../process/scripts'
+import { applyChatTemplate } from '../process/templates/chatTemplate'
 import { getChatVar } from '../parser/chatVar.svelte'
 import { postTranslationParse, renderMarkdownText, risuChatParser, type MarkdownRenderSettings, type simpleCharacterArgument } from '../parser/parser.svelte'
+import type { OpenAIChat } from '../process/index.svelte'
 import { recordChatVariableReads } from '../process/scriptVariableReads'
 import type {
     EditProcessInput, EditProcessResult, EvaluatedText, LoreActivation, TextInput, TextOptions, TextTarget,
@@ -40,6 +42,10 @@ const noCharacter: simpleCharacterArgument = { type: 'simple', customscript: [],
 
 export async function runEditDisplay(text: string, signal?: AbortSignal): Promise<string> {
     return (await processScriptFull(noCharacter, text, 'editdisplay', -1, {}, { signal })).data
+}
+
+export function renderChatTemplate(messages: readonly OpenAIChat[], template: { type: string, custom: string }): string {
+    return applyChatTemplate([...messages], template)
 }
 
 export function activateLore(): Promise<LoreActivation> {

@@ -1,4 +1,5 @@
 import { afterEach, expect, it, vi } from 'vitest'
+import 'fake-indexeddb/auto'
 import { Buffer } from 'node:buffer'
 import { createHash } from 'node:crypto'
 
