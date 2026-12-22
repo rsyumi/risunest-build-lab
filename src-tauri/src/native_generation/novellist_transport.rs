@@ -78,9 +78,6 @@ impl NovelListConfig {
         Ok(Built { request, formated: call.messages, char_name, user_name })
     }
 
-    // Validate stored additional parameters against the request fields before reservation.
-    pub(super) fn check(&self, budget: &Budget) -> Result<(), BuildError> { self.request(Vec::new(), budget).map(drop) }
-
     pub(super) fn preview(&self, messages: Vec<PromptMessage>, budget: &Budget) -> Result<Text, Failure> {
         self.built(messages, budget).and_then(|built| built.request.preview(budget)).map_err(build_failure)
     }
@@ -89,7 +86,8 @@ impl NovelListConfig {
 fn build_failure(error: BuildError) -> Failure {
     match error {
         BuildError::Unsupported(name) => http::diagnostic("unsupported", Stage::Request, Some(name), None, None),
-        BuildError::Fail(_) | BuildError::Thrown(_) => Failure::Type { stage: Stage::Request, operation: "novellist-request" },
+        BuildError::Thrown(message) => http::diagnostic("type", Stage::Request, Some("thrown"), None, Some(message.units().collect())),
+        BuildError::Fail(_) => Failure::Type { stage: Stage::Request, operation: "novellist-request" },
         BuildError::Budget(error) => transport::at(Stage::Request, error),
     }
 }
@@ -166,8 +164,7 @@ pub(super) async fn generate(messages: Vec<PromptMessage>, config: &NovelListCon
     generate_with_roles(messages, config, limits, context, sink, None).await
 }
 
-/// [`generate`] with the speaker of every line, which only a main send leaves out.
-pub(super) async fn generate_speakers(messages: Vec<PromptMessage>, config: &NovelListConfig, limits: TransportLimits,
+pub(super) async fn generate_direct(messages: Vec<PromptMessage>, config: &NovelListConfig, limits: TransportLimits,
     context: &TransportContext, sink: &mut dyn OutputSink) -> (Outcome, Vec<MessageRole>) {
     let mut roles = Vec::new();
     let outcome = generate_with_roles(messages, config, limits, context, sink, Some(&mut roles)).await;

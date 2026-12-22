@@ -163,10 +163,7 @@ impl TriggerInput {
                 self.scriptstate.define(key, copy_value(value, budget)?, budget)?;
             }
             Effect::ChatField { field, value } => {
-                if field.equals_ascii(b"note") {
-                    self.note = copy_value(value, budget)?;
-                    self.author_note_binding = None;
-                }
+                if field.equals_ascii(b"note") { self.note = copy_value(value, budget)?; }
                 if [b"scriptstate".as_slice(), b"message", b"fmIndex"].iter().any(|read| field.equals_ascii(read)) {
                     return Err(unsupported("trigger-applied-effect"));
                 }

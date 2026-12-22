@@ -3,41 +3,20 @@
 use super::aux_request::{self, AuxPlan, Overrides};
 use super::cbs::{HostCapture, LuaSeed, ScopedText};
 use super::inputs::{PreparationError, PreparationSnapshot};
-use super::modules::Evaluation;
 use super::rng::{RunEntropy, SharedRng};
 use risunest_ir::rng::OsEntropy;
 use risunest_ir::stage::{
-    Effect, HostReply, Pattern, PatternEngine, StageError, Step, TokenCounter, TokenInput, TriggerCbsVariables, TriggerMode,
+    Effect, HostReply, StageError, Step, TokenCounter, TokenInput, TriggerCbsVariables, TriggerMode,
     TriggerOutput, TriggerRequest, TriggerRunner,
 };
 use risunest_ir::{Budget, OwnedVec, Text, Value};
 use risunest_prompt::{machine::PromptInput, response::OutputTriggers};
-use risunest_records::{modules::SelectedModules, preset::Preset, root::{copy, is_text, Root}, settings::Settings};
-use risunest_regex::{engine::JsPatternEngine, runner::OutputLimits};
+use risunest_records::{modules::SelectedModules, preset::Preset, root::{copy, Root}, settings::Settings};
+use risunest_regex::engine::JsPatternEngine;
 use risunest_triggers::input::{RandomIds, TriggerInput};
 use risunest_triggers::runner::{self, Dependencies, SimilaritySearch, TriggerRun};
 use std::borrow::Cow;
 use std::sync::{Arc, OnceLock};
-
-/// The patterns of a trigger run. One past what the engine compiles acts as one that JavaScript rejects, and `limits`
-/// give the notice of a rule a limit stopped.
-pub(crate) struct Patterns { engine: JsPatternEngine, limits: Option<Arc<OutputLimits>> }
-
-impl Patterns {
-    pub(crate) fn new(limits: Option<Arc<OutputLimits>>) -> Self { Self { engine: JsPatternEngine::default(), limits } }
-}
-
-impl PatternEngine for Patterns {
-    fn compile(&mut self, source: &Text, flags: &Text, budget: &Budget) -> Result<Box<dyn Pattern + Send>, StageError> {
-        self.engine.compile(source, flags, budget).map_err(|error| match error {
-            StageError::Unsupported(_) => {
-                if let Some(limits) = &self.limits { limits.tell(); }
-                StageError::Invalid(Cow::Borrowed("regex-syntax"))
-            }
-            error => error,
-        })
-    }
-}
 
 // The request the prompt machine runs the start trigger with.
 fn start() -> TriggerRequest {
@@ -75,43 +54,31 @@ fn read_personas(triggers: &mut TriggerInput, input: &PromptInput, conversation:
     triggers.read_personas(&input.root, conversation, &prompt, budget)
 }
 
-/// Whether `canRunTrigger` lets this effect lead a trigger in every mode. `triggercode` itself runs nothing.
-pub(super) fn is_script(effect: &serde_json::Value) -> bool {
-    matches!(effect["type"].as_str(), Some("triggerlua" | "triggercode"))
+pub(super) fn has_card_request(character: &serde_json::Value) -> bool {
+    super::inputs::array(&character["triggerscript"]).iter().any(|trigger| {
+        trigger["type"] == "request" && super::inputs::array(&trigger["effect"]).first()
+            .is_some_and(|first| first["type"] != "triggerlua")
+    })
 }
-
-/// `canRunTrigger`: a trigger led by a script runs in every mode, any other only in its own.
-pub(super) fn runs_in(trigger: &serde_json::Value, mode: &str) -> bool {
-    super::inputs::array(&trigger["effect"]).first().is_some_and(|first| is_script(first) || trigger["type"] == mode)
-}
-
-/// Whether a card trigger runs an effect other than a script in `mode`.
-pub(super) fn runs_card_effects(character: &serde_json::Value, mode: &str) -> bool { runs_effects(&character["triggerscript"], mode) }
-
-pub(super) fn runs_effects(triggers: &serde_json::Value, mode: &str) -> bool {
-    super::inputs::array(triggers).iter().filter(|trigger| runs_in(trigger, mode))
-        .flat_map(|trigger| super::inputs::array(&trigger["effect"])).any(|effect| !is_script(effect))
-}
-
-pub(super) fn has_card_request(character: &serde_json::Value) -> bool { runs_card_effects(character, "request") }
 
 pub(super) fn has_card_output(character: &serde_json::Value) -> bool {
-    super::lua_admission::has_output_trigger(character) || runs_card_effects(character, "output")
+    super::lua_admission::has_output_trigger(character)
+        || super::inputs::array(&character["triggerscript"]).iter().any(|trigger| {
+            trigger["type"] == "output" && super::inputs::array(&trigger["effect"]).first()
+                .is_some_and(|first| first["type"] != "triggerlua")
+        })
 }
 
-// The card as the output run reads it. A trigger called by name can be any stored one.
-fn output_character(character: &Value, lua: bool, calls: bool, budget: &Budget) -> Result<Value, StageError> {
+fn output_character(character: &Value, lua: bool, budget: &Budget) -> Result<Value, StageError> {
     let mut card = copy(character, budget)?;
-    if calls { return Ok(card); }
     let mut output = OwnedVec::new(budget)?;
     if let Some(triggers) = character.get(b"triggerscript", budget)?.and_then(Value::array) {
         for trigger in triggers {
             let Some(first) = trigger.get(b"effect", budget)?.and_then(Value::array).and_then(|effects| effects.first()) else { continue };
-            let first = first.get(b"type", budget)?;
-            let selected = if is_text(first, "triggerlua") {
+            let selected = if risunest_records::root::is_text(first.get(b"type", budget)?, "triggerlua") {
                 lua
             } else {
-                is_text(first, "triggercode") || is_text(trigger.get(b"type", budget)?, "output")
+                risunest_records::root::is_text(trigger.get(b"type", budget)?, "output")
             };
             if selected {
                 output.push(copy(trigger, budget)?)?;
@@ -134,25 +101,21 @@ pub(super) struct BufferedOutput {
     host: Option<HostCapture>,
     runtime: RunEntropy,
     tokens: Option<super::prepare::Tokens>,
-    refresh: Option<runner::RefreshSink>,
-    limits: Option<Arc<OutputLimits>>,
 }
 
 impl BufferedOutput {
-    #[allow(clippy::too_many_arguments)]
-    pub(super) fn capture(input: &PromptInput, modules: SelectedModules, has_module_triggers: bool, calls: bool,
+    pub(super) fn capture(input: &PromptInput, modules: SelectedModules, has_module_triggers: bool,
         lua_seed: Option<Arc<OnceLock<LuaSeed>>>, host: Option<&HostCapture>, runtime: RunEntropy,
-        tokens: Option<super::prepare::Tokens>, refresh: Option<runner::RefreshSink>, limits: Option<Arc<OutputLimits>>, budget: &Budget)
-        -> Result<Self, StageError> {
+        tokens: Option<super::prepare::Tokens>, budget: &Budget) -> Result<Self, StageError> {
         Ok(Self { input: PromptInput {
             root: copy(&input.root, budget)?,
             preset: input.preset.as_ref().map(|preset| copy(preset, budget)).transpose()?,
-            character: output_character(&input.character, lua_seed.is_some(), calls, budget)?,
+            character: output_character(&input.character, lua_seed.is_some(), budget)?,
             conversation: Value::Undefined,
             history_start: input.history_start,
             history_ended_at_all_before: input.history_ended_at_all_before,
             continue_instruction: input.continue_instruction,
-        }, modules, has_module_triggers, lua_seed, host: host.cloned(), runtime, tokens, refresh, limits })
+        }, modules, has_module_triggers, lua_seed, host: host.cloned(), runtime, tokens })
     }
 
     fn trigger_modules(&self) -> Option<&SelectedModules> {
@@ -160,13 +123,13 @@ impl BufferedOutput {
     }
 
     /// Page and tokenizer requirements, then the record fields the output triggers may write.
-    pub(super) fn admit_selected(evaluation: &Evaluation, host: Option<&HostCapture>, lua: bool, budget: &Budget)
-        -> Result<(bool, bool, Vec<&'static str>), StageError> {
-        let input = &evaluation.input;
-        let modules = evaluation.output_modules().then_some(&evaluation.modules);
-        let character = output_character(&input.character, lua, evaluation.output_calls, budget)?;
+    pub(super) fn admit_selected(input: &PromptInput, modules: Option<&SelectedModules>, host: Option<&HostCapture>, lua: bool,
+        budget: &Budget) -> Result<(bool, bool, Vec<&'static str>), StageError> {
+        let character = output_character(&input.character, lua, budget)?;
         let trigger = output_input(input, &character, &input.conversation, modules, budget)?;
-        let needs_page = admit_output(&trigger, lua, host.is_some_and(|host| host.page_calls), budget)?;
+        let needs_page = runner::admit_buffered_output_with_records(&trigger, &output(), &mut JsPatternEngine::default(), lua,
+            host.is_some_and(|host| host.page_calls), budget).map_err(route_error)?;
+        super::cbs::admit_trigger_sources(input, host, &trigger.lists, "output", budget).map_err(route_error)?;
         let tokenize = runner::reaches_tokenize(&trigger, &output(), budget).map_err(route_error)?;
         let fields = runner::record_writes(&trigger, &output(), budget).map_err(route_error)?;
         Ok((needs_page, tokenize, fields))
@@ -174,21 +137,12 @@ impl BufferedOutput {
 
     fn output_runner(&self, trigger: TriggerInput, text: ScopedText, counter: impl TokenCounter + Send + 'static)
         -> Box<dyn TriggerRunner + Send> {
-        let run = TriggerRun::new(trigger, text, counter, Patterns::new(self.limits.clone()), self.runtime.rng.clone(), RandomIds(OsEntropy))
+        let run = TriggerRun::new(trigger, text, counter, JsPatternEngine::default(), self.runtime.rng.clone(), RandomIds(OsEntropy))
             .for_buffered_output(self.input.history_start.is_none()).with_records();
         let run = if self.lua_seed.is_some() { run.with_lua() } else { run };
         let run = if self.host.as_ref().is_some_and(|host| host.page_calls) { run.with_page_calls() } else { run };
-        let run = match &self.refresh { Some(refresh) => run.with_refresh_sink(refresh.clone()), None => run };
         Box::new(run)
     }
-}
-
-/// The output triggers with what the reply's owner answers. Returns whether the run can reach a page call.
-fn admit_output(trigger: &TriggerInput, lua: bool, page_calls: bool, budget: &Budget) -> Result<bool, StageError> {
-    let page = runner::reaches_page_calls(trigger, &output(), budget).map_err(route_error)?;
-    if page && !page_calls { return Err(StageError::Unsupported(Cow::Borrowed("page-calls"))); }
-    runner::admit_buffered_output(trigger, &output(), Dependencies { lua, page: true, records: true, ..Dependencies::default() }, budget)
-        .map_err(route_error)
 }
 
 fn output_input(input: &PromptInput, card: &Value, conversation: &Value, modules: Option<&SelectedModules>, budget: &Budget)
@@ -207,9 +161,10 @@ fn output_input(input: &PromptInput, card: &Value, conversation: &Value, modules
 impl OutputTriggers for BufferedOutput {
     fn admit(&mut self, _: &Value, conversation: &Value, module_triggers: &[Value], budget: &Budget) -> Result<(), StageError> {
         let modules = self.trigger_modules();
-        if modules.is_none() && !module_triggers.is_empty() { return Err(StageError::Invalid(Cow::Borrowed("module-triggers"))); }
+        if modules.is_none() && !module_triggers.is_empty() { return Err(StageError::Unsupported(Cow::Borrowed("modules"))); }
         let trigger = output_input(&self.input, &self.input.character, conversation, modules, budget)?;
-        admit_output(&trigger, self.lua_seed.is_some(), self.host.as_ref().is_some_and(|host| host.page_calls), budget).map(|_| ())
+        runner::admit_buffered_output_with_records(&trigger, &output(), &mut JsPatternEngine::default(), self.lua_seed.is_some(),
+            self.host.as_ref().is_some_and(|host| host.page_calls), budget).map(|_| ()).map_err(route_error)
     }
 
     fn apply_record(&mut self, effect: &Effect, budget: &Budget) -> Result<(), StageError> {
@@ -238,7 +193,7 @@ pub(super) struct NoOutputTokens;
 
 impl TokenCounter for NoOutputTokens {
     fn count(&mut self, _: TokenInput<'_>, _: &Budget) -> Result<Step<u32>, StageError> {
-        Err(StageError::Invalid(Cow::Borrowed("trigger-tokens")))
+        Err(StageError::Unsupported(Cow::Borrowed("triggers")))
     }
 
     fn resume(&mut self, _: HostReply, _: &Budget) -> Result<Step<u32>, StageError> {
@@ -256,11 +211,14 @@ pub(super) fn reaches_counts(input: &TriggerInput, budget: &Budget) -> Result<bo
 /// wires: Lua, the similarity search, the page's dialogs when `page_calls` says the page answers them, the record writes
 /// the send stores, and the owner's auxiliary requests. `Ok(true)` when the run can reach a page call.
 pub(super) fn admit_start(input: &TriggerInput, page_calls: bool, budget: &Budget) -> Result<bool, StageError> {
-    let page = runner::reaches_page_calls(input, &start(), budget).map_err(route_error)?;
-    if page && !page_calls { return Err(StageError::Unsupported(Cow::Borrowed("page-calls"))); }
-    runner::admit(input, &start(), Dependencies { lua: true, llm: true, similarity: true, page: true, records: true, ..Dependencies::default() },
+    runner::admit(input, &start(), Dependencies { lua: true, llm: true, similarity: true, page: page_calls, records: true, ..Dependencies::default() },
         budget).map_err(route_error)?;
-    Ok(page)
+    runner::reaches_page_calls(input, &start(), budget).map_err(route_error)
+}
+
+fn llm_mode(model: &Text) -> Result<&'static str, StageError> {
+    ["model", "submodel"].into_iter().find(|mode| model.equals_ascii(mode.as_bytes()))
+        .ok_or(StageError::Unsupported(Cow::Borrowed("model")))
 }
 
 fn llm_error(error: PreparationError) -> StageError {
@@ -273,18 +231,20 @@ fn llm_error(error: PreparationError) -> StageError {
 pub(super) fn llm_plan(snapshot: &PreparationSnapshot, db: &serde_json::Value, model: &Text, streaming: bool, user_agent: &str)
     -> Result<AuxPlan, StageError> {
     let options = Overrides { no_multi_gen: true, use_streaming: streaming, ..Default::default() };
-    aux_request::resolve_script(aux_request::request_mode(model), options, snapshot, db, snapshot.host.as_ref(), user_agent).map_err(llm_error)
+    aux_request::resolve_script(llm_mode(model)?, options, snapshot, db, snapshot.host.as_ref(), user_agent).map_err(llm_error)
 }
 
 /// Screen the selected hooks once and each distinct request profile once, only when the start program calls a model.
 /// A buffered trigger can need an after-request handler even when the primary streams.
-pub(super) fn admit_llm(input: &TriggerInput, snapshot: &PreparationSnapshot, db: &serde_json::Value, budget: &Budget) -> Result<bool, StageError> {
+pub(super) fn admit_llm(input: &TriggerInput, snapshot: &PreparationSnapshot, db: &serde_json::Value, request_triggers: bool, budget: &Budget)
+    -> Result<bool, StageError> {
     let mut seen = Vec::new();
     let mut needs_port = false;
     runner::visit_llm_requests(input, &start(), budget, |model, streaming| {
-        let key = (aux_request::request_mode(model), streaming);
+        if request_triggers { return Err(StageError::Unsupported(Cow::Borrowed("triggers"))); }
+        let key = (llm_mode(model)?, streaming);
         if seen.contains(&key) { return Ok(()); }
-        if seen.is_empty() { aux_request::screen_request(snapshot, db).map_err(llm_error)?; }
+        if seen.is_empty() { aux_request::screen_request(snapshot, db, budget).map_err(llm_error)?; }
         needs_port |= llm_plan(snapshot, db, model, streaming, "")?.needs_plugin_port();
         seen.push(key);
         Ok(())
@@ -313,10 +273,8 @@ pub(super) fn reaches_similarity(input: &TriggerInput, budget: &Budget) -> Resul
 /// effect asks the owner for its Lua call, an alert effect asks the page for its dialog when `page_calls` is set, and
 /// `v2Wait` asks the owner for its timer. A run that sets `stopSending` ends the send with its writes stored.
 pub(super) fn stage<C: TokenCounter + Send + 'static>(input: TriggerInput, text: ScopedText, counter: C, rng: SharedRng,
-    search: Option<Box<dyn SimilaritySearch + Send>>, page_calls: bool, refresh: runner::RefreshSink, limits: Option<Arc<OutputLimits>>)
-    -> Box<dyn TriggerRunner + Send> {
-    let run = TriggerRun::new(input, text, counter, Patterns::new(limits), rng, RandomIds(OsEntropy)).with_lua().with_records().with_llm()
-        .with_refresh_sink(refresh);
+    search: Option<Box<dyn SimilaritySearch + Send>>, page_calls: bool) -> Box<dyn TriggerRunner + Send> {
+    let run = TriggerRun::new(input, text, counter, JsPatternEngine::default(), rng, RandomIds(OsEntropy)).with_lua().with_records().with_llm();
     let run = match search { Some(search) => run.with_similarity(search), None => run };
     let run = if page_calls { run.with_page_calls() } else { run };
     Box::new(StartTrigger { run })
@@ -341,12 +299,13 @@ impl<R: TriggerRunner> TriggerRunner for StartTrigger<R> {
     fn take_effects(&mut self) -> Vec<Effect> { self.run.take_effects() }
 }
 
-// A CBS refusal of the scoped processor, a tokenizer guard and a failure of the Lua host are refusals. The owner wires
-// everything else a trigger reaches, so any other one is a fault.
+// A CBS refusal of the scoped processor, a tokenizer guard and a failure of the Lua host keep their names; any other
+// effect, condition or regular expression the stage does not run is `triggers`.
 pub(super) fn route_error(error: StageError) -> StageError {
     match error {
-        StageError::Unsupported(name) if !(name.starts_with("cbs") || name.starts_with("tokenizer-") || name.starts_with("lua-host")) =>
-            StageError::Invalid(name),
+        StageError::Unsupported(name) if name.starts_with("cbs") || name.starts_with("tokenizer-") || name.starts_with("lua-host") =>
+            StageError::Unsupported(name),
+        StageError::Unsupported(_) => StageError::Unsupported(Cow::Borrowed("triggers")),
         error => error,
     }
 }

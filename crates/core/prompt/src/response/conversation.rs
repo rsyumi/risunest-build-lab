@@ -1,13 +1,12 @@
 //! The conversation the response changes: how its effects apply, the messages it commits, and the reads it answers.
 
 use super::ResponseEffect;
-use crate::machine::invalid;
+use crate::machine::{invalid, unsupported};
 use risunest_ir::chat::MessageRole;
 use risunest_ir::stage::{Effect, HostReply, MessageEdit, StageError};
 use risunest_ir::{Budget, OwnedVec, Text, Value};
 pub use risunest_records::edits::apply_conversation_effect;
 pub(super) use risunest_records::edits::role_text;
-use risunest_records::edits::{window_slice, window_splice_index};
 use risunest_records::modules::strict_equals;
 use risunest_records::root::{copy, nullish};
 
@@ -182,7 +181,7 @@ pub(super) fn tracked_reroll(recovery: &Value, message: &Value, index: usize, bu
     let generating = matches!(property(recovery, "phase", budget)?, Some(Value::Text(phase)) if phase.equals_ascii(b"generating"));
     let Some(id) = property(message, "chatId", budget)?.filter(|id| id.truthy()) else { return Ok(None) };
     if !generating { return Ok(None); }
-    let key = id.to_text(budget)?;
+    let key = id.to_text(budget).map_err(|_| unsupported("rerollRecovery.outputs"))?;
     let outputs = property(recovery, "outputs", budget)?.and_then(Value::object);
     let first = property(recovery, "firstOutput", budget)?;
     let mut updated = copy(recovery, budget)?;
@@ -275,45 +274,6 @@ fn repeat_back_text(value: Option<&Value>, budget: &Budget) -> Result<HostReply,
 pub(super) fn stored_text(value: Option<&Value>, budget: &Budget) -> Result<Text, StageError> {
     Ok(value.unwrap_or(&Value::Undefined).stored_text(budget)?
         .map_or_else(|| Text::from_str("", budget), Ok)?)
-}
-
-/// Where an edit that moves messages leaves the one at `index`, or `None` when it removes it. A replacement keeps the
-/// first message with its id.
-pub(super) fn moved_index(edit: &MessageEdit, index: usize, id: Option<&Text>, history_start: usize, length: usize, budget: &Budget)
-    -> Result<Option<usize>, StageError> {
-    Ok(match edit {
-        MessageEdit::Cut { start, end } => {
-            let range = window_slice(*start, *end, history_start, length);
-            range.contains(&index).then(|| index - range.start)
-        }
-        MessageEdit::Remove { index: at } => match window_splice_index(*at, history_start, length) {
-            Some(at) if at == index => None,
-            Some(at) if at < index => Some(index - 1),
-            _ => Some(index),
-        },
-        MessageEdit::Insert { index: at, .. } =>
-            Some(index + usize::from(window_splice_index(*at, history_start, length).is_some_and(|at| at <= index))),
-        MessageEdit::Replace { messages } => {
-            let Some(id) = id else { return Ok(None) };
-            for (at, message) in messages.array().unwrap_or_default().iter().enumerate() {
-                if message_id(message, budget)?.is_some_and(|stored| stored.equals(id)) { return Ok(Some(at)); }
-            }
-            None
-        }
-        _ => Some(index),
-    })
-}
-
-/// The message count after an edit, by the index rules of `edit_window_messages`.
-pub(super) fn length_after(edit: &MessageEdit, history_start: usize, length: usize) -> usize {
-    match edit {
-        MessageEdit::Cut { start, end } => window_slice(*start, *end, history_start, length).len(),
-        MessageEdit::Remove { index } => length - usize::from(window_splice_index(*index, history_start, length).is_some_and(|at| at < length)),
-        MessageEdit::Append { .. } => length + 1,
-        MessageEdit::Insert { index, .. } => length + usize::from(window_splice_index(*index, history_start, length).is_some()),
-        MessageEdit::Replace { messages } => messages.array().map_or(0, <[Value]>::len),
-        _ => length,
-    }
 }
 
 /// Whether an edit can move the messages after it.
