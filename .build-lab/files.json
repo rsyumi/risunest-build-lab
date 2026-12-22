@@ -16149,8 +16149,8 @@
     {
       "path": "src-tauri/src/persistent_store/lww_tests.rs",
       "mode": "100644",
-      "bytes": 372998,
-      "sha256": "28f223c20bbbe46cd6181e4d4665f831bab76011fc258cdab030a5085015adc9"
+      "bytes": 373214,
+      "sha256": "1711ebde2bddfd8cd6acb2a188f43cc8386b2448efa9f17928899b95eca11493"
     },
     {
       "path": "src-tauri/src/persistent_store/message_pages.rs",

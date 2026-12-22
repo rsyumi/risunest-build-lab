@@ -5181,7 +5181,7 @@ fn a_received_record_shows_only_together_with_its_waiting_rows() {
     let records: [(&[&str], [&str; 2]); 5] = [
         (&["character", "new"], ["desc", "firstMessage"]),
         (&["conversation", "new", "first"], ["name", "note"]),
-        (&["conversation", "known", "second"], ["name", "note"]),
+        (&["conversation", "other", "second"], ["name", "note"]),
         (&["preset", "new"], ["name", "mainPrompt"]),
         (&["persona", "new"], ["name", "personaPrompt"]),
     ];
@@ -5198,9 +5198,10 @@ fn a_received_record_shows_only_together_with_its_waiting_rows() {
     });
     for (limit, earlier_page) in [(1, false), (2, false), (128, false), (1, true)] {
         let (_directory, mut store) = store();
-        save(&mut store, vec![mutation(&["exists", "character", "known"], serde_json::json!({"type": "character"}))]);
+        save(&mut store, vec![mutation(&["exists", "character", "other"], serde_json::json!({"type": "character"}))]);
         let time = device_store::now_ms().unwrap() as u64 + 100_000;
-        let mut created = Vec::new();
+        // The last row in key order, behind the rows that the records bring along.
+        let mut created = vec![change(&["root", "language"], time, serde_json::json!("ko"))];
         let mut filled = Vec::new();
         for (record, fields) in records {
             let value = if record[0] == "character" { serde_json::json!({"type": "character"}) } else { serde_json::json!(true) };
@@ -5224,6 +5225,7 @@ fn a_received_record_shows_only_together_with_its_waiting_rows() {
         }
         assert_eq!(seal_kernel(&store, &cap), Outcome::Processed);
         assert_eq!(shown(&store), [Some([true, true]); 5]);
+        assert_eq!(store.read_root(None).unwrap().value["language"], "ko");
         assert_eq!(stops.len() > 2, limit < 128, "small steps stop between the records: {stops:?}");
         let waiting: i64 = store.connection.query_row("SELECT count(*) FROM lww_receive_rows WHERE status<>'done'", [], |row| row.get(0)).unwrap();
         assert_eq!(waiting, 0);
