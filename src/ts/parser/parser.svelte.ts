@@ -1334,10 +1334,21 @@ export async function postTranslationParse(data:string, settings?: MarkdownRende
     return data
 }
 
+/** `renderMarkdown` without a sanitizer: HTML that is not safe to show. */
+export function renderMarkdownText(data:string) {
+    return renderMarkdown(md, data)
+}
+
 export function parseMarkdownSafe(data:string, arg:{
     forbidTags?: string[],
 } = {}) {
-    return DOMPurify.sanitize(renderMarkdown(md, data), {
+    return sanitizeSafeMarkdown(renderMarkdown(md, data), arg)
+}
+
+export function sanitizeSafeMarkdown(html:string, arg:{
+    forbidTags?: string[],
+} = {}) {
+    return DOMPurify.sanitize(html, {
         FORBID_TAGS: ["a", "style", ...(arg.forbidTags || [])],
         FORBID_ATTR: ["style", "href", "class"]
     })

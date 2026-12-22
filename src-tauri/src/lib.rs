@@ -88,6 +88,7 @@ mod screen_capture;
 mod async_worker;
 mod slow_log;
 mod sqlite_open;
+mod text_service;
 mod trust_boundary;
 #[cfg(test)]
 mod command_future_size;
@@ -964,6 +965,10 @@ pub fn invoke_handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Sen
         render_display::render_display_resume,
         render_display::render_display_styles,
         render_display::render_display_cancel,
+        text_service::text_cbs,
+        text_service::text_scripts,
+        text_service::text_lore,
+        text_service::text_markdown,
         native_services::translation::translation_start,
         native_services::translation::translation_resume,
         native_services::translation::translation_cancel,
@@ -995,7 +1000,6 @@ pub fn invoke_handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Sen
         asset_repository::commands::asset_remote_hydrate_object,
         asset_repository::commands::asset_cas_job_begin,
         asset_repository::commands::asset_cas_job_prepare,
-        asset_repository::commands::selected::asset_cas_job_prepare_selected,
         asset_repository::commands::asset_cas_job_upload_open,
         asset_repository::commands::asset_cas_job_upload_chunk,
         asset_repository::commands::asset_cas_job_upload_chunk_raw,
