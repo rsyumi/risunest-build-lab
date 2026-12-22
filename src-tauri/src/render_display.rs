@@ -4,16 +4,20 @@
 //! no longer needs. Open sessions live in a capped map that a reload of the main page empties.
 //! After sanitizing the HTML the page sends surviving style payloads to `render_display_styles` in one batch.
 //! For a streaming row, `render_display_prepare` resolves the first CBS pass before the page checks for a translation.
+//! A context with `nativeHistory` leaves the conversation in the store: its messages load when a script asks for them, the
+//! row's Lua listeners run here, and the chat variables they write come back with the next script step.
 //!
 //! Strings travel as JSON strings, or as `{ "u": [...] }` UTF-16 units when they hold an isolated surrogate, which a
 //! JSON string cannot carry into Rust.
 
+use crate::native_script::lua_thread::{display::{now, DisplayLua, ListenerRow}, Deadlines};
 use crate::persistent_store::{commands::with_store_mut, PersistentStoreState, StoreError};
+use crate::render_display_cbs::history::{Conversations, CurrentHistory, StoreAccess};
 use crate::render_display_cbs::{DisplayHost, DisplayPrepared, DisplayReadError, DisplayRecords};
 use crate::render_display_context::{DisplayAssets, DisplayAssetSettings, DisplayContext, DisplayRow, StyleTarget};
-use crate::render_display_regex::{prepare_live_display, DisplayPass, DisplayScriptHost, WireScriptReply, WireScriptStep};
+use crate::render_display_regex::{prepare_live_display, DisplayListeners, DisplayPass, DisplayScriptHost, WireScriptReply, WireScriptStep};
 use risunest_ir::budget::{Budget, Limits};
-use risunest_ir::stage::{StageError, Step};
+use risunest_ir::stage::{HostRequest, StageError, Step};
 use risunest_ir::Text;
 use risunest_render::{
     AssetPath, AssetTag, DisplayCharacter, DisplayMode, DisplayReply, DisplayRequest, DisplaySession, DisplayStep, HighlightKind, InlayEntry,
@@ -280,6 +284,10 @@ pub enum RenderDisplayReply {
         scripts: DisplayScriptHost,
         previous_id: Option<WireText>,
         scriptstate: Option<serde_json::Value>,
+        /// Only for a live pass over a history that Rust reads.
+        history: Option<CurrentHistory>,
+        /// `Date.now()` when the view asked for the row.
+        requested_at: Option<f64>,
     },
     ScriptReply { value: WireScriptReply },
     Scripts { text: Option<WireText> },
@@ -451,8 +459,17 @@ enum Scripts {
     Native { pass: Box<DisplayPass>, awaiting_host: bool, delivered: bool },
 }
 
+/// What a row whose history Rust reads needs to run its own listeners.
+struct NativeRow {
+    shared: Arc<Shared>,
+    row: ListenerRow,
+    chat_id: Option<String>,
+    started: f64,
+}
+
 struct Entry {
     session: Option<Box<DisplaySession>>,
+    native: Option<NativeRow>,
     assets: Option<DisplayAssets>,
     asset_settings: DisplayAssetSettings,
     style_target: Option<StyleTarget>,
@@ -503,18 +520,33 @@ impl Entry {
         let session = self.session.as_mut().ok_or_else(wrong_reply)?;
         let budget = &self.budget;
         let step = match reply {
-            RenderDisplayReply::RunScripts { live, host, scripts, previous_id, scriptstate } => {
+            RenderDisplayReply::RunScripts { live, host, scripts, previous_id, scriptstate, history, requested_at } => {
                 if !matches!(self.scripts, Scripts::Stored { input: Some(_), .. }) { return Err(wrong_reply()); }
+                if history.is_some() && !(live && self.native.is_some()) { return Err(wrong_reply()); }
                 let Scripts::Stored { mut records, row, input: Some(text) } = std::mem::replace(&mut self.scripts, Scripts::Page)
                     else { return Err(wrong_reply()) };
                 let delivered = matches!(row, DisplayRow::Delivered(_));
                 // Stream previews run only detached display triggers, never live listeners.
                 if delivered && live { return Err(StageError::Unsupported("display-live".into())); }
+                if let (Some(current), Some(native), Some(open)) = (history, &self.native, &records.history) {
+                    let renewed = open.renew(&native.shared.conversations, &current).map_err(read_error)?;
+                    if let DisplayRow::Stored(index) = row {
+                        if !renewed.is_message(index, native.chat_id.as_deref())? { return Err(StageError::Unsupported("display-stale".into())); }
+                    }
+                    let stored = renewed.stored().clone();
+                    drop(records);
+                    records = Box::new(stored.display(renewed, budget).map_err(read_error)?);
+                }
                 // The page acquires the display lock after the asset pass. A previous row may just have committed.
                 if let Some(state) = scriptstate { records.override_scriptstate(&state, budget).map_err(read_error)?; }
                 if live { self.style_target = None; }
                 let previous = optional(&previous_id, budget)?;
-                let mut pass = Box::new(DisplayPass::new(*records, &host, &scripts, previous, live, budget)?);
+                let mut pass = DisplayPass::new(*records, &host, &scripts, previous, live, budget)?;
+                if let Some(native) = self.native.as_ref().filter(|_| live) {
+                    pass = pass.with_listeners(DisplayListeners { engine: native.shared.lua.clone(), row: native.row.clone(),
+                        requested: requested_at.unwrap_or(native.started), cancel: self.cancel.clone() });
+                }
+                let mut pass = Box::new(pass);
                 let step = pass.start(row.row(), &text, budget)?;
                 self.scripts = Scripts::Native { pass, awaiting_host: false, delivered };
                 step
@@ -535,8 +567,13 @@ impl Entry {
                 return self.advance(step);
             }
         };
-        if let Scripts::Native { awaiting_host, .. } = &mut self.scripts { *awaiting_host = matches!(step, Step::NeedsHost(_)); }
-        Ok(WireStep::ScriptStep { value: WireScriptStep::from_step(step)? })
+        let mut variables = Vec::new();
+        if let Scripts::Native { pass, awaiting_host, .. } = &mut self.scripts {
+            *awaiting_host = matches!(step, Step::NeedsHost(_));
+            // A plugin hook reads the conversation, so the listeners' writes have to be in it by then.
+            if matches!(step, Step::NeedsHost(HostRequest::PluginHook { .. })) { variables = pass.take_variables(); }
+        }
+        Ok(WireStep::ScriptStep { value: WireScriptStep::from_step(step, variables)? })
     }
 
     fn styles(self, payloads: &[WireText], return_css_error: bool) -> Option<WireStyleBatch> {
@@ -589,6 +626,8 @@ struct Caps {
 struct Shared {
     caps: Caps,
     sessions: Mutex<Sessions>,
+    conversations: Conversations,
+    lua: Arc<DisplayLua>,
 }
 
 /// The open display render sessions of the main page.
@@ -597,7 +636,7 @@ pub struct RenderDisplaySessions(Arc<Shared>);
 
 impl Default for RenderDisplaySessions {
     fn default() -> Self {
-        Self::with_caps(SESSION_BYTES, TOTAL_BYTES)
+        Self::new(SESSION_BYTES, TOTAL_BYTES, Deadlines::default())
     }
 }
 
@@ -618,8 +657,12 @@ impl Drop for Run {
 }
 
 impl RenderDisplaySessions {
-    fn with_caps(session: usize, total: usize) -> Self {
-        Self(Arc::new(Shared { caps: Caps { session, total }, sessions: Mutex::default() }))
+    #[cfg(test)]
+    fn with_caps(session: usize, total: usize) -> Self { Self::new(session, total, Deadlines::default()) }
+
+    fn new(session: usize, total: usize, deadlines: Deadlines) -> Self {
+        Self(Arc::new(Shared { caps: Caps { session, total }, sessions: Mutex::default(), conversations: Conversations::default(),
+            lua: Arc::new(DisplayLua::new(deadlines)) }))
     }
 
     fn lock(&self) -> MutexGuard<'_, Sessions> {
@@ -637,6 +680,9 @@ impl RenderDisplaySessions {
         for cancel in sessions.running.values() {
             cancel.store(true, Ordering::Relaxed);
         }
+        drop(sessions);
+        self.0.conversations.reset();
+        self.0.lua.reset();
     }
 
     fn epoch(&self) -> u32 { self.lock().epoch }
@@ -673,6 +719,10 @@ impl RenderDisplaySessions {
     #[cfg(test)]
     fn start_stored(&self, request: RenderDisplayRequest, store: &mut crate::persistent_store::PersistentStore) -> RenderDisplayResponse {
         self.start_with(request, |context, budget| context.read(store, budget))
+    }
+
+    fn load(&self, context: &DisplayContext, store: &StoreAccess, budget: &Budget) -> Result<(DisplayRecords, DisplayRow), DisplayReadError> {
+        context.load(store, &self.0.conversations, budget)
     }
 
     fn prepare_with(&self, request: RenderDisplayPrepareRequest,
@@ -755,6 +805,8 @@ impl RenderDisplaySessions {
         let started = request.request(stored.as_ref().map(|(_, row)| row), &budget)
             .and_then(|request| DisplaySession::start(request, &budget));
         let style_target = request.context.as_deref().and_then(DisplayContext::style_target);
+        let native = request.context.as_deref().and_then(|context| Some(NativeRow { shared: self.0.clone(), row: context.listener_row()?,
+            chat_id: context.chat_id().map(str::to_owned), started: now() }));
         let asset_settings = request.context.as_deref().map(DisplayContext::asset_settings).unwrap_or_default();
         drop(request);
         let (session, step) = match started {
@@ -765,7 +817,7 @@ impl RenderDisplaySessions {
             Some((records, row)) => Scripts::Stored { records: Box::new(records), row, input: None },
             None => Scripts::Page,
         };
-        let mut entry = Entry { session: Some(Box::new(session)), assets: None, asset_settings, style_target, scripts, budget, cancel: run.cancel.clone() };
+        let mut entry = Entry { session: Some(Box::new(session)), native, assets: None, asset_settings, style_target, scripts, budget, cancel: run.cancel.clone() };
         let result = entry.advance(step);
         self.finish(run, entry, result)
     }
@@ -851,9 +903,8 @@ pub fn render_display_epoch(state: tauri::State<'_, RenderDisplaySessions>) -> u
     state.epoch()
 }
 
-fn read_context(app: &tauri::AppHandle, context: &DisplayContext, budget: &Budget)
-    -> Result<(DisplayRecords, DisplayRow), DisplayReadError> {
-    with_store_mut(app.state::<PersistentStoreState>(), |store| Ok(context.read(store, budget)))?
+fn store_access(app: tauri::AppHandle) -> StoreAccess {
+    Arc::new(move |read| with_store_mut(app.state::<PersistentStoreState>(), |store| Ok(read(store)))?)
 }
 
 #[tauri::command]
@@ -861,7 +912,7 @@ pub async fn render_display_prepare(app: tauri::AppHandle, state: tauri::State<'
     -> Result<RenderDisplayResponse, String> {
     let sessions = state.inner().clone();
     crate::native_log::logged_without_detail("render_display_prepare", on_render_thread(move || {
-        sessions.prepare_with(request, |context, budget| read_context(&app, context, budget))
+        sessions.prepare_with(request, |context, budget| sessions.load(context, &store_access(app), budget))
     }).await)
 }
 
@@ -871,7 +922,7 @@ pub async fn render_display_start(app: tauri::AppHandle, state: tauri::State<'_,
     if request.epoch.is_none() { return Ok(STALE); }
     let sessions = state.inner().clone();
     crate::native_log::logged_without_detail("render_display_start", on_render_thread(move || {
-        sessions.start_with(request, |context, budget| read_context(&app, context, budget))
+        sessions.start_with(request, |context, budget| sessions.load(context, &store_access(app), budget))
     }).await)
 }
 
