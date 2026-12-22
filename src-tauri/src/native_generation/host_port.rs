@@ -523,7 +523,6 @@ impl HostPort {
                         display = Some(shown); // An undefined display is left out, as `JSON.stringify` leaves it.
                         Value::Array(items)
                     }
-                    PageCall::Speak(text) => Value::Text(text),
                     _ => return Err(HostAnswer::Invalid),
                 };
                 ("dialog", "type", alert, "msg", message)

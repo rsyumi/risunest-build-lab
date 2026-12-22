@@ -8,7 +8,6 @@
 
 mod google;
 mod graphmem;
-mod listing;
 
 pub(super) use graphmem::GraphMem;
 use super::host_port::{HostAnswer, HostCall, HostPort, McpAction};
@@ -454,7 +453,6 @@ impl Executor for McpExecutor {
                 check_cancel(&self.cancel)?;
                 reply = self.owner.entry_tools(&self.entry).await;
             }
-            if reply.as_ref().is_some_and(Reply::login_required) { return Ok(Ok(json::parse_json("[]", budget)?)); }
             Self::settle(reply, budget)
         })
     }

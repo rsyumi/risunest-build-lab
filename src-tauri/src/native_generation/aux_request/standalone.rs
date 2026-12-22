@@ -66,6 +66,7 @@ impl Response {
     pub(super) fn refused(error: PreparationError) -> Self {
         let unsupported = match error {
             PreparationError::Unsupported(field) => field,
+            PreparationError::Invalid(field) if field.starts_with("limit:") => field,
             _ => "requestBuild".into(),
         };
         Self::Unsupported { unsupported }
@@ -189,7 +190,7 @@ impl Request {
         let media: usize = self.messages.iter().flat_map(|raw| array(&raw["multimodals"])).filter_map(|item| item["base64"].as_str())
             .map(str::len).sum();
         let limit = budget.limits().max_json_bytes;
-        if media > limit - limit / 16 { return Err(unsupported("requestBudget")); }
+        if media > limit - limit / 16 { return Err(budget_error(Error::Limit("json-bytes"))); }
         let Some(schema) = self.options.schema.as_deref() else {
             let served = |item: &Value| matches!(item["type"].as_str(), Some("image" | "audio" | "video")) && inline_media(item).is_some();
             if !self.messages.iter().all(|raw| array(&raw["multimodals"]).iter().all(served)) { return Err(unsupported("requestBuild")); }
@@ -256,7 +257,7 @@ impl Request {
             if let Err(error) = super::request_triggers::admit_selected(&snapshot, &prepared.budget) {
                 let reason = match error {
                     StageError::Unsupported(name) => unsupported(&name),
-                    StageError::Limit(_) => unsupported("requestBudget"),
+                    error @ StageError::Limit(_) => budget_error(error),
                     _ => unsupported("triggers"),
                 };
                 return Ok(Err(reason.into()));
@@ -275,7 +276,7 @@ impl Request {
     fn prepare(&mut self, snapshot: &PreparationSnapshot, user_agent: &str) -> Result<(Prepared, bool), Response> {
         let mode = ["model", "submodel", "memory", "emotion", "translate", "otherAx"].into_iter()
             .find(|mode| *mode == self.mode).ok_or_else(|| unsupported("model"))?;
-        let budget = Budget::new(OwnerLimits::production().compat, Arc::new(AtomicBool::new(false))).map_err(budget_refusal)?;
+        let budget = Budget::new(OwnerLimits::production().compat, Arc::new(AtomicBool::new(false))).map_err(budget_error)?;
         let db = effective_settings(snapshot)?;
         self.screen_media(&budget)?;
         let has_current_char = self.options.has_current_char;
@@ -283,20 +284,24 @@ impl Request {
             (direct_plan(mode, &self.options, snapshot, &db, user_agent)?, false)
         } else {
             let edits = screen_selected(snapshot, &db, &budget, true)?;
+            // The WebView cancels on changes to its live ban list. Never start with a different stored list.
+            if array(&db["banCharacterset"]).iter().map(Value::as_str).ne(self.options.ban_characterset.iter().map(|s| Some(s.as_str()))) {
+                return Err(unsupported("banCharacterset").into());
+            }
             if self.options.streaming(&db) && !self.options.accept_stream { return Err(unsupported("useStreaming").into()); }
             (resolve_targets(mode, &self.options, snapshot, &db, snapshot.host.as_ref(), user_agent, Caller::Standalone)?, edits)
         };
         plan.progress = self.progress.take();
         let mut messages = Vec::new();
         for raw in std::mem::take(&mut self.messages) {
-            let value = prepare::ir_value(&raw, 0, &budget).map_err(budget_refusal)?;
+            let value = prepare::ir_value(&raw, 0, &budget).map_err(budget_error)?;
             messages.push(PromptMessage::from_value(value, &budget).map_err(|_| unsupported("requestBuild"))?);
         }
-        let request = SubRequest { mode: Text::from_str(mode, &budget).map_err(budget_refusal)?, messages, options: Ir::Undefined,
+        let request = SubRequest { mode: Text::from_str(mode, &budget).map_err(budget_error)?, messages, options: Ir::Undefined,
             collect_plugin_stream: self.options.accept_stream };
         let names = prepare::names(snapshot, &db, &budget)?;
-        let user_name = Text::from_str(&names.user_name, &budget).map_err(budget_refusal)?;
-        let character_name = has_current_char.then(|| Text::from_str(&names.character_name, &budget)).transpose().map_err(budget_refusal)?;
+        let user_name = Text::from_str(&names.user_name, &budget).map_err(budget_error)?;
+        let character_name = has_current_char.then(|| Text::from_str(&names.character_name, &budget)).transpose().map_err(budget_error)?;
         Ok((Prepared { plan, request, budget, user_name, character_name, schema: None, edits: None }, edits))
     }
 }

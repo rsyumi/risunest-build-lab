@@ -4,7 +4,7 @@ use super::{
     chat_template::{self, ChatTemplate},
     gemini_transport::GeminiConfig,
     host_port::{HostCall, HostPort},
-    inputs::{array, effective_settings, truth, unsupported, PreparationError, PreparationSnapshot, SendMode},
+    inputs::{array, budget_error, effective_settings, truth, unsupported, PreparationError, PreparationSnapshot, SendMode},
     memory,
     mistral_transport::MistralConfig,
     ollama_decode::Cancellation,
@@ -165,22 +165,25 @@ impl Overrides {
 pub(super) struct BannedScripts(Vec<risunest_regex::engine::CompiledPattern>);
 
 impl BannedScripts {
-    pub(super) fn compile(db: &Value) -> Self {
-        Self::from_scripts(array(&db["banCharacterset"]).iter().filter_map(Value::as_str))
+    pub(super) fn compile(db: &Value) -> Result<Self, PreparationError> {
+        Self::from_scripts(array(&db["banCharacterset"]).iter().map(Value::as_str))
     }
 
-    pub(super) fn from_names(names: &[String]) -> Self { Self::from_scripts(names.iter().map(String::as_str)) }
+    pub(super) fn from_names(names: &[String]) -> Result<Self, PreparationError> {
+        Self::from_scripts(names.iter().map(|name| Some(name.as_str())))
+    }
 
-    // The settings offer fixed names. Another one in a saved list bans nothing.
-    fn from_scripts<'a>(scripts: impl Iterator<Item = &'a str>) -> Self {
+    fn from_scripts<'a>(scripts: impl Iterator<Item = Option<&'a str>>) -> Result<Self, PreparationError> {
         let mut patterns = Vec::new();
         let mut seen = BTreeSet::new();
-        for script in scripts.filter(|script| script.bytes().all(|byte| byte.is_ascii_alphabetic() || byte == b'_')) {
+        for entry in scripts {
+            let script = entry.filter(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphabetic() || b == b'_'))
+                .ok_or_else(|| unsupported("banCharacterset"))?;
             if !seen.insert(script) { continue; }
             let pattern = format!(r"\p{{Script={script}}}").encode_utf16().collect::<Vec<_>>();
-            patterns.extend(risunest_regex::engine::CompiledPattern::compile(&pattern, "gu").ok());
+            patterns.push(risunest_regex::engine::CompiledPattern::compile(&pattern, "gu").map_err(|_| unsupported("banCharacterset"))?);
         }
-        Self(patterns)
+        Ok(Self(patterns))
     }
 
     pub(super) fn is_empty(&self) -> bool { self.0.is_empty() }

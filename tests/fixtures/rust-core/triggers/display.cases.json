@@ -3119,9 +3119,10 @@
    }
   },
   {
-   "id": "split-regex",
+   "id": "decline-split-regex",
    "variant": "live",
    "display": "shown",
+   "native": "unsupported-trigger-split-regex",
    "character": {
     "triggerscript": [
      {

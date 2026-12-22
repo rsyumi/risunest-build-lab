@@ -139,7 +139,7 @@ export type NativeHostCall = { preparing?: true; followUp?: true } & (
     | { kind: 'assetImage'; path: string }
     | { kind: 'image'; prompt: string; negative: string; orientation?: 'portrait' | 'landscape'; v2: boolean
         character: { chaId: string; image?: string } }
-    | { kind: 'dialog'; type: 'normal' | 'error' | 'speak'; msg: unknown }
+    | { kind: 'dialog'; type: 'normal' | 'error'; msg: unknown }
     | { kind: 'dialog'; type: 'input' | 'confirm'; msg: unknown; deferred?: true }
     | { kind: 'dialog'; type: 'select'; msg: unknown[]; display?: unknown; deferred?: true }
 )

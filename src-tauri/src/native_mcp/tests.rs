@@ -468,51 +468,6 @@ fn native_mcp_oauth_after_401_with_the_page_prompt() {
     });
 }
 
-// A preview lists the tools of a signed-in server and leaves out one that wants a sign-in, whose client the next send
-// opens again with the page's prompt.
-#[test]
-fn native_mcp_a_call_without_login_never_reaches_the_page() {
-    run(async {
-        let token = Arc::new(AtomicUsize::new(1));
-        let server = peer({
-            let token = token.clone();
-            move |seen: &Seen| match (seen.method.as_str(), seen.path.as_str()) {
-                ("POST", "/mcp") if seen.header("authorization") != Some(format!("Bearer token-{}", token.load(Ordering::SeqCst)).as_str()) => empty(401),
-                ("POST", "/mcp") => streamable(seen),
-                ("GET", "/.well-known/oauth-authorization-server") => empty(404),
-                ("POST", "/register") => json_answer(201, json!({"client_id": "client-1", "client_secret": "secret-1"}), &[]),
-                ("POST", "/oauthhelper/api") => json_answer(200, json!({"success": true, "payload": {"code": "exchanged"}}), &[]),
-                ("POST", "/token") => json_answer(200, json!({"access_token": format!("token-{}", token.load(Ordering::SeqCst)), "refresh_token": "refresh"}), &[]),
-                _ => empty(500),
-            }
-        }).await;
-        let (owner, _) = owner(LIMITS, http::IDLE, Some(format!("{}/oauthhelper/api", server.origin)));
-        let page = Arc::new(TestPage::default());
-        let serving = serve_page(owner.clone(), page.clone(), "code-1");
-        let url = format!("{}/mcp", server.origin);
-        let entries = [RemoteEntry { entry: url.clone(), url: url.clone() }];
-        let quiet = owner.without_login();
-        assert!(quiet.ensure(&entries).await.is_empty());
-        assert_eq!(quiet.entry_tools(&url).await, None);
-        let paths = |log: &Log| log.seen().iter().map(|request| request.path.clone()).collect::<Vec<_>>();
-        assert_eq!(paths(&server.log), ["/mcp"], "a preview went past the refused handshake");
-        assert!(page.opened.lock().unwrap().is_empty() && page.prompts.lock().unwrap().is_empty());
-
-        assert!(owner.ensure(&entries).await.is_empty());
-        assert_eq!(page.opened.lock().unwrap().len(), 1);
-        assert_eq!(returned(quiet.entry_tools(&url).await), tools());
-        // The server drops the session: the preview's listing ends the client without asking the page.
-        token.store(2, Ordering::SeqCst);
-        assert!(quiet.entry_tools(&url).await.is_some_and(|reply| reply.login_required()));
-        assert_eq!((page.opened.lock().unwrap().len(), page.prompts.lock().unwrap().len()), (1, 1));
-        assert!(owner.ensure(&entries).await.is_empty());
-        assert_eq!(returned(owner.entry_tools(&url).await), tools());
-        assert_eq!(page.opened.lock().unwrap().len(), 2);
-        owner.reset();
-        serving.await.unwrap();
-    });
-}
-
 #[test]
 fn native_mcp_refresh_record_from_the_page() {
     run(async {

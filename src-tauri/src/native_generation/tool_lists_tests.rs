@@ -202,16 +202,6 @@ async fn a_stop_during_the_listing_never_reaches_the_plugin() {
 }
 
 #[tokio::test]
-async fn a_send_whose_page_serves_no_tools_fails_before_its_first_request() {
-    let (_, oracle) = oracle();
-    let result = &list(&oracle, "cases")[0]["result"];
-    let (harness, server, execution, lists, providers) = send(result, result, false, false).await;
-    assert_eq!(phase(&execution), Phase::Failed, "{execution:?}");
-    assert_eq!((server.requests().len(), lists, providers), (0, vec![], 0));
-    assert_eq!(harness.messages().len(), harness.message_count);
-}
-
-#[tokio::test]
 async fn an_image_prompt_request_offers_no_tools_of_the_selected_module() {
     let answer = json!({"choices":[{"message":{"role":"assistant","content":"[moonlight]"}}]});
     let server = serve(vec![
