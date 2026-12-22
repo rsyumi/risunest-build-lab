@@ -8,9 +8,6 @@ vi.mock('@tauri-apps/api/core', async () => (await import('src/ts/globalApi.test
 const opened = vi.hoisted(() => [] as string[])
 vi.mock(import('src/ts/globalApi.svelte'), () => ({ openURL: (url: string) => { opened.push(url) } }))
 
-const local = vi.hoisted(() => ({ load: vi.fn(), pipeline: vi.fn() }))
-vi.mock('@huggingface/transformers', () => ({ AutoTokenizer: { from_pretrained: local.load }, pipeline: local.pipeline, env: {} }))
-
 const initialize = { protocolVersion: '2025-03-26', capabilities: { tools: {} }, serverInfo: { name: 'Remote', version: '1.0.0' } }
 const tools = [{ name: 'lookup', description: 'Lookup', inputSchema: { type: 'object' } }]
 const content = [{ type: 'text', text: 'found' }, { type: 'image', data: 'iVBORw0KGgo=', mimeType: 'image/png' }]
@@ -81,7 +78,7 @@ async function loadGooglePageStores() {
     }
 }
 
-async function servedPage() {
+async function googlePage() {
     const { invoke, native } = await load({ tauri: true, gate: true })
     const { DBState, alertStore } = await loadGooglePageStores()
     let deliver!: (batch: unknown) => void
@@ -105,10 +102,10 @@ async function servedPage() {
 }
 
 describe('native MCP Google Search', () => {
-    let page: Awaited<ReturnType<typeof servedPage>>
+    let page: Awaited<ReturnType<typeof googlePage>>
 
     beforeEach(async () => {
-        page = await servedPage()
+        page = await googlePage()
         return page.close
     }, 30_000) // The first page imports the full app store graph through Vite.
 
@@ -150,40 +147,6 @@ describe('native MCP Google Search', () => {
         expect(db.risunestGoogleSearchApiKey).toEqual({ nested: 'unused' })
         expect(db.risunestGoogleSearchEngineId).toBe('')
     })
-})
-
-describe('native Hugging Face models', () => {
-    it('answers with the token ids and the reply of the model, or with what it threw', async () => {
-        vi.stubGlobal('caches', { open: vi.fn().mockResolvedValue({}) })
-        const logged = vi.spyOn(console, 'error').mockImplementation(() => {})
-        const page = await servedPage()
-        const ask = async (id: number, kind: string, fields: Record<string, unknown>) =>
-            JSON.parse(await page.request(id, kind, { model: 'synthetic/model', ...fields }) as string)
-        try {
-            const encode = vi.fn().mockReturnValue([1, 42, 2])
-            local.load.mockResolvedValue({ encode })
-            expect(await ask(1, 'tokenizeLocal', { text: 'Hi \ud800' })).toEqual({ value: [1, 42, 2] })
-            expect(local.load).toHaveBeenCalledExactlyOnceWith('synthetic/model')
-            expect(encode).toHaveBeenCalledExactlyOnceWith('Hi \ud800')
-
-            const generate = vi.fn().mockResolvedValue([{ generated_text: 'Prompt and reply' }])
-            local.pipeline.mockResolvedValue(Object.assign(generate, { dispose: vi.fn() }))
-            const config = { temperature: 0.8, max_new_tokens: 300 }
-            expect(await ask(2, 'generateLocal', { prompt: 'Prompt', config })).toEqual({ value: 'Prompt and reply' })
-            expect(local.pipeline).toHaveBeenCalledExactlyOnceWith('text-generation', 'synthetic/model', { device: 'wasm' })
-            expect(generate).toHaveBeenCalledExactlyOnceWith('Prompt', config)
-            generate.mockResolvedValue([{}])
-            expect(await ask(3, 'generateLocal', { prompt: 'Prompt', config })).toEqual({ value: '' })
-
-            local.pipeline.mockRejectedValue(new Error('Could not locate file'))
-            expect(await ask(4, 'generateLocal', { prompt: 'Prompt', config })).toEqual({ error: 'Could not locate file' })
-            expect(logged).toHaveBeenCalledOnce()
-        } finally {
-            page.close()
-            logged.mockRestore()
-            vi.unstubAllGlobals()
-        }
-    }, 30_000) // Imports the full app store graph through Vite when it runs first.
 })
 
 describe('native MCP forwarding', () => {

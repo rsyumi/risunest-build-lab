@@ -1,10 +1,10 @@
 use super::{
     anthropic_transport,
-    cbs::{Draws, HostCapture, PluginProvider},
+    cbs::{uses_unavailable_registration, HostCapture, PluginProvider},
     chat_template::{self, ChatTemplate},
     gemini_transport::GeminiConfig,
     host_port::{HostCall, HostPort},
-    inputs::{array, budget_error, effective_settings, truth, unsupported, PreparationError, PreparationSnapshot, SendMode},
+    inputs::{array, effective_settings, truth, unsupported, PreparationError, PreparationSnapshot, SendMode},
     memory,
     mistral_transport::MistralConfig,
     ollama_decode::Cancellation,
@@ -14,7 +14,7 @@ use super::{
     operation::StoredHistory,
     owner::{self, CompatibleProvider, OwnerLimits},
     plugin_transport::{self, PluginConfig},
-    preparation_effects::saved_text,
+    preparation_effects::{saved_text, stored},
     prepare::{self, PREPARATION_LIMITS},
     profile::{self, Profile, ProviderSource, TextModel},
     sub_request::{self, MemoryRequestConfig},
@@ -28,7 +28,7 @@ use async_trait::async_trait;
 use risunest_ir::{
     chat::{MessageRole, PromptMessage, Role},
     provider::{FailureCategory, OutputShape, ProviderFailure, ProviderOutput},
-    stage::{Effect, HostReply, PageCall, StageError, SubRequest},
+    stage::{HostReply, PageCall, StageError, SubRequest},
     Budget, Error, Text, Value as Ir,
 };
 use risunest_providers::{
@@ -40,6 +40,7 @@ use risunest_providers::{
     openai_compatible::{project as openai, BuildError},
 };
 use risunest_prompt::templates::json_schema::{convert_interface_to_schema, is_interface};
+use risunest_records::modules::{select_conversation_modules, ModuleSources};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
@@ -51,7 +52,7 @@ use std::{
     sync::{atomic::AtomicBool, Arc, LazyLock, Mutex},
     time::Duration,
 };
-use super::{inputs, novellist_transport, provider_http, request_triggers::{self, RequestView}, service};
+use super::{inputs, lua_admission, novellist_transport, provider_http, request_triggers, service, tool_entries};
 
 mod resolve;
 mod screen;
@@ -65,7 +66,6 @@ pub(crate) use standalone::*;
 
 #[path = "aux_context.rs"]
 mod aux_context;
-pub(super) use aux_context::dynamic_texts;
 
 pub(super) const BLOCKED_PLUGIN_MESSAGE: &str = "Plugin calls are blocked by the caller.";
 
@@ -139,9 +139,8 @@ pub(super) struct Overrides {
     pub(super) bias: BTreeMap<String, Option<f64>>,
     pub(super) direct: bool,
     pub(super) expected_model: Option<String>,
-    /// The choice counts of a direct request as the page holds them.
-    pub(super) gen_time: Option<f64>,
-    pub(super) n_overrides: Vec<String>,
+    pub(super) expected_gen_time: Option<f64>,
+    pub(super) expected_n_overrides: Vec<String>,
     pub(super) static_model: Option<String>,
     pub(super) block_plugins: bool,
     pub(super) use_streaming: bool,
@@ -152,9 +151,7 @@ pub(super) struct Overrides {
     pub(super) ban_characterset: Vec<String>,
     /// Offers the tools of `internal:risuai`, which the page lists and runs.
     pub(super) risu_access: bool,
-    /// The page holds a model that answers with images, which it stores.
-    pub(super) stores_images: bool,
-    /// A schema the caller names in place of the stored one. It reads the whole reply.
+    pub(super) has_schema: bool,
     pub(super) schema: Option<String>,
 }
 
@@ -169,22 +166,22 @@ pub(super) struct BannedScripts(Vec<risunest_regex::engine::CompiledPattern>);
 
 impl BannedScripts {
     pub(super) fn compile(db: &Value) -> Result<Self, PreparationError> {
-        Self::from_scripts(array(&db["banCharacterset"]).iter().map(|name| name.as_str().unwrap_or_default()))
-            .map_err(|_| PreparationError::Invalid("banCharacterset".into()))
+        Self::from_scripts(array(&db["banCharacterset"]).iter().map(Value::as_str))
     }
 
-    /// Fails with the message TypeScript throws. It does so only after the reply.
-    pub(super) fn from_names(names: &[String]) -> Result<Self, String> { Self::from_scripts(names.iter().map(String::as_str)) }
+    pub(super) fn from_names(names: &[String]) -> Result<Self, PreparationError> {
+        Self::from_scripts(names.iter().map(|name| Some(name.as_str())))
+    }
 
-    fn from_scripts<'a>(scripts: impl Iterator<Item = &'a str>) -> Result<Self, String> {
+    fn from_scripts<'a>(scripts: impl Iterator<Item = Option<&'a str>>) -> Result<Self, PreparationError> {
         let mut patterns = Vec::new();
         let mut seen = BTreeSet::new();
-        for script in scripts {
+        for entry in scripts {
+            let script = entry.filter(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphabetic() || b == b'_'))
+                .ok_or_else(|| unsupported("banCharacterset"))?;
             if !seen.insert(script) { continue; }
-            let unknown = || format!(r"Invalid regular expression: /\p{{Script={script}}}/gu: Invalid property name");
-            if script.is_empty() || !script.bytes().all(|byte| byte.is_ascii_alphabetic() || byte == b'_') { return Err(unknown()); }
             let pattern = format!(r"\p{{Script={script}}}").encode_utf16().collect::<Vec<_>>();
-            patterns.push(risunest_regex::engine::CompiledPattern::compile(&pattern, "gu").map_err(|_| unknown())?);
+            patterns.push(risunest_regex::engine::CompiledPattern::compile(&pattern, "gu").map_err(|_| unsupported("banCharacterset"))?);
         }
         Ok(Self(patterns))
     }
@@ -235,13 +232,7 @@ pub(super) struct AuxPlan {
     before_request: bool,
     after_request: bool,
     body_intercepters: bool,
-    /// What renders a deferred schema, for a caller without a prompt in progress to lend it.
-    schema: Option<prepare::RequestSchema>,
-    rules: RequestRules,
 }
-
-/// The request triggers of the attempts. A caller captures them with the conversation as it stands at each request.
-enum RequestRules { None, Pending, Captured(Box<request_triggers::Rules>) }
 
 struct Target {
     explicit: Option<String>,
@@ -250,27 +241,24 @@ struct Target {
     attempt: Attempt,
 }
 
-/// Postpones rendering stored CBS (a schema, or the stop strings of a chat template) to each attempt, for a caller
-/// that holds the conversation state it reads.
-#[derive(Default)]
-pub(super) struct SchemaDeferral { used: bool }
+/// Postpones rendering a stored schema to dispatch, for a caller that holds the conversation state it reads.
+pub(super) struct SchemaDeferral<'a> { host: Option<&'a HostCapture>, used: bool }
 
-impl SchemaDeferral {
-    pub(super) fn defer(&mut self) { self.used = true; }
+impl<'a> SchemaDeferral<'a> {
+    fn new(snapshot: &'a PreparationSnapshot) -> Self { Self { host: snapshot.host.as_ref(), used: false } }
+
+    /// Every source the target renders goes through here. One the parser cannot serve would otherwise fail only at
+    /// dispatch, after hooks and earlier paid attempts.
+    pub(super) fn render(&mut self, source: &Text) -> Result<(), BuildError> {
+        if uses_unavailable_registration(&saved_text(source), self.host) { return Err(BuildError::Unsupported("cbs")); }
+        self.used = true;
+        Ok(())
+    }
 }
 
 impl Target {
     fn new(attempt: Attempt, first_system: bool) -> Self {
         Self { explicit: None, deferred_schema: false, first_system, attempt }
-    }
-}
-
-#[cfg(test)]
-impl AuxPlan {
-    pub(super) fn set_openai_test_url(&mut self, url: &str) {
-        for target in &mut self.targets {
-            if let Some(config) = target.attempt.openai_mut().filter(|config| config.has_fixed_url()) { config.set_direct_test_url(url.to_owned()); }
-        }
     }
 }
 
@@ -290,7 +278,7 @@ struct OllamaTarget {
 }
 
 impl Attempt {
-    fn openai_mut(&mut self) -> Option<&mut openai_transport::OpenAiConfig> {
+    fn openai(&self) -> Option<&openai_transport::OpenAiConfig> {
         match self {
             Self::Compatible(CompatibleProvider::OpenAiCompatible(config)) => Some(config),
             _ => None,
@@ -316,34 +304,6 @@ impl Attempt {
 }
 
 impl AuxPlan {
-    /// A target renders the stored schema with the conversation only when it is sent.
-    pub(super) fn defers_schema(&self) -> bool { self.targets.iter().any(|target| target.deferred_schema) }
-
-    /// Whether the request reads the conversation it is made in, which [`Self::capture_conversation`] takes.
-    pub(super) fn reads_conversation(&self) -> bool { self.defers_schema() || matches!(self.rules, RequestRules::Pending) }
-
-    /// Renders a deferred schema and takes the request triggers with the conversation of `snapshot`, whose history is
-    /// complete, as `view` changes it.
-    pub(super) fn capture_conversation(&mut self, snapshot: &PreparationSnapshot, draws: &Draws, view: RequestView, budget: &Budget)
-        -> Result<(), PreparationError> {
-        if self.defers_schema() { self.schema = Some(aux_context::schema(snapshot, draws, &view, budget)?); }
-        self.capture_rules(snapshot, view, budget)
-    }
-
-    /// Takes the request triggers for the next request alone.
-    pub(super) fn capture_rules(&mut self, snapshot: &PreparationSnapshot, view: RequestView, budget: &Budget) -> Result<(), PreparationError> {
-        if matches!(self.rules, RequestRules::None) { return Ok(()); }
-        self.rules = request_triggers::Rules::capture(snapshot, view, budget).map_err(aux_context::refusal)?
-            .map_or(RequestRules::None, RequestRules::Captured);
-        Ok(())
-    }
-
-    /// Takes the texts of a deferred schema as a script's own context rendered them, each after its stored form.
-    pub(super) fn set_rendered(&mut self, texts: Vec<(Text, Text)>, snapshot: &PreparationSnapshot, budget: &Budget) -> Result<(), PreparationError> {
-        if self.defers_schema() { self.schema = Some(aux_context::rendered(texts, snapshot, budget)?); }
-        Ok(())
-    }
-
     pub(super) fn set_template_names(&mut self, character: &str, user: &str) {
         for target in &mut self.targets {
             match &mut target.attempt {
@@ -373,12 +333,7 @@ impl AuxPlan {
 
     pub(super) fn needs_plugin_port(&self) -> bool {
         self.before_request || self.after_request || self.body_intercepters || self.risu_access
-            || self.targets.iter().any(|target| match &target.attempt {
-                Attempt::Compatible(CompatibleProvider::Plugin(_)) => true,
-                // The page stores the images of the reply.
-                Attempt::Compatible(CompatibleProvider::Gemini(config)) => config.answers_with_images(),
-                _ => false,
-            })
+            || self.targets.iter().any(|target| matches!(target.attempt, Attempt::Compatible(CompatibleProvider::Plugin(_))))
     }
 
     /// The heap the plan holds outside any budget.
@@ -414,9 +369,8 @@ impl AuxPlan {
     pub(super) fn ollama(host: &str, model: &str, user_agent: &str) -> Self {
         let attempt = Attempt::Ollama(OllamaTarget { host: host.into(), model: model.into(), streaming: false, think: None,
             user_agent: user_agent.into(), cloud: None, additional: None, format: None });
-        Self { guard: None, progress: None, risu_access: false, mode: "memory", direct: false, http_error_prefix: DEFAULT_HTTP_ERROR_PREFIX.into(), targets: vec![Target::new(attempt, false)], schema: None,
-            blank_fallback: false, banned: BannedScripts::default(), before_request: false, after_request: false, body_intercepters: false,
-            rules: RequestRules::None }
+        Self { guard: None, progress: None, risu_access: false, mode: "memory", direct: false, http_error_prefix: DEFAULT_HTTP_ERROR_PREFIX.into(), targets: vec![Target::new(attempt, false)],
+            blank_fallback: false, banned: BannedScripts::default(), before_request: false, after_request: false, body_intercepters: false }
     }
 
     #[cfg(test)]

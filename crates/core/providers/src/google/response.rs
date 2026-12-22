@@ -211,20 +211,16 @@ fn read_text(status: u16, text: Text, ctx: &ReplyContext, mut mode: Mode<'_>, bu
                     return Err(BuildError::Unsupported("signature-response"));
                 }
                 if part.get(b"inlineData", budget)?.is_some_and(Value::truthy) {
+                    let Mode::Events { events, next_id, .. } = &mut mode else { return Err(BuildError::Unsupported("inline-data-response")); };
                     let mut inline = part.take(b"inlineData", budget)?.expect("truthy inlineData");
-                    let image = match inline.get(b"mimeType", budget)? {
-                        Some(Value::Text(mime)) => js::starts_with(mime, "image/"),
-                        _ => return Err(BuildError::Unsupported("inline-data-response")),
-                    };
-                    // Sound has no place in the reply text, as in TS.
-                    if image {
-                        let Mode::Events { events, next_id, .. } = &mut mode else { return Err(BuildError::Unsupported("inline-data-response")); };
-                        let Some(Value::Text(data)) = inline.take(b"data", budget)? else { return Err(thrown("Invalid inline image data", budget)); };
-                        let id = next_id();
-                        let marker = js::text(&format!("{{{{inlayeddata::{id}}}}}"), budget)?;
-                        events.push(BufferedEvent::Image { id, data });
-                        parts.push((marker, false));
+                    if !matches!(inline.get(b"mimeType", budget)?, Some(Value::Text(mime)) if js::starts_with(mime, "image/")) {
+                        return Err(BuildError::Unsupported("inline-data-response"));
                     }
+                    let Some(Value::Text(data)) = inline.take(b"data", budget)? else { return Err(thrown("Invalid inline image data", budget)); };
+                    let id = next_id();
+                    let marker = js::text(&format!("{{{{inlayeddata::{id}}}}}"), budget)?;
+                    events.push(BufferedEvent::Image { id, data });
+                    parts.push((marker, false));
                 }
                 if part.get(b"functionCall", budget)?.is_some_and(Value::truthy) { calls = true; }
             }
@@ -350,7 +346,7 @@ mod tests {
             {"usageMetadata":1},
             {"candidates":[{"content":{"parts":[
                 {"inlineData":{"mimeType":"image/png","data":"YQ=="}},
-                {"inlineData":{"data":"Yg=="}}
+                {"inlineData":{"mimeType":"audio/wav","data":"Yg=="}}
             ]}}],"usageMetadata":2}
         ]"#;
         let mut events = Vec::new();
@@ -358,17 +354,6 @@ mod tests {
         assert!(matches!(result, Err(BuildError::Unsupported("inline-data-response"))));
         assert!(matches!(events.as_slice(), [BufferedEvent::Meta(Meta { usage_metadata: Value::Number(1.0), .. }),
             BufferedEvent::Image { data, .. }] if data.equals_ascii(b"YQ==")), "image before error");
-    }
-
-    #[test]
-    fn sound_leaves_the_text_of_a_reply_alone() {
-        let b = budget();
-        let sound = r#"{"inlineData":{"mimeType":"audio/wav","data":"Yg=="}}"#;
-        let body = |parts: String| format!(r#"{{"candidates":[{{"content":{{"parts":[{parts}]}}}}],"usageMetadata":1}}"#);
-        let read = read_buffered(200, body(format!(r#"{sound},{{"text":"Hear."}}"#)).as_bytes(), &CONTEXT, &b).unwrap();
-        assert!(matches!(read, Buffered::Success { text, meta } if text.equals_ascii(b"Hear.") && meta.len() == 1));
-        let read = read_buffered(200, body(sound.to_owned()).as_bytes(), &CONTEXT, &b).unwrap();
-        assert!(matches!(read, Buffered::Fail { text, .. } if !contains(&text, "Yg==")), "the sound is not shown as text");
     }
 
     #[test]
