@@ -7,9 +7,10 @@
     import { DBState } from "src/ts/stores.svelte";
     import { getModelInfo, LLMFlags } from "src/ts/model/modellist";
     import { requestChatData } from "src/ts/process/request/request";
+    import { readSingleReply } from "src/ts/process/request/singleReply";
     import { asBuffer, selectFileByDom, selectSingleFile, sleep } from "src/ts/util";
     import { alertError, alertSelect } from "src/ts/alert";
-    import { risuChatParser } from "src/ts/parser/parser.svelte";
+    import { evaluateText } from "src/ts/text/textService";
     import { AppendableBuffer, downloadFile, getLanguageCodes } from "src/ts/globalApi.svelte";
     import SelectInput from "../UI/GUI/SelectInput.svelte";
     import OptionInput from "../UI/GUI/OptionInput.svelte";
@@ -81,37 +82,21 @@
         const v =await requestChatData({
             formated: [{
                 role: "user",
-                content: risuChatParser(prompt).replace(/{{slot}}/g, selLang).replace(/{{slot::time}}/g, time),
+                content: (await evaluateText(prompt)).replace(/{{slot}}/g, selLang).replace(/{{slot::time}}/g, time),
                 multimodals: [media]
             }],
             bias: {},
-            noMultiGen: true,
-            useStreaming: true
+            nativeAux: 'stream',
+            useStreaming: true,
+            noMultiGen: true
         }, 'model')
 
-        if(v.type === 'multiline'){
-            alertError(v.result[0][1])
-            outputText = ''
+        const reply = await readSingleReply(v, text => { outputText = text })
+        if(reply.type === 'fail'){
+            alertError(reply.result)
             return
         }
-
-        if(v.type !== 'streaming'){
-            alertError(v.result)
-            outputText = ''
-            return
-        }
-
-        const reader = v.result.getReader()
-
-        while(true){
-            const { done, value } = await reader.read()
-            if(done){
-                break
-            }
-            const firstKey = Object.keys(value)[0]
-
-            outputText = value[firstKey]
-        }
+        outputText = reply.result
 
         const extracted = outputText.matchAll(/```(web)?(vtt)?\n(.*?)\n```/gs)
 
@@ -170,7 +155,6 @@
             })
             if(isNaN(duration)){
                 alertError('This video does not have a duration')
-                outputText = ''
                 return
             }
 
@@ -299,11 +283,6 @@
                 body: formData
 
             })
-            if(!d.ok){
-                alertError(await d.text())
-                outputText = ''
-                return
-            }
             outputText = await d.text()
         }
 
@@ -311,39 +290,21 @@
         const v = await requestChatData({
             formated: [{
                 role: "user",
-                content: risuChatParser(prompt).replace(/{{slot}}/g, selLang).replace(/{{slot::data}}/g, outputText),
+                content: (await evaluateText(prompt)).replace(/{{slot}}/g, selLang).replace(/{{slot::data}}/g, outputText),
             }],
             bias: {},
-            noMultiGen: true,
-            useStreaming: true
+            nativeAux: 'stream',
+            useStreaming: true,
+            noMultiGen: true
         }, 'model')
 
-
-        if(v.type === 'multiline'){
-            alertError(v.result[0][1])
-            outputText = ''
+        const reply = await readSingleReply(v, text => { outputText = text })
+        if(reply.type === 'fail'){
+            alertError(reply.result)
             return
         }
+        outputText = reply.result
 
-        if(v.type !== 'streaming'){
-            alertError(v.result)
-            outputText = ''
-            return
-        }
-
-        console.log("Reading...")
-
-        const reader = v.result.getReader()
-
-        while(true){
-            const { done, value } = await reader.read()
-            if(done){
-                break
-            }
-            const firstKey = Object.keys(value)[0]
-
-            outputText = value[firstKey]
-        }
         if(!outputText.trim().endsWith('```')){
             outputText = outputText.trim() + '\n```'
         }
@@ -446,9 +407,7 @@
 
 {#if mode === 'whisperLocal'}
     <span class="text-textcolor text-lg mt-4">{language.sourceLanguage}</span>
-    <SelectInput value={sourceLang ?? 'auto'} onchange={(e) => {
-        sourceLang = e.currentTarget.value === 'auto' ? null : e.currentTarget.value
-    }}>
+    <SelectInput value={sourceLang === null ? 'auto' : sourceLang}>
         <OptionInput value="auto">Auto</OptionInput>
         {#each getLanguageCodes() as lang}
             <OptionInput value={lang.code}>{lang.name}</OptionInput>

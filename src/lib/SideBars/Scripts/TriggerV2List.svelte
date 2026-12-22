@@ -15,8 +15,8 @@
     import { DBState } from "src/ts/stores.svelte";
     import { RISU_EFFECT_DRAG_TYPE, RISU_TRIGGER_DRAG_TYPE } from "src/ts/dragTypes";
     import { htmlTouchDrag } from "src/ts/gui/htmlTouchDrag";
-    import { downloadFile } from "src/ts/globalApi.svelte";
-    import { selectDomFiles } from 'src/ts/storage/fileSelection';
+    import { exportTriggers } from "src/ts/process/editorJsonExport";
+    import { importTriggers } from "src/ts/process/triggerImport";
 
     interface Props {
         value?: triggerscript[];
@@ -499,38 +499,6 @@
     const clearTriggerSelection = () => {
         selectedTriggerIndices = []
         lastSelectedTriggerIndex = -1
-    }
-
-    const importTriggers = async () => {
-        try {
-            const [file] = await selectDomFiles({ accept: '.json' })
-            if (!file) return
-
-            const text = await file.text()
-            const importedTriggers = JSON.parse(text)
-
-            if (!Array.isArray(importedTriggers)) {
-                return
-            }
-
-            for (const trigger of importedTriggers) {
-                if (!trigger.hasOwnProperty('comment') ||
-                    !trigger.hasOwnProperty('type') ||
-                    !trigger.hasOwnProperty('conditions') ||
-                    !trigger.hasOwnProperty('effect') ||
-                    !Array.isArray(trigger.conditions) ||
-                    !Array.isArray(trigger.effect)) {
-                    return
-                }
-            }
-
-            for (const trigger of importedTriggers) {
-                value.push(trigger)
-            }
-
-        } catch (error) {
-            console.error('Import error:', error)
-        }
     }
 
     const selectTriggerRange = (startIndex: number, endIndex: number) => {
@@ -2318,7 +2286,9 @@
         }
     })
 
+    let destroyed = false
     onDestroy(() => {
+        destroyed = true
         window.removeEventListener('keydown', handleKeydown);
         window.removeEventListener('resize', updateGuideLines);
         scrollManager.stopAutoScroll();
@@ -2637,15 +2607,15 @@
                             <PlusIcon />
                         </button>
                         <button class="p-2 border-t-darkborderc text-start text-textcolor2 hover:text-textcolor focus:bg-bgcolor" onclick={() => {
-                            const triggersToExport = value.slice(1);
-                            const jsonData = JSON.stringify(triggersToExport, null, 2);
-                            const blob = new Blob([jsonData], { type: 'application/json' });
-                            void (async () => downloadFile(`triggers-${new Date().getTime()}.json`, new Uint8Array(await blob.arrayBuffer())))()
+                            void exportTriggers(value.slice(1))
                         }}>
                             <DownloadIcon />
                         </button>
-                        <button class="p-2 border-t-darkborderc text-start text-textcolor2 hover:text-textcolor focus:bg-bgcolor" onclick={() => {
-                            importTriggers()
+                        <button class="p-2 border-t-darkborderc text-start text-textcolor2 hover:text-textcolor focus:bg-bgcolor" onclick={async () => {
+                            const target = value
+                            const incoming = await importTriggers()
+                            if (destroyed || value !== target) return
+                            for (const trigger of incoming) target.push(trigger)
                         }}>
                             <UploadIcon />
                         </button>

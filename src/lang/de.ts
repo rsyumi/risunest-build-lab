@@ -1541,6 +1541,7 @@ export const languageGerman = {
         downloadThenConnect: "Herunterladen, dann verbinden",
         downloadFailedNotConnected: "Die Dateien konnten nicht heruntergeladen werden, daher wurde keine Verbindung hergestellt. Versuchen Sie es erneut oder verbinden Sie ohne Herunterladen.",
         previousStorageUnavailable: "Dateien, die nur auf dem zuvor verwendeten Server oder externen Speicher liegen, konnten nicht abgerufen werden, daher wurde die Synchronisierung angehalten. Versuchen Sie es erneut, sobald er erreichbar ist.",
+        disconnectServerFirst: "Trennen Sie in den Einstellungen die Verbindung zum persönlichen Synchronisierungsserver und versuchen Sie dann erneut, eine Verbindung herzustellen.",
         registrationRevoked: "Die Registrierung dieses Geräts wurde auf dem Server entfernt, daher kann es nicht synchronisieren. Registrieren Sie dieses Gerät erneut auf dem Server und geben Sie dann den neuen Registrierungscode ein.",
         registrationUsed: "Dieser Registrierungscode wurde bereits verwendet, daher kann sich dieses Gerät damit nicht verbinden. Registrieren Sie auf dem Server ein neues Gerät und geben Sie dann den neuen Registrierungscode ein.",
         registrationUsedOnboarding: "Dieser Registrierungscode wurde bereits verwendet, daher kann sich dieses Gerät damit nicht verbinden. Registrieren Sie auf dem Server ein neues Gerät und geben Sie dann den neuen Registrierungscode ein.",

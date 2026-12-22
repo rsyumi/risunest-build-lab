@@ -8,7 +8,7 @@ use crate::persistent_store::{RevisionResult, StagingResult, StoreError, StoreRe
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue, AUTHORIZATION};
 use serde::{Deserialize, Serialize};
 use std::fs::{self, File, OpenOptions};
-use std::io::{Read, Seek, SeekFrom, Write};
+use std::io::{Read, Seek, Write};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -70,8 +70,20 @@ fn restore_with_spool(
             "No official account snapshot exists",
         ));
     };
-    require_native_prepared_format(&mut source)?;
     let downloaded_bytes = source.total_bytes;
+    if is_prepared_legacy_format(&mut source)? {
+        job.set_detail(JobDetail::new(JobStage::DecodingDatabase, StageUnit::Bytes, 0, Some(downloaded_bytes), ImportCounts::default()))
+            .map_err(job_state_error)?;
+        let prepared = super::prepared_legacy_candidate::prepare(&mut source.file, downloaded_bytes, job)?;
+        if job.is_cancel_requested() {
+            return Err(NativeJobError::new("cancelled", "Official account snapshot restore was cancelled"));
+        }
+        let database = prepared.ok_or_else(|| NativeJobError::new(
+            "compatibility-required",
+            "This legacy official snapshot requires the compatibility restore",
+        ))?;
+        return restore::restore_prepared_legacy(source, database, expected_revision, job, sink);
+    }
     let limit = restore::RestoreLimits::default().max_decoded_block_bytes;
     let sink = OfficialSink {
         inner: sink,
@@ -203,17 +215,13 @@ impl restore::ReplacementSink for OfficialSink<'_> {
     }
 }
 
-fn require_native_prepared_format(source: &mut OpenedJobSource) -> Result<(), NativeJobError> {
+fn is_prepared_legacy_format(source: &mut OpenedJobSource) -> Result<bool, NativeJobError> {
     let mut prefix = [0u8; 10];
-    let read = source.file.read(&mut prefix).map_err(store_error)?;
-    source.file.seek(SeekFrom::Start(0)).map_err(store_error)?;
-    if prefix[..read].starts_with(b"\0RISUSAVE\0") || prefix[..read].starts_with(b"\0\0RISU") {
-        return Err(NativeJobError::new(
-            "compatibility-required",
-            "Legacy official snapshots require the existing prepared compatibility restore",
-        ));
-    }
-    Ok(())
+    let len = source.total_bytes.min(prefix.len() as u64) as usize;
+    let prefix = &mut prefix[..len];
+    source.file.read_exact(prefix).map_err(store_error)?;
+    source.file.rewind().map_err(store_error)?;
+    Ok(prefix.starts_with(b"\0RISUSAVE\0") || prefix.starts_with(b"\0\0RISU"))
 }
 
 async fn download_snapshot(
@@ -1623,20 +1631,121 @@ mod tests {
         assert_eq!(left, Vec::<String>::new());
     }
 
+    fn prepared_legacy_fixture() -> Value {
+        serde_json::from_str(include_str!("../../../tests/fixtures/rust-core/formats/w8-official-legacy.json")).unwrap()
+    }
+
     #[test]
-    fn routes_legacy_snapshots_to_the_prepared_compatibility_restore() {
-        let directory = TempDir::new().unwrap();
-        let path = directory.path().join(SNAPSHOT_FILE);
-        fs::write(&path, b"\0RISUSAVE\0\x07legacy").unwrap();
-        let mut source = OpenedJobSource {
-            file: File::open(path).unwrap(),
-            total_bytes: 17,
-            custody: None,
-        };
+    fn prepared_legacy_snapshot_waits_for_consent_and_publishes_the_original_source_once() {
+        use crate::native_file_jobs::{FinalizeOutcome, SourceFingerprintKind};
+        use crate::persistent_store::{RootMutation, WorkingSetCommit};
+        use sha2::{Digest, Sha256};
+        let database = prepared_legacy_fixture();
+        let bytes = restore::tests::legacy_wire_for_database(&database);
+        for action in ["cancel", "stale", "activate"] {
+            let (base_url, server) = server(response("200 OK", "", &bytes));
+            let owned = TempDir::new().unwrap();
+            let (library, sink) = restore::tests::fixture();
+            let sink = Arc::new(sink);
+            let job = JobRegistry::default().create_with_context(JobKind::RestoreOfficialAccountSnapshot, Some(1), Vec::new()).unwrap();
+            let worker = {
+                let path = owned.path().to_owned();
+                let job = Arc::clone(&job);
+                let sink = Arc::clone(&sink);
+                thread::spawn(move || restore_official_snapshot(request(base_url), 1, &path, &job, sink.as_ref()))
+            };
+            let deadline = Instant::now() + Duration::from_secs(5);
+            let waiting = loop {
+                let status = job.status();
+                if status.phase == JobPhase::AwaitingActivation { break status; }
+                assert!(!worker.is_finished(), "legacy restore ended before consent");
+                assert!(Instant::now() < deadline, "legacy restore did not reach consent");
+                thread::yield_now();
+            };
+            assert_eq!(waiting.progress.completed_bytes, bytes.len() as u64 * 2);
+            assert_eq!(waiting.progress.total_bytes, Some(waiting.progress.completed_bytes));
+            let preview = waiting.plugin_value_preview.unwrap();
+            let keys = preview.values.iter().map(|entry| entry.key.as_str()).collect::<std::collections::BTreeSet<_>>();
+            assert_eq!(keys, std::collections::BTreeSet::from(["w8-null", "w8-object", "w8-string"]));
+            let stage = job.plugin_value_staging_id().unwrap().unwrap();
+            let authority = {
+                let store = sink.store.lock().unwrap();
+                assert_eq!(store.revision().unwrap(), 1);
+                assert_eq!(store.read_root(None).unwrap().value["username"], "Old");
+                let authority = store.lww_binding_authority().unwrap().0.to_string();
+                assert_eq!(store.lww_file_restore_receipt(&stage, &stage, &authority).unwrap(), None);
+                authority
+            };
+            if action == "stale" {
+                sink.store.lock().unwrap().commit(&WorkingSetCommit {
+                    expected_revision: 1,
+                    root_mutations: Some(vec![RootMutation::Set { key: "username".into(), value: Value::String("Edited during consent".into()) }]),
+                    ..Default::default()
+                }).unwrap();
+            }
+            if action == "cancel" {
+                job.request_cancel().unwrap();
+            } else {
+                assert_eq!(job.request_finalize(Some(1)).unwrap(), FinalizeOutcome::Requested);
+            }
+            let result = worker.join().unwrap();
+            let request_head = String::from_utf8(server.join().unwrap()).unwrap();
+            assert!(request_head.starts_with("GET /api/account/read/"));
+            assert!(request_head.lines().any(|line| line.eq_ignore_ascii_case("x-risu-key: database/database.bin")));
+            drop(sink);
+            let reopened = crate::persistent_store::PersistentStore::open(library.path()).unwrap();
+            if action != "activate" {
+                let (code, revision, name) = if action == "cancel" { ("cancelled", 1, "Old") }
+                    else { ("revision-conflict", 2, "Edited during consent") };
+                assert_eq!(result.unwrap_err().code, code);
+                assert_eq!(reopened.revision().unwrap(), revision);
+                assert_eq!(reopened.read_root(None).unwrap().value["username"], name);
+                assert_eq!(reopened.lww_file_restore_receipt(&stage, &stage, &authority).unwrap(), None);
+                continue;
+            }
+            let summary = result.unwrap();
+            assert_eq!((summary.revision, summary.source_bytes), (2, bytes.len() as u64));
+            assert_eq!(summary.source_fingerprint_kind, SourceFingerprintKind::WholeFileSha256);
+            assert_eq!(summary.source_sha256, hex::encode(Sha256::digest(&bytes)));
+            assert_eq!((summary.character_count, summary.preset_count), (1, 2));
+            assert_eq!(reopened.revision().unwrap(), 2);
+            assert_eq!(reopened.lww_file_restore_receipt(&stage, &stage, &authority).unwrap(), Some(2));
+            let root = reopened.read_root(None).unwrap().value;
+            assert_eq!(root["botPresetsId"], "incoming-second");
+            assert_eq!(root["selectedPersona"], "w8-persona-b");
+            assert_eq!(root["explicitGlobalChatVariables"], database["globalChatVariables"]);
+            assert_eq!(root["protectedPresetValues"]["fallbackWhenBlankResponse"], true);
+            assert_eq!(root["characterOrder"], serde_json::json!(["w8-keep"]));
+            let selected = reopened.read_preset("incoming-second", None).unwrap().unwrap().value;
+            assert_eq!(selected["fallbackWhenBlankResponse"], true);
+            let character = reopened.read_character("w8-keep", None).unwrap().unwrap().value;
+            assert_eq!(character["image"], "assets/w8-avatar.png");
+            let chat = reopened.read_conversation("w8-keep", "w8-thread", None).unwrap().unwrap().value;
+            assert_eq!(chat["message"], database["characters"][0]["chats"][0]["message"]);
+            assert!(reopened.read_character("w8-omit", None).unwrap().is_none());
+            for key in ["w8-string", "w8-object", "w8-null"] {
+                assert_eq!(plugin_value(&reopened, key), Some(database["pluginCustomStorage"][key].clone()));
+            }
+        }
+    }
 
-        let error = require_native_prepared_format(&mut source).unwrap_err();
-
-        assert_eq!(error.code, "compatibility-required");
-        assert_eq!(source.file.stream_position().unwrap(), 0);
+    #[test]
+    fn valid_cold_legacy_declines_before_staging_but_corruption_does_not_fall_back() {
+        let mut database = prepared_legacy_fixture();
+        database["pluginCustomStorage"]["_coldpluginIndex"] = serde_json::json!("w8-cold-index");
+        let valid = restore::tests::legacy_wire_for_database(&database);
+        let malformed = &valid[..valid.len() - 1];
+        for (bytes, code) in [(valid.as_slice(), "compatibility-required"), (malformed, "corrupt-input")] {
+            let (base_url, server) = server(response("200 OK", "", bytes));
+            let owned = TempDir::new().unwrap();
+            let (_library, sink) = restore::tests::fixture();
+            let job = JobRegistry::default().create(JobKind::RestoreOfficialAccountSnapshot).unwrap();
+            let error = restore_official_snapshot(request(base_url), 1, owned.path(), &job, &sink).unwrap_err();
+            assert_eq!(error.code, code, "{error:?}");
+            assert_eq!(job.plugin_value_staging_id().unwrap(), None);
+            assert_eq!(sink.store.lock().unwrap().revision().unwrap(), 1);
+            assert_eq!(sink.abort_calls.load(Ordering::Acquire), 0);
+            server.join().unwrap();
+        }
     }
 }
