@@ -69,6 +69,7 @@ function unsentArgument(arg: Parameters<typeof requestChatData>[0], direct: bool
     if (arg.imageResponse) return 'imageResponse'
     if (arg.useEmotion) return 'useEmotion'
     if (arg.rememberToolUsage) return 'rememberToolUsage'
+    if (arg.tools?.length && !arg.risuAccess) return 'tools'
     if (arg.PresensePenalty != null || arg.frequencyPenalty != null) return 'penalty'
     if (!direct && arg.staticModel) return 'staticModel'
 }
@@ -209,7 +210,7 @@ async function sendNativeAux(
                 }),
                 ...(onText && { acceptStream: true }),
                 // A nested call is never offered the tools of the conversation's MCP modules.
-                hasTools: !!arg.tools?.length && !arg.risuAccess, ...(arg.risuAccess && { risuAccess: true }),
+                ...(arg.risuAccess && { risuAccess: true }),
                 ...(imageSchema && { schema: imageSchema }),
                 hasSchema: !!arg.schema, hasCurrentChar: !!arg.currentChar, banCharacterset,
             },
@@ -242,11 +243,7 @@ async function sendNativeAux(
             request.expectedRevision = revision
         }
         if ('unsupported' in reply) {
-            if (typeof reply.unsupported === 'string' && reply.unsupported && Object.keys(reply).length === 1) {
-                // A request past the size limits ends here instead of going out on the other route.
-                if (reply.unsupported.startsWith('limit:')) return { type: 'fail', result: language.risuNest.nativeGeneration.unsupported }
-                return declined(reply.unsupported)
-            }
+            if (typeof reply.unsupported === 'string' && reply.unsupported && Object.keys(reply).length === 1) return declined(reply.unsupported)
             throw new Error('Invalid auxiliary model response')
         }
         if ('thrown' in reply) throw new Error(reply.result)

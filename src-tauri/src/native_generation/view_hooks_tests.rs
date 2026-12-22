@@ -3,7 +3,7 @@
 use super::{buffered_oracle, buffered_oracle_database, setup_database, Harness as Records};
 use super::loopback::{serve, Reply, Server};
 use crate::native_generation::{
-    aux_request::tests::numbers_as_f64,
+    aux_request::tests::{body_intercepter, numbers_as_f64},
     commands::{self, OpenAiTestUrl, Reservation, RouteOutput, RouteStatus},
     host_port::{HostAnswerPart, HostExchange},
     operation::{Phase, Ticket},
@@ -136,7 +136,13 @@ fn recorded(event: &Value, call: &Value, mode: &str, nested: &str) -> Value {
     let mut expected = match event["kind"].as_str().unwrap() {
         "before" => json!({"kind":"replacerBeforeRequest","mode":event["mode"],"messages":event["input"]}),
         "after" => json!({"kind":"replacerAfterRequest","mode":event["mode"],"text":event["input"]}),
-        "body" => json!({"kind":"bodyIntercepter","label":event["mode"],"body":event["input"]}),
+        // The send itself selects no tools here.
+        "body" if main => json!({"kind":"bodyIntercepter","label":event["mode"],"body":event["input"]}),
+        "body" => {
+            let (call, answer) = body_intercepter(event);
+            output = answer;
+            call
+        }
         "provider" => {
             let mut argument = event["input"].clone();
             argument["mode"] = json!(mode);

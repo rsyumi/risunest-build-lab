@@ -3,7 +3,7 @@ import { Sha256 } from '@aws-crypto/sha256-js'
 import { language } from 'src/lang'
 import { alertError, alertStore, alertToast } from '../alert'
 import { CharEmotion, hypaV3ProgressStore } from '../stores.svelte'
-import { getDatabase, type Message, type MessageGenerationInfo } from '../storage/database.svelte'
+import { getCurrentCharacter, getDatabase, type Message, type MessageGenerationInfo } from '../storage/database.svelte'
 import type { PersistentDataRuntime } from '../storage/persistentDataRuntime'
 import { nativeGenerationPreparationGuardKeys, watchNativeGenerationBans } from '../storage/nativeGenerationPort'
 import type { PersistentRevisionLease } from '../storage/persistentDataStore'
@@ -25,6 +25,7 @@ import { captureNativeHost, capturePreparingProviders, pinNativeProviders, templ
 import type { startNativeInferenceHost, startNativePluginHost } from './nativePluginHost'
 import { noticeRegexTimeout, noticeScriptTimeout } from './scriptTimeoutNotice'
 import { noteNativeSend } from './generationState'
+import { getModuleMcps, getModuleTriggers } from './modules'
 
 let hostInitialization: Promise<void> | undefined
 function initializeHost(): Promise<void> {
@@ -98,7 +99,6 @@ function reportsFailure(failure: NativeGenerationFailure, streaming: boolean, op
 // A reservation that cannot prepare this send answers with a validation code instead of a ticket.
 function reservationFailureMessage(code: string): string | null {
     if (code === 'receive-pending') return language.risuNest.nativeGeneration.receiveInterrupted
-    if (code === 'invalid:continue-reroll') return language.risuNest.nativeGeneration.continueReroll
     const [category, field] = code.split(/:(.*)/s)
     if (category !== 'invalid' && category !== 'tokenizer' && category !== 'context-limit') return null
     return unsupportedMessage(category, field ?? null, 'preparation')
@@ -941,7 +941,7 @@ export async function runNativeOllamaPreview(options: NativeOllamaPreviewOptions
             const { captureNativePreviewHooks, serveNativePreview } = await import('./nativePluginHost')
             runtime.assertNativeGenerationPreparationCurrent(token)
             assertTarget()
-            const host = captureNativeHost(undefined, 'send')
+            const host = captureNativeHost(undefined, 'send', true)
             const hooks = captureNativePreviewHooks(host.plugins, options.kind)
             let { revision, mutationGeneration } = token
             const assertCurrent = () => {
@@ -984,8 +984,11 @@ export async function runNativeOllamaPreview(options: NativeOllamaPreviewOptions
                     return result
                 } finally { pin?.release() }
             }
-            // A plugin can await a write on this same queue. Start its preview only after releasing the pause.
-            return hooks.editProcess || hooks.beforeRequest || hooks.afterRequest || hooks.summary ? run : run()
+            const triggers = getCurrentCharacter()?.triggerscript?.length || getModuleTriggers().length
+            const tools = options.kind === 'body' && getModuleMcps().length
+            if (tools) serveNativeMcpPage()
+            // A plugin, trigger or tool client can await a write on this same queue. Start its preview only after releasing the pause.
+            return hooks.editProcess || hooks.beforeRequest || hooks.afterRequest || hooks.preparing || triggers || tools ? run : run()
         })
         reply = typeof preview === 'function' ? await preview() : preview
     } catch (error) {

@@ -13,6 +13,7 @@ import { language } from '../../lang'
 import { alertStore, CurrentTriggerIdStore, ReloadChatPointer, ScriptDisplayRebuildPointer, selectedCharID } from '../stores.svelte'
 import { createSelectedConversationOperations } from '../selectedConversationOperations'
 import { getDatabase, normalizeDatabaseDefaults, setDatabase, type Database, type Message } from '../storage/database.svelte'
+import { ConversationSessionInactiveError } from '../storage/activeConversationSession'
 import { updateNativeOllamaGeneration } from '../storage/deviceSettings'
 import type { NativeGenerationPort, NativeGenerationRouteStatus } from '../storage/nativeGenerationPort'
 import type { WorkingSetCommit } from '../storage/persistentDataStore'
@@ -22,7 +23,7 @@ import { deferred } from '../storage/saveCoordinator.testSupport'
 import { projectCompleteScalableWorkingSet } from '../storage/workingSetCatalog'
 import { processMultiCommand } from './command'
 import { reserveGeneration } from './generationState'
-import { runChatInteraction, type NativeInteractionReply } from './nativeInteraction'
+import { runChatInteraction, runInputInteraction, type NativeInteractionReply } from './nativeInteraction'
 
 // Module-level effects read the database, so they start once the store graph is initialized.
 vi.hoisted(() => vi.useFakeTimers({ toFake: ['queueMicrotask'] }))
@@ -305,6 +306,41 @@ describe('runChatInteraction', () => {
         expect(get(ReloadChatPointer)).toMatchObject({ 1: expect.any(Number) })
     })
     let after = () => {}
+})
+
+describe('runInputInteraction', () => {
+    it('stores what the input scripts wrote, reports a failed listener and returns their text', async () => {
+        const run = native([[{ variables: { $a: '1' } }, { end: { text: 'Edited {{user}}', listenerFailed: true } }], [{ end: {} }]])
+        const reservation = reserveGeneration()!
+        await expect(runInputInteraction('Hello')).resolves.toEqual({ kind: 'ended', text: 'Edited {{user}}' })
+        expect(live().scriptstate).toEqual({ $a: '1' })
+        expect(get(alertStore)).toMatchObject({ type: 'error', msg: language.risuNest.luaInputError })
+        expect(run.requests[0].step.action).toEqual({ kind: 'input', text: 'Hello' })
+        await expect(runInputInteraction('Hello')).resolves.toEqual({ kind: 'ended', text: 'Hello' })
+        reservation.release()
+    })
+
+    it('starts nothing when Stop comes while an earlier run is open', async () => {
+        const dialog = deferred<void>()
+        const run = native([[{ wait: dialog.promise, end: {} }], [{ variables: { $a: '1' }, end: {} }]])
+        const reservation = reserveGeneration()!
+        const stop = new AbortController()
+        const first = runInputInteraction('First')
+        await vi.waitFor(() => expect(run.steps()).toEqual(['start']))
+        const second = runInputInteraction('Second', stop.signal)
+        stop.abort()
+        dialog.resolve()
+        await first
+        await expect(second).rejects.toThrow(ConversationSessionInactiveError)
+        expect(run.steps()).toEqual(['start'])
+        reservation.release()
+    })
+
+    it('runs nothing in TypeScript when the native engine declines', async () => {
+        native([{ kind: 'declined', name: 'lua-std:collectgarbage' }])
+        await expect(runInputInteraction('Hello')).resolves.toEqual({ kind: 'declined', name: 'lua-std:collectgarbage' })
+        expect(live().scriptstate ?? {}).toEqual({})
+    })
 })
 
 describe('/trigger in the composer', () => {

@@ -817,22 +817,33 @@ async function processEmotionFixture(messageCount = 2) {
     return { h, history }
 }
 
+/** The calls the native preview tests expect native to write. */
+const pageCalls = (): Record<'avatar' | 'image' | 'input' | 'question' | 'initialize' | 'list', NativeHostCall> =>
+    JSON.parse(readFileSync('tests/fixtures/rust-core/native-generation/previews/page-calls.json', 'utf8'))
+
 function previewPort(h: Awaited<ReturnType<typeof fixture>>, first: NativeHostCall,
     next: (answer: NativeHostAnswerPart) => NativeHostCall | NativeGenerationPreviewReply) {
     const result = deferred<NativeGenerationPreviewReply>()
     let observation = deferred<NativeHostExchange>()
+    let following: ReturnType<typeof deferred<NativeHostExchange>> | undefined
     h.options.onPreview = () => result.promise
     h.options.onPreviewClose = () => {
         observation.resolve({ state: 'closed' })
         result.resolve({ stopped: true })
     }
     h.options.onHostExchange = ({ serve, answer }) => {
-        if (!serve) return observation.promise
-        if (!answer) return { state: 'call', id: '1', call: first }
+        if (answer?.opened) {
+            following = deferred<NativeHostExchange>()
+            return { state: 'idle' }
+        }
+        if (!answer) return !serve ? observation.promise : following?.promise ?? { state: 'call', id: '1', call: first }
         const reply = next(answer)
-        if ('kind' in reply) return { state: 'call', id: String(Number(answer.id) + 1), call: reply }
-        result.resolve(reply)
-        return { state: 'closed' }
+        const exchange: NativeHostExchange = 'kind' in reply ? { state: 'call', id: String(Number(answer.id) + 1), call: reply } : { state: 'closed' }
+        if (!('kind' in reply)) result.resolve(reply)
+        if (serve) return exchange
+        // The answer of an opened question comes beside the page's next request.
+        following!.resolve(exchange)
+        return { state: 'idle' }
     }
     return {
         complete: result.resolve,
@@ -4355,7 +4366,7 @@ describe('ordinary native Send', () => {
     })
 
     it.each<{ name: string; failure?: Pick<NativeGenerationFailure, 'category' | 'stage' | 'field'>; reservation?: string
-        ran?: boolean; interrupted?: boolean; message?: 'toomuchtoken' | 'requestHeader' | 'receiveInterrupted' | 'continueReroll' }>([
+        ran?: boolean; interrupted?: boolean; message?: 'toomuchtoken' | 'requestHeader' | 'receiveInterrupted' }>([
         { name: 'an unsupported preparation', failure: { category: 'unsupported', stage: 'preparation', field: 'lua-host:synthetic' } },
         { name: 'an invalid preparation', failure: { category: 'invalid', stage: 'preparation', field: 'effect' } },
         { name: 'a tokenizer preparation', failure: { category: 'tokenizer', stage: 'preparation', field: 'tokenizer' } },
@@ -4370,7 +4381,6 @@ describe('ordinary native Send', () => {
         { name: 'a tokenizer reservation', reservation: 'tokenizer:tokenizer' },
         { name: 'a context limit at reservation', reservation: 'context-limit', message: 'toomuchtoken' },
         { name: 'an interrupted receive at reservation', reservation: 'receive-pending', message: 'receiveInterrupted' },
-        { name: 'a Continue of an unfinished reroll', reservation: 'invalid:continue-reroll', message: 'continueReroll' },
         { name: 'an interrupted receive', interrupted: true, message: 'receiveInterrupted' },
     ])('presents $name in the app language without sending again', async ({ failure, reservation, ran, interrupted, message }) => {
         const h = await fixture({ messageCount: 2 })
@@ -6800,7 +6810,7 @@ describe('ordinary native Send', () => {
 
     it('stores the auxiliary IGP reply after native refusal', async () => {
         const h = await fixture({ messageCount: 2 })
-        h.options.unsupported = 'memory'
+        h.options.unsupported = 'historyReadLimit'
         h.database.igpPrompt = '<|im_start|>user<|im_sep|>Synthetic auxiliary prompt<|im_end|>'
         h.database.subModel = 'ollama-hosted'
         const primary = 'Synthetic primary reply'
@@ -6818,9 +6828,9 @@ describe('ordinary native Send', () => {
         expect(await h.lastStoredMessage()).toMatchObject({ role: 'char', data: primary + auxiliary })
     })
 
-    it('sends on the TypeScript route after a native refusal', async () => {
+    it('sends on the TypeScript route when native history exceeds the reservation limit', async () => {
         const h = await fixture({ messageCount: 2 })
-        h.options.unsupported = 'memory'
+        h.options.unsupported = 'historyReadLimit'
         const provider = h.stubProvider()
         const end = await import('./generationEnd')
         const { generatingConversations } = await import('../storage/generatingConversationRegistry')
@@ -7971,7 +7981,7 @@ describe('native Send from the plugin API and the DevTool autopilot', () => {
         }
     })
 
-    it('preview summary uses only the captured Prompt body interceptor', async () => {
+    it.each(['bodyIntercepter', 'toolRoundIntercepter'] as const)('preview summary uses only the captured Prompt body interceptor (%s)', async kind => {
         const h = await fixture({ messageCount: 2 })
         const plugin = await loadSendChatPlugin('replacer')
         const send = await import('./index.svelte')
@@ -7982,12 +7992,102 @@ describe('native Send from the plugin API and the DevTool autopilot', () => {
                 return { prompt: body.prompt + ' ' + label }
             })
             settlePlugin()
-            previewPort(h, { kind: 'bodyIntercepter', preparing: true, label: 'openai', body: { prompt: 'Synthetic' } },
-                answer => ({ prompt: [{ role: 'system', content: JSON.parse(answer.text).value.prompt }] }))
+            previewPort(h, { kind, preparing: true, label: 'openai', body: { prompt: 'Synthetic' } }, answer => {
+                const { value } = JSON.parse(answer.text)
+                return { prompt: [{ role: 'system', content: (kind === 'toolRoundIntercepter' ? value.replacement : value).prompt }] }
+            })
             await expect(h.sendChat({ preview: true }), 'Prompt accepts the captured interceptor').resolves.toBe(true)
             expect(send.previewFormated).toEqual([{ role: 'system', content: 'Synthetic openai' }])
             expect(late).not.toHaveBeenCalled()
         } finally {
+            await plugin.unload()
+        }
+    })
+
+    it.each(['input', 'question'] as const)('answers the page calls of a start trigger in a preview while plugins can still save (%s)', async dialog => {
+        const h = await fixture({ messageCount: 2 })
+        const { alertStore } = h.current.stores
+        const send = await import('./index.svelte')
+        h.database.characters[0].triggerscript = [{ comment: '', type: 'start', conditions: [], effect: [] }]
+        const plugin = await loadSendChatPlugin('replacer')
+        settlePlugin()
+        const answers: unknown[] = []
+        const calls = pageCalls()
+        const order = [calls[dialog], { ...calls.avatar, characterId } as NativeHostCall, calls.image]
+        previewPort(h, order[0], answer => {
+            answers.push(JSON.parse(answer.text))
+            return order[answers.length] ?? { prompt: [{ role: 'system', content: 'Synthetic' }] }
+        })
+        const preview = h.sendChat({ preview: true })
+        void preview.catch(() => {})
+        try {
+            await vi.waitFor(() => expect(get(alertStore)).toMatchObject({ type: 'input', msg: 'Where?' }))
+            await plugin.api._setPluginStorage('during', 'saved')
+            alertStore.set({ type: 'none', msg: 'Typed name' })
+            await expect(preview).resolves.toBe(true)
+            // The synthetic character has no image, and no image provider is set.
+            expect(answers).toEqual([{ ok: true, value: 'Typed name' }, { ok: true, value: '' }, { ok: true, value: 'null' }])
+            expect(send.previewFormated).toEqual([{ role: 'system', content: 'Synthetic' }])
+        } finally {
+            if (alertStore.dialogVisible()) alertStore.set({ type: 'none', msg: '' })
+            await preview.catch(() => {})
+            await plugin.unload()
+        }
+    })
+
+    it('serves the model request of a start trigger in a preview', async () => {
+        const h = await fixture({ messageCount: 2 })
+        const send = await import('./index.svelte')
+        const name = 'synthetic-trigger'
+        h.database.subModel = 'pluginmodel:::' + name
+        const plugin = await loadSendChatPlugin('provider')
+        const seen: unknown[] = []
+        plugin.api.addProvider(name, async ({ prompt_chat }) => {
+            seen.push(prompt_chat)
+            return { success: true, content: 'Synthetic answer' }
+        })
+        const edit = (messages: OpenAIChat[], mode: string) => messages.map(message => ({ ...message, content: message.content + ' ' + mode }))
+        const { pluginV2 } = await import('../plugins/plugins.svelte')
+        pluginV2.replacerbeforeRequest.add(edit)
+        settlePlugin()
+        try {
+            previewPort(h, { kind: 'replacerBeforeRequest', preparing: true, mode: 'submodel', messages: [{ role: 'user', content: 'Ask' }] }, answer => {
+                const { value } = JSON.parse(answer.text)
+                if (answer.id === '2') return { prompt: [{ role: 'system', content: value.value }] }
+                const call = summaryProvider(name, value) as Extract<NativeHostCall, { kind: 'provider' }>
+                return { ...call, argument: { ...call.argument!, mode: 'submodel' } }
+            })
+            await expect(h.sendChat({ preview: true })).resolves.toBe(true)
+            expect(h.previewRequests[0].host.plugins?.scriptProviders).toContainEqual(expect.objectContaining({ name, registered: true }))
+            expect(seen).toEqual([[{ role: 'user', content: 'Ask submodel' }]])
+            expect(send.previewFormated).toEqual([{ role: 'system', content: 'Synthetic answer' }])
+        } finally {
+            pluginV2.replacerbeforeRequest.delete(edit)
+            await plugin.unload()
+        }
+    })
+
+    it('lists the page tools of a Body preview while the listing plugin saves', async () => {
+        const h = await fixture({ messageCount: 2 })
+        const send = await import('./index.svelte')
+        const { registerMCPModule, unregisterMCPModule } = await import('./mcp/pluginmcp')
+        const calls = pageCalls()
+        const entry = 'plugin:synthetic'
+        h.database.modules = [{ name: 'Tools', description: '', id: 'synthetic-tools', mcp: { url: entry } }]
+        h.database.enabledModules = ['synthetic-tools']
+        const plugin = await loadSendChatPlugin('replacer')
+        settlePlugin()
+        await registerMCPModule({ identifier: entry, name: entry, version: '1', description: '' }, async () => {
+            await plugin.api._setPluginStorage('listing', 'saved')
+            return [{ name: 'lookup', description: 'Synthetic', inputSchema: { type: 'object' } }]
+        }, async () => { throw new Error('A preview ran a tool') })
+        try {
+            previewPort(h, calls.initialize, answer => answer.id === '1' ? calls.list
+                : { body: JSON.stringify(JSON.parse(answer.text).value) })
+            await expect(h.sendChat({ previewPrompt: true })).resolves.toBe(true)
+            expect(JSON.parse(send.previewBody)).toEqual([{ name: 'lookup', description: 'Synthetic', inputSchema: { type: 'object' } }])
+        } finally {
+            await unregisterMCPModule(entry)
             await plugin.unload()
         }
     })
@@ -8274,7 +8374,7 @@ describe('native Send from the plugin API and the DevTool autopilot', () => {
         const stale = new SelectedConversationPromotionStaleError()
         const plugin = await loadSendChatPlugin()
         const provider = h.stubProvider()
-        h.options.unsupported = 'memory'
+        h.options.unsupported = 'historyReadLimit'
         h.options.onReserve = () => {
             h.current.completeLeases.mockImplementationOnce(async () => {
                 if (navigate) h.runtime.fenceNavigation()
@@ -8300,7 +8400,7 @@ describe('native Send from the plugin API and the DevTool autopilot', () => {
             preset.fallbackModels = { ...h.database.fallbackModels, model: ['ollama-hosted'] }
         })
         h.current.selected().chats[0].promptPresetId = bound
-        h.options.unsupported = 'memory'
+        h.options.unsupported = 'historyReadLimit'
         const plugin = await loadSendChatPlugin('sendChatWithProvider')
         const provider = h.stubProvider()
         try {

@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import 'fake-indexeddb/auto'
 import { get } from 'svelte/store'
-import { alertStore, loadedStore } from '../stores.svelte'
+import { alertStore, loadedStore, selectedCharID } from '../stores.svelte'
 import { language } from 'src/lang'
 import { executePluginV3, getV3PluginInstance, loadV3Plugins, type RisuaiAPIV3 } from '../plugins/apiV3/v3.svelte'
 import type { RisuPlugin } from '../plugins/plugins.svelte'
@@ -228,23 +228,30 @@ describe('native MCP page entries', () => {
         expect(cancellations).toEqual(['authority'])
     })
 
-    it.each(['preview', 'input', 'embedding'])('rejects tool listing in restricted hosts (%s)', async kind => {
+    it.each(['input', 'embedding'])('rejects tool listing in restricted hosts (%s)', async kind => {
         await register(entry)
         boundary.invoke.mockImplementation(async (_command: string, args: ExchangeArgs) => {
             if (!args.serve) return observation.promise
             return args.answer ? closed : { state: 'call', id: '1', call: list }
         })
-        const preview = {
+        const active = kind === 'input' ? startNativeInputHost('synthetic')
+            : startNativeInferenceHost(ticket, { localEmbedding: true, localSummary: undefined, assertCurrent() {} })
+        await expect(active.finished).rejects.toThrow('Unexpected native MCP call')
+        expect(effects).toEqual([])
+    })
+
+    it('lists tools for a preview and never runs one', async () => {
+        await register(entry)
+        const active = exchange([initialize, list, call], { preview: {
             ...captureNativePreviewHooks(undefined, 'body'), localMiniLM: false,
             target: { characterId: 'character', conversationId: 'conversation' },
             assertTarget() {}, assertCurrent() {}, afterHook() {},
             async recordProcessEmotions() {}, checkBody: async () => false,
-        }
-        const active = kind === 'preview' ? startNativePluginHost(ticket, undefined, { preview })
-            : kind === 'input' ? startNativeInputHost('synthetic')
-            : startNativeInferenceHost(ticket, { localEmbedding: true, localSummary: undefined, assertCurrent() {} })
-        await expect(active.finished).rejects.toThrow(kind === 'preview' ? 'Unexpected native preview call' : 'Unexpected native MCP call')
-        expect(effects).toEqual([])
+        } })
+        await expect(active.finished).rejects.toThrow('Unexpected native preview call')
+        host = undefined
+        expect(active.replies).toEqual([{ ok: true, value: true }, { ok: true, value: [tool(entry)] }])
+        expect(effects).toEqual([entry])
     })
 
     it.each(['before', 'during'])('honors Stop %s the initial tool listing', async when => {
@@ -304,6 +311,21 @@ describe('native plugin host exchange', () => {
             beforeNextChoice: async () => () => false,
         })
         await expect(active.finished).rejects.toThrow('Lost native image owner')
+    })
+
+    it.each(['bodyIntercepter', 'toolRoundIntercepter'] as const)('fails the preparation if the page closes during a pending %s', async kind => {
+        const entered = deferred<void>()
+        await api.registerBodyIntercepter(() => {
+            entered.resolve()
+            return new Promise(() => {})
+        })
+        const active = serve(args => args.serve ? { state: 'call', id: '1', call: {
+            kind, preparing: true, label: 'openai_basic', body: { count: 0 },
+        } } : observation.promise)
+        await entered.promise
+        window.dispatchEvent(new Event('pagehide'))
+        await expect(active.finished).rejects.toThrow('Native preparation page closed')
+        host = undefined
     })
 
     it('rejects a plugin call delivered to the preparation host before running the registered replacer', async () => {
@@ -1155,6 +1177,22 @@ describe('native trigger dialogs', () => {
             alertStore.set({ type: 'none', msg: '' })
             errors.mockRestore()
         }
+    })
+
+    it('speaks a command text with the voice of the selected character', async () => {
+        const spoken: string[] = []
+        vi.stubGlobal('SpeechSynthesisUtterance', class { constructor(readonly text: string) {} })
+        vi.stubGlobal('speechSynthesis', { getVoices: () => [], speak: ({ text }: { text: string }) => { spoken.push(text) } })
+        onTestFinished(() => { vi.unstubAllGlobals() })
+        const database = getDatabase()
+        const { characters } = database
+        onTestFinished(() => { database.characters = characters; selectedCharID.set(-1) })
+        database.characters = [{ type: 'character', chaId: 'synthetic', ttsMode: 'webspeech', chats: [{ message: [] }], chatPage: 0 }] as never
+        selectedCharID.set(0)
+        const answers: NativeHostAnswerPart[] = []
+        await serveCalls([dialog('9007199254740997', { kind: 'dialog', type: 'speak', msg: 'Synthetic *speech*.' })], answers).finished
+        expect(spoken).toEqual(['Synthetic speech.'])
+        expect(answers.map(part => JSON.parse(part.text))).toEqual([{ ok: true }])
     })
 
     it.each(['send', 'input', 'interaction'] as const)('queues overlapping Lua questions once and sends their answers under the original ids (%s)', async owner => {

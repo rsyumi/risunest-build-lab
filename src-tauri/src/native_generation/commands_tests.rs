@@ -450,7 +450,7 @@ async fn saved_hypa_v3_summary_sends_only_the_tail_beyond_the_complete_history_l
 
     // Extend the prefix covered by the TS summary. The saved greeting memo is null.
     // The primary request and its token counts must stay identical.
-    let mut messages = (0..200).map(|index| json!({"role":"user","data":"Earlier turn.","chatId":format!("old-{index}")}))
+    let mut messages = (0..4090).map(|index| json!({"role":"user","data":"Earlier turn.","chatId":format!("old-{index}")}))
         .collect::<Vec<_>>();
     messages.extend_from_slice(base["messages"].as_array().unwrap());
     let mut conversation = base["conversation"].clone();
@@ -463,24 +463,19 @@ async fn saved_hypa_v3_summary_sends_only_the_tail_beyond_the_complete_history_l
     character["chats"] = json!([conversation]);
     let mut host = page_host(false);
     host["summaryAwareTotal"] = json!(messages.len());
-    let window_start = |harness: &Harness, ticket: &Ticket| {
-        let journal = with_store(harness.state(), |store| Ok(generation_journal(store))).unwrap();
-        journal["journal"]["records"][ticket.sequence.0.to_string()]["preparation"]["window"]["start"].as_u64()
-    };
     // Experimental memory requires an explicit window to omit the summarized prefix.
     let mut experimental = root.clone();
     experimental["hypaV3Presets"][0]["settings"]["useExperimentalImpl"] = json!(true);
     let full = setup_database(experimental, preset.clone(), character.clone());
-    let Reservation::Ticket { ticket, .. } = full.reservation_with_host(host.clone()).await else { panic!("not reserved") };
-    assert_eq!(window_start(&full, &ticket), None);
+    assert_eq!(full.reservation_with_host(host.clone()).await, Reservation::Unsupported { unsupported: "historyReadLimit".into() });
 
     let harness = setup_database(root, preset, character);
     let revision = harness.revision();
+    assert_eq!(harness.reservation_with_host(page_host(false)).await, Reservation::Unsupported { unsupported: "historyReadLimit".into() });
     let ticket = match harness.reservation_with_host(host).await {
         Reservation::Ticket { ticket, .. } => ticket,
         other => panic!("saved summary not reserved: {other:?}"),
     };
-    assert!(window_start(&harness, &ticket).is_some_and(|start| start >= 200));
     assert_eq!(harness.revision(), revision);
     assert_eq!(server.requests(), 0);
 
@@ -1136,8 +1131,10 @@ async fn charset_reservation_exposes_initial_bans_and_main_retry_scope() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn reservation_refusal_names_the_unsupported_setting() {
     let server = serve("200 OK", &reply(json!("Synthetic response.")), false).await;
+    let over_limit = json!(vec![json!({ "role": "user", "data": "Synthetic history." }); 4097]);
     for (root, messages, character, name) in [
-        (json!({ "banCharacterset": ["NotAScript"] }), None, json!({}), "banCharacterset"),
+        (json!({ "doNotChangeSeperateModels": true, "seperateModelsForAxModels": true, "seperateModels": { "model": "unwired-target" } }), None, json!({}), "model"),
+        (json!({}), Some(over_limit), json!({}), "historyReadLimit"),
         (json!({"hypaModel":"MiniLMGPU","emotionProcesser":"embedding"}), None,
             json!({"viewScreen":"emotion","emotionImages":[["happy","assets/happy.png"]]}), "memory-local-embedding"),
     ] {
@@ -1169,13 +1166,12 @@ async fn remote_tool_reservation_starts_the_page_for_admitted_mcp_clients_that_n
         (vec![remote.as_str()], 18, false, false, None, true),
         (vec![remote.as_str()], 18, true, false, None, true),
         (vec![remote.as_str()], 5, true, false, None, true),
-        (vec![remote.as_str()], 4, false, false, Some("tools.loop"), false),
-        (vec!["internal:dice", remote.as_str(), "internal:fs"], 0, false, false, Some("tools.fs"), false),
+        (vec![remote.as_str()], 4, false, false, None, true),
         (vec!["internal:dice", remote.as_str(), "internal:fs"], 0, false, true, None, true),
         (vec!["internal:fs", "internal:aiaccess", "internal:risuai"], 0, false, true, None, false),
         (vec!["internal:fs"], 18, false, true, None, false),
-        (vec!["internal:fs"], 4, false, true, Some("tools.loop"), false),
-        (vec!["plugin:synthetic"], 0, false, true, Some("tools.plugin"), false),
+        (vec!["internal:fs"], 4, false, true, None, false),
+        (vec!["plugin:synthetic"], 0, false, true, None, false),
     ] {
         let mut card = fixture();
         let ids: Vec<_> = (0..entries.len()).map(|index| format!("m{index}")).collect();

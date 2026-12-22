@@ -7,7 +7,7 @@ use super::{
     ollama_transport::TransportLimits,
     owner::{HypaProgress, HypaProgressSink, OwnerHost},
     lua_admission::{self, LuaRecords},
-    prepare::{self, CoreYield, MachineCore, Names, PreparationAttempt, RawMachineCompletion, RequestSchema},
+    prepare::{self, AdmissionStage, CoreYield, MachineCore, Names, PreparationAttempt, RawMachineCompletion, RequestSchema},
     scripts::ProcessEmotions,
 };
 use crate::persistent_store::commands::hypa::native_cache::NativeCache;
@@ -113,7 +113,7 @@ impl From<StageError> for OwnerError { fn from(error: StageError) -> Self { Self
 impl From<risunest_ir::Error> for OwnerError { fn from(error: risunest_ir::Error) -> Self { Self::Http(error.into()) } }
 
 pub(super) enum Work {
-    Build(PreparationSnapshot, Option<NativeCache>, ProcessEmotions),
+    Build(PreparationSnapshot, AdmissionStage, Option<NativeCache>, ProcessEmotions),
     Start(MachineCore),
     Resume { core: MachineCore, reply: HostReply },
     ResumeEmbedding { core: MachineCore, reply: HostReply, stop: Option<Cancellation> },
@@ -156,8 +156,8 @@ impl StepTask {
         let value = match operation.check() {
             Err(error) => TaskValue::Rejected { work, error },
             Ok(()) => match work {
-                Work::Build(snapshot, cache, emotions) => {
-                    let start = prepare::start_owned(&snapshot, &operation, cache, emotions);
+                Work::Build(snapshot, stage, cache, emotions) => {
+                    let start = prepare::start_owned(&snapshot, stage, &operation, cache, emotions);
                     TaskValue::Built { snapshot, start }
                 }
                 Work::Start(core) => TaskValue::Core(core.start(operation.budget())),
@@ -634,7 +634,8 @@ pub(super) async fn prepare(snapshot: PreparationSnapshot, mut resources: Resour
     // A host failure or Stop can end preparation between messages, before finalization.
     let sink = resources.host.as_mut().and_then(OwnerHost::take_process_emotions_sink);
     let emotions = ProcessEmotions::default();
-    let completion = drive(Work::Build(snapshot, resources.cache.clone(), emotions.clone()), resources).await;
+    let stage = if resources.preview { AdmissionStage::Preview { body: !resources.prompt_only } } else { AdmissionStage::Owned };
+    let completion = drive(Work::Build(snapshot, stage, resources.cache.clone(), emotions.clone()), resources).await;
     if let Some(sink) = sink {
         let names = emotions.take();
         if !names.is_empty() { sink(names); }

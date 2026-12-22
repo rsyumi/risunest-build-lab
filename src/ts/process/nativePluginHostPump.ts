@@ -7,7 +7,7 @@ import {
 import { documentConsumer, failureAnswer, encodeAnswer, waitWhileLive, type Exchange, type HostSend } from './nativePluginHostWire'
 import {
     type NativeInferencePreparation, runDialog, runImage, previewProviderAnswer, serveProvider, isMediaRead,
-    type MCPCall, runPluginCall, runInferenceCall, previewHook, type NativePluginHostOptions,
+    type MCPCall, runPluginCall, runInferenceCall, previewHook, previewPageCall, type NativePluginHostOptions,
 } from './nativePluginHostCalls'
 
 export interface NativePluginHost {
@@ -24,11 +24,14 @@ async function pumpHost(send: HostSend, controller: AbortController, preparation
     let holding: NativeGenerationDecimal | undefined
     let watching = false
     let watchFailure: { error: unknown } | undefined
+    const pendingDialogs = new Set<NativeGenerationDecimal>()
+    // A plugin can save while a Lua question of a preview is open.
+    const assertPreview = () => pendingDialogs.size ? options.preview?.assertTarget() : options.preview?.assertCurrent()
     const exchange: Exchange = (serve, answer, waitMs = NATIVE_GENERATION_STATUS_WAIT_CAP_MS, heldId = holding) => {
         const request = { consumer: documentConsumer(), serve, holding: heldId, answer, waitMs }
         return waitWhileLive(retryNativeGenerationRead(() => {
             if (serve) preparation?.assertCurrent()
-            if (serve) options.preview?.assertCurrent()
+            if (serve) assertPreview()
             else options.preview?.assertTarget()
             return send(request)
         }, signal), signal)
@@ -56,7 +59,6 @@ async function pumpHost(send: HostSend, controller: AbortController, preparation
         if (!signal.aborted && !isUnknownNativeGenerationTicket(error)) watchFailure = { error }
         controller.abort()
     }
-    const pendingDialogs = new Set<NativeGenerationDecimal>()
     const loseDialogs = () => {
         // A detached Lua question may already have been dropped. Only its owner can tell.
         for (const id of pendingDialogs) {
@@ -67,7 +69,8 @@ async function pumpHost(send: HostSend, controller: AbortController, preparation
         pendingDialogs.clear()
     }
     const answerDialog = async (id: NativeGenerationDecimal, answer: Promise<string>) => {
-        const json = await waitWhileLive(answer, signal)
+        const json = await waitWhileLive(answer, signal, options.preview?.assertTarget)
+        options.preview?.afterHook()
         for (const part of encodeAnswer(id, 'dialog', json)) {
             if (!pendingDialogs.has(id)) return
             const receipt = await exchange(false, part, 0, id)
@@ -164,7 +167,8 @@ async function pumpHost(send: HostSend, controller: AbortController, preparation
             }
             holdingProvider = undefined
             previewId = undefined
-            if (!preparation && !options.preview && reply.call.kind === 'dialog' && 'deferred' in reply.call && reply.call.deferred) {
+            if (!preparation && reply.call.kind === 'dialog' && 'deferred' in reply.call && reply.call.deferred) {
+                assertPreview()
                 await openDialog(reply.id, reply.call)
                 if (signal.aborted) return
                 reply = await exchange(true)
@@ -176,14 +180,15 @@ async function pumpHost(send: HostSend, controller: AbortController, preparation
             if (pageLost && reply.call.kind === 'image') throw new Error('Lost native image owner')
             holdingPreparationPlugin = !!options.ticket && !!reply.call.preparing && (reply.call.kind === 'provider'
                 || reply.call.kind === 'replacerBeforeRequest' || reply.call.kind === 'replacerAfterRequest'
-                || reply.call.kind === 'bodyIntercepter')
+                || reply.call.kind === 'bodyIntercepter' || reply.call.kind === 'toolRoundIntercepter')
             if (holdingPreparationPlugin && pageLost) throw new Error('Native preparation page closed')
             preparation?.assertCurrent()
-            options.preview?.assertCurrent()
+            assertPreview()
             const media = isMediaRead(reply.call)
             const hook = options.preview && previewHook(options.preview, reply.call) ? options.preview : undefined
             const inferenceHost = options.preview?.localMiniLM && reply.call.kind === 'embed' ? options.preview : preparation
-            if (options.preview && !media && !hook && !inferenceHost) throw new Error('Unexpected native preview call')
+            const served = hook ?? (previewPageCall(reply.call) ? options.preview : undefined)
+            if (options.preview && !media && !served && !inferenceHost) throw new Error('Unexpected native preview call')
             if (!preparation && !options.preview && reply.call.kind === 'provider' && !reply.call.preparing && !reply.call.followUp
                 && !options.bufferedProviders) {
                 // An idle end acknowledgement can precede a slow preview. Observe until the next foreground call.
@@ -236,7 +241,7 @@ async function pumpHost(send: HostSend, controller: AbortController, preparation
                     activeEmbedding = new AbortController()
                     const inference = joinAbortSignals([signal, activeEmbedding.signal])
                     try {
-                        json = await waitWhileLive(runInferenceCall(reply.call, inference.signal, inferenceHost), inference.signal, options.preview?.assertCurrent)
+                        json = await waitWhileLive(runInferenceCall(reply.call, inference.signal, inferenceHost), inference.signal, options.preview && assertPreview)
                     } catch (error) {
                         if (!activeEmbedding.signal.aborted) throw error
                         // Lua dropped this search. Acknowledge its ID without waiting for the model.
@@ -244,12 +249,12 @@ async function pumpHost(send: HostSend, controller: AbortController, preparation
                         inference.dispose()
                         activeEmbedding = undefined
                     }
-                } else if (reply.call.kind === 'mcp') json = await waitWhileLive(runMCP(reply.call), signal)
+                } else if (reply.call.kind === 'mcp') json = await waitWhileLive(runMCP(reply.call), signal, served?.assertTarget)
                 else if (reply.call.kind === 'image') {
                     // The inlay write must use the checkpoint revision, even if the status poll is still behind.
                     const ownsOutput = outputImage && options.beforeNextChoice
                         ? await waitWhileLive(options.beforeNextChoice(undefined, signal, true), signal) : undefined
-                    const answer = await waitWhileLive(runImage(reply.call, signal, ownsOutput), signal)
+                    const answer = await waitWhileLive(runImage(reply.call, signal, ownsOutput), signal, served?.assertTarget)
                     if (answer === undefined) return
                     json = answer
                 } else if (hook && reply.call.kind === 'provider') {
@@ -270,7 +275,7 @@ async function pumpHost(send: HostSend, controller: AbortController, preparation
                         signal.throwIfAborted()
                         if (!ownsOutput()) return
                     }
-                    json = await waitWhileLive(runPluginCall(call, signal, options, holding), signal, hook?.assertTarget)
+                    json = await waitWhileLive(runPluginCall(call, signal, options, holding), signal, served?.assertTarget)
                 }
             } finally {
                 if (outputImage) window.removeEventListener('pagehide', stopHost)
@@ -283,7 +288,7 @@ async function pumpHost(send: HostSend, controller: AbortController, preparation
                 }
             }
             signal.throwIfAborted()
-            if (reply.call.kind !== 'previewBody') hook?.afterHook()
+            if (reply.call.kind !== 'previewBody') served?.afterHook()
             holdingPreparationPlugin = false
             holdingTool = false
             const parts = json === undefined ? [{ id: holding, index: 0, last: true, text: '' }] : encodeAnswer(holding, reply.call.kind, json)

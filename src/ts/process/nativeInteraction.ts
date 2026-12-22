@@ -1,5 +1,6 @@
 import { invoke } from '@tauri-apps/api/core'
 import { language } from '../../lang'
+import { alertStore } from '../alert'
 import type { SelectedConversationOperations } from '../selectedConversationOperations'
 import { ConversationSessionInactiveError } from '../storage/activeConversationSession'
 import { getDatabase } from '../storage/database.svelte'
@@ -26,6 +27,9 @@ export type ChatInteraction =
     /** A Lua form: `onFormSubmit(key, data, json)` of every script. */
     | { readonly kind: 'form'; readonly data: string; readonly meta: object }
 
+/** The input trigger and the `editInput` listeners of a composer send, over its text. */
+type InputInteraction = { readonly kind: 'input'; readonly text: string }
+
 /** How a native run ended. */
 interface InteractionEnd {
     /** Something was there to run. */
@@ -39,6 +43,10 @@ interface InteractionEnd {
     readonly failed?: string
     /** The messages to draw again by the index the script gave, or `null` for every message. */
     readonly redraw?: readonly (number | string | null)[]
+    /** The text of a composer send as its listeners left it. */
+    readonly text?: string
+    /** An `editInput` listener failed. */
+    readonly listenerFailed?: boolean
 }
 
 /** The reply of `native_script_interaction` and its status command. */
@@ -53,7 +61,7 @@ export type NativeInteractionReply =
     | { readonly kind: 'stale'; readonly reason: string }
 
 type Selection = { readonly characterId: string; readonly conversationId: string; readonly navigationGeneration: number }
-type Outcome = { readonly kind: 'ended'; readonly ran: boolean } | Extract<NativeInteractionReply, { kind: 'declined' | 'stale' }>
+type Outcome = { readonly kind: 'ended'; readonly end: InteractionEnd } | Extract<NativeInteractionReply, { kind: 'declined' | 'stale' }>
 
 const COMMAND = 'native_script_interaction'
 const STATUS = 'native_script_interaction_status'
@@ -104,7 +112,7 @@ function captureHost() {
  * Runs `interaction` natively and adopts each part it stores. The run keeps the variables it wrote before a dialog,
  * a timer or a request, and hands over the rest at its end, so the page's own writes only wait while a part is stored.
  */
-async function runNative(runtime: PersistentDataRuntime, selection: Selection, interaction: ChatInteraction,
+async function runNative(runtime: PersistentDataRuntime, selection: Selection, interaction: ChatInteraction | InputInteraction,
     effectivePresetId: string, signal?: AbortSignal): Promise<Outcome> {
     const { characterId, conversationId } = selection
     const operation = crypto.randomUUID()
@@ -150,7 +158,11 @@ async function runNative(runtime: PersistentDataRuntime, selection: Selection, i
     const stop = () => { status('stop').catch(() => {}) }
     let open = true
     try {
-        let reply = await store(() => ({ kind: 'start', action, effectivePresetId, userAgent: navigator.userAgent, host }))
+        let reply = await store(() => {
+            // Stop may have come while the run waited for its turn or for a commit.
+            if (signal?.aborted) throw new ConversationSessionInactiveError()
+            return { kind: 'start', action, effectivePresetId, userAgent: navigator.userAgent, host }
+        })
         if (reply.kind === 'declined' || reply.kind === 'stale') {
             open = false
             return reply
@@ -190,37 +202,44 @@ function finish(end: InteractionEnd, isCurrent: () => boolean): Outcome {
             else rebuildScriptDisplayRow(row)
         }
         if (end.timedOut) noticeScriptTimeout(false)
+        if (end.listenerFailed) alertStore.set({ type: 'error', msg: language.risuNest.luaInputError })
     }
     if (end.error !== undefined) throw new Error(end.error)
     if (end.failed !== undefined) throw failure(end.failed)
     if (end.stopped || !isCurrent()) throw new ConversationSessionInactiveError()
-    return { kind: 'ended', ran: end.ran }
+    return { kind: 'ended', end }
 }
 
-/** Runs `interaction` natively in the selected conversation, or `inTypeScript` where the native engine does not run it. */
-async function interact(interaction: ChatInteraction, inTypeScript: () => Promise<boolean>,
-    options: { readonly reserved?: boolean; readonly signal?: AbortSignal } = {}): Promise<boolean> {
+interface InteractionOptions { readonly reserved?: boolean; readonly signal?: AbortSignal }
+
+/** Runs `interaction` natively in the selected conversation, or `declined` in its place where the native engine does not run it. */
+async function perform<T>(interaction: ChatInteraction | InputInteraction, options: InteractionOptions,
+    ended: (end: InteractionEnd) => T, declined: (name: string) => Promise<T>): Promise<T> {
     const runtime = getPersistentDataRuntime()
     const selection = runtime.captureSelectedConversationTarget()
-    if (!selection || usesTypeScript(runtime, selection, !!options.reserved)) return inTypeScript()
+    if (!selection || usesTypeScript(runtime, selection, !!options.reserved)) return declined('unavailable')
     return inTurn(selection, async () => {
-        const text = interaction.kind === 'trigger' ? interaction.name + (interaction.id ?? '') : interaction.data
+        const text = interaction.kind === 'trigger' ? interaction.name + (interaction.id ?? '')
+            : interaction.kind === 'input' ? interaction.text : interaction.data
         for (let attempt = 1; ; attempt++) {
             if (!isSelected(runtime, selection)) throw new ConversationSessionInactiveError()
             const effectivePresetId = getEffectivePresetId(getDatabase())
             // A command string cannot carry a lone surrogate.
-            if (!effectivePresetId || isolatedSurrogate.test(text)) return inTypeScript()
+            if (!effectivePresetId || isolatedSurrogate.test(text)) return declined('capture')
             const outcome = await runNative(runtime, selection, interaction, effectivePresetId, options.signal)
-            if (outcome.kind === 'ended') return outcome.ran
+            if (outcome.kind === 'ended') return ended(outcome.end)
             if (outcome.kind === 'declined') {
                 console.info('Native interaction declined', outcome.name)
-                return inTypeScript()
+                return declined(outcome.name)
             }
             if (outcome.reason === 'missing-character' || outcome.reason === 'missing-conversation') throw new ConversationSessionInactiveError()
             if (attempt === ATTEMPTS) throw new Error(language.chatConversationActionFailed, { cause: outcome.reason })
         }
     })
 }
+
+const interact = (interaction: ChatInteraction, inTypeScript: () => Promise<boolean>, options: InteractionOptions = {}) =>
+    perform(interaction, options, end => end.ran, inTypeScript)
 
 /**
  * Runs a trigger button, a Lua button or a Lua form of the message at `index`, and draws the message again where it
@@ -247,4 +266,13 @@ export async function runTriggerCommand(name: string, generation: CommandGenerat
         if (await generation.withCompleteConversation(run) === null) throw new ConversationSessionInactiveError()
         return true
     }, { reserved: true, signal: generation?.signal })
+}
+
+/** The text the scripts of a composer send leave, or `declined` when nothing ran. */
+export type InputInteractionOutcome = { readonly kind: 'ended'; readonly text: string } | { readonly kind: 'declined'; readonly name: string }
+
+/** Runs the input trigger and the `editInput` listeners of a composer send, which holds the generation reservation. */
+export function runInputInteraction(text: string, signal?: AbortSignal): Promise<InputInteractionOutcome> {
+    return perform<InputInteractionOutcome>({ kind: 'input', text }, { reserved: true, signal },
+        end => ({ kind: 'ended', text: end.text ?? text }), async name => ({ kind: 'declined', name }))
 }
