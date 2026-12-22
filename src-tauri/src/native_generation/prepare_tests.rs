@@ -146,6 +146,7 @@ fn route_refusals() -> Vec<(Value, &'static str)> {
         (json!({"character":{"triggerscript":[cut]}}), "triggers"),
         // TS runs a trigger led by `triggercode` in every mode, with that effect doing nothing; the route leaves it to TS.
         (json!({"character":{"triggerscript":[{"comment":"","type":"manual","conditions":[],"effect":[{"type":"triggercode","code":"synthetic"}]}]}}), "triggers"),
+        (json!({"root":{"plugins":[{"name":"synthetic-enabled-plugin","enabled":true,"version":"3.0"}]}}), "plugins"),
         (json!({"root":{"enabledModules":["active"],"modules":[{"id":"active","trigger":[request]}]}}), "triggers"),
         (json!({"root":{"useStreaming":true,"enabledModules":["active"],"modules":[{"id":"active","trigger":[cut]}]}}), "triggers"),
         (json!({"root":{"hypaV3":true},"character":{"supaMemory":true}}), "memory-local-embedding"),
@@ -1635,11 +1636,10 @@ fn plugin_participation_uses_the_reservation_capture() {
     use crate::native_generation::{cbs::PluginCapture, prepare::admit_ollama, service::{self, GenerationError}};
     let empty = PluginCapture { settled: true, ..Default::default() };
     let cases = [
-        ("no host", true, None, Some(PreparationError::Invalid("plugins".into()))),
-        ("no plugin report", true, Some(None), Some(PreparationError::Invalid("plugins".into()))),
+        ("no host", true, None, Some("plugins")),
+        ("no plugin report", true, Some(None), Some("plugins")),
         ("empty report", true, Some(Some(empty.clone())), None),
-        ("still starting", false, Some(Some(PluginCapture { settled: false, ..empty.clone() })),
-            Some(PreparationError::Unsupported("plugins.starting".into()))),
+        ("still starting", false, Some(Some(PluginCapture { settled: false, ..empty.clone() })), Some("plugins.starting")),
         ("editprocess", false, Some(Some(PluginCapture { edit_process: 1, ..empty.clone() })), None),
         ("editoutput", false, Some(Some(PluginCapture { edit_output: 1, ..empty.clone() })), None),
         ("streamed editoutput", false, Some(Some(PluginCapture { edit_output: 1, ..empty.clone() })), None),
@@ -1649,7 +1649,7 @@ fn plugin_participation_uses_the_reservation_capture() {
         ("body interceptors", true, Some(Some(PluginCapture { body_intercepters: 1, ..empty.clone() })), None),
         ("large counts", false, Some(Some(PluginCapture { edit_process: u32::MAX, edit_output: u32::MAX, ..empty.clone() })), None),
     ];
-    for (name, enabled, plugins, refusal) in cases {
+    for (name, enabled, plugins, unsupported) in cases {
         let streaming = name.starts_with("streamed");
         let card = database(&json!({"root":{"plugins":[{"name":"synthetic", "enabled":enabled, "version":"3.0"}], "useStreaming": streaming}}));
         let (_directory, mut store, mut intent) = stored(&card);
@@ -1661,7 +1661,8 @@ fn plugin_participation_uses_the_reservation_capture() {
         let snapshot = store.generation_preparation_snapshot(&intent).unwrap();
         let result = admit_ollama(&snapshot).map(|_| ());
         let reservation = service::reserve_ollama(&mut store, &intent);
-        if let Some(refusal) = refusal {
+        if let Some(field) = unsupported {
+            let refusal = PreparationError::Unsupported(field.into());
             assert_eq!(result, Err(refusal.clone()), "{name}");
             assert!(matches!(reservation, Err(GenerationError::Preparation(error)) if error == refusal), "{name}");
             assert!(service::active_generations(&store).unwrap().is_empty(), "{name}");
@@ -1877,8 +1878,8 @@ fn every_admission_refusal_is_in_the_ledger() {
     // `lua-host` and `lua-std` stand for the `lua-host:<name>` and `lua-std:<name>` declines of the Lua screen; `lua-host`
     // also for the Lua host's failures without a label of their own.
     // The provider projectors and request builds also forward reachable core errors for authorization and parameter overrides.
-    const BUILT: [&str; 12] = [
-        "lua", "hostRequest", "regex-pattern-units", "regex-alternation-depth",
+    const BUILT: [&str; 13] = [
+        "lua", "plugins", "hostRequest", "regex-pattern-units", "regex-alternation-depth",
         "regex-compiled-bytes", "unicode_sets", "regex_nesting_depth", "lua-host", "lua-std", "header-name-non-ascii", "max-tokens-form",
         "memory-local-embedding"];
     let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
@@ -3055,6 +3056,7 @@ fn editoutput_static_admission_covers_unmatched_rules_before_reservation() {
         (json!({"root":{"dynamicAssets":true},"character":{"customscript":[rule("absent", "safe", "")],"additionalAssets":[["asset","synthetic-path","txt"]]}}), "memory-local-embedding"),
         (json!({"character":{"triggerscript":[{"comment":"","type":"manual","conditions":[],"effect":[{"type":"triggerlua","code":"function onOutput(id) setChatRole(id, 0, 'user') end"}]}]}}), "lua-output"),
         (json!({"character":{"triggerscript":[{"comment":"","type":"manual","conditions":[],"effect":[{"type":"triggercode","code":"synthetic"}]}]}}), "triggers"),
+        (json!({"root":{"plugins":[{"enabled":true,"version":"3.0","name":"synthetic"}]}}), "plugins"),
     ] {
         let (_directory, mut store, mut intent) = stored(&database(&patch));
         intent.host = Some(host(false));

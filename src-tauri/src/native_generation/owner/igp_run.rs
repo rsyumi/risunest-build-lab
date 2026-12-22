@@ -45,7 +45,7 @@ impl CheckpointSink {
             Ok(claimed.then_some((request, primary)))
         }).await?;
         let Some((request, mut primary)) = prepared else { return Ok(()); };
-        let Some(suffix) = request.send(self.transport, &self.budget, &self.cancel, self.host_port.as_deref()).await else { return Ok(()); };
+        let Some(suffix) = request.send(self.transport, &self.budget, &self.cancel).await else { return Ok(()); };
         if primary.len().saturating_add(suffix.len()) > self.max_output_bytes {
             return Err(Refusal::Failed(descriptor("limit", Some("output-bytes"), Some("igp"))));
         }
