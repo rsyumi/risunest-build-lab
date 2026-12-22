@@ -2,19 +2,21 @@ import { get } from "svelte/store";
 import { planChatParserHistory } from '../chatParserHistory';
 import { CbsHistoryAccessError, type CbsHistoryAccess } from '../cbsHistoryAccess';
 import { Mutex } from '../mutex';
-import { selectedCharID } from "../stores.svelte";
-import { type Chat, type character, type customscript, type Database, type loreBook, type Message, getDatabase, getCurrentCharacter, getCurrentChat } from "../storage/database.svelte";
-import { exportRegex } from "./editorJsonExport";
+import { CharEmotion, selectedCharID } from "../stores.svelte";
+import { type Chat, type character, type customscript, type Database, type loreBook, getDatabase, getCurrentCharacter, getCurrentChat } from "../storage/database.svelte";
+import { downloadFile } from "../globalApi.svelte";
 import { getStartupExclusions } from "../storage/deviceSettings";
 import { isStartupExcluded } from "../storage/recoveryMode.svelte";
-import type { alertData } from "../alert";
-import { type CbsConditions, risuChatParser as risuChatParserOrg, type simpleCharacterArgument } from "../parser/parser.svelte";
-import type { NativeDisplayRunner } from "../parser/nativeDisplayRender";
-import type { DisplayHistorySource } from "../parser/displayHistory";
+import { alertError, alertNormal, type alertData } from "../alert";
+import { language } from "src/lang";
+import { selectSingleFile } from "../util";
+import { assetRegex, type CbsConditions, risuChatParser as risuChatParserOrg, type simpleCharacterArgument } from "../parser/parser.svelte";
 import { getModuleAssets, getModuleRegexScripts, type RisuModule } from "./modules";
+import { HypaProcesser } from "./memory/hypamemory";
 import { runLuaEditTrigger } from "./scriptings";
 import { pluginV2 } from "../plugins/plugins.svelte";
 import { runTrigger } from "./triggers";
+import { ByteBudgetLru } from "../util/byteBudgetLru";
 import { canExecuteRegexPlanInWorker, getRegexExecutionPlan, type RegexExecutionPlanEntry, type RegexExecutionResult } from "./regexExecutionPlan";
 import { projectDisplayCbsContext } from './displayCbsCompiler';
 import { isRegexWorkerAvailable } from "./regexWorkerClient";
@@ -23,7 +25,7 @@ import { generationRegexTimeoutScope, type RegexTimeoutScope } from './regexTime
 import { getGenerationRegexScope } from './generationState';
 import type { RegexOperationResults } from './regexOperations';
 import { tryExecuteNativeRegexBatch } from "./nativeRegexBatch";
-import { cacheScript, getScriptCache } from "./scriptResultCache";
+import { getRuntimePerformanceBudgets, subscribeRuntimePerformanceProfile } from "../runtimePerformanceProfile";
 import { createConversationOperationContext, type ConversationOperationContext, type ConversationCommitObserver } from "./conversationOperationContext";
 import { peekActiveConversationSession } from "../storage/persistentDataRuntime.svelte";
 import {
@@ -39,18 +41,14 @@ import {
     getChatVar,
     setChatVarOnConversation,
 } from "../parser/chatVar.svelte";
-import { findActiveHistoryWindow, resolveHistoryWindowChat, toWindowIndex } from "./historyWindowIndex";
+import { findActiveHistoryWindow, getHistoryMessage, resolveHistoryWindowChat, toWindowIndex } from "./historyWindowIndex";
 import { recordAmbientChatVariableReads, recordChatVariableReads, DisplayReadRecord } from "./scriptVariableReads";
 import { findCharacterById } from "./scriptCharacterLookup";
 import { beginDisplayScriptRun, getDisplayRegexTimeoutScope, noticeRegexTimeout } from "./scriptTimeoutNotice";
-import { captureScriptConversationOwner, captureDisplayOwner, type ScriptConversationOwner } from "./scriptConversationOwner";
-import { recordScriptEmotion } from "./scriptEmotion";
-import { matchDynamicAssets } from "./dynamicAssets";
-import { processNativeDisplay } from "./nativeDisplayScripts";
 import { nextDisplayListenerOrder } from "./luaDisplayTimeouts";
 import { displayRecoveryTarget, isDisplayRecoveryMarked } from "../displayRecovery.svelte";
 import { openHistoryWindowCopy, writeHistoryWindowMessage, type HistoryWindowCopy } from "./historyWindowWrite";
-import { admitDisplayEdit, editDisplayRow, type DisplayOwner } from "./displayRowEdits";
+import { admitDisplayEdit } from "./displayRowEdits";
 import type { GenerationScriptPosition } from "./generationOutputPhase";
 import { isConversationStop } from "./conversationStop";
 
@@ -66,7 +64,6 @@ export interface ProcessScriptOptions {
     regexGeneration?: object
     regexScope?: RegexTimeoutScope
     captureContext?: ProcessScriptCaptureContext
-    nativeDisplay?: NativeDisplayRunner
     invocationContext?: ProcessScriptInvocationContext
     projectedChatID?: number
     promptOperationScope?: PromptScriptOperationScope
@@ -91,7 +88,6 @@ export interface ProcessScriptInvocationContext {
 }
 
 export interface ProcessScriptCaptureContext {
-    transientReply?: true
     presetRegex: readonly customscript[]
     moduleRegexScripts: readonly customscript[]
     moduleAssets: readonly (readonly [string, string, string])[]
@@ -113,8 +109,6 @@ export interface ProcessScriptCaptureContext {
         historyOffset?: number
         historyAccess?: CbsHistoryAccess
         prepareHistory?(source: string, chatID: number, complete: boolean): Promise<CbsHistoryAccess>
-        /** Set when the app core reads the messages, so nothing here holds more than the page itself needs. */
-        displayHistory?: DisplayHistorySource
     }
 }
 
@@ -128,11 +122,68 @@ export async function processScript(
     return (await processScriptFull(char, data, mode, -1, cbsConditions, options)).data
 }
 
-export { exportRegex }
-export { importRegex } from './regexImport'
-export { resetScriptCache } from './scriptResultCache'
+export async function exportRegex(s?:customscript[]){
+    let db = getDatabase()
+    const script = s ?? db.globalscript
+    const data = Buffer.from(JSON.stringify({
+        type: 'regex',
+        data: script
+    }), 'utf-8')
+    if(await downloadFile(`regexscript_export.json`,data)) alertNormal(language.successExport)
+}
+
+export async function importRegex(o?:customscript[]):Promise<customscript[]>{
+    o = o ?? []
+    const filedata = (await selectSingleFile(['json']))?.data
+    if(!filedata){
+        return o
+    }
+    let db = getDatabase()
+    try {
+        const imported= JSON.parse(Buffer.from(filedata).toString('utf-8'))
+        if(imported.type === 'regex' && imported.data){
+            const datas:customscript[] = imported.data
+            const script = o
+            for(const data of datas){
+                script.push(data)
+            }
+            return o
+        }
+        else{
+            alertError("File invaid or corrupted")
+        }
+
+    } catch (error) {
+        alertError(error)
+    }
+    return o
+}
 
 let bestMatchCache = new Map<string, string>()
+let processScriptCache = createScriptCache()
+
+interface CachedScriptResult {
+    data: string
+    /** Chat variables the cached regex work read, replayed into the row that reuses it. */
+    reads: readonly string[]
+    untrackedReads: boolean
+}
+
+function createScriptCache() {
+    const budgets = getRuntimePerformanceBudgets()
+    return new ByteBudgetLru<string, CachedScriptResult>(
+        budgets.scriptResultCacheBytes,
+        (key, result) => 2 * (
+            key.length + result.data.length +
+            result.reads.reduce((total, read) => total + read.length, 0)
+        ),
+        budgets.scriptResultCacheEntries,
+    )
+}
+
+subscribeRuntimePerformanceProfile(() => {
+    processScriptCache = createScriptCache()
+})
 
 function generateScriptCacheKey(
     scripts: customscript[],
@@ -152,6 +203,18 @@ function generateScriptCacheKey(
     return hash;
 }
 
+function cacheScript(hash:string, data:string, reads:DisplayReadRecord){
+    processScriptCache.set(hash, { data, reads: [...reads.keys], untrackedReads: reads.untracked })
+}
+
+function getScriptCache(hash:string){
+    return processScriptCache.get(hash)
+}
+
+export function resetScriptCache(){
+    processScriptCache = createScriptCache()
+}
+
 const HISTORY_SENSITIVE_CBS_NAMES = new Set([
     'previouscharchat', 'lastcharmessage', 'previoususerchat', 'lastusermessage',
     'lorebook', 'worldinfo', 'userhistory', 'usermessages', 'user_history',
@@ -167,6 +230,61 @@ const HISTORY_SENSITIVE_CBS_NAMES = new Set([
     'example_dialogue', 'persona', 'userpersona', 'mainprompt', 'systemprompt',
     'main_prompt', 'jb', 'jailbreak', 'globalnote', 'systemnote', 'ujb',
 ])
+
+export interface ScriptConversationOwner {
+    database: Database
+    character: character | null
+    session: ActiveConversationSession | null
+    chat: Chat | null
+    version: number | null
+    selectedCharacterId: string
+    /** Set when a send builds from a history window, whose writes go through the window. */
+    historyWindowConversationId?: string
+}
+
+function captureScriptConversationOwner(
+    char: character | simpleCharacterArgument,
+    requirePromptOwnerMatch = false,
+): ScriptConversationOwner {
+    const db = getDatabase()
+    const selectedCharacter = db.characters[get(selectedCharID)] ?? null
+    if (requirePromptOwnerMatch && selectedCharacter !== char) {
+        throw new ConversationSessionInactiveError()
+    }
+    const selectedCharacterId = selectedCharacter?.chaId ?? char.chaId
+    const session = peekActiveConversationSession()
+    let chat: Chat | null = null
+    try {
+        chat = getCurrentChat() ?? null
+    } catch {
+        chat = null
+    }
+    if (
+        session?.isActive &&
+        chat &&
+        session.matchesConversation(selectedCharacterId, chat)
+    ) {
+        return {
+            database: db,
+            character: selectedCharacter,
+            session,
+            chat,
+            version: session.version,
+            selectedCharacterId: session.characterId,
+        }
+    }
+    if (requirePromptOwnerMatch && session) {
+        throw new ConversationSessionInactiveError()
+    }
+    return {
+        database: db,
+        character: selectedCharacter,
+        session: null,
+        chat,
+        version: null,
+        selectedCharacterId,
+    }
+}
 
 function requireScriptConversationOwner(owner: ScriptConversationOwner): void {
     const db = getDatabase()
@@ -246,23 +364,6 @@ function classifyConversationAccess(
         }
     }
     return access
-}
-
-/**
- * Whether an editprocess run for `char` can change something besides the text it returns: a plugin handler, or a
- * regex script that injects into the conversation or sets an emotion.
- */
-export function editProcessHasEffects(char: character | simpleCharacterArgument): boolean {
-    if (pluginV2.editprocess.size > 0) return true
-    const scripts = [
-        ...(getDatabase().presetRegex ?? []),
-        ...char.customscript,
-        ...getModuleRegexScripts(),
-    ]
-    return getRegexExecutionPlan(scripts, 'editprocess').entries.some((entry) =>
-        entry.actions.includes('inject') ||
-        entry.replacement.startsWith('@@inject') ||
-        entry.replacement.startsWith('@@emo '))
 }
 
 export class PromptScriptOperationScope {
@@ -466,22 +567,32 @@ async function processScriptFullWithOwner(
     if (mode === 'editdisplay' && options.displayRequestOrder === undefined) {
         options = { ...options, displayRequestOrder: nextDisplayListenerOrder() }
     }
-    if (mode === 'editdisplay' && options.nativeDisplay && !options.promptOperationScope && !options.invocationContext) {
-        return processNativeDisplay(char, data, options, options.nativeDisplay)
-    }
-    const run = () => processScriptFullImpl(char, data, mode, chatID, cbsConditions, options)
     if (
         mode !== 'editdisplay' ||
         options.captureContext ||
         options.promptOperationScope
     ) {
-        return run()
+        return processScriptFullImpl(
+            char,
+            data,
+            mode,
+            chatID,
+            cbsConditions,
+            options,
+        )
     }
     const owner = captureScriptConversationOwner(char)
     const session = owner.session
     if (!session || !owner.chat) {
         options.variableReads?.markUntracked()
-        return run()
+        return processScriptFullImpl(
+            char,
+            data,
+            mode,
+            chatID,
+            cbsConditions,
+            options,
+        )
     }
     let mutex = liveDisplayScriptMutexes.get(session)
     if (!mutex) {
@@ -514,14 +625,25 @@ async function processScriptFullWithOwner(
                 )
             }
             // Earlier display-owned variable commits are expected while waiting.
-            requireScriptConversationOwner({ ...owner, version: session.version })
+            // Navigation and external edits still invalidate the captured owner.
+            requireScriptConversationOwner({
+                ...owner,
+                version: session.version,
+            })
             // Display pipelines of this conversation run one at a time, so reads by its
             // Lua listeners and display triggers belong to this row.
             const stopRecording = options.variableReads
                 ? recordAmbientChatVariableReads(options.variableReads)
                 : null
             try {
-                return await run()
+                return await processScriptFullImpl(
+                    char,
+                    data,
+                    mode,
+                    chatID,
+                    cbsConditions,
+                    options,
+                )
             } finally {
                 stopRecording?.()
             }
@@ -556,17 +678,15 @@ async function processScriptFullImpl(char:character|simpleCharacterArgument, dat
         options.signal?.throwIfAborted()
     }
 
-    if(mode === 'editdisplay' && (!captureContext || captureContext.transientReply) && !displayRecovery){
-        const preview = captureContext?.transientReply ? captureContext.parserContext : undefined
-        const currentChar = preview?.character ?? getCurrentCharacter()
+    if(mode === 'editdisplay' && !captureContext && !displayRecovery){
+        const currentChar = getCurrentCharacter()
         try{
             const perf = performance.now()
             const d = await runTrigger(currentChar, 'display', {
-                chat: preview ? currentChar.chats[currentChar.chatPage] : getCurrentChat(),
+                chat: getCurrentChat(),
                 displayMode: true,
                 displayData: data,
                 regexScope: options.regexScope,
-                transientDisplay: preview ? { parser: preview, signal: options.signal } : undefined,
             })
 
             data = d?.displayData ?? data
@@ -767,47 +887,26 @@ async function applyScriptRegex(
     let conversationOperationCommitted = false
     const retryableRead = !!options.outputPosition && conversationAccess === 'read-only' && !!conversationOwner?.session
     let pendingEmotions: [string, string, number][] | undefined
-    /** The row an `@@inject` rule of this display wrote in the operation's copy, with the text it had. */
-    let injected: { row: Message, text: string, owner: () => DisplayOwner } | undefined
-    // Right before the commit, since a native send can begin while the rules run.
-    const checkInjected = () => {
-        if (!injected) return
-        const { row, text, owner } = injected
-        const { chat, selectedCharacterId } = owner()
-        const shown = { characterId: selectedCharacterId, conversationId: chat.id!, index: chatID, message: { chatId: row.chatId, data: text } }
-        if (!admitDisplayEdit(owner, shown, row.data)) row.data = text
-    }
-    /** Whether what the pass writes did not reach the conversation. */
-    let unwritten = false
-    /** A result whose writes failed is not cached under `cacheKey`, so that the next pass writes them. */
     const finish = <T extends { data: string }>(result: T, cacheKey?: string): T | null => {
         options.signal?.throwIfAborted()
         invocation?.parser?.historyAccess?.assertComplete()
         preparedHistory?.assertComplete()
         if (windowCopy) {
-            if (!windowCopy.commit()) {
-                if (options.outputPosition?.index() == null) throw new ConversationSessionInactiveError()
-                unwritten = true
-            }
+            if (!windowCopy.commit() && options.outputPosition?.index() == null) throw new ConversationSessionInactiveError()
             windowCopy = null
         }
         if (conversationOperation && ownsConversationOperation) {
-            const { characterId, conversationId } = conversationOperation
             try {
-                checkInjected()
                 conversationOperation.commit(peekActiveConversationSession(), {
                     origin: mode === 'editdisplay' ? 'display' : undefined,
                 })
-                conversationOperationCommitted = true
             } catch (error) {
-                if (mode === 'editdisplay') {
-                    // The row shows what its rules leave even when their writes fail, unless its chat was left.
-                    captureDisplayOwner(char, characterId, conversationId)
-                    console.error(error)
-                }
+                // A display hides what its rules match even when the write fails. A chat that changed or was left
+                // ends the pass, which the screen repeats.
+                if (mode === 'editdisplay' && !isConversationStop(error)) console.error(error)
                 else if (!isConversationStop(error) || options.outputPosition?.index() == null) throw error
-                unwritten = true
             }
+            conversationOperationCommitted = true
         }
         else if (conversationAccess === 'read-only' && conversationOwner) {
             try {
@@ -818,7 +917,7 @@ async function applyScriptRegex(
             }
         }
         if (pendingEmotions) for (const emotion of pendingEmotions) recordScriptEmotion(char.chaId, emotion)
-        if (cacheKey !== undefined && !unwritten) cacheScript(cacheKey, result.data, parsedReads)
+        if (cacheKey !== undefined) cacheScript(cacheKey, result.data, parsedReads)
         return result
     }
 
@@ -827,7 +926,6 @@ async function applyScriptRegex(
         ...scripts.filter((script) => script.type === mode && script.flag?.includes('<cbs>')).map((script) => script.in),
     ].join('\n'))
     data = parseCbs(data)
-    // A history-dependent replacement can change with the session even for the same input and index.
     const useResultCache = options.cache !== 'bypass' && !retryableRead
     const hash = useResultCache
         ? generateScriptCacheKey(scripts, data, mode, chatID, cbsConditions, parseCbs)
@@ -839,9 +937,14 @@ async function applyScriptRegex(
             }
         }
     }
+    /** The same text at the same place again. Its emotions were recorded then. */
+    let repeated = false
     if(hash !== undefined){
         const cached = getScriptCache(hash)
-        if(cached !== undefined){
+        repeated = cached !== undefined
+        // A history-dependent replacement can change with the session even for the same input and index,
+        // and a pass that writes has to write again.
+        if(cached !== undefined && conversationAccess === 'none'){
             for(const key of cached.reads){
                 options.variableReads?.note(key)
             }
@@ -893,7 +996,7 @@ async function applyScriptRegex(
                 if(await regex('test')){
                     if(outScript.startsWith('@@emo ')){
                         const emoName = script.out.substring(6).trim()
-                        if(char.type !== 'simple'){
+                        if(char.type !== 'simple' && !repeated){
                             for(const emo of char.emotionImages){
                                 if(emo[0] === emoName){
                                     const emos:[string, string,number] = [emo[0], emo[1], Date.now()]
@@ -911,14 +1014,8 @@ async function applyScriptRegex(
                         // A display hides the match even when the write fails. The other modes store or send
                         // their result, so a text that reaches no message stays in it.
                         if (mode === 'editdisplay') data = replaced
-                        unwritten = true
-                        let written = true
                         if (invocation) {
                             invocation.inject(chatID, text)
-                        } else if (captureContext?.transientReply) {
-                            const character = captureContext.parserContext.character
-                            const row = character.chats[character.chatPage].message[options.projectedChatID ?? chatID]
-                            if (row) row.data = text
                         } else if (!captureContext) {
                             const selchar = operationDatabase.characters.find(
                                 (candidate) => candidate.chaId === conversationOwner?.selectedCharacterId,
@@ -928,25 +1025,18 @@ async function applyScriptRegex(
                             const historyWindow = conversationOperation || windowCopy
                                 ? null
                                 : findActiveHistoryWindow(selchar.chaId, chat.id)
+                            const shown = mode === 'editdisplay' ? getHistoryMessage(historyWindow?.chat ?? chat, chatID) : undefined
+                            const admitted = !shown || admitDisplayEdit(selchar.chaId, chat.id, chatID, shown, text)
                             if (windowCopy) {
                                 chat.message[toWindowIndex(chat, chatID)].data = text
                             }
-                            else if (mode === 'editdisplay' && !conversationOperation) {
-                                written = await editDisplayRow(() => captureDisplayOwner(char, selchar.chaId, chat.id),
-                                    { characterId: selchar.chaId, conversationId: chat.id!, index: chatID }, text)
-                            }
                             else if (!historyWindow) {
-                                const row = chat.message[options.promptInjectIndex ?? chatID]
-                                if (mode === 'editdisplay') {
-                                    injected ??= { row, text: row.data, owner: () => captureDisplayOwner(char, selchar.chaId, chat.id) }
-                                }
-                                row.data = text
+                                if (admitted) chat.message[options.promptInjectIndex ?? chatID].data = text
                             }
-                            else if (!writeHistoryWindowMessage(historyWindow, chatID, (message) => ({ ...message, data: text }))) {
+                            else if (admitted && !writeHistoryWindowMessage(historyWindow, chatID, (message) => ({ ...message, data: text }))) {
                                 throw new ConversationSessionInactiveError()
                             }
                         }
-                        unwritten = !written
                         data = replaced
                     }
                     else if(
@@ -1080,8 +1170,39 @@ async function applyScriptRegex(
             || mode === 'editinput' || mode === 'editprocess'){
             return finish({data, emoChanged}, hash)
         }
-        data = await matchDynamicAssets(char, data, captureContext?.moduleAssets ?? getModuleAssets(),
-            options.cache === 'bypass' ? new Map() : bestMatchCache, options.signal)
+        const assetNames = char.additionalAssets.map((v) => v[0])
+
+        const moduleAssets = captureContext?.moduleAssets ?? getModuleAssets()
+        if(moduleAssets.length > 0){
+            for(const asset of moduleAssets){
+                assetNames.push(asset[0])
+            }
+        }
+
+        const processer = new HypaProcesser()
+        await processer.addText(assetNames)
+        options.signal?.throwIfAborted()
+        const matches = data.matchAll(assetRegex)
+
+        for(const match of matches){
+            const type = match[1]
+            const assetName = match[2]
+            const cacheKey = char.chaId + '::' + assetName
+            if(type !== 'emotion' && type !== 'source'){
+                if(bestMatchCache.has(cacheKey)){
+                    data = data.replaceAll(match[0], `{{${type}::${bestMatchCache.get(cacheKey)}}}`)
+                }
+                else if(!assetNames.includes(assetName)){
+                    const searched = await processer.similaritySearch(assetName)
+                    options.signal?.throwIfAborted()
+                    const bestMatch = searched[0]
+                    if(bestMatch){
+                        data = data.replaceAll(match[0], `{{${type}::${bestMatch}}}`)
+                        bestMatchCache.set(cacheKey, bestMatch)
+                    }
+                }
+            }
+        }
     }
 
     return finish({data, emoChanged}, hash)
@@ -1096,7 +1217,6 @@ async function applyScriptRegex(
                 ownsConversationOperation &&
                 conversationOperation?.hasPendingMutations()
             ) {
-                checkInjected()
                 conversationOperation.commit(peekActiveConversationSession(), {
                     origin: mode === 'editdisplay' ? 'display' : undefined,
                 })
@@ -1115,6 +1235,15 @@ async function applyScriptRegex(
         readPin?.release()
     }
 }
+
+function recordScriptEmotion(characterId: string, emotion: [string, string, number]) {
+    const emotions = get(CharEmotion)
+    const history = emotions[characterId] ??= []
+    if (history.length > 4) history.shift()
+    history.push(emotion)
+    CharEmotion.set(emotions)
+}
+
 
 const rgx = /(?:{{|<)(.+?)(?:}}|>)/gm
 export const risuChatParser = risuChatParserOrg
