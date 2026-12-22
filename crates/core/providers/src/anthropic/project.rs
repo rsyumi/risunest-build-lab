@@ -100,7 +100,7 @@ pub fn project_in_mode(source: &dyn Source, mode: &Text, budget: &Budget) -> Res
         descriptor.internal_id = Some(reader.text("customProxyRequestModel")?);
     }
     if !matches!(descriptor.format, LlmFormat::Anthropic | LlmFormat::AnthropicLegacy)
-        && !ai_model.as_unicode().is_some_and(catalog::is_bedrock_claude) {
+        && (reverse || descriptor.format != LlmFormat::AWSBedrockClaude) {
         return Err(BuildError::Unsupported("format"));
     }
     let key_field = if reverse { "proxyKey" } else { "claudeAPIKey" };

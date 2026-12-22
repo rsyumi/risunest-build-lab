@@ -3878,6 +3878,7 @@ async fn a_request_the_provider_cannot_build_fails_at_dispatch_without_a_request
         ("custom header size", custom(json!([["header::x-trace", "a".repeat(64 * 1024)]]), &fixture), failure("limit", Some("request-header-bytes"), None)),
         ("custom max tokens", custom(json!([["max_tokens", "json::{}"]]), &fixture), unsupported("max-tokens-form")),
         ("custom streaming", custom(json!([["stream","true"]]), &fixture), unsupported("useStreaming")),
+        ("custom tools", custom(json!([["tools", r#"json::[{"name":"synthetic"}]"#]]), &fixture), unsupported("tools")),
         ("custom url", custom(json!([]), &format!("{userinfo}/")), failure("network", None, Some("request"))),
     ];
     let mut observed = Vec::new();

@@ -242,11 +242,11 @@ fn chat_accounting(settings: &Settings<'_>, host: Option<&HostCapture>, budget: 
     let flags = if let Some(meta) = host.and_then(HostCapture::provider).and_then(|p| p.model_for(model.as_unicode()?)) {
         super::cbs::PluginProvider::flags(meta)
     } else {
-        let source = profile::ProviderSource::new(settings, &["enableCustomFlags", "customFlags", "customModels"], budget)?;
-        risunest_providers::catalog::describe(&model, &source, budget).map_err(|error| match error {
+        let source = profile::ProviderSource::new(settings, &["enableCustomFlags", "customFlags", "customModels"], budget)?.with_models(host);
+        risunest_providers::catalog::model_flags(&model, &source).map_err(|error| match error {
             risunest_providers::openai_compatible::BuildError::Budget(error) => StageError::from(error),
             _ => StageError::Unsupported(Cow::Borrowed("model")),
-        })?.flags
+        })?
     };
     let low_vision_quality = match settings.get("gptVisionQuality", budget)? {
         None | Some(Ir::Null) => true,

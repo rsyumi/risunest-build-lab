@@ -19,7 +19,7 @@ pub mod project;
 #[cfg(test)]
 mod replay;
 
-/// `api_server_url + '/api'`; the preview always shows it, even when a custom URL is sent to.
+/// `api_server_url + '/api'`.
 pub const DEFAULT_URL: &str = "https://api.tringpt.com//api";
 
 const OPEN: u16 = 0x300c;
@@ -47,6 +47,8 @@ pub struct NovelListInputs<'a> {
     pub ai_model: &'a Text,
     /// `arg.customURL`.
     pub custom_url: Option<&'a Text>,
+    /// `usesCustomModelKeyOnly(aiModel)`, with which the preview shows `custom_url`.
+    pub preview_custom_url: bool,
     /// `arg.maxTokens ?? db.maxResponse`.
     pub max_tokens: f64,
     /// `arg.temperature ?? db.temperature / 100`.
@@ -155,7 +157,7 @@ pub fn build_request(call: &ProviderCall, inputs: &NovelListInputs<'_>, budget: 
     params::apply_additional_parameters(&mut body, &mut headers, &inputs.settings.additional_params, budget)?;
     let url = match inputs.custom_url { Some(url) => crate::common::built::url_text(url), None => DEFAULT_URL.to_owned() };
     let mut built = finish(url, body, &headers, false, budget)?;
-    built.raw_url = DEFAULT_URL.to_owned();
+    if !inputs.preview_custom_url { built.raw_url = DEFAULT_URL.to_owned(); }
     Ok(built)
 }
 

@@ -59,6 +59,7 @@ pub(super) fn resolve_targets(mode: &'static str, overrides: &Overrides, snapsho
         || (overrides.has_schema && (!matches!(caller, Caller::Standalone) || mode != "translate")) {
         return Err(unsupported("jsonSchema"));
     }
+    if overrides.has_tools { return Err(unsupported("tools")); }
     let banned = BannedScripts::compile(db)?;
     let schema_cbs = match caller {
         Caller::Standalone => true,
@@ -292,7 +293,9 @@ fn compatible(profile: Profile, id: &str, mode: &'static str, overrides: &Overri
                 }
                 if let CompatibleProvider::TextTemplate(config) = &mut provider { config.set_stop_strings(stops); }
             }
-            let provider = provider.with_tool_loop(ToolLoopSettings { remember_tool_usage: false, ..profile::tool_loop_settings(&snapshot.root) });
+            if overrides.risu_access {
+                provider = provider.with_tool_loop(ToolLoopSettings { remember_tool_usage: false, ..profile::tool_loop_settings(&snapshot.root) });
+            }
             Ok(Target::new(Attempt::Compatible(provider), first_system))
         }
         Err(BuildError::Thrown(message)) => Ok(Target::new(Attempt::Thrown(message.units().collect()), first_system)),

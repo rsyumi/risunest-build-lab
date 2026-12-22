@@ -17,4 +17,5 @@ pub mod plugin;
 pub mod text_completion;
 pub mod embeddings;
 pub mod legacy_instruct;
+pub mod web_llm;
 mod stored;

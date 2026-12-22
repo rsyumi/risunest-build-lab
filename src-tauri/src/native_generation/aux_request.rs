@@ -151,6 +151,7 @@ pub(super) struct Overrides {
     pub(super) accept_stream: bool,
     pub(super) has_current_char: bool,
     pub(super) ban_characterset: Vec<String>,
+    pub(super) has_tools: bool,
     /// Offers the tools of `internal:risuai`, which the page lists and runs.
     pub(super) risu_access: bool,
     pub(super) has_schema: bool,
