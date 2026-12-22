@@ -18,12 +18,9 @@ export interface DisplayListenerRequest {
     row?: DisplayListenerRow
 }
 
-/**
- * Orders a display request at the moment the view asks for it, before it queues for scripts.
- * The order is that moment in epoch milliseconds, moved on where two requests share one.
- */
+/** Orders a display request at the moment the view asks for it, before it queues for scripts. */
 export function nextDisplayListenerOrder(): number {
-    return lastOrder = Math.max(lastOrder + 1, Date.now())
+    return ++lastOrder
 }
 
 /** Identifies a Lua engine by its owner and code, so a recreated engine keeps its failures. */

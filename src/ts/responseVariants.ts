@@ -101,28 +101,23 @@ export interface RerollRecovery {
     followingIds?: string[]
 }
 
-export function trackRerollOutput(chat: Chat, message: Message, index?: number, replacedId?: string): (() => void) | undefined {
-    const previous = chat.rerollRecovery
-    if (previous?.phase === 'generating' && message.chatId) {
-        let recovery = previous
-        const first = previous.firstOutput
-        if (replacedId && first?.id === replacedId && replacedId !== message.chatId) {
-            const outputs = { ...previous.outputs }
-            delete outputs[replacedId]
-            recovery = { ...previous, firstOutput: { ...first, id: message.chatId }, outputs }
-        }
+export function trackRerollOutput(chat: Chat, message: Message, index?: number, previousId?: string): void {
+    const recovery = chat.rerollRecovery
+    if (recovery?.phase === 'generating' && message.chatId) {
         if (!recovery.firstOutput && Object.keys(recovery.outputs).length === 0) {
+            // Rows that came or went before the anchor since the reroll began have moved the start.
+            const anchor = uniqueMessageIndex(chat.message, recovery.anchorId)
+            if (anchor >= 0) recovery.startIndex = toAbsoluteIndex(chat, anchor + 1)
             const position = index ?? toAbsoluteIndex(chat, chat.message.length)
             recovery.firstOutput = { id: message.chatId, offset: Math.max(0, position - recovery.startIndex) }
+        } else if (previousId && previousId !== message.chatId && recovery.firstOutput?.id === previousId) {
+            // A non-streaming continuation gives the same reply a new generation ID.
+            recovery.firstOutput.id = message.chatId
         }
         if (index !== undefined && recovery.firstOutput?.id === message.chatId) {
             recovery.startIndex = Math.max(0, index - recovery.firstOutput.offset)
         }
         recovery.outputs[message.chatId] = safeStructuredClone(message)
-        if (recovery !== previous) {
-            chat.rerollRecovery = recovery
-            return () => { chat.rerollRecovery = previous }
-        }
     }
 }
 
@@ -142,6 +137,29 @@ export function rerollStart(chat: Chat, recovery: RerollRecovery): number {
     const anchor = uniqueMessageIndex(chat.message, recovery.anchorId)
     if (anchor >= 0) return anchor + 1
     return Math.min(Math.max(toWindowIndex(chat, recovery.startIndex), 0), chat.message.length)
+}
+
+/**
+ * The IDs of the rows from the start of the running reroll on, without the independent rows of a plugin.
+ * Null when the row that marks the start is gone.
+ */
+export function rerollRows(chat: Chat): (string | undefined)[] | null {
+    const recovery = chat.rerollRecovery
+    if (recovery?.phase !== 'generating') return null
+    if (!recovery.firstOutput && recovery.anchorId && uniqueMessageIndex(chat.message, recovery.anchorId) < 0) return null
+    const start = rerollStart(chat, recovery)
+    if (start < 0) return null
+    const following = new Set(recovery.followingIds)
+    return chat.message.slice(start).map(message => message.chatId).filter(id => !following.has(id))
+}
+
+/** The recovery with its start where the complete conversation has it now. Rows that came or went before it moved it. */
+export function alignRerollStart(messages: readonly Message[], recovery: RerollRecovery): RerollRecovery {
+    const first = uniqueMessageIndex(messages, recovery.firstOutput?.id)
+    const anchor = first < 0 ? uniqueMessageIndex(messages, recovery.anchorId) : -1
+    const startIndex = first >= 0 ? Math.max(0, first - recovery.firstOutput!.offset)
+        : anchor >= 0 ? anchor + 1 : recovery.startIndex
+    return startIndex === recovery.startIndex ? recovery : { ...recovery, startIndex }
 }
 
 export function rerollProtectedIndexes(messages: readonly Message[], recovery: RerollRecovery, replyIndex: number): number[] {
@@ -186,6 +204,11 @@ export function rerollAfterPluginRanges(
     return { ...recovery, startIndex: start, followingIds: [...following] }
 }
 
+/** A message and its record can come from the store with their fields in another order. */
+function sameStoredMessage(left: Message, right: Message): boolean {
+    return isEqual(JSON.parse(JSON.stringify(left)), JSON.parse(JSON.stringify(right)))
+}
+
 export function recoverRerollMessages(chat: Chat): Message[] {
     const recovery = chat.rerollRecovery
     if (!recovery || recovery.phase === 'prepared') return chat.message
@@ -205,7 +228,7 @@ export function recoverRerollMessages(chat: Chat): Message[] {
     if (start < 0) return chat.message
     const retained = chat.message.slice(start).filter((message) => {
         const owned = message.chatId ? recovery.outputs[message.chatId] : undefined
-        return !owned || JSON.stringify(message) !== JSON.stringify(owned)
+        return !owned || !sameStoredMessage(message, owned)
     })
     return [...chat.message.slice(0, start), ...safeStructuredClone(recovery.original), ...retained]
 }
