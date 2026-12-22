@@ -822,7 +822,7 @@ fn builder_with_main_window(
         .manage(native_services::translation::TranslationState::default())
         .manage(external_storage::connection_commands::ConnectionCommandState::default())
         .manage(external_storage::job_store::JobCommandState::default())
-        .manage(native_mcp::McpOwner::for_app())
+        .manage(native_mcp::McpOwner::default())
         .plugin(tauri_plugin_http::init_with_client_builder(platform_tls::apply))
         .plugin(tauri_plugin_deep_link::init())
         .plugin(tauri_plugin_process::init())

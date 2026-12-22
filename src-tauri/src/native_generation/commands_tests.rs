@@ -1166,12 +1166,12 @@ async fn remote_tool_reservation_starts_the_page_for_admitted_mcp_clients_that_n
         (vec![remote.as_str()], 18, false, false, None, true),
         (vec![remote.as_str()], 18, true, false, None, true),
         (vec![remote.as_str()], 5, true, false, None, true),
-        (vec![remote.as_str()], 4, false, false, None, true),
+        (vec![remote.as_str()], 4, false, false, Some("tools.loop"), false),
         (vec!["internal:dice", remote.as_str(), "internal:fs"], 0, false, false, Some("tools.fs"), false),
         (vec!["internal:dice", remote.as_str(), "internal:fs"], 0, false, true, None, true),
         (vec!["internal:fs", "internal:aiaccess", "internal:risuai"], 0, false, true, None, false),
         (vec!["internal:fs"], 18, false, true, None, false),
-        (vec!["internal:fs"], 4, false, true, None, false),
+        (vec!["internal:fs"], 4, false, true, Some("tools.loop"), false),
         (vec!["plugin:synthetic"], 0, false, true, Some("tools.plugin"), false),
     ] {
         let mut card = fixture();
@@ -1226,15 +1226,13 @@ async fn an_escaped_send_with_streaming_on_is_reserved_buffered_and_stores_the_e
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn preset_chain_uses_applied_profile_for_preview_and_send() {
-    for echo in [false, true] {
+    for supported in [false, true] {
         let server = serve("200 OK", &reply(json!("Preset reply.")), false).await;
         let seed = fixture();
         let mut root = seed["root"].clone();
         root["ollamaURL"] = json!(server.origin);
         root["presetChain"] = json!(" Chosen ");
         root["botPresetsId"] = json!("preset-a");
-        root["echoMessage"] = json!("Echo reply.");
-        root["echoDelay"] = json!(0);
         let mut character = seed["character"].clone();
         character["chats"] = json!([seed["conversation"]]);
         character["chats"][0]["message"] = seed["messages"].clone();
@@ -1242,8 +1240,8 @@ async fn preset_chain_uses_applied_profile_for_preview_and_send() {
         presets[1]["id"] = json!("preset-b");
         presets[1]["name"] = json!("Chosen");
         presets[1]["mainPrompt"] = json!("Chosen main.");
-        // Only one of the two profiles calls the server. Resolving against the GUI selection reverses both outcomes.
-        presets[usize::from(echo)]["aiModel"] = json!("echo_model");
+        // Only one of the two profiles can send. Resolving against the GUI selection reverses both outcomes.
+        presets[if supported { 0 } else { 1 }]["aiModel"] = json!("xcustom:::missing");
         let catalog = presets.iter().map(|preset| json!({"id":preset["id"],"name":preset["name"]})).collect::<Vec<_>>();
         let choice = commands::native_generation_preset_chain(root["presetChain"].as_str().unwrap().into(),
             serde_json::from_value(json!(catalog)).unwrap()).await.unwrap();
@@ -1259,22 +1257,26 @@ async fn preset_chain_uses_applied_profile_for_preview_and_send() {
         assert_eq!(harness.revision(), revision);
         assert!(harness.active().await.is_empty());
         assert_eq!(server.requests(), 0);
-        let commands::Preview::Body { body, .. } = preview else { panic!("chain did not preview") };
         let reservation = harness.reserve_request_value(request).await.unwrap();
+        if !supported {
+            assert_eq!(serde_json::to_value(preview).unwrap(), json!({"unsupported":"model"}));
+            assert_eq!(reservation, Reservation::Unsupported { unsupported: "model".into() });
+            assert_eq!(harness.revision(), revision);
+            assert!(harness.active().await.is_empty());
+            assert_eq!(server.requests(), 0);
+            continue;
+        }
+        let commands::Preview::Body { body, .. } = preview else { panic!("chain did not preview") };
+        let shown: Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(shown["body"]["messages"][0]["content"], "Chosen main.");
         let Reservation::Ticket { ticket, .. } = reservation else { panic!("{reservation:?}") };
         bounded(harness.execute(&ticket)).await;
         let status = harness.settled(&ticket).await;
         assert_eq!(status.phase, Phase::Completed, "{:?}", status.failure);
-        assert_eq!(server.requests(), usize::from(!echo));
-        if echo {
-            assert_eq!(body, "Echo reply.");
-        } else {
-            let shown: Value = serde_json::from_str(&body).unwrap();
-            assert_eq!(shown["body"]["messages"][0]["content"], "Chosen main.");
-            let sent: Value = serde_json::from_slice(&server.bodies()[0]).unwrap();
-            assert_eq!(sent["messages"], shown["body"]["messages"]);
-        }
-        assert_eq!(harness.messages().last().unwrap()["data"], if echo { "Echo reply." } else { "Preset reply." });
+        assert_eq!(server.requests(), 1);
+        let sent: Value = serde_json::from_slice(&server.bodies()[0]).unwrap();
+        assert_eq!(sent["messages"], shown["body"]["messages"]);
+        assert_eq!(harness.messages().last().unwrap()["data"], "Preset reply.");
         let saved = with_store(harness.state(), |store| store.read_root(None)).unwrap().value;
         assert_eq!(saved["botPresetsId"], "preset-a");
     }
@@ -1327,19 +1329,18 @@ async fn custom_api_command_uses_the_bound_numeric_format_and_persists_the_reply
         preset["forceReplaceUrl"] = json!(format!("{}/fixture", server.origin));
         let harness = setup_database(root, preset, character.clone());
         let before = harness.messages().len();
+        let revision = harness.revision();
         let reservation = harness.reservation().await;
         assert_eq!(server.requests(), 0, "{format}");
-        let Reservation::Ticket { ticket, .. } = reservation else { panic!("{format} did not reserve: {reservation:?}") };
-        let _ = harness.execute(&ticket).await;
-        let status = harness.settled(&ticket).await;
         if format != 2 {
-            // No provider takes a format that the setting does not offer.
-            let failure = status.failure.as_ref().unwrap();
-            assert_eq!((status.phase, &failure.category[..], failure.field.as_deref()), (Phase::Failed, "decode", Some("unknown-model")), "{format}");
-            assert_eq!(server.requests(), 0, "{format}");
-            assert_eq!(harness.messages().len(), before, "{format}");
+            assert_eq!(reservation, Reservation::Unsupported { unsupported: "model".into() });
+            assert!(harness.active().await.is_empty());
+            assert_eq!(harness.revision(), revision);
             continue;
         }
+        let Reservation::Ticket { ticket, .. } = reservation else { panic!("numeric Anthropic format did not reserve: {reservation:?}") };
+        let _ = harness.execute(&ticket).await;
+        let status = harness.settled(&ticket).await;
         assert_eq!((status.phase, status.dispatch, status.output), (Phase::Completed, RouteDispatch::Issued, RouteOutput::Committed));
         let messages = harness.messages();
         assert_eq!(messages.len(), before + 1);
@@ -3290,19 +3291,20 @@ async fn start_trigger_llm_screens_reachable_modes_and_hooks_before_reservation(
         "replacerAfterRequest":0,"chatOutput":0,"bodyIntercepters":0});
     let listener = json!({"id":"module","trigger":[{"type":"start","effect":[
         {"type":"triggerlua","code":"listenEdit('editRequest', function(id, value) return value end)"}]}]});
-    let unsupported = json!({"subModel":"gpt4o","openAIKey":"synthetic","cipherChat":true});
-    let harness = setup_character(&server.origin, unsupported.clone(), None, card.clone());
-    let revision = harness.revision();
-    assert_eq!(harness.reservation().await, Reservation::Unsupported { unsupported: "cipherChat".into() });
-    assert!(harness.active().await.is_empty());
-    assert_eq!(harness.revision(), revision);
+    for (settings, host, reason) in [
+        (json!({"subModel":"unsupported-summary"}), page_host(false), "model"),
+        (json!({"subModel":"ollama-hosted","modules":[listener],"enabledModules":["module"]}), page_host(false), "lua-edit-request"),
+    ] {
+        let harness = setup_character(&server.origin, settings, None, card.clone());
+        let revision = harness.revision();
+        assert_eq!(harness.reservation_with_host(host).await, Reservation::Unsupported { unsupported: reason.into() });
+        assert!(harness.active().await.is_empty());
+        assert_eq!(harness.revision(), revision);
+    }
     let harness = setup_character(&server.origin, json!({"subModel":"ollama-hosted"}), None, card.clone());
     assert!(matches!(harness.reservation_with_host(plugins).await, Reservation::Ticket { page_calls: true, .. }));
-    // Only the main request runs an editRequest listener.
-    let harness = setup_character(&server.origin, json!({"subModel":"ollama-hosted","modules":[listener],"enabledModules":["module"]}), None, card.clone());
-    assert!(matches!(harness.reservation().await, Reservation::Ticket { .. }));
     card["lowLevelAccess"] = json!(false);
-    let harness = setup_character(&server.origin, unsupported, None, card);
+    let harness = setup_character(&server.origin, json!({"subModel":"unsupported-summary"}), None, card);
     assert!(matches!(harness.reservation().await, Reservation::Ticket { .. }));
 }
 

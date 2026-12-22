@@ -176,7 +176,7 @@ async function pumpHost(send: HostSend, controller: AbortController, preparation
             if (pageLost && reply.call.kind === 'image') throw new Error('Lost native image owner')
             holdingPreparationPlugin = !!options.ticket && !!reply.call.preparing && (reply.call.kind === 'provider'
                 || reply.call.kind === 'replacerBeforeRequest' || reply.call.kind === 'replacerAfterRequest'
-                || reply.call.kind === 'bodyIntercepter' || reply.call.kind === 'toolRoundIntercepter')
+                || reply.call.kind === 'bodyIntercepter')
             if (holdingPreparationPlugin && pageLost) throw new Error('Native preparation page closed')
             preparation?.assertCurrent()
             options.preview?.assertCurrent()
@@ -256,7 +256,7 @@ async function pumpHost(send: HostSend, controller: AbortController, preparation
                     json = await waitWhileLive(previewProviderAnswer(reply.call, signal, hook), signal, hook.assertTarget)
                 } else if (reply.call.kind === 'provider') {
                     const { preparing, followUp, collectStream, argument } = reply.call
-                    const buffered = preparing || followUp ? !collectStream : !!options.bufferedProviders
+                    const buffered = preparing ? !collectStream : !!followUp || !!options.bufferedProviders
                     const providerOptions = preparing || followUp || (!buffered && argument?.mode === 'model') ? options : undefined
                     reply = await waitWhileLive(serveProvider(holding, reply.call, signal, exchange, buffered, providerOptions), signal)
                     holdingPreparationPlugin = false
