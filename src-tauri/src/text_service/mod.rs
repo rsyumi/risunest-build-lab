@@ -1,0 +1,177 @@
+//! Evaluates text the page holds outside a send and outside the chat screen: editor previews, dialogs, playground pages,
+//! slash command arguments and the plugin text API. Each command reads the stored records at one revision, puts the
+//! page's unsaved values over them and runs the engines the send uses. No command writes: chat variable writes and
+//! message edits come back in order and the page applies the ones its caller wants.
+
+mod cbs;
+mod display;
+mod lore;
+mod markdown;
+mod records;
+mod scripts;
+
+use crate::native_log::{logged_without_detail, CommandFailure};
+use crate::persistent_store::StoreError;
+use crate::render_display::WireText;
+use crate::render_display_cbs::{DisplayReadError, DisplayZone};
+use crate::render_display_regex::WireScriptReply;
+use risunest_ir::budget::{Budget, Limits};
+use risunest_ir::rng::OsEntropy;
+use risunest_ir::stage::StageError;
+use risunest_ir::Text;
+use serde::{Deserialize, Serialize};
+use std::borrow::Cow;
+use std::sync::{atomic::AtomicBool, Arc};
+
+/// The CBS engine recurses with the nesting of the text.
+const STACK_BYTES: usize = 8 << 20;
+const OWNED_BYTES: usize = 64 << 20;
+/// Evaluations that run at once. The others wait, so that a burst of previews holds at most two sets of records.
+static RUNNING: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
+/// How often an evaluation of the latest revision starts again after a save moved the store under it.
+const ATTEMPTS: usize = 4;
+
+fn limits() -> Limits {
+    Limits {
+        max_owned_bytes: OWNED_BYTES,
+        max_json_bytes: OWNED_BYTES,
+        max_text_units: 16 << 20,
+        max_values: 1 << 20,
+        max_depth: 128,
+        max_work: 1 << 31,
+    }
+}
+
+/// The WebView state an evaluation reads outside the stored records.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct TextHost {
+    viewport_width: u32,
+    viewport_height: u32,
+    browser_language: String,
+    app_version: String,
+    /// `Date.now()`, or the time a caller fixed for several evaluations.
+    current_time: f64,
+    time_zone: DisplayZone,
+    /// The model record of the selected plugin provider, which only the page has.
+    plugin_model: Option<serde_json::Value>,
+    trigger_id: Option<WireText>,
+}
+
+/// `toLocaleDateString()` and `toLocaleTimeString()` of a message's `time`.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MessageTime {
+    timestamp: f64,
+    date: String,
+    time: String,
+}
+
+#[derive(Debug, Serialize, PartialEq)]
+pub struct TextFailure {
+    /// `stale` for a pinned revision the store has left, `missing` for a record that is not stored, `unsupported` for a
+    /// text the engine declines, `limit` for one past the resource limits, and `failed`.
+    code: &'static str,
+    name: Option<String>,
+}
+
+impl CommandFailure for TextFailure {
+    fn code(&self) -> Cow<'_, str> { Cow::Borrowed(self.code) }
+    fn expected(&self) -> bool { matches!(self.code, "stale" | "missing") }
+}
+
+impl From<DisplayReadError> for TextFailure {
+    fn from(error: DisplayReadError) -> Self {
+        let (code, name) = match error {
+            DisplayReadError::Store(StoreError::RevisionConflict { .. }) => ("stale", None),
+            DisplayReadError::Store(_) => ("failed", Some("store".to_owned())),
+            DisplayReadError::Missing(name) => ("missing", Some(name.to_owned())),
+            DisplayReadError::Stage(StageError::Unsupported(name)) => ("unsupported", Some(name.into_owned())),
+            DisplayReadError::Stage(StageError::Limit(name)) => ("limit", Some(name.into_owned())),
+            DisplayReadError::Stage(StageError::Invalid(name)) => ("failed", Some(name.into_owned())),
+            DisplayReadError::Stage(_) => ("failed", None),
+        };
+        Self { code, name }
+    }
+}
+
+fn optional(value: &Option<WireText>, budget: &Budget) -> Result<Option<Text>, StageError> {
+    Ok(value.as_ref().map(|value| value.text(budget)).transpose()?)
+}
+
+fn wire_units(units: Vec<u16>) -> WireText {
+    match String::from_utf16(&units) {
+        Ok(value) => WireText::Text(value),
+        Err(_) => WireText::Units { u: units },
+    }
+}
+
+/// Runs `work` on a fresh budget. Without a pinned revision a save between two reads starts it again on the new one.
+fn attempt<T>(pinned: bool, mut work: impl FnMut(&Budget) -> Result<T, DisplayReadError>) -> Result<T, TextFailure> {
+    let mut left = if pinned { 1 } else { ATTEMPTS };
+    loop {
+        left -= 1;
+        let budget = Budget::new(limits(), Arc::new(AtomicBool::new(false))).map_err(|error| DisplayReadError::from(StageError::from(error)))?;
+        match work(&budget) {
+            Err(DisplayReadError::Store(StoreError::RevisionConflict { .. })) if left > 0 => {}
+            result => return Ok(result?),
+        }
+    }
+}
+
+async fn on_text_thread<T: Send + 'static>(work: impl FnOnce() -> Result<T, TextFailure> + Send + 'static) -> Result<T, TextFailure> {
+    const FAILED: TextFailure = TextFailure { code: "failed", name: None };
+    let _permit = RUNNING.acquire().await.map_err(|_| FAILED)?;
+    let (sender, receiver) = tokio::sync::oneshot::channel();
+    std::thread::Builder::new().name("text-service".into()).stack_size(STACK_BYTES)
+        .spawn(move || { let _ = sender.send(work()); }).map_err(|_| FAILED)?;
+    receiver.await.map_err(|_| FAILED)?
+}
+
+#[tauri::command]
+pub async fn text_cbs(mut app: tauri::AppHandle, request: Box<cbs::TextCbsRequest>) -> Result<cbs::TextCbsReply, TextFailure> {
+    logged_without_detail("text_cbs", on_text_thread(move || {
+        attempt(request.target.revision.is_some(), |budget| cbs::evaluate(&mut app, &request, OsEntropy, budget))
+    }).await)
+}
+
+/// The `editprocess` scripts of the character, the preset and the selected modules.
+#[tauri::command]
+pub async fn text_scripts(mut app: tauri::AppHandle, request: Box<scripts::TextScriptsRequest>) -> Result<scripts::TextScriptsReply, TextFailure> {
+    logged_without_detail("text_scripts", on_text_thread(move || {
+        attempt(request.target.revision.is_some(), |budget| scripts::run(&mut app, &request, OsEntropy, budget))
+    }).await)
+}
+
+/// The `editdisplay` scripts on a text of a message. The caller answers each `lua` and `plugin` step with
+/// `text_display_resume`.
+#[tauri::command]
+pub async fn text_display(mut app: tauri::AppHandle, request: Box<display::TextDisplayRequest>) -> Result<display::TextDisplayStep, TextFailure> {
+    logged_without_detail("text_display", on_text_thread(move || {
+        attempt(true, |budget| display::start(&mut app, &request, budget))
+    }).await)
+}
+
+#[tauri::command]
+pub async fn text_display_resume(session: u32, reply: WireScriptReply) -> Result<display::TextDisplayStep, TextFailure> {
+    logged_without_detail("text_display_resume", on_text_thread(move || Ok(display::resume(session, reply)?)).await)
+}
+
+#[tauri::command]
+pub async fn text_lore(mut app: tauri::AppHandle, request: Box<lore::TextLoreRequest>) -> Result<lore::TextLoreReply, TextFailure> {
+    logged_without_detail("text_lore", on_text_thread(move || {
+        attempt(request.target.revision.is_some(), |budget| lore::run(&mut app, &request, OsEntropy, budget))
+    }).await)
+}
+
+#[tauri::command]
+pub async fn text_markdown(request: Box<markdown::TextMarkdownRequest>) -> Result<Vec<markdown::RenderedMarkdown>, TextFailure> {
+    logged_without_detail("text_markdown", on_text_thread(move || {
+        attempt(true, |budget| Ok(markdown::render(&request, budget)?))
+    }).await)
+}
+
+#[cfg(test)]
+mod replay_tests;
+#[cfg(test)]
+mod tests;
