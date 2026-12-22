@@ -1,12 +1,13 @@
 import { get } from "svelte/store"
 import { isAppLockInputBlocked } from "./appLock/input"
-import { alertMd, alertSelect, alertToast, alertWait, doingAlert, alertRequestLogs } from "./alert"
+import { alertSelect, alertToast, doingAlert, alertRequestLogs } from "./alert"
 import { changeToPreset as changeToPreset2, getDatabase  } from "./storage/database.svelte"
 import { alertStore, DBState, loadoutModalStore, MobileGUIStack, MobileSideBar, openPersonaList, openPresetList, OpenRealmStore, PlaygroundStore, QuickSettings, SafeModeStore, selectedCharID, settingsOpen } from "./stores.svelte"
 import { language } from "src/lang"
 import { updateTextThemeAndCSS } from "./gui/colorscheme"
 import { defaultHotkeys } from "./defaulthotkeys"
-import { doingChat, previewBody, sendChat } from "./process/index.svelte"
+import { doingChat } from "./process/index.svelte"
+import { showChatPreview } from "./process/chatPreview"
 import { RISU_SIDEBAR_DRAG_TYPE } from "./dragTypes"
 import { changeChar } from "./characters"
 import { deactivateActiveWorkingSet } from "./storage/persistentDataRuntime.svelte"
@@ -146,18 +147,9 @@ export function initHotkey(){
                     if(get(doingChat) && get(selectedCharID) !== -1){
                         return false
                     }
-                    alertWait("Loading...")
                     ev.preventDefault()
                     ev.stopPropagation()
-                    await sendChat({
-                        previewPrompt: true
-                    })
-
-                    let md = ''
-                    md += '### Prompt\n'
-                    md += '```json\n' + JSON.stringify(JSON.parse(previewBody), null, 2).replaceAll('```', '\\`\\`\\`') + '\n```\n'
-                    doingChat.set(false)
-                    alertMd(md)
+                    await showChatPreview()
                     return
                 }
                 case 'toggleLog':{

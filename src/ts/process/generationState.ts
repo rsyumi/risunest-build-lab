@@ -2,7 +2,14 @@ import { get, writable, type Writable } from 'svelte/store'
 import { isLibraryFileOperationReserved } from '../storage/libraryFileOperation'
 import { createRegexTimeoutScope, type RegexTimeoutScope } from './regexTimeoutScope'
 
-let activeReservation: { regexScope: RegexTimeoutScope, characterId?: string, conversationId?: string } | null = null
+interface GenerationOwner {
+    regexScope: RegexTimeoutScope
+    characterId?: string
+    conversationId?: string
+    nativeNavigationOwner?: symbol
+    nativeSend?: { characterId: string, conversationId: string }
+}
+let activeReservation: GenerationOwner | null = null
 const doingChatState = writable(false)
 const generationCancellationState = writable<(() => void) | null>(null)
 export const generationCancellation = { subscribe: generationCancellationState.subscribe }
@@ -29,6 +36,7 @@ export interface GenerationBackground {
 }
 
 export interface GenerationReservation {
+    readonly origin?: 'plugin-v3'
     readonly regexScope?: RegexTimeoutScope
     readonly background?: GenerationBackground
     isCurrent(): boolean
@@ -36,6 +44,42 @@ export interface GenerationReservation {
 }
 
 export const isGenerationReserved = () => activeReservation !== null
+
+export const isNativeGenerationNavigationAllowed = () => activeReservation?.nativeNavigationOwner !== undefined
+
+/** Called only after native preparation commits have been adopted and the save pause ends. */
+export function allowNativeGenerationNavigation(reservation: GenerationReservation): () => void {
+    const token = activeReservation
+    if (!token || !reservation.isCurrent()) return () => {}
+    const owner = Symbol('native-generation-navigation')
+    token.nativeNavigationOwner = owner
+    return () => {
+        if (activeReservation === token && token.nativeNavigationOwner === owner) delete token.nativeNavigationOwner
+    }
+}
+
+/** The reserved generation runs in the app core, from its preparation to its last automatic Continue. */
+export function noteNativeSend({ characterId, conversationId }: { characterId: string, conversationId: string }): void {
+    if (activeReservation) activeReservation.nativeSend = { characterId, conversationId }
+}
+
+export const isNativeSendReserved = (characterId: string, conversationId: string) =>
+    activeReservation?.nativeSend?.characterId === characterId && activeReservation.nativeSend.conversationId === conversationId
+
+/** Waits until the reservation of a native send into the conversation is released. */
+export async function nativeSendReleased(characterId: string, conversationId: string): Promise<void> {
+    while (isNativeSendReserved(characterId, conversationId)) {
+        await new Promise<void>(resolve => {
+            let subscribed = false
+            const stop = doingChat.subscribe(() => {
+                if (!subscribed) return
+                stop()
+                resolve()
+            })
+            subscribed = true
+        })
+    }
+}
 
 export function bindGenerationRegexOwner(reservation: GenerationReservation, characterId: string, conversationId: string | undefined): void {
     if (!reservation.isCurrent() || !activeReservation) return
@@ -72,9 +116,9 @@ export function joinGenerationSignal(caller: AbortSignal | undefined, background
     }
 }
 
-export function reserveGeneration(cancel?: () => void): GenerationReservation | null {
+export function reserveGeneration(cancel?: () => void, origin?: GenerationReservation['origin']): GenerationReservation | null {
     if (activeReservation || get(doingChat) || isLibraryFileOperationReserved()) return null
-    const token = { regexScope: createRegexTimeoutScope() }
+    const token: GenerationOwner = { regexScope: createRegexTimeoutScope() }
     activeReservation = token
     // Begins while the app is still on screen, before the input phase runs.
     const background = startBackground?.()
@@ -87,6 +131,7 @@ export function reserveGeneration(cancel?: () => void): GenerationReservation | 
     } : null)
     doingChat.set(true)
     return {
+        origin,
         background,
         regexScope: token.regexScope,
         isCurrent: () => !released && activeReservation === token,
