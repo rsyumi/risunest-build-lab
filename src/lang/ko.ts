@@ -221,7 +221,6 @@ export const languageKorean = {
     "errors": {
         urlOpenFailed: 'URL을 열지 못했습니다.',
         "toomuchtoken": "에러: 요청에 필요한 최소 토큰이 최대 토큰보다 큽니다.",
-        chatTooLong: '채팅이 너무 길어 메시지를 보내지 못했습니다. 이전 메시지를 삭제하거나 새 채팅에서 다시 시도해주세요.',
         "unknownModel": "에러: 알수없는 모델 선택됨",
         "httpError": "요청 에러:",
         unexpectedToolUse: '모델이 제공되지 않은 도구를 요청했습니다.',
@@ -2192,7 +2191,6 @@ export const languageKorean = {
             loadNow: '플러그인 불러오기',
             syncUnfinished: '동기화를 마치지 못해 플러그인을 불러오지 않았습니다.',
             requestRefused: '플러그인을 불러온 뒤 다시 시도해주세요.',
-            notReady: '일부 플러그인이 아직 준비되지 않아 제외하고 진행합니다.',
             reloadOnInput: '플러그인을 다시 불러오려면 화면을 클릭하세요.',
         },
         imageTranslation: {
@@ -2210,6 +2208,7 @@ export const languageKorean = {
         },
 
         backgroundDataFailed: '일부 데이터 변경을 완료하지 못했습니다.',
+        savingDelayed: '다른 작업이 데이터를 사용하고 있어 저장이 지연되고 있습니다.',
         scriptTimeout: 'Lua 스크립트 실행 시간이 초과되어 중단되었습니다.',
         textServiceFailed: '텍스트를 처리하지 못했습니다.',
         luaRequestError: 'Lua editRequest 리스너 실행 중 오류가 발생했습니다.',
@@ -2222,7 +2221,6 @@ export const languageKorean = {
             requestHeader: '요청 헤더에 보낼 수 없는 이름이나 값이 있어 메시지를 보내지 못했습니다.',
             interaction: "앱에서 실행할 수 없는 설정이나 내용이 있어 트리거나 버튼을 실행하지 못했습니다. RisuNest 설정의 성능에서 '응답을 앱에서 생성'을 끄고 다시 시도해주세요.",
             receiveInterrupted: '동기화를 완료하지 못해 메시지를 보내지 못했습니다. 동기화를 다시 연결하거나 연결 해제한 후 다시 시도해주세요.',
-            continueReroll: '재생성이 끝나지 않은 응답이라 계속할 수 없습니다. 채팅을 다시 연 후 다시 시도해주세요.',
         },
         displayRecovery: {
             notice: '디스플레이 수정을 끄고 채팅을 열었습니다.',

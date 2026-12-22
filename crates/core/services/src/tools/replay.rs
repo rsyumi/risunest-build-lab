@@ -344,7 +344,7 @@ const GRAPH: (&[u8], &[u8]) = (
     include_bytes!("../../../../../tests/fixtures/rust-core/services/tools/graphmem.expected.json"),
 );
 
-const GRAPH_CASES: usize = 94;
+const GRAPH_CASES: usize = 93;
 
 fn purpose_name(purpose: EmbedPurpose) -> &'static str {
     match purpose {

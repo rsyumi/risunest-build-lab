@@ -20,7 +20,7 @@ import { renderSafeMarkdown } from "./text/textService";
 import { parseMarkdownSafe } from "./text/webParser";
 import { translateHTML } from "./translator/translator";
 import { beginMobileBackgroundTask, type MobileBackgroundTask } from "./mobileBackgroundTask";
-import { doingChat, isNativeGenerationNavigationAllowed } from "./process/generationState";
+import { doingChat, isNativeGenerationNavigationAllowed, navigationReopened } from "./process/generationState";
 import { importCharacter } from "./characterCards";
 import { PngChunk } from "./pngChunk";
 import {
@@ -1189,7 +1189,10 @@ export async function addCharacter(arg:{
     try {
         const r = await alertAddCharacter()
         if(r === 'importFromRealm'){
-            if (!await deactivateActiveWorkingSet()) return
+            if (!await deactivateActiveWorkingSet()) {
+                blockedByGeneration()
+                return
+            }
             selectedCharID.set(-1)
             OpenRealmStore.set(true)
             finalStack = 0
@@ -1263,8 +1266,10 @@ export async function changeChar(index: number, arg:{
     try {
         reseter()
         await yieldToUi()
-        if (!isRestoreCurrent()) return false
-        if (!isRestoreCurrent()) return false
+        if (!await navigationReopened(isRestoreCurrent)) {
+            if (isRestoreCurrent()) blockedByGeneration()
+            return false
+        }
         let expectedNavigationGeneration = restoreNavigationGeneration + 1
         let exhaustedGeneration: number | undefined
         const activationOptions = {
@@ -1278,9 +1283,12 @@ export async function changeChar(index: number, arg:{
         }
         let activated = await activateCharacter(chaId, activationOptions)
         if (!activated && exhaustedGeneration === undefined) {
-            if (!activity.isCurrent() || getPersistentNavigationGeneration() !== expectedNavigationGeneration) return false
-            expectedNavigationGeneration += 1
-            activated = await activateCharacter(chaId, activationOptions)
+            const isActivationCurrent = () =>
+                activity.isCurrent() && getPersistentNavigationGeneration() === expectedNavigationGeneration
+            if (await navigationReopened(isActivationCurrent)) {
+                expectedNavigationGeneration += 1
+                activated = await activateCharacter(chaId, activationOptions)
+            } else if (!isActivationCurrent()) return false
         }
         if (!activated) {
             if (activity.isCurrent() && getPersistentNavigationGeneration() === (exhaustedGeneration ?? expectedNavigationGeneration)) {

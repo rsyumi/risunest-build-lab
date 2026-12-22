@@ -9,7 +9,6 @@ export const languageChinese = {
         dataHealth: {
             upgradePending: '转换数据库格式后即可检查数据。启动后会转换格式。',
         },
-        pluginStartup: { notReady: '部分插件尚未准备就绪，本次将不使用这些插件。' },
         serverSync: { localStorageFull: '设备存储空间不足。请释放空间后重试。' },
         boot: {
             title: 'RisuNest 无法启动',
@@ -69,7 +68,6 @@ export const languageChinese = {
     },
     "errors": {
         "toomuchtoken": "错误：所需的 Token 数超过了可用的最大上下文大小",
-        chatTooLong: '聊天内容过长，无法发送消息。请删除较早的消息，或在新聊天中重试。',
         "unknownModel": "错误：无法识别所选的模型",
         "httpError": "错误：请求发生错误：",
         "noData": "这个文件好像不太对，或者数据已经损坏了。",

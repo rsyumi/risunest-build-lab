@@ -9,7 +9,6 @@ export const languageVietnamese = {
         dataHealth: {
             upgradePending: 'Bạn có thể kiểm tra dữ liệu sau khi chuyển đổi định dạng cơ sở dữ liệu. Định dạng sẽ được chuyển đổi khi khởi động.',
         },
-        pluginStartup: { notReady: 'Một số plugin chưa sẵn sàng nên đã bị bỏ qua.' },
         serverSync: { localStorageFull: 'Thiết bị không đủ dung lượng lưu trữ. Hãy giải phóng dung lượng rồi thử lại.' },
         boot: {
             title: 'Không thể khởi động RisuNest',
@@ -69,7 +68,6 @@ export const languageVietnamese = {
     },
     "errors": {
         "toomuchtoken": "Lỗi: Mã thông báo bắt buộc tối thiểu lớn hơn Kích thước ngữ cảnh tối đa.",
-        chatTooLong: 'Không thể gửi tin nhắn vì cuộc trò chuyện này quá dài. Hãy xóa các tin nhắn cũ hơn hoặc thử lại trong một cuộc trò chuyện mới.',
         "unknownModel": "Lỗi: Đã chọn mô hình không xác định",
         "httpError": "Lỗi: lỗi trong yêu cầu:",
         "noData": "Tệp này có vẻ không hợp lệ hoặc dữ liệu đã bị hỏng.",
