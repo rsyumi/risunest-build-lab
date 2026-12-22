@@ -695,6 +695,9 @@ async fn drive(mut work: Work, mut resources: Resources) -> Completion {
                 return Completion::failed(error.into(), FailureState::Work(work), resources);
             }
         };
+        if let Some(redraw) = resources.host.as_ref().and_then(|host| host.redraw.as_ref()) {
+            for row in progress.take_redraws() { redraw(row); }
+        }
         if !matches!(&progress, CoreYield::NeedsHost { core, .. } if core.queued_hypa_v3().is_some()) {
             hypa_queue.close();
         }
@@ -824,13 +827,15 @@ async fn drive(mut work: Work, mut resources: Resources) -> Completion {
                         let (mut records, operation) = (std::mem::take(&mut resources.lua), resources.operation.clone());
                         let notice = resources.host.as_ref().and_then(OwnerHost::request_listener_notice);
                         let lua_request = resources.host.as_ref().and_then(|host| host.lua_request.clone());
+                        let redraw = resources.host.as_ref().and_then(|host| host.redraw.clone());
                         core.seed_lua(&mut records);
                         let module_lua = core.module_lua.clone();
                         let (port, lost) = (page.clone(), resources.page_lost.clone());
                         let (embedding, cache, transport) = (resources.embedding_port.clone(), resources.cache.clone(), resources.transport);
                         let run = move || {
                             let services = lua_admission::Services { snapshot: &snapshot, budget: operation.budget(), cancel: operation.cancel(),
-                                page: port.as_ref(), request: lua_request.as_ref(), embedding: embedding.as_deref(), cache: cache.as_ref(), transport };
+                                page: port.as_ref(), request: lua_request.as_ref(), embedding: embedding.as_deref(), cache: cache.as_ref(), transport,
+                                redraw: redraw.as_ref() };
                             let answer = lua_admission::answer(request, &snapshot, &mut records, module_lua.as_slice(), operation.budget(), notice,
                                 &mut |call| services.serve(call));
                             if matches!(answer, Err(StageError::Cancelled)) && !operation.cancel().is_cancelled() {

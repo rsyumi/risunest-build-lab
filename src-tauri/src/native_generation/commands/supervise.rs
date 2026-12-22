@@ -175,6 +175,14 @@ pub(super) async fn supervise<R: Runtime>(app: AppHandle<R>, ticket: Ticket, hos
             true
         }))
     });
+    let host = host.with_redraw({
+        let (scope, ticket) = (scope.clone(), ticket.clone());
+        Arc::new(move |row| update_operation(&scope, &ticket, claim_id, |operation| {
+            if operation.run != Run::Running { return false; }
+            operation.redraw.push(row);
+            true
+        }))
+    });
     let host = host.with_process_emotions({
         let (scope, ticket) = (scope.clone(), ticket.clone());
         Arc::new(move |names| update_operation(&scope, &ticket, claim_id, |operation| {
@@ -366,7 +374,7 @@ async fn supervise_ready<R: Runtime>(app: AppHandle<R>, ticket: Ticket, mut read
     if emotion_view.is_some() || !emotions.is_empty() || stream_emotions.is_some() || unresolved_stream_emotions.is_some() {
         update_operation(&claim.scope, &claim.ticket, claim.id, |operation| {
             if let Some(pending) = emotion_view.filter(|_| !operation.renderer_reset.load(Ordering::Acquire)) {
-                let port = pending.page_calls().then(|| Arc::new(HostPort::for_page(operation.renderer_reset.clone())));
+                let port = pending.local_embedding().then(|| Arc::new(HostPort::for_page(operation.renderer_reset.clone())));
                 operation.emotion_view = Some(EmotionView { port, embedding: pending.embedding(), pending: Some(pending), active: None });
             }
             operation.emotions = emotions;

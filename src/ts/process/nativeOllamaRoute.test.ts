@@ -244,6 +244,7 @@ async function fixture(seed: Parameters<typeof bootChatInteractionApp>[0] = {}) 
     const closeMcp = deferred<void>()
     let mcpPromptSent = false
     let observedToolAlerts: number | undefined
+    let observedRedraws: number | undefined
     const publish = () => { for (const resolve of wake.splice(0)) resolve() }
     const continuing = () => reserveRequests.at(-1)?.intent?.kind === 'continue'
     const currentContinueBase = async (totalMessages?: number) => {
@@ -444,6 +445,7 @@ async function fixture(seed: Parameters<typeof bootChatInteractionApp>[0] = {}) 
             }
             case 'native_generation_status':
                 observedToolAlerts = args.after?.toolAlerts
+                observedRedraws = args.after?.redraw
                 if (args.after && status.phase === 'running') await new Promise<void>(resolve => {
                     wake.push(resolve)
                     nextPoll.resolve()
@@ -502,6 +504,8 @@ async function fixture(seed: Parameters<typeof bootChatInteractionApp>[0] = {}) 
         status: () => status, refreshStatus: publish,
         mcpAnswers, mcpAnswered: mcpAnswered.promise, closeMcp,
         observedToolAlerts: () => observedToolAlerts,
+        observedRedraws: () => observedRedraws,
+        setRedraws(redraw: NativeGenerationStatus['redraw']) { status = { ...status, redraw } },
         setStreamEmotions(streamEmotions: NativeGenerationStatus['streamEmotions']) {
             status = { ...status, streamEmotions }
         },
@@ -5016,6 +5020,39 @@ describe('ordinary native Send', () => {
         }
     })
 
+    it('draws what the scripts of a send asked for once, after their writes are adopted', async () => {
+        const h = await fixture({ messageCount: 2 })
+        const { ReloadChatPointer, ScriptDisplayRebuildPointer } = h.current.stores
+        const rows = () => ({ ...get(ReloadChatPointer) }) as Record<string, number>
+        const [all, before] = [get(ScriptDisplayRebuildPointer), rows()]
+        const drawn = (index: string) => (rows()[index] ?? 0) - (before[index] ?? 0)
+        const sending = h.sendChat({ nativeIntent: 'ordinary' })
+        try {
+            await h.pending()
+            h.setRedraws({ count: 3, rows: ['7', 900] })
+            h.refreshStatus()
+            await h.pending()
+            expect([drawn('7'), drawn('900')]).toEqual([1, 1])
+            expect(h.observedRedraws()).toBe(3)
+            const adopted: unknown[] = []
+            const unsubscribe = ReloadChatPointer.subscribe(() => {
+                const shown = h.runtime.getActiveConversationViewportSource()!.snapshot()
+                if (drawn('901')) adopted.push(shown.rowAt(shown.totalMessages - 1)?.message.data)
+            })
+            // The row the page drew before comes again, behind a new one.
+            h.setRedraws({ count: 5, rows: ['7', 901, 900] })
+            await h.finish()
+            await expect(sending).resolves.toBe(true)
+            unsubscribe()
+            expect([drawn('7'), drawn('900'), drawn('901')]).toEqual([1, 2, 1])
+            expect(adopted[0]).toBe('Synthetic native reply')
+            expect(get(ScriptDisplayRebuildPointer)).toBe(all)
+        } finally {
+            if (h.status().phase === 'running') await h.finish(true, false)
+            await sending.catch(() => {})
+        }
+    })
+
     it.each([
         { phase: 'stale', result: false, message: 'generationConversationChanged' },
         { phase: 'interrupted', result: 'Native generation interrupted', message: null },
@@ -7503,56 +7540,6 @@ describe('native Send from the plugin API and the DevTool autopilot', () => {
         }
         expect(answers).toEqual([])
         expect(await h.storedReply()).toBeUndefined()
-    })
-
-    it.each(['replacer', 'provider', 'none'] as const)('serves the plugins of a native emotion view on its own port after adoption (%s)', async kind => {
-        const h = await fixture({ messageCount: 2, emotionImages: [['happy', 'assets/happy.png']] })
-        const name = 'synthetic-view'
-        const plugin = kind === 'none' ? undefined : await loadSendChatPlugin(kind)
-        const watcher = deferred<NativeHostExchange>()
-        const answered = deferred<unknown>()
-        const ports: unknown[] = []
-        if (kind === 'replacer') await plugin!.api.addRisuReplacer('beforeRequest', (input: OpenAIChat[]) => [...input, { role: 'user', content: 'added' }])
-        if (kind === 'provider') {
-            plugin!.api.addProvider(name, async () => ({ success: true, content: 'happy' }))
-            h.database.seperateModelsForAxModels = true
-            h.database.seperateModels = { memory: '', emotion: 'pluginmodel:::' + name, translate: '', otherAx: '' }
-        }
-        if (plugin) settlePlugin()
-        h.options.onEmotion = async () => {
-            if (plugin) await answered.promise
-            return { name: 'happy' }
-        }
-        h.options.onHostExchange = ({ emotion, preparation, serve, answer }) => {
-            if (!emotion) return serve ? { state: 'closed' } : watcher.promise
-            if (!serve) return watcher.promise
-            if (answer) {
-                answered.resolve(JSON.parse(answer.text))
-                return { state: 'closed' }
-            }
-            ports.push({ preparation, guards: h.runtime.getNativeGenerationGuards() })
-            return { state: 'call', id: '1', call: { followUp: true, ...(kind === 'replacer'
-                ? { kind: 'replacerBeforeRequest', mode: 'emotion', messages: [{ role: 'user', content: 'classify' }] }
-                : { kind: 'provider', name, argument: {
-                    prompt_chat: [], mode: 'emotion', max_tokens: 20, bias: [], temperature: 1, frequency_penalty: 0,
-                    presence_penalty: 0, min_p: 0, top_k: 0, top_p: 1, repetition_penalty: 1,
-                } }) } }
-        }
-        const sending = h.sendChat({ nativeIntent: 'ordinary' })
-        try {
-            await h.pending()
-            await h.finish()
-            await expect(sending).resolves.toBe(true)
-            expect(ports).toEqual(plugin ? [{ preparation: false, guards: [] }] : [])
-            if (plugin) expect(await answered.promise).toEqual({ ok: true, value: kind === 'replacer'
-                ? [{ role: 'user', content: 'classify' }, { role: 'user', content: 'added' }] : { kind: 'success', value: 'happy' } })
-            expect(get(h.current.stores.CharEmotion)[characterId].at(-1)).toEqual(['happy', 'assets/happy.png', expect.any(Number)])
-        } finally {
-            answered.resolve(undefined)
-            watcher.resolve({ state: 'closed' })
-            await sending.catch(() => {})
-            await plugin?.unload()
-        }
     })
 
     it('keeps a complete history edit between a V3 request patch commit and its acknowledgement', async () => {

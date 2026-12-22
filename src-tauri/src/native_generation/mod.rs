@@ -22,6 +22,7 @@ mod memory;
 mod triggers;
 mod request_triggers;
 pub(crate) mod interaction;
+pub(crate) mod redraw;
 pub(crate) mod service;
 pub(crate) mod owner;
 mod owner_response;

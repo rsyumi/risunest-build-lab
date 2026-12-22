@@ -37,9 +37,8 @@ pub(in crate::native_generation) fn plugin_participation(db: &Value, host: Optio
         Some(report) if !report.settled => Err(unsupported("plugins.starting")),
         Some(report) if live_display && report.edit_display != 0 => Err(unsupported("plugins.editDisplay")),
         Some(report) if uses_body_interceptors && report.body_intercepters != 0 => Err(unsupported("plugins")),
-        // The page always samples its plugins. Without a report their hooks would be skipped silently.
         None if array(&db["plugins"]).iter().any(|plugin| truth(&plugin["enabled"]) && plugin["version"] == "3.0") =>
-            Err(PreparationError::Invalid("plugins".into())),
+            Err(unsupported("plugins")),
         _ => Ok(()),
     }
 }
