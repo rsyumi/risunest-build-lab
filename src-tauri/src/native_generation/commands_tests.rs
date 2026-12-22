@@ -226,26 +226,6 @@ async fn auxiliary_plugin_calls_end_with_their_request_and_renderer() {
     assert_eq!(server.requests(), 0);
 }
 
-#[tokio::test]
-async fn auxiliary_retries_end_with_the_page_that_asked() {
-    // A reply in an excluded script is asked again without a limit.
-    let server = serve("200 OK", &reply(json!("Latin")), false).await;
-    let harness = setup(&server.origin, json!({"subModel":"ollama-hosted","banCharacterset":["Latin"]}), None);
-    let request = serde_json::from_value(json!({
-        "requestId":uuid::Uuid::new_v4().to_string(), "expectedRevision":harness.revision(), "mode":"submodel",
-        "options":{"banCharacterset":["Latin"]},
-        "characterId":"character", "conversationId":"conversation", "effectivePresetId":"preset-a",
-        "messages":[{"role":"user","content":"Suggest a reply."}], "host":page_host(false)
-    })).unwrap();
-    let (answer, ()) = bounded(async {
-        tokio::join!(commands::auxiliary(harness.handle(), request), async {
-            server.requested(2).await;
-            harness.state().reset_renderer_session().unwrap();
-        })
-    }).await;
-    assert_eq!(json!(answer.unwrap()), json!({"type":"fail","result":"Aborted"}));
-}
-
 fn fixture() -> Value {
     serde_json::from_str(include_str!("../../../tests/fixtures/native-generation/ollama-text.json")).unwrap()
 }

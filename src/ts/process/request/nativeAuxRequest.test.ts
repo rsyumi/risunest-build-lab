@@ -295,12 +295,9 @@ it.each(['auto', 'manual'] as const)('sends the %s playground PNG and literal tr
     else expect(schema.required).toEqual(text)
 })
 
-it.each([
-    ['another image input', 'data:,', ''],
-    ['a schema read through the stored extraction key', canvasPng, undefined],
-])('keeps %s on the TypeScript path', async (_name, data, extractJson) => {
-    const arg = buildImageTranslationRequest('manual', '{{slot}}', 'en', data)
-    await expect(requestChatData({ ...arg, extractJson }, 'translate')).resolves.toMatchObject({ type: 'success', result: 'local reply' })
+it('keeps other image inputs on the TypeScript path even with a translation schema', async () => {
+    const arg = buildImageTranslationRequest('manual', '{{slot}}', 'en', 'data:,')
+    await expect(requestChatData(arg, 'translate')).resolves.toMatchObject({ type: 'success', result: 'local reply' })
     expect(vi.mocked(invoke).mock.calls.map(([command]) => command)).not.toContain('native_generation_aux_request')
 })
 

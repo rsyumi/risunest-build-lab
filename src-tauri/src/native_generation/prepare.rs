@@ -790,6 +790,7 @@ struct Machine {
 pub(super) struct RequestSchema {
     text: SharedText,
     schema: Option<Text>,
+    explicit: Option<Text>,
     extract: Option<Text>,
     anthropic_extract: bool,
 }
@@ -801,20 +802,27 @@ impl std::fmt::Debug for RequestSchema {
 }
 
 impl RequestSchema {
-    pub(super) fn capture(settings: &Settings<'_>, text: &SharedText, budget: &Budget) -> Result<Option<Self>, StageError> {
-        if !settings.truthy("jsonSchemaEnabled", budget)? { return Ok(None); }
+    fn capture(settings: &Settings<'_>, text: &SharedText, budget: &Budget) -> Result<Option<Self>, StageError> {
+        Self::capture_aux(settings, text, None, budget)
+    }
+
+    pub(super) fn capture_aux(settings: &Settings<'_>, text: &SharedText, explicit: Option<&str>, budget: &Budget)
+        -> Result<Option<Self>, StageError> {
+        let enabled = settings.truthy("jsonSchemaEnabled", budget)?;
+        if !enabled && explicit.is_none() { return Ok(None); }
         let extract = settings.get("extractJson", budget)?;
         Ok(Some(Self {
             text: text.clone(),
             schema: settings.text("jsonSchema", budget)?,
+            explicit: explicit.map(|input| Text::from_str(input, budget)).transpose()?,
             extract: extract.unwrap_or(&Ir::Undefined).stored_text(budget)?.filter(|key| key.len_units() != 0),
-            anthropic_extract: extract.is_some_and(Ir::truthy),
+            anthropic_extract: enabled && extract.is_some_and(Ir::truthy),
         }))
     }
 
     pub(super) fn uses_variables(&self, send_schema: bool, preview: bool) -> bool {
         (!preview && self.extract.is_some())
-            || (send_schema && self.schema.as_ref().is_some_and(risunest_prompt::templates::json_schema::is_interface))
+            || (send_schema && self.explicit.is_none() && self.schema.as_ref().is_some_and(risunest_prompt::templates::json_schema::is_interface))
     }
 
     pub(super) fn uses_anthropic_variables(&self) -> bool { self.anthropic_extract && self.schema.is_some() }
@@ -853,7 +861,7 @@ impl RequestSchema {
         let context = risunest_ir::stage::TextContext::default();
         let mut render = |input: &Text| self.text.process(input, &context, budget).map(|output| output.text);
         let schema = if send_schema {
-            self.schema.as_ref().map(|input| risunest_prompt::templates::json_schema::convert_interface_to_schema(
+            self.explicit.as_ref().or(self.schema.as_ref()).map(|input| risunest_prompt::templates::json_schema::convert_interface_to_schema(
                 input, budget, &mut render)).transpose()?
         } else { None };
         let extract = if preview { None } else { self.extract.as_ref().map(render).transpose()? };
@@ -1375,9 +1383,7 @@ fn refused(outcome: PromptOutcome) -> Result<PromptOutcome, PreparationError> {
 // The admission that reserves a send reads the stored records and the host capture, and runs nothing: what only a run
 // reaches (CBS of host state, Lua, a memory or tokenizer outcome, a stop) belongs to the owned send.
 pub(crate) fn admit_ollama(snapshot: &PreparationSnapshot) -> Result<Admission, PreparationError> {
-    let admission = admit_route(snapshot, AdmissionStage::Reservation)?;
-    super::service::admit_schema(snapshot, false)?;
-    Ok(admission)
+    admit_route(snapshot, AdmissionStage::Reservation)
 }
 
 fn admit_route(snapshot: &PreparationSnapshot, stage: AdmissionStage) -> Result<Admission, PreparationError> {
@@ -1446,11 +1452,8 @@ fn record_units(snapshot: &PreparationSnapshot, fields: impl Iterator<Item = &'s
     Ok(units)
 }
 
-pub(crate) fn admit_preview(snapshot: &PreparationSnapshot, body: bool) -> Result<Admission, PreparationError> {
-    let admission = admit_route(snapshot, AdmissionStage::Preview)?;
-    // A prompt preview ends before the request renders its schema.
-    if body { super::service::admit_schema(snapshot, true)?; }
-    Ok(admission)
+pub(crate) fn admit_preview(snapshot: &PreparationSnapshot, _body: bool) -> Result<Admission, PreparationError> {
+    admit_route(snapshot, AdmissionStage::Preview)
 }
 
 /// Whether the page that captured the host state answers page calls.

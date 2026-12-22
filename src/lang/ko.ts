@@ -2111,10 +2111,6 @@ export const languageKorean = {
             syncUnfinished: '동기화를 마치지 못해 플러그인을 불러오지 않았습니다.',
             requestRefused: '플러그인을 불러온 뒤 다시 시도해주세요.',
         },
-        imageTranslation: {
-            selectImage: '이미지를 먼저 선택하세요.',
-            selectArea: '번역할 영역을 선택하세요.',
-        },
         syncStatus: {
             menuLabel: '동기화',
             saving: '저장 중',
