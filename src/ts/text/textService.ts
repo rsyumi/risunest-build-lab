@@ -10,6 +10,7 @@ import {
 import type { LLMModel } from '../model/types'
 import type { CbsConditions, risuChatParser } from '../parser/parser.svelte'
 import { isTauri } from '../platform'
+import { selectConversationModules } from '../process/moduleSelection'
 import type { ChatVariableReadRecorder } from '../process/scriptVariableReads'
 import { getEffectivePresetId, type character, type Chat, type Database, type Message } from '../storage/database.svelte'
 import { getStartupExclusions } from '../storage/deviceSettings'
@@ -87,12 +88,12 @@ export interface ActivatedLore {
     depth: number
     pos: string
     prompt: string
-    role: string
+    role: 'system' | 'user' | 'assistant'
     order: number
     tokens: number
     priority: number
     source: string
-    inject: { operation: string, location: string, param: string, lore: boolean } | null
+    inject: { operation: 'append' | 'prepend' | 'replace', location: string, param: string, lore: boolean } | null
 }
 
 export interface LoreActivation {
@@ -272,17 +273,18 @@ export async function activateLore(target = selectedTextTarget()): Promise<LoreA
         })
         if (!('actives' in second)) throw new TextServiceError('failed', 'lore-count')
         return second
-    })
+    }, true)
     const writes = readWrites(lore.writes)
     if (writes.length) {
         const { setSelectedChatVariable } = await import('../process/selectedChatVariables')
         for (const [name, value] of writes) setSelectedChatVariable(name, value ?? '')
     }
     return {
-        actives: lore.actives.map(({ pos, prompt, source, inject, depth, order, priority, ...active }) => ({
-            ...active, depth: depth ?? NaN, order: order ?? NaN, priority: priority ?? NaN,
-            pos: read(pos), prompt: read(prompt), source: read(source),
-            inject: inject && { ...inject, location: read(inject.location), param: read(inject.param) },
+        // In the order of the TypeScript function, which `/test_lorebook` prints.
+        actives: lore.actives.map(({ depth, pos, prompt, role, order, tokens, priority, source, inject }) => ({
+            depth: depth ?? NaN, pos: read(pos), prompt: read(prompt), role, order: order ?? NaN, tokens, priority: priority ?? NaN,
+            source: read(source),
+            inject: inject && { operation: inject.operation, location: read(inject.location), param: read(inject.param), lore: inject.lore },
         })),
         matchLog: lore.matchLog.map(({ prompt, source, activated }) => ({ prompt: read(prompt), source: read(source), activated: read(activated) })),
     }
@@ -342,7 +344,7 @@ type ScriptsReply = {
 type DisplayReply = { session: number | null, step: NativeScriptStep }
 type WireLore = Omit<ActivatedLore, 'pos' | 'prompt' | 'source' | 'inject' | 'depth' | 'order' | 'priority'> & {
     pos: WireText, prompt: WireText, source: WireText, depth: number | null, order: number | null, priority: number | null
-    inject: { operation: string, location: WireText, param: WireText, lore: boolean } | null
+    inject: Omit<ActivatedLore['inject'], 'location' | 'param'> & { location: WireText, param: WireText } | null
 }
 type LoreReply = { revision: number, count: WireText[], draws: number[] } | {
     revision: number, actives: WireLore[], matchLog: { prompt: WireText, source: WireText, activated: WireText }[], writes: WireWrites
@@ -404,8 +406,11 @@ function unsavedMessages(characterId: string, chat: Chat): { revision: number, m
     return messages.length ? { revision: authority.overlay.revision, messages } : null
 }
 
-/** The records of a request, and whether they fix a revision the caller did not ask for. */
-function captureRecords(target: TextTarget) {
+/**
+ * The records of a request, and whether they fix a revision the caller did not ask for. `withModules` also sends the unsaved
+ * modules of the conversation, which hold its lore and can be large.
+ */
+function captureRecords(target: TextTarget, withModules: boolean) {
     const { database, characterId, conversationId, presetId, overrides } = target
     const character = characterId ? database.characters.find((candidate) => candidate.chaId === characterId) : undefined
     const chat = character?.chats?.find((candidate) => candidate.id === conversationId)
@@ -413,7 +418,11 @@ function captureRecords(target: TextTarget) {
         && peekDisplayRecordRevision(characterId, conversationId) !== null
     const messages = overrides?.messages || !characterId || !chat ? null : unsavedMessages(characterId, chat)
     const unsaved = JSON.stringify({
-        settings: saved ? pick(database, ['globalChatVariables']) : pick(database, UNSAVED_SETTINGS),
+        settings: saved ? pick(database, ['globalChatVariables']) : {
+            ...pick(database, UNSAVED_SETTINGS),
+            // The core selects them again, with the module a bound persona embeds.
+            ...(withModules && { modules: selectConversationModules(database, chat?.modules, character?.modules, null) }),
+        },
         character: saved || !character ? undefined : pick(character, UNSAVED_CHARACTER),
         conversation: chat && {
             ...pick(chat, saved ? ['GLGlobalVariables'] : ['GLGlobalVariables', 'fmIndex', 'note', 'localLore', 'modules', 'bindedPersona', 'authorNotePreset']),
@@ -432,9 +441,10 @@ function captureRecords(target: TextTarget) {
 /** Captures the page's records without tracking them, and again when a save overtakes unsaved messages. */
 async function withRecords<T>(
     target: TextTarget, run: (records: ReturnType<typeof captureRecords>['records'], host: ReturnType<typeof textHost>) => Promise<T>,
+    withModules = false,
 ): Promise<T> {
     for (let left = 3; ; left--) {
-        const [{ records, retry }, host] = untrack(() => [captureRecords(target), textHost(target)] as const)
+        const [{ records, retry }, host] = untrack(() => [captureRecords(target, withModules), textHost(target)] as const)
         try {
             return await run(records, host)
         } catch (error) {

@@ -10,8 +10,6 @@ mod lua_edit;
 #[cfg(test)]
 mod lua_edit_tests;
 
-pub(crate) mod lua_syntax;
-
 mod lua_values;
 #[cfg(test)]
 mod lua_values_tests;
