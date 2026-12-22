@@ -2134,6 +2134,9 @@ impl PersistentStore {
         let custody = if settled || pending { self.require_unowned_intent_admission(admission) } else { self.observe_unowned_intent_admission(admission) };
         match custody {
             Err(StoreError::CommitBusy) if opening => return Ok(false),
+            // The page gives up a receive history that cannot be read once the library is open.
+            Err(StoreError::Validation { .. }) if opening && super::receive_batches::damaged_history_kept(
+                self.device_store()?.connection(), &self.connection)? => return Ok(false),
             result => result?,
         }
         let rows: Vec<(String, String, String, String, String)> = {

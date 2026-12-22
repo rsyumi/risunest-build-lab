@@ -652,21 +652,6 @@ pub(crate) fn wire_body(snapshot: &PreparationSnapshot, prepared: &PreparedOllam
     super::ollama_transport::request_bytes(prepared, &config.captured(), limits.transport, limits.compat)
 }
 
-// Runs the request triggers a prepared send waits for, as the owner does before the request.
-#[cfg(test)]
-pub(crate) fn run_request_triggers(snapshot: PreparationSnapshot, prepared: &mut PreparedOllamaTurn) -> PreparationSnapshot {
-    let Some(mut messages) = prepared.before_request.take() else { return snapshot };
-    let context = super::ollama_transport::TransportContext::new(super::prepare::PREPARATION_LIMITS, super::ollama_decode::Cancellation::new()).unwrap();
-    let mut previous = None;
-    let edited = futures::executor::block_on(async {
-        let edit = owner::begin_request_edit(&mut messages, &mut previous, None, &context, true, "model", false).await.ok()?;
-        edit.finish(Some(Box::new(snapshot)), false).await.ok()
-    });
-    let Some((messages, Some(snapshot))) = edited else { panic!("the request triggers failed") };
-    super::ollama_transport::format_messages(prepared, Some(messages), &context.budget).unwrap();
-    *snapshot
-}
-
 // Runs preparation under its gate; `ready` publishes the result while the gate is still held. Its send-effect and
 // history-ID commits wait briefly for device admission a renderer command holds instead of failing the prepare.
 #[cfg(test)]
@@ -1002,7 +987,7 @@ pub(super) async fn prepare_ready_ollama_async_limited(ticket: Ticket, host: Own
     })).await?;
     let session = match begin { PreparingBegin::Started(session) => session, PreparingBegin::Existing(status) => return Ok(ReadyPreparation::Existing(status)) };
     let mut abandonment = PreparationAbandonment { deny: session.lifecycle.preparing_cancel(), work: session.operation.cancel().clone(), armed: true };
-    let result = Box::pin(prepare_started_ollama(session, host, access, embedding, plugins)).await;
+    let result = prepare_started_ollama(session, host, access, embedding, plugins).await;
     if result.is_ok() { abandonment.armed = false; }
     result
 }
@@ -1039,15 +1024,14 @@ async fn prepare_started_ollama(session: PreparingSession, host: OwnerHost, acce
     let (_, bound) = super::inputs::selected_persona(&snapshot.root, &snapshot.history.conversation);
     let embedded = bound.and_then(|persona| persona.get("embeddedModule"));
     let card = &snapshot.history.character;
-    let card_lua = super::lua_admission::interactions(card, Default::default(), &[]);
-    let card_search = card_lua.similarity || card_lua.dynamic_low_level;
-    // A module's output batch or triggers can reach the card's scripts too.
-    let output_search = card_search
+    let card_search = super::lua_admission::interactions(card, &[], &[]).similarity;
+    // A module's output batch visits the card's first-effect Lua scripts too.
+    let output_search = (card_search && super::lua_admission::has_output_trigger(card))
         || super::inputs::array(&snapshot.root["modules"]).iter().chain(embedded).any(|module| {
             let low_level = super::inputs::truth(&module["lowLevelAccess"]);
-            low_level && super::inputs::array(&module["trigger"]).iter()
+            (card_search || low_level) && super::inputs::array(&module["trigger"]).iter()
                 .flat_map(|trigger| super::inputs::array(&trigger["effect"])).any(|effect| effect["type"] == "triggerlua"
-                    && effect["code"].as_str().is_some_and(super::lua_admission::may_search))
+                    && (card_search || effect["code"].as_str().is_some_and(|source| source.contains("similarity"))))
         });
     let cache = if super::memory::hanurai_active(&snapshot) || super::memory::hypa_v2_active(&snapshot)
         || super::memory::hypa_v3_similarity_active(&snapshot) || super::memory::legacy_hypa_retrieval_active(&snapshot)
