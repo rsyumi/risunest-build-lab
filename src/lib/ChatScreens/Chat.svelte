@@ -477,7 +477,6 @@
                 return await selectedConversationOperations.acquireCompleteMessageTarget(
                     viewportRow.absoluteIndex,
                     reason,
-                    viewportRow.message,
                 )
             } catch (error) {
                 if (error instanceof SelectedConversationPromotionStaleError) return null

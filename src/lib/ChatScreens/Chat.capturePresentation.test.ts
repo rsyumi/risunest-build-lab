@@ -1106,6 +1106,7 @@ describe('Chat frozen capture presentation', () => {
                 acquireCompleteConversation: async (reason) => ({ reason, target: selection, session, release }),
             })
             const acquireEdit = vi.spyOn(operations, 'acquireCompleteMessageTargetForIntent')
+            const acquireAction = vi.spyOn(operations, 'acquireCompleteMessageTarget')
             vi.mocked(alertToast).mockClear()
             runtime.activeSession = session
             live.db = { ...live.db, theme: 'cardboard', characters: [owner], translator: '', clickToEdit: false,
@@ -1146,6 +1147,7 @@ describe('Chat frozen capture presentation', () => {
                     row.querySelector<HTMLButtonElement>('.button-icon-remove')!.click()
                     await vi.waitFor(() => expect(conversation.message.map((message) => message.chatId))
                         .toEqual(['inserted-row', 'earlier-row', 'later-row']))
+                    expect(acquireAction).toHaveBeenCalledWith(2, 'remove-message')
                 } else {
                     row.querySelector<HTMLButtonElement>('.button-icon-edit')!.click()
                     if (action === 'save-unchanged') {
@@ -2308,7 +2310,7 @@ describe('Chat frozen capture presentation', () => {
         removeButton.dispatchEvent(new MouseEvent('click', { bubbles: true }))
 
         await vi.waitFor(() => {
-            expect(harness.acquireCompleteMessageTarget).toHaveBeenCalledOnce()
+            expect(harness.acquireCompleteMessageTarget).toHaveBeenCalledWith(1, 'remove-message')
             expect(harness.session.totalMessages).toBe(1)
             expect(harness.release).toHaveBeenCalledOnce()
         })
