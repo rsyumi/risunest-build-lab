@@ -146,7 +146,7 @@ fn direct_plan(mode: &'static str, options: &Overrides, snapshot: &PreparationSn
     }
     // The page captures the provider of the model it selected. It still checks the plugin's permission when it is called.
     let providers = host.and_then(|host| host.provider_for(id, &snapshot.preset, &snapshot.root)).map(std::slice::from_ref).unwrap_or_default();
-    let mut defer = SchemaDeferral::default();
+    let mut defer = SchemaDeferral::new(snapshot);
     let mut target = resolve_attempt(mode, id, options, snapshot, db, providers, user_agent, Some(&mut defer))?;
     target.deferred_schema = defer.used;
     if let Some(config) = target.attempt.openai() {
@@ -247,7 +247,7 @@ impl Request {
             Ok(prepared) => prepared,
             Err(refusal) => return Ok(Err(refusal)),
         };
-        let schema = prepared.plan.targets.iter().any(|target| target.deferred_schema);
+        let schema = prepared.plan.defers_schema();
         // Only a selected request rule or a provider that reads CBS needs the conversation at this revision.
         if edits || schema {
             if let Err(refusal) = self.load_history(store, &mut snapshot)? { return Ok(Err(refusal)); }

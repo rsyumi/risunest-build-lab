@@ -6,11 +6,12 @@ import { isTauri } from '../platform'
 import { capturePluginParticipation, pluginV2 } from '../plugins/plugins.svelte'
 import { captureNativeEnvironment } from '../process/nativeHostCapture'
 import { endNativeInputHost, startNativeInputHost } from '../process/nativePluginHost'
+import { applyScriptRedraws } from '../process/scriptDisplayRefresh'
 import { noticeScriptTimeout } from '../process/scriptTimeoutNotice'
 import { CharEmotion, DBState } from '../stores.svelte'
 import { getDeviceSettings, getNativeOllamaGeneration } from './deviceSettings'
 import { getEffectivePresetId } from './effectiveIdentityState'
-import type { NativeGenerationHost, NativePluginParticipation } from './nativeGeneration'
+import type { NativeGenerationHost } from './nativeGeneration'
 import { runNativeScriptCommand, type NativeScriptTarget } from './nativeScriptCommit'
 import type { PersistentDataRuntime } from './persistentDataRuntime'
 
@@ -20,13 +21,14 @@ export interface NativeInputHost {
     readonly timeZone: { readonly transitions: readonly (readonly [number, number])[]; readonly end: number }
     /** A recovery start keeps regex off. */
     readonly regexExcluded: boolean
-    readonly plugins: { readonly settled: boolean; readonly editInput: number; readonly provider?: NativePluginParticipation['provider'] }
+    readonly plugins: { readonly settled: boolean; readonly editInput: number }
 }
 
 /** `native_script_input`'s reply. */
 export type NativeInputReply = {
     readonly luaInputTriggerNotice?: { readonly kind: 'error' | 'timeout' }
     readonly luaInputNotice?: { readonly kind: 'error' | 'timeout' }
+    readonly redraw?: { readonly rows: readonly (number | string | null)[] }
 } & (
     | { readonly kind: 'committed'; readonly revision: number; readonly affectedUnitKeys: readonly string[]; readonly text?: string;
         readonly emotions: readonly (readonly [string, string])[] }
@@ -164,7 +166,10 @@ async function runStage(runtime: PersistentDataRuntime, submit: NativeInputSubmi
             return ended(failureMessage(errorName(error)))
         }
         const { reply, adoption } = result
-        if (!submit.signal?.aborted && runtime.getStorageAuthorityEpoch() === authorityEpoch) reportInputNotices(reply)
+        if (!submit.signal?.aborted && runtime.getStorageAuthorityEpoch() === authorityEpoch) {
+            if (reply.redraw) applyScriptRedraws(reply.redraw.rows)
+            reportInputNotices(reply)
+        }
         switch (reply.kind) {
             case 'committed':
                 // The commit went into a library this WebView no longer shows.
@@ -270,10 +275,9 @@ async function runWithHandlers(runtime: PersistentDataRuntime, submit: NativeInp
 }
 
 export function captureNativeInputHost(now = Date.now()): NativeInputHost {
-    const { settled, provider } = capturePluginParticipation()
     return {
         ...captureNativeEnvironment(now),
-        plugins: { settled, editInput: pluginV2.editinput.size, ...(provider && { provider }) },
+        plugins: { settled: capturePluginParticipation().settled, editInput: pluginV2.editinput.size },
     }
 }
 

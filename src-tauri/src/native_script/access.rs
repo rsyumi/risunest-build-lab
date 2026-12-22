@@ -783,7 +783,7 @@ impl ScriptStoreAccess {
         state.check_invocation(permit)?;
         if state.raw.is_none() {
             let mut raw = RawVariables::new(budget, policy, state.charge.pool.limits.commit_attempts);
-            let limits = risunest_native_lua_experimental::Limits::default().values;
+            let limits = super::lua_edit::LIMITS.values;
             for (name, value) in &state.variables {
                 let key = match super::lua_variables::string_key(name, budget) { Ok(key) => key, Err(error) => return Ok(Err(error)) };
                 let value = match value {
@@ -891,7 +891,7 @@ impl ScriptStoreAccess {
         let mut reader = VariableRead { store, target, existence, owner, view: None, defaults, charge,
             base_bytes: base_bytes + raw.owned_bytes(), budget: &budget, native_error: None, writing: true };
         let result = (|| -> std::result::Result<bool, String> {
-            let limits = risunest_native_lua_experimental::Limits::default().values;
+            let limits = super::lua_edit::LIMITS.values;
             let prepared = raw.prepare(key, value, false, |name| assigned_from_ir(&reader.stored(name)?, limits, &budget))?;
             let Some(prepared) = prepared else { return Ok(false); };
             if raw.prepared_count(&prepared) > max_count || raw.prepared_bytes(&prepared) > max_bytes {
@@ -1003,7 +1003,7 @@ impl ScriptStoreAccess {
         };
         if let Some(budget) = budget {
             let key = super::lua_variables::string_key(&key, &budget).map_err(|_| Error::Limit("variables"))?;
-            let limits = risunest_native_lua_experimental::Limits::default().values;
+            let limits = super::lua_edit::LIMITS.values;
             let value = match value {
                 store_access::ScriptVariable::Undefined => Assigned::Undefined,
                 store_access::ScriptVariable::Value(value) => assigned_from_ir(&ir_value(&value, &budget)

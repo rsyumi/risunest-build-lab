@@ -10,6 +10,7 @@
 
 use crate::budget::{Budget, Error, OwnedVec};
 use crate::chat::{copy_value, MessageRole, PromptMessage, Role};
+use crate::clock::LocalDate;
 use crate::provider::{HttpRequestSpec, ProviderFailure, ProviderOutput};
 use crate::text::Text;
 use crate::value::Value;
@@ -495,6 +496,8 @@ pub trait ScopedTextProcessor: TextProcessor {
     /// not publish the overlay; callers retain their previous trigger ID and completed earlier effects.
     fn process_scoped(&mut self, input: &Text, context: &TextContext, scope: TextScope<'_>, budget: &Budget)
         -> Result<Text, StageError>;
+    /// The clock and zone the date functions of this CBS read.
+    fn local_date(&self) -> Option<&dyn LocalDate> { None }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

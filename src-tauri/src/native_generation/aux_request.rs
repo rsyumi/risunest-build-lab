@@ -1,6 +1,6 @@
 use super::{
     anthropic_transport,
-    cbs::{HostCapture, PluginProvider},
+    cbs::{uses_unavailable_registration, HostCapture, PluginProvider},
     chat_template::{self, ChatTemplate},
     gemini_transport::GeminiConfig,
     host_port::{HostCall, HostPort},
@@ -242,13 +242,19 @@ struct Target {
     attempt: Attempt,
 }
 
-/// Postpones rendering stored CBS (a schema, or the stop strings of a chat template) to each attempt, for a caller
-/// that holds the conversation state it reads.
-#[derive(Default)]
-pub(super) struct SchemaDeferral { used: bool }
+/// Postpones rendering a stored schema to dispatch, for a caller that holds the conversation state it reads.
+pub(super) struct SchemaDeferral<'a> { host: Option<&'a HostCapture>, used: bool }
 
-impl SchemaDeferral {
-    pub(super) fn defer(&mut self) { self.used = true; }
+impl<'a> SchemaDeferral<'a> {
+    fn new(snapshot: &'a PreparationSnapshot) -> Self { Self { host: snapshot.host.as_ref(), used: false } }
+
+    /// Every source the target renders goes through here. One the parser cannot serve would otherwise fail only at
+    /// dispatch, after hooks and earlier paid attempts.
+    pub(super) fn render(&mut self, source: &Text) -> Result<(), BuildError> {
+        if uses_unavailable_registration(&saved_text(source), self.host) { return Err(BuildError::Unsupported("cbs")); }
+        self.used = true;
+        Ok(())
+    }
 }
 
 impl Target {
@@ -299,6 +305,9 @@ impl Attempt {
 }
 
 impl AuxPlan {
+    /// A target renders the stored schema with the conversation only when it is sent.
+    pub(super) fn defers_schema(&self) -> bool { self.targets.iter().any(|target| target.deferred_schema) }
+
     pub(super) fn set_template_names(&mut self, character: &str, user: &str) {
         for target in &mut self.targets {
             match &mut target.attempt {

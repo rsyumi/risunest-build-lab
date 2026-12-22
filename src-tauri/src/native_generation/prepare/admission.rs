@@ -100,8 +100,7 @@ pub(super) fn admit<'a>(snapshot: &'a PreparationSnapshot, db: &'a Value, target
     let block_output = streaming && matches!(stage, AdmissionStage::Preview);
     if active_triggers(&chara["triggerscript"], block_output) { return Err(unsupported("triggers")); }
     super::lua_admission::screen(chara)?;
-    super::lua_admission::screen_output(chara, streaming)?;
-    super::lua_admission::screen_history(&snapshot.history)?;
+    super::lua_admission::screen_output(chara)?;
     plugin_participation(db, snapshot.host.as_ref())?;
     super::memory::eligibility(snapshot, db)?;
     admit_view_screen(snapshot)?;
@@ -136,7 +135,7 @@ fn admit_stored(snapshot: &PreparationSnapshot, db: &Value, scripts: &[&Value], 
         let request_triggers = super::request_triggers::active(snapshot, evaluation);
         let llm_page = super::triggers::admit_llm(&trigger, snapshot, db, request_triggers, budget)?;
         if preview && llm_page { return Err(StageError::Unsupported("plugins".into())); }
-        if request_triggers { super::request_triggers::admit(&trigger, budget)?; }
+        if request_triggers { super::request_triggers::admit(snapshot, input, &trigger, budget)?; }
         let records = super::triggers::record_writes(&trigger, budget)?;
         let search = super::trigger_similarity::admit(snapshot, db, &trigger, budget)?.or(additional_model(snapshot, db)?);
         let scripts = super::scripts::with_modules(snapshot, scripts, modules, "editprocess", budget)?;
@@ -170,7 +169,9 @@ pub(super) fn refused(outcome: PromptOutcome) -> Result<PromptOutcome, Preparati
 // The admission that reserves a send reads the stored records and the host capture, and runs nothing: what only a run
 // reaches (CBS of host state, Lua, a memory or tokenizer outcome, a stop) belongs to the owned send.
 pub(crate) fn admit_ollama(snapshot: &PreparationSnapshot) -> Result<Admission, PreparationError> {
-    admit_route(snapshot, AdmissionStage::Reservation)
+    let admission = admit_route(snapshot, AdmissionStage::Reservation)?;
+    super::service::admit_schema(snapshot, false)?;
+    Ok(admission)
 }
 
 pub(super) fn admit_route(snapshot: &PreparationSnapshot, stage: AdmissionStage) -> Result<Admission, PreparationError> {
@@ -187,7 +188,6 @@ pub(super) fn admit_route(snapshot: &PreparationSnapshot, stage: AdmissionStage)
         return Err(unsupported("modules"));
     }
     admit_module_start(snapshot, &db, &evaluation, streaming)?;
-    super::lua_admission::require_thread(&snapshot.history.character, !evaluation.module_lua.as_slice().is_empty())?;
     let mut records = None;
     for target in &targets { target.capture_provider(snapshot, &mut records)?; }
     let all_streaming = targets.iter().all(|target| target.streaming);
@@ -202,9 +202,14 @@ pub(super) fn admit_route(snapshot: &PreparationSnapshot, stage: AdmissionStage)
             == super::trigger_similarity::Model::Local;
     let lua = super::lua_admission::interactions(&snapshot.history.character, evaluation.module_lua.as_slice(),
         evaluation.module_manual_targets.as_slice());
-    if preview && lua.request { return Err(unsupported("lua-host:request")); }
     let local_lua = admit_lua_hosts(snapshot, &db, &lua, page_calls(snapshot))
         .map_err(|error| preparation_error(error, &TokenizerFailure::default()))?;
+    let model_page = super::lua_models::admit(&lua.models, snapshot, &budget)?;
+    if model_page {
+        if preview { return Err(unsupported("plugins")); }
+        let output = super::lua_admission::output_interactions(&snapshot.history.character, evaluation.module_lua.as_slice());
+        super::lua_models::admit_output(&output.models, snapshot, &budget)?;
+    }
     if lua.tokens || tokenize { profile::script_tokenizer_provider(snapshot)?; }
     let igp_page = page_calls(snapshot) && super::igp::enabled(&db);
     let graphmem_page = tools.has_graphmem() && super::memory::remote_embedding(&snapshot.root).is_none();
@@ -216,7 +221,7 @@ pub(super) fn admit_route(snapshot: &PreparationSnapshot, stage: AdmissionStage)
     let local_distil_bart = super::memory::local_distil_bart(snapshot, &db);
     let summary_calls = super::memory::summary_page_calls(snapshot);
     let image_page = inline_image(&snapshot.history.character);
-    let page_calls = page_calls || output_page || lua.page.is_some() || igp_page || summary_calls || image_page
+    let page_calls = page_calls || output_page || lua.page.is_some() || model_page || igp_page || summary_calls || image_page
         || tools.has_page() || graphmem_page;
     let mut record_units = record_units(snapshot, records.into_iter().chain(super::lua_admission::record_writes(&snapshot.history.character)))?;
     for unit in &output_record_units {

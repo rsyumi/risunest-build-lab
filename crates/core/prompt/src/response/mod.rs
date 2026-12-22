@@ -132,8 +132,7 @@ pub trait OutputScripts: ScriptRunner {
 
 /// Runs an ordinary stream's semantic preview with a reusable, independent, cache-disabled script runtime.
 /// Its CBS context includes the caller's transient output row at `absolute_index`. Admission must restrict it to
-/// host-free scripts that write no other row. The caller discards the runtime if it requests a host or returns
-/// another effect.
+/// host-free, non-mutating scripts. The caller discards the runtime if it requests a host or returns effects.
 pub fn stream_snapshot(scripts: &mut dyn OutputScripts, cumulative: &Text, absolute_index: usize,
     remove_incomplete_response: bool, budget: &Budget) -> Result<Text, StageError> {
     stream_snapshot_text(stream_snapshot_run(scripts, cumulative, absolute_index, remove_incomplete_response, None, budget)?)
@@ -163,9 +162,7 @@ fn stream_input(base: Option<&Text>, snapshot: &Text, budget: &Budget) -> Result
 /// The preview text of a finished [`stream_snapshot_run`].
 pub fn stream_snapshot_text(step: Step<ScriptOutput>) -> Result<Text, StageError> {
     match step {
-        // An `@@inject` writes the output's own row, which the snapshot replaces.
-        Step::Done(output) if output.effects.iter().all(|effect| matches!(effect, Effect::Message(MessageEdit::SetData { .. }))) =>
-            Ok(output.text),
+        Step::Done(output) if output.effects.is_empty() => Ok(output.text),
         Step::Done(_) => Err(invalid("stream-snapshot-effects")),
         Step::NeedsHost(_) => Err(invalid("stream-snapshot-host")),
     }
@@ -174,7 +171,7 @@ pub fn stream_snapshot_text(step: Step<ScriptOutput>) -> Result<Text, StageError
 /// Normalize a listener write against the visible window (including the stream slot, when present).
 /// A write outside the window is ignored.
 pub fn normalize_edit(effect: &mut Effect, history_start: usize, length: usize) -> Result<bool, StageError> {
-    validate_edit(effect, false)?;
+    validate_edit(effect, true)?;
     Ok(normalize_index(effect, history_start, length))
 }
 
@@ -480,7 +477,7 @@ impl ResponseStage {
     pub fn resume_stream_edit(&mut self, reply: HostReply, budget: &Budget)
         -> Result<Step<ResponseOutcome>, StageError> {
         if !self.streamed { return Err(invalid("response-stream-edit")); }
-        self.resume_edit(reply, false, budget)
+        self.resume_edit(reply, true, budget)
     }
 
     fn resume_edit(&mut self, mut reply: HostReply, records: bool, budget: &Budget) -> Result<Step<ResponseOutcome>, StageError> {
@@ -728,7 +725,6 @@ impl ResponseStage {
         let ScriptOutput { text, emotion_changed, effects } = output;
         for effect in effects {
             self.stages.text.apply(&effect, budget)?;
-            if self.replaces_write(index, &effect, budget)? { continue; }
             let moves = conversation::moves_messages(&effect);
             self.record(ResponseEffect::Conversation(effect), budget)?;
             if moves { self.retarget(budget)?; }
@@ -748,17 +744,6 @@ impl ResponseStage {
             Some(mode) => self.begin_inlay(mode, InlayTarget::Candidate(index), data, budget),
             None => self.commit_output(index, data, budget),
         }
-    }
-
-    /// Whether an `@@inject` of this output's scripts wrote the row that the output's commit replaces.
-    fn replaces_write(&self, output: usize, effect: &Effect, budget: &Budget) -> Result<bool, StageError> {
-        let Effect::Message(MessageEdit::SetData { index, .. }) = effect else { return Ok(false) };
-        let row = match &self.target {
-            Some(target) if self.continues(output) => target.index,
-            _ if self.streamed => messages(&self.conversation, budget)?.len(),
-            _ => return Ok(false),
-        };
-        Ok(*index == (self.history_start + row) as f64)
     }
 
     fn begin_inlay(&mut self, mode: Inlay, target: InlayTarget, data: Text, budget: &Budget) -> Result<Event, StageError> {

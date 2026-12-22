@@ -1,4 +1,5 @@
 import { untrack } from 'svelte'
+import { untilAborted } from '../abortSignals'
 import { hasCbsHistoryChanges, type CbsHistoryDependencies } from '../cbsHistoryAccess'
 import type { ConversationViewportSnapshot } from '../conversationViewportSource'
 import type { Message } from '../storage/database.svelte'
@@ -7,7 +8,7 @@ import type { PersistentDataRuntime } from '../storage/persistentDataRuntime'
 /** What the open conversation is read from. */
 export type DisplayHistoryStore = Pick<
     PersistentDataRuntime,
-    'captureSelectedConversationAuthority' | 'getActiveConversationSession' | 'peekDisplayRecordRevision' | 'flushPendingDataLocally'
+    'captureSelectedConversationAuthority' | 'getActiveConversationSession' | 'peekDisplayRecordRevision' | 'flushPendingDataLocallyForCheckpoint'
 >
 
 /** The messages a native display reads: the stored rows of one revision, and the edits that are not saved yet in the order they apply. */
@@ -41,7 +42,7 @@ export interface DisplayHistorySource {
     readonly pass: 'detached' | 'live' | 'ordered'
     /** Null while the saved records are behind the screen. */
     capture(): CapturedDisplayHistory | null
-    /** Saves what the display reads and captures it then, or null when the conversation is no longer open. */
+    /** Captures once what the display reads is saved, or what the store has when that fails. Null when the conversation is no longer open. */
     settle(signal?: AbortSignal): Promise<CapturedDisplayHistory | null>
 }
 
@@ -56,6 +57,12 @@ interface DisplayHistoryRow {
 
 const SAVE_WAIT_MS = 5_000
 const SAVE_POLL_MS = 50
+const LATE_POLL_MS = 500
+
+/** Per conversation, the save that its rows wait for together. */
+const saves = new Map<string, Promise<void>>()
+/** Per conversation, a save that failed or did not end in time, with the revision it was to replace and the rows shown without it. */
+const lateSaves = new Map<string, { revision: number | null, rows: Set<() => void> }>()
 
 // Rows render together, and a capture copies every unsaved message.
 const captured = new WeakMap<object, { version: number, history: DisplayHistory }>()
@@ -102,18 +109,11 @@ function isOpen(store: DisplayHistoryStore, characterId: string, conversationId:
     return open?.characterId === characterId && open.conversationId === conversationId
 }
 
-/** Resolves true when the save finished, false when it failed or did not finish in time. */
-function savedWithin(save: () => Promise<void>, ms: number, signal?: AbortSignal): Promise<boolean> {
+/** Whether the save finished. Undefined when it could not run now or did not end in time. */
+function savedWithin(save: Promise<boolean>, ms: number): Promise<boolean | undefined> {
     return new Promise((resolve) => {
-        const settle = (saved: boolean) => {
-            clearTimeout(limit)
-            signal?.removeEventListener('abort', cancel)
-            resolve(saved)
-        }
-        const cancel = () => settle(false)
-        const limit = setTimeout(cancel, ms)
-        signal?.addEventListener('abort', cancel, { once: true })
-        save().then(() => settle(true), cancel)
+        const limit = setTimeout(resolve, ms)
+        save.catch(() => undefined).then(resolve).finally(() => clearTimeout(limit))
     })
 }
 
@@ -121,7 +121,9 @@ function savedWithin(save: () => Promise<void>, ms: number, signal?: AbortSignal
 export function openDisplayHistory(
     store: DisplayHistoryStore, characterId: string, conversationId: string, row: DisplayHistoryRow = {},
 ): DisplayHistorySource {
-    const save = async () => store.flushPendingDataLocally('display')
+    const conversation = JSON.stringify([characterId, conversationId])
+    const open = () => isOpen(store, characterId, conversationId)
+    const revision = () => (store.captureSelectedConversationAuthority() ?? store.getActiveConversationSession())?.storeRevision ?? null
     const begin = (history: DisplayHistory): CapturedDisplayHistory => {
         const version = row.snapshot?.()?.historyVersion
         return {
@@ -138,30 +140,60 @@ export function openDisplayHistory(
             },
         }
     }
-    const capture = () => {
+    const current = () => {
         const history = openHistory(store, characterId, conversationId)
-        return history && untrack(() => store.peekDisplayRecordRevision(characterId, conversationId)) === history.revision ? begin(history) : null
+        return history && untrack(() => store.peekDisplayRecordRevision(characterId, conversationId)) === history.revision ? history : null
+    }
+    const capture = () => {
+        const history = current()
+        return history && begin(history)
+    }
+    const awaitSave = async () => {
+        const deadline = Date.now() + SAVE_WAIT_MS
+        while (open()) {
+            const flush = async () => store.flushPendingDataLocallyForCheckpoint('display')
+            const saved = await savedWithin(flush(), Math.max(0, deadline - Date.now()))
+            if (saved || current()) return
+            if (saved === false || Date.now() >= deadline) return watchLateSave()
+            await new Promise(resolve => setTimeout(resolve, SAVE_POLL_MS))
+        }
+    }
+    /** From now on the rows show what the store has at once. They render again when the late save lands. */
+    const watchLateSave = () => {
+        const known = lateSaves.get(conversation)
+        if (known) { known.revision = revision(); return }
+        const late = { revision: revision(), rows: new Set<() => void>() }
+        lateSaves.set(conversation, late)
+        const timer = setInterval(() => {
+            const landed = !!current()
+            if (!landed && open()) return
+            clearInterval(timer)
+            lateSaves.delete(conversation)
+            if (landed) for (const render of late.rows) render()
+        }, LATE_POLL_MS)
     }
     return {
         pass: row.pass ?? 'ordered',
         capture,
         async settle(signal) {
-            const deadline = Date.now() + SAVE_WAIT_MS
-            while (isOpen(store, characterId, conversationId)) {
-                const saved = await savedWithin(save, Math.max(0, deadline - Date.now()), signal)
-                signal?.throwIfAborted()
-                const current = capture()
-                if (current) return current
-                if (saved || Date.now() >= deadline) {
-                    // The store holds all it can get now. The row renders again once a late save lands.
-                    const history = openHistory(store, characterId, conversationId)
-                    if (!saved) save().then(() => row.onStale?.(), () => {})
-                    return history && begin(history)
-                }
-                await new Promise(resolve => setTimeout(resolve, SAVE_POLL_MS))
-                signal?.throwIfAborted()
+            if (!open()) return null
+            // Another revision means that saves work again.
+            if (lateSaves.get(conversation)?.revision !== revision()) {
+                let save = saves.get(conversation)
+                if (!save) saves.set(conversation, save = awaitSave().finally(() => saves.delete(conversation)))
+                await (signal ? untilAborted(save, signal) : save)
+                if (!open()) return null
+                const captured = capture()
+                if (captured) return captured
             }
-            return null
+            const { onStale } = row
+            const rows = lateSaves.get(conversation)?.rows
+            if (rows && onStale) {
+                rows.add(onStale)
+                signal?.addEventListener('abort', () => rows.delete(onStale), { once: true })
+            }
+            const history = openHistory(store, characterId, conversationId)
+            return history && begin(history)
         },
     }
 }

@@ -15,6 +15,8 @@ pub(crate) struct SendImageSettings {
     pub still_frame: bool,
     pub low_spec: bool,
     pub image_input: bool,
+    /// Read the stored image without a conversion for a provider.
+    pub original: bool,
 }
 
 #[derive(Debug)]
@@ -47,7 +49,7 @@ pub(crate) fn read_for_send<R: Runtime>(
     }
     let Some(file) = source.open()? else { return Ok(SendMedia::Missing) };
     if caption { return Ok(SendMedia::Caption) }
-    let ipc = image.then(|| app.state::<NativeMediaIpcState>());
+    let ipc = (image && !settings.original).then(|| app.state::<NativeMediaIpcState>());
     let _processing = ipc.as_ref().map(|ipc| ipc.lock_processing()).transpose()?;
     let bytes = source.read(file)?;
     let (width, height) = (alias.width, alias.height);
@@ -146,7 +148,7 @@ mod tests {
     use crate::server_sync::lww_tests::{drain_publications, local, put_asset, receive_available, LocalServerFixture};
 
     const SETTINGS: SendImageSettings = SendImageSettings {
-        quality: 85, still_frame: true, low_spec: false, image_input: true,
+        quality: 85, still_frame: true, low_spec: false, image_input: true, original: false,
     };
 
     fn budget() -> Budget { Budget::new(PREPARATION_LIMITS, Arc::default()).unwrap() }
